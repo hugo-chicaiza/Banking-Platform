@@ -11,6 +11,34 @@ from app.modules.parametros import general
 RolRelacion = Literal["Tutor", "RepresentanteLegal"]
 
 
+def validar_titular_relacion(conn: Connection, cliente: int, *, escritura: bool) -> str:
+    sql = (
+        "SELECT Estado, TipoCliente FROM Clientes.Cliente WITH (UPDLOCK,HOLDLOCK) WHERE IdCliente=:id"
+        if escritura
+        else "SELECT Estado, TipoCliente FROM Clientes.Cliente WHERE IdCliente=:id"
+    )
+    fila = conn.execute(text(sql), {"id": cliente}).first()
+    if fila is None:
+        raise problema(404, "CLIENTE_NO_ENCONTRADO", "No se encontró el cliente.")
+    if escritura and fila.Estado == "Eliminado":
+        raise problema(409, "CLIENTE_ELIMINADO", "Este cliente está eliminado.")
+    return str(fila.TipoCliente)
+
+
+def validar_persona_relacionada(conn: Connection, persona: int, fecha: date) -> None:
+    nacimiento = conn.execute(
+        text("""
+        SELECT FechaNacimiento FROM Clientes.Cliente WITH (HOLDLOCK)
+        WHERE IdCliente=:persona AND TipoCliente='Natural' AND Estado='Activo'
+    """),
+        {"persona": persona},
+    ).scalar_one_or_none()
+    if nacimiento is None or edad_en(nacimiento, fecha) < edad_mayoria(conn, fecha):
+        raise problema(
+            422, "RELACIONADO_INVALIDO", "Elige otra persona natural, adulta y activa."
+        )
+
+
 def edad_en(nacimiento: date, fecha: date) -> int:
     return (
         fecha.year
