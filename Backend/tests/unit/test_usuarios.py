@@ -13,10 +13,12 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import Response
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, OperationalError
 from workos.exceptions import BadRequestException, ServerException
 
+from app.core import csv as exportacion
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, seguridad
 from app.core.security import auth
@@ -29,6 +31,7 @@ from tests.sesion import ID_AUDITORIA, simular_sesion, usuario_con_roles
 
 ORG = "org_enquocoop"
 BASE = "/api/v1/usuarios"
+DIRECTORIO = "/api/v1/seguridad/directorio-usuarios"
 ADMIN = replace(usuario_con_roles("ADMIN"), id_organizacion=ORG)
 FECHA = datetime(2026, 11, 8, 10, 0)
 
@@ -260,7 +263,7 @@ def base(monkeypatch) -> _Base:
     def listar_usuarios(_conn, **filtros):
         datos.listados.append(filtros)
         filas = [
-            u
+            {**u, "Email": u["Email"] if filtros["incluir_correo"] else ""}
             for u in datos.usuarios.values()
             if filtros["estado"] in (None, u["Estado"])
         ]
@@ -753,6 +756,73 @@ def test_listar_rechaza_parametros_invalidos(client, parametros, code):
 
     assert r.status_code == 400
     assert r.json()["code"] == code
+
+
+def test_directorio_preserva_el_contrato_sin_exponer_correo(client, base):
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
+    r = client.get(DIRECTORIO, params={"q": "Maria", "idAgencia": "001"})
+
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert len(r.json()["items"]) == 3
+    assert all(u["email"] == "" for u in r.json()["items"])
+    assert base.listados[-1]["q"] == "Maria"
+    assert base.listados[-1]["agencia_id"] == 1
+    assert base.listados[-1]["incluir_correo"] is False
+
+
+@pytest.mark.parametrize(
+    ("ruta", "formato"), [(DIRECTORIO, None), (DIRECTORIO, "csv"), (BASE, "csv")]
+)
+def test_directorio_y_exportador_sin_rol_admin_no_ordenan_por_correo(
+    client, base, ruta, formato
+):
+    simular_sesion(
+        app, replace(usuario_con_roles("AUDITOR"), permisos=("org-exportar",))
+    )
+    parametros = {"sort": "email,asc"}
+    if formato:
+        parametros["formato"] = formato
+    r = client.get(ruta, params=parametros)
+
+    assert r.status_code == 400
+    assert r.json()["code"] == "SORT_INVALIDO"
+    assert not base.listados
+
+
+def test_admin_con_permiso_conserva_exportacion_ordenada_por_correo(
+    client, base, monkeypatch
+):
+    simular_sesion(app, replace(ADMIN, permisos=("org-exportar",)))
+    monkeypatch.setattr(exportacion, "responder_csv", lambda *_args: Response())
+    r = client.get(BASE, params={"formato": "csv", "sort": "email,asc"})
+
+    assert r.status_code == 200
+    assert base.listados[-1]["orden"] == "email,asc"
+    assert base.listados[-1]["incluir_correo"] is True
+
+
+def test_directorio_niega_exportacion_sin_permiso_antes_de_consultar(client, base):
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
+    r = client.get(DIRECTORIO, params={"formato": "csv"})
+
+    assert r.status_code == 403
+    assert not base.listados
+
+
+@pytest.mark.parametrize("ruta", [DIRECTORIO, BASE])
+def test_exportar_usuarios_excluye_correo_de_la_consulta(
+    client, base, monkeypatch, ruta
+):
+    simular_sesion(
+        app, replace(usuario_con_roles("AUDITOR"), permisos=("org-exportar",))
+    )
+    monkeypatch.setattr(exportacion, "responder_csv", lambda *_args: Response())
+    r = client.get(ruta, params={"formato": "csv", "q": "Maria"})
+
+    assert r.status_code == 200
+    assert base.listados[-1]["incluir_correo"] is False
 
 
 # --- AUT-06 ------------------------------------------------------------------------
