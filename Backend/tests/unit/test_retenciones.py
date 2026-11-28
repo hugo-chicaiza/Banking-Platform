@@ -81,7 +81,7 @@ def test_liberar_la_retencion_habilita_una_solicitud_nueva(monkeypatch):
     assert plan.version == "4"
 
 
-@pytest.mark.parametrize("falla_contable", [False, True])
+@pytest.mark.parametrize("falla_contable", [None, "periodo", "lineas"])
 def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambiar_cuenta(
     monkeypatch, falla_contable
 ):
@@ -115,17 +115,39 @@ def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambia
     bloquear = Mock()
     monkeypatch.setattr(cambio, "bloquear_cuenta", bloquear)
     monkeypatch.setattr(
-        cambio, "ahora_ecuador", Mock(return_value=datetime(2026, 11, 25, 10))
+        cambio, "ahora_ecuador", Mock(return_value=datetime(2026, 11, 25, 19))
     )
     monkeypatch.setattr(cambio, "edad_mayoria", Mock(return_value=18))
     monkeypatch.setattr(cambio, "cliente_elegible", Mock(return_value=(True, [])))
-    monkeypatch.setattr(cambio, "cuenta_contable", Mock(side_effect=[2001, 2002]))
+    cuenta_contable = Mock(side_effect=[2001, 2002])
+    monkeypatch.setattr(cambio, "cuenta_contable", cuenta_contable)
+    dia_contable = date(2026, 11, 26)
     monkeypatch.setattr(
-        cambio, "resolver_id_fecha_contable", Mock(return_value=20261125)
+        cambio, "obtener_por_id", Mock(return_value={"fecha": dia_contable})
+    )
+    movimientos = Mock(
+        return_value=[
+            {
+                "tipo_movimiento": "DEBITO",
+                "id_cuenta_contable": 2001,
+                "monto": Decimal(125),
+            },
+            {
+                "tipo_movimiento": "CREDITO",
+                "id_cuenta_contable": 9999 if falla_contable == "lineas" else 2002,
+                "monto": Decimal(125),
+            },
+        ]
+    )
+    monkeypatch.setattr(cambio, "movimientos_asiento", movimientos)
+    monkeypatch.setattr(
+        cambio, "resolver_id_fecha_contable", Mock(return_value=20261126)
     )
     asiento = Mock(
         return_value=45,
-        side_effect=cambio.ErrorContable("Período cerrado") if falla_contable else None,
+        side_effect=cambio.ErrorContable("Período cerrado")
+        if falla_contable == "periodo"
+        else None,
     )
     monkeypatch.setattr(cambio, "generar_asiento", asiento)
 
@@ -140,6 +162,11 @@ def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambia
         manejador.aplicar(conn, objetivo, datos, "solicitante", 3)
 
     bloquear.assert_called_once_with(conn, 8)
+    assert cuenta_contable.call_args_list == [
+        ((conn, 4, "CAPITAL", dia_contable), {}),
+        ((conn, 5, "CAPITAL", dia_contable), {}),
+    ]
+    assert movimientos.call_count == (0 if falla_contable == "periodo" else 1)
     operacion = asiento.call_args.args[1]
     assert operacion.codigo_plantilla == "CUENTAS_RECLASIFICACION"
     assert operacion.clave_evento == "CTA-SUBPRODUCTO:3"
