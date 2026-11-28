@@ -127,13 +127,15 @@ class EvaluacionRiesgo:
         repository.insertar_evaluacion_riesgo(
             conn,
             fila["id_cliente"],
-            datos.model_dump(),
+            datos.model_dump(exclude={"evaluador", "direccion_ip"}),
             evaluador=datos.evaluador,
             direccion_ip=datos.direccion_ip,
             fecha_evaluacion=fecha_evaluacion,
             fecha_operativa=fecha_operativa,
             meses_vigencia=meses_vigencia,
             id_solicitud=id_solicitud,
+            # E5-06: todos los antecedentes marcados (vacío en solicitudes anteriores).
+            antecedentes=datos.antecedentes,
         )
         activar_si_cumple(
             conn,

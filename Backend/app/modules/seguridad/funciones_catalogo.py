@@ -219,7 +219,11 @@ FUNCIONES = (
         "Evaluar riesgo del cliente",
         "Clientes",
         GESTORES,
-        (("POST", C + "/{idCliente}/evaluaciones-riesgo"),),
+        (
+            ("POST", C + "/{idCliente}/evaluaciones-riesgo"),
+            ("GET", C + "/{idCliente}/evaluaciones-riesgo/estado"),
+            ("POST", C + "/{idCliente}/evaluaciones-riesgo/reevaluaciones"),
+        ),
         "/clientes-busqueda",
         (
             "clientes.riesgo.consultar",

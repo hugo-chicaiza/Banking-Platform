@@ -448,18 +448,44 @@ NivelRiesgoLAFT = Literal["Bajo", "Medio", "Alto"]
 ResultadoEvaluacion = Literal["Aprobado", "Observado", "Rechazado"]
 
 
+MAX_ANTECEDENTES_EVALUACION = 30
+
+
 class RiesgoCreate(CamelModel):
-    """Evaluación LAFT, PEP y antecedentes (CLI-13)."""
+    """E5-06 · Lo que declara el personal (CLI-13): si es PEP y TODOS los antecedentes
+    encontrados. El nivel LAFT y el resultado los calcula el backend: el formulario no
+    puede elegirlos, así no se prueban combinaciones hasta "pasar" la evaluación."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    es_pep: bool = Field(alias="esPEP")
+    antecedentes: list[IdEntero] = Field(
+        default_factory=list, max_length=MAX_ANTECEDENTES_EVALUACION
+    )
+    observaciones: str | None = Field(default=None, max_length=250)
+
+    @field_validator("antecedentes")
+    @classmethod
+    def sin_repetidos(cls, valor: list[int]) -> list[int]:
+        if len(set(valor)) != len(valor):
+            raise ValueError("Cada antecedente se marca una sola vez.")
+        return valor
+
+
+class RiesgoDatos(CamelModel):
+    """Resultado de una evaluación (calculado por el backend)."""
 
     nivel_riesgo_laft: NivelRiesgoLAFT = Field(alias="nivelRiesgoLAFT")
     es_pep: bool = Field(default=False, alias="esPEP")
     resultado_evaluacion: ResultadoEvaluacion
     tiene_antecedentes: bool = False
+    # El antecedente más grave; la lista completa va en `antecedentes`.
     id_tipo_antecedente: int | None = None
+    antecedentes: list[int] = Field(default_factory=list)
     observaciones: str | None = Field(default=None, max_length=250)
 
 
-class Riesgo(RiesgoCreate):
+class Riesgo(RiesgoDatos):
     """Evaluación persistida, incluida su vigencia (CLI-14)."""
 
     id_evaluacion: int
@@ -481,6 +507,10 @@ class ContenidoRiesgo(CamelModel):
     resultado_evaluacion: ResultadoEvaluacion = Field(alias="resultadoEvaluacion")
     tiene_antecedentes: bool = False
     id_tipo_antecedente: int | None = None
+    # Vacía en las solicitudes anteriores a la evaluación automática.
+    antecedentes: list[IdEntero] = Field(
+        default_factory=list, max_length=MAX_ANTECEDENTES_EVALUACION
+    )
     observaciones: str | None = Field(default=None, max_length=250)
     evaluador: IdEntero
     direccion_ip: str = Field(min_length=1, max_length=45)
@@ -490,6 +520,37 @@ class RiesgoRegistrado(Riesgo):
     """Evaluación y estado del cliente después del trigger (CLI-13)."""
 
     estado_cliente: EstadoCliente
+
+
+class EstadoEvaluacionRiesgo(CamelModel):
+    """E5-06 · Si el personal puede enviar una evaluación ahora.
+
+    La primera es libre; cada evaluación posterior exige una reevaluación que un
+    SUPERVISOR o ADMIN autorizó, y la apertura se consume con una sola evaluación."""
+
+    puede_evaluar: bool
+    motivo: Literal[
+        "PRIMERA_EVALUACION", "REEVALUACION_AUTORIZADA", "REQUIERE_REEVALUACION"
+    ]
+    id_apertura: int | None = None
+
+
+class SolicitudReevaluacionRiesgo(CamelModel):
+    """E5-06 · Pedido de reevaluación: el motivo queda auditado en la cola E0-08."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    motivo: str = Field(min_length=10, max_length=300)
+
+    @field_validator("motivo")
+    @classmethod
+    def motivo_con_texto(cls, valor: str) -> str:
+        valor = valor.strip()
+        if len(valor) < 10:
+            raise ValueError(
+                "Explica el motivo de la reevaluación (10 caracteres o más)."
+            )
+        return valor
 
 
 CodigoAgencia = Annotated[str, Field(pattern=r"^[0-9]{3}$")]
