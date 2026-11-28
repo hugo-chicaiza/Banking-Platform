@@ -764,7 +764,7 @@
   "paths": {
     "/api/v1/usuarios": {
       "get": {
-        "description": "Usuarios internos con búsqueda (username, nombres, apellidos, email), filtros y\npaginación. Orden: idUsuario, username, nombres, apellidos, email, roles,\nidAgencia, estado o fechaCreacion,\ncon ,asc o ,desc (por defecto fechaCreacion,desc).",
+        "description": "Usuarios internos con búsqueda (username, nombres, apellidos, email), filtros y\npaginación. Orden: idUsuario, username, nombres, apellidos, email, roles,\nidAgencia, estado o fechaCreacion,\ncon ,asc o ,desc (por defecto fechaCreacion,desc). El directorio conserva\nel campo email vacío y excluye el correo de la búsqueda y del orden. En la\nexportación administrativa, solo ADMIN puede buscar u ordenar por correo.",
         "operationId": "AUT05",
         "parameters": [
           {

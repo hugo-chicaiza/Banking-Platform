@@ -53,7 +53,8 @@ def test_bloqueo_de_administradores_solo_admite_resultados_validos(resultado, ob
     assert "@LockOwner = 'Transaction'" in consulta
 
 
-def test_listado_de_usuarios_parametriza_filtros_y_pagina():
+@pytest.mark.parametrize("incluir_correo", [True, False])
+def test_listado_de_usuarios_parametriza_filtros_y_pagina(incluir_correo):
     conn = MagicMock(spec=Connection)
     resultado = conn.execute.return_value
     resultado.scalar_one.return_value = 21
@@ -71,9 +72,16 @@ def test_listado_de_usuarios_parametriza_filtros_y_pagina():
         page_size=10,
         id_usuario=2,
         nombre="Ana_%",
+        incluir_correo=incluir_correo,
     ) == ([fila], 21)
     contar, listar = conn.execute.call_args_list
+    assert all(
+        ":incluir_correo = 1 AND Email LIKE :q" in str(consulta.args[0])
+        for consulta in (contar, listar)
+    )
+    assert "THEN Email ELSE '' END AS Email" in str(listar.args[0])
     filtros = {
+        "incluir_correo": int(incluir_correo),
         "q": r"%20\%\_\[%",
         "estado": "Activo",
         "agencia": 2,

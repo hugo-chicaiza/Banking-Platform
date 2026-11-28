@@ -117,6 +117,7 @@ def test_csv_neutraliza_enmascara_y_audita_antes_de_entregar(eventos):
     assert documento not in contenido
     assert respuesta.headers["content-type"] == "text/csv; charset=utf-8"
     assert respuesta.headers["cache-control"] == "no-store"
+    assert respuesta.headers["x-content-type-options"] == "nosniff"
     assert (
         respuesta.headers["content-disposition"]
         == 'attachment; filename="usuarios.csv"'

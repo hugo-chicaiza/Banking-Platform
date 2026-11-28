@@ -850,9 +850,9 @@ def _estado_invitacion(email: str) -> EstadoInvitacion | None:
 # --- AUT-05 ------------------------------------------------------------------------
 
 
-def orden_listado(sort: str | None) -> str:
+def orden_listado(sort: str | None, *, incluir_correo: bool = True) -> str:
     orden = sort or _ORDEN_POR_DEFECTO
-    if orden not in _ORDENES:
+    if orden not in _ORDENES or (not incluir_correo and orden.startswith("email,")):
         raise problema(400, "SORT_INVALIDO", "El ordenamiento solicitado no es válido.")
     return orden
 
@@ -870,6 +870,7 @@ def listar_usuarios(
     sort: str | None,
     id_usuario: int | None = None,
     nombre: str | None = None,
+    incluir_correo: bool = True,
 ) -> PageUsuario:
     filas, total = repository.listar_usuarios(
         conn,
@@ -878,11 +879,12 @@ def listar_usuarios(
         agencia_id=int(id_agencia) if id_agencia else None,
         rol=rol,
         vinculado=vinculado,
-        orden=orden_listado(sort),
+        orden=orden_listado(sort, incluir_correo=incluir_correo),
         page=page,
         page_size=page_size,
         id_usuario=id_usuario,
         nombre=nombre.strip() if nombre else None,
+        incluir_correo=incluir_correo,
     )
     return PageUsuario(
         items=[_resumen(f) for f in filas], page=page, page_size=page_size, total=total

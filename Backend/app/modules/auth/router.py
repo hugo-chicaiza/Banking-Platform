@@ -241,10 +241,14 @@ directorio_router = APIRouter(
 )
 
 
+def _es_directorio_usuarios(request: Request) -> bool:
+    return request.url.path.endswith("/directorio-usuarios")
+
+
 def autorizar_listado_usuarios(
     request: Request, usuario: UsuarioActual, formato: Literal["csv"] | None = None
 ) -> Usuario:
-    directorio = request.url.path.endswith("/directorio-usuarios")
+    directorio = _es_directorio_usuarios(request)
     if formato == "csv" or (
         directorio and exportacion.PERMISO_EXPORTAR in usuario.permisos
     ):
@@ -308,8 +312,13 @@ def listar_usuarios(
     """Usuarios internos con búsqueda (username, nombres, apellidos, email), filtros y
     paginación. Orden: idUsuario, username, nombres, apellidos, email, roles,
     idAgencia, estado o fechaCreacion,
-    con ,asc o ,desc (por defecto fechaCreacion,desc).
+    con ,asc o ,desc (por defecto fechaCreacion,desc). El directorio conserva
+    el campo email vacío y excluye el correo de la búsqueda y del orden. En la
+    exportación administrativa, solo ADMIN puede buscar u ordenar por correo.
     """
+    incluir_correo = not _es_directorio_usuarios(request) and (
+        formato is None or "ADMIN" in usuario.roles
+    )
     if formato == "csv":
         filas, _ = repository.listar_usuarios(
             conn,
@@ -318,11 +327,12 @@ def listar_usuarios(
             agencia_id=int(id_agencia) if id_agencia else None,
             rol=rol,
             vinculado=vinculado,
-            orden=service.orden_listado(sort),
+            orden=service.orden_listado(sort, incluir_correo=incluir_correo),
             page=page,
             page_size=page_size,
             id_usuario=filtro_id_usuario,
             nombre=nombre.strip() if nombre else None,
+            incluir_correo=incluir_correo,
         )
         return exportacion.responder_csv(
             usuario,
@@ -367,6 +377,7 @@ def listar_usuarios(
         sort=sort,
         id_usuario=filtro_id_usuario,
         nombre=nombre,
+        incluir_correo=incluir_correo,
     )
 
 
