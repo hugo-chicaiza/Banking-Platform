@@ -809,10 +809,6 @@
             ],
             "title": "Tipoagencia",
             "type": "string"
-          },
-          "vinculadaWorkos": {
-            "title": "Vinculadaworkos",
-            "type": "boolean"
           }
         },
         "required": [
@@ -821,8 +817,7 @@
           "tipoAgencia",
           "estado",
           "idCiudad",
-          "fechaCreacion",
-          "vinculadaWorkos"
+          "fechaCreacion"
         ],
         "title": "Agencia",
         "type": "object"

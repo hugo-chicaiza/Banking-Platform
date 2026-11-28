@@ -66,7 +66,6 @@ COLUMNAS_EDITABLES = {
     "id_ciudad": "IdCiudad",
     "telefono": "Telefono",
     "direccion": "Direccion",
-    "key_agencia": "KeyAgencia",
 }
 
 
@@ -77,8 +76,7 @@ def _fila(conn: Connection, sql: str, parametros: dict[str, Any]) -> Fila | None
 
 _PROYECCION_AGENCIA = """
     SELECT IdAgencia, Codigo, TipoAgencia, Estado, IdCiudad, Telefono, Direccion,
-           FechaCreacion,
-           CAST(CASE WHEN KeyAgencia IS NULL THEN 0 ELSE 1 END AS bit) AS VinculadaWorkos
+           FechaCreacion
     FROM Organizacion.Agencia
 """
 _SELECT_AGENCIA = _PROYECCION_AGENCIA + " {pista} WHERE IdAgencia = :id"
@@ -140,12 +138,11 @@ def conflictos_de_unicidad(
     *,
     id_agencia: str | None,
     codigo: str | None,
-    key_agencia: str | None,
     matriz: bool,
 ) -> set[str]:
     """Qué restricciones únicas violaría la fila (sin contar la propia agencia).
 
-    UPDLOCK + HOLDLOCK: otra creación con el mismo código, clave o una segunda Matriz
+    UPDLOCK + HOLDLOCK: otra creación con el mismo código o una segunda Matriz
     espera a este commit. Los índices únicos siguen siendo la garantía final.
     """
     fila = _fila(
@@ -156,16 +153,12 @@ def conflictos_de_unicidad(
                 SELECT 1 FROM Organizacion.Agencia WITH (UPDLOCK, HOLDLOCK)
                 WHERE Codigo = :codigo AND (:id IS NULL OR IdAgencia <> :id)) THEN 1 ELSE 0 END AS bit)
                 AS Codigo,
-            CAST(CASE WHEN :key IS NOT NULL AND EXISTS (
-                SELECT 1 FROM Organizacion.Agencia WITH (UPDLOCK, HOLDLOCK)
-                WHERE KeyAgencia = :key AND (:id IS NULL OR IdAgencia <> :id)) THEN 1 ELSE 0 END AS bit)
-                AS KeyAgencia,
             CAST(CASE WHEN :matriz = 1 AND EXISTS (
                 SELECT 1 FROM Organizacion.Agencia WITH (UPDLOCK, HOLDLOCK)
                 WHERE TipoAgencia = 'Matriz' AND (:id IS NULL OR IdAgencia <> :id)) THEN 1 ELSE 0 END
                 AS bit) AS Matriz
         """,
-        {"id": id_agencia, "codigo": codigo, "key": key_agencia, "matriz": int(matriz)},
+        {"id": id_agencia, "codigo": codigo, "matriz": int(matriz)},
     )
     return {nombre for nombre, valor in (fila or {}).items() if valor}
 
@@ -194,8 +187,7 @@ def insertar_agencia(conn: Connection, datos: dict[str, Any]) -> str:
                 Estado,
                 IdCiudad,
                 Telefono,
-                Direccion,
-                KeyAgencia
+                Direccion
             )
             VALUES (
                 :id_agencia,
@@ -204,8 +196,7 @@ def insertar_agencia(conn: Connection, datos: dict[str, Any]) -> str:
                 'I',
                 :id_ciudad,
                 :telefono,
-                :direccion,
-                :key_agencia
+                :direccion
             )
             """
         ),
@@ -224,9 +215,7 @@ _UPDATE_AGENCIA = text(
         Estado = CASE WHEN :con_estado = 1 THEN :estado ELSE Estado END,
         IdCiudad = CASE WHEN :con_id_ciudad = 1 THEN :id_ciudad ELSE IdCiudad END,
         Telefono = CASE WHEN :con_telefono = 1 THEN :telefono ELSE Telefono END,
-        Direccion = CASE WHEN :con_direccion = 1 THEN :direccion ELSE Direccion END,
-        KeyAgencia = CASE WHEN :con_key_agencia = 1 THEN :key_agencia
-                          ELSE KeyAgencia END
+        Direccion = CASE WHEN :con_direccion = 1 THEN :direccion ELSE Direccion END
     WHERE IdAgencia = :id_agencia_actual
     """
 )
