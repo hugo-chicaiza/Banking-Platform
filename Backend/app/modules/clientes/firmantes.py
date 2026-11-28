@@ -18,7 +18,10 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
-from app.modules.clientes.relaciones import edad_en, edad_mayoria
+from app.modules.clientes.relaciones import (
+    validar_persona_relacionada,
+    validar_titular_relacion,
+)
 from app.modules.clientes.visibilidad import ficha_completa
 from app.modules.parametros.service import hoy
 
@@ -68,19 +71,6 @@ class Firmante(CamelModel):
     finalizado_en: datetime | None
 
 
-def _titular(conn: Connection, cliente: int, *, escritura: bool) -> None:
-    sql = (
-        "SELECT Estado FROM Clientes.Cliente WITH (UPDLOCK,HOLDLOCK) WHERE IdCliente=:id"
-        if escritura
-        else "SELECT Estado FROM Clientes.Cliente WHERE IdCliente=:id"
-    )
-    estado = conn.execute(text(sql), {"id": cliente}).scalar_one_or_none()
-    if estado is None:
-        raise problema(404, "CLIENTE_NO_ENCONTRADO", "No se encontró el cliente.")
-    if escritura and estado == "Eliminado":
-        raise problema(409, "CLIENTE_ELIMINADO", "Este cliente está eliminado.")
-
-
 def _auditar(accion: str, relacion: int, actor: int, request: Request) -> None:
     audit.registrar(
         audit.EventoAuditoria(
@@ -100,7 +90,7 @@ def _auditar(accion: str, relacion: int, actor: int, request: Request) -> None:
     dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "ADMIN"))],
 )
 def listar(idCliente: int, conn: Db) -> list[Firmante]:
-    _titular(conn, idCliente, escritura=False)
+    validar_titular_relacion(conn, idCliente, escritura=False)
     filas = conn.execute(
         text("""
         SELECT r.IdRelacion AS id_relacion, r.IdClienteRelacionado AS id_cliente_relacionado,
@@ -131,22 +121,10 @@ def agregar(
             422, "RELACION_INVALIDA", "Revisa la persona y la fecha de inicio."
         )
     with conn.begin():
-        _titular(conn, idCliente, escritura=True)
-        nacimiento = conn.execute(
-            text("""
-            SELECT FechaNacimiento FROM Clientes.Cliente WITH (HOLDLOCK)
-            WHERE IdCliente=:persona AND TipoCliente='Natural' AND Estado='Activo'
-        """),
-            {"persona": datos.id_cliente_relacionado},
-        ).scalar_one_or_none()
-        if nacimiento is None or edad_en(nacimiento, datos.fecha_inicio) < edad_mayoria(
-            conn, datos.fecha_inicio
-        ):
-            raise problema(
-                422,
-                "RELACIONADO_INVALIDO",
-                "Elige otra persona natural, adulta y activa.",
-            )
+        validar_titular_relacion(conn, idCliente, escritura=True)
+        validar_persona_relacionada(
+            conn, datos.id_cliente_relacionado, datos.fecha_inicio
+        )
         valores = {
             "id": idCliente,
             "persona": datos.id_cliente_relacionado,
@@ -194,7 +172,7 @@ def finalizar(
     request: Request,
 ) -> None:
     with conn.begin():
-        _titular(conn, idCliente, escritura=True)
+        validar_titular_relacion(conn, idCliente, escritura=True)
         fila = conn.execute(
             text("""
             SELECT FechaInicio, FechaFin, AlcanceFirma FROM Clientes.ClienteRelacion
