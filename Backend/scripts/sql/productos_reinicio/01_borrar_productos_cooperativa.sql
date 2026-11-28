@@ -27,14 +27,41 @@ BEGIN TRANSACTION;
 
 DECLARE @resumen TABLE (Orden int IDENTITY, Tabla sysname, Filas int);
 
+/* Lo que se borra: los productos y todo lo que cuelga de ellos. Cada DELETE y UPDATE de abajo
+   se filtra por uno de estos conjuntos. */
+CREATE TABLE #P (IdProducto int PRIMARY KEY);
+INSERT #P SELECT IdProducto FROM ProductosFinancieros.Producto;
+CREATE TABLE #SP (IdSubProducto int PRIMARY KEY);
+INSERT #SP SELECT IdSubProducto FROM ProductosFinancieros.SubProducto WHERE IdProducto IN (SELECT IdProducto FROM #P);
+CREATE TABLE #TC (IdTipoCredito int PRIMARY KEY);
+INSERT #TC SELECT DISTINCT IdTipoCredito FROM ProductosFinancieros.Producto
+WHERE IdTipoCredito IS NOT NULL AND IdProducto IN (SELECT IdProducto FROM #P);
+CREATE TABLE #TA (IdTasaInteres int PRIMARY KEY);
+INSERT #TA SELECT DISTINCT IdTasaInteres FROM ProductosFinancieros.ProductoTasaInteres
+WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT #TA SELECT IdTasaInteres FROM Credito.TasaInteres
+WHERE IdTipoCredito IN (SELECT IdTipoCredito FROM #TC) AND IdTasaInteres NOT IN (SELECT IdTasaInteres FROM #TA);
+CREATE TABLE #C (IdCuenta bigint PRIMARY KEY);
+INSERT #C SELECT IdCuenta FROM Cuentas.Cuenta WHERE IdProducto IN (SELECT IdProducto FROM #P);
+CREATE TABLE #TJ (IdTarjeta bigint PRIMARY KEY);
+INSERT #TJ SELECT IdTarjeta FROM Tarjeta.Tarjeta WHERE IdProducto IN (SELECT IdProducto FROM #P);
+CREATE TABLE #S (IdSolicitud bigint PRIMARY KEY);
+INSERT #S SELECT IdSolicitud FROM Credito.CreditoSolicitud WHERE IdProducto IN (SELECT IdProducto FROM #P);
+CREATE TABLE #CU (IdCuota bigint PRIMARY KEY);
+INSERT #CU SELECT IdCuota FROM Credito.CreditoCuota WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+CREATE TABLE #PL (IdPlanCuota bigint PRIMARY KEY);
+INSERT #PL SELECT IdPlanCuota FROM Credito.CreditoPlanAmortizacion WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+
 /* Transacciones y asientos a borrar */
 CREATE TABLE #T (IdTransaccion bigint PRIMARY KEY);
 INSERT #T SELECT IdTransaccion FROM Transacciones.Transaccion
-WHERE IdCuenta IS NOT NULL OR IdCuentaDestino IS NOT NULL OR IdTarjeta IS NOT NULL;
+WHERE IdCuenta IN (SELECT IdCuenta FROM #C) OR IdCuentaDestino IN (SELECT IdCuenta FROM #C)
+   OR IdTarjeta IN (SELECT IdTarjeta FROM #TJ);
 INSERT #T SELECT DISTINCT x.IdTransaccion FROM (
-    SELECT IdTransaccion FROM Credito.CreditoCuotaPago
-    UNION SELECT IdTransaccion FROM Credito.CreditoCuotaAbono
-    UNION SELECT IdTransaccionDesembolso FROM Credito.CreditoDesembolso WHERE IdTransaccionDesembolso IS NOT NULL) x
+    SELECT IdTransaccion FROM Credito.CreditoCuotaPago WHERE IdCuota IN (SELECT IdCuota FROM #CU)
+    UNION SELECT IdTransaccion FROM Credito.CreditoCuotaAbono WHERE IdCuota IN (SELECT IdCuota FROM #CU)
+    UNION SELECT IdTransaccionDesembolso FROM Credito.CreditoDesembolso
+          WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S) AND IdTransaccionDesembolso IS NOT NULL) x
 WHERE NOT EXISTS (SELECT 1 FROM #T t WHERE t.IdTransaccion = x.IdTransaccion);
 
 CREATE TABLE #A (IdAsientoContable bigint PRIMARY KEY);
@@ -78,25 +105,38 @@ UPDATE Boveda.SolicitudMovimientoBoveda SET IdAsientoDespacho = NULL WHERE IdAsi
 UPDATE Boveda.SolicitudMovimientoBoveda SET IdAsientoConfirmacion = NULL WHERE IdAsientoConfirmacion IN (SELECT IdAsientoContable FROM #A);
 UPDATE Boveda.SolicitudMovimientoBoveda SET IdAsientoNovedad = NULL WHERE IdAsientoNovedad IN (SELECT IdAsientoContable FROM #A);
 UPDATE E201.ReciboReal SET IdAsientoContable = NULL WHERE IdAsientoContable IN (SELECT IdAsientoContable FROM #A);
-UPDATE Cuentas.Retencion SET IdAsiento = NULL, IdAsientoLiberacion = NULL;
+UPDATE Cuentas.Retencion SET IdAsiento = NULL, IdAsientoLiberacion = NULL WHERE IdCuenta IN (SELECT IdCuenta FROM #C);
 UPDATE Contabilidad.AsientoContable SET IdAsientoReversion = NULL WHERE IdAsientoReversion IN (SELECT IdAsientoContable FROM #A);
 DELETE FROM Contabilidad.AsientoContable WHERE IdAsientoContable IN (SELECT IdAsientoContable FROM #A);
 INSERT @resumen SELECT 'Contabilidad.AsientoContable', @@ROWCOUNT;
 
 /* 2. Créditos */
-DELETE FROM Credito.CreditoCuotaPago;                  INSERT @resumen SELECT 'Credito.CreditoCuotaPago', @@ROWCOUNT;
-DELETE FROM Credito.CreditoCuotaAbono;                 INSERT @resumen SELECT 'Credito.CreditoCuotaAbono', @@ROWCOUNT;
-DELETE FROM Credito.CreditoCuotaMora;                  INSERT @resumen SELECT 'Credito.CreditoCuotaMora', @@ROWCOUNT;
-DELETE FROM Credito.CreditoRefinanciacion;             INSERT @resumen SELECT 'Credito.CreditoRefinanciacion', @@ROWCOUNT;
-DELETE FROM Credito.CreditoPlanDetalleRubro;           INSERT @resumen SELECT 'Credito.CreditoPlanDetalleRubro', @@ROWCOUNT;
-DELETE FROM Credito.CreditoCuota;                      INSERT @resumen SELECT 'Credito.CreditoCuota', @@ROWCOUNT;
-DELETE FROM Credito.CreditoDesembolso;                 INSERT @resumen SELECT 'Credito.CreditoDesembolso', @@ROWCOUNT;
-DELETE FROM Credito.CreditoPlanAmortizacion;           INSERT @resumen SELECT 'Credito.CreditoPlanAmortizacion', @@ROWCOUNT;
-DELETE FROM Credito.CreditoResumen;                    INSERT @resumen SELECT 'Credito.CreditoResumen', @@ROWCOUNT;
-DELETE FROM Credito.CreditoDocumento WHERE IdCredito IS NOT NULL; INSERT @resumen SELECT 'Credito.CreditoDocumento', @@ROWCOUNT;
-DELETE FROM Credito.CreditoGarante;                    INSERT @resumen SELECT 'Credito.CreditoGarante', @@ROWCOUNT;
-DELETE FROM Credito.CreditoSolicitudHistorialEstado;   INSERT @resumen SELECT 'Credito.CreditoSolicitudHistorialEstado', @@ROWCOUNT;
-DELETE FROM Credito.CreditoSolicitud;                  INSERT @resumen SELECT 'Credito.CreditoSolicitud', @@ROWCOUNT;
+DELETE FROM Credito.CreditoCuotaPago WHERE IdCuota IN (SELECT IdCuota FROM #CU);
+INSERT @resumen SELECT 'Credito.CreditoCuotaPago', @@ROWCOUNT;
+DELETE FROM Credito.CreditoCuotaAbono WHERE IdCuota IN (SELECT IdCuota FROM #CU);
+INSERT @resumen SELECT 'Credito.CreditoCuotaAbono', @@ROWCOUNT;
+DELETE FROM Credito.CreditoCuotaMora WHERE IdCuota IN (SELECT IdCuota FROM #CU);
+INSERT @resumen SELECT 'Credito.CreditoCuotaMora', @@ROWCOUNT;
+DELETE FROM Credito.CreditoRefinanciacion WHERE IdPlanAmortizacionOriginal IN (SELECT IdPlanCuota FROM #PL) OR IdPlanAmortizacionNuevo IN (SELECT IdPlanCuota FROM #PL);
+INSERT @resumen SELECT 'Credito.CreditoRefinanciacion', @@ROWCOUNT;
+DELETE FROM Credito.CreditoPlanDetalleRubro WHERE IdPlanCuota IN (SELECT IdPlanCuota FROM #PL);
+INSERT @resumen SELECT 'Credito.CreditoPlanDetalleRubro', @@ROWCOUNT;
+DELETE FROM Credito.CreditoCuota WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoCuota', @@ROWCOUNT;
+DELETE FROM Credito.CreditoDesembolso WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoDesembolso', @@ROWCOUNT;
+DELETE FROM Credito.CreditoPlanAmortizacion WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoPlanAmortizacion', @@ROWCOUNT;
+DELETE FROM Credito.CreditoResumen WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoResumen', @@ROWCOUNT;
+DELETE FROM Credito.CreditoDocumento WHERE IdCredito IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoDocumento', @@ROWCOUNT;
+DELETE FROM Credito.CreditoGarante WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoGarante', @@ROWCOUNT;
+DELETE FROM Credito.CreditoSolicitudHistorialEstado WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoSolicitudHistorialEstado', @@ROWCOUNT;
+DELETE FROM Credito.CreditoSolicitud WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+INSERT @resumen SELECT 'Credito.CreditoSolicitud', @@ROWCOUNT;
 
 /* 3. Lo que cuelga de las transacciones */
 -- Retiros de cajero de esas cuentas (el saldo de las gavetas queda sin esos retiros)
@@ -108,51 +148,79 @@ DELETE FROM Caja.MovimientosCaja WHERE IdTransaccion IN (SELECT IdTransaccion FR
 INSERT @resumen SELECT 'Caja.MovimientosCaja', @@ROWCOUNT;
 DELETE FROM Transacciones.TransaccionComision WHERE IdTransaccion IN (SELECT IdTransaccion FROM #T);
 INSERT @resumen SELECT 'Transacciones.TransaccionComision', @@ROWCOUNT;
-DELETE FROM Cuentas.MovimientoTransaccion;             INSERT @resumen SELECT 'Cuentas.MovimientoTransaccion', @@ROWCOUNT;
+DELETE FROM Cuentas.MovimientoTransaccion WHERE IdCuenta IN (SELECT IdCuenta FROM #C) OR IdTransaccion IN (SELECT IdTransaccion FROM #T);
+INSERT @resumen SELECT 'Cuentas.MovimientoTransaccion', @@ROWCOUNT;
 
 /* 4. Tarjetas */
-DELETE FROM Tarjeta.CambioPINATMAplicado;              INSERT @resumen SELECT 'Tarjeta.CambioPINATMAplicado', @@ROWCOUNT;
-DELETE FROM Tarjeta.SolicitudAprobacionPendiente;      INSERT @resumen SELECT 'Tarjeta.SolicitudAprobacionPendiente', @@ROWCOUNT;
-DELETE FROM Tarjeta.EnviosTarjeta WHERE IdTarjeta IS NOT NULL; INSERT @resumen SELECT 'Tarjeta.EnviosTarjeta', @@ROWCOUNT;
-DELETE FROM Tarjeta.TarjetaHis;                        INSERT @resumen SELECT 'Tarjeta.TarjetaHis', @@ROWCOUNT;
+DELETE FROM Tarjeta.CambioPINATMAplicado WHERE IdTarjeta IN (SELECT IdTarjeta FROM #TJ);
+INSERT @resumen SELECT 'Tarjeta.CambioPINATMAplicado', @@ROWCOUNT;
+DELETE FROM Tarjeta.SolicitudAprobacionPendiente WHERE IdTarjeta IN (SELECT IdTarjeta FROM #TJ);
+INSERT @resumen SELECT 'Tarjeta.SolicitudAprobacionPendiente', @@ROWCOUNT;
+DELETE FROM Tarjeta.EnviosTarjeta WHERE IdTarjeta IN (SELECT IdTarjeta FROM #TJ);
+INSERT @resumen SELECT 'Tarjeta.EnviosTarjeta', @@ROWCOUNT;
+DELETE FROM Tarjeta.TarjetaHis WHERE IdTarjeta IN (SELECT IdTarjeta FROM #TJ);
+INSERT @resumen SELECT 'Tarjeta.TarjetaHis', @@ROWCOUNT;
 DELETE FROM Transacciones.Transaccion WHERE IdTransaccion IN (SELECT IdTransaccion FROM #T);
 INSERT @resumen SELECT 'Transacciones.Transaccion', @@ROWCOUNT;
-DELETE FROM Tarjeta.Tarjeta;                           INSERT @resumen SELECT 'Tarjeta.Tarjeta', @@ROWCOUNT;
+DELETE FROM Tarjeta.Tarjeta WHERE IdTarjeta IN (SELECT IdTarjeta FROM #TJ);
+INSERT @resumen SELECT 'Tarjeta.Tarjeta', @@ROWCOUNT;
 
 /* 5. Cuentas */
 DELETE h FROM Canal.CuposModHis h
-JOIN Canal.CanalCupoClienteCustom c ON c.IdCanalCupo = h.IdCanalCupoCliente;
+JOIN Canal.CanalCupoClienteCustom c ON c.IdCanalCupo = h.IdCanalCupoCliente
+WHERE c.IdCuenta IN (SELECT IdCuenta FROM #C);
 INSERT @resumen SELECT 'Canal.CuposModHis', @@ROWCOUNT;
-DELETE FROM Canal.CanalCupoClienteCustom;              INSERT @resumen SELECT 'Canal.CanalCupoClienteCustom', @@ROWCOUNT;
-DELETE FROM Cuentas.CuentaAutorizado;                  INSERT @resumen SELECT 'Cuentas.CuentaAutorizado', @@ROWCOUNT;
-DELETE FROM Cuentas.CuentaEvento;                      INSERT @resumen SELECT 'Cuentas.CuentaEvento', @@ROWCOUNT;
-DELETE FROM Cuentas.Retencion;                         INSERT @resumen SELECT 'Cuentas.Retencion', @@ROWCOUNT;
-DELETE FROM Cuentas.Cuenta;                            INSERT @resumen SELECT 'Cuentas.Cuenta', @@ROWCOUNT;
+DELETE FROM Canal.CanalCupoClienteCustom WHERE IdCuenta IN (SELECT IdCuenta FROM #C);
+INSERT @resumen SELECT 'Canal.CanalCupoClienteCustom', @@ROWCOUNT;
+DELETE FROM Cuentas.CuentaAutorizado WHERE IdCuenta IN (SELECT IdCuenta FROM #C);
+INSERT @resumen SELECT 'Cuentas.CuentaAutorizado', @@ROWCOUNT;
+DELETE FROM Cuentas.CuentaEvento WHERE IdCuenta IN (SELECT IdCuenta FROM #C);
+INSERT @resumen SELECT 'Cuentas.CuentaEvento', @@ROWCOUNT;
+DELETE FROM Cuentas.Retencion WHERE IdCuenta IN (SELECT IdCuenta FROM #C);
+INSERT @resumen SELECT 'Cuentas.Retencion', @@ROWCOUNT;
+DELETE FROM Cuentas.Cuenta WHERE IdCuenta IN (SELECT IdCuenta FROM #C);
+INSERT @resumen SELECT 'Cuentas.Cuenta', @@ROWCOUNT;
 
 /* 6. Configuración de productos */
 -- Las asignaciones por tipo (sin producto ni modelo) no dependen de los productos: se conservan
-DELETE FROM Contabilidad.CuentaProducto WHERE IdProducto IS NOT NULL OR IdSubProducto IS NOT NULL;
-INSERT @resumen SELECT 'Contabilidad.CuentaProducto (de productos y modelos)', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.ProductoCanalCupo;    INSERT @resumen SELECT 'ProductosFinancieros.ProductoCanalCupo', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.ProductoComision;     INSERT @resumen SELECT 'ProductosFinancieros.ProductoComision', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.ProductoRestriccion;  INSERT @resumen SELECT 'ProductosFinancieros.ProductoRestriccion', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.ProductoSeguro;       INSERT @resumen SELECT 'ProductosFinancieros.ProductoSeguro', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.ProductoSistemaAmortizacion; INSERT @resumen SELECT 'ProductosFinancieros.ProductoSistemaAmortizacion', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.ProductoTasaInteres;  INSERT @resumen SELECT 'ProductosFinancieros.ProductoTasaInteres', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.SecuenciaCuenta;      INSERT @resumen SELECT 'ProductosFinancieros.SecuenciaCuenta', @@ROWCOUNT;
-UPDATE ProductosFinancieros.ReglaNumeracion SET IdReglaSecuencia = NULL;
-DELETE FROM ProductosFinancieros.ReglaNumeracion;      INSERT @resumen SELECT 'ProductosFinancieros.ReglaNumeracion', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.SubProductoCondicion; INSERT @resumen SELECT 'ProductosFinancieros.SubProductoCondicion', @@ROWCOUNT;
-DELETE FROM Transacciones.ExoneracionComision;         INSERT @resumen SELECT 'Transacciones.ExoneracionComision', @@ROWCOUNT;
-UPDATE ProductosFinancieros.SubProducto SET IdSubProductoRequerido = NULL;
-DELETE FROM ProductosFinancieros.SubProducto;          INSERT @resumen SELECT 'ProductosFinancieros.SubProducto', @@ROWCOUNT;
-DELETE FROM ProductosFinancieros.Producto;             INSERT @resumen SELECT 'ProductosFinancieros.Producto', @@ROWCOUNT;
+DELETE FROM Contabilidad.CuentaProducto WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'Contabilidad.CuentaProducto', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.ProductoCanalCupo WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.ProductoCanalCupo', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.ProductoComision WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.ProductoComision', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.ProductoRestriccion WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.ProductoRestriccion', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.ProductoSeguro WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.ProductoSeguro', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.ProductoSistemaAmortizacion WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.ProductoSistemaAmortizacion', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.ProductoTasaInteres WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.ProductoTasaInteres', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.SecuenciaCuenta WHERE IdReglaNumeracion IN (SELECT IdReglaNumeracion FROM ProductosFinancieros.ReglaNumeracion WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP));
+INSERT @resumen SELECT 'ProductosFinancieros.SecuenciaCuenta', @@ROWCOUNT;
+UPDATE ProductosFinancieros.ReglaNumeracion SET IdReglaSecuencia = NULL WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+DELETE FROM ProductosFinancieros.ReglaNumeracion WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.ReglaNumeracion', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.SubProductoCondicion WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.SubProductoCondicion', @@ROWCOUNT;
+DELETE FROM Transacciones.ExoneracionComision WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'Transacciones.ExoneracionComision', @@ROWCOUNT;
+UPDATE ProductosFinancieros.SubProducto SET IdSubProductoRequerido = NULL WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+DELETE FROM ProductosFinancieros.SubProducto WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+INSERT @resumen SELECT 'ProductosFinancieros.SubProducto', @@ROWCOUNT;
+DELETE FROM ProductosFinancieros.Producto WHERE IdProducto IN (SELECT IdProducto FROM #P);
+INSERT @resumen SELECT 'ProductosFinancieros.Producto', @@ROWCOUNT;
 
 /* 7. Tipos de crédito y tasas (se crean de nuevo con cada subproducto de crédito) */
-DELETE FROM Credito.TasaInteres;                       INSERT @resumen SELECT 'Credito.TasaInteres', @@ROWCOUNT;
-DELETE FROM Credito.TipoCreditoImpuesto;               INSERT @resumen SELECT 'Credito.TipoCreditoImpuesto', @@ROWCOUNT;
-DELETE FROM Credito.TipoCreditoSeguro;                 INSERT @resumen SELECT 'Credito.TipoCreditoSeguro', @@ROWCOUNT;
-DELETE FROM Credito.TipoCredito;                       INSERT @resumen SELECT 'Credito.TipoCredito', @@ROWCOUNT;
+DELETE FROM Credito.TasaInteres WHERE IdTasaInteres IN (SELECT IdTasaInteres FROM #TA);
+INSERT @resumen SELECT 'Credito.TasaInteres', @@ROWCOUNT;
+DELETE FROM Credito.TipoCreditoImpuesto WHERE IdTipoCredito IN (SELECT IdTipoCredito FROM #TC);
+INSERT @resumen SELECT 'Credito.TipoCreditoImpuesto', @@ROWCOUNT;
+DELETE FROM Credito.TipoCreditoSeguro WHERE IdTipoCredito IN (SELECT IdTipoCredito FROM #TC);
+INSERT @resumen SELECT 'Credito.TipoCreditoSeguro', @@ROWCOUNT;
+DELETE FROM Credito.TipoCredito WHERE IdTipoCredito IN (SELECT IdTipoCredito FROM #TC);
+INSERT @resumen SELECT 'Credito.TipoCredito', @@ROWCOUNT;
 
 ENABLE TRIGGER Contabilidad.trg_AsientoContable_PeriodoAC01 ON Contabilidad.AsientoContable;
 ENABLE TRIGGER Contabilidad.trg_AsientoContable_Reglas ON Contabilidad.AsientoContable;
@@ -171,6 +239,8 @@ IF EXISTS (SELECT 1 FROM ProductosFinancieros.Producto)
     THROW 57532, 'Quedaron productos sin borrar.', 1;
 
 SELECT Tabla, Filas FROM @resumen ORDER BY Orden;
+-- Copiar este valor en @idsTarjetas de 02_borrar_tarjetas_seguridad.sql
+SELECT '[' + ISNULL(STRING_AGG(CAST(IdTarjeta AS varchar(20)), ','), '') + ']' AS IdsTarjetas FROM #TJ;
 
 IF @confirmar = 1
 BEGIN
@@ -185,3 +255,12 @@ END;
 
 DROP TABLE IF EXISTS #T;
 DROP TABLE IF EXISTS #A;
+DROP TABLE IF EXISTS #P;
+DROP TABLE IF EXISTS #SP;
+DROP TABLE IF EXISTS #TC;
+DROP TABLE IF EXISTS #TA;
+DROP TABLE IF EXISTS #C;
+DROP TABLE IF EXISTS #TJ;
+DROP TABLE IF EXISTS #S;
+DROP TABLE IF EXISTS #CU;
+DROP TABLE IF EXISTS #PL;

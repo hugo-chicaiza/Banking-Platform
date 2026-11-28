@@ -249,41 +249,59 @@ CREATE OR ALTER TRIGGER Contabilidad.trg_CuentaProducto_Reglas ON Contabilidad.C
 AFTER INSERT, UPDATE AS
 BEGIN
  SET NOCOUNT ON;
- /* Alcance de cada fila: producto efectivo (el del subproducto) y su tipo. */
- DECLARE @a TABLE (IdCuentaProducto int PRIMARY KEY, IdClase int, IdProducto int, IdSubProducto int, IdCuentaContable int,
-                   VigenciaDesde date, VigenciaHasta date, ProductoEfectivo int);
- INSERT @a SELECT i.IdCuentaProducto,i.IdClase,i.IdProducto,i.IdSubProducto,i.IdCuentaContable,i.VigenciaDesde,i.VigenciaHasta,
-        COALESCE(i.IdProducto,s.IdProducto)
- FROM inserted i LEFT JOIN ProductosFinancieros.SubProducto s ON s.IdSubProducto=i.IdSubProducto WHERE i.Estado='A';
- IF EXISTS(SELECT 1 FROM @a a JOIN Contabilidad.ClaseCuentaProducto k ON k.IdClase=a.IdClase
-           JOIN Contabilidad.CuentasContables c ON c.IdCuentaContable=a.IdCuentaContable
-           WHERE c.Estado=0 OR c.EsImputable=0 OR LEFT(c.CodigoCuenta,LEN(k.CuentaBase))<>k.CuentaBase
-              OR EXISTS(SELECT 1 FROM Contabilidad.CuentasContables h WHERE h.IdCuentaSuperior=c.IdCuentaContable))
-  THROW 56401,N'CUENTA_NO_CORRESPONDE: la cuenta debe ser activa, imputable, del último nivel y de la rama del rol.',1;
- IF EXISTS(SELECT 1 FROM @a a JOIN Contabilidad.ClaseCuentaProducto k ON k.IdClase=a.IdClase
-           WHERE k.Nivel='PRODUCTO' AND a.ProductoEfectivo IS NULL)
-  THROW 56402,N'ROL_POR_PRODUCTO: este rol se asigna a cada producto.',1;
- /* La tarjeta de crédito usa las clases de crédito de consumo; el crédito, las de su segmento */
- IF EXISTS(SELECT 1 FROM @a a JOIN Contabilidad.ClaseCuentaProducto k ON k.IdClase=a.IdClase
-           JOIN ProductosFinancieros.Producto p ON p.IdProducto=a.ProductoEfectivo
-           JOIN ProductosFinancieros.TipoProducto tp ON tp.IdTipoProducto=p.IdTipoProducto
-           JOIN ProductosFinancieros.TipoProducto tk ON tk.IdTipoProducto=k.IdTipoProducto
-           LEFT JOIN Credito.TipoCredito tc ON tc.IdTipoCredito=p.IdTipoCredito
-           WHERE NOT (p.IdTipoProducto=k.IdTipoProducto
-                      OR (tk.Codigo='CREDITO' AND tp.Codigo='TARJETA' AND k.SegmentoCredito='CONSUMO'
-                          AND (p.TipoTarjeta='Credito' OR (p.TipoTarjeta IS NULL AND a.IdSubProducto IS NOT NULL))))
-              OR (k.SegmentoCredito IS NOT NULL AND tp.Codigo='CREDITO' AND ISNULL(tc.Segmento,'')<>k.SegmentoCredito))
-  THROW 56403,N'ROL_NO_APLICA: el rol no corresponde al tipo del producto.',1;
- IF EXISTS(SELECT 1 FROM @a a JOIN Contabilidad.CuentaProducto v ON v.IdClase=a.IdClase AND v.IdCuentaProducto<>a.IdCuentaProducto
-           AND v.Estado='A' AND ISNULL(v.IdProducto,0)=ISNULL(a.IdProducto,0) AND ISNULL(v.IdSubProducto,0)=ISNULL(a.IdSubProducto,0)
-           AND v.VigenciaDesde<=ISNULL(a.VigenciaHasta,'99991231') AND a.VigenciaDesde<=ISNULL(v.VigenciaHasta,'99991231'))
-  THROW 56404,N'VIGENCIA_SOLAPADA: ya hay una asignación vigente para ese rol y alcance.',1;
- IF EXISTS(SELECT 1 FROM @a a JOIN Contabilidad.ClaseCuentaProducto k ON k.IdClase=a.IdClase AND k.CodigoRol='CAPITAL'
-           JOIN Contabilidad.CuentaProducto v ON v.IdCuentaContable=a.IdCuentaContable AND v.IdCuentaProducto<>a.IdCuentaProducto AND v.Estado='A'
-           JOIN Contabilidad.ClaseCuentaProducto kv ON kv.IdClase=v.IdClase AND kv.CodigoRol='CAPITAL'
-           LEFT JOIN ProductosFinancieros.SubProducto sv ON sv.IdSubProducto=v.IdSubProducto
-           WHERE ISNULL(COALESCE(v.IdProducto,sv.IdProducto),0)<>ISNULL(a.ProductoEfectivo,0))
-  THROW 56405,N'CUENTA_YA_ASIGNADA: el capital de un producto no se comparte con otro.',1;
+ /* Cada asignación activa con su clase y su producto efectivo (el del modelo, si viene por
+    modelo): una sola lectura para todas las reglas. */
+ SELECT n.IdCuentaProducto AS Fila, n.IdClase AS Clase, n.IdProducto AS Producto,
+        n.IdSubProducto AS Modelo, n.IdCuentaContable AS Cuenta,
+        n.VigenciaDesde AS Desde, ISNULL(n.VigenciaHasta, '99991231') AS Hasta,
+        COALESCE(n.IdProducto, m.IdProducto) AS Efectivo,
+        c.Nivel, c.CodigoRol AS Rol, c.CuentaBase AS Base, c.SegmentoCredito AS Segmento,
+        c.IdTipoProducto AS TipoClase
+ INTO #nuevas
+ FROM inserted AS n
+ JOIN Contabilidad.ClaseCuentaProducto AS c ON c.IdClase = n.IdClase
+ LEFT JOIN ProductosFinancieros.SubProducto AS m ON m.IdSubProducto = n.IdSubProducto
+ WHERE n.Estado = 'A';
+
+ -- La cuenta: activa, imputable, de último nivel y dentro de la rama del rol
+ IF EXISTS (SELECT 1 FROM #nuevas AS x
+            JOIN Contabilidad.CuentasContables AS cc ON cc.IdCuentaContable = x.Cuenta
+            WHERE cc.Estado = 0 OR cc.EsImputable = 0 OR cc.CodigoCuenta NOT LIKE x.Base + '%'
+               OR EXISTS (SELECT 1 FROM Contabilidad.CuentasContables AS hija WHERE hija.IdCuentaSuperior = cc.IdCuentaContable))
+  THROW 56401, N'CUENTA_NO_CORRESPONDE: la cuenta debe ser activa, imputable, del último nivel y de la rama del rol.', 1;
+
+ IF EXISTS (SELECT 1 FROM #nuevas WHERE Nivel = 'PRODUCTO' AND Efectivo IS NULL)
+  THROW 56402, N'ROL_POR_PRODUCTO: este rol se asigna a cada producto.', 1;
+
+ /* Tipo del producto = tipo de la clase. La tarjeta de crédito usa además las clases de
+    crédito de consumo; el crédito, solo las de su segmento. */
+ IF EXISTS (SELECT 1 FROM #nuevas AS x
+            JOIN ProductosFinancieros.Producto AS pr ON pr.IdProducto = x.Efectivo
+            JOIN ProductosFinancieros.TipoProducto AS tpr ON tpr.IdTipoProducto = pr.IdTipoProducto
+            JOIN ProductosFinancieros.TipoProducto AS tcl ON tcl.IdTipoProducto = x.TipoClase
+            LEFT JOIN Credito.TipoCredito AS tcr ON tcr.IdTipoCredito = pr.IdTipoCredito
+            WHERE (pr.IdTipoProducto <> x.TipoClase
+                   AND NOT (tcl.Codigo = 'CREDITO' AND tpr.Codigo = 'TARJETA' AND x.Segmento = 'CONSUMO'
+                            AND (pr.TipoTarjeta = 'Credito' OR (pr.TipoTarjeta IS NULL AND x.Modelo IS NOT NULL))))
+               OR (tpr.Codigo = 'CREDITO' AND x.Segmento IS NOT NULL AND ISNULL(tcr.Segmento, '') <> x.Segmento))
+  THROW 56403, N'ROL_NO_APLICA: el rol no corresponde al tipo del producto.', 1;
+
+ -- Una sola asignación vigente por rol y alcance
+ IF EXISTS (SELECT 1 FROM #nuevas AS x
+            JOIN Contabilidad.CuentaProducto AS otra
+              ON otra.IdClase = x.Clase AND otra.IdCuentaProducto <> x.Fila AND otra.Estado = 'A'
+             AND ISNULL(otra.IdProducto, 0) = ISNULL(x.Producto, 0) AND ISNULL(otra.IdSubProducto, 0) = ISNULL(x.Modelo, 0)
+            WHERE otra.VigenciaDesde <= x.Hasta AND x.Desde <= ISNULL(otra.VigenciaHasta, '99991231'))
+  THROW 56404, N'VIGENCIA_SOLAPADA: ya hay una asignación vigente para ese rol y alcance.', 1;
+
+ -- El capital de un producto no se comparte con otro
+ IF EXISTS (SELECT 1 FROM #nuevas AS x
+            JOIN Contabilidad.CuentaProducto AS otra
+              ON otra.IdCuentaContable = x.Cuenta AND otra.IdCuentaProducto <> x.Fila AND otra.Estado = 'A'
+            JOIN Contabilidad.ClaseCuentaProducto AS co ON co.IdClase = otra.IdClase AND co.CodigoRol = 'CAPITAL'
+            LEFT JOIN ProductosFinancieros.SubProducto AS mo ON mo.IdSubProducto = otra.IdSubProducto
+            WHERE x.Rol = 'CAPITAL' AND ISNULL(COALESCE(otra.IdProducto, mo.IdProducto), 0) <> ISNULL(x.Efectivo, 0))
+  THROW 56405, N'CUENTA_YA_ASIGNADA: el capital de un producto no se comparte con otro.', 1;
 END;
 GO
 
