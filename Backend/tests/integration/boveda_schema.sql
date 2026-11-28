@@ -274,7 +274,6 @@ CREATE TABLE [Organizacion].[Agencia](
 	[Direccion] [varchar](250) NULL,
 	[FechaCreacion] [datetime2](7) NOT NULL,
 	[IdCiudad] [int] NOT NULL,
-	[KeyAgencia] [varchar](64) NULL,
 	[IdEntidad] [tinyint] NOT NULL,
  CONSTRAINT [PK_Agencia] PRIMARY KEY CLUSTERED 
 (

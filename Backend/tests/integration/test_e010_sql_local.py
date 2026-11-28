@@ -53,13 +53,10 @@ CREATE TABLE Organizacion.Agencia (
         CHECK (Estado IN ('A', 'I', 'C')),
     Telefono varchar(15), Direccion varchar(250),
     FechaCreacion datetime2 NOT NULL DEFAULT SYSDATETIME(),
-    IdCiudad int NOT NULL CONSTRAINT FK_Agencia_Ciudad REFERENCES Catalogo.Ciudad,
-    KeyAgencia varchar(64)
+    IdCiudad int NOT NULL CONSTRAINT FK_Agencia_Ciudad REFERENCES Catalogo.Ciudad
 );
 CREATE UNIQUE INDEX UX_Agencia_UnaMatriz ON Organizacion.Agencia(TipoAgencia)
     WHERE TipoAgencia = 'Matriz';
-CREATE UNIQUE INDEX UX_Agencia_KeyAgencia ON Organizacion.Agencia(KeyAgencia)
-    WHERE KeyAgencia IS NOT NULL;
 INSERT Organizacion.Agencia (IdAgencia, Codigo, TipoAgencia, IdCiudad)
     VALUES ('017', 'SEDE', 'Matriz', 1);
 CREATE TABLE Caja.JornadasCaja (IdAgencia char(3), Estado varchar(20));

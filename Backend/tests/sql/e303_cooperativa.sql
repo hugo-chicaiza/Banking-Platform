@@ -259,7 +259,6 @@ CREATE TABLE Organizacion.Agencia (
  [Direccion] varchar(250) NULL,
  [FechaCreacion] datetime2(7) NOT NULL DEFAULT (CONVERT([datetime2],(sysdatetimeoffset() AT TIME ZONE 'SA Pacific Standard Time'))),
  [IdCiudad] int NOT NULL,
- [KeyAgencia] varchar(64) NULL,
  [IdEntidad] tinyint NOT NULL DEFAULT ((1)),
  [VersionFila] rowversion NOT NULL
 );
@@ -629,8 +628,6 @@ CREATE UNIQUE INDEX [UQ_MovimientoTransaccion_Transaccion_Cuenta] ON Cuentas.Mov
 ALTER TABLE Organizacion.Agencia ADD CONSTRAINT [PK_Agencia] PRIMARY KEY ([IdAgencia]);
 
 CREATE UNIQUE INDEX [UQ_Agencia_Codigo] ON Organizacion.Agencia([Codigo]);
-
-CREATE UNIQUE INDEX [UX_Agencia_KeyAgencia] ON Organizacion.Agencia([KeyAgencia]) WHERE ([KeyAgencia] IS NOT NULL);
 
 CREATE UNIQUE INDEX [UX_Agencia_UnaMatriz] ON Organizacion.Agencia([TipoAgencia]) WHERE ([TipoAgencia]='Matriz');
 

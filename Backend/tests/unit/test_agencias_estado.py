@@ -46,7 +46,6 @@ def ctx(monkeypatch):
                 "Telefono": None,
                 "Direccion": None,
                 "FechaCreacion": datetime(2026, 1, 1),
-                "VinculadaWorkos": False,
             }
         ),
     )
