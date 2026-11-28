@@ -52,11 +52,11 @@ Proponente = Annotated[Usuario, Depends(proponente)]
 
 def comprobar_modelo(conn: Connection, id_sub: int) -> None:
     fila = subproducto(conn, id_sub, permitir_retirado=True)
-    if fila["TipoProducto"] != "Cuenta":
+    if fila["TipoProducto"] not in ("Cuenta", "Inversion"):
         raise problema(
             422,
             "TIPO_PRODUCTO_INVALIDO",
-            "La numeracion corresponde a subproductos de cuenta.",
+            "La numeracion corresponde a subproductos de cuenta o de inversion.",
         )
 
 

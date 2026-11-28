@@ -19,8 +19,30 @@ BASE = "https://testserver/api/v1/productos"
 EVENTOS: list[audit.EventoAuditoria] = []
 
 PRODUCTOS = {
-    1: {"id_producto": 1, "tipo_producto": "Tarjeta", "id_tipo_credito": None},
-    2: {"id_producto": 2, "tipo_producto": "Credito", "id_tipo_credito": 1},
+    1: {
+        "id_producto": 1,
+        "tipo_producto": "Tarjeta",
+        "id_tipo_credito": None,
+        "id_grupo_producto": 2,
+    },
+    2: {
+        "id_producto": 2,
+        "tipo_producto": "Credito",
+        "id_tipo_credito": 1,
+        "id_grupo_producto": 3,
+    },
+}
+# Comisiones 1 y 2 sin grupo (anteriores a los grupos); 3 es un recargo de Créditos
+COMISIONES = {
+    1: {"id": 1, "naturaleza": "COMISION", "grupo": None},
+    2: {"id": 2, "naturaleza": "COMISION", "grupo": None},
+    3: {"id": 3, "naturaleza": "RECARGO", "grupo": 3},
+}
+# Seguro 4: de Tarjetas
+SEGUROS = {
+    1: {"id": 1, "grupo": None},
+    2: {"id": 2, "grupo": None},
+    4: {"id": 4, "grupo": 2},
 }
 SUBPRODUCTOS = {10: {"id_sub_producto": 10, "id_producto": 1}}
 TASAS = {
@@ -44,7 +66,8 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> dict[tuple[str, int], dict[str, Any]]
     def filas(_c: Any, sql: str, ids: list[int]) -> list[dict[str, Any]]:
         if "TasaInteres" in sql:
             return [TASAS[i] for i in ids if i in TASAS]
-        return [{"id": i} for i in ids if i in (1, 2)]  # comisiones y seguros 1 y 2
+        tabla = COMISIONES if "Comisiones" in sql else SEGUROS
+        return [tabla[i] for i in ids if i in tabla]
 
     def guardar(
         _c: Any, destino: str, id_: int, datos: Any, _u: int, _t: list[str]
@@ -174,3 +197,19 @@ def test_auditoria_del_fallo_en_la_tabla_afectada(bd, admin):
     assert [(e.tabla, e.resultado) for e in EVENTOS] == [
         ("ProductosFinancieros.ProductoSeguro", "Fallido")
     ]
+
+
+def test_credito_solo_lleva_recargos_de_su_grupo(bd, admin):
+    r = admin.put(f"{BASE}/2/vinculos", json={"comisiones": [{"idComision": 3}]})
+    assert r.status_code == 200, r.text
+    r = admin.put(f"{BASE}/2/vinculos", json={"comisiones": [{"idComision": 1}]})
+    assert r.status_code == 422 and r.json()["code"] == "COMISION_NO_APLICA_CREDITO"
+
+
+def test_comision_o_seguro_de_otro_grupo(bd, admin):
+    r = admin.put(f"{BASE}/1/vinculos", json={"comisiones": [{"idComision": 3}]})
+    assert r.status_code == 422 and r.json()["code"] == "COMISION_NO_APLICA"
+    r = admin.put(f"{BASE}/2/vinculos", json={"seguros": [{"idSeguro": 4}]})
+    assert r.status_code == 422 and r.json()["code"] == "SEGURO_NO_APLICA"
+    r = admin.put(f"{BASE}/1/vinculos", json={"seguros": [{"idSeguro": 4}]})
+    assert r.status_code == 200, r.text

@@ -15,10 +15,14 @@ _PRODUCTO = """
            p.IdRed AS id_red, r.Nombre AS nombre_red,
            p.PermiteOperacionesPresenciales AS permite_operaciones_presenciales,
            p.Estado AS estado, p.EstadoProducto AS estado_catalogo,
-           p.IdTipoProducto AS id_tipo_producto
+           p.IdTipoProducto AS id_tipo_producto,
+           p.IdGrupoProducto AS id_grupo_producto, g.Codigo AS codigo_grupo,
+           g.Nombre AS nombre_grupo, p.TipoTarjeta AS tipo_tarjeta,
+           tc.Segmento AS segmento_credito
     FROM ProductosFinancieros.Producto AS p{bloqueo}
     LEFT JOIN Credito.TipoCredito AS tc ON tc.IdTipoCredito = p.IdTipoCredito
     LEFT JOIN ProductosFinancieros.Red AS r ON r.IdRed = p.IdRed
+    LEFT JOIN ProductosFinancieros.GrupoProducto AS g ON g.IdGrupoProducto = p.IdGrupoProducto
 """
 
 _SUBPRODUCTO = """
@@ -29,7 +33,7 @@ _SUBPRODUCTO = """
            EdadMaxima AS edad_maxima, EstadoSubProducto AS estado_catalogo,
            TipoClientePermitido AS tipo_cliente_permitido, RequiereTutor AS requiere_tutor,
            IdSubProductoRequerido AS id_sub_producto_requerido,
-           MaximoPorCliente AS maximo_por_cliente
+           MaximoPorCliente AS maximo_por_cliente, IdBIN AS id_bin
     FROM ProductosFinancieros.SubProducto{bloqueo}
 """
 
@@ -46,7 +50,7 @@ def listar_tipos(conn: Connection) -> list[dict[str, Any]]:
         """
         SELECT IdTipoProducto AS id_tipo_producto, Codigo AS codigo, Nombre AS nombre,
             CASE Codigo WHEN 'CREDITO' THEN 'Credito' WHEN 'TARJETA' THEN 'Tarjeta'
-                 ELSE 'Cuenta' END AS tipo_producto,
+                 WHEN 'DEPOSITO_PLAZO' THEN 'Inversion' ELSE 'Cuenta' END AS tipo_producto,
             CASE Codigo WHEN 'CUENTA_CORRIENTE' THEN 'Corriente'
                  WHEN 'CUENTA_AHORRO' THEN 'Ahorro'
                  WHEN 'CERTIFICADO_APORTACION' THEN 'CERTIFICADO_APORTACION' END AS tipo_cuenta
@@ -108,6 +112,99 @@ def existe_tipo_credito_activo(conn: Connection, id_tipo_credito: int) -> bool:
     )
 
 
+def listar_grupos(
+    conn: Connection, *, solo_activos: bool = True
+) -> list[dict[str, Any]]:
+    return _rows(
+        conn,
+        """
+        SELECT IdGrupoProducto AS id_grupo_producto, Codigo AS codigo, Nombre AS nombre,
+               Naturaleza AS naturaleza, Descripcion AS descripcion, Orden AS orden,
+               Estado AS estado
+        FROM ProductosFinancieros.GrupoProducto
+        WHERE (:todos = 1 OR Estado = 'A')
+        ORDER BY Orden, Nombre
+        """,
+        {"todos": 0 if solo_activos else 1},
+    )
+
+
+def obtener_grupo(conn: Connection, id_grupo: int) -> dict[str, Any] | None:
+    filas = [
+        g
+        for g in listar_grupos(conn, solo_activos=False)
+        if g["id_grupo_producto"] == id_grupo
+    ]
+    return filas[0] if filas else None
+
+
+def insertar_tipo_credito(
+    conn: Connection, codigo: str, nombre: str, descripcion: str | None, segmento: str
+) -> int:
+    """El tipo de crédito nace con su subproducto (1:1): mismo código y nombre."""
+    return int(
+        conn.execute(
+            text(
+                """
+                INSERT INTO Credito.TipoCredito (CodigoTipoCredito, Nombre, Descripcion, Segmento)
+                OUTPUT inserted.IdTipoCredito
+                VALUES (:codigo, :nombre, :descripcion, :segmento)
+                """
+            ),
+            {
+                "codigo": codigo,
+                "nombre": nombre[:60],
+                "descripcion": descripcion,
+                "segmento": segmento,
+            },
+        ).scalar_one()
+    )
+
+
+def sincronizar_tipo_credito(
+    conn: Connection, id_tipo_credito: int, cambios: dict[str, Any]
+) -> None:
+    """El tipo de crédito copia el código, el nombre, la descripción y el estado de su
+    subproducto; el segmento solo cambia en Borrador."""
+    conn.execute(
+        text(
+            """
+            UPDATE Credito.TipoCredito SET
+                CodigoTipoCredito = CASE WHEN :c_codigo = 1 THEN :codigo ELSE CodigoTipoCredito END,
+                Nombre = CASE WHEN :c_nombre = 1 THEN LEFT(:nombre, 60) ELSE Nombre END,
+                Descripcion = CASE WHEN :c_descripcion = 1 THEN :descripcion ELSE Descripcion END,
+                Segmento = CASE WHEN :c_segmento = 1 THEN :segmento ELSE Segmento END,
+                Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
+            WHERE IdTipoCredito = :id
+            """
+        ),
+        {
+            "id": id_tipo_credito,
+            "c_codigo": "codigo_producto" in cambios,
+            "codigo": cambios.get("codigo_producto"),
+            "c_nombre": "nombre_producto" in cambios,
+            "nombre": cambios.get("nombre_producto") or "",
+            "c_descripcion": "descripcion" in cambios,
+            "descripcion": cambios.get("descripcion"),
+            "c_segmento": "segmento_credito" in cambios,
+            "segmento": cambios.get("segmento_credito"),
+            "c_estado": "estado" in cambios,
+            "estado": cambios.get("estado"),
+        },
+    )
+
+
+def bin_de_la_red(conn: Connection, id_bin: int, id_red: int | None) -> bool:
+    """BIN activo de la red del producto (cada modelo de tarjeta emite con uno)."""
+    return bool(
+        _rows(
+            conn,
+            "SELECT 1 AS x FROM Tarjeta.BIN WHERE IdBIN = :id AND Estado = 'A' AND IdRed = :red",
+            {"id": id_bin, "red": id_red},
+        )
+    )
+
+
 def existe_red_activa(conn: Connection, id_red: int) -> bool:
     return bool(
         _rows(
@@ -126,11 +223,13 @@ def insertar_producto(conn: Connection, datos: dict[str, Any]) -> int:
                 INSERT INTO ProductosFinancieros.Producto (
                     CodigoProducto, NombreProducto, Descripcion, TipoProducto,
                     MontoAperturaMinimo, IdTipoCredito, IdRed, TipoCuenta,
-                    PermiteOperacionesPresenciales, Estado, EstadoProducto, IdTipoProducto)
+                    PermiteOperacionesPresenciales, Estado, EstadoProducto, IdTipoProducto,
+                    IdGrupoProducto, TipoTarjeta)
                 OUTPUT inserted.IdProducto
                 VALUES (:codigo_producto, :nombre_producto, :descripcion, :tipo_producto,
                         :monto_apertura_minimo, :id_tipo_credito, :id_red, :tipo_cuenta,
-                        :permite_operaciones_presenciales, 'I', 'Borrador', :id_tipo_producto)
+                        :permite_operaciones_presenciales, 'I', 'Borrador', :id_tipo_producto,
+                        :id_grupo_producto, :tipo_tarjeta)
                 """
             ),
             datos,
@@ -157,6 +256,7 @@ _CAMPOS_SUBPRODUCTO = (
     "requiere_tutor",
     "id_sub_producto_requerido",
     "maximo_por_cliente",
+    "id_bin",
 )
 
 
@@ -217,6 +317,7 @@ def insertar_subproducto(
     requiere_tutor: bool = False,
     id_sub_producto_requerido: int | None = None,
     maximo_por_cliente: int | None = None,
+    id_bin: int | None = None,
 ) -> int:
     return int(
         conn.execute(
@@ -224,10 +325,12 @@ def insertar_subproducto(
                 """
                 INSERT INTO ProductosFinancieros.SubProducto (IdProducto, CodigoSubProducto,
                     NombreSubProducto, Estado, EdadMinima, EdadMaxima, EstadoSubProducto,
-                    TipoClientePermitido, RequiereTutor, IdSubProductoRequerido, MaximoPorCliente)
+                    TipoClientePermitido, RequiereTutor, IdSubProductoRequerido, MaximoPorCliente,
+                    IdBIN)
                 OUTPUT inserted.IdSubProducto
                 VALUES (:id_producto, :codigo, :nombre, 'I', :edad_minima, :edad_maxima, 'Borrador',
-                        :tipo_cliente_permitido, :requiere_tutor, :id_sub_producto_requerido, :maximo_por_cliente)
+                        :tipo_cliente_permitido, :requiere_tutor, :id_sub_producto_requerido, :maximo_por_cliente,
+                        :id_bin)
                 """
             ),
             {
@@ -240,6 +343,7 @@ def insertar_subproducto(
                 "requiere_tutor": requiere_tutor,
                 "id_sub_producto_requerido": id_sub_producto_requerido,
                 "maximo_por_cliente": maximo_por_cliente,
+                "id_bin": id_bin,
             },
         ).scalar_one()
     )
@@ -263,7 +367,8 @@ def actualizar_subproducto(
                 TipoClientePermitido = CASE WHEN :cambia_tipo_cliente_permitido = 1 THEN :tipo_cliente_permitido ELSE TipoClientePermitido END,
                 RequiereTutor = CASE WHEN :cambia_requiere_tutor = 1 THEN :requiere_tutor ELSE RequiereTutor END,
                 IdSubProductoRequerido = CASE WHEN :cambia_id_sub_producto_requerido = 1 THEN :id_sub_producto_requerido ELSE IdSubProductoRequerido END,
-                MaximoPorCliente = CASE WHEN :cambia_maximo_por_cliente = 1 THEN :maximo_por_cliente ELSE MaximoPorCliente END
+                MaximoPorCliente = CASE WHEN :cambia_maximo_por_cliente = 1 THEN :maximo_por_cliente ELSE MaximoPorCliente END,
+                IdBIN = CASE WHEN :cambia_id_bin = 1 THEN :id_bin ELSE IdBIN END
             WHERE IdSubProducto = :id
             """
         ),
@@ -568,9 +673,33 @@ def eliminar_producto(conn: Connection, id_producto: int) -> None:
         """,
         "DELETE FROM ProductosFinancieros.SubProductoCondicion WHERE IdSubProducto IN (SELECT IdSubProducto FROM ProductosFinancieros.SubProducto WHERE IdProducto = :id)",
         "DELETE FROM ProductosFinancieros.SubProducto WHERE IdProducto = :id",
-        "DELETE FROM ProductosFinancieros.Producto WHERE IdProducto = :id",
     ):
         conn.execute(text(sql), {"id": id_producto})
+    # El tipo de crédito nació con el producto (1:1): se va con él, con sus tasas sin uso
+    tipo_credito = conn.execute(
+        text(
+            "SELECT IdTipoCredito FROM ProductosFinancieros.Producto WHERE IdProducto = :id"
+        ),
+        {"id": id_producto},
+    ).scalar()
+    conn.execute(
+        text("DELETE FROM ProductosFinancieros.Producto WHERE IdProducto = :id"),
+        {"id": id_producto},
+    )
+    if tipo_credito is not None:
+        for sql in (
+            """
+            DELETE FROM Credito.TasaInteres WHERE IdTipoCredito = :t
+              AND IdTasaInteres NOT IN (SELECT IdTasaInteres FROM ProductosFinancieros.ProductoTasaInteres)
+            """,
+            "DELETE FROM Credito.TipoCreditoSeguro WHERE IdTipoCredito = :t",
+            "DELETE FROM Credito.TipoCreditoImpuesto WHERE IdTipoCredito = :t",
+            """
+            DELETE FROM Credito.TipoCredito WHERE IdTipoCredito = :t
+              AND NOT EXISTS (SELECT 1 FROM Credito.TasaInteres WHERE IdTipoCredito = :t)
+            """,
+        ):
+            conn.execute(text(sql), {"t": tipo_credito})
 
 
 # ---------- E3-01: servicios internos de vigencia ----------

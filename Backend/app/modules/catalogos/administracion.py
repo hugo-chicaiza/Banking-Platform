@@ -5,7 +5,9 @@ formulario con esta descripción). Los campos que cambian reglas de negocio qued
 lectura: valor y tipo de una denominación, naturaleza de un movimiento de caja, requisitos
 de seguridad de un canal y la categoría de un antecedente (la regla C-08 depende de ella).
 Nada se borra: la baja es por Estado. Fuera de aquí: agencias, productos y plan de cuentas,
-que tienen su propia pantalla.
+que tienen su propia pantalla. Los catálogos con ámbito "productos" (tipos de productos,
+tasas, comisiones y recargos, seguros, sistemas de amortización, redes y BIN) se
+administran desde la pestaña de cada producto; Catálogos guarda los datos externos.
 
 El SQL de cada catálogo es fijo (sin armar nombres de tabla o columna con texto).
 """
@@ -62,6 +64,9 @@ class Catalogo:
     # Tasas de interés: además se crean desde POST /catalogos/tasas-interes
     permite_crear: bool = False
     id_texto: bool = False  # Países usan su código ISO como id
+    # "productos": se administra en la pestaña de cada producto (no en Catálogos, que
+    # guarda solo datos externos a la organización)
+    ambito: Literal["general", "productos"] = "general"
     editables: frozenset[str] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -82,6 +87,7 @@ CATALOGOS: dict[str, Catalogo] = {
             ),
             tabla="Credito.TasaInteres",
             permite_crear=True,
+            ambito="productos",
             campos=(
                 Campo("tipoTasa", "Tipo de tasa"),
                 Campo("nombreTipoCredito", "Tipo de crédito"),
@@ -140,8 +146,11 @@ CATALOGOS: dict[str, Catalogo] = {
                 "un subproducto puede quedar exonerado."
             ),
             tabla="Transacciones.Comisiones",
+            ambito="productos",
             campos=(
                 Campo("codigo", "Código"),
+                Campo("grupo", "Producto"),
+                Campo("naturaleza", "Naturaleza"),
                 Campo("tipoComision", "Tipo"),
                 Campo("tipoCalculo", "Cálculo"),
                 Campo("valor", "Valor", "numero", minimo=0),
@@ -175,7 +184,8 @@ CATALOGOS: dict[str, Catalogo] = {
             ),
             listar="""
                 SELECT CAST(c.IdComision AS varchar(10)) AS id, c.Estado AS estado,
-                       c.CodigoComision AS codigo, c.TipoComision AS tipoComision,
+                       c.CodigoComision AS codigo, g.Codigo AS grupo,
+                       c.Naturaleza AS naturaleza, c.TipoComision AS tipoComision,
                        c.TipoCalculo AS tipoCalculo, v.Valor AS valor,
                        c.Categoria AS categoria, c.ValorMaximo AS valorMaximo,
                        cc.CodigoCuenta AS cuentaIngreso,
@@ -185,7 +195,8 @@ CATALOGOS: dict[str, Catalogo] = {
                 JOIN Transacciones.vw_ComisionValorPresentacion AS v ON v.IdComision = c.IdComision
                 JOIN Canal.Canal AS ca ON ca.IdCanal = c.IdCanal
                 LEFT JOIN Contabilidad.CuentasContables AS cc ON cc.IdCuentaContable = c.IdCuentaContableIngreso
-                ORDER BY c.TipoComision, c.CodigoComision
+                LEFT JOIN ProductosFinancieros.GrupoProducto AS g ON g.IdGrupoProducto = c.IdGrupoProducto
+                ORDER BY c.Naturaleza, c.TipoComision, c.CodigoComision
             """,
             actualizar="""
                 UPDATE Transacciones.Comisiones SET
@@ -201,8 +212,10 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Seguros",
             descripcion="Seguros (fijos o en %) que se vinculan a productos y subproductos.",
             tabla="Credito.Seguro",
+            ambito="productos",
             campos=(
                 Campo("codigo", "Código"),
+                Campo("grupo", "Producto"),
                 Campo("nombre", "Nombre", editable=True, maximo=60),
                 Campo(
                     "aseguradora", "Aseguradora", editable=True, nulo=True, maximo=100
@@ -213,12 +226,14 @@ CATALOGOS: dict[str, Catalogo] = {
                 Campo("vigenciaHasta", "Vigente hasta", "fecha", True, nulo=True),
             ),
             listar="""
-                SELECT CAST(IdSeguro AS varchar(10)) AS id, Estado AS estado,
-                       CodigoSeguro AS codigo, Nombre AS nombre, Aseguradora AS aseguradora,
-                       TipoCalculo AS tipoCalculo, Valor AS valor,
-                       VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
-                FROM Credito.Seguro
-                ORDER BY Nombre
+                SELECT CAST(s.IdSeguro AS varchar(10)) AS id, s.Estado AS estado,
+                       s.CodigoSeguro AS codigo, g.Codigo AS grupo, s.Nombre AS nombre,
+                       s.Aseguradora AS aseguradora, s.TipoCalculo AS tipoCalculo,
+                       s.Valor AS valor, s.VigenciaDesde AS vigenciaDesde,
+                       s.VigenciaHasta AS vigenciaHasta
+                FROM Credito.Seguro AS s
+                LEFT JOIN ProductosFinancieros.GrupoProducto AS g ON g.IdGrupoProducto = s.IdGrupoProducto
+                ORDER BY s.Nombre
             """,
             actualizar="""
                 UPDATE Credito.Seguro SET
@@ -232,37 +247,12 @@ CATALOGOS: dict[str, Catalogo] = {
             """,
         ),
         Catalogo(
-            clave="tipos-credito",
-            nombre="Tipos de crédito",
-            descripcion="Consumo, microcrédito… Cada producto de crédito pertenece a uno.",
-            tabla="Credito.TipoCredito",
-            campos=(
-                Campo("codigo", "Código"),
-                Campo("nombre", "Nombre", editable=True, maximo=60),
-                Campo(
-                    "descripcion", "Descripción", editable=True, nulo=True, maximo=250
-                ),
-            ),
-            listar="""
-                SELECT CAST(IdTipoCredito AS varchar(10)) AS id, Estado AS estado,
-                       CodigoTipoCredito AS codigo, Nombre AS nombre, Descripcion AS descripcion
-                FROM Credito.TipoCredito
-                ORDER BY Nombre
-            """,
-            actualizar="""
-                UPDATE Credito.TipoCredito SET
-                    Nombre = CASE WHEN :c_nombre = 1 THEN :nombre ELSE Nombre END,
-                    Descripcion = CASE WHEN :c_descripcion = 1 THEN :descripcion ELSE Descripcion END,
-                    Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
-                WHERE IdTipoCredito = TRY_CAST(:id AS int)
-            """,
-        ),
-        Catalogo(
             clave="sistemas-amortizacion",
             nombre="Sistemas de amortización",
             descripcion="Tablas de amortización que puede ofrecer un subproducto de crédito.",
             tabla="Catalogo.SistemaAmortizacion",
             id_texto=True,
+            ambito="productos",
             campos=(
                 Campo("codigo", "Código"),
                 Campo("nombre", "Nombre", editable=True, maximo=60),
@@ -287,6 +277,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Redes de tarjeta",
             descripcion="Visa, Mastercard… y los requisitos para emitir una tarjeta de la red.",
             tabla="ProductosFinancieros.Red",
+            ambito="productos",
             campos=(
                 Campo("codigo", "Código"),
                 Campo("nombre", "Nombre", editable=True, maximo=60),
@@ -333,6 +324,68 @@ CATALOGOS: dict[str, Catalogo] = {
                         THEN :requiereCuentaActiva ELSE RequiereCuentaActiva END,
                     Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
                 WHERE IdRed = TRY_CAST(:id AS int)
+            """,
+        ),
+        Catalogo(
+            clave="grupos-producto",
+            nombre="Tipos de productos",
+            descripcion=(
+                "Productos de primer nivel (Cuentas, Tarjetas, Créditos, Inversiones). "
+                "Cada uno es una pestaña en Productos; la naturaleza fija sus reglas."
+            ),
+            tabla="ProductosFinancieros.GrupoProducto",
+            ambito="productos",
+            campos=(
+                Campo("codigo", "Código"),
+                Campo("nombre", "Nombre", editable=True, maximo=60),
+                Campo("naturaleza", "Naturaleza"),
+                Campo(
+                    "descripcion", "Descripción", editable=True, nulo=True, maximo=250
+                ),
+                Campo("orden", "Orden", "entero", True, minimo=1, maximo=999),
+            ),
+            listar="""
+                SELECT CAST(IdGrupoProducto AS varchar(10)) AS id, Estado AS estado,
+                       Codigo AS codigo, Nombre AS nombre, Naturaleza AS naturaleza,
+                       Descripcion AS descripcion, Orden AS orden
+                FROM ProductosFinancieros.GrupoProducto
+                ORDER BY Orden, Nombre
+            """,
+            actualizar="""
+                UPDATE ProductosFinancieros.GrupoProducto SET
+                    Nombre = CASE WHEN :c_nombre = 1 THEN :nombre ELSE Nombre END,
+                    Descripcion = CASE WHEN :c_descripcion = 1 THEN :descripcion ELSE Descripcion END,
+                    Orden = CASE WHEN :c_orden = 1 THEN :orden ELSE Orden END,
+                    Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
+                WHERE IdGrupoProducto = TRY_CAST(:id AS int)
+            """,
+        ),
+        Catalogo(
+            clave="bines",
+            nombre="BIN de tarjetas",
+            descripcion=(
+                "Primeros dígitos del número de tarjeta que asigna la red. Cada modelo "
+                "comercial de tarjeta usa uno."
+            ),
+            tabla="Tarjeta.BIN",
+            ambito="productos",
+            campos=(
+                Campo("codigo", "BIN"),
+                Campo("red", "Red"),
+                Campo("fechaRegistro", "Registrado", "fecha"),
+            ),
+            listar="""
+                SELECT CAST(b.IdBIN AS varchar(10)) AS id, b.Estado AS estado,
+                       b.CodigoBIN AS codigo, r.CodigoRed AS red,
+                       CAST(b.FechaRegistro AS date) AS fechaRegistro
+                FROM Tarjeta.BIN AS b
+                JOIN ProductosFinancieros.Red AS r ON r.IdRed = b.IdRed
+                ORDER BY r.CodigoRed, b.CodigoBIN
+            """,
+            actualizar="""
+                UPDATE Tarjeta.BIN SET
+                    Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
+                WHERE IdBIN = TRY_CAST(:id AS int)
             """,
         ),
         Catalogo(
@@ -553,17 +606,22 @@ def _campo_json(f: Campo, *, editable: bool | None = None) -> dict[str, Any]:
     }
 
 
+# Literales completos por origen (Bandit B608): códigos activos para las listas del alta
+_OPCIONES_DINAMICAS = {
+    "canales": "SELECT CodigoCanal FROM Canal.Canal WHERE Estado = 'A' ORDER BY CodigoCanal",
+    "grupos": (
+        "SELECT Codigo FROM ProductosFinancieros.GrupoProducto WHERE Estado = 'A'"
+        " ORDER BY Orden, Codigo"
+    ),
+    "redes": "SELECT CodigoRed FROM ProductosFinancieros.Red WHERE Estado = 'A' ORDER BY CodigoRed",
+}
+
+
 def _opciones_dinamicas(conn: Connection | None, origen: str) -> list[str]:
-    if conn is None or origen != "canales":
+    sql = _OPCIONES_DINAMICAS.get(origen)
+    if conn is None or sql is None:
         return []
-    return [
-        str(c)
-        for c in conn.execute(
-            text(
-                "SELECT CodigoCanal FROM Canal.Canal WHERE Estado = 'A' ORDER BY CodigoCanal"
-            )
-        ).scalars()
-    ]
+    return [str(c) for c in conn.execute(text(sql)).scalars()]
 
 
 def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
@@ -589,6 +647,7 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
                 "permiteEliminar": bool(alta_baja.eliminar),
                 # Crear o eliminar pide el código de confirmación (confirmacion.py)
                 "requiereConfirmacion": c.clave in CATALOGOS_CON_CONFIRMACION,
+                "ambito": c.ambito,
             }
         )
     return salida
@@ -844,6 +903,10 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
     "comisiones": AltaBaja(
         campos=(
             Campo("codigo", "Código", maximo=10, patron=_CODIGO),
+            Campo("grupo", "Producto", "opcion", opciones_de="grupos"),
+            Campo(
+                "naturaleza", "Naturaleza", "opcion", opciones=("COMISION", "RECARGO")
+            ),
             Campo(
                 "tipoComision",
                 "Tipo",
@@ -855,6 +918,11 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
                     "Mantenimiento",
                     "Emision Tarjeta",
                     "Reposicion Tarjeta",
+                    "Chequera",
+                    "Certificado",
+                    "Cheque Protestado",
+                    "Gastos Cobranza",
+                    "Precancelacion",
                     "Otro",
                 ),
             ),
@@ -885,11 +953,13 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
             DECLARE @Ids TABLE (IdComision varchar(10));
             INSERT INTO Transacciones.Comisiones (CodigoComision, TipoComision, TipoCalculo,
                 Valor, MontoMinimo, MontoMaximo, IdCanal, Descripcion, VigenciaDesde,
-                Categoria, ValorMaximo)
+                Categoria, ValorMaximo, Naturaleza, IdGrupoProducto)
             OUTPUT CAST(inserted.IdComision AS varchar(10)) INTO @Ids
             SELECT :codigo, :tipoComision, :tipoCalculo, :valor, :montoMinimo, :montoMaximo,
-                   c.IdCanal, :descripcion, :vigenciaDesde, :categoria, :valorMaximo
+                   c.IdCanal, :descripcion, :vigenciaDesde, :categoria, :valorMaximo,
+                   :naturaleza, g.IdGrupoProducto
             FROM Canal.Canal AS c
+            JOIN ProductosFinancieros.GrupoProducto AS g ON g.Codigo = :grupo AND g.Estado = 'A'
             WHERE c.CodigoCanal = :codigoCanal AND c.Estado = 'A';
             SELECT IdComision FROM @Ids;
         """,
@@ -947,6 +1017,7 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
     "seguros": AltaBaja(
         campos=(
             Campo("codigo", "Código", maximo=15, patron=_CODIGO),
+            Campo("grupo", "Producto", "opcion", opciones_de="grupos"),
             Campo("nombre", "Nombre", maximo=60),
             Campo("aseguradora", "Aseguradora", nulo=True, maximo=100),
             Campo("tipoCalculo", "Cálculo", "opcion", opciones=("Fijo", "Porcentaje")),
@@ -955,9 +1026,12 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
         ),
         insertar="""
             INSERT INTO Credito.Seguro (CodigoSeguro, Nombre, Aseguradora, TipoCalculo, Valor,
-                VigenciaDesde)
+                VigenciaDesde, IdGrupoProducto)
             OUTPUT CAST(inserted.IdSeguro AS varchar(10))
-            VALUES (:codigo, :nombre, :aseguradora, :tipoCalculo, :valor, :vigenciaDesde)
+            SELECT :codigo, :nombre, :aseguradora, :tipoCalculo, :valor, :vigenciaDesde,
+                   g.IdGrupoProducto
+            FROM ProductosFinancieros.GrupoProducto AS g
+            WHERE g.Codigo = :grupo AND g.Estado = 'A'
         """,
         en_uso="""
             SELECT CASE WHEN EXISTS (SELECT 1 FROM ProductosFinancieros.ProductoSeguro
@@ -970,30 +1044,52 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
         """,
         eliminar="DELETE FROM Credito.Seguro WHERE IdSeguro = TRY_CAST(:id AS int)",
     ),
-    "tipos-credito": AltaBaja(
+    "grupos-producto": AltaBaja(
         campos=(
-            Campo("codigo", "Código", maximo=15, patron=_CODIGO),
+            Campo("codigo", "Código", maximo=10, patron=r"^[A-Za-z0-9]{2,10}$"),
             Campo("nombre", "Nombre", maximo=60),
+            Campo(
+                "naturaleza",
+                "Naturaleza",
+                "opcion",
+                opciones=("Cuenta", "Tarjeta", "Credito", "Inversion"),
+            ),
             Campo("descripcion", "Descripción", nulo=True, maximo=250),
+            Campo("orden", "Orden", "entero", minimo=1, maximo=999),
         ),
         insertar="""
-            INSERT INTO Credito.TipoCredito (CodigoTipoCredito, Nombre, Descripcion)
-            OUTPUT CAST(inserted.IdTipoCredito AS varchar(10))
-            VALUES (:codigo, :nombre, :descripcion)
+            INSERT INTO ProductosFinancieros.GrupoProducto (Codigo, Nombre, Naturaleza,
+                Descripcion, Orden)
+            OUTPUT CAST(inserted.IdGrupoProducto AS varchar(10))
+            VALUES (:codigo, :nombre, :naturaleza, :descripcion, :orden)
         """,
         en_uso="""
             SELECT CASE WHEN EXISTS (SELECT 1 FROM ProductosFinancieros.Producto
-                    WHERE IdTipoCredito = TRY_CAST(:id AS int))
-                OR EXISTS (SELECT 1 FROM Credito.TasaInteres WHERE IdTipoCredito = TRY_CAST(:id AS int))
-                OR EXISTS (SELECT 1 FROM Credito.CreditoSolicitud
-                    WHERE IdTipoCredito = TRY_CAST(:id AS int))
-                OR EXISTS (SELECT 1 FROM Credito.TipoCreditoSeguro
-                    WHERE IdTipoCredito = TRY_CAST(:id AS int))
-                OR EXISTS (SELECT 1 FROM Credito.TipoCreditoImpuesto
-                    WHERE IdTipoCredito = TRY_CAST(:id AS int))
+                    WHERE IdGrupoProducto = TRY_CAST(:id AS int))
+                OR EXISTS (SELECT 1 FROM Transacciones.Comisiones
+                    WHERE IdGrupoProducto = TRY_CAST(:id AS int))
+                OR EXISTS (SELECT 1 FROM Credito.Seguro WHERE IdGrupoProducto = TRY_CAST(:id AS int))
             THEN 1 ELSE 0 END
         """,
-        eliminar="DELETE FROM Credito.TipoCredito WHERE IdTipoCredito = TRY_CAST(:id AS int)",
+        eliminar="DELETE FROM ProductosFinancieros.GrupoProducto WHERE IdGrupoProducto = TRY_CAST(:id AS int)",
+    ),
+    "bines": AltaBaja(
+        campos=(
+            Campo("codigo", "BIN (6 a 8 dígitos)", maximo=8, patron=r"^[0-9]{6,8}$"),
+            Campo("red", "Red", "opcion", opciones_de="redes"),
+        ),
+        insertar="""
+            INSERT INTO Tarjeta.BIN (CodigoBIN, IdRed)
+            OUTPUT CAST(inserted.IdBIN AS varchar(10))
+            SELECT :codigo, r.IdRed FROM ProductosFinancieros.Red AS r
+            WHERE r.CodigoRed = :red AND r.Estado = 'A'
+        """,
+        en_uso="""
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM ProductosFinancieros.SubProducto
+                    WHERE IdBIN = TRY_CAST(:id AS int))
+            THEN 1 ELSE 0 END
+        """,
+        eliminar="DELETE FROM Tarjeta.BIN WHERE IdBIN = TRY_CAST(:id AS int)",
     ),
     "redes": AltaBaja(
         campos=(

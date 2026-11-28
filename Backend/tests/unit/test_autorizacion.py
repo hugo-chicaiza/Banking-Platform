@@ -583,6 +583,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "GET",
         "/api/v1/productos/subproductos/{id_sub_producto}/ficha/imprimible",
     ): CONSULTA_PRODUCTOS,
+    ("GET", "/api/v1/productos/grupos"): CONSULTA_PRODUCTOS,
     ("GET", "/api/v1/productos/tipos"): CONSULTA_PRODUCTOS,
     ("DELETE", "/api/v1/productos/{id_producto}"): ("ADMIN",),
     (

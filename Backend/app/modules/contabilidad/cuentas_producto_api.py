@@ -64,6 +64,8 @@ class ProductoDelTipo(CamelModel):
     codigo_producto: str
     nombre_producto: str
     id_tipo_credito: int | None
+    # Segmento SEPS del crédito: elige la pestaña de clases que le aplica
+    segmento_credito: str | None = None
 
 
 class SubproductoDelTipo(CamelModel):
@@ -101,8 +103,9 @@ def _clase(k: dict) -> dict:
         "id_clase": k["IdClase"],
         "id_tipo_producto": k["IdTipoProducto"],
         "codigo_tipo_producto": k["CodigoTipoProducto"],
-        "id_tipo_credito": k["IdTipoCredito"],
-        "codigo_tipo_credito": k["CodigoTipoCredito"],
+        # Las clases de crédito son por segmento: el código es el segmento SEPS
+        "id_tipo_credito": None,
+        "codigo_tipo_credito": k["SegmentoCredito"],
         "codigo_rol": k["CodigoRol"],
         "nombre_rol": k["NombreRol"],
         "situacion": k["Situacion"],
@@ -199,7 +202,7 @@ def cuentas_de_subproducto(
     dia = fecha or hoy()
     sub, filas = cp.resolver(conn, id_sub, dia)
     tarjeta = (
-        tipo_tarjeta_de(sub["CodigoSubProducto"])
+        tipo_tarjeta_de(sub["CodigoSubProducto"], sub.get("TipoTarjeta"))
         if sub["CodigoTipoProducto"] == "TARJETA"
         else None
     )

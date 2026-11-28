@@ -37,6 +37,7 @@ from app.modules.productos.programacion_schemas import CuposNuevos, RestriccionN
 from app.modules.productos.schemas import (
     CupoCanalVista,
     FichaSubProducto,
+    GrupoProducto,
     Producto,
     ProductoCreate,
     ProductoUpdate,
@@ -190,7 +191,19 @@ def listar_productos(_: Lector, conn: Db) -> list[Producto]:
     return service.listar_productos(conn)
 
 
-# Antes de /{id_producto}: si no, «tipos» se tomaría como id de producto
+# Antes de /{id_producto}: si no, «grupos» y «tipos» se tomarían como id de producto
+@router.get(
+    "/grupos",
+    operation_id="PRDGrupos",
+    response_model=list[GrupoProducto],
+    openapi_extra=_CONSULTA,
+)
+def listar_grupos(_: Lector, conn: Db) -> list[GrupoProducto]:
+    """Productos de primer nivel activos (Cuentas, Tarjetas, Créditos, Inversiones…): una
+    pestaña cada uno. Se crean y editan en el catálogo «grupos-producto»."""
+    return service.listar_grupos(conn)
+
+
 @router.get(
     "/tipos",
     operation_id="PRDTipos",

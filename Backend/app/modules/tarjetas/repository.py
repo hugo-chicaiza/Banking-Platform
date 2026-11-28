@@ -207,8 +207,10 @@ def obtener_subproducto_con_bin(
         """
         SELECT s.IdSubProducto AS id_sub_producto, s.Estado AS estado,
                s.CodigoSubProducto AS codigo_sub_producto,
-               b.IdBIN AS id_bin, b.CodigoBIN AS codigo_bin, b.Estado AS estado_bin
+               b.IdBIN AS id_bin, b.CodigoBIN AS codigo_bin, b.Estado AS estado_bin,
+               p.TipoTarjeta AS tipo_tarjeta_producto
         FROM ProductosFinancieros.SubProducto AS s
+        JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = s.IdProducto
         LEFT JOIN Tarjeta.BIN AS b ON b.IdBIN = s.IdBIN
         WHERE s.IdSubProducto = :id_sub_producto AND s.IdProducto = :id_producto
         """,

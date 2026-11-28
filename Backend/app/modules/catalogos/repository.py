@@ -163,7 +163,7 @@ def listar_productos(
         SELECT s.IdProducto AS id_producto, s.IdSubProducto AS id_sub_producto,
                s.CodigoSubProducto AS codigo_sub_producto,
                s.NombreSubProducto AS nombre_sub_producto,
-               p.TipoProducto AS tipo_producto
+               p.TipoProducto AS tipo_producto, p.TipoTarjeta AS tipo_tarjeta_producto
         FROM ProductosFinancieros.SubProducto AS s
         JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = s.IdProducto
         LEFT JOIN ProductosFinancieros.Red AS r
@@ -199,8 +199,11 @@ def listar_productos(
     por_producto: dict[int, list[dict[str, Any]]] = {}
     for sub in subproductos:
         es_tarjeta = sub.pop("tipo_producto") == "Tarjeta"
+        del_producto = sub.pop("tipo_tarjeta_producto", None)
         sub["tipo_tarjeta"] = (
-            tipo_tarjeta_de(sub["codigo_sub_producto"]) if es_tarjeta else None
+            tipo_tarjeta_de(sub["codigo_sub_producto"], del_producto)
+            if es_tarjeta
+            else None
         )
         if tipo_tarjeta is None or sub["tipo_tarjeta"] == tipo_tarjeta:
             por_producto.setdefault(sub.pop("id_producto"), []).append(sub)
@@ -407,7 +410,8 @@ def listar_comisiones(conn: Connection) -> list[dict[str, Any]]:
         """
         SELECT c.IdComision AS id_comision, c.CodigoComision AS codigo_comision,
                c.TipoComision AS tipo_comision, c.TipoCalculo AS tipo_calculo,
-               v.Valor AS valor, ca.NombreCanal AS nombre_canal, c.Descripcion AS descripcion
+               v.Valor AS valor, ca.NombreCanal AS nombre_canal, c.Descripcion AS descripcion,
+               c.Naturaleza AS naturaleza, c.IdGrupoProducto AS id_grupo_producto
         FROM Transacciones.Comisiones AS c
         JOIN Transacciones.vw_ComisionValorPresentacion AS v ON v.IdComision = c.IdComision
         JOIN Canal.Canal AS ca ON ca.IdCanal = c.IdCanal
@@ -422,7 +426,8 @@ def listar_seguros(conn: Connection) -> list[dict[str, Any]]:
         conn,
         """
         SELECT IdSeguro AS id_seguro, CodigoSeguro AS codigo_seguro, Nombre AS nombre,
-               Aseguradora AS aseguradora, TipoCalculo AS tipo_calculo, Valor AS valor
+               Aseguradora AS aseguradora, TipoCalculo AS tipo_calculo, Valor AS valor,
+               IdGrupoProducto AS id_grupo_producto
         FROM Credito.Seguro
         WHERE Estado = 'A'
         ORDER BY Nombre

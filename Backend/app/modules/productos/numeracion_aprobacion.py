@@ -19,11 +19,11 @@ CODIGO = "PRD-NUMERACION"
 
 def modelo(conn: Connection, objetivo: Objetivo) -> dict:
     fila = subproducto(conn, id_subproducto(objetivo))
-    if fila["TipoProducto"] != "Cuenta":
+    if fila["TipoProducto"] not in ("Cuenta", "Inversion"):
         raise problema(
             422,
             "TIPO_PRODUCTO_INVALIDO",
-            "La numeracion corresponde a subproductos de cuenta.",
+            "La numeracion corresponde a subproductos de cuenta o de inversion.",
         )
     return fila
 

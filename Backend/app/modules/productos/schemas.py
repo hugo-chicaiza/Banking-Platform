@@ -62,29 +62,45 @@ class _Entrada(CamelModel):
     model_config = ConfigDict(extra="forbid", validate_by_name=False)
 
 
-class ProductoCreate(_Entrada):
-    """Se crea Inactivo: no se ofrece hasta que el ADMIN lo activa."""
+# Cartera SEPS del tipo de crédito: fija sus cuentas contables (CK_TipoCredito_Segmento)
+SegmentoCredito = Literal[
+    "CONSUMO", "MICROCREDITO", "INMOBILIARIO", "VIVIENDA_IP", "PRODUCTIVO"
+]
 
+
+class ProductoCreate(_Entrada):
+    """Un subproducto del grupo (Ahorros, Débito, Hipotecarios…). Se crea en Borrador.
+
+    En crédito el subproducto ES su tipo de crédito: se crea en la misma transacción con
+    el mismo código y nombre, y el segmento fija sus cuentas contables."""
+
+    id_grupo_producto: IdPositivo
     codigo_producto: CodigoProducto
     nombre_producto: Nombre
     descripcion: Descripcion | None = None
-    tipo_producto: TipoProducto
+    # Lo fija el grupo; si viene, debe coincidir con su naturaleza
+    tipo_producto: TipoProducto | None = None
     id_tipo_producto: IdPositivo | None = None
     # Cuenta
     tipo_cuenta: TipoCuenta | None = None
     monto_apertura_minimo: Monto | None = None
     # Credito
-    id_tipo_credito: IdPositivo | None = None
+    segmento_credito: SegmentoCredito | None = None
     # Tarjeta
     id_red: IdPositivo | None = None
+    tipo_tarjeta: TipoTarjeta | None = None
     permite_operaciones_presenciales: bool = True
 
     @model_validator(mode="after")
     def _por_tipo(self) -> Self:
+        if self.tipo_producto is None:
+            # El servicio lo completa con la naturaleza del grupo y vuelve a validar
+            return self
         propios = {
             "Cuenta": {"tipo_cuenta", "monto_apertura_minimo"},
-            "Credito": {"id_tipo_credito"},
-            "Tarjeta": {"id_red"},
+            "Credito": {"segmento_credito"},
+            "Tarjeta": {"id_red", "tipo_tarjeta"},
+            "Inversion": set(),
         }
         ajenos = {
             campo
@@ -99,10 +115,14 @@ class ProductoCreate(_Entrada):
             )
         if self.tipo_producto == "Cuenta" and self.tipo_cuenta is None:
             raise ValueError("tipoCuenta es obligatorio en un producto Cuenta.")
-        if self.tipo_producto == "Credito" and self.id_tipo_credito is None:
-            raise ValueError("idTipoCredito es obligatorio en un producto Credito.")
-        if self.tipo_producto == "Tarjeta" and self.id_red is None:
-            raise ValueError("idRed es obligatorio en un producto Tarjeta.")
+        if self.tipo_producto == "Credito" and self.segmento_credito is None:
+            raise ValueError("segmentoCredito es obligatorio en un producto Credito.")
+        if self.tipo_producto == "Tarjeta" and (
+            self.id_red is None or self.tipo_tarjeta is None
+        ):
+            raise ValueError(
+                "idRed y tipoTarjeta son obligatorios en un producto Tarjeta."
+            )
         return self
 
 
@@ -116,6 +136,8 @@ class ProductoUpdate(_Entrada):
     descripcion: Descripcion | None = None
     monto_apertura_minimo: Monto | None = None
     permite_operaciones_presenciales: bool | None = None
+    # Solo en crédito y en Borrador
+    segmento_credito: SegmentoCredito | None = None
     estado: Estado | None = None
     estado_catalogo: EstadoCatalogo | None = None
 
@@ -128,6 +150,7 @@ class ProductoUpdate(_Entrada):
             "nombre_producto",
             "monto_apertura_minimo",
             "permite_operaciones_presenciales",
+            "segmento_credito",
             "estado",
             "estado_catalogo",
         ):
@@ -143,6 +166,8 @@ Edad = Annotated[int, Field(ge=0, le=120)]
 class SubProductoCreate(_Entrada):
     codigo_sub_producto: CodigoSubProducto
     nombre_sub_producto: Nombre
+    # Solo tarjetas: BIN activo de la red del producto
+    id_bin: IdPositivo | None = None
     edad_minima: Edad | None = None
     edad_maxima: Edad | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
@@ -153,6 +178,7 @@ class SubProductoCreate(_Entrada):
 
 class SubProductoUpdate(_Entrada):
     nombre_sub_producto: Nombre | None = None
+    id_bin: IdPositivo | None = None
     estado: Estado | None = None
     estado_catalogo: EstadoCatalogo | None = None
     # null quita el límite
@@ -199,6 +225,19 @@ class SubProducto(CamelModel):
     requiere_tutor: bool = False
     id_sub_producto_requerido: int | None = None
     maximo_por_cliente: int | None = None
+    id_bin: int | None = None
+
+
+class GrupoProducto(CamelModel):
+    """Producto de primer nivel (Cuentas, Tarjetas, Créditos, Inversiones): una pestaña."""
+
+    id_grupo_producto: int
+    codigo: str
+    nombre: str
+    naturaleza: TipoProducto
+    descripcion: str | None = None
+    orden: int
+    estado: Estado
 
 
 class Producto(CamelModel):
@@ -208,6 +247,11 @@ class Producto(CamelModel):
     descripcion: str | None = None
     tipo_producto: TipoProducto
     id_tipo_producto: int | None = None
+    id_grupo_producto: int | None = None
+    codigo_grupo: str | None = None
+    nombre_grupo: str | None = None
+    tipo_tarjeta: TipoTarjeta | None = None
+    segmento_credito: SegmentoCredito | None = None
     tipo_cuenta: TipoCuenta | None = None
     monto_apertura_minimo: Money | None = None
     id_tipo_credito: int | None = None
