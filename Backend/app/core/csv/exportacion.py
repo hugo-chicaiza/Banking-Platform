@@ -105,5 +105,6 @@ def responder_csv(
         headers={
             "Content-Disposition": f'attachment; filename="{listado}.csv"',
             "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
         },
     )
