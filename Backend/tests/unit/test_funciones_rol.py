@@ -154,6 +154,7 @@ def test_valores_iniciales_preservan_la_matriz_de_operaciones_del_equipo():
             permitidos = set(ROLES_POR_RUTA[operacion]) or set(ROLES)
             if operacion in {
                 ("GET", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),
+                ("GET", "/api/v1/clientes/{idCliente}/relaciones/personales"),
                 ("GET", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
             }:
                 # La ficha reducida de CAJERO no incluye estos vínculos.
