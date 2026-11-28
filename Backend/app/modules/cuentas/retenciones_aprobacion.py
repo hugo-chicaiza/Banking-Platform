@@ -4,6 +4,7 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.cuentas import retenciones as r
 
 ALTA = "CTA-RETENCION"
@@ -23,10 +24,12 @@ class AltaRetencion:
         datos = r.Alta.model_validate(contenido["datos"])
         fila = r.cuenta(conn, int(objetivo.id), objetivo.agencia)
         monto = r.monto_aplicable(fila, datos)
-        if datos.fecha_fin is not None and datos.fecha_fin < hoy:
-            raise problema(
-                422, "FECHA_RETENCION_INVALIDA", "La fecha de término ya pasó."
-            )
+        if datos.fecha_fin is not None:
+            _, fecha = r.fecha_contable(conn, ahora_ecuador())
+            if datos.fecha_fin < fecha:
+                raise problema(
+                    422, "FECHA_RETENCION_INVALIDA", "La fecha de término ya pasó."
+                )
         return Plan(
             contenido,
             {"retenido": str(fila["SaldoRetenido"])},
