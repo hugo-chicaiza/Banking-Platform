@@ -34,6 +34,12 @@ from app.modules.clientes.aprobacion_estado import (
 from app.modules.clientes.aprobacion_estado import (
     objetivo as objetivo_estado,
 )
+from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
+    CODIGO_REEVALUACION,
+)
+from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
+    objetivo as objetivo_reevaluacion,
+)
 from app.modules.clientes.aprobacion_reincorporacion import (
     CODIGO_REINCORPORACION,
 )
@@ -62,6 +68,7 @@ from app.modules.clientes.schemas import (
     DocumentoCambio,
     DocumentoNuevo,
     DocumentoPrincipal,
+    EstadoEvaluacionRiesgo,
     PageCliente,
     PageClienteHistorial,
     Revelacion,
@@ -69,6 +76,7 @@ from app.modules.clientes.schemas import (
     RiesgoCreate,
     RiesgoRegistrado,
     SolicitudDesafio,
+    SolicitudReevaluacionRiesgo,
     SolicitudRevelacion,
     ValidacionDocumentoBody,
     ValidacionIdentificacion,
@@ -605,11 +613,11 @@ def _solicitar_riesgo(
         **RESPUESTAS_ERROR,
         202: {
             "model": SolicitudAceptada,
-            "description": "Evaluación con PEP, riesgo Alto o Rechazada enviada a aprobación de otra persona.",
+            "description": "Cliente PEP: la evaluación calculada espera la aprobación de otra persona.",
         },
         409: {
             **RESPUESTAS_ERROR[500],
-            "description": "Evaluación pendiente de aprobación",
+            "description": "Evaluación pendiente de aprobación o reevaluación requerida",
         },
         422: {**RESPUESTAS_ERROR[500], "description": "Datos de evaluación inválidos"},
     },
@@ -625,7 +633,9 @@ def registrar_evaluacion_riesgo(
     evaluador: UsuarioAuditoria,
     conn: Db,
 ) -> RiesgoRegistrado | Response:
-    """Registra riesgo y devuelve el estado posterior al trigger (CLI-13 / C-08)."""
+    """E5-06 · El nivel LAFT y el resultado los calcula el backend con los
+    antecedentes marcados; cada cliente tiene un solo turno de evaluación salvo
+    reevaluación autorizada (CLI-13 / C-08)."""
     resultado = service.registrar_evaluacion_riesgo(
         conn,
         idCliente,
@@ -654,6 +664,74 @@ def registrar_evaluacion_riesgo(
 def listar_evaluaciones_riesgo(idCliente: int, conn: Db) -> list[Riesgo]:
     """Historial de evaluaciones por fecha e identificador descendentes (CLI-14)."""
     return service.listar_evaluaciones_riesgo(conn, idCliente)
+
+
+@_riesgo_router.get(
+    "/{idCliente}/evaluaciones-riesgo/estado",
+    operation_id="CLIRiesgoEstado",
+    response_model=EstadoEvaluacionRiesgo,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "ADMIN"))],
+    openapi_extra={"x-roles": ["ASESOR", "SUPERVISOR", "ADMIN"]},
+)
+def consultar_estado_evaluacion_riesgo(
+    idCliente: int, conn: Db
+) -> EstadoEvaluacionRiesgo:
+    """E5-06 · Si se puede evaluar ahora (primera vez o reevaluación autorizada)."""
+    return service.estado_evaluacion_riesgo(conn, idCliente)
+
+
+def _solicitar_reevaluacion(
+    request: Request, usuario: Usuario, id_cliente: int
+) -> service.SolicitarReevaluacion:
+    def solicitar(contenido: dict[str, Any]) -> SolicitudAceptada:
+        id_solicitud = aprobaciones.servicio().solicitar(
+            aprobaciones.actual(usuario),
+            CODIGO_REEVALUACION,
+            objetivo_reevaluacion(id_cliente),
+            contenido,
+            hoy(),
+            aprobaciones.contexto(request, usuario),
+        )
+        return SolicitudAceptada(id_solicitud=id_solicitud)
+
+    return solicitar
+
+
+@_riesgo_router.post(
+    "/{idCliente}/evaluaciones-riesgo/reevaluaciones",
+    operation_id="CLIRiesgoReevaluacion",
+    status_code=202,
+    response_model=SolicitudAceptada,
+    responses={
+        **RESPUESTAS_ERROR,
+        409: {
+            **RESPUESTAS_ERROR[500],
+            "description": "Sin evaluación previa, apertura sin usar o solicitud pendiente",
+        },
+        422: {**RESPUESTAS_ERROR[500], "description": "Motivo inválido"},
+    },
+    dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "ADMIN"))],
+    openapi_extra={"x-roles": ["ASESOR", "SUPERVISOR", "ADMIN"]},
+)
+def solicitar_reevaluacion_riesgo(
+    idCliente: int,
+    payload: SolicitudReevaluacionRiesgo,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_auth)],
+    solicitante: UsuarioAuditoria,
+    conn: Db,
+) -> SolicitudAceptada:
+    """E5-06 · Pide reabrir la evaluación con motivo; la autoriza un SUPERVISOR o
+    ADMIN distinto de quien la pide (cola E0-08)."""
+    return service.solicitar_reevaluacion_riesgo(
+        conn,
+        idCliente,
+        payload.motivo,
+        solicitante,
+        _ip_cliente(request),
+        _solicitar_reevaluacion(request, usuario, idCliente),
+    )
 
 
 @_riesgo_router.get(
