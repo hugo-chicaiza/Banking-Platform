@@ -1,0 +1,215 @@
+"""Cónyuges y referencias declarados en la ficha de un cliente (#387)."""
+
+from datetime import date, datetime
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import Field
+from sqlalchemy import Connection, text
+
+from app.core.api.errors import ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
+from app.core.api.schemas import CamelModel
+from app.core.database.db import cooperativa
+from app.core.security import audit
+from app.core.security.auth import (
+    Usuario,
+    UsuarioAuditoria,
+    require_auth,
+    require_roles,
+)
+from app.modules.clientes.relaciones import (
+    validar_persona_relacionada,
+    validar_titular_relacion,
+)
+from app.modules.clientes.visibilidad import ficha_completa
+from app.modules.parametros.service import hoy
+
+TipoVinculo = Literal["Conyuge", "Referencia"]
+Db = Annotated[Connection, Depends(cooperativa)]
+
+
+def _requiere_ficha_completa(
+    usuario: Annotated[Usuario, Depends(require_auth)],
+) -> None:
+    if not ficha_completa(usuario):
+        raise problema(403, "SIN_PERMISO", "Se requiere acceso a la ficha completa.")
+
+
+router = APIRouter(
+    route_class=ProblemDetailsRoute, dependencies=[Depends(_requiere_ficha_completa)]
+)
+edicion = [Depends(require_roles("ADMIN", "ASESOR"))]
+
+
+class AltaVinculo(CamelModel):
+    tipo: TipoVinculo
+    id_cliente_relacionado: int = Field(gt=0)
+    fecha_inicio: date
+
+
+class FinVinculo(CamelModel):
+    fecha_fin: date
+
+
+class VinculoPersonal(CamelModel):
+    id_relacion: int
+    id_cliente_relacionado: int
+    tipo: TipoVinculo
+    nombre: str
+    fecha_inicio: date
+    fecha_fin: date | None
+    creado_por: int | None
+    fecha_creacion: datetime
+    finalizado_por: int | None
+    finalizado_en: datetime | None
+
+
+def _auditar(accion: str, relacion: int, actor: int, request: Request) -> None:
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion=accion,
+            tabla="Clientes.ClienteRelacion",
+            id_registro=str(relacion),
+            resultado="Exitoso",
+            usuario=actor,
+            ip=ip_cliente(request.scope),
+            descripcion="Actualización de cónyuge o referencia.",
+        )
+    )
+
+
+@router.get(
+    "/{idCliente}/relaciones/personales",
+    dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "ADMIN"))],
+)
+def listar_vinculos_personales(
+    idCliente: int,
+    conn: Db,
+    response: Response,
+    a_fecha: Annotated[date | None, Query(alias="aFecha")] = None,
+) -> list[VinculoPersonal]:
+    response.headers["Cache-Control"] = "no-store"
+    validar_titular_relacion(conn, idCliente, escritura=False)
+    filas = conn.execute(
+        text("""
+        SELECT r.IdRelacion AS id_relacion, r.IdClienteRelacionado AS id_cliente_relacionado,
+          r.TipoRelacion AS tipo, CONCAT(c.Nombres, ' ', c.Apellidos) AS nombre,
+          r.FechaInicio AS fecha_inicio,
+          CASE WHEN r.FinalizadoEn IS NULL THEN DATEADD(day,1,r.FechaFin)
+            ELSE r.FechaFin END AS fecha_fin,
+          r.CreadoPor AS creado_por, r.FechaCreacion AS fecha_creacion,
+          r.FinalizadoPor AS finalizado_por, r.FinalizadoEn AS finalizado_en
+        FROM Clientes.ClienteRelacion r JOIN Clientes.Cliente c ON c.IdCliente=r.IdClienteRelacionado
+        WHERE r.IdCliente=:id AND r.TipoRelacion IN ('Conyuge','Referencia')
+          AND (CAST(:fecha AS date) IS NULL OR (r.FechaInicio<=:fecha AND (r.FechaFin IS NULL OR r.FechaFin>:fecha
+             OR (r.FinalizadoEn IS NULL AND r.FechaFin=:fecha))))
+        ORDER BY r.FechaInicio DESC, r.IdRelacion DESC
+    """),
+        {"id": idCliente, "fecha": a_fecha},
+    ).mappings()
+    return [VinculoPersonal.model_validate(fila) for fila in filas]
+
+
+@router.post(
+    "/{idCliente}/relaciones/personales", dependencies=edicion, status_code=201
+)
+def agregar_vinculo_personal(
+    idCliente: int,
+    datos: AltaVinculo,
+    conn: Db,
+    actor: UsuarioAuditoria,
+    request: Request,
+) -> int:
+    if datos.fecha_inicio > hoy() or datos.id_cliente_relacionado == idCliente:
+        raise problema(
+            422, "RELACION_INVALIDA", "Revisa la persona y la fecha de inicio."
+        )
+    valores = {
+        "id": idCliente,
+        "persona": datos.id_cliente_relacionado,
+        "tipo": datos.tipo,
+        "inicio": datos.fecha_inicio,
+        "actor": actor,
+    }
+    with conn.begin():
+        tipo_titular = validar_titular_relacion(conn, idCliente, escritura=True)
+        if datos.tipo == "Conyuge" and tipo_titular != "Natural":
+            raise problema(
+                422,
+                "RELACION_INVALIDA",
+                "Solo una persona natural puede declarar un cónyuge.",
+            )
+        validar_persona_relacionada(
+            conn, datos.id_cliente_relacionado, datos.fecha_inicio
+        )
+        if conn.execute(
+            text("""
+            SELECT 1 FROM Clientes.ClienteRelacion
+            WHERE IdCliente=:id AND IdClienteRelacionado=:persona AND TipoRelacion=:tipo
+                AND (FechaFin IS NULL OR FechaFin>:inicio
+                     OR (FinalizadoEn IS NULL AND FechaFin=:inicio))
+        """),
+            valores,
+        ).first():
+            raise problema(
+                409,
+                "RELACION_DUPLICADA",
+                "El vínculo ya existe para esta persona y período.",
+            )
+        relacion = conn.execute(
+            text("""
+            INSERT Clientes.ClienteRelacion (IdCliente,IdClienteRelacionado,TipoRelacion,FechaInicio,CreadoPor)
+            OUTPUT inserted.IdRelacion VALUES (:id,:persona,:tipo,:inicio,:actor)
+        """),
+            valores,
+        ).scalar_one()
+    _auditar("CLI_RELACION_INICIADA", relacion, actor, request)
+    return relacion
+
+
+@router.post(
+    "/{idCliente}/relaciones/personales/{idRelacion}/fin",
+    dependencies=edicion,
+    status_code=204,
+    response_model=None,
+)
+def finalizar_vinculo_personal(
+    idCliente: int,
+    idRelacion: int,
+    datos: FinVinculo,
+    conn: Db,
+    actor: UsuarioAuditoria,
+    request: Request,
+) -> None:
+    with conn.begin():
+        validar_titular_relacion(conn, idCliente, escritura=True)
+        fila = conn.execute(
+            text("""
+            SELECT FechaInicio, FechaFin FROM Clientes.ClienteRelacion
+            WHERE IdCliente=:id AND IdRelacion=:rel AND TipoRelacion IN ('Conyuge','Referencia')
+        """),
+            {"id": idCliente, "rel": idRelacion},
+        ).first()
+        if fila is None:
+            raise problema(
+                404, "RELACION_NO_ENCONTRADA", "No se encontró este vínculo."
+            )
+        if fila.FechaFin is not None:
+            raise problema(
+                409, "RELACION_FINALIZADA", "El vínculo ya tiene fecha de fin."
+            )
+        if not fila.FechaInicio <= datos.fecha_fin <= hoy():
+            raise problema(
+                422,
+                "FECHA_INVALIDA",
+                "Revisa la fecha desde la que finaliza el vínculo.",
+            )
+        conn.execute(
+            text("""
+            UPDATE Clientes.ClienteRelacion SET FechaFin=:fin,
+                FinalizadoPor=:actor, FinalizadoEn=SYSUTCDATETIME() WHERE IdRelacion=:rel
+        """),
+            {"fin": datos.fecha_fin, "actor": actor, "rel": idRelacion},
+        )
+    _auditar("CLI_RELACION_TERMINADA", idRelacion, actor, request)

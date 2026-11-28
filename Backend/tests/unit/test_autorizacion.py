@@ -248,6 +248,16 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/relaciones/personales"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes/{idRelacion}/fin"): (
         "ASESOR",
         "ADMIN",
@@ -942,6 +952,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes/{idRelacion}/fin"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"),
         ("POST", "/api/v1/cuentas/{idCuenta}/cierre"),
