@@ -3,17 +3,24 @@
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Header, Path, Request, Response
 from pydantic import ConfigDict, Field
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
-from app.core.config.logs import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
-from app.core.security.operador import agencia_de_consulta, auditar, exigir_id_interno
+from app.core.security.operador import (
+    agencia_de_consulta,
+    auditar,
+    exigir_agencia,
+    exigir_agencia_autorizada,
+    exigir_id_interno,
+)
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 
@@ -22,6 +29,7 @@ Patrimonio = Annotated[Decimal, Field(max_digits=18, decimal_places=2)]
 Relacion = Literal["DEPENDIENTE", "INDEPENDIENTE", "EMPRESARIAL"]
 Db = Annotated[Connection, Depends(cooperativa)]
 IdCliente = Annotated[int, Path(gt=0, le=2147483647)]
+IdPeticion = Annotated[UUID, Header(alias="Idempotency-Key")]
 TABLA = "Credito.SituacionFinanciera"
 VER_FINANCIERO = "cre-ver-financiero"
 
@@ -85,7 +93,7 @@ _VIGENTE = text("""
            CASE WHEN :ver=1 THEN PatrimonioNeto END AS patrimonio_neto,
            CASE WHEN :ver=1 THEN IngresosDeclarados END AS ingresos_declarados,
            CASE WHEN :ver=1 THEN CapacidadPago END AS capacidad_pago,
-           FechaDeclaracion AT TIME ZONE 'UTC' AS fecha_declaracion,
+           FechaDeclaracion AS fecha_declaracion,
            VigenteHasta AS vigente_hasta,
            CAST(1-:ver AS bit) AS enmascarada
     FROM Credito.SituacionFinanciera
@@ -101,14 +109,56 @@ _INSERTAR = text("""
     INSERT Credito.SituacionFinanciera (
         IdCliente, RelacionLaboral, AntiguedadLaboralMeses, IngresoMensual,
         GastoMensual, CuotaDeudaExterna, IngresosAnuales, PatrimonioNeto,
-        IngresosDeclarados, EsVigente, FechaDeclaracion, RegistradoPor, VigenteHasta
+        IngresosDeclarados, EsVigente, FechaDeclaracion, RegistradoPor, VigenteHasta, IdPeticion
     )
     VALUES (
         :cliente, :relacion_laboral, :antiguedad_laboral_meses, :ingreso_mensual,
         :gasto_mensual, :cuota_deuda_externa, :ingresos_anuales, :patrimonio_neto,
-        :ingresos_declarados, 1, SYSUTCDATETIME(), :actor, DATEADD(month,:meses,CAST(:fecha AS date))
+        :ingresos_declarados, 1, SYSUTCDATETIME(), :actor, DATEADD(month,:meses,CAST(:fecha AS date)), :peticion
     )
 """)
+
+_REINTENTO = text("""
+    SELECT IdSituacion AS id_situacion, EsVigente AS es_vigente,
+           VigenteHasta AS vigente_hasta, RegistradoPor AS actor,
+           RelacionLaboral AS relacion_laboral, AntiguedadLaboralMeses AS antiguedad_laboral_meses,
+           IngresoMensual AS ingreso_mensual, GastoMensual AS gasto_mensual,
+           CuotaDeudaExterna AS cuota_deuda_externa, IngresosAnuales AS ingresos_anuales,
+           PatrimonioNeto AS patrimonio_neto, IngresosDeclarados AS ingresos_declarados
+    FROM Credito.SituacionFinanciera
+    WHERE IdCliente=:cliente AND IdPeticion=CAST(:peticion AS uniqueidentifier)
+""")
+
+
+def _reintento(
+    conn: Connection,
+    cliente: int,
+    peticion: str,
+    actor: int,
+    fecha: date,
+    datos: SituacionCreate,
+) -> bool:
+    fila = (
+        conn.execute(_REINTENTO, {"cliente": cliente, "peticion": peticion})
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        return False
+    if (
+        any(fila[campo] != valor for campo, valor in datos.model_dump().items())
+        or fila["actor"] != actor
+    ):
+        raise problema(
+            409, "IDEMPOTENCIA_CONFLICTIVA", "La clave de la peticion ya se utilizo."
+        )
+    if not fila["es_vigente"] or fila["vigente_hasta"] < fecha:
+        raise problema(
+            409,
+            "DECLARACION_YA_REEMPLAZADA",
+            "La declaracion original ya no esta vigente.",
+        )
+    return True
 
 
 def _situacion(
@@ -144,11 +194,14 @@ def _situacion(
 def guardar_situacion(
     idCliente: IdCliente,
     datos: SituacionCreate,
+    peticion: IdPeticion,
+    response: Response,
     usuario: UsuarioActual,
     request: Request,
     conn: Db,
 ) -> Situacion:
     """Guarda la declaración vigente y cierra la anterior de forma atómica."""
+    response.headers["Cache-Control"] = "no-store"
     with auditar(
         "CRE_SITUACION",
         TABLA,
@@ -157,7 +210,7 @@ def guardar_situacion(
         f"cliente={idCliente}",
     ) as registro:
         actor = exigir_id_interno(usuario.interno())
-        agencia = agencia_de_consulta(usuario, None)
+        agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
         fecha = hoy()
         with conn.begin():
             estado = conn.execute(
@@ -171,29 +224,32 @@ def guardar_situacion(
                     "ESTADO_CLIENTE_INVALIDO",
                     "El cliente no admite una declaración financiera.",
                 )
-            meses = general.valor(conn, "CRE_SITUACION_VIGENCIA_MESES", fecha)
-            if type(meses) is not int or not 1 <= meses <= 120:
-                raise problema(
-                    503,
-                    "VIGENCIA_NO_CONFIGURADA",
-                    "La vigencia de la declaración no está disponible.",
+            reintento = _reintento(conn, idCliente, str(peticion), actor, fecha, datos)
+            if not reintento:
+                meses = general.valor(conn, "CRE_SITUACION_VIGENCIA_MESES", fecha)
+                if type(meses) is not int or not 1 <= meses <= 120:
+                    raise problema(
+                        503,
+                        "VIGENCIA_NO_CONFIGURADA",
+                        "La vigencia de la declaración no está disponible.",
+                    )
+                conn.execute(_CERRAR, {"cliente": idCliente, "fecha": fecha})
+                conn.execute(
+                    _INSERTAR,
+                    {
+                        "cliente": idCliente,
+                        "actor": actor,
+                        "peticion": str(peticion),
+                        "meses": meses,
+                        "fecha": fecha,
+                        **datos.model_dump(),
+                    },
                 )
-            conn.execute(_CERRAR, {"cliente": idCliente, "fecha": fecha})
-            conn.execute(
-                _INSERTAR,
-                {
-                    "cliente": idCliente,
-                    "actor": actor,
-                    "meses": meses,
-                    "fecha": fecha,
-                    **datos.model_dump(),
-                },
-            )
             result = _situacion(
                 conn, idCliente, fecha, VER_FINANCIERO in usuario.permisos
             )
             registro.id_registro = str(result.id_situacion)
-            registro.confirmar(conn)
+            registro.confirmar(conn, cambios={"reintento": reintento})
     return result
 
 
@@ -205,9 +261,14 @@ def guardar_situacion(
     openapi_extra={"x-roles": list(_ROLES_LECTURA)},
 )
 def consultar_situacion(
-    idCliente: IdCliente, usuario: UsuarioActual, request: Request, conn: Db
+    idCliente: IdCliente,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+    conn: Db,
 ) -> Situacion:
     """Devuelve la declaración con datos financieros enmascarados según el permiso efectivo."""
+    response.headers["Cache-Control"] = "no-store"
     with auditar(
         "CRE_DATO_FINANCIERO_LEIDO",
         TABLA,

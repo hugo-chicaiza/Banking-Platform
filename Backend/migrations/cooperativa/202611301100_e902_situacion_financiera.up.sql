@@ -10,12 +10,18 @@ BEGIN TRY
  BEGIN
     ALTER TABLE Credito.SituacionFinanciera ADD VigenteHasta date NULL;
     EXEC(N'UPDATE Credito.SituacionFinanciera
-       SET VigenteHasta=DATEADD(month,6,CONVERT(date,FechaDeclaracion AT TIME ZONE ''UTC'' AT TIME ZONE ''SA Pacific Standard Time''));
+       SET VigenteHasta=DATEADD(month,6,CONVERT(date,FechaDeclaracion));
        ALTER TABLE Credito.SituacionFinanciera ALTER COLUMN VigenteHasta date NOT NULL;');
  END;
  IF COL_LENGTH(N'Credito.SituacionFinanciera',N'CapacidadPago') IS NULL
     ALTER TABLE Credito.SituacionFinanciera
         ADD CapacidadPago AS (IngresoMensual-GastoMensual-CuotaDeudaExterna) PERSISTED;
+ IF COL_LENGTH(N'Credito.SituacionFinanciera',N'IdPeticion') IS NULL
+    ALTER TABLE Credito.SituacionFinanciera ADD IdPeticion uniqueidentifier NULL;
+ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'Credito.SituacionFinanciera')
+    AND name='UX_SituacionFinanciera_Peticion')
+    EXEC(N'CREATE UNIQUE INDEX UX_SituacionFinanciera_Peticion
+       ON Credito.SituacionFinanciera(IdCliente,IdPeticion) WHERE IdPeticion IS NOT NULL;');
  DECLARE @id int;
  SELECT @id=IdParametro FROM Parametros.Parametro WITH (UPDLOCK,HOLDLOCK)
  WHERE Clave='CRE_SITUACION_VIGENCIA_MESES';
