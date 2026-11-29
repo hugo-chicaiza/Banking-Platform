@@ -239,7 +239,7 @@ def test_con03_contrato_en_el_openapi():
     operacion = spec["paths"][_CUENTAS]["get"]
 
     assert operacion["operationId"] == "CON03"
-    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN"]
+    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     parametros = {p["name"]: p for p in operacion["parameters"]}
     assert set(parametros) == {"q", "imputable"}
     assert not parametros["q"]["required"]

@@ -81,6 +81,9 @@ class ConsultaDocumentoBody(CamelModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)
     ]
     codigo_pais_emision: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    # Tipo de la ficha que se registra. Una persona jurídica es un cliente independiente
+    # de la persona natural con la misma cédula: su RUC no se toma como equivalente.
+    tipo_cliente: Literal["Natural", "Juridico"] | None = None
 
 
 class TipoDocumentoIdentidad(CamelModel):
@@ -193,7 +196,7 @@ class Direccion(CamelModel):
     estado: str = "Activo"
 
 
-class ClienteCreate(CamelModel):
+class DatosAltaCliente(CamelModel):
     """Body de POST /api/v1/clientes (CLI-02)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -217,9 +220,12 @@ class ClienteCreate(CamelModel):
     codigo_pais_nacionalidad: str = Field(default="ECU", min_length=3, max_length=3)
     telefono_convencional: str | None = Field(default=None, max_length=15)
     telefono_celular: str = Field(min_length=7, max_length=15)
-    email: EmailPrincipal
     consentimiento_datos: bool
     direccion: DireccionCreate
+
+
+class ClienteCreate(DatosAltaCliente):
+    email: EmailPrincipal
 
 
 class Cliente(CamelModel):
@@ -240,7 +246,7 @@ class Cliente(CamelModel):
     codigo_pais_nacionalidad: str
     telefono_convencional: str | None = None
     telefono_celular: str
-    email: str
+    email: str | None
     consentimiento_datos: bool
     fecha_consentimiento: datetime
     estado: str

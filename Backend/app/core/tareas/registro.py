@@ -2,6 +2,7 @@
 `Sistema.Tarea` (descripción, programación, si admite ejecución manual y su ventana)."""
 
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
+from app.modules.clientes.tareas import TAREAS_CLIENTES
 
 # Las de aprobaciones tienen su propio ejecutor (E0-08) con el mismo bloqueo y registro
 APROBACIONES = ("APR_RECUPERACION", "APR_RESUMEN_ANTIGUAS", "APR_AUD_RELEVO")
@@ -59,6 +60,7 @@ def _anular_tarjetas_no_retiradas() -> Conteo:
 
 
 TAREAS: dict[str, Tarea] = {
+    **TAREAS_CLIENTES,
     "ATM06_RECUPERACION": Tarea("ATM06_RECUPERACION", _atm06_recuperacion),
     "SIS_VIGILANTE": Tarea("SIS_VIGILANTE", _vigilante),
     "CTA_LIBERAR_RETENCIONES": Tarea("CTA_LIBERAR_RETENCIONES", _liberar_retenciones),

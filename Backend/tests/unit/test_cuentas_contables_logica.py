@@ -486,8 +486,8 @@ def test_error_de_bd_no_previsto_es_500_generico(client, repo, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rol", ["AUDITOR", "ADMIN"])
-def test_solo_contador_escribe(client, repo, rol):
+@pytest.mark.parametrize("rol", ["AUDITOR"])
+def test_auditor_no_escribe(client, repo, rol):
     simular_sesion(app, usuario_con_roles(rol))
 
     alta = client.post(_BASE, json=_ALTA)

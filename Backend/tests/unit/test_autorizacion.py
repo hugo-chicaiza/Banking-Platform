@@ -46,6 +46,9 @@ _VALORES_PATH = {
 }
 
 # Roles de cada tarea (GitHubProject_Files)
+LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
+EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
+ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
@@ -175,17 +178,18 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CONTADOR",
         "AUDITOR",
         "ADMIN",
+        "SUPERVISOR",
     ),
-    # #206: escritura del plan de cuentas, solo CONTADOR (el AUDITOR solo lee)
-    ("POST", "/api/v1/contabilidad/cuentas-contables"): ("CONTADOR",),
+    # #206: escritura del plan de cuentas: CONTADOR, ADMIN y SUPERVISOR (AUDITOR lee)
+    ("POST", "/api/v1/contabilidad/cuentas-contables"): ESCRITURA_CONTABLE,
     ("PATCH", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}"): (
-        "CONTADOR",
+        ESCRITURA_CONTABLE
     ),
     ("PATCH", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}/estado"): (
-        "CONTADOR",
+        ESCRITURA_CONTABLE
     ),
     ("DELETE", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}"): (
-        "CONTADOR",
+        ESCRITURA_CONTABLE
     ),
     ("GET", "/api/v1/contabilidad/asientos"): ("CONTADOR", "AUDITOR", "ADMIN"),
     ("GET", "/api/v1/contabilidad/asientos/{idAsiento}"): (
@@ -201,6 +205,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/clientes/reincorporaciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/clientes/registro/requisitos"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/registro/tutores/{idTutor}/correo"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/busqueda"): ("ASESOR", "CAJERO", "SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/clientes/busqueda/exportacion"): ("SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/clientes/{idCliente}/revelacion/desafio"): (
@@ -272,6 +277,23 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ASESOR",
         "ADMIN",
     ),
+    (
+        "GET",
+        "/api/v1/clientes/{idCliente}/relaciones/tutor/candidatos/{idTutor}/correo",
+    ): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/clientes/{idCliente}/contacto-tutor"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/clientes/{idCliente}/contacto-tutor/revision"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/clientes/{idCliente}/contacto-tutor"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/clientes/{idCliente}/direcciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/{idCliente}/direcciones"): ("ASESOR", "ADMIN"),
     ("PATCH", "/api/v1/clientes/{idCliente}/direcciones/{idDireccion}"): (
@@ -550,7 +572,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "GET",
         "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}",
     ): CONSULTA_PRODUCTOS,
-    ("PUT", "/api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}"): ("CONTADOR",),
+    ("PUT", "/api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}"): (
+        ESCRITURA_CONTABLE
+    ),
     ("PUT", "/api/v1/productos/subproductos/{id_sub}/numeracion"): ("ADMIN",),
     ("POST", "/api/v1/productos/subproductos/{id_sub}/numeracion/ejemplo"): ("ADMIN",),
     ("GET", "/api/v1/productos/subproductos/{id_sub}/vigencias"): CONSULTA_PRODUCTOS,
@@ -594,6 +618,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "/api/v1/productos/subproductos/{id_sub_producto}/ficha/imprimible",
     ): CONSULTA_PRODUCTOS,
     ("GET", "/api/v1/productos/grupos"): CONSULTA_PRODUCTOS,
+    ("GET", "/api/v1/productos/segmentos-credito"): CONSULTA_PRODUCTOS,
     ("GET", "/api/v1/productos/tipos"): CONSULTA_PRODUCTOS,
     ("DELETE", "/api/v1/productos/{id_producto}"): ("ADMIN",),
     (
@@ -689,31 +714,33 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias/historial"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencia"): ("ADMIN",),
         ("GET", "/api/v1/usuarios/{idUsuario}/historial"): ("ADMIN",),
+        # Importar el plan de cuentas: con-cuenta-editar (CONTADOR, ADMIN, SUPERVISOR)
         ("GET", "/api/v1/contabilidad/cuentas/importaciones/{id_importacion}"): (
-            "CONTADOR",
+            ESCRITURA_CONTABLE
         ),
-        ("POST", "/api/v1/contabilidad/cuentas/importaciones"): ("CONTADOR",),
+        ("POST", "/api/v1/contabilidad/cuentas/importaciones"): ESCRITURA_CONTABLE,
         (
             "POST",
             "/api/v1/contabilidad/cuentas/importaciones/{id_importacion}/aplicar",
-        ): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/reglas-contables"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas/catalogos"): ("CONTADOR",),
+        ): ESCRITURA_CONTABLE,
+        # Consultar plantillas: los mismos roles que el plan de cuentas; editar, CONTADOR
+        ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/plantillas"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/reglas-contables"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/plantillas/catalogos"): LECTURA_CONTABLE,
         ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"): (
-            "CONTADOR",
+            LECTURA_CONTABLE
         ),
         ("GET", "/api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas"): (
-            "CONTADOR",
+            LECTURA_CONTABLE
         ),
         ("POST", "/api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas"): (
-            "CONTADOR",
+            EDICION_PLANTILLAS
         ),
         ("POST", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"): (
-            "CONTADOR",
+            EDICION_PLANTILLAS
         ),
-        ("POST", "/api/v1/contabilidad/plantillas/simulaciones"): ("CONTADOR",),
+        ("POST", "/api/v1/contabilidad/plantillas/simulaciones"): EDICION_PLANTILLAS,
     }
 )
 
@@ -956,6 +983,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"),
+        ("PUT", "/api/v1/clientes/{idCliente}/contacto-tutor"),
         ("POST", "/api/v1/cuentas/{idCuenta}/cierre"),
     }
 

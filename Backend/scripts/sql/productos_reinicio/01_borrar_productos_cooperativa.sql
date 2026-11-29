@@ -4,9 +4,14 @@
    crédito y tasas, y los datos que dependen de ellos: cuentas, tarjetas, créditos, sus
    transacciones y los asientos contables de esas transacciones.
 
+   También borra del plan de cuentas las cuentas creadas para un producto o modelo borrado
+   (su capital), solo si nada más las usa: sin movimientos, reclasificaciones, plantillas,
+   comisiones, seguros ni subcuentas, y fuera del catálogo regulador. Las que se conservan
+   salen en el resumen con el motivo.
+
    NO borra: clientes, catálogos (comisiones, seguros, redes, BIN, canales, sistemas de
-   amortización), plan de cuentas, clases contables, las cuentas contables asignadas por tipo
-   (se reutilizan), cajas, jornadas ni bóveda. Los cuadres
+   amortización), el resto del plan de cuentas, clases contables, las cuentas contables
+   asignadas por tipo (se reutilizan), cajas, jornadas ni bóveda. Los cuadres
    de caja y los saldos de gavetas de cajero de días pasados quedan sin el detalle de los
    depósitos y retiros borrados (solo datos de prueba).
 
@@ -49,6 +54,9 @@ CREATE TABLE #S (IdSolicitud bigint PRIMARY KEY);
 INSERT #S SELECT IdSolicitud FROM Credito.CreditoSolicitud WHERE IdProducto IN (SELECT IdProducto FROM #P);
 CREATE TABLE #CU (IdCuota bigint PRIMARY KEY);
 INSERT #CU SELECT IdCuota FROM Credito.CreditoCuota WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
+CREATE TABLE #CC (IdCuentaContable int PRIMARY KEY);
+INSERT #CC SELECT DISTINCT IdCuentaContable FROM Contabilidad.CuentaProducto
+WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 CREATE TABLE #PL (IdPlanCuota bigint PRIMARY KEY);
 INSERT #PL SELECT IdPlanCuota FROM Credito.CreditoPlanAmortizacion WHERE IdSolicitud IN (SELECT IdSolicitud FROM #S);
 
@@ -206,11 +214,34 @@ DELETE FROM ProductosFinancieros.SubProductoCondicion WHERE IdSubProducto IN (SE
 INSERT @resumen SELECT 'ProductosFinancieros.SubProductoCondicion', @@ROWCOUNT;
 DELETE FROM Transacciones.ExoneracionComision WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 INSERT @resumen SELECT 'Transacciones.ExoneracionComision', @@ROWCOUNT;
-UPDATE ProductosFinancieros.SubProducto SET IdSubProductoRequerido = NULL WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 DELETE FROM ProductosFinancieros.SubProducto WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 INSERT @resumen SELECT 'ProductosFinancieros.SubProducto', @@ROWCOUNT;
 DELETE FROM ProductosFinancieros.Producto WHERE IdProducto IN (SELECT IdProducto FROM #P);
 INSERT @resumen SELECT 'ProductosFinancieros.Producto', @@ROWCOUNT;
+
+/* 6b. Cuentas del plan creadas para esos productos, si ya nada las usa */
+DECLARE @cuentas TABLE (IdCuentaContable int PRIMARY KEY, CodigoCuenta varchar(30), Motivo varchar(60));
+INSERT @cuentas
+SELECT c.IdCuentaContable, c.CodigoCuenta,
+       CASE WHEN c.EsCatalogoRegulador = 1 THEN 'Catálogo regulador'
+            WHEN EXISTS (SELECT 1 FROM Contabilidad.CuentasContables h WHERE h.IdCuentaSuperior = c.IdCuentaContable) THEN 'Tiene subcuentas'
+            WHEN EXISTS (SELECT 1 FROM Contabilidad.MovimientosContables m WHERE m.IdCuentaContable = c.IdCuentaContable) THEN 'Tiene movimientos de otros asientos'
+            WHEN EXISTS (SELECT 1 FROM E201.LineaReclasificacion r WHERE r.IdCuentaContable = c.IdCuentaContable) THEN 'Está en una reclasificación (corte E201)'
+            WHEN EXISTS (SELECT 1 FROM Contabilidad.CuentaProducto v WHERE v.IdCuentaContable = c.IdCuentaContable) THEN 'Asignada a otro rol'
+            WHEN EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsientoDetalle d WHERE d.IdCuentaContable = c.IdCuentaContable)
+              OR EXISTS (SELECT 1 FROM Contabilidad.PlantillaBoveda b WHERE c.IdCuentaContable IN (b.IdCuentaDebito, b.IdCuentaCredito)) THEN 'Usada en una plantilla'
+            WHEN EXISTS (SELECT 1 FROM Transacciones.CategoriaServicio x WHERE x.IdCuentaContable = c.IdCuentaContable)
+              OR EXISTS (SELECT 1 FROM Transacciones.Comisiones x WHERE x.IdCuentaContableIngreso = c.IdCuentaContable)
+              OR EXISTS (SELECT 1 FROM Credito.Seguro x WHERE x.IdCuentaContable = c.IdCuentaContable)
+              OR EXISTS (SELECT 1 FROM Credito.Impuesto x WHERE x.IdCuentaContable = c.IdCuentaContable)
+              OR EXISTS (SELECT 1 FROM Boveda.SolicitudMovimientoBoveda x WHERE x.IdCuentaTransito = c.IdCuentaContable) THEN 'Usada en un catálogo'
+       END
+FROM Contabilidad.CuentasContables c
+WHERE c.IdCuentaContable IN (SELECT IdCuentaContable FROM #CC);
+DELETE FROM Contabilidad.CuentasContables
+WHERE IdCuentaContable IN (SELECT IdCuentaContable FROM @cuentas WHERE Motivo IS NULL);
+INSERT @resumen SELECT 'Contabilidad.CuentasContables (capital de productos borrados)', @@ROWCOUNT;
+SELECT CodigoCuenta, ISNULL(Motivo, 'Borrada') AS Resultado FROM @cuentas ORDER BY CodigoCuenta;
 
 /* 7. Tipos de crédito y tasas (se crean de nuevo con cada subproducto de crédito) */
 DELETE FROM Credito.TasaInteres WHERE IdTasaInteres IN (SELECT IdTasaInteres FROM #TA);
@@ -264,3 +295,4 @@ DROP TABLE IF EXISTS #TJ;
 DROP TABLE IF EXISTS #S;
 DROP TABLE IF EXISTS #CU;
 DROP TABLE IF EXISTS #PL;
+DROP TABLE IF EXISTS #CC;

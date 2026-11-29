@@ -40,15 +40,27 @@ class Canal(CamelModel):
 
 
 class ActividadEconomica(CamelModel):
+    """División CIIU (nivel 2) con su sección; las actividades anteriores no tienen código."""
+
     id_actividad_economica: int
     descripcion: str
     area_actividad: str
+    codigo_ciiu: str | None = None
+    codigo_seccion: str | None = None
+    seccion: str | None = None
+    version_ciiu: str | None = None
+
+
+CategoriaAntecedente = Literal["Critico", "Alto", "EnRevision"]
 
 
 class TipoAntecedente(CamelModel):
+    """Delito del COIP (o antecedente anterior, sin grupo) que se revisa al vincular."""
+
     id_tipo_antecedente: int
     nombre: str
-    categoria: Literal["EnRevision", "Critico"]
+    categoria: CategoriaAntecedente
+    grupo_coip: str | None = None
     puede_impedir_vinculacion: bool
 
 

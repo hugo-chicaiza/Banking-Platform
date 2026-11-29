@@ -18,11 +18,40 @@ from app.modules.parametros.service import hoy
 # Tipos cuyo dinero entra por canales: necesitan cupos en al menos uno.
 TIPOS_CON_CUPOS = ("CUENTA_AHORRO", "CUENTA_CORRIENTE")
 
-# Familias cuya necesidad por tipo está confirmada. La presencia de estas
-# plantillas no certifica que el conjunto completo de operaciones esté cubierto.
-_PLANTILLAS_CONFIRMADAS = {
-    "CUENTA_AHORRO": ("CAJA_DEPOSITO",),
-    "CREDITO": ("CREDITO_DESEMBOLSO_CUENTA",),
+# Contrato contable por tipo: las plantillas de las operaciones que el sistema ejecuta para
+# ese tipo de producto (contabilidad/plantillas.py y reglas.py). Todas deben estar vigentes.
+# El depósito a plazo aún no tiene operaciones: sus plantillas se definen con ellas.
+PLANTILLAS_POR_TIPO: dict[str, tuple[str, ...]] = {
+    "CUENTA_AHORRO": (
+        "CAJA_DEPOSITO",
+        "RET_EFECTIVO_CAJA",
+        "RET_EFECTIVO_ATM",
+        "CUENTAS_TRANSFERENCIA_INTERNA",
+        "CUENTAS_INTERES_DEVENGO",
+        "CUENTAS_INTERES_CAPITALIZACION",
+        "CUENTAS_COMISION",
+        "CUENTAS_RETENCION",
+        "CUENTAS_LIBERACION",
+        "CUENTAS_RECLASIFICACION",
+    ),
+    "CERTIFICADO_APORTACION": (
+        "APORTE_CERTIFICADO",
+        "APORTE_REDENCION_CAJA",
+        "APORTE_REDENCION_AHORRO",
+    ),
+    "CREDITO": (
+        "CREDITO_DESEMBOLSO_CUENTA",
+        "CREDITO_PAGO_CUENTA",
+        "CREDITO_INTERES_DEVENGO",
+        "CREDITO_SEGURO_COBRO_CUENTA",
+    ),
+    "TARJETA": ("RET_EFECTIVO_ATM", "RED_COMISION_CAUSADA", "RED_INTERCHANGE_GANADO"),
+}
+PLANTILLAS_POR_TIPO["CUENTA_CORRIENTE"] = PLANTILLAS_POR_TIPO["CUENTA_AHORRO"]
+# Tipos cuyas operaciones todavía no existen: no se activan hasta definirlas
+SIN_OPERACIONES = {
+    "DEPOSITO_PLAZO": "Las operaciones de plazo fijo (apertura, interés, pago y precancelación) "
+    "y sus plantillas aún no existen."
 }
 
 DESCRIPCION = {
@@ -64,21 +93,18 @@ def _existe(conn: Connection, sql: str, **p: Any) -> bool:
 
 def _plantillas(
     conn: Connection, codigo_tipo: str, fecha: date
-) -> tuple[str, bool | None, str]:
+) -> tuple[str, bool | None, str | None]:
     from app.modules.contabilidad.repository import obtener_plantilla
 
-    faltantes = [
-        codigo
-        for codigo in _PLANTILLAS_CONFIRMADAS.get(codigo_tipo, ())
-        if obtener_plantilla(conn, codigo, fecha) is None
-    ]
+    if codigo_tipo in SIN_OPERACIONES:
+        return "PLANTILLAS", False, SIN_OPERACIONES[codigo_tipo]
+    requeridas = PLANTILLAS_POR_TIPO.get(codigo_tipo)
+    if requeridas is None:
+        return "PLANTILLAS", False, "El tipo de producto no tiene plantillas definidas."
+    faltantes = [c for c in requeridas if obtener_plantilla(conn, c, fecha) is None]
     if faltantes:
         return "PLANTILLAS", False, "Sin vigencia: " + ", ".join(faltantes) + "."
-    return (
-        "PLANTILLAS",
-        None,
-        "Pendiente de confirmar todas las operaciones contables de este tipo de producto.",
-    )
+    return "PLANTILLAS", True, None
 
 
 def lista(conn: Connection, id_sub: int, fecha: date) -> list[dict[str, Any]]:

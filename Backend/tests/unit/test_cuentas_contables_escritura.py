@@ -61,7 +61,7 @@ def test_contrato_en_openapi(ruta, metodo, operation_id, estados):
     operacion = app.openapi()["paths"][ruta][metodo]
 
     assert operacion["operationId"] == operation_id
-    assert operacion["x-roles"] == ["CONTADOR"]
+    assert operacion["x-roles"] == ["CONTADOR", "ADMIN", "SUPERVISOR"]
     assert estados <= set(operacion["responses"])
     assert "501" not in operacion["responses"]
 
@@ -130,11 +130,11 @@ def test_contador_con_datos_validos_recibe_404(client, metodo, url, cuerpo):
 
 
 # ---------------------------------------------------------------------------
-# Roles: solo CONTADOR escribe; AUDITOR y ADMIN solo leen
+# Roles: CONTADOR, ADMIN y SUPERVISOR escriben; AUDITOR solo lee
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rol", ["AUDITOR", "ADMIN", "CAJERO", "ASESOR"])
+@pytest.mark.parametrize("rol", ["AUDITOR", "CAJERO", "ASESOR"])
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)
 def test_rol_distinto_de_contador_recibe_403(client, rol, metodo, url, cuerpo):
     simular_sesion(app, usuario_con_roles(rol))

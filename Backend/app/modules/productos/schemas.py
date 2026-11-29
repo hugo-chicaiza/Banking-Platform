@@ -29,7 +29,7 @@ _TEXTO = r"^[^\x00-\x1f\x7f]+$"
 CodigoProducto = Annotated[
     str,
     StringConstraints(
-        strip_whitespace=True, to_upper=True, pattern=r"^[A-Z0-9]{3,10}$"
+        strip_whitespace=True, to_upper=True, pattern=r"^[A-Z0-9-]{3,10}$"
     ),
 ]
 CodigoSubProducto = Annotated[
@@ -62,10 +62,23 @@ class _Entrada(CamelModel):
     model_config = ConfigDict(extra="forbid", validate_by_name=False)
 
 
-# Cartera SEPS del tipo de crédito: fija sus cuentas contables (CK_TipoCredito_Segmento)
-SegmentoCredito = Literal[
-    "CONSUMO", "MICROCREDITO", "INMOBILIARIO", "VIVIENDA_IP", "PRODUCTIVO"
+# Segmento de crédito SEPS (Credito.SegmentoCredito: CP, EP, PY, CO, EC, ES, VI, VS, IN,
+# MI, AS, AA). Su cartera contable fija las cuentas del tipo de crédito.
+SegmentoCredito = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Z]{2}$"),
 ]
+SegmentoContable = Literal[
+    "CONSUMO", "MICROCREDITO", "INMOBILIARIO", "VIVIENDA_IP", "PRODUCTIVO", "EDUCATIVO"
+]
+
+
+class SegmentoCreditoInfo(CamelModel):
+    codigo: str
+    nombre: str
+    grupo: str
+    segmento_contable: SegmentoContable
+    orden: int
 
 
 class ProductoCreate(_Entrada):
@@ -172,11 +185,12 @@ class SubProductoCreate(_Entrada):
     edad_maxima: Edad | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: IdPositivo | None = None
     maximo_por_cliente: Annotated[int, Field(ge=1, le=32767)] | None = None
 
 
 class SubProductoUpdate(_Entrada):
+    # Solo en Borrador (UQ_SubProducto_Codigo: un código repetido es 409)
+    codigo_sub_producto: CodigoSubProducto | None = None
     nombre_sub_producto: Nombre | None = None
     id_bin: IdPositivo | None = None
     estado: Estado | None = None
@@ -186,7 +200,6 @@ class SubProductoUpdate(_Entrada):
     edad_maxima: Edad | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: IdPositivo | None = None
     maximo_por_cliente: Annotated[int, Field(ge=1, le=32767)] | None = None
 
     @model_validator(mode="after")
@@ -194,6 +207,7 @@ class SubProductoUpdate(_Entrada):
         if not self.model_fields_set:
             raise ValueError("Envíe al menos un campo para actualizar.")
         sin_null = {
+            "codigo_sub_producto",
             "nombre_sub_producto",
             "estado",
             "estado_catalogo",
@@ -223,7 +237,6 @@ class SubProducto(CamelModel):
     edad_maxima: int | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: int | None = None
     maximo_por_cliente: int | None = None
     id_bin: int | None = None
 
@@ -251,7 +264,9 @@ class Producto(CamelModel):
     codigo_grupo: str | None = None
     nombre_grupo: str | None = None
     tipo_tarjeta: TipoTarjeta | None = None
-    segmento_credito: SegmentoCredito | None = None
+    segmento_credito: str | None = None
+    nombre_segmento: str | None = None
+    segmento_contable: SegmentoContable | None = None
     tipo_cuenta: TipoCuenta | None = None
     monto_apertura_minimo: Money | None = None
     id_tipo_credito: int | None = None
@@ -445,7 +460,6 @@ class ElegibilidadFicha(CamelModel):
     edad_minima_politica: int | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: int | None = None
     maximo_por_cliente: int | None = None
 
 
