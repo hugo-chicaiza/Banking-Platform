@@ -1,6 +1,6 @@
 """Puerta de habilitación de clientes para los módulos de productos."""
 
-from datetime import date
+from datetime import date, datetime
 
 from sqlalchemy import Connection, text
 
@@ -12,6 +12,12 @@ from app.modules.parametros import general
 class HabilitacionCliente(CamelModel):
     habilitado: bool
     motivos: list[str]
+
+
+def consentimiento_registrado(
+    aceptado: bool, registrado: datetime | None, fecha: date
+) -> bool:
+    return bool(aceptado) and registrado is not None and registrado.date() <= fecha
 
 
 def requisitos_cliente(
@@ -57,11 +63,8 @@ def requisitos_cliente(
     motivos: list[str] = []
     if fila["Estado"] != "Activo":
         motivos.append("CLIENTE_NO_ACTIVO")
-    consentimiento = fila["FechaConsentimiento"]
-    if (
-        not fila["ConsentimientoDatos"]
-        or consentimiento is None
-        or consentimiento.date() > fecha
+    if not consentimiento_registrado(
+        fila["ConsentimientoDatos"], fila["FechaConsentimiento"], fecha
     ):
         motivos.append("CONSENTIMIENTO_NO_VIGENTE")
     aprobada = fila["ResultadoEvaluacion"] == "Aprobado"
