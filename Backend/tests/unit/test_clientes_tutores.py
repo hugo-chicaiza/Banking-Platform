@@ -48,7 +48,10 @@ def conexion(*, cliente=None, adulto=NACIMIENTO_ADULTO, cruces=()):
 
 def solicitud(persona=3, fecha=HOY):
     return tutores.AltaTutor(
-        id_cliente_relacionado=persona, fecha_efectiva=fecha, **RESPALDO
+        id_cliente_relacionado=persona,
+        fecha_efectiva=fecha,
+        tipo_respaldo=RESPALDO["tipo_respaldo"],
+        referencia_respaldo=RESPALDO["referencia_respaldo"],
     )
 
 
