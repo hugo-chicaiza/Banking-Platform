@@ -96,6 +96,7 @@ def _cliente(conn: Conexion, *roles: str) -> TestClient:
 
 SEGURO = {
     "codigo": "vida01",
+    "grupo": "CRE",
     "nombre": "Seguro de vida",
     "aseguradora": None,
     "tipoCalculo": "Fijo",
@@ -106,7 +107,10 @@ SEGURO = {
 
 def test_descriptor_dice_que_se_crea_y_que_se_elimina(bd):
     d = {c["clave"]: c for c in _cliente(bd, "ASESOR").get(BASE).json()}
-    assert [c["nombre"] for c in d["seguros"]["camposAlta"]][:2] == ["codigo", "nombre"]
+    assert [c["nombre"] for c in d["seguros"]["camposAlta"]][:2] == [
+        "codigo",
+        "grupo",
+    ]
     assert d["denominaciones"]["camposAlta"][0]["opciones"] == ["Billete", "Moneda"]
     assert (
         d["tasas-interes"]["camposAlta"] == [] and not d["canales"]["permiteEliminar"]

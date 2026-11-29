@@ -152,6 +152,8 @@ def test_descriptor_marca_confirmacion_y_trae_los_canales(bd):
 
 COMISION = {
     "codigo": "gas01",
+    "grupo": "CTA",
+    "naturaleza": "RECARGO",
     "tipoComision": "Otro",
     "tipoCalculo": "Fijo",
     "valor": 0.5,

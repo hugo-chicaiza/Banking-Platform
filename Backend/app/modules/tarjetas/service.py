@@ -387,7 +387,13 @@ def _emitir(
             raise problema(
                 422, "BIN_INVALIDO", "El subproducto no tiene un BIN activo asociado."
             )
-        if tipo_tarjeta_de(subproducto["codigo_sub_producto"]) != payload.tipo_tarjeta:
+        if (
+            tipo_tarjeta_de(
+                subproducto["codigo_sub_producto"],
+                subproducto.get("tipo_tarjeta_producto"),
+            )
+            != payload.tipo_tarjeta
+        ):
             raise problema(
                 422,
                 "TIPO_TARJETA_NO_COINCIDE",

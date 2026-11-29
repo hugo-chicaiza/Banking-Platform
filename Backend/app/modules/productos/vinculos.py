@@ -24,7 +24,6 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar, exigir_id_interno
-from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.productos import repository as repo
 from app.modules.productos.schemas import VinculosEntrada, VinculosVista
 
@@ -34,6 +33,7 @@ Destino = Literal["producto", "subproducto"]
 _TASAS_POR_TIPO = {
     "Credito": {"CREDITO"},
     "Cuenta": {"AHORRO"},
+    "Inversion": {"INVERSION"},
     "Tarjeta": {
         "TARJETA_COMPRA",
         "TARJETA_AVANCE",
@@ -309,25 +309,32 @@ def _validar(
                     "deja solo una para cada rango.",
                 )
     comisiones = [c.id_comision for c in datos.comisiones]
-    if len(
-        _filas(
-            conn,
-            "SELECT IdComision AS id FROM Transacciones.Comisiones"
-            " WHERE Estado = 'A' AND IdComision IN (SELECT value FROM OPENJSON(:ids))",
-            comisiones,
-        )
-    ) != len(comisiones):
+    filas_comision = _filas(
+        conn,
+        "SELECT IdComision AS id, Naturaleza AS naturaleza, IdGrupoProducto AS grupo"
+        " FROM Transacciones.Comisiones"
+        " WHERE Estado = 'A' AND IdComision IN (SELECT value FROM OPENJSON(:ids))",
+        comisiones,
+    )
+    if len(filas_comision) != len(comisiones):
         raise problema(
             422,
             "COMISION_NO_EXISTE",
             "Hay comisiones que no existen o están inactivas.",
         )
-    if tipo == "Credito" and comisiones:
-        # Res. 165-2015-F art. 12: se prohíbe cobrar comisiones por operaciones de crédito.
+    if tipo == "Credito" and any(c["naturaleza"] != "RECARGO" for c in filas_comision):
+        # Res. 165-2015-F art. 12: se prohíbe cobrar comisiones por operaciones de
+        # crédito; los recargos (gastos de cobranza) sí se vinculan.
         raise problema(
             422,
             "COMISION_NO_APLICA_CREDITO",
-            "Un producto de crédito no lleva comisiones.",
+            "Un producto de crédito no lleva comisiones, solo recargos.",
+        )
+    if any(_de_otro_grupo(c["grupo"], producto) for c in filas_comision):
+        raise problema(
+            422,
+            "COMISION_NO_APLICA",
+            "Hay comisiones o recargos de otro producto.",
         )
     if destino == "producto" and any(c.exonerado for c in datos.comisiones):
         raise problema(
@@ -336,23 +343,21 @@ def _validar(
             "La exoneración se marca en un subproducto, no en el producto.",
         )
     seguros = [s.id_seguro for s in datos.seguros]
-    if len(
-        _filas(
-            conn,
-            "SELECT IdSeguro AS id FROM Credito.Seguro"
-            " WHERE Estado = 'A' AND IdSeguro IN (SELECT value FROM OPENJSON(:ids))",
-            seguros,
-        )
-    ) != len(seguros):
+    filas_seguro = _filas(
+        conn,
+        "SELECT IdSeguro AS id, IdGrupoProducto AS grupo FROM Credito.Seguro"
+        " WHERE Estado = 'A' AND IdSeguro IN (SELECT value FROM OPENJSON(:ids))",
+        seguros,
+    )
+    if len(filas_seguro) != len(seguros):
         raise problema(
             422, "SEGURO_NO_EXISTE", "Hay seguros que no existen o están inactivos."
         )
-    if seguros and not _admite_seguro(conn, tipo, destino, id_):
-        # COMF art. 250: los seguros se exigen en operaciones de crédito.
+    if any(_de_otro_grupo(f["grupo"], producto) for f in filas_seguro):
         raise problema(
             422,
-            "SEGURO_SOLO_CREDITO",
-            "Los seguros se vinculan solo a créditos o a tarjetas de crédito.",
+            "SEGURO_NO_APLICA",
+            "Hay seguros que pertenecen a otro producto.",
         )
     if datos.sistemas_amortizacion:
         if tipo != "Credito":
@@ -377,15 +382,9 @@ def _validar(
             )
 
 
-def _admite_seguro(
-    conn: Connection, tipo: str, destino: Destino, id_: int | None
-) -> bool:
-    if tipo == "Credito":
-        return True
-    if tipo != "Tarjeta" or destino != "subproducto" or id_ is None:
-        return False
-    sub = repo.obtener_subproducto(conn, id_)
-    return sub is not None and tipo_tarjeta_de(sub["codigo_sub_producto"]) == "Credito"
+def _de_otro_grupo(grupo: int | None, producto: dict[str, Any]) -> bool:
+    """Un catálogo sin grupo (anterior a los grupos) sirve a todos."""
+    return grupo is not None and grupo != producto.get("id_grupo_producto")
 
 
 def _se_solapan(a: dict[str, Any], b: dict[str, Any]) -> bool:

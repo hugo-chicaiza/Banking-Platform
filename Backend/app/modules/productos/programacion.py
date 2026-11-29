@@ -218,11 +218,14 @@ class Programador:
                 "TIPO_PRODUCTO_INVALIDO",
                 "Este tipo de producto no tiene cupos por canal.",
             )
-        if clase == "restricciones" and sub["TipoProducto"] != "Cuenta":
+        if clase == "restricciones" and sub["TipoProducto"] not in (
+            "Cuenta",
+            "Inversion",
+        ):
             raise problema(
                 422,
                 "TIPO_PRODUCTO_INVALIDO",
-                "Las restricciones corresponden a productos de cuenta.",
+                "Las restricciones corresponden a productos de cuenta o de inversion.",
             )
         actuales = filas(conn, clase, id_sub)
         if cambio.accion == "programar":

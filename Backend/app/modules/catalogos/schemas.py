@@ -52,7 +52,7 @@ class TipoAntecedente(CamelModel):
     puede_impedir_vinculacion: bool
 
 
-TipoProducto = Literal["Cuenta", "Tarjeta", "Credito"]
+TipoProducto = Literal["Cuenta", "Tarjeta", "Credito", "Inversion"]
 
 
 class SubProducto(CamelModel):
@@ -88,6 +88,7 @@ class SistemaAmortizacion(CamelModel):
 TipoTasa = Literal[
     "CREDITO",
     "AHORRO",
+    "INVERSION",
     "TARJETA_COMPRA",
     "TARJETA_AVANCE",
     "TARJETA_DIFERIDO",
@@ -164,6 +165,9 @@ class Comision(CamelModel):
     valor: Money
     nombre_canal: str
     descripcion: str
+    # En crédito solo se vinculan recargos; null = catálogo anterior, sirve a todos
+    naturaleza: Literal["COMISION", "RECARGO"] = "COMISION"
+    id_grupo_producto: int | None = None
 
 
 class Seguro(CamelModel):
@@ -173,6 +177,7 @@ class Seguro(CamelModel):
     aseguradora: str | None = None
     tipo_calculo: Literal["Fijo", "Porcentaje"]
     valor: Money
+    id_grupo_producto: int | None = None
 
 
 class Red(CamelModel):
