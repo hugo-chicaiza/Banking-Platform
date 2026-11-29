@@ -46,6 +46,8 @@ _VALORES_PATH = {
 }
 
 # Roles de cada tarea (GitHubProject_Files)
+LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
+EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
@@ -698,23 +700,24 @@ ROLES_POR_RUTA.update(
             "POST",
             "/api/v1/contabilidad/cuentas/importaciones/{id_importacion}/aplicar",
         ): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/reglas-contables"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas/catalogos"): ("CONTADOR",),
+        # Consultar plantillas: los mismos roles que el plan de cuentas; editar, CONTADOR
+        ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/plantillas"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/reglas-contables"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/plantillas/catalogos"): LECTURA_CONTABLE,
         ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"): (
-            "CONTADOR",
+            LECTURA_CONTABLE
         ),
         ("GET", "/api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas"): (
-            "CONTADOR",
+            LECTURA_CONTABLE
         ),
         ("POST", "/api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas"): (
-            "CONTADOR",
+            EDICION_PLANTILLAS
         ),
         ("POST", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"): (
-            "CONTADOR",
+            EDICION_PLANTILLAS
         ),
-        ("POST", "/api/v1/contabilidad/plantillas/simulaciones"): ("CONTADOR",),
+        ("POST", "/api/v1/contabilidad/plantillas/simulaciones"): EDICION_PLANTILLAS,
     }
 )
 

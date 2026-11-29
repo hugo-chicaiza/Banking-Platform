@@ -539,3 +539,40 @@ def test_sin_producto_no_hay_tasa(client):
     del cuerpo["idProducto"]
     r = client.post(URL_SIMULACION, json=cuerpo)
     assert r.status_code == 422 and r.json()["code"] == "PRODUCTO_REQUERIDO"
+
+
+def test_tramos_por_plazo_gana_el_mas_corto_que_cubre(client, monkeypatch):
+    _datos(
+        tasas=[
+            _tasa(plazo_maximo_meses=24, tasa_nominal_anual=Decimal("0.1550")),
+            _tasa(plazo_maximo_meses=60, tasa_nominal_anual=Decimal("0.1650")),
+        ],
+        monkeypatch=monkeypatch,
+    )
+    corto = client.get(
+        URL_CONDICIONES, params={"idProducto": 2, "monto": 1000, "plazoMeses": 12}
+    )
+    largo = client.get(
+        URL_CONDICIONES, params={"idProducto": 2, "monto": 1000, "plazoMeses": 48}
+    )
+    sin_plazo = client.get(URL_CONDICIONES, params={"idProducto": 2, "monto": 1000})
+
+    assert corto.status_code == 200 and corto.json()["tasaNominalAnual"] == 0.155
+    assert largo.status_code == 200 and largo.json()["tasaNominalAnual"] == 0.165
+    # Sin plazo: el tramo más largo, que dice hasta dónde se puede financiar
+    assert sin_plazo.json()["plazoMaximoMeses"] == 60
+
+
+def test_simulacion_usa_el_tramo_del_plazo(client, monkeypatch):
+    _datos(
+        tasas=[
+            _tasa(plazo_maximo_meses=24, tasa_nominal_anual=Decimal("0.1550")),
+            _tasa(plazo_maximo_meses=60, tasa_nominal_anual=Decimal("0.1650")),
+        ],
+        monkeypatch=monkeypatch,
+    )
+    r = client.post(URL_SIMULACION, json=_cuerpo(plazoMeses=36))
+    assert r.status_code == 200, r.text
+    assert r.json()["tasaNominalAnual"] == 0.165
+    r = client.post(URL_SIMULACION, json=_cuerpo(plazoMeses=72))
+    assert r.status_code == 422 and r.json()["code"] == "PLAZO_SUPERA_MAXIMO"
