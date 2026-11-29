@@ -81,6 +81,9 @@ class ConsultaDocumentoBody(CamelModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)
     ]
     codigo_pais_emision: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    # Tipo de la ficha que se registra. Una persona jurídica es un cliente independiente
+    # de la persona natural con la misma cédula: su RUC no se toma como equivalente.
+    tipo_cliente: Literal["Natural", "Juridico"] | None = None
 
 
 class TipoDocumentoIdentidad(CamelModel):

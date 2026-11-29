@@ -118,7 +118,9 @@ def buscar(
     emisor = payload.codigo_pais_emision
     exacta = True
     fila = _buscar(conn, tipo, numero, emisor if tipo == "PAS" else None)
-    if fila is None and tipo in {"CED", "RUC"}:
+    # Cédula y RUC «cédula + 001» son la misma persona natural; una ficha jurídica no:
+    # la persona puede tener a la vez su cliente personal y el empresarial.
+    if fila is None and tipo in {"CED", "RUC"} and payload.tipo_cliente != "Juridico":
         cedula = numero if tipo == "CED" else numero[:10]
         if service.validar_cedula_ecuatoriana(cedula)[0]:
             exacta = False
@@ -243,6 +245,7 @@ def preparar_alta(
         tipo_documento=CODIGOS.get(payload.tipo_documento, payload.tipo_documento),
         numero=payload.identificacion.upper(),
         codigo_pais_emision=payload.codigo_pais_emision,
+        tipo_cliente=payload.tipo_cliente,
     )
     regla = validar(conn, consulta)
     aplicable = (
