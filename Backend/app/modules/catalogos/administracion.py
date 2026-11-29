@@ -537,8 +537,9 @@ CATALOGOS: dict[str, Catalogo] = {
             clave="tipos-antecedente",
             nombre="Tipos de antecedente",
             descripcion=(
-                "Delitos del COIP que se revisan al vincular un cliente. Crítico rechaza la "
-                "vinculación; Alto y En revisión la dejan observada. La categoría no se edita."
+                "Delitos del COIP que se revisan al vincular un cliente. Crítico impide la "
+                "vinculación; Alto la deja pendiente de la revisión del supervisor. La "
+                "categoría no se edita."
             ),
             tabla="Catalogo.TipoAntecedente",
             campos=(
@@ -547,11 +548,8 @@ CATALOGOS: dict[str, Catalogo] = {
                 ),
                 Campo("nombre", "Nombre", editable=True, maximo=150),
                 Campo("categoria", "Categoría"),
-                Campo(
-                    "puedeImpedirVinculacion",
-                    "Puede impedir la vinculación",
-                    "booleano",
-                ),
+                # Sale de la categoría: solo un delito Crítico impide la vinculación
+                Campo("puedeImpedirVinculacion", "Impide la vinculación", "booleano"),
             ),
             # Esta tabla guarda Activo/Inactivo: se normaliza a A/I
             listar="""
@@ -1284,21 +1282,15 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
         campos=(
             Campo("nombre", "Nombre", maximo=150),
             Campo("grupoCoip", "Grupo del COIP", nulo=True, maximo=200),
-            Campo(
-                "categoria",
-                "Categoría",
-                "opcion",
-                opciones=("Critico", "Alto", "EnRevision"),
-            ),
-            Campo(
-                "puedeImpedirVinculacion", "Puede impedir la vinculación", "booleano"
-            ),
+            # Crítico: no se vincula; Alto: lo revisa el supervisor
+            Campo("categoria", "Categoría", "opcion", opciones=("Critico", "Alto")),
         ),
         insertar="""
             INSERT INTO Catalogo.TipoAntecedente
                 (Nombre, GrupoCOIP, Categoria, PuedeImpedirVinculacion)
             OUTPUT CAST(inserted.IdTipoAntecedente AS varchar(10))
-            VALUES (:nombre, :grupoCoip, :categoria, :puedeImpedirVinculacion)
+            VALUES (:nombre, :grupoCoip, :categoria,
+                    CASE :categoria WHEN 'Critico' THEN 1 ELSE 0 END)
         """,
         en_uso="""
             SELECT CASE WHEN EXISTS (SELECT 1 FROM Clientes.RiesgoCliente

@@ -3276,8 +3276,12 @@ def test_cli12_sin_usuario_interno_no_se_ejecuta_baja(monkeypatch):
     eliminar.assert_not_called()
 
 
-def test_antecedente_alto_observa_con_riesgo_alto():
-    from app.modules.clientes.service import calcular_evaluacion_riesgo
+def test_critico_rechaza_y_alto_va_al_supervisor():
+    from app.modules.clientes.schemas import ContenidoRiesgo
+    from app.modules.clientes.service import (
+        calcular_evaluacion_riesgo,
+        requiere_revision_supervisor,
+    )
 
     def tipo(id_, categoria, impide=False):
         return {
@@ -3286,26 +3290,33 @@ def test_antecedente_alto_observa_con_riesgo_alto():
             "impide_vinculacion": impide,
         }
 
+    def revision(tipos, pep=False):
+        nivel, resultado, principal = calcular_evaluacion_riesgo(tipos, pep)
+        contenido = ContenidoRiesgo.model_validate(
+            {
+                "nivel_riesgo_laft": nivel,
+                "es_pep": pep,
+                "resultado_evaluacion": resultado,
+                "tiene_antecedentes": bool(tipos),
+                "id_tipo_antecedente": principal,
+                "antecedentes": [t["id_tipo_antecedente"] for t in tipos],
+                "evaluador": 1,
+                "direccion_ip": "127.0.0.1",
+            }
+        )
+        return resultado, requiere_revision_supervisor(contenido)
+
+    # Alto: aprobado solo si el supervisor lo aprueba en la cola CLI-RIESGO
     assert calcular_evaluacion_riesgo([tipo(5, "Alto")], False) == (
         "Alto",
-        "Observado",
+        "Aprobado",
         5,
     )
-    assert calcular_evaluacion_riesgo([tipo(9, "EnRevision")], False) == (
-        "Medio",
-        "Observado",
-        9,
-    )
-    # Crítico gana sobre Alto; Alto gana sobre En revisión
-    assert calcular_evaluacion_riesgo([tipo(5, "Alto"), tipo(7, "Critico")], False) == (
-        "Alto",
-        "Rechazado",
-        7,
-    )
-    assert calcular_evaluacion_riesgo(
-        [tipo(9, "EnRevision"), tipo(5, "Alto")], False
-    ) == (
-        "Alto",
-        "Observado",
-        5,
-    )
+    assert revision([tipo(5, "Alto")]) == ("Aprobado", True)
+    # Crítico: rechazado y registrado de inmediato, aunque además sea PEP
+    assert revision([tipo(7, "Critico", True)]) == ("Rechazado", False)
+    assert revision([tipo(7, "Critico", True)], pep=True) == ("Rechazado", False)
+    assert revision([tipo(5, "Alto"), tipo(7, "Critico", True)]) == ("Rechazado", False)
+    # Sin antecedentes: directo; PEP sin antecedentes: al supervisor
+    assert revision([]) == ("Aprobado", False)
+    assert revision([], pep=True) == ("Aprobado", True)
