@@ -361,6 +361,37 @@ CATALOGOS: dict[str, Catalogo] = {
             """,
         ),
         Catalogo(
+            clave="segmentos-credito",
+            nombre="Segmentos de crédito",
+            descripcion=(
+                "Segmentos SEPS que puede tener un producto de crédito. La cartera contable "
+                "fija sus cuentas y no cambia después de crearlo."
+            ),
+            tabla="Credito.SegmentoCredito",
+            ambito="productos",
+            id_texto=True,
+            campos=(
+                Campo("codigo", "Código"),
+                Campo("nombre", "Nombre", editable=True, maximo=60),
+                Campo("grupo", "Grupo"),
+                Campo("segmentoContable", "Cartera contable"),
+                Campo("orden", "Orden", "entero", True, minimo=1, maximo=999),
+            ),
+            listar="""
+                SELECT Codigo AS id, Estado AS estado, Codigo AS codigo, Nombre AS nombre,
+                       Grupo AS grupo, SegmentoContable AS segmentoContable, Orden AS orden
+                FROM Credito.SegmentoCredito
+                ORDER BY Orden, Codigo
+            """,
+            actualizar="""
+                UPDATE Credito.SegmentoCredito SET
+                    Nombre = CASE WHEN :c_nombre = 1 THEN :nombre ELSE Nombre END,
+                    Orden = CASE WHEN :c_orden = 1 THEN :orden ELSE Orden END,
+                    Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
+                WHERE Codigo = :id
+            """,
+        ),
+        Catalogo(
             clave="bines",
             nombre="BIN de tarjetas",
             descripcion=(
@@ -1072,6 +1103,48 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
             THEN 1 ELSE 0 END
         """,
         eliminar="DELETE FROM ProductosFinancieros.GrupoProducto WHERE IdGrupoProducto = TRY_CAST(:id AS int)",
+    ),
+    "segmentos-credito": AltaBaja(
+        campos=(
+            Campo("codigo", "Código (2 letras)", maximo=2, patron=r"^[A-Za-z]{2}$"),
+            Campo("nombre", "Nombre", maximo=60),
+            Campo(
+                "grupo",
+                "Grupo",
+                "opcion",
+                opciones=(
+                    "PRODUCTIVO",
+                    "CONSUMO",
+                    "EDUCATIVO",
+                    "VIVIENDA",
+                    "MICROCREDITO",
+                ),
+            ),
+            Campo(
+                "segmentoContable",
+                "Cartera contable",
+                "opcion",
+                opciones=(
+                    "PRODUCTIVO",
+                    "CONSUMO",
+                    "EDUCATIVO",
+                    "INMOBILIARIO",
+                    "VIVIENDA_IP",
+                    "MICROCREDITO",
+                ),
+            ),
+            Campo("orden", "Orden", "entero", minimo=1, maximo=999),
+        ),
+        insertar="""
+            INSERT INTO Credito.SegmentoCredito (Codigo, Nombre, Grupo, SegmentoContable, Orden)
+            OUTPUT inserted.Codigo
+            VALUES (:codigo, :nombre, :grupo, :segmentoContable, :orden)
+        """,
+        en_uso="""
+            SELECT CASE WHEN EXISTS (SELECT 1 FROM Credito.TipoCredito WHERE Subsegmento = :id)
+            THEN 1 ELSE 0 END
+        """,
+        eliminar="DELETE FROM Credito.SegmentoCredito WHERE Codigo = :id",
     ),
     "bines": AltaBaja(
         campos=(

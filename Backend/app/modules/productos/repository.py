@@ -18,9 +18,11 @@ _PRODUCTO = """
            p.IdTipoProducto AS id_tipo_producto,
            p.IdGrupoProducto AS id_grupo_producto, g.Codigo AS codigo_grupo,
            g.Nombre AS nombre_grupo, p.TipoTarjeta AS tipo_tarjeta,
-           tc.Segmento AS segmento_credito
+           tc.Subsegmento AS segmento_credito, sc.Nombre AS nombre_segmento,
+           tc.Segmento AS segmento_contable
     FROM ProductosFinancieros.Producto AS p{bloqueo}
     LEFT JOIN Credito.TipoCredito AS tc ON tc.IdTipoCredito = p.IdTipoCredito
+    LEFT JOIN Credito.SegmentoCredito AS sc ON sc.Codigo = tc.Subsegmento
     LEFT JOIN ProductosFinancieros.Red AS r ON r.IdRed = p.IdRed
     LEFT JOIN ProductosFinancieros.GrupoProducto AS g ON g.IdGrupoProducto = p.IdGrupoProducto
 """
@@ -138,27 +140,45 @@ def obtener_grupo(conn: Connection, id_grupo: int) -> dict[str, Any] | None:
     return filas[0] if filas else None
 
 
+def listar_segmentos(conn: Connection) -> list[dict[str, Any]]:
+    """Segmentos de crédito SEPS activos, con la cartera contable en la que registran."""
+    return _rows(
+        conn,
+        """
+        SELECT Codigo AS codigo, Nombre AS nombre, Grupo AS grupo,
+               SegmentoContable AS segmento_contable, Orden AS orden
+        FROM Credito.SegmentoCredito WHERE Estado = 'A' ORDER BY Orden, Codigo
+        """,
+    )
+
+
+def segmento_activo(conn: Connection, codigo: str) -> bool:
+    return any(s["codigo"] == codigo for s in listar_segmentos(conn))
+
+
 def insertar_tipo_credito(
     conn: Connection, codigo: str, nombre: str, descripcion: str | None, segmento: str
-) -> int:
-    """El tipo de crédito nace con su subproducto (1:1): mismo código y nombre."""
-    return int(
-        conn.execute(
-            text(
-                """
-                INSERT INTO Credito.TipoCredito (CodigoTipoCredito, Nombre, Descripcion, Segmento)
-                OUTPUT inserted.IdTipoCredito
-                VALUES (:codigo, :nombre, :descripcion, :segmento)
-                """
-            ),
-            {
-                "codigo": codigo,
-                "nombre": nombre[:60],
-                "descripcion": descripcion,
-                "segmento": segmento,
-            },
-        ).scalar_one()
-    )
+) -> int | None:
+    """El tipo de crédito nace con su subproducto (1:1): mismo código y nombre. Guarda el
+    segmento SEPS elegido y su cartera contable; None si el segmento no existe o está inactivo."""
+    nuevo = conn.execute(
+        text(
+            """
+            INSERT INTO Credito.TipoCredito (CodigoTipoCredito, Nombre, Descripcion, Segmento, Subsegmento)
+            OUTPUT inserted.IdTipoCredito
+            SELECT :codigo, :nombre, :descripcion, s.SegmentoContable, s.Codigo
+            FROM Credito.SegmentoCredito AS s
+            WHERE s.Codigo = :segmento AND s.Estado = 'A'
+            """
+        ),
+        {
+            "codigo": codigo,
+            "nombre": nombre[:60],
+            "descripcion": descripcion,
+            "segmento": segmento,
+        },
+    ).scalar()
+    return None if nuevo is None else int(nuevo)
 
 
 def sincronizar_tipo_credito(
@@ -173,7 +193,9 @@ def sincronizar_tipo_credito(
                 CodigoTipoCredito = CASE WHEN :c_codigo = 1 THEN :codigo ELSE CodigoTipoCredito END,
                 Nombre = CASE WHEN :c_nombre = 1 THEN LEFT(:nombre, 60) ELSE Nombre END,
                 Descripcion = CASE WHEN :c_descripcion = 1 THEN :descripcion ELSE Descripcion END,
-                Segmento = CASE WHEN :c_segmento = 1 THEN :segmento ELSE Segmento END,
+                Segmento = CASE WHEN :c_segmento = 1 THEN (SELECT s.SegmentoContable
+                    FROM Credito.SegmentoCredito AS s WHERE s.Codigo = :segmento) ELSE Segmento END,
+                Subsegmento = CASE WHEN :c_segmento = 1 THEN :segmento ELSE Subsegmento END,
                 Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
             WHERE IdTipoCredito = :id
             """

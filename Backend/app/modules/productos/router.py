@@ -41,6 +41,7 @@ from app.modules.productos.schemas import (
     Producto,
     ProductoCreate,
     ProductoUpdate,
+    SegmentoCreditoInfo,
     SubProducto,
     SubProductoCreate,
     SubProductoUpdate,
@@ -202,6 +203,18 @@ def listar_grupos(_: Lector, conn: Db) -> list[GrupoProducto]:
     """Productos de primer nivel activos (Cuentas, Tarjetas, Créditos, Inversiones…): una
     pestaña cada uno. Se crean y editan en el catálogo «grupos-producto»."""
     return service.listar_grupos(conn)
+
+
+@router.get(
+    "/segmentos-credito",
+    operation_id="PRDSegmentosCredito",
+    response_model=list[SegmentoCreditoInfo],
+    openapi_extra=_CONSULTA,
+)
+def listar_segmentos(_: Lector, conn: Db) -> list[SegmentoCreditoInfo]:
+    """Segmentos de crédito SEPS activos para el formulario del producto de crédito. Se
+    administran en el catálogo «segmentos-credito»."""
+    return service.listar_segmentos(conn)
 
 
 @router.get(
