@@ -13,7 +13,6 @@ from app.modules.aprobaciones import router as apr
 from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.motores import motor
-from app.modules.aprobaciones.registro import Objetivo
 from app.modules.parametros.service import hoy
 from app.modules.productos import programacion as p
 from app.modules.productos.programacion_schemas import (
@@ -58,7 +57,7 @@ def solicitar(
     id_ = cola.solicitar(
         actor,
         p.CODIGO,
-        Objetivo("SubProducto", str(id_sub), None),
+        p.objetivo_de(id_sub, cambio.clase),
         cambio.model_dump(mode="json", by_alias=True),
         hoy(),
         apr.contexto(request, usuario),
@@ -74,9 +73,15 @@ def leer(id_sub, conn, usuario):
             dict(f)
             for f in seg.execute(
                 text(
-                    "SELECT IdSolicitud,Estado,FechaSolicitud,NombreSolicitante,IdInternoSolicitante,Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND IdObjetivo=:id ORDER BY IdSolicitud DESC"
+                    "SELECT IdSolicitud,Estado,FechaSolicitud,NombreSolicitante,IdInternoSolicitante,Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND "
+                    + p.FILTRO_OBJETIVO
+                    + " ORDER BY IdSolicitud DESC"
                 ),
-                {"org": usuario.id_organizacion, "codigo": p.CODIGO, "id": str(id_sub)},
+                {
+                    "org": usuario.id_organizacion,
+                    "codigo": p.CODIGO,
+                    **p.parametros_objetivo(id_sub),
+                },
             ).mappings()
         ]
     autores = {

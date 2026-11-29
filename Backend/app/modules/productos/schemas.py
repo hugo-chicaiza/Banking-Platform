@@ -185,11 +185,12 @@ class SubProductoCreate(_Entrada):
     edad_maxima: Edad | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: IdPositivo | None = None
     maximo_por_cliente: Annotated[int, Field(ge=1, le=32767)] | None = None
 
 
 class SubProductoUpdate(_Entrada):
+    # Solo en Borrador (UQ_SubProducto_Codigo: un código repetido es 409)
+    codigo_sub_producto: CodigoSubProducto | None = None
     nombre_sub_producto: Nombre | None = None
     id_bin: IdPositivo | None = None
     estado: Estado | None = None
@@ -199,7 +200,6 @@ class SubProductoUpdate(_Entrada):
     edad_maxima: Edad | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: IdPositivo | None = None
     maximo_por_cliente: Annotated[int, Field(ge=1, le=32767)] | None = None
 
     @model_validator(mode="after")
@@ -207,6 +207,7 @@ class SubProductoUpdate(_Entrada):
         if not self.model_fields_set:
             raise ValueError("Envíe al menos un campo para actualizar.")
         sin_null = {
+            "codigo_sub_producto",
             "nombre_sub_producto",
             "estado",
             "estado_catalogo",
@@ -236,7 +237,6 @@ class SubProducto(CamelModel):
     edad_maxima: int | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: int | None = None
     maximo_por_cliente: int | None = None
     id_bin: int | None = None
 
@@ -460,7 +460,6 @@ class ElegibilidadFicha(CamelModel):
     edad_minima_politica: int | None = None
     tipo_cliente_permitido: TipoClientePermitido = "Ambos"
     requiere_tutor: bool = False
-    id_sub_producto_requerido: int | None = None
     maximo_por_cliente: int | None = None
 
 

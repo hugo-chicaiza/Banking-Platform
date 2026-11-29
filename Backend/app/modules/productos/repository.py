@@ -34,7 +34,6 @@ _SUBPRODUCTO = """
            FechaRegistro AS fecha_registro, EdadMinima AS edad_minima,
            EdadMaxima AS edad_maxima, EstadoSubProducto AS estado_catalogo,
            TipoClientePermitido AS tipo_cliente_permitido, RequiereTutor AS requiere_tutor,
-           IdSubProductoRequerido AS id_sub_producto_requerido,
            MaximoPorCliente AS maximo_por_cliente, IdBIN AS id_bin
     FROM ProductosFinancieros.SubProducto{bloqueo}
 """
@@ -276,7 +275,7 @@ _CAMPOS_SUBPRODUCTO = (
     "edad_maxima",
     "tipo_cliente_permitido",
     "requiere_tutor",
-    "id_sub_producto_requerido",
+    "codigo_sub_producto",
     "maximo_por_cliente",
     "id_bin",
 )
@@ -337,7 +336,6 @@ def insertar_subproducto(
     *,
     tipo_cliente_permitido: str = "Ambos",
     requiere_tutor: bool = False,
-    id_sub_producto_requerido: int | None = None,
     maximo_por_cliente: int | None = None,
     id_bin: int | None = None,
 ) -> int:
@@ -347,11 +345,11 @@ def insertar_subproducto(
                 """
                 INSERT INTO ProductosFinancieros.SubProducto (IdProducto, CodigoSubProducto,
                     NombreSubProducto, Estado, EdadMinima, EdadMaxima, EstadoSubProducto,
-                    TipoClientePermitido, RequiereTutor, IdSubProductoRequerido, MaximoPorCliente,
+                    TipoClientePermitido, RequiereTutor, MaximoPorCliente,
                     IdBIN)
                 OUTPUT inserted.IdSubProducto
                 VALUES (:id_producto, :codigo, :nombre, 'I', :edad_minima, :edad_maxima, 'Borrador',
-                        :tipo_cliente_permitido, :requiere_tutor, :id_sub_producto_requerido, :maximo_por_cliente,
+                        :tipo_cliente_permitido, :requiere_tutor, :maximo_por_cliente,
                         :id_bin)
                 """
             ),
@@ -363,7 +361,6 @@ def insertar_subproducto(
                 "edad_maxima": edad_maxima,
                 "tipo_cliente_permitido": tipo_cliente_permitido,
                 "requiere_tutor": requiere_tutor,
-                "id_sub_producto_requerido": id_sub_producto_requerido,
                 "maximo_por_cliente": maximo_por_cliente,
                 "id_bin": id_bin,
             },
@@ -388,7 +385,7 @@ def actualizar_subproducto(
                     THEN :edad_maxima ELSE EdadMaxima END,
                 TipoClientePermitido = CASE WHEN :cambia_tipo_cliente_permitido = 1 THEN :tipo_cliente_permitido ELSE TipoClientePermitido END,
                 RequiereTutor = CASE WHEN :cambia_requiere_tutor = 1 THEN :requiere_tutor ELSE RequiereTutor END,
-                IdSubProductoRequerido = CASE WHEN :cambia_id_sub_producto_requerido = 1 THEN :id_sub_producto_requerido ELSE IdSubProductoRequerido END,
+                CodigoSubProducto = CASE WHEN :cambia_codigo_sub_producto = 1 THEN :codigo_sub_producto ELSE CodigoSubProducto END,
                 MaximoPorCliente = CASE WHEN :cambia_maximo_por_cliente = 1 THEN :maximo_por_cliente ELSE MaximoPorCliente END,
                 IdBIN = CASE WHEN :cambia_id_bin = 1 THEN :id_bin ELSE IdBIN END
             WHERE IdSubProducto = :id
@@ -855,7 +852,6 @@ def datos_elegibilidad(
                s.TipoClientePermitido AS tipo_permitido,
                s.EdadMinima AS edad_minima, s.EdadMaxima AS edad_maxima,
                s.RequiereTutor AS requiere_tutor,
-               s.IdSubProductoRequerido AS id_requerido,
                s.MaximoPorCliente AS maximo_por_cliente,
                s.Estado AS estado_subproducto, s.EstadoSubProducto AS estado_subproducto_nuevo,
                p.Estado AS estado_producto, p.EstadoProducto AS estado_producto_nuevo,
