@@ -1,12 +1,17 @@
+from __future__ import annotations
+
 import json
 from collections.abc import Sequence
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.modules.clientes.schemas import ClienteCreate
+
+if TYPE_CHECKING:
+    from app.modules.clientes.tutores import ClienteAlta
 
 CAMPOS_EDICION_CLIENTE = {
     "nombres": "Nombres",
@@ -150,7 +155,7 @@ def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
 
 def crear_cliente(
     conn: Connection,
-    payload: ClienteCreate,
+    payload: ClienteCreate | ClienteAlta,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,

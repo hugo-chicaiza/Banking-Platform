@@ -201,6 +201,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/clientes/reincorporaciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/clientes/registro/requisitos"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/registro/tutores/{idTutor}/correo"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/busqueda"): ("ASESOR", "CAJERO", "SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/clientes/busqueda/exportacion"): ("SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/clientes/{idCliente}/revelacion/desafio"): (
@@ -272,6 +273,13 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ASESOR",
         "ADMIN",
     ),
+    ("GET", "/api/v1/clientes/{idCliente}/relaciones/tutor/candidatos/{idTutor}/correo"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/clientes/{idCliente}/contacto-tutor"): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/contacto-tutor/revision"): ("ASESOR", "ADMIN"),
+    ("PUT", "/api/v1/clientes/{idCliente}/contacto-tutor"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/clientes/{idCliente}/direcciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/{idCliente}/direcciones"): ("ASESOR", "ADMIN"),
     ("PATCH", "/api/v1/clientes/{idCliente}/direcciones/{idDireccion}"): (
@@ -957,6 +965,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"),
+        ("PUT", "/api/v1/clientes/{idCliente}/contacto-tutor"),
         ("POST", "/api/v1/cuentas/{idCuenta}/cierre"),
     }
 
