@@ -104,7 +104,11 @@ def test_actividades_economicas_con_datos(client, monkeypatch):
         {
             "id_actividad_economica": 4,
             "descripcion": "Comercio al por menor",
-            "area_actividad": "Comercio",
+            "area_actividad": "Comercio al por mayor y menor; reparación de vehículos",
+            "codigo_ciiu": "47",
+            "codigo_seccion": "G",
+            "seccion": "Comercio al por mayor y menor; reparación de vehículos",
+            "version_ciiu": "4.0",
         }
     ]
     monkeypatch.setattr(repository, "listar_actividades_economicas", lambda conn: rows)
@@ -116,7 +120,11 @@ def test_actividades_economicas_con_datos(client, monkeypatch):
         {
             "idActividadEconomica": 4,
             "descripcion": "Comercio al por menor",
-            "areaActividad": "Comercio",
+            "areaActividad": "Comercio al por mayor y menor; reparación de vehículos",
+            "codigoCiiu": "47",
+            "codigoSeccion": "G",
+            "seccion": "Comercio al por mayor y menor; reparación de vehículos",
+            "versionCiiu": "4.0",
         }
     ]
 
@@ -125,10 +133,18 @@ def test_tipos_antecedente_con_datos(client, monkeypatch):
     rows = [
         {
             "id_tipo_antecedente": 2,
-            "nombre": "Lista OFAC",
+            "nombre": "Lavado de activos",
             "categoria": "Critico",
-            "puede_impedir_vinculacion": True,
-        }
+            "grupo_coip": "Delitos económicos",
+            "puede_impedir_vinculacion": False,
+        },
+        {
+            "id_tipo_antecedente": 3,
+            "nombre": "Estafa",
+            "categoria": "Alto",
+            "grupo_coip": "Delitos contra el derecho a la propiedad",
+            "puede_impedir_vinculacion": False,
+        },
     ]
     monkeypatch.setattr(repository, "listar_tipos_antecedente", lambda conn: rows)
 
@@ -138,10 +154,18 @@ def test_tipos_antecedente_con_datos(client, monkeypatch):
     assert r.json() == [
         {
             "idTipoAntecedente": 2,
-            "nombre": "Lista OFAC",
+            "nombre": "Lavado de activos",
             "categoria": "Critico",
-            "puedeImpedirVinculacion": True,
-        }
+            "grupoCoip": "Delitos económicos",
+            "puedeImpedirVinculacion": False,
+        },
+        {
+            "idTipoAntecedente": 3,
+            "nombre": "Estafa",
+            "categoria": "Alto",
+            "grupoCoip": "Delitos contra el derecho a la propiedad",
+            "puedeImpedirVinculacion": False,
+        },
     ]
 
 

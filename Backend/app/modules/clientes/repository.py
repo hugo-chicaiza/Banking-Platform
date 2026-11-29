@@ -133,14 +133,15 @@ def existe_ciudad(conn: Connection, id_ciudad: int, codigo_pais: str) -> bool:
 
 
 def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
-    """Verifica si la actividad económica existe en Catalogo.ActividadEconomica."""
+    """Verifica que la actividad exista y se pueda asignar: una división CIIU (nivel 2) o una
+    actividad anterior sin nivel. Una sección CIIU (nivel 1) solo agrupa."""
     return (
         _one(
             conn,
             """
             SELECT 1 AS existe
             FROM Catalogo.ActividadEconomica
-            WHERE IdActividadEconomica = :id_actividad
+            WHERE IdActividadEconomica = :id_actividad AND (Nivel = 2 OR Nivel IS NULL)
             """,
             {"id_actividad": id_actividad},
         )
