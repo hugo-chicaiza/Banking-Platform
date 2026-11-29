@@ -3,6 +3,9 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+from app.modules.creditos import configuracion
+from app.modules.creditos.configuracion_schemas import Clase
+
 # Las tres consultas son de solo lectura. "Vigente" = la fecha de hoy cae entre
 # VigenciaDesde y VigenciaHasta (nula = sin fin); "activo" = Estado 'A'.
 
@@ -25,6 +28,40 @@ def tasas_vigentes(
 ) -> list[dict[str, Any]]:
     """Tasas de crédito activas y vigentes vinculadas: las del subproducto si tiene; si
     no, las de su producto. Una tasa sin vincular no rige para nadie."""
+    if id_sub_producto is not None:
+        vigentes = configuracion.vigente(conn, "tasas", id_sub_producto, hoy)
+        if vigentes is not None:
+            return _rows(
+                conn,
+                """
+                SELECT c.IdTipoCredito AS id_tipo_credito, t.TasaNominalAnual AS tasa_nominal_anual,
+                       t.PlazoMinimoMeses AS plazo_minimo_meses,
+                       t.PlazoMaximoMeses AS plazo_maximo_meses,
+                       CAST(1 AS bit) AS configurada,
+                       CAST(0 AS decimal(6,4)) AS recargo_mora_sobre_tasa,
+                       t.MontoMinimo AS monto_minimo, t.MontoMaximo AS monto_maximo
+                FROM Credito.fn_TasasConfiguradas(:id,:fecha) t
+                JOIN ProductosFinancieros.SubProducto s ON s.IdSubProducto=:id
+                JOIN ProductosFinancieros.Producto c ON c.IdProducto=s.IdProducto
+                WHERE c.IdTipoCredito=:tipo AND (:producto=0 OR c.IdProducto=:producto)
+                """,
+                {
+                    "id": id_sub_producto,
+                    "fecha": hoy,
+                    "tipo": id_tipo_credito,
+                    "producto": id_producto or 0,
+                },
+            )
+    return tasas_heredadas(conn, id_tipo_credito, hoy, id_producto, id_sub_producto)
+
+
+def tasas_heredadas(
+    conn: Connection,
+    id_tipo_credito: int,
+    hoy: date,
+    id_producto: int | None,
+    id_sub_producto: int | None,
+) -> list[dict[str, Any]]:
     return _rows(
         conn,
         """
@@ -36,8 +73,8 @@ def tasas_vigentes(
               ON tv.IdTasaInteres = v.IdTasaInteres
              AND tv.Estado = 'A' AND tv.TipoTasa = 'CREDITO'
             WHERE v.Estado = 'A'
-              AND ((:id_sub IS NOT NULL AND v.IdSubProducto = :id_sub)
-                   OR v.IdProducto = COALESCE(:id_producto,
+              AND (v.IdSubProducto = :id_sub
+                   OR v.IdProducto = COALESCE(NULLIF(CAST(:id_producto AS int),0),
                           (SELECT s.IdProducto FROM ProductosFinancieros.SubProducto AS s
                            WHERE s.IdSubProducto = :id_sub)))
         ),
@@ -61,8 +98,8 @@ def tasas_vigentes(
         {
             "id_tipo_credito": id_tipo_credito,
             "hoy": hoy,
-            "id_producto": id_producto,
-            "id_sub": id_sub_producto,
+            "id_producto": id_producto or 0,
+            "id_sub": id_sub_producto or 0,
         },
     )
 
@@ -78,6 +115,7 @@ def seguros_activos(
                s.Nombre AS nombre,
                s.TipoCalculo AS tipo_calculo,
                s.Valor AS valor,
+               s.IdCuentaContable AS id_cuenta_contable,
                tcs.EsObligatorio AS obligatorio
         FROM Credito.TipoCreditoSeguro tcs
         JOIN Credito.Seguro s ON s.IdSeguro = tcs.IdSeguro
@@ -104,6 +142,7 @@ def impuestos_activos(
                i.Nombre AS nombre,
                i.TipoCalculo AS tipo_calculo,
                i.Valor AS valor,
+               i.IdCuentaContable AS id_cuenta_contable,
                CAST(1 AS bit) AS obligatorio
         FROM Credito.TipoCreditoImpuesto tci
         JOIN Credito.Impuesto i ON i.IdImpuesto = tci.IdImpuesto
@@ -116,3 +155,33 @@ def impuestos_activos(
         """,
         {"id_tipo_credito": id_tipo_credito, "hoy": hoy},
     )
+
+
+def rubros_configurados(
+    conn: Connection, clase: Clase, id_sub: int, fecha: date
+) -> list[dict[str, Any]] | None:
+    filas = _rows(
+        conn,
+        """
+        SELECT c.IdConfiguracion AS version, r.[key] AS posicion,
+               JSON_VALUE(r.value,'$.codigo') AS codigo,
+               JSON_VALUE(r.value,'$.nombre') AS nombre,
+               JSON_VALUE(r.value,'$.tipoCalculo') AS tipo_calculo,
+               TRY_CONVERT(decimal(18,4),JSON_VALUE(r.value,'$.valor')) AS valor,
+               CAST(CASE WHEN JSON_VALUE(r.value,'$.obligatorio')='true' THEN 1 ELSE 0 END AS bit) AS obligatorio
+        FROM Credito.fn_ConfiguracionVigente(:clase,:id,:fecha) c
+        OUTER APPLY OPENJSON(c.Filas) r
+        ORDER BY TRY_CONVERT(int,r.[key])
+        """,
+        {"clase": clase, "id": id_sub, "fecha": fecha},
+    )
+    if not filas:
+        return None
+    return [
+        {
+            **fila,
+            "id": fila["version"] * 100 + int(fila["posicion"]) + 1,
+        }
+        for fila in filas
+        if fila["posicion"] is not None
+    ]

@@ -1,13 +1,15 @@
 import logging
 from datetime import date
 from decimal import Decimal
+from operator import itemgetter
 from typing import Any
 
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.modules.contabilidad.service import ahora_ecuador
-from app.modules.creditos import amortizacion, repository
+from app.modules.creditos import amortizacion, configuracion, repository
+from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import (
     CondicionesCredito,
     RubroCredito,
@@ -36,9 +38,14 @@ def _del_tramo(
     más largo: es el que dice hasta dónde se puede financiar."""
     if not candidatas:
         return candidatas
-    plazos = [t["plazo_maximo_meses"] for t in candidatas]
+    plazo = itemgetter("plazo_maximo_meses") if plazo_meses is None else _tramo_original
+    plazos = [plazo(t) for t in candidatas]
     objetivo = min(plazos) if plazo_meses is not None else max(plazos)
-    return [t for t in candidatas if t["plazo_maximo_meses"] == objetivo]
+    return [t for t in candidatas if plazo(t) == objetivo]
+
+
+def _tramo_original(tasa: dict[str, Any]) -> int:
+    return tasa.get("plazo_tramo", tasa["plazo_maximo_meses"])
 
 
 def _tasa_unica(candidatas: list[dict[str, Any]]) -> dict[str, Any]:
@@ -75,6 +82,55 @@ def _exigir_producto(id_producto: int | None, id_sub_producto: int | None) -> No
         )
 
 
+def _reglas(conn: Connection, id_sub: int | None, fecha: date) -> Condiciones | None:
+    if id_sub is None:
+        return None
+    filas = configuracion.vigente(conn, "condiciones", id_sub, fecha)
+    return Condiciones.model_validate(filas[0]) if filas else None
+
+
+def _rubros(
+    conn: Connection, id_tipo: int, fecha: date, id_sub: int | None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    seguros = impuestos = None
+    if id_sub is not None:
+        seguros = repository.rubros_configurados(conn, "seguros", id_sub, fecha)
+        impuestos = repository.rubros_configurados(conn, "impuestos", id_sub, fecha)
+    return (
+        repository.seguros_activos(conn, id_tipo, fecha)
+        if seguros is None
+        else seguros,
+        repository.impuestos_activos(conn, id_tipo, fecha)
+        if impuestos is None
+        else impuestos,
+    )
+
+
+def _cubre_plazo(tasa: dict[str, Any], meses: int) -> bool:
+    return tasa.get("plazo_minimo_meses", 1) <= meses <= tasa["plazo_maximo_meses"]
+
+
+def _aplicar_plazos(
+    tasas: list[dict[str, Any]], reglas: Condiciones | None
+) -> list[dict[str, Any]]:
+    if reglas is None:
+        return tasas
+    vigentes = []
+    for tasa in tasas:
+        minimo = max(reglas.plazo_minimo_meses, tasa.get("plazo_minimo_meses", 1))
+        maximo = min(reglas.plazo_maximo_meses, tasa["plazo_maximo_meses"])
+        if minimo <= maximo:
+            vigentes.append(
+                {
+                    **tasa,
+                    "plazo_minimo_meses": minimo,
+                    "plazo_maximo_meses": maximo,
+                    "plazo_tramo": tasa["plazo_maximo_meses"],
+                }
+            )
+    return vigentes
+
+
 def obtener_condiciones(
     conn: Connection,
     id_tipo_credito: int,
@@ -92,29 +148,26 @@ def obtener_condiciones(
         HTTPException 500 TASA_VIGENTE_DUPLICADA
     """
     _exigir_producto(id_producto, id_sub_producto)
-    hoy = hoy or _hoy()
+    hoy = hoy or (configuracion.fecha_contable(conn) if id_sub_producto else _hoy())
     tasas = repository.tasas_vigentes(
         conn, id_tipo_credito, hoy, id_producto, id_sub_producto
     )
+    reglas = _reglas(conn, id_sub_producto, hoy)
     candidatas = [
         t
-        for t in tasas
+        for t in _aplicar_plazos(tasas, reglas)
         if (monto is None or _monto_en_rango(t, monto))
-        and (plazo_meses is None or plazo_meses <= t["plazo_maximo_meses"])
+        and (plazo_meses is None or _cubre_plazo(t, plazo_meses))
     ]
     if not candidatas:
         raise _sin_tasa_vigente()
     tasa = _tasa_unica(_del_tramo(candidatas, plazo_meses))
+    configuracion.validar_tasa_vigente(conn, id_sub_producto, tasa, hoy)
+    seguros, impuestos = _rubros(conn, id_tipo_credito, hoy, id_sub_producto)
     return CondicionesCredito(
         **tasa,
-        seguros=[
-            RubroCredito(**r)
-            for r in repository.seguros_activos(conn, id_tipo_credito, hoy)
-        ],
-        impuestos=[
-            RubroCredito(**r)
-            for r in repository.impuestos_activos(conn, id_tipo_credito, hoy)
-        ],
+        seguros=[RubroCredito(**r) for r in seguros],
+        impuestos=[RubroCredito(**r) for r in impuestos],
     )
 
 
@@ -131,7 +184,9 @@ def simular(
         HTTPException 500 TASA_VIGENTE_DUPLICADA
     """
     _exigir_producto(datos.id_producto, datos.id_sub_producto)
-    hoy = hoy or _hoy()
+    hoy = hoy or (
+        configuracion.fecha_contable(conn) if datos.id_sub_producto else _hoy()
+    )
     tasas = repository.tasas_vigentes(
         conn, datos.id_tipo_credito, hoy, datos.id_producto, datos.id_sub_producto
     )
@@ -144,14 +199,32 @@ def simular(
             "MONTO_FUERA_DE_RANGO",
             "El monto está fuera del rango de la tasa vigente.",
         )
-    por_plazo = [t for t in por_monto if datos.plazo_meses <= t["plazo_maximo_meses"]]
+    reglas = _reglas(conn, datos.id_sub_producto, hoy)
+    if (
+        reglas is not None
+        and datos.sistema_amortizacion not in reglas.sistemas_amortizacion
+    ):
+        raise problema(
+            422,
+            "AMORTIZACION_NO_PERMITIDA",
+            "El sistema no aplica al modelo comercial.",
+        )
+    por_plazo = [
+        t
+        for t in _aplicar_plazos(por_monto, reglas)
+        if _cubre_plazo(t, datos.plazo_meses)
+    ]
     if not por_plazo:
         raise problema(
             422,
             "PLAZO_SUPERA_MAXIMO",
-            "El plazo supera el máximo de la tasa vigente.",
+            "El plazo no está en el rango de la tasa vigente.",
         )
     tasa = _tasa_unica(_del_tramo(por_plazo, datos.plazo_meses))
+    configuracion.validar_tasa_vigente(conn, datos.id_sub_producto, tasa, hoy)
+    seguros, impuestos = _rubros(
+        conn, datos.id_tipo_credito, hoy, datos.id_sub_producto
+    )
 
     plan = amortizacion.calcular_plan(
         monto=datos.monto,
@@ -160,8 +233,8 @@ def simular(
         sistema=datos.sistema_amortizacion,
         primer_vencimiento=datos.fecha_primer_vencimiento
         or amortizacion.sumar_meses(hoy, 1),
-        seguros=repository.seguros_activos(conn, datos.id_tipo_credito, hoy),
-        impuestos=repository.impuestos_activos(conn, datos.id_tipo_credito, hoy),
+        seguros=seguros,
+        impuestos=impuestos,
     )
     return Simulacion(
         tasa_nominal_anual=tasa["tasa_nominal_anual"],
