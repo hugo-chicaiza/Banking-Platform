@@ -61,7 +61,8 @@ def _registrar(
         tipo_operacion="U",
         campo="Estado" if suspender else "Seguimiento",
         modificado_por=0,
-        direccion_ip="0.0.0.0",
+        # La tarea programada no tiene una IP de origen que auditar.
+        direccion_ip="0.0.0.0",  # nosec B104
         observaciones=repository.observaciones_cambio(anterior, actual, motivo),
         valor_anterior=anterior,
         valor_nuevo=actual,
