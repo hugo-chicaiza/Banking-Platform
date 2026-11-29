@@ -245,7 +245,11 @@ def laboratorio(tmp_path, monkeypatch, eventos_auditados, caplog):
     from app.main import app
 
     caplog.set_level(logging.DEBUG)
-    with TestClient(app, base_url="https://testserver") as client:
+    # El id de correlación forma parte de la auditoría. Uno aleatorio puede
+    # contener por casualidad los cuatro dígitos que buscamos en esta prueba.
+    with TestClient(
+        app, base_url="https://testserver", headers={"X-Request-Id": "prueba-atm"}
+    ) as client:
         entorno = Laboratorio(
             client,
             hsm,
