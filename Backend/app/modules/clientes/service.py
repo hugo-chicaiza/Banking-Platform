@@ -1390,19 +1390,28 @@ def calcular_evaluacion_riesgo(
     """E5-06 · Nivel LAFT, resultado y antecedente más grave, según el catálogo.
 
     - Algún antecedente crítico o que puede impedir la vinculación: Rechazado (Alto).
+    - Algún antecedente de categoría Alto (delito COIP no crítico): Observado (Alto).
     - Solo antecedentes en revisión: Observado (Medio).
     - Ninguno: Aprobado (Bajo).
     Una persona expuesta políticamente (PEP) siempre es de riesgo Alto.
     """
     graves: list[int] = []
+    altos: list[int] = []
     revision: list[int] = []
     for tipo in tipos:
-        grave = bool(tipo["impide_vinculacion"]) or tipo["categoria"] == "Critico"
-        (graves if grave else revision).append(int(tipo["id_tipo_antecedente"]))
+        if bool(tipo["impide_vinculacion"]) or tipo["categoria"] == "Critico":
+            destino = graves
+        elif tipo["categoria"] == "Alto":
+            destino = altos
+        else:
+            destino = revision
+        destino.append(int(tipo["id_tipo_antecedente"]))
     nivel: NivelRiesgoLAFT
     resultado: ResultadoEvaluacion
     if graves:
         nivel, resultado, principal = "Alto", "Rechazado", min(graves)
+    elif altos:
+        nivel, resultado, principal = "Alto", "Observado", min(altos)
     elif revision:
         nivel, resultado, principal = "Medio", "Observado", min(revision)
     else:

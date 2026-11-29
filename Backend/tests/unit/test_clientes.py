@@ -3274,3 +3274,38 @@ def test_cli12_sin_usuario_interno_no_se_ejecuta_baja(monkeypatch):
 
     assert asyncio.run(llamar()).status_code == 403
     eliminar.assert_not_called()
+
+
+def test_antecedente_alto_observa_con_riesgo_alto():
+    from app.modules.clientes.service import calcular_evaluacion_riesgo
+
+    def tipo(id_, categoria, impide=False):
+        return {
+            "id_tipo_antecedente": id_,
+            "categoria": categoria,
+            "impide_vinculacion": impide,
+        }
+
+    assert calcular_evaluacion_riesgo([tipo(5, "Alto")], False) == (
+        "Alto",
+        "Observado",
+        5,
+    )
+    assert calcular_evaluacion_riesgo([tipo(9, "EnRevision")], False) == (
+        "Medio",
+        "Observado",
+        9,
+    )
+    # Crítico gana sobre Alto; Alto gana sobre En revisión
+    assert calcular_evaluacion_riesgo([tipo(5, "Alto"), tipo(7, "Critico")], False) == (
+        "Alto",
+        "Rechazado",
+        7,
+    )
+    assert calcular_evaluacion_riesgo(
+        [tipo(9, "EnRevision"), tipo(5, "Alto")], False
+    ) == (
+        "Alto",
+        "Observado",
+        5,
+    )
