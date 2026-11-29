@@ -597,3 +597,26 @@ def test_aplicar_cancelacion_y_finalizacion_solo_en_objetivo(programador):
         "id": 1,
         "sub": 1,
     }
+
+
+def test_objetivo_por_clase_y_objetivo_anterior():
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.productos import programacion as prog
+
+    assert prog.id_subproducto(Objetivo("SubProducto", "12", None)) == 12
+    por_clase = prog.objetivo_de(12, "cupos")
+    assert por_clase.id == "12:cupos"
+    assert prog.id_subproducto(por_clase) == 12
+    assert prog.clase_objetivo(por_clase) == "cupos"
+    assert prog.clase_objetivo(Objetivo("SubProducto", "12", None)) is None
+    assert prog.parametros_objetivo(12) == {"sub": "12", "sub_clase": "12:%"}
+    for invalido in ("12:otra", "x:cupos", "12:"):
+        try:
+            prog.id_subproducto(Objetivo("SubProducto", invalido, None))
+        except Exception as exc:  # noqa: BLE001
+            assert (
+                getattr(exc, "detail", {}).get("code") == "OBJETIVO_INVALIDO"
+                or invalido == "12:"
+            )
+        else:
+            assert invalido == "12:"

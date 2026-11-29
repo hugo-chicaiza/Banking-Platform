@@ -413,7 +413,6 @@ def crear_subproducto(
                     f"El código de un subproducto de tarjeta debe empezar por {prefijos}.",
                 )
             _validar_edades(datos.edad_minima, datos.edad_maxima)
-            _validar_requerido(conn, datos.id_sub_producto_requerido)
             _validar_bin(conn, producto, datos.id_bin)
             id_sub = repo.insertar_subproducto(
                 conn,
@@ -424,7 +423,6 @@ def crear_subproducto(
                 datos.edad_maxima,
                 tipo_cliente_permitido=datos.tipo_cliente_permitido,
                 requiere_tutor=datos.requiere_tutor,
-                id_sub_producto_requerido=datos.id_sub_producto_requerido,
                 maximo_por_cliente=datos.maximo_por_cliente,
                 id_bin=datos.id_bin,
             )
@@ -483,7 +481,6 @@ def actualizar_subproducto(
                     "PRODUCTO_NO_EDITABLE",
                     "Los datos solo se cambian en Borrador.",
                 )
-            _validar_requerido(conn, cambios.get("id_sub_producto_requerido"), id_sub)
             if cambios.get("id_bin") is not None:
                 _validar_bin(
                     conn,
@@ -718,19 +715,6 @@ def _exigir_flujo_estado(actual: dict[str, Any], cambios: dict[str, Any]) -> Non
         )
 
 
-def _validar_requerido(
-    conn: Connection, requerido: int | None, id_sub: int | None = None
-) -> None:
-    if requerido is not None and (
-        requerido == id_sub or repo.obtener_subproducto(conn, requerido) is None
-    ):
-        raise problema(
-            422,
-            "ELEGIBILIDAD_INVALIDA",
-            "El subproducto requerido no existe o es el mismo.",
-        )
-
-
 def eliminar_producto(
     conn: Connection, id_producto: int, usuario: Usuario, ip: str
 ) -> None:
@@ -848,7 +832,6 @@ def ficha_subproducto(conn: Connection, id_sub: int) -> FichaSubProducto:
         elegibilidad=ElegibilidadFicha(
             tipo_cliente_permitido=sub.get("tipo_cliente_permitido", "Ambos"),
             requiere_tutor=sub.get("requiere_tutor", False),
-            id_sub_producto_requerido=sub.get("id_sub_producto_requerido"),
             maximo_por_cliente=sub.get("maximo_por_cliente"),
             edad_minima=edades.get("efectiva"),
             edad_maxima=edades.get("maxima"),
@@ -958,11 +941,6 @@ def cliente_elegible(
     activas = [c for c in cuentas if c["estado"] == "Activa"]
     cuentas_abiertas = [c for c in cuentas if c["estado"] not in ("Cerrada", "Anulada")]
     tarjetas_vigentes = [t for t in tarjetas if t["estado"] in ("Aprobada", "Generada")]
-    requerido = datos["id_requerido"]
-    if requerido is not None and not any(
-        item["id_subproducto"] == requerido for item in [*activas, *tarjetas_vigentes]
-    ):
-        motivos.append("PRODUCTO_REQUERIDO_NO_CONTRATADO")
     if datos["tipo_producto"] == "Tarjeta" and not activas:
         motivos.append("TARJETA_REQUIERE_CUENTA_ACTIVA")
     maximo: int | None = (
