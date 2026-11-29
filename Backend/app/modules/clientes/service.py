@@ -1057,10 +1057,16 @@ def registrar_cliente(
 
     revision_correo = tutor.revision_correo_tutor if tutor is not None else None
     if payload.email is None and revision_correo is None:
-        raise _problema(400, "CORREO_REQUERIDO", "Ingresa el correo (email) o confirma el del tutor.")
+        raise _problema(
+            400,
+            "CORREO_REQUERIDO",
+            "Ingresa el correo (email) o confirma el del tutor.",
+        )
     if payload.email is not None:
         if revision_correo is not None:
-            raise _problema(422, "CORREO_AMBIGUO", "Selecciona solo un origen de correo.")
+            raise _problema(
+                422, "CORREO_AMBIGUO", "Selecciona solo un origen de correo."
+            )
         correo_principal.validar_dominio(conn, payload.email, fecha)
     relacion = None
     try:
@@ -1085,8 +1091,13 @@ def registrar_cliente(
             )
             if revision_correo is not None:
                 contacto_tutor.confirmar(
-                    conn, cliente_dict["id_cliente"], relacion, tutor.id_cliente_relacionado,
-                    revision_correo, creado_por, fecha,
+                    conn,
+                    cliente_dict["id_cliente"],
+                    relacion,
+                    tutor.id_cliente_relacionado,
+                    revision_correo,
+                    creado_por,
+                    fecha,
                 )
         cliente = Cliente(**cliente_dict)
         conn.commit()
