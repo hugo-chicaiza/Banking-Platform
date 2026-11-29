@@ -11,6 +11,9 @@ GESTORES = ("ADMIN", "ASESOR", "SUPERVISOR")
 REGISTRO = ("ADMIN", "ASESOR")
 AUDITORIA = ("ADMIN", "SUPERVISOR", "AUDITOR")
 CONTABLES = ("ADMIN", "CONTADOR", "AUDITOR")
+# El plan de cuentas lo lee también el SUPERVISOR: elige cuentas al asignarlas a los
+# productos y en las plantillas
+PLAN_CUENTAS = (*CONTABLES, "SUPERVISOR")
 APROBAR_SOLICITUD_TARJETA = "tarjetas.aprobarSolicitud"
 APROBAR_DESBLOQUEO_TARJETA = "tarjetas.aprobarDesbloqueo"
 FUNCIONES_TARJETA_OPERATIVAS = frozenset(
@@ -692,7 +695,7 @@ FUNCIONES = (
         "contabilidad.cuentas.consultar",
         "Consultar plan de cuentas",
         "Contabilidad",
-        CONTABLES,
+        PLAN_CUENTAS,
         (("GET", B + "/cuentas-contables"),),
         "/contabilidad",
     ),
@@ -700,7 +703,7 @@ FUNCIONES = (
         "contabilidad.cuentas.editar",
         "Crear y editar cuentas contables",
         "Contabilidad",
-        ("CONTADOR",),
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
         (
             ("POST", B + "/cuentas-contables"),
             ("PATCH", B + "/cuentas-contables/{idCuentaContable}"),
@@ -713,7 +716,7 @@ FUNCIONES = (
         "contabilidad.cuentas.eliminar",
         "Eliminar cuenta contable",
         "Contabilidad",
-        ("CONTADOR",),
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
         (("DELETE", B + "/cuentas-contables/{idCuentaContable}"),),
         "/contabilidad",
         ("contabilidad.cuentas.consultar",),

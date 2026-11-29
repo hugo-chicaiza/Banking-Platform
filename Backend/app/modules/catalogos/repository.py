@@ -55,15 +55,20 @@ def listar_tipos_movimiento_caja(conn: Connection) -> list[dict[str, Any]]:
 
 
 def listar_actividades_economicas(conn: Connection) -> list[dict[str, Any]]:
-    # CAT-03: solo activas; el frontend agrupa por área
+    # CAT-03: divisiones CIIU activas (nivel 2) con su sección; el frontend agrupa por
+    # sección. Las secciones (nivel 1) solo agrupan: un cliente no se registra con una.
     return _rows(
         conn,
         """
-        SELECT IdActividadEconomica AS id_actividad_economica,
-               Descripcion AS descripcion, AreaActividad AS area_actividad
-        FROM Catalogo.ActividadEconomica
-        WHERE Estado = 'A'
-        ORDER BY AreaActividad, Descripcion
+        SELECT a.IdActividadEconomica AS id_actividad_economica,
+               a.Descripcion AS descripcion, a.AreaActividad AS area_actividad,
+               a.CodigoCIIU AS codigo_ciiu, s.CodigoCIIU AS codigo_seccion,
+               s.Descripcion AS seccion, a.VersionCIIU AS version_ciiu
+        FROM Catalogo.ActividadEconomica AS a
+        LEFT JOIN Catalogo.ActividadEconomica AS s
+            ON s.IdActividadEconomica = a.IdActividadPadre
+        WHERE a.Estado = 'A' AND (a.Nivel = 2 OR a.Nivel IS NULL)
+        ORDER BY s.CodigoCIIU, a.CodigoCIIU, a.Descripcion
         """,
     )
 
@@ -74,11 +79,11 @@ def listar_tipos_antecedente(conn: Connection) -> list[dict[str, Any]]:
         conn,
         """
         SELECT IdTipoAntecedente AS id_tipo_antecedente, Nombre AS nombre,
-               Categoria AS categoria,
+               Categoria AS categoria, GrupoCOIP AS grupo_coip,
                PuedeImpedirVinculacion AS puede_impedir_vinculacion
         FROM Catalogo.TipoAntecedente
         WHERE Estado = 'Activo'
-        ORDER BY Categoria, Nombre
+        ORDER BY GrupoCOIP, Nombre
         """,
     )
 

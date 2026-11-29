@@ -28,6 +28,19 @@ def _monto_en_rango(tasa: dict[str, Any], monto: Decimal) -> bool:
     return (minimo is None or monto >= minimo) and (maximo is None or monto <= maximo)
 
 
+def _del_tramo(
+    candidatas: list[dict[str, Any]], plazo_meses: int | None
+) -> list[dict[str, Any]]:
+    """Tramos por plazo: cada tasa rige hasta su plazo máximo y gana el tramo más corto que
+    cubre el plazo pedido (a 12 meses, el de 24 antes que el de 60). Sin plazo, el tramo
+    más largo: es el que dice hasta dónde se puede financiar."""
+    if not candidatas:
+        return candidatas
+    plazos = [t["plazo_maximo_meses"] for t in candidatas]
+    objetivo = min(plazos) if plazo_meses is not None else max(plazos)
+    return [t for t in candidatas if t["plazo_maximo_meses"] == objetivo]
+
+
 def _tasa_unica(candidatas: list[dict[str, Any]]) -> dict[str, Any]:
     """Dos tasas vigentes para la misma consulta es un error de datos, no del cliente."""
     if len(candidatas) > 1:
@@ -91,7 +104,7 @@ def obtener_condiciones(
     ]
     if not candidatas:
         raise _sin_tasa_vigente()
-    tasa = _tasa_unica(candidatas)
+    tasa = _tasa_unica(_del_tramo(candidatas, plazo_meses))
     return CondicionesCredito(
         **tasa,
         seguros=[
@@ -131,13 +144,14 @@ def simular(
             "MONTO_FUERA_DE_RANGO",
             "El monto está fuera del rango de la tasa vigente.",
         )
-    tasa = _tasa_unica(por_monto)
-    if datos.plazo_meses > tasa["plazo_maximo_meses"]:
+    por_plazo = [t for t in por_monto if datos.plazo_meses <= t["plazo_maximo_meses"]]
+    if not por_plazo:
         raise problema(
             422,
             "PLAZO_SUPERA_MAXIMO",
             "El plazo supera el máximo de la tasa vigente.",
         )
+    tasa = _tasa_unica(_del_tramo(por_plazo, datos.plazo_meses))
 
     plan = amortizacion.calcular_plan(
         monto=datos.monto,

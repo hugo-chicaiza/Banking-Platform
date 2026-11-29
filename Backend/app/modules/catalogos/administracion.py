@@ -66,7 +66,7 @@ class Catalogo:
     id_texto: bool = False  # Países usan su código ISO como id
     # "productos": se administra en la pestaña de cada producto (no en Catálogos, que
     # guarda solo datos externos a la organización)
-    ambito: Literal["general", "productos"] = "general"
+    ambito: Literal["general", "productos", "cajas"] = "general"
     editables: frozenset[str] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -476,6 +476,8 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Tipos de movimiento de caja",
             descripcion="Motivos de ingreso y egreso de efectivo. La naturaleza no se edita.",
             tabla="Caja.TipoMovimientoCaja",
+            # Dato interno de caja: se administra en Tesorería, no en Catálogos
+            ambito="cajas",
             campos=(
                 Campo("codigo", "Código"),
                 Campo("descripcion", "Descripción", editable=True, maximo=150),
@@ -498,23 +500,35 @@ CATALOGOS: dict[str, Catalogo] = {
         Catalogo(
             clave="actividades-economicas",
             nombre="Actividades económicas",
-            descripcion="Actividad del cliente al registrarlo, agrupada por área.",
+            descripcion=(
+                "Clasificación CIIU 4.0: secciones (A-U) y sus divisiones (01-99). El cliente se "
+                "registra con una división."
+            ),
             tabla="Catalogo.ActividadEconomica",
             campos=(
+                Campo("codigoCiiu", "Código CIIU"),
+                Campo("nivel", "Nivel"),
+                Campo("seccion", "Sección"),
                 Campo("descripcion", "Descripción", editable=True, maximo=200),
-                Campo("areaActividad", "Área", editable=True, maximo=100),
             ),
+            # Sección primero y sus divisiones debajo; las anteriores sin código al final
             listar="""
-                SELECT CAST(IdActividadEconomica AS varchar(10)) AS id, Estado AS estado,
-                       Descripcion AS descripcion, AreaActividad AS areaActividad
-                FROM Catalogo.ActividadEconomica
-                ORDER BY AreaActividad, Descripcion
+                SELECT CAST(a.IdActividadEconomica AS varchar(10)) AS id, a.Estado AS estado,
+                       a.CodigoCIIU AS codigoCiiu,
+                       CASE a.Nivel WHEN 1 THEN 'Sección' WHEN 2 THEN 'División'
+                            ELSE 'Anterior' END AS nivel,
+                       COALESCE(s.CodigoCIIU + ' · ' + s.Descripcion,
+                                a.CodigoCIIU + ' · ' + a.Descripcion, a.AreaActividad) AS seccion,
+                       a.Descripcion AS descripcion
+                FROM Catalogo.ActividadEconomica AS a
+                LEFT JOIN Catalogo.ActividadEconomica AS s
+                    ON s.IdActividadEconomica = a.IdActividadPadre
+                ORDER BY CASE WHEN a.Nivel IS NULL THEN 1 ELSE 0 END,
+                         COALESCE(s.CodigoCIIU, a.CodigoCIIU), a.Nivel, a.CodigoCIIU
             """,
             actualizar="""
                 UPDATE Catalogo.ActividadEconomica SET
                     Descripcion = CASE WHEN :c_descripcion = 1 THEN :descripcion ELSE Descripcion END,
-                    AreaActividad = CASE WHEN :c_areaActividad = 1
-                        THEN :areaActividad ELSE AreaActividad END,
                     Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
                 WHERE IdActividadEconomica = TRY_CAST(:id AS int)
             """,
@@ -522,29 +536,34 @@ CATALOGOS: dict[str, Catalogo] = {
         Catalogo(
             clave="tipos-antecedente",
             nombre="Tipos de antecedente",
-            descripcion="Antecedentes que se revisan al vincular un cliente. La categoría no se edita.",
+            descripcion=(
+                "Delitos del COIP que se revisan al vincular un cliente. Crítico impide la "
+                "vinculación; Alto la deja pendiente de la revisión del supervisor. La "
+                "categoría no se edita."
+            ),
             tabla="Catalogo.TipoAntecedente",
             campos=(
+                Campo(
+                    "grupoCoip", "Grupo del COIP", editable=True, nulo=True, maximo=200
+                ),
                 Campo("nombre", "Nombre", editable=True, maximo=150),
                 Campo("categoria", "Categoría"),
-                Campo(
-                    "puedeImpedirVinculacion",
-                    "Puede impedir la vinculación",
-                    "booleano",
-                ),
+                # Sale de la categoría: solo un delito Crítico impide la vinculación
+                Campo("puedeImpedirVinculacion", "Impide la vinculación", "booleano"),
             ),
             # Esta tabla guarda Activo/Inactivo: se normaliza a A/I
             listar="""
                 SELECT CAST(IdTipoAntecedente AS varchar(10)) AS id,
                        CASE Estado WHEN 'Activo' THEN 'A' ELSE 'I' END AS estado,
-                       Nombre AS nombre, Categoria AS categoria,
+                       GrupoCOIP AS grupoCoip, Nombre AS nombre, Categoria AS categoria,
                        PuedeImpedirVinculacion AS puedeImpedirVinculacion
                 FROM Catalogo.TipoAntecedente
-                ORDER BY Categoria, Nombre
+                ORDER BY CASE WHEN GrupoCOIP IS NULL THEN 1 ELSE 0 END, GrupoCOIP, Nombre
             """,
             actualizar="""
                 UPDATE Catalogo.TipoAntecedente SET
                     Nombre = CASE WHEN :c_nombre = 1 THEN :nombre ELSE Nombre END,
+                    GrupoCOIP = CASE WHEN :c_grupoCoip = 1 THEN :grupoCoip ELSE GrupoCOIP END,
                     Estado = CASE WHEN :c_estado = 1
                         THEN CASE :estado WHEN 'A' THEN 'Activo' ELSE 'Inactivo' END
                         ELSE Estado END
@@ -645,6 +664,11 @@ _OPCIONES_DINAMICAS = {
         " ORDER BY Orden, Codigo"
     ),
     "redes": "SELECT CodigoRed FROM ProductosFinancieros.Red WHERE Estado = 'A' ORDER BY CodigoRed",
+    "paises": "SELECT CodigoPais FROM Catalogo.Paises WHERE Estado = 'A' ORDER BY CodigoPais",
+    "secciones-ciiu": (
+        "SELECT CodigoCIIU FROM Catalogo.ActividadEconomica"
+        " WHERE Nivel = 1 AND Estado = 'A' AND VersionCIIU = '4.0' ORDER BY CodigoCIIU"
+    ),
 }
 
 
@@ -1230,15 +1254,23 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
         """,
         eliminar="DELETE FROM Caja.TipoMovimientoCaja WHERE IdTipoMovimientoCaja = TRY_CAST(:id AS int)",
     ),
+    # Alta de una división CIIU dentro de una sección existente (las 21 secciones vienen
+    # de la migración): el área es el nombre de la sección
     "actividades-economicas": AltaBaja(
         campos=(
+            Campo("seccion", "Sección CIIU", "opcion", opciones_de="secciones-ciiu"),
+            Campo("codigoCiiu", "Código de división", maximo=2, patron=r"^[0-9]{2}$"),
             Campo("descripcion", "Descripción", maximo=200),
-            Campo("areaActividad", "Área", maximo=100),
         ),
         insertar="""
-            INSERT INTO Catalogo.ActividadEconomica (Descripcion, AreaActividad)
+            INSERT INTO Catalogo.ActividadEconomica
+                (Descripcion, AreaActividad, Estado, FechaRegistro, CodigoCIIU, Nivel,
+                 IdActividadPadre, VersionCIIU)
             OUTPUT CAST(inserted.IdActividadEconomica AS varchar(10))
-            VALUES (:descripcion, :areaActividad)
+            SELECT :descripcion, LEFT(s.Descripcion, 100), 'A', SYSDATETIME(), :codigoCiiu, 2,
+                   s.IdActividadEconomica, s.VersionCIIU
+            FROM Catalogo.ActividadEconomica AS s
+            WHERE s.CodigoCIIU = :seccion AND s.Nivel = 1 AND s.VersionCIIU = '4.0'
         """,
         en_uso="""
             SELECT CASE WHEN EXISTS (SELECT 1 FROM Clientes.Cliente
@@ -1249,17 +1281,16 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
     "tipos-antecedente": AltaBaja(
         campos=(
             Campo("nombre", "Nombre", maximo=150),
-            Campo(
-                "categoria", "Categoría", "opcion", opciones=("EnRevision", "Critico")
-            ),
-            Campo(
-                "puedeImpedirVinculacion", "Puede impedir la vinculación", "booleano"
-            ),
+            Campo("grupoCoip", "Grupo del COIP", nulo=True, maximo=200),
+            # Crítico: no se vincula; Alto: lo revisa el supervisor
+            Campo("categoria", "Categoría", "opcion", opciones=("Critico", "Alto")),
         ),
         insertar="""
-            INSERT INTO Catalogo.TipoAntecedente (Nombre, Categoria, PuedeImpedirVinculacion)
+            INSERT INTO Catalogo.TipoAntecedente
+                (Nombre, GrupoCOIP, Categoria, PuedeImpedirVinculacion)
             OUTPUT CAST(inserted.IdTipoAntecedente AS varchar(10))
-            VALUES (:nombre, :categoria, :puedeImpedirVinculacion)
+            VALUES (:nombre, :grupoCoip, :categoria,
+                    CASE :categoria WHEN 'Critico' THEN 1 ELSE 0 END)
         """,
         en_uso="""
             SELECT CASE WHEN EXISTS (SELECT 1 FROM Clientes.RiesgoCliente
@@ -1290,7 +1321,8 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
     ),
     "ciudades": AltaBaja(
         campos=(
-            Campo("codigoPais", "País (ISO alfa-3)", maximo=3, patron=r"^[A-Za-z]{3}$"),
+            # El país se elige de Catalogo.Paises (la FK valida que exista)
+            Campo("codigoPais", "País", "opcion", opciones_de="paises"),
             Campo("provincia", "Provincia", maximo=80),
             Campo("nombre", "Nombre", maximo=80),
         ),

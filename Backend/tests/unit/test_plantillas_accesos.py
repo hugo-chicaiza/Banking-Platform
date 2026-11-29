@@ -1,4 +1,4 @@
-"""Lectura delegada de plantillas, sin ampliar edición ni aprobación implícita."""
+"""Plantillas: CONTADOR, ADMIN y SUPERVISOR consultan y editan; AUDITOR solo consulta."""
 
 from dataclasses import replace
 from unittest.mock import MagicMock
@@ -50,16 +50,16 @@ def test_cuatro_roles_consultan_sin_permiso_workos_equivalente(entorno, rol):
         assert cliente.get(REGLAS, params={"fecha": "2026-11-25"}).status_code == 200
 
 
-@pytest.mark.parametrize("rol", ["ADMIN", "SUPERVISOR", "AUDITOR"])
-def test_consulta_no_concede_escritura_ni_simulacion(entorno, rol):
-    simular_sesion(app, usuario_con_roles(rol))
+def test_auditor_consulta_pero_no_edita_ni_simula(entorno):
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
     with TestClient(app) as cliente:
         assert cliente.post(LISTADO, json={}).status_code == 403
         assert cliente.post(SIMULACION, json={}).status_code == 403
 
 
-def test_contador_conserva_edicion_y_no_se_salta_validacion(entorno):
-    simular_sesion(app, usuario_con_roles("CONTADOR"))
+@pytest.mark.parametrize("rol", ["CONTADOR", "ADMIN", "SUPERVISOR"])
+def test_editan_y_no_se_saltan_validacion(entorno, rol):
+    simular_sesion(app, usuario_con_roles(rol))
     with TestClient(app) as cliente:
         assert cliente.post(LISTADO, json={}).status_code == 400
         assert cliente.post(SIMULACION, json={}).status_code == 400
@@ -111,18 +111,26 @@ def test_otros_roles_no_reciben_consulta_ni_edicion(entorno, rol):
         assert cliente.get(REGLAS).status_code == 403
 
 
-def test_control_apagado_conserva_permiso_workos_anterior(entorno, monkeypatch):
+def test_control_apagado_consulta_por_rol_y_edita_con_permiso_workos(
+    entorno, monkeypatch
+):
     monkeypatch.setattr(funciones, "activa", lambda: False)
     with TestClient(app) as cliente:
-        simular_sesion(app, usuario_con_roles("SUPERVISOR"))
-        assert cliente.get(LISTADO).status_code == 403
-        simular_sesion(app, usuario_con_roles("CONTADOR"))
+        simular_sesion(app, usuario_con_roles("AUDITOR"))
         assert cliente.get(LISTADO).status_code == 200
-        assert cliente.post(SIMULACION, json={}).status_code == 400
+        assert cliente.post(SIMULACION, json={}).status_code == 403
+        simular_sesion(app, replace(usuario_con_roles("ADMIN"), permisos=()))
+        assert cliente.get(LISTADO).status_code == 200
+        assert cliente.post(SIMULACION, json={}).status_code == 403
+        for rol in ("CONTADOR", "ADMIN", "SUPERVISOR"):
+            simular_sesion(app, usuario_con_roles(rol))
+            assert cliente.post(SIMULACION, json={}).status_code == 400
+        simular_sesion(app, usuario_con_roles("ASESOR"))
+        assert cliente.get(LISTADO).status_code == 403
 
 
-def test_catalogo_no_amplia_edicion_o_incluye_aprobacion():
-    assert POR_ID[EDICION].roles_iniciales == ("CONTADOR",)
+def test_catalogo_de_edicion_sin_aprobacion():
+    assert POR_ID[EDICION].roles_iniciales == ("CONTADOR", "ADMIN", "SUPERVISOR")
     assert POR_ID[EDICION].dependencias == (CONSULTA,)
     assert len(POR_ID[EDICION].operaciones) == 3
     assert all("aprobacion" not in ruta for _, ruta in POR_ID[EDICION].operaciones)

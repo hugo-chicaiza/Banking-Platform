@@ -604,7 +604,8 @@ def operacion() -> Operacion:
         CODIGO,
         "TipoProducto",
         "cooperativa",
-        frozenset({"CONTADOR"}),
+        # Igual que Seguridad.TransaccionesInterfaz (migración seguridad 202611291800)
+        frozenset({"CONTADOR", "ADMIN", "SUPERVISOR"}),
         "con-plantilla-aprobar",
         AprobacionAsignaciones(),
         tabla_auditada="Contabilidad.CuentaProducto",

@@ -140,7 +140,9 @@ def proponente(
     usuario: Annotated[Usuario, Depends(require_permiso("con-cuenta-editar"))],
     actor: apr.Actual,
 ) -> Usuario:
-    if "con-cuenta-editar" not in actor.permisos or "CONTADOR" not in actor.roles:
+    # Los mismos roles que ejecutan CON-MAPEO (CONTADOR, ADMIN y SUPERVISOR)
+    roles = cp.operacion().roles_ejecucion
+    if "con-cuenta-editar" not in actor.permisos or not set(actor.roles) & roles:
         raise problema(
             403,
             "SIN_PERMISO",
