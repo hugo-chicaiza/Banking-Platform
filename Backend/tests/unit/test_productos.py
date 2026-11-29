@@ -1068,3 +1068,22 @@ def test_codigo_de_producto_admite_guion(bd, admin):
     )
     assert r.status_code == 201, r.text
     assert r.json()["codigoProducto"] == "CTA-AHO"
+
+
+def test_codigo_del_subproducto_se_edita_solo_en_borrador(bd, admin):
+    id_ = admin.post(BASE, json=AHORRO).json()["idProducto"]
+    sub = admin.post(
+        f"{BASE}/{id_}/subproductos",
+        json={"codigoSubProducto": "CDA", "nombreSubProducto": "Cuenta Digital"},
+    ).json()
+    r = admin.patch(
+        f"{BASE}/subproductos/{sub['idSubProducto']}",
+        json={"codigoSubProducto": "CDA-01"},
+    )
+    assert r.status_code == 200 and r.json()["codigoSubProducto"] == "CDA-01"
+    bd.subs[sub["idSubProducto"]]["estado_catalogo"] = "Activo"
+    r = admin.patch(
+        f"{BASE}/subproductos/{sub['idSubProducto']}",
+        json={"codigoSubProducto": "CDA-02"},
+    )
+    assert r.status_code == 409 and r.json()["code"] == "PRODUCTO_NO_EDITABLE"

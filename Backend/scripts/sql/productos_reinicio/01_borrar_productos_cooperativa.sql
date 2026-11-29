@@ -214,7 +214,6 @@ DELETE FROM ProductosFinancieros.SubProductoCondicion WHERE IdSubProducto IN (SE
 INSERT @resumen SELECT 'ProductosFinancieros.SubProductoCondicion', @@ROWCOUNT;
 DELETE FROM Transacciones.ExoneracionComision WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 INSERT @resumen SELECT 'Transacciones.ExoneracionComision', @@ROWCOUNT;
-UPDATE ProductosFinancieros.SubProducto SET IdSubProductoRequerido = NULL WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 DELETE FROM ProductosFinancieros.SubProducto WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 INSERT @resumen SELECT 'ProductosFinancieros.SubProducto', @@ROWCOUNT;
 DELETE FROM ProductosFinancieros.Producto WHERE IdProducto IN (SELECT IdProducto FROM #P);
