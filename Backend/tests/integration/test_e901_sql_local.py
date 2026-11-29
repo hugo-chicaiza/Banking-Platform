@@ -172,3 +172,29 @@ def test_politica_historica_y_configuracion_aprobada(bd, monkeypatch):
             ).scalar_one()
             == "CRE_CONFIGURACION_PROGRAMADA"
         )
+
+
+def test_reversion_del_evaluador_restaura_la_version_anterior_y_es_repetible(bd):
+    consulta = (
+        "SELECT OBJECT_DEFINITION(OBJECT_ID('Credito.usp_EvaluarSolicitudCredito'))"
+    )
+    aplicar = "cooperativa/202611292001_creditos_evaluacion.up.sql"
+    revertir = "cooperativa/202611292001_creditos_evaluacion.down.sql"
+    with bd.begin() as conn:
+        vigente = conn.exec_driver_sql(consulta).scalar_one()
+        _migrar(conn, revertir)
+        anterior = conn.exec_driver_sql(consulta).scalar_one()
+        assert anterior != vigente
+        assert _evaluar(conn, 1) == "APROBADA"
+
+        _migrar(conn, revertir)
+        assert conn.exec_driver_sql(consulta).scalar_one() == anterior
+        _migrar(
+            conn,
+            "20261118_evaluar_tasa_vinculada.tsql",
+            "cooperativa/202611291600_creditos_tasa_por_tramo.up.sql",
+        )
+        assert conn.exec_driver_sql(consulta).scalar_one() == anterior
+
+        _migrar(conn, aplicar)
+        assert conn.exec_driver_sql(consulta).scalar_one() == vigente
