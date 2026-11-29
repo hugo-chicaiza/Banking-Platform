@@ -148,7 +148,8 @@ def objetivo_de(id_sub: int, clase: str) -> Objetivo:
 
 
 # Solicitudes del subproducto: las anteriores («id») y las de cada clase («id:clase»)
-FILTRO_OBJETIVO = "(IdObjetivo=:sub OR IdObjetivo LIKE :sub_clase)"
+# Filtro de objetivo por subproducto (IdObjetivo=:sub o "sub:clase"), escrito literal en
+# cada consulta para que el SQL no se arme con variables (bandit B608)
 
 
 def parametros_objetivo(id_sub: int) -> dict[str, str]:
@@ -208,8 +209,8 @@ class Programador:
                 seg.execute(
                     text(
                         "SELECT Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdSolicitud=:id AND IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND "
-                        + FILTRO_OBJETIVO
-                        + " AND Estado IN ('Ejecutada','Aprobada')"
+                        "(IdObjetivo=:sub OR IdObjetivo LIKE :sub_clase)"
+                        " AND Estado IN ('Ejecutada','Aprobada')"
                     ),
                     {
                         "id": id_solicitud,
@@ -425,8 +426,8 @@ class Programador:
                 seg.execute(
                     text(
                         "SELECT Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND "
-                        + FILTRO_OBJETIVO
-                        + " AND Estado='Ejecutada'"
+                        "(IdObjetivo=:sub OR IdObjetivo LIKE :sub_clase)"
+                        " AND Estado='Ejecutada'"
                     ),
                     {
                         "org": self.organizacion or get_organizacion_id(),

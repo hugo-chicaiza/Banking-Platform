@@ -74,8 +74,8 @@ def leer(id_sub, conn, usuario):
             for f in seg.execute(
                 text(
                     "SELECT IdSolicitud,Estado,FechaSolicitud,NombreSolicitante,IdInternoSolicitante,Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND "
-                    + p.FILTRO_OBJETIVO
-                    + " ORDER BY IdSolicitud DESC"
+                    "(IdObjetivo=:sub OR IdObjetivo LIKE :sub_clase)"
+                    " ORDER BY IdSolicitud DESC"
                 ),
                 {
                     "org": usuario.id_organizacion,
