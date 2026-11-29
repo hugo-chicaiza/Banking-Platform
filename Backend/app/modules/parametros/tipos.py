@@ -22,7 +22,13 @@ def convertir(definicion: dict[str, Any], valor: str) -> object:
                 raise ValueError
             resultado: object = int(valor)
         elif tipo == "Decimal":
-            if not re.fullmatch(r"-?(0|[1-9][0-9]*)(\.[0-9]{1,4})?", valor):
+            # La política heredada de crédito tiene escala 6.
+            patron = (
+                r"-?(0|[1-9][0-9]*)(\.[0-9]{1,6})?"
+                if definicion.get("Modulo") == "Creditos"
+                else r"-?(0|[1-9][0-9]*)(\.[0-9]{1,4})?"
+            )
+            if not re.fullmatch(patron, valor):
                 raise ValueError
             numero = Decimal(valor)
             if not numero.is_finite():

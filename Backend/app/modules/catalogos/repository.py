@@ -91,7 +91,7 @@ def listar_tipos_antecedente(conn: Connection) -> list[dict[str, Any]]:
 # Edad mínima que rige para un subproducto `s` de un producto `p` (la más alta de):
 #   - la del subproducto (SubProducto.EdadMinima);
 #   - en tarjetas, la de su red (Red.EdadMinima);
-#   - en créditos, la política EDAD_MINIMA vigente (Credito.ParametroPolitica, la misma
+#   - en créditos, la política EDAD_MINIMA vigente en Parametros (la misma
 #     regla que aplica usp_EvaluarSolicitudCredito al evaluar).
 # La edad máxima es solo la del subproducto. El bloque (LEFT JOIN r, OUTER APPLY pol,
 # CROSS APPLY e con e.EdadMinima) va repetido literal en cada consulta: el SQL no se arma con texto.
@@ -110,15 +110,16 @@ def reglas_edad(conn: Connection, id_sub: int) -> dict[str, Any]:
         LEFT JOIN ProductosFinancieros.Red AS r
                ON r.IdRed = p.IdRed AND p.TipoProducto = 'Tarjeta'
         OUTER APPLY (
-            SELECT TOP 1 CAST(pp.Valor AS int) AS Valor
-            FROM Credito.ParametroPolitica AS pp
-            WHERE p.TipoProducto = 'Credito' AND pp.Clave = 'EDAD_MINIMA'
-              AND pp.Estado = 'Activo'
-              AND pp.VigenciaDesde <= CAST(SYSDATETIMEOFFSET() AT TIME ZONE
-                    'SA Pacific Standard Time' AS date)
-              AND (pp.VigenciaHasta IS NULL OR pp.VigenciaHasta > CAST(SYSDATETIMEOFFSET()
-                    AT TIME ZONE 'SA Pacific Standard Time' AS date))
-            ORDER BY pp.VigenciaDesde DESC
+            SELECT f.Fecha
+            FROM Contabilidad.FechaContable f
+            WHERE p.TipoProducto = 'Credito'
+              AND f.IdFechaContable = Contabilidad.fn_IdFechaContable(
+                  CONVERT(datetime2,SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'))
+        ) AS fc
+        OUTER APPLY (
+            SELECT CAST(pp.Valor AS int) AS Valor
+            FROM Credito.fn_PoliticaVigente(fc.Fecha) AS pp
+            WHERE pp.Clave = 'EDAD_MINIMA'
         ) AS pol
         CROSS APPLY (
             SELECT MAX(v) AS EdadMinima
@@ -174,15 +175,16 @@ def listar_productos(
         LEFT JOIN ProductosFinancieros.Red AS r
                ON r.IdRed = p.IdRed AND p.TipoProducto = 'Tarjeta'
         OUTER APPLY (
-            SELECT TOP 1 CAST(pp.Valor AS int) AS Valor
-            FROM Credito.ParametroPolitica AS pp
-            WHERE p.TipoProducto = 'Credito' AND pp.Clave = 'EDAD_MINIMA'
-              AND pp.Estado = 'Activo'
-              AND pp.VigenciaDesde <= CAST(SYSDATETIMEOFFSET() AT TIME ZONE
-                    'SA Pacific Standard Time' AS date)
-              AND (pp.VigenciaHasta IS NULL OR pp.VigenciaHasta > CAST(SYSDATETIMEOFFSET()
-                    AT TIME ZONE 'SA Pacific Standard Time' AS date))
-            ORDER BY pp.VigenciaDesde DESC
+            SELECT f.Fecha
+            FROM Contabilidad.FechaContable f
+            WHERE p.TipoProducto = 'Credito'
+              AND f.IdFechaContable = Contabilidad.fn_IdFechaContable(
+                  CONVERT(datetime2,SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'))
+        ) AS fc
+        OUTER APPLY (
+            SELECT CAST(pp.Valor AS int) AS Valor
+            FROM Credito.fn_PoliticaVigente(fc.Fecha) AS pp
+            WHERE pp.Clave = 'EDAD_MINIMA'
         ) AS pol
         CROSS APPLY (
             SELECT MAX(v) AS EdadMinima
