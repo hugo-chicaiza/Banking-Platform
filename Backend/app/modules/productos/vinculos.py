@@ -279,7 +279,7 @@ def _validar(
         conn,
         """
         SELECT IdTasaInteres AS id, TipoTasa AS tipo, IdTipoCredito AS tipo_credito,
-               MontoMinimo AS minimo, MontoMaximo AS maximo,
+               PlazoMaximoMeses AS plazo, MontoMinimo AS minimo, MontoMaximo AS maximo,
                VigenciaDesde AS desde, VigenciaHasta AS hasta
         FROM Credito.TasaInteres
         WHERE Estado = 'A' AND IdTasaInteres IN (SELECT value FROM OPENJSON(:ids))
@@ -296,17 +296,18 @@ def _validar(
             "TASA_NO_APLICA",
             "Hay tasas inactivas o que no corresponden a este tipo de producto.",
         )
-    # Varias tasas de crédito del catálogo pueden cruzarse; las vinculadas a un mismo
-    # producto o subproducto no: la simulación y la evaluación exigen una sola
+    # Tramos por monto y por plazo: dos tasas de crédito del mismo producto o subproducto
+    # solo chocan si cubren el mismo tramo de plazo y se cruzan en monto y fechas (la
+    # simulación y la evaluación toman el tramo más corto que cubre el plazo)
     credito = [t for t in tasas if t["tipo"] == "CREDITO"]
     for i, a in enumerate(credito):
         for b in credito[i + 1 :]:
-            if _se_solapan(a, b):
+            if a["plazo"] == b["plazo"] and _se_solapan(a, b):
                 raise problema(
                     422,
                     "TASAS_SOLAPADAS",
-                    "Dos tasas de crédito vinculadas se cruzan en monto y fechas: "
-                    "deja solo una para cada rango.",
+                    "Dos tasas de crédito vinculadas tienen el mismo plazo máximo y se "
+                    "cruzan en monto y fechas: deja solo una para cada tramo.",
                 )
     comisiones = [c.id_comision for c in datos.comisiones]
     filas_comision = _filas(

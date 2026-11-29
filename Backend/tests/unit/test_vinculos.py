@@ -48,8 +48,8 @@ SUBPRODUCTOS = {10: {"id_sub_producto": 10, "id_producto": 1}}
 TASAS = {
     5: {"id": 5, "tipo": "TARJETA_COMPRA", "tipo_credito": None},
     6: {"id": 6, "tipo": "AHORRO", "tipo_credito": None},
-    7: {"id": 7, "tipo": "CREDITO", "tipo_credito": 1},
-    8: {"id": 8, "tipo": "CREDITO", "tipo_credito": 2},
+    7: {"id": 7, "tipo": "CREDITO", "tipo_credito": 1, "plazo": 60},
+    8: {"id": 8, "tipo": "CREDITO", "tipo_credito": 2, "plazo": 60},
 }
 
 
@@ -213,3 +213,32 @@ def test_comision_o_seguro_de_otro_grupo(bd, admin):
     assert r.status_code == 422 and r.json()["code"] == "SEGURO_NO_APLICA"
     r = admin.put(f"{BASE}/1/vinculos", json={"seguros": [{"idSeguro": 4}]})
     assert r.status_code == 200, r.text
+
+
+def _tasa_credito(id_: int, plazo: int) -> dict:
+    from datetime import date
+
+    return {
+        "id": id_,
+        "tipo": "CREDITO",
+        "tipo_credito": 1,
+        "plazo": plazo,
+        "minimo": 500,
+        "maximo": 20000,
+        "desde": date(2026, 1, 1),
+        "hasta": None,
+    }
+
+
+def test_tramos_por_plazo_con_el_mismo_monto(bd, admin):
+    TASAS[20] = _tasa_credito(20, 24)
+    TASAS[21] = _tasa_credito(21, 60)
+    TASAS[22] = _tasa_credito(22, 60)
+    try:
+        r = admin.put(f"{BASE}/2/vinculos", json={"tasasInteres": [20, 21]})
+        assert r.status_code == 200, r.text
+        r = admin.put(f"{BASE}/2/vinculos", json={"tasasInteres": [21, 22]})
+        assert r.status_code == 422 and r.json()["code"] == "TASAS_SOLAPADAS"
+    finally:
+        for i in (20, 21, 22):
+            TASAS.pop(i)
