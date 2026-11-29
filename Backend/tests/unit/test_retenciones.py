@@ -15,6 +15,7 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.aprobaciones.servicio import Servicio
 from app.modules.cuentas import cambio_subproducto as cambio
 from app.modules.cuentas import retenciones as r
+from app.modules.cuentas import retenciones_aprobacion as aprobacion
 from tests.sesion import usuario_con_roles
 
 
@@ -80,7 +81,7 @@ def test_liberar_la_retencion_habilita_una_solicitud_nueva(monkeypatch):
     assert plan.version == "4"
 
 
-@pytest.mark.parametrize("falla_contable", [False, True])
+@pytest.mark.parametrize("falla_contable", [None, "periodo", "lineas"])
 def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambiar_cuenta(
     monkeypatch, falla_contable
 ):
@@ -114,17 +115,39 @@ def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambia
     bloquear = Mock()
     monkeypatch.setattr(cambio, "bloquear_cuenta", bloquear)
     monkeypatch.setattr(
-        cambio, "ahora_ecuador", Mock(return_value=datetime(2026, 11, 25, 10))
+        cambio, "ahora_ecuador", Mock(return_value=datetime(2026, 11, 25, 19))
     )
     monkeypatch.setattr(cambio, "edad_mayoria", Mock(return_value=18))
     monkeypatch.setattr(cambio, "cliente_elegible", Mock(return_value=(True, [])))
-    monkeypatch.setattr(cambio, "cuenta_contable", Mock(side_effect=[2001, 2002]))
+    cuenta_contable = Mock(side_effect=[2001, 2002])
+    monkeypatch.setattr(cambio, "cuenta_contable", cuenta_contable)
+    dia_contable = date(2026, 11, 26)
     monkeypatch.setattr(
-        cambio, "resolver_id_fecha_contable", Mock(return_value=20261125)
+        cambio, "obtener_por_id", Mock(return_value={"fecha": dia_contable})
+    )
+    movimientos = Mock(
+        return_value=[
+            {
+                "tipo_movimiento": "DEBITO",
+                "id_cuenta_contable": 2001,
+                "monto": Decimal(125),
+            },
+            {
+                "tipo_movimiento": "CREDITO",
+                "id_cuenta_contable": 9999 if falla_contable == "lineas" else 2002,
+                "monto": Decimal(125),
+            },
+        ]
+    )
+    monkeypatch.setattr(cambio, "movimientos_asiento", movimientos)
+    monkeypatch.setattr(
+        cambio, "resolver_id_fecha_contable", Mock(return_value=20261126)
     )
     asiento = Mock(
         return_value=45,
-        side_effect=cambio.ErrorContable("Período cerrado") if falla_contable else None,
+        side_effect=cambio.ErrorContable("Período cerrado")
+        if falla_contable == "periodo"
+        else None,
     )
     monkeypatch.setattr(cambio, "generar_asiento", asiento)
 
@@ -139,6 +162,11 @@ def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambia
         manejador.aplicar(conn, objetivo, datos, "solicitante", 3)
 
     bloquear.assert_called_once_with(conn, 8)
+    assert cuenta_contable.call_args_list == [
+        ((conn, 4, "CAPITAL", dia_contable), {}),
+        ((conn, 5, "CAPITAL", dia_contable), {}),
+    ]
+    assert movimientos.call_count == (0 if falla_contable == "periodo" else 1)
     operacion = asiento.call_args.args[1]
     assert operacion.codigo_plantilla == "CUENTAS_RECLASIFICACION"
     assert operacion.clave_evento == "CTA-SUBPRODUCTO:3"
@@ -176,6 +204,10 @@ def test_liberacion_cta_reintenta_sin_duplicar_asiento_y_respeta_modulo(monkeypa
         "IdSubProductoOrigen": 4,
         "Monto": Decimal(60),
     }
+    ahora = datetime(2026, 11, 25, 19)
+    fecha_operacion = (27, date(2026, 11, 26))
+    monkeypatch.setattr(r, "ahora_ecuador", Mock(return_value=ahora))
+    monkeypatch.setattr(r, "fecha_contable", Mock(return_value=fecha_operacion))
     contabilizar = Mock(return_value=11)
     monkeypatch.setattr(r, "_contabilizar", contabilizar)
     with pytest.raises(HTTPException) as error:
@@ -204,6 +236,8 @@ def test_liberacion_cta_reintenta_sin_duplicar_asiento_y_respeta_modulo(monkeypa
         1,
         "QA-9",
         Decimal(60),
+        ahora,
+        fecha_operacion,
         alta=False,
         asiento_original=10,
         subproducto_origen=4,
@@ -315,3 +349,60 @@ def test_sesion_de_cumplimiento_puede_solicitar_con_permiso_y_agencia():
             actor, operacion, Objetivo("CuentaRetencion", "8", "002")
         )
     assert agencia.value.status_code == 404
+
+
+@pytest.mark.parametrize("fase", ["preparar", "aplicar"])
+def test_rechaza_fecha_fin_anterior_al_dia_contable_tras_el_corte(monkeypatch, fase):
+    conn = Mock(spec=Connection)
+    conn.execute.return_value.one_or_none.return_value = None
+    ahora = datetime(2026, 11, 27, 19)
+    monkeypatch.setattr(r, "ahora_ecuador", Mock(return_value=ahora))
+    monkeypatch.setattr(aprobacion, "ahora_ecuador", Mock(return_value=ahora))
+    monkeypatch.setattr(r, "fecha_contable", Mock(return_value=(8, date(2026, 11, 30))))
+    monkeypatch.setattr(
+        r,
+        "cuenta",
+        Mock(
+            return_value={
+                "IdCuenta": 8,
+                "Estado": "Activa",
+                "Saldo": Decimal(100),
+                "SaldoRetenido": Decimal(0),
+            }
+        ),
+    )
+    manejador = aprobacion.AltaRetencion()
+    objetivo = Objetivo("CuentaRetencion", "8", "001")
+    datos = {
+        "datos": {
+            "tipoRetencion": "Administrativa",
+            "monto": "10.00",
+            "motivo": "Motivo de prueba",
+            "documentoReferencia": "QA-1",
+            "fechaFin": "2026-11-27",
+        },
+        "actor": 1,
+    }
+    with pytest.raises(HTTPException) as error:
+        if fase == "preparar":
+            manejador.preparar(conn, objetivo, datos, ahora.date())
+        else:
+            manejador.aplicar(conn, objetivo, datos, "solicitante", 5)
+    assert error.value.status_code == (422 if fase == "preparar" else 409)
+    assert isinstance(error.value.detail, dict)
+    assert cast(dict[str, object], error.value.detail)["code"] == (
+        "FECHA_RETENCION_INVALIDA" if fase == "preparar" else "SOLICITUD_DESACTUALIZADA"
+    )
+    assert conn.execute.call_count == (0 if fase == "preparar" else 1)
+
+
+def test_consulta_retenciones_limita_cuenta_a_la_agencia_en_sql():
+    conn = Mock(spec=Connection)
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = None
+    with pytest.raises(HTTPException) as error:
+        r.listar(conn, 8, "002")
+    assert error.value.status_code == 404
+    conn.execute.assert_called_once()
+    sql, parametros = conn.execute.call_args.args
+    assert "WHERE IdCuenta=:id AND IdAgencia=" in str(sql)
+    assert parametros == {"id": 8, "agencia": "002"}

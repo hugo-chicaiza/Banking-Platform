@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -13,6 +13,7 @@ from app.modules.contabilidad.asientos import (
     generar_asiento,
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
+from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
 
 Tipo = Literal["OrdenJudicial", "GarantiaCredito", "Administrativa"]
@@ -58,14 +59,15 @@ def cuenta(conn: Connection, id_cuenta: int, agencia: str | None = None) -> dict
         conn.execute(
             text("""
         SELECT IdCuenta, RTRIM(IdAgencia) AS IdAgencia, IdSubProducto, Estado, Saldo, SaldoRetenido
-        FROM Cuentas.Cuenta WITH (UPDLOCK,HOLDLOCK) WHERE IdCuenta=:id
+        FROM Cuentas.Cuenta WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdCuenta=:id AND IdAgencia=COALESCE(CAST(:agencia AS char(3)), IdAgencia)
     """),
-            {"id": id_cuenta},
+            {"id": id_cuenta, "agencia": agencia},
         )
         .mappings()
         .one_or_none()
     )
-    if row is None or (agencia is not None and row["IdAgencia"] != agencia):
+    if row is None:
         raise problema(
             404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe en la agencia activa."
         )
@@ -117,24 +119,28 @@ def monto_aplicable(fila: dict, alta: Alta) -> Decimal:
     return min(disponible, alta.monto)
 
 
+def fecha_contable(conn: Connection, ahora: datetime) -> tuple[int, date]:
+    id_fecha = resolver_id_fecha_contable(conn, ahora)
+    calendario = obtener_por_id(conn, id_fecha)
+    if calendario is None:
+        raise problema(409, "FECHA_CONTABLE_NO_CONFIGURADA", "Falta la fecha contable.")
+    return id_fecha, calendario["fecha"]
+
+
 def _contabilizar(
     conn: Connection,
     fila: dict,
     actor: int,
     clave: str,
     monto: Decimal,
+    ahora: datetime,
+    fecha_operacion: tuple[int, date],
     *,
     alta: bool,
     asiento_original: int | None = None,
     subproducto_origen: int | None = None,
 ) -> int:
-    ahora = ahora_ecuador()
-    id_fecha = resolver_id_fecha_contable(conn, ahora)
-    from app.modules.contabilidad.repository import obtener_por_id
-
-    calendario = obtener_por_id(conn, id_fecha)
-    if calendario is None:
-        raise problema(409, "FECHA_CONTABLE_NO_CONFIGURADA", "Falta la fecha contable.")
+    id_fecha, fecha = fecha_operacion
     original = (
         _roles_originales(conn, asiento_original)
         if asiento_original is not None
@@ -143,16 +149,12 @@ def _contabilizar(
     capital = (
         original[0]
         if original is not None and subproducto_origen == fila["IdSubProducto"]
-        else cuenta_contable(
-            conn, fila["IdSubProducto"], "CAPITAL", calendario["fecha"]
-        )
+        else cuenta_contable(conn, fila["IdSubProducto"], "CAPITAL", fecha)
     )
     restringido = (
         original[1]
         if original is not None
-        else cuenta_contable(
-            conn, fila["IdSubProducto"], "RESTRINGIDO", calendario["fecha"]
-        )
+        else cuenta_contable(conn, fila["IdSubProducto"], "RESTRINGIDO", fecha)
     )
     roles: dict[tuple[str, str | None], int] = {
         ("PRODUCTO", "CAPITAL"): capital,
@@ -252,7 +254,9 @@ def crear_retencion(
                 "La clave ya identifica otra retención.",
             )
         return int(registrado[0])
-    fecha = ahora_ecuador().date()
+    ahora = ahora_ecuador()
+    fecha_operacion = fecha_contable(conn, ahora)
+    _, fecha = fecha_operacion
     if datos.fecha_fin is not None and datos.fecha_fin < fecha:
         raise problema(409, "SOLICITUD_DESACTUALIZADA", "La fecha de término ya pasó.")
     if not conn.execute(
@@ -267,7 +271,11 @@ def crear_retencion(
     monto = monto_aplicable(fila, datos)
     bloquea = datos.tipo_retencion == "OrdenJudicial" and monto < datos.monto
     asiento = (
-        _contabilizar(conn, fila, actor, clave, monto, alta=True) if monto else None
+        _contabilizar(
+            conn, fila, actor, clave, monto, ahora, fecha_operacion, alta=True
+        )
+        if monto
+        else None
     )
     if bloquea:
         conn.execute(
@@ -353,20 +361,21 @@ def liberar_retencion(
             "ASIENTO_RETENCION_INVALIDO",
             "Falta el asiento original de la retención.",
         )
-    asiento = (
-        _contabilizar(
+    asiento = None
+    if r["Monto"]:
+        ahora = ahora_ecuador()
+        asiento = _contabilizar(
             conn,
             fila,
             actor,
             clave,
             r["Monto"],
+            ahora,
+            fecha_contable(conn, ahora),
             alta=False,
             asiento_original=r["IdAsiento"],
             subproducto_origen=r["IdSubProductoOrigen"],
         )
-        if r["Monto"]
-        else None
-    )
     conn.execute(
         text("""
         UPDATE Cuentas.Retencion SET Estado=:estado,IdSolicitudLiberacion=:solicitud,ClaveLiberacion=:clave,
