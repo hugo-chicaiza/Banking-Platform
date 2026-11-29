@@ -35,8 +35,9 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "prd-estado": ("ADMIN",),
     "productos:aprobar": ("SUPERVISOR",),
     "prd-exportar": _TODOS,
-    "con-plantilla-editar": ("CONTADOR",),
-    "con-plantilla-aprobar": ("CONTADOR",),
+    # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR
+    "con-plantilla-editar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
+    "con-plantilla-aprobar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     "con-cuenta-editar": ("CONTADOR",),
     "con-reclasificacion-preparar": ("CONTADOR",),
     "con-reclasificacion-aprobar": ("CONTADOR",),

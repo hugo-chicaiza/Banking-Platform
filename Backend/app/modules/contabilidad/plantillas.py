@@ -13,7 +13,12 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.database.db import cooperativa
-from app.core.security.auth import UsuarioActual, require_permiso
+from app.core.security.auth import (
+    Usuario,
+    UsuarioActual,
+    require_permiso,
+    require_roles,
+)
 from app.core.security.operador import (
     IdInterno,
     agencia_de_consulta,
@@ -29,11 +34,22 @@ from app.modules.contabilidad.boveda_versionada import ambito_boveda
 from app.modules.contabilidad.reglas import CatalogoReglas, listar_reglas
 from app.modules.contabilidad.schemas import INT32_MAX
 
+_LECTURA = require_roles("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
+_EDICION = require_permiso("con-plantilla-editar")
+
+
+def _acceso(usuario: UsuarioActual, request: Request) -> Usuario:
+    """Consultar (GET): CONTADOR, ADMIN, SUPERVISOR y AUDITOR. Crear, simular y solicitar
+    (POST): con-plantilla-editar (CONTADOR, ADMIN y SUPERVISOR); el AUDITOR solo consulta.
+    Con el editor de funciones activo, cada guarda autoriza la función de su método y ruta."""
+    if request.method == "GET":
+        return _LECTURA(usuario, request)
+    return _EDICION(usuario, request)
+
+
 router = APIRouter(
     route_class=ProblemDetailsRoute,
-    # Con el editor activo require_permiso autoriza la función de cada método/ruta:
-    # consultar en GET y editar en POST. Apagado, conserva el permiso WorkOS previo.
-    dependencies=[Depends(require_permiso("con-plantilla-editar"))],
+    dependencies=[Depends(_acceso)],
 )
 Db = Annotated[Connection, Depends(cooperativa)]
 IdContable = Annotated[int, Path(ge=1, le=INT32_MAX)]
@@ -731,7 +747,8 @@ OPERACION_PLANTILLA = Operacion(
     "CON-PLANTILLA",
     "PlantillaAsiento",
     "cooperativa",
-    frozenset({"CONTADOR"}),
+    # Igual que Seguridad.TransaccionesInterfaz (migración seguridad 202611291500)
+    frozenset({"CONTADOR", "ADMIN", "SUPERVISOR"}),
     "con-plantilla-aprobar",
     AprobacionPlantilla(),
     tabla_auditada="Contabilidad.PlantillaAsiento",
