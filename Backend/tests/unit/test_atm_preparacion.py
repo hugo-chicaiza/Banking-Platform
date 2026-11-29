@@ -1,6 +1,7 @@
 """Identificación y preparación de ATM-01; sin sesión ni terminal ficticios."""
 
 import json
+import re
 from datetime import date, timedelta
 from typing import Annotated, Any, cast
 from unittest.mock import AsyncMock, MagicMock
@@ -161,9 +162,15 @@ def test_lector_http_errores_no_filtran_body(client, caplog, contenido):
     )
     assert response.status_code == 400
     assert response.json()["code"] == "DATOS_INVALIDOS"
-    assert PAN not in response.text + caplog.text
-    assert BLOQUE not in response.text + caplog.text
-    assert "7392" not in response.text + caplog.text
+    # El traceId es un UUID al azar: puede contener "7392" sin que el PIN se filtre
+    texto = re.sub(
+        r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+        "<uuid>",
+        response.text + caplog.text,
+    )
+    assert PAN not in texto
+    assert BLOQUE not in texto
+    assert "7392" not in texto
 
 
 def test_lector_http_limita_cuerpo(client):
