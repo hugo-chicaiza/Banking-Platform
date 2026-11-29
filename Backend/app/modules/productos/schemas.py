@@ -29,7 +29,7 @@ _TEXTO = r"^[^\x00-\x1f\x7f]+$"
 CodigoProducto = Annotated[
     str,
     StringConstraints(
-        strip_whitespace=True, to_upper=True, pattern=r"^[A-Z0-9]{3,10}$"
+        strip_whitespace=True, to_upper=True, pattern=r"^[A-Z0-9-]{3,10}$"
     ),
 ]
 CodigoSubProducto = Annotated[
@@ -62,10 +62,23 @@ class _Entrada(CamelModel):
     model_config = ConfigDict(extra="forbid", validate_by_name=False)
 
 
-# Cartera SEPS del tipo de crédito: fija sus cuentas contables (CK_TipoCredito_Segmento)
-SegmentoCredito = Literal[
-    "CONSUMO", "MICROCREDITO", "INMOBILIARIO", "VIVIENDA_IP", "PRODUCTIVO"
+# Segmento de crédito SEPS (Credito.SegmentoCredito: CP, EP, PY, CO, EC, ES, VI, VS, IN,
+# MI, AS, AA). Su cartera contable fija las cuentas del tipo de crédito.
+SegmentoCredito = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, to_upper=True, pattern=r"^[A-Z]{2}$"),
 ]
+SegmentoContable = Literal[
+    "CONSUMO", "MICROCREDITO", "INMOBILIARIO", "VIVIENDA_IP", "PRODUCTIVO", "EDUCATIVO"
+]
+
+
+class SegmentoCreditoInfo(CamelModel):
+    codigo: str
+    nombre: str
+    grupo: str
+    segmento_contable: SegmentoContable
+    orden: int
 
 
 class ProductoCreate(_Entrada):
@@ -251,7 +264,9 @@ class Producto(CamelModel):
     codigo_grupo: str | None = None
     nombre_grupo: str | None = None
     tipo_tarjeta: TipoTarjeta | None = None
-    segmento_credito: SegmentoCredito | None = None
+    segmento_credito: str | None = None
+    nombre_segmento: str | None = None
+    segmento_contable: SegmentoContable | None = None
     tipo_cuenta: TipoCuenta | None = None
     monto_apertura_minimo: Money | None = None
     id_tipo_credito: int | None = None

@@ -86,6 +86,9 @@ def _duplicado(restriccion: str) -> DBAPIError:
     return DBAPIError("INSERT ...", {}, Exception(mensaje))
 
 
+SEGMENTOS = ("CP", "EP", "PY", "CO", "EC", "ES", "VI", "VS", "IN", "MI", "AS", "AA")
+
+
 @dataclass
 class BdFalsa:
     productos: dict[int, dict[str, Any]] = field(default_factory=dict)
@@ -177,7 +180,9 @@ class BdFalsa:
 
     def insertar_tipo_credito(
         self, _c: Any, codigo: str, nombre: str, _descripcion: Any, segmento: str
-    ) -> int:
+    ) -> int | None:
+        if segmento not in SEGMENTOS:
+            return None
         self.siguiente += 1
         self.tipos_credito[self.siguiente] = {"codigo": codigo, "segmento": segmento}
         return self.siguiente
@@ -275,6 +280,17 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
         "listar_grupos": lambda _c, **_k: [dict(g) for g in falsa.grupos.values()],
         "obtener_grupo": lambda _c, i: falsa.grupos.get(i),
         "insertar_tipo_credito": falsa.insertar_tipo_credito,
+        "listar_segmentos": lambda _c: [
+            {
+                "codigo": c,
+                "nombre": c,
+                "grupo": "CONSUMO",
+                "segmento_contable": "CONSUMO",
+                "orden": 1,
+            }
+            for c in SEGMENTOS
+        ],
+        "segmento_activo": lambda _c, c: c in SEGMENTOS,
         "sincronizar_tipo_credito": falsa.sincronizar_tipo_credito,
         "producto_en_uso": lambda _c, i: i in falsa.en_uso,
         "eliminar_producto": lambda _c, i: falsa.productos.pop(i),
@@ -658,7 +674,7 @@ def _sub_de_credito(admin: TestClient) -> int:
             "nombreProducto": "Crédito de consumo",
             "idGrupoProducto": 3,
             "tipoProducto": "Credito",
-            "segmentoCredito": "CONSUMO",
+            "segmentoCredito": "CO",
         },
     ).json()["idProducto"]
     return admin.post(
@@ -966,7 +982,7 @@ def test_el_grupo_fija_la_naturaleza_y_el_credito_crea_su_tipo(bd, admin):
             "idGrupoProducto": 3,
             "codigoProducto": "CHI",
             "nombreProducto": "Hipotecarios",
-            "segmentoCredito": "INMOBILIARIO",
+            "segmentoCredito": "IN",
         },
     )
     assert r.status_code == 201, r.text
@@ -974,12 +990,10 @@ def test_el_grupo_fija_la_naturaleza_y_el_credito_crea_su_tipo(bd, admin):
     assert cuerpo["tipoProducto"] == "Credito" and cuerpo["codigoGrupo"] == "CRE"
     assert bd.tipos_credito[cuerpo["idTipoCredito"]] == {
         "codigo": "CHI",
-        "segmento": "INMOBILIARIO",
+        "segmento": "IN",
     }
-    r = admin.patch(
-        f"{BASE}/{cuerpo['idProducto']}", json={"segmentoCredito": "VIVIENDA_IP"}
-    )
-    assert r.status_code == 200 and r.json()["segmentoCredito"] == "VIVIENDA_IP"
+    r = admin.patch(f"{BASE}/{cuerpo['idProducto']}", json={"segmentoCredito": "VI"})
+    assert r.status_code == 200 and r.json()["segmentoCredito"] == "VI"
 
 
 @pytest.mark.parametrize(
@@ -995,7 +1009,7 @@ def test_el_grupo_fija_la_naturaleza_y_el_credito_crea_su_tipo(bd, admin):
                 "codigoProducto": "X02",
                 "nombreProducto": "Mal tipo",
                 "tipoProducto": "Credito",
-                "segmentoCredito": "CONSUMO",
+                "segmentoCredito": "CO",
             },
             "TIPO_PRODUCTO_INVALIDO",
         ),
@@ -1025,3 +1039,32 @@ def test_inversion_toma_el_tipo_deposito_a_plazo(bd, admin):
     )
     assert r.status_code == 201, r.text
     assert r.json()["tipoProducto"] == "Inversion" and r.json()["idTipoProducto"] == 6
+
+
+def test_segmentos_de_credito_y_segmento_inexistente(bd, admin, asesor):
+    r = asesor.get(f"{BASE}/segmentos-credito")
+    assert r.status_code == 200 and len(r.json()) == 12
+    r = admin.post(
+        BASE,
+        json={
+            "idGrupoProducto": 3,
+            "codigoProducto": "CPR",
+            "nombreProducto": "Productivo",
+            "segmentoCredito": "ZZ",
+        },
+    )
+    assert r.status_code == 422 and r.json()["code"] == "SEGMENTO_NO_EXISTE"
+
+
+def test_codigo_de_producto_admite_guion(bd, admin):
+    r = admin.post(
+        BASE,
+        json={
+            "idGrupoProducto": 1,
+            "codigoProducto": "CTA-AHO",
+            "nombreProducto": "Ahorros",
+            "tipoCuenta": "Ahorro",
+        },
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["codigoProducto"] == "CTA-AHO"

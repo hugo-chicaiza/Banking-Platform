@@ -40,6 +40,7 @@ from app.modules.productos.schemas import (
     ProductoUpdate,
     RestriccionesSubProducto,
     RestriccionesVista,
+    SegmentoCreditoInfo,
     SeguroFicha,
     SubProducto,
     SubProductoCreate,
@@ -154,6 +155,16 @@ def _producto(fila: dict[str, Any], subproductos: list[dict[str, Any]]) -> Produ
     return Producto.model_validate(datos)
 
 
+def _segmento_no_existe() -> HTTPException:
+    return problema(
+        422, "SEGMENTO_NO_EXISTE", "El segmento de crédito no existe o está inactivo."
+    )
+
+
+def listar_segmentos(conn: Connection) -> list[SegmentoCreditoInfo]:
+    return [SegmentoCreditoInfo.model_validate(s) for s in repo.listar_segmentos(conn)]
+
+
 def listar_grupos(conn: Connection) -> list[GrupoProducto]:
     return [
         GrupoProducto.model_validate({**g, "estado": str(g["estado"]).rstrip()})
@@ -223,17 +234,17 @@ def crear_producto(
             _verificar_referencias(conn, datos)
             valores = datos.model_dump()
             segmento = valores.pop("segmento_credito")
-            valores["id_tipo_credito"] = (
-                repo.insertar_tipo_credito(
+            valores["id_tipo_credito"] = None
+            if datos.tipo_producto == "Credito":
+                valores["id_tipo_credito"] = repo.insertar_tipo_credito(
                     conn,
                     datos.codigo_producto,
                     datos.nombre_producto,
                     datos.descripcion,
                     segmento,
                 )
-                if datos.tipo_producto == "Credito"
-                else None
-            )
+                if valores["id_tipo_credito"] is None:
+                    raise _segmento_no_existe()
             tipos = repo.listar_tipos(conn)
             candidatos = [
                 t
@@ -330,6 +341,10 @@ def actualizar_producto(
                     "CAMPO_NO_APLICA",
                     "El segmento solo aplica a productos de crédito.",
                 )
+            if "segmento_credito" in cambios and not repo.segmento_activo(
+                conn, cambios["segmento_credito"]
+            ):
+                raise _segmento_no_existe()
             if cambios.get("estado") == "A" and not repo.listar_subproductos(
                 conn, id_producto
             ):
