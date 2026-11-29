@@ -196,7 +196,7 @@ class Direccion(CamelModel):
     estado: str = "Activo"
 
 
-class ClienteCreate(CamelModel):
+class DatosAltaCliente(CamelModel):
     """Body de POST /api/v1/clientes (CLI-02)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -220,9 +220,12 @@ class ClienteCreate(CamelModel):
     codigo_pais_nacionalidad: str = Field(default="ECU", min_length=3, max_length=3)
     telefono_convencional: str | None = Field(default=None, max_length=15)
     telefono_celular: str = Field(min_length=7, max_length=15)
-    email: EmailPrincipal
     consentimiento_datos: bool
     direccion: DireccionCreate
+
+
+class ClienteCreate(DatosAltaCliente):
+    email: EmailPrincipal
 
 
 class Cliente(CamelModel):
@@ -243,7 +246,7 @@ class Cliente(CamelModel):
     codigo_pais_nacionalidad: str
     telefono_convencional: str | None = None
     telefono_celular: str
-    email: str
+    email: str | None
     consentimiento_datos: bool
     fecha_consentimiento: datetime
     estado: str

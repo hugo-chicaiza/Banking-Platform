@@ -2,6 +2,7 @@
 
 from datetime import date, datetime, timedelta
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field, StringConstraints
@@ -18,8 +19,9 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
+from app.modules.clientes import contacto_tutor
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
-from app.modules.clientes.schemas import ClienteCreate
+from app.modules.clientes.schemas import DatosAltaCliente, EmailPrincipal
 from app.modules.clientes.visibilidad import ficha_completa
 from app.modules.parametros.service import hoy
 
@@ -48,13 +50,15 @@ class AltaTutor(CamelModel):
     referencia_respaldo: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
     ]
+    revision_correo_tutor: UUID | None = None
 
 
 class RelevoTutor(AltaTutor):
     id_relacion_anterior: int = Field(gt=0)
 
 
-class ClienteAlta(ClienteCreate):
+class ClienteAlta(DatosAltaCliente):
+    email: EmailPrincipal | None = None
     tutor: AltaTutor | None = None
 
 
@@ -280,7 +284,101 @@ def _guardar(
                 """),
                 {**valores, "fin": datos.fecha_efectiva - timedelta(days=1)},
             )
-        return insertar_tutor(conn, titular, datos, actor)
+        if anterior is not None:
+            contacto_tutor.finalizar(conn, titular, "RELEVO")
+        relacion = insertar_tutor(conn, titular, datos, actor)
+        if datos.revision_correo_tutor is not None:
+            contacto_tutor.confirmar(
+                conn,
+                titular,
+                relacion,
+                datos.id_cliente_relacionado,
+                datos.revision_correo_tutor,
+                actor,
+                fecha,
+            )
+        return relacion
+
+
+@router.get("/registro/tutores/{idTutor}/correo", dependencies=edicion)
+def revisar_correo_alta(idTutor: int, conn: Db) -> contacto_tutor.CorreoParaRevisar:
+    return contacto_tutor.revisar(conn, idTutor, hoy())
+
+
+@router.get(
+    "/{idCliente}/relaciones/tutor/candidatos/{idTutor}/correo", dependencies=edicion
+)
+def revisar_correo_relevo(
+    idCliente: int, idTutor: int, conn: Db
+) -> contacto_tutor.CorreoParaRevisar:
+    fecha = hoy()
+    if not _titular(conn, idCliente, fecha) or idCliente == idTutor:
+        raise problema(
+            422, "TUTOR_NO_APLICA", "El contacto delegado se registra para un menor."
+        )
+    return contacto_tutor.revisar(conn, idTutor, fecha)
+
+
+@router.get("/{idCliente}/contacto-tutor", dependencies=lectura)
+def ver_contacto(idCliente: int, conn: Db) -> contacto_tutor.ContactoTutor:
+    fecha = hoy()
+    propio = conn.execute(
+        text("""
+        SELECT Email FROM Clientes.Cliente WHERE IdCliente=:id
+    """),
+        {"id": idCliente},
+    ).first()
+    if propio is None:
+        raise problema(404, "CLIENTE_NO_ENCONTRADO", "No se encontró el cliente.")
+    if propio.Email:
+        return contacto_tutor.ContactoTutor(estado="Propio")
+    correo = contacto_tutor.destinatario_delegado(conn, idCliente, fecha)
+    return contacto_tutor.ContactoTutor(
+        estado="Tutor" if correo is not None else "Pendiente",
+        correo=contacto_tutor.enmascarar_email(correo),
+        admite_tutor=_titular(conn, idCliente, fecha),
+    )
+
+
+class ConfirmarCorreoTutor(CamelModel):
+    id_relacion: int = Field(gt=0)
+    revision: UUID
+
+
+@router.put("/{idCliente}/contacto-tutor", dependencies=edicion, status_code=204)
+def reconfirmar_correo(
+    idCliente: int, datos: ConfirmarCorreoTutor, conn: Db, actor: UsuarioAuditoria
+) -> None:
+    fecha = hoy()
+    with conn.begin():
+        if not _titular(conn, idCliente, fecha, fecha):
+            raise problema(
+                422,
+                "TUTOR_NO_APLICA",
+                "El contacto delegado se registra para un menor.",
+            )
+        tutor = contacto_tutor.tutor_vigente(conn, idCliente, fecha)
+        if tutor is None or tutor[0] != datos.id_relacion:
+            raise problema(
+                409, "TUTOR_CAMBIO", "El tutor vigente cambió. Vuelve a consultar."
+            )
+        contacto_tutor.confirmar(conn, idCliente, *tutor, datos.revision, actor, fecha)
+
+
+@router.get("/{idCliente}/contacto-tutor/revision", dependencies=edicion)
+def revisar_contacto_actual(idCliente: int, conn: Db) -> dict:
+    fecha = hoy()
+    tutor = contacto_tutor.tutor_vigente(conn, idCliente, fecha)
+    if not _titular(conn, idCliente, fecha) or tutor is None:
+        raise problema(
+            422,
+            "TUTOR_NO_APLICA",
+            "Registra un correo propio o comprueba el tutor vigente.",
+        )
+    return {
+        "idRelacion": tutor[0],
+        **contacto_tutor.revisar(conn, tutor[1], fecha).model_dump(by_alias=True),
+    }
 
 
 def auditar_tutor(accion: str, relacion: int, actor: int, direccion_ip: str) -> None:

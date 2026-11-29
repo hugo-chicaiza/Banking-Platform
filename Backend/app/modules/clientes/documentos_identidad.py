@@ -7,8 +7,8 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.modules.clientes import repository, service
 from app.modules.clientes.schemas import (
-    ClienteCreate,
     ConsultaDocumentoBody,
+    DatosAltaCliente,
     TipoDocumentoIdentidad,
     ValidacionIdentificacion,
 )
@@ -239,7 +239,7 @@ def bloquear_identidad(conn: Connection, consulta: ConsultaDocumentoBody) -> Non
 
 
 def preparar_alta(
-    conn: Connection, payload: ClienteCreate, fecha: date
+    conn: Connection, payload: DatosAltaCliente, fecha: date
 ) -> ConsultaDocumentoBody:
     consulta = ConsultaDocumentoBody(
         tipo_documento=CODIGOS.get(payload.tipo_documento, payload.tipo_documento),

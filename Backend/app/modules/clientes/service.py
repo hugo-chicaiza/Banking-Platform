@@ -14,7 +14,7 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.catalogos.tipos_direccion import (
     validar_activo as validar_tipo_direccion,
 )
-from app.modules.clientes import correo_principal, repository, tutores
+from app.modules.clientes import contacto_tutor, correo_principal, repository, tutores
 from app.modules.clientes.habilitacion import activar_si_cumple
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
 from app.modules.clientes.schemas import (
@@ -33,6 +33,7 @@ from app.modules.clientes.schemas import (
     ContenidoRiesgo,
     CreditoPerfil,
     CuentaPerfil,
+    DatosAltaCliente,
     Direccion,
     DireccionNueva,
     DireccionUpdate,
@@ -536,7 +537,7 @@ SolicitarReincorporacion = Callable[[int, dict[str, Any]], SolicitudAceptada]
 
 
 def _validar_datos_alta(
-    payload: ClienteCreate, *, validar_documento: bool = True
+    payload: DatosAltaCliente, *, validar_documento: bool = True
 ) -> str:
     """Validaciones comunes del alta y la reincorporación; devuelve el documento."""
     # 1. Consentimiento de datos debe ser True
@@ -569,7 +570,7 @@ def _validar_datos_alta(
     return doc
 
 
-def _validar_persona_y_catalogos(conn: Connection, payload: ClienteCreate) -> None:
+def _validar_persona_y_catalogos(conn: Connection, payload: DatosAltaCliente) -> None:
     """Tipo de persona y catálogos, iguales para el alta y la reincorporación."""
     # 5. Validación de tipo de persona
     if payload.tipo_cliente == "Natural":
@@ -1012,7 +1013,7 @@ def validar_identificacion(
 
 def registrar_cliente(
     conn: Connection,
-    payload: ClienteCreate,
+    payload: ClienteCreate | tutores.ClienteAlta,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
@@ -1054,7 +1055,19 @@ def registrar_cliente(
             422, "TUTOR_NO_APLICA", "El tutor solo se registra para un menor."
         )
 
-    correo_principal.validar_dominio(conn, payload.email, fecha)
+    revision_correo = tutor.revision_correo_tutor if tutor is not None else None
+    if payload.email is None and revision_correo is None:
+        raise _problema(
+            400,
+            "CORREO_REQUERIDO",
+            "Ingresa el correo (email) o confirma el del tutor.",
+        )
+    if payload.email is not None:
+        if revision_correo is not None:
+            raise _problema(
+                422, "CORREO_AMBIGUO", "Selecciona solo un origen de correo."
+            )
+        correo_principal.validar_dominio(conn, payload.email, fecha)
     relacion = None
     try:
         cliente_dict: dict[str, Any] = repository.crear_cliente(
@@ -1076,6 +1089,16 @@ def registrar_cliente(
             relacion = tutores.registrar_tutor_inicial(
                 conn, cliente_dict["id_cliente"], tutor, creado_por, fecha
             )
+            if revision_correo is not None:
+                contacto_tutor.confirmar(
+                    conn,
+                    cliente_dict["id_cliente"],
+                    relacion,
+                    tutor.id_cliente_relacionado,
+                    revision_correo,
+                    creado_por,
+                    fecha,
+                )
         cliente = Cliente(**cliente_dict)
         conn.commit()
     except Exception:
