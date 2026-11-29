@@ -1389,9 +1389,11 @@ def calcular_evaluacion_riesgo(
 ) -> tuple[NivelRiesgoLAFT, ResultadoEvaluacion, int | None]:
     """E5-06 · Nivel LAFT, resultado y antecedente más grave, según el catálogo.
 
-    - Algún antecedente crítico o que puede impedir la vinculación: Rechazado (Alto).
-    - Algún antecedente de categoría Alto (delito COIP no crítico): Observado (Alto).
-    - Solo antecedentes en revisión: Observado (Medio).
+    - Algún delito Crítico (o que impide la vinculación): Rechazado (Alto). Se registra
+      de inmediato y el cliente no se vincula.
+    - Algún delito Alto: Aprobado (Alto), pero solo si el supervisor lo aprueba: la
+      evaluación va a la cola CLI-RIESGO (ver requiere_revision_supervisor).
+    - Solo antecedentes en revisión (tipos anteriores): Observado (Medio).
     - Ninguno: Aprobado (Bajo).
     Una persona expuesta políticamente (PEP) siempre es de riesgo Alto.
     """
@@ -1411,7 +1413,7 @@ def calcular_evaluacion_riesgo(
     if graves:
         nivel, resultado, principal = "Alto", "Rechazado", min(graves)
     elif altos:
-        nivel, resultado, principal = "Alto", "Observado", min(altos)
+        nivel, resultado, principal = "Alto", "Aprobado", min(altos)
     elif revision:
         nivel, resultado, principal = "Medio", "Observado", min(revision)
     else:
@@ -1419,6 +1421,15 @@ def calcular_evaluacion_riesgo(
     if es_pep:
         nivel = "Alto"
     return nivel, resultado, principal
+
+
+def requiere_revision_supervisor(contenido: ContenidoRiesgo) -> bool:
+    """La evaluación necesita la aprobación de otra persona (cola CLI-RIESGO) si el cliente
+    es PEP o tiene un delito Alto. Un rechazo (delito Crítico) no se revisa: se registra
+    de inmediato y bloquea la vinculación."""
+    if contenido.resultado_evaluacion == "Rechazado":
+        return False
+    return contenido.es_pep or contenido.nivel_riesgo_laft == "Alto"
 
 
 def _antecedentes_marcados(conn: Connection, ids: list[int]) -> list[dict[str, Any]]:
@@ -1494,8 +1505,9 @@ def registrar_evaluacion_riesgo(
 
     El nivel y el resultado no se eligen: salen del catálogo de antecedentes. Cada
     evaluación consume el turno del cliente (la primera o una reevaluación
-    autorizada), así que no se pueden probar combinaciones. Solo un cliente PEP
-    pasa a la aprobación de otra persona (202)."""
+    autorizada), así que no se pueden probar combinaciones. Un cliente PEP o con un
+    delito Alto pasa a la aprobación del supervisor (202); un delito Crítico se registra
+    como rechazado."""
     registrada: RiesgoRegistrado | None = None
     habilitado = False
     try:
@@ -1520,12 +1532,13 @@ def registrar_evaluacion_riesgo(
             }
         )
         meses_vigencia = validar_datos_riesgo(conn, contenido, fecha_operativa)
-        if contenido.es_pep and solicitar is None:
+        revision = requiere_revision_supervisor(contenido)
+        if revision and solicitar is None:
             raise RuntimeError("Falta el servicio de aprobación de E0-08.")
         id_intento = repository.registrar_intento_riesgo(
             conn, id_cliente, id_apertura, evaluador
         )
-        if contenido.es_pep:
+        if revision:
             # El turno queda consumido antes de pedir la aprobación: rechazarla no
             # permite volver a intentarlo declarando otra cosa.
             conn.commit()
@@ -1563,7 +1576,7 @@ def registrar_evaluacion_riesgo(
         conn.rollback()
         raise
 
-    if contenido.es_pep:
+    if revision:
         if solicitar is None:  # comprobado antes de reservar el turno
             raise RuntimeError("Falta el servicio de aprobación de E0-08.")
         return _solicitar_pep(conn, solicitar, contenido, id_intento)
