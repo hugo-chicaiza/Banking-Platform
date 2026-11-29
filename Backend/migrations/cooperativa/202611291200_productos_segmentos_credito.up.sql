@@ -19,7 +19,7 @@ SET NOCOUNT ON;
 
 IF OBJECT_ID('Credito.SegmentoCredito') IS NULL
     CREATE TABLE Credito.SegmentoCredito (
-        Codigo char(2) NOT NULL CONSTRAINT PK_SegmentoCredito PRIMARY KEY,
+        Codigo varchar(2) NOT NULL CONSTRAINT PK_SegmentoCredito PRIMARY KEY,
         Nombre varchar(60) NOT NULL,
         Grupo varchar(15) NOT NULL
             CONSTRAINT CK_SegmentoCredito_Grupo CHECK (Grupo IN ('PRODUCTIVO', 'CONSUMO', 'EDUCATIVO', 'VIVIENDA', 'MICROCREDITO')),
@@ -39,7 +39,7 @@ ALTER TABLE Contabilidad.ClaseCuentaProducto ADD CONSTRAINT CK_ClaseCuentaProduc
     CHECK (SegmentoCredito IS NULL OR SegmentoCredito IN ('CONSUMO', 'MICROCREDITO', 'INMOBILIARIO', 'VIVIENDA_IP', 'PRODUCTIVO', 'EDUCATIVO'));
 
 IF COL_LENGTH('Credito.TipoCredito', 'Subsegmento') IS NULL
-    ALTER TABLE Credito.TipoCredito ADD Subsegmento char(2) NULL
+    ALTER TABLE Credito.TipoCredito ADD Subsegmento varchar(2) NULL
         CONSTRAINT FK_TipoCredito_Subsegmento REFERENCES Credito.SegmentoCredito (Codigo);
 GO
 
