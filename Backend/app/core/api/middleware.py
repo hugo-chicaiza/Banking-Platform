@@ -9,13 +9,13 @@ import json
 import logging
 import re
 import time
-import uuid
 from collections.abc import Mapping
 from typing import Any
 
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from app.core import trazabilidad
 from app.core.config.logs import trace_id_actual
 from app.core.config.settings import get_settings
 
@@ -25,8 +25,8 @@ _ID_VALIDO = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def obtener_trace_id(scope: Mapping[str, Any]) -> str:
-    """Si el middleware no está instalado, como en algunas pruebas, se genera uno."""
-    return scope.get("state", {}).get("trace_id") or str(uuid.uuid4())
+    """El traceId de la petición; sin middleware (algunas pruebas), el de trazabilidad."""
+    return scope.get("state", {}).get("trace_id") or trazabilidad.trace_id()
 
 
 CABECERA_IP = b"x-cliente-ip"
@@ -116,7 +116,7 @@ def _id_de_la_peticion(scope: Scope) -> str:
             if _ID_VALIDO.fullmatch(texto):
                 return texto
             break
-    return str(uuid.uuid4())
+    return trazabilidad.nuevo_trace_id()
 
 
 class TraceIdMiddleware:

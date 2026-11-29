@@ -10,7 +10,6 @@ import logging
 import re
 from datetime import date
 from typing import Any
-from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -21,6 +20,7 @@ from app.core.api.errors import problema, traducir_error_bd
 from app.core.security import audit
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar, exigir_id_interno
+from app.core.trazabilidad import trace_id
 from app.modules.catalogos import repository as catalogos_repo
 from app.modules.catalogos import service as catalogos_service
 from app.modules.catalogos.subproductos import PREFIJO_TIPO_TARJETA, tipo_tarjeta_de
@@ -79,7 +79,7 @@ def _historial(
         separators=(",", ":"),
     )
     partes = [datos[i : i + 240] for i in range(0, len(datos), 240)]
-    correlacion = uuid4().hex
+    correlacion = trace_id()
     for indice, parte in enumerate(partes, 1):
         audit.registrar(
             audit.EventoAuditoria(
