@@ -1,7 +1,7 @@
 """Contratos de Organización · Agencias (ORG-01 POST, ORG-02 PATCH).
 
 Columnas reales de Organizacion.Agencia (anexo B, consulta 1):
-IdAgencia char(3) PK, Codigo varchar(10) único, TipoAgencia varchar(10)
+IdAgencia char(3) PK, Codigo varchar(20) único, TipoAgencia varchar(10)
 (CK Matriz/Sucursal), Estado char(1) (CK A/I/C, default 'A'), Telefono varchar(15) NULL,
 Direccion varchar(250) NULL, FechaCreacion datetime2 (default SQL), IdCiudad int (FK
 Catalogo.Ciudad).
@@ -38,7 +38,7 @@ IdAgencia = Annotated[str, StringConstraints(pattern=r"^[0-9A-Z]{3}$")]
 Codigo = Annotated[
     str,
     StringConstraints(
-        strip_whitespace=True, min_length=1, max_length=10, pattern=r"^[A-Z0-9-]+$"
+        strip_whitespace=True, min_length=1, max_length=20, pattern=r"^[A-Z0-9-]+$"
     ),
 ]
 
