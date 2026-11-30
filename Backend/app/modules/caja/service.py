@@ -1420,7 +1420,11 @@ def _comprobante(
                 fila["IdTransaccion"],
             )
         ),
-        saldo_disponible=disponible(conn, fila["IdCuenta"]),
+        saldo_disponible=(
+            None
+            if fila["TipoTransaccion"] == "Deposito"
+            else disponible(conn, fila["IdCuenta"])
+        ),
         denominaciones=denominaciones,
         fecha_hora_sistema=fila["FechaHoraSistema"],
         numero_autorizacion=fila["NumeroAutorizacion"],
