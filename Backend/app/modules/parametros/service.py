@@ -376,6 +376,12 @@ def comision(
             r
             for r in repo.listar_exoneraciones(conn, tarifa["id_comision"])
             if r["estado"] == "A"
+            and base > 0
+            and r["porcentaje_exonerado"] > 0
+            and (
+                r["operaciones_gratis_mes"] is None
+                or previas < r["operaciones_gratis_mes"]
+            )
             and r["vigencia_desde"] <= fecha.date()
             and (r["vigencia_hasta"] is None or r["vigencia_hasta"] > fecha.date())
             and all(
