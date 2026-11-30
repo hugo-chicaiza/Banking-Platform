@@ -201,7 +201,11 @@ def test_reversion_del_evaluador_restaura_la_version_anterior_y_es_repetible(bd)
 
 
 def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
-    consulta = "SELECT OBJECT_DEFINITION(OBJECT_ID('Credito.usp_EvaluarSolicitudCredito'))"
+    from app.modules.creditos.registro_solicitud import evaluar
+
+    consulta = (
+        "SELECT OBJECT_DEFINITION(OBJECT_ID('Credito.usp_EvaluarSolicitudCredito'))"
+    )
     with bd.begin() as conn:
         conn.exec_driver_sql("CREATE SCHEMA Cuentas")
         conn.exec_driver_sql("CREATE TABLE Cuentas.Cuenta (IdCuenta int PRIMARY KEY)")
@@ -224,3 +228,25 @@ def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
         """)
         assert conn.exec_driver_sql(consulta).scalar_one() == definicion
         assert _evaluar(conn, 1) == "APROBADA"
+        fecha = conn.exec_driver_sql(
+            "SELECT FechaSolicitud FROM Credito.CreditoSolicitud WHERE IdSolicitud=1"
+        ).scalar_one()
+        evaluar(conn, 1, 7, fecha)
+        fila = conn.exec_driver_sql("""
+            SELECT EstadoNuevo, CodigoMotivo, JSON_VALUE(Valores, '$.cuota')
+            FROM Credito.CreditoSolicitudHistorialEstado WHERE IdSolicitud=1
+        """).one()
+        assert fila[0:2] == ("APROBADA", "EVALUACION_APROBADA")
+        assert fila[2] is not None
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud
+            SET Estado='REGISTRADA', FechaResolucion=NULL, CuotaReferencial=450
+            WHERE IdSolicitud=1;
+        """)
+        evaluar(conn, 1, 7, fecha)
+        rechazo = conn.exec_driver_sql("""
+            SELECT CodigoMotivo, CONVERT(decimal(10,2),JSON_VALUE(Valores, '$.porcentajeCuotaCapacidad'))
+            FROM Credito.CreditoSolicitudHistorialEstado WHERE EstadoNuevo='RECHAZADA'
+        """).one()
+        assert rechazo[0] == "CUOTA_INGRESO_MAX"
+        assert rechazo[1] == 45
