@@ -198,3 +198,29 @@ def test_reversion_del_evaluador_restaura_la_version_anterior_y_es_repetible(bd)
 
         _migrar(conn, aplicar)
         assert conn.exec_driver_sql(consulta).scalar_one() == vigente
+
+
+def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
+    consulta = "SELECT OBJECT_DEFINITION(OBJECT_ID('Credito.usp_EvaluarSolicitudCredito'))"
+    with bd.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA Cuentas")
+        conn.exec_driver_sql("CREATE TABLE Cuentas.Cuenta (IdCuenta int PRIMARY KEY)")
+        conn.exec_driver_sql("""
+            ALTER TABLE Credito.CreditoSolicitud WITH CHECK ADD
+                CONSTRAINT CK_CreditoSolicitud_Estado
+                CHECK (Estado IN ('APROBADA','RECHAZADA','DESISTIDA','REVISION_MANUAL')),
+                CONSTRAINT CK_CreditoSolicitud_Resolucion
+                CHECK (Estado IN ('APROBADA','REVISION_MANUAL') OR FechaResolucion IS NOT NULL)
+        """)
+        definicion = conn.exec_driver_sql(consulta).scalar_one()
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud SET Estado='RECHAZADA', FechaResolucion=SYSUTCDATETIME()
+            WHERE IdSolicitud<>1;
+        """)
+        _migrar(conn, "cooperativa/202611301230_creditos_solicitudes.up.sql")
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud SET Estado='REGISTRADA', FechaResolucion=NULL
+            WHERE IdSolicitud=1;
+        """)
+        assert conn.exec_driver_sql(consulta).scalar_one() == definicion
+        assert _evaluar(conn, 1) == "APROBADA"

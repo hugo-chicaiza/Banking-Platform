@@ -56,7 +56,7 @@ _HISTORIAL = text("""
     SELECT FechaHora AS fecha_hora, Observacion AS observacion
     FROM Credito.CreditoSolicitudHistorialEstado
     WHERE IdSolicitud=:id
-    ORDER BY FechaHora DESC
+    ORDER BY FechaHora DESC, IdSolicitudHis DESC
     OFFSET :desplazamiento ROWS FETCH NEXT :limite ROWS ONLY
 """)
 
