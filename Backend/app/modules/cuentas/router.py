@@ -20,6 +20,7 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
+from app.core.security.operador import agencia_de_consulta, auditar
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
@@ -34,6 +35,7 @@ from app.modules.cuentas.schemas import (
     AnularApertura,
     AutorizadoCuenta,
     AutorizadoCuentaCreate,
+    BuscarCuentas,
     Cuenta,
     CuentaDetalle,
     CuentaEstadoUpdate,
@@ -211,35 +213,85 @@ def listar_eventos(
     return service.listar_eventos(conn, idCuenta, agencia)
 
 
+LectorCuenta = Annotated[Usuario, Depends(require_auth)]
+
+
 @_consultas_router.get(
     "",
-    operation_id="CTA02",
+    operation_id="CTA02Listado",
     response_model=PageCuenta,
+    dependencies=[
+        Depends(
+            solo_parametros(
+                "idCliente", "estado", "idAgencia", "page", "pageSize", "sort"
+            )
+        )
+    ],
     openapi_extra={"x-roles": _ROLES_CONSULTA},
 )
 def listar_cuentas(
     conn: Db,
-    id_cliente: Annotated[int | None, Query(alias="idCliente")] = None,
-    numero_cuenta: Annotated[str | None, Query(alias="numeroCuenta")] = None,
+    usuario: LectorCuenta,
+    request: Request,
+    response: Response,
+    id_cliente: Annotated[
+        int | None, Query(alias="idCliente", gt=0, le=2147483647)
+    ] = None,
     estado: EstadoCuenta | None = None,
     id_agencia: Annotated[
         str | None, Query(alias="idAgencia", min_length=3, max_length=3)
     ] = None,
-    page: Annotated[int, Query(ge=1)] = 1,
+    page: Annotated[int, Query(ge=1, le=21474836)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
-    sort: str | None = None,
+    sort: Annotated[str | None, Query(max_length=40)] = None,
 ) -> PageCuenta:
-    """Busca cuentas por filtros exactos combinables (CTA-02 / A-02)."""
-    return service.listar_cuentas(
-        conn,
-        id_cliente=id_cliente,
-        numero_cuenta=numero_cuenta,
-        estado=estado,
-        id_agencia=id_agencia,
-        page=page,
-        page_size=page_size,
-        sort=sort,
-    )
+    """Lista cuentas con filtros no sensibles."""
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA", "Cuentas.Cuenta", usuario, ip_cliente(request.scope), "Listado"
+    ):
+        return service.listar_cuentas(
+            conn,
+            id_cliente=id_cliente,
+            estado=estado,
+            id_agencia=agencia_de_consulta(usuario, id_agencia),
+            page=page,
+            page_size=page_size,
+            sort=sort,
+        )
+
+
+@_consultas_router.post(
+    "/busqueda",
+    operation_id="CTA02",
+    response_model=PageCuenta,
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-roles": _ROLES_CONSULTA},
+)
+def buscar_cuentas(
+    datos: BuscarCuentas,
+    conn: Db,
+    usuario: LectorCuenta,
+    request: Request,
+    response: Response,
+) -> PageCuenta:
+    """Busca cuentas por filtros exactos enviados en el cuerpo."""
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA", "Cuentas.Cuenta", usuario, ip_cliente(request.scope), "Busqueda"
+    ) as evento:
+        resultado = service.listar_cuentas(
+            conn,
+            id_cliente=datos.id_cliente,
+            numero_cuenta=datos.numero_cuenta,
+            estado=datos.estado,
+            id_agencia=agencia_de_consulta(usuario, datos.id_agencia),
+            page=datos.page,
+            page_size=datos.page_size,
+            sort=datos.sort,
+        )
+        evento.detalle = f"resultados={len(resultado.items)}"
+        return resultado
 
 
 @_consultas_router.get(
@@ -248,12 +300,29 @@ def listar_cuentas(
     response_model=CuentaDetalle,
     openapi_extra={"x-roles": _ROLES_CONSULTA},
 )
-def obtener_cuenta(idCuenta: int, conn: Db) -> CuentaDetalle:
+def obtener_cuenta(
+    idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
+    conn: Db,
+    usuario: LectorCuenta,
+    request: Request,
+    response: Response,
+) -> CuentaDetalle:
     """Detalle de cuenta en cualquier estado (CTA-03 / A-02).
 
     `idMoneda` es siempre 840 porque la cooperativa opera exclusivamente en USD.
     """
-    return service.obtener_detalle(conn, idCuenta)
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Detalle",
+        str(idCuenta),
+    ):
+        return service.obtener_detalle(
+            conn, idCuenta, agencia=agencia_de_consulta(usuario, None)
+        )
 
 
 @_consultas_router.get(
@@ -262,12 +331,29 @@ def obtener_cuenta(idCuenta: int, conn: Db) -> CuentaDetalle:
     response_model=SaldoCuenta,
     openapi_extra={"x-roles": _ROLES_CONSULTA},
 )
-def obtener_saldo(idCuenta: int, conn: Db) -> SaldoCuenta:
+def obtener_saldo(
+    idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
+    conn: Db,
+    usuario: LectorCuenta,
+    request: Request,
+    response: Response,
+) -> SaldoCuenta:
     """Saldo contable, retenido y disponible de la cuenta (CTA-04 / A-02).
 
     `idMoneda` es siempre 840 porque la cooperativa opera exclusivamente en USD.
     """
-    return service.obtener_saldo(conn, idCuenta)
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Saldo",
+        str(idCuenta),
+    ):
+        return service.obtener_saldo(
+            conn, idCuenta, agencia=agencia_de_consulta(usuario, None)
+        )
 
 
 @_consultas_router.get(
@@ -286,6 +372,9 @@ def obtener_saldo(idCuenta: int, conn: Db) -> SaldoCuenta:
 def listar_movimientos(
     idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
     conn: Db,
+    usuario: LectorCuenta,
+    request: Request,
+    response: Response,
     desde: date,
     hasta: date,
     tipo_transaccion: Annotated[
@@ -296,16 +385,26 @@ def listar_movimientos(
     sort: Annotated[str | None, Query(max_length=40)] = None,
 ) -> PageMovimientoCuenta:
     """Movimientos propios de la cuenta, por fecha contable inclusiva (CTA-06)."""
-    return service.listar_movimientos(
-        conn,
-        idCuenta,
-        desde=desde,
-        hasta=hasta,
-        tipo_transaccion=tipo_transaccion,
-        page=page,
-        page_size=page_size,
-        sort=sort,
-    )
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Movimientos",
+        str(idCuenta),
+    ):
+        return service.listar_movimientos(
+            conn,
+            idCuenta,
+            desde=desde,
+            agencia=agencia_de_consulta(usuario, None),
+            hasta=hasta,
+            tipo_transaccion=tipo_transaccion,
+            page=page,
+            page_size=page_size,
+            sort=sort,
+        )
 
 
 router.include_router(_apertura_router, prefix="/cuentas")

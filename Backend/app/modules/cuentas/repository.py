@@ -163,7 +163,9 @@ def consultar_cuentas(
     ], total
 
 
-def obtener_cuenta_por_id(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
+def obtener_cuenta_por_id(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> dict[str, Any] | None:
     """Lee la cuenta; la moneda global USD se completa en el servicio."""
     fila = _one(
         conn,
@@ -177,8 +179,9 @@ def obtener_cuenta_por_id(conn: Connection, id_cuenta: int) -> dict[str, Any] | 
         INNER JOIN ProductosFinancieros.Producto AS p
           ON p.IdProducto = c.IdProducto
         WHERE c.IdCuenta = :id_cuenta
+          AND (CAST(:agencia AS char(3)) IS NULL OR c.IdAgencia = :agencia)
         """,
-        {"id_cuenta": id_cuenta},
+        {"id_cuenta": id_cuenta, "agencia": agencia},
     )
     return _cuenta_desde_bd(fila) if fila is not None else None
 

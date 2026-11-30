@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from fastapi.dependencies.utils import request_params_to_args
 from fastapi.routing import APIRoute
 from pydantic import ValidationError
@@ -23,6 +23,7 @@ from app.main import app
 from app.modules.cuentas import repository, router, service
 from app.modules.cuentas.schemas import (
     ID_MONEDA_USD,
+    BuscarCuentas,
     Cuenta,
     CuentaEstadoUpdate,
     CuentaPendienteCreate,
@@ -32,6 +33,9 @@ from app.modules.cuentas.schemas import (
     SaldoCuenta,
 )
 from app.modules.cuentas.service import actualizar_cupo as _actualizar_cupo_servicio
+from tests.sesion import usuario_con_roles
+
+_OBTENER_CUENTA_REAL = service.obtener_cuenta
 
 
 class _Result:
@@ -357,8 +361,9 @@ def test_repositorio_detalle_usa_producto_sin_fabricar_moneda():
     assert "id_moneda" not in resultado
     assert fila == original
     sql, params = db.consultas[0]
-    assert params == {"id_cuenta": 501}
-    assert sql.split("WHERE")[1].strip() == "c.IdCuenta = :id_cuenta"
+    assert params == {"id_cuenta": 501, "agencia": None}
+    assert "WHERE c.IdCuenta = :id_cuenta" in sql
+    assert "c.IdAgencia = :agencia" in sql
     assert "p.Estado" not in sql  # No excluye productos inactivos.
     assert len(db.consultas) == 1
     _assert_solo_lectura(db)
@@ -400,8 +405,9 @@ def test_cta03_detalle_completo_en_cualquier_estado(estado):
     assert body["saldoRetenido"] == 200.10
     assert (body["idMoneda"], body["idAgencia"]) == (ID_MONEDA_USD, "001")
     sql, params = db.consultas[0]
-    assert params == {"id_cuenta": 501}
-    assert sql.split("WHERE")[1].strip() == "c.IdCuenta = :id_cuenta"
+    assert params == {"id_cuenta": 501, "agencia": None}
+    assert "WHERE c.IdCuenta = :id_cuenta" in sql
+    assert "c.IdAgencia = :agencia" in sql
     assert len(db.consultas) == 1
     _assert_solo_lectura(db)
 
@@ -412,7 +418,7 @@ def test_consulta_cuenta_inexistente_404(consulta):
     with pytest.raises(HTTPException) as exc:
         consulta(cast(Connection, db), 999)
     _assert_http_error(exc, 404, "CUENTA_NO_ENCONTRADA")
-    assert db.consultas[0][1] == {"id_cuenta": 999}
+    assert db.consultas[0][1] == {"id_cuenta": 999, "agencia": None}
     assert len(db.consultas) == 1
     _assert_solo_lectura(db)
 
@@ -471,7 +477,7 @@ def test_cta04_saldos_decimal_sin_limitar_disponible(
     )
     assert body["fechaConsulta"] == "2026-11-04T15:30:00Z"
     assert len(db.consultas) == 1
-    assert db.consultas[0][1] == {"id_cuenta": 712}
+    assert db.consultas[0][1] == {"id_cuenta": 712, "agencia": None}
     _assert_solo_lectura(db)
 
 
@@ -515,7 +521,7 @@ def test_saldo_rechaza_fecha_sin_zona():
 def test_consultas_contrato_openapi_sin_sockets():
     contrato = app.openapi()
     for sufijo, operacion, modelo in [
-        ("", "CTA02", "PageCuenta"),
+        ("", "CTA02Listado", "PageCuenta"),
         ("/{idCuenta}", "CTA03", "CuentaDetalle"),
         ("/{idCuenta}/saldo", "CTA04", "SaldoCuenta"),
     ]:
@@ -544,14 +550,21 @@ def test_consultas_contrato_openapi_sin_sockets():
     }
     assert set(parametros) == {
         "idCliente",
-        "numeroCuenta",
         "estado",
         "idAgencia",
         "page",
         "pageSize",
         "sort",
     }
-    assert {"type": "string"} in parametros["numeroCuenta"]["anyOf"]
+    buscar = contrato["paths"]["/api/v1/cuentas/busqueda"]["post"]
+    assert buscar["operationId"] == "CTA02"
+    assert buscar["requestBody"]["content"]["application/json"]["schema"][
+        "$ref"
+    ].endswith("/BuscarCuentas")
+    assert (
+        "numeroCuenta"
+        in contrato["components"]["schemas"]["BuscarCuentas"]["properties"]
+    )
     assert {
         "type": "string",
         "minLength": 3,
@@ -583,6 +596,7 @@ def test_consultas_contrato_openapi_sin_sockets():
     consultas = router._consultas_router.routes
     assert {r.path for r in consultas if isinstance(r, APIRoute)} == {
         "",
+        "/busqueda",
         "/{idCuenta}",
         "/{idCuenta}/saldo",
         "/{idCuenta}/movimientos",
@@ -632,7 +646,7 @@ def test_cta02_validacion_real_de_query_sin_sockets(query):
     assert errores
 
 
-def test_cta02_aliases_query_y_ceros_iniciales():
+def test_cta02_listado_conserva_filtros_no_sensibles():
     ruta = next(
         r
         for r in router._consultas_router.routes
@@ -641,13 +655,12 @@ def test_cta02_aliases_query_y_ceros_iniciales():
     valores, errores = request_params_to_args(
         ruta.dependant.query_params,
         QueryParams(
-            "idCliente=125&numeroCuenta=00000501&idAgencia=001&estado=CERRADA&page=2&pageSize=100&sort=idCuenta,desc"
+            "idCliente=125&idAgencia=001&estado=CERRADA&page=2&pageSize=100&sort=idCuenta,desc"
         ),
     )
     assert not errores
     assert valores == {
         "id_cliente": 125,
-        "numero_cuenta": "00000501",
         "id_agencia": "001",
         "estado": "CERRADA",
         "page": 2,
@@ -701,7 +714,18 @@ def test_router_apertura_conserva_payload_y_creado_por(monkeypatch: pytest.Monke
 )
 def test_router_listado_propaga_parametros(filtros):
     db = _fake_conn([_cuenta_row(total=1)])
-    resultado = router.listar_cuentas(cast(Connection, db), **filtros)
+    request = Request({"type": "http", "headers": []})
+    response = Response()
+    resultado = router.buscar_cuentas(
+        BuscarCuentas.model_validate(
+            BuscarCuentas.model_construct(**filtros).model_dump(by_alias=True)
+        ),
+        cast(Connection, db),
+        usuario_con_roles("ADMIN"),
+        request,
+        response,
+    )
+    assert response.headers["Cache-Control"] == "no-store"
     params = db.consultas[0][1]
     for nombre in ("id_cliente", "numero_cuenta", "estado", "id_agencia"):
         esperado = (
@@ -723,9 +747,15 @@ def test_router_detalle_y_saldo_propagan_id(consulta):
             [{"nombre_titular": "Titular de prueba", "motivo_estado": "Orden judicial"}]
         )
     db = _fake_conn(*filas)
-    resultado = consulta(712, cast(Connection, db))
+    resultado = consulta(
+        712,
+        cast(Connection, db),
+        usuario_con_roles("ADMIN"),
+        Request({"type": "http", "headers": []}),
+        Response(),
+    )
     assert resultado.id_cuenta == 712
-    assert db.consultas[0][1] == {"id_cuenta": 712}
+    assert db.consultas[0][1] == {"id_cuenta": 712, "agencia": None}
     if consulta is router.obtener_cuenta:
         assert resultado.model_dump()["nombre_titular"] == "Titular de prueba"
         assert resultado.model_dump()["motivo_estado"] == "Orden judicial"
@@ -743,11 +773,29 @@ def test_consultas_errores_problem_details_sin_sockets(
 
     async def ejecutar(request):
         if consulta == "sort":
-            router.listar_cuentas(cast(Connection, db), sort="idCuenta,otro")
+            router.listar_cuentas(
+                cast(Connection, db),
+                usuario_con_roles("ADMIN"),
+                request,
+                Response(),
+                sort="idCuenta,otro",
+            )
         elif consulta == "cuenta":
-            router.obtener_cuenta(999, cast(Connection, db))
+            router.obtener_cuenta(
+                999,
+                cast(Connection, db),
+                usuario_con_roles("ADMIN"),
+                request,
+                Response(),
+            )
         else:
-            router.obtener_saldo(999, cast(Connection, db))
+            router.obtener_saldo(
+                999,
+                cast(Connection, db),
+                usuario_con_roles("ADMIN"),
+                request,
+                Response(),
+            )
         raise AssertionError("La consulta debía fallar")
 
     # El wrapper real convierte la excepción de servicio; se omite solo el motor DI.
@@ -1922,6 +1970,7 @@ def test_cta06_http_propaga_aliases_y_rango_inclusivo(sesion_cuentas, monkeypatc
     assert respuesta.status_code == 200
     assert recibidos == {
         "id_cuenta": 501,
+        "agencia": None,
         "desde": date(2026, 11, 9),
         "hasta": date(2026, 11, 9),
         "tipo_transaccion": "RETIRO",
@@ -2029,3 +2078,78 @@ def test_cta09_openapi_no_publica_columnas_retiradas():
         "fechaVigenciaNueva",
     ):
         assert nombre not in propiedades
+
+
+def test_cta02_rechaza_numero_en_la_url(sesion_cuentas, monkeypatch):
+    usuario, dependencia = sesion_cuentas
+    app.dependency_overrides[dependencia] = lambda: usuario
+    consulta = Mock()
+    monkeypatch.setattr(service, "listar_cuentas", consulta)
+    respuesta = asyncio.run(
+        _http_cuentas("GET", "/api/v1/cuentas?numeroCuenta=00000501")
+    )
+    assert respuesta.status_code == 400
+    assert "00000501" not in respuesta.text
+    consulta.assert_not_called()
+
+
+def test_cta02_post_limita_agencia_y_audita_sin_numero(sesion_cuentas, monkeypatch):
+    from app.core.config.logs import trace_id_actual
+
+    _, dependencia = sesion_cuentas
+    app.dependency_overrides[dependencia] = lambda: usuario_con_roles("ASESOR")
+    consulta = Mock(
+        return_value=service.PageCuenta(items=[], page=1, page_size=20, total=0)
+    )
+    monkeypatch.setattr(service, "listar_cuentas", consulta)
+    eventos = []
+    monkeypatch.setattr(
+        service.audit,
+        "registrar",
+        lambda evento: eventos.append((trace_id_actual.get(), evento)),
+    )
+    payload = {"numeroCuenta": "00000501"}
+    respuesta = asyncio.run(_http_cuentas("POST", "/api/v1/cuentas/busqueda", payload))
+    assert respuesta.status_code == 200
+    assert respuesta.headers["cache-control"] == "no-store"
+    assert consulta.call_args.kwargs["id_agencia"] == "001"
+    assert consulta.call_args.kwargs["numero_cuenta"] == "00000501"
+
+    denegada = asyncio.run(
+        _http_cuentas(
+            "POST", "/api/v1/cuentas/busqueda", payload | {"idAgencia": "002"}
+        )
+    )
+    assert denegada.status_code == 403
+    assert consulta.call_count == 1
+    assert [
+        (trace, evento.resultado)
+        for trace, evento in eventos
+        if evento.accion == "CTA_CONSULTA"
+    ] == [
+        ("cuentas-http", "Exitoso"),
+        ("cuentas-http", "Fallido"),
+    ]
+    assert all(
+        "00000501" not in evento.descripcion
+        for _, evento in eventos
+    )
+
+
+@pytest.mark.parametrize(
+    "sufijo", ["", "/saldo", "/movimientos?desde=2026-11-09&hasta=2026-11-09"]
+)
+def test_cta_recurso_fuera_de_agencia_no_devuelve_datos(
+    sesion_cuentas, monkeypatch, sufijo
+):
+    from app.core.database.db import cooperativa
+
+    _, dependencia = sesion_cuentas
+    app.dependency_overrides[dependencia] = lambda: usuario_con_roles("ASESOR")
+    monkeypatch.setattr(service, "obtener_cuenta", _OBTENER_CUENTA_REAL)
+    db = _fake_conn([])
+    app.dependency_overrides[cooperativa] = lambda: db
+    respuesta = asyncio.run(_http_cuentas("GET", f"/api/v1/cuentas/501{sufijo}"))
+    assert respuesta.status_code == 404
+    assert db.consultas[0][1] == {"id_cuenta": 501, "agencia": "001"}
+    assert "c.IdAgencia = :agencia" in db.consultas[0][0]
