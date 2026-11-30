@@ -2130,10 +2130,7 @@ def test_cta02_post_limita_agencia_y_audita_sin_numero(sesion_cuentas, monkeypat
         ("cuentas-http", "Exitoso"),
         ("cuentas-http", "Fallido"),
     ]
-    assert all(
-        "00000501" not in evento.descripcion
-        for _, evento in eventos
-    )
+    assert all("00000501" not in evento.descripcion for _, evento in eventos)
 
 
 @pytest.mark.parametrize(
