@@ -48,6 +48,7 @@ from app.modules.caja.schemas import (
     SolicitudDotacion,
 )
 from app.modules.parametros.funciones import funcion_pendiente
+from app.modules.transacciones.contabilidad_ventanilla import dependencias_deposito
 from app.modules.transacciones.dependencias import (
     DependenciasOperacion,
     dependencias_operacion,
@@ -658,6 +659,7 @@ def cerrar_jornada(
     response_model=Comprobante,
     status_code=201,
     operation_id="CAJ09",
+    responses={200: {"model": Comprobante, "description": "Repetición idempotente"}},
     dependencies=[Depends(require_roles("CAJERO"))],
 )
 def registrar_deposito(
@@ -670,7 +672,7 @@ def registrar_deposito(
     conn: Conexion,
     deps: Annotated[
         DependenciasOperacion,
-        Depends(dependencias_operacion),
+        Depends(dependencias_deposito),
     ],
 ) -> Comprobante:
     """Registra un depósito idempotente."""

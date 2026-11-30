@@ -10,6 +10,7 @@ import pytest
 
 from app.modules.caja import service
 from app.modules.caja.router import router
+from app.modules.transacciones import contabilidad_ventanilla
 from app.modules.transacciones import repository as trx_repo
 from app.modules.transacciones.dependencias import DatosAsiento
 from tests.caja_contexto import (
@@ -67,6 +68,46 @@ def test_caj09_deposito_completo(ctx: Contexto) -> None:
     assert deps.asientos[0].tipo_transaccion == "Deposito"
     assert ctx.llamadas["id_tipo_movimiento_caja"] == [("DEP_I",)]
     assert ctx.llamadas["insertar_movimiento_caja"][0][6] == 777  # id del asiento
+
+
+def test_caj09_invoca_adaptador_configurado(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    preparar_ventanilla(ctx)
+    real = contabilidad_ventanilla.DependenciasDeposito(4, "ECU", "DEP_I", "210000")
+    ctx.app.dependency_overrides[contabilidad_ventanilla.dependencias_deposito] = (
+        lambda: real
+    )
+    reloj = datetime(2026, 11, 4, 10)
+    ctx.conn.execute.return_value.scalar_one.return_value = reloj
+    ctx.conn.execute.return_value.mappings.return_value.one.return_value = {
+        "IdSubProducto": 501,
+        "CreadoPor": ID_CAJERO,
+        "FechaHoraSistema": reloj,
+    }
+    verificar = Mock()
+    motor = Mock(return_value=777)
+    monkeypatch.setattr(service, "verificar_funcion", verificar)
+    monkeypatch.setattr(contabilidad_ventanilla, "contabilizar_deposito", motor)
+    monkeypatch.setattr(
+        contabilidad_ventanilla, "bloquear_numeracion", lambda conn: True
+    )
+    secuencia = contabilidad_ventanilla.Numeracion(
+        "CAJA-20261104-000001", "000001", "210000", "000001", "261104000001", None
+    )
+    numerar = Mock(return_value=secuencia)
+    monkeypatch.setattr(contabilidad_ventanilla, "numerar_transaccion", numerar)
+
+    r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
+
+    assert r.status_code == 201, r.text
+    verificar.assert_called_once_with(
+        ctx.conn, "FUNCION_CAJA_DEPOSITO", reloj.date(), "001"
+    )
+    numerar.assert_called_once_with(ctx.conn, reloj, "CAJA", "210000")
+    assert motor.call_args.args == (ctx.conn,)
+    assert motor.call_args.kwargs["id_subproducto"] == 501
+    assert ctx.llamadas["insertar_movimiento_caja"][0][6] == 777
 
 
 @pytest.mark.parametrize("hora", ["18:59:59", "19:00:00"])

@@ -11,7 +11,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
 
 from fastapi import HTTPException
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
@@ -56,7 +56,9 @@ from app.modules.cuentas.service import (
     cuenta_operable,
     disponible,
 )
+from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import repository as trx_repo
+from app.modules.transacciones.contabilidad_ventanilla import DependenciasDeposito
 from app.modules.transacciones.dependencias import (
     DatosAsiento,
     DependenciasOperacion,
@@ -1535,6 +1537,18 @@ def operacion_ventanilla(
         cajero = exigir_id_interno(id_interno)
 
         with conn.begin():
+            if isinstance(deps, DependenciasDeposito):
+                fecha_hora = conn.execute(
+                    text("""
+                        SELECT CONVERT(datetime2, SYSDATETIMEOFFSET()
+                            AT TIME ZONE 'SA Pacific Standard Time')
+                    """)
+                ).scalar_one()
+                verificar_funcion(
+                    conn, "FUNCION_CAJA_DEPOSITO", fecha_hora.date(), usuario.agencia()
+                )
+            else:
+                fecha_hora = ahora_ecuador()
             previa = trx_repo.buscar_por_registro_unico(
                 conn,
                 datos.registro_unico,
@@ -1651,7 +1665,6 @@ def operacion_ventanilla(
                 activar_si_corresponde(conn, datos.id_cuenta, datos.monto, cajero)
 
             id_canal = deps.id_canal_ventanilla
-            fecha_hora = ahora_ecuador()
             autorizacion = trx_repo.autorizar_operacion(
                 conn,
                 datos.id_cuenta,
@@ -1694,10 +1707,10 @@ def operacion_ventanilla(
 
             id_fecha = fecha_contable(conn, fecha_hora)
 
-            numeracion = deps.numerar(
-                conn,
-                tipo,
-                "Normal",
+            numeracion = (
+                deps.numerar_deposito(conn, fecha_hora)
+                if isinstance(deps, DependenciasDeposito)
+                else deps.numerar(conn, tipo, "Normal")
             )
 
             id_transaccion = trx_repo.insertar_transaccion(

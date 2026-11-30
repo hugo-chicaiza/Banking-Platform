@@ -68,6 +68,17 @@ def numerar_consulta(conn: Connection, ahora: datetime, tipo_cuenta: str) -> Num
     reloj SQL del llamador; no usar la fecha contable ni un contador en memoria.
     El applock se conserva hasta el commit. No habilita otras operaciones.
     """
+    if tipo_cuenta not in CODIGOS_CONSULTA:
+        raise problema(
+            409, "TIPO_CUENTA_NO_PERMITIDO", "La cuenta no permite consultas ATM."
+        )
+    return numerar_transaccion(conn, ahora, "ATM", CODIGOS_CONSULTA[tipo_cuenta])
+
+
+def numerar_transaccion(
+    conn: Connection, ahora: datetime, prefijo: str, procesamiento: str
+) -> Numeracion:
+    """Emite identificadores después de adquirir el bloqueo de numeración."""
     siguiente = siguiente_secuencial(conn, ahora.date())
     if siguiente is None:
         raise problema(
@@ -77,7 +88,7 @@ def numerar_consulta(conn: Connection, ahora: datetime, tipo_cuenta: str) -> Num
         raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
     secuencial = f"{siguiente:06d}"
     rrn = ahora.strftime("%y%m%d") + secuencial
-    comprobante = "ATM-" + ahora.strftime("%Y%m%d") + "-" + secuencial
+    comprobante = prefijo + "-" + ahora.strftime("%Y%m%d") + "-" + secuencial
     if identificadores_ocupados(
         conn,
         {
@@ -91,14 +102,10 @@ def numerar_consulta(conn: Connection, ahora: datetime, tipo_cuenta: str) -> Num
         raise problema(
             503, "NUMERACION_NO_DISPONIBLE", "El histórico requiere revisión."
         )
-    if tipo_cuenta not in CODIGOS_CONSULTA:
-        raise problema(
-            409, "TIPO_CUENTA_NO_PERMITIDO", "La cuenta no permite consultas ATM."
-        )
     return Numeracion(
         comprobante,
         secuencial,
-        CODIGOS_CONSULTA[tipo_cuenta],
+        procesamiento,
         secuencial,
         rrn,
         None,
