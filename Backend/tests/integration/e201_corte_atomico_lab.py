@@ -309,6 +309,22 @@ def run():
         checks["automatic_account_rejects_manual_movements"] = expect_error(
             c, insertar_linea.format(asiento=borrador, codigo="11010505"), 56312
         )
+        automatico = new_entry(c, "E201-AUTO-ONLY", manual=False)
+        c.execute(insertar_linea.format(asiento=automatico, codigo="11010505"))
+        c.execute(
+            insertar_linea.replace("'DEBITO'", "'CREDITO'").format(
+                asiento=automatico, codigo="21013505"
+            )
+        )
+        c.execute("EXEC Contabilidad.usp_ContabilizarAsiento ?", automatico)
+        assert (
+            c.execute(
+                "SELECT Estado FROM Contabilidad.AsientoContable WHERE IdAsientoContable=?",
+                automatico,
+            ).fetchval()
+            == "CONTABILIZADO"
+        )
+        checks["automatic_entry_posts_with_automatic_only_accounts"] = True
         total_lineas = c.execute(
             "SELECT COUNT(*) FROM Contabilidad.MovimientosContables"
         ).fetchval()

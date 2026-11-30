@@ -251,7 +251,10 @@ def test_con03_contrato_en_el_openapi():
     esquema = operacion["responses"]["200"]["content"]["application/json"]["schema"]
     assert esquema["type"] == "array"
     assert esquema["items"]["$ref"].endswith("/CuentaContable")
-    propiedades = spec["components"]["schemas"]["CuentaContable"]["properties"]
+    cuenta = spec["components"]["schemas"]["CuentaContable"]
+    propiedades = cuenta["properties"]
+    assert "soloAutomatica" in cuenta["required"]
+    assert propiedades["soloAutomatica"]["type"] == "boolean"
     assert set(propiedades) == {
         "idCuentaContable",
         "codigoCuenta",
@@ -260,6 +263,7 @@ def test_con03_contrato_en_el_openapi():
         "tipoCuenta",
         "idCuentaSuperior",
         "esImputable",
+        "soloAutomatica",
         "saldo",
         "estado",
     }
@@ -276,6 +280,7 @@ def test_con03_cuenta_se_serializa_como_el_contrato():
         tipo_cuenta="Ahorros",
         id_cuenta_superior=None,
         es_imputable=True,
+        solo_automatica=True,
         saldo=Decimal("150.00"),
         estado="Activo",
     )
@@ -288,6 +293,7 @@ def test_con03_cuenta_se_serializa_como_el_contrato():
         "tipoCuenta": "Ahorros",
         "idCuentaSuperior": None,
         "esImputable": True,
+        "soloAutomatica": True,
         "saldo": 150.0,
         "estado": "Activo",
     }
@@ -302,6 +308,7 @@ def _cuenta(**cambios):
         "tipo_cuenta": "ACTIVO",
         "id_cuenta_superior": None,
         "es_imputable": False,
+        "solo_automatica": False,
         "saldo": Decimal("150.00"),
         "estado": True,
     }
@@ -329,10 +336,25 @@ def test_con03_roles_permitidos_reciben_el_plan_de_cuentas(client, monkeypatch, 
             "tipoCuenta": "ACTIVO",
             "idCuentaSuperior": None,
             "esImputable": False,
+            "soloAutomatica": False,
             "saldo": 150.0,
             "estado": "Activo",
         }
     ]
+
+
+@pytest.mark.parametrize("valor", [True, False])
+def test_con03_devuelve_solo_automatica_almacenado(client, monkeypatch, valor):
+    monkeypatch.setattr(
+        repository,
+        "listar_cuentas_contables",
+        lambda conn, q, i: [_cuenta(solo_automatica=valor)],
+    )
+
+    respuesta = client.get(_CUENTAS)
+
+    assert respuesta.status_code == 200
+    assert respuesta.json()[0]["soloAutomatica"] is valor
 
 
 def test_con03_estado_inactivo_y_filtros_llegan_al_repositorio(client, monkeypatch):
