@@ -771,3 +771,38 @@ def test_consulta_agencia_exige_admin(cliente, app, bd, monkeypatch):
 @pytest.mark.parametrize("id_agencia", ["01", "0001", "abc", "A-1"])
 def test_consulta_agencia_valida_id_como_patch(cliente, bd, id_agencia):
     assert cliente.get(f"{BASE}/{id_agencia}").status_code == 400
+
+
+def test_listado_ordinario_excluye_cerradas_y_directorio_las_conserva(
+    cliente, bd, monkeypatch
+):
+    monkeypatch.setattr(
+        repo, "listar_agencias", lambda _conn, _estado: list(bd.agencias.values())
+    )
+
+    ordinario = cliente.get("/api/v1/organizacion/agencias")
+    directorio = cliente.get("/api/v1/seguridad/directorio-agencias")
+
+    assert ordinario.status_code == directorio.status_code == 200
+    assert {item["estado"] for item in ordinario.json()} == {"A", "I"}
+    assert {item["estado"] for item in directorio.json()} == {"A", "I", "C"}
+
+
+@pytest.mark.parametrize("telefono", ["------", "123+4567", "+1234567890123456"])
+def test_alta_rechaza_telefono_invalido(cliente, bd, telefono):
+    respuesta = cliente.post(BASE, json={**NUEVA, "telefono": telefono})
+    assert respuesta.status_code == 400
+    assert len(bd.agencias) == 4
+
+
+def test_alta_propaga_el_trace_id_al_outbox(app, bd, bandeja):
+    from app.core.api.middleware import TraceIdMiddleware
+
+    app.add_middleware(TraceIdMiddleware)
+    with TestClient(app) as cliente:
+        respuesta = cliente.post(BASE, json=NUEVA)
+
+    assert respuesta.status_code == 201
+    contexto = bandeja.call_args.args[5]
+    assert contexto.correlacion == respuesta.headers["X-Request-Id"]
+    assert contexto.correlacion

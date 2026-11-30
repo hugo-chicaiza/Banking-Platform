@@ -28,11 +28,7 @@ SENSIBLES = re.compile(
 )
 
 # Deuda conocida (informe de URLs del 29/11/2026). Quitar cada una al corregirla.
-PENDIENTES = {
-    ("GET", "/api/v1/cuentas", "numeroCuenta"),
-    ("GET", "/api/v1/usuarios", "nombre"),
-    ("GET", "/api/v1/seguridad/directorio-usuarios", "nombre"),
-}
+PENDIENTES: set[tuple[str, str, str]] = set()
 
 
 def _normalizar(nombre: str) -> str:

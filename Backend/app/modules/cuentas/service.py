@@ -103,24 +103,30 @@ def listar_cuentas(
     )
 
 
-def obtener_cuenta(conn: Connection, id_cuenta: int) -> Cuenta:
+def obtener_cuenta(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> Cuenta:
     """Lectura única compartida por detalle y saldo, sin filtrar estados."""
-    fila = repository.obtener_cuenta_por_id(conn, id_cuenta)
+    fila = repository.obtener_cuenta_por_id(conn, id_cuenta, agencia=agencia)
     if fila is None:
         raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe.")
     # Regla global aprobada: todas las cuentas operan en USD. No se persiste por fila.
     return Cuenta(**{**fila, "id_moneda": ID_MONEDA_USD})
 
 
-def obtener_detalle(conn: Connection, id_cuenta: int) -> CuentaDetalle:
-    cuenta = obtener_cuenta(conn, id_cuenta)
+def obtener_detalle(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> CuentaDetalle:
+    cuenta = obtener_cuenta(conn, id_cuenta, agencia=agencia)
     datos = repository.obtener_titular_y_motivo(conn, id_cuenta, cuenta.estado)
     return CuentaDetalle(**cuenta.model_dump(), **datos)
 
 
-def obtener_saldo(conn: Connection, id_cuenta: int) -> SaldoCuenta:
+def obtener_saldo(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> SaldoCuenta:
     """Calcula el disponible sin modificar los importes persistidos (CTA-04)."""
-    cuenta = obtener_cuenta(conn, id_cuenta)
+    cuenta = obtener_cuenta(conn, id_cuenta, agencia=agencia)
     saldo = cuenta.saldo
     retenido = cuenta.saldo_retenido
     if cuenta.estado == "CERRADA":
@@ -293,6 +299,7 @@ def listar_movimientos(
     conn: Connection,
     id_cuenta: int,
     *,
+    agencia: str | None = None,
     desde: date,
     hasta: date,
     tipo_transaccion: str | None = None,
@@ -326,7 +333,7 @@ def listar_movimientos(
                 "Use un campo permitido y la dirección asc o desc.",
             )
         campo, direccion = campos[partes[0]], partes[1]
-    obtener_cuenta(conn, id_cuenta)
+    obtener_cuenta(conn, id_cuenta, agencia=agencia)
     filas, total = repository.consultar_movimientos(
         conn,
         id_cuenta,
@@ -575,6 +582,27 @@ def anular_apertura(
     except Exception:
         conn.rollback()
         raise
+
+
+def anular_pendientes_por_baja_cliente(
+    conn: Connection, id_cliente: int, actor: int, id_solicitud: int
+) -> None:
+    """Anula aperturas sin fondos en la transacción de baja del titular."""
+    conn.execute(
+        text("""
+            DECLARE @Anuladas TABLE (IdCuenta int, IdAgencia char(3));
+            UPDATE Cuentas.Cuenta SET Estado='Anulada'
+            OUTPUT inserted.IdCuenta, inserted.IdAgencia INTO @Anuladas
+            WHERE IdCliente=:cliente AND Estado='PendienteDeposito'
+              AND Saldo=0 AND SaldoRetenido=0;
+            INSERT Cuentas.CuentaEvento
+                (IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,Detalle,RealizadoPor,IdAgencia)
+            SELECT IdCuenta,'Anulacion','PendienteDeposito','Anulada',
+                   CONCAT(N'Baja del titular (solicitud ', :solicitud, N')'), :actor,IdAgencia
+            FROM @Anuladas;
+        """),
+        {"cliente": id_cliente, "actor": actor, "solicitud": id_solicitud},
+    )
 
 
 def anular_pendientes_vencidas(conn: Connection, fecha: date) -> int:

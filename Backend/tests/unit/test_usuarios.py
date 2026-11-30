@@ -6,7 +6,7 @@ si algo falla dentro de `begin()`, la base vuelve a como estaba.
 
 import copy
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -20,6 +20,7 @@ from workos.exceptions import BadRequestException, ServerException
 
 from app.core import csv as exportacion
 from app.core.config.settings import get_settings
+from app.core.csv import exportacion as csv_backend
 from app.core.database.db import cooperativa, seguridad
 from app.core.security import auth
 from app.main import app
@@ -721,13 +722,13 @@ def test_listar_usuarios_paginado(client, base):
 
 
 def test_listar_pasa_filtros_al_repositorio(client, base):
-    r = client.get(
-        BASE,
-        params={
+    r = client.post(
+        BASE + "/busqueda",
+        json={
             "q": " lopez ",
             "idAgencia": "002",
             "rol": "CAJERO",
-            "vinculado": "false",
+            "vinculado": False,
             "sort": "username,asc",
         },
     )
@@ -749,6 +750,8 @@ def test_listar_pasa_filtros_al_repositorio(client, base):
         ({"pageSize": 101}, "DATOS_INVALIDOS"),
         ({"idAgencia": "1"}, "DATOS_INVALIDOS"),
         ({"otro": "x"}, "PARAMETRO_INVALIDO"),
+        ({"q": "privado"}, "PARAMETRO_INVALIDO"),
+        ({"nombre": "privado"}, "PARAMETRO_INVALIDO"),
     ],
 )
 def test_listar_rechaza_parametros_invalidos(client, parametros, code):
@@ -760,7 +763,7 @@ def test_listar_rechaza_parametros_invalidos(client, parametros, code):
 
 def test_directorio_preserva_el_contrato_sin_exponer_correo(client, base):
     simular_sesion(app, usuario_con_roles("AUDITOR"))
-    r = client.get(DIRECTORIO, params={"q": "Maria", "idAgencia": "001"})
+    r = client.post(DIRECTORIO + "/busqueda", json={"q": "Maria", "idAgencia": "001"})
 
     assert r.status_code == 200
     assert r.headers["cache-control"] == "no-store"
@@ -819,10 +822,76 @@ def test_exportar_usuarios_excluye_correo_de_la_consulta(
         app, replace(usuario_con_roles("AUDITOR"), permisos=("org-exportar",))
     )
     monkeypatch.setattr(exportacion, "responder_csv", lambda *_args: Response())
-    r = client.get(ruta, params={"formato": "csv", "q": "Maria"})
+    r = client.post(ruta + "/busqueda", json={"formato": "csv", "q": "Maria"})
 
     assert r.status_code == 200
     assert base.listados[-1]["incluir_correo"] is False
+
+
+@pytest.mark.parametrize("ruta", [BASE, DIRECTORIO])
+def test_busqueda_usuarios_rechaza_query_y_campos_no_declarados(client, base, ruta):
+    assert (
+        client.post(
+            ruta + "/busqueda", params={"nombre": "privado"}, json={}
+        ).status_code
+        == 400
+    )
+    assert (
+        client.post(
+            ruta + "/busqueda", json={"correo": "qa@example.invalid"}
+        ).status_code
+        == 400
+    )
+    assert not base.listados
+
+
+def test_exportador_operativo_no_puede_cambiar_de_agencia(client, base, monkeypatch):
+    actor = replace(
+        usuario_con_roles("SUPERVISOR"), permisos=("org-exportar",), id_agencia="001"
+    )
+    simular_sesion(app, actor)
+    monkeypatch.setattr(type(actor), "agencia", lambda _actor: "001")
+    monkeypatch.setattr(type(actor), "agencias_permitidas", lambda _actor: ("001",))
+    r = client.post(
+        DIRECTORIO + "/busqueda", json={"formato": "csv", "idAgencia": "002"}
+    )
+    assert r.status_code == 403
+    assert not base.listados
+
+
+def test_exportacion_directorio_registra_traza_sin_incluir_el_filtro(
+    client, base, monkeypatch
+):
+    simular_sesion(app, replace(ADMIN, permisos=("org-exportar",)))
+    registros = []
+    conexion = SimpleNamespace(
+        execute=lambda sql, campos: registros.append((str(sql), campos))
+    )
+    monkeypatch.setattr(
+        csv_backend,
+        "get_engine",
+        lambda _: SimpleNamespace(begin=lambda: nullcontext(conexion)),
+    )
+    base.usuarios[3]["Nombres"] = "=1+1"
+    r = client.post(
+        DIRECTORIO + "/busqueda",
+        json={"nombre": "Dato de prueba", "formato": "csv"},
+        headers={"X-Request-Id": "trace-qa-directorio"},
+    )
+    assert r.status_code == 200
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["cache-control"] == "no-store"
+    assert "'=1+1" in r.text
+    assert base.usuarios[3]["Cedula"] not in r.text
+
+    assert len(registros) == 1
+    sql, auditoria = registros[0]
+    assert "Auditoria.usp_RegistrarEvento" in sql
+    assert auditoria["accion"] == "ORG_EXPORTACION"
+    assert (
+        auditoria["correlacion"] == r.headers["x-request-id"] == "trace-qa-directorio"
+    )
+    assert "Dato de prueba" not in str(auditoria)
 
 
 # --- AUT-06 ------------------------------------------------------------------------
