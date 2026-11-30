@@ -150,7 +150,7 @@ _CONTAR = text(
            OR NombreUsuario LIKE :q ESCAPE '\\'
            OR Nombres LIKE :q ESCAPE '\\'
            OR Apellidos LIKE :q ESCAPE '\\'
-           OR Email LIKE :q ESCAPE '\\')
+           OR (:incluir_correo = 1 AND Email LIKE :q ESCAPE '\\'))
       AND (:estado IS NULL OR Estado = :estado)
       AND (:id_usuario IS NULL OR UsuarioID = :id_usuario)
       AND (:nombre IS NULL OR CONCAT(Nombres, ' ', Apellidos) LIKE :nombre ESCAPE '\\')
@@ -164,14 +164,15 @@ _CONTAR = text(
 
 _LISTAR = text(
     """
-    SELECT UsuarioID, NombreUsuario, Nombres, Apellidos, Email, Estado, FechaCreacion,
-           UltimoAcceso, Cedula, AgenciaID, KeyUsuario, RolesWorkOS
+    SELECT UsuarioID, NombreUsuario, Nombres, Apellidos,
+           CASE WHEN :incluir_correo = 1 THEN Email ELSE '' END AS Email,
+           Estado, FechaCreacion, UltimoAcceso, Cedula, AgenciaID, KeyUsuario, RolesWorkOS
     FROM Organizacion.Usuarios
     WHERE (:q IS NULL
            OR NombreUsuario LIKE :q ESCAPE '\\'
            OR Nombres LIKE :q ESCAPE '\\'
            OR Apellidos LIKE :q ESCAPE '\\'
-           OR Email LIKE :q ESCAPE '\\')
+           OR (:incluir_correo = 1 AND Email LIKE :q ESCAPE '\\'))
       AND (:estado IS NULL OR Estado = :estado)
       AND (:id_usuario IS NULL OR UsuarioID = :id_usuario)
       AND (:nombre IS NULL OR CONCAT(Nombres, ' ', Apellidos) LIKE :nombre ESCAPE '\\')
@@ -193,8 +194,8 @@ _LISTAR = text(
         CASE WHEN :orden = 'nombres,desc' THEN CONCAT(Nombres, ' ', Apellidos) END DESC,
         CASE WHEN :orden = 'apellidos,asc' THEN Apellidos END ASC,
         CASE WHEN :orden = 'apellidos,desc' THEN Apellidos END DESC,
-        CASE WHEN :orden = 'email,asc' THEN Email END ASC,
-        CASE WHEN :orden = 'email,desc' THEN Email END DESC,
+        CASE WHEN :incluir_correo = 1 AND :orden = 'email,asc' THEN Email END ASC,
+        CASE WHEN :incluir_correo = 1 AND :orden = 'email,desc' THEN Email END DESC,
         CASE WHEN :orden = 'estado,asc' THEN Estado END ASC,
         CASE WHEN :orden = 'estado,desc' THEN Estado END DESC,
         CASE WHEN :orden = 'fechaCreacion,asc' THEN FechaCreacion END ASC,
@@ -228,9 +229,11 @@ def listar_usuarios(
     page_size: int,
     id_usuario: int | None = None,
     nombre: str | None = None,
+    incluir_correo: bool = True,
 ) -> tuple[list[Fila], int]:
     filtros: dict[str, Any] = {
         "q": _patron(q),
+        "incluir_correo": int(incluir_correo),
         "id_usuario": id_usuario,
         "nombre": _patron(nombre),
         "estado": estado,

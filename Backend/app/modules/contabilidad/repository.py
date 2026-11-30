@@ -390,6 +390,7 @@ def cuenta_boveda(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
         SELECT Estado AS estado, EsImputable AS imputable
         FROM Contabilidad.CuentasContables WITH (UPDLOCK, HOLDLOCK)
         WHERE IdCuentaContable = :id
+          AND LEN(CodigoCuenta) IN (4, 6, 8, 10)
           AND NOT EXISTS (SELECT 1 FROM Contabilidad.CuentasContables h WITH (HOLDLOCK)
                           WHERE h.IdCuentaSuperior = :id)
     """,
@@ -483,14 +484,39 @@ def obtener_plantilla(
     )
 
 
+def proxima_vigencia_plantilla(
+    conn: Connection, codigo: str, fecha: date
+) -> date | None:
+    """Inicio de la próxima versión aprobada de la plantilla después de `fecha`."""
+    fila = _one(
+        conn,
+        """
+        SELECT MIN(p.VigenciaDesde) AS desde
+        FROM Contabilidad.PlantillaAsiento p
+        JOIN Contabilidad.TiposAsiento t ON t.IdTipoAsiento = p.IdTipoAsiento
+        WHERE p.CodigoPlantilla = :codigo AND p.Estado = 1 AND t.Estado = 'A'
+          AND t.EsManual = 0 AND p.VigenciaDesde > :fecha
+        """,
+        {"codigo": codigo, "fecha": fecha},
+    )
+    return fila["desde"] if fila else None
+
+
 def obtener_lineas_plantilla(
-    conn: Connection, id_plantilla: int, *, para_detalle: bool = False
+    conn: Connection,
+    id_plantilla: int,
+    *,
+    para_detalle: bool = False,
+    para_imputacion: bool = False,
 ) -> list[dict[str, Any]]:
     filas = conn.execute(
         text(
             """
             SELECT d.IdCuentaContable, d.TipoMovimiento, d.ComponenteImporte, d.OrigenCuenta, d.CodigoRol,
-                   c.Estado, c.EsImputable, c.CodigoCuenta, c.NombreCuenta, d.Orden
+                   c.Estado, c.EsImputable, c.CodigoCuenta, c.NombreCuenta, d.Orden,
+                   CASE WHEN EXISTS (SELECT 1 FROM Contabilidad.CuentasContables h
+                                     WHERE h.IdCuentaSuperior = c.IdCuentaContable)
+                        THEN 1 ELSE 0 END AS TieneHijas
             FROM Contabilidad.PlantillaAsientoDetalle AS d WITH (HOLDLOCK)
             LEFT JOIN Contabilidad.CuentasContables AS c
                 ON c.IdCuentaContable = d.IdCuentaContable
@@ -500,7 +526,7 @@ def obtener_lineas_plantilla(
         ),
         {"id": id_plantilla},
     ).mappings()
-    if not para_detalle:
+    if not para_detalle and not para_imputacion:
         # La huella de E0-08 conserva los campos originales.
         filas = filas.columns(
             "IdCuentaContable",

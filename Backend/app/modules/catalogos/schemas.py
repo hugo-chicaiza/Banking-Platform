@@ -40,19 +40,31 @@ class Canal(CamelModel):
 
 
 class ActividadEconomica(CamelModel):
+    """División CIIU (nivel 2) con su sección; las actividades anteriores no tienen código."""
+
     id_actividad_economica: int
     descripcion: str
     area_actividad: str
+    codigo_ciiu: str | None = None
+    codigo_seccion: str | None = None
+    seccion: str | None = None
+    version_ciiu: str | None = None
+
+
+CategoriaAntecedente = Literal["Critico", "Alto", "EnRevision"]
 
 
 class TipoAntecedente(CamelModel):
+    """Delito del COIP (o antecedente anterior, sin grupo) que se revisa al vincular."""
+
     id_tipo_antecedente: int
     nombre: str
-    categoria: Literal["EnRevision", "Critico"]
+    categoria: CategoriaAntecedente
+    grupo_coip: str | None = None
     puede_impedir_vinculacion: bool
 
 
-TipoProducto = Literal["Cuenta", "Tarjeta", "Credito"]
+TipoProducto = Literal["Cuenta", "Tarjeta", "Credito", "Inversion"]
 
 
 class SubProducto(CamelModel):
@@ -88,6 +100,7 @@ class SistemaAmortizacion(CamelModel):
 TipoTasa = Literal[
     "CREDITO",
     "AHORRO",
+    "INVERSION",
     "TARJETA_COMPRA",
     "TARJETA_AVANCE",
     "TARJETA_DIFERIDO",
@@ -164,6 +177,9 @@ class Comision(CamelModel):
     valor: Money
     nombre_canal: str
     descripcion: str
+    # En crédito solo se vinculan recargos; null = catálogo anterior, sirve a todos
+    naturaleza: Literal["COMISION", "RECARGO"] = "COMISION"
+    id_grupo_producto: int | None = None
 
 
 class Seguro(CamelModel):
@@ -173,6 +189,7 @@ class Seguro(CamelModel):
     aseguradora: str | None = None
     tipo_calculo: Literal["Fijo", "Porcentaje"]
     valor: Money
+    id_grupo_producto: int | None = None
 
 
 class Red(CamelModel):

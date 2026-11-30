@@ -31,26 +31,12 @@
             "title": "Idciudad",
             "type": "integer"
           },
-          "keyAgencia": {
-            "anyOf": [
-              {
-                "maxLength": 64,
-                "minLength": 5,
-                "pattern": "^org_[0-9A-Za-z]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Keyagencia"
-          },
           "telefono": {
             "anyOf": [
               {
                 "maxLength": 15,
                 "minLength": 6,
-                "pattern": "^[0-9+() -]+$",
+                "pattern": "^[+]?[0-9() -]+$",
                 "type": "string"
               },
               {
@@ -192,20 +178,6 @@
             ],
             "title": "Idciudad"
           },
-          "keyAgencia": {
-            "anyOf": [
-              {
-                "maxLength": 64,
-                "minLength": 5,
-                "pattern": "^org_[0-9A-Za-z]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Keyagencia"
-          },
           "motivo": {
             "anyOf": [
               {
@@ -225,7 +197,7 @@
               {
                 "maxLength": 15,
                 "minLength": 6,
-                "pattern": "^[0-9+() -]+$",
+                "pattern": "^[+]?[0-9() -]+$",
                 "type": "string"
               },
               {
@@ -337,10 +309,6 @@
             ],
             "title": "Tipoagencia",
             "type": "string"
-          },
-          "vinculadaWorkos": {
-            "title": "Vinculadaworkos",
-            "type": "boolean"
           }
         },
         "required": [
@@ -349,8 +317,7 @@
           "tipoAgencia",
           "estado",
           "idCiudad",
-          "fechaCreacion",
-          "vinculadaWorkos"
+          "fechaCreacion"
         ],
         "title": "Agencia",
         "type": "object"

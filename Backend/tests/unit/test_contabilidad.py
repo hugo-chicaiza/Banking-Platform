@@ -112,7 +112,8 @@ def test_con01_fecha_invalida_400(client, monkeypatch, fecha):
     r = client.get(f"/api/v1/contabilidad/fechas-contables/{fecha}")
 
     assert r.status_code == 400
-    assert r.json()["detail"]["code"] == "FECHA_INVALIDA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "FECHA_INVALIDA"
 
 
 def test_con01_fecha_no_cargada_404(client, monkeypatch):
@@ -121,7 +122,8 @@ def test_con01_fecha_no_cargada_404(client, monkeypatch):
     r = client.get("/api/v1/contabilidad/fechas-contables/2099-01-01")
 
     assert r.status_code == 404
-    assert r.json()["detail"]["code"] == "FECHA_NO_ENCONTRADA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "FECHA_NO_ENCONTRADA"
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +175,8 @@ def test_con02_calendario_sin_fechas_500(client, monkeypatch, caplog):
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
 
     assert r.status_code == 500
-    assert r.json()["detail"]["code"] == "CALENDARIO_SIN_FECHA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "CALENDARIO_SIN_FECHA"
     assert "ALERTA" in caplog.text
 
 
@@ -184,7 +187,8 @@ def test_con02_id_inexistente_500(client, monkeypatch):
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
 
     assert r.status_code == 500
-    assert r.json()["detail"]["code"] == "CALENDARIO_SIN_FECHA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "CALENDARIO_SIN_FECHA"
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +243,7 @@ def test_con03_contrato_en_el_openapi():
     operacion = spec["paths"][_CUENTAS]["get"]
 
     assert operacion["operationId"] == "CON03"
-    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN"]
+    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     parametros = {p["name"]: p for p in operacion["parameters"]}
     assert set(parametros) == {"q", "imputable"}
     assert not parametros["q"]["required"]
@@ -247,7 +251,10 @@ def test_con03_contrato_en_el_openapi():
     esquema = operacion["responses"]["200"]["content"]["application/json"]["schema"]
     assert esquema["type"] == "array"
     assert esquema["items"]["$ref"].endswith("/CuentaContable")
-    propiedades = spec["components"]["schemas"]["CuentaContable"]["properties"]
+    cuenta = spec["components"]["schemas"]["CuentaContable"]
+    propiedades = cuenta["properties"]
+    assert "soloAutomatica" in cuenta["required"]
+    assert propiedades["soloAutomatica"]["type"] == "boolean"
     assert set(propiedades) == {
         "idCuentaContable",
         "codigoCuenta",
@@ -273,7 +280,7 @@ def test_con03_cuenta_se_serializa_como_el_contrato():
         tipo_cuenta="Ahorros",
         id_cuenta_superior=None,
         es_imputable=True,
-        solo_automatica=False,
+        solo_automatica=True,
         saldo=Decimal("150.00"),
         estado="Activo",
     )
@@ -286,7 +293,7 @@ def test_con03_cuenta_se_serializa_como_el_contrato():
         "tipoCuenta": "Ahorros",
         "idCuentaSuperior": None,
         "esImputable": True,
-        "soloAutomatica": False,
+        "soloAutomatica": True,
         "saldo": 150.0,
         "estado": "Activo",
     }
@@ -301,7 +308,7 @@ def _cuenta(**cambios):
         "tipo_cuenta": "ACTIVO",
         "id_cuenta_superior": None,
         "es_imputable": False,
-        "solo_automatica": True,
+        "solo_automatica": False,
         "saldo": Decimal("150.00"),
         "estado": True,
     }
@@ -329,11 +336,25 @@ def test_con03_roles_permitidos_reciben_el_plan_de_cuentas(client, monkeypatch, 
             "tipoCuenta": "ACTIVO",
             "idCuentaSuperior": None,
             "esImputable": False,
-            "soloAutomatica": True,
+            "soloAutomatica": False,
             "saldo": 150.0,
             "estado": "Activo",
         }
     ]
+
+
+@pytest.mark.parametrize("valor", [True, False])
+def test_con03_devuelve_solo_automatica_almacenado(client, monkeypatch, valor):
+    monkeypatch.setattr(
+        repository,
+        "listar_cuentas_contables",
+        lambda conn, q, i: [_cuenta(solo_automatica=valor)],
+    )
+
+    respuesta = client.get(_CUENTAS)
+
+    assert respuesta.status_code == 200
+    assert respuesta.json()[0]["soloAutomatica"] is valor
 
 
 def test_con03_estado_inactivo_y_filtros_llegan_al_repositorio(client, monkeypatch):
@@ -860,3 +881,11 @@ def test_con05_repositorio_toma_codigo_de_cuenta_y_ordena_por_movimiento():
     assert "c.CodigoCuenta" in consulta
     assert "ORDER BY m.IdMovimientoContable" in consulta
     assert conn.execute.call_args.args[1] == {"id": 7}
+
+
+def test_concepto_publico_oculta_numero_de_cuenta():
+    from app.modules.contabilidad.service import _concepto_publico
+
+    asiento = {"concepto": "Pago cuota 3 a la cuenta 999000123456", "id_agencia": "001"}
+    assert _concepto_publico(asiento)["concepto"] == "Pago cuota 3 a la cuenta [oculto]"
+    assert asiento["concepto"].endswith("999000123456")

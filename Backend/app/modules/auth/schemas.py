@@ -75,6 +75,24 @@ def _cedula_valida(cedula: str) -> str:
 Cedula = Annotated[str, AfterValidator(_cedula_valida)]
 
 
+class BusquedaUsuarios(CamelModel):
+    """Filtros de usuarios que se reciben exclusivamente en el cuerpo."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    q: Annotated[str, StringConstraints(max_length=100)] | None = None
+    nombre: Annotated[str, StringConstraints(max_length=100)] | None = None
+    id_usuario: Annotated[int, Field(strict=True, ge=1, le=2147483647)] | None = None
+    estado: EstadoUsuario | None = None
+    id_agencia: CodigoAgencia | None = None
+    rol: Rol | None = None
+    vinculado: Annotated[bool, Field(strict=True)] | None = None
+    page: Annotated[int, Field(strict=True, ge=1, le=1_000_000)] = 1
+    page_size: Annotated[int, Field(strict=True, ge=1, le=100)] = 20
+    sort: Annotated[str, StringConstraints(max_length=40)] | None = None
+    formato: Literal["csv"] | None = None
+
+
 class BloqueoVigente(CamelModel):
     motivo: str
     fecha_bloqueo: datetime

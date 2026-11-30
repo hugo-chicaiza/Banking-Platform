@@ -14,8 +14,9 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.catalogos.tipos_direccion import (
     validar_activo as validar_tipo_direccion,
 )
-from app.modules.clientes import repository
+from app.modules.clientes import contacto_tutor, correo_principal, repository, tutores
 from app.modules.clientes.habilitacion import activar_si_cumple
+from app.modules.clientes.relaciones import edad_en, edad_mayoria
 from app.modules.clientes.schemas import (
     CAMPOS_CON_RESPALDO,
     CAMPOS_SENSIBLES,
@@ -32,11 +33,15 @@ from app.modules.clientes.schemas import (
     ContenidoRiesgo,
     CreditoPerfil,
     CuentaPerfil,
+    DatosAltaCliente,
     Direccion,
     DireccionNueva,
     DireccionUpdate,
+    EstadoEvaluacionRiesgo,
+    NivelRiesgoLAFT,
     PageCliente,
     PageClienteHistorial,
+    ResultadoEvaluacion,
     Riesgo,
     RiesgoCreate,
     RiesgoRegistrado,
@@ -262,6 +267,8 @@ def validar_cambios_sensibles(
     validar_estado_editable(actual["estado"])
     finales = actual | cambios
     _validar_tipo_persona(finales)
+    if "email" in cambios:
+        correo_principal.validar_dominio(conn, cambios["email"], hoy)
     if "fecha_nacimiento" in cambios and cambios["fecha_nacimiento"] >= hoy:
         raise problema(
             422,
@@ -530,7 +537,7 @@ SolicitarReincorporacion = Callable[[int, dict[str, Any]], SolicitudAceptada]
 
 
 def _validar_datos_alta(
-    payload: ClienteCreate, *, validar_documento: bool = True
+    payload: DatosAltaCliente, *, validar_documento: bool = True
 ) -> str:
     """Validaciones comunes del alta y la reincorporación; devuelve el documento."""
     # 1. Consentimiento de datos debe ser True
@@ -563,7 +570,7 @@ def _validar_datos_alta(
     return doc
 
 
-def _validar_persona_y_catalogos(conn: Connection, payload: ClienteCreate) -> None:
+def _validar_persona_y_catalogos(conn: Connection, payload: DatosAltaCliente) -> None:
     """Tipo de persona y catálogos, iguales para el alta y la reincorporación."""
     # 5. Validación de tipo de persona
     if payload.tipo_cliente == "Natural":
@@ -1006,7 +1013,7 @@ def validar_identificacion(
 
 def registrar_cliente(
     conn: Connection,
-    payload: ClienteCreate,
+    payload: ClienteCreate | tutores.ClienteAlta,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
@@ -1023,8 +1030,10 @@ def registrar_cliente(
     """
     from app.modules.clientes import documentos_identidad
 
+    tutor = payload.tutor if isinstance(payload, tutores.ClienteAlta) else None
+    fecha = hoy()
     _validar_datos_alta(payload, validar_documento=False)
-    consulta = documentos_identidad.preparar_alta(conn, payload, hoy())
+    consulta = documentos_identidad.preparar_alta(conn, payload, fecha)
     payload = payload.model_copy(
         update={
             "identificacion": consulta.numero,
@@ -1036,7 +1045,30 @@ def registrar_cliente(
 
     _validar_persona_y_catalogos(conn, payload)
 
-    # 7. Inserción en Base de Datos
+    es_menor = payload.tipo_cliente == "Natural" and edad_en(
+        payload.fecha_nacimiento, fecha
+    ) < edad_mayoria(conn, fecha)
+    if es_menor and tutor is None:
+        raise _problema(422, "MENOR_SIN_TUTOR", "Selecciona al tutor del menor.")
+    if tutor is not None and not es_menor:
+        raise _problema(
+            422, "TUTOR_NO_APLICA", "El tutor solo se registra para un menor."
+        )
+
+    revision_correo = tutor.revision_correo_tutor if tutor is not None else None
+    if payload.email is None and revision_correo is None:
+        raise _problema(
+            400,
+            "CORREO_REQUERIDO",
+            "Ingresa el correo (email) o confirma el del tutor.",
+        )
+    if payload.email is not None:
+        if revision_correo is not None:
+            raise _problema(
+                422, "CORREO_AMBIGUO", "Selecciona solo un origen de correo."
+            )
+        correo_principal.validar_dominio(conn, payload.email, fecha)
+    relacion = None
     try:
         cliente_dict: dict[str, Any] = repository.crear_cliente(
             conn,
@@ -1053,12 +1085,31 @@ def registrar_cliente(
             payload.fecha_vencimiento,
             principal=True,
         )
+        if tutor is not None:
+            relacion = tutores.registrar_tutor_inicial(
+                conn, cliente_dict["id_cliente"], tutor, creado_por, fecha
+            )
+            if revision_correo is not None:
+                contacto_tutor.confirmar(
+                    conn,
+                    cliente_dict["id_cliente"],
+                    relacion,
+                    tutor.id_cliente_relacionado,
+                    revision_correo,
+                    creado_por,
+                    fecha,
+                )
+        cliente = Cliente(**cliente_dict)
         conn.commit()
     except Exception:
         conn.rollback()
         raise
 
-    return Cliente(**cliente_dict)
+    if relacion is not None:
+        tutores.auditar_tutor(
+            "CLI_RELACION_INICIADA", relacion, creado_por, direccion_ip
+        )
+    return cliente
 
 
 # ---------------------------------------------------------------------------
@@ -1309,7 +1360,7 @@ def eliminar_direccion(
 
 def validar_datos_riesgo(
     conn: Connection,
-    datos: RiesgoCreate | ContenidoRiesgo,
+    datos: ContenidoRiesgo,
     fecha_operativa: date,
 ) -> int:
     """Valida antecedentes, catálogos y vigencia de la evaluación de riesgo."""
@@ -1356,6 +1407,112 @@ def validar_datos_riesgo(
     return meses_vigencia
 
 
+def calcular_evaluacion_riesgo(
+    tipos: Iterable[dict[str, Any]], es_pep: bool
+) -> tuple[NivelRiesgoLAFT, ResultadoEvaluacion, int | None]:
+    """E5-06 · Nivel LAFT, resultado y antecedente más grave, según el catálogo.
+
+    - Algún delito Crítico (o que impide la vinculación): Rechazado (Alto). Se registra
+      de inmediato y el cliente no se vincula.
+    - Algún delito Alto: Aprobado (Alto), pero solo si el supervisor lo aprueba: la
+      evaluación va a la cola CLI-RIESGO (ver requiere_revision_supervisor).
+    - Solo antecedentes en revisión (tipos anteriores): Observado (Medio).
+    - Ninguno: Aprobado (Bajo).
+    Una persona expuesta políticamente (PEP) siempre es de riesgo Alto.
+    """
+    graves: list[int] = []
+    altos: list[int] = []
+    revision: list[int] = []
+    for tipo in tipos:
+        if bool(tipo["impide_vinculacion"]) or tipo["categoria"] == "Critico":
+            destino = graves
+        elif tipo["categoria"] == "Alto":
+            destino = altos
+        else:
+            destino = revision
+        destino.append(int(tipo["id_tipo_antecedente"]))
+    nivel: NivelRiesgoLAFT
+    resultado: ResultadoEvaluacion
+    if graves:
+        nivel, resultado, principal = "Alto", "Rechazado", min(graves)
+    elif altos:
+        nivel, resultado, principal = "Alto", "Aprobado", min(altos)
+    elif revision:
+        nivel, resultado, principal = "Medio", "Observado", min(revision)
+    else:
+        nivel, resultado, principal = "Bajo", "Aprobado", None
+    if es_pep:
+        nivel = "Alto"
+    return nivel, resultado, principal
+
+
+def requiere_revision_supervisor(contenido: ContenidoRiesgo) -> bool:
+    """La evaluación necesita la aprobación de otra persona (cola CLI-RIESGO) si el cliente
+    es PEP o tiene un delito Alto. Un rechazo (delito Crítico) no se revisa: se registra
+    de inmediato y bloquea la vinculación."""
+    if contenido.resultado_evaluacion == "Rechazado":
+        return False
+    return contenido.es_pep or contenido.nivel_riesgo_laft == "Alto"
+
+
+def _antecedentes_marcados(conn: Connection, ids: list[int]) -> list[dict[str, Any]]:
+    tipos = repository.tipos_antecedente_activos(conn, ids)
+    if len(tipos) != len(set(ids)):
+        raise _problema(
+            422,
+            "CATALOGO_INVALIDO",
+            "Uno de los antecedentes marcados no existe o está inactivo.",
+        )
+    return tipos
+
+
+def _turno_evaluacion(conn: Connection, id_cliente: int) -> int | None:
+    """La primera evaluación es libre; las siguientes consumen una reevaluación
+    autorizada. Devuelve la apertura que se consumirá (None en la primera)."""
+    estado = repository.estado_evaluacion_riesgo(conn, id_cliente)
+    if estado["evaluado"] and estado["id_apertura"] is None:
+        raise _problema(
+            409,
+            "REEVALUACION_REQUERIDA",
+            "El cliente ya fue evaluado. Solicita una reevaluación con motivo; "
+            "un supervisor o administrador debe autorizarla.",
+        )
+    return estado["id_apertura"]
+
+
+def estado_evaluacion_riesgo(
+    conn: Connection, id_cliente: int
+) -> EstadoEvaluacionRiesgo:
+    _validar_cliente_existe(conn, id_cliente)
+    estado = repository.estado_evaluacion_riesgo(conn, id_cliente)
+    if not estado["evaluado"]:
+        return EstadoEvaluacionRiesgo(puede_evaluar=True, motivo="PRIMERA_EVALUACION")
+    if estado["id_apertura"] is not None:
+        return EstadoEvaluacionRiesgo(
+            puede_evaluar=True,
+            motivo="REEVALUACION_AUTORIZADA",
+            id_apertura=estado["id_apertura"],
+        )
+    return EstadoEvaluacionRiesgo(puede_evaluar=False, motivo="REQUIERE_REEVALUACION")
+
+
+def validar_reevaluable(conn: Connection, id_cliente: int) -> None:
+    """Solo se reabre lo ya evaluado y nunca dos aperturas sin usar a la vez."""
+    estado = repository.estado_evaluacion_riesgo(conn, id_cliente)
+    if not estado["evaluado"]:
+        raise _problema(
+            409,
+            "SIN_EVALUACION_PREVIA",
+            "El cliente aún no tiene evaluación de riesgo: regístrala directamente.",
+        )
+    if estado["id_apertura"] is not None:
+        raise _problema(
+            409,
+            "REEVALUACION_ABIERTA",
+            "Ya hay una reevaluación autorizada pendiente de usar.",
+        )
+
+
 SolicitarRiesgo = Callable[[dict[str, Any]], SolicitudAceptada]
 
 
@@ -1367,70 +1524,100 @@ def registrar_evaluacion_riesgo(
     direccion_ip: str,
     solicitar: SolicitarRiesgo | None = None,
 ) -> RiesgoRegistrado | SolicitudAceptada:
-    """Valida y registra una evaluación o la envía a aprobación de CLI-RIESGO."""
+    """E5-06 · Calcula y registra la evaluación con lo que declaró el personal.
+
+    El nivel y el resultado no se eligen: salen del catálogo de antecedentes. Cada
+    evaluación consume el turno del cliente (la primera o una reevaluación
+    autorizada), así que no se pueden probar combinaciones. Un cliente PEP o con un
+    delito Alto pasa a la aprobación del supervisor (202); un delito Crítico se registra
+    como rechazado."""
+    registrada: RiesgoRegistrado | None = None
+    habilitado = False
     try:
         cliente = _validar_cliente_existe(conn, id_cliente, bloquear=True)
         _validar_cliente_no_eliminado(cliente, id_cliente)
         fecha_evaluacion = datetime.now(UTC)
         fecha_operativa = fecha_evaluacion.astimezone(ZONA_ECUADOR).date()
-        meses_vigencia = validar_datos_riesgo(conn, payload, fecha_operativa)
-
-        requiere_aprobacion = (
-            payload.es_pep
-            or payload.nivel_riesgo_laft == "Alto"
-            or payload.resultado_evaluacion == "Rechazado"
+        id_apertura = _turno_evaluacion(conn, id_cliente)
+        tipos = _antecedentes_marcados(conn, payload.antecedentes)
+        nivel, resultado, principal = calcular_evaluacion_riesgo(tipos, payload.es_pep)
+        contenido = ContenidoRiesgo.model_validate(
+            {
+                "nivel_riesgo_laft": nivel,
+                "es_pep": payload.es_pep,
+                "resultado_evaluacion": resultado,
+                "tiene_antecedentes": bool(payload.antecedentes),
+                "id_tipo_antecedente": principal,
+                "antecedentes": sorted(payload.antecedentes),
+                "observaciones": payload.observaciones,
+                "evaluador": evaluador,
+                "direccion_ip": direccion_ip,
+            }
         )
-        if requiere_aprobacion:
-            conn.rollback()
-            if solicitar is None:
-                raise RuntimeError("Falta el servicio de aprobación de E0-08.")
-            contenido = ContenidoRiesgo.model_validate(
-                {
-                    **payload.model_dump(),
-                    "evaluador": evaluador,
-                    "direccion_ip": direccion_ip,
-                }
+        meses_vigencia = validar_datos_riesgo(conn, contenido, fecha_operativa)
+        revision = requiere_revision_supervisor(contenido)
+        if revision and solicitar is None:
+            raise RuntimeError("Falta el servicio de aprobación de E0-08.")
+        id_intento = repository.registrar_intento_riesgo(
+            conn, id_cliente, id_apertura, evaluador
+        )
+        if revision:
+            # El turno queda consumido antes de pedir la aprobación: rechazarla no
+            # permite volver a intentarlo declarando otra cosa.
+            conn.commit()
+        else:
+            row = repository.insertar_evaluacion_riesgo(
+                conn,
+                id_cliente,
+                contenido.model_dump(exclude={"evaluador", "direccion_ip"}),
+                evaluador=evaluador,
+                direccion_ip=direccion_ip,
+                fecha_evaluacion=fecha_evaluacion,
+                fecha_operativa=fecha_operativa,
+                meses_vigencia=meses_vigencia,
+                antecedentes=contenido.antecedentes,
             )
-            return solicitar(contenido.model_dump(mode="json", by_alias=True))
-
-        row = repository.insertar_evaluacion_riesgo(
-            conn,
-            id_cliente,
-            payload.model_dump(),
-            evaluador=evaluador,
-            direccion_ip=direccion_ip,
-            fecha_evaluacion=fecha_evaluacion,
-            fecha_operativa=fecha_operativa,
-            meses_vigencia=meses_vigencia,
-        )
-        habilitado = activar_si_cumple(
-            conn,
-            id_cliente,
-            fecha_operativa,
-            actor=evaluador,
-            ip=direccion_ip,
-        )
-        if habilitado:
-            filas = repository.listar_evaluaciones_riesgo(
-                conn, id_cliente, id_evaluacion=row["id_evaluacion"]
+            repository.vincular_intento_riesgo(
+                conn, id_intento, id_evaluacion=row["id_evaluacion"]
             )
-            if filas:
-                row = filas[0]
-        resultado = RiesgoRegistrado(**row)
-        conn.commit()
+            habilitado = activar_si_cumple(
+                conn,
+                id_cliente,
+                fecha_operativa,
+                actor=evaluador,
+                ip=direccion_ip,
+            )
+            if habilitado:
+                filas = repository.listar_evaluaciones_riesgo(
+                    conn, id_cliente, id_evaluacion=row["id_evaluacion"]
+                )
+                if filas:
+                    row = filas[0]
+            registrada = RiesgoRegistrado(**row)
+            conn.commit()
     except Exception:
         conn.rollback()
         raise
+
+    if revision:
+        if solicitar is None:  # comprobado antes de reservar el turno
+            raise RuntimeError("Falta el servicio de aprobación de E0-08.")
+        return _solicitar_pep(conn, solicitar, contenido, id_intento)
+    if registrada is None:
+        raise RuntimeError("No se pudo leer la evaluación registrada.")
 
     audit.registrar(
         audit.EventoAuditoria(
             accion="CLI_RIESGO_EVALUADO",
             tabla="Clientes.RiesgoCliente",
-            id_registro=str(resultado.id_evaluacion),
+            id_registro=str(registrada.id_evaluacion),
             resultado="Exitoso",
             usuario=evaluador,
             ip=direccion_ip,
-            descripcion=f"Nivel={payload.nivel_riesgo_laft}; PEP={'si' if payload.es_pep else 'no'}; Resultado={payload.resultado_evaluacion}",
+            descripcion=(
+                f"Nivel={nivel}; PEP=no; Resultado={resultado}; "
+                f"Antecedentes={len(contenido.antecedentes)}"
+            ),
         )
     )
     if habilitado:
@@ -1445,7 +1632,61 @@ def registrar_evaluacion_riesgo(
                 descripcion="Cliente habilitado automáticamente tras evaluación de riesgo",
             )
         )
-    return resultado
+    return registrada
+
+
+def _solicitar_pep(
+    conn: Connection,
+    solicitar: SolicitarRiesgo,
+    contenido: ContenidoRiesgo,
+    id_intento: int,
+) -> SolicitudAceptada:
+    try:
+        aceptada = solicitar(contenido.model_dump(mode="json", by_alias=True))
+    except Exception:
+        # La cola no la aceptó (p. ej. otra pendiente): el turno no se usó.
+        try:
+            repository.liberar_intento_riesgo(conn, id_intento)
+            conn.commit()
+        except Exception:  # noqa: BLE001 - se conserva el turno; sale el error original
+            conn.rollback()
+        raise
+    try:
+        repository.vincular_intento_riesgo(
+            conn, id_intento, id_solicitud=aceptada.id_solicitud
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return aceptada
+
+
+SolicitarReevaluacion = Callable[[dict[str, Any]], SolicitudAceptada]
+
+
+def solicitar_reevaluacion_riesgo(
+    conn: Connection,
+    id_cliente: int,
+    motivo: str,
+    solicitado_por: int,
+    direccion_ip: str,
+    solicitar: SolicitarReevaluacion,
+) -> SolicitudAceptada:
+    """E5-06 · Pide reabrir la evaluación; la autoriza un SUPERVISOR o ADMIN."""
+    try:
+        cliente = _validar_cliente_existe(conn, id_cliente)
+        _validar_cliente_no_eliminado(cliente, id_cliente)
+        validar_reevaluable(conn, id_cliente)
+    finally:
+        conn.rollback()
+    return solicitar(
+        {
+            "motivo": motivo,
+            "solicitadoPor": solicitado_por,
+            "direccionIp": direccion_ip,
+        }
+    )
 
 
 def listar_evaluaciones_riesgo(conn: Connection, id_cliente: int) -> list[Riesgo]:

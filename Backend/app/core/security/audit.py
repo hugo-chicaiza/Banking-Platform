@@ -16,7 +16,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.concurrency import run_in_threadpool
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.core.api.middleware import ip_cliente
+from app.core.api.middleware import ip_cliente, obtener_trace_id, ruta_para_registro
 from app.core.config.logs import enmascarar, trace_id_actual
 from app.core.database.db import get_engine
 
@@ -177,8 +177,9 @@ def evento_acceso_denegado(scope: Scope, status: int) -> EventoAuditoria:
     # Sin consultar la base: solo el id si la petición ya lo había leído
     id_interno = usuario.interno(solo_si_leido=True) if usuario else None
     roles = usuario.roles_texto() if usuario else None
+    correlacion = obtener_trace_id(scope)
     descripcion = (
-        f"{status} {scope['method']} {scope['path']} trace={trace_id_actual.get()}"
+        f"{status} {scope['method']} {ruta_para_registro(scope)} trace={correlacion}"
     )
     if id_workos and id_interno is None:
         descripcion += f" usuario={id_workos}"
@@ -193,7 +194,7 @@ def evento_acceso_denegado(scope: Scope, status: int) -> EventoAuditoria:
         roles=roles,
         agencia=getattr(usuario, "id_agencia", None),
         sesion=getattr(usuario, "id_sesion", None),
-        correlacion=trace_id_actual.get(),
+        correlacion=correlacion,
     )
 
 

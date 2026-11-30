@@ -10,9 +10,9 @@ import logging
 import re
 from datetime import date
 from typing import Any
-from uuid import uuid4
 
 from fastapi import HTTPException
+from pydantic import ValidationError
 from sqlalchemy import Connection
 from sqlalchemy.exc import DBAPIError
 
@@ -20,6 +20,7 @@ from app.core.api.errors import problema, traducir_error_bd
 from app.core.security import audit
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar, exigir_id_interno
+from app.core.trazabilidad import trace_id
 from app.modules.catalogos import repository as catalogos_repo
 from app.modules.catalogos import service as catalogos_service
 from app.modules.catalogos.subproductos import PREFIJO_TIPO_TARJETA, tipo_tarjeta_de
@@ -33,11 +34,13 @@ from app.modules.productos.schemas import (
     CuposSubProducto,
     ElegibilidadFicha,
     FichaSubProducto,
+    GrupoProducto,
     Producto,
     ProductoCreate,
     ProductoUpdate,
     RestriccionesSubProducto,
     RestriccionesVista,
+    SegmentoCreditoInfo,
     SeguroFicha,
     SubProducto,
     SubProductoCreate,
@@ -76,7 +79,7 @@ def _historial(
         separators=(",", ":"),
     )
     partes = [datos[i : i + 240] for i in range(0, len(datos), 240)]
-    correlacion = uuid4().hex
+    correlacion = trace_id()
     for indice, parte in enumerate(partes, 1):
         audit.registrar(
             audit.EventoAuditoria(
@@ -98,6 +101,19 @@ def _no_leido() -> HTTPException:
     return problema(500, "ERROR_INTERNO", "Error interno del servidor.")
 
 
+def _validar_bin(
+    conn: Connection, producto: dict[str, Any] | None, id_bin: int | None
+) -> None:
+    if id_bin is None:
+        return
+    if producto is None or producto["tipo_producto"] != "Tarjeta":
+        raise problema(422, "CAMPO_NO_APLICA", "El BIN solo aplica a tarjetas.")
+    if not repo.bin_de_la_red(conn, id_bin, producto["id_red"]):
+        raise problema(
+            422, "BIN_NO_APLICA", "El BIN no existe, está inactivo o es de otra red."
+        )
+
+
 def _validar_edades(minima: int | None, maxima: int | None) -> None:
     """E3-02 AC 5 (ASVS 2.2.1): la edad máxima no puede ser menor que la mínima."""
     if minima is not None and maxima is not None and maxima < minima:
@@ -116,22 +132,44 @@ def _traducir(exc: DBAPIError) -> HTTPException:
     return traducir_error_bd(exc)
 
 
-def _subproducto(fila: dict[str, Any], tipo_producto: str) -> SubProducto:
+def _subproducto(
+    fila: dict[str, Any], tipo_producto: str, tipo_tarjeta: str | None = None
+) -> SubProducto:
+    """tipo_tarjeta: el del producto (Producto.TipoTarjeta); sin él, el prefijo TDB/TCR."""
     fila = {**fila, "estado": str(fila["estado"]).rstrip()}
     fila["tipo_tarjeta"] = (
-        tipo_tarjeta_de(fila["codigo_sub_producto"])
+        tipo_tarjeta_de(fila["codigo_sub_producto"], tipo_tarjeta)
         if tipo_producto == "Tarjeta"
         else None
     )
     return SubProducto.model_validate(fila)
 
 
+def _de_producto(fila: dict[str, Any], producto: dict[str, Any]) -> SubProducto:
+    return _subproducto(fila, producto["tipo_producto"], producto.get("tipo_tarjeta"))
+
+
 def _producto(fila: dict[str, Any], subproductos: list[dict[str, Any]]) -> Producto:
     datos = {**fila, "estado": str(fila["estado"]).rstrip()}
-    datos["subproductos"] = [
-        _subproducto(s, fila["tipo_producto"]) for s in subproductos
-    ]
+    datos["subproductos"] = [_de_producto(s, fila) for s in subproductos]
     return Producto.model_validate(datos)
+
+
+def _segmento_no_existe() -> HTTPException:
+    return problema(
+        422, "SEGMENTO_NO_EXISTE", "El segmento de crédito no existe o está inactivo."
+    )
+
+
+def listar_segmentos(conn: Connection) -> list[SegmentoCreditoInfo]:
+    return [SegmentoCreditoInfo.model_validate(s) for s in repo.listar_segmentos(conn)]
+
+
+def listar_grupos(conn: Connection) -> list[GrupoProducto]:
+    return [
+        GrupoProducto.model_validate({**g, "estado": str(g["estado"]).rstrip()})
+        for g in repo.listar_grupos(conn)
+    ]
 
 
 def listar_productos(conn: Connection) -> list[Producto]:
@@ -151,15 +189,30 @@ def obtener_producto(conn: Connection, id_producto: int) -> Producto:
     return _producto(fila, repo.listar_subproductos(conn, id_producto))
 
 
-def _verificar_referencias(conn: Connection, datos: ProductoCreate) -> None:
-    if datos.id_tipo_credito is not None and not repo.existe_tipo_credito_activo(
-        conn, datos.id_tipo_credito
-    ):
+def _con_grupo(conn: Connection, datos: ProductoCreate) -> ProductoCreate:
+    """El grupo fija la naturaleza del subproducto (Cuenta, Tarjeta, Crédito, Inversión)."""
+    grupo = repo.obtener_grupo(conn, datos.id_grupo_producto)
+    if grupo is None or str(grupo["estado"]).strip() != "A":
+        raise problema(
+            422, "GRUPO_NO_EXISTE", "El producto elegido no existe o está inactivo."
+        )
+    if datos.tipo_producto not in (None, grupo["naturaleza"]):
         raise problema(
             422,
-            "TIPO_CREDITO_NO_EXISTE",
-            "El tipo de crédito no existe o está inactivo.",
+            "TIPO_PRODUCTO_INVALIDO",
+            "El tipo no corresponde al producto elegido.",
         )
+    try:
+        return ProductoCreate.model_validate(
+            {**datos.model_dump(by_alias=True), "tipoProducto": grupo["naturaleza"]}
+        )
+    except ValidationError as exc:
+        raise problema(
+            422, "DATOS_INVALIDOS", str(exc.errors()[0].get("msg", "Datos inválidos."))
+        ) from None
+
+
+def _verificar_referencias(conn: Connection, datos: ProductoCreate) -> None:
     if datos.id_red is not None and not repo.existe_red_activa(conn, datos.id_red):
         raise problema(
             422, "RED_NO_EXISTE", "La red de tarjetas no existe o está inactiva."
@@ -177,8 +230,21 @@ def crear_producto(
         f"PRD_PRODUCTO_CREADO codigo={datos.codigo_producto} tipo={datos.tipo_producto}",
     ) as registro:
         try:
+            datos = _con_grupo(conn, datos)
             _verificar_referencias(conn, datos)
             valores = datos.model_dump()
+            segmento = valores.pop("segmento_credito")
+            valores["id_tipo_credito"] = None
+            if datos.tipo_producto == "Credito":
+                valores["id_tipo_credito"] = repo.insertar_tipo_credito(
+                    conn,
+                    datos.codigo_producto,
+                    datos.nombre_producto,
+                    datos.descripcion,
+                    segmento,
+                )
+                if valores["id_tipo_credito"] is None:
+                    raise _segmento_no_existe()
             tipos = repo.listar_tipos(conn)
             candidatos = [
                 t
@@ -269,6 +335,16 @@ def actualizar_producto(
                     "CAMPO_NO_APLICA",
                     "El monto mínimo de apertura solo aplica a productos Cuenta.",
                 )
+            if "segmento_credito" in cambios and actual["tipo_producto"] != "Credito":
+                raise problema(
+                    422,
+                    "CAMPO_NO_APLICA",
+                    "El segmento solo aplica a productos de crédito.",
+                )
+            if "segmento_credito" in cambios and not repo.segmento_activo(
+                conn, cambios["segmento_credito"]
+            ):
+                raise _segmento_no_existe()
             if cambios.get("estado") == "A" and not repo.listar_subproductos(
                 conn, id_producto
             ):
@@ -278,7 +354,12 @@ def actualizar_producto(
                     "Agregue al menos un subproducto antes de activar el producto.",
                 )
             _exigir_flujo_estado(actual, cambios)
-            repo.actualizar_producto(conn, id_producto, cambios)
+            propios = {c: v for c, v in cambios.items() if c != "segmento_credito"}
+            if propios:
+                repo.actualizar_producto(conn, id_producto, propios)
+            if actual.get("id_tipo_credito") is not None:
+                # Subproducto y tipo de crédito son lo mismo: el tipo copia los cambios
+                repo.sincronizar_tipo_credito(conn, actual["id_tipo_credito"], cambios)
             despues = repo.obtener_producto(conn, id_producto)
             conn.commit()
             _historial(
@@ -317,10 +398,13 @@ def crear_subproducto(
             producto = repo.obtener_producto(conn, id_producto, bloquear=True)
             if producto is None:
                 raise problema(404, "PRODUCTO_NO_ENCONTRADO", "El producto no existe.")
-            # Convención de la emisión (subproductos.py): el prefijo dice si es débito o crédito
+            # Sin TipoTarjeta en el producto (catálogo anterior), el prefijo dice el tipo
             if (
                 producto["tipo_producto"] == "Tarjeta"
-                and tipo_tarjeta_de(datos.codigo_sub_producto) is None
+                and tipo_tarjeta_de(
+                    datos.codigo_sub_producto, producto.get("tipo_tarjeta")
+                )
+                is None
             ):
                 prefijos = " o ".join(PREFIJO_TIPO_TARJETA)
                 raise problema(
@@ -329,7 +413,7 @@ def crear_subproducto(
                     f"El código de un subproducto de tarjeta debe empezar por {prefijos}.",
                 )
             _validar_edades(datos.edad_minima, datos.edad_maxima)
-            _validar_requerido(conn, datos.id_sub_producto_requerido)
+            _validar_bin(conn, producto, datos.id_bin)
             id_sub = repo.insertar_subproducto(
                 conn,
                 id_producto,
@@ -339,8 +423,8 @@ def crear_subproducto(
                 datos.edad_maxima,
                 tipo_cliente_permitido=datos.tipo_cliente_permitido,
                 requiere_tutor=datos.requiere_tutor,
-                id_sub_producto_requerido=datos.id_sub_producto_requerido,
                 maximo_por_cliente=datos.maximo_por_cliente,
+                id_bin=datos.id_bin,
             )
             registro.id_registro = str(id_sub)
             despues = repo.obtener_subproducto(conn, id_sub)
@@ -363,7 +447,7 @@ def crear_subproducto(
     fila = repo.obtener_subproducto(conn, id_sub)
     if fila is None:
         raise _no_leido()
-    return _subproducto(fila, producto["tipo_producto"])
+    return _de_producto(fila, producto)
 
 
 def actualizar_subproducto(
@@ -397,7 +481,12 @@ def actualizar_subproducto(
                     "PRODUCTO_NO_EDITABLE",
                     "Los datos solo se cambian en Borrador.",
                 )
-            _validar_requerido(conn, cambios.get("id_sub_producto_requerido"), id_sub)
+            if cambios.get("id_bin") is not None:
+                _validar_bin(
+                    conn,
+                    repo.obtener_producto(conn, actual["id_producto"]),
+                    cambios["id_bin"],
+                )
             _validar_edades(
                 cambios.get("edad_minima", actual["edad_minima"]),
                 cambios.get("edad_maxima", actual["edad_maxima"]),
@@ -424,7 +513,7 @@ def actualizar_subproducto(
     producto = repo.obtener_producto(conn, actual["id_producto"])
     if fila is None or producto is None:
         raise _no_leido()
-    return _subproducto(fila, producto["tipo_producto"])
+    return _de_producto(fila, producto)
 
 
 def _subproducto_de_tipo(
@@ -509,8 +598,12 @@ def guardar_cupos(
     return [CupoCanalVista.model_validate(f) for f in repo.listar_cupos(conn, id_sub)]
 
 
+# Restricciones de retiro y saldo: cuentas e inversiones (la póliza no admite retiros)
+_CON_RESTRICCIONES = ("Cuenta", "Inversion")
+
+
 def obtener_restricciones(conn: Connection, id_sub: int) -> RestriccionesVista:
-    _subproducto_de_tipo(conn, id_sub, ("Cuenta",), "Las restricciones")
+    _subproducto_de_tipo(conn, id_sub, _CON_RESTRICCIONES, "Las restricciones")
     return RestriccionesVista.model_validate(repo.obtener_restricciones(conn, id_sub))
 
 
@@ -532,7 +625,7 @@ def guardar_restricciones(
         str(id_sub),
     ):
         try:
-            _subproducto_de_tipo(conn, id_sub, ("Cuenta",), "Las restricciones")
+            _subproducto_de_tipo(conn, id_sub, _CON_RESTRICCIONES, "Las restricciones")
             dias = datos.dias_sin_retiros
             saldo = datos.saldo_minimo
             repo.guardar_restriccion(
@@ -619,19 +712,6 @@ def _exigir_flujo_estado(actual: dict[str, Any], cambios: dict[str, Any]) -> Non
     if destino is not None and destino != actual.get("estado_catalogo"):
         raise problema(
             409, "APROBACION_REQUERIDA", "Solicite el cambio de estado para aprobación."
-        )
-
-
-def _validar_requerido(
-    conn: Connection, requerido: int | None, id_sub: int | None = None
-) -> None:
-    if requerido is not None and (
-        requerido == id_sub or repo.obtener_subproducto(conn, requerido) is None
-    ):
-        raise problema(
-            422,
-            "ELEGIBILIDAD_INVALIDA",
-            "El subproducto requerido no existe o es el mismo.",
         )
 
 
@@ -736,13 +816,13 @@ def ficha_subproducto(conn: Connection, id_sub: int) -> FichaSubProducto:
     )
     restricciones = (
         RestriccionesVista.model_validate(repo.obtener_restricciones(conn, id_sub))
-        if tipo == "Cuenta"
+        if tipo in _CON_RESTRICCIONES
         else None
     )
     edades = catalogos_repo.reglas_edad(conn, id_sub)
     return FichaSubProducto(
         producto=producto,
-        subproducto=_subproducto(sub, tipo),
+        subproducto=_subproducto(sub, tipo, producto.tipo_tarjeta),
         fecha=hoy,
         condiciones=(
             CondicionesFicha.model_validate(c)
@@ -752,7 +832,6 @@ def ficha_subproducto(conn: Connection, id_sub: int) -> FichaSubProducto:
         elegibilidad=ElegibilidadFicha(
             tipo_cliente_permitido=sub.get("tipo_cliente_permitido", "Ambos"),
             requiere_tutor=sub.get("requiere_tutor", False),
-            id_sub_producto_requerido=sub.get("id_sub_producto_requerido"),
             maximo_por_cliente=sub.get("maximo_por_cliente"),
             edad_minima=edades.get("efectiva"),
             edad_maxima=edades.get("maxima"),
@@ -862,11 +941,6 @@ def cliente_elegible(
     activas = [c for c in cuentas if c["estado"] == "Activa"]
     cuentas_abiertas = [c for c in cuentas if c["estado"] not in ("Cerrada", "Anulada")]
     tarjetas_vigentes = [t for t in tarjetas if t["estado"] in ("Aprobada", "Generada")]
-    requerido = datos["id_requerido"]
-    if requerido is not None and not any(
-        item["id_subproducto"] == requerido for item in [*activas, *tarjetas_vigentes]
-    ):
-        motivos.append("PRODUCTO_REQUERIDO_NO_CONTRATADO")
     if datos["tipo_producto"] == "Tarjeta" and not activas:
         motivos.append("TARJETA_REQUIERE_CUENTA_ACTIVA")
     maximo: int | None = (

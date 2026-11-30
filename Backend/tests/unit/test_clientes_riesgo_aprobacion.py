@@ -4,6 +4,7 @@ Sin base de datos real (monkeypatching de repositorio y general.valor).
 """
 
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -18,12 +19,14 @@ from app.main import app
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.clientes import (
+    aprobacion_reevaluacion_riesgo,
     aprobacion_riesgo,
     habilitacion,
     repository,
     router,
     service,
 )
+from app.modules.clientes.aprobacion_reevaluacion_riesgo import ReevaluacionRiesgo
 from app.modules.clientes.aprobacion_riesgo import (
     CODIGO_RIESGO,
     EvaluacionRiesgo,
@@ -51,11 +54,8 @@ def _assert_problema(
 
 def _payload(**overrides: Any) -> RiesgoCreate:
     defaults: dict[str, Any] = {
-        "nivel_riesgo_laft": "Bajo",
         "es_pep": False,
-        "resultado_evaluacion": "Aprobado",
-        "tiene_antecedentes": False,
-        "id_tipo_antecedente": None,
+        "antecedentes": [],
         "observaciones": None,
     }
     defaults.update(overrides)
@@ -116,36 +116,45 @@ def mocks_servicio(monkeypatch):
     )
     monkeypatch.setattr(service, "_validar_cliente_no_eliminado", lambda _cl, _i: None)
     monkeypatch.setattr(general, "valor", lambda _c, _k, _f: 36)
+    monkeypatch.setattr(
+        repository,
+        "estado_evaluacion_riesgo",
+        lambda _c, _i: {"evaluado": False, "id_apertura": None},
+    )
+    tipos: list[dict[str, Any]] = []
+    monkeypatch.setattr(repository, "tipos_antecedente_activos", lambda _c, _ids: tipos)
+    monkeypatch.setattr(
+        repository,
+        "tipo_antecedente_activo",
+        lambda _c, _i: {"impide_vinculacion": True},
+    )
     insertar = MagicMock(return_value=_riesgo_row())
     monkeypatch.setattr(repository, "insertar_evaluacion_riesgo", insertar)
+    intento = MagicMock(return_value=5)
+    monkeypatch.setattr(repository, "registrar_intento_riesgo", intento)
+    vincular = MagicMock()
+    monkeypatch.setattr(repository, "vincular_intento_riesgo", vincular)
+    liberar = MagicMock()
+    monkeypatch.setattr(repository, "liberar_intento_riesgo", liberar)
     monkeypatch.setattr(service, "activar_si_cumple", lambda *args, **kwargs: False)
-    return conn, insertar
+    return SimpleNamespace(
+        conn=conn,
+        insertar=insertar,
+        intento=intento,
+        vincular=vincular,
+        liberar=liberar,
+        tipos=tipos,
+    )
 
 
-@pytest.mark.parametrize(
-    "payload_cambios",
-    [
-        {"es_pep": True},
-        {"nivel_riesgo_laft": "Alto"},
-        {"resultado_evaluacion": "Rechazado"},
-        {
-            "es_pep": True,
-            "nivel_riesgo_laft": "Alto",
-            "resultado_evaluacion": "Rechazado",
-        },
-    ],
-)
-def test_pep_alto_o_rechazado_envia_a_cola_y_no_se_inserta(
-    mocks_servicio, payload_cambios
-):
-    conn, insertar = mocks_servicio
+def test_pep_consume_el_turno_y_envia_lo_calculado_a_la_cola(mocks_servicio):
+    m = mocks_servicio
     solicitar = MagicMock(return_value=SolicitudAceptada(id_solicitud=99))
-    payload = _payload(**payload_cambios)
 
     resultado = service.registrar_evaluacion_riesgo(
-        cast(Connection, conn),
+        cast(Connection, m.conn),
         10,
-        payload,
+        _payload(es_pep=True),
         12,
         "192.0.2.10",
         solicitar=solicitar,
@@ -153,40 +162,76 @@ def test_pep_alto_o_rechazado_envia_a_cola_y_no_se_inserta(
 
     assert isinstance(resultado, SolicitudAceptada)
     assert resultado.id_solicitud == 99
-    insertar.assert_not_called()
-    conn.rollback.assert_called_once()
-    conn.commit.assert_not_called()
+    m.insertar.assert_not_called()
+    m.intento.assert_called_once_with(m.conn, 10, None, 12)
+    m.vincular.assert_called_once_with(m.conn, 5, id_solicitud=99)
+    m.liberar.assert_not_called()
+    enviado = solicitar.call_args.args[0]
+    assert enviado["evaluador"] == 12
+    assert enviado["direccionIp"] == "192.0.2.10"
+    assert enviado["esPEP"] is True
+    assert enviado["nivelRiesgoLAFT"] == "Alto"
+    assert enviado["resultadoEvaluacion"] == "Aprobado"
+    assert enviado["antecedentes"] == []
 
-    contenido_enviado = solicitar.call_args.args[0]
-    assert contenido_enviado["evaluador"] == 12
-    assert contenido_enviado["direccionIp"] == "192.0.2.10"
-    assert contenido_enviado["esPEP"] == payload.es_pep
-    assert contenido_enviado["nivelRiesgoLAFT"] == payload.nivel_riesgo_laft
-    assert contenido_enviado["resultadoEvaluacion"] == payload.resultado_evaluacion
+
+def test_pep_que_la_cola_no_acepta_libera_el_turno(mocks_servicio):
+    m = mocks_servicio
+    solicitar = MagicMock(
+        side_effect=problema(409, "EVALUACION_PENDIENTE", "Ya existe")
+    )
+    with pytest.raises(HTTPException):
+        service.registrar_evaluacion_riesgo(
+            cast(Connection, m.conn),
+            10,
+            _payload(es_pep=True),
+            12,
+            "192.0.2.10",
+            solicitar=solicitar,
+        )
+    m.liberar.assert_called_once_with(m.conn, 5)
+    m.vincular.assert_not_called()
+
+
+def test_antecedente_critico_sin_pep_se_aplica_sin_cola(mocks_servicio):
+    m = mocks_servicio
+    m.tipos.append(
+        {"id_tipo_antecedente": 2, "categoria": "Critico", "impide_vinculacion": True}
+    )
+    solicitar = MagicMock()
+    service.registrar_evaluacion_riesgo(
+        cast(Connection, m.conn),
+        10,
+        _payload(antecedentes=[2]),
+        12,
+        "192.0.2.10",
+        solicitar=solicitar,
+    )
+    solicitar.assert_not_called()
+    datos = m.insertar.call_args.args[2]
+    assert (datos["nivel_riesgo_laft"], datos["resultado_evaluacion"]) == (
+        "Alto",
+        "Rechazado",
+    )
+    assert datos["id_tipo_antecedente"] == 2
+    assert m.insertar.call_args.kwargs["antecedentes"] == [2]
+    m.vincular.assert_called_once_with(m.conn, 5, id_evaluacion=25)
 
 
 def test_evaluacion_directa_bajo_aprobado_inserta_y_audita(
     mocks_servicio, eventos_auditados
 ):
-    conn, insertar = mocks_servicio
-    payload = _payload(
-        nivel_riesgo_laft="Bajo", es_pep=False, resultado_evaluacion="Aprobado"
-    )
-
+    m = mocks_servicio
     resultado = service.registrar_evaluacion_riesgo(
-        cast(Connection, conn),
-        10,
-        payload,
-        12,
-        "192.0.2.10",
+        cast(Connection, m.conn), 10, _payload(), 12, "192.0.2.10"
     )
 
     assert isinstance(resultado, RiesgoRegistrado)
     assert resultado.id_evaluacion == 25
     assert resultado.vigente_hasta == date(2029, 11, 25)
     assert resultado.id_solicitud is None
-    insertar.assert_called_once()
-    conn.commit.assert_called_once()
+    m.insertar.assert_called_once()
+    m.conn.commit.assert_called_once()
 
     evento = next(
         (e for e in eventos_auditados if e.accion == "CLI_RIESGO_EVALUADO"), None
@@ -194,22 +239,24 @@ def test_evaluacion_directa_bajo_aprobado_inserta_y_audita(
     assert evento is not None
     assert evento.resultado == "Exitoso"
     assert evento.tabla == "Clientes.RiesgoCliente"
-    assert "Nivel=Bajo; PEP=no; Resultado=Aprobado" in evento.descripcion
+    assert (
+        "Nivel=Bajo; PEP=no; Resultado=Aprobado; Antecedentes=0" in evento.descripcion
+    )
 
 
-def test_requiere_aprobacion_sin_servicio_solicitar_falla(mocks_servicio):
-    conn, insertar = mocks_servicio
-    payload = _payload(nivel_riesgo_laft="Alto")
+def test_pep_sin_servicio_solicitar_falla_sin_consumir_turno(mocks_servicio):
+    m = mocks_servicio
     with pytest.raises(RuntimeError, match="E0-08"):
         service.registrar_evaluacion_riesgo(
-            cast(Connection, conn),
+            cast(Connection, m.conn),
             10,
-            payload,
+            _payload(es_pep=True),
             12,
             "192.0.2.10",
             solicitar=None,
         )
-    insertar.assert_not_called()
+    m.insertar.assert_not_called()
+    m.intento.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -223,13 +270,12 @@ def test_router_devuelve_202_cuando_requiere_aprobacion(monkeypatch):
         "registrar_evaluacion_riesgo",
         MagicMock(return_value=SolicitudAceptada(id_solicitud=42)),
     )
-    usuario = USUARIO
     respuesta = router.registrar_evaluacion_riesgo(
         10,
         _payload(es_pep=True),
         _request(),
         Response(),
-        usuario,
+        USUARIO,
         12,
         MagicMock(),
     )
@@ -568,3 +614,134 @@ def test_pep_aprobada_cuenta_mientras_la_cola_la_aplica(monkeypatch):
     assert "RIESGO_NO_APROBADO_VIGENTE" not in con
     otra = habilitacion.requisitos_cliente(conn, 10, HOY, solicitud_en_aplicacion=99)
     assert "RIESGO_NO_APROBADO_VIGENTE" in otra
+
+
+# ---------------------------------------------------------------------------
+# E5-06: reevaluación autorizada por SUPERVISOR o ADMIN (CLI-REEVALUAR-RIESGO)
+# ---------------------------------------------------------------------------
+
+REEVALUACION = ReevaluacionRiesgo()
+OBJETIVO_REEVALUACION = aprobacion_reevaluacion_riesgo.objetivo(10)
+
+
+def _contenido_reevaluacion(**overrides: Any) -> dict[str, Any]:
+    return {
+        "motivo": "El cliente presentó un certificado actualizado",
+        "solicitadoPor": 12,
+        "direccionIp": "192.0.2.10",
+        **overrides,
+    }
+
+
+@pytest.fixture
+def bd_reevaluacion(monkeypatch):
+    estado: dict[str, Any] = {
+        "cliente": {"id_cliente": 10, "estado": "Activo"},
+        "evaluacion": {"evaluado": True, "id_apertura": None},
+        "registrar": MagicMock(),
+    }
+    monkeypatch.setattr(
+        repository, "bloquear_cliente", lambda _c, _i: estado["cliente"]
+    )
+    monkeypatch.setattr(
+        repository, "estado_evaluacion_riesgo", lambda _c, _i: estado["evaluacion"]
+    )
+    monkeypatch.setattr(
+        repository,
+        "listar_evaluaciones_riesgo",
+        lambda _c, _i, **_k: [_riesgo_row(resultado_evaluacion="Rechazado")],
+    )
+    monkeypatch.setattr(
+        repository, "registrar_reevaluacion_riesgo", estado["registrar"]
+    )
+    return estado
+
+
+def test_reevaluacion_operacion_la_autorizan_supervisor_o_admin():
+    operacion = registro_inicial().obtener(
+        "CLI-REEVALUAR-RIESGO", "ClienteReevaluacionRiesgo"
+    )
+    assert operacion.roles_ejecucion == frozenset({"ADMIN", "ASESOR", "SUPERVISOR"})
+    assert operacion.roles_aprobacion == frozenset({"SUPERVISOR", "ADMIN"})
+    assert operacion.solicitud_directa is False
+    assert operacion.evento_ejecucion == "CLI_RIESGO_REEVALUACION"
+    asesor = SimpleNamespace(roles=("ASESOR",), permisos=("clientes:aprobar",))
+    supervisor = SimpleNamespace(roles=("SUPERVISOR",), permisos=())
+    assert operacion.permite_aprobar(cast(Any, asesor)) is False
+    assert operacion.permite_aprobar(cast(Any, supervisor)) is True
+
+
+def test_reevaluacion_preparar_muestra_lo_vigente(bd_reevaluacion):
+    plan = REEVALUACION.preparar(
+        MagicMock(), OBJETIVO_REEVALUACION, _contenido_reevaluacion(), HOY
+    )
+    assert plan.antes == {"resultado": "Rechazado", "nivel": "Bajo"}
+    assert plan.despues["reevaluacion"] == "Autorizada"
+    assert plan.version == REEVALUACION.version(MagicMock(), OBJETIVO_REEVALUACION)
+
+
+@pytest.mark.parametrize(
+    ("evaluacion", "code"),
+    [
+        ({"evaluado": False, "id_apertura": None}, "SIN_EVALUACION_PREVIA"),
+        ({"evaluado": True, "id_apertura": 3}, "REEVALUACION_ABIERTA"),
+    ],
+)
+def test_reevaluacion_aplicar_exige_evaluacion_previa_y_sin_apertura(
+    bd_reevaluacion, evaluacion, code
+):
+    bd_reevaluacion["evaluacion"] = evaluacion
+    with pytest.raises(HTTPException) as exc:
+        REEVALUACION.aplicar(
+            MagicMock(), OBJETIVO_REEVALUACION, _contenido_reevaluacion(), "sup", 50
+        )
+    _assert_problema(exc, 409, code)
+    bd_reevaluacion["registrar"].assert_not_called()
+
+
+def test_reevaluacion_aplicar_abre_un_turno(bd_reevaluacion):
+    conn = MagicMock()
+    REEVALUACION.aplicar(
+        conn, OBJETIVO_REEVALUACION, _contenido_reevaluacion(), "sup", 50
+    )
+    bd_reevaluacion["registrar"].assert_called_once_with(
+        conn,
+        10,
+        motivo="El cliente presentó un certificado actualizado",
+        solicitado_por=12,
+        id_solicitud=50,
+    )
+
+
+def test_reevaluacion_contenido_invalido(bd_reevaluacion):
+    with pytest.raises(HTTPException) as exc:
+        REEVALUACION.preparar(
+            MagicMock(),
+            OBJETIVO_REEVALUACION,
+            _contenido_reevaluacion(motivo="corto"),
+            HOY,
+        )
+    _assert_problema(exc, 422, "CONTENIDO_INVALIDO")
+
+
+def test_reevaluacion_version_cambia_al_abrir_o_evaluar(bd_reevaluacion):
+    inicial = REEVALUACION.version(MagicMock(), OBJETIVO_REEVALUACION)
+    bd_reevaluacion["evaluacion"] = {"evaluado": True, "id_apertura": 9}
+    assert REEVALUACION.version(MagicMock(), OBJETIVO_REEVALUACION) != inicial
+
+
+def test_manejador_aplicar_guarda_todos_los_antecedentes(bd_manejador, monkeypatch):
+    monkeypatch.setattr(
+        repository,
+        "tipo_antecedente_activo",
+        lambda _c, _i: {"impide_vinculacion": False},
+    )
+    contenido = _contenido(
+        tieneAntecedentes=True,
+        idTipoAntecedente=2,
+        antecedentes=[2, 4],
+        resultadoEvaluacion="Observado",
+    )
+    MANEJADOR.aplicar(MagicMock(), OBJETIVO, contenido, "sol", 77)
+    _, kwargs = bd_manejador["insertar"].call_args
+    assert kwargs["antecedentes"] == [2, 4]

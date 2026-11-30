@@ -32,6 +32,8 @@ from .plantillas import router as plantillas_router
 router = APIRouter(
     prefix="/contabilidad",
     tags=["contabilidad"],
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
     dependencies=[Depends(require_auth), Depends(exigir_matriz)],
 )
 
@@ -67,7 +69,7 @@ def fecha_contable_por_fecha(
 # AC-03 · Plan de cuentas
 # ---------------------------------------------------------------------------
 # Roles: CONTADOR, AUDITOR, ADMIN
-_ROLES_CUENTAS_CONTABLES = ["CONTADOR", "AUDITOR", "ADMIN"]
+_ROLES_CUENTAS_CONTABLES = ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
 _cuentas_contables_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
@@ -105,13 +107,13 @@ router.include_router(_cuentas_contables_router)
 # ---------------------------------------------------------------------------
 # #206: alta, edicion y estado funcionales; baja pendiente con contrato E0-09.
 # ---------------------------------------------------------------------------
-# Roles: solo CONTADOR. El AUDITOR (y el ADMIN) solo leen el plan con CON-03.
-_ROLES_ESCRITURA_CUENTAS = ["CONTADOR"]
+# Roles: CONTADOR, ADMIN y SUPERVISOR crean y editan; el AUDITOR solo lee (CON-03).
+_ROLES_ESCRITURA_CUENTAS = ["CONTADOR", "ADMIN", "SUPERVISOR"]
 _cuentas_escritura_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
     dependencies=[
-        Depends(require_roles("CONTADOR")),
+        Depends(require_roles(*_ROLES_ESCRITURA_CUENTAS)),
         Depends(solo_parametros()),
     ],
 )
@@ -187,11 +189,11 @@ def editar_cuenta_contable(
         "CON_CUENTA_EDITADA",
         "Contabilidad.CuentasContables",
         usuario,
-        request.client.host if request.client else "",
+        ip_cliente(request.scope),
         "",
         str(id_cuenta),
-    ):
-        return service.editar_cuenta_contable(conn, id_cuenta, datos, actor)
+    ) as registro:
+        return service.editar_cuenta_contable(conn, id_cuenta, datos, actor, registro)
 
 
 @_cuentas_escritura_router.patch(

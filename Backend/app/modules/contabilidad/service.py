@@ -10,7 +10,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
-from app.core.security.operador import auditar
+from app.core.security.operador import RegistroAuditado, auditar
 from app.modules.contabilidad import repository
 from app.modules.contabilidad.schemas import (
     AsientoManual,
@@ -27,12 +27,6 @@ log = logging.getLogger(__name__)
 ZONA_ECUADOR = timezone(timedelta(hours=-5))
 
 _FECHA_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-
-# TODO(F-04): reemplazar por ProblemDetails cuando exista core/errors.py.
-
-
-def _problema(status: int, code: str, message: str) -> HTTPException:
-    return HTTPException(status_code=status, detail={"code": code, "message": message})
 
 
 def ahora_ecuador() -> datetime:
@@ -59,7 +53,7 @@ def resolver_id_fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
         log.error(
             "ALERTA calendario contable sin fechas para %s (DB 51016)", fecha_hora
         )
-        raise _problema(
+        raise problema(
             500,
             "CALENDARIO_SIN_FECHA",
             "El calendario contable no tiene fechas cargadas para este período",
@@ -79,13 +73,13 @@ def obtener_fecha_contable(conn: Connection, fecha: str) -> dict[str, Any]:
             raise ValueError(fecha)
         dia = date.fromisoformat(fecha)
     except ValueError:
-        raise _problema(
+        raise problema(
             400, "FECHA_INVALIDA", "La fecha debe tener el formato YYYY-MM-DD"
         ) from None
 
     fila = repository.obtener_por_fecha(conn, dia)
     if fila is None:
-        raise _problema(
+        raise problema(
             404, "FECHA_NO_ENCONTRADA", "El calendario contable no tiene esa fecha"
         )
     return fila
@@ -104,7 +98,7 @@ def obtener_fecha_contable_actual(conn: Connection) -> dict[str, Any]:
         log.error(
             "ALERTA IdFechaContable %s devuelto por la función no existe", id_fecha
         )
-        raise _problema(
+        raise problema(
             500,
             "CALENDARIO_SIN_FECHA",
             "El calendario contable no tiene fechas cargadas para este período",
@@ -128,9 +122,6 @@ def listar_cuentas_contables(
 
 # #206 · Alta, edición, estado y baja de cuentas. Alta y estado tienen lógica; edición
 # y baja siguen solo con contrato (501). Aún no hay flujo de aprobación (202).
-
-# Las cuentas que se crean por API son auxiliares: código de exactamente 8 dígitos.
-NIVEL_AUXILIAR = 8
 
 _TABLA_CUENTAS = "Contabilidad.CuentasContables"
 _DUPLICADO_RE = re.compile(r"\((2627|2601)\)")
@@ -211,7 +202,7 @@ def crear_cuenta_contable(
     """Alta de una cuenta auxiliar bajo `idCuentaSuperior`; 201 con la cuenta.
 
     Valida en este orden: el padre existe, el código empieza con el del padre, el
-    código tiene NIVEL_AUXILIAR dígitos y el código no existe. Hereda del padre la
+    código amplía un nivel admitido y el código no existe. Hereda del padre la
     naturaleza y si es cuenta de valuación; el elemento CUC y el tipo salen solos
     del código. Entra con Estado = 1 y Saldo = 0.
 
@@ -233,7 +224,7 @@ def crear_cuenta_contable(
         _TABLA_CUENTAS,
         usuario,
         ip,
-        f"padre={datos.id_cuenta_superior} codigo={codigo}",
+        f"padre={datos.id_cuenta_superior}",
     ) as auditado:
         try:
             with conn.begin():
@@ -246,8 +237,10 @@ def crear_cuenta_contable(
                     )
                 if not codigo.startswith(padre["codigo_cuenta"]):
                     raise _codigo_no_corresponde()
-                if len(codigo) != NIVEL_AUXILIAR and not _subcuenta_de_ultimo_nivel(
-                    conn, padre, codigo
+                nivel_padre = len(padre["codigo_cuenta"])
+                niveles_auxiliares = ((4, 8), (6, 8), (8, 10))
+                if (nivel_padre, len(codigo)) not in niveles_auxiliares and not (
+                    _subcuenta_de_ultimo_nivel(conn, padre, codigo)
                 ):
                     raise _codigo_no_corresponde()
                 if repository.existe_codigo(conn, codigo):
@@ -277,15 +270,21 @@ def crear_cuenta_contable(
                         " padre_es_imputable=1->0"
                     )
                 fila = repository.obtener_cuenta(conn, id_cuenta)
+                if fila is None:
+                    raise problema(500, "ERROR_INTERNO", "Error interno del servidor.")
+                respuesta = _cuenta_respuesta(fila)
+                auditado.confirmar(conn)
         except DBAPIError as exc:
             raise _error_bd_cuenta(exc) from None
-        if fila is None:  # recién insertada en la misma transacción: no debería pasar
-            raise problema(500, "ERROR_INTERNO", "Error interno del servidor.")
-        return _cuenta_respuesta(fila)
+        return respuesta
 
 
 def editar_cuenta_contable(
-    conn: Connection, id_cuenta: int, datos: CuentaContableEditar, actor: int
+    conn: Connection,
+    id_cuenta: int,
+    datos: CuentaContableEditar,
+    actor: int,
+    registro: RegistroAuditado | None = None,
 ) -> dict[str, Any]:
     """Renombra un auxiliar conservando su identidad y trazabilidad."""
     with conn.begin():
@@ -318,9 +317,12 @@ def editar_cuenta_contable(
             {"id": id_cuenta, "actor": actor, "nombre": datos.nombre_cuenta},
         )
         recargadas = listar_cuentas_contables(conn, cuenta["CodigoCuenta"], None)
-        return next(
+        respuesta = next(
             fila for fila in recargadas if fila["id_cuenta_contable"] == id_cuenta
         )
+        if registro is not None:
+            registro.confirmar(conn)
+        return respuesta
 
 
 def _cuenta_con_saldo() -> HTTPException:
@@ -369,11 +371,15 @@ def cambiar_estado_cuenta_contable(
                     raise _cuenta_con_saldo()
                 repository.actualizar_estado_cuenta(conn, id_cuenta, activar)
                 fila = repository.obtener_cuenta(conn, id_cuenta)
+                if fila is None:
+                    raise problema(500, "ERROR_INTERNO", "Error interno del servidor.")
+                respuesta = _cuenta_respuesta(fila)
+                auditado.confirmar(
+                    conn, cambios={"antes": bool(cuenta["estado"]), "despues": activar}
+                )
         except DBAPIError as exc:
             raise _error_bd_cuenta(exc) from None
-        if fila is None:
-            raise problema(500, "ERROR_INTERNO", "Error interno del servidor.")
-        return _cuenta_respuesta(fila)
+        return respuesta
 
 
 def eliminar_cuenta_contable(conn: Connection, id_cuenta: int) -> NoReturn:
@@ -396,6 +402,18 @@ def _texto_filtro(valor: str | None) -> str | None:
             400, "PARAMETRO_INVALIDO", "Un filtro de la consulta está vacío."
         )
     return normalizado
+
+
+_IDENTIFICADOR_EN_CONCEPTO = re.compile(
+    r"(?P<etiqueta>\b(?:cuenta|cédula|cedula|pan|pin|token)\s*[:=#-]?\s*)"
+    r"[0-9]{4,}\b",
+    re.IGNORECASE,
+)
+
+
+def _concepto_publico(fila: dict[str, Any]) -> dict[str, Any]:
+    concepto = _IDENTIFICADOR_EN_CONCEPTO.sub(r"\g<etiqueta>[oculto]", fila["concepto"])
+    return {**fila, "concepto": concepto}
 
 
 def listar_asientos(
@@ -449,7 +467,7 @@ def listar_asientos(
         conn, filtros, page, page_size, campo, direccion
     )
     return {
-        "items": [{**fila, "detalle": []} for fila in filas],
+        "items": [{**_concepto_publico(fila), "detalle": []} for fila in filas],
         "page": page,
         "page_size": page_size,
         "total": total,
@@ -465,7 +483,10 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
     asiento = repository.obtener_asiento(conn, id_asiento)
     if asiento is None:
         raise problema(404, "ASIENTO_NO_ENCONTRADO", "El asiento contable no existe.")
-    return {**asiento, "detalle": repository.movimientos_asiento(conn, id_asiento)}
+    return {
+        **_concepto_publico(asiento),
+        "detalle": repository.movimientos_asiento(conn, id_asiento),
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,7 @@ from app.modules.contabilidad.asientos import (
     generar_asiento,
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
+from app.modules.contabilidad.repository import movimientos_asiento, obtener_por_id
 from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
 from app.modules.cuentas.repository import bloquear_cuenta, obtener_titular_cuenta
 from app.modules.productos.schemas import FichaSubProducto
@@ -219,10 +220,18 @@ class CambioSubproducto:
             )
         asiento = None
         if saldo_capital:
-            capital_origen = cuenta_contable(conn, anterior, "CAPITAL", fecha)
-            capital_destino = cuenta_contable(conn, destino, "CAPITAL", fecha)
+            id_fecha = resolver_id_fecha_contable(conn, ahora)
+            calendario = obtener_por_id(conn, id_fecha)
+            if calendario is None:
+                raise problema(
+                    503,
+                    "RECLASIFICACION_CONTABLE_NO_DISPONIBLE",
+                    "No se pudo verificar la fecha contable de la operación.",
+                )
+            fecha_contable = calendario["fecha"]
+            capital_origen = cuenta_contable(conn, anterior, "CAPITAL", fecha_contable)
+            capital_destino = cuenta_contable(conn, destino, "CAPITAL", fecha_contable)
             if capital_origen != capital_destino:
-                id_fecha = resolver_id_fecha_contable(conn, ahora)
                 try:
                     asiento = generar_asiento(
                         conn,
@@ -246,6 +255,25 @@ class CambioSubproducto:
                         "RECLASIFICACION_CONTABLE_NO_DISPONIBLE",
                         "La reclasificación contable no se pudo registrar.",
                     ) from exc
+                movimientos = movimientos_asiento(conn, asiento)
+                esperados = {
+                    ("DEBITO", capital_origen, saldo_capital),
+                    ("CREDITO", capital_destino, saldo_capital),
+                }
+                registrados = {
+                    (
+                        linea["tipo_movimiento"],
+                        linea["id_cuenta_contable"],
+                        linea["monto"],
+                    )
+                    for linea in movimientos
+                }
+                if len(movimientos) != len(esperados) or registrados != esperados:
+                    raise problema(
+                        503,
+                        "RECLASIFICACION_CONTABLE_NO_DISPONIBLE",
+                        "El asiento no refleja la reclasificación requerida.",
+                    )
         conn.execute(
             text("""
             UPDATE Cuentas.Cuenta SET IdProducto=:producto,IdSubProducto=:destino

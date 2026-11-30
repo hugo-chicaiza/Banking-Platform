@@ -55,15 +55,20 @@ def listar_tipos_movimiento_caja(conn: Connection) -> list[dict[str, Any]]:
 
 
 def listar_actividades_economicas(conn: Connection) -> list[dict[str, Any]]:
-    # CAT-03: solo activas; el frontend agrupa por área
+    # CAT-03: divisiones CIIU activas (nivel 2) con su sección; el frontend agrupa por
+    # sección. Las secciones (nivel 1) solo agrupan: un cliente no se registra con una.
     return _rows(
         conn,
         """
-        SELECT IdActividadEconomica AS id_actividad_economica,
-               Descripcion AS descripcion, AreaActividad AS area_actividad
-        FROM Catalogo.ActividadEconomica
-        WHERE Estado = 'A'
-        ORDER BY AreaActividad, Descripcion
+        SELECT a.IdActividadEconomica AS id_actividad_economica,
+               a.Descripcion AS descripcion, a.AreaActividad AS area_actividad,
+               a.CodigoCIIU AS codigo_ciiu, s.CodigoCIIU AS codigo_seccion,
+               s.Descripcion AS seccion, a.VersionCIIU AS version_ciiu
+        FROM Catalogo.ActividadEconomica AS a
+        LEFT JOIN Catalogo.ActividadEconomica AS s
+            ON s.IdActividadEconomica = a.IdActividadPadre
+        WHERE a.Estado = 'A' AND (a.Nivel = 2 OR a.Nivel IS NULL)
+        ORDER BY s.CodigoCIIU, a.CodigoCIIU, a.Descripcion
         """,
     )
 
@@ -74,11 +79,11 @@ def listar_tipos_antecedente(conn: Connection) -> list[dict[str, Any]]:
         conn,
         """
         SELECT IdTipoAntecedente AS id_tipo_antecedente, Nombre AS nombre,
-               Categoria AS categoria,
+               Categoria AS categoria, GrupoCOIP AS grupo_coip,
                PuedeImpedirVinculacion AS puede_impedir_vinculacion
         FROM Catalogo.TipoAntecedente
         WHERE Estado = 'Activo'
-        ORDER BY Categoria, Nombre
+        ORDER BY GrupoCOIP, Nombre
         """,
     )
 
@@ -86,7 +91,7 @@ def listar_tipos_antecedente(conn: Connection) -> list[dict[str, Any]]:
 # Edad mínima que rige para un subproducto `s` de un producto `p` (la más alta de):
 #   - la del subproducto (SubProducto.EdadMinima);
 #   - en tarjetas, la de su red (Red.EdadMinima);
-#   - en créditos, la política EDAD_MINIMA vigente (Credito.ParametroPolitica, la misma
+#   - en créditos, la política EDAD_MINIMA vigente en Parametros (la misma
 #     regla que aplica usp_EvaluarSolicitudCredito al evaluar).
 # La edad máxima es solo la del subproducto. El bloque (LEFT JOIN r, OUTER APPLY pol,
 # CROSS APPLY e con e.EdadMinima) va repetido literal en cada consulta: el SQL no se arma con texto.
@@ -105,15 +110,16 @@ def reglas_edad(conn: Connection, id_sub: int) -> dict[str, Any]:
         LEFT JOIN ProductosFinancieros.Red AS r
                ON r.IdRed = p.IdRed AND p.TipoProducto = 'Tarjeta'
         OUTER APPLY (
-            SELECT TOP 1 CAST(pp.Valor AS int) AS Valor
-            FROM Credito.ParametroPolitica AS pp
-            WHERE p.TipoProducto = 'Credito' AND pp.Clave = 'EDAD_MINIMA'
-              AND pp.Estado = 'Activo'
-              AND pp.VigenciaDesde <= CAST(SYSDATETIMEOFFSET() AT TIME ZONE
-                    'SA Pacific Standard Time' AS date)
-              AND (pp.VigenciaHasta IS NULL OR pp.VigenciaHasta > CAST(SYSDATETIMEOFFSET()
-                    AT TIME ZONE 'SA Pacific Standard Time' AS date))
-            ORDER BY pp.VigenciaDesde DESC
+            SELECT f.Fecha
+            FROM Contabilidad.FechaContable f
+            WHERE p.TipoProducto = 'Credito'
+              AND f.IdFechaContable = Contabilidad.fn_IdFechaContable(
+                  CONVERT(datetime2,SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'))
+        ) AS fc
+        OUTER APPLY (
+            SELECT CAST(pp.Valor AS int) AS Valor
+            FROM Credito.fn_PoliticaVigente(fc.Fecha) AS pp
+            WHERE pp.Clave = 'EDAD_MINIMA'
         ) AS pol
         CROSS APPLY (
             SELECT MAX(v) AS EdadMinima
@@ -163,21 +169,22 @@ def listar_productos(
         SELECT s.IdProducto AS id_producto, s.IdSubProducto AS id_sub_producto,
                s.CodigoSubProducto AS codigo_sub_producto,
                s.NombreSubProducto AS nombre_sub_producto,
-               p.TipoProducto AS tipo_producto
+               p.TipoProducto AS tipo_producto, p.TipoTarjeta AS tipo_tarjeta_producto
         FROM ProductosFinancieros.SubProducto AS s
         JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = s.IdProducto
         LEFT JOIN ProductosFinancieros.Red AS r
                ON r.IdRed = p.IdRed AND p.TipoProducto = 'Tarjeta'
         OUTER APPLY (
-            SELECT TOP 1 CAST(pp.Valor AS int) AS Valor
-            FROM Credito.ParametroPolitica AS pp
-            WHERE p.TipoProducto = 'Credito' AND pp.Clave = 'EDAD_MINIMA'
-              AND pp.Estado = 'Activo'
-              AND pp.VigenciaDesde <= CAST(SYSDATETIMEOFFSET() AT TIME ZONE
-                    'SA Pacific Standard Time' AS date)
-              AND (pp.VigenciaHasta IS NULL OR pp.VigenciaHasta > CAST(SYSDATETIMEOFFSET()
-                    AT TIME ZONE 'SA Pacific Standard Time' AS date))
-            ORDER BY pp.VigenciaDesde DESC
+            SELECT f.Fecha
+            FROM Contabilidad.FechaContable f
+            WHERE p.TipoProducto = 'Credito'
+              AND f.IdFechaContable = Contabilidad.fn_IdFechaContable(
+                  CONVERT(datetime2,SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'))
+        ) AS fc
+        OUTER APPLY (
+            SELECT CAST(pp.Valor AS int) AS Valor
+            FROM Credito.fn_PoliticaVigente(fc.Fecha) AS pp
+            WHERE pp.Clave = 'EDAD_MINIMA'
         ) AS pol
         CROSS APPLY (
             SELECT MAX(v) AS EdadMinima
@@ -199,8 +206,11 @@ def listar_productos(
     por_producto: dict[int, list[dict[str, Any]]] = {}
     for sub in subproductos:
         es_tarjeta = sub.pop("tipo_producto") == "Tarjeta"
+        del_producto = sub.pop("tipo_tarjeta_producto", None)
         sub["tipo_tarjeta"] = (
-            tipo_tarjeta_de(sub["codigo_sub_producto"]) if es_tarjeta else None
+            tipo_tarjeta_de(sub["codigo_sub_producto"], del_producto)
+            if es_tarjeta
+            else None
         )
         if tipo_tarjeta is None or sub["tipo_tarjeta"] == tipo_tarjeta:
             por_producto.setdefault(sub.pop("id_producto"), []).append(sub)
@@ -407,7 +417,8 @@ def listar_comisiones(conn: Connection) -> list[dict[str, Any]]:
         """
         SELECT c.IdComision AS id_comision, c.CodigoComision AS codigo_comision,
                c.TipoComision AS tipo_comision, c.TipoCalculo AS tipo_calculo,
-               v.Valor AS valor, ca.NombreCanal AS nombre_canal, c.Descripcion AS descripcion
+               v.Valor AS valor, ca.NombreCanal AS nombre_canal, c.Descripcion AS descripcion,
+               c.Naturaleza AS naturaleza, c.IdGrupoProducto AS id_grupo_producto
         FROM Transacciones.Comisiones AS c
         JOIN Transacciones.vw_ComisionValorPresentacion AS v ON v.IdComision = c.IdComision
         JOIN Canal.Canal AS ca ON ca.IdCanal = c.IdCanal
@@ -422,7 +433,8 @@ def listar_seguros(conn: Connection) -> list[dict[str, Any]]:
         conn,
         """
         SELECT IdSeguro AS id_seguro, CodigoSeguro AS codigo_seguro, Nombre AS nombre,
-               Aseguradora AS aseguradora, TipoCalculo AS tipo_calculo, Valor AS valor
+               Aseguradora AS aseguradora, TipoCalculo AS tipo_calculo, Valor AS valor,
+               IdGrupoProducto AS id_grupo_producto
         FROM Credito.Seguro
         WHERE Estado = 'A'
         ORDER BY Nombre

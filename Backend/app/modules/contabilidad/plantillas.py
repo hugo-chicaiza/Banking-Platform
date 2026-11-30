@@ -12,11 +12,19 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
-from app.core.security.auth import UsuarioActual, require_permiso
+from app.core.security.auth import (
+    Usuario,
+    UsuarioActual,
+    require_permiso,
+    require_roles,
+)
 from app.core.security.operador import (
     IdInterno,
+    RegistroAuditado,
     agencia_de_consulta,
+    auditar,
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
@@ -24,16 +32,31 @@ from app.modules.aprobaciones.contratos import SolicitudResumen
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.contabilidad import repository
-from app.modules.contabilidad.asientos import ErrorContable, resolver_lineas
+from app.modules.contabilidad.asientos import (
+    ErrorContable,
+    cuenta_imputable_ordinaria,
+    resolver_lineas,
+)
 from app.modules.contabilidad.boveda_versionada import ambito_boveda
 from app.modules.contabilidad.reglas import CatalogoReglas, listar_reglas
 from app.modules.contabilidad.schemas import INT32_MAX
 
+_LECTURA = require_roles("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
+_EDICION = require_permiso("con-plantilla-editar")
+
+
+def _acceso(usuario: UsuarioActual, request: Request) -> Usuario:
+    """Consultar (GET): CONTADOR, ADMIN, SUPERVISOR y AUDITOR. Crear, simular y solicitar
+    (POST): con-plantilla-editar (CONTADOR, ADMIN y SUPERVISOR); el AUDITOR solo consulta.
+    Con el editor de funciones activo, cada guarda autoriza la función de su método y ruta."""
+    if request.method == "GET":
+        return _LECTURA(usuario, request)
+    return _EDICION(usuario, request)
+
+
 router = APIRouter(
     route_class=ProblemDetailsRoute,
-    # Con el editor activo require_permiso autoriza la función de cada método/ruta:
-    # consultar en GET y editar en POST. Apagado, conserva el permiso WorkOS previo.
-    dependencies=[Depends(require_permiso("con-plantilla-editar"))],
+    dependencies=[Depends(_acceso)],
 )
 Db = Annotated[Connection, Depends(cooperativa)]
 IdContable = Annotated[int, Path(ge=1, le=INT32_MAX)]
@@ -127,12 +150,7 @@ def validar_lineas(conn: Connection, lineas: list[Linea]) -> list[dict[str, Any]
         cuenta = {}
         if linea.origen == "FIJA" and linea.cuenta is not None and linea.rol is None:
             cuenta = repository.cuenta_para_plantilla(conn, linea.cuenta) or {}
-            # E3-05 (D-17): se registra en el último nivel de la rama, no solo a 8 dígitos.
-            if (
-                not cuenta.get("Estado")
-                or not cuenta.get("EsImputable")
-                or cuenta.get("TieneHijas")
-            ):
+            if not cuenta_imputable_ordinaria(cuenta):
                 raise problema(
                     422,
                     "CUENTA_CONTABLE_NO_HABILITADA",
@@ -389,7 +407,11 @@ def solicitud_version(
 
 
 def crear(
-    conn: Db, id_tipo: int, datos: Version, id_interno: IdInterno
+    conn: Db,
+    id_tipo: int,
+    datos: Version,
+    id_interno: IdInterno,
+    registro: RegistroAuditado | None = None,
 ) -> dict[str, int]:
     actor = exigir_id_interno(id_interno)
     if datos.soloPrimeraVersion and (
@@ -530,6 +552,9 @@ def crear(
         """),
             [{**linea, "id": id_plantilla} for linea in lineas],
         )
+        if registro is not None:
+            registro.id_registro = str(id_plantilla)
+            registro.confirmar(conn, cambios={"idTipoAsiento": id_tipo})
         return {"idPlantillaAsiento": id_plantilla}
 
 
@@ -599,7 +624,9 @@ def confirmar_aprobacion(
             "VIGENCIA_SUPERPUESTA",
             "Ya existe una versión programada para esa fecha o después.",
         )
-    lineas = repository.obtener_lineas_plantilla(conn, id_plantilla)
+    lineas = repository.obtener_lineas_plantilla(
+        conn, id_plantilla, para_imputacion=True
+    )
     validadas = validar_lineas(
         conn,
         [
@@ -731,7 +758,8 @@ OPERACION_PLANTILLA = Operacion(
     "CON-PLANTILLA",
     "PlantillaAsiento",
     "cooperativa",
-    frozenset({"CONTADOR"}),
+    # Igual que Seguridad.TransaccionesInterfaz (migración seguridad 202611291500)
+    frozenset({"CONTADOR", "ADMIN", "SUPERVISOR"}),
     "con-plantilla-aprobar",
     AprobacionPlantilla(),
     tabla_auditada="Contabilidad.PlantillaAsiento",
@@ -775,7 +803,14 @@ def crear_y_solicitar(
                 "VIGENCIA_INVALIDA",
                 "La vigencia debe iniciar despues del dia contable actual.",
             )
-    creada = crear(conn, id_tipo, datos, id_interno)
+    with auditar(
+        "CON_PLANTILLA_CREADA",
+        "Contabilidad.PlantillaAsiento",
+        usuario,
+        ip_cliente(request.scope),
+        f"tipo_asiento={id_tipo}",
+    ) as registro:
+        creada = crear(conn, id_tipo, datos, id_interno, registro)
     return _enviar(conn, creada["idPlantillaAsiento"], usuario, request, actor)
 
 

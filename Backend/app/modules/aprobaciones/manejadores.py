@@ -9,6 +9,7 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan, Registro
 from app.modules.contabilidad.cuentas_producto import operacion as operacion_mapeo
+from app.modules.creditos import configuracion as credito
 from app.modules.cuentas.estado_operativo import OPERACION_DESBLOQUEO
 from app.modules.organizacion.aprobacion import OPERACION_BAJA
 from app.modules.parametros import general
@@ -38,6 +39,12 @@ class Parametro:
                 "CONTENIDO_INVALIDO",
                 "El cambio propuesto no cumple el contrato del parametro.",
             ) from None
+        if (
+            objetivo.id.startswith("CRE_")
+            and general.definicion(conn, objetivo.id)["Modulo"]
+            == credito.MODULO_POLITICA
+        ):
+            hoy = credito.fecha_contable(conn)
         if datos.vigencia_desde < hoy:
             raise problema(
                 422, "VIGENCIA_PASADA", "La vigencia no puede iniciar en el pasado."
@@ -101,6 +108,17 @@ class Parametro:
                 "CONTENIDO_INVALIDO",
                 "El cambio propuesto no cumple el contrato del parametro.",
             ) from None
+        if (
+            objetivo.id.startswith("CRE_")
+            and general.definicion(conn, objetivo.id)["Modulo"]
+            == credito.MODULO_POLITICA
+            and datos.vigencia_desde < credito.fecha_contable(conn)
+        ):
+            raise problema(
+                422,
+                "VIGENCIA_PASADA",
+                "La vigencia debe comenzar desde la fecha contable.",
+            )
         general.programar(
             conn,
             objetivo.id,
@@ -120,12 +138,16 @@ def registro_inicial() -> Registro:
         OPERACION_DOCUMENTOS,
     )
     from app.modules.clientes.aprobacion_estado import OPERACION_ESTADO
+    from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
+        OPERACION_REEVALUACION,
+    )
     from app.modules.clientes.aprobacion_reincorporacion import (
         OPERACION_REINCORPORACION,
     )
     from app.modules.clientes.aprobacion_riesgo import OPERACION_RIESGO
     from app.modules.contabilidad.plantillas import OPERACION_PLANTILLA
     from app.modules.cuentas.cambio_subproducto import OPERACION as cambio_subproducto
+    from app.modules.cuentas.cierre import OPERACION as cierre_cuenta
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
@@ -147,13 +169,16 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_DESBLOQUEO)
     registro.agregar(operacion_productos())
     registro.agregar(operacion_numeracion())
+    registro.agregar(credito.OPERACION)
     registro.agregar(OPERACION_PLANTILLA)
     registro.agregar(cambio_subproducto)
+    registro.agregar(cierre_cuenta)
     registro.agregar(operacion_mapeo())
     registro.agregar(OPERACION_EDICION)
     registro.agregar(OPERACION_DOCUMENTOS)
     registro.agregar(OPERACION_CATALOGO_DOCUMENTOS)
     registro.agregar(OPERACION_RIESGO)
+    registro.agregar(OPERACION_REEVALUACION)
     registro.agregar(OPERACION_ESTADO)
     registro.agregar(OPERACION_REINCORPORACION)
     registro.agregar(solicitud_tarjeta)

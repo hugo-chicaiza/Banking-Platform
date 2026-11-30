@@ -108,11 +108,6 @@ _RESTRICCIONES: dict[str, tuple[int, str, str]] = {
         "CODIGO_DUPLICADO",
         "Ya existe una agencia con ese código.",
     ),
-    "UX_Agencia_KeyAgencia": (
-        409,
-        "KEY_AGENCIA_DUPLICADA",
-        "Esa organización de WorkOS ya está vinculada a otra agencia.",
-    ),
     "UX_Agencia_UnaMatriz": (409, "MATRIZ_YA_EXISTE", "Ya existe una agencia Matriz."),
     "FK_Agencia_Ciudad": (422, "CIUDAD_NO_ENCONTRADA", "La ciudad no existe."),
     "CK_Agencia_Tipo": (
@@ -128,7 +123,6 @@ _NOMBRE_RESTRICCION = re.compile(
 
 _CONFLICTOS = {
     "Codigo": "UQ_Agencia_Codigo",
-    "KeyAgencia": "UX_Agencia_KeyAgencia",
     "Matriz": "UX_Agencia_UnaMatriz",
 }
 
@@ -158,7 +152,6 @@ def a_respuesta(fila: dict[str, Any]) -> Agencia:
             "telefono": fila["Telefono"],
             "direccion": fila["Direccion"],
             "fecha_creacion": fila["FechaCreacion"],
-            "vinculada_workos": bool(fila["VinculadaWorkos"]),
         }
     )
 
@@ -192,17 +185,15 @@ def _verificar_unicidad(
     id_agencia: str | None,
     *,
     codigo: str | None,
-    key_agencia: str | None,
     matriz: bool,
 ) -> None:
     conflictos = repo.conflictos_de_unicidad(
         conn,
         id_agencia=id_agencia,
         codigo=codigo,
-        key_agencia=key_agencia,
         matriz=matriz,
     )
-    for nombre in ("Codigo", "KeyAgencia", "Matriz"):
+    for nombre in ("Codigo", "Matriz"):
         if nombre in conflictos:
             raise _error(_CONFLICTOS[nombre])
 
@@ -290,7 +281,7 @@ def crear_agencia(
     )
     auditoria.detalle = (
         f"ORG01 codigo={datos.codigo} tipo={datos.tipo_agencia} "
-        f"ciudad={datos.id_ciudad} workos={datos.key_agencia is not None}"
+        f"ciudad={datos.id_ciudad}"
     )
 
     try:
@@ -301,7 +292,6 @@ def crear_agencia(
             conn,
             None,
             codigo=datos.codigo,
-            key_agencia=datos.key_agencia,
             matriz=datos.tipo_agencia == "Matriz",
         )
 
@@ -347,8 +337,7 @@ def _cambios_efectivos(actual: dict[str, Any], datos: AgenciaUpdate) -> dict[str
     cambios: dict[str, Any] = {}
     for campo in sorted(datos.model_fields_set & set(repo.COLUMNAS_EDITABLES)):
         nuevo = getattr(datos, campo)
-        # KeyAgencia no se lee de vuelta (no se publica): se escribe si viene
-        if campo == "key_agencia" or valores_actuales[campo] != nuevo:
+        if valores_actuales[campo] != nuevo:
             cambios[campo] = nuevo
     return cambios
 
@@ -482,7 +471,6 @@ def actualizar_agencia(
             conn,
             id_agencia,
             codigo=cambios.get("codigo"),
-            key_agencia=cambios.get("key_agencia"),
             matriz=cambios.get("tipo_agencia") == "Matriz",
         )
 
@@ -509,9 +497,7 @@ def actualizar_agencia(
 
 
 def _valor_auditable(campo: str, actual: dict[str, Any], nuevo: Any) -> str:
-    """anterior->nuevo. De KeyAgencia solo si queda vinculada (nunca el valor)."""
-    if campo == "key_agencia":
-        return f"vinculadaWorkos:{bool(actual['VinculadaWorkos'])}->{nuevo is not None}"
+    """anterior->nuevo."""
     if campo == "direccion":
         # Hasta 250 caracteres: no cabe con el resto en Auditoria.Descripcion (500)
         return "modificada" if nuevo is not None else "borrada"

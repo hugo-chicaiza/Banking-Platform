@@ -32,6 +32,16 @@ _DB_NUMERO_RE = re.compile(r"\((\d+)\) \(SQL\w+\)")
 _DB_DUPLICADO = frozenset({2627, 2601})
 # Tabla de F-04. 52004 no aparece allí, pero lo necesita TAR-01
 _DB_ERRORES: dict[int, tuple[int, str, str]] = {
+    56327: (
+        422,
+        "CUENTA_RESERVADA_CIERRE",
+        "La cuenta está reservada para el cierre autorizado del ejercicio.",
+    ),
+    56328: (
+        422,
+        "NIVEL_CONTABLE_NO_HABILITADO",
+        "El nivel de la cuenta no permite imputación contable.",
+    ),
     59010: (
         409,
         "SOLICITUD_MOVIMIENTO_INMUTABLE",
@@ -126,6 +136,10 @@ RESPUESTAS_ERROR: dict[int | str, dict[str, Any]] = {
 }
 
 
+# Código del último problema de la petición, para la traza del grupo (trazas.py)
+CODIGO_ERROR = "codigo_error"
+
+
 def respuesta_problema(
     scope: Mapping[str, Any],
     status: int,
@@ -135,6 +149,9 @@ def respuesta_problema(
     headers: Mapping[str, str] | None = None,
     bloqueos: list[str] | None = None,
 ) -> JSONResponse:
+    estado = scope.get("state")
+    if isinstance(estado, dict):
+        estado[CODIGO_ERROR] = code
     contenido: dict[str, Any] = {
         "type": "about:blank",
         "title": HTTPStatus(status).phrase,
@@ -180,7 +197,8 @@ def traducir_error_bd(
     Solo se lee exc.orig para sacar el número del THROW: str(exc) trae el SQL y sus
     parámetros, que pueden ser tokens o hashes.
     """
-    numeros = [int(n) for n in _DB_NUMERO_RE.findall(str(exc.orig))]
+    mensaje_bd = str(exc.orig)
+    numeros = [int(n) for n in _DB_NUMERO_RE.findall(mensaje_bd)]
 
     # CTA-08 publica otro nombre para el mismo THROW; los consumidores existentes
     # conservan CUPO_EXCEDE_PRODUCTO. Las traducciones siguen centralizadas aquí.
@@ -196,6 +214,8 @@ def traducir_error_bd(
         # El mensaje de SQL Server trae el valor repetido (una cédula, por ejemplo):
         # solo se registra el número
         logger.warning("registro duplicado db_code=%s", duplicado)
+        if "'UX_Cliente_EmailPrincipal'" in mensaje_bd:
+            return problema(409, "EMAIL_DUPLICADO", "Ese correo ya está registrado.")
         return problema(409, "REGISTRO_DUPLICADO", "El registro ya existe.")
 
     numero = next((n for n in numeros if 50000 <= n <= 59999), None)

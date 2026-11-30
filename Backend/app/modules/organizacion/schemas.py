@@ -4,7 +4,7 @@ Columnas reales de Organizacion.Agencia (anexo B, consulta 1):
 IdAgencia char(3) PK, Codigo varchar(10) único, TipoAgencia varchar(10)
 (CK Matriz/Sucursal), Estado char(1) (CK A/I/C, default 'A'), Telefono varchar(15) NULL,
 Direccion varchar(250) NULL, FechaCreacion datetime2 (default SQL), IdCiudad int (FK
-Catalogo.Ciudad), KeyAgencia varchar(64) NULL (único si no es NULL).
+Catalogo.Ciudad).
 """
 
 from datetime import date, datetime
@@ -41,11 +41,20 @@ Codigo = Annotated[
         strip_whitespace=True, min_length=1, max_length=10, pattern=r"^[A-Z0-9-]+$"
     ),
 ]
+
+
+def validar_telefono_agencia(valor: str) -> str:
+    if sum(c in "0123456789" for c in valor) < 6:
+        raise ValueError("El telefono debe contener al menos seis digitos.")
+    return valor
+
+
 Telefono = Annotated[
     str,
     StringConstraints(
-        strip_whitespace=True, min_length=6, max_length=15, pattern=r"^[0-9+() -]+$"
+        strip_whitespace=True, min_length=6, max_length=15, pattern=r"^[+]?[0-9() -]+$"
     ),
+    AfterValidator(validar_telefono_agencia),
 ]
 # Sin caracteres de control: termina en reportes y en la auditoría
 Direccion = Annotated[
@@ -58,17 +67,6 @@ Direccion = Annotated[
     ),
 ]
 IdCiudad = Annotated[int, Field(ge=1, le=INT32_MAX)]
-# Organización de WorkOS vinculada a la agencia. auth ya no la usa: la agencia del usuario
-# sale de Organizacion.Usuarios.AgenciaID (C-05). Formato de los ids: org_<alfanumérico>.
-KeyAgencia = Annotated[
-    str,
-    StringConstraints(
-        strip_whitespace=True,
-        min_length=5,
-        max_length=64,
-        pattern=r"^org_[0-9A-Za-z]+$",
-    ),
-]
 Motivo = Annotated[
     str,
     StringConstraints(
@@ -99,7 +97,6 @@ class AgenciaCreate(_Entrada):
     id_ciudad: IdCiudad
     telefono: Telefono | None = None
     direccion: Direccion | None = None
-    key_agencia: KeyAgencia | None = None
 
 
 class AgenciaUpdate(_Entrada):
@@ -111,7 +108,6 @@ class AgenciaUpdate(_Entrada):
     id_ciudad: IdCiudad | None = None
     telefono: Telefono | None = None
     direccion: Direccion | None = None
-    key_agencia: KeyAgencia | None = None
     # Obligatorio cuando cambia el estado: queda en la auditoría
     motivo: Motivo | None = None
 
@@ -137,8 +133,6 @@ class Agencia(CamelModel):
     telefono: str | None = None
     direccion: str | None = None
     fecha_creacion: Annotated[datetime, AfterValidator(a_ecuador)]
-    # El valor de KeyAgencia no se publica: solo si la agencia tiene organización
-    vinculada_workos: bool
 
 
 class PropuestaBajaAgencia(_Entrada):

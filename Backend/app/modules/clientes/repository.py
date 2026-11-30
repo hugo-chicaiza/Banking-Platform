@@ -1,11 +1,17 @@
+from __future__ import annotations
+
 import json
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.modules.clientes.schemas import ClienteCreate
+
+if TYPE_CHECKING:
+    from app.modules.clientes.tutores import ClienteAlta
 
 CAMPOS_EDICION_CLIENTE = {
     "nombres": "Nombres",
@@ -132,14 +138,15 @@ def existe_ciudad(conn: Connection, id_ciudad: int, codigo_pais: str) -> bool:
 
 
 def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
-    """Verifica si la actividad económica existe en Catalogo.ActividadEconomica."""
+    """Verifica que la actividad exista y se pueda asignar: una división CIIU (nivel 2) o una
+    actividad anterior sin nivel. Una sección CIIU (nivel 1) solo agrupa."""
     return (
         _one(
             conn,
             """
             SELECT 1 AS existe
             FROM Catalogo.ActividadEconomica
-            WHERE IdActividadEconomica = :id_actividad
+            WHERE IdActividadEconomica = :id_actividad AND (Nivel = 2 OR Nivel IS NULL)
             """,
             {"id_actividad": id_actividad},
         )
@@ -149,7 +156,7 @@ def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
 
 def crear_cliente(
     conn: Connection,
-    payload: ClienteCreate,
+    payload: ClienteCreate | ClienteAlta,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
@@ -1343,6 +1350,127 @@ def tipo_antecedente_activo(
     )
 
 
+def tipos_antecedente_activos(
+    conn: Connection, ids: Sequence[int]
+) -> list[dict[str, Any]]:
+    """E5-06 · Catálogo de los antecedentes marcados (solo los activos)."""
+    if not ids:
+        return []
+    consulta = text(
+        """
+        SELECT IdTipoAntecedente AS id_tipo_antecedente, Categoria AS categoria,
+               PuedeImpedirVinculacion AS impide_vinculacion
+        FROM Catalogo.TipoAntecedente WITH (HOLDLOCK)
+        WHERE Estado = 'Activo' AND IdTipoAntecedente IN :ids
+        """
+    ).bindparams(bindparam("ids", expanding=True))
+    return [dict(f) for f in conn.execute(consulta, {"ids": list(ids)}).mappings()]
+
+
+def estado_evaluacion_riesgo(conn: Connection, id_cliente: int) -> dict[str, Any]:
+    """E5-06 · Si el cliente ya consumió su evaluación y qué apertura sigue sin usar."""
+    fila = _one(
+        conn,
+        """
+        SELECT CASE WHEN EXISTS (
+                   SELECT 1 FROM Clientes.RiesgoEvaluacionIntento WITH (UPDLOCK, HOLDLOCK)
+                   WHERE IdCliente = :id_cliente) THEN 1 ELSE 0 END AS evaluado,
+               (SELECT TOP (1) a.IdApertura
+                FROM Clientes.RiesgoReevaluacion AS a WITH (UPDLOCK, HOLDLOCK)
+                WHERE a.IdCliente = :id_cliente
+                  AND NOT EXISTS (SELECT 1 FROM Clientes.RiesgoEvaluacionIntento AS i
+                                  WHERE i.IdApertura = a.IdApertura)
+                ORDER BY a.IdApertura) AS id_apertura
+        """,
+        {"id_cliente": id_cliente},
+    )
+    return {
+        "evaluado": bool(fila and fila["evaluado"]),
+        "id_apertura": fila["id_apertura"] if fila else None,
+    }
+
+
+def registrar_intento_riesgo(
+    conn: Connection, id_cliente: int, id_apertura: int | None, evaluador: int
+) -> int:
+    """Consume la primera evaluación o la apertura; los índices únicos lo garantizan."""
+    fila = _one(
+        conn,
+        """
+        SET NOCOUNT ON;
+        DECLARE @Intento TABLE (IdIntento INT);
+        INSERT INTO Clientes.RiesgoEvaluacionIntento (IdCliente, IdApertura, Evaluador)
+        OUTPUT INSERTED.IdIntento INTO @Intento
+        VALUES (:id_cliente, :id_apertura, :evaluador);
+        SELECT IdIntento AS id_intento FROM @Intento;
+        """,
+        {"id_cliente": id_cliente, "id_apertura": id_apertura, "evaluador": evaluador},
+    )
+    if fila is None:
+        raise RuntimeError("No se pudo registrar el intento de evaluación.")
+    return int(fila["id_intento"])
+
+
+def vincular_intento_riesgo(
+    conn: Connection,
+    id_intento: int,
+    *,
+    id_evaluacion: int | None = None,
+    id_solicitud: int | None = None,
+) -> None:
+    conn.execute(
+        text(
+            """
+            UPDATE Clientes.RiesgoEvaluacionIntento
+            SET IdEvaluacion = COALESCE(:id_evaluacion, IdEvaluacion),
+                IdSolicitud = COALESCE(:id_solicitud, IdSolicitud)
+            WHERE IdIntento = :id_intento
+            """
+        ),
+        {
+            "id_intento": id_intento,
+            "id_evaluacion": id_evaluacion,
+            "id_solicitud": id_solicitud,
+        },
+    )
+
+
+def liberar_intento_riesgo(conn: Connection, id_intento: int) -> None:
+    """Solo si la cola no aceptó la solicitud PEP: el intento no llegó a evaluarse."""
+    conn.execute(
+        text(
+            "DELETE FROM Clientes.RiesgoEvaluacionIntento WHERE IdIntento = :id_intento "
+            "AND IdEvaluacion IS NULL AND IdSolicitud IS NULL"
+        ),
+        {"id_intento": id_intento},
+    )
+
+
+def registrar_reevaluacion_riesgo(
+    conn: Connection,
+    id_cliente: int,
+    *,
+    motivo: str,
+    solicitado_por: int,
+    id_solicitud: int,
+) -> None:
+    conn.execute(
+        text(
+            """
+            INSERT INTO Clientes.RiesgoReevaluacion
+                (IdCliente, Motivo, SolicitadoPor, IdSolicitud)
+            VALUES (:id_cliente, :motivo, :solicitado_por, :id_solicitud)
+            """
+        ),
+        {
+            "id_cliente": id_cliente,
+            "motivo": motivo,
+            "solicitado_por": solicitado_por,
+            "id_solicitud": id_solicitud,
+        },
+    )
+
+
 def listar_evaluaciones_riesgo(
     conn: Connection,
     id_cliente: int,
@@ -1351,7 +1479,7 @@ def listar_evaluaciones_riesgo(
     solo_vigente: bool = False,
 ) -> list[dict[str, Any]]:
     """Lee los valores finales después del trigger; también permite leer el alta."""
-    return _rows(
+    filas = _rows(
         conn,
         """
         SELECT r.IdEvaluacion AS id_evaluacion,
@@ -1367,7 +1495,10 @@ def listar_evaluaciones_riesgo(
                r.EsVigente AS es_vigente,
                r.VigenteHasta AS vigente_hasta,
                r.IdSolicitud AS id_solicitud,
-               c.Estado AS estado_cliente
+               c.Estado AS estado_cliente,
+               (SELECT STRING_AGG(CAST(a.IdTipoAntecedente AS varchar(10)), ',')
+                FROM Clientes.RiesgoClienteAntecedente AS a
+                WHERE a.IdEvaluacion = r.IdEvaluacion) AS antecedentes_csv
         FROM Clientes.RiesgoCliente AS r
         JOIN Clientes.Cliente AS c ON c.IdCliente = r.IdCliente
         WHERE r.IdCliente = :id_cliente
@@ -1381,6 +1512,10 @@ def listar_evaluaciones_riesgo(
             "solo_vigente": solo_vigente,
         },
     )
+    for fila in filas:
+        texto = fila.pop("antecedentes_csv", None)
+        fila["antecedentes"] = sorted(int(x) for x in texto.split(",")) if texto else []
+    return filas
 
 
 def insertar_evaluacion_riesgo(
@@ -1394,14 +1529,16 @@ def insertar_evaluacion_riesgo(
     fecha_operativa: date,
     meses_vigencia: int,
     id_solicitud: int | None = None,
+    antecedentes: Sequence[int] = (),
 ) -> dict[str, Any]:
     """Inserta con EsVigente=0; el trigger mantiene vigencia y estado del cliente.
+    `antecedentes`: todos los marcados (E5-06); IdTipoAntecedente guarda el más grave.
 
     OUTPUT INTO captura solo la identidad; la lectura posterior refleja los
     cambios del trigger, que OUTPUT INSERTED no devuelve directamente.
     """
     params = {
-        **datos,
+        **{k: v for k, v in datos.items() if k != "antecedentes"},
         "id_cliente": id_cliente,
         "evaluador": evaluador,
         "fecha_evaluacion": fecha_evaluacion,
@@ -1432,6 +1569,14 @@ def insertar_evaluacion_riesgo(
     )
     if row is None:
         raise RuntimeError("No se pudo obtener la evaluación insertada.")
+    for id_tipo in sorted(set(antecedentes)):
+        conn.execute(
+            text(
+                "INSERT INTO Clientes.RiesgoClienteAntecedente "
+                "(IdEvaluacion, IdTipoAntecedente) VALUES (:id_evaluacion, :id_tipo)"
+            ),
+            {"id_evaluacion": row["id_evaluacion"], "id_tipo": id_tipo},
+        )
 
     filas = listar_evaluaciones_riesgo(
         conn, id_cliente, id_evaluacion=row["id_evaluacion"]

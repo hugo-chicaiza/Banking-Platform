@@ -10,8 +10,9 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
-from app.modules.clientes import repository
+from app.modules.clientes import correo_principal, repository
 from app.modules.clientes.schemas import ClienteCreate
+from app.modules.parametros.service import hoy as hoy_ecuador
 
 CODIGO_REINCORPORACION = "CLI-REINCORPORAR"
 TIPO_OBJETIVO = "ClienteReincorporacion"
@@ -19,6 +20,26 @@ TIPO_OBJETIVO = "ClienteReincorporacion"
 
 def objetivo(id_cliente: int) -> Objetivo:
     return Objetivo(TIPO_OBJETIVO, str(id_cliente), None)
+
+
+def habilitar_evaluacion_reincorporado(
+    conn: Connection, id_cliente: int, id_solicitud: int, solicitado_por: int
+) -> bool:
+    """Abre un turno de evaluación si el anterior ya se usó y no hay otro abierto.
+
+    Sin evaluación previa no hace falta: la primera es libre. La apertura lleva la
+    solicitud de reincorporación, así el turno queda trazado a quien la aprobó."""
+    estado = repository.estado_evaluacion_riesgo(conn, id_cliente)
+    if not estado["evaluado"] or estado["id_apertura"] is not None:
+        return False
+    repository.registrar_reevaluacion_riesgo(
+        conn,
+        id_cliente,
+        motivo=f"Reincorporación (solicitud {id_solicitud})",
+        solicitado_por=solicitado_por,
+        id_solicitud=id_solicitud,
+    )
+    return True
 
 
 class ContenidoReincorporacion(CamelModel):
@@ -84,6 +105,7 @@ class ManejadorReincorporacion:
     ) -> Plan:
         datos = _contenido(contenido)
         fila = _reincorporable(conn, objetivo, datos)
+        correo_principal.validar_dominio(conn, datos.datos.email, hoy)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
             {"estado": "Eliminado"},
@@ -105,16 +127,18 @@ class ManejadorReincorporacion:
         datos = _contenido(contenido)
         _reincorporable(conn, objetivo, datos)
         cliente_datos = datos.datos
+        correo_principal.validar_dominio(conn, cliente_datos.email, hoy_ecuador())
         id_cliente = int(objetivo.id)
 
         # 1. Actualización SQL de datos personales y estado a Pendiente
-        repository.reincorporar_cliente(
-            conn,
-            id_cliente,
-            cliente_datos,
-            id_agencia=datos.id_agencia,
-            id_solicitud=id_solicitud,
-        )
+        with correo_principal.traducir_conflicto():
+            repository.reincorporar_cliente(
+                conn,
+                id_cliente,
+                cliente_datos,
+                id_agencia=datos.id_agencia,
+                id_solicitud=id_solicitud,
+            )
 
         # 2. Inserción de nueva dirección principal
         # snake_case: es lo que espera repository.insertar_direccion
@@ -129,6 +153,11 @@ class ManejadorReincorporacion:
 
         # 3. Marcar no vigentes evaluaciones de riesgo anteriores
         repository.invalidar_riesgos_cliente(conn, id_cliente)
+        # 3b. La reincorporación ya la aprobó otra persona: deja habilitada una nueva
+        #     evaluación (una apertura de un solo uso) sin pedir otra autorización
+        habilitar_evaluacion_reincorporado(
+            conn, id_cliente, id_solicitud, datos.modificado_por
+        )
 
         # 4. Inserción de historial inmutable sin datos personales
         motivo = f"Reincorporación (solicitud {id_solicitud})"

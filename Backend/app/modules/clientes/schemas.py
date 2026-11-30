@@ -1,7 +1,13 @@
 from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money
@@ -25,6 +31,12 @@ TextoCliente = Annotated[
 ]
 EmailCliente = Annotated[
     str, Field(min_length=5, max_length=150, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+]
+EmailPrincipal = Annotated[
+    EmailCliente,
+    BeforeValidator(
+        lambda valor: valor.strip().lower() if isinstance(valor, str) else valor
+    ),
 ]
 CodigoPostal = Annotated[str, Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")]
 
@@ -69,6 +81,9 @@ class ConsultaDocumentoBody(CamelModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)
     ]
     codigo_pais_emision: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None = None
+    # Tipo de la ficha que se registra. Una persona jurídica es un cliente independiente
+    # de la persona natural con la misma cédula: su RUC no se toma como equivalente.
+    tipo_cliente: Literal["Natural", "Juridico"] | None = None
 
 
 class TipoDocumentoIdentidad(CamelModel):
@@ -181,7 +196,7 @@ class Direccion(CamelModel):
     estado: str = "Activo"
 
 
-class ClienteCreate(CamelModel):
+class DatosAltaCliente(CamelModel):
     """Body de POST /api/v1/clientes (CLI-02)."""
 
     model_config = ConfigDict(extra="forbid")
@@ -205,9 +220,12 @@ class ClienteCreate(CamelModel):
     codigo_pais_nacionalidad: str = Field(default="ECU", min_length=3, max_length=3)
     telefono_convencional: str | None = Field(default=None, max_length=15)
     telefono_celular: str = Field(min_length=7, max_length=15)
-    email: EmailCliente
     consentimiento_datos: bool
     direccion: DireccionCreate
+
+
+class ClienteCreate(DatosAltaCliente):
+    email: EmailPrincipal
 
 
 class Cliente(CamelModel):
@@ -228,7 +246,7 @@ class Cliente(CamelModel):
     codigo_pais_nacionalidad: str
     telefono_convencional: str | None = None
     telefono_celular: str
-    email: str
+    email: str | None
     consentimiento_datos: bool
     fecha_consentimiento: datetime
     estado: str
@@ -310,7 +328,7 @@ class ClienteUpdate(CamelModel):
     telefono_celular: str | SkipJsonSchema[None] = Field(
         default=None, min_length=7, max_length=15
     )
-    email: EmailCliente | SkipJsonSchema[None] = None
+    email: EmailPrincipal | SkipJsonSchema[None] = None
     fecha_nacimiento: date | SkipJsonSchema[None] = None
     tipo_documento: TipoDocumento | SkipJsonSchema[None] = None
     identificacion: Identificacion | SkipJsonSchema[None] = None
@@ -339,7 +357,7 @@ class CambiosSensibles(CamelModel):
     fecha_nacimiento: date | None = None
     tipo_documento: TipoDocumento | None = None
     identificacion: Identificacion | None = None
-    email: EmailCliente | None = None
+    email: EmailPrincipal | None = None
 
     @field_validator(
         *(c for c in _NO_ANULABLES if c != "telefono_celular"), mode="before"
@@ -448,18 +466,44 @@ NivelRiesgoLAFT = Literal["Bajo", "Medio", "Alto"]
 ResultadoEvaluacion = Literal["Aprobado", "Observado", "Rechazado"]
 
 
+MAX_ANTECEDENTES_EVALUACION = 30
+
+
 class RiesgoCreate(CamelModel):
-    """Evaluación LAFT, PEP y antecedentes (CLI-13)."""
+    """E5-06 · Lo que declara el personal (CLI-13): si es PEP y TODOS los antecedentes
+    encontrados. El nivel LAFT y el resultado los calcula el backend: el formulario no
+    puede elegirlos, así no se prueban combinaciones hasta "pasar" la evaluación."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    es_pep: bool = Field(alias="esPEP")
+    antecedentes: list[IdEntero] = Field(
+        default_factory=list, max_length=MAX_ANTECEDENTES_EVALUACION
+    )
+    observaciones: str | None = Field(default=None, max_length=250)
+
+    @field_validator("antecedentes")
+    @classmethod
+    def sin_repetidos(cls, valor: list[int]) -> list[int]:
+        if len(set(valor)) != len(valor):
+            raise ValueError("Cada antecedente se marca una sola vez.")
+        return valor
+
+
+class RiesgoDatos(CamelModel):
+    """Resultado de una evaluación (calculado por el backend)."""
 
     nivel_riesgo_laft: NivelRiesgoLAFT = Field(alias="nivelRiesgoLAFT")
     es_pep: bool = Field(default=False, alias="esPEP")
     resultado_evaluacion: ResultadoEvaluacion
     tiene_antecedentes: bool = False
+    # El antecedente más grave; la lista completa va en `antecedentes`.
     id_tipo_antecedente: int | None = None
+    antecedentes: list[int] = Field(default_factory=list)
     observaciones: str | None = Field(default=None, max_length=250)
 
 
-class Riesgo(RiesgoCreate):
+class Riesgo(RiesgoDatos):
     """Evaluación persistida, incluida su vigencia (CLI-14)."""
 
     id_evaluacion: int
@@ -481,6 +525,10 @@ class ContenidoRiesgo(CamelModel):
     resultado_evaluacion: ResultadoEvaluacion = Field(alias="resultadoEvaluacion")
     tiene_antecedentes: bool = False
     id_tipo_antecedente: int | None = None
+    # Vacía en las solicitudes anteriores a la evaluación automática.
+    antecedentes: list[IdEntero] = Field(
+        default_factory=list, max_length=MAX_ANTECEDENTES_EVALUACION
+    )
     observaciones: str | None = Field(default=None, max_length=250)
     evaluador: IdEntero
     direccion_ip: str = Field(min_length=1, max_length=45)
@@ -490,6 +538,57 @@ class RiesgoRegistrado(Riesgo):
     """Evaluación y estado del cliente después del trigger (CLI-13)."""
 
     estado_cliente: EstadoCliente
+
+
+class EvaluacionAlta(CamelModel):
+    """Resultado de la verificación de antecedentes enviada con el alta (E5-06).
+
+    `REGISTRADA`: el backend calculó y guardó la evaluación (`resultado`). `EN_REVISION`:
+    PEP o delito Alto, espera la aprobación de otra persona (`idSolicitud`).
+    `NO_REGISTRADA`: el cliente quedó creado pero la evaluación falló (`codigo`); el turno
+    no se consumió y se completa desde la ficha."""
+
+    estado: Literal["REGISTRADA", "EN_REVISION", "NO_REGISTRADA"]
+    resultado: str | None = None
+    id_solicitud: int | None = None
+    codigo: str | None = None
+
+
+class ClienteRegistrado(Cliente):
+    """Alta (CLI-02) con el resultado de la verificación de antecedentes."""
+
+    evaluacion_riesgo: EvaluacionAlta
+
+
+class EstadoEvaluacionRiesgo(CamelModel):
+    """E5-06 · Si el personal puede enviar una evaluación ahora.
+
+    La primera es libre; cada evaluación posterior exige una reevaluación que un
+    SUPERVISOR o ADMIN autorizó, y la apertura se consume con una sola evaluación."""
+
+    puede_evaluar: bool
+    motivo: Literal[
+        "PRIMERA_EVALUACION", "REEVALUACION_AUTORIZADA", "REQUIERE_REEVALUACION"
+    ]
+    id_apertura: int | None = None
+
+
+class SolicitudReevaluacionRiesgo(CamelModel):
+    """E5-06 · Pedido de reevaluación: el motivo queda auditado en la cola E0-08."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    motivo: str = Field(min_length=10, max_length=300)
+
+    @field_validator("motivo")
+    @classmethod
+    def motivo_con_texto(cls, valor: str) -> str:
+        valor = valor.strip()
+        if len(valor) < 10:
+            raise ValueError(
+                "Explica el motivo de la reevaluación (10 caracteres o más)."
+            )
+        return valor
 
 
 CodigoAgencia = Annotated[str, Field(pattern=r"^[0-9]{3}$")]

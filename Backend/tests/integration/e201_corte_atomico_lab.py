@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 
-from e201_sql_lab import (
+from tests.integration.e201_sql_lab import (
     ROOT,
     batches,
     connect,
@@ -17,6 +17,46 @@ from e201_sql_lab import (
     quote,
     rows,
 )
+
+
+def datos_corte(plan: str, cut: str) -> dict:
+    values = [
+        ("11010505", "BOVEDAS", "262955.63"),
+        ("11010510", "JORNADAS", "560.00"),
+        ("11010515", "ATM", "9860.00"),
+        ("21013505", "AHO001-PN", "86646.76"),
+        ("21013510", "AHO001-PJ", "76000.00"),
+    ]
+    return {
+        "IdPlan": plan,
+        "IdCorte": cut,
+        "FechaCorte": "2026-10-14T18:00:00",
+        "NumeroAsiento": "E201-ATOMICO",
+        "IdFechaContable": 287,
+        "IdAgencia": "001",
+        "PreparadoPor": 101,
+        "Alcance": "EFECTIVO_AHORRO",
+        "Controles": [
+            {
+                "CodigoAuxiliar": code,
+                "IdCustodio": who,
+                "Monto": float(amount),
+                "Fuente": "FIXTURE LOCAL",
+                "Evidencia": "Ensayo, no captura Azure",
+            }
+            for code, who, amount in values
+        ],
+        "ConciliacionAhorro": {
+            "Libro210135": 162646.76,
+            "LibroPN": 86646.76,
+            "LibroPJ": 76000,
+            "OperativoPN": 86646.76,
+            "OperativoPJ": 76000,
+            "LineasSinMapeo": 0,
+            "EsEnsayo": True,
+            "Evidencia": "FIXTURE LOCAL",
+        },
+    }
 
 
 def run():
@@ -89,43 +129,7 @@ def run():
         checks["motor_install_does_not_create_children_or_change_flags"] = True
         plan = str(uuid.uuid4())
         cut = str(uuid.uuid4())
-        values = [
-            ("11010505", "BOVEDAS", "262955.63"),
-            ("11010510", "JORNADAS", "560.00"),
-            ("11010515", "ATM", "9860.00"),
-            ("21013505", "AHO001-PN", "86646.76"),
-            ("21013510", "AHO001-PJ", "76000.00"),
-        ]
-        payload = {
-            "IdPlan": plan,
-            "IdCorte": cut,
-            "FechaCorte": "2026-10-14T18:00:00",
-            "NumeroAsiento": "E201-ATOMICO",
-            "IdFechaContable": 287,
-            "IdAgencia": "001",
-            "PreparadoPor": 101,
-            "Alcance": "EFECTIVO_AHORRO",
-            "Controles": [
-                {
-                    "CodigoAuxiliar": code,
-                    "IdCustodio": who,
-                    "Monto": float(amount),
-                    "Fuente": "FIXTURE LOCAL",
-                    "Evidencia": "Ensayo, no captura Azure",
-                }
-                for code, who, amount in values
-            ],
-            "ConciliacionAhorro": {
-                "Libro210135": 162646.76,
-                "LibroPN": 86646.76,
-                "LibroPJ": 76000,
-                "OperativoPN": 86646.76,
-                "OperativoPJ": 76000,
-                "LineasSinMapeo": 0,
-                "EsEnsayo": True,
-                "Evidencia": "FIXTURE LOCAL",
-            },
-        }
+        payload = datos_corte(plan, cut)
         checks["unmapped_preparer_rejected"] = expect_error(
             c, f"EXEC E201.usp_PrepararCorte '{plan}',N'{json.dumps(payload)}'", 56410
         )
@@ -258,10 +262,12 @@ def run():
             c,
             "SELECT CodigoCuenta,SaldoPropio FROM E201.vw_SaldoPropio WHERE CodigoCuenta IN ('110105','210135','11010505','11010510','11010515','21013505','21013510') ORDER BY CodigoCuenta",
         )
-        for code, _, amount in values:
+        for control in payload["Controles"]:
+            code = control["CodigoAuxiliar"]
+            amount = control["Monto"]
             assert next(
                 r["SaldoPropio"] for r in balances if r["CodigoCuenta"] == code
-            ) == Decimal(amount)
+            ) == Decimal(str(amount))
         auxiliares = rows(
             c,
             """
@@ -272,7 +278,7 @@ def run():
             WHERE h.CodigoCuenta IN ('11010505','11010510','11010515','21013505','21013510')
             """,
         )
-        assert len(auxiliares) == len(values)
+        assert len(auxiliares) == len(payload["Controles"])
         assert all(
             a["Padre"] == a["CodigoCuenta"][:6]
             and a["EsImputable"]
@@ -303,6 +309,22 @@ def run():
         checks["automatic_account_rejects_manual_movements"] = expect_error(
             c, insertar_linea.format(asiento=borrador, codigo="11010505"), 56312
         )
+        automatico = new_entry(c, "E201-AUTO-ONLY", manual=False)
+        c.execute(insertar_linea.format(asiento=automatico, codigo="11010505"))
+        c.execute(
+            insertar_linea.replace("'DEBITO'", "'CREDITO'").format(
+                asiento=automatico, codigo="21013505"
+            )
+        )
+        c.execute("EXEC Contabilidad.usp_ContabilizarAsiento ?", automatico)
+        assert (
+            c.execute(
+                "SELECT Estado FROM Contabilidad.AsientoContable WHERE IdAsientoContable=?",
+                automatico,
+            ).fetchval()
+            == "CONTABILIZADO"
+        )
+        checks["automatic_entry_posts_with_automatic_only_accounts"] = True
         total_lineas = c.execute(
             "SELECT COUNT(*) FROM Contabilidad.MovimientosContables"
         ).fetchval()

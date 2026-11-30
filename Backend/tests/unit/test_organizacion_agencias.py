@@ -1,7 +1,7 @@
 """ORG-01 (POST) y ORG-02 (PATCH) de agencias, sin BD.
 
 El repositorio se reemplaza por un almacén en memoria que imita las restricciones reales
-de Organizacion.Agencia (PK, UQ_Agencia_Codigo, UX_Agencia_KeyAgencia,
+de Organizacion.Agencia (PK, UQ_Agencia_Codigo,
 UX_Agencia_UnaMatriz, FK a Catalogo.Ciudad).
 """
 
@@ -50,7 +50,6 @@ def _fila(
         "Telefono": None,
         "Direccion": None,
         "FechaCreacion": CREADA,
-        "KeyAgencia": None,
         **otros,
     }
 
@@ -68,7 +67,7 @@ class BdFalsa:
         fila = self.agencias.get(id_agencia)
         if fila is None:
             return None
-        return {**fila, "VinculadaWorkos": fila["KeyAgencia"] is not None}
+        return dict(fila)
 
     def ciudad(self, _conn: Any, id_ciudad: int) -> bool:
         return id_ciudad in self.ciudades
@@ -79,17 +78,12 @@ class BdFalsa:
         *,
         id_agencia: str | None,
         codigo: Any,
-        key_agencia: Any,
         matriz: bool,
     ) -> set[str]:
         otras = [a for k, a in self.agencias.items() if k != id_agencia]
         resultado = set()
         if codigo is not None and any(a["Codigo"] == codigo for a in otras):
             resultado.add("Codigo")
-        if key_agencia is not None and any(
-            a["KeyAgencia"] == key_agencia for a in otras
-        ):
-            resultado.add("KeyAgencia")
         if matriz and any(a["TipoAgencia"] == "Matriz" for a in otras):
             resultado.add("Matriz")
         return resultado
@@ -107,7 +101,6 @@ class BdFalsa:
             IdCiudad=datos["id_ciudad"],
             Telefono=datos["telefono"],
             Direccion=datos["direccion"],
-            KeyAgencia=datos["key_agencia"],
         )
         return id_agencia
 
@@ -130,8 +123,8 @@ class BdFalsa:
 def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
     falsa = BdFalsa(
         agencias={
-            "001": _fila("001", "MTZ-UIO", "Matriz", KeyAgencia="org_MATRIZ"),
-            "002": _fila("002", "SUC-SGQ", KeyAgencia="org_SGQ"),
+            "001": _fila("001", "MTZ-UIO", "Matriz"),
+            "002": _fila("002", "SUC-SGQ"),
             "003": _fila("003", "SUC-GYE", Estado="I"),
             "004": _fila("004", "SUC-CUE", Estado="C"),
         }
@@ -191,7 +184,7 @@ NUEVA = {
 
 
 def test_crea_agencia_inactiva(cliente, bd, conn, bandeja) -> None:
-    r = cliente.post(BASE, json={**NUEVA, "keyAgencia": "org_01AMBATO"})
+    r = cliente.post(BASE, json=NUEVA)
 
     assert r.status_code == 201, r.text
     assert r.json() == {
@@ -203,9 +196,7 @@ def test_crea_agencia_inactiva(cliente, bd, conn, bandeja) -> None:
         "telefono": "032 123 456",
         "direccion": "Av. Cevallos y Montalvo",
         "fechaCreacion": "2026-11-12T09:00:00-05:00",
-        "vinculadaWorkos": True,
     }
-    assert "keyAgencia" not in r.json()  # el valor no se publica
     conn.commit.assert_called_once()
     argumentos = bandeja.call_args.args
     assert argumentos[1] == "ORG_AGENCIA_CREADA"
@@ -215,7 +206,6 @@ def test_crea_agencia_inactiva(cliente, bd, conn, bandeja) -> None:
     assert cambios["antes"] is None
     assert cambios["despues"] == r.json()
     assert argumentos[5].agencia_actor == "001"
-    assert "org_01AMBATO" not in str(cambios)
 
 
 def test_listado_incluye_agencia_recien_creada(cliente, bd, monkeypatch):
@@ -249,14 +239,12 @@ def test_campos_opcionales_pueden_omitirse(cliente, bd) -> None:
     assert r.status_code == 201, r.text
     assert r.json()["idAgencia"] == "005"
     assert r.json()["telefono"] is None
-    assert r.json()["vinculadaWorkos"] is False
 
 
 @pytest.mark.parametrize(
     ("cambios", "codigo"),
     [
         ({"codigo": "SUC-SGQ"}, "CODIGO_DUPLICADO"),
-        ({"keyAgencia": "org_SGQ"}, "KEY_AGENCIA_DUPLICADA"),
         ({"tipoAgencia": "Matriz"}, "MATRIZ_YA_EXISTE"),
     ],
 )
@@ -295,8 +283,7 @@ def test_ciudad_inexistente_422(cliente, bd) -> None:
         {"telefono": "abc-def-ghi"},
         {"direccion": "x" * 251},
         {"direccion": "linea\nnueva"},
-        {"keyAgencia": "user_01X"},
-        {"keyAgencia": "org_" + "A" * 61},
+        {"keyAgencia": "org_01AMBATO"},  # columna retirada: el campo ya no existe
         {"estado": "A"},
         {"fechaCreacion": "2026-01-01T00:00:00"},
         {"id_agencia": "007"},
@@ -352,7 +339,6 @@ def test_repositorio_inserta_id_generado_por_secuencia() -> None:
         "id_ciudad": 2,
         "telefono": None,
         "direccion": None,
-        "key_agencia": None,
     }
     assert repo.insertar_agencia(conexion, datos) == "003"
     assert conexion.execute.call_count == 2
@@ -447,7 +433,6 @@ def test_patch_agencia_inexistente_404(cliente, bd) -> None:
     ("cambios", "codigo"),
     [
         ({"codigo": "MTZ-UIO"}, "CODIGO_DUPLICADO"),
-        ({"keyAgencia": "org_MATRIZ"}, "KEY_AGENCIA_DUPLICADA"),
         ({"tipoAgencia": "Matriz"}, "MATRIZ_YA_EXISTE"),
     ],
 )
@@ -499,13 +484,11 @@ def test_patch_ciudad_inexistente_422(cliente, bd) -> None:
     assert r.json()["code"] == "CIUDAD_NO_ENCONTRADA"
 
 
-def test_patch_quita_vinculo_workos_sin_registrar_el_valor(cliente, bd, bandeja):
+def test_patch_rechaza_key_agencia_retirada(cliente, bd):
     r = _patch(cliente, "002", {"keyAgencia": None})
-    assert r.status_code == 200
-    detalle = bandeja.call_args.kwargs["cambios"]
-    assert detalle["antes"]["vinculadaWorkos"] is True
-    assert detalle["despues"]["vinculadaWorkos"] is False
-    assert "org_SGQ" not in str(detalle)
+    assert r.status_code == 400
+    assert r.json()["code"] == "DATOS_INVALIDOS"
+    assert bd.actualizaciones == []
 
 
 # --- ORG-02 · desactivación y reactivación --------------------------------------------
@@ -651,7 +634,6 @@ def _error_sql(mensaje: str) -> DBAPIError:
     [
         ("PK_Agencia", 2627, 409, "AGENCIA_YA_EXISTE"),
         ("UQ_Agencia_Codigo", 2627, 409, "CODIGO_DUPLICADO"),
-        ("UX_Agencia_KeyAgencia", 2601, 409, "KEY_AGENCIA_DUPLICADA"),
         ("UX_Agencia_UnaMatriz", 2601, 409, "MATRIZ_YA_EXISTE"),
         ("FK_Agencia_Ciudad", 547, 422, "CIUDAD_NO_ENCONTRADA"),
         ("CK_Agencia_Estado", 547, 422, "ESTADO_INVALIDO"),
@@ -789,3 +771,38 @@ def test_consulta_agencia_exige_admin(cliente, app, bd, monkeypatch):
 @pytest.mark.parametrize("id_agencia", ["01", "0001", "abc", "A-1"])
 def test_consulta_agencia_valida_id_como_patch(cliente, bd, id_agencia):
     assert cliente.get(f"{BASE}/{id_agencia}").status_code == 400
+
+
+def test_listado_ordinario_excluye_cerradas_y_directorio_las_conserva(
+    cliente, bd, monkeypatch
+):
+    monkeypatch.setattr(
+        repo, "listar_agencias", lambda _conn, _estado: list(bd.agencias.values())
+    )
+
+    ordinario = cliente.get("/api/v1/organizacion/agencias")
+    directorio = cliente.get("/api/v1/seguridad/directorio-agencias")
+
+    assert ordinario.status_code == directorio.status_code == 200
+    assert {item["estado"] for item in ordinario.json()} == {"A", "I"}
+    assert {item["estado"] for item in directorio.json()} == {"A", "I", "C"}
+
+
+@pytest.mark.parametrize("telefono", ["------", "123+4567", "+1234567890123456"])
+def test_alta_rechaza_telefono_invalido(cliente, bd, telefono):
+    respuesta = cliente.post(BASE, json={**NUEVA, "telefono": telefono})
+    assert respuesta.status_code == 400
+    assert len(bd.agencias) == 4
+
+
+def test_alta_propaga_el_trace_id_al_outbox(app, bd, bandeja):
+    from app.core.api.middleware import TraceIdMiddleware
+
+    app.add_middleware(TraceIdMiddleware)
+    with TestClient(app) as cliente:
+        respuesta = cliente.post(BASE, json=NUEVA)
+
+    assert respuesta.status_code == 201
+    contexto = bandeja.call_args.args[5]
+    assert contexto.correlacion == respuesta.headers["X-Request-Id"]
+    assert contexto.correlacion

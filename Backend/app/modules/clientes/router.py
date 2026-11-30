@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -7,6 +8,7 @@ from sqlalchemy import Connection
 from app.core import csv as csv_tool
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
     Usuario,
@@ -14,6 +16,8 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
+from app.core.security.operador import auditar
+from app.core.trazabilidad import log_evento
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
@@ -24,6 +28,8 @@ from app.modules.clientes import (
     gestion_documentos,
     revelacion,
     service,
+    tutores,
+    vinculos_personales,
 )
 from app.modules.clientes.aprobacion import CODIGO_EDICION, objetivo
 from app.modules.clientes.aprobacion_documentos import CLI as CODIGO_DOCUMENTOS
@@ -32,6 +38,12 @@ from app.modules.clientes.aprobacion_estado import (
 )
 from app.modules.clientes.aprobacion_estado import (
     objetivo as objetivo_estado,
+)
+from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
+    CODIGO_REEVALUACION,
+)
+from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
+    objetivo as objetivo_reevaluacion,
 )
 from app.modules.clientes.aprobacion_reincorporacion import (
     CODIGO_REINCORPORACION,
@@ -52,6 +64,7 @@ from app.modules.clientes.schemas import (
     ClienteCreate,
     ClienteEstadoUpdate,
     ClientePerfil,
+    ClienteRegistrado,
     ClienteUpdate,
     ConsultaDocumentoBody,
     DesafioRevelacion,
@@ -61,6 +74,8 @@ from app.modules.clientes.schemas import (
     DocumentoCambio,
     DocumentoNuevo,
     DocumentoPrincipal,
+    EstadoEvaluacionRiesgo,
+    EvaluacionAlta,
     PageCliente,
     PageClienteHistorial,
     Revelacion,
@@ -68,6 +83,7 @@ from app.modules.clientes.schemas import (
     RiesgoCreate,
     RiesgoRegistrado,
     SolicitudDesafio,
+    SolicitudReevaluacionRiesgo,
     SolicitudRevelacion,
     ValidacionDocumentoBody,
     ValidacionIdentificacion,
@@ -81,9 +97,21 @@ def _sin_cache(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(
     tags=["clientes"],
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        # Búsqueda y ficha se auditan (CLI_CONSULTADO); el resto de lecturas, solo log
+        trazar(
+            "CLI",
+            "Clientes.Cliente",
+            auditar=frozenset({"/clientes/busqueda", "/clientes/{idCliente}"}),
+            consultas=frozenset({"/clientes/busqueda"}),
+        ),
+    ],
 )
 _ROLES_EXPORTACION = ["SUPERVISOR", "ADMIN"]
 _gestion_router = APIRouter(route_class=ProblemDetailsRoute, responses=RESPUESTAS_ERROR)
@@ -218,6 +246,14 @@ def obtener_perfil_cliente(
 # Roles: ASESOR, ADMIN
 
 
+@_gestion_router.get("/registro/requisitos", dependencies=_EDITAR_CLIENTE)
+def requisitos_registro(conn: Db) -> tutores.RequisitosAlta:
+    fecha = hoy()
+    return tutores.RequisitosAlta(
+        edad_mayoria=tutores.edad_mayoria(conn, fecha), fecha_actual=fecha
+    )
+
+
 @_gestion_router.post(
     "/validaciones/documento",
     operation_id="CLI01",
@@ -334,18 +370,20 @@ def solicitar_reincorporacion(
 @_gestion_router.post(
     "",
     operation_id="CLI02",
-    response_model=Cliente,
+    response_model=ClienteRegistrado,
     status_code=201,
     dependencies=_EDITAR_CLIENTE,
 )
 def registrar_cliente(
-    payload: ClienteCreate,
+    payload: tutores.ClienteAlta,
     request: Request,
     creado_por: UsuarioAuditoria,
     conn: Db,
     usuario: Annotated[Usuario, Depends(require_auth)],
 ) -> Any:
-    """Registra un cliente (Natural o Jurídico) con su dirección principal (CLI-02 / C-01).
+    """Registra un cliente (Natural o Jurídico) con su dirección principal (CLI-02 / C-01)
+    y evalúa en el mismo paso los antecedentes declarados (E5-06): con eso queda activo,
+    en revisión del supervisor (PEP o delito Alto) o rechazado (delito Crítico).
 
     `creado_por` es el usuario de la sesión, vinculado por Organizacion.Usuarios.KeyUsuario.
     """
@@ -353,12 +391,78 @@ def registrar_cliente(
     direccion_ip = _ip_cliente(request)
     visibles = puede_ver_direcciones(usuario)
 
-    return aplicar_visibilidad(
-        service.registrar_cliente(
-            conn, payload, creado_por, direccion_ip, usuario.agencia()
-        ),
+    # Sin datos personales: tipo de persona y el id creado; la correlación es el traceId
+    with auditar(
+        "CLI_REGISTRADO",
+        "Clientes.Cliente",
         usuario,
-        permitido=visibles,
+        direccion_ip,
+        f"tipoCliente={payload.tipo_cliente}",
+    ) as registro:
+        cliente = service.registrar_cliente(
+            conn, payload, creado_por, direccion_ip, usuario.agencia()
+        )
+        registro.id_registro = str(cliente.id_cliente)
+    log_evento(
+        logger,
+        "CLI_REGISTRADO",
+        usuario=usuario.id_usuario,
+        cliente=cliente.id_cliente,
+        tipoCliente=payload.tipo_cliente,
+    )
+    evaluacion = _evaluar_en_alta(
+        conn, cliente.id_cliente, payload, creado_por, request, usuario
+    )
+    registrado = ClienteRegistrado(
+        **service.obtener_cliente(conn, cliente.id_cliente).model_dump(),
+        evaluacion_riesgo=evaluacion,
+    )
+    return aplicar_visibilidad(registrado, usuario, permitido=visibles)
+
+
+def _evaluar_en_alta(
+    conn: Connection,
+    id_cliente: int,
+    payload: tutores.ClienteAlta,
+    evaluador: int,
+    request: Request,
+    usuario: Usuario,
+) -> EvaluacionAlta:
+    """La evaluación corre después del alta (necesita el cliente). Si falla, el cliente
+    ya existe y queda Pendiente: el turno no se consumió y se evalúa desde la ficha."""
+    try:
+        resultado = service.registrar_evaluacion_riesgo(
+            conn,
+            id_cliente,
+            payload.riesgo,
+            evaluador,
+            _ip_cliente(request),
+            solicitar=_solicitar_riesgo(request, usuario, id_cliente),
+        )
+    except HTTPException as error:
+        detalle: Any = error.detail
+        codigo = detalle.get("code") if isinstance(detalle, dict) else None
+        log_evento(
+            logger,
+            "CLI_RIESGO_ALTA_FALLIDA",
+            nivel=logging.WARNING,
+            cliente=id_cliente,
+            codigo=codigo or error.status_code,
+        )
+        return EvaluacionAlta(
+            estado="NO_REGISTRADA", codigo=str(codigo or error.status_code)
+        )
+    except Exception as error:  # noqa: BLE001 - el cliente ya quedó creado: no es un 500
+        logger.error(
+            "evento=CLI_RIESGO_ALTA_FALLIDA cliente=%s tipo=%s",
+            id_cliente,
+            type(error).__name__,
+        )
+        return EvaluacionAlta(estado="NO_REGISTRADA", codigo="ERROR_INTERNO")
+    if isinstance(resultado, SolicitudAceptada):
+        return EvaluacionAlta(estado="EN_REVISION", id_solicitud=resultado.id_solicitud)
+    return EvaluacionAlta(
+        estado="REGISTRADA", resultado=str(resultado.resultado_evaluacion)
     )
 
 
@@ -596,11 +700,11 @@ def _solicitar_riesgo(
         **RESPUESTAS_ERROR,
         202: {
             "model": SolicitudAceptada,
-            "description": "Evaluación con PEP, riesgo Alto o Rechazada enviada a aprobación de otra persona.",
+            "description": "Cliente PEP: la evaluación calculada espera la aprobación de otra persona.",
         },
         409: {
             **RESPUESTAS_ERROR[500],
-            "description": "Evaluación pendiente de aprobación",
+            "description": "Evaluación pendiente de aprobación o reevaluación requerida",
         },
         422: {**RESPUESTAS_ERROR[500], "description": "Datos de evaluación inválidos"},
     },
@@ -616,7 +720,9 @@ def registrar_evaluacion_riesgo(
     evaluador: UsuarioAuditoria,
     conn: Db,
 ) -> RiesgoRegistrado | Response:
-    """Registra riesgo y devuelve el estado posterior al trigger (CLI-13 / C-08)."""
+    """E5-06 · El nivel LAFT y el resultado los calcula el backend con los
+    antecedentes marcados; cada cliente tiene un solo turno de evaluación salvo
+    reevaluación autorizada (CLI-13 / C-08)."""
     resultado = service.registrar_evaluacion_riesgo(
         conn,
         idCliente,
@@ -645,6 +751,74 @@ def registrar_evaluacion_riesgo(
 def listar_evaluaciones_riesgo(idCliente: int, conn: Db) -> list[Riesgo]:
     """Historial de evaluaciones por fecha e identificador descendentes (CLI-14)."""
     return service.listar_evaluaciones_riesgo(conn, idCliente)
+
+
+@_riesgo_router.get(
+    "/{idCliente}/evaluaciones-riesgo/estado",
+    operation_id="CLIRiesgoEstado",
+    response_model=EstadoEvaluacionRiesgo,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "ADMIN"))],
+    openapi_extra={"x-roles": ["ASESOR", "SUPERVISOR", "ADMIN"]},
+)
+def consultar_estado_evaluacion_riesgo(
+    idCliente: int, conn: Db
+) -> EstadoEvaluacionRiesgo:
+    """E5-06 · Si se puede evaluar ahora (primera vez o reevaluación autorizada)."""
+    return service.estado_evaluacion_riesgo(conn, idCliente)
+
+
+def _solicitar_reevaluacion(
+    request: Request, usuario: Usuario, id_cliente: int
+) -> service.SolicitarReevaluacion:
+    def solicitar(contenido: dict[str, Any]) -> SolicitudAceptada:
+        id_solicitud = aprobaciones.servicio().solicitar(
+            aprobaciones.actual(usuario),
+            CODIGO_REEVALUACION,
+            objetivo_reevaluacion(id_cliente),
+            contenido,
+            hoy(),
+            aprobaciones.contexto(request, usuario),
+        )
+        return SolicitudAceptada(id_solicitud=id_solicitud)
+
+    return solicitar
+
+
+@_riesgo_router.post(
+    "/{idCliente}/evaluaciones-riesgo/reevaluaciones",
+    operation_id="CLIRiesgoReevaluacion",
+    status_code=202,
+    response_model=SolicitudAceptada,
+    responses={
+        **RESPUESTAS_ERROR,
+        409: {
+            **RESPUESTAS_ERROR[500],
+            "description": "Sin evaluación previa, apertura sin usar o solicitud pendiente",
+        },
+        422: {**RESPUESTAS_ERROR[500], "description": "Motivo inválido"},
+    },
+    dependencies=[Depends(require_roles("ASESOR", "SUPERVISOR", "ADMIN"))],
+    openapi_extra={"x-roles": ["ASESOR", "SUPERVISOR", "ADMIN"]},
+)
+def solicitar_reevaluacion_riesgo(
+    idCliente: int,
+    payload: SolicitudReevaluacionRiesgo,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_auth)],
+    solicitante: UsuarioAuditoria,
+    conn: Db,
+) -> SolicitudAceptada:
+    """E5-06 · Pide reabrir la evaluación con motivo; la autoriza un SUPERVISOR o
+    ADMIN distinto de quien la pide (cola E0-08)."""
+    return service.solicitar_reevaluacion_riesgo(
+        conn,
+        idCliente,
+        payload.motivo,
+        solicitante,
+        _ip_cliente(request),
+        _solicitar_reevaluacion(request, usuario, idCliente),
+    )
 
 
 @_riesgo_router.get(
@@ -904,3 +1078,5 @@ router.include_router(_consultas_router, prefix="/clientes")
 router.include_router(_revelacion_router, prefix="/clientes")
 router.include_router(correos.router, prefix="/clientes")
 router.include_router(firmantes.router, prefix="/clientes")
+router.include_router(tutores.router, prefix="/clientes")
+router.include_router(vinculos_personales.router, prefix="/clientes")

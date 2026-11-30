@@ -41,7 +41,6 @@ def test_columnas_y_restricciones_reales(conn: Connection) -> None:
         "Direccion",
         "FechaCreacion",
         "IdCiudad",
-        "KeyAgencia",
     } <= columnas_de(conn, "Organizacion", "Agencia")
     nombres = set(
         conn.execute(
@@ -92,7 +91,6 @@ def test_insertar_y_actualizar_se_revierte(conn: Connection) -> None:
             "id_ciudad": ciudad,
             "telefono": None,
             "direccion": None,
-            "key_agencia": None,
         },
     )
     creada = repo.obtener_agencia(conn, libre)
@@ -121,7 +119,6 @@ def test_segunda_matriz_la_rechaza_el_indice(conn: Connection) -> None:
                 "id_ciudad": ciudad,
                 "telefono": None,
                 "direccion": None,
-                "key_agencia": None,
             },
         )
     assert _codigo(service.traducir_error_agencia(error.value)) == "MATRIZ_YA_EXISTE"
@@ -132,9 +129,7 @@ def test_creaciones_concurrentes_del_mismo_codigo_se_serializan(
     conn: Connection,
 ) -> None:
     """La primera transacción bloquea el código; la segunda espera (LOCK_TIMEOUT)."""
-    repo.conflictos_de_unicidad(
-        conn, id_agencia="Z98", codigo="TST-CONC", key_agencia=None, matriz=False
-    )
+    repo.conflictos_de_unicidad(conn, id_agencia="Z98", codigo="TST-CONC", matriz=False)
     resultado: dict[str, BaseException | None] = {"error": None}
 
     def segunda() -> None:
@@ -151,7 +146,6 @@ def test_creaciones_concurrentes_del_mismo_codigo_se_serializan(
                         ).scalar(),
                         "telefono": None,
                         "direccion": None,
-                        "key_agencia": None,
                     },
                 )
             except DBAPIError as exc:  # 1222: tiempo de espera de bloqueo

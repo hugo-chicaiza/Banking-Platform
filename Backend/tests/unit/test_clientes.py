@@ -21,6 +21,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 
 @pytest.fixture(autouse=True)
@@ -286,7 +287,7 @@ def _patch_repo_catalogos_ok(monkeypatch):
     )
 
 
-def _mock_documentos_alta(monkeypatch):
+def _mock_documentos_alta(monkeypatch, dominios=()):
     from app.modules.clientes import documentos_identidad
 
     def validar(conn, consulta):
@@ -312,10 +313,33 @@ def _mock_documentos_alta(monkeypatch):
         ),
     )
     monkeypatch.setattr(documentos_identidad, "insertar", lambda *_, **__: 1)
+    monkeypatch.setattr(
+        service.correo_principal.general, "valor", lambda *_: list(dominios)
+    )
+
+
+def test_alta_normaliza_correo_y_rechaza_dominio_bloqueado_sin_escribir(monkeypatch):
+    conn = MagicMock(spec=Connection)
+    _mock_documentos_alta(monkeypatch, dominios=("Bloqueado.Example",))
+    _patch_repo_catalogos_ok(monkeypatch)
+    monkeypatch.setattr(service, "edad_mayoria", lambda *_: 18)
+    crear = MagicMock()
+    monkeypatch.setattr(repository, "crear_cliente", crear)
+    datos = _payload_natural_valido().model_dump()
+    datos["email"] = "  Persona@BLOQUEADO.EXAMPLE  "
+    payload = ClienteCreate.model_validate(datos)
+
+    assert payload.email == "persona@bloqueado.example"
+    with pytest.raises(HTTPException) as error:
+        service.registrar_cliente(conn, payload, 7, "127.0.0.1")
+    _assert_http_error(error, 422, "DOMINIO_BLOQUEADO")
+    crear.assert_not_called()
+    conn.commit.assert_not_called()
 
 
 def test_registrar_cliente_natural_exitoso(monkeypatch):
     conn = _fake_conn()
+    monkeypatch.setattr(service, "edad_mayoria", lambda *_: 18)
     _mock_documentos_alta(monkeypatch)
     payload = _payload_natural_valido()
 
@@ -426,6 +450,60 @@ def test_registrar_cliente_juridico_exitoso(monkeypatch):
     assert cliente.id_cliente == 202
     assert cliente.razon_social == "Empresa Ejemplo S.A."
     assert cliente.apellidos is None
+
+
+@pytest.mark.parametrize("caso", ["sin_tutor", "tutor_falla", "tutor_guardado"])
+def test_alta_menor_con_tutor_es_atomica(monkeypatch, caso):
+    from app.modules.clientes import tutores
+
+    fecha = date(2026, 11, 27)
+    monkeypatch.setattr(service, "hoy", lambda: fecha)
+    monkeypatch.setattr(service, "edad_mayoria", lambda *_: 18)
+    _mock_documentos_alta(monkeypatch)
+    _patch_repo_catalogos_ok(monkeypatch)
+    base = _payload_natural_valido().model_dump()
+    base["fecha_nacimiento"] = date(2015, 1, 1)
+    tutor = tutores.AltaTutor(
+        id_cliente_relacionado=2,
+        fecha_efectiva=fecha,
+        tipo_respaldo="Acta",
+        referencia_respaldo="QA-39",
+    )
+    payload = tutores.ClienteAlta(
+        **base,
+        tutor=None if caso == "sin_tutor" else tutor,
+        riesgo=RiesgoCreate(esPEP=False),
+    )
+    crear = MagicMock(return_value={"id_cliente": 44})
+    vincular = MagicMock(return_value=6)
+    auditoria = MagicMock()
+    conn = MagicMock()
+    monkeypatch.setattr(repository, "crear_cliente", crear)
+    monkeypatch.setattr(tutores, "registrar_tutor_inicial", vincular)
+    monkeypatch.setattr(tutores, "auditar_tutor", auditoria)
+    monkeypatch.setattr(service, "Cliente", lambda **datos: datos)
+
+    if caso == "sin_tutor":
+        with pytest.raises(HTTPException) as error:
+            service.registrar_cliente(conn, payload, 7, "127.0.0.1")
+        assert error.value.status_code == 422
+        crear.assert_not_called()
+        conn.commit.assert_not_called()
+    elif caso == "tutor_falla":
+        vincular.side_effect = RuntimeError("Fallo al insertar el vínculo")
+        with pytest.raises(RuntimeError, match="Fallo al insertar"):
+            service.registrar_cliente(conn, payload, 7, "127.0.0.1")
+        crear.assert_called_once()
+        conn.rollback.assert_called_once()
+        conn.commit.assert_not_called()
+        auditoria.assert_not_called()
+    else:
+        assert service.registrar_cliente(conn, payload, 7, "127.0.0.1") == {
+            "id_cliente": 44
+        }
+        vincular.assert_called_once_with(conn, 44, tutor, 7, fecha)
+        conn.commit.assert_called_once()
+        auditoria.assert_called_once_with("CLI_RELACION_INICIADA", 6, 7, "127.0.0.1")
 
 
 def test_registrar_cliente_validaciones_negocio_422(monkeypatch):
@@ -872,18 +950,17 @@ def test_cli12_eliminar_direccion_principal_inactiva_ok(monkeypatch):
 
 # CLI-13 / CLI-14 · Riesgo: respuestas SQL programadas, sin BD ni sockets.
 def _payload_riesgo_create(**overrides: Any) -> RiesgoCreate:
-    return RiesgoCreate(
-        **{
-            "nivel_riesgo_laft": "Bajo",
-            "resultado_evaluacion": "Aprobado",
-            **overrides,
-        }
-    )
+    return RiesgoCreate(**{"es_pep": False, "antecedentes": [], **overrides})
 
 
 def _riesgo_row(**overrides: Any) -> dict[str, Any]:
     return {
-        **_payload_riesgo_create().model_dump(),
+        "nivel_riesgo_laft": "Bajo",
+        "es_pep": False,
+        "resultado_evaluacion": "Aprobado",
+        "tiene_antecedentes": False,
+        "id_tipo_antecedente": None,
+        "observaciones": None,
         "id_evaluacion": 20,
         "id_cliente": 10,
         "fecha_evaluacion": datetime(2026, 11, 3, 15, tzinfo=UTC),
@@ -909,166 +986,217 @@ class _RiesgoConn(_FakeConn):
         return resultado
 
 
+_PRIMERA = [{"evaluado": 0, "id_apertura": None}]
+_INTENTO = [{"id_intento": 5}]
+
+
 @pytest.mark.parametrize(
-    ("estado_inicial", "resultado", "estado_final"),
-    [
-        ("Pendiente", "Aprobado", "Activo"),
-        ("Pendiente", "Observado", "Pendiente"),
-        ("Activo", "Observado", "Activo"),
-        ("Bloqueado", "Aprobado", "Bloqueado"),
-    ],
+    ("estado_inicial", "estado_final"),
+    [("Pendiente", "Activo"), ("Activo", "Activo"), ("Bloqueado", "Bloqueado")],
 )
-def test_cli13_lee_vigencia_y_estado_posteriores_al_trigger(
-    estado_inicial: str, resultado: str, estado_final: str, monkeypatch
+def test_cli13_sin_antecedentes_calcula_aprobado_bajo(
+    estado_inicial: str, estado_final: str, monkeypatch
 ):
     parametro = MagicMock(return_value=36)
     monkeypatch.setattr(service.general, "valor", parametro)
-    fila = _riesgo_row(resultado_evaluacion=resultado, estado_cliente=estado_final)
+    fila = _riesgo_row(estado_cliente=estado_final)
     db = _RiesgoConn(
         [
             [{"id_cliente": 10, "estado": estado_inicial}],
+            _PRIMERA,
+            _INTENTO,
             [{"id_evaluacion": 20}],
             [fila],
+            [],
             [],
         ]
     )
     riesgo = service.registrar_evaluacion_riesgo(
-        cast(Connection, db),
-        10,
-        _payload_riesgo_create(resultado_evaluacion=resultado),
-        1,
-        "192.0.2.10",
+        cast(Connection, db), 10, _payload_riesgo_create(), 1, "192.0.2.10"
     )
 
     assert isinstance(riesgo, RiesgoRegistrado)
     assert riesgo.estado_cliente == estado_final
-    assert riesgo.es_vigente is True
     assert riesgo.id_evaluacion == 20
-    assert riesgo.fecha_evaluacion == fila["fecha_evaluacion"]
     assert (db.commits, db.rollbacks) == (1, 0)
     assert not db.respuestas
-    insert_sql, insert_params = db.consultas[1]
+    estado_sql, _ = db.consultas[1]
+    assert "Clientes.RiesgoEvaluacionIntento" in estado_sql
+    intento_sql, intento_params = db.consultas[2]
+    assert "INSERT INTO Clientes.RiesgoEvaluacionIntento" in intento_sql
+    assert intento_params == {"id_cliente": 10, "id_apertura": None, "evaluador": 1}
+    insert_sql, insert_params = db.consultas[3]
     assert "OUTPUT INSERTED.IdEvaluacion INTO" in insert_sql
-    assert ":observaciones, 0" in insert_sql
-    assert "EsVigente, VigenteHasta" in insert_sql
     assert "DATEADD(month, :meses_vigencia" in insert_sql
-    assert insert_params["meses_vigencia"] == 36
+    assert insert_params["nivel_riesgo_laft"] == "Bajo"
+    assert insert_params["resultado_evaluacion"] == "Aprobado"
+    assert insert_params["tiene_antecedentes"] is False
+    assert insert_params["id_tipo_antecedente"] is None
+    assert "antecedentes" not in insert_params
     parametro.assert_called_once_with(
         db, "CLI_RIESGO_VIGENCIA_BAJO_MESES", insert_params["fecha_operativa"]
     )
-    assert insert_params["evaluador"] == 1
-    assert insert_params["id_cliente"] == 10
-    assert db.consultas[2][1]["id_evaluacion"] == 20
-    audit_sql, audit_params = db.consultas[3]
-    assert "INSERT INTO Clientes.ClientesHis" in audit_sql
-    assert audit_params["tipo_operacion"] == "I"
-    assert audit_params["direccion_ip"] == "192.0.2.10"
-    assert audit_params["modificado_por"] == 1
+    historial_sql, historial_params = db.consultas[5]
+    assert "INSERT INTO Clientes.ClientesHis" in historial_sql
+    assert historial_params["direccion_ip"] == "192.0.2.10"
+    vinculo_sql, vinculo_params = db.consultas[6]
+    assert "UPDATE Clientes.RiesgoEvaluacionIntento" in vinculo_sql
+    assert vinculo_params["id_intento"] == 5
+    assert vinculo_params["id_evaluacion"] == 20
 
 
-def test_cli13_antecedente_activo_y_parametros_ligados(monkeypatch):
+def test_cli13_varios_antecedentes_guarda_todos_y_rechaza_por_el_mas_grave(
+    monkeypatch,
+):
     parametro = MagicMock(return_value=12)
     monkeypatch.setattr(service.general, "valor", parametro)
     observaciones = "Revisión 'Observado'; -- texto sin interpolar"
     payload = _payload_riesgo_create(
-        nivel_riesgo_laft="Medio",
-        es_pep=False,
+        antecedentes=[7, 3, 2], observaciones=observaciones
+    )
+    tipos = [
+        {
+            "id_tipo_antecedente": 2,
+            "categoria": "EnRevision",
+            "impide_vinculacion": False,
+        },
+        {"id_tipo_antecedente": 3, "categoria": "Critico", "impide_vinculacion": False},
+        {
+            "id_tipo_antecedente": 7,
+            "categoria": "EnRevision",
+            "impide_vinculacion": False,
+        },
+    ]
+    fila = _riesgo_row(
+        nivel_riesgo_laft="Alto",
+        resultado_evaluacion="Rechazado",
         tiene_antecedentes=True,
-        id_tipo_antecedente=2,
-        observaciones=observaciones,
+        id_tipo_antecedente=3,
+        antecedentes_csv="7,2,3",
+        estado_cliente="Bloqueado",
     )
     db = _RiesgoConn(
         [
-            [{"id_cliente": 10, "estado": "Pendiente"}],
+            [{"id_cliente": 10, "estado": "Activo"}],
+            _PRIMERA,
+            tipos,
             [{"impide_vinculacion": False}],
+            _INTENTO,
             [{"id_evaluacion": 20}],
-            [_riesgo_row(**payload.model_dump(), evaluador=12)],
+            [],
+            [],
+            [],
+            [fila],
+            [],
             [],
         ]
     )
     riesgo = service.registrar_evaluacion_riesgo(
         cast(Connection, db), 10, payload, 12, "192.0.2.10"
     )
+
     assert isinstance(riesgo, RiesgoRegistrado)
-    assert riesgo.tiene_antecedentes is True
-    assert riesgo.id_tipo_antecedente == 2
-    assert riesgo.es_pep is False
-    catalogo_sql, catalogo_params = db.consultas[1]
-    assert "Estado = 'Activo'" in catalogo_sql
-    assert catalogo_params == {"id_tipo_antecedente": 2}
-    insert_sql, insert_params = db.consultas[2]
+    assert riesgo.resultado_evaluacion == "Rechazado"
+    assert riesgo.antecedentes == [2, 3, 7]
+    tipos_sql, tipos_params = db.consultas[2]
+    assert "Estado = 'Activo'" in tipos_sql
+    assert "IN (__[POSTCOMPILE_ids])" in tipos_sql
+    assert tipos_params == {"ids": [7, 3, 2]}
+    insert_sql, insert_params = db.consultas[5]
     assert observaciones not in insert_sql
     assert insert_params["observaciones"] == observaciones
-    assert insert_params["evaluador"] == 12
-    assert insert_params["meses_vigencia"] == 12
+    assert insert_params["nivel_riesgo_laft"] == "Alto"
+    assert insert_params["resultado_evaluacion"] == "Rechazado"
+    assert insert_params["id_tipo_antecedente"] == 3
+    assert [db.consultas[i][1]["id_tipo"] for i in (6, 7, 8)] == [2, 3, 7]
+    assert all("RiesgoClienteAntecedente" in db.consultas[i][0] for i in (6, 7, 8))
     parametro.assert_called_once_with(
-        db, "CLI_RIESGO_VIGENCIA_MEDIO_MESES", insert_params["fecha_operativa"]
+        db, "CLI_RIESGO_VIGENCIA_ALTO_MESES", insert_params["fecha_operativa"]
     )
 
 
-def test_cli13_antecedente_impeditivo_rechaza_resultado_aprobado():
+@pytest.mark.parametrize(
+    ("tipos", "pep", "esperado"),
+    [
+        ([], False, ("Bajo", "Aprobado", None)),
+        ([], True, ("Alto", "Aprobado", None)),
+        (
+            [(4, "EnRevision", False), (2, "EnRevision", False)],
+            False,
+            ("Medio", "Observado", 2),
+        ),
+        ([(4, "EnRevision", False)], True, ("Alto", "Observado", 4)),
+        (
+            [(4, "EnRevision", True), (2, "EnRevision", False)],
+            False,
+            ("Alto", "Rechazado", 4),
+        ),
+        (
+            [(9, "Critico", False), (5, "Critico", True)],
+            False,
+            ("Alto", "Rechazado", 5),
+        ),
+    ],
+)
+def test_calculo_de_riesgo_segun_el_catalogo(tipos, pep, esperado):
+    filas = [
+        {"id_tipo_antecedente": i, "categoria": c, "impide_vinculacion": impide}
+        for i, c, impide in tipos
+    ]
+    assert service.calcular_evaluacion_riesgo(filas, pep) == esperado
+
+
+def test_cli13_ya_evaluado_exige_reevaluacion_autorizada(monkeypatch):
+    insertar = MagicMock()
+    monkeypatch.setattr(repository, "insertar_evaluacion_riesgo", insertar)
     db = _RiesgoConn(
-        [[{"id_cliente": 10, "estado": "Activo"}], [{"impide_vinculacion": True}]]
+        [
+            [{"id_cliente": 10, "estado": "Activo"}],
+            [{"evaluado": 1, "id_apertura": None}],
+        ]
     )
-
     with pytest.raises(service.HTTPException) as exc:
         service.registrar_evaluacion_riesgo(
-            cast(Connection, db),
-            10,
-            _payload_riesgo_create(
-                tiene_antecedentes=True,
-                id_tipo_antecedente=2,
-                resultado_evaluacion="Aprobado",
-            ),
-            1,
-            "192.0.2.10",
+            cast(Connection, db), 10, _payload_riesgo_create(), 1, "192.0.2.10"
         )
-
-    _assert_http_error(exc, 422, "ANTECEDENTE_IMPIDE_VINCULACION")
+    _assert_http_error(exc, 409, "REEVALUACION_REQUERIDA")
+    insertar.assert_not_called()
     assert len(db.consultas) == 2
     assert (db.commits, db.rollbacks) == (0, 1)
 
 
-@pytest.mark.parametrize(
-    "cambios",
-    [
-        {"tiene_antecedentes": True},
-        {"tiene_antecedentes": True, "id_tipo_antecedente": None},
-        {"tiene_antecedentes": False, "id_tipo_antecedente": 1},
-        {"id_tipo_antecedente": 1},
-        {"id_tipo_antecedente": 0},
-    ],
-)
-def test_cli13_antecedentes_incoherentes_422(monkeypatch, cambios):
-    _patch_cliente_existe(monkeypatch)
-    insertar = MagicMock()
-    catalogo = MagicMock()
-    monkeypatch.setattr(repository, "insertar_evaluacion_riesgo", insertar)
-    monkeypatch.setattr(repository, "tipo_antecedente_activo", catalogo)
-    with pytest.raises(service.HTTPException) as exc:
-        service.registrar_evaluacion_riesgo(
-            _fake_conn(), 10, _payload_riesgo_create(**cambios), 1, "192.0.2.10"
-        )
-    _assert_http_error(exc, 422, "ANTECEDENTE_REQUERIDO")
-    insertar.assert_not_called()
-    catalogo.assert_not_called()
+def test_cli13_reevaluacion_autorizada_consume_la_apertura(monkeypatch):
+    monkeypatch.setattr(service.general, "valor", lambda *_: 36)
+    db = _RiesgoConn(
+        [
+            [{"id_cliente": 10, "estado": "Activo"}],
+            [{"evaluado": 1, "id_apertura": 8}],
+            _INTENTO,
+            [{"id_evaluacion": 21}],
+            [_riesgo_row(id_evaluacion=21)],
+            [],
+            [],
+        ]
+    )
+    service.registrar_evaluacion_riesgo(
+        cast(Connection, db), 10, _payload_riesgo_create(), 1, "192.0.2.10"
+    )
+    assert db.consultas[2][1]["id_apertura"] == 8
 
 
-@pytest.mark.parametrize("id_tipo", [999, 2])
-def test_cli13_catalogo_inexistente_o_inactivo_422(id_tipo):
-    db = _RiesgoConn([[{"id_cliente": 10, "estado": "Activo"}], []])
+@pytest.mark.parametrize("devueltos", [[], [{"id_tipo_antecedente": 2}]])
+def test_cli13_antecedente_inexistente_o_inactivo_422(devueltos):
+    db = _RiesgoConn([[{"id_cliente": 10, "estado": "Activo"}], _PRIMERA, devueltos])
     with pytest.raises(service.HTTPException) as exc:
         service.registrar_evaluacion_riesgo(
             cast(Connection, db),
             10,
-            _payload_riesgo_create(
-                tiene_antecedentes=True, id_tipo_antecedente=id_tipo
-            ),
+            _payload_riesgo_create(antecedentes=[2, 999]),
             1,
             "192.0.2.10",
         )
     _assert_http_error(exc, 422, "CATALOGO_INVALIDO")
-    assert len(db.consultas) == 2
+    assert len(db.consultas) == 3
     assert db.commits == 0 and db.rollbacks == 1
 
 
@@ -1096,7 +1224,7 @@ def test_cli13_revierte_transaccion_ante_fallos(etapa, monkeypatch):
 
     class _FallaConn(_RiesgoConn):
         def execute(self, statement: Any, params: dict[str, Any]) -> MagicMock:
-            if len(self.consultas) == {"insertar": 1, "leer": 2, "auditar": 3}.get(
+            if len(self.consultas) == {"insertar": 3, "leer": 4, "auditar": 5}.get(
                 etapa, -1
             ):
                 raise RuntimeError("Fallo simulado")
@@ -1110,8 +1238,11 @@ def test_cli13_revierte_transaccion_ante_fallos(etapa, monkeypatch):
     db = _FallaConn(
         [
             [{"id_cliente": 10, "estado": "Pendiente"}],
+            _PRIMERA,
+            _INTENTO,
             [{"id_evaluacion": 20}],
             [_riesgo_row()],
+            [],
             [],
         ]
     )
@@ -1125,7 +1256,9 @@ def test_cli13_revierte_transaccion_ante_fallos(etapa, monkeypatch):
 @pytest.mark.parametrize("respuestas", [[[]], [[{"id_evaluacion": 20}], []]])
 def test_cli13_no_confirma_si_no_se_recupera_la_evaluacion(respuestas, monkeypatch):
     monkeypatch.setattr(service.general, "valor", lambda *_: 36)
-    db = _RiesgoConn([[{"id_cliente": 10, "estado": "Pendiente"}], *respuestas])
+    db = _RiesgoConn(
+        [[{"id_cliente": 10, "estado": "Pendiente"}], _PRIMERA, _INTENTO, *respuestas]
+    )
     with pytest.raises(RuntimeError, match="evaluación"):
         service.registrar_evaluacion_riesgo(
             cast(Connection, db), 10, _payload_riesgo_create(), 1, "192.0.2.10"
@@ -1133,9 +1266,9 @@ def test_cli13_no_confirma_si_no_se_recupera_la_evaluacion(respuestas, monkeypat
     assert (db.commits, db.rollbacks) == (0, 1)
 
 
-def test_cli14_historial_ordenado_y_vigencia():
+def test_cli14_historial_ordenado_vigencia_y_antecedentes():
     filas = [
-        _riesgo_row(),
+        _riesgo_row(antecedentes_csv="5,2"),
         _riesgo_row(id_evaluacion=19, es_vigente=False),
         _riesgo_row(
             id_evaluacion=18,
@@ -1147,8 +1280,10 @@ def test_cli14_historial_ordenado_y_vigencia():
     historial = service.listar_evaluaciones_riesgo(cast(Connection, db), 10)
     assert [r.id_evaluacion for r in historial] == [20, 19, 18]
     assert [r.es_vigente for r in historial] == [True, False, False]
+    assert [r.antecedentes for r in historial] == [[2, 5], [], []]
     sql, params = db.consultas[1]
     assert "ORDER BY r.FechaEvaluacion DESC, r.IdEvaluacion DESC" in sql
+    assert "STRING_AGG" in sql
     assert params == {
         "id_cliente": 10,
         "id_evaluacion": None,
@@ -1171,33 +1306,33 @@ def test_cli14_cliente_no_encontrado_404():
 
 
 @pytest.mark.parametrize(
-    "cambios",
+    "entrada",
     [
-        {"nivel_riesgo_laft": "Critico"},
-        {"resultado_evaluacion": "Pendiente"},
-        {"observaciones": "x" * 251},
+        # El nivel y el resultado ya no se eligen: enviarlos es un error.
+        {"esPEP": False, "nivelRiesgoLAFT": "Bajo"},
+        {"esPEP": False, "resultadoEvaluacion": "Aprobado"},
+        {"esPEP": False, "tieneAntecedentes": True},
+        {"antecedentes": []},
+        {"esPEP": False, "antecedentes": [2, 2]},
+        {"esPEP": False, "antecedentes": [0]},
+        {"esPEP": False, "antecedentes": list(range(1, 32))},
+        {"esPEP": False, "observaciones": "x" * 251},
     ],
 )
-def test_riesgo_rechaza_valores_fuera_del_contrato(cambios):
+def test_riesgo_rechaza_valores_fuera_del_contrato(entrada):
     with pytest.raises(ValidationError):
-        _payload_riesgo_create(**cambios)
+        RiesgoCreate.model_validate(entrada)
 
 
-def test_riesgo_aliases_defaults_y_limite_observaciones():
+def test_riesgo_aliases_y_limite_observaciones():
     payload = RiesgoCreate.model_validate(
-        {
-            "nivelRiesgoLAFT": "Medio",
-            "resultadoEvaluacion": "Observado",
-            "observaciones": "x" * 250,
-        }
+        {"esPEP": True, "antecedentes": [3, 1], "observaciones": "x" * 250}
     )
-    assert payload.es_pep is False
-    assert payload.tiene_antecedentes is False
-    assert payload.id_tipo_antecedente is None
+    assert payload.es_pep is True
+    assert payload.antecedentes == [3, 1]
     serializado = payload.model_dump(by_alias=True)
-    assert serializado["nivelRiesgoLAFT"] == "Medio"
-    assert serializado["esPEP"] is False
-    assert "nivelRiesgoLaft" not in serializado
+    assert serializado["esPEP"] is True
+    assert "nivelRiesgoLAFT" not in serializado
 
 
 def test_riesgo_contrato_openapi_sin_sockets():
@@ -1215,13 +1350,14 @@ def test_riesgo_contrato_openapi_sin_sockets():
     assert path["post"]["x-roles"] == ["ASESOR", "SUPERVISOR", "ADMIN"]
     assert "AUDITOR" in path["get"]["x-roles"]
     assert "AUDITOR" not in path["post"]["x-roles"]
+    cuerpo = contrato["components"]["schemas"]["RiesgoCreate"]
+    assert set(cuerpo["properties"]) == {"esPEP", "antecedentes", "observaciones"}
     rutas = [
         r
         for r in router._riesgo_router.routes
         if isinstance(r, ProblemDetailsRoute) and "evaluaciones-riesgo" in r.path
     ]
-    assert len(rutas) == 2
-    assert all(isinstance(r, ProblemDetailsRoute) for r in rutas)
+    assert len(rutas) == 4
 
 
 def test_cli13_router_propaga_evaluador_e_ip(monkeypatch):
@@ -1243,10 +1379,72 @@ def test_cli13_router_propaga_evaluador_e_ip(monkeypatch):
         10, payload, request, Response(), _usuario_historial("ASESOR"), 7, conn
     )
     assert registrar.call_args.args == (conn, 10, payload, 7, "198.51.100.4")
-    # E5-06: solicitar a la cola CLI-RIESGO
+    # E5-06: solicitar a la cola CLI-RIESGO (clientes PEP)
     assert callable(registrar.call_args.kwargs["solicitar"])
     assert isinstance(resultado, RiesgoRegistrado)
     assert resultado.es_vigente is True
+
+
+@pytest.mark.parametrize(
+    ("estado", "puede", "motivo"),
+    [
+        ({"evaluado": False, "id_apertura": None}, True, "PRIMERA_EVALUACION"),
+        ({"evaluado": True, "id_apertura": 4}, True, "REEVALUACION_AUTORIZADA"),
+        ({"evaluado": True, "id_apertura": None}, False, "REQUIERE_REEVALUACION"),
+    ],
+)
+def test_estado_evaluacion_riesgo(monkeypatch, estado, puede, motivo):
+    _patch_cliente_existe(monkeypatch)
+    monkeypatch.setattr(repository, "estado_evaluacion_riesgo", lambda _c, _i: estado)
+    resultado = service.estado_evaluacion_riesgo(_fake_conn(), 10)
+    assert (resultado.puede_evaluar, resultado.motivo) == (puede, motivo)
+
+
+@pytest.mark.parametrize(
+    ("estado", "code"),
+    [
+        ({"evaluado": False, "id_apertura": None}, "SIN_EVALUACION_PREVIA"),
+        ({"evaluado": True, "id_apertura": 4}, "REEVALUACION_ABIERTA"),
+    ],
+)
+def test_reevaluacion_solo_si_ya_fue_evaluado_y_sin_apertura(monkeypatch, estado, code):
+    _patch_cliente_existe(monkeypatch)
+    monkeypatch.setattr(repository, "estado_evaluacion_riesgo", lambda _c, _i: estado)
+    solicitar = MagicMock()
+    conn = _FakeConn()
+    with pytest.raises(service.HTTPException) as exc:
+        service.solicitar_reevaluacion_riesgo(
+            cast(Connection, conn),
+            10,
+            "Nueva información del cliente",
+            7,
+            "1.1.1.1",
+            solicitar,
+        )
+    _assert_http_error(exc, 409, code)
+    solicitar.assert_not_called()
+    assert conn.rollbacks == 1
+
+
+def test_reevaluacion_va_a_la_cola_con_motivo(monkeypatch):
+    _patch_cliente_existe(monkeypatch)
+    monkeypatch.setattr(
+        repository,
+        "estado_evaluacion_riesgo",
+        lambda _c, _i: {"evaluado": True, "id_apertura": None},
+    )
+    from app.modules.aprobaciones.contratos import SolicitudAceptada
+
+    solicitar = MagicMock(return_value=SolicitudAceptada(id_solicitud=31))
+    resultado = service.solicitar_reevaluacion_riesgo(
+        _fake_conn(), 10, "Nueva información del cliente", 7, "1.1.1.1", solicitar
+    )
+    assert resultado.id_solicitud == 31
+    assert solicitar.call_args.args[0] == {
+        "motivo": "Nueva información del cliente",
+        "solicitadoPor": 7,
+        "direccionIp": "1.1.1.1",
+    }
 
 
 def _cliente_row(**overrides: Any) -> dict[str, Any]:
@@ -3080,3 +3278,49 @@ def test_cli12_sin_usuario_interno_no_se_ejecuta_baja(monkeypatch):
 
     assert asyncio.run(llamar()).status_code == 403
     eliminar.assert_not_called()
+
+
+def test_critico_rechaza_y_alto_va_al_supervisor():
+    from app.modules.clientes.schemas import ContenidoRiesgo
+    from app.modules.clientes.service import (
+        calcular_evaluacion_riesgo,
+        requiere_revision_supervisor,
+    )
+
+    def tipo(id_, categoria, impide=False):
+        return {
+            "id_tipo_antecedente": id_,
+            "categoria": categoria,
+            "impide_vinculacion": impide,
+        }
+
+    def revision(tipos, pep=False):
+        nivel, resultado, principal = calcular_evaluacion_riesgo(tipos, pep)
+        contenido = ContenidoRiesgo.model_validate(
+            {
+                "nivel_riesgo_laft": nivel,
+                "es_pep": pep,
+                "resultado_evaluacion": resultado,
+                "tiene_antecedentes": bool(tipos),
+                "id_tipo_antecedente": principal,
+                "antecedentes": [t["id_tipo_antecedente"] for t in tipos],
+                "evaluador": 1,
+                "direccion_ip": "127.0.0.1",
+            }
+        )
+        return resultado, requiere_revision_supervisor(contenido)
+
+    # Alto: aprobado solo si el supervisor lo aprueba en la cola CLI-RIESGO
+    assert calcular_evaluacion_riesgo([tipo(5, "Alto")], False) == (
+        "Alto",
+        "Aprobado",
+        5,
+    )
+    assert revision([tipo(5, "Alto")]) == ("Aprobado", True)
+    # Crítico: rechazado y registrado de inmediato, aunque además sea PEP
+    assert revision([tipo(7, "Critico", True)]) == ("Rechazado", False)
+    assert revision([tipo(7, "Critico", True)], pep=True) == ("Rechazado", False)
+    assert revision([tipo(5, "Alto"), tipo(7, "Critico", True)]) == ("Rechazado", False)
+    # Sin antecedentes: directo; PEP sin antecedentes: al supervisor
+    assert revision([]) == ("Aprobado", False)
+    assert revision([], pep=True) == ("Aprobado", True)

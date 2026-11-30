@@ -19,6 +19,7 @@ from app.modules.clientes.relaciones import (
 )
 from app.modules.contabilidad.service import ZONA_ECUADOR
 from app.modules.cuentas import repository
+from app.modules.cuentas.certificados import es_cuenta_certificado
 from app.modules.cuentas.schemas import (
     ID_MONEDA_USD,
     AutorizadoCuenta,
@@ -102,24 +103,30 @@ def listar_cuentas(
     )
 
 
-def obtener_cuenta(conn: Connection, id_cuenta: int) -> Cuenta:
+def obtener_cuenta(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> Cuenta:
     """Lectura única compartida por detalle y saldo, sin filtrar estados."""
-    fila = repository.obtener_cuenta_por_id(conn, id_cuenta)
+    fila = repository.obtener_cuenta_por_id(conn, id_cuenta, agencia=agencia)
     if fila is None:
         raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe.")
     # Regla global aprobada: todas las cuentas operan en USD. No se persiste por fila.
     return Cuenta(**{**fila, "id_moneda": ID_MONEDA_USD})
 
 
-def obtener_detalle(conn: Connection, id_cuenta: int) -> CuentaDetalle:
-    cuenta = obtener_cuenta(conn, id_cuenta)
+def obtener_detalle(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> CuentaDetalle:
+    cuenta = obtener_cuenta(conn, id_cuenta, agencia=agencia)
     datos = repository.obtener_titular_y_motivo(conn, id_cuenta, cuenta.estado)
     return CuentaDetalle(**cuenta.model_dump(), **datos)
 
 
-def obtener_saldo(conn: Connection, id_cuenta: int) -> SaldoCuenta:
+def obtener_saldo(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> SaldoCuenta:
     """Calcula el disponible sin modificar los importes persistidos (CTA-04)."""
-    cuenta = obtener_cuenta(conn, id_cuenta)
+    cuenta = obtener_cuenta(conn, id_cuenta, agencia=agencia)
     saldo = cuenta.saldo
     retenido = cuenta.saldo_retenido
     if cuenta.estado == "CERRADA":
@@ -201,6 +208,8 @@ def cuenta_operable(
         motivos.append("CUENTA_NO_ACTIVA")
     if datos["EstadoCliente"] != "Activo":
         motivos.append("CLIENTE_NO_ACTIVO")
+    if es_cuenta_certificado(datos.get("TipoCuenta")):
+        motivos.append("CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO")
     if canal == "VENT" and not datos["PermiteOperacionesPresenciales"]:
         motivos.append("PRODUCTO_SIN_OPERACION_PRESENCIAL")
 
@@ -290,6 +299,7 @@ def listar_movimientos(
     conn: Connection,
     id_cuenta: int,
     *,
+    agencia: str | None = None,
     desde: date,
     hasta: date,
     tipo_transaccion: str | None = None,
@@ -323,7 +333,7 @@ def listar_movimientos(
                 "Use un campo permitido y la dirección asc o desc.",
             )
         campo, direccion = campos[partes[0]], partes[1]
-    obtener_cuenta(conn, id_cuenta)
+    obtener_cuenta(conn, id_cuenta, agencia=agencia)
     filas, total = repository.consultar_movimientos(
         conn,
         id_cuenta,
@@ -574,6 +584,27 @@ def anular_apertura(
         raise
 
 
+def anular_pendientes_por_baja_cliente(
+    conn: Connection, id_cliente: int, actor: int, id_solicitud: int
+) -> None:
+    """Anula aperturas sin fondos en la transacción de baja del titular."""
+    conn.execute(
+        text("""
+            DECLARE @Anuladas TABLE (IdCuenta int, IdAgencia char(3));
+            UPDATE Cuentas.Cuenta SET Estado='Anulada'
+            OUTPUT inserted.IdCuenta, inserted.IdAgencia INTO @Anuladas
+            WHERE IdCliente=:cliente AND Estado='PendienteDeposito'
+              AND Saldo=0 AND SaldoRetenido=0;
+            INSERT Cuentas.CuentaEvento
+                (IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,Detalle,RealizadoPor,IdAgencia)
+            SELECT IdCuenta,'Anulacion','PendienteDeposito','Anulada',
+                   CONCAT(N'Baja del titular (solicitud ', :solicitud, N')'), :actor,IdAgencia
+            FROM @Anuladas;
+        """),
+        {"cliente": id_cliente, "actor": actor, "solicitud": id_solicitud},
+    )
+
+
 def anular_pendientes_vencidas(conn: Connection, fecha: date) -> int:
     """Cancela las pendientes vencidas y deja un evento por cuenta en la misma transacción."""
     dias = general.valor(conn, "CTA_DIAS_SIN_DEPOSITO", fecha)
@@ -600,8 +631,8 @@ def anular_pendientes_vencidas(conn: Connection, fecha: date) -> int:
 
 
 _TRANSICIONES_CUENTA = {
-    "ACTIVA": {"INACTIVA", "BLOQUEADA", "CERRADA"},
-    "INACTIVA": {"ACTIVA", "CERRADA"},
+    "ACTIVA": {"INACTIVA", "BLOQUEADA"},
+    "INACTIVA": {"ACTIVA"},
     "BLOQUEADA": {"ACTIVA"},
     "CERRADA": set(),
 }
@@ -648,30 +679,6 @@ def cambiar_estado_cuenta(
             raise problema(
                 409, "TRANSICION_INVALIDA", "El cambio de estado no está permitido."
             )
-        if payload.estado == "CERRADA":
-            if actual["saldo"] != 0 or actual["saldo_retenido"] != 0:
-                raise problema(
-                    409, "CUENTA_CON_SALDO", "La cuenta tiene saldo o saldo retenido."
-                )
-            desembolsos = repository.desembolsos_de_cuenta(conn, id_cuenta)
-            # PENDIENTE reserva un desembolso; DESEMBOLSADO requiere verificar deuda,
-            # no el estado APROBADA de la solicitud ni un saldo ficticio del resumen.
-            pendiente = any(d["estado"] == "PENDIENTE" for d in desembolsos)
-            solicitudes = sorted(
-                {
-                    d["id_solicitud"]
-                    for d in desembolsos
-                    if d["estado"] == "DESEMBOLSADO"
-                }
-            )
-            if pendiente or any(
-                clientes_service.credito_tiene_deuda(conn, s) for s in solicitudes
-            ):
-                raise problema(
-                    409,
-                    "CUENTA_CON_CREDITO_VIGENTE",
-                    "La cuenta respalda un crédito vigente o un desembolso pendiente.",
-                )
         repository.actualizar_estado_cuenta(conn, id_cuenta, payload.estado)
         resultado = obtener_cuenta(conn, id_cuenta)
         conn.commit()
@@ -701,9 +708,11 @@ def obtener_cupos(conn: Connection, id_cuenta: int) -> list[CupoEfectivo]:
     return _cupos_efectivos(conn, id_cuenta)
 
 
-def _validar_canal(conn: Connection, id_canal: int) -> None:
-    if repository.obtener_canal(conn, id_canal) is None:
+def _validar_canal(conn: Connection, id_canal: int) -> dict:
+    canal = repository.obtener_canal(conn, id_canal)
+    if canal is None:
         raise problema(404, "CANAL_NO_ENCONTRADO", "El canal no existe.")
+    return canal
 
 
 def actualizar_cupo(
@@ -721,7 +730,16 @@ def actualizar_cupo(
         cuenta = repository.bloquear_cuenta(conn, id_cuenta)
         if cuenta is None or (agencia is not None and cuenta["id_agencia"] != agencia):
             raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe.")
-        _validar_canal(conn, id_canal)
+        canal = _validar_canal(conn, id_canal)
+        if (
+            es_cuenta_certificado(cuenta.get("tipo_cuenta"))
+            and canal.get("codigo_canal") != "VENT"
+        ):
+            raise problema(
+                409,
+                "CERTIFICADO_SIN_CUPOS_FUERA_VENTANILLA",
+                "Los certificados solo admiten cupos de ventanilla.",
+            )
         producto = repository.bloquear_cupo_producto(conn, id_cuenta, id_canal)
         if producto is None:
             raise problema(

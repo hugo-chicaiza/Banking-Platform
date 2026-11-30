@@ -1,9 +1,11 @@
 """E3-05: cuentas contables de los productos (clases por tipo, asignaciones y resolución).
 
 Modelo de cuenta de control: cada rol de un tipo de producto se asigna una vez (a nivel de
-tipo, o de producto para el capital de depósitos) y los productos y subproductos lo heredan;
-el subproducto solo lleva una asignación propia como excepción. La resolución elige la
-asignación vigente más específica: subproducto → producto → tipo.
+tipo, o de producto para el capital de depósitos) y los productos y subproductos lo heredan.
+Desde 202611291000 las cuentas se definen hasta el subproducto (tabla Producto: Ahorros,
+Hipotecarios…); el modelo comercial (tabla SubProducto) no lleva asignaciones nuevas. Las
+clases de crédito son por segmento SEPS (TipoCredito.Segmento). La resolución elige la
+asignación vigente más específica: modelo (datos anteriores) → producto → tipo.
 """
 
 from datetime import date, timedelta
@@ -17,10 +19,11 @@ from app.core.api.schemas import CamelModel
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
+from app.modules.contabilidad.asientos import cuenta_imputable_ordinaria
 
 CODIGO = "CON-MAPEO"
-# Una tarjeta de crédito es cartera de consumo (CUC grupo 14): usa las clases de ese tipo.
-TIPO_CREDITO_TARJETA = "CONSUMO"
+# Una tarjeta de crédito es cartera de consumo (CUC grupo 14): usa las clases de ese segmento.
+SEGMENTO_TARJETA = "CONSUMO"
 AVISO_TARJETA_CREDITO = (
     "La emisión de tarjetas de crédito está habilitada para cooperativas del segmento 1; "
     "este subproducto se mantiene para la demostración."
@@ -54,34 +57,24 @@ class Solicitud(CamelModel):
 # ---------- Lecturas ----------
 
 _CLASES = """
-    SELECT k.IdClase, k.IdTipoProducto, t.Codigo AS CodigoTipoProducto, k.IdTipoCredito,
-           tc.CodigoTipoCredito, k.CodigoRol, r.Nombre AS NombreRol, k.Situacion, k.Condicion,
+    SELECT k.IdClase, k.IdTipoProducto, t.Codigo AS CodigoTipoProducto, k.SegmentoCredito,
+           k.CodigoRol, r.Nombre AS NombreRol, k.Situacion, k.Condicion,
            k.Tramo, k.CuentaBase, c.NombreCuenta AS NombreCuentaBase, k.Nivel, k.Obligatorio,
            k.SoloConTasa, k.Orden
     FROM Contabilidad.ClaseCuentaProducto k
     JOIN ProductosFinancieros.TipoProducto t ON t.IdTipoProducto = k.IdTipoProducto
     JOIN Contabilidad.RolCuentaProducto r ON r.CodigoRol = k.CodigoRol
-    LEFT JOIN Credito.TipoCredito tc ON tc.IdTipoCredito = k.IdTipoCredito
     LEFT JOIN Contabilidad.CuentasContables c ON c.CodigoCuenta = k.CuentaBase
     WHERE k.Estado = 'A'
 """
 
 
-def clases(
-    conn: Connection, id_tipo: int | None = None, id_tipo_credito: int | None = None
-) -> list[dict[str, Any]]:
+def clases(conn: Connection, id_tipo: int | None = None) -> list[dict[str, Any]]:
     sql = _CLASES
     if id_tipo is not None:
         sql += " AND k.IdTipoProducto = :tipo"
-    if id_tipo_credito is not None:
-        sql += " AND k.IdTipoCredito = :credito"
-    sql += " ORDER BY k.IdTipoProducto, k.IdTipoCredito, k.Orden, k.IdClase"
-    return [
-        dict(f)
-        for f in conn.execute(
-            text(sql), {"tipo": id_tipo, "credito": id_tipo_credito}
-        ).mappings()
-    ]
+    sql += " ORDER BY k.IdTipoProducto, k.SegmentoCredito, k.Orden, k.IdClase"
+    return [dict(f) for f in conn.execute(text(sql), {"tipo": id_tipo}).mappings()]
 
 
 _ASIGNACIONES = """
@@ -119,11 +112,13 @@ def productos_del_tipo(
         dict(f)
         for f in conn.execute(
             text("""
-            SELECT IdProducto AS id_producto, CodigoProducto AS codigo_producto,
-                   NombreProducto AS nombre_producto, IdTipoCredito AS id_tipo_credito
-            FROM ProductosFinancieros.Producto
-            WHERE IdTipoProducto = :tipo AND ISNULL(EstadoProducto, '') <> 'Retirado'
-            ORDER BY CodigoProducto
+            SELECT p.IdProducto AS id_producto, p.CodigoProducto AS codigo_producto,
+                   p.NombreProducto AS nombre_producto, p.IdTipoCredito AS id_tipo_credito,
+                   tc.Segmento AS segmento_credito
+            FROM ProductosFinancieros.Producto p
+            LEFT JOIN Credito.TipoCredito tc ON tc.IdTipoCredito = p.IdTipoCredito
+            WHERE p.IdTipoProducto = :tipo AND ISNULL(p.EstadoProducto, '') <> 'Retirado'
+            ORDER BY p.CodigoProducto
         """),
             {"tipo": id_tipo},
         ).mappings()
@@ -152,10 +147,11 @@ def _subproducto(conn: Connection, id_sub: int) -> dict[str, Any]:
             text("""
             SELECT s.IdSubProducto, s.CodigoSubProducto, s.NombreSubProducto, s.IdProducto,
                    p.CodigoProducto, p.IdTipoProducto, t.Codigo AS CodigoTipoProducto,
-                   p.IdTipoCredito
+                   p.IdTipoCredito, tc.Segmento AS SegmentoCredito, p.TipoTarjeta
             FROM ProductosFinancieros.SubProducto s
             JOIN ProductosFinancieros.Producto p ON p.IdProducto = s.IdProducto
             JOIN ProductosFinancieros.TipoProducto t ON t.IdTipoProducto = p.IdTipoProducto
+            LEFT JOIN Credito.TipoCredito tc ON tc.IdTipoCredito = p.IdTipoCredito
             WHERE s.IdSubProducto = :id
         """),
             {"id": id_sub},
@@ -181,20 +177,27 @@ def _tasa(conn: Connection, id_sub: int, fecha: date) -> float:
     return float(valor or 0)
 
 
+def es_tarjeta_credito(fila: dict[str, Any]) -> bool:
+    return (
+        fila["CodigoTipoProducto"] == "TARJETA"
+        and tipo_tarjeta_de(
+            fila.get("CodigoSubProducto") or "", fila.get("TipoTarjeta")
+        )
+        == "Credito"
+    )
+
+
 def clases_de(conn: Connection, sub: dict[str, Any]) -> list[dict[str, Any]]:
     """Clases que aplican a un subproducto (la tarjeta de crédito suma las de consumo)."""
     propias = clases(conn, sub["IdTipoProducto"])
     if sub["CodigoTipoProducto"] == "CREDITO":
-        return [k for k in propias if k["IdTipoCredito"] == sub["IdTipoCredito"]]
-    if (
-        sub["CodigoTipoProducto"] == "TARJETA"
-        and tipo_tarjeta_de(sub["CodigoSubProducto"]) == "Credito"
-    ):
+        return [k for k in propias if k["SegmentoCredito"] == sub["SegmentoCredito"]]
+    if es_tarjeta_credito(sub):
         return propias + [
             k
             for k in clases(conn)
             if k["CodigoTipoProducto"] == "CREDITO"
-            and k["CodigoTipoCredito"] == TIPO_CREDITO_TARJETA
+            and k["SegmentoCredito"] == SEGMENTO_TARJETA
         ]
     return propias
 
@@ -263,7 +266,8 @@ def cuenta_contable(
     sub, filas = resolver(conn, id_sub, fecha)
     if (
         sub["CodigoTipoProducto"] == "TARJETA"
-        and tipo_tarjeta_de(sub["CodigoSubProducto"]) == "Debito"
+        and tipo_tarjeta_de(sub["CodigoSubProducto"], sub.get("TipoTarjeta"))
+        == "Debito"
         and rol == "CAPITAL"
     ):
         raise problema(
@@ -325,9 +329,11 @@ def _producto_efectivo(conn: Connection, cambio: Cambio) -> dict[str, Any] | Non
         conn.execute(
             text("""
             SELECT p.IdProducto, p.CodigoProducto, p.IdTipoProducto, t.Codigo AS CodigoTipoProducto,
-                   p.IdTipoCredito, NULL AS CodigoSubProducto
+                   p.IdTipoCredito, tc.Segmento AS SegmentoCredito, p.TipoTarjeta,
+                   NULL AS CodigoSubProducto
             FROM ProductosFinancieros.Producto p
             JOIN ProductosFinancieros.TipoProducto t ON t.IdTipoProducto = p.IdTipoProducto
+            LEFT JOIN Credito.TipoCredito tc ON tc.IdTipoCredito = p.IdTipoCredito
             WHERE p.IdProducto = :id
         """),
             {"id": cambio.id_producto},
@@ -345,11 +351,13 @@ def _vigentes(conn: Connection, cambio: Cambio) -> list[dict[str, Any]]:
         dict(f)
         for f in conn.execute(
             text("""
-            SELECT IdCuentaProducto, VigenciaDesde, VigenciaHasta, IdCuentaContable
-            FROM Contabilidad.CuentaProducto WITH (UPDLOCK, HOLDLOCK)
-            WHERE IdClase = :clase AND Estado = 'A'
-              AND ISNULL(IdProducto, 0) = ISNULL(:prod, 0)
-              AND ISNULL(IdSubProducto, 0) = ISNULL(:sub, 0)
+            SELECT v.IdCuentaProducto, v.VigenciaDesde, v.VigenciaHasta,
+                   v.IdCuentaContable, v.IdSolicitud, c.CodigoCuenta
+            FROM Contabilidad.CuentaProducto v WITH (UPDLOCK, HOLDLOCK)
+            LEFT JOIN Contabilidad.CuentasContables c ON c.IdCuentaContable = v.IdCuentaContable
+            WHERE v.IdClase = :clase AND v.Estado = 'A'
+              AND ISNULL(v.IdProducto, 0) = ISNULL(:prod, 0)
+              AND ISNULL(v.IdSubProducto, 0) = ISNULL(:sub, 0)
         """),
             {
                 "clase": cambio.id_clase,
@@ -360,15 +368,37 @@ def _vigentes(conn: Connection, cambio: Cambio) -> list[dict[str, Any]]:
     ]
 
 
+def _solapada(v: dict[str, Any]) -> str:
+    """Dice cuál asignación ya existe: el cambio no se envía, así que no hay solicitud."""
+    cuenta = f" con la cuenta {v['CodigoCuenta']}" if v.get("CodigoCuenta") else ""
+    origen = (
+        f", aprobada en la solicitud #{v['IdSolicitud']}"
+        if v.get("IdSolicitud")
+        else ""
+    )
+    return (
+        f"Ya hay una asignación que inicia el {v['VigenciaDesde'].isoformat()}{cuenta}"
+        f"{origen}. No se envió ninguna solicitud: si es la misma cuenta no hace falta "
+        "cambiarla; si es otra, usa una fecha posterior."
+    )
+
+
 def validar(conn: Connection, id_tipo: int, cambio: Cambio, hoy: date) -> None:
     clase = _clase(conn, cambio.id_clase)
+    if cambio.id_sub_producto is not None and cambio.id_cuenta_contable is not None:
+        # Las cuentas se definen hasta el subproducto (Ahorros, Hipotecarios…); un modelo
+        # comercial solo puede quitar una excepción anterior
+        raise problema(
+            422,
+            "NIVEL_NO_PERMITIDO",
+            "Las cuentas contables se asignan al tipo o al subproducto, no al modelo comercial.",
+        )
     producto = _producto_efectivo(conn, cambio)
     tarjeta_credito = (
         producto is not None
-        and producto["CodigoTipoProducto"] == "TARJETA"
-        and cambio.id_sub_producto is not None
-        and tipo_tarjeta_de(producto["CodigoSubProducto"] or "") == "Credito"
+        and es_tarjeta_credito(producto)
         and clase["CodigoTipoProducto"] == "CREDITO"
+        and clase["SegmentoCredito"] == SEGMENTO_TARJETA
     )
     if clase["IdTipoProducto"] != id_tipo and not tarjeta_credito:
         raise problema(
@@ -380,8 +410,8 @@ def validar(conn: Connection, id_tipo: int, cambio: Cambio, hoy: date) -> None:
         and (
             producto["IdTipoProducto"] != clase["IdTipoProducto"]
             or (
-                clase["IdTipoCredito"] is not None
-                and producto["IdTipoCredito"] != clase["IdTipoCredito"]
+                clase["SegmentoCredito"] is not None
+                and producto["SegmentoCredito"] != clase["SegmentoCredito"]
             )
         )
     ):
@@ -396,11 +426,7 @@ def validar(conn: Connection, id_tipo: int, cambio: Cambio, hoy: date) -> None:
         )
     for v in _vigentes(conn, cambio):
         if v["VigenciaDesde"] >= cambio.vigencia_desde:
-            raise problema(
-                422,
-                "VIGENCIA_SOLAPADA",
-                "Ya hay una asignación que inicia en esa fecha o después.",
-            )
+            raise problema(422, "VIGENCIA_SOLAPADA", _solapada(v))
     if cambio.id_cuenta_contable is None:
         if producto is None:
             raise problema(
@@ -425,9 +451,7 @@ def validar(conn: Connection, id_tipo: int, cambio: Cambio, hoy: date) -> None:
     )
     if (
         cuenta is None
-        or not cuenta["Estado"]
-        or not cuenta["EsImputable"]
-        or cuenta["TieneHijas"]
+        or not cuenta_imputable_ordinaria(dict(cuenta))
         or not cuenta["CodigoCuenta"].startswith(clase["CuentaBase"])
     ):
         raise problema(
@@ -592,7 +616,8 @@ def operacion() -> Operacion:
         CODIGO,
         "TipoProducto",
         "cooperativa",
-        frozenset({"CONTADOR"}),
+        # Igual que Seguridad.TransaccionesInterfaz (migración seguridad 202611291800)
+        frozenset({"CONTADOR", "ADMIN", "SUPERVISOR"}),
         "con-plantilla-aprobar",
         AprobacionAsignaciones(),
         tabla_auditada="Contabilidad.CuentaProducto",

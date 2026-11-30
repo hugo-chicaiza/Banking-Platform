@@ -28,6 +28,7 @@ from app.modules.productos import repository as repo
 from app.modules.productos.programacion import validar_cupos
 from app.modules.productos.programacion_schemas import CuposNuevos
 from app.modules.productos.router import router
+from app.modules.productos.schemas import ProductoCreate
 from tests.sesion import simular_sesion, usuario_con_roles
 
 BASE = "https://testserver/api/v1/productos"
@@ -85,12 +86,34 @@ def _duplicado(restriccion: str) -> DBAPIError:
     return DBAPIError("INSERT ...", {}, Exception(mensaje))
 
 
+SEGMENTOS = ("CP", "EP", "PY", "CO", "EC", "ES", "VI", "VS", "IN", "MI", "AS", "AA")
+
+
 @dataclass
 class BdFalsa:
     productos: dict[int, dict[str, Any]] = field(default_factory=dict)
     subs: dict[int, dict[str, Any]] = field(default_factory=dict)
     redes: set[int] = field(default_factory=lambda: {2})
-    tipos_credito: set[int] = field(default_factory=lambda: {1})
+    tipos_credito: dict[int, dict[str, Any]] = field(default_factory=dict)
+    grupos: dict[int, dict[str, Any]] = field(
+        default_factory=lambda: {
+            i: {
+                "id_grupo_producto": i,
+                "codigo": codigo,
+                "nombre": nombre,
+                "naturaleza": naturaleza,
+                "descripcion": None,
+                "orden": i * 10,
+                "estado": "A",
+            }
+            for i, codigo, nombre, naturaleza in (
+                (1, "CTA", "Cuentas", "Cuenta"),
+                (2, "TAR", "Tarjetas", "Tarjeta"),
+                (3, "CRE", "Créditos", "Credito"),
+                (4, "INV", "Inversiones", "Inversion"),
+            )
+        }
+    )
     en_uso: set[int] = field(default_factory=set)
     siguiente: int = 10
 
@@ -138,6 +161,14 @@ class BdFalsa:
             "nombre_tipo_credito": "Consumo" if d["id_tipo_credito"] else None,
             "id_red": d["id_red"],
             "nombre_red": "Mastercard" if d["id_red"] else None,
+            "id_tipo_producto": d["id_tipo_producto"],
+            "id_grupo_producto": d["id_grupo_producto"],
+            "codigo_grupo": self.grupos[d["id_grupo_producto"]]["codigo"],
+            "nombre_grupo": self.grupos[d["id_grupo_producto"]]["nombre"],
+            "tipo_tarjeta": d["tipo_tarjeta"],
+            "segmento_credito": (
+                self.tipos_credito.get(d["id_tipo_credito"]) or {}
+            ).get("segmento"),
             "permite_operaciones_presenciales": d["permite_operaciones_presenciales"],
             "estado": "I",
             "estado_catalogo": "Borrador",
@@ -146,6 +177,24 @@ class BdFalsa:
 
     def actualizar(self, _c: Any, id_: int, cambios: dict[str, Any]) -> None:
         self.productos[id_].update(cambios)
+
+    def insertar_tipo_credito(
+        self, _c: Any, codigo: str, nombre: str, _descripcion: Any, segmento: str
+    ) -> int | None:
+        if segmento not in SEGMENTOS:
+            return None
+        self.siguiente += 1
+        self.tipos_credito[self.siguiente] = {"codigo": codigo, "segmento": segmento}
+        return self.siguiente
+
+    def sincronizar_tipo_credito(
+        self, _c: Any, id_: int, cambios: dict[str, Any]
+    ) -> None:
+        if "segmento_credito" in cambios:
+            self.tipos_credito[id_]["segmento"] = cambios["segmento_credito"]
+            for p in self.productos.values():
+                if p["id_tipo_credito"] == id_:
+                    p["segmento_credito"] = cambios["segmento_credito"]
 
     def insertar_sub(
         self,
@@ -191,6 +240,13 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
                 "tipo_cuenta": "Ahorro",
             },
             {
+                "id_tipo_producto": 2,
+                "codigo": "CERTIFICADO_APORTACION",
+                "nombre": "Certificado de aportacion",
+                "tipo_producto": "Cuenta",
+                "tipo_cuenta": "CERTIFICADO_APORTACION",
+            },
+            {
                 "id_tipo_producto": 4,
                 "codigo": "CREDITO",
                 "nombre": "Credito",
@@ -204,6 +260,13 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
                 "tipo_producto": "Tarjeta",
                 "tipo_cuenta": None,
             },
+            {
+                "id_tipo_producto": 6,
+                "codigo": "DEPOSITO_PLAZO",
+                "nombre": "Depósito a plazo",
+                "tipo_producto": "Inversion",
+                "tipo_cuenta": None,
+            },
         ],
         "obtener_producto": falsa.obtener,
         "listar_productos": falsa.listar,
@@ -214,7 +277,21 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
         "insertar_subproducto": falsa.insertar_sub,
         "actualizar_subproducto": falsa.actualizar_sub,
         "existe_red_activa": lambda _c, i: i in falsa.redes,
-        "existe_tipo_credito_activo": lambda _c, i: i in falsa.tipos_credito,
+        "listar_grupos": lambda _c, **_k: [dict(g) for g in falsa.grupos.values()],
+        "obtener_grupo": lambda _c, i: falsa.grupos.get(i),
+        "insertar_tipo_credito": falsa.insertar_tipo_credito,
+        "listar_segmentos": lambda _c: [
+            {
+                "codigo": c,
+                "nombre": c,
+                "grupo": "CONSUMO",
+                "segmento_contable": "CONSUMO",
+                "orden": 1,
+            }
+            for c in SEGMENTOS
+        ],
+        "segmento_activo": lambda _c, c: c in SEGMENTOS,
+        "sincronizar_tipo_credito": falsa.sincronizar_tipo_credito,
         "producto_en_uso": lambda _c, i: i in falsa.en_uso,
         "eliminar_producto": lambda _c, i: falsa.productos.pop(i),
     }.items():
@@ -269,6 +346,7 @@ AHORRO = {
     "codigoProducto": "AHO002",
     "nombreProducto": "Ahorro programado",
     "descripcion": "Ahorro con meta y plazo",
+    "idGrupoProducto": 1,
     "tipoProducto": "Cuenta",
     "tipoCuenta": "Ahorro",
     "montoAperturaMinimo": 10,
@@ -316,6 +394,7 @@ def test_codigo_duplicado_es_409(bd, admin):
             {
                 "codigoProducto": "CRE009",
                 "nombreProducto": "Crédito X",
+                "idGrupoProducto": 3,
                 "tipoProducto": "Credito",
             },
             422,
@@ -332,8 +411,10 @@ def test_red_inexistente(bd, admin):
         json={
             "codigoProducto": "TAR009",
             "nombreProducto": "Tarjeta X",
+            "idGrupoProducto": 2,
             "tipoProducto": "Tarjeta",
             "idRed": 99,
+            "tipoTarjeta": "Debito",
         },
     )
     assert r.status_code == 422 and r.json()["code"] == "RED_NO_EXISTE"
@@ -450,7 +531,27 @@ def test_eliminar_solo_en_borrador_sin_uso(bd, admin, asesor):
 
 def test_tipos_de_producto_vienen_con_el_software(bd, asesor):
     r = asesor.get(f"{BASE}/tipos")
-    assert [t["codigo"] for t in r.json()] == ["CUENTA_AHORRO", "CREDITO", "TARJETA"]
+    assert [t["codigo"] for t in r.json()] == [
+        "CUENTA_AHORRO",
+        "CERTIFICADO_APORTACION",
+        "CREDITO",
+        "TARJETA",
+        "DEPOSITO_PLAZO",
+    ]
+
+
+def test_producto_admite_tipo_cuenta_certificado_aportacion():
+    producto = ProductoCreate.model_validate(
+        {
+            "codigoProducto": "APO01",
+            "nombreProducto": "Certificado de aportacion",
+            "idGrupoProducto": 1,
+            "tipoProducto": "Cuenta",
+            "tipoCuenta": "CERTIFICADO_APORTACION",
+        }
+    )
+
+    assert producto.tipo_cuenta == "CERTIFICADO_APORTACION"
 
 
 def test_monto_solo_en_cuenta(bd, admin):
@@ -459,32 +560,32 @@ def test_monto_solo_en_cuenta(bd, admin):
         json={
             "codigoProducto": "TAR009",
             "nombreProducto": "Tarjeta X",
+            "idGrupoProducto": 2,
             "tipoProducto": "Tarjeta",
             "idRed": 2,
+            "tipoTarjeta": "Debito",
         },
     ).json()["idProducto"]
     r = admin.patch(f"{BASE}/{id_}", json={"montoAperturaMinimo": 5})
     assert r.status_code == 422 and r.json()["code"] == "CAMPO_NO_APLICA"
 
 
-def test_subproducto_de_tarjeta_sigue_la_convencion(bd, admin):
+def test_subproducto_de_tarjeta_toma_el_tipo_del_producto(bd, admin):
     id_ = admin.post(
         BASE,
         json={
             "codigoProducto": "TAR009",
             "nombreProducto": "Tarjeta X",
+            "idGrupoProducto": 2,
             "tipoProducto": "Tarjeta",
             "idRed": 2,
+            "tipoTarjeta": "Debito",
         },
     ).json()["idProducto"]
+    # Con TipoTarjeta en el producto, el código del modelo ya no necesita prefijo TDB/TCR
     r = admin.post(
         f"{BASE}/{id_}/subproductos",
-        json={"codigoSubProducto": "XYZ-MC", "nombreSubProducto": "Sin prefijo"},
-    )
-    assert r.status_code == 422 and r.json()["code"] == "CODIGO_TARJETA_INVALIDO"
-    r = admin.post(
-        f"{BASE}/{id_}/subproductos",
-        json={"codigoSubProducto": "TDB009-MC", "nombreSubProducto": "Débito X"},
+        json={"codigoSubProducto": "TVDB", "nombreSubProducto": "Visa Basic"},
     )
     assert r.status_code == 201 and r.json()["tipoTarjeta"] == "Debito"
 
@@ -571,8 +672,9 @@ def _sub_de_credito(admin: TestClient) -> int:
         json={
             "codigoProducto": "CRE009",
             "nombreProducto": "Crédito de consumo",
+            "idGrupoProducto": 3,
             "tipoProducto": "Credito",
-            "idTipoCredito": 1,
+            "segmentoCredito": "CO",
         },
     ).json()["idProducto"]
     return admin.post(
@@ -864,3 +966,124 @@ def test_sql_elegibilidad_conserva_aliases_y_estados_del_producto(monkeypatch):
     assert "p.Estado AS estado_producto" in sql
     assert "p.EstadoProducto AS estado_producto_nuevo" in sql
     assert "p.EstadoSubProducto" not in sql
+
+
+def test_grupos_listan_las_pestanas(bd, asesor):
+    r = asesor.get(f"{BASE}/grupos")
+    assert r.status_code == 200
+    assert [g["codigo"] for g in r.json()] == ["CTA", "TAR", "CRE", "INV"]
+    assert r.json()[3]["naturaleza"] == "Inversion"
+
+
+def test_el_grupo_fija_la_naturaleza_y_el_credito_crea_su_tipo(bd, admin):
+    r = admin.post(
+        BASE,
+        json={
+            "idGrupoProducto": 3,
+            "codigoProducto": "CHI",
+            "nombreProducto": "Hipotecarios",
+            "segmentoCredito": "IN",
+        },
+    )
+    assert r.status_code == 201, r.text
+    cuerpo = r.json()
+    assert cuerpo["tipoProducto"] == "Credito" and cuerpo["codigoGrupo"] == "CRE"
+    assert bd.tipos_credito[cuerpo["idTipoCredito"]] == {
+        "codigo": "CHI",
+        "segmento": "IN",
+    }
+    r = admin.patch(f"{BASE}/{cuerpo['idProducto']}", json={"segmentoCredito": "VI"})
+    assert r.status_code == 200 and r.json()["segmentoCredito"] == "VI"
+
+
+@pytest.mark.parametrize(
+    ("cuerpo", "codigo"),
+    [
+        (
+            {"idGrupoProducto": 9, "codigoProducto": "X01", "nombreProducto": "Nada"},
+            "GRUPO_NO_EXISTE",
+        ),
+        (
+            {
+                "idGrupoProducto": 1,
+                "codigoProducto": "X02",
+                "nombreProducto": "Mal tipo",
+                "tipoProducto": "Credito",
+                "segmentoCredito": "CO",
+            },
+            "TIPO_PRODUCTO_INVALIDO",
+        ),
+        (
+            {
+                "idGrupoProducto": 3,
+                "codigoProducto": "X03",
+                "nombreProducto": "Sin segmento",
+            },
+            "DATOS_INVALIDOS",
+        ),
+    ],
+)
+def test_grupo_invalido_o_datos_que_no_corresponden(bd, admin, cuerpo, codigo):
+    r = admin.post(BASE, json=cuerpo)
+    assert r.status_code == 422 and r.json()["code"] == codigo
+
+
+def test_inversion_toma_el_tipo_deposito_a_plazo(bd, admin):
+    r = admin.post(
+        BASE,
+        json={
+            "idGrupoProducto": 4,
+            "codigoProducto": "IPF",
+            "nombreProducto": "Plazo Fijo",
+        },
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["tipoProducto"] == "Inversion" and r.json()["idTipoProducto"] == 6
+
+
+def test_segmentos_de_credito_y_segmento_inexistente(bd, admin, asesor):
+    r = asesor.get(f"{BASE}/segmentos-credito")
+    assert r.status_code == 200 and len(r.json()) == 12
+    r = admin.post(
+        BASE,
+        json={
+            "idGrupoProducto": 3,
+            "codigoProducto": "CPR",
+            "nombreProducto": "Productivo",
+            "segmentoCredito": "ZZ",
+        },
+    )
+    assert r.status_code == 422 and r.json()["code"] == "SEGMENTO_NO_EXISTE"
+
+
+def test_codigo_de_producto_admite_guion(bd, admin):
+    r = admin.post(
+        BASE,
+        json={
+            "idGrupoProducto": 1,
+            "codigoProducto": "CTA-AHO",
+            "nombreProducto": "Ahorros",
+            "tipoCuenta": "Ahorro",
+        },
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["codigoProducto"] == "CTA-AHO"
+
+
+def test_codigo_del_subproducto_se_edita_solo_en_borrador(bd, admin):
+    id_ = admin.post(BASE, json=AHORRO).json()["idProducto"]
+    sub = admin.post(
+        f"{BASE}/{id_}/subproductos",
+        json={"codigoSubProducto": "CDA", "nombreSubProducto": "Cuenta Digital"},
+    ).json()
+    r = admin.patch(
+        f"{BASE}/subproductos/{sub['idSubProducto']}",
+        json={"codigoSubProducto": "CDA-01"},
+    )
+    assert r.status_code == 200 and r.json()["codigoSubProducto"] == "CDA-01"
+    bd.subs[sub["idSubProducto"]]["estado_catalogo"] = "Activo"
+    r = admin.patch(
+        f"{BASE}/subproductos/{sub['idSubProducto']}",
+        json={"codigoSubProducto": "CDA-02"},
+    )
+    assert r.status_code == 409 and r.json()["code"] == "PRODUCTO_NO_EDITABLE"

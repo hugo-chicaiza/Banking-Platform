@@ -18,6 +18,7 @@ from app.core.api.errors import (
 )
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_permiso
 from app.modules.aprobaciones import router as aprobaciones
@@ -37,9 +38,11 @@ from app.modules.productos.programacion_schemas import CuposNuevos, RestriccionN
 from app.modules.productos.schemas import (
     CupoCanalVista,
     FichaSubProducto,
+    GrupoProducto,
     Producto,
     ProductoCreate,
     ProductoUpdate,
+    SegmentoCreditoInfo,
     SubProducto,
     SubProductoCreate,
     SubProductoUpdate,
@@ -56,7 +59,11 @@ router = APIRouter(
     tags=["productos"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_auth), Depends(solo_parametros())],
+    dependencies=[
+        Depends(require_auth),
+        Depends(solo_parametros()),
+        trazar("PRD", "ProductosFinancieros.Producto"),
+    ],
 )
 Db = Annotated[Connection, Depends(cooperativa)]
 IdPath = Annotated[int, Path(ge=1, le=2_147_483_647)]
@@ -190,7 +197,31 @@ def listar_productos(_: Lector, conn: Db) -> list[Producto]:
     return service.listar_productos(conn)
 
 
-# Antes de /{id_producto}: si no, «tipos» se tomaría como id de producto
+# Antes de /{id_producto}: si no, «grupos» y «tipos» se tomarían como id de producto
+@router.get(
+    "/grupos",
+    operation_id="PRDGrupos",
+    response_model=list[GrupoProducto],
+    openapi_extra=_CONSULTA,
+)
+def listar_grupos(_: Lector, conn: Db) -> list[GrupoProducto]:
+    """Productos de primer nivel activos (Cuentas, Tarjetas, Créditos, Inversiones…): una
+    pestaña cada uno. Se crean y editan en el catálogo «grupos-producto»."""
+    return service.listar_grupos(conn)
+
+
+@router.get(
+    "/segmentos-credito",
+    operation_id="PRDSegmentosCredito",
+    response_model=list[SegmentoCreditoInfo],
+    openapi_extra=_CONSULTA,
+)
+def listar_segmentos(_: Lector, conn: Db) -> list[SegmentoCreditoInfo]:
+    """Segmentos de crédito SEPS activos para el formulario del producto de crédito. Se
+    administran en el catálogo «segmentos-credito»."""
+    return service.listar_segmentos(conn)
+
+
 @router.get(
     "/tipos",
     operation_id="PRDTipos",

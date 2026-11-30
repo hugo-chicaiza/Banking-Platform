@@ -46,6 +46,9 @@ _VALORES_PATH = {
 }
 
 # Roles de cada tarea (GitHubProject_Files)
+LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
+EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
+ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
@@ -140,6 +143,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/auth/me"): AUTH,
     # AUT-05..09 (C-05): usuarios internos
     ("GET", "/api/v1/usuarios"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/busqueda"): ("ADMIN",),
     ("POST", "/api/v1/usuarios"): ("ADMIN",),
     ("GET", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PATCH", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
@@ -175,17 +179,18 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CONTADOR",
         "AUDITOR",
         "ADMIN",
+        "SUPERVISOR",
     ),
-    # #206: escritura del plan de cuentas, solo CONTADOR (el AUDITOR solo lee)
-    ("POST", "/api/v1/contabilidad/cuentas-contables"): ("CONTADOR",),
+    # #206: escritura del plan de cuentas: CONTADOR, ADMIN y SUPERVISOR (AUDITOR lee)
+    ("POST", "/api/v1/contabilidad/cuentas-contables"): ESCRITURA_CONTABLE,
     ("PATCH", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}"): (
-        "CONTADOR",
+        ESCRITURA_CONTABLE
     ),
     ("PATCH", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}/estado"): (
-        "CONTADOR",
+        ESCRITURA_CONTABLE
     ),
     ("DELETE", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}"): (
-        "CONTADOR",
+        ESCRITURA_CONTABLE
     ),
     ("GET", "/api/v1/contabilidad/asientos"): ("CONTADOR", "AUDITOR", "ADMIN"),
     ("GET", "/api/v1/contabilidad/asientos/{idAsiento}"): (
@@ -206,6 +211,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/clientes/validaciones/documento"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/reincorporaciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/registro/requisitos"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/registro/tutores/{idTutor}/correo"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/busqueda"): ("ASESOR", "CAJERO", "SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/clientes/busqueda/exportacion"): ("SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/clientes/{idCliente}/revelacion/desafio"): (
@@ -253,10 +260,47 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/relaciones/personales"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes/{idRelacion}/fin"): (
         "ASESOR",
         "ADMIN",
     ),
+    ("GET", "/api/v1/clientes/{idCliente}/relaciones/tutor"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "GET",
+        "/api/v1/clientes/{idCliente}/relaciones/tutor/candidatos/{idTutor}/correo",
+    ): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/clientes/{idCliente}/contacto-tutor"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/clientes/{idCliente}/contacto-tutor/revision"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/clientes/{idCliente}/contacto-tutor"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/clientes/{idCliente}/direcciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/{idCliente}/direcciones"): ("ASESOR", "ADMIN"),
     ("PATCH", "/api/v1/clientes/{idCliente}/direcciones/{idDireccion}"): (
@@ -285,6 +329,16 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
         "ADMIN",
     ),
+    ("GET", "/api/v1/clientes/{idCliente}/evaluaciones-riesgo/estado"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/clientes/{idCliente}/evaluaciones-riesgo/reevaluaciones"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
     ("GET", "/api/v1/clientes/{idCliente}/habilitacion"): (
         "ASESOR",
         "SUPERVISOR",
@@ -298,8 +352,40 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("GET", "/api/v1/creditos/tipos/{idTipoCredito}/condiciones"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/clientes/{idCliente}/situacion-financiera/vigente"): (
+        "ASESOR",
+        "APROBADOR_CREDITO",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/creditos/clientes/{idCliente}/situacion-financiera"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/creditos/simulaciones"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/creditos/buro/consultas"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/clientes/{idCliente}/buro/vigente"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/configuracion/{clase}"): PERMISOS["prd-consultar"],
+    ("PUT", "/api/v1/creditos/configuracion/{clase}"): ("ADMIN",),
+    ("GET", "/api/v1/creditos/parametros-politica"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "APROBADOR_CREDITO",
+    ),
+    ("PUT", "/api/v1/creditos/parametros-politica/{clave}"): ("ADMIN",),
     ("POST", "/api/v1/cuentas"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/cuentas/{idCuenta}/cierre"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+        "CUMPLIMIENTO",
+    ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/cierre"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/cuentas/{idCuenta}/certificado-cierre"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+        "CUMPLIMIENTO",
+    ),
     ("GET", "/api/v1/cuentas/{idCuenta}/retenciones"): ("SUPERVISOR", "CUMPLIMIENTO"),
     ("POST", "/api/v1/cuentas/{idCuenta}/retenciones"): ("SUPERVISOR", "CUMPLIMIENTO"),
     ("POST", "/api/v1/cuentas/{idCuenta}/retenciones/{idRet}/liberacion"): (
@@ -320,6 +406,13 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("POST", "/api/v1/cuentas/{idCuenta}/anulacion"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/cuentas"): (
+        "ASESOR",
+        "CAJERO",
+        "SUPERVISOR",
+        "ADMIN",
+        "CUMPLIMIENTO",
+    ),
+    ("POST", "/api/v1/cuentas/busqueda"): (
         "ASESOR",
         "CAJERO",
         "SUPERVISOR",
@@ -387,7 +480,6 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
         "ADMIN",
     ),
-    ("POST", "/api/v1/pruebas/pin-block"): ("ADMIN",),
     ("GET", "/api/v1/tarjetas/{idTarjeta}/historial"): (
         "SUPERVISOR",
         "AUDITOR",
@@ -450,6 +542,18 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # CAJ - 04
     ("GET", "/api/v1/caja/jornadas/actual"): ("CAJERO",),
     # CAJ - 07
+    ("GET", "/api/v1/caja/jornadas/{idJornada}/autorizadores-dotacion"): ("CAJERO",),
+    ("GET", "/api/v1/caja/jornadas/{idJornada}/solicitudes-dotacion"): (
+        "CAJERO",
+        "SUPERVISOR",
+    ),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/solicitudes-dotacion"): ("CAJERO",),
+    ("POST", "/api/v1/caja/solicitudes-dotacion/{idSolicitud}/confirmacion"): (
+        "SUPERVISOR",
+    ),
+    ("POST", "/api/v1/caja/solicitudes-dotacion/{idSolicitud}/rechazo"): (
+        "SUPERVISOR",
+    ),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/dotaciones"): (
         "CAJERO",
         "SUPERVISOR",
@@ -480,6 +584,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN",),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
+    ("POST", "/api/v1/seguridad/directorio-usuarios/busqueda"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/historial-parametros"): AUTH,
     ("GET", "/api/v1/seguridad/historial-parametros/{clave}"): AUTH,
     ("POST", "/api/v1/organizacion/agencias"): ("ADMIN",),
@@ -501,7 +606,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "GET",
         "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}",
     ): CONSULTA_PRODUCTOS,
-    ("PUT", "/api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}"): ("CONTADOR",),
+    ("PUT", "/api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}"): (
+        ESCRITURA_CONTABLE
+    ),
     ("PUT", "/api/v1/productos/subproductos/{id_sub}/numeracion"): ("ADMIN",),
     ("POST", "/api/v1/productos/subproductos/{id_sub}/numeracion/ejemplo"): ("ADMIN",),
     ("GET", "/api/v1/productos/subproductos/{id_sub}/vigencias"): CONSULTA_PRODUCTOS,
@@ -544,6 +651,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "GET",
         "/api/v1/productos/subproductos/{id_sub_producto}/ficha/imprimible",
     ): CONSULTA_PRODUCTOS,
+    ("GET", "/api/v1/productos/grupos"): CONSULTA_PRODUCTOS,
+    ("GET", "/api/v1/productos/segmentos-credito"): CONSULTA_PRODUCTOS,
     ("GET", "/api/v1/productos/tipos"): CONSULTA_PRODUCTOS,
     ("DELETE", "/api/v1/productos/{id_producto}"): ("ADMIN",),
     (
@@ -639,31 +748,33 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias/historial"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencia"): ("ADMIN",),
         ("GET", "/api/v1/usuarios/{idUsuario}/historial"): ("ADMIN",),
+        # Importar el plan de cuentas: con-cuenta-editar (CONTADOR, ADMIN, SUPERVISOR)
         ("GET", "/api/v1/contabilidad/cuentas/importaciones/{id_importacion}"): (
-            "CONTADOR",
+            ESCRITURA_CONTABLE
         ),
-        ("POST", "/api/v1/contabilidad/cuentas/importaciones"): ("CONTADOR",),
+        ("POST", "/api/v1/contabilidad/cuentas/importaciones"): ESCRITURA_CONTABLE,
         (
             "POST",
             "/api/v1/contabilidad/cuentas/importaciones/{id_importacion}/aplicar",
-        ): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/reglas-contables"): ("CONTADOR",),
-        ("GET", "/api/v1/contabilidad/plantillas/catalogos"): ("CONTADOR",),
+        ): ESCRITURA_CONTABLE,
+        # Consultar plantillas: los mismos roles que el plan de cuentas; editar, CONTADOR
+        ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/plantillas"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/reglas-contables"): LECTURA_CONTABLE,
+        ("GET", "/api/v1/contabilidad/plantillas/catalogos"): LECTURA_CONTABLE,
         ("GET", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"): (
-            "CONTADOR",
+            LECTURA_CONTABLE
         ),
         ("GET", "/api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas"): (
-            "CONTADOR",
+            LECTURA_CONTABLE
         ),
         ("POST", "/api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas"): (
-            "CONTADOR",
+            EDICION_PLANTILLAS
         ),
         ("POST", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"): (
-            "CONTADOR",
+            EDICION_PLANTILLAS
         ),
-        ("POST", "/api/v1/contabilidad/plantillas/simulaciones"): ("CONTADOR",),
+        ("POST", "/api/v1/contabilidad/plantillas/simulaciones"): EDICION_PLANTILLAS,
     }
 )
 
@@ -704,6 +815,11 @@ def client():
 
 
 def _llamar(client: TestClient, metodo: str, ruta: str):
+    if metodo == "POST" and ruta in {
+        "/api/v1/usuarios/busqueda",
+        "/api/v1/seguridad/directorio-usuarios/busqueda",
+    }:
+        return client.request(metodo, _concreta(ruta), json={})
     return client.request(metodo, _concreta(ruta))
 
 
@@ -719,6 +835,17 @@ def test_tabla_de_roles_cubre_todas_las_rutas_protegidas():
         set(_rutas_api()) - _PUBLICAS - _TERMINALES - {("POST", "/api/v1/auth/refresh")}
     )
     assert protegidas == set(ROLES_POR_RUTA)
+
+
+def test_pin_block_oculto_exige_sesion(client, eventos_auditados):
+    ruta = "/api/v1/pruebas/pin-block"
+    assert ruta not in app.openapi()["paths"]
+
+    respuesta = client.post(ruta, json={"idTarjeta": 301, "pin": "7392"})
+
+    assert respuesta.status_code == 401
+    assert _code(respuesta) == "NO_AUTENTICADO"
+    assert eventos_auditados[-1].accion == "ACCESO_DENEGADO"
 
 
 @pytest.mark.parametrize("agencia", ["002", None])
@@ -748,7 +875,7 @@ def test_toda_ruta_de_la_api_exige_sesion(client, eventos_auditados, ruta):
         "Fallido",
         None,
     )
-    assert evento.descripcion.startswith(f"401 {metodo} {_concreta(path)} trace=")
+    assert evento.descripcion.startswith(f"401 {metodo} {path} trace=")
 
 
 def test_atm_registrado_exige_credencial_aun_con_sesion_workos(
@@ -855,7 +982,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         }
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
+        or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre")
         or ruta == ("POST", "/api/v1/tarjetas")
+        or (ruta[0] == "PUT" and ruta[1].startswith("/api/v1/creditos/"))
     ):
         from app.modules.aprobaciones import identidad
 
@@ -890,6 +1019,12 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes/{idRelacion}/fin"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"),
+        ("PUT", "/api/v1/clientes/{idCliente}/contacto-tutor"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/cierre"),
     }
 
     if ruta in rutas_con_vinculacion and r.status_code == 403:

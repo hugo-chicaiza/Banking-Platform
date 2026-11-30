@@ -5,16 +5,18 @@ from functools import lru_cache
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import URL, Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.security.auth import Usuario, require_permiso
+from app.core.security.operador import auditar
 
 router = APIRouter(prefix="/cortes-e201", route_class=ProblemDetailsRoute)
 Preparador = Annotated[
@@ -100,6 +102,9 @@ def operar(
     contenido: str | None = None,
     hash_plan: bytes | None = None,
     comentario: str | None = None,
+    *,
+    correlacion: str | None = None,
+    origen: str | None = None,
 ) -> dict[str, Any]:
     organizacion = get_settings().workos_organization_id
     if not organizacion or usuario.id_organizacion != organizacion:
@@ -112,7 +117,8 @@ def operar(
         actor = identidad_vigente(usuario.id_usuario)
         with motor_corte().begin() as conn:
             sql = (
-                "EXEC E201.usp_PlanWorkOS @Modo=?,@Actor=?,@Sujeto=?,@Organizacion=?,@IdPlan=?,"
+                "EXEC E201.usp_PlanWorkOSAuditado "
+                "@Modo=?,@Actor=?,@Sujeto=?,@Organizacion=?,@IdPlan=?,"
                 "@Contenido=?,@Hash=?,@Comentario=?"
             )
             base = (actor, usuario.id_usuario, organizacion, str(plan))
@@ -129,9 +135,17 @@ def operar(
                         "VINCULO_PREPARADOR_CAMBIO",
                         "El vínculo del preparador cambió.",
                     )
-            resultado = ejecutar_con_salidas(
-                conn, sql, (modo, *base, contenido, hash_plan, comentario)
-            )
+            parametros = (modo, *base, contenido, hash_plan, comentario)
+            if modo != "VER":
+                sql += ",@Correlacion=?,@Origen=?,@Roles=?,@Agencia=?,@Sesion=?"
+                parametros += (
+                    correlacion,
+                    origen,
+                    json.dumps(list(usuario.roles)),
+                    usuario.id_agencia,
+                    usuario.id_sesion,
+                )
+            resultado = ejecutar_con_salidas(conn, sql, parametros)
             resultado.pop("SujetoPreparador", None)
             resultado.pop("UsuarioPreparador", None)
             return resultado
@@ -154,16 +168,33 @@ def operar(
         for numero, detalle in codigos.items():
             if f"({numero})" in str(error.orig):
                 raise problema(*detalle) from None
-        raise
+        raise problema(
+            500, "ERROR_INTERNO", "No se pudo procesar el plan de corte."
+        ) from None
 
 
 @router.post("", status_code=201)
-def preparar(datos: Plan, usuario: Preparador) -> dict[str, Any]:
+def preparar(datos: Plan, usuario: Preparador, request: Request) -> dict[str, Any]:
     contenido = datos.model_dump(mode="json")
     contenido["Alcance"] = "EFECTIVO_AHORRO"
-    return operar(
-        "PREPARAR", usuario, uuid4(), json.dumps(contenido, ensure_ascii=False)
-    )
+    id_plan = uuid4()
+    with auditar(
+        "CON_CORTE_PREPARADO",
+        "E201.PlanCorte",
+        usuario,
+        ip_cliente(request.scope),
+        "",
+        str(id_plan),
+        solo_fallos=True,
+    ):
+        return operar(
+            "PREPARAR",
+            usuario,
+            id_plan,
+            json.dumps(contenido, ensure_ascii=False),
+            correlacion=obtener_trace_id(request.scope),
+            origen=ip_cliente(request.scope),
+        )
 
 
 @router.get("/{id_plan}")
@@ -172,11 +203,24 @@ def ver(id_plan: UUID, usuario: Aprobador) -> dict[str, Any]:
 
 
 @router.post("/{id_plan}/aprobaciones")
-def aprobar(id_plan: UUID, datos: Aprobacion, usuario: Aprobador) -> dict[str, Any]:
-    return operar(
-        "APROBAR",
+def aprobar(
+    id_plan: UUID, datos: Aprobacion, usuario: Aprobador, request: Request
+) -> dict[str, Any]:
+    with auditar(
+        "CON_CORTE_APROBADO",
+        "E201.PlanCorte",
         usuario,
-        id_plan,
-        hash_plan=bytes.fromhex(datos.hashPlan),
-        comentario=datos.comentario,
-    )
+        ip_cliente(request.scope),
+        "",
+        str(id_plan),
+        solo_fallos=True,
+    ):
+        return operar(
+            "APROBAR",
+            usuario,
+            id_plan,
+            hash_plan=bytes.fromhex(datos.hashPlan),
+            comentario=datos.comentario,
+            correlacion=obtener_trace_id(request.scope),
+            origen=ip_cliente(request.scope),
+        )

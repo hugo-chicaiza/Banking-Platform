@@ -120,19 +120,44 @@ def historia(conn: Connection, id_sub: int, permitir_retirado: bool = False) -> 
     return {clase: filas(conn, clase, id_sub) for clase in TABLAS}
 
 
-def id_subproducto(objetivo: Objetivo) -> int:
+def _partes(objetivo: Objetivo) -> tuple[str, str | None]:
+    """El objetivo es «id» (solicitudes anteriores) o «id:clase»: condiciones, cupos y
+    restricciones son solicitudes independientes del mismo subproducto."""
+    numero, _, clase = objetivo.id.partition(":")
     if (
         objetivo.tipo != "SubProducto"
         or objetivo.agencia is not None
-        or not objetivo.id.isascii()
-        or not objetivo.id.isdecimal()
+        or not numero.isascii()
+        or not numero.isdecimal()
+        or (clase and clase not in TABLAS)
     ):
         raise problema(
             422,
             "OBJETIVO_INVALIDO",
             "Seleccione el subproducto del catalogo institucional.",
         )
-    id_ = int(objetivo.id)
+    return numero, clase or None
+
+
+def clase_objetivo(objetivo: Objetivo) -> str | None:
+    return _partes(objetivo)[1]
+
+
+def objetivo_de(id_sub: int, clase: str) -> Objetivo:
+    return Objetivo("SubProducto", f"{id_sub}:{clase}", None)
+
+
+# Solicitudes del subproducto: las anteriores («id») y las de cada clase («id:clase»)
+# Filtro de objetivo por subproducto (IdObjetivo=:sub o "sub:clase"), escrito literal en
+# cada consulta para que el SQL no se arme con variables (bandit B608)
+
+
+def parametros_objetivo(id_sub: int) -> dict[str, str]:
+    return {"sub": str(id_sub), "sub_clase": f"{id_sub}:%"}
+
+
+def id_subproducto(objetivo: Objetivo) -> int:
+    id_ = int(_partes(objetivo)[0])
     if not 1 <= id_ <= 2147483647:
         raise problema(422, "OBJETIVO_INVALIDO", "El identificador no es valido.")
     return id_
@@ -160,7 +185,12 @@ class Programador:
 
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
         id_sub = id_subproducto(objetivo)
-        datos = {"subproducto": subproducto(conn, id_sub), **historia(conn, id_sub)}
+        clase = clase_objetivo(objetivo)
+        # Por clase: aprobar cupos no invalida una solicitud de condiciones en curso
+        conjuntos = (
+            {clase: filas(conn, clase, id_sub)} if clase else historia(conn, id_sub)
+        )
+        datos = {"subproducto": subproducto(conn, id_sub), **conjuntos}
         return hashlib.sha256(
             json.dumps(
                 normalizar(datos), sort_keys=True, separators=(",", ":")
@@ -178,13 +208,15 @@ class Programador:
             fila = (
                 seg.execute(
                     text(
-                        "SELECT Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdSolicitud=:id AND IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND IdObjetivo=:sub AND Estado IN ('Ejecutada','Aprobada')"
+                        "SELECT Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdSolicitud=:id AND IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND "
+                        "(IdObjetivo=:sub OR IdObjetivo LIKE :sub_clase)"
+                        " AND Estado IN ('Ejecutada','Aprobada')"
                     ),
                     {
                         "id": id_solicitud,
                         "org": self.organizacion or get_organizacion_id(),
                         "codigo": CODIGO,
-                        "sub": str(id_sub),
+                        **parametros_objetivo(id_sub),
                     },
                 )
                 .mappings()
@@ -212,17 +244,24 @@ class Programador:
                 "El cambio no cumple el contrato de programacion.",
             ) from None
         clase = cambio.clase
+        if clase_objetivo(objetivo) not in (None, clase):
+            raise problema(
+                422, "OBJETIVO_INVALIDO", "La solicitud no corresponde a esa clase."
+            )
         if clase == "cupos" and sub["TipoProducto"] not in ("Cuenta", "Tarjeta"):
             raise problema(
                 422,
                 "TIPO_PRODUCTO_INVALIDO",
                 "Este tipo de producto no tiene cupos por canal.",
             )
-        if clase == "restricciones" and sub["TipoProducto"] != "Cuenta":
+        if clase == "restricciones" and sub["TipoProducto"] not in (
+            "Cuenta",
+            "Inversion",
+        ):
             raise problema(
                 422,
                 "TIPO_PRODUCTO_INVALIDO",
-                "Las restricciones corresponden a productos de cuenta.",
+                "Las restricciones corresponden a productos de cuenta o de inversion.",
             )
         actuales = filas(conn, clase, id_sub)
         if cambio.accion == "programar":
@@ -386,12 +425,14 @@ class Programador:
             cancelaciones = (
                 seg.execute(
                     text(
-                        "SELECT Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND IdObjetivo=:sub AND Estado='Ejecutada'"
+                        "SELECT Contenido,HashContenido FROM Seguridad.SolicitudAprobacion WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo='SubProducto' AND "
+                        "(IdObjetivo=:sub OR IdObjetivo LIKE :sub_clase)"
+                        " AND Estado='Ejecutada'"
                     ),
                     {
                         "org": self.organizacion or get_organizacion_id(),
                         "codigo": CODIGO,
-                        "sub": str(id_sub),
+                        **parametros_objetivo(id_sub),
                     },
                 )
                 .mappings()

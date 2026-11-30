@@ -11,6 +11,9 @@ GESTORES = ("ADMIN", "ASESOR", "SUPERVISOR")
 REGISTRO = ("ADMIN", "ASESOR")
 AUDITORIA = ("ADMIN", "SUPERVISOR", "AUDITOR")
 CONTABLES = ("ADMIN", "CONTADOR", "AUDITOR")
+# El plan de cuentas lo lee también el SUPERVISOR: elige cuentas al asignarlas a los
+# productos y en las plantillas
+PLAN_CUENTAS = (*CONTABLES, "SUPERVISOR")
 APROBAR_SOLICITUD_TARJETA = "tarjetas.aprobarSolicitud"
 APROBAR_DESBLOQUEO_TARJETA = "tarjetas.aprobarDesbloqueo"
 FUNCIONES_TARJETA_OPERATIVAS = frozenset(
@@ -70,6 +73,8 @@ FUNCIONES = (
         "Clientes",
         REGISTRO,
         (
+            ("GET", C + "/registro/requisitos"),
+            ("GET", C + "/registro/tutores/{idTutor}/correo"),
             ("POST", C + "/validaciones/documento"),
             ("POST", C),
             ("POST", C + "/reincorporaciones"),
@@ -86,6 +91,9 @@ FUNCIONES = (
             ("GET", C + "/{idCliente}"),
             ("GET", C + "/{idCliente}/documentos"),
             ("GET", C + "/{idCliente}/relaciones/firmantes"),
+            ("GET", C + "/{idCliente}/relaciones/personales"),
+            ("GET", C + "/{idCliente}/relaciones/tutor"),
+            ("GET", C + "/{idCliente}/contacto-tutor"),
         ),
         "/clientes-busqueda",
     ),
@@ -122,6 +130,13 @@ FUNCIONES = (
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),
             ("POST", C + "/{idCliente}/relaciones/firmantes"),
             ("POST", C + "/{idCliente}/relaciones/firmantes/{idRelacion}/fin"),
+            ("POST", C + "/{idCliente}/relaciones/personales"),
+            ("POST", C + "/{idCliente}/relaciones/personales/{idRelacion}/fin"),
+            ("POST", C + "/{idCliente}/relaciones/tutor"),
+            ("POST", C + "/{idCliente}/relaciones/tutor/relevo"),
+            ("GET", C + "/{idCliente}/relaciones/tutor/candidatos/{idTutor}/correo"),
+            ("GET", C + "/{idCliente}/contacto-tutor/revision"),
+            ("PUT", C + "/{idCliente}/contacto-tutor"),
         ),
         "/clientes-busqueda",
         ("clientes.consultar",),
@@ -215,7 +230,11 @@ FUNCIONES = (
         "Evaluar riesgo del cliente",
         "Clientes",
         GESTORES,
-        (("POST", C + "/{idCliente}/evaluaciones-riesgo"),),
+        (
+            ("POST", C + "/{idCliente}/evaluaciones-riesgo"),
+            ("GET", C + "/{idCliente}/evaluaciones-riesgo/estado"),
+            ("POST", C + "/{idCliente}/evaluaciones-riesgo/reevaluaciones"),
+        ),
         "/clientes-busqueda",
         (
             "clientes.riesgo.consultar",
@@ -243,11 +262,33 @@ FUNCIONES = (
         (*ATENCION, "CUMPLIMIENTO"),
         (
             ("GET", Q),
+            ("POST", Q + "/busqueda"),
             ("GET", Q + "/{idCuenta}"),
             ("GET", Q + "/{idCuenta}/autorizados"),
             ("GET", Q + "/{idCuenta}/eventos"),
         ),
         "/cuentas",
+    ),
+    _f(
+        "cuentas.cierre.consultar",
+        "Consultar requisitos y certificado de cierre",
+        "Cuentas",
+        ("ASESOR", "SUPERVISOR", "ADMIN", "CUMPLIMIENTO"),
+        (
+            ("GET", Q + "/{idCuenta}/cierre"),
+            ("GET", Q + "/{idCuenta}/certificado-cierre"),
+        ),
+        "/cuentas",
+        ("cuentas.consultar",),
+    ),
+    _f(
+        "cuentas.cierre.solicitar",
+        "Solicitar cierre de cuenta",
+        "Cuentas",
+        ("ASESOR", "ADMIN"),
+        (("POST", Q + "/{idCuenta}/cierre"),),
+        "/cuentas",
+        ("cuentas.cierre.consultar",),
     ),
     _f(
         "cuentas.verSaldo",
@@ -655,7 +696,7 @@ FUNCIONES = (
         "contabilidad.cuentas.consultar",
         "Consultar plan de cuentas",
         "Contabilidad",
-        CONTABLES,
+        PLAN_CUENTAS,
         (("GET", B + "/cuentas-contables"),),
         "/contabilidad",
     ),
@@ -663,7 +704,7 @@ FUNCIONES = (
         "contabilidad.cuentas.editar",
         "Crear y editar cuentas contables",
         "Contabilidad",
-        ("CONTADOR",),
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
         (
             ("POST", B + "/cuentas-contables"),
             ("PATCH", B + "/cuentas-contables/{idCuentaContable}"),
@@ -676,7 +717,7 @@ FUNCIONES = (
         "contabilidad.cuentas.eliminar",
         "Eliminar cuenta contable",
         "Contabilidad",
-        ("CONTADOR",),
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
         (("DELETE", B + "/cuentas-contables/{idCuentaContable}"),),
         "/contabilidad",
         ("contabilidad.cuentas.consultar",),
@@ -810,6 +851,7 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("GET", U),
+            ("POST", U + "/busqueda"),
             ("GET", U + "/{idUsuario}"),
             ("GET", U + "/{idUsuario}/agencias"),
             ("GET", U + "/{idUsuario}/agencias/historial"),

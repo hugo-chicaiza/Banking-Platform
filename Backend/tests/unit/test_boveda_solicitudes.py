@@ -214,11 +214,13 @@ def test_traslado_conserva_plantillas_versionadas_en_ambas_etapas(ctx, monkeypat
         },
     )
 
-    def lineas(conn, plantilla):
+    def lineas(conn, plantilla, *, para_imputacion):
+        assert para_imputacion
         debe, haber = (6, 1) if plantilla == 1 else (1, 6)
         return [
             {
                 "IdCuentaContable": cuenta,
+                "CodigoCuenta": f"110105{cuenta:02}",
                 "Estado": True,
                 "EsImputable": True,
                 "TipoMovimiento": lado,
