@@ -36,7 +36,7 @@
               {
                 "maxLength": 15,
                 "minLength": 6,
-                "pattern": "^[0-9+() -]+$",
+                "pattern": "^[+]?[0-9() -]+$",
                 "type": "string"
               },
               {
@@ -197,7 +197,7 @@
               {
                 "maxLength": 15,
                 "minLength": 6,
-                "pattern": "^[0-9+() -]+$",
+                "pattern": "^[+]?[0-9() -]+$",
                 "type": "string"
               },
               {

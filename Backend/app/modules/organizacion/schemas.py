@@ -41,11 +41,20 @@ Codigo = Annotated[
         strip_whitespace=True, min_length=1, max_length=10, pattern=r"^[A-Z0-9-]+$"
     ),
 ]
+
+
+def validar_telefono_agencia(valor: str) -> str:
+    if sum(c in "0123456789" for c in valor) < 6:
+        raise ValueError("El telefono debe contener al menos seis digitos.")
+    return valor
+
+
 Telefono = Annotated[
     str,
     StringConstraints(
-        strip_whitespace=True, min_length=6, max_length=15, pattern=r"^[0-9+() -]+$"
+        strip_whitespace=True, min_length=6, max_length=15, pattern=r"^[+]?[0-9() -]+$"
     ),
+    AfterValidator(validar_telefono_agencia),
 ]
 # Sin caracteres de control: termina en reportes y en la auditoría
 Direccion = Annotated[

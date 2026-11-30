@@ -82,6 +82,7 @@ def listar(
     page: int,
     page_size: int,
     agencia: str | None = None,
+    estado: str | None = None,
 ) -> Bandeja:
     codigos = [
         o.codigo for o in servicio.registro.operaciones() if o.permite_aprobar(actor)
@@ -93,7 +94,8 @@ def listar(
         AND (SolicitadoPor=:actor OR CodigoTransaccion IN :codigos OR (:auditoria=1 AND :bandeja='resueltas'))
         AND ((:bandeja='mias' AND SolicitadoPor=:actor)
           OR (:bandeja='pendientes' AND Estado='Pendiente' AND SolicitadoPor<>:actor AND CodigoTransaccion IN :codigos)
-          OR (:bandeja='resueltas' AND Estado NOT IN('Pendiente','Aprobada')))
+          OR (:bandeja='resueltas' AND Estado NOT IN('Pendiente','Aprobada')
+            AND (CAST(:estado AS varchar(20)) IS NULL OR Estado=:estado)))
         ORDER BY FechaSolicitud DESC,IdSolicitud DESC OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY""").bindparams(
         bindparam("agencias", expanding=True), bindparam("codigos", expanding=True)
     )
@@ -106,6 +108,7 @@ def listar(
         "actor": actor.sujeto,
         "codigos": codigos,
         "bandeja": bandeja,
+        "estado": estado,
         "offset": (page - 1) * page_size,
         "limite": page_size,
     }
@@ -122,7 +125,14 @@ def listar(
         )
         pendientes = (
             seg.execute(
-                sql, {**args, "bandeja": "pendientes", "offset": 0, "limite": 1}
+                sql,
+                {
+                    **args,
+                    "bandeja": "pendientes",
+                    "estado": None,
+                    "offset": 0,
+                    "limite": 1,
+                },
             )
             .mappings()
             .first()
