@@ -262,6 +262,7 @@ FUNCIONES = (
         (*ATENCION, "CUMPLIMIENTO"),
         (
             ("GET", Q),
+            ("POST", Q + "/busqueda"),
             ("GET", Q + "/{idCuenta}"),
             ("GET", Q + "/{idCuenta}/autorizados"),
             ("GET", Q + "/{idCuenta}/eventos"),
