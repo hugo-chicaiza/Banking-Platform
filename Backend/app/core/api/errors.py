@@ -126,6 +126,10 @@ RESPUESTAS_ERROR: dict[int | str, dict[str, Any]] = {
 }
 
 
+# Código del último problema de la petición, para la traza del grupo (trazas.py)
+CODIGO_ERROR = "codigo_error"
+
+
 def respuesta_problema(
     scope: Mapping[str, Any],
     status: int,
@@ -135,6 +139,9 @@ def respuesta_problema(
     headers: Mapping[str, str] | None = None,
     bloqueos: list[str] | None = None,
 ) -> JSONResponse:
+    estado = scope.get("state")
+    if isinstance(estado, dict):
+        estado[CODIGO_ERROR] = code
     contenido: dict[str, Any] = {
         "type": "about:blank",
         "title": HTTPStatus(status).phrase,

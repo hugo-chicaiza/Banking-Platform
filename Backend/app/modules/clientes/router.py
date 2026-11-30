@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -7,6 +8,7 @@ from sqlalchemy import Connection
 from app.core import csv as csv_tool
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
     Usuario,
@@ -14,6 +16,8 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
+from app.core.security.operador import auditar
+from app.core.trazabilidad import log_evento
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
@@ -60,6 +64,7 @@ from app.modules.clientes.schemas import (
     ClienteCreate,
     ClienteEstadoUpdate,
     ClientePerfil,
+    ClienteRegistrado,
     ClienteUpdate,
     ConsultaDocumentoBody,
     DesafioRevelacion,
@@ -70,6 +75,7 @@ from app.modules.clientes.schemas import (
     DocumentoNuevo,
     DocumentoPrincipal,
     EstadoEvaluacionRiesgo,
+    EvaluacionAlta,
     PageCliente,
     PageClienteHistorial,
     Revelacion,
@@ -91,9 +97,21 @@ def _sin_cache(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(
     tags=["clientes"],
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        # Búsqueda y ficha se auditan (CLI_CONSULTADO); el resto de lecturas, solo log
+        trazar(
+            "CLI",
+            "Clientes.Cliente",
+            auditar=frozenset({"/clientes/busqueda", "/clientes/{idCliente}"}),
+            consultas=frozenset({"/clientes/busqueda"}),
+        ),
+    ],
 )
 _ROLES_EXPORTACION = ["SUPERVISOR", "ADMIN"]
 _gestion_router = APIRouter(route_class=ProblemDetailsRoute, responses=RESPUESTAS_ERROR)
@@ -352,7 +370,7 @@ def solicitar_reincorporacion(
 @_gestion_router.post(
     "",
     operation_id="CLI02",
-    response_model=Cliente,
+    response_model=ClienteRegistrado,
     status_code=201,
     dependencies=_EDITAR_CLIENTE,
 )
@@ -363,7 +381,9 @@ def registrar_cliente(
     conn: Db,
     usuario: Annotated[Usuario, Depends(require_auth)],
 ) -> Any:
-    """Registra un cliente (Natural o Jurídico) con su dirección principal (CLI-02 / C-01).
+    """Registra un cliente (Natural o Jurídico) con su dirección principal (CLI-02 / C-01)
+    y evalúa en el mismo paso los antecedentes declarados (E5-06): con eso queda activo,
+    en revisión del supervisor (PEP o delito Alto) o rechazado (delito Crítico).
 
     `creado_por` es el usuario de la sesión, vinculado por Organizacion.Usuarios.KeyUsuario.
     """
@@ -371,12 +391,78 @@ def registrar_cliente(
     direccion_ip = _ip_cliente(request)
     visibles = puede_ver_direcciones(usuario)
 
-    return aplicar_visibilidad(
-        service.registrar_cliente(
-            conn, payload, creado_por, direccion_ip, usuario.agencia()
-        ),
+    # Sin datos personales: tipo de persona y el id creado; la correlación es el traceId
+    with auditar(
+        "CLI_REGISTRADO",
+        "Clientes.Cliente",
         usuario,
-        permitido=visibles,
+        direccion_ip,
+        f"tipoCliente={payload.tipo_cliente}",
+    ) as registro:
+        cliente = service.registrar_cliente(
+            conn, payload, creado_por, direccion_ip, usuario.agencia()
+        )
+        registro.id_registro = str(cliente.id_cliente)
+    log_evento(
+        logger,
+        "CLI_REGISTRADO",
+        usuario=usuario.id_usuario,
+        cliente=cliente.id_cliente,
+        tipoCliente=payload.tipo_cliente,
+    )
+    evaluacion = _evaluar_en_alta(
+        conn, cliente.id_cliente, payload, creado_por, request, usuario
+    )
+    registrado = ClienteRegistrado(
+        **service.obtener_cliente(conn, cliente.id_cliente).model_dump(),
+        evaluacion_riesgo=evaluacion,
+    )
+    return aplicar_visibilidad(registrado, usuario, permitido=visibles)
+
+
+def _evaluar_en_alta(
+    conn: Connection,
+    id_cliente: int,
+    payload: tutores.ClienteAlta,
+    evaluador: int,
+    request: Request,
+    usuario: Usuario,
+) -> EvaluacionAlta:
+    """La evaluación corre después del alta (necesita el cliente). Si falla, el cliente
+    ya existe y queda Pendiente: el turno no se consumió y se evalúa desde la ficha."""
+    try:
+        resultado = service.registrar_evaluacion_riesgo(
+            conn,
+            id_cliente,
+            payload.riesgo,
+            evaluador,
+            _ip_cliente(request),
+            solicitar=_solicitar_riesgo(request, usuario, id_cliente),
+        )
+    except HTTPException as error:
+        detalle: Any = error.detail
+        codigo = detalle.get("code") if isinstance(detalle, dict) else None
+        log_evento(
+            logger,
+            "CLI_RIESGO_ALTA_FALLIDA",
+            nivel=logging.WARNING,
+            cliente=id_cliente,
+            codigo=codigo or error.status_code,
+        )
+        return EvaluacionAlta(
+            estado="NO_REGISTRADA", codigo=str(codigo or error.status_code)
+        )
+    except Exception as error:  # noqa: BLE001 - el cliente ya quedó creado: no es un 500
+        logger.error(
+            "evento=CLI_RIESGO_ALTA_FALLIDA cliente=%s tipo=%s",
+            id_cliente,
+            type(error).__name__,
+        )
+        return EvaluacionAlta(estado="NO_REGISTRADA", codigo="ERROR_INTERNO")
+    if isinstance(resultado, SolicitudAceptada):
+        return EvaluacionAlta(estado="EN_REVISION", id_solicitud=resultado.id_solicitud)
+    return EvaluacionAlta(
+        estado="REGISTRADA", resultado=str(resultado.resultado_evaluacion)
     )
 
 
