@@ -32,7 +32,11 @@ from app.modules.aprobaciones.contratos import SolicitudResumen
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.contabilidad import repository
-from app.modules.contabilidad.asientos import ErrorContable, resolver_lineas
+from app.modules.contabilidad.asientos import (
+    ErrorContable,
+    cuenta_imputable_ordinaria,
+    resolver_lineas,
+)
 from app.modules.contabilidad.boveda_versionada import ambito_boveda
 from app.modules.contabilidad.reglas import CatalogoReglas, listar_reglas
 from app.modules.contabilidad.schemas import INT32_MAX
@@ -146,12 +150,7 @@ def validar_lineas(conn: Connection, lineas: list[Linea]) -> list[dict[str, Any]
         cuenta = {}
         if linea.origen == "FIJA" and linea.cuenta is not None and linea.rol is None:
             cuenta = repository.cuenta_para_plantilla(conn, linea.cuenta) or {}
-            # E3-05 (D-17): se registra en el último nivel de la rama, no solo a 8 dígitos.
-            if (
-                not cuenta.get("Estado")
-                or not cuenta.get("EsImputable")
-                or cuenta.get("TieneHijas")
-            ):
+            if not cuenta_imputable_ordinaria(cuenta):
                 raise problema(
                     422,
                     "CUENTA_CONTABLE_NO_HABILITADA",
@@ -625,7 +624,9 @@ def confirmar_aprobacion(
             "VIGENCIA_SUPERPUESTA",
             "Ya existe una versión programada para esa fecha o después.",
         )
-    lineas = repository.obtener_lineas_plantilla(conn, id_plantilla)
+    lineas = repository.obtener_lineas_plantilla(
+        conn, id_plantilla, para_imputacion=True
+    )
     validadas = validar_lineas(
         conn,
         [

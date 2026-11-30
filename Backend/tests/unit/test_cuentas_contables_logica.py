@@ -14,7 +14,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.core.database.db import cooperativa
 from app.main import app
-from app.modules.contabilidad import repository, service
+from app.modules.contabilidad import repository
 from tests.sesion import simular_sesion, usuario_con_roles
 
 _BASE = "/api/v1/contabilidad/cuentas-contables"
@@ -251,8 +251,17 @@ def test_alta_valida_el_prefijo_antes_que_el_largo(client, repo, monkeypatch):
     existe.assert_not_called()
 
 
-def test_nivel_auxiliar_es_ocho():
-    assert service.NIVEL_AUXILIAR == 8
+def test_alta_auxiliar_de_diez_digitos_amplia_un_auxiliar_de_ocho(client, repo):
+    repo["cuentas"][9] = _cuenta(codigo_cuenta="14020599")
+    r = client.post(_BASE, json={**_ALTA, "codigoCuenta": "1402059901"})
+    assert r.status_code == 201, r.text
+    assert repo["insertados"][0]["codigo"] == "1402059901"
+
+
+def test_alta_auxiliar_de_diez_no_salta_el_nivel_de_ocho(client, repo):
+    r = client.post(_BASE, json={**_ALTA, "codigoCuenta": "1402059901"})
+    assert r.status_code == 422
+    assert not repo["insertados"]
 
 
 def test_alta_codigo_duplicado_es_409(client, repo):

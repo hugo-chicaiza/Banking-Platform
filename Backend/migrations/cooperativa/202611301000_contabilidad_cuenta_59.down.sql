@@ -1,0 +1,1 @@
+DROP TRIGGER IF EXISTS Contabilidad.trg_MovimientosContables_CierreEjercicio;

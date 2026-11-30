@@ -121,9 +121,6 @@ def listar_cuentas_contables(
 # #206 · Alta, edición, estado y baja de cuentas. Alta y estado tienen lógica; edición
 # y baja siguen solo con contrato (501). Aún no hay flujo de aprobación (202).
 
-# Las cuentas que se crean por API son auxiliares: código de exactamente 8 dígitos.
-NIVEL_AUXILIAR = 8
-
 _TABLA_CUENTAS = "Contabilidad.CuentasContables"
 _DUPLICADO_RE = re.compile(r"\((2627|2601)\)")
 # THROW de trg_CuentasContables_PadreNoImputable cuando el código no corresponde al
@@ -203,7 +200,7 @@ def crear_cuenta_contable(
     """Alta de una cuenta auxiliar bajo `idCuentaSuperior`; 201 con la cuenta.
 
     Valida en este orden: el padre existe, el código empieza con el del padre, el
-    código tiene NIVEL_AUXILIAR dígitos y el código no existe. Hereda del padre la
+    código amplía un nivel admitido y el código no existe. Hereda del padre la
     naturaleza y si es cuenta de valuación; el elemento CUC y el tipo salen solos
     del código. Entra con Estado = 1 y Saldo = 0.
 
@@ -238,8 +235,10 @@ def crear_cuenta_contable(
                     )
                 if not codigo.startswith(padre["codigo_cuenta"]):
                     raise _codigo_no_corresponde()
-                if len(codigo) != NIVEL_AUXILIAR and not _subcuenta_de_ultimo_nivel(
-                    conn, padre, codigo
+                nivel_padre = len(padre["codigo_cuenta"])
+                niveles_auxiliares = ((4, 8), (6, 8), (8, 10))
+                if (nivel_padre, len(codigo)) not in niveles_auxiliares and not (
+                    _subcuenta_de_ultimo_nivel(conn, padre, codigo)
                 ):
                     raise _codigo_no_corresponde()
                 if repository.existe_codigo(conn, codigo):
@@ -403,6 +402,18 @@ def _texto_filtro(valor: str | None) -> str | None:
     return normalizado
 
 
+_IDENTIFICADOR_EN_CONCEPTO = re.compile(
+    r"(?P<etiqueta>\b(?:cuenta|cédula|cedula|pan|pin|token)\s*[:=#-]?\s*)"
+    r"[0-9]{4,}\b",
+    re.IGNORECASE,
+)
+
+
+def _concepto_publico(fila: dict[str, Any]) -> dict[str, Any]:
+    concepto = _IDENTIFICADOR_EN_CONCEPTO.sub(r"\g<etiqueta>[oculto]", fila["concepto"])
+    return {**fila, "concepto": concepto}
+
+
 def listar_asientos(
     conn: Connection,
     *,
@@ -454,7 +465,7 @@ def listar_asientos(
         conn, filtros, page, page_size, campo, direccion
     )
     return {
-        "items": [{**fila, "detalle": []} for fila in filas],
+        "items": [{**_concepto_publico(fila), "detalle": []} for fila in filas],
         "page": page,
         "page_size": page_size,
         "total": total,
@@ -470,7 +481,10 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
     asiento = repository.obtener_asiento(conn, id_asiento)
     if asiento is None:
         raise problema(404, "ASIENTO_NO_ENCONTRADO", "El asiento contable no existe.")
-    return {**asiento, "detalle": repository.movimientos_asiento(conn, id_asiento)}
+    return {
+        **_concepto_publico(asiento),
+        "detalle": repository.movimientos_asiento(conn, id_asiento),
+    }
 
 
 def contabilizar_boveda(
