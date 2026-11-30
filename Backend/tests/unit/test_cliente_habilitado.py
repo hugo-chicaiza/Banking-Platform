@@ -84,6 +84,24 @@ def test_requiere_estado_consentimiento_y_evaluacion(monkeypatch):
     ]
 
 
+@pytest.mark.parametrize(
+    ("guardado", "vigente"),
+    [
+        # 20:30 en Ecuador del 24/11 ya es 25/11 en UTC: el consentimiento es de hoy
+        (datetime(2026, 11, 25, 1, 30), True),
+        (datetime(2026, 11, 25, 4, 59), True),
+        # 00:00 del 25/11 en Ecuador: posterior al día consultado
+        (datetime(2026, 11, 25, 5, 0), False),
+    ],
+)
+def test_consentimiento_se_compara_en_el_dia_de_ecuador(monkeypatch, guardado, vigente):
+    monkeypatch.setattr(habilitacion.general, "valor", lambda *_: False)
+    conn = MagicMock()
+    conn.execute.return_value = _cliente(FechaConsentimiento=guardado)
+    motivos = habilitacion.cliente_habilitado(conn, 3, FECHA).motivos
+    assert ("CONSENTIMIENTO_NO_VIGENTE" not in motivos) is vigente
+
+
 @pytest.mark.parametrize("aplicada", [False, True])
 def test_pep_exige_comprobante_de_aprobacion(monkeypatch, aplicada):
     monkeypatch.setattr(habilitacion.general, "valor", lambda *_: False)
