@@ -11,7 +11,7 @@ from sqlalchemy import URL, Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import ProblemDetailsRoute, problema
-from app.core.api.middleware import ip_cliente
+from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
 from app.core.database.procedimientos import ejecutar_con_salidas
@@ -102,6 +102,9 @@ def operar(
     contenido: str | None = None,
     hash_plan: bytes | None = None,
     comentario: str | None = None,
+    *,
+    correlacion: str | None = None,
+    origen: str | None = None,
 ) -> dict[str, Any]:
     organizacion = get_settings().workos_organization_id
     if not organizacion or usuario.id_organizacion != organizacion:
@@ -114,7 +117,8 @@ def operar(
         actor = identidad_vigente(usuario.id_usuario)
         with motor_corte().begin() as conn:
             sql = (
-                "EXEC E201.usp_PlanWorkOS @Modo=?,@Actor=?,@Sujeto=?,@Organizacion=?,@IdPlan=?,"
+                "EXEC E201.usp_PlanWorkOSAuditado "
+                "@Modo=?,@Actor=?,@Sujeto=?,@Organizacion=?,@IdPlan=?,"
                 "@Contenido=?,@Hash=?,@Comentario=?"
             )
             base = (actor, usuario.id_usuario, organizacion, str(plan))
@@ -131,9 +135,17 @@ def operar(
                         "VINCULO_PREPARADOR_CAMBIO",
                         "El vínculo del preparador cambió.",
                     )
-            resultado = ejecutar_con_salidas(
-                conn, sql, (modo, *base, contenido, hash_plan, comentario)
-            )
+            parametros = (modo, *base, contenido, hash_plan, comentario)
+            if modo != "VER":
+                sql += ",@Correlacion=?,@Origen=?,@Roles=?,@Agencia=?,@Sesion=?"
+                parametros += (
+                    correlacion,
+                    origen,
+                    json.dumps(list(usuario.roles)),
+                    usuario.id_agencia,
+                    usuario.id_sesion,
+                )
+            resultado = ejecutar_con_salidas(conn, sql, parametros)
             resultado.pop("SujetoPreparador", None)
             resultado.pop("UsuarioPreparador", None)
             return resultado
@@ -156,7 +168,9 @@ def operar(
         for numero, detalle in codigos.items():
             if f"({numero})" in str(error.orig):
                 raise problema(*detalle) from None
-        raise
+        raise problema(
+            500, "ERROR_INTERNO", "No se pudo procesar el plan de corte."
+        ) from None
 
 
 @router.post("", status_code=201)
@@ -171,9 +185,15 @@ def preparar(datos: Plan, usuario: Preparador, request: Request) -> dict[str, An
         ip_cliente(request.scope),
         "",
         str(id_plan),
+        solo_fallos=True,
     ):
         return operar(
-            "PREPARAR", usuario, id_plan, json.dumps(contenido, ensure_ascii=False)
+            "PREPARAR",
+            usuario,
+            id_plan,
+            json.dumps(contenido, ensure_ascii=False),
+            correlacion=obtener_trace_id(request.scope),
+            origen=ip_cliente(request.scope),
         )
 
 
@@ -193,6 +213,7 @@ def aprobar(
         ip_cliente(request.scope),
         "",
         str(id_plan),
+        solo_fallos=True,
     ):
         return operar(
             "APROBAR",
@@ -200,4 +221,6 @@ def aprobar(
             id_plan,
             hash_plan=bytes.fromhex(datos.hashPlan),
             comentario=datos.comentario,
+            correlacion=obtener_trace_id(request.scope),
+            origen=ip_cliente(request.scope),
         )

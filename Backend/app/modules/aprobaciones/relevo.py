@@ -98,10 +98,11 @@ def entregar(
                 if existe is None:
                     id_auditoria = destino.execute(
                         # E8-02: el escritor encadenado asigna secuencia y hash
-                        consulta("""DECLARE @id int; EXEC Auditoria.usp_RegistrarEvento
-                        @UsuarioID=:interno,@NombreAccion=:codigo,@TablaAfectada=:tabla,@IDRegistro=:objetivo,
+                        consulta("""DECLARE @id int, @internoTipado int=:interno, @agenciaTipada char(3)=:agencia;
+                        EXEC Auditoria.usp_RegistrarEvento
+                        @UsuarioID=@internoTipado,@NombreAccion=:codigo,@TablaAfectada=:tabla,@IDRegistro=:objetivo,
                         @DireccionIP=:ip,@Descripcion=:descripcion,@Resultado=:resultado,@RolesWorkOS=:roles,
-                        @IdEvento=:id_evento,@CodigoEvento=:codigo,@FechaHoraUTC=:fecha,@IdAgencia=:agencia,
+                        @IdEvento=:id_evento,@CodigoEvento=:codigo,@FechaHoraUTC=:fecha,@IdAgencia=@agenciaTipada,
                         @IdSesion=:sesion,@Canal=:canal,@IdCorrelacion=:correlacion,@TipoObjetivo=:tipo_objetivo,
                         @IdObjetivo=:objetivo,@Cambios=:cambios,@AuditoriaID=@id OUTPUT; SELECT @id"""),
                         {
