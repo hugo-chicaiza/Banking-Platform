@@ -77,3 +77,35 @@ def test_scope_asignado_no_se_amplia_por_permiso(cliente):
     with pytest.raises(HTTPException) as error:
         actor.alcance("002")
     assert error.value.status_code == 404
+
+
+def test_estado_del_historial_no_modifica_el_conteo_de_pendientes(monkeypatch):
+    from app.modules.aprobaciones import lecturas
+
+    cola = MagicMock()
+    seg = cola.seguridad.connect.return_value.__enter__.return_value
+    seg.execute.return_value.mappings.return_value.all.return_value = []
+    seg.execute.return_value.mappings.return_value.first.side_effect = [
+        {"TotalFiltrado": 5},
+        {"TotalFiltrado": 2},
+    ]
+    actor = MagicMock(
+        organizacion="org_fixture_e008",
+        sujeto="user_fixture_e008",
+        global_admin=False,
+        agencias=("001",),
+        roles=("AUDITOR",),
+        permisos=(),
+    )
+    monkeypatch.setattr(lecturas.general, "valor", lambda *_: 12)
+
+    historial = lecturas.listar(cola, actor, "resueltas", 2, 20, "001", "Rechazada")
+
+    pagina, total, pendientes = seg.execute.call_args_list
+    assert "Estado=:estado" in str(pagina.args[0])
+    assert pagina.args[1]["agencia"] == "001"
+    assert pagina.args[1]["estado"] == total.args[1]["estado"] == "Rechazada"
+    assert pagina.args[1]["offset"] == 20
+    assert pendientes.args[1]["bandeja"] == "pendientes"
+    assert pendientes.args[1]["estado"] is None
+    assert (historial.total, historial.pendientes_para_mi) == (5, 2)
