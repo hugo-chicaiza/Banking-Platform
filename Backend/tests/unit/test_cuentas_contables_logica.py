@@ -4,6 +4,7 @@ Sin BD: se monkeypatchea el repositorio y la conexión es un Mock con begin().
 La auditoría queda en `eventos_auditados` (conftest).
 """
 
+import json
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock
 
@@ -125,6 +126,15 @@ def repo(monkeypatch):
     return estado
 
 
+def _evento_encolado(conn):
+    (contenido,) = [
+        args[1]["contenido"]
+        for args, _ in conn.execute.call_args_list
+        if "INSERT Auditoria.EventoPendiente" in str(args[0])
+    ]
+    return json.loads(contenido)
+
+
 def _error_bd(mensaje: str) -> DBAPIError:
     return IntegrityError("INSERT ...", {"codigo": "x"}, Exception(mensaje))
 
@@ -134,7 +144,7 @@ def _error_bd(mensaje: str) -> DBAPIError:
 # ---------------------------------------------------------------------------
 
 
-def test_alta_crea_la_cuenta_y_responde_201(client, conn, repo, eventos_auditados):
+def test_alta_crea_la_cuenta_y_responde_201(client, conn, repo):
     r = client.post(_BASE, json=_ALTA)
 
     assert r.status_code == 201
@@ -160,10 +170,11 @@ def test_alta_crea_la_cuenta_y_responde_201(client, conn, repo, eventos_auditado
         }
     ]
     conn.begin.assert_called_once()
-    (evento,) = eventos_auditados
-    assert (evento.accion, evento.resultado) == ("CON_CUENTA_CREADA", "Exitoso")
-    assert evento.tabla == "Contabilidad.CuentasContables"
-    assert evento.id_registro == "2000"
+    evento = _evento_encolado(conn)
+    assert evento["correlacion"] == r.headers["X-Request-Id"]
+    assert (evento["codigo"], evento["resultado"]) == ("CON_CUENTA_CREADA", "Exitoso")
+    assert evento["tablaAfectada"] == "Contabilidad.CuentasContables"
+    assert evento["idObjetivo"] == "2000"
 
 
 def test_alta_hereda_naturaleza_y_valuacion_del_padre(client, repo):
@@ -254,9 +265,7 @@ def test_alta_codigo_duplicado_es_409(client, repo):
     assert repo["insertados"] == []
 
 
-def test_alta_padre_imputable_sin_movimientos_se_desmarca_y_crea(
-    client, conn, repo, eventos_auditados
-):
+def test_alta_padre_imputable_sin_movimientos_se_desmarca_y_crea(client, conn, repo):
     repo["cuentas"][9] = _cuenta(es_imputable=True)
 
     r = client.post(_BASE, json=_ALTA)
@@ -268,11 +277,12 @@ def test_alta_padre_imputable_sin_movimientos_se_desmarca_y_crea(
     # Primero el padre deja de ser imputable; si no, el trigger rechaza la hija (51100)
     assert repo["orden"] == ["desmarcar", "insertar"]
     conn.begin.assert_called_once()  # padre e hija en la misma transacción
-    (evento,) = eventos_auditados
-    assert (evento.accion, evento.resultado) == ("CON_CUENTA_CREADA", "Exitoso")
-    assert evento.id_registro == "2000"
-    assert "padre_desmarcado=9" in evento.descripcion
-    assert "padre_es_imputable=1->0" in evento.descripcion
+    evento = _evento_encolado(conn)
+    assert evento["correlacion"] == r.headers["X-Request-Id"]
+    assert (evento["codigo"], evento["resultado"]) == ("CON_CUENTA_CREADA", "Exitoso")
+    assert evento["idObjetivo"] == "2000"
+    assert "padre_desmarcado=9" in evento["descripcion"]
+    assert "padre_es_imputable=1->0" in evento["descripcion"]
 
 
 @pytest.mark.parametrize(
@@ -305,9 +315,7 @@ def test_alta_padre_imputable_con_movimientos_o_saldo_es_409(
     assert "padre_desmarcado" not in evento.descripcion
 
 
-def test_alta_padre_ya_no_imputable_no_lo_toca(
-    client, repo, monkeypatch, eventos_auditados
-):
+def test_alta_padre_ya_no_imputable_no_lo_toca(client, conn, repo, monkeypatch):
     movimientos = Mock(side_effect=AssertionError("no debe consultar movimientos"))
     desmarcar = Mock(side_effect=AssertionError("no debe tocar al padre"))
     monkeypatch.setattr(repository, "tiene_movimientos", movimientos)
@@ -317,8 +325,9 @@ def test_alta_padre_ya_no_imputable_no_lo_toca(
 
     assert r.status_code == 201
     assert repo["cuentas"][9] == _cuenta()
-    (evento,) = eventos_auditados
-    assert "padre_desmarcado" not in evento.descripcion
+    evento = _evento_encolado(conn)
+    assert evento["correlacion"] == r.headers["X-Request-Id"]
+    assert "padre_desmarcado" not in evento["descripcion"]
 
 
 def test_alta_valida_duplicado_antes_de_desmarcar(client, repo):
@@ -386,7 +395,7 @@ def test_alta_no_modifica_el_estado_del_padre(client, repo, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_desactivar_sin_saldo_responde_200(client, conn, repo, eventos_auditados):
+def test_desactivar_sin_saldo_responde_200(client, conn, repo):
     r = client.patch(f"{_BASE}/9/estado", json={"estado": "Inactivo"})
 
     assert r.status_code == 200
@@ -394,9 +403,10 @@ def test_desactivar_sin_saldo_responde_200(client, conn, repo, eventos_auditados
     assert r.json()["idCuentaContable"] == 9
     assert repo["actualizados"] == [(9, False)]
     conn.begin.assert_called_once()
-    (evento,) = eventos_auditados
-    assert (evento.accion, evento.resultado) == ("CON_CUENTA_ESTADO", "Exitoso")
-    assert evento.id_registro == "9"
+    evento = _evento_encolado(conn)
+    assert evento["correlacion"] == r.headers["X-Request-Id"]
+    assert (evento["codigo"], evento["resultado"]) == ("CON_CUENTA_ESTADO", "Exitoso")
+    assert evento["idObjetivo"] == "9"
 
 
 def test_desactivar_con_saldo_es_409(client, repo, eventos_auditados):

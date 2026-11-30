@@ -855,7 +855,7 @@ def test_toda_ruta_de_la_api_exige_sesion(client, eventos_auditados, ruta):
         "Fallido",
         None,
     )
-    assert evento.descripcion.startswith(f"401 {metodo} {_concreta(path)} trace=")
+    assert evento.descripcion.startswith(f"401 {metodo} {path} trace=")
 
 
 def test_atm_registrado_exige_credencial_aun_con_sesion_workos(

@@ -1,9 +1,14 @@
-from fastapi import FastAPI
+from http import HTTPStatus
+
+from fastapi import FastAPI, Request, Response
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 # TODO: Estos imports comentados venían de develop al realizar el merge, pero no se usan en main.py. Revisar si se pueden borrar.
 # from app.core.config import get_settings
 # from app.core.middleware import TraceIdMiddleware
 # from app.core.rate_limit import LimitePeticionesMiddleware
+from app.core.api.errors import respuesta_problema
 from app.core.api.middleware import (
     HstsMiddleware,
     SoloProxyMiddleware,
@@ -71,6 +76,27 @@ if settings.proxy_exigido:
 app.add_middleware(TraceIdMiddleware)
 
 API_V1 = "/api/v1"
+
+
+@app.exception_handler(StarletteHTTPException)
+async def error_de_enrutamiento(
+    request: Request, exc: StarletteHTTPException
+) -> Response:
+    path = request.url.path
+    if exc.status_code in {404, 405} and any(
+        path == prefijo or path.startswith(prefijo + "/")
+        for prefijo in (f"{API_V1}/contabilidad", f"{API_V1}/caja")
+    ):
+        return respuesta_problema(
+            request.scope,
+            exc.status_code,
+            f"HTTP_{exc.status_code}",
+            HTTPStatus(exc.status_code).phrase,
+            headers=exc.headers,
+        )
+    return await http_exception_handler(request, exc)
+
+
 app.include_router(auth_router, prefix=API_V1)
 app.include_router(aprobaciones_router, prefix=API_V1)
 app.include_router(router_usuarios, prefix=API_V1)

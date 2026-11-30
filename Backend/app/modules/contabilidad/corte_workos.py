@@ -5,16 +5,18 @@ from functools import lru_cache
 from typing import Annotated, Any
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import URL, Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.security.auth import Usuario, require_permiso
+from app.core.security.operador import auditar
 
 router = APIRouter(prefix="/cortes-e201", route_class=ProblemDetailsRoute)
 Preparador = Annotated[
@@ -158,12 +160,21 @@ def operar(
 
 
 @router.post("", status_code=201)
-def preparar(datos: Plan, usuario: Preparador) -> dict[str, Any]:
+def preparar(datos: Plan, usuario: Preparador, request: Request) -> dict[str, Any]:
     contenido = datos.model_dump(mode="json")
     contenido["Alcance"] = "EFECTIVO_AHORRO"
-    return operar(
-        "PREPARAR", usuario, uuid4(), json.dumps(contenido, ensure_ascii=False)
-    )
+    id_plan = uuid4()
+    with auditar(
+        "CON_CORTE_PREPARADO",
+        "E201.PlanCorte",
+        usuario,
+        ip_cliente(request.scope),
+        "",
+        str(id_plan),
+    ):
+        return operar(
+            "PREPARAR", usuario, id_plan, json.dumps(contenido, ensure_ascii=False)
+        )
 
 
 @router.get("/{id_plan}")
@@ -172,11 +183,21 @@ def ver(id_plan: UUID, usuario: Aprobador) -> dict[str, Any]:
 
 
 @router.post("/{id_plan}/aprobaciones")
-def aprobar(id_plan: UUID, datos: Aprobacion, usuario: Aprobador) -> dict[str, Any]:
-    return operar(
-        "APROBAR",
+def aprobar(
+    id_plan: UUID, datos: Aprobacion, usuario: Aprobador, request: Request
+) -> dict[str, Any]:
+    with auditar(
+        "CON_CORTE_APROBADO",
+        "E201.PlanCorte",
         usuario,
-        id_plan,
-        hash_plan=bytes.fromhex(datos.hashPlan),
-        comentario=datos.comentario,
-    )
+        ip_cliente(request.scope),
+        "",
+        str(id_plan),
+    ):
+        return operar(
+            "APROBAR",
+            usuario,
+            id_plan,
+            hash_plan=bytes.fromhex(datos.hashPlan),
+            comentario=datos.comentario,
+        )

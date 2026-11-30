@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
     Usuario,
@@ -21,7 +22,9 @@ from app.core.security.auth import (
 )
 from app.core.security.operador import (
     IdInterno,
+    RegistroAuditado,
     agencia_de_consulta,
+    auditar,
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
@@ -405,7 +408,11 @@ def solicitud_version(
 
 
 def crear(
-    conn: Db, id_tipo: int, datos: Version, id_interno: IdInterno
+    conn: Db,
+    id_tipo: int,
+    datos: Version,
+    id_interno: IdInterno,
+    registro: RegistroAuditado | None = None,
 ) -> dict[str, int]:
     actor = exigir_id_interno(id_interno)
     if datos.soloPrimeraVersion and (
@@ -546,6 +553,9 @@ def crear(
         """),
             [{**linea, "id": id_plantilla} for linea in lineas],
         )
+        if registro is not None:
+            registro.id_registro = str(id_plantilla)
+            registro.confirmar(conn, cambios={"idTipoAsiento": id_tipo})
         return {"idPlantillaAsiento": id_plantilla}
 
 
@@ -792,7 +802,14 @@ def crear_y_solicitar(
                 "VIGENCIA_INVALIDA",
                 "La vigencia debe iniciar despues del dia contable actual.",
             )
-    creada = crear(conn, id_tipo, datos, id_interno)
+    with auditar(
+        "CON_PLANTILLA_CREADA",
+        "Contabilidad.PlantillaAsiento",
+        usuario,
+        ip_cliente(request.scope),
+        f"tipo_asiento={id_tipo}",
+    ) as registro:
+        creada = crear(conn, id_tipo, datos, id_interno, registro)
     return _enviar(conn, creada["idPlantillaAsiento"], usuario, request, actor)
 
 

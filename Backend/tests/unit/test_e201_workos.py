@@ -2,7 +2,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
 from app.modules.contabilidad import corte_workos
@@ -31,7 +31,8 @@ def test_aprobacion_usa_la_sesion(monkeypatch):
         return {"IdSolicitud": -1}
 
     monkeypatch.setattr(corte_workos, "operar", operar)
-    assert corte_workos.aprobar(plan, datos, usuario) == {"IdSolicitud": -1}
+    request = Request({"type": "http"})
+    assert corte_workos.aprobar(plan, datos, usuario, request) == {"IdSolicitud": -1}
     assert llamada["sesion"] is usuario
     assert llamada["hash_plan"] == bytes.fromhex("a" * 64)
 
