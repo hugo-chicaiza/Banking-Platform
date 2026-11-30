@@ -1,6 +1,7 @@
 """Puerta de habilitación de clientes para los módulos de productos."""
 
-from datetime import date
+from datetime import UTC, date, datetime
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import Connection, text
 
@@ -12,6 +13,18 @@ from app.modules.parametros import general
 class HabilitacionCliente(CamelModel):
     habilitado: bool
     motivos: list[str]
+
+
+ZONA_ECUADOR = ZoneInfo("America/Guayaquil")
+
+
+def dia_ecuador(momento: datetime) -> date:
+    """Día de Ecuador de un instante guardado en UTC (FechaConsentimiento se escribe con
+    datetime.now(UTC) o SYSUTCDATETIME() y el driver lo devuelve sin zona). Comparar su
+    fecha UTC con el día operativo dejaba el consentimiento "en el futuro" de 19:00 a 24:00."""
+    if momento.tzinfo is None:
+        momento = momento.replace(tzinfo=UTC)
+    return momento.astimezone(ZONA_ECUADOR).date()
 
 
 def requisitos_cliente(
@@ -61,7 +74,7 @@ def requisitos_cliente(
     if (
         not fila["ConsentimientoDatos"]
         or consentimiento is None
-        or consentimiento.date() > fecha
+        or dia_ecuador(consentimiento) > fecha
     ):
         motivos.append("CONSENTIMIENTO_NO_VIGENTE")
     aprobada = fila["ResultadoEvaluacion"] == "Aprobado"
