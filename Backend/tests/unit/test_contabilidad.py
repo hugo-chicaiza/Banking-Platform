@@ -133,10 +133,7 @@ def test_con01_fecha_no_cargada_404(client, monkeypatch):
 
 def test_con02_actual_no_se_confunde_con_la_ruta_de_fecha(client, monkeypatch):
     """Si /actual quedara después de /{fecha}, 'actual' daría 400 FECHA_INVALIDA."""
-    monkeypatch.setattr(
-        service, "ahora_ecuador", lambda: datetime.fromisoformat("2026-01-02T10:00:00")
-    )
-    monkeypatch.setattr(repository, "id_fecha_contable", lambda conn, fh: 2)
+    monkeypatch.setattr(repository, "id_fecha_contable_actual", lambda conn: 2)
     monkeypatch.setattr(repository, "obtener_por_id", lambda conn, i: _fila())
 
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
@@ -146,15 +143,7 @@ def test_con02_actual_no_se_confunde_con_la_ruta_de_fecha(client, monkeypatch):
 
 
 def test_con02_usa_la_hora_de_ecuador(client, monkeypatch):
-    recibido = {}
-
-    def _fn(conn, fecha_hora):
-        recibido["fecha_hora"] = fecha_hora
-        return 5
-
-    ahora = datetime.fromisoformat("2026-01-02T19:30:00")
-    monkeypatch.setattr(service, "ahora_ecuador", lambda: ahora)
-    monkeypatch.setattr(repository, "id_fecha_contable", _fn)
+    monkeypatch.setattr(repository, "id_fecha_contable_actual", lambda conn: 5)
     monkeypatch.setattr(
         repository,
         "obtener_por_id",
@@ -163,14 +152,13 @@ def test_con02_usa_la_hora_de_ecuador(client, monkeypatch):
 
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
 
-    assert recibido["fecha_hora"] == ahora
     assert r.status_code == 200
     assert r.json()["idFechaContable"] == 5
     assert r.json()["fecha"] == "2026-01-05"
 
 
 def test_con02_calendario_sin_fechas_500(client, monkeypatch, caplog):
-    monkeypatch.setattr(repository, "id_fecha_contable", lambda conn, fh: None)
+    monkeypatch.setattr(repository, "id_fecha_contable_actual", lambda conn: None)
 
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
 
@@ -181,7 +169,7 @@ def test_con02_calendario_sin_fechas_500(client, monkeypatch, caplog):
 
 
 def test_con02_id_inexistente_500(client, monkeypatch):
-    monkeypatch.setattr(repository, "id_fecha_contable", lambda conn, fh: 999)
+    monkeypatch.setattr(repository, "id_fecha_contable_actual", lambda conn: 999)
     monkeypatch.setattr(repository, "obtener_por_id", lambda conn, i: None)
 
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
@@ -498,7 +486,7 @@ def test_con04_contrato_en_openapi():
     operacion = spec["paths"][_ASIENTOS]["get"]
 
     assert operacion["operationId"] == "CON04"
-    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN"]
+    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     parametros = {p["name"] for p in operacion["parameters"]}
     assert parametros == {
         "fecha",
@@ -531,14 +519,14 @@ def test_con05_contrato_en_openapi():
     operacion = app.openapi()["paths"][f"{_ASIENTOS}/{{idAsiento}}"]["get"]
 
     assert operacion["operationId"] == "CON05"
-    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN"]
+    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     assert [p["name"] for p in operacion["parameters"]] == ["idAsiento"]
     esquema = operacion["responses"]["200"]["content"]["application/json"]["schema"]
     assert esquema["$ref"].endswith("/Asiento")
     assert "404" in operacion["responses"]
 
 
-@pytest.mark.parametrize("rol", ["CONTADOR", "AUDITOR", "ADMIN"])
+@pytest.mark.parametrize("rol", ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"])
 def test_con04_roles_permitidos_reciben_la_pagina(client, monkeypatch, rol):
     from tests.sesion import usuario_con_roles
 
@@ -761,7 +749,7 @@ def test_con04_repositorio_sin_desempate_doble_al_ordenar_por_id():
     assert "ORDER BY IdAsientoContable DESC OFFSET" in consulta
 
 
-@pytest.mark.parametrize("rol", ["CONTADOR", "AUDITOR", "ADMIN"])
+@pytest.mark.parametrize("rol", ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"])
 def test_con05_devuelve_asiento_con_detalle(client, monkeypatch, rol):
     from tests.sesion import usuario_con_roles
 
@@ -889,3 +877,38 @@ def test_concepto_publico_oculta_numero_de_cuenta():
     asiento = {"concepto": "Pago cuota 3 a la cuenta 999000123456", "id_agencia": "001"}
     assert _concepto_publico(asiento)["concepto"] == "Pago cuota 3 a la cuenta [oculto]"
     assert asiento["concepto"].endswith("999000123456")
+
+
+def test_supervisor_consulta_asientos_solo_en_su_agencia(client, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.modules.auth import agencias
+    from tests.sesion import usuario_con_roles
+
+    simular_sesion(app, usuario_con_roles("SUPERVISOR"))
+    monkeypatch.setattr(
+        agencias,
+        "contexto_usuario",
+        lambda usuario: SimpleNamespace(
+            alcance_global=False, acceso_todas_agencias=True
+        ),
+    )
+
+    assert client.get(_ASIENTOS, params={"idAgencia": "002"}).status_code == 403
+    detalle = Mock(return_value={"id_agencia": "002"})
+    monkeypatch.setattr(service, "obtener_asiento", detalle)
+
+    assert client.get(f"{_ASIENTOS}/7").status_code == 403
+
+
+def test_admin_en_matriz_consulta_asientos_con_alcance_global(client, monkeypatch):
+    from tests.sesion import usuario_con_roles
+
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    consultar = Mock(return_value={"items": [], "total": 0, "page": 1, "page_size": 20})
+    monkeypatch.setattr(service, "listar_asientos", consultar)
+
+    respuesta = client.get(_ASIENTOS)
+
+    assert respuesta.status_code == 200
+    assert consultar.call_args.kwargs["id_agencia"] is None

@@ -31,7 +31,7 @@ class Seccion:
 
 
 ATENCION = ("ADMIN", "ASESOR", "CAJERO", "SUPERVISOR")
-CONTABLES = ("ADMIN", "CONTADOR", "AUDITOR")
+CONTABLES = ("ADMIN", "CONTADOR", "AUDITOR", "SUPERVISOR")
 SECCIONES = (
     Seccion("/parametros", "Parametros", ("ADMIN", "SUPERVISOR", "ASESOR", "AUDITOR")),
     Seccion("/organizacion/entidad", "Datos de la cooperativa", ("ADMIN", "ASESOR")),

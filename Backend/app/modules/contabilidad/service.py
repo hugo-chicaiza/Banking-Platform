@@ -89,8 +89,8 @@ def obtener_fecha_contable_actual(conn: Connection) -> dict[str, Any]:
     Raises:
         HTTPException 500 CALENDARIO_SIN_FECHA
     """
-    id_fecha = resolver_id_fecha_contable(conn, ahora_ecuador())
-    fila = repository.obtener_por_id(conn, id_fecha)
+    id_fecha = repository.id_fecha_contable_actual(conn)
+    fila = repository.obtener_por_id(conn, id_fecha) if id_fecha is not None else None
     if fila is None:
         # La función devolvió un id que no existe: inconsistencia del calendario.
         log.error(

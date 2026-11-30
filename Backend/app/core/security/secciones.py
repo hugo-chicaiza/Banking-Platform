@@ -228,6 +228,9 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/contabilidad/asientos/{idAsiento}"),
     ),
     "contabilidad.fecha": (
+        ("GET", "/api/v1/contabilidad/calendario/{anio}"),
+        ("GET", "/api/v1/contabilidad/periodos"),
+        ("POST", "/api/v1/contabilidad/calendario/{anio}"),
         ("GET", "/api/v1/contabilidad/fechas-contables/actual"),
         ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"),
     ),

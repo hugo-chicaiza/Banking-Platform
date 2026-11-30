@@ -50,6 +50,17 @@ def obtener_por_id(conn: Connection, id_fecha_contable: int) -> dict[str, Any] |
     )
 
 
+def id_fecha_contable_actual(conn: Connection) -> int | None:
+    """Resuelve el instante del servidor sin pasar datetime2(7) por Python."""
+    return conn.execute(
+        text("""
+        SELECT Contabilidad.fn_IdFechaContable(
+            CONVERT(datetime2(7), SWITCHOFFSET(SYSDATETIMEOFFSET(), '-05:00'))
+        )
+    """)
+    ).scalar_one_or_none()
+
+
 def id_fecha_contable(conn: Connection, fecha_hora: datetime) -> int | None:
     """IdFechaContable de una operación, según Contabilidad.fn_IdFechaContable.
 

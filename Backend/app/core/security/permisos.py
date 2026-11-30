@@ -38,10 +38,11 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR
     "con-plantilla-editar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     "con-plantilla-aprobar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
+    "con-calendario": ("CONTADOR", "ADMIN"),
     # Cuentas por producto: ADMIN y SUPERVISOR asignan igual que el CONTADOR
     "con-cuenta-editar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
-    "con-reclasificacion-preparar": ("CONTADOR",),
-    "con-reclasificacion-aprobar": ("CONTADOR",),
+    "con-reclasificacion-preparar": ("CONTADOR", "ADMIN"),
+    "con-reclasificacion-aprobar": ("CONTADOR", "ADMIN"),
     "cre-evaluacion": ("ASESOR", "ADMIN"),
     "cre-ver-financiero": (),
     "cta-retencion": ("SUPERVISOR", "CUMPLIMIENTO"),

@@ -59,8 +59,23 @@ def _anular_tarjetas_no_retiradas() -> Conteo:
     return anular_no_retiradas()
 
 
+def _aviso_calendario() -> Conteo:
+    import logging
+
+    from app.core.database.db import get_engine
+    from app.modules.contabilidad.calendario_service import aviso_calendario_siguiente
+
+    with get_engine("cooperativa").connect() as conn:
+        if aviso_calendario_siguiente(conn):
+            logging.getLogger(__name__).warning(
+                "CON_AVISO_CALENDARIO: falta completar el calendario del siguiente a?o"
+            )
+    return Conteo(procesados=1)
+
+
 TAREAS: dict[str, Tarea] = {
     **TAREAS_CLIENTES,
+    "CON_AVISO_CALENDARIO": Tarea("CON_AVISO_CALENDARIO", _aviso_calendario),
     "ATM06_RECUPERACION": Tarea("ATM06_RECUPERACION", _atm06_recuperacion),
     "SIS_VIGILANTE": Tarea("SIS_VIGILANTE", _vigilante),
     "CTA_LIBERAR_RETENCIONES": Tarea("CTA_LIBERAR_RETENCIONES", _liberar_retenciones),

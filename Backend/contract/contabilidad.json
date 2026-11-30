@@ -2238,7 +2238,8 @@
         "x-roles": [
           "CONTADOR",
           "AUDITOR",
-          "ADMIN"
+          "ADMIN",
+          "SUPERVISOR"
         ]
       }
     },
@@ -2805,7 +2806,8 @@
         "x-roles": [
           "CONTADOR",
           "AUDITOR",
-          "ADMIN"
+          "ADMIN",
+          "SUPERVISOR"
         ]
       }
     },
@@ -3936,7 +3938,8 @@
         ],
         "x-permission": "CON-CALENDARIO",
         "x-roles": [
-          "CONTADOR"
+          "CONTADOR",
+          "ADMIN"
         ]
       }
     },

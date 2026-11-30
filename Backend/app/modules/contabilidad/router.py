@@ -8,7 +8,11 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
 from app.core.security.operador import IdInterno, auditar, exigir_id_interno
-from app.modules.auth.agencias import agencia_consulta_asientos, exigir_matriz
+from app.modules.auth.agencias import (
+    agencia_consulta_asientos,
+    exigir_matriz,
+    exigir_operador_institucional_contable,
+)
 from app.modules.contabilidad import corte_workos, importaciones, service
 from app.modules.contabilidad.schemas import (
     INT32_MAX,
@@ -22,6 +26,7 @@ from app.modules.contabilidad.schemas import (
 )
 from app.modules.parametros.funciones import funcion_pendiente
 
+from .calendario import router as calendario_router
 from .cuentas_producto_api import router as cuentas_producto_router
 from .plantillas import router as plantillas_router
 
@@ -35,6 +40,7 @@ router = APIRouter(
 
 Db = Annotated[Connection, Depends(cooperativa)]
 
+router.include_router(calendario_router)
 router.include_router(plantillas_router)
 router.include_router(cuentas_producto_router)
 
@@ -245,8 +251,8 @@ router.include_router(_cuentas_escritura_router)
 # ---------------------------------------------------------------------------
 # AC-03 · Asientos contables (consulta)
 # ---------------------------------------------------------------------------
-# Roles: CONTADOR, AUDITOR, ADMIN
-_ROLES_ASIENTOS = ["CONTADOR", "AUDITOR", "ADMIN"]
+# Roles: CONTADOR, AUDITOR, ADMIN, SUPERVISOR
+_ROLES_ASIENTOS = ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
 _asientos_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
@@ -320,4 +326,6 @@ def obtener_asiento(
 router.include_router(_asientos_router)
 
 router.include_router(importaciones.router)
-router.include_router(corte_workos.router)
+router.include_router(
+    corte_workos.router, dependencies=[Depends(exigir_operador_institucional_contable)]
+)

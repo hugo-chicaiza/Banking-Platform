@@ -170,9 +170,25 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
             "tipos-movimiento-caja",
         )
     },
-    ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR",),
-    ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR",),
-    ("POST", "/api/v1/contabilidad/cortes-e201/{id_plan}/aprobaciones"): ("CONTADOR",),
+    ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR", "ADMIN"),
+    ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR", "ADMIN"),
+    ("POST", "/api/v1/contabilidad/cortes-e201/{id_plan}/aprobaciones"): (
+        "CONTADOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/contabilidad/calendario/{anio}"): (
+        "CONTADOR",
+        "AUDITOR",
+        "ADMIN",
+        "SUPERVISOR",
+    ),
+    ("GET", "/api/v1/contabilidad/periodos"): (
+        "CONTADOR",
+        "AUDITOR",
+        "ADMIN",
+        "SUPERVISOR",
+    ),
+    ("POST", "/api/v1/contabilidad/calendario/{anio}"): ("CONTADOR", "ADMIN"),
     ("GET", "/api/v1/contabilidad/fechas-contables/actual"): AUTH,
     ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"): AUTH,
     ("GET", "/api/v1/contabilidad/cuentas-contables"): (
@@ -192,11 +208,17 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("DELETE", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}"): (
         ESCRITURA_CONTABLE
     ),
-    ("GET", "/api/v1/contabilidad/asientos"): ("CONTADOR", "AUDITOR", "ADMIN"),
+    ("GET", "/api/v1/contabilidad/asientos"): (
+        "CONTADOR",
+        "AUDITOR",
+        "ADMIN",
+        "SUPERVISOR",
+    ),
     ("GET", "/api/v1/contabilidad/asientos/{idAsiento}"): (
         "CONTADOR",
         "AUDITOR",
         "ADMIN",
+        "SUPERVISOR",
     ),
     ("PATCH", "/api/v1/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/entidad"): ("ASESOR", "ADMIN"),
@@ -844,10 +866,16 @@ def test_pin_block_oculto_exige_sesion(client, eventos_auditados):
 
 @pytest.mark.parametrize("agencia", ["002", None])
 @pytest.mark.parametrize(
-    "ruta", ["/api/v1/auditoria/tipos-evento", "/api/v1/contabilidad/cuentas-contables"]
+    ("ruta", "rol"),
+    [
+        ("/api/v1/auditoria/tipos-evento", "ADMIN"),
+        ("/api/v1/contabilidad/cuentas-contables", "ADMIN"),
+        ("/api/v1/contabilidad/cuentas-contables", "CONTADOR"),
+        ("/api/v1/contabilidad/cuentas-contables", "SUPERVISOR"),
+    ],
 )
-def test_modulos_centrales_exigen_sesion_en_matriz(client, ruta, agencia):
-    simular_sesion(app, replace(usuario_con_roles("ADMIN"), id_agencia=agencia))
+def test_modulos_centrales_exigen_sesion_en_matriz(client, ruta, rol, agencia):
+    simular_sesion(app, replace(usuario_con_roles(rol), id_agencia=agencia))
 
     respuesta = client.get(ruta)
 

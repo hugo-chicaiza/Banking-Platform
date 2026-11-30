@@ -273,7 +273,7 @@ def alcance_sesion(llave: str, roles: Sequence[str]) -> tuple[str, ...]:
 def _operativas(
     coop: Connection, ids: list[str], roles: Sequence[str]
 ) -> list[AgenciaAsignada]:
-    global_admin = "ADMIN" in roles and not bool(set(roles) & UNICA)
+    global_admin = tiene_alcance_institucional(roles)
     return [
         AgenciaAsignada(**a)
         for a in repo.agencias(coop)
@@ -296,9 +296,7 @@ def resolver_sesion(llave: str, sid: str, roles: Sequence[str]) -> str | None:
                     if contexto["vigente"] and contexto["agencia"] in permitidas
                     else None
                 )
-            if (
-                "ADMIN" in roles and not (set(roles) & UNICA)
-            ) or principal not in permitidas:
+            if tiene_alcance_institucional(roles) or principal not in permitidas:
                 return None
             repo.inicializar_contexto(conn, hash_sesion(sid), id_, principal)
             conn.commit()
@@ -329,7 +327,7 @@ def contexto_usuario(actor: "Usuario") -> ContextoAgencias:
         if not admite_varias(actor.roles):
             ids = [i for i in ids if i == estado.id_agencia_principal]
         activa = actor.agencia()
-        global_admin = "ADMIN" in actor.roles and not (set(actor.roles) & UNICA)
+        global_admin = tiene_alcance_institucional(actor.roles)
         global_actual = bool(global_admin)
         permitidas = _operativas(coop, ids, actor.roles)
         activas = {
@@ -362,6 +360,17 @@ def es_matriz_activa(agencia: str) -> bool:
         ) from None
 
 
+def tiene_alcance_institucional(roles: Sequence[str]) -> bool:
+    return "ADMIN" in roles and not (set(roles) & UNICA)
+
+
+def exigir_operador_institucional_contable(actor: UsuarioActual) -> None:
+    if "CONTADOR" not in actor.roles and not tiene_alcance_institucional(actor.roles):
+        raise problema(
+            403, "SIN_PERMISO", "La operación requiere alcance institucional."
+        )
+
+
 def exigir_matriz(actor: UsuarioActual) -> None:
     agencia = actor.agencia()
     if agencia is None or not es_matriz_activa(agencia):
@@ -385,11 +394,7 @@ def seleccionar(
         try:
             _usuario(conn, id_, True)
             _, _, ids = _alcance(conn, actor.id_usuario, actor.roles)
-            global_pedido = (
-                agencia is None
-                and "ADMIN" in actor.roles
-                and not (set(actor.roles) & UNICA)
-            )
+            global_pedido = agencia is None and tiene_alcance_institucional(actor.roles)
             if not global_pedido and agencia not in {
                 a.id_agencia for a in _operativas(coop, ids, actor.roles)
             }:
@@ -423,7 +428,9 @@ def agencia_consulta_asientos(actor: "Usuario", pedida: str | None) -> str | Non
     from app.core.security.operador import agencia_de_consulta, exigir_agencia
 
     contexto = contexto_usuario(actor)
-    if contexto.alcance_global or contexto.acceso_todas_agencias:
+    if contexto.alcance_global or (
+        contexto.acceso_todas_agencias and "SUPERVISOR" not in actor.roles
+    ):
         return agencia_de_consulta(actor, pedida)
     actual = exigir_agencia(actor)
     if pedida is not None and pedida != actual:
