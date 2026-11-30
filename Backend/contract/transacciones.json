@@ -309,6 +309,26 @@
         "parameters": [
           {
             "in": "query",
+            "name": "desde",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "title": "Desde",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "hasta",
+            "required": true,
+            "schema": {
+              "format": "date",
+              "title": "Hasta",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "idCuenta",
             "required": false,
             "schema": {
@@ -396,40 +416,6 @@
                 }
               ],
               "title": "Idagencia"
-            }
-          },
-          {
-            "in": "query",
-            "name": "desde",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "date",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Desde"
-            }
-          },
-          {
-            "in": "query",
-            "name": "hasta",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "format": "date",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Hasta"
             }
           },
           {
