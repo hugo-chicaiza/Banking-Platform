@@ -826,6 +826,7 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("GET", U),
+            ("POST", U + "/busqueda"),
             ("GET", U + "/{idUsuario}"),
             ("GET", U + "/{idUsuario}/agencias"),
             ("GET", U + "/{idUsuario}/agencias/historial"),

@@ -60,6 +60,7 @@ from app.core.security.auth import (
     require_roles,
     verificar_origen,
 )
+from app.core.security.operador import agencia_de_consulta
 from app.core.security.origen import resolver_origen_front
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth import agencias as multiagencia
@@ -75,6 +76,7 @@ from app.modules.auth.agencias_schemas import (
     TrasladoUsuario,
 )
 from app.modules.auth.schemas import (
+    BusquedaUsuarios,
     EstadoUsuario,
     LogoutResponse,
     PageUsuario,
@@ -232,7 +234,12 @@ router_usuarios = APIRouter(
     dependencies=[
         Depends(require_auth),
         Depends(_sin_cache),
-        trazar("USR", "Organizacion.Usuarios", auditar=True),
+        trazar(
+            "USR",
+            "Organizacion.Usuarios",
+            auditar=True,
+            consultas=frozenset({"/usuarios/busqueda"}),
+        ),
     ],
 )
 
@@ -245,18 +252,25 @@ directorio_router = APIRouter(
     dependencies=[
         Depends(require_auth),
         Depends(_sin_cache),
-        trazar("USR", "Organizacion.Usuarios"),
+        trazar(
+            "USR",
+            "Organizacion.Usuarios",
+            auditar=True,
+            consultas=frozenset({"/directorio-usuarios/busqueda"}),
+        ),
     ],
 )
 
 
 def _es_directorio_usuarios(request: Request) -> bool:
-    return request.url.path.endswith("/directorio-usuarios")
+    return request.url.path.endswith(
+        ("/directorio-usuarios", "/directorio-usuarios/busqueda")
+    )
 
 
 def autorizar_listado_usuarios(
-    request: Request, usuario: UsuarioActual, formato: Literal["csv"] | None = None
-) -> Usuario:
+    request: Request, usuario: Usuario, formato: Literal["csv"] | None
+) -> None:
     directorio = _es_directorio_usuarios(request)
     if formato == "csv" or (
         directorio and exportacion.PERMISO_EXPORTAR in usuario.permisos
@@ -265,7 +279,6 @@ def autorizar_listado_usuarios(
     else:
         roles = ("ADMIN", "AUDITOR") if directorio else ("ADMIN",)
         require_roles(*roles)(usuario, request)
-    return usuario
 
 
 @directorio_router.get(
@@ -282,16 +295,14 @@ def autorizar_listado_usuarios(
 )
 def listar_usuarios(
     request: Request,
-    usuario: Annotated[Usuario, Depends(autorizar_listado_usuarios)],
+    usuario: UsuarioActual,
     _parametros: Annotated[
         None,
         Depends(
             solo_parametros(
-                "q",
                 "estado",
                 "idAgencia",
                 "idUsuario",
-                "nombre",
                 "rol",
                 "vinculado",
                 "page",
@@ -302,11 +313,9 @@ def listar_usuarios(
         ),
     ],
     conn: ConexionSeguridad,
-    q: Annotated[str | None, Query(max_length=100)] = None,
     filtro_id_usuario: Annotated[
         int | None, Query(alias="idUsuario", ge=1, le=2147483647)
     ] = None,
-    nombre: Annotated[str | None, Query(max_length=100)] = None,
     estado: EstadoUsuario | None = None,
     id_agencia: Annotated[
         str | None, Query(alias="idAgencia", pattern=r"^\d{3}$")
@@ -318,29 +327,69 @@ def listar_usuarios(
     sort: Annotated[str | None, Query(max_length=40)] = None,
     formato: Literal["csv"] | None = None,
 ) -> PageUsuario | Response:
-    """Usuarios internos con búsqueda (username, nombres, apellidos, email), filtros y
-    paginación. Orden: idUsuario, username, nombres, apellidos, email, roles,
-    idAgencia, estado o fechaCreacion,
-    con ,asc o ,desc (por defecto fechaCreacion,desc). El directorio conserva
-    el campo email vacío y excluye el correo de la búsqueda y del orden. En la
-    exportación administrativa, solo ADMIN puede buscar u ordenar por correo.
-    """
-    incluir_correo = not _es_directorio_usuarios(request) and (
-        formato is None or "ADMIN" in usuario.roles
+    """Listado sin filtros personales en la URL."""
+    filtros = BusquedaUsuarios(
+        id_usuario=filtro_id_usuario,
+        estado=estado,
+        id_agencia=id_agencia,
+        rol=rol,
+        vinculado=vinculado,
+        page=page,
+        page_size=page_size,
+        sort=sort,
+        formato=formato,
     )
-    if formato == "csv":
+    return _resultado_usuarios(request, usuario, filtros, conn)
+
+
+@directorio_router.post(
+    "/directorio-usuarios/busqueda",
+    response_model=PageUsuario,
+    operation_id="BuscarDirectorioUsuarios",
+    responses=exportacion.RESPUESTA_CSV,
+    dependencies=[Depends(solo_parametros()), Depends(verificar_origen)],
+)
+@router_usuarios.post(
+    "/busqueda",
+    response_model=PageUsuario,
+    operation_id="BuscarUsuarios",
+    responses=exportacion.RESPUESTA_CSV,
+    dependencies=[Depends(solo_parametros()), Depends(verificar_origen)],
+)
+def buscar_usuarios(
+    request: Request,
+    filtros: BusquedaUsuarios,
+    usuario: UsuarioActual,
+    conn: ConexionSeguridad,
+) -> PageUsuario | Response:
+    """Busca o exporta usuarios; recibe los filtros personales en el cuerpo."""
+    return _resultado_usuarios(request, usuario, filtros, conn)
+
+
+def _resultado_usuarios(
+    request: Request, usuario: Usuario, filtros: BusquedaUsuarios, conn: Connection
+) -> PageUsuario | Response:
+    autorizar_listado_usuarios(request, usuario, filtros.formato)
+    directorio = _es_directorio_usuarios(request)
+    agencia = filtros.id_agencia
+    if "AUDITOR" not in usuario.roles or {"CAJERO", "ASESOR"} & set(usuario.roles):
+        agencia = agencia_de_consulta(usuario, agencia)
+    incluir_correo = not directorio and (
+        filtros.formato is None or "ADMIN" in usuario.roles
+    )
+    if filtros.formato == "csv":
         filas, _ = repository.listar_usuarios(
             conn,
-            q=q.strip() if q else None,
-            estado=estado,
-            agencia_id=int(id_agencia) if id_agencia else None,
-            rol=rol,
-            vinculado=vinculado,
-            orden=service.orden_listado(sort, incluir_correo=incluir_correo),
-            page=page,
-            page_size=page_size,
-            id_usuario=filtro_id_usuario,
-            nombre=nombre.strip() if nombre else None,
+            q=filtros.q.strip() if filtros.q else None,
+            estado=filtros.estado,
+            agencia_id=int(agencia) if agencia else None,
+            rol=filtros.rol,
+            vinculado=filtros.vinculado,
+            orden=service.orden_listado(filtros.sort, incluir_correo=incluir_correo),
+            page=filtros.page,
+            page_size=filtros.page_size,
+            id_usuario=filtros.id_usuario,
+            nombre=filtros.nombre.strip() if filtros.nombre else None,
             incluir_correo=incluir_correo,
         )
         return exportacion.responder_csv(
@@ -376,16 +425,16 @@ def listar_usuarios(
         )
     return service.listar_usuarios(
         conn,
-        q=q,
-        estado=estado,
-        id_agencia=id_agencia,
-        rol=rol,
-        vinculado=vinculado,
-        page=page,
-        page_size=page_size,
-        sort=sort,
-        id_usuario=filtro_id_usuario,
-        nombre=nombre,
+        q=filtros.q,
+        estado=filtros.estado,
+        id_agencia=agencia,
+        rol=filtros.rol,
+        vinculado=filtros.vinculado,
+        page=filtros.page,
+        page_size=filtros.page_size,
+        sort=filtros.sort,
+        id_usuario=filtros.id_usuario,
+        nombre=filtros.nombre,
         incluir_correo=incluir_correo,
     )
 
