@@ -21,7 +21,7 @@ from app.core.security.auth import (
 )
 from app.modules.clientes import contacto_tutor
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
-from app.modules.clientes.schemas import DatosAltaCliente, EmailPrincipal
+from app.modules.clientes.schemas import DatosAltaCliente, EmailPrincipal, RiesgoCreate
 from app.modules.clientes.visibilidad import ficha_completa
 from app.modules.parametros.service import hoy
 
@@ -60,6 +60,9 @@ class RelevoTutor(AltaTutor):
 class ClienteAlta(DatosAltaCliente):
     email: EmailPrincipal | None = None
     tutor: AltaTutor | None = None
+    # E5-06: la verificación de antecedentes es parte del alta; con ella se decide si el
+    # cliente queda activo, pasa a revisión del supervisor o queda rechazado
+    riesgo: RiesgoCreate
 
 
 class RequisitosAlta(CamelModel):

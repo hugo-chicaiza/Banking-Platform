@@ -103,8 +103,25 @@ def _plantillas(
         return "PLANTILLAS", False, "El tipo de producto no tiene plantillas definidas."
     faltantes = [c for c in requeridas if obtener_plantilla(conn, c, fecha) is None]
     if faltantes:
-        return "PLANTILLAS", False, "Sin vigencia: " + ", ".join(faltantes) + "."
+        return (
+            "PLANTILLAS",
+            False,
+            "Sin vigencia: "
+            + ", ".join(_con_inicio(conn, c, fecha) for c in faltantes)
+            + ".",
+        )
     return "PLANTILLAS", True, None
+
+
+def _con_inicio(conn: Connection, codigo: str, fecha: date) -> str:
+    """La plantilla con la fecha de su próxima versión aprobada: no hay nada que cambiar,
+    el subproducto se puede activar desde ese día."""
+    from app.modules.contabilidad.repository import proxima_vigencia_plantilla
+
+    desde = proxima_vigencia_plantilla(conn, codigo, fecha)
+    if desde is None:
+        return codigo
+    return f"{codigo} (aprobada, vigente desde el {desde.isoformat()}; se podrá activar ese día)"
 
 
 def lista(conn: Connection, id_sub: int, fecha: date) -> list[dict[str, Any]]:

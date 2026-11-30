@@ -10,6 +10,7 @@ from app.core.api.errors import (
     solo_parametros,
 )
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.modules.aprobaciones import router as aprobaciones
@@ -58,7 +59,7 @@ from app.modules.parametros.service import hoy
 router = APIRouter(
     prefix="/catalogos",
     tags=["catalogos"],
-    dependencies=[Depends(require_auth)],
+    dependencies=[Depends(require_auth), trazar("CAT", "Catalogo")],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
 )

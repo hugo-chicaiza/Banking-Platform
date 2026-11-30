@@ -10,8 +10,10 @@ import logging
 import re
 import time
 from collections.abc import Mapping
+from contextvars import copy_context
 from typing import Any
 
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -20,6 +22,9 @@ from app.core.config.logs import trace_id_actual
 from app.core.config.settings import get_settings
 
 logger = logging.getLogger("app.peticiones")
+
+# Lo deja trazas.trazar() en scope["state"]: se llama con el status final de la petición
+CIERRE_TRAZA = "cierre_traza"
 
 _ID_VALIDO = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
@@ -119,6 +124,15 @@ def _id_de_la_peticion(scope: Scope) -> str:
     return trazabilidad.nuevo_trace_id()
 
 
+async def _cerrar_traza(cierre: Any, status: int) -> None:
+    # Puede auditar en la base: fuera del loop y con el traceId vigente. Nunca cambia la
+    # respuesta, que ya se envió
+    try:
+        await run_in_threadpool(copy_context().run, cierre, status)
+    except Exception as exc:  # noqa: BLE001
+        logger.error("traza: no se pudo cerrar tipo=%s", type(exc).__name__)
+
+
 class TraceIdMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self._app = app
@@ -148,6 +162,9 @@ class TraceIdMiddleware:
             # Sin query string: en búsquedas puede llevar cédulas o nombres. Usuario y
             # roles de WorkOS con que se atendió (las consultas no van a Auditoria)
             usuario = scope.get("state", {}).get("usuario")
+            cierre = scope.get("state", {}).get(CIERRE_TRAZA)
+            if cierre is not None:
+                await _cerrar_traza(cierre, status)
             logger.info(
                 "%s %s status=%s ms=%d ip=%s usuario=%s agencia=%s roles=%s",
                 scope["method"],

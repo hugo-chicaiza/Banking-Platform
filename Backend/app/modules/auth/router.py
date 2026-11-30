@@ -41,6 +41,7 @@ from app.core.api.errors import (
     solo_parametros,
 )
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, seguridad
 from app.core.security.auth import (
@@ -228,7 +229,11 @@ router_usuarios = APIRouter(
     route_class=ProblemDetailsRoute,
     responses={**RESPUESTAS_ERROR, 503: {"description": "WorkOS no disponible"}},
     tags=["usuarios"],
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        trazar("USR", "Organizacion.Usuarios", auditar=True),
+    ],
 )
 
 
@@ -237,7 +242,11 @@ directorio_router = APIRouter(
     tags=["seguridad"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        trazar("USR", "Organizacion.Usuarios"),
+    ],
 )
 
 
