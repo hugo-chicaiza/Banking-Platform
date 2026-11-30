@@ -269,8 +269,8 @@ def _es_directorio_usuarios(request: Request) -> bool:
 
 
 def autorizar_listado_usuarios(
-    request: Request, usuario: Usuario, formato: Literal["csv"] | None
-) -> None:
+    request: Request, usuario: UsuarioActual, formato: Literal["csv"] | None = None
+) -> Usuario:
     directorio = _es_directorio_usuarios(request)
     if formato == "csv" or (
         directorio and exportacion.PERMISO_EXPORTAR in usuario.permisos
@@ -279,6 +279,7 @@ def autorizar_listado_usuarios(
     else:
         roles = ("ADMIN", "AUDITOR") if directorio else ("ADMIN",)
         require_roles(*roles)(usuario, request)
+    return usuario
 
 
 @directorio_router.get(
@@ -295,7 +296,7 @@ def autorizar_listado_usuarios(
 )
 def listar_usuarios(
     request: Request,
-    usuario: UsuarioActual,
+    usuario: Annotated[Usuario, Depends(autorizar_listado_usuarios)],
     _parametros: Annotated[
         None,
         Depends(
@@ -342,6 +343,12 @@ def listar_usuarios(
     return _resultado_usuarios(request, usuario, filtros, conn)
 
 
+def autorizar_busqueda_usuarios(
+    request: Request, usuario: UsuarioActual, filtros: BusquedaUsuarios
+) -> tuple[Usuario, BusquedaUsuarios]:
+    return autorizar_listado_usuarios(request, usuario, filtros.formato), filtros
+
+
 @directorio_router.post(
     "/directorio-usuarios/busqueda",
     response_model=PageUsuario,
@@ -358,18 +365,19 @@ def listar_usuarios(
 )
 def buscar_usuarios(
     request: Request,
-    filtros: BusquedaUsuarios,
-    usuario: UsuarioActual,
+    consulta: Annotated[
+        tuple[Usuario, BusquedaUsuarios], Depends(autorizar_busqueda_usuarios)
+    ],
     conn: ConexionSeguridad,
 ) -> PageUsuario | Response:
     """Busca o exporta usuarios; recibe los filtros personales en el cuerpo."""
+    usuario, filtros = consulta
     return _resultado_usuarios(request, usuario, filtros, conn)
 
 
 def _resultado_usuarios(
     request: Request, usuario: Usuario, filtros: BusquedaUsuarios, conn: Connection
 ) -> PageUsuario | Response:
-    autorizar_listado_usuarios(request, usuario, filtros.formato)
     directorio = _es_directorio_usuarios(request)
     agencia = filtros.id_agencia
     if "AUDITOR" not in usuario.roles or {"CAJERO", "ASESOR"} & set(usuario.roles):

@@ -809,6 +809,11 @@ def client():
 
 
 def _llamar(client: TestClient, metodo: str, ruta: str):
+    if metodo == "POST" and ruta in {
+        "/api/v1/usuarios/busqueda",
+        "/api/v1/seguridad/directorio-usuarios/busqueda",
+    }:
+        return client.request(metodo, _concreta(ruta), json={})
     return client.request(metodo, _concreta(ruta))
 
 
