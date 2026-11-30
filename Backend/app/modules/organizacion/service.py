@@ -350,9 +350,31 @@ def _verificar_estado(
         raise problema(
             409, "TRANSICION_INVALIDA", "El cambio de estado no está permitido."
         )
-    if nuevo != "I":
-        return
-    _verificar_sin_operacion(conn, id_agencia, actual)
+    if nuevo == "A":
+        validar_activacion(conn, id_agencia)
+    elif nuevo == "I":
+        _verificar_sin_operacion(conn, id_agencia, actual)
+
+
+def validar_activacion(conn: Connection, id_agencia: str) -> None:
+    bloqueos = bloqueos_activacion(conn, id_agencia)
+    if bloqueos:
+        raise problema(
+            409,
+            "AGENCIA_SIN_BOVEDAS",
+            "Configure las bóvedas requeridas antes de activar la agencia.",
+            bloqueos=bloqueos,
+        )
+
+
+def bloqueos_activacion(conn: Connection, id_agencia: str) -> list[str]:
+    mayor, pulmon = repo.bovedas_para_activar(conn, id_agencia)
+    bloqueos = []
+    if not mayor:
+        bloqueos.append("Bóveda Mayor activa de la agencia")
+    if not pulmon:
+        bloqueos.append("Bóveda Pulmón activa de la agencia vinculada a la Mayor")
+    return bloqueos
 
 
 def _verificar_sin_operacion(
@@ -612,6 +634,7 @@ def cambiar_estado(
             raise problema(
                 403, "USUARIO_NO_VINCULADO", "El usuario no tiene un vinculo interno."
             )
+        validar_activacion(conn, id_agencia)
         auditoria = _Auditoria("ORG_AGENCIA_ESTADO", id_agencia, usuario, ip, trace_id)
         auditoria.agencia_actor = actor.agencia()
         auditoria.antes = obtener_agencia(conn, id_agencia)

@@ -40,6 +40,14 @@ El listado administrativo y CAT-06 omiten las agencias eliminadas. Directorios c
 
 Para revertir, cancelar las solicitudes de eliminación pendientes y restaurar las agencias en `E` mientras el backend compatible esté activo. El script `.down.sql` aborta si encuentra alguna agencia eliminada.
 
+## Bóvedas para activar una agencia
+
+Al activar una agencia inactiva, los PATCH de datos y de estado comprueban que haya una Mayor activa de esa agencia y una Pulmón activa de la misma agencia que apunte a esa Mayor. Pulmón se registra con el tipo SQL existente `Menor`. Una General activa de la Matriz puede ser la superior de las bóvedas Mayor, y la agencia debe tener su par local para activarse. Si falta el par, la API responde `409 AGENCIA_SIN_BOVEDAS` con los requisitos pendientes.
+
+En **Agencias → Bóvedas** se pueden consultar y registrar las bóvedas y sus superiores. La General se registra en la Matriz. Cada alta parte con saldo cero y registra `ORG_BOVEDA_CREADA` en la misma transacción. Las dotaciones, devoluciones y remesas siguen sus flujos operativos.
+
+En SSMS, seleccionar **SeguridadDB**, confirmar el nombre de la base en la sesión con `sp_set_session_context` y aplicar `migrations/seguridad/202611301900_agencias_bovedas_evento.up.sql`. Verificar el código en `Auditoria.TipoEvento` y desplegar backend y frontend en ese orden.
+
 ## SQL local
 
 El esquema inspeccionado ya protege el código único y la matriz única. Se conserva la secuencia de E0-10 para instalaciones que carecen de ella y se agrega la versión de concurrencia. El laboratorio usa dos bases desechables con datos sintéticos y ensaya migraciones E0-08, subida y bajada repetida de secuencia y versión, concurrencia, recuperación y relevo. La prueba requiere `E010_SQL_LOCAL=1` y corre con `tests/integration/test_e010_sql_local.py` usando SQL Server local y autenticación integrada.

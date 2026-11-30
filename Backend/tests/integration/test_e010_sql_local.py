@@ -28,11 +28,15 @@ from app.modules.aprobaciones.servicio import Servicio
 from app.modules.auth import agencias_repository as asignaciones
 from app.modules.auth import repository as usuarios
 from app.modules.catalogos import repository as catalogos
+from app.modules.organizacion import bovedas_agencia, service
 from app.modules.organizacion import repository as agencias
-from app.modules.organizacion import service
 from app.modules.organizacion.aprobacion import CODIGO_BAJA
 from app.modules.organizacion.router import router as agencias_router
-from app.modules.organizacion.schemas import AgenciaCreate, AgenciaUpdate
+from app.modules.organizacion.schemas import (
+    AgenciaCreate,
+    AgenciaUpdate,
+    BovedaAgenciaCreate,
+)
 from tests.sesion import simular_sesion, usuario_con_roles
 
 pytestmark = pytest.mark.skipif(
@@ -62,7 +66,16 @@ INSERT Organizacion.Agencia (IdAgencia, Codigo, TipoAgencia, IdCiudad)
 CREATE TABLE Caja.JornadasCaja (IdAgencia char(3), Estado varchar(20));
 CREATE TABLE Caja.CajaFisica (IdAgencia char(3), Estado bit);
 CREATE TABLE Caja.CajerosAsignadosAgencia (IdAgencia char(3), Estado bit, FechaFin datetime2);
-CREATE TABLE Boveda.Boveda (IdAgencia char(3), Estado char(1));
+CREATE TABLE Boveda.Boveda (
+    IdBoveda int IDENTITY PRIMARY KEY, IdAgencia char(3) NOT NULL,
+    CodigoBoveda varchar(10) NOT NULL CONSTRAINT UQ_Boveda_Codigo UNIQUE,
+    TipoBoveda varchar(10) NOT NULL, IdBovedaSuperior int NULL REFERENCES Boveda.Boveda,
+    LimiteMinimo decimal(18,2) NOT NULL DEFAULT 0, LimiteMaximo decimal(18,2) NOT NULL DEFAULT 1000,
+    SaldoActual decimal(18,2) NOT NULL DEFAULT 0, Estado char(1) NOT NULL,
+    CHECK (LimiteMaximo > 0 AND LimiteMinimo >= 0 AND LimiteMinimo < LimiteMaximo)
+);
+EXEC(N'CREATE TRIGGER Boveda.trg_Boveda_CupoMovimiento ON Boveda.Boveda AFTER UPDATE AS SET NOCOUNT ON;');
+INSERT Boveda.Boveda (IdAgencia, CodigoBoveda, TipoBoveda, Estado) VALUES ('017','GEN-MTZ','General','A');
 CREATE TABLE ATM.ATM (IdAgencia char(3), Estado char(1));
 CREATE TABLE Cuentas.Cuenta (IdAgencia char(3), Estado varchar(20));
 CREATE TABLE Credito.CreditoDesembolso (IdAgencia char(3), Estado varchar(20));
@@ -122,6 +135,7 @@ def lab() -> Iterator[tuple[Engine, Engine]]:
                     for archivo in (
                         "202611191000_auditoria_formato.up.sql",
                         "202611271100_auditoria_integridad.up.sql",
+                        "202611301900_agencias_bovedas_evento.up.sql",
                     ):
                         ddl = (MIGRACIONES / tipo / archivo).read_text(encoding="utf8")
                         conn.exec_driver_sql(
@@ -204,8 +218,70 @@ def _alta(cola, *, activar=True):
     with cola.cooperativa.connect() as conn:
         creada = service.crear_agencia(conn, _datos(), 1, "127.0.0.1", "local", USUARIO)
         if activar:
+            _preparar_bovedas(cola, creada.id_agencia)
             service.cambiar_estado(conn, creada.id_agencia, "A", actor=USUARIO)
+            # Estos casos históricos de E0-10 empiezan con la agencia operativa sin bloqueos de baja.
+            with conn.begin():
+                conn.execute(
+                    text(
+                        "UPDATE Boveda.Boveda SET Estado='I' WHERE IdAgencia=:agencia"
+                    ),
+                    {"agencia": creada.id_agencia},
+                )
     return creada.id_agencia
+
+
+def _preparar_bovedas(cola, agencia):
+    with cola.cooperativa.begin() as conn:
+        _ = conn.execute(
+            text("""
+                INSERT Boveda.Boveda (IdAgencia,CodigoBoveda,TipoBoveda,IdBovedaSuperior,Estado)
+                VALUES (:agencia,CONCAT('MAY-',:agencia),'Mayor',1,'A');
+                INSERT Boveda.Boveda (IdAgencia,CodigoBoveda,TipoBoveda,IdBovedaSuperior,Estado)
+                SELECT :agencia,CONCAT('PUL-',:agencia),'Menor',IdBoveda,'A'
+                FROM Boveda.Boveda WHERE CodigoBoveda=CONCAT('MAY-',:agencia)
+            """),
+            {"agencia": agencia},
+        )
+
+
+def test_configurar_mayor_y_pulmon_habilita_activacion(cola):
+    agencia = _alta(cola, activar=False)
+    otra = _alta(cola, activar=False)
+    with cola.cooperativa.connect() as conn:
+        with pytest.raises(HTTPException) as sin_bovedas:
+            service.cambiar_estado(conn, agencia, "A", actor=USUARIO)
+        assert _error(sin_bovedas)["code"] == "AGENCIA_SIN_BOVEDAS"
+        base = {
+            "codigoBoveda": "MAY-PRUEBA",
+            "tipoBoveda": "Mayor",
+            "idBovedaSuperior": 1,
+            "limiteMinimo": 0,
+            "limiteMaximo": 1000,
+        }
+        mayor = bovedas_agencia.crear(
+            conn, agencia, BovedaAgenciaCreate.model_validate(base), MAKER, CONTEXTO
+        )
+        pulmon = {
+            **base,
+            "codigoBoveda": "PUL-PRUEBA",
+            "tipoBoveda": "Menor",
+            "idBovedaSuperior": mayor.id_boveda,
+        }
+        with pytest.raises(HTTPException) as ajena:
+            bovedas_agencia.crear(
+                conn, otra, BovedaAgenciaCreate.model_validate(pulmon), MAKER, CONTEXTO
+            )
+        assert _error(ajena)["code"] == "BOVEDA_SUPERIOR_INVALIDA"
+        assert len(service.bloqueos_activacion(conn, agencia)) == 1
+        conn.rollback()
+        registrada = bovedas_agencia.crear(
+            conn, agencia, BovedaAgenciaCreate.model_validate(pulmon), MAKER, CONTEXTO
+        )
+        assert registrada.id_boveda_superior == mayor.id_boveda
+        assert (
+            service.cambiar_estado(conn, agencia, "A", actor=USUARIO)[0].estado == "A"
+        )
 
 
 def _estado(cola, id_):
@@ -326,7 +402,7 @@ def test_revalida_operaciones_creadas_despues_de_solicitar(cola, dependencia):
     sentencias = {
         "Caja.JornadasCaja": "INSERT Caja.JornadasCaja VALUES (:id, 'ABIERTA')",
         "Caja.CajaFisica": "INSERT Caja.CajaFisica VALUES (:id, 1)",
-        "Boveda.Boveda": "INSERT Boveda.Boveda VALUES (:id, 'A')",
+        "Boveda.Boveda": "INSERT Boveda.Boveda (IdAgencia,CodigoBoveda,TipoBoveda,Estado) VALUES (:id, CONCAT('BL-',:id), 'Mayor', 'A')",
     }
     with cola.cooperativa.begin() as conn:
         conn.execute(text(sentencias[dependencia]), {"id": agencia})
@@ -428,7 +504,12 @@ def test_eliminacion_revalida_operacion_antes_de_aprobar(cola):
         CONTEXTO,
     )
     with cola.cooperativa.begin() as conn:
-        conn.execute(text("INSERT Boveda.Boveda VALUES (:id, 'A')"), {"id": agencia})
+        conn.execute(
+            text(
+                "INSERT Boveda.Boveda (IdAgencia,CodigoBoveda,TipoBoveda,Estado) VALUES (:id, CONCAT('BL-',:id), 'Mayor', 'A')"
+            ),
+            {"id": agencia},
+        )
 
     with pytest.raises(HTTPException) as bloqueada:
         cola.aprobar(replace(CHECKER, agencias=(agencia,)), solicitud, None, CONTEXTO)
@@ -494,6 +575,7 @@ def test_reversion_y_recuperacion_si_falla_evidencia(cola):
     agencia = _alta(cola)
     id_ = _solicitar(cola, agencia)
     inactiva = _alta(cola, activar=False)
+    _preparar_bovedas(cola, inactiva)
     with cola.cooperativa.begin() as conn:
         conn.exec_driver_sql("""
             CREATE TRIGGER Auditoria.trg_QA_Falla ON Auditoria.EventoPendiente AFTER INSERT

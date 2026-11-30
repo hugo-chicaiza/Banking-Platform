@@ -135,6 +135,7 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
     monkeypatch.setattr(repo, "insertar_agencia", falsa.insertar)
     monkeypatch.setattr(repo, "actualizar_agencia", falsa.actualizar)
     monkeypatch.setattr(repo, "dependencias_activas", falsa.dependencias)
+    monkeypatch.setattr(repo, "bovedas_para_activar", lambda *_: (True, True))
     return falsa
 
 

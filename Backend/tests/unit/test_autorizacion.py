@@ -586,6 +586,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
     ("GET", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     # Productos: consultar exige prd-consultar (todos menos CAJERO en WorkOS); escribir prd-editar
@@ -989,7 +991,10 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(
             identidad, "get_organizacion_id", lambda: usuario.id_organizacion
         )
-    if ruta[1] == "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes":
+    if ruta[1] in {
+        "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
+        "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
+    }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
 
