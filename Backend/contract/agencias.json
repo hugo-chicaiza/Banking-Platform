@@ -5,7 +5,7 @@
         "additionalProperties": false,
         "properties": {
           "codigo": {
-            "maxLength": 10,
+            "maxLength": 20,
             "minLength": 1,
             "pattern": "^[A-Z0-9-]+$",
             "title": "Codigo",
@@ -125,7 +125,7 @@
           "codigo": {
             "anyOf": [
               {
-                "maxLength": 10,
+                "maxLength": 20,
                 "minLength": 1,
                 "pattern": "^[A-Z0-9-]+$",
                 "type": "string"
