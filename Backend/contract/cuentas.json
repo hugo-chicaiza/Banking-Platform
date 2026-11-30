@@ -667,7 +667,8 @@
           "tipoCuenta": {
             "enum": [
               "Ahorro",
-              "Corriente"
+              "Corriente",
+              "CERTIFICADO_APORTACION"
             ],
             "title": "Tipocuenta",
             "type": "string"
