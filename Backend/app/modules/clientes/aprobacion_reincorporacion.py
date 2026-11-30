@@ -22,6 +22,26 @@ def objetivo(id_cliente: int) -> Objetivo:
     return Objetivo(TIPO_OBJETIVO, str(id_cliente), None)
 
 
+def habilitar_evaluacion_reincorporado(
+    conn: Connection, id_cliente: int, id_solicitud: int, solicitado_por: int
+) -> bool:
+    """Abre un turno de evaluación si el anterior ya se usó y no hay otro abierto.
+
+    Sin evaluación previa no hace falta: la primera es libre. La apertura lleva la
+    solicitud de reincorporación, así el turno queda trazado a quien la aprobó."""
+    estado = repository.estado_evaluacion_riesgo(conn, id_cliente)
+    if not estado["evaluado"] or estado["id_apertura"] is not None:
+        return False
+    repository.registrar_reevaluacion_riesgo(
+        conn,
+        id_cliente,
+        motivo=f"Reincorporación (solicitud {id_solicitud})",
+        solicitado_por=solicitado_por,
+        id_solicitud=id_solicitud,
+    )
+    return True
+
+
 class ContenidoReincorporacion(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -133,6 +153,11 @@ class ManejadorReincorporacion:
 
         # 3. Marcar no vigentes evaluaciones de riesgo anteriores
         repository.invalidar_riesgos_cliente(conn, id_cliente)
+        # 3b. La reincorporación ya la aprobó otra persona: deja habilitada una nueva
+        #     evaluación (una apertura de un solo uso) sin pedir otra autorización
+        habilitar_evaluacion_reincorporado(
+            conn, id_cliente, id_solicitud, datos.modificado_por
+        )
 
         # 4. Inserción de historial inmutable sin datos personales
         motivo = f"Reincorporación (solicitud {id_solicitud})"
