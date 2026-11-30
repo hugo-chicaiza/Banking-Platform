@@ -1,3 +1,4 @@
+import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -7,6 +8,7 @@ from sqlalchemy import Connection
 from app.core import csv as csv_tool
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
     Usuario,
@@ -14,6 +16,8 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
+from app.core.security.operador import auditar
+from app.core.trazabilidad import log_evento
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
@@ -91,9 +95,21 @@ def _sin_cache(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(
     tags=["clientes"],
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        # Búsqueda y ficha se auditan (CLI_CONSULTADO); el resto de lecturas, solo log
+        trazar(
+            "CLI",
+            "Clientes.Cliente",
+            auditar=frozenset({"/clientes/busqueda", "/clientes/{idCliente}"}),
+            consultas=frozenset({"/clientes/busqueda"}),
+        ),
+    ],
 )
 _ROLES_EXPORTACION = ["SUPERVISOR", "ADMIN"]
 _gestion_router = APIRouter(route_class=ProblemDetailsRoute, responses=RESPUESTAS_ERROR)
@@ -371,13 +387,26 @@ def registrar_cliente(
     direccion_ip = _ip_cliente(request)
     visibles = puede_ver_direcciones(usuario)
 
-    return aplicar_visibilidad(
-        service.registrar_cliente(
-            conn, payload, creado_por, direccion_ip, usuario.agencia()
-        ),
+    # Sin datos personales: tipo de persona y el id creado; la correlación es el traceId
+    with auditar(
+        "CLI_REGISTRADO",
+        "Clientes.Cliente",
         usuario,
-        permitido=visibles,
+        direccion_ip,
+        f"tipoCliente={payload.tipo_cliente}",
+    ) as registro:
+        cliente = service.registrar_cliente(
+            conn, payload, creado_por, direccion_ip, usuario.agencia()
+        )
+        registro.id_registro = str(cliente.id_cliente)
+    log_evento(
+        logger,
+        "CLI_REGISTRADO",
+        usuario=usuario.id_usuario,
+        cliente=cliente.id_cliente,
+        tipoCliente=payload.tipo_cliente,
     )
+    return aplicar_visibilidad(cliente, usuario, permitido=visibles)
 
 
 @_gestion_router.get(
