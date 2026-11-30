@@ -66,13 +66,15 @@ def test_caj15_devuelve_a_boveda(
     monkeypatch.setattr(
         service,
         "generar_asiento",
-        lambda conn, operacion: operaciones.append(operacion),
+        lambda conn, operacion: operaciones.append(operacion) or 701,
     )
     preparar_devolucion(ctx)
+    ctx.fake("vincular_asiento", None, service)
     r = ctx.cliente.post(f"{BASE}/jornadas/55/devoluciones", json=CUERPO_DEVOLUCION)
     assert r.status_code == 201, r.text
     assert [o.codigo_plantilla for o in operaciones] == ["DEV_CAJA"]
     assert operaciones[0].clave_evento == "DEVOLUCION_CAJA:33"
+    assert ctx.llamadas["vincular_asiento"] == [(9100, 701)]
     assert r.json()["idDevolucionCaja"] == 33
     assert r.json()["superaLimiteMaximo"] is False
     assert ctx.llamadas["registrar_devolucion"][0][:4] == (55, 70, 2, ID_SUPERVISOR)
