@@ -35,6 +35,9 @@ def ctx(monkeypatch):
     auditoria = Mock()
     monkeypatch.setattr(repository, "bloquear_agencia", leer)
     monkeypatch.setattr(
+        repository, "bovedas_para_activar", Mock(return_value=(True, True))
+    )
+    monkeypatch.setattr(
         repository,
         "obtener_agencia",
         Mock(
@@ -73,6 +76,29 @@ def test_admin_reactiva(ctx):
     escribir.assert_called_once_with(conn, "001", anterior, nuevo)
     auditoria.assert_called_once()
     conn.begin.return_value.__exit__.assert_called_once_with(None, None, None)
+
+
+@pytest.mark.parametrize(
+    "ruta",
+    [
+        RUTA,
+        "/api/v1/organizacion/agencias/001/estado",
+        "/api/v1/organizacion/agencias/001",
+    ],
+)
+@pytest.mark.parametrize("mayor", [False, True])
+def test_activacion_exige_mayor_y_pulmon_vinculadas(ctx, monkeypatch, ruta, mayor):
+    _, cliente, conn, leer, escribir, auditoria = ctx
+    leer.return_value["estado"] = "I"
+    requisitos = Mock(return_value=(mayor, False))
+    monkeypatch.setattr(repository, "bovedas_para_activar", requisitos)
+    respuesta = cliente.patch(ruta, json={"estado": "A", "motivo": "Apertura"})
+    assert respuesta.status_code == 409, respuesta.text
+    assert respuesta.json()["code"] == "AGENCIA_SIN_BOVEDAS"
+    assert len(respuesta.json()["bloqueos"]) == (1 if mayor else 2)
+    requisitos.assert_called_once_with(conn, "001")
+    escribir.assert_not_called()
+    auditoria.assert_not_called()
 
 
 @pytest.mark.parametrize("estado", ["A", "I", "C"])

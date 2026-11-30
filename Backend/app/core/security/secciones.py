@@ -147,6 +147,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
         ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
+        ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
+        ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
     ),
     "productos.consultar": (
         ("GET", "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}"),

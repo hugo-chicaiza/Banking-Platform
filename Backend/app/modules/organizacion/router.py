@@ -33,7 +33,7 @@ from app.core.security.operador import auditar
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.organizacion import service
+from app.modules.organizacion import bovedas_agencia, service
 from app.modules.organizacion.aprobacion import CODIGO_BAJA, TIPO_OBJETIVO
 from app.modules.organizacion.schemas import (
     Agencia,
@@ -41,6 +41,9 @@ from app.modules.organizacion.schemas import (
     AgenciaEstado,
     AgenciaEstadoUpdate,
     AgenciaUpdate,
+    BovedaAgencia,
+    BovedaAgenciaCreate,
+    ConfiguracionBovedasAgencia,
     Entidad,
     EntidadCreate,
     EntidadUpdate,
@@ -394,6 +397,53 @@ def restaurar_agencia(
         usuario,
         ip_cliente(request.scope),
         obtener_trace_id(request.scope),
+    )
+
+
+@router.get(
+    "/organizacion/agencias/{id_agencia}/bovedas",
+    response_model=ConfiguracionBovedasAgencia,
+    tags=["organizacion"],
+    operation_id="OrganizacionAgenciaListarBovedas",
+    dependencies=[
+        Depends(require_roles(*_ROLES)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _ROLES},
+)
+def listar_bovedas_agencia(
+    id_agencia: IdAgenciaPath, usuario: UsuarioActual, conn: Db
+) -> ConfiguracionBovedasAgencia:
+    actor = aprobaciones.actual(usuario)
+    aprobaciones.alcance_operativo(actor, usuario, id_agencia)
+    return bovedas_agencia.consultar(conn, id_agencia)
+
+
+@router.post(
+    "/organizacion/agencias/{id_agencia}/bovedas",
+    response_model=BovedaAgencia,
+    status_code=201,
+    tags=["organizacion"],
+    operation_id="OrganizacionAgenciaCrearBoveda",
+    dependencies=[
+        Depends(require_roles(*_ROLES)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _ROLES},
+)
+def crear_boveda_agencia(
+    id_agencia: IdAgenciaPath,
+    datos: BovedaAgenciaCreate,
+    request: Request,
+    usuario: UsuarioActual,
+    conn: Db,
+) -> BovedaAgencia:
+    actor = aprobaciones.actual(usuario)
+    aprobaciones.alcance_operativo(actor, usuario, id_agencia)
+    return bovedas_agencia.crear(
+        conn, id_agencia, datos, actor, aprobaciones.contexto(request, usuario)
     )
 
 
