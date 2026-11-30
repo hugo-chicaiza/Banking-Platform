@@ -1,5 +1,6 @@
 from calendar import isleap
 from datetime import date, datetime, timedelta
+from importlib import import_module
 from typing import Any
 
 from sqlalchemy import Connection, text
@@ -108,11 +109,15 @@ def consultar_periodos(conn: Connection, anio: int) -> list[dict[str, Any]]:
 
 
 def feriados_efectivos(conn: Connection, anio: int) -> dict[date, int] | None:
-    """Puerto E1-11. Devuelve fecha efectiva e IdFeriado con cobertura anual confirmada.
-
-    None indica cobertura sin confirmar. Un mapa vacío certifica un año sin feriados.
-    """
-    return None
+    """Consulta E1-11 cuando está instalado, con cobertura anual confirmada."""
+    modulo = "app.modules.parametros.feriados"
+    try:
+        proveedor = import_module(modulo)
+    except ModuleNotFoundError as exc:
+        if exc.name != modulo:
+            raise
+        return None
+    return proveedor.feriados_efectivos(conn, anio)
 
 
 def _parametros_dias(

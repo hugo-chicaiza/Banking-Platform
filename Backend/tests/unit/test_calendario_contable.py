@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from unittest.mock import Mock
 
 import pytest
@@ -218,3 +218,22 @@ def test_corte_institucional_exige_permiso_de_aprobacion(
         assert operar.call_args.args[:2] == ("APROBAR", usuario)
     else:
         operar.assert_not_called()
+
+
+def test_proveedor_feriados_reutiliza_catalogo_e111(monkeypatch):
+    conn = Mock()
+    efectivos = {date(2028, 1, 4): 5}
+    fuente = Mock(return_value=efectivos)
+    importar = Mock(return_value=Mock(feriados_efectivos=fuente))
+    monkeypatch.setattr(calendario, "import_module", importar)
+
+    assert calendario.feriados_efectivos(conn, 2028) == efectivos
+    importar.assert_called_once_with("app.modules.parametros.feriados")
+    fuente.assert_called_once_with(conn, 2028)
+
+
+def test_proveedor_feriados_pendiente_preserva_fallo_controlado(monkeypatch):
+    error = ModuleNotFoundError(name="app.modules.parametros.feriados")
+    monkeypatch.setattr(calendario, "import_module", Mock(side_effect=error))
+
+    assert calendario.feriados_efectivos(Mock(), 2028) is None
