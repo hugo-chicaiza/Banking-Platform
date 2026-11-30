@@ -399,6 +399,25 @@ def test_exoneracion_crud_y_calculo_automatico_sql(api_sql, eventos_auditados):
         calcular()[0].monto_cobrar == Decimal("0.05")
         and calcular()[0].id_exoneracion is None
     )
+    general = client.post(
+        BASE + "/exoneraciones",
+        json={
+            "idComision": id_comision,
+            "porcentajeExonerado": 20,
+            "vigenciaDesde": service.hoy().isoformat(),
+        },
+    )
+    assert general.status_code == 201, general.text
+    id_general = general.json()["idExoneracion"]
+    cobro = calcular()[0]
+    assert cobro.monto_cobrar == Decimal("0.04")
+    assert cobro.id_exoneracion == id_general
+    assert (
+        client.patch(
+            BASE + f"/exoneraciones/{id_general}", json={"estado": "I"}
+        ).status_code
+        == 200
+    )
     r = client.patch(
         BASE + f"/exoneraciones/{id_regla}",
         json={"porcentajeExonerado": 50, "operacionesGratisMes": None},
