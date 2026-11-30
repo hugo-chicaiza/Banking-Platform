@@ -342,6 +342,7 @@ def test_api_editor_y_registro_real_del_router_con_politica_sql(sql_local, monke
             "referenciaUbicacion": "Solo para prueba local",
             "esPrincipal": True,
         },
+        "riesgo": {"esPEP": False, "antecedentes": []},
     }
     with TestClient(app, base_url="https://testserver") as cliente:
         config = cliente.get("/api/v1/seguridad/accesos/configuracion")
