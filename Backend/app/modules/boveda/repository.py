@@ -79,14 +79,16 @@ def obtener_boveda(
 def generales_de_matriz(conn: Connection) -> list[Fila]:
     return _filas(
         conn,
-        _BOVEDA
-        + """
-        WHERE TipoBoveda = 'General' AND Estado = 'A'
-            AND IdAgencia IN (
-                SELECT IdAgencia FROM Organizacion.Agencia
-                WHERE TipoAgencia = 'Matriz' AND Estado IN ('A', 'I')
-            )
-        ORDER BY CodigoBoveda
+        """
+        SELECT b.IdBoveda AS id_boveda, b.CodigoBoveda AS codigo_boveda,
+               b.TipoBoveda AS tipo_boveda, RTRIM(b.IdAgencia) AS id_agencia,
+               b.IdBovedaSuperior AS id_boveda_superior, b.LimiteMinimo AS limite_minimo,
+               b.LimiteMaximo AS limite_maximo, b.Estado AS estado
+        FROM Boveda.Boveda AS b
+        JOIN Organizacion.Agencia AS a ON a.IdAgencia = b.IdAgencia
+        WHERE b.TipoBoveda = 'General' AND b.Estado = 'A'
+            AND a.TipoAgencia = 'Matriz' AND a.Estado IN ('A', 'I')
+        ORDER BY b.CodigoBoveda
         """,
         {},
     )

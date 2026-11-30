@@ -248,7 +248,21 @@ def _preparar_bovedas(cola, agencia):
 def test_configurar_mayor_y_pulmon_habilita_activacion(cola):
     agencia = _alta(cola, activar=False)
     otra = _alta(cola, activar=False)
+    with cola.cooperativa.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT Boveda.Boveda (IdAgencia, CodigoBoveda, TipoBoveda, Estado)
+                VALUES ('017', 'GEN-INACT', 'General', 'I'),
+                       (:otra, 'GEN-AJENA', 'General', 'A')
+            """),
+            {"otra": otra},
+        )
     with cola.cooperativa.connect() as conn:
+        configuracion = bovedas_agencia.consultar(conn, agencia)
+        assert configuracion.bovedas == []
+        codigos_superiores = [b.codigo_boveda for b in configuracion.superiores_mayor]
+        assert codigos_superiores == ["GEN-MTZ"]
+        conn.rollback()
         with pytest.raises(HTTPException) as sin_bovedas:
             service.cambiar_estado(conn, agencia, "A", actor=USUARIO)
         assert _error(sin_bovedas)["code"] == "AGENCIA_SIN_BOVEDAS"
