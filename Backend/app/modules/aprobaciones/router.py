@@ -124,9 +124,16 @@ def bandeja(
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     formato: Literal["csv"] | None = None,
+    estado: Literal["Ejecutada", "Rechazada", "Cancelada", "Fallida"] | None = None,
 ) -> Bandeja | Response:
     if formato == "csv":
         exportacion.autorizar(usuario)
+    if estado is not None and bandeja != "resueltas":
+        raise problema(
+            422,
+            "FILTRO_ESTADO_NO_APLICA",
+            "El estado solo filtra las solicitudes resueltas.",
+        )
     resultado = lecturas.listar(
         cola,
         actor,
@@ -134,6 +141,7 @@ def bandeja(
         page,
         page_size,
         None if actor.global_admin else usuario.agencia(),
+        estado=estado,
     )
     if formato is None:
         return resultado
