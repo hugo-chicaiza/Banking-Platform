@@ -352,6 +352,12 @@ def _verificar_estado(
         )
     if nuevo != "I":
         return
+    _verificar_sin_operacion(conn, id_agencia, actual)
+
+
+def _verificar_sin_operacion(
+    conn: Connection, id_agencia: str, actual: dict[str, Any]
+) -> None:
     if actual["TipoAgencia"] == "Matriz":
         raise problema(
             409, "MATRIZ_NO_DESACTIVABLE", "La agencia Matriz no se puede desactivar."
@@ -384,6 +390,18 @@ def validar_desactivacion(
 ) -> None:
     """Validacion compartida con el futuro manejador E0-08, bajo el lock del objetivo."""
     _verificar_estado(conn, id_agencia, actual, "I")
+
+
+def validar_eliminacion(
+    conn: Connection, id_agencia: str, actual: dict[str, Any]
+) -> None:
+    if str(actual["Estado"]).rstrip() != "I":
+        raise problema(
+            409,
+            "AGENCIA_DEBE_ESTAR_INACTIVA",
+            "Solo se puede eliminar una agencia inactiva.",
+        )
+    _verificar_sin_operacion(conn, id_agencia, actual)
 
 
 def _aprobacion_requerida() -> HTTPException:
@@ -532,6 +550,8 @@ def solicitar_estado_inactivo(
         agencia = _agencia_bloqueada(conn, id_agencia)
         if agencia.estado == "I":
             return agencia
+        if agencia.estado == "E":
+            raise _agencia_eliminada()
         if agencia.estado == "C":
             raise problema(
                 409, "AGENCIA_CERRADA", "Una agencia cerrada no se puede reabrir."
@@ -557,10 +577,12 @@ def cambiar_estado(
     trace_id: str = "",
     motivo: str | None = None,
 ) -> tuple[AgenciaEstado, str]:
-    """Solo A ⇄ I; C es terminal. El lock dura hasta commit/rollback."""
+    """Cambia el estado operativo bajo el bloqueo de la agencia."""
     with conn.begin():
         agencia = _agencia_bloqueada(conn, id_agencia)
         anterior = agencia.estado
+        if anterior == "E":
+            raise _agencia_eliminada()
         if anterior == estado:
             return agencia, anterior
         if anterior == "C":
@@ -573,6 +595,8 @@ def cambiar_estado(
                 "CIERRE_AGENCIA_NO_HABILITADO",
                 "El cierre de agencias aún no está definido.",
             )
+        if estado == "E":
+            raise _aprobacion_requerida()
         if estado == "I":
             validar_desactivacion(
                 conn,
@@ -600,6 +624,54 @@ def cambiar_estado(
         auditoria.despues = obtener_agencia(conn, id_agencia)
         auditoria.registrar_cambio(conn, actor, motivo)
     return AgenciaEstado(id_agencia=id_agencia, estado=estado), anterior
+
+
+def _agencia_eliminada() -> HTTPException:
+    return problema(
+        409, "AGENCIA_ELIMINADA", "Restaure la agencia antes de cambiar su estado."
+    )
+
+
+def restaurar_agencia(
+    conn: Connection,
+    id_agencia: str,
+    motivo: str,
+    modificado_por: int,
+    actor: Usuario,
+    ip: str | None,
+    trace_id: str,
+) -> AgenciaEstado:
+    auditoria = _Auditoria(
+        "ORG_AGENCIA_ESTADO", id_agencia, modificado_por, ip, trace_id
+    )
+    auditoria.agencia_actor = actor.agencia()
+    auditoria.detalle = "Restauración de agencia"
+    try:
+        with conn.begin():
+            fila = repo.obtener_agencia(conn, id_agencia, bloquear=True)
+            if fila is None:
+                raise problema(404, "AGENCIA_NO_ENCONTRADA", "La agencia no existe.")
+            antes = a_respuesta(fila)
+            if antes.estado != "E":
+                raise problema(
+                    409,
+                    "AGENCIA_NO_ELIMINADA",
+                    "Solo se restaura una agencia eliminada.",
+                )
+            if not repo.actualizar_estado(conn, id_agencia, "E", "I"):
+                raise problema(
+                    409, "ESTADO_AGENCIA_MODIFICADO", "El estado de la agencia cambió."
+                )
+            auditoria.antes = antes
+            auditoria.despues = antes.model_copy(update={"estado": "I"})
+            auditoria.registrar_cambio(conn, actor, motivo)
+    except DBAPIError as exc:
+        auditoria.registrar("Fallido", motivo)
+        raise traducir_error_agencia(exc) from None
+    except Exception:
+        auditoria.registrar("Fallido", motivo)
+        raise
+    return AgenciaEstado(id_agencia=id_agencia, estado="I")
 
 
 def exigir_agencia_destino_activa(conn: Connection, id_agencia: str) -> AgenciaEstado:

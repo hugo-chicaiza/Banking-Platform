@@ -9,12 +9,17 @@ from datetime import datetime
 from typing import Annotated, Any, Literal, TypeVar
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import Connection
 
 from app.core import csv as exportacion
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    problema,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
@@ -41,6 +46,8 @@ from app.modules.organizacion.schemas import (
     EntidadUpdate,
     EstadoAgencia,
     PresentacionInstitucion,
+    PropuestaEliminacionAgencia,
+    RestauracionAgencia,
 )
 
 _ROLES = ["ADMIN"]
@@ -67,16 +74,23 @@ _ACEPTADA: dict[int | str, dict[str, Any]] = {
 
 
 def _solicitar_baja(
-    request: Request, usuario: Usuario, id_agencia: str
+    request: Request,
+    usuario: Usuario,
+    id_agencia: str,
+    *,
+    confirmacion: Literal["ELIMINAR"] | None = None,
 ) -> service.SolicitarBaja:
     def solicitar(motivo: str | None) -> SolicitudAceptada:
         actor = aprobaciones.actual(usuario)
         aprobaciones.alcance_operativo(actor, usuario, id_agencia)
+        contenido: dict[str, Any] = {"motivo": motivo}
+        if confirmacion is not None:
+            contenido.update(estado="E", confirmacion=confirmacion)
         id_solicitud = aprobaciones.servicio().solicitar(
             actor,
             CODIGO_BAJA,
             Objetivo(TIPO_OBJETIVO, id_agencia, id_agencia),
-            {"motivo": motivo},
+            contenido,
             datetime.now(ZoneInfo("America/Guayaquil")).date(),
             aprobaciones.contexto(request, usuario),
         )
@@ -313,12 +327,20 @@ def _sin_cache(response: Response) -> None:
 )
 def cambiar_estado(
     id_agencia: Annotated[str, Path(min_length=3, max_length=3)],
-    datos: AgenciaEstadoUpdate,
+    datos: Annotated[
+        AgenciaEstadoUpdate | PropuestaEliminacionAgencia, Body(discriminator="estado")
+    ],
     conn: Db,
     request: Request,
     response: Response,
     usuario: Annotated[Usuario, Depends(require_auth)],
 ) -> AgenciaEstado | Response:
+    """Para eliminar una agencia inactiva, envíe estado E, motivo y confirmacion ELIMINAR."""
+    if isinstance(datos, PropuestaEliminacionAgencia):
+        solicitar = _solicitar_baja(
+            request, usuario, id_agencia, confirmacion=datos.confirmacion
+        )
+        return _respuesta_estado(solicitar(datos.motivo), response)
     if datos.estado == "I":
         resultado = service.solicitar_estado_inactivo(
             conn,
@@ -337,6 +359,42 @@ def cambiar_estado(
         motivo=datos.motivo,
     )
     return resultado
+
+
+@router.post(
+    "/organizacion/agencias/{id_agencia}/restauracion",
+    response_model=AgenciaEstado,
+    tags=["organizacion"],
+    operation_id="OrganizacionAgenciaRestaurar",
+    openapi_extra={"x-roles": _ROLES},
+    dependencies=[
+        Depends(require_roles(*_ROLES)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+)
+def restaurar_agencia(
+    id_agencia: IdAgenciaPath,
+    datos: RestauracionAgencia,
+    conn: Db,
+    request: Request,
+    usuario: UsuarioActual,
+    modificado_por: UsuarioAuditoria,
+) -> AgenciaEstado:
+    """Restaura una agencia eliminada a Inactiva."""
+    actor = aprobaciones.actual(usuario)
+    if "ADMIN" not in actor.roles:
+        raise problema(403, "SIN_PERMISO", "No tiene acceso a esta operación.")
+    aprobaciones.alcance_operativo(actor, usuario, id_agencia)
+    return service.restaurar_agencia(
+        conn,
+        id_agencia,
+        datos.motivo,
+        modificado_por,
+        usuario,
+        ip_cliente(request.scope),
+        obtener_trace_id(request.scope),
+    )
 
 
 @router.get(

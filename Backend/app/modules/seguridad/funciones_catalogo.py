@@ -511,6 +511,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}/estado"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
+            ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
         ),
         "/organizacion/agencias",
         ("agencias.consultar",),

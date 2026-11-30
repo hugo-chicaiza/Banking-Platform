@@ -2,7 +2,7 @@
 
 Columnas reales de Organizacion.Agencia (anexo B, consulta 1):
 IdAgencia char(3) PK, Codigo varchar(20) único, TipoAgencia varchar(10)
-(CK Matriz/Sucursal), Estado char(1) (CK A/I/C, default 'A'), Telefono varchar(15) NULL,
+(CK Matriz/Sucursal), Estado char(1) (CK A/I/C/E, default 'A'), Telefono varchar(15) NULL,
 Direccion varchar(250) NULL, FechaCreacion datetime2 (default SQL), IdCiudad int (FK
 Catalogo.Ciudad).
 """
@@ -29,7 +29,7 @@ INT32_MAX = 2_147_483_647
 TipoAgencia = Literal["Matriz", "Sucursal"]
 # 'C' existe en CK_Agencia_Estado, pero su significado no está confirmado: la API no
 # permite llegar a él ni salir de él (ver service._TRANSICIONES).
-EstadoAgencia = Literal["A", "I", "C"]
+EstadoAgencia = Literal["A", "I", "C", "E"]
 EstadoSolicitado = Literal["A", "I"]
 
 # Mismo juego de caracteres que los ejemplos reales (001, MTZ-UIO). No se infiere un
@@ -139,10 +139,19 @@ class PropuestaBajaAgencia(_Entrada):
     motivo: Motivo | None = None
 
 
+class PropuestaEliminacionAgencia(_Entrada):
+    estado: Literal["E"]
+    motivo: Motivo
+    confirmacion: Literal["ELIMINAR"]
+
+
+class RestauracionAgencia(_Entrada):
+    motivo: Motivo
+
+
 # Contratos heredados: endpoint PATCH /agencias/{id_agencia}/estado.
-class AgenciaEstadoUpdate(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-    estado: EstadoAgencia
+class AgenciaEstadoUpdate(_Entrada):
+    estado: Literal["A", "I", "C"]
     motivo: Motivo | None = None
 
 
