@@ -134,6 +134,8 @@ def listar_agencias(
     q: Annotated[str | None, Query(max_length=100)] = None,
 ) -> list[Agencia] | Response:
     agencias = service.listar_agencias(conn, estado)
+    if request.url.path.endswith("/organizacion/agencias"):
+        agencias = [agencia for agencia in agencias if agencia.estado in ("A", "I")]
     if q:
         busqueda = q.strip().upper()
         agencias = [
