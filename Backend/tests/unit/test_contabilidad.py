@@ -859,3 +859,11 @@ def test_con05_repositorio_toma_codigo_de_cuenta_y_ordena_por_movimiento():
     assert "c.CodigoCuenta" in consulta
     assert "ORDER BY m.IdMovimientoContable" in consulta
     assert conn.execute.call_args.args[1] == {"id": 7}
+
+
+def test_concepto_publico_oculta_numero_de_cuenta():
+    from app.modules.contabilidad.service import _concepto_publico
+
+    asiento = {"concepto": "Pago cuota 3 a la cuenta 999000123456", "id_agencia": "001"}
+    assert _concepto_publico(asiento)["concepto"] == "Pago cuota 3 a la cuenta [oculto]"
+    assert asiento["concepto"].endswith("999000123456")

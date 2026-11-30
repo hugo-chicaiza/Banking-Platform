@@ -19,6 +19,7 @@ from app.core.api.schemas import CamelModel
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
+from app.modules.contabilidad.asientos import cuenta_imputable_ordinaria
 
 CODIGO = "CON-MAPEO"
 # Una tarjeta de crédito es cartera de consumo (CUC grupo 14): usa las clases de ese segmento.
@@ -450,9 +451,7 @@ def validar(conn: Connection, id_tipo: int, cambio: Cambio, hoy: date) -> None:
     )
     if (
         cuenta is None
-        or not cuenta["Estado"]
-        or not cuenta["EsImputable"]
-        or cuenta["TieneHijas"]
+        or not cuenta_imputable_ordinaria(dict(cuenta))
         or not cuenta["CodigoCuenta"].startswith(clase["CuentaBase"])
     ):
         raise problema(

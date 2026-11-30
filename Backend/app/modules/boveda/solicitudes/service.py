@@ -394,7 +394,7 @@ def _plantilla_versionada(
 
 def _cuentas_versionadas(conn: Connection, plantilla: Fila, monto: Decimal) -> Fila:
     lineas = contable_repo.obtener_lineas_plantilla(
-        conn, plantilla["IdPlantillaAsiento"]
+        conn, plantilla["IdPlantillaAsiento"], para_imputacion=True
     )
     try:
         resueltas = resolver_lineas(lineas, {"PRINCIPAL": monto}, conn=conn)
