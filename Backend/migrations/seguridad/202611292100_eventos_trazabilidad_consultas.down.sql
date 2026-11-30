@@ -1,4 +1,4 @@
-/* Revierte 202611292000 solo si los eventos no se usaron. */
+/* Revierte 202611292100 solo si los eventos no se usaron. */
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
     THROW 57614, 'Confirme la base de seguridad (eventos de trazabilidad).', 1;
