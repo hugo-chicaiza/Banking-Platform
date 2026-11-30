@@ -39,6 +39,7 @@ _OPERACIONES = [
     ("POST", f"{_BASE}/7/anulacion", _MOTIVO),
     ("POST", f"{_BASE}/7/reverso", _MOTIVO),
 ]
+_ROLES_ESCRITURA = ("CONTADOR", "ADMIN", "SUPERVISOR")
 _MANUAL = "FUNCION_CONTABILIDAD_ASIENTO_MANUAL"
 _REVERSO = "FUNCION_CONTABILIDAD_REVERSO_ASIENTO"
 _CLAVES = {
@@ -105,7 +106,7 @@ def test_contrato_en_openapi(ruta, metodo, operation_id, exito):
     operacion = app.openapi()["paths"][ruta][metodo]
 
     assert operacion["operationId"] == operation_id
-    assert operacion["x-roles"] == ["CONTADOR"]
+    assert operacion["x-roles"] == list(_ROLES_ESCRITURA)
     assert {exito, "400", "401", "403", "404"} <= set(operacion["responses"])
     assert "FUNCION_NO_DISPONIBLE" in operacion["responses"]["404"]["description"]
     assert "501" not in operacion["responses"]
@@ -240,10 +241,13 @@ def test_con03_publica_solo_automatica():
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("rol", _ROLES_ESCRITURA)
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)
-def test_contador_con_datos_validos_recibe_404(
-    client, conn, banderas, metodo, url, cuerpo
+def test_roles_de_escritura_con_datos_validos_reciben_404(
+    client, conn, banderas, rol, metodo, url, cuerpo
 ):
+    simular_sesion(app, usuario_con_roles(rol))
+
     r = _llamar(client, metodo, url, cuerpo)
 
     assert r.status_code == 404
@@ -293,7 +297,7 @@ def test_borrador_incompleto_no_es_error_de_datos(client, metodo, url, cuerpo, l
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("rol", [r for r in ROLES if r != "CONTADOR"])
+@pytest.mark.parametrize("rol", [r for r in ROLES if r not in _ROLES_ESCRITURA])
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)
 def test_otro_rol_recibe_403(client, conn, banderas, rol, metodo, url, cuerpo):
     simular_sesion(app, usuario_con_roles(rol))

@@ -249,8 +249,9 @@ router.include_router(_cuentas_escritura_router)
 # ---------------------------------------------------------------------------
 # AC-03 · Asientos contables (consulta)
 # ---------------------------------------------------------------------------
-# Roles: CONTADOR, AUDITOR, ADMIN
-_ROLES_ASIENTOS = ["CONTADOR", "AUDITOR", "ADMIN"]
+# Roles: CONTADOR, AUDITOR, ADMIN y SUPERVISOR (este registra asientos manuales, E4-04,
+# y consulta solo su agencia operativa: agencia_consulta_asientos)
+_ROLES_ASIENTOS = ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
 _asientos_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
@@ -327,11 +328,12 @@ router.include_router(_asientos_router)
 # ---------------------------------------------------------------------------
 # E4-04 (#383) · Asientos manuales con aprobación y reverso: contrato pendiente
 # ---------------------------------------------------------------------------
-# Roles: solo CONTADOR escribe. El AUDITOR y el ADMIN consultan con CON-04/05.
+# Roles: escriben CONTADOR, ADMIN y SUPERVISOR (como las cuentas contables); el
+# AUDITOR consulta con CON-04/05.
 # La aprobación se resuelve en /aprobaciones (E0-08) y la hace otra persona.
 # Ramas pendientes de E0-09: el servicio lanza el 501 interno y funcion_pendiente lo
 # cierra con 404 FUNCION_NO_DISPONIBLE (las claves aún no tienen semilla: apagadas).
-_ROLES_ASIENTOS_MANUALES = ["CONTADOR"]
+_ROLES_ASIENTOS_MANUALES = ["CONTADOR", "ADMIN", "SUPERVISOR"]
 _asientos_manuales_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
@@ -358,7 +360,7 @@ _NO_EDITABLE = (
 )
 _SIN_PERMISO_Y_AUTOAPROBACION = _error(
     403,
-    "SIN_PERMISO: el rol no es CONTADOR. La aprobación la resuelve otra persona en "
+    "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en "
     "POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 "
     "APROBADOR_ES_SOLICITANTE si intenta aprobarlo.",
 )
