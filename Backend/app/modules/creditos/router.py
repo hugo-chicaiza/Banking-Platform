@@ -7,7 +7,7 @@ from sqlalchemy import Connection
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.database.db import cooperativa
 from app.core.security.auth import require_auth, require_roles
-from app.modules.creditos import service
+from app.modules.creditos import service, situacion
 from app.modules.creditos.buro_api import router as buro_router
 from app.modules.creditos.configuracion_api import router as configuracion_router
 from app.modules.creditos.schemas import (
@@ -82,4 +82,5 @@ def simular(payload: SimulacionRequest, conn: Db) -> Simulacion:
 
 router.include_router(_simulacion_router, prefix="/creditos")
 router.include_router(configuracion_router)
+router.include_router(situacion.router)
 router.include_router(buro_router)

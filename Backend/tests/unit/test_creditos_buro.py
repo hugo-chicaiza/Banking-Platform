@@ -128,7 +128,7 @@ def test_reintento_y_lectura_reusan_reporte_sin_consultar_proveedor(entorno, fil
     [
         {**CLIENTE, "ConsentimientoDatos": False},
         {**CLIENTE, "FechaConsentimiento": None},
-        {**CLIENTE, "FechaConsentimiento": datetime(2026, 11, 30)},
+        {**CLIENTE, "FechaConsentimiento": datetime(2026, 11, 30, 5)},
     ],
 )
 def test_sin_consentimiento_registrado_no_permite_consultar_ni_leer(

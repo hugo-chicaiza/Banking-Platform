@@ -18,6 +18,7 @@ from app.core.api.errors import (
 )
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_permiso
 from app.modules.aprobaciones import router as aprobaciones
@@ -58,7 +59,11 @@ router = APIRouter(
     tags=["productos"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_auth), Depends(solo_parametros())],
+    dependencies=[
+        Depends(require_auth),
+        Depends(solo_parametros()),
+        trazar("PRD", "ProductosFinancieros.Producto"),
+    ],
 )
 Db = Annotated[Connection, Depends(cooperativa)]
 IdPath = Annotated[int, Path(ge=1, le=2_147_483_647)]

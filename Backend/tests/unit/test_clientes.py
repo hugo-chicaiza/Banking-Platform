@@ -469,7 +469,11 @@ def test_alta_menor_con_tutor_es_atomica(monkeypatch, caso):
         tipo_respaldo="Acta",
         referencia_respaldo="QA-39",
     )
-    payload = tutores.ClienteAlta(**base, tutor=None if caso == "sin_tutor" else tutor)
+    payload = tutores.ClienteAlta(
+        **base,
+        tutor=None if caso == "sin_tutor" else tutor,
+        riesgo=RiesgoCreate(esPEP=False),
+    )
     crear = MagicMock(return_value={"id_cliente": 44})
     vincular = MagicMock(return_value=6)
     auditoria = MagicMock()

@@ -70,9 +70,7 @@ class ProveedorSimulado:
 
 _PROVEEDORES: dict[str, ProveedorBuro] = {"simulado": ProveedorSimulado()}
 _DATOS_CLIENTE = """
-    SELECT TipoDocumento, Identificacion, ConsentimientoDatos,
-        CONVERT(datetime2, FechaConsentimiento AT TIME ZONE 'UTC'
-            AT TIME ZONE 'SA Pacific Standard Time') AS FechaConsentimiento
+    SELECT TipoDocumento, Identificacion, ConsentimientoDatos, FechaConsentimiento
     FROM Clientes.Cliente
 """
 _ALCANCE = """
