@@ -18,7 +18,7 @@ from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core import trazabilidad
-from app.core.config.logs import trace_id_actual
+from app.core.config.logs import enmascarar, trace_id_actual
 from app.core.config.settings import get_settings
 
 logger = logging.getLogger("app.peticiones")
@@ -30,8 +30,28 @@ _ID_VALIDO = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def obtener_trace_id(scope: Mapping[str, Any]) -> str:
-    """El traceId de la petición; sin middleware (algunas pruebas), el de trazabilidad."""
-    return scope.get("state", {}).get("trace_id") or trazabilidad.trace_id()
+    """Devuelve la traza vigente y deja cualquier valor de respaldo en el scope."""
+    estado = scope.get("state")
+    if isinstance(estado, dict) and estado.get("trace_id"):
+        return estado["trace_id"]
+    actual = trace_id_actual.get()
+    if actual and actual != trazabilidad.SIN_TRAZA:
+        return actual
+    nuevo = trazabilidad.nuevo_trace_id()
+    if isinstance(scope, dict):
+        scope.setdefault("state", {})["trace_id"] = nuevo
+    return nuevo
+
+
+def ruta_para_registro(scope: Scope) -> str:
+    """Registra el patron de la ruta sin valores enviados en segmentos dinamicos."""
+    # FastAPI conserva la ruta original y el contexto con los prefijos de include_router.
+    contexto = scope.get("fastapi", {}).get("effective_route_context")
+    return (
+        getattr(contexto, "path_format", None)
+        or getattr(scope.get("route"), "path", None)
+        or "<sin-ruta>"
+    )
 
 
 CABECERA_IP = b"x-cliente-ip"
@@ -118,7 +138,7 @@ def _id_de_la_peticion(scope: Scope) -> str:
     for nombre, valor in scope["headers"]:
         if nombre == b"x-request-id":
             texto = valor.decode("latin1")
-            if _ID_VALIDO.fullmatch(texto):
+            if _ID_VALIDO.fullmatch(texto) and enmascarar(texto) == texto:
                 return texto
             break
     return trazabilidad.nuevo_trace_id()
@@ -168,7 +188,7 @@ class TraceIdMiddleware:
             logger.info(
                 "%s %s status=%s ms=%d ip=%s usuario=%s agencia=%s roles=%s",
                 scope["method"],
-                scope["path"],
+                ruta_para_registro(scope),
                 status,
                 (time.perf_counter() - inicio) * 1000,
                 ip_cliente(scope),

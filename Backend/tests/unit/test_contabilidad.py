@@ -112,7 +112,8 @@ def test_con01_fecha_invalida_400(client, monkeypatch, fecha):
     r = client.get(f"/api/v1/contabilidad/fechas-contables/{fecha}")
 
     assert r.status_code == 400
-    assert r.json()["detail"]["code"] == "FECHA_INVALIDA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "FECHA_INVALIDA"
 
 
 def test_con01_fecha_no_cargada_404(client, monkeypatch):
@@ -121,7 +122,8 @@ def test_con01_fecha_no_cargada_404(client, monkeypatch):
     r = client.get("/api/v1/contabilidad/fechas-contables/2099-01-01")
 
     assert r.status_code == 404
-    assert r.json()["detail"]["code"] == "FECHA_NO_ENCONTRADA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "FECHA_NO_ENCONTRADA"
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +175,8 @@ def test_con02_calendario_sin_fechas_500(client, monkeypatch, caplog):
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
 
     assert r.status_code == 500
-    assert r.json()["detail"]["code"] == "CALENDARIO_SIN_FECHA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "CALENDARIO_SIN_FECHA"
     assert "ALERTA" in caplog.text
 
 
@@ -184,7 +187,8 @@ def test_con02_id_inexistente_500(client, monkeypatch):
     r = client.get("/api/v1/contabilidad/fechas-contables/actual")
 
     assert r.status_code == 500
-    assert r.json()["detail"]["code"] == "CALENDARIO_SIN_FECHA"
+    assert r.json()["traceId"] == r.headers["X-Request-Id"]
+    assert r.json()["code"] == "CALENDARIO_SIN_FECHA"
 
 
 # ---------------------------------------------------------------------------

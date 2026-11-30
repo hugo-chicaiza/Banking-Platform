@@ -417,6 +417,7 @@ def consultar_autorizadores_dotacion(
     dependencies=[Depends(require_roles("CAJERO"))],
 )
 def solicitar_dotacion(
+    request: Request,
     usuario: UsuarioActual,
     id_interno: IdInterno,
     id_jornada: IdJornada,
@@ -425,7 +426,13 @@ def solicitar_dotacion(
     clave: ClaveDotacion,
 ) -> SolicitudDotacion:
     return dotaciones.solicitar(
-        conn, usuario, exigir_id_interno(id_interno), id_jornada, datos, clave
+        conn,
+        usuario,
+        exigir_id_interno(id_interno),
+        id_jornada,
+        datos,
+        clave,
+        ip_cliente(request.scope),
     )
 
 
@@ -485,6 +492,7 @@ def confirmar_dotacion(
     dependencies=[Depends(require_roles("SUPERVISOR"))],
 )
 def rechazar_dotacion(
+    request: Request,
     usuario: UsuarioActual,
     id_interno: IdInterno,
     id_solicitud: IdSolicitudDotacion,
@@ -492,7 +500,12 @@ def rechazar_dotacion(
     conn: Conexion,
 ) -> SolicitudDotacion:
     return dotaciones.rechazar(
-        conn, usuario, exigir_id_interno(id_interno), id_solicitud, datos.motivo
+        conn,
+        usuario,
+        exigir_id_interno(id_interno),
+        id_solicitud,
+        datos.motivo,
+        ip_cliente(request.scope),
     )
 
 

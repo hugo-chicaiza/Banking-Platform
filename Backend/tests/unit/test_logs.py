@@ -62,7 +62,7 @@ def test_cada_peticion_deja_una_linea_sin_query_string(caplog):
     registros = [r for r in caplog.records if r.name == "app.peticiones"]
     assert len(registros) == 1
     mensaje = registros[0].getMessage()
-    assert mensaje.startswith("GET /ruta-que-no-existe status=404 ms=")
+    assert mensaje.startswith("GET <sin-ruta> status=404 ms=")
     assert "1712345678" not in mensaje
     assert respuesta.headers["X-Request-Id"] == "prueba-log-1"
 

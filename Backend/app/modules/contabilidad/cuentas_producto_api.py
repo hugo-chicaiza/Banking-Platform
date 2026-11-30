@@ -1,6 +1,5 @@
 """Endpoints E3-05: clases, asignaciones, resolución por subproducto y solicitud de cambios."""
 
-import logging
 from datetime import date
 from typing import Annotated, Literal
 
@@ -13,7 +12,6 @@ from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_permiso
 from app.core.security.operador import auditar
-from app.core.trazabilidad import log_evento
 from app.modules.aprobaciones import router as apr
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.motores import motor
@@ -29,7 +27,6 @@ Id = Annotated[int, Path(gt=0, le=2147483647)]
 Db = Annotated[Connection, Depends(cooperativa)]
 Lector = Annotated[Usuario, Depends(require_permiso("prd-consultar"))]
 
-logger = logging.getLogger(__name__)
 TABLA = "Contabilidad.CuentaProducto"
 # Consultar deja un evento informativo; solicitar cambios, uno sensible. Ambos llevan el
 # traceId de la petición (auditoría y log), el mismo que recibe el cliente.
@@ -40,7 +37,6 @@ EVENTO_SOLICITUD = "CON_MAPEO_SOLICITADO"
 def _consulta(
     usuario: Usuario, request: Request, detalle: str, id_registro: str | None
 ):
-    log_evento(logger, EVENTO_CONSULTA, usuario=usuario.id_usuario, detalle=detalle)
     return auditar(
         EVENTO_CONSULTA, TABLA, usuario, ip_cliente(request.scope), detalle, id_registro
     )
@@ -296,12 +292,4 @@ def solicitar(
             apr.contexto(request, usuario),
         )
         registro.detalle = f"solicitud={id_solicitud}"
-    log_evento(
-        logger,
-        EVENTO_SOLICITUD,
-        usuario=usuario.id_usuario,
-        tipo=id_tipo,
-        cambios=len(datos.cambios),
-        solicitud=id_solicitud,
-    )
     return SolicitudAceptada(id_solicitud=id_solicitud)
