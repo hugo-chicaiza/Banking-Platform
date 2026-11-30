@@ -1474,16 +1474,24 @@ def verificar_operable_en_ventanilla(
         raise problema(409, codigo, detalles[codigo])
 
 
-def _validar_limite_institucional_retiro(
+def _validar_limite_institucional(
     conn: Connection,
     datos: OperacionVentanilla,
     id_canal: int,
     tipo: TipoVentanilla,
     fecha: date,
     agencia: str,
+    roles: tuple[str, ...],
 ) -> None:
+    from app.modules.parametros.limites import grupos_autorizados
+
     limite = cuentas_repo.limite_institucional(
-        conn, id_canal, fecha, tipo=tipo, grupo=None, agencia=agencia.strip()
+        conn,
+        id_canal,
+        fecha,
+        tipo=tipo,
+        grupo=grupos_autorizados(roles) or None,
+        agencia=agencia.strip(),
     )
     if limite is None:
         return
@@ -1492,7 +1500,7 @@ def _validar_limite_institucional_retiro(
         raise problema(
             422,
             "LIMITE_INSTITUCIONAL_EXCEDIDO",
-            "El retiro supera el máximo institucional por operación.",
+            "La operación supera el máximo institucional por operación.",
         )
     por_dia = limite["MontoMaximoDiario"]
     if por_dia is not None:
@@ -1503,8 +1511,16 @@ def _validar_limite_institucional_retiro(
             raise problema(
                 422,
                 "LIMITE_INSTITUCIONAL_EXCEDIDO",
-                "El retiro supera el máximo diario institucional.",
+                "La operación supera el máximo diario institucional.",
             )
+
+    umbral = limite.get("MontoRequiereAprobacion")
+    if umbral is not None and datos.monto >= umbral:
+        raise problema(
+            409,
+            "SEGUNDA_APROBACION_REQUERIDA",
+            "La operación requiere una autorización de segunda persona.",
+        )
 
 
 def operacion_ventanilla(
@@ -1670,10 +1686,15 @@ def operacion_ventanilla(
                 raise problema(
                     422, "OPERACION_RECHAZADA", "La operación fue rechazada."
                 )
-            if not ingreso:
-                _validar_limite_institucional_retiro(
-                    conn, datos, id_canal, tipo, fecha_hora.date(), jornada["IdAgencia"]
-                )
+            _validar_limite_institucional(
+                conn,
+                datos,
+                id_canal,
+                tipo,
+                fecha_hora.date(),
+                jornada["IdAgencia"],
+                usuario.roles,
+            )
             comision = decimal(autorizacion["Comision"] or 0)
             descripcion = str(autorizacion["Mensaje"] or "Aprobada")
             if not ingreso and saldo_esperado(_totales(conn, id_jornada)) < datos.monto:

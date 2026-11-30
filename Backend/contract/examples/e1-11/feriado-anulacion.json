@@ -1,0 +1,11 @@
+{
+  "anulado": true,
+  "esExtraordinario": true,
+  "fechaDesde": "2027-02-16",
+  "fechaHasta": "2027-02-16",
+  "fechaOriginal": "2027-02-15",
+  "idCiudad": null,
+  "idFeriado": 1,
+  "motivoTraslado": "Ejemplo",
+  "nombre": "Ejemplo ficticio"
+}
