@@ -14,6 +14,7 @@ from app.modules.organizacion.router import router
 from tests.sesion import simular_sesion, usuario_con_roles
 
 RUTA = "/api/v1/agencias/001/estado"
+RESTAURACION = "/api/v1/organizacion/agencias/001/restauracion"
 
 
 @pytest.fixture
@@ -137,6 +138,11 @@ def test_sin_rol_administrativo_no_toca_bd(ctx, roles):
         {"estado": 1},
         {"estado": "I", "nombre": "otro"},
         {"estado": "A", "idAgencia": "002"},
+        {"estado": "E", "motivo": "Duplicada"},
+        {"estado": "E", "motivo": "Duplicada", "confirmacion": "eliminar"},
+        {"estado": "E", "motivo": "Duplicada", "confirmacion": "ELIMINAR "},
+        {"estado": "E", "motivo": " ", "confirmacion": "ELIMINAR"},
+        {"estado": "I", "confirmacion": "ELIMINAR"},
     ],
 )
 def test_body_solo_estado(ctx, payload):
@@ -156,6 +162,84 @@ def test_actualizacion_no_confirmada_no_informa_exito(ctx):
     r = cliente.patch(RUTA, json={"estado": "A"})
     assert r.status_code == 409
     auditoria.assert_not_called()
+
+
+def test_eliminacion_solicita_aprobacion_sin_cambiar_estado(ctx, monkeypatch):
+    _, cliente, _, leer, escribir, auditoria = ctx
+    cola = Mock()
+    cola.solicitar.return_value = 81
+    monkeypatch.setattr(aprobaciones, "actual", lambda _: Mock(global_admin=True))
+    monkeypatch.setattr(aprobaciones, "servicio", lambda: cola)
+    datos = {"estado": "E", "motivo": "Sucursal duplicada", "confirmacion": "ELIMINAR"}
+
+    respuesta = cliente.patch(RUTA, json=datos)
+
+    assert respuesta.status_code == 202
+    assert respuesta.json()["idSolicitud"] == 81
+    argumentos = cola.solicitar.call_args.args
+    assert argumentos[1] == "ORG-AGENCIA-EDITAR"
+    assert argumentos[2].id == "001"
+    assert argumentos[3] == datos
+    leer.assert_not_called()
+    escribir.assert_not_called()
+    auditoria.assert_not_called()
+
+
+@pytest.mark.parametrize("estado", ["A", "I", "C"])
+def test_eliminada_no_cambia_de_estado_por_la_ruta_operativa(ctx, estado):
+    _, cliente, _, leer, escribir, auditoria = ctx
+    leer.return_value["estado"] = "E"
+    respuesta = cliente.patch(RUTA, json={"estado": estado})
+    assert (respuesta.status_code, respuesta.json()["code"]) == (
+        409,
+        "AGENCIA_ELIMINADA",
+    )
+    escribir.assert_not_called()
+    auditoria.assert_not_called()
+
+
+def test_restauracion_deja_inactiva_y_registra_el_cambio(ctx, monkeypatch):
+    _, cliente, conn, leer, escribir, auditoria = ctx
+    leer.return_value["estado"] = "E"
+    monkeypatch.setattr(
+        aprobaciones, "actual", lambda _: Mock(global_admin=True, roles=("ADMIN",))
+    )
+
+    respuesta = cliente.post(RESTAURACION, json={"motivo": "Recuperar sucursal"})
+
+    assert respuesta.status_code == 200
+    assert respuesta.json() == {"idAgencia": "001", "estado": "I"}
+    escribir.assert_called_once_with(conn, "001", "E", "I")
+    cambios = auditoria.call_args.kwargs["cambios"]
+    assert cambios["antes"]["estado"] == "E"
+    assert cambios["despues"]["estado"] == "I"
+    assert cambios["motivo"] == "Recuperar sucursal"
+
+
+def test_restauracion_requiere_rol_administrativo_vigente(ctx, monkeypatch):
+    _, cliente, conn, _, escribir, _ = ctx
+    monkeypatch.setattr(aprobaciones, "actual", lambda _: Mock(roles=("SUPERVISOR",)))
+    assert cliente.post(RESTAURACION, json={"motivo": "QA"}).status_code == 403
+    conn.begin.assert_not_called()
+    escribir.assert_not_called()
+
+
+def test_auditor_no_puede_eliminar_ni_restaurar(ctx, monkeypatch):
+    app, cliente, conn, _, escribir, _ = ctx
+    identidad = Mock()
+    monkeypatch.setattr(aprobaciones, "actual", identidad)
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
+
+    assert (
+        cliente.patch(
+            RUTA, json={"estado": "E", "motivo": "QA", "confirmacion": "ELIMINAR"}
+        ).status_code
+        == 403
+    )
+    assert cliente.post(RESTAURACION, json={"motivo": "QA"}).status_code == 403
+    identidad.assert_not_called()
+    conn.begin.assert_not_called()
+    escribir.assert_not_called()
 
 
 @pytest.mark.parametrize("ruta", [RUTA, "/api/v1/organizacion/agencias/001/estado"])

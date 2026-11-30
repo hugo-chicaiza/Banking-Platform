@@ -799,9 +799,10 @@ def test_consulta_agencia_valida_id_como_patch(cliente, bd, id_agencia):
     assert cliente.get(f"{BASE}/{id_agencia}").status_code == 400
 
 
-def test_listado_ordinario_excluye_cerradas_y_directorio_las_conserva(
+def test_listado_ordinario_excluye_cerradas_y_eliminadas_que_conserva_directorio(
     cliente, bd, monkeypatch
 ):
+    bd.agencias["006"] = _fila("006", "SUC-ELIMINADA", Estado="E")
     monkeypatch.setattr(
         repo, "listar_agencias", lambda _conn, _estado: list(bd.agencias.values())
     )
@@ -811,7 +812,7 @@ def test_listado_ordinario_excluye_cerradas_y_directorio_las_conserva(
 
     assert ordinario.status_code == directorio.status_code == 200
     assert {item["estado"] for item in ordinario.json()} == {"A", "I"}
-    assert {item["estado"] for item in directorio.json()} == {"A", "I", "C"}
+    assert {item["estado"] for item in directorio.json()} == {"A", "I", "C", "E"}
 
 
 @pytest.mark.parametrize("telefono", ["------", "123+4567", "+1234567890123456"])

@@ -114,6 +114,22 @@ def lab() -> Iterator[tuple[Engine, Engine]]:
                 )
                 for ruta in sorted((MIGRACIONES / tipo).glob("2026111808*.up.sql")):
                     _ejecutar_migracion(conn, f"{tipo}/{ruta.name}")
+                if tipo == "seguridad":
+                    conn.exec_driver_sql(
+                        "CREATE TABLE Seguridad.LogTransacciones (Id int PRIMARY KEY); "
+                        "ALTER TABLE Sistema.Tarea ADD VentanaEsperadaMin int NULL;"
+                    )
+                    for archivo in (
+                        "202611191000_auditoria_formato.up.sql",
+                        "202611271100_auditoria_integridad.up.sql",
+                    ):
+                        ddl = (MIGRACIONES / tipo / archivo).read_text(encoding="utf8")
+                        conn.exec_driver_sql(
+                            ddl.replace(
+                                "IF DB_NAME()<>N'SeguridadDB'",
+                                f"IF DB_NAME()<>N'{nombre}'",
+                            )
+                        )
         coop, seg = creadas.values()
         yield coop, seg
     finally:
@@ -167,6 +183,7 @@ def cola(lab):
         for nombre in (
             "202611181010_agencias_secuencia",
             "202611181011_agencias_version",
+            "202611301700_agencias_eliminacion_recuperable",
         ):
             _ejecutar_migracion(conn, f"cooperativa/{nombre}.up.sql")
     return Servicio(seg, coop, registro_inicial(), lambda sujeto, org: MAKER)
@@ -318,6 +335,105 @@ def test_revalida_operaciones_creadas_despues_de_solicitar(cola, dependencia):
     assert _error(bloqueada)["code"] == "AGENCIA_CON_OPERACION"
     assert _error(bloqueada)["bloqueos"]
     assert _estado(cola, agencia) == "A"
+
+
+def test_eliminacion_y_restauracion_conservan_la_agencia_y_su_historial(cola):
+    agencia = _alta(cola, activar=False)
+    objetivo = Objetivo("Agencia", agencia, agencia)
+    contenido = {
+        "estado": "E",
+        "motivo": "Eliminar duplicada",
+        "confirmacion": "ELIMINAR",
+    }
+    solicitud = cola.solicitar(MAKER, CODIGO_BAJA, objetivo, contenido, HOY, CONTEXTO)
+    assert _estado(cola, agencia) == "I"
+    with pytest.raises(HTTPException) as propia:
+        cola.aprobar(MAKER, solicitud, None, CONTEXTO)
+    assert _error(propia)["code"] == "APROBADOR_ES_SOLICITANTE"
+
+    checker = replace(CHECKER, agencias=(agencia,))
+    assert cola.aprobar(checker, solicitud, None, CONTEXTO)["estado"] == "Ejecutada"
+    assert _estado(cola, agencia) == "E"
+    with cola.cooperativa.connect() as conn:
+        assert all(a["id_agencia"] != agencia for a in catalogos.listar_agencias(conn))
+        eliminada = service.obtener_agencia(conn, agencia)
+    assert eliminada.estado == "E"
+
+    with pytest.raises(DBAPIError, match="57351"), cola.cooperativa.begin() as conn:
+        conn.exec_driver_sql(
+            "DECLARE @base sysname = DB_NAME(); "
+            "EXEC sys.sp_set_session_context N'migration_database', @base;"
+        )
+        _ejecutar_migracion(
+            conn,
+            "cooperativa/202611301700_agencias_eliminacion_recuperable.down.sql",
+        )
+    assert _estado(cola, agencia) == "E"
+
+    with cola.cooperativa.connect() as conn:
+        restaurada = service.restaurar_agencia(
+            conn,
+            agencia,
+            "Restauración",
+            MAKER.id_interno,
+            USUARIO,
+            "127.0.0.1",
+            "e010-restauracion",
+        )
+        assert restaurada.estado == "I"
+        restaurada_completa = service.obtener_agencia(conn, agencia)
+        assert restaurada_completa == eliminada.model_copy(update={"estado": "I"})
+        filas = conn.execute(
+            text("""SELECT Contenido FROM Auditoria.EventoPendiente
+                WHERE CodigoEvento='ORG_AGENCIA_ESTADO'
+                AND JSON_VALUE(Contenido,'$.idObjetivo')=:agencia"""),
+            {"agencia": agencia},
+        ).scalars()
+        cambios = [json.loads(fila)["cambios"] for fila in filas]
+    assert {
+        (cambio["antes"]["estado"], cambio["despues"]["estado"], cambio["motivo"])
+        for cambio in cambios
+    } == {("I", "E", "Eliminar duplicada"), ("E", "I", "Restauración")}
+    assert entregar(cola.cooperativa, cola.seguridad) > 0
+    assert entregar(cola.cooperativa, cola.seguridad) == 0
+
+
+def test_migracion_eliminacion_admite_subida_y_reversion_repetidas(cola):
+    nombre = "cooperativa/202611301700_agencias_eliminacion_recuperable"
+    with cola.cooperativa.begin() as conn:
+        conn.exec_driver_sql(
+            "DECLARE @base sysname = DB_NAME(); "
+            "EXEC sys.sp_set_session_context N'migration_database', @base;"
+        )
+        for direccion in ("down", "down", "up", "up"):
+            _ejecutar_migracion(conn, f"{nombre}.{direccion}.sql")
+            definicion = conn.scalar(
+                text("""
+                SELECT definition FROM sys.check_constraints
+                WHERE parent_object_id = OBJECT_ID('Organizacion.Agencia')
+                AND name = 'CK_Agencia_Estado'
+            """)
+            )
+            assert ("'E'" in definicion) == (direccion == "up")
+
+
+def test_eliminacion_revalida_operacion_antes_de_aprobar(cola):
+    agencia = _alta(cola, activar=False)
+    solicitud = cola.solicitar(
+        MAKER,
+        CODIGO_BAJA,
+        Objetivo("Agencia", agencia, agencia),
+        {"estado": "E", "motivo": "Eliminar duplicada", "confirmacion": "ELIMINAR"},
+        HOY,
+        CONTEXTO,
+    )
+    with cola.cooperativa.begin() as conn:
+        conn.execute(text("INSERT Boveda.Boveda VALUES (:id, 'A')"), {"id": agencia})
+
+    with pytest.raises(HTTPException) as bloqueada:
+        cola.aprobar(replace(CHECKER, agencias=(agencia,)), solicitud, None, CONTEXTO)
+    assert _error(bloqueada)["code"] == "AGENCIA_CON_OPERACION"
+    assert _estado(cola, agencia) == "I"
 
 
 def test_concurrencia_reintento_y_relevo_idempotente(cola):
