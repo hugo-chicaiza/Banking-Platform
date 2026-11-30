@@ -8,6 +8,7 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_para
 from app.core.database.db import cooperativa
 from app.core.security.auth import require_auth, require_roles
 from app.modules.creditos import service, situacion
+from app.modules.creditos.configuracion_api import router as configuracion_router
 from app.modules.creditos.schemas import (
     CondicionesCredito,
     Simulacion,
@@ -79,5 +80,5 @@ def simular(payload: SimulacionRequest, conn: Db) -> Simulacion:
 
 
 router.include_router(_simulacion_router, prefix="/creditos")
-
+router.include_router(configuracion_router)
 router.include_router(situacion.router)

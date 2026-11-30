@@ -355,6 +355,14 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/creditos/simulaciones"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/configuracion/{clase}"): PERMISOS["prd-consultar"],
+    ("PUT", "/api/v1/creditos/configuracion/{clase}"): ("ADMIN",),
+    ("GET", "/api/v1/creditos/parametros-politica"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "APROBADOR_CREDITO",
+    ),
+    ("PUT", "/api/v1/creditos/parametros-politica/{clave}"): ("ADMIN",),
     ("POST", "/api/v1/cuentas"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/cuentas/{idCuenta}/cierre"): (
         "ASESOR",
@@ -954,6 +962,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre")
         or ruta == ("POST", "/api/v1/tarjetas")
+        or (ruta[0] == "PUT" and ruta[1].startswith("/api/v1/creditos/"))
     ):
         from app.modules.aprobaciones import identidad
 

@@ -16,6 +16,7 @@ from app.core.api.errors import (
     solo_parametros,
 )
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import seguridad
 from app.core.security.auth import (
     Rol,
@@ -48,7 +49,12 @@ router = APIRouter(
     tags=["seguridad"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_auth), Depends(solo_parametros())],
+    dependencies=[
+        Depends(require_auth),
+        Depends(solo_parametros()),
+        # Accesos por función, roles, permisos y pestañas
+        trazar("SEG", "Seguridad.Acceso", auditar=True),
+    ],
 )
 Admin = Annotated[Usuario, Depends(require_roles("ADMIN"))]
 Db = Annotated[Connection, Depends(seguridad)]

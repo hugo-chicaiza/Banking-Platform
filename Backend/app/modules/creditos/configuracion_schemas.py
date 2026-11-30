@@ -1,0 +1,148 @@
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Literal
+
+from pydantic import ConfigDict, Field, model_validator
+
+from app.core.api.schemas import CamelModel
+from app.modules.creditos.schemas import SistemaAmortizacion
+
+Clase = Literal[
+    "tasas",
+    "seguros",
+    "impuestos",
+    "condiciones",
+    "niveles",
+    "categorias",
+    "recargos",
+    "bandas",
+]
+POR_SUBPRODUCTO = frozenset({"tasas", "seguros", "impuestos", "condiciones"})
+POR_OPCION_TIPO = frozenset({"niveles", "categorias", "recargos", "bandas"})
+Monto = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2)]
+Porcentaje = Annotated[Decimal, Field(ge=0, le=100, decimal_places=4)]
+TasaNominal = Annotated[Decimal, Field(ge=0, le=1, decimal_places=4)]
+Plazo = Annotated[int, Field(ge=1, le=600)]
+Dias = Annotated[int, Field(ge=0, le=32767)]
+Id = Annotated[int, Field(gt=0, le=2147483647)]
+
+
+class Fila(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Tasa(Fila):
+    monto_minimo: Monto = Decimal(0)
+    monto_maximo: Monto | None = None
+    plazo_minimo_meses: Plazo = 1
+    plazo_maximo_meses: Plazo
+    tasa_nominal_anual: TasaNominal
+
+
+class Rubro(Fila):
+    codigo: str = Field(pattern=r"^[A-Z0-9_-]{1,15}$")
+    nombre: str = Field(min_length=1, max_length=80)
+    tipo_calculo: Literal["Porcentaje", "ValorFijo", "Fijo"]
+    valor: Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+    id_cuenta_contable: Id
+    obligatorio: bool = True
+
+    @model_validator(mode="after")
+    def rango_porcentual(self):
+        if self.tipo_calculo == "Porcentaje" and self.valor > 100:
+            raise ValueError("El porcentaje no puede exceder 100.")
+        return self
+
+
+class Condiciones(Fila):
+    plazo_minimo_meses: Plazo
+    plazo_maximo_meses: Plazo
+    sistemas_amortizacion: list[SistemaAmortizacion] = Field(min_length=1, max_length=2)
+    frecuencia: Literal["Mensual"] = "Mensual"
+    dias_gracia_mora: Dias
+
+
+class Nivel(Fila):
+    monto_desde: Monto
+    monto_hasta: Monto | None = None
+    nivel_jerarquia_minimo: Annotated[int, Field(ge=1, le=32767)]
+    aprobaciones_requeridas: Annotated[int, Field(ge=1, le=255)] = 1
+
+
+class Categoria(Fila):
+    dias_desde: Dias
+    dias_hasta: Dias | None = None
+    categoria: str = Field(pattern=r"^[A-Z][A-Z0-9]{0,2}$")
+    porcentaje_provision: Porcentaje
+
+
+class Recargo(Fila):
+    dias_desde: Dias
+    dias_hasta: Dias | None = None
+    recargo_sobre_tasa: Porcentaje
+
+
+class Banda(Fila):
+    estado_cartera: Literal["PorVencer", "NoDevenga", "Vencida"]
+    dias_desde: Dias
+    dias_hasta: Dias | None = None
+    nombre: str = Field(min_length=1, max_length=40)
+
+
+MODELOS: dict[Clase, type[Fila]] = {
+    "tasas": Tasa,
+    "seguros": Rubro,
+    "impuestos": Rubro,
+    "condiciones": Condiciones,
+    "niveles": Nivel,
+    "categorias": Categoria,
+    "recargos": Recargo,
+    "bandas": Banda,
+}
+
+
+class CambioConfiguracion(Fila):
+    vigencia_desde: date
+    filas: list[dict[str, object]] = Field(max_length=100)
+    motivo: str = Field(min_length=3, max_length=250)
+
+
+class CambioPolitica(Fila):
+    valor: str = Field(strict=True, max_length=500)
+    vigencia_desde: date
+
+
+class VersionConfiguracion(CamelModel):
+    id_configuracion: int
+    vigencia_desde: date
+    vigencia_hasta: date | None
+    por_confirmar: bool
+    creado_por: str | None
+    id_solicitud: int | None
+    filas: list[dict[str, object]]
+
+
+class Configuracion(CamelModel):
+    fecha_consulta: date
+    versiones: list[VersionConfiguracion]
+    base_heredada: list[dict[str, object]] | None
+    base_por_confirmar: bool = False
+
+
+class ParametroPolitica(CamelModel):
+    clave: str
+    descripcion: str
+    tipo_dato: str
+    unidad: str | None
+    id_parametro: int | None
+    vigencia_desde: date | None
+    vigencia_hasta: date | None
+    valor: str | None
+    id_solicitud: int | None
+    por_confirmar: bool
+
+
+class Politica(CamelModel):
+    fecha_consulta: date
+    fecha_contable: date
+    parametros: list[ParametroPolitica]

@@ -350,11 +350,13 @@ def _vigentes(conn: Connection, cambio: Cambio) -> list[dict[str, Any]]:
         dict(f)
         for f in conn.execute(
             text("""
-            SELECT IdCuentaProducto, VigenciaDesde, VigenciaHasta, IdCuentaContable
-            FROM Contabilidad.CuentaProducto WITH (UPDLOCK, HOLDLOCK)
-            WHERE IdClase = :clase AND Estado = 'A'
-              AND ISNULL(IdProducto, 0) = ISNULL(:prod, 0)
-              AND ISNULL(IdSubProducto, 0) = ISNULL(:sub, 0)
+            SELECT v.IdCuentaProducto, v.VigenciaDesde, v.VigenciaHasta,
+                   v.IdCuentaContable, v.IdSolicitud, c.CodigoCuenta
+            FROM Contabilidad.CuentaProducto v WITH (UPDLOCK, HOLDLOCK)
+            LEFT JOIN Contabilidad.CuentasContables c ON c.IdCuentaContable = v.IdCuentaContable
+            WHERE v.IdClase = :clase AND v.Estado = 'A'
+              AND ISNULL(v.IdProducto, 0) = ISNULL(:prod, 0)
+              AND ISNULL(v.IdSubProducto, 0) = ISNULL(:sub, 0)
         """),
             {
                 "clase": cambio.id_clase,
@@ -363,6 +365,21 @@ def _vigentes(conn: Connection, cambio: Cambio) -> list[dict[str, Any]]:
             },
         ).mappings()
     ]
+
+
+def _solapada(v: dict[str, Any]) -> str:
+    """Dice cuál asignación ya existe: el cambio no se envía, así que no hay solicitud."""
+    cuenta = f" con la cuenta {v['CodigoCuenta']}" if v.get("CodigoCuenta") else ""
+    origen = (
+        f", aprobada en la solicitud #{v['IdSolicitud']}"
+        if v.get("IdSolicitud")
+        else ""
+    )
+    return (
+        f"Ya hay una asignación que inicia el {v['VigenciaDesde'].isoformat()}{cuenta}"
+        f"{origen}. No se envió ninguna solicitud: si es la misma cuenta no hace falta "
+        "cambiarla; si es otra, usa una fecha posterior."
+    )
 
 
 def validar(conn: Connection, id_tipo: int, cambio: Cambio, hoy: date) -> None:
@@ -408,11 +425,7 @@ def validar(conn: Connection, id_tipo: int, cambio: Cambio, hoy: date) -> None:
         )
     for v in _vigentes(conn, cambio):
         if v["VigenciaDesde"] >= cambio.vigencia_desde:
-            raise problema(
-                422,
-                "VIGENCIA_SOLAPADA",
-                "Ya hay una asignación que inicia en esa fecha o después.",
-            )
+            raise problema(422, "VIGENCIA_SOLAPADA", _solapada(v))
     if cambio.id_cuenta_contable is None:
         if producto is None:
             raise problema(

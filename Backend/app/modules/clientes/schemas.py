@@ -540,6 +540,26 @@ class RiesgoRegistrado(Riesgo):
     estado_cliente: EstadoCliente
 
 
+class EvaluacionAlta(CamelModel):
+    """Resultado de la verificación de antecedentes enviada con el alta (E5-06).
+
+    `REGISTRADA`: el backend calculó y guardó la evaluación (`resultado`). `EN_REVISION`:
+    PEP o delito Alto, espera la aprobación de otra persona (`idSolicitud`).
+    `NO_REGISTRADA`: el cliente quedó creado pero la evaluación falló (`codigo`); el turno
+    no se consumió y se completa desde la ficha."""
+
+    estado: Literal["REGISTRADA", "EN_REVISION", "NO_REGISTRADA"]
+    resultado: str | None = None
+    id_solicitud: int | None = None
+    codigo: str | None = None
+
+
+class ClienteRegistrado(Cliente):
+    """Alta (CLI-02) con el resultado de la verificación de antecedentes."""
+
+    evaluacion_riesgo: EvaluacionAlta
+
+
 class EstadoEvaluacionRiesgo(CamelModel):
     """E5-06 · Si el personal puede enviar una evaluación ahora.
 
