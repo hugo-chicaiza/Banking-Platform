@@ -30,6 +30,11 @@ def test_con_todas_las_plantillas_vigentes_el_punto_se_cumple(monkeypatch, tipo)
     assert [c.args[1] for c in buscar.call_args_list] == list(PLANTILLAS_POR_TIPO[tipo])
 
 
+@pytest.fixture(autouse=True)
+def _sin_versiones_futuras(monkeypatch):
+    monkeypatch.setattr(repository, "proxima_vigencia_plantilla", lambda *_: None)
+
+
 def test_ahorro_informa_cada_plantilla_faltante(monkeypatch):
     monkeypatch.setattr(
         repository,
@@ -60,6 +65,28 @@ def test_credito_exige_desembolso_pago_interes_y_seguro(monkeypatch):
         "CREDITO_INTERES_DEVENGO",
         "CREDITO_SEGURO_COBRO_CUENTA",
     }
+
+
+def test_plantilla_aprobada_a_futuro_dice_desde_cuando(monkeypatch):
+    monkeypatch.setattr(
+        repository, "obtener_plantilla", _vigentes("CREDITO_DESEMBOLSO_CUENTA")
+    )
+    monkeypatch.setattr(
+        repository,
+        "proxima_vigencia_plantilla",
+        lambda _c, codigo, _f: (
+            date(2026, 12, 1) if codigo == "CREDITO_DESEMBOLSO_CUENTA" else None
+        ),
+    )
+
+    assert _plantillas(Mock(spec=Connection), "CREDITO", FECHA) == (
+        "PLANTILLAS",
+        False,
+        (
+            "Sin vigencia: CREDITO_DESEMBOLSO_CUENTA (aprobada, vigente desde el "
+            "2026-12-01; se podrá activar ese día)."
+        ),
+    )
 
 
 def test_deposito_a_plazo_no_se_activa_sin_sus_operaciones(monkeypatch):

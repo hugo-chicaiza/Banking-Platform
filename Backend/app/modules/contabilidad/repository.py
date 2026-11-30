@@ -481,6 +481,24 @@ def obtener_plantilla(
     )
 
 
+def proxima_vigencia_plantilla(
+    conn: Connection, codigo: str, fecha: date
+) -> date | None:
+    """Inicio de la próxima versión aprobada de la plantilla después de `fecha`."""
+    fila = _one(
+        conn,
+        """
+        SELECT MIN(p.VigenciaDesde) AS desde
+        FROM Contabilidad.PlantillaAsiento p
+        JOIN Contabilidad.TiposAsiento t ON t.IdTipoAsiento = p.IdTipoAsiento
+        WHERE p.CodigoPlantilla = :codigo AND p.Estado = 1 AND t.Estado = 'A'
+          AND t.EsManual = 0 AND p.VigenciaDesde > :fecha
+        """,
+        {"codigo": codigo, "fecha": fecha},
+    )
+    return fila["desde"] if fila else None
+
+
 def obtener_lineas_plantilla(
     conn: Connection, id_plantilla: int, *, para_detalle: bool = False
 ) -> list[dict[str, Any]]:
