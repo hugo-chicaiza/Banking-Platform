@@ -27,6 +27,14 @@ def dia_ecuador(momento: datetime) -> date:
     return momento.astimezone(ZONA_ECUADOR).date()
 
 
+def consentimiento_registrado(
+    aceptado: bool, registrado: datetime | None, fecha: date
+) -> bool:
+    return (
+        bool(aceptado) and registrado is not None and dia_ecuador(registrado) <= fecha
+    )
+
+
 def requisitos_cliente(
     conn: Connection,
     id_cliente: int,
@@ -70,11 +78,8 @@ def requisitos_cliente(
     motivos: list[str] = []
     if fila["Estado"] != "Activo":
         motivos.append("CLIENTE_NO_ACTIVO")
-    consentimiento = fila["FechaConsentimiento"]
-    if (
-        not fila["ConsentimientoDatos"]
-        or consentimiento is None
-        or dia_ecuador(consentimiento) > fecha
+    if not consentimiento_registrado(
+        fila["ConsentimientoDatos"], fila["FechaConsentimiento"], fecha
     ):
         motivos.append("CONSENTIMIENTO_NO_VIGENTE")
     aprobada = fila["ResultadoEvaluacion"] == "Aprobado"
