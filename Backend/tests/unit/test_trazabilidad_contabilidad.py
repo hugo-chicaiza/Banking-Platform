@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.api.errors import problema
 from app.core.config.logs import trace_id_actual
 from app.core.database.db import cooperativa
 from app.core.security import audit
@@ -122,7 +123,13 @@ def test_corte_audita_id_sin_comentario_ni_hash(cliente, monkeypatch, caplog):
     http, _ = cliente
     id_plan = "e92154e2-cd62-49a6-8fbd-c707dd06386b"
     hash_plan = "a" * 64
-    monkeypatch.setattr(corte_workos, "operar", lambda *_args, **_kwargs: {"ok": True})
+
+    def fallar(*_args, **kwargs):
+        assert kwargs["correlacion"] == TRACE
+        raise problema(409, "PLAN_NO_APROBABLE", "El plan ya fue aprobado.")
+
+    operar = MagicMock(side_effect=[{"ok": True}])
+    monkeypatch.setattr(corte_workos, "operar", operar)
     almacen = MagicMock()
     monkeypatch.setattr(
         audit, "_persistir", lambda evento: audit._insertar(almacen, evento)
@@ -137,9 +144,21 @@ def test_corte_audita_id_sin_comentario_ni_hash(cliente, monkeypatch, caplog):
 
     assert respuesta.status_code == 200
     assert respuesta.headers["X-Request-Id"] == TRACE
+    assert operar.call_args.kwargs["correlacion"] == TRACE
+    almacen.execute.assert_not_called()
+
+    monkeypatch.setattr(corte_workos, "operar", fallar)
+    respuesta = http.post(
+        f"{BASE}/cortes-e201/{id_plan}/aprobaciones",
+        json={"hashPlan": hash_plan, "comentario": MARCADOR},
+        headers={"X-Request-Id": TRACE},
+    )
+    assert respuesta.status_code == 409
+    assert respuesta.json()["traceId"] == TRACE
     almacen.execute.assert_called_once()
     registro = almacen.execute.call_args.args[1]
     assert registro["accion"] == "CON_CORTE_APROBADO"
+    assert registro["resultado"] == "Fallido"
     assert registro["id_registro"] == id_plan
     assert registro["correlacion"] == TRACE
     assert all(
