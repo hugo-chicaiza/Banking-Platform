@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   concurrencia:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     services:
       sql:
@@ -34,6 +34,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
         with:
           python-version: "3.14"
+      - name: Instalar el controlador ODBC de SQL Server
+        run: |
+          curl -fsSLo /tmp/microsoft-prod.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
+          sudo dpkg -i /tmp/microsoft-prod.deb
+          sudo apt-get update -q
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
       - run: |
           pip install --require-hashes --only-binary :all: -r Backend/requirements-dev.txt
       - run: python -m pytest -q Backend/tests/integration/test_e906_concurrencia_sql.py
