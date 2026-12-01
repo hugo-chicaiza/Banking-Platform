@@ -554,6 +554,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     # TRX - 02
+    ("GET", "/api/v1/transacciones/{idTransaccion}/comprobante"): PERMISOS[
+        "trx-comprobante"
+    ],
     ("GET", "/api/v1/transacciones/{idTransaccion}"): (
         "SUPERVISOR",
         "AUDITOR",

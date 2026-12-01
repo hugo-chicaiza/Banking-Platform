@@ -410,7 +410,7 @@ def test_trx03_validacion_400(
     assert respuesta.status_code == 400
 
 
-def test_main_tiene_las_3_operaciones_de_transacciones() -> None:
+def test_main_tiene_las_operaciones_de_transacciones() -> None:
     """Comprueba que las operaciones TRX estén registradas."""
     from app.main import app
 
@@ -425,6 +425,7 @@ def test_main_tiene_las_3_operaciones_de_transacciones() -> None:
         "TRX01",
         "TRX02",
         "TRX03",
+        "TRXCOMPROBANTE",
     }
 
 

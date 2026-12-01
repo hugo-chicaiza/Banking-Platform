@@ -213,6 +213,7 @@
                 "type": "null"
               }
             ],
+            "description": "Saldo omitido en comprobantes de depósito.",
             "title": "Saldodisponible"
           },
           "tipoTransaccion": {
