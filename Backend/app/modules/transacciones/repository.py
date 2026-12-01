@@ -118,13 +118,21 @@ def obtener_transaccion(
 def buscar_por_registro_unico(
     conn: Connection,
     registro_unico: str,
+    *,
+    clave_ventanilla: bool = False,
 ) -> Fila | None:
     """Busca una transacción previa y bloquea el registro."""
 
+    criterio = (
+        "(t.ClaveIdempotenciaVentanilla = :registro_unico OR "
+        "(t.ClaveIdempotenciaVentanilla IS NULL AND t.RegistroUnico = :registro_unico))"
+        if clave_ventanilla
+        else "t.RegistroUnico = :registro_unico"
+    )
     fila = (
         conn.execute(
             text(
-                """
+                f"""
                 SELECT
                     t.IdTransaccion,
                     t.NumeroComprobante,
@@ -140,7 +148,7 @@ def buscar_por_registro_unico(
                     t.NumeroAutorizacion
                 FROM Transacciones.Transaccion AS t
                     WITH (UPDLOCK, HOLDLOCK)
-                WHERE t.RegistroUnico = :registro_unico
+                WHERE {criterio}
                 """
             ),
             {"registro_unico": registro_unico},
@@ -150,6 +158,19 @@ def buscar_por_registro_unico(
     )
 
     return dict(fila) if fila is not None else None
+
+
+def vincular_clave_ventanilla(
+    conn: Connection, id_transaccion: int, clave: str
+) -> None:
+    conn.execute(
+        text("""
+            UPDATE Transacciones.Transaccion
+            SET ClaveIdempotenciaVentanilla = :clave
+            WHERE IdTransaccion = :id
+        """),
+        {"id": id_transaccion, "clave": clave},
+    )
 
 
 def obtener_cuenta(
@@ -255,6 +276,46 @@ def monto_diario_operaciones(
             "hasta": fecha + timedelta(days=1),
         },
     ).scalar_one()
+
+
+def cliente_puede_retirar(
+    conn: Connection, id_cuenta: int, id_presentante: int, fecha: date
+) -> bool:
+    return (
+        conn.execute(
+            text("""
+            SELECT 1
+            FROM Cuentas.Cuenta c
+            JOIN Clientes.Cliente cli WITH (HOLDLOCK)
+              ON cli.IdCliente=:presentante AND cli.Estado='Activo'
+            WHERE c.IdCuenta=:cuenta AND (
+                c.IdCliente=:presentante OR EXISTS (
+                    SELECT 1 FROM Cuentas.CuentaAutorizado a WITH (HOLDLOCK)
+                    WHERE a.IdCuenta=c.IdCuenta AND a.IdClienteAutorizado=:presentante
+                      AND a.RevocadoEn IS NULL AND a.FechaInicio<=:fecha
+                      AND (a.FechaFin IS NULL OR a.FechaFin>=:fecha)
+                )
+            )
+        """),
+            {"cuenta": id_cuenta, "presentante": id_presentante, "fecha": fecha},
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
+def operacion_permitida_en_canal(conn: Connection, tipo: str, id_canal: int) -> bool:
+    return (
+        conn.execute(
+            text("""
+            SELECT 1 FROM Transacciones.TipoTransaccionCanal c WITH (HOLDLOCK)
+            JOIN Canal.Canal canal WITH (HOLDLOCK) ON canal.IdCanal=c.IdCanal
+            WHERE c.CodigoTipo=:tipo AND c.IdCanal=:canal
+              AND c.Permitido=1 AND canal.Estado='A' AND canal.CodigoCanal='VENT'
+        """),
+            {"tipo": tipo, "canal": id_canal},
+        ).scalar_one_or_none()
+        is not None
+    )
 
 
 def autorizar_operacion(

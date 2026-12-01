@@ -41,6 +41,10 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
                     / "migrations/cooperativa/202612011000_e7401_secuencia_comprobante.up.sql"
                 )
                 conn.exec_driver_sql(migracion.read_text(encoding="utf-8"))
+                diaria = migracion.with_name("202612011200_e7401_secuencia_diaria.up.sql")
+                down = diaria.with_name("202612011200_e7401_secuencia_diaria.down.sql")
+                for ruta in (diaria, diaria, down, diaria):
+                    conn.exec_driver_sql(ruta.read_text(encoding="utf-8"))
                 conn.exec_driver_sql("""
                     INSERT Transacciones.Transaccion
                     VALUES ('2026-11-29','000125','VEN-001-0000125','261129000125','000125'),
@@ -85,6 +89,10 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
                     trx.rollback()
                 with conn.begin():
                     posterior = adaptador.numerar_deposito(conn, ahora, "001")
+            with engine.connect() as conn:
+                assert conn.scalar(
+                    text("SELECT UltimoNumero FROM Transacciones.SecuenciaDiaria")
+                ) == 3
             assert anterior == posterior
             assert posterior.secuencial == "000003"
             assert posterior.numero_comprobante == "VEN-001-0000128"

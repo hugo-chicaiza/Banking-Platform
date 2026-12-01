@@ -42,17 +42,20 @@ from app.modules.caja.schemas import (
     PageJornada,
     PageMovimientoCaja,
     RechazarDotacion,
+    RetiroVentanilla,
     ReversoRequest,
     SeriesBilletesRequest,
     SolicitarDotacion,
     SolicitudDotacion,
 )
 from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones.contabilidad_ventanilla import dependencias_deposito
-from app.modules.transacciones.dependencias import (
-    DependenciasOperacion,
-    dependencias_operacion,
+from app.modules.parametros.general import verificar_funcion
+from app.modules.transacciones.contabilidad_ventanilla import (
+    DependenciasRetiro,
+    dependencias_deposito,
+    dependencias_retiro,
 )
+from app.modules.transacciones.dependencias import DependenciasOperacion
 
 
 def _sin_cache(response: Response) -> None:
@@ -772,17 +775,25 @@ def registrar_retiro(
     usuario: UsuarioActual,
     id_interno: IdInterno,
     id_jornada: IdJornada,
-    datos: OperacionVentanilla,
+    datos: RetiroVentanilla,
     conn: Conexion,
     deps: Annotated[
         DependenciasOperacion,
-        Depends(dependencias_operacion),
+        Depends(dependencias_retiro),
     ],
 ) -> Comprobante:
     """Autoriza el retiro y valida el efectivo de la caja.
 
     La operación es idempotente por registroUnico.
     """
+    if isinstance(deps, DependenciasRetiro):
+        with conn.begin():
+            verificar_funcion(
+                conn,
+                "FUNCION_CAJA_RETIRO",
+                service.ahora_ecuador().date(),
+                usuario.agencia(),
+            )
     with funcion_pendiente("FUNCION_CAJA_RETIRO", conn, usuario):
         comprobante, repeticion = service.operacion_ventanilla(
             conn,

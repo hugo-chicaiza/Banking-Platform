@@ -47,6 +47,37 @@ def siguiente_secuencial(conn: Connection, fecha: date) -> int | None:
     return None if fila["Invalidos"] else int(fila["Maximo"]) + 1
 
 
+def reservar_secuencial_diario(conn: Connection, fecha: date, siguiente: int) -> int:
+    """Reserva el mayor siguiente sin perder registros de otros productores."""
+    reservado = conn.execute(
+        text("""
+            SET NOCOUNT ON;
+            DECLARE @fecha date = :fecha, @siguiente int = :siguiente;
+            DECLARE @ultimo int = (
+                SELECT UltimoNumero
+                FROM Transacciones.SecuenciaDiaria WITH (UPDLOCK, HOLDLOCK)
+                WHERE FechaSistema = @fecha
+            );
+            IF @ultimo IS NULL
+                INSERT Transacciones.SecuenciaDiaria (FechaSistema, UltimoNumero)
+                OUTPUT inserted.UltimoNumero
+                VALUES (@fecha, @siguiente);
+            ELSE IF @ultimo < 999999
+                UPDATE Transacciones.SecuenciaDiaria
+                SET UltimoNumero = CASE WHEN UltimoNumero >= @siguiente
+                                        THEN UltimoNumero + 1 ELSE @siguiente END
+                OUTPUT inserted.UltimoNumero
+                WHERE FechaSistema = @fecha;
+            ELSE
+                SELECT CAST(NULL AS int) WHERE 1 = 0;
+        """),
+        {"fecha": fecha, "siguiente": siguiente},
+    ).scalar_one_or_none()
+    if reservado is None:
+        raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
+    return int(reservado)
+
+
 def identificadores_ocupados(conn: Connection, datos: dict[str, Any]) -> bool:
     return (
         conn.execute(
@@ -90,6 +121,8 @@ def numerar_transaccion(
         )
     if not 1 <= siguiente <= 999999:
         raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
+    if comprobante_reservado is not None:
+        siguiente = reservar_secuencial_diario(conn, ahora.date(), siguiente)
     secuencial = f"{siguiente:06d}"
     rrn = ahora.strftime("%y%m%d") + secuencial
     comprobante = comprobante_reservado or (

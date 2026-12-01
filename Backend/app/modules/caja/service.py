@@ -9,6 +9,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from secrets import token_hex
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -48,6 +49,7 @@ from app.modules.caja.schemas import (
     OperacionVentanilla,
     PageJornada,
     PageMovimientoCaja,
+    RetiroVentanilla,
     SeriesBilletesRequest,
 )
 from app.modules.clientes import repository as clientes_repo
@@ -61,7 +63,7 @@ from app.modules.cuentas.service import (
 )
 from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import repository as trx_repo
-from app.modules.transacciones.contabilidad_ventanilla import DependenciasDeposito
+from app.modules.transacciones.contabilidad_ventanilla import DependenciasVentanilla
 from app.modules.transacciones.dependencias import (
     DatosAsiento,
     DependenciasOperacion,
@@ -1483,7 +1485,7 @@ def verificar_operable_en_ventanilla(
         raise problema(409, codigo, detalles[codigo])
 
 
-def _validar_limite_institucional_retiro(
+def _validar_limite_institucional(
     conn: Connection,
     datos: OperacionVentanilla,
     id_canal: int,
@@ -1501,7 +1503,7 @@ def _validar_limite_institucional_retiro(
         raise problema(
             422,
             "LIMITE_INSTITUCIONAL_EXCEDIDO",
-            "El retiro supera el máximo institucional por operación.",
+            "La operación supera el máximo institucional por operación.",
         )
     por_dia = limite["MontoMaximoDiario"]
     if por_dia is not None:
@@ -1512,8 +1514,16 @@ def _validar_limite_institucional_retiro(
             raise problema(
                 422,
                 "LIMITE_INSTITUCIONAL_EXCEDIDO",
-                "El retiro supera el máximo diario institucional.",
+                "La operación supera el máximo diario institucional.",
             )
+
+    umbral = limite.get("MontoRequiereAprobacion")
+    if umbral is not None and datos.monto >= umbral:
+        raise problema(
+            409,
+            "SEGUNDA_APROBACION_REQUERIDA",
+            "La operación requiere una segunda aprobación.",
+        )
 
 
 def _error_autorizacion(
@@ -1561,7 +1571,7 @@ def _persistir_rechazo_al_revertir(
     try:
         yield
     except _RechazoVentanilla as rechazo:
-        if not isinstance(deps, DependenciasDeposito) or huella is None:
+        if not isinstance(deps, DependenciasVentanilla) or huella is None:
             raise rechazo.error from None
         with (
             auditar(
@@ -1573,7 +1583,9 @@ def _persistir_rechazo_al_revertir(
             ) as auditoria,
             conn.begin(),
         ):
-            previa = trx_repo.buscar_por_registro_unico(conn, datos.registro_unico)
+            previa = trx_repo.buscar_por_registro_unico(
+                conn, datos.registro_unico, clave_ventanilla=True
+            )
             if previa is not None:
                 if rechazo.agencia == str(previa["IdAgencia"] or "").strip():
                     _validar_repeticion(previa, tipo, datos, id_jornada, cajero)
@@ -1622,16 +1634,32 @@ def _insertar_transaccion_ventanilla(
 ) -> tuple[int, int]:
     id_fecha = fecha_contable(conn, fecha_hora)
     numeracion = (
-        deps.numerar_deposito(conn, fecha_hora, agencia.strip())
-        if isinstance(deps, DependenciasDeposito)
+        deps.numerar_ventanilla(conn, fecha_hora, agencia.strip())
+        if isinstance(deps, DependenciasVentanilla)
         else deps.numerar(conn, tipo, "Normal")
     )
+    registro_unico = datos.registro_unico
+    if isinstance(deps, DependenciasVentanilla):
+        for _ in range(5):
+            candidato = token_hex(6).upper()
+            if (
+                candidato != datos.registro_unico
+                and trx_repo.buscar_por_registro_unico(conn, candidato) is None
+            ):
+                registro_unico = candidato
+                break
+        else:
+            raise problema(
+                503,
+                "NUMERACION_NO_DISPONIBLE",
+                "No se pudo emitir el registro institucional.",
+            )
     id_tx = trx_repo.insertar_transaccion(
         conn,
         {
             "numero_comprobante": numeracion.numero_comprobante,
             "secuencial": numeracion.secuencial,
-            "registro_unico": datos.registro_unico,
+            "registro_unico": registro_unico,
             "numero_autorizacion": numeracion.numero_autorizacion,
             "mti": "0200",
             "codigo_procesamiento": numeracion.codigo_procesamiento,
@@ -1655,6 +1683,8 @@ def _insertar_transaccion_ventanilla(
             "fecha_hora": fecha_hora,
         },
     )
+    if isinstance(deps, DependenciasVentanilla):
+        trx_repo.vincular_clave_ventanilla(conn, id_tx, datos.registro_unico)
     return id_tx, id_fecha
 
 
@@ -1682,7 +1712,7 @@ def operacion_ventanilla(
         cajero = exigir_id_interno(id_interno)
         huella = (
             reintentos.huella_peticion(datos)
-            if isinstance(deps, DependenciasDeposito)
+            if isinstance(deps, DependenciasVentanilla)
             else None
         )
 
@@ -1692,21 +1722,26 @@ def operacion_ventanilla(
             ),
             conn.begin(),
         ):
-            if isinstance(deps, DependenciasDeposito):
+            if isinstance(deps, DependenciasVentanilla):
                 fecha_hora = conn.execute(
                     text("""
                         SELECT CONVERT(datetime2, SYSDATETIMEOFFSET()
                             AT TIME ZONE 'SA Pacific Standard Time')
                     """)
                 ).scalar_one()
-                verificar_funcion(
-                    conn, "FUNCION_CAJA_DEPOSITO", fecha_hora.date(), usuario.agencia()
-                )
+                if tipo == "Deposito":
+                    verificar_funcion(
+                        conn,
+                        "FUNCION_CAJA_DEPOSITO",
+                        fecha_hora.date(),
+                        usuario.agencia(),
+                    )
             else:
                 fecha_hora = ahora_ecuador()
             previa = trx_repo.buscar_por_registro_unico(
                 conn,
                 datos.registro_unico,
+                **({"clave_ventanilla": True} if huella is not None else {}),
             )
 
             if previa is not None:
@@ -1788,12 +1823,6 @@ def operacion_ventanilla(
             # Crédito a la cuenta = entra efectivo a la caja (depósito); débito = sale
             ingreso = configurado["Naturaleza"] == "C"
 
-            _validar_desglose(
-                conn,
-                datos,
-                obligatorio=ingreso,
-            )
-
             if tipo == "Deposito":
                 # Mantiene el orden titular → cuenta de los flujos de Clientes.
                 titular = cuentas_repo.obtener_titular_cuenta(conn, datos.id_cuenta)
@@ -1812,26 +1841,95 @@ def operacion_ventanilla(
                     "La cuenta no existe.",
                 )
 
-            estado_cuenta = cuenta["Estado"]
-            estados_admitidos = (
-                {"Activa", "PendienteDeposito", "Inactiva", "Bloqueada"}
-                if tipo == "Deposito"
-                else {"Activa"}
-            )
-            if estado_cuenta not in estados_admitidos:
-                raise problema(
-                    409,
-                    "CUENTA_NO_ACTIVA",
-                    "La cuenta no está Activa.",
+            try:
+                _validar_desglose(conn, datos, obligatorio=ingreso)
+                estado_cuenta = cuenta["Estado"]
+                estados_admitidos = (
+                    {"Activa", "PendienteDeposito", "Inactiva", "Bloqueada"}
+                    if tipo == "Deposito"
+                    else {"Activa"}
                 )
+                if estado_cuenta not in estados_admitidos:
+                    raise problema(
+                        409,
+                        "CUENTA_NO_ACTIVA",
+                        "La cuenta no está Activa.",
+                    )
 
-            verificar_operable_en_ventanilla(
-                conn, datos.id_cuenta, configurado["Naturaleza"]
-            )
-            if estado_cuenta == "PendienteDeposito":
-                activar_si_corresponde(conn, datos.id_cuenta, datos.monto, cajero)
+                verificar_operable_en_ventanilla(
+                    conn, datos.id_cuenta, configurado["Naturaleza"]
+                )
+                if estado_cuenta == "PendienteDeposito":
+                    activar_si_corresponde(conn, datos.id_cuenta, datos.monto, cajero)
+            except HTTPException as error:
+                codigo_error = (
+                    error.detail.get("code") if isinstance(error.detail, dict) else None
+                )
+                if codigo_error not in {
+                    "CUENTA_NO_ACTIVA",
+                    "CLIENTE_NO_ACTIVO",
+                    "PRODUCTO_SIN_OPERACION_PRESENCIAL",
+                    "CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO",
+                    "MENOR_SIN_TUTOR",
+                    "MONTO_BAJO_APERTURA",
+                    "DESGLOSE_REQUERIDO",
+                    "DESGLOSE_NO_COINCIDE_CON_MONTO",
+                }:
+                    raise
+                raise _RechazoVentanilla(
+                    error, "05", jornada["IdAgencia"].strip(), fecha_hora
+                ) from error
+
+            if tipo == "Retiro" and isinstance(deps, DependenciasVentanilla):
+                presentante = (
+                    datos.id_cliente_presentante
+                    if isinstance(datos, RetiroVentanilla)
+                    else None
+                )
+                if presentante is None or not trx_repo.cliente_puede_retirar(
+                    conn, datos.id_cuenta, presentante, fecha_hora.date()
+                ):
+                    raise _RechazoVentanilla(
+                        problema(
+                            422,
+                            "PRESENTANTE_NO_AUTORIZADO",
+                            "El presentante debe ser titular o autorizado vigente.",
+                        ),
+                        "05",
+                        jornada["IdAgencia"].strip(),
+                        fecha_hora,
+                    )
 
             id_canal = deps.id_canal_ventanilla
+            if isinstance(
+                deps, DependenciasVentanilla
+            ) and not trx_repo.operacion_permitida_en_canal(conn, tipo, id_canal):
+                raise _RechazoVentanilla(
+                    problema(
+                        422,
+                        "OPERACION_NO_PERMITIDA_EN_CANAL",
+                        "El canal no permite la operación.",
+                    ),
+                    "05",
+                    jornada["IdAgencia"].strip(),
+                    fecha_hora,
+                )
+            if not ingreso or isinstance(deps, DependenciasVentanilla):
+                try:
+                    _validar_limite_institucional(
+                        conn,
+                        datos,
+                        id_canal,
+                        tipo,
+                        fecha_hora.date(),
+                        jornada["IdAgencia"],
+                    )
+                except HTTPException as error:
+                    if error.status_code != 422:
+                        raise
+                    raise _RechazoVentanilla(
+                        error, "61", jornada["IdAgencia"].strip(), fecha_hora
+                    ) from error
             autorizacion = trx_repo.autorizar_operacion(
                 conn,
                 datos.id_cuenta,
@@ -1849,17 +1947,18 @@ def operacion_ventanilla(
                 raise _RechazoVentanilla(
                     error, codigo, jornada["IdAgencia"].strip(), fecha_hora
                 )
-            if not ingreso:
-                _validar_limite_institucional_retiro(
-                    conn, datos, id_canal, tipo, fecha_hora.date(), jornada["IdAgencia"]
-                )
             comision = decimal(autorizacion["Comision"] or 0)
             descripcion = str(autorizacion["Mensaje"] or "Aprobada")
             if not ingreso and saldo_esperado(_totales(conn, id_jornada)) < datos.monto:
-                raise problema(
-                    409,
-                    "EFECTIVO_INSUFICIENTE_EN_CAJA",
-                    "La caja no tiene efectivo para el retiro.",
+                raise _RechazoVentanilla(
+                    problema(
+                        409,
+                        "EFECTIVO_INSUFICIENTE_EN_CAJA",
+                        "La caja no tiene efectivo para el retiro.",
+                    ),
+                    "05",
+                    jornada["IdAgencia"].strip(),
+                    fecha_hora,
                 )
 
             id_transaccion, id_fecha = _insertar_transaccion_ventanilla(
