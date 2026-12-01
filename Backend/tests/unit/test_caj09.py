@@ -94,6 +94,8 @@ def test_caj09_invoca_adaptador_configurado(
     verificar = Mock()
     motor = Mock(return_value=777)
     monkeypatch.setattr(service, "verificar_funcion", verificar)
+    monkeypatch.setattr(service.reintentos, "recuperar_sin_cuenta", Mock())
+    monkeypatch.setattr(service, "calcular_comisiones", Mock(return_value=[]))
     monkeypatch.setattr(contabilidad_ventanilla, "contabilizar_deposito", motor)
     monkeypatch.setattr(
         contabilidad_ventanilla, "bloquear_numeracion", lambda conn: True

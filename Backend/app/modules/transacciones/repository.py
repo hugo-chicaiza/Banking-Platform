@@ -326,6 +326,7 @@ def autorizar_operacion(
     monto: Any,
     *,
     fecha_hora: datetime | None = None,
+    comision_aplicada: Decimal | None = None,
 ) -> Fila:
     """Ejecuta Transacciones.usp_AutorizarOperacion."""
 
@@ -365,6 +366,11 @@ def autorizar_operacion(
             @Mensaje AS Mensaje,
             @Comision AS Comision;
         """
+    if comision_aplicada is not None:
+        lote = lote.replace(
+            "@Comision = @Comision OUTPUT;",
+            "@Comision = @Comision OUTPUT, @ComisionAplicada = ?;",
+        )
     parametros: tuple[Any, ...] = (
         fecha_hora if fecha_hora is not None else ahora_ecuador(),
         id_cuenta,
@@ -372,6 +378,8 @@ def autorizar_operacion(
         tipo,
         monto,
     )
+    if comision_aplicada is not None:
+        parametros += (comision_aplicada,)
     return ejecutar_con_salidas(conn, lote, parametros)
 
 

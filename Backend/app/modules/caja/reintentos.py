@@ -1,6 +1,7 @@
 """Resultado inmutable de una operación de ventanilla registrada."""
 
 import json
+from datetime import datetime
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
@@ -76,4 +77,80 @@ def _guardar(
             "huella": huella,
             "comprobante": resultado,
         },
+    )
+
+
+def recuperar_sin_cuenta(
+    conn: Connection,
+    clave: str,
+    huella: bytes,
+    agencia: str,
+    jornada: int,
+    cajero: int,
+    tipo: str,
+) -> None:
+    fila = (
+        conn.execute(
+            text("""
+            SELECT Huella,IdAgencia,IdJornada,IdCajero,TipoTransaccion,Resultado
+            FROM Transacciones.RechazoVentanillaSinCuenta
+            WHERE ClaveIdempotencia=:clave
+            """),
+            {"clave": clave},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        return
+    if (
+        bytes(fila["Huella"]) != huella
+        or fila["IdAgencia"].strip() != agencia
+        or fila["IdJornada"] != jornada
+        or fila["IdCajero"] != cajero
+        or fila["TipoTransaccion"] != tipo
+    ):
+        raise problema(
+            409, "REGISTRO_UNICO_REUTILIZADO", "La clave ya se uso en otra operacion."
+        )
+    resultado = json.loads(fila["Resultado"])
+    raise HTTPException(resultado["estado"], resultado["detalle"])
+
+
+def guardar_sin_cuenta(
+    conn: Connection,
+    datos: OperacionVentanilla,
+    huella: bytes,
+    agencia: str,
+    jornada: int,
+    cajero: int,
+    tipo: str,
+    fecha: datetime,
+    error: HTTPException,
+) -> int:
+    return int(
+        conn.execute(
+            text("""
+            INSERT Transacciones.RechazoVentanillaSinCuenta (
+                ClaveIdempotencia,Huella,CuentaSolicitada,TipoTransaccion,IdAgencia,
+                IdJornada,IdCajero,Monto,CodigoRespuesta,FechaHora,Resultado
+            )
+            OUTPUT inserted.IdRechazo
+            VALUES (:clave,:huella,:cuenta,:tipo,:agencia,:jornada,:cajero,:monto,'14',:fecha,:resultado)
+            """),
+            {
+                "clave": datos.registro_unico,
+                "huella": huella,
+                "cuenta": datos.id_cuenta,
+                "tipo": tipo,
+                "agencia": agencia,
+                "jornada": jornada,
+                "cajero": cajero,
+                "monto": datos.monto,
+                "fecha": fecha,
+                "resultado": json.dumps(
+                    {"estado": error.status_code, "detalle": error.detail}
+                ),
+            },
+        ).scalar_one()
     )

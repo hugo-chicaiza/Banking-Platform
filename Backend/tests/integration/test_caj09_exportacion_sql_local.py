@@ -4,6 +4,7 @@ import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
+from pathlib import Path
 from threading import Barrier
 from typing import cast
 from uuid import uuid4
@@ -676,6 +677,264 @@ def test_caj09_contabiliza_deposito_sql(
                                     "maximo": maximo_previo,
                                     "producto": producto,
                                 },
+                            )
+                if os.getenv("E7_COMISIONES_EXPORTACION_SQL") == "1":
+                    app = aplicacion(7)
+                    semilla = (
+                        Path(__file__).resolve().parents[1]
+                        / "sql/e7_comisiones_semilla_local.sql"
+                    )
+                    with engine.begin() as conn:
+                        id_comision = conn.scalar(
+                            text(semilla.read_text(encoding="ascii")),
+                            {"codigo": "E" + uuid4().hex[:9]},
+                        )
+                    try:
+                        monkeypatch.setenv("CAJA_RETIRO_CANAL", str(canal))
+                        monkeypatch.setenv("CAJA_RETIRO_PAIS", "ECU")
+                        monkeypatch.setenv("CAJA_RETIRO_MOVIMIENTO", "RETIRO")
+                        monkeypatch.setenv("CAJA_RETIRO_PROCESAMIENTO", "010000")
+                        get_settings.cache_clear()
+                        with engine.begin() as conn:
+                            id_bandera = conn.scalar(
+                                text("""
+                                INSERT Parametros.Parametro (Clave,Modulo,Descripcion,TipoDato)
+                                OUTPUT inserted.IdParametro
+                                VALUES ('FUNCION_CAJA_RETIRO','Caja','Fixture local E7','Booleano');
+                            """)
+                            )
+                            conn.execute(
+                                text("""
+                                INSERT Parametros.ParametroValor (IdParametro,Valor,VigenciaDesde)
+                                VALUES (:id,'true','20200101');
+                            """),
+                                {"id": id_bandera},
+                            )
+                        try:
+                            with engine.begin() as conn:
+                                conn.execute(
+                                    text("""
+                                    IF NOT EXISTS (SELECT 1 FROM Catalogo.CodigosRespuesta WHERE CodigoRespuesta='14')
+                                        INSERT Catalogo.CodigosRespuesta (CodigoRespuesta,Descripcion,Categoria)
+                                        VALUES ('14','Cuenta inexistente','RechazoSeguridad');
+                                """)
+                                )
+                                antes_sin_cuenta = tuple(
+                                    conn.execute(ESTADO_OPERACIONES).one()
+                                )
+                            claves_sin_cuenta = []
+                            with TestClient(app) as client:
+                                for operacion, datos_base in (
+                                    ("depositos", cuerpo),
+                                    (
+                                        "retiros",
+                                        {
+                                            "monto": "20.00",
+                                            "idClientePresentante": presentante,
+                                        },
+                                    ),
+                                ):
+                                    clave = uuid4().hex[:12].upper()
+                                    claves_sin_cuenta.append(clave)
+                                    ruta_sin_cuenta = (
+                                        f"/caja/jornadas/{jornada}/{operacion}"
+                                    )
+                                    intento_sin_cuenta = {
+                                        **datos_base,
+                                        "registroUnico": clave,
+                                        "idCuenta": 2147483647,
+                                    }
+                                    for _ in range(2):
+                                        rechazo_sin_cuenta = client.post(
+                                            ruta_sin_cuenta, json=intento_sin_cuenta
+                                        )
+                                        assert rechazo_sin_cuenta.status_code == 422, (
+                                            rechazo_sin_cuenta.text
+                                        )
+                                        assert (
+                                            rechazo_sin_cuenta.json()["code"]
+                                            == "CUENTA_NO_ENCONTRADA"
+                                        )
+                            with engine.connect() as conn:
+                                registrados = conn.execute(
+                                    text("""
+                                    SELECT r.TipoTransaccion,r.CodigoRespuesta
+                                    FROM Transacciones.RechazoVentanillaSinCuenta r
+                                    WHERE r.ClaveIdempotencia IN (:uno,:dos)
+                                    GROUP BY r.TipoTransaccion,r.CodigoRespuesta
+                                    ORDER BY r.TipoTransaccion
+                                """),
+                                    {
+                                        "uno": claves_sin_cuenta[0],
+                                        "dos": claves_sin_cuenta[1],
+                                    },
+                                ).all()
+                                assert [(fila[0], fila[1]) for fila in registrados] == [
+                                    ("Deposito", "14"),
+                                    ("Retiro", "14"),
+                                ]
+                                despues_sin_cuenta = tuple(
+                                    conn.execute(ESTADO_OPERACIONES).one()
+                                )
+                                assert despues_sin_cuenta == (
+                                    *antes_sin_cuenta[:6],
+                                    antes_sin_cuenta[6] + 2,
+                                    antes_sin_cuenta[7],
+                                )
+                            barrera_comisiones = Barrier(2)
+
+                            def retirar_con_comision(cajero: int, id_jornada: int):
+                                datos = {
+                                    "idCuenta": cuenta,
+                                    "idClientePresentante": presentante,
+                                    "monto": "20.00",
+                                    "registroUnico": uuid4().hex[:12].upper(),
+                                }
+                                ruta_retiro = f"/caja/jornadas/{id_jornada}/retiros"
+                                with TestClient(aplicacion(cajero)) as cliente:
+                                    barrera_comisiones.wait(timeout=10)
+                                    respuesta = cliente.post(ruta_retiro, json=datos)
+                                    assert respuesta.status_code == 201, respuesta.text
+                                    replay = cliente.post(ruta_retiro, json=datos)
+                                    assert (
+                                        replay.status_code == 200
+                                        and replay.json() == respuesta.json()
+                                    )
+                                return respuesta.json()
+
+                            with ThreadPoolExecutor(max_workers=2) as ejecutores:
+                                primero = ejecutores.submit(
+                                    retirar_con_comision, 7, jornada
+                                )
+                                segundo = ejecutores.submit(
+                                    retirar_con_comision, 8, jornada_segundo
+                                )
+                                cobrados = [
+                                    primero.result(timeout=25),
+                                    segundo.result(timeout=25),
+                                ]
+                            assert sorted(Decimal(r["comision"]) for r in cobrados) == [
+                                Decimal(0),
+                                Decimal(2),
+                            ]
+                            with engine.connect() as conn:
+                                detalle = conn.execute(
+                                    text("""
+                                    SELECT c.MontoAplicado,c.IdExoneracion,c.IdTransaccionCobro,
+                                           m.Monto,a.Estado,a.TotalDebito,canal.CodigoCanal,t.IdJornadaCaja
+                                    FROM Transacciones.TransaccionComision c
+                                    LEFT JOIN Transacciones.Transaccion t ON t.IdTransaccion=c.IdTransaccionCobro
+                                    LEFT JOIN Canal.Canal canal ON canal.IdCanal=t.IdCanal
+                                    LEFT JOIN Cuentas.MovimientoTransaccion m
+                                        ON m.IdTransaccion=c.IdTransaccionCobro
+                                    LEFT JOIN Contabilidad.MovimientosContables l
+                                        ON l.IdTransaccion=c.IdTransaccionCobro AND l.TipoMovimiento='DEBITO'
+                                    LEFT JOIN Contabilidad.AsientoContable a
+                                        ON a.IdAsientoContable=l.IdAsientoContable
+                                    WHERE c.IdComision=:id ORDER BY c.MontoAplicado
+                                """),
+                                    {"id": id_comision},
+                                ).all()
+                            exonerado, pagado = detalle
+                            assert exonerado[0] == 0 and exonerado[1] is not None
+                            assert exonerado[2:] == (None, None, None, None, None, None)
+                            assert (
+                                pagado[0] == 2
+                                and pagado[1] is None
+                                and pagado[2] is not None
+                            )
+                            assert pagado[3:] == (2, "CONTABILIZADO", 2, "SIS", None)
+                            with engine.connect() as conn:
+                                saldo_para_retiro = conn.scalar(
+                                    text(
+                                        "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:id"
+                                    ),
+                                    {"id": cuenta},
+                                )
+                                assert (
+                                    conn.scalar(
+                                        text("""
+                                    SELECT COUNT(*)
+                                    FROM Auditoria.EventoPendiente a
+                                    JOIN Transacciones.TransaccionComision c
+                                      ON TRY_CONVERT(bigint, JSON_VALUE(a.Contenido,'$.idObjetivo'))
+                                         = c.IdTransaccion
+                                    WHERE a.CodigoEvento='REGISTRAR_RETIRO' AND c.IdComision=:id
+                                """),
+                                        {"id": id_comision},
+                                    )
+                                    == 2
+                                )
+                            with TestClient(app) as client:
+                                fondos = client.post(
+                                    f"/caja/jornadas/{jornada}/retiros",
+                                    json={
+                                        "idCuenta": cuenta,
+                                        "idClientePresentante": presentante,
+                                        "monto": str(saldo_para_retiro),
+                                        "registroUnico": uuid4().hex[:12].upper(),
+                                    },
+                                )
+                            assert fondos.status_code == 422, fondos.text
+                            assert fondos.json()["code"] == "FONDOS_INSUFICIENTES"
+                            assert Decimal(fondos.json()["montoRequerido"]) == (
+                                Decimal(str(saldo_para_retiro)) + 2
+                            )
+                            with engine.begin() as conn:
+                                conn.execute(
+                                    text("""
+                                    UPDATE Contabilidad.PlantillaAsiento SET Estado=0
+                                    WHERE CodigoPlantilla='CUENTAS_COMISION'
+                                """)
+                                )
+                                antes_cobro = tuple(
+                                    conn.execute(ESTADO_OPERACIONES).one()
+                                )
+                            try:
+                                with TestClient(app) as client:
+                                    fallo_cobro = client.post(
+                                        f"/caja/jornadas/{jornada}/retiros",
+                                        json={
+                                            "idCuenta": cuenta,
+                                            "idClientePresentante": presentante,
+                                            "monto": "20.00",
+                                            "registroUnico": uuid4().hex[:12].upper(),
+                                        },
+                                    )
+                                assert fallo_cobro.status_code == 409, fallo_cobro.text
+                                assert (
+                                    fallo_cobro.json()["code"]
+                                    == "PLANTILLA_NO_DEFINIDA"
+                                )
+                                with engine.connect() as conn:
+                                    assert (
+                                        tuple(conn.execute(ESTADO_OPERACIONES).one())
+                                        == antes_cobro
+                                    )
+                            finally:
+                                with engine.begin() as conn:
+                                    conn.execute(
+                                        text("""
+                                        UPDATE Contabilidad.PlantillaAsiento SET Estado=1
+                                        WHERE CodigoPlantilla='CUENTAS_COMISION'
+                                    """)
+                                    )
+                        finally:
+                            with engine.begin() as conn:
+                                conn.execute(
+                                    text("""
+                                    DELETE Parametros.ParametroValor WHERE IdParametro=:id;
+                                    DELETE Parametros.Parametro WHERE IdParametro=:id;
+                                """),
+                                    {"id": id_bandera},
+                                )
+                    finally:
+                        with engine.begin() as conn:
+                            conn.execute(
+                                text(
+                                    "UPDATE Transacciones.Comisiones SET Estado='I' WHERE IdComision=:id"
+                                ),
+                                {"id": id_comision},
                             )
     finally:
         get_settings.cache_clear()
