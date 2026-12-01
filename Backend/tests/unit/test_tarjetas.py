@@ -1953,8 +1953,8 @@ def test_conciliar_tarjeta_anulada_por_baja(monkeypatch, caso):
     cola = MagicMock()
     lectura = cola.cooperativa.connect.return_value.__enter__.return_value
     lectura.execute.side_effect = [
-        MagicMock(**{"scalar.return_value": 100}),
-        MagicMock(**{"all.return_value": [(301, None, 1)]}),
+        SimpleNamespace(scalar=lambda: 100),
+        SimpleNamespace(all=lambda: [(301, None, 1)]),
     ]
     conn = cola.cooperativa.begin.return_value.__enter__.return_value
     monkeypatch.setattr(
