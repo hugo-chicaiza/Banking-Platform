@@ -131,28 +131,49 @@ def _titular(
     )
 
 
+def _tiene_respaldo_fin(conn: Connection) -> bool:
+    return (
+        conn.execute(
+            text(
+                "SELECT COL_LENGTH(N'Clientes.ClienteRelacion', N'IdArchivoSoporteFin')"
+            )
+        ).scalar()
+        is not None
+    )
+
+
 @router.get("/{idCliente}/relaciones/tutor", dependencies=lectura)
 def listar(idCliente: int, conn: Db) -> HistorialTutor:
     fecha = hoy()
     admite = _titular(conn, idCliente, fecha)
-    filas = conn.execute(
-        text("""
+    consulta = text("""
         SELECT r.IdRelacion AS id_relacion, CONCAT(c.Nombres,' ',c.Apellidos) AS nombre,
             r.FechaInicio AS fecha_inicio, r.FechaFin AS fecha_fin,
             r.TipoRespaldoAlta AS tipo_respaldo_alta, r.RespaldoAlta AS respaldo_alta,
             r.TipoRespaldoFin AS tipo_respaldo_fin, r.RespaldoFin AS respaldo_fin,
             r.IdArchivoSoporte AS id_archivo_soporte_alta,
-            r.IdArchivoSoporteFin AS id_archivo_soporte_fin,
             r.CreadoPor AS creado_por, r.FechaCreacion AS fecha_creacion,
             r.FinalizadoPor AS finalizado_por, r.FinalizadoEn AS finalizado_en
         FROM Clientes.ClienteRelacion AS r
         JOIN Clientes.Cliente AS c ON c.IdCliente=r.IdClienteRelacionado
         WHERE r.IdCliente=:id AND r.TipoRelacion='Tutor'
         ORDER BY r.FechaInicio DESC, r.IdRelacion DESC
-        """),
-        {"id": idCliente},
-    ).mappings()
+        """)
+    filas = conn.execute(consulta, {"id": idCliente}).mappings()
     historial = [Tutor.model_validate(fila) for fila in filas]
+    if historial and _tiene_respaldo_fin(conn):
+        respaldos = conn.execute(
+            text("""
+                SELECT IdRelacion, IdArchivoSoporteFin
+                FROM Clientes.ClienteRelacion
+                WHERE IdCliente=:id AND TipoRelacion='Tutor'
+                  AND IdArchivoSoporteFin IS NOT NULL
+            """),
+            {"id": idCliente},
+        )
+        por_relacion = {fila[0]: fila[1] for fila in respaldos}
+        for tutor in historial:
+            tutor.id_archivo_soporte_fin = por_relacion.get(tutor.id_relacion)
     vigentes = [
         tutor.id_relacion
         for tutor in historial
@@ -320,20 +341,34 @@ def _guardar(
             archivo_fin = (
                 datos.id_archivo_soporte_fin if isinstance(datos, RelevoTutor) else None
             )
+            if archivo_fin is not None and not _tiene_respaldo_fin(conn):
+                raise problema(
+                    503,
+                    "RESPALDO_RELEVO_NO_DISPONIBLE",
+                    "El respaldo digital del relevo requiere la migración de archivos.",
+                )
             _validar_respaldo(conn, titular, archivo_fin)
             conn.execute(
                 text("""
                 UPDATE Clientes.ClienteRelacion SET FechaFin=:fin,
-                    TipoRespaldoFin=:tipo, RespaldoFin=:referencia, IdArchivoSoporteFin=:archivo_fin,
+                    TipoRespaldoFin=:tipo, RespaldoFin=:referencia,
                     FinalizadoPor=:actor, FinalizadoEn=SYSUTCDATETIME()
                 WHERE IdRelacion=:anterior
                 """),
                 {
                     **valores,
                     "fin": datos.fecha_efectiva - timedelta(days=1),
-                    "archivo_fin": archivo_fin,
                 },
             )
+            if archivo_fin is not None:
+                conn.execute(
+                    text("""
+                        UPDATE Clientes.ClienteRelacion
+                        SET IdArchivoSoporteFin=:archivo
+                        WHERE IdRelacion=:anterior AND IdCliente=:id
+                    """),
+                    {"archivo": archivo_fin, "anterior": anterior, "id": titular},
+                )
         if anterior is not None:
             contacto_tutor.finalizar(conn, titular, "RELEVO")
         relacion = insertar_tutor(conn, titular, datos, actor)
