@@ -65,8 +65,17 @@ def _anular_tarjetas_no_retiradas() -> Conteo:
     return anular_no_retiradas()
 
 
+def _vencer_aprobaciones_credito() -> Conteo:
+    from app.modules.creditos.vencimiento import ejecutar
+
+    return ejecutar()
+
+
 TAREAS: dict[str, Tarea] = {
     **TAREAS_CLIENTES,
+    "CRE_VENCER_APROBACIONES": Tarea(
+        "CRE_VENCER_APROBACIONES", _vencer_aprobaciones_credito
+    ),
     "CLI_ARCHIVOS_HUERFANOS": Tarea("CLI_ARCHIVOS_HUERFANOS", _archivos_huerfanos),
     "ATM06_RECUPERACION": Tarea("ATM06_RECUPERACION", _atm06_recuperacion),
     "SIS_VIGILANTE": Tarea("SIS_VIGILANTE", _vigilante),
