@@ -278,6 +278,8 @@ def test_aprobar_un_asiento_que_ya_no_esta_pendiente_es_409(repo, cabecera):
         ("insertar_lineas", 56328, "CUENTA_CONTABLE_NO_HABILITADA"),
         ("insertar_lineas", 56312, "CUENTA_SOLO_AUTOMATICA"),
         ("asignar_numero", 56007, "PERIODO_CONTABLE_NO_ABIERTO"),
+        ("asignar_numero", 56110, "DIA_CERRADO"),  # E4-06: día cerrado o en cierre
+        ("contabilizar", 56110, "DIA_CERRADO"),
         ("contabilizar", 51403, "ASIENTO_NO_CUADRA"),
         ("generar_numero", 51304, "DB_51304"),  # secuencial diario agotado
     ],

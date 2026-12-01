@@ -532,8 +532,10 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
 #   ASIENTO_DE_OPERACION).
 
 _TABLA_ASIENTOS = "Contabilidad.AsientoContable"
-# Triggers de AsientoContable: día no contable (56006) y mes cerrado (56007)
+# Triggers de AsientoContable: día no contable (56006), mes cerrado (56007) y día
+# cerrado o en cierre (56110, E4-06 #384)
 _PERIODO_BD = frozenset({56006, 56007})
+_DIA_CERRADO_BD = 56110
 
 
 def _asiento_no_encontrado() -> HTTPException:
@@ -553,8 +555,10 @@ def _periodo_no_abierto() -> HTTPException:
 
 
 def _error_bd_asiento(exc: DBAPIError) -> HTTPException:
-    """Una carrera con el cierre del mes la detecta el trigger: mismo código que antes."""
+    """Una carrera con el cierre del mes o del día la detecta el trigger."""
     numeros = {int(n) for n in _DB_NUMERO_RE.findall(str(exc.orig))}
+    if _DIA_CERRADO_BD in numeros:
+        return asientos_manuales.error_dia_cerrado()
     if numeros & _PERIODO_BD:
         return _periodo_no_abierto()
     return traducir_error_bd(exc)

@@ -399,6 +399,17 @@ def test_carrera_con_el_cierre_del_mes_es_409(client, repo, numero):
     assert r.json()["code"] == "PERIODO_CONTABLE_NO_ABIERTO"
 
 
+def test_alta_en_un_dia_cerrado_es_409_dia_cerrado(client, repo):
+    # trg_AsientoContable_DiaCerrado (E4-06, #384): THROW 56110
+    repo["error_insercion"] = _error_bd(56110)
+
+    r = client.post(_BASE, json=_BORRADOR)
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "DIA_CERRADO"
+    assert r.json()["detail"] == "El día contable está cerrado o en cierre."
+
+
 def test_alta_fallida_queda_auditada(client, repo, eventos_auditados):
     repo["periodo_abierto"] = False
 
@@ -553,6 +564,18 @@ def test_edicion_rechazada_por_el_trigger_es_409(client, repo, monkeypatch, nume
 
     assert r.status_code == 409
     assert r.json()["code"] == "PERIODO_CONTABLE_NO_ABIERTO"
+
+
+def test_edicion_en_un_dia_cerrado_es_409_dia_cerrado(client, repo, monkeypatch):
+    def falla(conn, i, concepto, agencia):
+        raise _error_bd(56110)
+
+    monkeypatch.setattr(repository, "actualizar_borrador_manual", falla)
+
+    r = client.put(f"{_BASE}/7", json=_BORRADOR)
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "DIA_CERRADO"
 
 
 # ---------------------------------------------------------------------------

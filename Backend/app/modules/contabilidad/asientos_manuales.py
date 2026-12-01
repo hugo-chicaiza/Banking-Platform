@@ -18,6 +18,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
@@ -167,7 +168,13 @@ _DB_NUMERO_RE = re.compile(r"\((\d+)\) \(SQL\w+\)")
 _CUENTA_BD = frozenset({56008, 56311, 56327, 56328})  # cuenta no imputable o reservada
 _SOLO_AUTOMATICA_BD = 56312
 _PERIODO_BD = frozenset({56006, 56007})  # día no contable, mes cerrado
+_DIA_CERRADO_BD = 56110  # trg_AsientoContable_DiaCerrado (E4-06, #384)
 _NO_CUADRA_BD = 51403  # usp_ContabilizarAsiento
+
+
+def error_dia_cerrado() -> HTTPException:
+    """Día con fila en CierreDiario (EN_CIERRE o CERRADO): mismo 409 que el E4-06."""
+    return problema(409, "DIA_CERRADO", "El día contable está cerrado o en cierre.")
 
 
 def error_bd(exc: DBAPIError) -> Exception:
@@ -184,6 +191,8 @@ def error_bd(exc: DBAPIError) -> Exception:
             "CUENTA_SOLO_AUTOMATICA",
             "Una cuenta solo admite asientos automáticos.",
         )
+    if _DIA_CERRADO_BD in numeros:
+        return error_dia_cerrado()
     if numeros & _PERIODO_BD:
         return problema(
             409, "PERIODO_CONTABLE_NO_ABIERTO", "El período contable no está abierto."
