@@ -189,6 +189,18 @@ class _FormularioArchivo(MultiPartParser):
     # Los respaldos contienen datos personales. Mantener el tamaño acotado en memoria.
     spool_max_size = MAX_MULTIPART
     completo = False
+    _bytes_archivo = 0
+
+    def on_part_begin(self) -> None:
+        self._bytes_archivo = 0
+        super().on_part_begin()
+
+    def on_part_data(self, data: bytes, start: int, end: int) -> None:
+        if self._current_part.file is not None:
+            self._bytes_archivo += end - start
+            if self._bytes_archivo > MAX_BYTES:
+                raise _CargaGrande("Archivo demasiado grande")
+        super().on_part_data(data, start, end)
 
     def on_end(self) -> None:
         self.completo = True
