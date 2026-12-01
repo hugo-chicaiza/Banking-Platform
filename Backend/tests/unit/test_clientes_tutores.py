@@ -75,6 +75,7 @@ def test_tutor_guarda_vigencia_y_respaldo_en_la_transaccion(monkeypatch, relevo)
         )
         assert update[1]["fin"] == INICIO and update[1]["anterior"] == 7
         assert update[1]["referencia"] == "QA-002"
+        assert "IdArchivoSoporteFin" not in str(update[0])
     else:
         assert tutores.alta(1, datos, conn, 4, request()) == 8
     insert = conn.execute.call_args.args[1]
@@ -206,3 +207,24 @@ def test_relacionados_conserva_historial_de_firmantes():
     [registro] = firmantes.listar(1, conn)
     assert registro.nombre == "Rosa" and registro.fecha_fin == HOY
     assert "TipoRelacion='Firmante'" in str(conn.execute.call_args.args[0])
+
+
+def test_relevo_con_archivo_falla_antes_de_actualizar_si_falta_migracion(monkeypatch):
+    from app.modules.clientes import archivos
+
+    conn = conexion(cruces=[anterior()])
+    conn.execute.return_value.scalar.return_value = None
+    monkeypatch.setattr(tutores.funciones, "activa", lambda: False)
+    monkeypatch.setattr(archivos, "_cliente", MagicMock())
+    usuario = MagicMock(permisos=("cli-archivo-ver",))
+    datos = tutores.RelevoTutor(
+        **solicitud().model_dump(), id_relacion_anterior=7, id_archivo_soporte_fin=9
+    )
+
+    with pytest.raises(HTTPException) as error:
+        tutores._guardar(conn, 1, datos, 4, 7, usuario)
+
+    assert error.value.status_code == 503
+    assert not any(
+        "UPDATE Clientes" in str(c.args[0]) for c in conn.execute.call_args_list
+    )
