@@ -75,7 +75,20 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                     "EXEC sys.sp_set_session_context N'migration_database', ?", base
                 )
                 archivo = MIGRACION / "202611301900_comprobante_impresion.up.sql"
-                db.execute(archivo.read_text(encoding="utf-8"))
+                up = archivo.read_text(encoding="utf-8")
+                down = archivo.with_name(
+                    "202611301900_comprobante_impresion.down.sql"
+                ).read_text(encoding="utf-8")
+                db.execute(up)
+                db.execute(up)
+                db.execute(down)
+                assert (
+                    db.execute(
+                        "SELECT OBJECT_ID(N'Transacciones.ComprobanteImpresion')"
+                    ).fetchval()
+                    is None
+                )
+                db.execute(up)
 
                 def abrir():
                     conexion = conectar(base)
