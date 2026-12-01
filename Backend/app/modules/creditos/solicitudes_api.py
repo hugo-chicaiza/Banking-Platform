@@ -200,6 +200,7 @@ def historial(
 @router.get(
     "/{idSolicitud}/expediente-aprobacion",
     operation_id="CREExpedienteAprobacion",
+    openapi_extra={"x-roles": ["APROBADOR_CREDITO"]},
     dependencies=[Depends(require_roles("APROBADOR_CREDITO"))],
 )
 def expediente_aprobacion(
