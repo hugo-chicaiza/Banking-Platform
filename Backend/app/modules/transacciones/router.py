@@ -69,6 +69,8 @@ def listar_transacciones(
         ),
     ],
     conn: Conexion,
+    desde: date,
+    hasta: date,
     id_cuenta: Annotated[
         int | None, Query(alias="idCuenta", gt=0, le=INT32_MAX)
     ] = None,
@@ -81,8 +83,6 @@ def listar_transacciones(
         str | None,
         Query(alias="idAgencia", min_length=3, max_length=3, pattern=r"^\d{3}$"),
     ] = None,
-    desde: date | None = None,
-    hasta: date | None = None,
     page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     sort: Annotated[str | None, Query(max_length=40)] = None,
