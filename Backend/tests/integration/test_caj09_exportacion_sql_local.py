@@ -25,9 +25,23 @@ pytestmark = pytest.mark.skipif(
     reason="Requiere una exportación institucional restaurada y la semilla CAJ-09.",
 )
 
+ESTADO_OPERACIONES = text("""
+    SELECT
+     (SELECT COUNT(*) FROM Transacciones.Transaccion),
+     (SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion),
+     (SELECT COUNT(*) FROM Caja.MovimientosCaja),
+     (SELECT COUNT(*) FROM Contabilidad.AsientoContable),
+     (SELECT COUNT(*) FROM Contabilidad.MovimientosContables),
+     (SELECT COUNT(*) FROM Transacciones.ReintentoVentanilla),
+     (SELECT COUNT(*) FROM Auditoria.EventoPendiente),
+     (SELECT SUM(Saldo) FROM Contabilidad.CuentasContables)
+""")
 
-def test_caj09_activa_cuenta_y_contabiliza_deposito_sql(
+
+@pytest.mark.parametrize("estado_inicial", ["Activa", "PendienteDeposito"])
+def test_caj09_contabiliza_deposito_sql(
     monkeypatch: pytest.MonkeyPatch,
+    estado_inicial: str,
 ) -> None:
     def abrir():
         return pyodbc.connect(
@@ -51,10 +65,10 @@ def test_caj09_activa_cuenta_y_contabiliza_deposito_sql(
                         Estado,CreadoPor,MontoAperturaAplicado
                     )
                     SELECT :numero,IdCliente,IdAgencia,IdProducto,IdSubProducto,
-                           'PendienteDeposito',CreadoPor,20
+                           :estado,CreadoPor,20
                     FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA'
                 """),
-                {"numero": numero},
+                {"numero": numero, "estado": estado_inicial},
             )
             cuenta, estado = conn.execute(
                 text("""
@@ -62,7 +76,7 @@ def test_caj09_activa_cuenta_y_contabiliza_deposito_sql(
             """),
                 {"numero": numero},
             ).one()
-            assert estado == "PendienteDeposito"
+            assert estado == estado_inicial
             jornada = conn.scalar(
                 text("SELECT IdJornadaCaja FROM Caja.JornadasCaja WHERE IdUsuario=7")
             )
@@ -105,9 +119,21 @@ def test_caj09_activa_cuenta_y_contabiliza_deposito_sql(
             "desglose": [{"idDenominacion": denominacion, "cantidad": 1}],
         }
         with TestClient(app) as client:
-            rechazo = client.post(ruta, json=bajo)
-            assert rechazo.status_code == 422, rechazo.text
-            assert rechazo.json()["code"] == "MONTO_BAJO_APERTURA"
+            if estado_inicial == "PendienteDeposito":
+                rechazo = client.post(ruta, json=bajo)
+                assert rechazo.status_code == 422, rechazo.text
+                assert rechazo.json()["code"] == "MONTO_BAJO_APERTURA"
+            for campo in (
+                "saldo",
+                "estado",
+                "idAgencia",
+                "idCajero",
+                "idFechaContable",
+                "comision",
+            ):
+                invalida = client.post(ruta, json={**cuerpo, campo: 1})
+                assert invalida.status_code == 400, invalida.text
+                assert campo in {error["field"] for error in invalida.json()["errors"]}
             with engine.begin() as conn:
                 conn.execute(
                     text("""
@@ -126,7 +152,7 @@ def test_caj09_activa_cuenta_y_contabiliza_deposito_sql(
                     """),
                             {"id": cuenta},
                         ).one()
-                    ) == ("PendienteDeposito", Decimal(0))
+                    ) == (estado_inicial, Decimal(0))
                     assert (
                         conn.scalar(
                             text("""
@@ -145,6 +171,39 @@ def test_caj09_activa_cuenta_y_contabiliza_deposito_sql(
                     """)
                     )
 
+            if estado_inicial == "Activa":
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("""
+                        CREATE TRIGGER Auditoria.trg_E7401_PruebaFallo
+                        ON Auditoria.EventoPendiente AFTER INSERT AS
+                        IF EXISTS (SELECT 1 FROM inserted WHERE CodigoEvento='REGISTRAR_DEPOSITO')
+                            THROW 57440,'Fallo de escritura en el laboratorio E7.',1;
+                    """)
+                    )
+                    antes = conn.execute(ESTADO_OPERACIONES).one()
+                try:
+                    fallo = client.post(ruta, json=cuerpo)
+                    assert fallo.status_code == 503, fallo.text
+                    assert fallo.json()["code"] == "AUDITORIA_OPERACION_NO_DISPONIBLE"
+                    with engine.connect() as conn:
+                        despues = conn.execute(ESTADO_OPERACIONES).one()
+                        assert despues == antes
+                        assert (
+                            conn.scalar(
+                                text(
+                                    "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:id"
+                                ),
+                                {"id": cuenta},
+                            )
+                            == 0
+                        )
+                finally:
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text("DROP TRIGGER Auditoria.trg_E7401_PruebaFallo")
+                        )
+
             barrera = Barrier(2)
 
             def depositar(_):
@@ -158,9 +217,16 @@ def test_caj09_activa_cuenta_y_contabiliza_deposito_sql(
             ]
             repeticion, respuesta = sorted(resultados, key=lambda r: r.status_code)
             assert repeticion.headers["Idempotent-Replay"] == "true"
-            assert (
-                repeticion.json()["idTransaccion"] == respuesta.json()["idTransaccion"]
+            assert repeticion.json() == respuesta.json()
+            conflicto = client.post(
+                ruta, json={**cuerpo, "observacion": "Contenido distinto"}
             )
+            assert conflicto.status_code == 409, conflicto.text
+            assert conflicto.json()["code"] == "REGISTRO_UNICO_REUTILIZADO"
+            simular_sesion(app, usuario("CAJERO", agencia="002"))
+            otra_agencia = client.post(ruta, json=cuerpo)
+            assert otra_agencia.status_code == 409, otra_agencia.text
+            assert otra_agencia.json()["code"] == "REGISTRO_UNICO_REUTILIZADO"
 
         with engine.connect() as conn:
             assert tuple(
