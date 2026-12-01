@@ -519,7 +519,9 @@ def test_manejador_aplicar_bloqueado_guarda_estado_y_motivo(monkeypatch):
     conn.commit.assert_not_called()
 
 
-def test_manejador_aplicar_eliminado_llama_anonimizar(monkeypatch):
+def test_manejador_aplicar_eliminado_anula_tarjetas_y_anonimiza(monkeypatch):
+    from app.modules.tarjetas import service as tarjetas_service
+
     conn = MagicMock()
     monkeypatch.setattr(
         repository,
@@ -538,6 +540,8 @@ def test_manejador_aplicar_eliminado_llama_anonimizar(monkeypatch):
     monkeypatch.setattr(repository, "insertar_historial_cliente", historial_mock)
     anonimizar_mock = MagicMock()
     monkeypatch.setattr(repository, "anonimizar_cliente", anonimizar_mock)
+    anular_tarjetas = MagicMock()
+    monkeypatch.setattr(tarjetas_service, "anular_por_baja_cliente", anular_tarjetas)
 
     contenido = {
         "estado": "Eliminado",
@@ -550,6 +554,7 @@ def test_manejador_aplicar_eliminado_llama_anonimizar(monkeypatch):
     actualizar_mock.assert_called_once_with(
         conn, 10, "Eliminado", motivo="Solicitud de baja voluntaria (solicitud 99)"
     )
+    anular_tarjetas.assert_called_once_with(conn, 10, 15, 99, "192.0.2.20")
     anonimizar_mock.assert_called_once_with(
         conn,
         10,

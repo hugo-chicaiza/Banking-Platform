@@ -1,5 +1,6 @@
 """Cola y tarjetas en LocalDB descartable. WorkOS, custodia y sobre son ficticios."""
 
+import json
 import os
 from dataclasses import replace
 from datetime import date
@@ -15,6 +16,7 @@ from sqlalchemy import URL, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
+from app.core.config.logs import trace_id_actual
 from app.modules.aprobaciones import router
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.identidad import Actor
@@ -366,3 +368,109 @@ def test_e611_ventana_por_agencia_y_tareas_repetibles(bases, monkeypatch):
                 "SELECT IdTarjeta, EstadoActual FROM Tarjeta.TarjetaHis ORDER BY IdTarjeta"
             )
         ).all() == [(322, "Vencida"), (323, "Anulada")]
+
+
+def test_baja_anula_y_audita_tarjetas_pendientes_y_concilia_sus_solicitudes(bases):
+    coop, seg = bases
+    org = "org_tarjetas_qa"
+    actor = Actor(
+        "user_solicitante_qa",
+        org,
+        "Solicitante QA",
+        11,
+        ("ASESOR",),
+        frozenset(),
+        ("001",),
+    )
+    cola = Servicio(seg, coop, registro_inicial(), lambda _sujeto, _org: actor)
+    with coop.begin() as conn:
+        aprobacion.programar(conn, 321, actor, "001")
+        aprobacion.programar(conn, 322, actor, "001")
+        conn.exec_driver_sql("""
+            UPDATE Tarjeta.Tarjeta SET Estado='Generada' WHERE IdTarjeta=323;
+            INSERT Tarjeta.Tarjeta
+                (IdTarjeta, IdCliente, TipoTarjeta, Estado, IdAgencia, EntregaVerificadaEn)
+            VALUES (324,2,'Debito','Activa','001',NULL),
+                   (325,3,'Debito','Solicitada','001',NULL),
+                   (326,2,'Debito','Aprobada','001',NULL),
+                   (327,2,'Debito','Generada','001',SYSUTCDATETIME()),
+                   (328,2,'Debito','Inactiva','001',NULL);
+        """)
+    id_aprobacion = aprobacion.publicar(cola, 321, ContextoAuditoria())
+    # Simula una publicación confirmada en SeguridadDB sin su acuse local.
+    with coop.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE Tarjeta.SolicitudAprobacionPendiente SET IdSolicitud=NULL WHERE IdTarjeta=321"
+        )
+
+    with pytest.raises(RuntimeError, match="revertir baja"), coop.begin() as conn:
+        service.anular_por_baja_cliente(conn, 2, 11, 99, "192.0.2.30")
+        raise RuntimeError("revertir baja")
+    with coop.connect() as conn:
+        assert (
+            conn.exec_driver_sql(
+                "SELECT Estado FROM Tarjeta.Tarjeta WHERE IdTarjeta=321"
+            ).scalar_one()
+            == "Solicitada"
+        )
+        assert (
+            conn.exec_driver_sql("SELECT COUNT(*) FROM Tarjeta.TarjetaHis").scalar_one()
+            == 0
+        )
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Auditoria.EventoPendiente WHERE CodigoEvento='TAR_ANULADA_BAJA_CLIENTE'"
+            ).scalar_one()
+            == 0
+        )
+
+    token = trace_id_actual.set("traza-baja-qa")
+    try:
+        with coop.begin() as conn:
+            service.anular_por_baja_cliente(conn, 2, 11, 99, "192.0.2.30")
+            service.anular_por_baja_cliente(conn, 2, 11, 99, "192.0.2.30")
+    finally:
+        trace_id_actual.reset(token)
+
+    with coop.connect() as conn:
+        assert conn.exec_driver_sql(
+            "SELECT IdTarjeta, Estado FROM Tarjeta.Tarjeta ORDER BY IdTarjeta"
+        ).all() == [
+            (321, "Anulada"),
+            (322, "Anulada"),
+            (323, "Anulada"),
+            (324, "Activa"),
+            (325, "Solicitada"),
+            (326, "Anulada"),
+            (327, "Generada"),
+            (328, "Inactiva"),
+        ]
+        assert conn.exec_driver_sql("""
+            SELECT IdTarjeta, EstadoAnterior, EstadoActual, Descripcion, RealizadoPor
+            FROM Tarjeta.TarjetaHis ORDER BY IdTarjeta
+        """).all() == [
+            (321, "Solicitada", "Anulada", "BAJA_CLIENTE", 11),
+            (322, "Solicitada", "Anulada", "BAJA_CLIENTE", 11),
+            (323, "Generada", "Anulada", "BAJA_CLIENTE", 11),
+            (326, "Aprobada", "Anulada", "BAJA_CLIENTE", 11),
+        ]
+        eventos = [
+            json.loads(fila)
+            for fila in conn.exec_driver_sql("""
+                SELECT Contenido FROM Auditoria.EventoPendiente
+                WHERE CodigoEvento='TAR_ANULADA_BAJA_CLIENTE'
+            """).scalars()
+        ]
+    assert sorted(e["idObjetivo"] for e in eventos) == ["321", "322", "323", "326"]
+    assert all(
+        e["idSolicitud"] == 99 and e["correlacion"] == "traza-baja-qa" for e in eventos
+    )
+
+    assert aprobacion.reconciliar(cola, org) == (2, 2, 0)
+    assert aprobacion.reconciliar(cola, org) == (0, 0, 0)
+    with seg.connect() as conn:
+        assert conn.execute(
+            text(
+                "SELECT IdSolicitud, Estado, CodigoError FROM Seguridad.SolicitudAprobacion"
+            )
+        ).all() == [(id_aprobacion, "Cancelada", "BAJA_CLIENTE")]
