@@ -15,9 +15,12 @@ from app.core.security.operador import (
     agencia_de_consulta,
     auditar,
     encolar_evento,
+    exigir_agencia,
+    exigir_agencia_autorizada,
     exigir_id_interno,
 )
 from app.modules.auth import politica_roles
+from app.modules.creditos import expediente
 from app.modules.creditos import registro_solicitud as registro
 
 ROLES = ("ASESOR", "ADMIN")
@@ -58,29 +61,30 @@ class Desistimiento(CamelModel):
     motivo: registro.Motivo
 
 
-_SOLICITUDES = text("""
+_SOLICITUDES = text(f"""
     SELECT IdSolicitud AS id_solicitud, NumeroSolicitud AS numero_solicitud,
-        IdCliente AS id_cliente, IdSubProducto AS id_sub_producto,
+        s.IdCliente AS id_cliente, IdSubProducto AS id_sub_producto,
         Monto AS monto, PlazoMeses AS plazo_meses, CuotaReferencial AS cuota_referencial,
         Estado AS estado, FechaSolicitud AS fecha_solicitud
-    FROM Credito.CreditoSolicitud
+    FROM Credito.CreditoSolicitud AS s
     WHERE (CAST(:agencia AS char(3)) IS NULL OR IdAgencia=:agencia)
       AND (CAST(:actor AS int) IS NULL OR CreadoPor=:actor)
       AND (
         (CAST(:revisor AS int)=0 AND (Estado<>'REVISION_MANUAL' OR CreadoPor=CAST(:visor AS int)))
         OR (CAST(:revisor AS int)=1 AND Estado='REVISION_MANUAL' AND CreadoPor<>CAST(:visor AS int)
+          {expediente.PARTICIPANTES}
           AND EXISTS (
             SELECT 1 FROM Credito.fn_ConfiguracionVigente('niveles', 0, :dia) c
             CROSS APPLY OPENJSON(c.Filas) WITH (
               Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
               Nivel int '$.nivelJerarquiaMinimo'
             ) r
-            WHERE Monto>=r.Desde AND (r.Hasta IS NULL OR Monto<=r.Hasta)
+            WHERE s.Monto>=r.Desde AND (r.Hasta IS NULL OR Monto<=r.Hasta)
               AND r.Nivel<=CAST(:nivel AS int)
           ))
       )
       AND (CAST(:id AS bigint) IS NULL OR IdSolicitud=:id)
-      AND (CAST(:cliente AS int) IS NULL OR IdCliente=:cliente)
+      AND (CAST(:cliente AS int) IS NULL OR s.IdCliente=:cliente)
     ORDER BY IdSolicitud DESC
     OFFSET :desplazamiento ROWS FETCH NEXT :limite ROWS ONLY
 """)
@@ -109,6 +113,9 @@ def _buscar(
     nivel = (
         politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0) if revisor else 0
     )
+    documento = expediente.documento_operador(visor) if revisor else None
+    if revisor:
+        agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     filas = conn.execute(
         _SOLICITUDES,
         {
@@ -117,6 +124,7 @@ def _buscar(
             "agencia": agencia,
             "actor": actor,
             "visor": visor,
+            "documento": documento,
             "revisor": int(revisor),
             "nivel": nivel,
             "dia": registro.hoy(),
@@ -187,6 +195,38 @@ def historial(
         {"id": idSolicitud, "desplazamiento": (pagina - 1) * limite, "limite": limite},
     ).mappings()
     return [CambioEstado.model_validate(dict(fila)) for fila in filas]
+
+
+@router.get(
+    "/{idSolicitud}/expediente-aprobacion",
+    operation_id="CREExpedienteAprobacion",
+    dependencies=[Depends(require_roles("APROBADOR_CREDITO"))],
+)
+def expediente_aprobacion(
+    idSolicitud: IdSolicitud,
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+) -> expediente.Expediente:
+    actor = exigir_id_interno(usuario.interno())
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    nivel = politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0)
+    with (
+        auditar(
+            "CRE_EXPEDIENTE_CONSULTADO",
+            "Credito.CreditoSolicitud",
+            usuario,
+            ip_cliente(request.scope),
+            "consulta de expediente de aprobacion",
+            str(idSolicitud),
+        ) as evento,
+        conn.begin(),
+    ):
+        resultado = expediente.consultar(conn, idSolicitud, agencia, actor, nivel)
+        evento.confirmar(conn)
+    response.headers["Cache-Control"] = "no-store"
+    return resultado
 
 
 _TABLA = "Credito.CreditoSolicitud"
