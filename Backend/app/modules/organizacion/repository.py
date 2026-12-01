@@ -96,6 +96,27 @@ def listar_agencias(conn: Connection, estado: str | None) -> list[Fila]:
     return [dict(fila) for fila in resultado.mappings()]
 
 
+def bovedas_para_activar(conn: Connection, id_agencia: str) -> tuple[bool, bool]:
+    fila = (
+        conn.execute(
+            text("""
+            SELECT COUNT_BIG(*) AS mayores, COUNT_BIG(pulmon.IdBoveda) AS vinculadas
+            FROM Boveda.Boveda AS mayor WITH (HOLDLOCK)
+            LEFT JOIN Boveda.Boveda AS pulmon WITH (HOLDLOCK)
+                ON pulmon.IdBovedaSuperior = mayor.IdBoveda
+                AND pulmon.IdAgencia = mayor.IdAgencia
+                AND pulmon.TipoBoveda = 'Menor' AND pulmon.Estado = 'A'
+            WHERE mayor.IdAgencia = :agencia AND mayor.TipoBoveda = 'Mayor'
+                AND mayor.Estado = 'A'
+        """),
+            {"agencia": id_agencia},
+        )
+        .mappings()
+        .one()
+    )
+    return bool(fila["mayores"]), bool(fila["vinculadas"])
+
+
 _LEER_AGENCIA = text(_SELECT_AGENCIA.replace("{pista}", ""))
 # Bloqueo exclusivo hasta el commit: dos PATCH de la misma agencia se serializan
 _LEER_AGENCIA_BLOQUEADA = text(

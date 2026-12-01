@@ -597,6 +597,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
     ("GET", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     # Productos: consultar exige prd-consultar (todos menos CAJERO en WorkOS); escribir prd-editar
@@ -1002,6 +1005,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         )
     if ruta[1] in {
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
+        "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
         "/api/v1/contabilidad/asientos/{idAsiento}/envio",
         "/api/v1/contabilidad/asientos/{idAsiento}/reverso",

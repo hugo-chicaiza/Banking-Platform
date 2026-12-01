@@ -13,6 +13,7 @@ from app.modules.transacciones.router import router
 from tests.caja_contexto import ID_SUPERVISOR, Contexto, code, crear_contexto, usuario
 
 BASE = "/api/v1/transacciones"
+FECHAS = {"desde": "2026-11-01", "hasta": "2026-11-04"}
 
 
 FILA = {
@@ -53,7 +54,13 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
 def test_trx01_supervisor_solo_su_agencia(ctx: Contexto) -> None:
     ctx.fake("listar_transacciones", ([FILA], 1))
     r = ctx.cliente.get(
-        BASE, params={"idCuenta": 501, "estado": "Completada", "sort": "monto,desc"}
+        BASE,
+        params={
+            **FECHAS,
+            "idCuenta": 501,
+            "estado": "Completada",
+            "sort": "monto,desc",
+        },
     )
     assert r.status_code == 200, r.text
     item = r.json()["items"][0]
@@ -71,7 +78,7 @@ def test_trx01_supervisor_solo_su_agencia(ctx: Contexto) -> None:
 def test_trx01_auditor_filtra_agencia_asignada(ctx: Contexto) -> None:
     ctx.usuario = replace(usuario("AUDITOR"), id_agencias=("001", "002"))
     ctx.fake("listar_transacciones", ([], 0))
-    r = ctx.cliente.get(BASE, params={"idAgencia": "002"})
+    r = ctx.cliente.get(BASE, params={**FECHAS, "idAgencia": "002"})
     assert r.status_code == 200
     filtros = ctx.llamadas["listar_transacciones"][0][0]
     assert filtros["alcance"] == "002"
@@ -79,7 +86,8 @@ def test_trx01_auditor_filtra_agencia_asignada(ctx: Contexto) -> None:
 
 
 def test_trx01_supervisor_otra_agencia_403(ctx: Contexto) -> None:
-    r = ctx.cliente.get(BASE, params={"idAgencia": "002"})
+    ctx.usuario = replace(usuario("SUPERVISOR"), id_agencias=("001", "002"))
+    r = ctx.cliente.get(BASE, params={**FECHAS, "idAgencia": "002"})
     assert r.status_code == 403
     assert code(r) == "SIN_ACCESO_AGENCIA"
 
@@ -96,15 +104,15 @@ def test_trx01_supervisor_otra_agencia_403(ctx: Contexto) -> None:
 )
 def test_trx01_parametros_400(ctx: Contexto, params: dict[str, Any]) -> None:
     ctx.fake("listar_transacciones", ([], 0))
-    assert ctx.cliente.get(BASE, params=params).status_code == 400
+    assert ctx.cliente.get(BASE, params={**FECHAS, **params}).status_code == 400
 
 
 @pytest.mark.parametrize("roles", [("CAJERO",), ("ASESOR",)])
 def test_trx01_roles_no_permitidos_403(ctx: Contexto, roles: tuple[str, ...]) -> None:
     ctx.usuario = usuario(*roles)
-    assert ctx.cliente.get(BASE).status_code == 403
+    assert ctx.cliente.get(BASE, params=FECHAS).status_code == 403
 
 
 def test_trx01_sin_sesion_401(ctx: Contexto) -> None:
     ctx.sin_sesion()
-    assert ctx.cliente.get(BASE).status_code == 401
+    assert ctx.cliente.get(BASE, params=FECHAS).status_code == 401

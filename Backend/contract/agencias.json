@@ -5,7 +5,7 @@
         "additionalProperties": false,
         "properties": {
           "codigo": {
-            "maxLength": 10,
+            "maxLength": 20,
             "minLength": 1,
             "pattern": "^[A-Z0-9-]+$",
             "title": "Codigo",
@@ -68,7 +68,8 @@
             "enum": [
               "A",
               "I",
-              "C"
+              "C",
+              "E"
             ],
             "title": "Estado",
             "type": "string"
@@ -125,7 +126,7 @@
           "codigo": {
             "anyOf": [
               {
-                "maxLength": 10,
+                "maxLength": 20,
                 "minLength": 1,
                 "pattern": "^[A-Z0-9-]+$",
                 "type": "string"
@@ -225,6 +226,35 @@
         "title": "AgenciaUpdate",
         "type": "object"
       },
+      "PropuestaEliminacionAgencia": {
+        "additionalProperties": false,
+        "properties": {
+          "confirmacion": {
+            "const": "ELIMINAR",
+            "title": "Confirmacion",
+            "type": "string"
+          },
+          "estado": {
+            "const": "E",
+            "title": "Estado",
+            "type": "string"
+          },
+          "motivo": {
+            "maxLength": 300,
+            "minLength": 1,
+            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+            "title": "Motivo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "estado",
+          "motivo",
+          "confirmacion"
+        ],
+        "title": "PropuestaEliminacionAgencia",
+        "type": "object"
+      },
       "SolicitudAceptada": {
         "properties": {
           "estado": {
@@ -273,7 +303,8 @@
             "enum": [
               "A",
               "I",
-              "C"
+              "C",
+              "E"
             ],
             "title": "Estado",
             "type": "string"
@@ -2039,6 +2070,7 @@
     },
     "/api/v1/agencias/{id_agencia}/estado": {
       "patch": {
+        "description": "Para eliminar una agencia inactiva, envíe estado E, motivo y confirmacion ELIMINAR.",
         "operationId": "AgenciaCambiarEstado",
         "parameters": [
           {
@@ -2057,7 +2089,24 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/AgenciaEstadoUpdate"
+                "discriminator": {
+                  "mapping": {
+                    "A": "#/components/schemas/AgenciaEstadoUpdate",
+                    "C": "#/components/schemas/AgenciaEstadoUpdate",
+                    "E": "#/components/schemas/PropuestaEliminacionAgencia",
+                    "I": "#/components/schemas/AgenciaEstadoUpdate"
+                  },
+                  "propertyName": "estado"
+                },
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/AgenciaEstadoUpdate"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PropuestaEliminacionAgencia"
+                  }
+                ],
+                "title": "Datos"
               }
             }
           },

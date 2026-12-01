@@ -10,7 +10,10 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.organizacion import repository, service
-from app.modules.organizacion.schemas import PropuestaBajaAgencia
+from app.modules.organizacion.schemas import (
+    PropuestaBajaAgencia,
+    PropuestaEliminacionAgencia,
+)
 
 CODIGO_BAJA = "ORG-AGENCIA-EDITAR"
 TIPO_OBJETIVO = "Agencia"
@@ -29,22 +32,38 @@ class BajaAgencia:
             raise problema(404, "AGENCIA_NO_ENCONTRADA", "La agencia no existe.")
         return fila
 
+    def _cambio(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        fila: dict[str, Any],
+    ) -> tuple[PropuestaBajaAgencia | PropuestaEliminacionAgencia, str, str]:
+        try:
+            if contenido.get("estado") == "E":
+                eliminacion = PropuestaEliminacionAgencia.model_validate(contenido)
+                service.validar_eliminacion(conn, objetivo.id, fila)
+                return eliminacion, "I", "E"
+            baja = PropuestaBajaAgencia.model_validate(contenido)
+        except ValidationError:
+            raise problema(
+                422,
+                "CONTENIDO_INVALIDO",
+                "La solicitud de agencia no cumple el contrato.",
+            ) from None
+        service.validar_desactivacion(conn, objetivo.id, fila)
+        return baja, "A", "I"
+
     def preparar(
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
-        try:
-            datos = PropuestaBajaAgencia.model_validate(contenido)
-        except ValidationError:
-            raise problema(
-                422, "CONTENIDO_INVALIDO", "La baja solo admite el motivo."
-            ) from None
         fila = self._leer(conn, objetivo)
-        service.validar_desactivacion(conn, objetivo.id, fila)
+        datos, _, destino = self._cambio(conn, objetivo, contenido, fila)
         antes = service.a_respuesta(fila).model_dump(mode="json", by_alias=True)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
             antes,
-            {**antes, "estado": "I"},
+            {**antes, "estado": destino},
             self.version(conn, objetivo),
         )
 
@@ -63,8 +82,8 @@ class BajaAgencia:
         id_solicitud: int,
     ) -> None:
         fila = self._leer(conn, objetivo)
-        service.validar_desactivacion(conn, objetivo.id, fila)
-        if not repository.actualizar_estado(conn, objetivo.id, "A", "I"):
+        _, anterior, destino = self._cambio(conn, objetivo, contenido, fila)
+        if not repository.actualizar_estado(conn, objetivo.id, anterior, destino):
             raise problema(
                 409, "SOLICITUD_DESACTUALIZADA", "La agencia cambio de estado."
             )

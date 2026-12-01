@@ -55,6 +55,9 @@ def listar_transacciones(
     where = " WHERE 1 = 1" + "".join(_FILTROS[k] for k in parametros)
     columna = ORDEN[orden[0]]
     direccion = "DESC" if orden[1] == "desc" else "ASC"
+    orden_sql = f"{columna} {direccion}"
+    if orden[0] != "idTransaccion":
+        orden_sql += f", t.IdTransaccion {direccion}"
     total = conn.execute(
         text("SELECT COUNT_BIG(*)" + _ORIGEN + where),  # fijo
         parametros,
@@ -65,7 +68,7 @@ def listar_transacciones(
             + _COLUMNAS
             + _ORIGEN
             + where
-            + f" ORDER BY {columna} {direccion}, t.IdTransaccion {direccion}"
+            + f" ORDER BY {orden_sql}"
             + " OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY"
         ),
         {**parametros, "offset": offset, "limite": limite},
