@@ -100,6 +100,7 @@ def test_registro_incluye_la_traza_en_la_auditoria(monkeypatch):
 
 
 def test_expediente_requiere_rol_y_enlaza_auditoria_con_traza(monkeypatch):
+    from decimal import Decimal
     from types import SimpleNamespace
 
     app = FastAPI()
@@ -119,10 +120,10 @@ def test_expediente_requiere_rol_y_enlaza_auditoria_con_traza(monkeypatch):
     )
     consulta = MagicMock(
         return_value=solicitudes_api.expediente.Expediente(
-            monto=1000,
+            monto=Decimal(1000),
             plazo_meses=12,
-            cuota_referencial=90,
-            capacidad_evaluada=200,
+            cuota_referencial=Decimal(90),
+            capacidad_evaluada=Decimal(200),
             nivel_requerido=3,
             ingreso_mensual=None,
             gasto_mensual=None,
