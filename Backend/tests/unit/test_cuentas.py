@@ -676,7 +676,8 @@ def test_router_apertura_conserva_payload_y_creado_por(monkeypatch: pytest.Monke
     )
     cuenta = Cuenta(**_cuenta_row())
 
-    def abrir(conn, recibido, agencia, creado_por):
+    def abrir(conn, recibido, agencia, creado_por, *, registro):
+        assert registro is not None
         assert conn is db
         assert recibido is payload
         assert agencia == "001"
@@ -694,7 +695,16 @@ def test_router_apertura_conserva_payload_y_creado_por(monkeypatch: pytest.Monke
         permisos=permisos_de(("ASESOR",)),
         id_agencia="001",
     )
-    assert router.abrir_cuenta(payload, usuario, 12, cast(Connection, db)) is cuenta
+    assert (
+        router.abrir_cuenta(
+            payload,
+            usuario,
+            12,
+            cast(Connection, db),
+            Request({"type": "http", "headers": []}),
+        )
+        is cuenta
+    )
 
 
 @pytest.mark.parametrize(
@@ -2150,3 +2160,42 @@ def test_cta_recurso_fuera_de_agencia_no_devuelve_datos(
     assert respuesta.status_code == 404
     assert db.consultas[0][1] == {"id_cuenta": 501, "agencia": "001"}
     assert "c.IdAgencia = :agencia" in db.consultas[0][0]
+
+
+def test_e601_anulacion_revierte_si_no_se_puede_encolar(monkeypatch):
+    from unittest.mock import Mock
+
+    conn = Mock()
+    conn.execute.return_value.mappings.return_value.first.return_value = {
+        "Estado": "PendienteDeposito",
+        "Fecha": service.hoy(),
+    }
+    monkeypatch.setattr(service, "obtener_cuenta", lambda *_: Cuenta(**_cuenta_row()))
+    registro = Mock(confirmar=Mock(side_effect=RuntimeError("outbox no disponible")))
+
+    with pytest.raises(RuntimeError, match="outbox no disponible"):
+        service.anular_apertura(
+            conn, 501, "001", "Solicitud de QA", 12, registro=registro
+        )
+
+    registro.confirmar.assert_called_once()
+    assert "Solicitud de QA" not in str(registro.confirmar.call_args.kwargs["cambios"])
+    conn.rollback.assert_called_once()
+    conn.commit.assert_not_called()
+
+
+def test_e601_vencimiento_encola_por_cuenta_sin_confirmar_transaccion(monkeypatch):
+    from unittest.mock import Mock
+
+    conn = Mock()
+    conn.execute.return_value.all.return_value = [(101, "001"), (102, "002")]
+    monkeypatch.setattr(service.general, "valor", lambda *_: 30)
+    registrar = Mock()
+    monkeypatch.setattr(service, "encolar", registrar)
+    assert service.anular_pendientes_vencidas(conn, service.hoy()) == 2
+    assert [llamada.kwargs["objetivo"] for llamada in registrar.call_args_list] == [
+        "101",
+        "102",
+    ]
+    assert [llamada.args[4] for llamada in registrar.call_args_list] == ["001", "002"]
+    conn.commit.assert_not_called()

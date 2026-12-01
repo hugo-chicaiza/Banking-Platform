@@ -80,12 +80,22 @@ def abrir_cuenta(
     usuario: AperturadorCuenta,
     creado_por: UsuarioAuditoria,
     conn: Db,
+    request: Request,
 ) -> Cuenta:
     """Abre una cuenta pendiente del primer depósito en la agencia activa."""
     agencia = usuario.agencia()
     if agencia is None:
         raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
-    return service.abrir_cuenta_pendiente(conn, payload, agencia, creado_por)
+    with auditar(
+        "CTA_APERTURA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Apertura pendiente",
+    ) as registro:
+        return service.abrir_cuenta_pendiente(
+            conn, payload, agencia, creado_por, registro=registro
+        )
 
 
 @_apertura_router.get(
@@ -120,11 +130,22 @@ def anular_apertura(
     usuario: AperturadorCuenta,
     actor: UsuarioAuditoria,
     conn: Db,
+    request: Request,
 ) -> Cuenta:
     agencia = usuario.agencia()
     if agencia is None:
         raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
-    return service.anular_apertura(conn, idCuenta, agencia, datos.motivo, actor)
+    with auditar(
+        "CTA_ANULACION",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Anulacion manual",
+    ) as registro:
+        registro.id_registro = str(idCuenta)
+        return service.anular_apertura(
+            conn, idCuenta, agencia, datos.motivo, actor, registro=registro
+        )
 
 
 @_apertura_router.post(

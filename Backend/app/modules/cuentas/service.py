@@ -1,13 +1,18 @@
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from decimal import Decimal
+from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema, traducir_error_bd
+from app.core.config.logs import trace_id_actual
 from app.core.security import audit
 from app.core.security.auth import Usuario
-from app.core.security.operador import encolar_evento
+from app.core.security.operador import RegistroAuditado, encolar_evento
+from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.clientes import repository as clientes_repository
 from app.modules.clientes import service as clientes_service
 from app.modules.clientes.habilitacion import cliente_habilitado
@@ -439,7 +444,12 @@ def rol_para_apertura(
 
 
 def abrir_cuenta_pendiente(
-    conn: Connection, payload: CuentaPendienteCreate, agencia: str, actor: int
+    conn: Connection,
+    payload: CuentaPendienteCreate,
+    agencia: str,
+    actor: int,
+    *,
+    registro: RegistroAuditado | None = None,
 ) -> Cuenta:
     """Apertura E6-01, sin contabilización ni depósito inicial."""
     fecha = hoy()
@@ -533,6 +543,11 @@ def abrir_cuenta_pendiente(
                 },
             )
         cuenta = obtener_cuenta(conn, cuenta_id)
+        if registro is not None:
+            registro.id_registro = str(cuenta.id_cuenta)
+            registro.confirmar(
+                conn, cambios={"despues": {"estado": "PendienteDeposito"}}
+            )
         conn.commit()
         return cuenta
     except Exception:
@@ -541,7 +556,13 @@ def abrir_cuenta_pendiente(
 
 
 def anular_apertura(
-    conn: Connection, id_cuenta: int, id_agencia: str, motivo: str, actor: int
+    conn: Connection,
+    id_cuenta: int,
+    id_agencia: str,
+    motivo: str,
+    actor: int,
+    *,
+    registro: RegistroAuditado | None = None,
 ) -> Cuenta:
     """Anula una pendiente de la agencia activa durante su día de apertura."""
     try:
@@ -577,6 +598,16 @@ def anular_apertura(
             {"id": id_cuenta, "agencia": id_agencia, "motivo": motivo, "actor": actor},
         )
         cuenta = obtener_cuenta(conn, id_cuenta)
+        if registro is not None:
+            registro.id_registro = str(cuenta.id_cuenta)
+            registro.confirmar(
+                conn,
+                cambios={
+                    "antes": {"estado": "PendienteDeposito"},
+                    "despues": {"estado": "Anulada"},
+                    "causa": "MANUAL",
+                },
+            )
         conn.commit()
         return cuenta
     except Exception:
@@ -584,12 +615,40 @@ def anular_apertura(
         raise
 
 
+def _auditar_anuladas(
+    conn: Connection, filas: Iterable[Any], causa: str, solicitud: int | None = None
+) -> int:
+    contexto = ContextoAuditoria(
+        correlacion=trace_id_actual.get() or str(uuid4()), canal="SISTEMA"
+    )
+    total = 0
+    for cuenta, agencia in filas:
+        encolar(
+            conn,
+            "CTA_ANULACION",
+            None,
+            solicitud,
+            agencia,
+            contexto,
+            cambios={
+                "antes": {"estado": "PendienteDeposito"},
+                "despues": {"estado": "Anulada"},
+                "causa": causa,
+            },
+            tabla="Cuentas.Cuenta",
+            objetivo=str(cuenta),
+        )
+        total += 1
+    return total
+
+
 def anular_pendientes_por_baja_cliente(
     conn: Connection, id_cliente: int, actor: int, id_solicitud: int
 ) -> None:
     """Anula aperturas sin fondos en la transacción de baja del titular."""
-    conn.execute(
+    filas = conn.execute(
         text("""
+            SET NOCOUNT ON;
             DECLARE @Anuladas TABLE (IdCuenta int, IdAgencia char(3));
             UPDATE Cuentas.Cuenta SET Estado='Anulada'
             OUTPUT inserted.IdCuenta, inserted.IdAgencia INTO @Anuladas
@@ -600,9 +659,11 @@ def anular_pendientes_por_baja_cliente(
             SELECT IdCuenta,'Anulacion','PendienteDeposito','Anulada',
                    CONCAT(N'Baja del titular (solicitud ', :solicitud, N')'), :actor,IdAgencia
             FROM @Anuladas;
+            SELECT IdCuenta, IdAgencia FROM @Anuladas ORDER BY IdCuenta;
         """),
         {"cliente": id_cliente, "actor": actor, "solicitud": id_solicitud},
     )
+    _auditar_anuladas(conn, filas.all(), "BAJA_TITULAR", id_solicitud)
 
 
 def anular_pendientes_vencidas(conn: Connection, fecha: date) -> int:
@@ -612,7 +673,7 @@ def anular_pendientes_vencidas(conn: Connection, fecha: date) -> int:
         raise problema(
             503, "PARAMETRO_INVALIDO", "No se pudo obtener el plazo de apertura."
         )
-    return conn.execute(
+    filas = conn.execute(
         text("""
             SET NOCOUNT ON;
             DECLARE @Anuladas TABLE (IdCuenta int, IdAgencia char(3));
@@ -624,10 +685,11 @@ def anular_pendientes_vencidas(conn: Connection, fecha: date) -> int:
                 (IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,Detalle,RealizadoPor,IdAgencia)
             SELECT IdCuenta,'Anulacion','PendienteDeposito','Anulada',N'Sin primer depósito',0,IdAgencia
             FROM @Anuladas;
-            SELECT COUNT(*) FROM @Anuladas;
+            SELECT IdCuenta, IdAgencia FROM @Anuladas ORDER BY IdCuenta;
         """),
         {"dias": dias, "fecha": fecha},
-    ).scalar_one()
+    )
+    return _auditar_anuladas(conn, filas.all(), "VENCIMIENTO")
 
 
 _TRANSICIONES_CUENTA = {
