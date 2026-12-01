@@ -333,6 +333,10 @@ class OperacionVentanilla(Entrada):
         return self
 
 
+class RetiroVentanilla(OperacionVentanilla):
+    id_cliente_presentante: IdInt | None = None
+
+
 class Comprobante(CamelModel):
     id_transaccion: int
     numero_comprobante: str

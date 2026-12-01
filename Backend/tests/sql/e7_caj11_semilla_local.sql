@@ -1,0 +1,41 @@
+SET XACT_ABORT ON;
+SET NOCOUNT ON;
+IF DB_NAME() <> N'CooperativaDB_E7_Actual_Lab'
+ OR CONVERT(int,SERVERPROPERTY('EngineEdition')) IN (5,8)
+ THROW 57420, 'Solo laboratorio local de exportaciones E7.', 1;
+IF NOT EXISTS (SELECT 1 FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA')
+ THROW 57421, 'Falta la semilla ficticia de caja.', 1;
+
+BEGIN TRANSACTION;
+IF NOT EXISTS (SELECT 1 FROM Transacciones.TipoTransaccion WHERE CodigoTipo='Retiro')
+    INSERT Transacciones.TipoTransaccion (CodigoTipo,Nombre,Naturaleza,AfectaSaldo)
+    VALUES ('Retiro','Retiro de prueba','D',1);
+IF NOT EXISTS (SELECT 1 FROM Catalogo.CodigosRespuesta WHERE CodigoRespuesta='51')
+    INSERT Catalogo.CodigosRespuesta (CodigoRespuesta,Descripcion,Categoria)
+    VALUES ('51','Fondos insuficientes','RechazoFondos');
+IF NOT EXISTS (SELECT 1 FROM Catalogo.CodigosRespuesta WHERE CodigoRespuesta='61')
+    INSERT Catalogo.CodigosRespuesta (CodigoRespuesta,Descripcion,Categoria)
+    VALUES ('61','Limite de monto excedido','RechazoLimite');
+
+IF NOT EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla='CAJA_RETIRO')
+BEGIN
+    DECLARE @hoy date = CONVERT(date,SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time');
+    INSERT Contabilidad.ConceptoContable (CodigoConcepto,ConceptoDetalle)
+    VALUES ('RET_EFECTIVO','Retiro de prueba');
+    DECLARE @concepto int = SCOPE_IDENTITY();
+    INSERT Contabilidad.TiposAsiento (Codigo,Nombre,Descripcion)
+    VALUES ('CAJA_RETIRO','Retiro de prueba','Fixture CAJ-11');
+    DECLARE @tipo int = SCOPE_IDENTITY();
+    INSERT Contabilidad.PlantillaAsiento
+      (CodigoPlantilla,IdConceptoContable,Origen,IdTipoAsiento,Nombre,Estado,VigenciaDesde)
+    VALUES ('CAJA_RETIRO',@concepto,'CAJA',@tipo,'Retiro de prueba',1,DATEADD(day,-1,@hoy));
+    DECLARE @plantilla int = SCOPE_IDENTITY();
+    DECLARE @efectivo int = (
+        SELECT IdCuentaContable FROM Contabilidad.CuentasContables WHERE CodigoCuenta='11010510'
+    );
+    INSERT Contabilidad.PlantillaAsientoDetalle
+      (IdPlantillaAsiento,Orden,IdCuentaContable,TipoMovimiento,ComponenteImporte,OrigenCuenta,CodigoRol)
+    VALUES (@plantilla,1,NULL,'DEBITO','PRINCIPAL','PRODUCTO','CAPITAL'),
+           (@plantilla,2,@efectivo,'CREDITO','PRINCIPAL','FIJA',NULL);
+END;
+COMMIT;

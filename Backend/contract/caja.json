@@ -1088,6 +1088,85 @@
         "title": "RechazarDotacion",
         "type": "object"
       },
+      "RetiroVentanilla": {
+        "additionalProperties": false,
+        "properties": {
+          "desglose": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/app__modules__caja__schemas__Desglose"
+                },
+                "maxItems": 30,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desglose"
+          },
+          "idClientePresentante": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 2147483647.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idclientepresentante"
+          },
+          "idCuenta": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Idcuenta",
+            "type": "integer"
+          },
+          "monto": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Monto"
+          },
+          "observacion": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observacion"
+          },
+          "registroUnico": {
+            "maxLength": 12,
+            "minLength": 12,
+            "pattern": "^[A-Za-z0-9]{12}$",
+            "title": "Registrounico",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idCuenta",
+          "monto",
+          "registroUnico"
+        ],
+        "title": "RetiroVentanilla",
+        "type": "object"
+      },
       "ReversoRequest": {
         "additionalProperties": false,
         "description": "Motivo de cancelación de jornada o reverso.",
@@ -11795,7 +11874,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/OperacionVentanilla"
+                "$ref": "#/components/schemas/RetiroVentanilla"
               }
             }
           },

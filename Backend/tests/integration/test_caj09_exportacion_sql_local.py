@@ -5,18 +5,22 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from threading import Barrier
+from typing import cast
 from uuid import uuid4
 
 import pyodbc
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import Connection, create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa
+from app.modules.caja import service
 from app.modules.caja.router import router
+from app.modules.caja.schemas import RetiroVentanilla
+from app.modules.transacciones.contabilidad_ventanilla import DependenciasRetiro
 from tests.caja_contexto import usuario
 from tests.sesion import simular_sesion
 
@@ -124,9 +128,20 @@ def test_caj09_contabiliza_deposito_sql(
         }
         with TestClient(app) as client:
             if estado_inicial == "PendienteDeposito":
-                rechazo = client.post(ruta, json=bajo)
-                assert rechazo.status_code == 422, rechazo.text
-                assert rechazo.json()["code"] == "MONTO_BAJO_APERTURA"
+                with engine.connect() as conn:
+                    antes_apertura = tuple(conn.execute(ESTADO_OPERACIONES).one())
+                for _ in range(2):
+                    rechazo = client.post(ruta, json=bajo)
+                    assert rechazo.status_code == 422, rechazo.text
+                    assert rechazo.json()["code"] == "MONTO_BAJO_APERTURA"
+                with engine.connect() as conn:
+                    assert tuple(conn.execute(ESTADO_OPERACIONES).one()) == (
+                        antes_apertura[0] + 1,
+                        *antes_apertura[1:5],
+                        antes_apertura[5] + 1,
+                        antes_apertura[6] + 1,
+                        antes_apertura[7],
+                    )
                 with engine.begin() as conn:
                     conn.execute(
                         text("""
@@ -172,7 +187,7 @@ def test_caj09_contabiliza_deposito_sql(
                             SELECT t.Estado,t.CodigoRespuesta,c.Estado,c.Saldo
                             FROM Transacciones.Transaccion t
                             JOIN Cuentas.Cuenta c ON c.IdCuenta=t.IdCuenta
-                            WHERE t.RegistroUnico=:clave
+                            WHERE t.ClaveIdempotenciaVentanilla=:clave
                         """),
                                 {"clave": intento["registroUnico"]},
                             ).one()
@@ -307,6 +322,16 @@ def test_caj09_contabiliza_deposito_sql(
             ) == ("Activa", Decimal("100.00"))
             transaccion = respuesta.json()["idTransaccion"]
             assert respuesta.json()["numeroComprobante"].startswith("VEN-001-")
+            registro_institucional, clave_cliente = conn.execute(
+                text("""
+                    SELECT RegistroUnico,ClaveIdempotenciaVentanilla
+                    FROM Transacciones.Transaccion WHERE IdTransaccion=:id
+                """),
+                {"id": transaccion},
+            ).one()
+            assert clave_cliente == cuerpo["registroUnico"]
+            assert len(registro_institucional) == 12
+            assert registro_institucional != clave_cliente
             assert tuple(
                 conn.execute(
                     text("""
@@ -415,6 +440,243 @@ def test_caj09_contabiliza_deposito_sql(
             comprobantes = sorted(r.json()["numeroComprobante"] for r in respuestas)
             assert all(c.startswith("VEN-001-") for c in comprobantes)
             assert int(comprobantes[1][-7:]) == int(comprobantes[0][-7:]) + 1
+
+            if os.getenv("E7_CAJ11_EXPORTACION_SQL") == "1":
+                adaptador = DependenciasRetiro(int(canal), "ECU", "RETIRO", "010000")
+                with engine.connect() as conn:
+                    presentante = conn.scalar(
+                        text("SELECT IdCliente FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+                        {"id": cuenta},
+                    )
+                barrera_retiros = Barrier(2)
+
+                def retirar(cajero: int, id_jornada: int):
+                    intento = RetiroVentanilla.model_validate(
+                        {
+                            "idCuenta": cuenta,
+                            "monto": "200.00",
+                            "idClientePresentante": presentante,
+                            "registroUnico": uuid4().hex[:12].upper(),
+                        }
+                    )
+
+                    def ejecutar(conn: Connection):
+                        try:
+                            comprobante, replay = service.operacion_ventanilla(
+                                conn,
+                                usuario("CAJERO"),
+                                cajero,
+                                id_jornada,
+                                intento,
+                                "127.0.0.1",
+                                adaptador,
+                                "Retiro",
+                            )
+                        except HTTPException as error:
+                            detalle = error.detail
+                            assert isinstance(detalle, dict)
+                            return error.status_code, cast(dict[str, str], detalle)[
+                                "code"
+                            ]
+                        return (200 if replay else 201), comprobante.id_transaccion
+
+                    with engine.connect() as conn:
+                        barrera_retiros.wait(timeout=10)
+                        return ejecutar(conn), ejecutar(conn)
+
+                assert jornada is not None and jornada_segundo is not None
+                with ThreadPoolExecutor(max_workers=2) as ejecutores:
+                    retiro_a = ejecutores.submit(retirar, 7, jornada)
+                    retiro_b = ejecutores.submit(retirar, 8, jornada_segundo)
+                    retiros = sorted(
+                        [retiro_a.result(timeout=25), retiro_b.result(timeout=25)]
+                    )
+                (exito, replay_exito), (rechazo, replay_rechazo) = retiros
+                assert exito[0] == 201, retiros
+                assert replay_exito == (200, exito[1])
+                assert rechazo == replay_rechazo == (422, "FONDOS_INSUFICIENTES")
+                comprobante = exito[1]
+                with engine.connect() as conn:
+                    assert conn.scalar(
+                        text("SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+                        {"id": cuenta},
+                    ) == Decimal(100)
+                    assert conn.execute(
+                        text("""
+                            SELECT t.Estado,t.CodigoRespuesta
+                            FROM Transacciones.Transaccion t
+                            WHERE t.IdCuenta=:id AND t.TipoTransaccion='Retiro'
+                            ORDER BY t.CodigoRespuesta
+                        """),
+                        {"id": cuenta},
+                    ).all() == [("Completada", "00"), ("Rechazada", "51")]
+                    assert conn.execute(
+                        text("""
+                            SELECT m.TipoMovimiento, m.Monto, caja.Monto,
+                                   a.Estado, a.TotalDebito, a.TotalCredito
+                            FROM Cuentas.MovimientoTransaccion m
+                            JOIN Caja.MovimientosCaja caja ON caja.IdTransaccion=m.IdTransaccion
+                            JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=caja.IdAsientoContable
+                            WHERE m.IdTransaccion=:id
+                        """),
+                        {"id": comprobante},
+                    ).one() == (
+                        "D",
+                        Decimal(200),
+                        Decimal(200),
+                        "CONTABILIZADO",
+                        Decimal(200),
+                        Decimal(200),
+                    )
+                for identidad, codigo_esperado in (
+                    (None, "PRESENTANTE_NO_AUTORIZADO"),
+                    (presentante, "FONDOS_INSUFICIENTES"),
+                ):
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "UPDATE Cuentas.Cuenta SET SaldoRetenido=80 WHERE IdCuenta=:id"
+                            ),
+                            {"id": cuenta},
+                        )
+                    intento = RetiroVentanilla.model_validate(
+                        {
+                            "idCuenta": cuenta,
+                            "idClientePresentante": identidad,
+                            "monto": "40.00",
+                            "registroUnico": uuid4().hex[:12].upper(),
+                        }
+                    )
+                    try:
+                        with engine.connect() as conn:
+                            with pytest.raises(HTTPException) as error_retiro:
+                                service.operacion_ventanilla(
+                                    conn,
+                                    usuario("CAJERO"),
+                                    7,
+                                    jornada,
+                                    intento,
+                                    "127.0.0.1",
+                                    adaptador,
+                                    "Retiro",
+                                )
+                            detalle = error_retiro.value.detail
+                            assert isinstance(detalle, dict)
+                            assert (
+                                cast(dict[str, str], detalle)["code"] == codigo_esperado
+                            )
+                            assert conn.execute(
+                                text(
+                                    "SELECT Saldo,SaldoRetenido FROM Cuentas.Cuenta WHERE IdCuenta=:id"
+                                ),
+                                {"id": cuenta},
+                            ).one() == (Decimal(100), Decimal(80))
+                    finally:
+                        with engine.begin() as conn:
+                            conn.execute(
+                                text(
+                                    "UPDATE Cuentas.Cuenta SET SaldoRetenido=0 WHERE IdCuenta=:id"
+                                ),
+                                {"id": cuenta},
+                            )
+
+                if os.getenv("E7_LIMITES_EXPORTACION_SQL") == "1":
+                    with TestClient(app) as client:
+                        ingreso = client.post(
+                            ruta,
+                            json={
+                                **cuerpo,
+                                "monto": "900.00",
+                                "registroUnico": uuid4().hex[:12].upper(),
+                                "desglose": [
+                                    {"idDenominacion": denominacion, "cantidad": 90}
+                                ],
+                            },
+                        )
+                    assert ingreso.status_code == 201, ingreso.text
+                    with engine.begin() as conn:
+                        producto, maximo_previo = conn.execute(
+                            text("""
+                            UPDATE p SET MontoMaxTransaccion=800
+                            OUTPUT inserted.IdProductoCanalCupo,deleted.MontoMaxTransaccion
+                            FROM ProductosFinancieros.ProductoCanalCupo p
+                            JOIN Cuentas.Cuenta c ON c.IdSubProducto=p.IdSubProducto
+                            WHERE c.IdCuenta=:cuenta AND p.IdCanal=:canal
+                        """),
+                            {"cuenta": cuenta, "canal": canal},
+                        ).one()
+                        limite = conn.scalar(
+                            text("""
+                            INSERT Parametros.LimiteOperacion
+                              (CodigoTipoTransaccion,IdCanal,IdAgencia,MontoMaximoOperacion,VigenciaDesde)
+                            OUTPUT inserted.IdLimiteOperacion
+                            VALUES ('Retiro',:canal,'001',1000,'20200101')
+                        """),
+                            {"canal": canal},
+                        )
+                        conn.execute(
+                            text("""
+                            INSERT Canal.CanalCupoClienteCustom
+                              (IdCuenta,IdCanal,CupoDiario,CupoMensual,MontoMaxTransaccion,
+                               MaxTransaccionesDia,Estado,ModificadoPor)
+                            VALUES (:cuenta,:canal,1000,10000,500,10,'A',7)
+                        """),
+                            {"cuenta": cuenta, "canal": canal},
+                        )
+                        antes = tuple(conn.execute(ESTADO_OPERACIONES).one())
+                    try:
+                        intento_limite = RetiroVentanilla.model_validate(
+                            {
+                                "idCuenta": cuenta,
+                                "monto": "600.00",
+                                "idClientePresentante": presentante,
+                                "registroUnico": uuid4().hex[:12].upper(),
+                            }
+                        )
+                        with engine.connect() as conn:
+                            with pytest.raises(HTTPException) as error_limite:
+                                service.operacion_ventanilla(
+                                    conn,
+                                    usuario("CAJERO"),
+                                    7,
+                                    jornada,
+                                    intento_limite,
+                                    "127.0.0.1",
+                                    adaptador,
+                                    "Retiro",
+                                )
+                            assert error_limite.value.status_code == 422
+                            assert conn.execute(
+                                text("""
+                                SELECT Estado,CodigoRespuesta
+                                FROM Transacciones.Transaccion WHERE ClaveIdempotenciaVentanilla=:clave
+                            """),
+                                {"clave": intento_limite.registro_unico},
+                            ).one() == ("Rechazada", "61")
+                            assert tuple(conn.execute(ESTADO_OPERACIONES).one()) == (
+                                antes[0] + 1,
+                                *antes[1:5],
+                                antes[5] + 1,
+                                antes[6] + 1,
+                                antes[7],
+                            )
+                    finally:
+                        with engine.begin() as conn:
+                            conn.execute(
+                                text("""
+                                DELETE Canal.CanalCupoClienteCustom WHERE IdCuenta=:cuenta AND IdCanal=:canal;
+                                DELETE Parametros.LimiteOperacion WHERE IdLimiteOperacion=:limite;
+                                UPDATE ProductosFinancieros.ProductoCanalCupo
+                                SET MontoMaxTransaccion=:maximo WHERE IdProductoCanalCupo=:producto;
+                            """),
+                                {
+                                    "cuenta": cuenta,
+                                    "canal": canal,
+                                    "limite": limite,
+                                    "maximo": maximo_previo,
+                                    "producto": producto,
+                                },
+                            )
     finally:
         get_settings.cache_clear()
         engine.dispose()

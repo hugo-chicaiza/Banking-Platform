@@ -1,4 +1,4 @@
-"""Adaptador contable de CAJ-09. Usa la conexión del productor."""
+"""Adaptador contable de ventanilla. Usa la conexión del productor."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -55,8 +55,36 @@ def dependencias_deposito(
     return DependenciasDeposito(canal, pais, movimiento, procesamiento)
 
 
-class DependenciasDeposito(DependenciasNoConfiguradas):
-    """Depósito sin comisión. El resto de las operaciones falla cerrado."""
+def dependencias_retiro(
+    base: Annotated[DependenciasOperacion, Depends(dependencias_operacion)],
+) -> DependenciasOperacion:
+    if type(base) is not DependenciasNoConfiguradas:
+        return base
+    cfg = get_settings()
+    canal = cfg.caja_retiro_canal
+    pais = cfg.caja_retiro_pais
+    movimiento = cfg.caja_retiro_movimiento
+    procesamiento = cfg.caja_retiro_procesamiento
+    if (
+        canal is None
+        or canal <= 0
+        or not pais
+        or len(pais) != 3
+        or movimiento != "RETIRO"
+        or not procesamiento
+        or len(procesamiento) != 6
+        or not procesamiento.isascii()
+        or not procesamiento.isdecimal()
+    ):
+        return base
+    return DependenciasRetiro(canal, pais, movimiento, procesamiento)
+
+
+class DependenciasVentanilla(DependenciasNoConfiguradas):
+    """Adaptador SQL de ventanilla."""
+
+    tipo: str
+    naturaleza: str
 
     def __init__(self, canal: int, pais: str, movimiento: str, procesamiento: str):
         self._canal = canal
@@ -78,11 +106,11 @@ class DependenciasDeposito(DependenciasNoConfiguradas):
     def codigo_tipo_movimiento_caja(
         self, tipo_transaccion: str, naturaleza: str
     ) -> str:
-        if (tipo_transaccion, naturaleza) != ("Deposito", "I"):
+        if (tipo_transaccion, naturaleza) != (self.tipo, self.naturaleza):
             return super().codigo_tipo_movimiento_caja(tipo_transaccion, naturaleza)
         return self._movimiento
 
-    def numerar_deposito(
+    def numerar_ventanilla(
         self, conn: Connection, ahora: datetime, agencia: str
     ) -> Numeracion:
         if not bloquear_numeracion(conn):
@@ -93,7 +121,7 @@ class DependenciasDeposito(DependenciasNoConfiguradas):
         return numerar_transaccion(conn, ahora, "VEN", self._procesamiento, comprobante)
 
     def contabilizar(self, conn: Connection, datos: DatosAsiento) -> int | None:
-        if (datos.tipo_transaccion, datos.tipo_operacion) != ("Deposito", "Normal"):
+        if (datos.tipo_transaccion, datos.tipo_operacion) != (self.tipo, "Normal"):
             return super().contabilizar(conn, datos)
         fila = (
             conn.execute(
@@ -109,8 +137,11 @@ class DependenciasDeposito(DependenciasNoConfiguradas):
             .one()
         )
         if datos.id_agencia is None:
-            raise problema(409, "AGENCIA_NO_ASIGNADA", "El depósito requiere agencia.")
-        return contabilizar_deposito(
+            raise problema(409, "AGENCIA_NO_ASIGNADA", "La operación requiere agencia.")
+        motor = (
+            contabilizar_deposito if self.tipo == "Deposito" else contabilizar_retiro
+        )
+        return motor(
             conn,
             id_transaccion=datos.id_transaccion,
             id_subproducto=fila["IdSubProducto"],
@@ -126,9 +157,24 @@ class DependenciasDeposito(DependenciasNoConfiguradas):
     ) -> None:
         raise problema(
             409,
-            "COMISION_DEPOSITO_NO_DISPONIBLE",
-            "El depósito requiere una comisión no habilitada.",
+            f"COMISION_{self.tipo.upper()}_NO_DISPONIBLE",
+            "La operación requiere una comisión no habilitada.",
         )
+
+
+class DependenciasDeposito(DependenciasVentanilla):
+    tipo = "Deposito"
+    naturaleza = "I"
+
+    def numerar_deposito(
+        self, conn: Connection, ahora: datetime, agencia: str
+    ) -> Numeracion:
+        return self.numerar_ventanilla(conn, ahora, agencia)
+
+
+class DependenciasRetiro(DependenciasVentanilla):
+    tipo = "Retiro"
+    naturaleza = "E"
 
 
 def contabilizar_deposito(
@@ -141,6 +187,7 @@ def contabilizar_deposito(
     id_cajero: int,
     fecha_hora: datetime,
     monto: Decimal,
+    evento: str = "CAJA_DEPOSITO",
 ) -> int:
     calendario = obtener_por_id(conn, id_fecha_contable)
     if calendario is None:
@@ -150,8 +197,8 @@ def contabilizar_deposito(
         return generar_asiento(
             conn,
             OperacionContable(
-                "CAJA_DEPOSITO",
-                f"CAJA_DEPOSITO:{id_transaccion}",
+                evento,
+                f"{evento}:{id_transaccion}",
                 id_agencia,
                 id_fecha_contable,
                 id_cajero,
@@ -164,6 +211,30 @@ def contabilizar_deposito(
     except ErrorContable as error:
         raise problema(
             409,
-            "CONTABILIZACION_DEPOSITO_RECHAZADA",
-            "No se pudo contabilizar el depósito.",
+            f"CONTABILIZACION_{evento.removeprefix('CAJA_')}_RECHAZADA",
+            "No se pudo contabilizar la operación de ventanilla.",
         ) from error
+
+
+def contabilizar_retiro(
+    conn: Connection,
+    *,
+    id_transaccion: int,
+    id_subproducto: int,
+    id_agencia: str,
+    id_fecha_contable: int,
+    id_cajero: int,
+    fecha_hora: datetime,
+    monto: Decimal,
+) -> int:
+    return contabilizar_deposito(
+        conn,
+        id_transaccion=id_transaccion,
+        id_subproducto=id_subproducto,
+        id_agencia=id_agencia,
+        id_fecha_contable=id_fecha_contable,
+        id_cajero=id_cajero,
+        fecha_hora=fecha_hora,
+        monto=monto,
+        evento="CAJA_RETIRO",
+    )

@@ -76,7 +76,11 @@ INSERT Caja.TipoMovimientoCaja (Codigo,Descripcion,Naturaleza) VALUES
     ('RETIRO','Retiro en efectivo en ventanilla','E'),
     ('PAGO','Pago recibido en efectivo','I'),
     ('REVERSO_DEPOSITO','Reverso de un depósito','E');
-INSERT Catalogo.CodigosRespuesta (CodigoRespuesta,Descripcion,Categoria) VALUES ('00','Aprobada','Aprobada');
+INSERT Catalogo.CodigosRespuesta (CodigoRespuesta,Descripcion,Categoria) VALUES ('00','Aprobada','Aprobada'),
+       ('05','Operacion rechazada','RechazoLimite'),
+       ('51','Fondos insuficientes','RechazoLimite'),
+       ('61','Limite de monto excedido','RechazoLimite'),
+       ('65','Limite de frecuencia excedido','RechazoLimite');
 INSERT Transacciones.TipoTransaccion (CodigoTipo,Nombre,Naturaleza,AfectaSaldo)
 VALUES ('Deposito','Depósito','C',1);
 
