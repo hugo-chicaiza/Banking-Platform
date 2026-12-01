@@ -3,15 +3,22 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from decimal import Decimal
 from threading import Event
 from time import monotonic, sleep
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import URL, create_engine, text
+from pymongo import MongoClient
+from sqlalchemy import URL, Engine, create_engine, text
 from sqlalchemy.exc import OperationalError
 
-from app.modules.creditos import resolucion
+from app.core.documentos import ServicioDocumentos
+from app.core.documentos.almacen import AlmacenMongo
+from app.core.pdf import Institucion
+from app.modules.creditos import plan_pdf, plan_versionado, recuperar_planes, resolucion
+from app.modules.creditos.amortizacion import calcular_plan
+from app.modules.creditos.schemas import Simulacion, SistemaAmortizacion
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("GITHUB_ACTIONS") != "true"
@@ -130,5 +137,102 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
             assert conn.execute(
                 text("SELECT EstadoNuevo FROM Credito.CreditoSolicitudHistorialEstado")
             ).scalars().all() == ["RECHAZADA"]
+        _probar_recuperacion_real(motor, monkeypatch, fecha)
     finally:
         motor.dispose()
+
+
+def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
+    with motor.begin() as conn:
+        conn.execute(
+            text("""
+            CREATE TABLE Credito.CreditoPlanDocumento (
+                IdSolicitud bigint, VersionPlan smallint, ClaveDocumento varchar(32),
+                HashSha256 binary(32), Tamano int, FechaPlan date,
+                PRIMARY KEY(IdSolicitud,VersionPlan), UNIQUE(ClaveDocumento)
+            );
+            CREATE TABLE Credito.CreditoPlanPendiente (
+                ClaveDocumento varchar(32) PRIMARY KEY, IdSolicitud bigint,
+                CreadoUTC datetime2 DEFAULT SYSUTCDATETIME()
+            );
+        """)
+        )
+    port = int(os.environ["E906_MONGO_CI_PORT"])
+    with MongoClient(
+        f"mongodb://127.0.0.1:{port}", serverSelectionTimeoutMS=6000
+    ) as mongo:
+        coleccion = mongo["e906_sintetico"]["documentos"]
+        documentos = ServicioDocumentos(
+            AlmacenMongo(coleccion), os.urandom(32), 1024 * 1024
+        )
+        for modulo in (plan_versionado, recuperar_planes):
+            monkeypatch.setattr(modulo, "get_engine", lambda _: motor)
+            monkeypatch.setattr(modulo, "obtener_servicio", lambda: documentos)
+        monkeypatch.setattr(
+            plan_versionado, "institucion_actual", lambda _: Institucion(nombre="QA")
+        )
+        plan = calcular_plan(
+            monto=Decimal(100),
+            plazo_meses=1,
+            tasa_nominal_anual=Decimal(0),
+            sistema=SistemaAmortizacion.FRANCES,
+            primer_vencimiento=fecha,
+            seguros=[],
+            impuestos=[],
+        )
+        simulacion = Simulacion(
+            tasa_nominal_anual=Decimal(0),
+            cuota_referencial=Decimal(100),
+            total_intereses=Decimal(0),
+            total_seguros=Decimal(0),
+            total_impuestos=Decimal(0),
+            costo_total=Decimal(100),
+            plan=plan,
+        )
+        with (
+            pytest.raises(RuntimeError, match="rollback sintetico"),
+            motor.begin() as conn,
+        ):
+            assert plan_versionado.guardar_plan(conn, 1, simulacion, fecha) == 1
+            raise RuntimeError("rollback sintetico")
+        with motor.begin() as conn:
+            assert (
+                conn.execute(
+                    text("SELECT COUNT(*) FROM Credito.CreditoPlanDocumento")
+                ).scalar_one()
+                == 0
+            )
+            assert (
+                conn.execute(
+                    text("SELECT COUNT(*) FROM Credito.CreditoPlanPendiente")
+                ).scalar_one()
+                == 1
+            )
+            conn.execute(
+                text(
+                    "UPDATE Credito.CreditoPlanPendiente SET CreadoUTC=DATEADD(minute,-20,SYSUTCDATETIME())"
+                )
+            )
+        assert coleccion.count_documents({}) == 1
+        assert recuperar_planes.recuperar() == 1
+        assert recuperar_planes.recuperar() == 0
+        assert coleccion.count_documents({}) == 0
+        with motor.begin() as conn:
+            assert plan_versionado.guardar_plan(conn, 1, simulacion, fecha) == 1
+        with motor.connect() as conn:
+            fila = conn.execute(
+                text(
+                    "SELECT ClaveDocumento,HashSha256 FROM Credito.CreditoPlanDocumento"
+                )
+            ).one()
+            assert (
+                conn.execute(
+                    text("SELECT COUNT(*) FROM Credito.CreditoPlanPendiente")
+                ).scalar_one()
+                == 0
+            )
+        assert plan_pdf.leer_plan_pdf(
+            documentos, fila.ClaveDocumento, bytes(fila.HashSha256)
+        ).contenido.startswith(b"%PDF")
+        assert recuperar_planes.recuperar() == 0
+        assert coleccion.count_documents({}) == 1
