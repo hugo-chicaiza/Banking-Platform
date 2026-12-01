@@ -513,6 +513,29 @@ def actualizar_estado(
     )
 
 
+def anular_pendientes_por_baja_cliente(
+    conn: Connection, id_cliente: int
+) -> list[dict[str, Any]]:
+    return _rows(
+        conn,
+        """
+        SET NOCOUNT ON;
+        DECLARE @anuladas TABLE (id_tarjeta int, estado_anterior varchar(20), id_agencia varchar(20));
+        UPDATE Tarjeta.Tarjeta WITH (UPDLOCK)
+        SET Estado='Anulada',
+            MotivoEstado=NULL,
+            FechaResolucion=CASE WHEN Estado='Solicitada' AND FechaResolucion IS NULL
+                THEN CONVERT(datetime2, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time')
+                ELSE FechaResolucion END
+        OUTPUT inserted.IdTarjeta, deleted.Estado, RTRIM(inserted.IdAgencia) INTO @anuladas
+        WHERE IdCliente=:cliente AND Estado IN ('Solicitada', 'Aprobada', 'Generada')
+          AND EntregaVerificadaEn IS NULL;
+        SELECT id_tarjeta, estado_anterior, id_agencia FROM @anuladas;
+        """,
+        {"cliente": id_cliente},
+    )
+
+
 def dias_laborables_desde(conn: Connection, fecha: date) -> int:
     """Días contables (Contabilidad.FechaContable) después de `fecha` y hasta hoy.
 

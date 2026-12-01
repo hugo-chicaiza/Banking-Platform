@@ -498,7 +498,7 @@ def test_con04_contrato_en_openapi():
     operacion = spec["paths"][_ASIENTOS]["get"]
 
     assert operacion["operationId"] == "CON04"
-    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN"]
+    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     parametros = {p["name"] for p in operacion["parameters"]}
     assert parametros == {
         "fecha",
@@ -531,7 +531,7 @@ def test_con05_contrato_en_openapi():
     operacion = app.openapi()["paths"][f"{_ASIENTOS}/{{idAsiento}}"]["get"]
 
     assert operacion["operationId"] == "CON05"
-    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN"]
+    assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     assert [p["name"] for p in operacion["parameters"]] == ["idAsiento"]
     esquema = operacion["responses"]["200"]["content"]["application/json"]["schema"]
     assert esquema["$ref"].endswith("/Asiento")

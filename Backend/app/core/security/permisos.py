@@ -37,7 +37,9 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "prd-estado": ("ADMIN",),
     "productos:aprobar": ("SUPERVISOR",),
     "prd-exportar": _TODOS,
-    # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR
+    # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR.
+    # Es la aprobación contable general: también CON-MAPEO y los asientos manuales
+    # y su reverso (E4-04).
     "con-plantilla-editar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     "con-plantilla-aprobar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     # Cuentas por producto: ADMIN y SUPERVISOR asignan igual que el CONTADOR
