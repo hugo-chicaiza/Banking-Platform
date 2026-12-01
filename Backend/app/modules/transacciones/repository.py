@@ -469,6 +469,7 @@ def tipo_transaccion(conn: Connection, codigo: str) -> dict | None:
 def id_tipo_movimiento_caja(
     conn: Connection,
     codigo: str,
+    naturaleza: str,
 ) -> int | None:
     """Obtiene el identificador del tipo de movimiento de caja."""
 
@@ -477,10 +478,10 @@ def id_tipo_movimiento_caja(
             """
             SELECT IdTipoMovimientoCaja
             FROM Caja.TipoMovimientoCaja
-            WHERE Codigo = :codigo
+            WHERE Codigo = :codigo AND Estado = 'A' AND Naturaleza = :naturaleza
             """
         ),
-        {"codigo": codigo},
+        {"codigo": codigo, "naturaleza": naturaleza},
     ).scalar()
 
     return int(valor) if valor is not None else None

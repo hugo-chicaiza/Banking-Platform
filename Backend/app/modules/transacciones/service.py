@@ -454,6 +454,7 @@ def reversar(
                         original["TipoTransaccion"],
                         naturaleza,
                     ),
+                    naturaleza,
                 )
 
                 if id_tipo is None:

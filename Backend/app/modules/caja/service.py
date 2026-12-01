@@ -1789,6 +1789,7 @@ def operacion_ventanilla(
                     tipo,
                     naturaleza,
                 ),
+                naturaleza,
             )
 
             if id_tipo is None:

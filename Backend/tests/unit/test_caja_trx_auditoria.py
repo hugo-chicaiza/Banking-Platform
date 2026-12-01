@@ -540,7 +540,7 @@ def test_h08_reverso_de_deposito_con_disponible_exacto_201(trx: Contexto) -> Non
     assert r.status_code == 201, r.text
     assert trx.llamadas["aplicar_movimiento_cuenta"][0][2] == "D"
     # Reversar un depósito saca efectivo: egreso de caja con el motivo
-    assert trx.llamadas["id_tipo_movimiento_caja"] == [("DEP_E",)]
+    assert trx.llamadas["id_tipo_movimiento_caja"] == [("DEP_E", "E")]
     assert (
         trx.llamadas["insertar_movimiento_caja"][0][5] == "Reverso: Cuenta equivocada"
     )
