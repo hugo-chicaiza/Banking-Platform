@@ -62,6 +62,8 @@ from app.modules.cuentas.service import (
     disponible,
 )
 from app.modules.parametros.general import verificar_funcion
+from app.modules.parametros.service import comision as calcular_comisiones
+from app.modules.transacciones import cobro_ventanilla
 from app.modules.transacciones import repository as trx_repo
 from app.modules.transacciones.contabilidad_ventanilla import DependenciasVentanilla
 from app.modules.transacciones.dependencias import (
@@ -1576,7 +1578,9 @@ def _persistir_rechazo_al_revertir(
         with (
             auditar(
                 "TRX_RECHAZADA",
-                "Transacciones.Transaccion",
+                "Transacciones.RechazoVentanillaSinCuenta"
+                if rechazo.codigo == "14"
+                else "Transacciones.Transaccion",
                 usuario,
                 ip,
                 f"jornada={id_jornada} codigo={rechazo.codigo}",
@@ -1595,19 +1599,41 @@ def _persistir_rechazo_al_revertir(
                     "REGISTRO_UNICO_REUTILIZADO",
                     "El registroUnico ya se usó en otra operación.",
                 )
-            id_tx, _ = _insertar_transaccion_ventanilla(
+            reintentos.recuperar_sin_cuenta(
                 conn,
-                deps,
-                tipo,
-                datos,
+                datos.registro_unico,
+                huella,
+                rechazo.agencia,
                 id_jornada,
                 cajero,
-                ip,
-                rechazo.agencia,
-                rechazo.fecha_hora,
-                rechazo.codigo,
+                tipo,
             )
-            reintentos.guardar_rechazo(conn, id_tx, huella, rechazo.error)
+            if rechazo.codigo == "14":
+                id_tx = reintentos.guardar_sin_cuenta(
+                    conn,
+                    datos,
+                    huella,
+                    rechazo.agencia,
+                    id_jornada,
+                    cajero,
+                    tipo,
+                    rechazo.fecha_hora,
+                    rechazo.error,
+                )
+            else:
+                id_tx, _ = _insertar_transaccion_ventanilla(
+                    conn,
+                    deps,
+                    tipo,
+                    datos,
+                    id_jornada,
+                    cajero,
+                    ip,
+                    rechazo.agencia,
+                    rechazo.fecha_hora,
+                    rechazo.codigo,
+                )
+                reintentos.guardar_rechazo(conn, id_tx, huella, rechazo.error)
             auditoria.id_registro = str(id_tx)
             try:
                 auditoria.confirmar(conn)
@@ -1777,6 +1803,17 @@ def operacion_ventanilla(
                     True,
                 )
 
+            if huella is not None:
+                reintentos.recuperar_sin_cuenta(
+                    conn,
+                    datos.registro_unico,
+                    huella,
+                    exigir_agencia(usuario),
+                    id_jornada,
+                    cajero,
+                    tipo,
+                )
+
             jornada = jornada_bloqueada(
                 conn,
                 id_jornada,
@@ -1835,10 +1872,11 @@ def operacion_ventanilla(
             )
 
             if cuenta is None:
-                raise problema(
-                    422,
-                    "CUENTA_NO_ENCONTRADA",
-                    "La cuenta no existe.",
+                raise _RechazoVentanilla(
+                    problema(422, "CUENTA_NO_ENCONTRADA", "La cuenta no existe."),
+                    "14",
+                    jornada["IdAgencia"].strip(),
+                    fecha_hora,
                 )
 
             try:
@@ -1930,6 +1968,19 @@ def operacion_ventanilla(
                     raise _RechazoVentanilla(
                         error, "61", jornada["IdAgencia"].strip(), fecha_hora
                     ) from error
+            cobros = (
+                calcular_comisiones(
+                    conn,
+                    tipo,
+                    id_canal,
+                    datos.id_cuenta,
+                    fecha_hora,
+                    monto_operacion=datos.monto,
+                )
+                if isinstance(deps, DependenciasVentanilla)
+                else None
+            )
+            total_cobros = sum((c.monto_cobrar for c in cobros or []), Decimal(0))
             autorizacion = trx_repo.autorizar_operacion(
                 conn,
                 datos.id_cuenta,
@@ -1937,12 +1988,18 @@ def operacion_ventanilla(
                 tipo,
                 datos.monto,
                 fecha_hora=fecha_hora,
+                **({"comision_aplicada": total_cobros} if cobros is not None else {}),
             )
             codigo = str(autorizacion["CodigoRespuesta"] or "").strip()
 
             if codigo != "00":
                 error = _error_autorizacion(codigo, autorizacion, datos, ingreso)
-                if len(codigo) != 2 or not codigo.isascii() or not codigo.isdecimal():
+                if (
+                    codigo == "14"
+                    or len(codigo) != 2
+                    or not codigo.isascii()
+                    or not codigo.isdecimal()
+                ):
                     raise error
                 raise _RechazoVentanilla(
                     error, codigo, jornada["IdAgencia"].strip(), fecha_hora
@@ -1986,7 +2043,9 @@ def operacion_ventanilla(
                 id_fecha,
             )
 
-            if comision > 0:
+            if cobros is not None:
+                cobro_ventanilla.registrar(conn, id_transaccion, cobros)
+            elif comision > 0:
                 deps.registrar_comision(
                     conn,
                     id_transaccion,
