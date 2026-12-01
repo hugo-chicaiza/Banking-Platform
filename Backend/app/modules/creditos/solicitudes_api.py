@@ -21,6 +21,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.aprobaciones import identidad
 from app.modules.auth import politica_roles
 from app.modules.creditos import expediente, plan_pdf, resolucion, situacion
 from app.modules.creditos import registro_solicitud as registro
@@ -281,7 +282,20 @@ def decidir_solicitud(
     response: Response,
 ) -> resolucion.Resultado:
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
-    actor = exigir_id_interno(usuario.interno())
+    if usuario.id_organizacion is None:
+        raise problema(
+            403, "ORGANIZACION_NO_AUTORIZADA", "Se requiere una organizacion activa."
+        )
+    vigente = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
+    vigente.alcance(agencia)
+    if (
+        "APROBADOR_CREDITO" not in vigente.roles
+        or resolucion.PERMISO not in vigente.permisos
+    ):
+        raise problema(
+            403, "SIN_PERMISO", "La identidad ya no puede decidir sobre creditos."
+        )
+    actor = vigente.id_interno
     nivel = politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0)
     with (
         auditar(

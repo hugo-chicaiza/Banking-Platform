@@ -1081,6 +1081,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     if ruta[1] in {
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
         # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
         "/api/v1/contabilidad/asientos/{idAsiento}/envio",
         "/api/v1/contabilidad/asientos/{idAsiento}/reverso",
