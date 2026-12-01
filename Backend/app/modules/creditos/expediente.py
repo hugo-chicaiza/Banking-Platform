@@ -41,24 +41,7 @@ class Expediente(CamelModel):
     historial: list[HistorialRevision]
 
 
-PARTICIPANTES = """
-      AND EXISTS (
-          SELECT 1 FROM Clientes.Cliente deudor WHERE deudor.IdCliente=s.IdCliente
-            AND NULLIF(LTRIM(RTRIM(deudor.Identificacion)), '') IS NOT NULL
-            AND LTRIM(RTRIM(deudor.Identificacion))<>:documento
-      )
-      AND NOT EXISTS (
-          SELECT 1
-          FROM Credito.Garante g WITH (HOLDLOCK)
-          LEFT JOIN Clientes.Cliente titular ON titular.IdCliente=g.IdCliente
-          WHERE (g.IdGarante=s.IdGarante OR EXISTS (
-              SELECT 1 FROM Credito.CreditoGarante v WITH (HOLDLOCK)
-              WHERE v.IdSolicitud=s.IdSolicitud AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
-          )) AND (:documento IN (LTRIM(RTRIM(g.Identificacion)), LTRIM(RTRIM(titular.Identificacion))))
-      )
-"""
-
-_EXPEDIENTE = text(f"""
+_EXPEDIENTE = text("""
     SELECT s.Monto AS monto, s.PlazoMeses AS plazo_meses,
            s.CuotaReferencial AS cuota_referencial,
            s.CapacidadPago AS capacidad_evaluada, r.Nivel AS nivel_requerido,
@@ -83,7 +66,20 @@ _EXPEDIENTE = text(f"""
     ) r
     WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia AND s.Estado='REVISION_MANUAL'
       AND s.CreadoPor<>:actor AND r.Nivel BETWEEN 1 AND :nivel
-{PARTICIPANTES}
+      AND EXISTS (
+          SELECT 1 FROM Clientes.Cliente deudor WHERE deudor.IdCliente=s.IdCliente
+            AND NULLIF(LTRIM(RTRIM(deudor.Identificacion)), '') IS NOT NULL
+            AND LTRIM(RTRIM(deudor.Identificacion))<>:documento
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM Credito.Garante g WITH (HOLDLOCK)
+          LEFT JOIN Clientes.Cliente titular ON titular.IdCliente=g.IdCliente
+          WHERE (g.IdGarante=s.IdGarante OR EXISTS (
+              SELECT 1 FROM Credito.CreditoGarante v WITH (HOLDLOCK)
+              WHERE v.IdSolicitud=s.IdSolicitud AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
+          )) AND (:documento IN (LTRIM(RTRIM(g.Identificacion)), LTRIM(RTRIM(titular.Identificacion))))
+      )
 """)
 _GARANTES = text("""
     SELECT g.IdGarante AS id_garante, g.EsExterno AS es_externo,

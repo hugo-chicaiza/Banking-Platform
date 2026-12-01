@@ -61,7 +61,7 @@ class Desistimiento(CamelModel):
     motivo: registro.Motivo
 
 
-_SOLICITUDES = text(f"""
+_SOLICITUDES = text("""
     SELECT IdSolicitud AS id_solicitud, NumeroSolicitud AS numero_solicitud,
         s.IdCliente AS id_cliente, IdSubProducto AS id_sub_producto,
         Monto AS monto, PlazoMeses AS plazo_meses, CuotaReferencial AS cuota_referencial,
@@ -72,7 +72,20 @@ _SOLICITUDES = text(f"""
       AND (
         (CAST(:revisor AS int)=0 AND (Estado<>'REVISION_MANUAL' OR CreadoPor=CAST(:visor AS int)))
         OR (CAST(:revisor AS int)=1 AND Estado='REVISION_MANUAL' AND CreadoPor<>CAST(:visor AS int)
-          {expediente.PARTICIPANTES}
+                AND EXISTS (
+          SELECT 1 FROM Clientes.Cliente deudor WHERE deudor.IdCliente=s.IdCliente
+            AND NULLIF(LTRIM(RTRIM(deudor.Identificacion)), '') IS NOT NULL
+            AND LTRIM(RTRIM(deudor.Identificacion))<>:documento
+      )
+      AND NOT EXISTS (
+          SELECT 1
+          FROM Credito.Garante g WITH (HOLDLOCK)
+          LEFT JOIN Clientes.Cliente titular ON titular.IdCliente=g.IdCliente
+          WHERE (g.IdGarante=s.IdGarante OR EXISTS (
+              SELECT 1 FROM Credito.CreditoGarante v WITH (HOLDLOCK)
+              WHERE v.IdSolicitud=s.IdSolicitud AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
+          )) AND (:documento IN (LTRIM(RTRIM(g.Identificacion)), LTRIM(RTRIM(titular.Identificacion))))
+      )
           AND EXISTS (
             SELECT 1 FROM Credito.fn_ConfiguracionVigente('niveles', 0, :dia) c
             CROSS APPLY OPENJSON(c.Filas) WITH (
