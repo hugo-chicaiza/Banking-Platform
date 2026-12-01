@@ -3,6 +3,7 @@
 import os
 from datetime import date
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import pyodbc
@@ -246,8 +247,7 @@ def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
         exige = condiciones.model_copy(update={"garante_personal": "SIEMPRE"})
         with pytest.raises(HTTPException) as error:
             evaluar(conn, 1, 7, fecha, exige)
-        detalle = error.value.detail
-        assert isinstance(detalle, dict)
+        detalle = cast(dict[str, object], error.value.detail)
         assert detalle["code"] == "GARANTE_REQUERIDO"
         evaluar(conn, 1, 7, fecha, condiciones)
         fila = conn.exec_driver_sql("""
