@@ -985,7 +985,7 @@ def contabilizar_boveda(
         f"novedad {novedad}" if novedad is not None else f"movimiento {movimiento}"
     )
     repository.bloquear_contabilizacion(conn)
-    from .asientos import OperacionContable, generar_asiento
+    from .asientos import OperacionContable, error_dia_cerrado, generar_asiento
     from .boveda_versionada import codigo_boveda
 
     periodo = repository.periodo_boveda(conn, fecha_contable)
@@ -993,6 +993,8 @@ def contabilizar_boveda(
         raise problema(
             409, "PERIODO_CONTABLE_NO_ABIERTO", "El período contable no está abierto."
         )
+    if repository.dia_cerrado(conn, fecha_contable):
+        raise error_dia_cerrado()
     codigo = codigo_boveda(agencia, tipo, naturaleza)
     if usar_version is True or (
         usar_version is None
