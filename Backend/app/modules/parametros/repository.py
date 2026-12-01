@@ -352,7 +352,7 @@ def operaciones_previas(
         SELECT COUNT_BIG(*) FROM Transacciones.Transaccion
         WHERE IdCuenta=:cuenta AND TipoTransaccion=:tipo AND IdCanal=:canal
           AND TipoOperacion='Normal' AND Estado='Completada'
-          AND FechaHoraSistema>=:inicio AND FechaHoraSistema<:fecha
+          AND FechaHoraSistema>=:inicio AND FechaHoraSistema<DATEADD(month, 1, :inicio)
     """),
             {
                 "cuenta": cuenta,
@@ -361,7 +361,6 @@ def operaciones_previas(
                 "inicio": fecha.replace(
                     day=1, hour=0, minute=0, second=0, microsecond=0
                 ),
-                "fecha": fecha,
             },
         ).scalar_one()
     )
