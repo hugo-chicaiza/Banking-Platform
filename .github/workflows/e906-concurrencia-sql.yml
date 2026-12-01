@@ -36,7 +36,7 @@ jobs:
           python-version: "3.14"
       - name: Instalar el controlador ODBC de SQL Server
         run: |
-          curl -fsSLo /tmp/microsoft-prod.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
+          curl --proto '=https' --proto-redir '=https' -fsSLo /tmp/microsoft-prod.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
           sudo dpkg -i /tmp/microsoft-prod.deb
           sudo apt-get update -q
           sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
