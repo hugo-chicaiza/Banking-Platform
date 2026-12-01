@@ -164,17 +164,19 @@ def test_trigger_permite_siempre_el_paso_a_reversado():
     assert "WHERE i.IdAsientoContable IS NULL" in _TRIGGER  # DELETE
 
 
-def test_codigo_56110_no_lo_usa_otra_migracion_ni_el_codigo():
+def test_codigo_56110_solo_lo_lanza_esta_migracion():
+    from app.core.api.errors import _DB_ERRORES
+
     raiz = Path(__file__).resolve().parents[2]
-    usos = [
-        archivo
-        for patron in ("migrations/**/*.sql", "migrations/*.tsql", "app/**/*.py")
+    lanzan = [
+        archivo.name
+        for patron in ("migrations/**/*.sql", "migrations/*.tsql")
         for archivo in raiz.glob(patron)
-        if "56110" in archivo.read_text(encoding="utf-8")
+        if re.search(r"THROW\s+56110,", archivo.read_text(encoding="utf-8"))
     ]
-    assert sorted(a.name for a in usos) == [
-        "202611302100_contabilidad_cierre_diario.up.sql",
-    ]
+    assert lanzan == ["202611302100_contabilidad_cierre_diario.up.sql"]
+    # Y el backend lo traduce (409 DIA_CERRADO)
+    assert _DB_ERRORES[56110][:2] == (409, "DIA_CERRADO")
 
 
 # ---------------------------------------------------------------------------

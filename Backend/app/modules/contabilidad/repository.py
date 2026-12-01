@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -552,6 +553,69 @@ def periodo_abierto(conn: Connection, fecha: date) -> bool:
         {"anio": fecha.year, "mes": fecha.month},
     )
     return fila is not None and fila["Estado"] == "ABIERTO"
+
+
+# E4-06 (#384) · Estado del día contable
+# Una fila en Contabilidad.CierreDiario: EN_CIERRE (el cierre empezó) o CERRADO. Sin
+# fila, el día está abierto. El trigger trg_AsientoContable_DiaCerrado (THROW 56110)
+# protege la base; esta lectura adelanta el 409 dentro del applock de contabilización.
+
+
+def dia_cerrado(conn: Connection, id_fecha_contable: int) -> bool:
+    """¿El día contable está CERRADO o EN_CIERRE?
+
+    Se llama con el applock (bloquear_contabilizacion) tomado. HOLDLOCK, como
+    periodo_abierto: un cierre que empieza espera a esta transacción. Los asientos del
+    propio cierre (Origen = 'CIERRE') los decidirá el proceso de cierre (PR 2).
+    Mientras la migración 202611302100 no esté aplicada, no hay días cerrados.
+    """
+    fila = _one(
+        conn,
+        """
+        IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NULL
+            SELECT CAST(0 AS bit) AS cerrado;
+        ELSE
+            SELECT CAST(CASE WHEN EXISTS (
+                SELECT 1 FROM Contabilidad.CierreDiario WITH (HOLDLOCK)
+                WHERE IdFechaContable = :id
+            ) THEN 1 ELSE 0 END AS bit) AS cerrado;
+        """,
+        {"id": id_fecha_contable},
+    )
+    return bool(fila and fila["cerrado"])
+
+
+@dataclass(frozen=True)
+class FechaModificable:
+    """Resultado de Contabilidad.fn_FechaModificable.
+
+    `motivo` es None si se puede cambiar; si no: FECHA_NO_ENCONTRADA, FECHA_EN_CURSO,
+    DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS (en ese orden de prioridad).
+    """
+
+    modificable: bool
+    motivo: str | None
+
+
+def fecha_modificable(conn: Connection, fecha: date) -> FechaModificable:
+    """¿Se puede cambiar este día del calendario contable (por ejemplo, un feriado)?
+
+    El servicio de feriados debe llamarla dentro de su transacción y con el applock de
+    contabilización tomado (bloquear_contabilizacion), y escribir el cambio en esa
+    misma transacción: así ninguna operación toma ese día entre la consulta y el
+    cambio.
+    """
+    fila = _one(
+        conn,
+        """
+        SELECT Modificable AS modificable, Motivo AS motivo
+        FROM Contabilidad.fn_FechaModificable(:fecha)
+        """,
+        {"fecha": fecha},
+    )
+    if fila is None:  # la función siempre devuelve una fila
+        raise RuntimeError("fn_FechaModificable no devolvió resultado.")
+    return FechaModificable(bool(fila["modificable"]), fila["motivo"])
 
 
 def insertar_asiento_automatico(conn: Connection, datos: dict[str, Any]) -> int:
