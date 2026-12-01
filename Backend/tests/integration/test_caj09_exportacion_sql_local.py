@@ -127,6 +127,69 @@ def test_caj09_contabiliza_deposito_sql(
                 rechazo = client.post(ruta, json=bajo)
                 assert rechazo.status_code == 422, rechazo.text
                 assert rechazo.json()["code"] == "MONTO_BAJO_APERTURA"
+                with engine.begin() as conn:
+                    conn.execute(
+                        text("""
+                        IF NOT EXISTS (
+                            SELECT 1 FROM Catalogo.CodigosRespuesta WHERE CodigoRespuesta='05'
+                        )
+                        INSERT Catalogo.CodigosRespuesta (CodigoRespuesta,Descripcion,Categoria)
+                        VALUES ('05','Rechazo de prueba','RechazoLimite');
+                    """)
+                    )
+                    restriccion = conn.scalar(
+                        text("""
+                            INSERT ProductosFinancieros.ProductoRestriccion (
+                                IdSubProducto,TipoRestriccion,Monto,Descripcion,
+                                VigenciaDesde,Estado,RegistradoPor
+                            )
+                            OUTPUT inserted.IdRestriccion
+                            SELECT IdSubProducto,'SALDO_MAXIMO',50,'Prueba ficticia AC5',
+                                   '20200101','A',7
+                            FROM Cuentas.Cuenta WHERE IdCuenta=:id
+                        """),
+                        {"id": cuenta},
+                    )
+                    antes = tuple(conn.execute(ESTADO_OPERACIONES).one())
+                intento = {**cuerpo, "registroUnico": uuid4().hex[:12].upper()}
+                try:
+                    for _ in range(2):
+                        fallo = client.post(ruta, json=intento)
+                        assert fallo.status_code == 422, fallo.text
+                        assert fallo.json()["code"] == "OPERACION_RECHAZADA"
+                    with engine.connect() as conn:
+                        despues = tuple(conn.execute(ESTADO_OPERACIONES).one())
+                        assert despues == (
+                            antes[0] + 1,
+                            *antes[1:5],
+                            antes[5] + 1,
+                            antes[6] + 1,
+                            antes[7],
+                        )
+                        assert tuple(
+                            conn.execute(
+                                text("""
+                            SELECT t.Estado,t.CodigoRespuesta,c.Estado,c.Saldo
+                            FROM Transacciones.Transaccion t
+                            JOIN Cuentas.Cuenta c ON c.IdCuenta=t.IdCuenta
+                            WHERE t.RegistroUnico=:clave
+                        """),
+                                {"clave": intento["registroUnico"]},
+                            ).one()
+                        ) == (
+                            "Rechazada",
+                            "05",
+                            "PendienteDeposito",
+                            Decimal(0),
+                        )
+                finally:
+                    with engine.begin() as conn:
+                        conn.execute(
+                            text(
+                                "DELETE ProductosFinancieros.ProductoRestriccion WHERE IdRestriccion=:id"
+                            ),
+                            {"id": restriccion},
+                        )
             for campo in (
                 "saldo",
                 "estado",
@@ -160,7 +223,8 @@ def test_caj09_contabiliza_deposito_sql(
                     assert (
                         conn.scalar(
                             text("""
-                        SELECT COUNT(*) FROM Transacciones.Transaccion WHERE IdCuenta=:id
+                        SELECT COUNT(*) FROM Transacciones.Transaccion
+                        WHERE IdCuenta=:id AND Estado='Completada'
                     """),
                             {"id": cuenta},
                         )

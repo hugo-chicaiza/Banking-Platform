@@ -5,7 +5,8 @@ Las operaciones de escritura deben ejecutarse en transacciones de BD.
 """
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal
@@ -1515,6 +1516,148 @@ def _validar_limite_institucional_retiro(
             )
 
 
+def _error_autorizacion(
+    codigo: str, autorizacion: Fila, datos: OperacionVentanilla, ingreso: bool
+) -> HTTPException:
+    if codigo == "51":
+        return problema(
+            422,
+            "FONDOS_INSUFICIENTES",
+            "El disponible no cubre el monto y la comisi?n.",
+            monto_requerido=(
+                f"{datos.monto + decimal(autorizacion['Comision']):.2f}"
+                if not ingreso and autorizacion["Comision"] is not None
+                else None
+            ),
+        )
+    if codigo == "05" and not ingreso:
+        return problema(409, "CUENTA_NO_ACTIVA", "La cuenta no est? Activa.")
+    return problema(422, "OPERACION_RECHAZADA", "La operaci?n fue rechazada.")
+
+
+class _RechazoVentanilla(Exception):
+    def __init__(
+        self, error: HTTPException, codigo: str, agencia: str, fecha_hora: datetime
+    ) -> None:
+        super().__init__(codigo)
+        self.error = error
+        self.codigo = codigo
+        self.agencia = agencia
+        self.fecha_hora = fecha_hora
+
+
+@contextmanager
+def _persistir_rechazo_al_revertir(
+    conn: Connection,
+    usuario: Usuario,
+    ip: str,
+    deps: DependenciasOperacion,
+    cajero: int,
+    id_jornada: int,
+    datos: OperacionVentanilla,
+    tipo: TipoVentanilla,
+    huella: bytes | None,
+) -> Iterator[None]:
+    try:
+        yield
+    except _RechazoVentanilla as rechazo:
+        if not isinstance(deps, DependenciasDeposito) or huella is None:
+            raise rechazo.error from None
+        with (
+            auditar(
+                "TRX_RECHAZADA",
+                "Transacciones.Transaccion",
+                usuario,
+                ip,
+                f"jornada={id_jornada} codigo={rechazo.codigo}",
+            ) as auditoria,
+            conn.begin(),
+        ):
+            previa = trx_repo.buscar_por_registro_unico(conn, datos.registro_unico)
+            if previa is not None:
+                if rechazo.agencia == str(previa["IdAgencia"] or "").strip():
+                    _validar_repeticion(previa, tipo, datos, id_jornada, cajero)
+                    reintentos.recuperar(conn, previa["IdTransaccion"], huella)
+                raise problema(
+                    409,
+                    "REGISTRO_UNICO_REUTILIZADO",
+                    "El registroUnico ya se usó en otra operación.",
+                )
+            id_tx, _ = _insertar_transaccion_ventanilla(
+                conn,
+                deps,
+                tipo,
+                datos,
+                id_jornada,
+                cajero,
+                ip,
+                rechazo.agencia,
+                rechazo.fecha_hora,
+                rechazo.codigo,
+            )
+            reintentos.guardar_rechazo(conn, id_tx, huella, rechazo.error)
+            auditoria.id_registro = str(id_tx)
+            try:
+                auditoria.confirmar(conn)
+            except SQLAlchemyError as error:
+                raise problema(
+                    503,
+                    "AUDITORIA_OPERACION_NO_DISPONIBLE",
+                    "No se pudo registrar la auditoría de la operación.",
+                ) from error
+        raise rechazo.error from None
+
+
+def _insertar_transaccion_ventanilla(
+    conn: Connection,
+    deps: DependenciasOperacion,
+    tipo: TipoVentanilla,
+    datos: OperacionVentanilla,
+    id_jornada: int,
+    cajero: int,
+    ip: str,
+    agencia: str,
+    fecha_hora: datetime,
+    codigo: str,
+) -> tuple[int, int]:
+    id_fecha = fecha_contable(conn, fecha_hora)
+    numeracion = (
+        deps.numerar_deposito(conn, fecha_hora, agencia.strip())
+        if isinstance(deps, DependenciasDeposito)
+        else deps.numerar(conn, tipo, "Normal")
+    )
+    id_tx = trx_repo.insertar_transaccion(
+        conn,
+        {
+            "numero_comprobante": numeracion.numero_comprobante,
+            "secuencial": numeracion.secuencial,
+            "registro_unico": datos.registro_unico,
+            "numero_autorizacion": numeracion.numero_autorizacion,
+            "mti": "0200",
+            "codigo_procesamiento": numeracion.codigo_procesamiento,
+            "stan": numeracion.stan,
+            "rrn": numeracion.rrn,
+            "tipo_operacion": "Normal",
+            "tipo_transaccion": tipo,
+            "id_cuenta": datos.id_cuenta,
+            "id_cuenta_destino": None,
+            "id_canal": deps.id_canal_ventanilla,
+            "id_agencia": agencia,
+            "id_jornada": id_jornada,
+            "id_relacionada": None,
+            "monto": datos.monto,
+            "codigo_pais": deps.codigo_pais_origen,
+            "codigo_respuesta": codigo,
+            "ip": ip,
+            "estado": "Completada" if codigo == "00" else "Rechazada",
+            "creado_por": cajero,
+            "id_fecha_contable": id_fecha,
+            "fecha_hora": fecha_hora,
+        },
+    )
+    return id_tx, id_fecha
+
+
 def operacion_ventanilla(
     conn: Connection,
     usuario: Usuario,
@@ -1543,7 +1686,12 @@ def operacion_ventanilla(
             else None
         )
 
-        with conn.begin():
+        with (
+            _persistir_rechazo_al_revertir(
+                conn, usuario, ip, deps, cajero, id_jornada, datos, tipo, huella
+            ),
+            conn.begin(),
+        ):
             if isinstance(deps, DependenciasDeposito):
                 fecha_hora = conn.execute(
                     text("""
@@ -1694,22 +1842,12 @@ def operacion_ventanilla(
             )
             codigo = str(autorizacion["CodigoRespuesta"] or "").strip()
 
-            if codigo == "51":
-                raise problema(
-                    422,
-                    "FONDOS_INSUFICIENTES",
-                    "El disponible no cubre el monto y la comisión.",
-                    monto_requerido=(
-                        f"{datos.monto + decimal(autorizacion['Comision']):.2f}"
-                        if not ingreso and autorizacion["Comision"] is not None
-                        else None
-                    ),
-                )
-            if codigo == "05" and not ingreso:
-                raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está Activa.")
             if codigo != "00":
-                raise problema(
-                    422, "OPERACION_RECHAZADA", "La operación fue rechazada."
+                error = _error_autorizacion(codigo, autorizacion, datos, ingreso)
+                if len(codigo) != 2 or not codigo.isascii() or not codigo.isdecimal():
+                    raise error
+                raise _RechazoVentanilla(
+                    error, codigo, jornada["IdAgencia"].strip(), fecha_hora
                 )
             if not ingreso:
                 _validar_limite_institucional_retiro(
@@ -1724,42 +1862,17 @@ def operacion_ventanilla(
                     "La caja no tiene efectivo para el retiro.",
                 )
 
-            id_fecha = fecha_contable(conn, fecha_hora)
-
-            numeracion = (
-                deps.numerar_deposito(conn, fecha_hora, jornada["IdAgencia"].strip())
-                if isinstance(deps, DependenciasDeposito)
-                else deps.numerar(conn, tipo, "Normal")
-            )
-
-            id_transaccion = trx_repo.insertar_transaccion(
+            id_transaccion, id_fecha = _insertar_transaccion_ventanilla(
                 conn,
-                {
-                    "numero_comprobante": numeracion.numero_comprobante,
-                    "secuencial": numeracion.secuencial,
-                    "registro_unico": datos.registro_unico,
-                    "numero_autorizacion": numeracion.numero_autorizacion,
-                    "mti": "0200",
-                    "codigo_procesamiento": numeracion.codigo_procesamiento,
-                    "stan": numeracion.stan,
-                    "rrn": numeracion.rrn,
-                    "tipo_operacion": "Normal",
-                    "tipo_transaccion": tipo,
-                    "id_cuenta": datos.id_cuenta,
-                    "id_cuenta_destino": None,
-                    "id_canal": id_canal,
-                    "id_agencia": jornada["IdAgencia"],
-                    "id_jornada": id_jornada,
-                    "id_relacionada": None,
-                    "monto": datos.monto,
-                    "codigo_pais": deps.codigo_pais_origen,
-                    "codigo_respuesta": "00",
-                    "ip": ip,
-                    "estado": "Completada",
-                    "creado_por": cajero,
-                    "id_fecha_contable": id_fecha,
-                    "fecha_hora": fecha_hora,
-                },
+                deps,
+                tipo,
+                datos,
+                id_jornada,
+                cajero,
+                ip,
+                jornada["IdAgencia"],
+                fecha_hora,
+                "00",
             )
 
             registro.id_registro = str(id_transaccion)
