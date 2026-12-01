@@ -20,6 +20,13 @@ Ejemplo de reintento: repetir el POST con el mismo `registroUnico`, jornada
 y cuerpo. El servidor devuelve el comprobante con HTTP 200 y
 `Idempotent-Replay: true`. La creación responde HTTP 201.
 
+Instalar la migración `202612010900_e7401_reintento_ventanilla` antes de
+habilitar CAJ-09. Para depósitos nuevos se guarda la huella del cuerpo
+validado y el comprobante inicial en la misma transacción. Una clave ya
+usada con cambios en el cuerpo devuelve HTTP 409. Los registros previos
+sin huella conservan la comparación disponible de tipo, cuenta, monto,
+jornada, cajero y agencia.
+
 ## Validación con exportaciones institucionales
 
 `Backend/scripts/sql/reconstruir_e7_exportaciones.ps1` crea dos bases

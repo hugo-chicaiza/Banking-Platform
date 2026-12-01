@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
@@ -26,6 +27,7 @@ from app.core.security.operador import (
 from app.modules.auth import agencias_repository
 from app.modules.auth.service import proteger_apertura_caja
 from app.modules.boveda.repository import vincular_asiento
+from app.modules.caja import reintentos
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
@@ -1535,6 +1537,11 @@ def operacion_ventanilla(
     ) as registro:
         deps.verificar_habilitadas()
         cajero = exigir_id_interno(id_interno)
+        huella = (
+            reintentos.huella_peticion(datos)
+            if isinstance(deps, DependenciasDeposito)
+            else None
+        )
 
         with conn.begin():
             if isinstance(deps, DependenciasDeposito):
@@ -1570,6 +1577,12 @@ def operacion_ventanilla(
                 )
 
                 registro.id_registro = str(previa["IdTransaccion"])
+                if huella is not None:
+                    resultado = reintentos.recuperar(
+                        conn, previa["IdTransaccion"], huella
+                    )
+                    if resultado is not None:
+                        return resultado, True
 
                 return (
                     _comprobante(
@@ -1820,17 +1833,19 @@ def operacion_ventanilla(
                 raise RuntimeError("La transacción no se encontró tras registrarla")
 
             denominaciones = datos.desglose if not ingreso else None
+            comprobante = _comprobante(conn, fila, denominaciones, descripcion)
+            if huella is not None:
+                reintentos.guardar(conn, comprobante, huella)
 
-            registro.confirmar(conn)
-            return (
-                _comprobante(
-                    conn,
-                    fila,
-                    denominaciones,
-                    descripcion,
-                ),
-                False,
-            )
+            try:
+                registro.confirmar(conn)
+            except SQLAlchemyError as error:
+                raise problema(
+                    503,
+                    "AUDITORIA_OPERACION_NO_DISPONIBLE",
+                    "No se pudo registrar la auditoría de la operación.",
+                ) from error
+            return comprobante, False
 
 
 # --- CAJ-10: series de billetes ----------
