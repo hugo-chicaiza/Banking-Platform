@@ -1727,7 +1727,7 @@ def operacion_ventanilla(
             id_fecha = fecha_contable(conn, fecha_hora)
 
             numeracion = (
-                deps.numerar_deposito(conn, fecha_hora)
+                deps.numerar_deposito(conn, fecha_hora, jornada["IdAgencia"].strip())
                 if isinstance(deps, DependenciasDeposito)
                 else deps.numerar(conn, tipo, "Normal")
             )

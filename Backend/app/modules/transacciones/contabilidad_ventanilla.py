@@ -26,6 +26,7 @@ from app.modules.transacciones.dependencias import (
 from app.modules.transacciones.numeracion import (
     bloquear_numeracion,
     numerar_transaccion,
+    reservar_comprobante_ventanilla,
 )
 
 
@@ -81,12 +82,15 @@ class DependenciasDeposito(DependenciasNoConfiguradas):
             return super().codigo_tipo_movimiento_caja(tipo_transaccion, naturaleza)
         return self._movimiento
 
-    def numerar_deposito(self, conn: Connection, ahora: datetime) -> Numeracion:
+    def numerar_deposito(
+        self, conn: Connection, ahora: datetime, agencia: str
+    ) -> Numeracion:
         if not bloquear_numeracion(conn):
             raise problema(
                 503, "NUMERACION_NO_DISPONIBLE", "No se pudo reservar el consecutivo."
             )
-        return numerar_transaccion(conn, ahora, "CAJA", self._procesamiento)
+        comprobante = reservar_comprobante_ventanilla(conn, agencia, self._canal)
+        return numerar_transaccion(conn, ahora, "VEN", self._procesamiento, comprobante)
 
     def contabilizar(self, conn: Connection, datos: DatosAsiento) -> int | None:
         if (datos.tipo_transaccion, datos.tipo_operacion) != ("Deposito", "Normal"):

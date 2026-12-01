@@ -76,7 +76,11 @@ def numerar_consulta(conn: Connection, ahora: datetime, tipo_cuenta: str) -> Num
 
 
 def numerar_transaccion(
-    conn: Connection, ahora: datetime, prefijo: str, procesamiento: str
+    conn: Connection,
+    ahora: datetime,
+    prefijo: str,
+    procesamiento: str,
+    comprobante_reservado: str | None = None,
 ) -> Numeracion:
     """Emite identificadores después de adquirir el bloqueo de numeración."""
     siguiente = siguiente_secuencial(conn, ahora.date())
@@ -88,7 +92,9 @@ def numerar_transaccion(
         raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
     secuencial = f"{siguiente:06d}"
     rrn = ahora.strftime("%y%m%d") + secuencial
-    comprobante = prefijo + "-" + ahora.strftime("%Y%m%d") + "-" + secuencial
+    comprobante = comprobante_reservado or (
+        prefijo + "-" + ahora.strftime("%Y%m%d") + "-" + secuencial
+    )
     if identificadores_ocupados(
         conn,
         {
@@ -110,3 +116,35 @@ def numerar_transaccion(
         rrn,
         None,
     )
+
+
+def reservar_comprobante_ventanilla(conn: Connection, agencia: str, canal: int) -> str:
+    """Reserva el siguiente comprobante dentro de la transacción monetaria."""
+    if len(agencia) != 3 or not agencia.isascii() or not agencia.isalnum():
+        raise problema(503, "NUMERACION_NO_DISPONIBLE", "Código de agencia inválido.")
+    prefijo = f"VEN-{agencia}-"
+    numero = conn.execute(
+        text("""
+        SET NOCOUNT ON;
+        IF NOT EXISTS (
+            SELECT 1 FROM Transacciones.SecuenciaComprobante WITH (UPDLOCK, HOLDLOCK)
+            WHERE IdAgencia = :agencia AND IdCanal = :canal
+        )
+        BEGIN
+            INSERT INTO Transacciones.SecuenciaComprobante
+                (IdAgencia, IdCanal, UltimoNumero)
+            SELECT :agencia, :canal, COALESCE(MAX(TRY_CONVERT(bigint, RIGHT(NumeroComprobante, 7))), 0)
+            FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
+            WHERE NumeroComprobante LIKE :patron AND LEN(NumeroComprobante) = 15
+              AND RIGHT(NumeroComprobante, 7) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^0-9]%';
+        END;
+        UPDATE Transacciones.SecuenciaComprobante
+        SET UltimoNumero = UltimoNumero + 1
+        OUTPUT inserted.UltimoNumero
+        WHERE IdAgencia = :agencia AND IdCanal = :canal AND UltimoNumero < 9999999;
+        """),
+        {"agencia": agencia, "canal": canal, "patron": prefijo + "%"},
+    ).scalar_one_or_none()
+    if numero is None:
+        raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
+    return f"{prefijo}{numero:07d}"
