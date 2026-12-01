@@ -193,12 +193,14 @@ class ServicioDocumentos:
             raise AlmacenamientoNoDisponible() from None
         return Documento(contenido, guardado.tipo_contenido)
 
-    def eliminar(self, clave: str) -> None:
+    def eliminar(self, clave: str, *, estricto: bool = False) -> None:
         """Compensación best-effort: si falla, queda huérfano para la limpieza."""
         try:
             self.almacen.eliminar(clave)
         except ErrorAlmacen as exc:
             logger.warning("documentos: no se pudo eliminar error=%s", exc)
+            if estricto:
+                raise AlmacenamientoNoDisponible() from None
 
     def marcar_analisis(self, clave: str, analisis: Analisis) -> None:
         """Para un análisis posterior (p. ej. reanalizar o un análisis asíncrono)."""

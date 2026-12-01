@@ -42,7 +42,7 @@ def recuperar() -> int:
                 {"clave": clave},
             ).scalar()
             if not publicado:
-                obtener_servicio().eliminar(clave)
+                obtener_servicio().eliminar(clave, estricto=True)
             conn.execute(
                 text(
                     "DELETE FROM Credito.CreditoPlanPendiente WHERE ClaveDocumento=:clave"
