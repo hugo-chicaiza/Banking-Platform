@@ -1,0 +1,394 @@
+from datetime import date
+from decimal import Decimal
+from typing import Annotated, Literal
+from uuid import UUID
+
+from fastapi import HTTPException
+from pydantic import ConfigDict, Field, StringConstraints
+from sqlalchemy import Connection, text
+from sqlalchemy.engine import RowMapping
+
+from app.core.api.errors import problema
+from app.core.api.schemas import CamelModel
+from app.modules.creditos import (
+    expediente,
+    plan_versionado,
+    registro_solicitud,
+    service,
+)
+from app.modules.creditos.schemas import Simulacion, SimulacionRequest
+from app.modules.parametros import general
+
+PERMISO = "cre-solicitar:aprobar"
+
+
+class Decision(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["APROBAR", "RECHAZAR"]
+    observacion: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+    ]
+    monto: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=2)
+    plazo_meses: int | None = Field(default=None, gt=0, le=600, strict=True)
+
+
+class Confirmacion(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    referencia_aceptacion: UUID
+
+
+class Resultado(CamelModel):
+    id_solicitud: int
+    estado: str
+    votos: int
+    requeridos: int
+    confirmacion_pendiente: bool
+    monto: Decimal | None = None
+    plazo_meses: int | None = None
+    inicio_vigencia: date | None = None
+
+
+_SOLICITUD = text("""
+    SELECT s.IdSolicitud,s.IdCliente,s.IdGarante,s.CreadoPor,s.Estado,s.Monto,s.PlazoMeses,
+           s.IdTipoCredito,s.IdProducto,s.IdSubProducto,s.SistemaAmortizacion,s.DeclaraLicitudFondos,
+           s.TasaNominalAnual,s.CuotaReferencial,s.TotalIntereses,s.TotalSeguros,s.TotalImpuestos,
+           c.Identificacion
+    FROM Credito.CreditoSolicitud s WITH (UPDLOCK,HOLDLOCK)
+    JOIN Clientes.Cliente c WITH (HOLDLOCK) ON c.IdCliente=s.IdCliente
+    WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia
+""")
+_NIVELES = text("""
+    SELECT r.Desde,r.Hasta,r.Nivel,r.Votos
+    FROM Credito.fn_ConfiguracionVigente('niveles', 0, :fecha) cfg
+    CROSS APPLY OPENJSON(cfg.Filas) WITH (
+      Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
+      Nivel int '$.nivelJerarquiaMinimo', Votos int '$.aprobacionesRequeridas'
+    ) r
+""")
+_CONDICIONES = text("""
+    SELECT Monto, Plazo, NivelRequerido, VotosRequeridos, Simulacion,
+           RequiereConfirmacion, ConfirmadoUTC, ReferenciaAceptacion
+    FROM Credito.CreditoCondicionesAprobacion WHERE IdSolicitud=:id
+""")
+_VOTOS = text("""
+    SELECT UsuarioID, Decision FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
+""")
+
+
+def solicitud_en_revision(conn: Connection, id_: int, agencia: str) -> RowMapping:
+    fila = (
+        conn.execute(_SOLICITUD, {"id": id_, "agencia": agencia})
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+    if fila["Estado"] != "REVISION_MANUAL":
+        raise problema(
+            409, "SOLICITUD_NO_EN_REVISION", "La solicitud no esta en revision."
+        )
+    return fila
+
+
+def regla(
+    conn: Connection, monto: Decimal, fecha: date, agencia: str
+) -> tuple[int, int]:
+    filas = conn.execute(_NIVELES, {"fecha": fecha}).mappings().all()
+    aplican = [
+        fila
+        for fila in filas
+        if fila["Desde"] <= monto and (fila["Hasta"] is None or monto <= fila["Hasta"])
+    ]
+    if len(aplican) == 1 and aplican[0]["Nivel"] and aplican[0]["Votos"]:
+        return int(aplican[0]["Nivel"]), int(aplican[0]["Votos"])
+    if (
+        not aplican
+        and filas
+        and all(fila["Hasta"] is not None and monto > fila["Hasta"] for fila in filas)
+    ):
+        try:
+            votos = general.valor(conn, "CRE_APROBACIONES_SOBRE_MAXIMO", fecha, agencia)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+        else:
+            if type(votos) is int and 2 <= votos <= 255:
+                return max(int(fila["Nivel"]) for fila in filas), votos
+    raise problema(
+        503,
+        "POLITICA_APROBACION_NO_DISPONIBLE",
+        "No hay politica vigente para el monto.",
+    )
+
+
+def _excluir_participantes(conn: Connection, solicitud: RowMapping, actor: int) -> None:
+    if actor == solicitud["CreadoPor"]:
+        raise problema(403, "APROBADOR_IGUAL_CREADOR", "El creador no puede decidir.")
+    documento = expediente.documento_operador(actor)
+    deudor = solicitud["Identificacion"]
+    if not deudor or str(deudor).strip() == documento:
+        raise problema(403, "APROBADOR_ES_DEUDOR", "El deudor no puede decidir.")
+    garantes = conn.execute(
+        text("""
+        SELECT g.Identificacion, c.Identificacion AS IdentificacionTitular
+        FROM Credito.Garante g WITH (HOLDLOCK)
+        LEFT JOIN Clientes.Cliente c WITH (HOLDLOCK) ON c.IdCliente=g.IdCliente
+        WHERE g.IdGarante=:legado OR EXISTS (
+            SELECT 1 FROM Credito.CreditoGarante v WITH (HOLDLOCK)
+            WHERE v.IdSolicitud=:id AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
+        )
+    """),
+        {"legado": solicitud["IdGarante"], "id": solicitud["IdSolicitud"]},
+    ).all()
+    if any(
+        documento in {str(dato).strip() for dato in fila if dato} for fila in garantes
+    ):
+        raise problema(403, "APROBADOR_ES_GARANTE", "El garante no puede decidir.")
+
+
+def _plan(
+    conn: Connection, fila: RowMapping, monto: Decimal, plazo: int, fecha: date
+) -> Simulacion:
+    datos = SimulacionRequest.model_validate(
+        {
+            "idTipoCredito": fila["IdTipoCredito"],
+            "idProducto": None if fila["IdSubProducto"] else fila["IdProducto"],
+            "idSubProducto": fila["IdSubProducto"],
+            "sistemaAmortizacion": str(fila["SistemaAmortizacion"]).upper(),
+            "monto": monto,
+            "plazoMeses": plazo,
+        }
+    )
+    return service.simular(conn, datos, fecha)
+
+
+def _historial(
+    conn: Connection, id_: int, actor: int, estado: str, codigo: str
+) -> None:
+    conn.execute(
+        registro_solicitud._HISTORIAL,
+        {
+            "id": id_,
+            "actor": actor,
+            "anterior": "REVISION_MANUAL",
+            "estado": estado,
+            "codigo": codigo,
+            "motivo": codigo,
+            "valores": None,
+        },
+    )
+
+
+def _aprobar(
+    conn: Connection,
+    id_: int,
+    actor: int,
+    condiciones: RowMapping,
+    fecha: date,
+    votos: int,
+) -> Resultado:
+    plan = Simulacion.model_validate_json(condiciones["Simulacion"])
+    plan_versionado.guardar_plan(conn, id_, plan, fecha)
+    conn.execute(
+        text("""
+        UPDATE Credito.CreditoSolicitud SET Estado='APROBADA', TipoRevision='Manual',
+            InicioVigenciaAprobacion=:fecha, FechaResolucion=SYSUTCDATETIME(),
+            AprobadoPor=:actor, Monto=:monto, PlazoMeses=:plazo, TasaNominalAnual=:tasa,
+            CuotaReferencial=:cuota, TotalIntereses=:interes, TotalSeguros=:seguro, TotalImpuestos=:impuesto
+        WHERE IdSolicitud=:id
+    """),
+        {
+            "id": id_,
+            "actor": actor,
+            "fecha": fecha,
+            "monto": condiciones["Monto"],
+            "plazo": condiciones["Plazo"],
+            "tasa": plan.tasa_nominal_anual,
+            "cuota": plan.cuota_referencial,
+            "interes": plan.total_intereses,
+            "seguro": plan.total_seguros,
+            "impuesto": plan.total_impuestos,
+        },
+    )
+    _historial(conn, id_, actor, "APROBADA", "CRE_DECISION")
+    return Resultado(
+        id_solicitud=id_,
+        estado="APROBADA",
+        votos=votos,
+        requeridos=condiciones["VotosRequeridos"],
+        confirmacion_pendiente=False,
+        monto=condiciones["Monto"],
+        plazo_meses=condiciones["Plazo"],
+        inicio_vigencia=fecha,
+    )
+
+
+def decidir(
+    conn: Connection,
+    id_: int,
+    agencia: str,
+    actor: int,
+    nivel: int,
+    datos: Decision,
+    fecha: date,
+) -> Resultado:
+    fila = solicitud_en_revision(conn, id_, agencia)
+    _excluir_participantes(conn, fila, actor)
+    requerido, cantidad = regla(conn, fila["Monto"], fecha, agencia)
+    existentes = conn.execute(_VOTOS, {"id": id_}).mappings().all()
+    condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
+    if condiciones is not None:
+        requerido = max(requerido, condiciones["NivelRequerido"])
+        cantidad = condiciones["VotosRequeridos"]
+    if nivel < requerido:
+        raise problema(403, "NIVEL_INSUFICIENTE", "El nivel no cubre el monto.")
+    if any(v["UsuarioID"] == actor for v in existentes):
+        raise problema(
+            409, "DECISION_DUPLICADA", "El aprobador ya emitio una decision."
+        )
+    aprobaciones = sum(v["Decision"] == "APROBAR" for v in existentes)
+    modificada = datos.monto is not None or datos.plazo_meses is not None
+    if datos.decision == "RECHAZAR" and modificada:
+        raise problema(
+            422, "CONDICIONES_NO_APLICAN", "Un rechazo no modifica las condiciones."
+        )
+    if aprobaciones >= cantidad:
+        raise problema(409, "VOTACION_COMPLETA", "La solicitud espera confirmacion.")
+    if datos.decision == "APROBAR":
+        if not fila["DeclaraLicitudFondos"]:
+            raise problema(409, "LICITUD_REQUERIDA", "Falta la declaracion de licitud.")
+        if condiciones is not None and modificada:
+            raise problema(
+                409, "CONDICIONES_YA_FIJADAS", "El comite vota la misma propuesta."
+            )
+        if condiciones is None:
+            monto = datos.monto if datos.monto is not None else fila["Monto"]
+            plazo = (
+                datos.plazo_meses
+                if datos.plazo_meses is not None
+                else fila["PlazoMeses"]
+            )
+            if monto > fila["Monto"] or plazo > fila["PlazoMeses"]:
+                raise problema(
+                    422,
+                    "CONDICIONES_SUPERIORES",
+                    "Solo se puede reducir el monto o plazo.",
+                )
+            plan = _plan(conn, fila, monto, plazo, fecha)
+            cambio = (
+                monto != fila["Monto"]
+                or plazo != fila["PlazoMeses"]
+                or any(
+                    calculado != fila[columna]
+                    for calculado, columna in (
+                        (plan.tasa_nominal_anual, "TasaNominalAnual"),
+                        (plan.cuota_referencial, "CuotaReferencial"),
+                        (plan.total_intereses, "TotalIntereses"),
+                        (plan.total_seguros, "TotalSeguros"),
+                        (plan.total_impuestos, "TotalImpuestos"),
+                    )
+                )
+            )
+            conn.execute(
+                text("""
+                INSERT Credito.CreditoCondicionesAprobacion
+                (IdSolicitud,Monto,Plazo,NivelRequerido,VotosRequeridos,Simulacion,RequiereConfirmacion)
+                VALUES(:id,:monto,:plazo,:nivel,:votos,:plan,:cambio)
+            """),
+                {
+                    "id": id_,
+                    "monto": monto,
+                    "plazo": plazo,
+                    "nivel": requerido,
+                    "votos": cantidad,
+                    "plan": plan.model_dump_json(),
+                    "cambio": int(cambio),
+                },
+            )
+            condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one()
+    conn.execute(
+        text("""
+        INSERT Credito.CreditoAprobacion(IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion)
+        VALUES(:id,:actor,:nivel,:decision,:observacion)
+    """),
+        {
+            "id": id_,
+            "actor": actor,
+            "nivel": nivel,
+            "decision": datos.decision,
+            "observacion": datos.observacion,
+        },
+    )
+    if datos.decision == "RECHAZAR":
+        conn.execute(
+            text("""
+            UPDATE Credito.CreditoSolicitud SET Estado='RECHAZADA', TipoRevision='Manual',
+                FechaResolucion=SYSUTCDATETIME() WHERE IdSolicitud=:id
+        """),
+            {"id": id_},
+        )
+        _historial(conn, id_, actor, "RECHAZADA", "CRE_DECISION")
+        return Resultado(
+            id_solicitud=id_,
+            estado="RECHAZADA",
+            votos=aprobaciones,
+            requeridos=cantidad,
+            confirmacion_pendiente=False,
+        )
+    if condiciones is None:
+        raise RuntimeError("Faltan las condiciones de una aprobacion registrada.")
+    aprobaciones += 1
+    if aprobaciones >= cantidad and not condiciones["RequiereConfirmacion"]:
+        return _aprobar(conn, id_, actor, condiciones, fecha, aprobaciones)
+    _historial(conn, id_, actor, "REVISION_MANUAL", "CRE_DECISION")
+    return Resultado(
+        id_solicitud=id_,
+        estado="REVISION_MANUAL",
+        votos=aprobaciones,
+        requeridos=cantidad,
+        confirmacion_pendiente=bool(condiciones["RequiereConfirmacion"]),
+        monto=condiciones["Monto"],
+        plazo_meses=condiciones["Plazo"],
+    )
+
+
+def confirmar(
+    conn: Connection,
+    id_: int,
+    agencia: str,
+    actor: int,
+    datos: Confirmacion,
+    fecha: date,
+) -> Resultado:
+    fila = solicitud_en_revision(conn, id_, agencia)
+    if fila["CreadoPor"] != actor:
+        raise problema(
+            403,
+            "CONFIRMACION_NO_AUTORIZADA",
+            "Solo el asesor creador registra la aceptacion.",
+        )
+    condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
+    votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
+    favorables = [voto for voto in votos if voto["Decision"] == "APROBAR"]
+    if (
+        condiciones is None
+        or not condiciones["RequiereConfirmacion"]
+        or condiciones["ConfirmadoUTC"] is not None
+        or len(favorables) < condiciones["VotosRequeridos"]
+    ):
+        raise problema(
+            409,
+            "CONFIRMACION_NO_DISPONIBLE",
+            "La propuesta no esta lista para confirmar.",
+        )
+    conn.execute(
+        text("""
+        UPDATE Credito.CreditoCondicionesAprobacion
+        SET ConfirmadoPor=:actor,ConfirmadoUTC=SYSUTCDATETIME(),ReferenciaAceptacion=:referencia
+        WHERE IdSolicitud=:id
+    """),
+        {"actor": actor, "id": id_, "referencia": str(datos.referencia_aceptacion)},
+    )
+    return _aprobar(
+        conn, id_, int(favorables[-1]["UsuarioID"]), condiciones, fecha, len(favorables)
+    )

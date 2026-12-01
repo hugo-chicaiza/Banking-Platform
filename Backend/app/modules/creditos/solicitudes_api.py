@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import Json
 from sqlalchemy import Connection, text
 
@@ -10,7 +10,9 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
-from app.core.security.auth import UsuarioActual, require_roles
+from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
+from app.core.pdf.respuesta import respuesta_pdf
+from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
     agencia_de_consulta,
     auditar,
@@ -20,7 +22,7 @@ from app.core.security.operador import (
     exigir_id_interno,
 )
 from app.modules.auth import politica_roles
-from app.modules.creditos import expediente, situacion
+from app.modules.creditos import expediente, plan_pdf, resolucion, situacion
 from app.modules.creditos import registro_solicitud as registro
 
 ROLES = ("ASESOR", "ADMIN")
@@ -262,6 +264,279 @@ _DESISTIR = text("""
 
 
 @router.post(
+    "/{idSolicitud}/resolucion",
+    operation_id="CRE09",
+    dependencies=[
+        Depends(require_roles("APROBADOR_CREDITO")),
+        Depends(require_permiso(resolucion.PERMISO)),
+    ],
+    openapi_extra={"x-roles": ["APROBADOR_CREDITO"]},
+)
+def decidir_solicitud(
+    idSolicitud: IdSolicitud,
+    datos: resolucion.Decision,
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+) -> resolucion.Resultado:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    actor = exigir_id_interno(usuario.interno())
+    nivel = politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0)
+    with (
+        auditar(
+            "CRE_DECISION",
+            _TABLA,
+            usuario,
+            ip_cliente(request.scope),
+            "decision de credito",
+            str(idSolicitud),
+        ) as evento,
+        conn.begin(),
+    ):
+        resultado = resolucion.decidir(
+            conn, idSolicitud, agencia, actor, nivel, datos, registro.hoy()
+        )
+        evento.confirmar(
+            conn, cambios={"estado": resultado.estado, "decision": datos.decision}
+        )
+        if resultado.estado == "APROBADA":
+            _auditar_plan(conn, usuario, request, idSolicitud)
+    response.headers["Cache-Control"] = "no-store"
+    return resultado
+
+
+def _auditar_plan(
+    conn: Connection, usuario: UsuarioActual, request: Request, id_: int
+) -> None:
+    encolar_evento(
+        conn,
+        codigo="CRE_PLAN_GUARDADO",
+        sujeto=usuario.id_usuario,
+        organizacion=usuario.id_organizacion,
+        roles=list(usuario.roles),
+        agencia=usuario.agencia(),
+        sesion=usuario.id_sesion,
+        origen=ip_cliente(request.scope),
+        canal="API",
+        tabla=_TABLA,
+        id_objetivo=str(id_),
+        descripcion="plan asociado a la aprobacion",
+    )
+
+
+@router.post(
+    "/{idSolicitud}/confirmacion-condiciones",
+    dependencies=[Depends(require_roles("ASESOR"))],
+    openapi_extra={"x-roles": ["ASESOR"]},
+)
+def confirmar_condiciones(
+    idSolicitud: IdSolicitud,
+    datos: resolucion.Confirmacion,
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+) -> resolucion.Resultado:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    actor = exigir_id_interno(usuario.interno())
+    with (
+        auditar(
+            "CRE_DECISION",
+            _TABLA,
+            usuario,
+            ip_cliente(request.scope),
+            "confirmacion de condiciones",
+            str(idSolicitud),
+        ) as evento,
+        conn.begin(),
+    ):
+        resultado = resolucion.confirmar(
+            conn, idSolicitud, agencia, actor, datos, registro.hoy()
+        )
+        evento.confirmar(
+            conn, cambios={"estado": resultado.estado, "acto": "confirmacion"}
+        )
+        _auditar_plan(conn, usuario, request, idSolicitud)
+    response.headers["Cache-Control"] = "no-store"
+    return resultado
+
+
+class VotoCredito(CamelModel):
+    decision: str
+    fecha_utc: datetime
+    observacion: str
+
+
+class SeguimientoDecision(CamelModel):
+    estado: str
+    votos: list[VotoCredito]
+    monto_propuesto: Decimal | None
+    plazo_propuesto: int | None
+    confirmacion_pendiente: bool
+    inicio_vigencia: date | None
+
+
+@router.get(
+    "/{idSolicitud}/resolucion",
+    dependencies=LECTURA,
+    openapi_extra={"x-roles": ROLES_LECTURA},
+)
+def consultar_resolucion(
+    idSolicitud: IdSolicitud,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+) -> SeguimientoDecision:
+    try:
+        detalle(idSolicitud, conn, usuario, response)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        _autorizar_plan(idSolicitud, conn, usuario)
+    datos = (
+        conn.execute(
+            text("""
+        SELECT s.Estado AS estado,s.InicioVigenciaAprobacion AS inicio_vigencia,
+               c.Monto AS monto_propuesto,c.Plazo AS plazo_propuesto,
+               CAST(CASE WHEN s.Estado='REVISION_MANUAL' AND c.RequiereConfirmacion=1
+                   AND c.ConfirmadoUTC IS NULL AND c.VotosRequeridos<=(
+                       SELECT COUNT(*) FROM Credito.CreditoAprobacion a
+                       WHERE a.IdSolicitud=s.IdSolicitud AND a.Decision='APROBAR'
+                   ) THEN 1 ELSE 0 END AS bit) AS confirmacion_pendiente
+        FROM Credito.CreditoSolicitud s
+        LEFT JOIN Credito.CreditoCondicionesAprobacion c ON c.IdSolicitud=s.IdSolicitud
+        WHERE s.IdSolicitud=:id
+    """),
+            {"id": idSolicitud},
+        )
+        .mappings()
+        .one()
+    )
+    votos = (
+        conn.execute(
+            text("""
+        SELECT Decision AS decision,FechaUTC AS fecha_utc,Observacion AS observacion
+        FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
+    """),
+            {"id": idSolicitud},
+        )
+        .mappings()
+        .all()
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return SeguimientoDecision.model_validate({**datos, "votos": votos})
+
+
+class VersionPlan(CamelModel):
+    version_plan: int
+    fecha_plan: date
+    tamano: int
+
+
+_ACCESO_PLAN = text("""
+    SELECT 1 FROM Credito.CreditoSolicitud s
+    WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia AND (
+        s.CreadoPor=:actor OR (:revisor=1 AND EXISTS (
+            SELECT 1 FROM Credito.CreditoAprobacion a
+            WHERE a.IdSolicitud=s.IdSolicitud AND a.UsuarioID=:actor
+        ))
+    )
+""")
+
+
+def _autorizar_plan(id_: int, conn: Connection, usuario: UsuarioActual) -> None:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    actor = exigir_id_interno(usuario.interno())
+    permitido = conn.execute(
+        _ACCESO_PLAN,
+        {
+            "id": id_,
+            "agencia": agencia,
+            "actor": actor,
+            "revisor": int(
+                resolucion.PERMISO in usuario.permisos
+                and "APROBADOR_CREDITO" in usuario.roles
+            ),
+        },
+    ).scalar()
+    if not permitido:
+        raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+
+
+@router.get(
+    "/{idSolicitud}/planes",
+    dependencies=LECTURA,
+    openapi_extra={"x-roles": ROLES_LECTURA},
+)
+def listar_planes(
+    idSolicitud: IdSolicitud,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+) -> list[VersionPlan]:
+    _autorizar_plan(idSolicitud, conn, usuario)
+    filas = conn.execute(
+        text("""
+        SELECT VersionPlan AS version_plan, FechaPlan AS fecha_plan, Tamano AS tamano
+        FROM Credito.CreditoPlanDocumento WHERE IdSolicitud=:id ORDER BY VersionPlan DESC
+    """),
+        {"id": idSolicitud},
+    ).mappings()
+    response.headers["Cache-Control"] = "no-store"
+    return [VersionPlan.model_validate(dict(fila)) for fila in filas]
+
+
+@router.get(
+    "/{idSolicitud}/planes/{version}",
+    dependencies=LECTURA,
+    openapi_extra={"x-roles": ROLES_LECTURA},
+)
+def descargar_plan(
+    idSolicitud: IdSolicitud,
+    version: Annotated[int, Path(gt=0, le=32767)],
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+) -> Response:
+    with (
+        auditar(
+            "CRE_PLAN_DESCARGADO",
+            _TABLA,
+            usuario,
+            ip_cliente(request.scope),
+            "descarga de plan",
+            str(idSolicitud),
+        ) as evento,
+        conn.begin(),
+    ):
+        _autorizar_plan(idSolicitud, conn, usuario)
+        fila = (
+            conn.execute(
+                text("""
+            SELECT ClaveDocumento, HashSha256 FROM Credito.CreditoPlanDocumento
+            WHERE IdSolicitud=:id AND VersionPlan=:version
+        """),
+                {"id": idSolicitud, "version": version},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if fila is None:
+            raise problema(404, "PLAN_NO_ENCONTRADO", "El plan no existe.")
+        try:
+            pdf = plan_pdf.leer_plan_pdf(
+                obtener_servicio(), fila["ClaveDocumento"], bytes(fila["HashSha256"])
+            )
+        except ErrorDocumento as exc:
+            raise problema(
+                503, "PLAN_NO_DISPONIBLE", "No se pudo verificar el plan."
+            ) from exc
+        evento.confirmar(conn, cambios={"version": version})
+    return respuesta_pdf(pdf.contenido, f"plan-{idSolicitud}-v{version}.pdf")
+
+
+@router.post(
     "",
     operation_id="CRE06",
     status_code=201,
@@ -303,6 +578,8 @@ def registrar(
             descripcion="evaluación de solicitud",
             cambios={"estado": respuesta.estado},
         )
+        if respuesta.estado == "APROBADA":
+            _auditar_plan(conn, usuario, request, id_solicitud)
         if datos.id_garante is not None and respuesta.estado != "RECHAZADA":
             encolar_evento(
                 conn,

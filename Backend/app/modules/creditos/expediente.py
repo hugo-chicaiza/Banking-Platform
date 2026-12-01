@@ -62,7 +62,13 @@ _EXPEDIENTE = text("""
             Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
             Nivel int '$.nivelJerarquiaMinimo'
         ) n
-        WHERE s.Monto>=n.Desde AND (n.Hasta IS NULL OR s.Monto<=n.Hasta)
+        WHERE (s.Monto>=n.Desde AND (n.Hasta IS NULL OR s.Monto<=n.Hasta))
+           OR n.Nivel=(
+             SELECT MAX(l.Nivel) FROM OPENJSON(cfg.Filas) WITH (
+                Hasta decimal(18,2) '$.montoHasta', Nivel int '$.nivelJerarquiaMinimo'
+             ) l
+             HAVING COUNT(*)=COUNT(l.Hasta) AND s.Monto>MAX(l.Hasta)
+           )
     ) r
     WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia AND s.Estado='REVISION_MANUAL'
       AND s.CreadoPor<>:actor AND r.Nivel BETWEEN 1 AND :nivel

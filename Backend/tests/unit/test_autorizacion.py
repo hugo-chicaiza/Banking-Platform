@@ -378,6 +378,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/creditos/simulaciones"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/creditos/solicitudes"): ("ASESOR", "ADMIN", "APROBADOR_CREDITO"),
     ("POST", "/api/v1/creditos/solicitudes"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"): (
+        "APROBADOR_CREDITO",
+    ),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/confirmacion-condiciones"): (
+        "ASESOR",
+    ),
     ("GET", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes/{idGarante}/bienes"): ("ASESOR", "ADMIN"),
@@ -395,6 +401,21 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "APROBADOR_CREDITO",
     ),
     ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion"): (
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/planes"): (
+        "ASESOR",
+        "ADMIN",
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}"): (
+        "ASESOR",
+        "ADMIN",
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"): (
+        "ASESOR",
+        "ADMIN",
         "APROBADOR_CREDITO",
     ),
     ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/historial"): (
@@ -1010,6 +1031,11 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta == ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"):
+        usuario = replace(
+            usuario, permisos=(*usuario.permisos, "cre-solicitar:aprobar")
+        )
+
     if (
         ruta[1].startswith(
             (

@@ -96,6 +96,7 @@ def test_registro_incluye_la_traza_en_la_auditoria(monkeypatch):
     assert trazas == [
         ("CRE_SOLICITUD_REGISTRADA", respuesta.headers["X-Request-Id"]),
         ("CRE_SOLICITUD_EVALUADA", respuesta.headers["X-Request-Id"]),
+        ("CRE_PLAN_GUARDADO", respuesta.headers["X-Request-Id"]),
     ]
 
 
