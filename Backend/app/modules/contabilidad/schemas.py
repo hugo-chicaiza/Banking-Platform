@@ -123,8 +123,9 @@ class PageAsiento(CamelModel):
 # Tamaños tomados de la base de desarrollo: AsientoContable.Concepto varchar(500),
 # IdAgencia char(3); MovimientosContables.Monto decimal(18,2) con CHECK Monto > 0 y
 # TipoMovimiento DEBITO/CREDITO. El concepto se limita a 200 (provisional).
-# El borrador puede guardarse incompleto: "al menos dos líneas, débitos = créditos,
-# cuentas activas e imputables, día y mes abiertos" se validan al enviarlo.
+# El borrador puede guardarse incompleto: "al menos dos líneas y débitos = créditos"
+# se validan al enviarlo; cuentas activas e imputables, agencia y día y mes abiertos,
+# al guardar y otra vez al enviar.
 
 MAX_CONCEPTO_ASIENTO = 200
 MAX_MOTIVO_ASIENTO = 300
@@ -155,7 +156,7 @@ MontoLinea = Annotated[
 
 class LineaAsientoManual(CamelModel):
     """Una línea del borrador; la cuenta se valida (activa, imputable, no solo
-    automática) al enviar el asiento."""
+    automática) al guardar y al enviar el asiento."""
 
     model_config = ConfigDict(extra="forbid")
 

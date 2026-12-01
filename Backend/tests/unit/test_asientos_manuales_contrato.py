@@ -1,8 +1,9 @@
 """Contrato de E4-04 (#383): asientos manuales con aprobación y reverso.
 
-Solo contrato: como las demás ramas pendientes de E0-09, cada ruta responde 404
+Alta, edición y anulación del borrador ya tienen lógica (test_asientos_manuales_borrador).
+Envío y reverso siguen pendientes: como las demás ramas de E0-09 responden 404
 FUNCION_NO_DISPONIBLE con datos válidos (funcion_pendiente). La bandera se simula y la
-conexión es un Mock que no debe usarse (no hay lógica que llegue a la BD).
+conexión es un Mock que no debe usarse en las rutas pendientes.
 """
 
 from unittest.mock import MagicMock
@@ -47,6 +48,8 @@ _CLAVES = {
 }
 _CON_CUERPO_DE_ASIENTO = [op for op in _OPERACIONES if op[2] is _BORRADOR]
 _CON_MOTIVO = [op for op in _OPERACIONES if op[2] is _MOTIVO]
+# Rutas que siguen en la rama pendiente de E0-09
+_PENDIENTES = [op for op in _OPERACIONES if op[1].endswith(("/envio", "/reverso"))]
 
 
 @pytest.fixture
@@ -149,6 +152,33 @@ def test_envio_no_lleva_cuerpo():
     ("ruta", "metodo", "estado", "codigos"),
     [
         (_RUTA_ID, "put", "409", {"ASIENTO_NO_EDITABLE"}),
+        (
+            _BASE,
+            "post",
+            "409",
+            {"CUENTA_CONTABLE_NO_HABILITADA", "PERIODO_CONTABLE_NO_ABIERTO"},
+        ),
+        (_BASE, "post", "422", {"CUENTA_SOLO_AUTOMATICA", "AGENCIA_INVALIDA"}),
+        (
+            _BASE,
+            "post",
+            "403",
+            {
+                "SIN_PERMISO",
+                "AGENCIA_OPERATIVA_REQUERIDA",
+                "USUARIO_INTERNO_NO_VINCULADO",
+            },
+        ),
+        (
+            _RUTA_ID,
+            "put",
+            "409",
+            {"CUENTA_CONTABLE_NO_HABILITADA", "PERIODO_CONTABLE_NO_ABIERTO"},
+        ),
+        (_RUTA_ID, "put", "422", {"CUENTA_SOLO_AUTOMATICA", "AGENCIA_INVALIDA"}),
+        (_RUTA_ID, "put", "403", {"AGENCIA_OPERATIVA_REQUERIDA"}),
+        (f"{_RUTA_ID}/anulacion", "post", "409", {"PERIODO_CONTABLE_NO_ABIERTO"}),
+        (f"{_RUTA_ID}/anulacion", "post", "403", {"AGENCIA_OPERATIVA_REQUERIDA"}),
         (_RUTA_ID, "put", "404", {"ASIENTO_NO_ENCONTRADO", "FUNCION_NO_DISPONIBLE"}),
         (
             f"{_RUTA_ID}/reverso",
@@ -237,12 +267,13 @@ def test_con03_publica_solo_automatica():
 
 
 # ---------------------------------------------------------------------------
-# Rama pendiente (E0-09): 404 FUNCION_NO_DISPONIBLE, sin tocar la BD
+# Rama pendiente (E0-09): envío y reverso responden 404 FUNCION_NO_DISPONIBLE, sin
+# tocar la BD
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("rol", _ROLES_ESCRITURA)
-@pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)
+@pytest.mark.parametrize(("metodo", "url", "cuerpo"), _PENDIENTES)
 def test_roles_de_escritura_con_datos_validos_reciben_404(
     client, conn, banderas, rol, metodo, url, cuerpo
 ):
@@ -257,7 +288,7 @@ def test_roles_de_escritura_con_datos_validos_reciben_404(
     assert conn.mock_calls == []
 
 
-@pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)
+@pytest.mark.parametrize(("metodo", "url", "cuerpo"), _PENDIENTES)
 def test_rama_pendiente_sigue_cerrada_con_la_bandera_activa(
     client, conn, banderas, metodo, url, cuerpo
 ):
@@ -271,29 +302,8 @@ def test_rama_pendiente_sigue_cerrada_con_la_bandera_activa(
     assert conn.mock_calls == []
 
 
-@pytest.mark.parametrize(
-    "lineas",
-    [
-        [],  # sin líneas
-        [_BORRADOR["lineas"][0]],  # una sola línea
-        [  # no cuadra
-            {"idCuentaContable": 931, "tipoMovimiento": "DEBITO", "monto": 10},
-            {"idCuentaContable": 1213, "tipoMovimiento": "CREDITO", "monto": 9},
-        ],
-    ],
-    ids=["sin-lineas", "una-linea", "no-cuadra"],
-)
-@pytest.mark.parametrize(("metodo", "url", "cuerpo"), _CON_CUERPO_DE_ASIENTO)
-def test_borrador_incompleto_no_es_error_de_datos(client, metodo, url, cuerpo, lineas):
-    # El cuadre y el mínimo de dos líneas son del envío, no del borrador.
-    r = _llamar(client, metodo, url, {**cuerpo, "lineas": lineas})
-
-    assert r.status_code == 404
-    assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
-
-
 # ---------------------------------------------------------------------------
-# Roles: solo CONTADOR
+# Roles: CONTADOR, ADMIN y SUPERVISOR
 # ---------------------------------------------------------------------------
 
 
@@ -386,9 +396,12 @@ def test_motivo_invalido_es_400(client, metodo, url, _, cuerpo, campo):
     assert campo in _campos(r)
 
 
-@pytest.mark.parametrize(("metodo", "url", "_"), _CON_MOTIVO)
-def test_motivo_de_300_es_valido(client, metodo, url, _):
-    assert _llamar(client, metodo, url, {"motivo": "x" * 300}).status_code == 404
+def test_motivo_de_300_es_valido_en_el_reverso(client):
+    # La anulación con 300 caracteres está en test_asientos_manuales_borrador
+    r = _llamar(client, "POST", f"{_BASE}/7/reverso", {"motivo": "x" * 300})
+
+    assert r.status_code == 404
+    assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
 
 
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)

@@ -17,6 +17,7 @@ from app.modules.contabilidad.schemas import (
     CuentaContableCrear,
     CuentaContableEditar,
     CuentaContableEstado,
+    LineaAsientoManual,
     MotivoAsientoManual,
 )
 
@@ -490,43 +491,222 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# E4-04 (#383) · Asientos manuales con aprobación y reverso: solo contrato
+# E4-04 (#383) · Asientos manuales con aprobación y reverso
 # ---------------------------------------------------------------------------
-# Cada función lanza el 501 interno; el router lo cierra con funcion_pendiente
-# (E0-09) y responde 404 FUNCION_NO_DISPONIBLE.
-# Reglas que implementará la lógica (no se validan todavía):
-# - Alta y edición guardan un BORRADOR, aunque esté incompleto o no cuadre.
-# - Solo un BORRADOR se edita, se envía o se anula (409 ASIENTO_NO_EDITABLE).
-# - El envío exige al menos dos líneas y débitos = créditos (422
-#   ASIENTO_NO_CUADRA); cuentas activas, imputables y sin subcuentas (409
-#   CUENTA_CONTABLE_NO_HABILITADA) que no sean solo automáticas (422
-#   CUENTA_SOLO_AUTOMATICA); día y mes contables abiertos (409
-#   PERIODO_CONTABLE_NO_ABIERTO). Queda PENDIENTE_APROBACION en E0-08 (202).
-# - Solo se reversa un asiento MANUAL contabilizado; los de una operación se
-#   reversan desde la operación de origen (409 ASIENTO_DE_OPERACION).
-# - Quien envía no aprueba su propio asiento (403 en /aprobaciones).
+# La cabecera vive en AsientoContable desde el borrador (BORRADOR, totales 0/0 y número
+# provisional 'B' + secuencia) con la fecha contable del día en que se crea; esa fecha no
+# cambia hasta contabilizar. Las líneas editables quedan en AsientoManualLinea.
+# - Alta y edición guardan el borrador aunque esté incompleto o no cuadre: el cuadre y
+#   el mínimo de dos líneas se exigen al enviarlo (422 ASIENTO_NO_CUADRA).
+# - Los triggers de las líneas (cuenta imputable, 56312) solo corren al aprobar, así que
+#   las cuentas se validan aquí al guardar y otra vez al enviar: activas, imputables y
+#   sin subcuentas (409 CUENTA_CONTABLE_NO_HABILITADA), no solo automáticas (422
+#   CUENTA_SOLO_AUTOMATICA). Día contable y mes abierto (409 PERIODO_CONTABLE_NO_ABIERTO,
+#   como el reverso del motor en asientos.py).
+# - Solo un borrador MANUAL se edita, se envía o se anula (409 ASIENTO_NO_EDITABLE).
+# - La agencia sigue el alcance de CON-04/05 (agencia_consulta_asientos).
+# - Envío y reverso siguen pendientes: lanzan el 501 interno y el router responde 404
+#   FUNCION_NO_DISPONIBLE. Solo se reversa un asiento MANUAL contabilizado (409
+#   ASIENTO_DE_OPERACION) y quien envía no aprueba lo propio (403 en /aprobaciones).
+
+_TABLA_ASIENTOS = "Contabilidad.AsientoContable"
+# Triggers de AsientoContable: día no contable (56006) y mes cerrado (56007)
+_PERIODO_BD = frozenset({56006, 56007})
 
 
-def crear_asiento_manual(conn: Connection, datos: AsientoManual) -> NoReturn:
+def _asiento_no_encontrado() -> HTTPException:
+    return problema(404, "ASIENTO_NO_ENCONTRADO", "El asiento contable no existe.")
+
+
+def _asiento_no_editable() -> HTTPException:
+    return problema(
+        409, "ASIENTO_NO_EDITABLE", "Solo se modifica un asiento manual en borrador."
+    )
+
+
+def _periodo_no_abierto() -> HTTPException:
+    return problema(
+        409, "PERIODO_CONTABLE_NO_ABIERTO", "El período contable no está abierto."
+    )
+
+
+def _error_bd_asiento(exc: DBAPIError) -> HTTPException:
+    """Una carrera con el cierre del mes la detecta el trigger: mismo código que antes."""
+    numeros = {int(n) for n in _DB_NUMERO_RE.findall(str(exc.orig))}
+    if numeros & _PERIODO_BD:
+        return _periodo_no_abierto()
+    return traducir_error_bd(exc)
+
+
+def _validar_dia_abierto(conn: Connection, id_fecha: int) -> date:
+    """Fecha del día contable si es día contable y su mes está abierto."""
+    dia = repository.obtener_por_id(conn, id_fecha)
+    if (
+        dia is None
+        or not dia["es_dia_contable"]
+        or not repository.periodo_abierto(conn, dia["fecha"])
+    ):
+        raise _periodo_no_abierto()
+    return dia["fecha"]
+
+
+def _validar_agencia(conn: Connection, id_agencia: str) -> None:
+    if not repository.agencia_activa(conn, id_agencia):
+        raise problema(
+            422, "AGENCIA_INVALIDA", "La agencia no existe o no está activa."
+        )
+
+
+def validar_cuentas_asiento_manual(
+    conn: Connection, lineas: list[LineaAsientoManual]
+) -> None:
+    """Cuentas de un asiento manual: al guardar y al enviar (los triggers de las líneas
+    solo corren al aprobar)."""
+    from .asientos import cuenta_imputable_ordinaria
+
+    ids = sorted({linea.id_cuenta_contable for linea in lineas})
+    cuentas = repository.cuentas_asiento_manual(conn, ids)
+    if not all(cuenta_imputable_ordinaria(cuentas.get(id_)) for id_ in ids):
+        raise problema(
+            409,
+            "CUENTA_CONTABLE_NO_HABILITADA",
+            "Una cuenta no existe, está inactiva, no es imputable o tiene subcuentas.",
+        )
+    if any(cuentas[id_]["SoloAutomatica"] for id_ in ids):
+        raise problema(
+            422,
+            "CUENTA_SOLO_AUTOMATICA",
+            "Una cuenta solo admite asientos automáticos.",
+        )
+
+
+def _lineas_borrador(datos: AsientoManual) -> list[dict[str, Any]]:
+    return [
+        {
+            "orden": orden,
+            "cuenta": linea.id_cuenta_contable,
+            "lado": linea.tipo_movimiento,
+            "monto": linea.monto,
+        }
+        for orden, linea in enumerate(datos.lineas, start=1)
+    ]
+
+
+def _borrador_bloqueado(
+    conn: Connection, id_asiento: int, usuario: Usuario
+) -> dict[str, Any]:
+    from app.modules.auth.agencias import agencia_consulta_asientos
+
+    actual = repository.bloquear_asiento(conn, id_asiento)
+    if actual is None:
+        raise _asiento_no_encontrado()
+    agencia_consulta_asientos(usuario, actual["id_agencia"])
+    if actual["origen"] != "MANUAL" or actual["estado"] != "BORRADOR":
+        raise _asiento_no_editable()
+    return actual
+
+
+def crear_asiento_manual(
+    conn: Connection, datos: AsientoManual, usuario: Usuario, actor: int, ip: str
+) -> dict[str, Any]:
     """POST /asientos: 201 {idAsientoContable} con el asiento en BORRADOR.
 
+    Toma la fecha contable vigente; el borrador queda atado a ese día y a su mes.
+
     Raises:
-        HTTPException 501 OPERACION_NO_HABILITADA (contrato sin lógica; el router
-            responde 404 FUNCION_NO_DISPONIBLE)
+        HTTPException 403 AGENCIA_OPERATIVA_REQUERIDA (alcance de agencia)
+        HTTPException 422 AGENCIA_INVALIDA, CUENTA_SOLO_AUTOMATICA
+        HTTPException 409 CUENTA_CONTABLE_NO_HABILITADA, PERIODO_CONTABLE_NO_ABIERTO
     """
-    raise _no_habilitada()
+    from app.modules.auth.agencias import agencia_consulta_asientos
+
+    with auditar(
+        "CON_ASIENTO_MANUAL_CREADO",
+        _TABLA_ASIENTOS,
+        usuario,
+        ip,
+        f"agencia={datos.id_agencia} lineas={len(datos.lineas)}",
+    ) as auditado:
+        agencia_consulta_asientos(usuario, datos.id_agencia)
+        try:
+            with conn.begin():
+                _validar_agencia(conn, datos.id_agencia)
+                tipo = repository.id_tipo_asiento_manual(conn)
+                if tipo is None:
+                    log.error("Falta el tipo de asiento ASIENTO_MANUAL activo (E4-04)")
+                    raise problema(500, "ERROR_INTERNO", "Error interno del servidor.")
+                ahora = ahora_ecuador()
+                id_fecha = resolver_id_fecha_contable(conn, ahora)
+                fecha = _validar_dia_abierto(conn, id_fecha)
+                validar_cuentas_asiento_manual(conn, datos.lineas)
+                id_asiento = repository.insertar_borrador_manual(
+                    conn,
+                    {
+                        "fecha": fecha,
+                        "fecha_hora": ahora,
+                        "tipo": tipo,
+                        "concepto": datos.concepto,
+                        "usuario": actor,
+                        "agencia": datos.id_agencia,
+                        "id_fecha": id_fecha,
+                    },
+                )
+                repository.reemplazar_lineas_manuales(
+                    conn, id_asiento, _lineas_borrador(datos)
+                )
+                auditado.id_registro = str(id_asiento)
+                auditado.confirmar(conn)
+        except DBAPIError as exc:
+            raise _error_bd_asiento(exc) from None
+    return {"id_asiento_contable": id_asiento}
 
 
 def editar_asiento_manual(
-    conn: Connection, id_asiento: int, datos: AsientoManual
-) -> NoReturn:
-    """PUT /asientos/{idAsiento}: reemplaza el borrador completo; 200.
+    conn: Connection,
+    id_asiento: int,
+    datos: AsientoManual,
+    usuario: Usuario,
+    ip: str,
+) -> dict[str, Any]:
+    """PUT /asientos/{idAsiento}: reemplaza concepto, agencia y líneas del borrador.
+
+    La fecha contable no cambia: el día y el mes del borrador deben seguir abiertos.
 
     Raises:
-        HTTPException 501 OPERACION_NO_HABILITADA (contrato sin lógica; el router
-            responde 404 FUNCION_NO_DISPONIBLE)
+        HTTPException 404 ASIENTO_NO_ENCONTRADO
+        HTTPException 403 AGENCIA_OPERATIVA_REQUERIDA (alcance de agencia)
+        HTTPException 409 ASIENTO_NO_EDITABLE, CUENTA_CONTABLE_NO_HABILITADA,
+            PERIODO_CONTABLE_NO_ABIERTO
+        HTTPException 422 AGENCIA_INVALIDA, CUENTA_SOLO_AUTOMATICA
     """
-    raise _no_habilitada()
+    from app.modules.auth.agencias import agencia_consulta_asientos
+
+    with auditar(
+        "CON_ASIENTO_MANUAL_EDITADO",
+        _TABLA_ASIENTOS,
+        usuario,
+        ip,
+        f"agencia={datos.id_agencia} lineas={len(datos.lineas)}",
+        str(id_asiento),
+    ) as auditado:
+        try:
+            with conn.begin():
+                actual = _borrador_bloqueado(conn, id_asiento, usuario)
+                agencia_consulta_asientos(usuario, datos.id_agencia)
+                _validar_agencia(conn, datos.id_agencia)
+                _validar_dia_abierto(conn, actual["id_fecha_contable"])
+                validar_cuentas_asiento_manual(conn, datos.lineas)
+                repository.actualizar_borrador_manual(
+                    conn, id_asiento, datos.concepto, datos.id_agencia
+                )
+                repository.reemplazar_lineas_manuales(
+                    conn, id_asiento, _lineas_borrador(datos)
+                )
+                auditado.confirmar(conn)
+                respuesta = obtener_asiento(conn, id_asiento)
+        except DBAPIError as exc:
+            raise _error_bd_asiento(exc) from None
+    return respuesta
 
 
 def enviar_asiento_manual(conn: Connection, id_asiento: int) -> NoReturn:
@@ -541,15 +721,41 @@ def enviar_asiento_manual(conn: Connection, id_asiento: int) -> NoReturn:
 
 
 def anular_asiento_manual(
-    conn: Connection, id_asiento: int, datos: MotivoAsientoManual
-) -> NoReturn:
-    """POST /asientos/{idAsiento}/anulacion: anula un borrador; 200.
+    conn: Connection,
+    id_asiento: int,
+    datos: MotivoAsientoManual,
+    usuario: Usuario,
+    actor: int,
+    ip: str,
+) -> dict[str, Any]:
+    """POST /asientos/{idAsiento}/anulacion: el borrador queda ANULADO con su número
+    provisional; el motivo se guarda en AsientoManualAnulacion (no en la auditoría).
 
     Raises:
-        HTTPException 501 OPERACION_NO_HABILITADA (contrato sin lógica; el router
-            responde 404 FUNCION_NO_DISPONIBLE)
+        HTTPException 404 ASIENTO_NO_ENCONTRADO
+        HTTPException 403 AGENCIA_OPERATIVA_REQUERIDA (alcance de agencia)
+        HTTPException 409 ASIENTO_NO_EDITABLE, PERIODO_CONTABLE_NO_ABIERTO (el
+            trigger del mes cerrado rechaza tocar el borrador)
     """
-    raise _no_habilitada()
+    with auditar(
+        "CON_ASIENTO_MANUAL_ANULADO",
+        _TABLA_ASIENTOS,
+        usuario,
+        ip,
+        "estado=BORRADOR->ANULADO",
+        str(id_asiento),
+    ) as auditado:
+        try:
+            with conn.begin():
+                actual = _borrador_bloqueado(conn, id_asiento, usuario)
+                if not repository.periodo_abierto(conn, actual["fecha_asiento"]):
+                    raise _periodo_no_abierto()
+                repository.anular_borrador_manual(conn, id_asiento, datos.motivo, actor)
+                auditado.confirmar(conn)
+                respuesta = obtener_asiento(conn, id_asiento)
+        except DBAPIError as exc:
+            raise _error_bd_asiento(exc) from None
+    return respuesta
 
 
 def reversar_asiento_manual(

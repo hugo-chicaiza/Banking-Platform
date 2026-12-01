@@ -368,6 +368,25 @@ _PENDIENTE_APROBACION = {
     "model": SolicitudAceptada,
     "description": "Pendiente de aprobación en E0-08 (/aprobaciones).",
 }
+# Al guardar (POST y PUT) se validan las cuentas, la agencia y el período; el cuadre,
+# al enviar. Los triggers de las líneas solo corren al aprobar.
+_AGENCIA_DE_ESCRITURA = (
+    "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. "
+    "AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa. "
+    "USUARIO_INTERNO_NO_VINCULADO: el usuario no está vinculado (KeyUsuario)."
+)
+_PERIODO = (
+    "PERIODO_CONTABLE_NO_ABIERTO: el día contable del borrador no es hábil o su mes "
+    "está cerrado."
+)
+_CUENTAS_AL_GUARDAR = (
+    "CUENTA_CONTABLE_NO_HABILITADA: una cuenta no existe, está inactiva, no es "
+    f"imputable o tiene subcuentas. {_PERIODO}"
+)
+_DATOS_AL_GUARDAR = (
+    "CUENTA_SOLO_AUTOMATICA: una cuenta solo admite asientos automáticos. "
+    "AGENCIA_INVALIDA: la agencia no existe o no está activa."
+)
 
 
 @_asientos_manuales_router.post(
@@ -375,17 +394,32 @@ _PENDIENTE_APROBACION = {
     operation_id="E404Crear",
     status_code=201,
     response_model=AsientoManualCreado,
-    responses={**_FUNCION_NO_DISPONIBLE},
+    responses={
+        **_FUNCION_NO_DISPONIBLE,
+        403: _error(403, _AGENCIA_DE_ESCRITURA),
+        409: _error(409, _CUENTAS_AL_GUARDAR),
+        422: _error(422, _DATOS_AL_GUARDAR),
+    },
     openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
 )
-def crear_asiento_manual(conn: Db, datos: AsientoManual, usuario: UsuarioActual) -> Any:
-    """Asiento manual en BORRADOR; puede guardarse incompleto o sin cuadrar.
+def crear_asiento_manual(
+    conn: Db,
+    datos: AsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
+) -> Any:
+    """Asiento manual en BORRADOR con la fecha contable vigente (no cambia al aprobar).
 
-    Las reglas contables (al menos dos líneas, débitos = créditos, cuentas
-    habilitadas, período abierto) se validan al enviarlo.
+    Puede guardarse incompleto o sin cuadrar: el mínimo de dos líneas y débitos =
+    créditos se exigen al enviarlo. Las cuentas, la agencia y el período se validan
+    al guardar y otra vez al enviar.
     """
+    actor = exigir_id_interno(id_interno)
     with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.crear_asiento_manual(conn, datos)
+        return service.crear_asiento_manual(
+            conn, datos, usuario, actor, ip_cliente(request.scope)
+        )
 
 
 @_asientos_manuales_router.put(
@@ -394,16 +428,29 @@ def crear_asiento_manual(conn: Db, datos: AsientoManual, usuario: UsuarioActual)
     response_model=Asiento,
     responses={
         **_ASIENTO_NO_EXISTE,
-        409: _error(409, _NO_EDITABLE),
+        403: _error(403, _AGENCIA_DE_ESCRITURA),
+        409: _error(409, f"{_NO_EDITABLE} {_CUENTAS_AL_GUARDAR}"),
+        422: _error(422, _DATOS_AL_GUARDAR),
     },
     openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
 )
 def editar_asiento_manual(
-    conn: Db, id_asiento: IdAsiento, datos: AsientoManual, usuario: UsuarioActual
+    conn: Db,
+    id_asiento: IdAsiento,
+    datos: AsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
 ) -> Any:
-    """Reemplaza el borrador completo (cabecera y líneas); 200 con el asiento."""
+    """Reemplaza concepto, agencia y líneas del borrador; 200 con el asiento.
+
+    La fecha contable del borrador no cambia.
+    """
+    exigir_id_interno(id_interno)
     with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.editar_asiento_manual(conn, id_asiento, datos)
+        return service.editar_asiento_manual(
+            conn, id_asiento, datos, usuario, ip_cliente(request.scope)
+        )
 
 
 @_asientos_manuales_router.post(
@@ -444,16 +491,25 @@ def enviar_asiento_manual(
     response_model=Asiento,
     responses={
         **_ASIENTO_NO_EXISTE,
-        409: _error(409, _NO_EDITABLE),
+        403: _error(403, _AGENCIA_DE_ESCRITURA),
+        409: _error(409, f"{_NO_EDITABLE} {_PERIODO}"),
     },
     openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
 )
 def anular_asiento_manual(
-    conn: Db, id_asiento: IdAsiento, datos: MotivoAsientoManual, usuario: UsuarioActual
+    conn: Db,
+    id_asiento: IdAsiento,
+    datos: MotivoAsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
 ) -> Any:
-    """Anula un borrador (queda ANULADO); 200 con el asiento."""
+    """Anula un borrador: queda ANULADO con su número provisional; 200 con el asiento."""
+    actor = exigir_id_interno(id_interno)
     with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.anular_asiento_manual(conn, id_asiento, datos)
+        return service.anular_asiento_manual(
+            conn, id_asiento, datos, usuario, actor, ip_cliente(request.scope)
+        )
 
 
 @_asientos_manuales_router.post(
