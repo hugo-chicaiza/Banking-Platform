@@ -7,6 +7,7 @@ dentro del applock; el THROW 56110 del trigger se traduce al mismo 409.
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any, cast
 from unittest.mock import MagicMock, Mock
 
 import pytest
@@ -25,7 +26,7 @@ def _sql(conn) -> str:
 
 def _codigo(error: pytest.ExceptionInfo) -> str:
     assert isinstance(error.value, HTTPException)
-    return error.value.detail["code"]
+    return cast(dict[str, str], error.value.detail)["code"]
 
 
 # ---------------------------------------------------------------------------
@@ -122,7 +123,7 @@ def test_fecha_modificable_sin_fila_es_un_error_interno():
 def motor(monkeypatch):
     """Repositorio falso para generar_asiento y reversar: día y mes abiertos."""
     llamadas: list[str] = []
-    estado = {"cerrado": False}
+    estado: dict[str, Any] = {"cerrado": False}
 
     def dia_cerrado(conn, id_fecha):
         llamadas.append(f"dia_cerrado:{id_fecha}")
@@ -299,11 +300,12 @@ def test_throw_del_trigger_se_traduce_a_dia_cerrado():
     )
 
     error = traducir_error_bd(exc)
+    detalle = cast(dict[str, str], error.detail)
 
     assert error.status_code == 409
-    assert error.detail["code"] == "DIA_CERRADO"
+    assert detalle["code"] == "DIA_CERRADO"
     # Mensaje fijo: sin datos de la petición
-    assert error.detail["message"] == "El día contable está cerrado o en cierre."
+    assert detalle["message"] == "El día contable está cerrado o en cierre."
 
 
 def test_el_409_del_codigo_y_el_de_la_base_son_iguales():
