@@ -1,4 +1,4 @@
-﻿name: SQL aislado E9-06
+name: SQL aislado E9-06
 
 on:
   pull_request:
@@ -22,9 +22,9 @@ jobs:
           ACCEPT_EULA: "Y"
           MSSQL_SA_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
         ports:
-          - 1433/tcp
+          - 1433:1433
     env:
-      E906_SQL_CI_PORT: ${{ job.services.sql.ports[1433] }}
+      E906_SQL_CI_PORT: "1433"
       E906_SQL_CI_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
       PYTHONPATH: Backend
     steps:
