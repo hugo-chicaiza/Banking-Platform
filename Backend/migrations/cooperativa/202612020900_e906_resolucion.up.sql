@@ -44,14 +44,14 @@ IF OBJECT_ID(N'Credito.CreditoPlanDocumento',N'U') IS NULL
     CREATE TABLE Credito.CreditoPlanDocumento (
         IdSolicitud bigint NOT NULL REFERENCES Credito.CreditoSolicitud(IdSolicitud),
         VersionPlan smallint NOT NULL CHECK(VersionPlan>0),
-        ClaveDocumento char(32) NOT NULL UNIQUE,
+        ClaveDocumento varchar(32) NOT NULL UNIQUE CHECK(DATALENGTH(ClaveDocumento)=32),
         HashSha256 binary(32) NOT NULL, Tamano int NOT NULL CHECK(Tamano>0),
         FechaPlan date NOT NULL, CreadoUTC datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT PK_E906_Plan PRIMARY KEY(IdSolicitud,VersionPlan)
     );
 IF OBJECT_ID(N'Credito.CreditoPlanPendiente',N'U') IS NULL
     CREATE TABLE Credito.CreditoPlanPendiente (
-        ClaveDocumento char(32) NOT NULL PRIMARY KEY,
+        ClaveDocumento varchar(32) NOT NULL PRIMARY KEY CHECK(DATALENGTH(ClaveDocumento)=32),
         IdSolicitud bigint NOT NULL,
         CreadoUTC datetime2 NOT NULL DEFAULT SYSUTCDATETIME()
     );
