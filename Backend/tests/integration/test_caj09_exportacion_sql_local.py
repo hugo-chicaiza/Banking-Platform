@@ -98,13 +98,17 @@ def test_caj09_contabiliza_deposito_sql(
             with engine.connect() as conn:
                 yield conn
 
-        app = FastAPI()
-        app.include_router(router)
-        simular_sesion(app, usuario("CAJERO"))
-        app.dependency_overrides[cooperativa] = conexion
         from app.core.security.operador import resolver_id_interno
 
-        app.dependency_overrides[resolver_id_interno] = lambda: 7
+        def aplicacion(cajero: int) -> FastAPI:
+            app = FastAPI()
+            app.include_router(router)
+            simular_sesion(app, usuario("CAJERO"))
+            app.dependency_overrides[cooperativa] = conexion
+            app.dependency_overrides[resolver_id_interno] = lambda: cajero
+            return app
+
+        app = aplicacion(7)
         ruta = f"/caja/jornadas/{jornada}/depositos"
         cuerpo = {
             "idCuenta": cuenta,
@@ -238,6 +242,7 @@ def test_caj09_contabiliza_deposito_sql(
                 ).one()
             ) == ("Activa", Decimal("100.00"))
             transaccion = respuesta.json()["idTransaccion"]
+            assert respuesta.json()["numeroComprobante"].startswith("VEN-001-")
             assert tuple(
                 conn.execute(
                     text("""
@@ -256,6 +261,21 @@ def test_caj09_contabiliza_deposito_sql(
                 Decimal(100),
                 Decimal(100),
             )
+            lineas = conn.execute(
+                text("""
+                    SELECT c.CodigoCuenta, m.TipoMovimiento, m.Monto
+                    FROM Contabilidad.MovimientosContables m
+                    JOIN Contabilidad.CuentasContables c
+                      ON c.IdCuentaContable=m.IdCuentaContable
+                    WHERE m.IdTransaccion=:id
+                    ORDER BY c.CodigoCuenta
+                """),
+                {"id": transaccion},
+            ).all()
+            assert lineas == [
+                ("11010510", "DEBITO", Decimal(100)),
+                ("21013505", "CREDITO", Decimal(100)),
+            ]
             assert (
                 conn.scalar(
                     text("""
@@ -267,6 +287,70 @@ def test_caj09_contabiliza_deposito_sql(
                 )
                 == 1
             )
+
+        if estado_inicial == "Activa":
+            with engine.begin() as conn:
+                jornada_segundo = conn.scalar(
+                    text("""
+                    SET NOCOUNT ON;
+                    IF NOT EXISTS (SELECT 1 FROM Caja.JornadasCaja WHERE IdUsuario=8)
+                    BEGIN
+                        INSERT Caja.CajaFisica (
+                            IdAgencia, CodigoCaja, Estado, FechaCreacion
+                        ) VALUES ('001', 'E7LAB-CONTADOR-2', 1, SYSDATETIME());
+                        INSERT Caja.JornadasCaja (
+                            IdUsuario, IdCajaFisica, IdAgencia, FechaHoraApertura,
+                            DineroInicial, Estado
+                        ) VALUES (8, CONVERT(int, SCOPE_IDENTITY()), '001', SYSDATETIME(),
+                                  500, 'ABIERTA');
+                    END;
+                    DECLARE @jornada int = (
+                        SELECT IdJornadaCaja FROM Caja.JornadasCaja WHERE IdUsuario=8
+                    );
+                    IF NOT EXISTS (
+                        SELECT 1 FROM Caja.DotacionesCaja
+                        WHERE IdJornadaCaja=@jornada AND TipoDotacion='INICIAL'
+                    )
+                    BEGIN
+                        DECLARE @boveda int = (
+                            SELECT IdBoveda FROM Boveda.Boveda WHERE CodigoBoveda='E7LAB'
+                        );
+                        DECLARE @fecha int = (
+                            SELECT TOP (1) IdFechaContable FROM Contabilidad.FechaContable
+                            ORDER BY Fecha
+                        );
+                        INSERT Boveda.MovimientoBoveda (
+                            IdBoveda, TipoMovimiento, Naturaleza, Monto, SaldoAnterior,
+                            SaldoPosterior, AutorizadoPor, IdUsuarioMovimiento, IdFechaContable
+                        ) VALUES (@boveda, 'DotacionCaja', 'E', 500, 1000, 500, 9, 8, @fecha);
+                        INSERT Caja.DotacionesCaja (
+                            IdJornadaCaja, IdBoveda, AutorizadoPor, Monto, TipoDotacion,
+                            IdMovimientoBoveda, IdFechaContable
+                        ) VALUES (@jornada, @boveda, 9, 500, 'INICIAL', SCOPE_IDENTITY(), @fecha);
+                    END;
+                    SELECT @jornada;
+                """)
+                )
+            barrera_dos_cajeros = Barrier(2)
+
+            def depositar_por_cajero(cajero: int, id_jornada: object):
+                with TestClient(aplicacion(cajero)) as cliente:
+                    barrera_dos_cajeros.wait(timeout=10)
+                    return cliente.post(
+                        f"/caja/jornadas/{id_jornada}/depositos",
+                        json={**cuerpo, "registroUnico": uuid4().hex[:12].upper()},
+                    )
+
+            with ThreadPoolExecutor(max_workers=2) as ejecutores:
+                primero = ejecutores.submit(depositar_por_cajero, 7, jornada)
+                segundo = ejecutores.submit(depositar_por_cajero, 8, jornada_segundo)
+                respuestas = [primero.result(timeout=25), segundo.result(timeout=25)]
+            assert [r.status_code for r in respuestas] == [201, 201], [
+                r.text for r in respuestas
+            ]
+            comprobantes = sorted(r.json()["numeroComprobante"] for r in respuestas)
+            assert all(c.startswith("VEN-001-") for c in comprobantes)
+            assert int(comprobantes[1][-7:]) == int(comprobantes[0][-7:]) + 1
     finally:
         get_settings.cache_clear()
         engine.dispose()

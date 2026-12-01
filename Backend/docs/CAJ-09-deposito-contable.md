@@ -7,8 +7,12 @@ deben corresponder al canal activo, al país de origen, al movimiento de
 ingreso de caja y al código de procesamiento institucional de seis dígitos.
 El código institucional de ingreso para CAJ-09 es `DEPOSITO`. El
 repositorio lo resuelve por código, estado activo y naturaleza de ingreso.
-El prefijo de comprobante propuesto es `CAJA` y reutiliza el consecutivo
-diario y el bloqueo transaccional de numeración.
+Instalar la migración `202612011000_e7401_secuencia_comprobante` para emitir
+comprobantes `VEN-<agencia>-<consecutivo de siete dígitos>`. El contador
+por agencia y canal se inicializa al reservar el primer número, usando el
+mayor comprobante histórico del mismo formato y prefijo. Los comprobantes
+históricos de formato fechado conservan su numeración. STAN y RRN
+conservan el consecutivo diario y su bloqueo transaccional.
 
 El flujo usa el reloj SQL, el subproducto vigente de la cuenta y la
 plantilla `CAJA_DEPOSITO`. Resuelve CAPITAL con la fecha contable y

@@ -92,8 +92,13 @@ def test_caj09_invoca_adaptador_configurado(
     monkeypatch.setattr(
         contabilidad_ventanilla, "bloquear_numeracion", lambda conn: True
     )
+    comprobante = "VEN-001-0000001"
+    reservar = Mock(return_value=comprobante)
+    monkeypatch.setattr(
+        contabilidad_ventanilla, "reservar_comprobante_ventanilla", reservar
+    )
     secuencia = contabilidad_ventanilla.Numeracion(
-        "CAJA-20261104-000001", "000001", "210000", "000001", "261104000001", None
+        comprobante, "000001", "210000", "000001", "261104000001", None
     )
     numerar = Mock(return_value=secuencia)
     monkeypatch.setattr(contabilidad_ventanilla, "numerar_transaccion", numerar)
@@ -104,7 +109,8 @@ def test_caj09_invoca_adaptador_configurado(
     verificar.assert_called_once_with(
         ctx.conn, "FUNCION_CAJA_DEPOSITO", reloj.date(), "001"
     )
-    numerar.assert_called_once_with(ctx.conn, reloj, "CAJA", "210000")
+    reservar.assert_called_once_with(ctx.conn, "001", 4)
+    numerar.assert_called_once_with(ctx.conn, reloj, "VEN", "210000", comprobante)
     assert motor.call_args.args == (ctx.conn,)
     assert motor.call_args.kwargs["id_subproducto"] == 501
     assert ctx.llamadas["insertar_movimiento_caja"][0][6] == 777

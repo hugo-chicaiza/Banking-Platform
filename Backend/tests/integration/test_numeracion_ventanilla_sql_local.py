@@ -3,6 +3,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from pathlib import Path
 from threading import Barrier
 
 import pytest
@@ -35,12 +36,22 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
                     )
                 """)
                 )
+                migracion = (
+                    Path(__file__).resolve().parents[2]
+                    / "migrations/cooperativa/202612011000_e7401_secuencia_comprobante.up.sql"
+                )
+                conn.exec_driver_sql(migracion.read_text(encoding="utf-8"))
+                conn.exec_driver_sql("""
+                    INSERT Transacciones.Transaccion
+                    VALUES ('2026-11-29','000125','VEN-001-0000125','261129000125','000125'),
+                           ('2026-11-29','000999','VEN-002-0000999','261129000999','000999');
+                """)
             adaptador = DependenciasDeposito(4, "ECU", "DEP_I", "210000")
             ahora = datetime(2026, 11, 30, 11)
             entrada_simultanea = Barrier(2)
 
             def numerar_y_guardar(conn: Connection) -> Numeracion:
-                numero = adaptador.numerar_deposito(conn, ahora)
+                numero = adaptador.numerar_deposito(conn, ahora, "001")
                 conn.execute(
                     text("""
                             INSERT Transacciones.Transaccion
@@ -60,21 +71,22 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
             def registrar() -> str:
                 entrada_simultanea.wait(timeout=10)
                 with engine.begin() as conn:
-                    return numerar_y_guardar(conn).secuencial
+                    return numerar_y_guardar(conn).numero_comprobante
 
             with ThreadPoolExecutor(max_workers=2) as ejecutores:
                 registros = [ejecutores.submit(registrar) for _ in range(2)]
                 assert sorted(r.result(timeout=20) for r in registros) == [
-                    "000001",
-                    "000002",
+                    "VEN-001-0000126",
+                    "VEN-001-0000127",
                 ]
             with engine.connect() as conn:
                 with conn.begin() as trx:
                     anterior = numerar_y_guardar(conn)
                     trx.rollback()
                 with conn.begin():
-                    posterior = adaptador.numerar_deposito(conn, ahora)
+                    posterior = adaptador.numerar_deposito(conn, ahora, "001")
             assert anterior == posterior
             assert posterior.secuencial == "000003"
+            assert posterior.numero_comprobante == "VEN-001-0000128"
         finally:
             engine.dispose()
