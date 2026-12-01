@@ -45,6 +45,7 @@ F-08 (brechas de la base) **no** se aplica, por decisión.
       | CooperativaDB | `202611172000…172002` (parámetros), `202611180802` (aprobaciones), `202611181010…181011` (agencias) |
       | SeguridadDB | E4-04 (#383): `202611302010_contabilidad_asientos_manuales` y `202611302020_contabilidad_asientos_manuales_eventos` (aplicadas a mano en dev el 2026-12-01) |
       | CooperativaDB | E4-04 (#383): `202611302005_contabilidad_asientos_manuales` (aplicada a mano en dev el 2026-12-01) |
+      | SeguridadDB | E4-06 (#384), PR 2: `202612021000_contabilidad_cierre_diario_eventos` (aplicada a mano en dev el 2026-12-01) |
       Todas son repetibles (`MERGE`, `IF NOT EXISTS`), pero no deben quedar fuera de `Migracion.Bitacora`.
 - [ ] **Activar**: `MIGRACIONES_HABILITADAS=true` solo donde se ejecuten migraciones.
 
