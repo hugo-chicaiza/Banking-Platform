@@ -1,0 +1,39 @@
+name: SQL aislado E9-06
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "Backend/app/modules/creditos/resolucion.py"
+      - "Backend/tests/integration/test_e906_concurrencia_sql.py"
+      - ".github/workflows/e906-concurrencia-sql.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  concurrencia:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    services:
+      sql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+        ports:
+          - 1433:1433
+    env:
+      E906_SQL_CI_PORT: "1433"
+      E906_SQL_CI_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+      PYTHONPATH: Backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - run: |
+          pip install --require-hashes --only-binary :all: -r Backend/requirements-dev.txt
+      - run: python -m pytest -q Backend/tests/integration/test_e906_concurrencia_sql.py
