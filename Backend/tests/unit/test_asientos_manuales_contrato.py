@@ -11,12 +11,10 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from app.core.api.errors import problema
 from app.core.database.db import cooperativa
 from app.core.security.auth import ROLES
 from app.main import app
 from app.modules.contabilidad import schemas
-from app.modules.parametros import funciones
 from tests.sesion import simular_sesion, usuario_con_roles
 
 _BASE = "/api/v1/contabilidad/asientos"
@@ -41,11 +39,6 @@ _OPERACIONES = [
     ("POST", f"{_BASE}/7/reverso", _MOTIVO),
 ]
 _ROLES_ESCRITURA = ("CONTADOR", "ADMIN", "SUPERVISOR")
-_MANUAL = "FUNCION_CONTABILIDAD_ASIENTO_MANUAL"
-_REVERSO = "FUNCION_CONTABILIDAD_REVERSO_ASIENTO"
-_CLAVES = {
-    url: _REVERSO if url.endswith("/reverso") else _MANUAL for _, url, _ in _OPERACIONES
-}
 _CON_CUERPO_DE_ASIENTO = [op for op in _OPERACIONES if op[2] is _BORRADOR]
 _CON_MOTIVO = [op for op in _OPERACIONES if op[2] is _MOTIVO]
 # Rutas que siguen en la rama pendiente de E0-09
@@ -54,23 +47,6 @@ _CON_MOTIVO = [op for op in _OPERACIONES if op[2] is _MOTIVO]
 @pytest.fixture
 def conn():
     return MagicMock()
-
-
-@pytest.fixture(autouse=True)
-def banderas(monkeypatch):
-    """Bandera E0-09 apagada (las claves no tienen semilla); registra la consultada."""
-    estado = {"consultadas": [], "activa": False}
-
-    def requiere_funcion(clave):
-        def verificar(conn, usuario):
-            estado["consultadas"].append(clave)
-            if not estado["activa"]:
-                raise problema(404, "FUNCION_NO_DISPONIBLE", "Apagada")
-
-        return verificar
-
-    monkeypatch.setattr(funciones, "requiere_funcion", requiere_funcion)
-    return estado
 
 
 @pytest.fixture
@@ -110,7 +86,9 @@ def test_contrato_en_openapi(ruta, metodo, operation_id, exito):
     assert operacion["operationId"] == operation_id
     assert operacion["x-roles"] == list(_ROLES_ESCRITURA)
     assert {exito, "400", "401", "403", "404"} <= set(operacion["responses"])
-    assert "FUNCION_NO_DISPONIBLE" in operacion["responses"]["404"]["description"]
+    # Ya no son ramas pendientes de E0-09 (funcion_pendiente): sin 404 de bandera
+    descripciones = [r.get("description", "") for r in operacion["responses"].values()]
+    assert not any("FUNCION_NO_DISPONIBLE" in d for d in descripciones)
     assert "501" not in operacion["responses"]
     problema = operacion["responses"]["400"]["content"]
     assert "application/problem+json" in problema
@@ -178,12 +156,12 @@ def test_envio_no_lleva_cuerpo():
         (_RUTA_ID, "put", "403", {"AGENCIA_OPERATIVA_REQUERIDA"}),
         (f"{_RUTA_ID}/anulacion", "post", "409", {"PERIODO_CONTABLE_NO_ABIERTO"}),
         (f"{_RUTA_ID}/anulacion", "post", "403", {"AGENCIA_OPERATIVA_REQUERIDA"}),
-        (_RUTA_ID, "put", "404", {"ASIENTO_NO_ENCONTRADO", "FUNCION_NO_DISPONIBLE"}),
+        (_RUTA_ID, "put", "404", {"ASIENTO_NO_ENCONTRADO"}),
         (
             f"{_RUTA_ID}/reverso",
             "post",
             "404",
-            {"ASIENTO_NO_ENCONTRADO", "FUNCION_NO_DISPONIBLE"},
+            {"ASIENTO_NO_ENCONTRADO"},
         ),
         (
             f"{_RUTA_ID}/envio",
@@ -281,7 +259,7 @@ def test_con03_publica_solo_automatica():
 
 @pytest.mark.parametrize("rol", [r for r in ROLES if r not in _ROLES_ESCRITURA])
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)
-def test_otro_rol_recibe_403(client, conn, banderas, rol, metodo, url, cuerpo):
+def test_otro_rol_recibe_403(client, conn, rol, metodo, url, cuerpo):
     simular_sesion(app, usuario_con_roles(rol))
 
     r = _llamar(client, metodo, url, cuerpo)
@@ -289,7 +267,6 @@ def test_otro_rol_recibe_403(client, conn, banderas, rol, metodo, url, cuerpo):
     assert r.status_code == 403
     assert r.json()["code"] == "SIN_PERMISO"
     assert conn.mock_calls == []
-    assert banderas["consultadas"] == []  # el rol se valida antes que la bandera
 
 
 # ---------------------------------------------------------------------------
@@ -329,14 +306,14 @@ def _linea(**cambios):
     ids=lambda v: str(v)[:40],
 )
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _CON_CUERPO_DE_ASIENTO)
-def test_borrador_invalido_es_400(client, banderas, metodo, url, cuerpo, cambio, campo):
+def test_borrador_invalido_es_400(client, conn, metodo, url, cuerpo, cambio, campo):
     r = _llamar(client, metodo, url, {**cuerpo, **cambio})
 
     assert r.status_code == 400
     assert r.json()["code"] == "DATOS_INVALIDOS"
     assert r.headers["content-type"].startswith("application/problem+json")
     assert campo in _campos(r)
-    assert banderas["consultadas"] == []
+    assert conn.mock_calls == []
 
 
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _CON_CUERPO_DE_ASIENTO)
@@ -406,3 +383,27 @@ def test_con03_lee_solo_automatica_de_la_bd():
     # El listado (CON-03) y la lectura de una cuenta (#206) publican el mismo esquema
     assert "SoloAutomatica   AS solo_automatica" in listado
     assert "SoloAutomatica    AS solo_automatica" in repository._CUENTA
+
+
+@pytest.mark.parametrize(
+    "funcion",
+    [
+        "crear_asiento_manual",
+        "editar_asiento_manual",
+        "enviar_asiento_manual",
+        "anular_asiento_manual",
+        "reversar_asiento_manual",
+    ],
+)
+def test_las_rutas_ya_no_son_ramas_pendientes(funcion):
+    import inspect
+
+    from app.modules.contabilidad import router
+
+    fuente = inspect.getsource(getattr(router, funcion))
+    assert "funcion_pendiente" not in fuente
+    for clave in (
+        "FUNCION_CONTABILIDAD_ASIENTO_MANUAL",
+        "FUNCION_CONTABILIDAD_REVERSO_ASIENTO",
+    ):
+        assert clave not in inspect.getsource(router)

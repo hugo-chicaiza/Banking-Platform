@@ -336,13 +336,12 @@ router.include_router(_asientos_router)
 
 
 # ---------------------------------------------------------------------------
-# E4-04 (#383) · Asientos manuales con aprobación y reverso: contrato pendiente
+# E4-04 (#383) · Asientos manuales con aprobación y reverso
 # ---------------------------------------------------------------------------
 # Roles: escriben CONTADOR, ADMIN y SUPERVISOR (como las cuentas contables); el
 # AUDITOR consulta con CON-04/05.
-# La aprobación se resuelve en /aprobaciones (E0-08) y la hace otra persona.
-# Ramas pendientes de E0-09: el servicio lanza el 501 interno y funcion_pendiente lo
-# cierra con 404 FUNCION_NO_DISPONIBLE (las claves aún no tienen semilla: apagadas).
+# La aprobación se resuelve en /aprobaciones (E0-08) y la hace otra persona:
+# CON-ASIENTO-MANUAL y CON-ASIENTO-REVERSO (contabilidad/asientos_manuales.py).
 _ROLES_ASIENTOS_MANUALES = ["CONTADOR", "ADMIN", "SUPERVISOR"]
 _asientos_manuales_router = APIRouter(
     route_class=ProblemDetailsRoute,
@@ -354,16 +353,7 @@ _asientos_manuales_router = APIRouter(
 )
 IdAsiento = Annotated[int, Path(alias="idAsiento", ge=1, le=INT32_MAX)]
 
-_CLAVE_ASIENTO_MANUAL = "FUNCION_CONTABILIDAD_ASIENTO_MANUAL"
-_CLAVE_REVERSO_ASIENTO = "FUNCION_CONTABILIDAD_REVERSO_ASIENTO"
-_FUNCION_PENDIENTE = "FUNCION_NO_DISPONIBLE: función pendiente (E0-09)."
-# Una sola entrada 404 por ruta: si se combinan dos dicts con 404, el último pisa.
-_FUNCION_NO_DISPONIBLE = {404: _error(404, _FUNCION_PENDIENTE)}
-_ASIENTO_NO_EXISTE = {
-    404: _error(
-        404, f"ASIENTO_NO_ENCONTRADO: el asiento no existe. {_FUNCION_PENDIENTE}"
-    )
-}
+_ASIENTO_NO_EXISTE = {404: _error(404, "ASIENTO_NO_ENCONTRADO: el asiento no existe.")}
 _NO_EDITABLE = (
     "ASIENTO_NO_EDITABLE: el asiento no está en BORRADOR (ya se envió, se "
     "contabilizó o se anuló)."
@@ -405,7 +395,6 @@ _DATOS_AL_GUARDAR = (
     status_code=201,
     response_model=AsientoManualCreado,
     responses={
-        **_FUNCION_NO_DISPONIBLE,
         403: _error(403, _AGENCIA_DE_ESCRITURA),
         409: _error(409, _CUENTAS_AL_GUARDAR),
         422: _error(422, _DATOS_AL_GUARDAR),
@@ -426,10 +415,9 @@ def crear_asiento_manual(
     al guardar y otra vez al enviar.
     """
     actor = exigir_id_interno(id_interno)
-    with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.crear_asiento_manual(
-            conn, datos, usuario, actor, ip_cliente(request.scope)
-        )
+    return service.crear_asiento_manual(
+        conn, datos, usuario, actor, ip_cliente(request.scope)
+    )
 
 
 @_asientos_manuales_router.put(
@@ -457,10 +445,9 @@ def editar_asiento_manual(
     La fecha contable del borrador no cambia.
     """
     exigir_id_interno(id_interno)
-    with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.editar_asiento_manual(
-            conn, id_asiento, datos, usuario, ip_cliente(request.scope)
-        )
+    return service.editar_asiento_manual(
+        conn, id_asiento, datos, usuario, ip_cliente(request.scope)
+    )
 
 
 @_asientos_manuales_router.post(
@@ -511,14 +498,13 @@ def enviar_asiento_manual(
     from app.modules.aprobaciones import router as aprobaciones
 
     exigir_id_interno(id_interno)
-    with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.enviar_asiento_manual(
-            conn,
-            id_asiento,
-            usuario,
-            ip_cliente(request.scope),
-            aprobaciones.contexto(request, usuario),
-        )
+    return service.enviar_asiento_manual(
+        conn,
+        id_asiento,
+        usuario,
+        ip_cliente(request.scope),
+        aprobaciones.contexto(request, usuario),
+    )
 
 
 @_asientos_manuales_router.post(
@@ -542,10 +528,9 @@ def anular_asiento_manual(
 ) -> Any:
     """Anula un borrador: queda ANULADO con su número provisional; 200 con el asiento."""
     actor = exigir_id_interno(id_interno)
-    with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.anular_asiento_manual(
-            conn, id_asiento, datos, usuario, actor, ip_cliente(request.scope)
-        )
+    return service.anular_asiento_manual(
+        conn, id_asiento, datos, usuario, actor, ip_cliente(request.scope)
+    )
 
 
 @_asientos_manuales_router.post(
@@ -596,15 +581,14 @@ def reversar_asiento_manual(
     from app.modules.aprobaciones import router as aprobaciones
 
     exigir_id_interno(id_interno)
-    with funcion_pendiente(_CLAVE_REVERSO_ASIENTO, conn, usuario):
-        return service.reversar_asiento_manual(
-            conn,
-            id_asiento,
-            datos,
-            usuario,
-            ip_cliente(request.scope),
-            aprobaciones.contexto(request, usuario),
-        )
+    return service.reversar_asiento_manual(
+        conn,
+        id_asiento,
+        datos,
+        usuario,
+        ip_cliente(request.scope),
+        aprobaciones.contexto(request, usuario),
+    )
 
 
 router.include_router(_asientos_manuales_router)
