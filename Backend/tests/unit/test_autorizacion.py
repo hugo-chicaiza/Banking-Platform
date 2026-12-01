@@ -245,6 +245,14 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("GET", "/api/v1/clientes/{idCliente}/perfil"): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/archivos"): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/archivos/clases"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/archivos"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/archivos/{idArchivo}/contenido"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
     ("GET", "/api/v1/clientes/{idCliente}/documentos"): (
         "ASESOR",
         "CAJERO",
@@ -368,6 +376,29 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/creditos/simulaciones"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/solicitudes"): ("ASESOR", "ADMIN", "APROBADOR_CREDITO"),
+    ("POST", "/api/v1/creditos/solicitudes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/creditos/garantes/{idGarante}/bienes"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/garantes"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desistimiento"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}"): (
+        "ASESOR",
+        "ADMIN",
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/historial"): (
+        "ASESOR",
+        "ADMIN",
+        "APROBADOR_CREDITO",
+    ),
     ("POST", "/api/v1/creditos/buro/consultas"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/creditos/clientes/{idCliente}/buro/vigente"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/creditos/configuracion/{clase}"): PERMISOS["prd-consultar"],
@@ -535,6 +566,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     # TRX - 02
+    ("GET", "/api/v1/transacciones/{idTransaccion}/comprobante"): PERMISOS[
+        "trx-comprobante"
+    ],
     ("GET", "/api/v1/transacciones/{idTransaccion}"): (
         "SUPERVISOR",
         "AUDITOR",

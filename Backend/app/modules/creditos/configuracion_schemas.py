@@ -60,6 +60,36 @@ class Condiciones(Fila):
     sistemas_amortizacion: list[SistemaAmortizacion] = Field(min_length=1, max_length=2)
     frecuencia: Literal["Mensual"] = "Mensual"
     dias_gracia_mora: Dias
+    garante_personal: Literal["NO_EXIGIDO", "SIEMPRE", "CONDICIONAL"] | None = None
+    garante_monto_desde: Annotated[Monto, Field(gt=0)] | None = None
+    garante_cuota_capacidad_desde: Annotated[Porcentaje, Field(gt=0)] | None = None
+
+    @model_validator(mode="after")
+    def validar_umbrales_garante(self):
+        tiene_umbral = (
+            self.garante_monto_desde is not None
+            or self.garante_cuota_capacidad_desde is not None
+        )
+        if tiene_umbral != (self.garante_personal == "CONDICIONAL"):
+            raise ValueError(
+                "La modalidad condicional requiere al menos un umbral. Las demás no admiten umbrales."
+            )
+        return self
+
+    def exige_garante(self, monto: Decimal, cuota: Decimal, capacidad: Decimal) -> bool:
+        return self.garante_personal == "SIEMPRE" or (
+            self.garante_personal == "CONDICIONAL"
+            and (
+                (
+                    self.garante_monto_desde is not None
+                    and monto >= self.garante_monto_desde
+                )
+                or (
+                    self.garante_cuota_capacidad_desde is not None
+                    and cuota * 100 >= capacidad * self.garante_cuota_capacidad_desde
+                )
+            )
+        )
 
 
 class Nivel(Fila):

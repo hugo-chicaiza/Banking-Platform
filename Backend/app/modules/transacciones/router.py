@@ -9,11 +9,12 @@ from sqlalchemy import Connection
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
-from app.core.security.auth import Usuario, require_auth, require_roles
+from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
+from app.core.security.auth import Usuario, require_auth, require_permiso, require_roles
 from app.core.security.operador import IdInterno
 from app.modules.caja.schemas import INT32_MAX, ReversoRequest
 from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones import service
+from app.modules.transacciones import comprobantes, service
 from app.modules.transacciones.dependencias import (
     DependenciasOperacion,
     dependencias_operacion,
@@ -125,6 +126,25 @@ def obtener_transaccion(
         usuario,
         id_transaccion,
     )
+
+
+@router.get(
+    "/{idTransaccion}/comprobante",
+    operation_id="TRXCOMPROBANTE",
+    response_class=Response,
+    responses=respuestas_pdf("Comprobante de ventanilla en PDF"),
+)
+def imprimir_comprobante(
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso("trx-comprobante"))],
+    _parametros: Annotated[None, Depends(solo_parametros())],
+    id_transaccion: IdTransaccion,
+    conn: Conexion,
+) -> Response:
+    contenido = comprobantes.imprimir(
+        conn, usuario, id_transaccion, ip_cliente(request.scope)
+    )
+    return respuesta_pdf(contenido, f"comprobante-{id_transaccion}")
 
 
 # --- TRX-03: reverso de transacciones ----------

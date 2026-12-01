@@ -1420,7 +1420,11 @@ def _comprobante(
                 fila["IdTransaccion"],
             )
         ),
-        saldo_disponible=disponible(conn, fila["IdCuenta"]),
+        saldo_disponible=(
+            None
+            if fila["TipoTransaccion"] == "Deposito"
+            else disponible(conn, fila["IdCuenta"])
+        ),
         denominaciones=denominaciones,
         fecha_hora_sistema=fila["FechaHoraSistema"],
         numero_autorizacion=fila["NumeroAutorizacion"],
@@ -1663,6 +1667,11 @@ def operacion_ventanilla(
                     422,
                     "FONDOS_INSUFICIENTES",
                     "El disponible no cubre el monto y la comisión.",
+                    monto_requerido=(
+                        f"{datos.monto + decimal(autorizacion['Comision']):.2f}"
+                        if not ingreso and autorizacion["Comision"] is not None
+                        else None
+                    ),
                 )
             if codigo == "05" and not ingreso:
                 raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está Activa.")
