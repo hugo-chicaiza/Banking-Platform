@@ -53,6 +53,7 @@ def contabilidad(monkeypatch):
         Mock(return_value={"fecha": date(2026, 11, 10), "es_dia_contable": True}),
     )
     monkeypatch.setattr(repository, "periodo_abierto", Mock(return_value=True))
+    monkeypatch.setattr(repository, "dia_cerrado", Mock(return_value=False))
     lineas = [
         {
             "IdCuentaContable": cuenta,

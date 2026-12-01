@@ -192,12 +192,24 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("DELETE", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}"): (
         ESCRITURA_CONTABLE
     ),
-    ("GET", "/api/v1/contabilidad/asientos"): ("CONTADOR", "AUDITOR", "ADMIN"),
+    ("GET", "/api/v1/contabilidad/asientos"): (
+        "CONTADOR",
+        "AUDITOR",
+        "ADMIN",
+        "SUPERVISOR",
+    ),
     ("GET", "/api/v1/contabilidad/asientos/{idAsiento}"): (
         "CONTADOR",
         "AUDITOR",
         "ADMIN",
+        "SUPERVISOR",
     ),
+    # E4-04 (#383): asientos manuales, mismos roles que la escritura de cuentas
+    ("POST", "/api/v1/contabilidad/asientos"): ESCRITURA_CONTABLE,
+    ("PUT", "/api/v1/contabilidad/asientos/{idAsiento}"): ESCRITURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/envio"): ESCRITURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/anulacion"): ESCRITURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/reverso"): ESCRITURA_CONTABLE,
     ("PATCH", "/api/v1/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/entidad"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/organizacion/entidad"): ("ADMIN",),
@@ -1028,6 +1040,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     if ruta[1] in {
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
+        # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
+        "/api/v1/contabilidad/asientos/{idAsiento}/envio",
+        "/api/v1/contabilidad/asientos/{idAsiento}/reverso",
     }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad

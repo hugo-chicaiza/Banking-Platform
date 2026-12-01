@@ -14,6 +14,8 @@ CONTABLES = ("ADMIN", "CONTADOR", "AUDITOR")
 # El plan de cuentas lo lee también el SUPERVISOR: elige cuentas al asignarlas a los
 # productos y en las plantillas
 PLAN_CUENTAS = (*CONTABLES, "SUPERVISOR")
+# Los asientos también: el SUPERVISOR registra asientos manuales (E4-04)
+ASIENTOS = (*CONTABLES, "SUPERVISOR")
 APROBAR_SOLICITUD_TARJETA = "tarjetas.aprobarSolicitud"
 APROBAR_DESBLOQUEO_TARJETA = "tarjetas.aprobarDesbloqueo"
 FUNCIONES_TARJETA_OPERATIVAS = frozenset(
@@ -832,9 +834,33 @@ FUNCIONES = (
         "contabilidad.asientos.consultar",
         "Consultar asientos",
         "Contabilidad",
-        CONTABLES,
+        ASIENTOS,
         (("GET", B + "/asientos"), ("GET", B + "/asientos/{idAsiento}")),
         "/contabilidad/asientos",
+    ),
+    # E4-04 (#383): el envío y el reverso quedan pendientes de aprobación (E0-08)
+    _f(
+        "contabilidad.asientos.registrar",
+        "Registrar asientos manuales",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (
+            ("POST", B + "/asientos"),
+            ("PUT", B + "/asientos/{idAsiento}"),
+            ("POST", B + "/asientos/{idAsiento}/envio"),
+            ("POST", B + "/asientos/{idAsiento}/anulacion"),
+        ),
+        "/contabilidad/asientos",
+        ("contabilidad.asientos.consultar",),
+    ),
+    _f(
+        "contabilidad.asientos.reversar",
+        "Solicitar reverso de asientos manuales",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("POST", B + "/asientos/{idAsiento}/reverso"),),
+        "/contabilidad/asientos",
+        ("contabilidad.asientos.consultar",),
     ),
     _f(
         "contabilidad.fecha.consultar",

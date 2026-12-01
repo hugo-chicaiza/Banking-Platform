@@ -8,16 +8,20 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
 from app.core.security.operador import IdInterno, auditar, exigir_id_interno
+from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth.agencias import agencia_consulta_asientos, exigir_matriz
 from app.modules.contabilidad import corte_workos, importaciones, service
 from app.modules.contabilidad.schemas import (
     INT32_MAX,
     Asiento,
+    AsientoManual,
+    AsientoManualCreado,
     CuentaContable,
     CuentaContableCrear,
     CuentaContableEditar,
     CuentaContableEstado,
     FechaContable,
+    MotivoAsientoManual,
     PageAsiento,
 )
 
@@ -271,8 +275,9 @@ router.include_router(_cuentas_escritura_router)
 # ---------------------------------------------------------------------------
 # AC-03 · Asientos contables (consulta)
 # ---------------------------------------------------------------------------
-# Roles: CONTADOR, AUDITOR, ADMIN
-_ROLES_ASIENTOS = ["CONTADOR", "AUDITOR", "ADMIN"]
+# Roles: CONTADOR, AUDITOR, ADMIN y SUPERVISOR (este registra asientos manuales, E4-04,
+# y consulta solo su agencia operativa: agencia_consulta_asientos)
+_ROLES_ASIENTOS = ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
 _asientos_router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
@@ -312,7 +317,11 @@ def listar_asientos(
         str | None, Query(max_length=40, description="campo,asc|desc")
     ] = None,
 ) -> Any:
-    """CON-04 · Asientos paginados; por defecto fechaAsiento desc. Sin detalle."""
+    """CON-04 · Asientos paginados; por defecto fechaAsiento desc. Sin detalle.
+
+    Un asiento manual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO)
+    muestra los totales de sus líneas de borrador, que pueden no cuadrar.
+    """
     return service.listar_asientos(
         conn,
         fecha=fecha,
@@ -337,13 +346,278 @@ def obtener_asiento(
     usuario: Annotated[Usuario, Depends(require_auth)],
     id_asiento: Annotated[int, Path(alias="idAsiento", ge=1, le=INT32_MAX)],
 ) -> Any:
-    """CON-05 · Asiento con su detalle (líneas ordenadas por IdMovimientoContable)."""
+    """CON-05 · Asiento con su detalle.
+
+    Contabilizado o reversado: líneas de MovimientosContables ordenadas por
+    IdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,
+    PENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de
+    la línea del borrador en idMovimientoContable e idTransaccion en null.
+    """
     resultado = service.obtener_asiento(conn, id_asiento)
     agencia_consulta_asientos(usuario, resultado["id_agencia"])
     return resultado
 
 
 router.include_router(_asientos_router)
+
+
+# ---------------------------------------------------------------------------
+# E4-04 (#383) · Asientos manuales con aprobación y reverso
+# ---------------------------------------------------------------------------
+# Roles: escriben CONTADOR, ADMIN y SUPERVISOR (como las cuentas contables); el
+# AUDITOR consulta con CON-04/05.
+# La aprobación se resuelve en /aprobaciones (E0-08) y la hace otra persona:
+# CON-ASIENTO-MANUAL y CON-ASIENTO-REVERSO (contabilidad/asientos_manuales.py).
+_ROLES_ASIENTOS_MANUALES = ["CONTADOR", "ADMIN", "SUPERVISOR"]
+_asientos_manuales_router = APIRouter(
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[
+        Depends(require_roles(*_ROLES_ASIENTOS_MANUALES)),
+        Depends(solo_parametros()),
+    ],
+)
+IdAsiento = Annotated[int, Path(alias="idAsiento", ge=1, le=INT32_MAX)]
+
+_ASIENTO_NO_EXISTE = {404: _error(404, "ASIENTO_NO_ENCONTRADO: el asiento no existe.")}
+_NO_EDITABLE = (
+    "ASIENTO_NO_EDITABLE: el asiento no está en BORRADOR (ya se envió, se "
+    "contabilizó o se anuló)."
+)
+_SIN_PERMISO_Y_AUTOAPROBACION = _error(
+    403,
+    "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en "
+    "POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 "
+    "APROBADOR_ES_SOLICITANTE si intenta aprobarlo.",
+)
+_PENDIENTE_APROBACION = {
+    "model": SolicitudAceptada,
+    "description": "Pendiente de aprobación en E0-08 (/aprobaciones).",
+}
+# Al guardar (POST y PUT) se validan las cuentas, la agencia y el período; el cuadre,
+# al enviar. Los triggers de las líneas solo corren al aprobar.
+_AGENCIA_DE_ESCRITURA = (
+    "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. "
+    "AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa. "
+    "USUARIO_INTERNO_NO_VINCULADO: el usuario no está vinculado (KeyUsuario)."
+)
+_PERIODO = (
+    "PERIODO_CONTABLE_NO_ABIERTO: el día contable del borrador no es hábil o su mes "
+    "está cerrado."
+)
+_CUENTAS_AL_GUARDAR = (
+    "CUENTA_CONTABLE_NO_HABILITADA: una cuenta no existe, está inactiva, no es "
+    f"imputable o tiene subcuentas. {_PERIODO}"
+)
+_DATOS_AL_GUARDAR = (
+    "CUENTA_SOLO_AUTOMATICA: una cuenta solo admite asientos automáticos. "
+    "AGENCIA_INVALIDA: la agencia no existe o no está activa."
+)
+
+
+@_asientos_manuales_router.post(
+    "/asientos",
+    operation_id="E404Crear",
+    status_code=201,
+    response_model=AsientoManualCreado,
+    responses={
+        403: _error(403, _AGENCIA_DE_ESCRITURA),
+        409: _error(409, _CUENTAS_AL_GUARDAR),
+        422: _error(422, _DATOS_AL_GUARDAR),
+    },
+    openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
+)
+def crear_asiento_manual(
+    conn: Db,
+    datos: AsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
+) -> Any:
+    """Asiento manual en BORRADOR con la fecha contable vigente (no cambia al aprobar).
+
+    Puede guardarse incompleto o sin cuadrar: el mínimo de dos líneas y débitos =
+    créditos se exigen al enviarlo. Las cuentas, la agencia y el período se validan
+    al guardar y otra vez al enviar.
+    """
+    actor = exigir_id_interno(id_interno)
+    return service.crear_asiento_manual(
+        conn, datos, usuario, actor, ip_cliente(request.scope)
+    )
+
+
+@_asientos_manuales_router.put(
+    "/asientos/{idAsiento}",
+    operation_id="E404Editar",
+    response_model=Asiento,
+    responses={
+        **_ASIENTO_NO_EXISTE,
+        403: _error(403, _AGENCIA_DE_ESCRITURA),
+        409: _error(409, f"{_NO_EDITABLE} {_CUENTAS_AL_GUARDAR}"),
+        422: _error(422, _DATOS_AL_GUARDAR),
+    },
+    openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
+)
+def editar_asiento_manual(
+    conn: Db,
+    id_asiento: IdAsiento,
+    datos: AsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
+) -> Any:
+    """Reemplaza concepto, agencia y líneas del borrador; 200 con el asiento.
+
+    La fecha contable del borrador no cambia.
+    """
+    exigir_id_interno(id_interno)
+    return service.editar_asiento_manual(
+        conn, id_asiento, datos, usuario, ip_cliente(request.scope)
+    )
+
+
+@_asientos_manuales_router.post(
+    "/asientos/{idAsiento}/envio",
+    operation_id="E404Envio",
+    status_code=202,
+    response_model=SolicitudAceptada,
+    responses={
+        202: _PENDIENTE_APROBACION,
+        403: _error(
+            403,
+            f"{_SIN_PERMISO_Y_AUTOAPROBACION['description']} "
+            "AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia "
+            "operativa.",
+        ),
+        **_ASIENTO_NO_EXISTE,
+        409: _error(
+            409,
+            f"{_NO_EDITABLE} Mientras la solicitud está en curso no se edita ni se "
+            "anula. CUENTA_CONTABLE_NO_HABILITADA: una cuenta no existe, está "
+            "inactiva, no es imputable o tiene subcuentas. "
+            "PERIODO_CONTABLE_NO_ABIERTO: el día o el mes contable no están abiertos. "
+            "SOLICITUD_YA_PENDIENTE: ya hay una solicitud en curso.",
+        ),
+        422: _error(
+            422,
+            "ASIENTO_NO_CUADRA: tiene menos de dos líneas o los débitos no suman lo "
+            "mismo que los créditos. CUENTA_SOLO_AUTOMATICA: una cuenta solo admite "
+            "asientos automáticos. AGENCIA_INVALIDA: la agencia no existe o no está "
+            "activa.",
+        ),
+    },
+    openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
+)
+def enviar_asiento_manual(
+    conn: Db,
+    id_asiento: IdAsiento,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
+) -> Any:
+    """Valida el borrador otra vez (cuentas, agencia, día y mes) y exige el cuadre; lo
+    deja PENDIENTE_APROBACION con la solicitud CON-ASIENTO-MANUAL; 202.
+
+    Un asiento PENDIENTE cuya solicitud ya no está en curso vuelve a BORRADOR y se
+    puede enviar de nuevo.
+    """
+    from app.modules.aprobaciones import router as aprobaciones
+
+    exigir_id_interno(id_interno)
+    return service.enviar_asiento_manual(
+        conn,
+        id_asiento,
+        usuario,
+        ip_cliente(request.scope),
+        aprobaciones.contexto(request, usuario),
+    )
+
+
+@_asientos_manuales_router.post(
+    "/asientos/{idAsiento}/anulacion",
+    operation_id="E404Anulacion",
+    response_model=Asiento,
+    responses={
+        **_ASIENTO_NO_EXISTE,
+        403: _error(403, _AGENCIA_DE_ESCRITURA),
+        409: _error(409, f"{_NO_EDITABLE} {_PERIODO}"),
+    },
+    openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
+)
+def anular_asiento_manual(
+    conn: Db,
+    id_asiento: IdAsiento,
+    datos: MotivoAsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
+) -> Any:
+    """Anula un borrador: queda ANULADO con su número provisional; 200 con el asiento."""
+    actor = exigir_id_interno(id_interno)
+    return service.anular_asiento_manual(
+        conn, id_asiento, datos, usuario, actor, ip_cliente(request.scope)
+    )
+
+
+@_asientos_manuales_router.post(
+    "/asientos/{idAsiento}/reverso",
+    operation_id="CON06Reverso",
+    status_code=202,
+    response_model=SolicitudAceptada,
+    responses={
+        202: _PENDIENTE_APROBACION,
+        403: _error(
+            403,
+            f"{_SIN_PERMISO_Y_AUTOAPROBACION['description']} "
+            "AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia "
+            "operativa.",
+        ),
+        **_ASIENTO_NO_EXISTE,
+        409: _error(
+            409,
+            "ASIENTO_DE_OPERACION: el asiento no es manual; se reversa desde la "
+            "operación de origen. ASIENTO_YA_REVERSADO: ya tiene reverso. "
+            "ASIENTO_NO_REVERSABLE: no es un original CONTABILIZADO. "
+            "PERIODO_CONTABLE_NO_ABIERTO: el día o el mes contable de hoy no están "
+            "abiertos. CUENTA_CONTABLE_NO_HABILITADA: una cuenta del asiento ya no "
+            "está habilitada. SOLICITUD_YA_PENDIENTE: ya hay un reverso en curso.",
+        ),
+        422: _error(
+            422,
+            "CUENTA_SOLO_AUTOMATICA: una cuenta del asiento solo admite asientos "
+            "automáticos.",
+        ),
+    },
+    openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
+)
+def reversar_asiento_manual(
+    conn: Db,
+    id_asiento: IdAsiento,
+    datos: MotivoAsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
+) -> Any:
+    """CON-06 · Pide el reverso de un asiento manual contabilizado; 202 con la
+    solicitud CON-ASIENTO-REVERSO.
+
+    Al aprobarse se registra el asiento espejo en el día contable vigente (se
+    contabiliza con saldos) y el original queda REVERSADO.
+    """
+    from app.modules.aprobaciones import router as aprobaciones
+
+    exigir_id_interno(id_interno)
+    return service.reversar_asiento_manual(
+        conn,
+        id_asiento,
+        datos,
+        usuario,
+        ip_cliente(request.scope),
+        aprobaciones.contexto(request, usuario),
+    )
+
+
+router.include_router(_asientos_manuales_router)
 
 router.include_router(importaciones.router)
 router.include_router(corte_workos.router)

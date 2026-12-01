@@ -31,6 +31,12 @@ class ErrorContable(ValueError):
     """La operación no puede generar un asiento válido."""
 
 
+def error_dia_cerrado() -> Exception:
+    """E4-06 (#384): el día contable está CERRADO o EN_CIERRE. Mismo código que el
+    THROW 56110 del trigger (errors._DB_ERRORES); el contrato define uno solo."""
+    return problema(409, "DIA_CERRADO", "El día contable está cerrado o en cierre.")
+
+
 def cuenta_imputable_ordinaria(cuenta: dict[str, Any] | None) -> bool:
     # El cierre del ejercicio tendrá su propia ruta autorizada para la cuenta 59.
     return bool(
@@ -138,6 +144,8 @@ def generar_asiento(conn: Connection, operacion: OperacionContable) -> int:
         or not repository.periodo_abierto(conn, calendario["fecha"])
     ):
         raise ErrorContable("La fecha contable debe pertenecer a un período abierto.")
+    if repository.dia_cerrado(conn, operacion.id_fecha_contable):
+        raise error_dia_cerrado()
 
     plantilla = repository.obtener_plantilla(
         conn, operacion.codigo_plantilla, calendario["fecha"]
@@ -264,6 +272,8 @@ def reversar(
         raise problema(
             409, "PERIODO_CONTABLE_NO_ABIERTO", "El período contable no está abierto."
         )
+    if repository.dia_cerrado(conn, id_fecha):
+        raise error_dia_cerrado()
     for cuenta in sorted({m["id_cuenta_contable"] for m in detalle}):
         if not cuenta_imputable_ordinaria(
             repository.cuenta_para_plantilla(conn, cuenta)
