@@ -2,7 +2,11 @@
    auditoría del borrador. CONTADOR, ADMIN y SUPERVISOR envían y aprueban (permiso
    con-plantilla-aprobar, el mismo de CON-PLANTILLA y CON-MAPEO);
    APROBADOR_ES_SOLICITANTE impide aprobar lo propio.
-   Idempotente: se detiene si una fila existente tiene otra definición. */
+   Idempotente: se detiene si una fila existente tiene otra definición.
+   Las columnas de texto de las tablas variables declaran la intercalación de la columna
+   real con la que se comparan (error 468 si no): CodigoTransaccion es
+   Latin1_General_100_BIN2 (seguridad/202611180800); NombreTransaccion y las de
+   Auditoria.TipoEvento usan la de la base, SQL_Latin1_General_CP1_CI_AS. */
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
     THROW 57841, 'Confirme la base de seguridad (asientos manuales E4-04).', 1;
@@ -13,8 +17,8 @@ IF OBJECT_ID(N'Seguridad.TransaccionesInterfaz', N'U') IS NULL
 BEGIN TRANSACTION;
 
 DECLARE @Operaciones table (
-    CodigoTransaccion varchar(30) PRIMARY KEY,
-    NombreTransaccion nvarchar(100)
+    CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 PRIMARY KEY,
+    NombreTransaccion nvarchar(100) COLLATE SQL_Latin1_General_CP1_CI_AS
 );
 INSERT INTO @Operaciones VALUES
     ('CON-ASIENTO-MANUAL', N'Contabilizar asiento manual'),
@@ -44,9 +48,9 @@ IF EXISTS (
     THROW 57841, 'Una operacion de asientos manuales existe con otra definicion.', 1;
 
 DECLARE @Eventos table (
-    CodigoEvento varchar(100) PRIMARY KEY,
-    Modulo varchar(30),
-    Severidad varchar(12),
+    CodigoEvento varchar(100) COLLATE SQL_Latin1_General_CP1_CI_AS PRIMARY KEY,
+    Modulo varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS,
+    Severidad varchar(12) COLLATE SQL_Latin1_General_CP1_CI_AS,
     EnTransaccion bit
 );
 INSERT INTO @Eventos VALUES

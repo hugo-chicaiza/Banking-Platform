@@ -31,6 +31,23 @@ def _sin_espacios(sql: str) -> str:
     return re.sub(r"\s+", " ", sql)
 
 
+_TABLA_VARIABLE = re.compile(
+    r"DECLARE\s+@\w+\s+table\s*\((.*?)\);", re.IGNORECASE | re.DOTALL
+)
+_TEXTO = re.compile(r"^\w+\s+n?(?:var)?char\b", re.IGNORECASE)
+
+
+def _columnas_de_texto(sql: str) -> list[str]:
+    """Columnas char/varchar/nchar/nvarchar de las tablas variables del guion."""
+    columnas = []
+    for cuerpo in _TABLA_VARIABLE.findall(sql):
+        for columna in cuerpo.split(","):
+            columna = " ".join(columna.split())
+            if _TEXTO.match(columna):
+                columnas.append(columna)
+    return columnas
+
+
 # ---------------------------------------------------------------------------
 # Cooperativa: tipo manual, líneas del borrador, anulación y secuencia
 # ---------------------------------------------------------------------------
@@ -153,6 +170,26 @@ def test_seguridad_siembra_los_eventos_del_borrador_en_transaccion():
 
     for codigo in _EVENTOS:
         assert f"('{codigo}', 'contabilidad', 'Sensible', 1)" in sql
+
+
+def test_seguridad_tablas_variables_con_la_intercalacion_de_las_columnas_reales():
+    # Error 468 en dev: una tabla variable toma la intercalación de la base y
+    # TransaccionesInterfaz.CodigoTransaccion es Latin1_General_100_BIN2
+    # (seguridad/202611180800). Cada columna de texto declara la de su columna real.
+    columnas = _columnas_de_texto(_leer(_SEGURIDAD, ".up.sql"))
+
+    assert columnas == [
+        "CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 PRIMARY KEY",
+        "NombreTransaccion nvarchar(100) COLLATE SQL_Latin1_General_CP1_CI_AS",
+        "CodigoEvento varchar(100) COLLATE SQL_Latin1_General_CP1_CI_AS PRIMARY KEY",
+        "Modulo varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS",
+        "Severidad varchar(12) COLLATE SQL_Latin1_General_CP1_CI_AS",
+    ]
+    assert all(" COLLATE " in c for c in columnas)
+
+
+def test_cooperativa_sin_tablas_variables_de_texto():
+    assert _columnas_de_texto(_leer(_COOPERATIVA, ".up.sql")) == []
 
 
 def test_seguridad_down_conserva_el_historial():
