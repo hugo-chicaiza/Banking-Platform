@@ -92,6 +92,21 @@ Se evalúan en este orden y se devuelve el primero que falla. Si todo pasa: `Mod
 | `PERIODO_CERRADO` | Su mes está `CERRADO` en `PeriodoContable`. |
 | `FECHA_CON_MOVIMIENTOS` | Alguna tabla referencia ese día: `Contabilidad.AsientoContable`, `Boveda.MovimientoBoveda` y `Caja.SolicitudDotacion` (FK a `FechaContable`), y `Caja.CuadreCaja`, `Transacciones.Transaccion`, `Cuentas.MovimientoTransaccion` y `Credito.CreditoSolicitud` (columna `IdFechaContable`; su FK no está en el repositorio). Al crear la función solo se incluyen las tablas que existen en esa base. |
 
+### Las tablas de `FECHA_CON_MOVIMIENTOS` se fijan al crear la función
+
+La lista de tablas se arma **una sola vez, cuando corre la migración**, y queda escrita dentro de
+`fn_FechaModificable`. La función no la vuelve a calcular. Por eso:
+
+- Cubre solo las tablas de la lista que **ya existían** en esa base y **ya tenían la columna** `IdFechaContable`
+  cuando se aplicó la migración. Si una de ellas se crea después, la función no la revisa.
+- **Una tabla nueva que referencie un día contable obliga a recrear la función.** Eso significa una migración nueva
+  que la agregue a la lista y repita el `CREATE OR ALTER FUNCTION`. Hasta entonces, un día con filas solo en esa
+  tabla se verá como modificable.
+- Para ver qué tablas revisa la función en una base:
+  ```sql
+  SELECT OBJECT_DEFINITION(OBJECT_ID(N'Contabilidad.fn_FechaModificable'));
+  ```
+
 ## Errores
 
 | Dónde | Código |
@@ -110,7 +125,7 @@ El issue define un solo código (`DIA_CERRADO`), y `docs/CAJ-07-doble-custodia.m
 - Cierre en orden (`409 DIA_ANTERIOR_ABIERTO`) y **la fecha de inicio del primer cierre**: con días anteriores sin fila, hay que decidir desde qué día se exige el orden.
 - **Reintento de un cierre que quedó `EN_CIERRE`** (proceso interrumpido): continuar, o cancelar y borrar la fila, con su permiso y su auditoría. Mientras tanto, un día `EN_CIERRE` bloquea todo salvo `Origen = 'CIERRE'`.
 - Los asientos del propio cierre (`Origen = 'CIERRE'`): `dia_cerrado` hoy rechaza también los días `EN_CIERRE`; el paso de devengo los tendrá que permitir.
-- **Asientos manuales (#554)**: la aprobación (`asientos_manuales.error_bd`) y la edición de borradores (`service._error_bd_asiento`) traducen 56006 y 56007, pero no 56110. Hay que agregar `56110 → 409 DIA_CERRADO`. Además, el cierre debe exigir que no queden borradores ni pendientes del día, porque un borrador queda atado a su día y a su mes.
+- **Asientos manuales (#554)**: la aprobación (`asientos_manuales.error_bd`) y el alta y la edición de borradores (`service._error_bd_asiento`) ya traducen `56110 → 409 DIA_CERRADO` en esa rama. Falta que el cierre exija que no queden borradores ni pendientes del día, porque un borrador queda atado a su día y a su mes.
 - Feriados por ciudad: `Contabilidad.Feriado` tiene `IdCiudad`, pero `FechaContable.EsFeriado` es una sola marca por fecha.
 
 ## Pruebas
