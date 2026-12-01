@@ -17,9 +17,13 @@ IF OBJECT_ID(N'Transacciones.FK_E705_Regla', N'F') IS NULL
     ALTER TABLE Transacciones.TransaccionComision ADD CONSTRAINT FK_E705_Regla
         FOREIGN KEY (IdExoneracion, IdComision)
         REFERENCES Transacciones.ExoneracionComision (IdExoneracion, IdComision);
+IF OBJECT_ID(N'Transacciones.UQ_E705_TransaccionRelacionada', N'UQ') IS NULL
+    ALTER TABLE Transacciones.Transaccion ADD CONSTRAINT UQ_E705_TransaccionRelacionada
+        UNIQUE (IdTransaccion, IdTransaccionRelacionada);
 IF OBJECT_ID(N'Transacciones.FK_E705_Cobro', N'F') IS NULL
     ALTER TABLE Transacciones.TransaccionComision ADD CONSTRAINT FK_E705_Cobro
-        FOREIGN KEY (IdTransaccionCobro) REFERENCES Transacciones.Transaccion (IdTransaccion);
+        FOREIGN KEY (IdTransaccionCobro, IdTransaccion)
+        REFERENCES Transacciones.Transaccion (IdTransaccion, IdTransaccionRelacionada);
 IF OBJECT_ID(N'Transacciones.CK_E705_CobroSeparado', N'C') IS NULL
     EXEC(N'ALTER TABLE Transacciones.TransaccionComision ADD CONSTRAINT CK_E705_CobroSeparado
         CHECK (IdTransaccionCobro IS NULL OR (IdTransaccionCobro <> IdTransaccion AND MontoAplicado > 0));');

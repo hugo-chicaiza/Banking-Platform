@@ -16,4 +16,5 @@ BEGIN
     ALTER TABLE Transacciones.TransaccionComision DROP COLUMN IdExoneracion, IdTransaccionCobro;
 END;
 ALTER TABLE Transacciones.ExoneracionComision DROP CONSTRAINT IF EXISTS UQ_E705_ExoneracionComision;
+ALTER TABLE Transacciones.Transaccion DROP CONSTRAINT IF EXISTS UQ_E705_TransaccionRelacionada;
 COMMIT;
