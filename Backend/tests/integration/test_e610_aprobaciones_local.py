@@ -474,3 +474,53 @@ def test_baja_anula_y_audita_tarjetas_pendientes_y_concilia_sus_solicitudes(base
                 "SELECT IdSolicitud, Estado, CodigoError FROM Seguridad.SolicitudAprobacion"
             )
         ).all() == [(id_aprobacion, "Cancelada", "BAJA_CLIENTE")]
+
+
+def test_catalogo_de_baja_repetible_y_protege_evidencia(bases):
+    _, seg = bases
+    ruta = _MIGRACIONES / "seguridad" / "202612012110_tarjetas_baja_evento"
+    subir = ruta.with_suffix(".up.sql").read_text(encoding="utf-8")
+    bajar = ruta.with_suffix(".down.sql").read_text(encoding="utf-8")
+    with seg.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Auditoria.TipoEvento (
+                CodigoEvento varchar(100) NOT NULL PRIMARY KEY,
+                Modulo varchar(30) NOT NULL,
+                Severidad varchar(12) NOT NULL,
+                EnTransaccion bit NOT NULL,
+                Estado char(1) NOT NULL DEFAULT ('A')
+            );
+            CREATE TABLE Auditoria.Auditoria (CodigoEvento varchar(100));
+            DECLARE @base sysname = DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+        """)
+        conn.exec_driver_sql(subir)
+        conn.exec_driver_sql(subir)
+        assert conn.exec_driver_sql("""
+            SELECT CodigoEvento, Modulo, Severidad, EnTransaccion
+            FROM Auditoria.TipoEvento
+        """).all() == [("TAR_ANULADA_BAJA_CLIENTE", "tarjetas", "Sensible", True)]
+        conn.exec_driver_sql(bajar)
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Auditoria.TipoEvento"
+            ).scalar_one()
+            == 0
+        )
+        conn.exec_driver_sql(subir)
+        conn.exec_driver_sql("""
+            INSERT Auditoria.Auditoria (CodigoEvento) VALUES ('TAR_ANULADA_BAJA_CLIENTE')
+        """)
+    with pytest.raises(DBAPIError, match="57723"), seg.begin() as conn:
+        conn.exec_driver_sql("""
+            DECLARE @base sysname = DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+        """)
+        conn.exec_driver_sql(bajar)
+    with seg.connect() as conn:
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Auditoria.TipoEvento"
+            ).scalar_one()
+            == 1
+        )
