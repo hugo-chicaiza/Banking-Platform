@@ -11,7 +11,7 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
-from app.modules.creditos import buro, service, situacion
+from app.modules.creditos import buro, garantes, service, situacion
 from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import SimulacionRequest, SistemaAmortizacion
 from app.modules.parametros.service import hoy
@@ -26,6 +26,7 @@ class NuevaSolicitud(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     id_cliente: Id
+    id_garante: Id | None = None
     id_sub_producto: Id
     id_cuenta_destino: Id
     monto: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
@@ -243,13 +244,16 @@ def registrar(
             "proposito": datos.proposito,
         },
     ).scalar_one()
-    evaluar(
+    estado = evaluar(
         conn,
         id_solicitud,
         actor,
         dia_contable,
         service._reglas(conn, id_subproducto, dia_contable),
+        id_garante=datos.id_garante,
     )
+    if estado != "RECHAZADA" and datos.id_garante is not None:
+        garantes.vincular(conn, id_solicitud, datos.id_garante, agencia)
     return id_solicitud
 
 
@@ -259,7 +263,9 @@ def evaluar(
     actor: int,
     fecha: date,
     condiciones: Condiciones | None,
-) -> None:
+    *,
+    id_garante: int | None = None,
+) -> str:
     resultado = (
         conn.execute(_EVALUAR, {"id": id_solicitud, "actor": actor}).mappings().one()
     )
@@ -305,7 +311,9 @@ def evaluar(
                 "POLITICA_GARANTE_NO_CONFIGURADA",
                 "Defina y apruebe la regla de garante del subproducto.",
             )
-        elif condiciones.exige_garante(resultado["monto"], cuota, capacidad):
+        elif id_garante is None and condiciones.exige_garante(
+            resultado["monto"], cuota, capacidad
+        ):
             raise problema(
                 422,
                 "GARANTE_REQUERIDO",
@@ -335,6 +343,7 @@ def evaluar(
                     "capacidad": str(capacidad),
                     "monto": str(resultado["monto"]),
                     "tasa": str(resultado["tasa"]),
+                    "idGarante": id_garante if estado != "RECHAZADA" else None,
                     "reglaGarante": condiciones.model_dump(mode="json", by_alias=True)
                     if condiciones is not None
                     else None,
@@ -345,3 +354,4 @@ def evaluar(
             ),
         },
     )
+    return estado

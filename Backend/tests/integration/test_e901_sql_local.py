@@ -8,12 +8,14 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 
 from app.core.migraciones.archivos import lotes
 from app.modules.aprobaciones.manejadores import Parametro
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.creditos import configuracion as c
+from app.modules.creditos import garantes
 from app.modules.creditos.repository import tasas_vigentes
 
 pytestmark = pytest.mark.skipif(
@@ -24,6 +26,56 @@ DSN = (
     "Trusted_Connection=yes;Encrypt=no;DATABASE="
 )
 MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
+
+
+def test_e905_vincula_con_consentimiento_y_limite(bd):
+    with bd.begin() as conn:
+        conn.exec_driver_sql("""
+            ALTER TABLE Clientes.Cliente ADD Identificacion varchar(13) NULL, IdAgenciaRegistro char(3) NULL,
+                FechaConsentimiento datetime2(7) NULL, ConsentimientoDatos bit NULL, Estado varchar(10) NULL;
+            ALTER TABLE Credito.CreditoSolicitud ADD IdAgencia char(3) NULL, IdGarante int NULL;
+            CREATE TABLE Credito.Garante (
+                IdGarante int PRIMARY KEY, IdCliente int NULL, Identificacion varchar(13),
+                EsExterno bit NOT NULL
+            );
+            CREATE TABLE Credito.CreditoGarante (
+                IdSolicitud bigint NOT NULL, IdGarante int NOT NULL,
+                Estado varchar(10) NOT NULL DEFAULT 'Activo', PRIMARY KEY (IdSolicitud,IdGarante)
+            );
+        """)
+        conn.exec_driver_sql("""
+            UPDATE Clientes.Cliente SET Identificacion='0100000001' WHERE IdCliente=1;
+            UPDATE Credito.CreditoSolicitud SET IdAgencia='001';
+            INSERT Credito.Garante VALUES (5,NULL,'0100000002',1),(6,NULL,'0100000001',1);
+        """)
+        _migrar(
+            conn,
+            "cooperativa/202612012100_creditos_garantes.up.sql",
+            "seguridad/202612012100_creditos_garantes_eventos.up.sql",
+        )
+        conn.exec_driver_sql("""
+            UPDATE Credito.Garante SET IdAgenciaRegistro='001', FechaNacimiento='19900101';
+        """)
+        with pytest.raises(HTTPException, match="CONSENTIMIENTO_GARANTE_REQUERIDO"):
+            garantes.vincular(conn, 1, 5, "001")
+        conn.exec_driver_sql(
+            "UPDATE Credito.Garante SET FechaConsentimiento='20200101'"
+        )
+        with pytest.raises(HTTPException, match="GARANTE_ES_DEUDOR"):
+            garantes.vincular(conn, 1, 6, "001")
+        garantes.vincular(conn, 1, 5, "001")
+        conn.exec_driver_sql("""
+            UPDATE Parametros.ParametroValor SET Valor='1'
+            WHERE IdParametro=(SELECT IdParametro FROM Parametros.Parametro WHERE Clave='CRE_GARANTE_MAX_CREDITOS');
+        """)
+        with pytest.raises(HTTPException, match="GARANTE_EXCEDE_LIMITE"):
+            garantes.vincular(conn, 2, 5, "001")
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Credito.CreditoGarante"
+            ).scalar_one()
+            == 1
+        )
 
 
 def _migrar(conn, *archivos):
