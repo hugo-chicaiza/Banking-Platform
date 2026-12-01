@@ -60,7 +60,12 @@ IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NULL
 -- Tablas que referencian un día contable (FK a FechaContable o columna IdFechaContable).
 -- Un día con filas en cualquiera de ellas ya no se puede cambiar (feriados). Solo se
 -- incluyen las que existen en esta base; una tabla ausente no tiene filas.
-DECLARE @Referencias table (Tabla nvarchar(128) PRIMARY KEY);
+-- Tabla solo pasa por OBJECT_ID, COL_LENGTH, PARSENAME y QUOTENAME (no se compara con
+-- columnas reales); declara la intercalación de la base igual, para no depender de la
+-- de tempdb (error 468 en seguridad/202611302010).
+DECLARE @Referencias table (
+    Tabla nvarchar(128) COLLATE SQL_Latin1_General_CP1_CI_AS PRIMARY KEY
+);
 INSERT INTO @Referencias VALUES
     (N'Contabilidad.AsientoContable'),   -- FK_AsientoContable_FechaContable
     (N'Boveda.MovimientoBoveda'),        -- FK_MovimientoBoveda_FechaContable

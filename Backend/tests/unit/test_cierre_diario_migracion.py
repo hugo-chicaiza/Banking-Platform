@@ -28,6 +28,23 @@ _UP = _plano(_leer(".up.sql"))
 _DOWN = _plano(_leer(".down.sql"))
 
 
+_TABLA_VARIABLE = re.compile(
+    r"DECLARE\s+@\w+\s+table\s*\((.*?)\);", re.IGNORECASE | re.DOTALL
+)
+_TEXTO = re.compile(r"^\w+\s+n?(?:var)?char\b", re.IGNORECASE)
+
+
+def _columnas_de_texto(sql: str) -> list[str]:
+    """Columnas char/varchar/nchar/nvarchar de las tablas variables del guion."""
+    columnas = []
+    for cuerpo in _TABLA_VARIABLE.findall(sql):
+        for columna in cuerpo.split(","):
+            columna = " ".join(columna.split())
+            if _TEXTO.match(columna):
+                columnas.append(columna)
+    return columnas
+
+
 def _bloque(inicio: str, fin: str) -> str:
     return _UP[_UP.index(inicio) : _UP.index(fin, _UP.index(inicio))]
 
@@ -236,6 +253,18 @@ def test_dia_cerrado_y_periodo_cerrado():
 )
 def test_movimientos_cubre_cada_referencia_al_dia(tabla):
     assert f"(N'{tabla}')" in _UP
+
+
+def test_tablas_variables_declaran_su_intercalacion():
+    # Error 468 en seguridad/202611302010: una tabla variable no debe depender de la
+    # intercalación de tempdb. Toda columna de texto declara la suya.
+    columnas = _columnas_de_texto(_leer(".up.sql"))
+
+    assert columnas == [
+        "Tabla nvarchar(128) COLLATE SQL_Latin1_General_CP1_CI_AS PRIMARY KEY"
+    ]
+    # Sin tablas temporales (#tabla): tomarían la intercalación de tempdb
+    assert not re.search(r"(TABLE|INTO|FROM|JOIN)\s+#", _UP, re.IGNORECASE)
 
 
 def test_movimientos_solo_con_tablas_que_existen():
