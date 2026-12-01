@@ -1095,7 +1095,7 @@ def test_e602_cupo_efectivo_aplica_el_menor_tope_por_campo(
         assert parametros == {
             "tipo": "Retiro",
             "canal": 4,
-            "grupo": 7,
+            "grupos": "[7]",
             "agencia": "001",
             "fecha": fecha,
         }
