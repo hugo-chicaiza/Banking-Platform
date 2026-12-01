@@ -1,7 +1,10 @@
 """Contrato de #206: alta, edición, estado y baja de cuentas contables.
 
-La baja pendiente devuelve 404 FUNCION_NO_DISPONIBLE; las operaciones funcionales conservan sus contratos.
+Las cuatro operaciones tienen lógica; aquí se prueba el contrato (OpenAPI, roles y
+validación de entrada). La lógica de la baja está en test_cuentas_contables_baja.py.
 """
+
+import json
 
 import pytest
 from fastapi.testclient import TestClient
@@ -54,7 +57,7 @@ def _llamar(client, metodo, url, cuerpo):
         (_BASE, "post", "CON03Crear", {"201", "202", "400", "401", "403", "404"}),
         (_RUTA_ID, "patch", "CON03Editar", {"200", "400", "401", "403", "404"}),
         (_RUTA_ESTADO, "patch", "CON03Estado", {"200", "202", "404", "409"}),
-        (_RUTA_ID, "delete", "CON03Eliminar", {"204", "202", "404", "409"}),
+        (_RUTA_ID, "delete", "CON03Eliminar", {"204", "202", "403", "404", "409"}),
     ],
 )
 def test_contrato_en_openapi(ruta, metodo, operation_id, estados):
@@ -76,7 +79,16 @@ def test_contrato_codigos_de_error_documentados():
     assert "CUENTA_SUPERIOR_CON_MOVIMIENTOS" in alta["409"]["description"]
     assert "CODIGO_NO_CORRESPONDE_AL_PADRE" in alta["422"]["description"]
     assert "CUENTA_CON_SALDO" in estado["409"]["description"]
-    assert "CUENTA_EN_USO" in baja["409"]["description"]
+    for code in (
+        "CUENTA_DEL_REGULADOR",
+        "CUENTA_CON_SUBCUENTAS",
+        "CUENTA_CON_SALDO",
+        "CUENTA_EN_USO",
+        "CUENTA_PARAMETRIZADA",
+    ):
+        assert code in baja["409"]["description"]
+    assert "CUENTA_NO_ENCONTRADA" in baja["404"]["description"]
+    assert "FUNCION_NO_DISPONIBLE" not in json.dumps(baja)
     # 202 sin cuerpo; 201 con el mismo esquema que CON-03
     assert "content" not in alta["202"]
     assert alta["201"]["content"]["application/json"]["schema"]["$ref"].endswith(
@@ -109,24 +121,6 @@ def test_contrato_estado_solo_acepta_activo_o_inactivo():
     estado = app.openapi()["components"]["schemas"]["CuentaContableEstado"]
 
     assert estado["properties"]["estado"]["enum"] == ["Activo", "Inactivo"]
-
-
-# ---------------------------------------------------------------------------
-# Baja pendiente: 404 FUNCION_NO_DISPONIBLE
-# ---------------------------------------------------------------------------
-
-
-# Alta, edición y estado ya tienen lógica; la baja sigue solo con contrato.
-@pytest.mark.parametrize(
-    ("metodo", "url", "cuerpo"),
-    [op for op in _OPERACIONES if op[0] == "DELETE"],
-)
-def test_contador_con_datos_validos_recibe_404(client, metodo, url, cuerpo):
-    r = _llamar(client, metodo, url, cuerpo)
-
-    assert r.status_code == 404
-    assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
-    assert r.headers["content-type"].startswith("application/problem+json")
 
 
 # ---------------------------------------------------------------------------

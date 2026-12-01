@@ -250,6 +250,164 @@ def actualizar_estado_cuenta(conn: Connection, id_cuenta: int, activa: bool) -> 
     return resultado.rowcount
 
 
+# CON-03 eliminar · Borrado físico de una cuenta creada por error y nunca usada.
+# Orden de bloqueo igual que el alta: primero la cuenta superior y luego la hija. Así
+# un alta bajo el mismo padre y una baja no se bloquean en cruz.
+
+
+def cuenta_superior_de(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
+    """IdCuentaSuperior de la cuenta, sin bloqueo (solo para saber qué padre bloquear
+    primero; la jerarquía de una cuenta no se edita). None si la cuenta no existe."""
+    return _one(
+        conn,
+        """
+        SELECT IdCuentaSuperior AS id_cuenta_superior
+        FROM Contabilidad.CuentasContables
+        WHERE IdCuentaContable = :id
+        """,
+        {"id": id_cuenta},
+    )
+
+
+def bloquear_cuenta_baja(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
+    """La cuenta a borrar, bloqueada hasta el fin de la transacción, con lo que
+    deciden las reglas de la baja. None si no existe."""
+    return _one(
+        conn,
+        """
+        SELECT IdCuentaContable    AS id_cuenta_contable,
+               CodigoCuenta        AS codigo_cuenta,
+               IdCuentaSuperior    AS id_cuenta_superior,
+               Saldo               AS saldo,
+               EsCatalogoRegulador AS es_catalogo_regulador
+        FROM Contabilidad.CuentasContables WITH (UPDLOCK, HOLDLOCK)
+        WHERE IdCuentaContable = :id
+        """,
+        {"id": id_cuenta},
+    )
+
+
+# Tablas que impiden borrar la cuenta, con las FK de la base. Las que no se crean en
+# todas las bases (o llegan con otra rama, como AsientoManualLinea del #554) se
+# consultan solo si existen. No hace falta SQL dinámico: con la tabla ausente, la
+# consulta del IF interior queda con resolución diferida y nunca se ejecuta.
+#   En uso: MovimientosContables, AsientoManualLinea (borradores de asientos
+#   manuales) y Boveda.SolicitudMovimientoBoveda (cuenta de tránsito).
+#   Parametrizada: PlantillaAsientoDetalle, PlantillaBoveda (débito y crédito),
+#   CuentaProducto, Credito.Seguro, Credito.Impuesto, Transacciones.CategoriaServicio
+#   y E201.LineaReclasificacion.
+_USOS_CUENTA = """
+    SET NOCOUNT ON;
+    DECLARE @EnUso bit = 0, @Parametrizada bit = 0;
+
+    IF EXISTS (SELECT 1 FROM Contabilidad.MovimientosContables
+               WHERE IdCuentaContable = :id)
+        SET @EnUso = 1;
+    IF @EnUso = 0 AND OBJECT_ID(N'Contabilidad.AsientoManualLinea', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.AsientoManualLinea
+                   WHERE IdCuentaContable = :id)
+            SET @EnUso = 1;
+    END
+    IF @EnUso = 0 AND OBJECT_ID(N'Boveda.SolicitudMovimientoBoveda', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Boveda.SolicitudMovimientoBoveda
+                   WHERE IdCuentaTransito = :id)
+            SET @EnUso = 1;
+    END
+
+    IF OBJECT_ID(N'Contabilidad.PlantillaAsientoDetalle', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsientoDetalle
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Contabilidad.PlantillaBoveda', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.PlantillaBoveda
+                   WHERE IdCuentaDebito = :id OR IdCuentaCredito = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Contabilidad.CuentaProducto', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.CuentaProducto
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Credito.Seguro', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Credito.Seguro WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Credito.Impuesto', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Credito.Impuesto WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0
+       AND OBJECT_ID(N'Transacciones.CategoriaServicio', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Transacciones.CategoriaServicio
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'E201.LineaReclasificacion', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM E201.LineaReclasificacion
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+
+    SELECT @EnUso AS en_uso, @Parametrizada AS parametrizada;
+"""
+
+
+def usos_cuenta(conn: Connection, id_cuenta: int) -> dict[str, bool]:
+    """Si la cuenta tiene movimientos o asientos (`en_uso`) y si alguna
+    parametrización la usa (`parametrizada`). Sin bloqueo propio: la fila de la
+    cuenta ya está bloqueada y, si otra transacción la referencia mientras tanto, la
+    FK hace fallar el DELETE (547)."""
+    fila = conn.execute(text(_USOS_CUENTA), {"id": id_cuenta}).mappings().one()
+    return {
+        "en_uso": bool(fila["en_uso"]),
+        "parametrizada": bool(fila["parametrizada"]),
+    }
+
+
+def eliminar_cuenta(conn: Connection, id_cuenta: int) -> int:
+    """Borra la fila de la cuenta; filas afectadas."""
+    resultado = conn.execute(
+        text("DELETE FROM Contabilidad.CuentasContables WHERE IdCuentaContable = :id"),
+        {"id": id_cuenta},
+    )
+    return resultado.rowcount
+
+
+def marcar_imputable(conn: Connection, id_cuenta: int) -> int:
+    """Pone EsImputable = 1 si la cuenta ya no tiene hijas (contrario de
+    desmarcar_imputable); FechaModificacion en hora de Ecuador. Filas afectadas."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE c
+            SET EsImputable = 1,
+                FechaModificacion = CONVERT(
+                    datetime2,
+                    SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'
+                )
+            FROM Contabilidad.CuentasContables AS c
+            WHERE c.IdCuentaContable = :id AND c.EsImputable = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM Contabilidad.CuentasContables AS h WITH (HOLDLOCK)
+                  WHERE h.IdCuentaSuperior = c.IdCuentaContable
+              )
+            """
+        ),
+        {"id": id_cuenta},
+    )
+    return resultado.rowcount
+
+
 # CON-04 / CON-05 · Asientos contables
 
 # Lista blanca del sort de CON-04: campo del contrato -> columna. Solo estos nombres
