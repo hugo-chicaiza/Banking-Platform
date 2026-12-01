@@ -242,6 +242,22 @@ def registrar(
             descripcion="evaluación de solicitud",
             cambios={"estado": respuesta.estado},
         )
+        if datos.id_garante is not None and respuesta.estado != "RECHAZADA":
+            encolar_evento(
+                conn,
+                codigo="CRE_GARANTE_VINCULADO",
+                sujeto=usuario.id_usuario,
+                organizacion=usuario.id_organizacion,
+                roles=list(usuario.roles),
+                agencia=agencia,
+                sesion=usuario.id_sesion,
+                origen=ip,
+                canal="API",
+                tabla=_TABLA,
+                id_objetivo=str(id_solicitud),
+                descripcion="vinculación de garante",
+                cambios={"idGarante": datos.id_garante},
+            )
     return respuesta
 
 
