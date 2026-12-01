@@ -12122,6 +12122,12 @@
                       },
                       "type": "array"
                     },
+                    "montoRequerido": {
+                      "description": "Monto del retiro más la comisión cuando faltan fondos.",
+                      "example": "50.45",
+                      "pattern": "^\\d+\\.\\d{2}$",
+                      "type": "string"
+                    },
                     "status": {
                       "type": "integer"
                     },

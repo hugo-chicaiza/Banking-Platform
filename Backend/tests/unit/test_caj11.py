@@ -97,6 +97,23 @@ def test_caj11_rechazos_de_autorizacion(
     assert not ctx.llamadas["insertar_transaccion"]
 
 
+def test_caj11_fondos_insuficientes_indica_monto_mas_comision(ctx: Contexto) -> None:
+    deps = preparar_retiro(ctx, "51")
+    ctx.fake(
+        "autorizar_operacion",
+        {"CodigoRespuesta": "51", "Comision": Decimal("0.45")},
+        trx_repo,
+    )
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas/55/retiros",
+        json={**CUERPO_RETIRO, "monto": 50, "desglose": None},
+    )
+    assert r.status_code == 422
+    assert code(r) == "FONDOS_INSUFICIENTES"
+    assert r.json()["montoRequerido"] == "50.45"
+    assert not ctx.llamadas["insertar_transaccion"] and not deps.asientos
+
+
 @pytest.mark.parametrize(
     ("por_operacion", "por_dia", "usado", "estado"),
     [(99, 200, 0, 422), (200, 150, 51, 422), (100, 150, 50, 201)],

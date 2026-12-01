@@ -148,6 +148,7 @@ def respuesta_problema(
     errors: list[dict[str, str]] | None = None,
     headers: Mapping[str, str] | None = None,
     bloqueos: list[str] | None = None,
+    monto_requerido: str | None = None,
 ) -> JSONResponse:
     estado = scope.get("state")
     if isinstance(estado, dict):
@@ -162,6 +163,8 @@ def respuesta_problema(
     }
     if bloqueos is not None:
         contenido["bloqueos"] = bloqueos
+    if monto_requerido is not None:
+        contenido["montoRequerido"] = monto_requerido
     if errors:
         contenido["errors"] = errors
     return JSONResponse(
@@ -177,7 +180,12 @@ def respuesta_problema(
 
 
 def problema(
-    status: int, code: str, message: str, *, bloqueos: list[str] | None = None
+    status: int,
+    code: str,
+    message: str,
+    *,
+    bloqueos: list[str] | None = None,
+    monto_requerido: str | None = None,
 ) -> HTTPException:
     """Error de negocio que ProblemDetailsRoute convierte en ProblemDetails.
 
@@ -186,6 +194,8 @@ def problema(
     detalle: dict[str, Any] = {"code": code, "message": message}
     if bloqueos is not None:
         detalle["bloqueos"] = bloqueos
+    if monto_requerido is not None:
+        detalle["montoRequerido"] = monto_requerido
     return HTTPException(status_code=status, detail=detalle)
 
 
@@ -271,8 +281,10 @@ def _campos_invalidos(exc: RequestValidationError) -> list[dict[str, str]]:
 def _respuesta_http(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     detalle: Any = exc.detail
     bloqueos = None
+    monto_requerido = None
     if isinstance(detalle, dict):
         bloqueos = detalle.get("bloqueos")
+        monto_requerido = detalle.get("montoRequerido")
         code = str(detalle.get("code", f"HTTP_{exc.status_code}"))
         mensaje = str(detalle.get("message", HTTPStatus(exc.status_code).phrase))
     else:
@@ -285,6 +297,7 @@ def _respuesta_http(request: Request, exc: StarletteHTTPException) -> JSONRespon
         mensaje,
         headers=exc.headers,
         bloqueos=bloqueos,
+        monto_requerido=monto_requerido,
     )
 
 
