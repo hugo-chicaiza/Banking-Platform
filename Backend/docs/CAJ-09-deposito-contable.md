@@ -19,3 +19,18 @@ autorización devuelve una comisión positiva, responde
 Ejemplo de reintento: repetir el POST con el mismo `registroUnico`, jornada
 y cuerpo. El servidor devuelve el comprobante con HTTP 200 y
 `Idempotent-Replay: true`. La creación responde HTTP 201.
+
+## Validación con exportaciones institucionales
+
+`Backend/scripts/sql/reconstruir_e7_exportaciones.ps1` crea dos bases
+nuevas en SQL Server local a partir del DDL exportado. Conserva los
+laboratorios anteriores y omite las identidades externas y la
+configuración específica de Azure.
+
+Cargar `Backend/tests/sql/e7_caj09_semilla_local.sql` en la base nueva.
+Con `E7_CAJ09_EXPORTACION_SQL=1`, la prueba
+`test_caj09_exportacion_sql_local.py` usa la ruta HTTP y el motor SQL
+restaurado con una sesión ficticia. Verifica el mínimo de apertura, la
+activación, el rollback sin plantilla y los reintentos concurrentes. Cada
+ejecución crea una cuenta ficticia distinta y conserva el resultado para
+su inspección local.
