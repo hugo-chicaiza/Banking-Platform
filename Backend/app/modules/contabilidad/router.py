@@ -555,24 +555,56 @@ def anular_asiento_manual(
     response_model=SolicitudAceptada,
     responses={
         202: _PENDIENTE_APROBACION,
-        403: _SIN_PERMISO_Y_AUTOAPROBACION,
+        403: _error(
+            403,
+            f"{_SIN_PERMISO_Y_AUTOAPROBACION['description']} "
+            "AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia "
+            "operativa.",
+        ),
         **_ASIENTO_NO_EXISTE,
         409: _error(
             409,
             "ASIENTO_DE_OPERACION: el asiento no es manual; se reversa desde la "
             "operación de origen. ASIENTO_YA_REVERSADO: ya tiene reverso. "
             "ASIENTO_NO_REVERSABLE: no es un original CONTABILIZADO. "
-            "PERIODO_CONTABLE_NO_ABIERTO. CUENTA_CONTABLE_NO_HABILITADA.",
+            "PERIODO_CONTABLE_NO_ABIERTO: el día o el mes contable de hoy no están "
+            "abiertos. CUENTA_CONTABLE_NO_HABILITADA: una cuenta del asiento ya no "
+            "está habilitada. SOLICITUD_YA_PENDIENTE: ya hay un reverso en curso.",
+        ),
+        422: _error(
+            422,
+            "CUENTA_SOLO_AUTOMATICA: una cuenta del asiento solo admite asientos "
+            "automáticos.",
         ),
     },
     openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
 )
 def reversar_asiento_manual(
-    conn: Db, id_asiento: IdAsiento, datos: MotivoAsientoManual, usuario: UsuarioActual
+    conn: Db,
+    id_asiento: IdAsiento,
+    datos: MotivoAsientoManual,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
 ) -> Any:
-    """CON-06 · Pide el reverso de un asiento manual contabilizado; 202."""
+    """CON-06 · Pide el reverso de un asiento manual contabilizado; 202 con la
+    solicitud CON-ASIENTO-REVERSO.
+
+    Al aprobarse se registra el asiento espejo en el día contable vigente (se
+    contabiliza con saldos) y el original queda REVERSADO.
+    """
+    from app.modules.aprobaciones import router as aprobaciones
+
+    exigir_id_interno(id_interno)
     with funcion_pendiente(_CLAVE_REVERSO_ASIENTO, conn, usuario):
-        return service.reversar_asiento_manual(conn, id_asiento, datos)
+        return service.reversar_asiento_manual(
+            conn,
+            id_asiento,
+            datos,
+            usuario,
+            ip_cliente(request.scope),
+            aprobaciones.contexto(request, usuario),
+        )
 
 
 router.include_router(_asientos_manuales_router)

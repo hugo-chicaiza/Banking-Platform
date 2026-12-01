@@ -261,3 +261,110 @@ OPERACION_ASIENTO_MANUAL = Operacion(
     cancelar_por_revocacion=False,
     aplicar_descarte=descartar,
 )
+
+
+# ---------------------------------------------------------------------------
+# CON-06 · Reverso de un asiento manual contabilizado (CON-ASIENTO-REVERSO)
+# ---------------------------------------------------------------------------
+# Reutiliza el reverso del motor (asientos.reversar): toma el applock, crea el asiento
+# espejo en el día contable vigente, lo contabiliza con saldos y recién entonces marca
+# REVERSADO el original (el trigger 56003 no deja cambiar un CONTABILIZADO de otra
+# forma). Quien solicitó el reverso queda como IdUsuarioCreacion del espejo; el
+# aprobador, en la solicitud.
+
+CODIGO_REVERSO = "CON-ASIENTO-REVERSO"
+
+
+def validar_reversible(actual: dict[str, Any] | None) -> dict[str, Any]:
+    """Solo un asiento MANUAL CONTABILIZADO que no sea a su vez un reverso."""
+    if actual is None:
+        raise problema(404, "ASIENTO_NO_ENCONTRADO", "El asiento contable no existe.")
+    if actual["origen"] != "MANUAL":
+        raise problema(
+            409,
+            "ASIENTO_DE_OPERACION",
+            "El asiento lo generó una operación: se reversa desde la operación de origen.",
+        )
+    if actual["estado"] == "REVERSADO":
+        raise problema(409, "ASIENTO_YA_REVERSADO", "El asiento ya está reversado.")
+    if (
+        actual["estado"] != "CONTABILIZADO"
+        or actual["id_asiento_reversion"] is not None
+    ):
+        raise problema(
+            409,
+            "ASIENTO_NO_REVERSABLE",
+            "El asiento debe ser un original contabilizado.",
+        )
+    return actual
+
+
+def _original(conn: Connection, objetivo: Objetivo) -> dict[str, Any]:
+    id_asiento = id_objetivo(objetivo)
+    repository.bloquear_contabilizacion(conn)
+    actual = validar_reversible(repository.bloquear_asiento(conn, id_asiento))
+    if actual["id_agencia"] != objetivo.agencia:
+        raise _desactualizada()
+    return actual
+
+
+def _datos_reverso(contenido: dict[str, Any]) -> tuple[str, int]:
+    motivo = contenido.get("motivo")
+    if not isinstance(motivo, str) or not 0 < len(motivo.strip()) <= 300:
+        raise problema(
+            422, "MOTIVO_INVALIDO", "Indique un motivo de hasta 300 caracteres."
+        )
+    usuario = contenido.get("idUsuario")
+    if not isinstance(usuario, int) or isinstance(usuario, bool) or usuario <= 0:
+        raise problema(422, "CONTENIDO_INVALIDO", "Falta quien solicita el reverso.")
+    return motivo.strip(), usuario
+
+
+class ReversoAsientoManual:
+    def preparar(
+        self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
+    ) -> Plan:
+        motivo, usuario = _datos_reverso(contenido)
+        actual = _original(conn, objetivo)
+        return Plan(
+            {
+                "idAsientoContable": actual["id_asiento_contable"],
+                "motivo": motivo,
+                "idUsuario": usuario,
+            },
+            {"estado": "CONTABILIZADO", "numeroAsiento": actual["numero_asiento"]},
+            {"estado": "REVERSADO", "numeroAsiento": actual["numero_asiento"]},
+            _huella(actual, []),
+        )
+
+    def version(self, conn: Connection, objetivo: Objetivo) -> str:
+        return _huella(_original(conn, objetivo), [])
+
+    def aplicar(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        solicitante: str,
+        id_solicitud: int,
+    ) -> None:
+        from app.modules.contabilidad import asientos
+
+        motivo, usuario = _datos_reverso(contenido)
+        try:
+            asientos.reversar(conn, id_objetivo(objetivo), motivo, actor=usuario)
+        except DBAPIError as exc:
+            raise error_bd(exc) from None
+
+
+OPERACION_REVERSO = Operacion(
+    CODIGO_REVERSO,
+    TIPO_OBJETIVO,
+    "cooperativa",
+    ROLES,
+    PERMISO_APROBACION,
+    ReversoAsientoManual(),
+    tabla_auditada=TABLA,
+    evento_ejecucion="CON_ASIENTO_MANUAL_REVERSADO",
+    solicitud_directa=False,
+)

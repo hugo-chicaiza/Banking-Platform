@@ -758,7 +758,7 @@ def insertar_borrador_manual(conn: Connection, datos: dict[str, Any]) -> int:
 
 
 def bloquear_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None:
-    """Cabecera bloqueada (UPDLOCK) para editar o anular un borrador."""
+    """Cabecera bloqueada (UPDLOCK) para editar, anular, enviar o reversar."""
     return _one(
         conn,
         """
@@ -769,7 +769,8 @@ def bloquear_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None
                Concepto          AS concepto,
                IdAgencia         AS id_agencia,
                FechaAsiento      AS fecha_asiento,
-               IdFechaContable   AS id_fecha_contable
+               IdFechaContable   AS id_fecha_contable,
+               IdAsientoReversion AS id_asiento_reversion
         FROM Contabilidad.AsientoContable WITH (UPDLOCK, HOLDLOCK)
         WHERE IdAsientoContable = :id
         """,

@@ -527,8 +527,8 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
 #   solicitud CON-ASIENTO-MANUAL (asientos_manuales.py); mientras siga en curso, el
 #   asiento no se edita ni se anula. Quien envía no aprueba lo propio (403 en
 #   /aprobaciones).
-# - El reverso sigue pendiente: lanza el 501 interno y el router responde 404
-#   FUNCION_NO_DISPONIBLE. Solo se reversa un asiento MANUAL contabilizado (409
+# - El reverso (CON-06) pide la solicitud CON-ASIENTO-REVERSO; al aprobarse corre el
+#   reverso del motor. Solo se reversa un asiento MANUAL contabilizado (409
 #   ASIENTO_DE_OPERACION).
 
 _TABLA_ASIENTOS = "Contabilidad.AsientoContable"
@@ -881,16 +881,72 @@ def anular_asiento_manual(
 
 
 def reversar_asiento_manual(
-    conn: Connection, id_asiento: int, datos: MotivoAsientoManual
-) -> NoReturn:
+    conn: Connection,
+    id_asiento: int,
+    datos: MotivoAsientoManual,
+    usuario: Usuario,
+    ip: str,
+    contexto: ContextoAuditoria,
+) -> dict[str, Any]:
     """POST /asientos/{idAsiento}/reverso (CON-06): pide el reverso de un asiento
-    manual contabilizado; 202 con la solicitud.
+    manual contabilizado; 202 con la solicitud CON-ASIENTO-REVERSO.
+
+    El reverso se registra al aprobarse, en el día contable vigente, con el reverso
+    del motor (asientos.reversar). Aquí se adelantan sus validaciones: el día y el mes
+    de hoy abiertos y las cuentas del asiento todavía habilitadas.
 
     Raises:
-        HTTPException 501 OPERACION_NO_HABILITADA (contrato sin lógica; el router
-            responde 404 FUNCION_NO_DISPONIBLE)
+        HTTPException 404 ASIENTO_NO_ENCONTRADO
+        HTTPException 403 AGENCIA_OPERATIVA_REQUERIDA, SIN_PERMISO
+        HTTPException 409 ASIENTO_DE_OPERACION, ASIENTO_YA_REVERSADO,
+            ASIENTO_NO_REVERSABLE, PERIODO_CONTABLE_NO_ABIERTO,
+            CUENTA_CONTABLE_NO_HABILITADA, SOLICITUD_YA_PENDIENTE
+        HTTPException 422 CUENTA_SOLO_AUTOMATICA
     """
-    raise _no_habilitada()
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.aprobaciones.servicio import Servicio
+    from app.modules.auth.agencias import agencia_consulta_asientos
+
+    actor = aprobaciones.actual(usuario)
+    with auditar(
+        "CON_ASIENTO_REVERSO_SOLICITADO",
+        _TABLA_ASIENTOS,
+        usuario,
+        ip,
+        "estado=CONTABILIZADO",
+        str(id_asiento),
+    ) as auditado:
+        with conn.begin():
+            actual = repository.bloquear_asiento(conn, id_asiento)
+            if actual is None:
+                raise _asiento_no_encontrado()
+            agencia_consulta_asientos(usuario, actual["id_agencia"])
+            asientos_manuales.validar_reversible(actual)
+            objetivo = asientos_manuales.objetivo_asiento(
+                id_asiento, actual["id_agencia"]
+            )
+            Servicio.puede_solicitar(
+                actor, asientos_manuales.OPERACION_REVERSO, objetivo
+            )
+            ahora = ahora_ecuador()
+            _validar_dia_abierto(conn, resolver_id_fecha_contable(conn, ahora))
+            validar_cuentas_asiento_manual(
+                conn,
+                [
+                    m["id_cuenta_contable"]
+                    for m in repository.movimientos_asiento(conn, id_asiento)
+                ],
+            )
+        id_solicitud = aprobaciones.servicio().solicitar(
+            actor,
+            asientos_manuales.CODIGO_REVERSO,
+            objetivo,
+            {"motivo": datos.motivo, "idUsuario": actor.id_interno},
+            ahora.date(),
+            contexto,
+        )
+        auditado.detalle = f"solicitud={id_solicitud}"
+    return {"id_solicitud": id_solicitud}
 
 
 def contabilizar_boveda(

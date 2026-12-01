@@ -1,9 +1,9 @@
 """Contrato de E4-04 (#383): asientos manuales con aprobación y reverso.
 
-Alta, edición y anulación del borrador (test_asientos_manuales_borrador) y el envío
-(test_asientos_manuales_envio) ya tienen lógica. El reverso sigue pendiente: como las demás ramas de E0-09 responden 404
-FUNCION_NO_DISPONIBLE con datos válidos (funcion_pendiente). La bandera se simula y la
-conexión es un Mock que no debe usarse en las rutas pendientes.
+Las cinco rutas ya tienen lógica: borrador (test_asientos_manuales_borrador), envío
+(test_asientos_manuales_envio), aprobación (test_asientos_manuales_aprobacion) y
+reverso (test_asientos_manuales_reverso). Aquí quedan el OpenAPI, los roles y la
+validación de la entrada (400), que no llegan a la BD: la conexión es un Mock.
 """
 
 from unittest.mock import MagicMock
@@ -49,7 +49,6 @@ _CLAVES = {
 _CON_CUERPO_DE_ASIENTO = [op for op in _OPERACIONES if op[2] is _BORRADOR]
 _CON_MOTIVO = [op for op in _OPERACIONES if op[2] is _MOTIVO]
 # Rutas que siguen en la rama pendiente de E0-09
-_PENDIENTES = [op for op in _OPERACIONES if op[1].endswith("/reverso")]
 
 
 @pytest.fixture
@@ -226,8 +225,15 @@ def test_envio_no_lleva_cuerpo():
             f"{_RUTA_ID}/reverso",
             "post",
             "403",
-            {"SIN_PERMISO", "APROBADOR_ES_SOLICITANTE"},
+            {"SIN_PERMISO", "APROBADOR_ES_SOLICITANTE", "AGENCIA_OPERATIVA_REQUERIDA"},
         ),
+        (
+            f"{_RUTA_ID}/reverso",
+            "post",
+            "409",
+            {"PERIODO_CONTABLE_NO_ABIERTO", "SOLICITUD_YA_PENDIENTE"},
+        ),
+        (f"{_RUTA_ID}/reverso", "post", "422", {"CUENTA_SOLO_AUTOMATICA"}),
     ],
 )
 def test_codigos_de_error_documentados(ruta, metodo, estado, codigos):
@@ -266,42 +272,6 @@ def test_con03_publica_solo_automatica():
 
     assert cuenta["properties"]["soloAutomatica"]["type"] == "boolean"
     assert "soloAutomatica" in cuenta["required"]
-
-
-# ---------------------------------------------------------------------------
-# Rama pendiente (E0-09): el reverso responde 404 FUNCION_NO_DISPONIBLE, sin tocar
-# la BD
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize("rol", _ROLES_ESCRITURA)
-@pytest.mark.parametrize(("metodo", "url", "cuerpo"), _PENDIENTES)
-def test_roles_de_escritura_con_datos_validos_reciben_404(
-    client, conn, banderas, rol, metodo, url, cuerpo
-):
-    simular_sesion(app, usuario_con_roles(rol))
-
-    r = _llamar(client, metodo, url, cuerpo)
-
-    assert r.status_code == 404
-    assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
-    assert r.headers["content-type"].startswith("application/problem+json")
-    assert banderas["consultadas"] == [_CLAVES[url]]
-    assert conn.mock_calls == []
-
-
-@pytest.mark.parametrize(("metodo", "url", "cuerpo"), _PENDIENTES)
-def test_rama_pendiente_sigue_cerrada_con_la_bandera_activa(
-    client, conn, banderas, metodo, url, cuerpo
-):
-    # Como en E0-09: una bandera activa no sustituye la implementación pendiente.
-    banderas["activa"] = True
-
-    r = _llamar(client, metodo, url, cuerpo)
-
-    assert r.status_code == 404
-    assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
-    assert conn.mock_calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -396,14 +366,6 @@ def test_motivo_invalido_es_400(client, metodo, url, _, cuerpo, campo):
     assert r.status_code == 400
     assert r.json()["code"] == "DATOS_INVALIDOS"
     assert campo in _campos(r)
-
-
-def test_motivo_de_300_es_valido_en_el_reverso(client):
-    # La anulación con 300 caracteres está en test_asientos_manuales_borrador
-    r = _llamar(client, "POST", f"{_BASE}/7/reverso", {"motivo": "x" * 300})
-
-    assert r.status_code == 404
-    assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
 
 
 @pytest.mark.parametrize(("metodo", "url", "cuerpo"), _OPERACIONES)
