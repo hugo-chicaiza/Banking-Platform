@@ -1,8 +1,8 @@
-﻿# E9-06 #30 — Bandeja y expediente para revisión
+# E9-06 #30 — Bandeja y expediente para revisión
 
 ## Alcance de esta entrega
 
-El endpoint GET /api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion devuelve importes y capacidad de la evaluación, las instantáneas de situación y buró vinculadas, garantes e historial de estados de la solicitud. La consulta requiere APROBADOR_CREDITO y agencia activa asignada. Usa el nivel vigente de E1-06 y los tramos configurados de E9-01. Excluye creador, titular y garantes de la revisión. El buró exige consentimiento coincidente y vigente en el sentido de no haber sido revocado o reemplazado. La respuesta no incluye documentos de identidad, datos de contacto ni el reporte bruto. El acceso guarda CRE_EXPEDIENTE_CONSULTADO en el outbox junto con el Trace ID y responde con Cache-Control: no-store.
+El endpoint GET /api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion devuelve importes y capacidad de la evaluación, las instantáneas de situación y buró vinculadas, garantes e historial de estados de la solicitud. La consulta requiere APROBADOR_CREDITO y agencia activa asignada. Usa el nivel vigente de E1-06 y los tramos configurados de E9-01. Excluye creador, titular y garantes de la revisión. El buró exige consentimiento coincidente y vigente en el sentido de no haber sido revocado o reemplazado. La proyección enmascara cifras financieras, ingresos de garantes y datos de buró si falta el permiso efectivo cre-ver-financiero. La respuesta no incluye documentos de identidad, datos de contacto ni el reporte bruto. El acceso guarda CRE_EXPEDIENTE_CONSULTADO en el outbox junto con el Trace ID y responde con Cache-Control: no-store.
 
 E9-01 aporta la política vigente, E9-04 los datos de solicitud y evaluación y E9-05 la relación de garantes. E0-08 aporta el relay y los mecanismos institucionales de segregación a reutilizar para las decisiones. #603 ya integra plan_pdf.guardar_plan_pdf y el almacenamiento cifrado compartido.
 

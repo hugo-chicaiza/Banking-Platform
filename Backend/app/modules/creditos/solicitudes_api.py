@@ -20,7 +20,7 @@ from app.core.security.operador import (
     exigir_id_interno,
 )
 from app.modules.auth import politica_roles
-from app.modules.creditos import expediente
+from app.modules.creditos import expediente, situacion
 from app.modules.creditos import registro_solicitud as registro
 
 ROLES = ("ASESOR", "ADMIN")
@@ -237,7 +237,14 @@ def expediente_aprobacion(
         ) as evento,
         conn.begin(),
     ):
-        resultado = expediente.consultar(conn, idSolicitud, agencia, actor, nivel)
+        resultado = expediente.consultar(
+            conn,
+            idSolicitud,
+            agencia,
+            actor,
+            nivel,
+            ver_financiero=situacion.VER_FINANCIERO in usuario.permisos,
+        )
         evento.confirmar(conn)
     response.headers["Cache-Control"] = "no-store"
     return resultado

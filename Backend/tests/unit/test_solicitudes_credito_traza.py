@@ -147,7 +147,7 @@ def test_expediente_requiere_rol_y_enlaza_auditoria_con_traza(monkeypatch):
         respuesta = api.get(url)
     assert respuesta.status_code == 200, respuesta.text
     assert respuesta.headers["Cache-Control"] == "no-store"
-    consulta.assert_called_once_with(conn, 7, "001", 1, 4)
+    consulta.assert_called_once_with(conn, 7, "001", 1, 4, ver_financiero=False)
     ((evento, trace),) = eventos
     assert evento["codigo"] == "CRE_EXPEDIENTE_CONSULTADO"
     assert evento["id_objetivo"] == "7"
@@ -163,6 +163,6 @@ def test_expediente_ajeno_no_lee_datos_hijos(monkeypatch):
     servicio = solicitudes_api.expediente
     monkeypatch.setattr(servicio, "documento_operador", lambda _: "QA-1")
     with pytest.raises(HTTPException) as rechazado:
-        servicio.consultar(conn, 9, "002", 3, 1)
+        servicio.consultar(conn, 9, "002", 3, 1, ver_financiero=False)
     assert rechazado.value.status_code == 404
     conn.execute.assert_called_once()

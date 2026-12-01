@@ -27,7 +27,7 @@ class Expediente(CamelModel):
     monto: Decimal
     plazo_meses: int
     cuota_referencial: Decimal
-    capacidad_evaluada: Decimal
+    capacidad_evaluada: Decimal | None
     nivel_requerido: int
     ingreso_mensual: Decimal | None
     gasto_mensual: Decimal | None
@@ -44,11 +44,11 @@ class Expediente(CamelModel):
 _EXPEDIENTE = text("""
     SELECT s.Monto AS monto, s.PlazoMeses AS plazo_meses,
            s.CuotaReferencial AS cuota_referencial,
-           s.CapacidadPago AS capacidad_evaluada, r.Nivel AS nivel_requerido,
-           f.IngresoMensual AS ingreso_mensual, f.GastoMensual AS gasto_mensual,
-           f.CuotaDeudaExterna AS cuota_deuda_externa, f.FechaDeclaracion AS fecha_declaracion,
-           b.Score AS score, b.DiasMoraMaxima AS dias_mora, b.DeudaSistema AS deuda_sistema,
-           b.FechaReporte AS fecha_reporte
+           CASE WHEN :ver=1 THEN s.CapacidadPago END AS capacidad_evaluada, r.Nivel AS nivel_requerido,
+           CASE WHEN :ver=1 THEN f.IngresoMensual END AS ingreso_mensual, CASE WHEN :ver=1 THEN f.GastoMensual END AS gasto_mensual,
+           CASE WHEN :ver=1 THEN f.CuotaDeudaExterna END AS cuota_deuda_externa, f.FechaDeclaracion AS fecha_declaracion,
+           CASE WHEN :ver=1 THEN b.Score END AS score, CASE WHEN :ver=1 THEN b.DiasMoraMaxima END AS dias_mora, CASE WHEN :ver=1 THEN b.DeudaSistema END AS deuda_sistema,
+           CASE WHEN :ver=1 THEN b.FechaReporte END AS fecha_reporte
     FROM Credito.CreditoSolicitud s WITH (HOLDLOCK)
     JOIN Clientes.Cliente c WITH (HOLDLOCK) ON c.IdCliente=s.IdCliente
     LEFT JOIN Credito.SituacionFinanciera f ON f.IdSituacion=s.IdSituacion AND f.IdCliente=s.IdCliente
@@ -83,7 +83,7 @@ _EXPEDIENTE = text("""
 """)
 _GARANTES = text("""
     SELECT g.IdGarante AS id_garante, g.EsExterno AS es_externo,
-           g.IngresoMensual AS ingreso_mensual
+           CASE WHEN :ver=1 THEN g.IngresoMensual END AS ingreso_mensual
     FROM Credito.Garante g
     JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=:id
     WHERE g.IdGarante=s.IdGarante OR EXISTS (
@@ -117,7 +117,13 @@ def documento_operador(actor: int) -> str:
 
 
 def consultar(
-    conn: Connection, solicitud: int, agencia: str, actor: int, nivel: int
+    conn: Connection,
+    solicitud: int,
+    agencia: str,
+    actor: int,
+    nivel: int,
+    *,
+    ver_financiero: bool,
 ) -> Expediente:
     documento = documento_operador(actor)
     fila = (
@@ -130,6 +136,7 @@ def consultar(
                 "nivel": nivel,
                 "dia": hoy(),
                 "documento": documento,
+                "ver": int(ver_financiero),
             },
         )
         .mappings()
@@ -143,7 +150,11 @@ def consultar(
     return Expediente.model_validate(
         {
             **fila,
-            "garantes": conn.execute(_GARANTES, parametros).mappings().all(),
+            "garantes": conn.execute(
+                _GARANTES, {**parametros, "ver": int(ver_financiero)}
+            )
+            .mappings()
+            .all(),
             "historial": conn.execute(_HISTORIAL, parametros).mappings().all(),
         }
     )
