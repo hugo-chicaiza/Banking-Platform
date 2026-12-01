@@ -4,8 +4,11 @@ IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB
 
 BEGIN TRANSACTION;
 INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
-SELECT v.Codigo, 'cuentas', 'Sensible', 1
-FROM (VALUES ('CTA_APERTURA'), ('CTA_ANULACION')) AS v(Codigo)
+SELECT v.Codigo, v.Modulo, v.Severidad, v.EnTransaccion
+FROM (VALUES
+    ('CTA_APERTURA', 'cuentas', 'Sensible', 1),
+    ('CTA_ANULACION', 'cuentas', 'Sensible', 1)
+) AS v(Codigo, Modulo, Severidad, EnTransaccion)
 WHERE NOT EXISTS (
     SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK,HOLDLOCK) WHERE CodigoEvento=v.Codigo
 );
