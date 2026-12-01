@@ -12,7 +12,7 @@ from app.core.migraciones.archivos import NOMBRE, lotes
 
 _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 _COOPERATIVA = (
-    _MIGRACIONES / "cooperativa" / "202611302000_contabilidad_asientos_manuales"
+    _MIGRACIONES / "cooperativa" / "202611302005_contabilidad_asientos_manuales"
 )
 _SEGURIDAD = _MIGRACIONES / "seguridad" / "202611302010_contabilidad_asientos_manuales"
 _OPERACIONES = ("CON-ASIENTO-MANUAL", "CON-ASIENTO-REVERSO")
