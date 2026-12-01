@@ -182,6 +182,10 @@ def publicar(cola: Servicio, id_tarjeta: int, contexto: ContextoAuditoria) -> in
             )
         if registro["IdSolicitud"] is not None:
             return int(registro["IdSolicitud"])
+        if registro["Conciliada"]:
+            raise problema(
+                409, "TARJETA_NO_SOLICITADA", "La solicitud de tarjeta ya se cerró."
+            )
 
         org, agencia = registro["IdOrganizacion"], registro["IdAgencia"].strip()
         previa = _solicitud_en_cola(cola, org, id_tarjeta)
@@ -238,6 +242,23 @@ def publicar_al_solicitar(
         return None
 
 
+def _conciliar_baja(cola: Servicio, org: str, id_tarjeta: int) -> None:
+    with cola.cooperativa.begin() as conn:
+        # Mismo bloqueo que publicar para cubrir solicitudes sin IdSolicitud local.
+        registro = _cadena_solicitud(conn, id_tarjeta, bloquear=True)
+        if registro is None or registro["Conciliada"]:
+            return
+        fila = _solicitud_en_cola(cola, org, id_tarjeta)
+        if fila is not None:
+            cola.cancelar_sistema(
+                fila["IdSolicitud"],
+                org,
+                service.MOTIVO_BAJA_CLIENTE,
+                ContextoAuditoria(canal="SISTEMA"),
+            )
+        _cerrar_seguimiento(conn, id_tarjeta)
+
+
 def reconciliar(cola: Servicio, org: str) -> tuple[int, int, int]:
     with cola.cooperativa.connect() as conn:
         if (
@@ -249,14 +270,21 @@ def reconciliar(cola: Servicio, org: str) -> tuple[int, int, int]:
             return 0, 0, 0
         pendientes = conn.execute(
             text("""
-            SELECT TOP(100) IdTarjeta,IdSolicitud FROM Tarjeta.SolicitudAprobacionPendiente
-            WHERE IdOrganizacion=:org AND Conciliada=0
-            ORDER BY RevisadaEn,IdTarjeta
+            SELECT TOP(100) p.IdTarjeta,p.IdSolicitud,
+                CASE WHEN t.Estado='Anulada' AND EXISTS (
+                    SELECT 1 FROM Tarjeta.TarjetaHis h
+                    WHERE h.IdTarjeta=p.IdTarjeta AND h.TipoEvento='Anulacion'
+                      AND h.Descripcion=:motivo
+                ) THEN 1 ELSE 0 END AS AnuladaPorBaja
+            FROM Tarjeta.SolicitudAprobacionPendiente p
+            JOIN Tarjeta.Tarjeta t ON t.IdTarjeta=p.IdTarjeta
+            WHERE p.IdOrganizacion=:org AND p.Conciliada=0
+            ORDER BY p.RevisadaEn,p.IdTarjeta
         """),
-            {"org": org},
+            {"org": org, "motivo": service.MOTIVO_BAJA_CLIENTE},
         ).all()
     modificadas = errores = 0
-    for id_tarjeta, id_aprobacion in pendientes:
+    for id_tarjeta, id_aprobacion, anulada_por_baja in pendientes:
         try:
             with cola.cooperativa.begin() as conn:
                 conn.execute(
@@ -265,6 +293,10 @@ def reconciliar(cola: Servicio, org: str) -> tuple[int, int, int]:
                     ),
                     {"id": id_tarjeta},
                 )
+            if anulada_por_baja:
+                _conciliar_baja(cola, org, id_tarjeta)
+                modificadas += 1
+                continue
             if id_aprobacion is None:
                 publicar(cola, id_tarjeta, ContextoAuditoria(canal="SISTEMA"))
                 modificadas += 1
