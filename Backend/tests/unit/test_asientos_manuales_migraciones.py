@@ -14,6 +14,13 @@ _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 _COOPERATIVA = (
     _MIGRACIONES / "cooperativa" / "202611302000_contabilidad_asientos_manuales"
 )
+_SEGURIDAD = _MIGRACIONES / "seguridad" / "202611302010_contabilidad_asientos_manuales"
+_OPERACIONES = ("CON-ASIENTO-MANUAL", "CON-ASIENTO-REVERSO")
+_EVENTOS = (
+    "CON_ASIENTO_MANUAL_ANULADO",
+    "CON_ASIENTO_MANUAL_CREADO",
+    "CON_ASIENTO_MANUAL_EDITADO",
+)
 
 
 def _leer(base: Path, sufijo: str) -> str:
@@ -104,3 +111,67 @@ def test_cooperativa_down_conserva_el_historico():
     # Solo borra el tipo que creó (propiedad extendida), no uno que ya existía
     assert "name = N'E404_TipoAsientoManual'" in sql
     assert "WHERE IdTipoAsiento = @tipo AND Codigo = 'ASIENTO_MANUAL'" in sql
+
+
+# ---------------------------------------------------------------------------
+# Seguridad: operaciones de aprobación, permiso y eventos
+# ---------------------------------------------------------------------------
+
+
+def test_seguridad_tiene_up_y_down_con_nombre_valido():
+    assert NOMBRE.fullmatch(_SEGURIDAD.name + ".up.sql")
+    assert _SEGURIDAD.with_name(_SEGURIDAD.name + ".down.sql").exists()
+
+
+def test_seguridad_exige_la_base_destino_y_una_sola_transaccion():
+    for sufijo in (".up.sql", ".down.sql"):
+        sql = _leer(_SEGURIDAD, sufijo)
+        guarda = sql.index("SESSION_CONTEXT(N'migration_database')")
+        assert guarda < sql.index("BEGIN TRANSACTION")
+        assert "SET XACT_ABORT ON" in sql
+        assert sql.rstrip().endswith("COMMIT TRANSACTION;")
+        assert len(lotes(sql)) == 1
+
+
+def test_seguridad_registra_las_dos_operaciones_con_los_roles_de_escritura():
+    sql = _sin_espacios(_leer(_SEGURIDAD, ".up.sql"))
+
+    for codigo in _OPERACIONES:
+        assert f"('{codigo}', N'" in sql
+    assert "'Contabilidad', 'cooperativa'" in sql
+    assert (
+        """N'["ADMIN","CONTADOR","SUPERVISOR"]', 'con-asiento-aprobar', 1, 'A'""" in sql
+    )
+    # Idempotente y sin sobrescribir una definición distinta
+    assert "WHERE NOT EXISTS ( SELECT 1 FROM Seguridad.TransaccionesInterfaz" in sql
+    assert "existe con otra definicion" in sql
+
+
+def test_seguridad_siembra_los_eventos_del_borrador_en_transaccion():
+    sql = _leer(_SEGURIDAD, ".up.sql")
+
+    for codigo in _EVENTOS:
+        assert f"('{codigo}', 'contabilidad', 'Sensible', 1)" in sql
+
+
+def test_seguridad_down_conserva_el_historial():
+    sql = _sin_espacios(_leer(_SEGURIDAD, ".down.sql"))
+
+    solicitudes = sql.index(
+        "FROM Seguridad.SolicitudAprobacion WITH (UPDLOCK, HOLDLOCK)"
+    )
+    bitacora = sql.index("FROM Auditoria.vw_Bitacora")
+    borrado = sql.index("DELETE FROM Seguridad.TransaccionesInterfaz")
+    assert max(solicitudes, bitacora) < borrado
+    for codigo in (*_OPERACIONES, *_EVENTOS):
+        assert f"'{codigo}'" in sql
+
+
+def test_permiso_de_aprobacion_para_los_tres_roles():
+    from app.core.security.permisos import PERMISOS, permisos_de
+
+    assert PERMISOS["con-asiento-aprobar"] == ("CONTADOR", "ADMIN", "SUPERVISOR")
+    for rol in ("CONTADOR", "ADMIN", "SUPERVISOR"):
+        assert "con-asiento-aprobar" in permisos_de((rol,))
+    for rol in ("AUDITOR", "CAJERO", "ASESOR", "APROBADOR_CREDITO"):
+        assert "con-asiento-aprobar" not in permisos_de((rol,))

@@ -40,6 +40,8 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "con-plantilla-aprobar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     # Cuentas por producto: ADMIN y SUPERVISOR asignan igual que el CONTADOR
     "con-cuenta-editar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
+    # E4-04: asientos manuales y su reverso; quien envía no aprueba lo propio (E0-08)
+    "con-asiento-aprobar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     "con-reclasificacion-preparar": ("CONTADOR",),
     "con-reclasificacion-aprobar": ("CONTADOR",),
     "cre-evaluacion": ("ASESOR", "ADMIN"),
