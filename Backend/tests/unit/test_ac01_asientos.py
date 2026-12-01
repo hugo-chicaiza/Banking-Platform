@@ -10,6 +10,7 @@ from app.modules.contabilidad import repository
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
+    cuenta_imputable_ordinaria,
     generar_asiento,
 )
 
@@ -59,6 +60,7 @@ def contabilidad(monkeypatch):
             "ComponenteImporte": "MONTO",
             "Estado": True,
             "EsImputable": True,
+            "CodigoCuenta": "11010510" if lado == "DEBITO" else "21013505",
         }
         for cuenta, lado in ((4, "DEBITO"), (16, "CREDITO"))
     ]
@@ -129,3 +131,27 @@ def test_fallo_contable_revierte_operacion(operacion, contabilidad, monkeypatch)
         generar_asiento(conn, operacion)
     with engine.connect() as conn:
         assert conn.execute(text("SELECT COUNT(*) FROM operacion")).scalar_one() == 0
+
+
+@pytest.mark.parametrize(
+    ("codigo", "activo", "imputable", "hijas", "permitida"),
+    [
+        ("2105", True, True, False, True),
+        ("299005", True, True, False, True),
+        ("21013505", True, True, False, True),
+        ("2101350501", True, True, False, True),
+        ("2101350501", False, True, False, False),
+        ("2101350501", True, False, False, False),
+        ("21013505", True, True, True, False),
+        ("59", True, True, False, False),
+        ("5", True, True, False, False),
+    ],
+)
+def test_cuenta_ordinaria_e201(codigo, activo, imputable, hijas, permitida):
+    cuenta = {
+        "CodigoCuenta": codigo,
+        "Estado": activo,
+        "EsImputable": imputable,
+        "TieneHijas": hijas,
+    }
+    assert cuenta_imputable_ordinaria(cuenta) is permitida

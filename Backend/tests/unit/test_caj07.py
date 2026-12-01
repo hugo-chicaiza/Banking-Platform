@@ -1,5 +1,7 @@
 """CAJ-07 · POST /api/v1/caja/jornadas/{idJornada}/dotaciones (pruebas sin BD)."""
 
+import json
+import logging
 from collections.abc import Iterator
 from datetime import datetime
 from decimal import Decimal
@@ -62,6 +64,61 @@ CUERPO = {
     "desglose": [{"idDenominacion": 1, "cantidad": 10}],
 }
 RUTA = f"{BASE}/solicitudes-dotacion/8/confirmacion"
+
+
+@pytest.mark.parametrize("accion", ["solicitud", "rechazo"])
+def test_caj07_auditoria_correlacionada_sin_texto_libre(
+    ctx: Contexto, caplog: pytest.LogCaptureFixture, accion: str
+) -> None:
+    traza = f"seguridad-lab.caja-{accion}"
+    privado = "dato-ficticio-de-caja"
+    ctx.fake("id_fecha_contable", 20261104)
+    ctx.fake("autorizadores_dotacion", [{"UsuarioID": ID_SUPERVISOR}])
+    if accion == "solicitud":
+        ctx.fake("obtener_jornada", JORNADA)
+        ctx.fake("_boveda", None, dotaciones)
+        ctx.fake("_valores", {"1": "10.05"}, dotaciones)
+        ctx.conn.execute.return_value.mappings.return_value.first.return_value = None
+        ctx.conn.execute.return_value.mappings.return_value.one.return_value = SOLICITUD
+        ruta = f"{BASE}/jornadas/55/solicitudes-dotacion"
+        datos = {**CUERPO, "observacion": privado}
+        codigo, estado = "SOLICITAR_DOTACION", 202
+    else:
+        ctx.como("SUPERVISOR", id_interno=ID_SUPERVISOR)
+        ctx.fake("_fila", SOLICITUD, dotaciones)
+        ctx.conn.execute.return_value.mappings.return_value.one.return_value = {
+            **SOLICITUD,
+            "Estado": "RECHAZADA",
+            "Motivo": privado,
+        }
+        ruta = f"{BASE}/solicitudes-dotacion/8/rechazo"
+        datos = {"motivo": privado}
+        codigo, estado = "RECHAZAR_DOTACION", 200
+
+    with caplog.at_level(logging.INFO):
+        respuesta = ctx.cliente.post(
+            ruta,
+            json=datos,
+            headers={"X-Request-Id": traza, "Idempotency-Key": privado},
+        )
+
+    assert respuesta.status_code == estado, respuesta.text
+    assert respuesta.headers["X-Request-Id"] == traza
+    eventos = [
+        args[1]["contenido"]
+        for args, _ in ctx.conn.execute.call_args_list
+        if "INSERT Auditoria.EventoPendiente" in str(args[0])
+    ]
+    assert len(eventos) == 1
+    evento = json.loads(eventos[0])
+    assert (evento["codigo"], evento["correlacion"], evento["idObjetivo"]) == (
+        codigo,
+        traza,
+        "8",
+    )
+    assert privado not in eventos[0] + caplog.text
+    registros = [r for r in caplog.records if r.name == "app.peticiones"]
+    assert len(registros) == 1
 
 
 def test_post_legado_retirado(ctx: Contexto) -> None:

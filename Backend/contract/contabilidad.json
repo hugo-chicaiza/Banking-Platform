@@ -470,6 +470,10 @@
             "title": "Saldo",
             "type": "number"
           },
+          "soloAutomatica": {
+            "title": "Soloautomatica",
+            "type": "boolean"
+          },
           "tipoCuenta": {
             "title": "Tipocuenta",
             "type": "string"
@@ -483,6 +487,7 @@
           "tipoCuenta",
           "idCuentaSuperior",
           "esImputable",
+          "soloAutomatica",
           "saldo",
           "estado"
         ],

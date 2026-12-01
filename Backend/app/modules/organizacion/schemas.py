@@ -1,13 +1,14 @@
 """Contratos de Organización · Agencias (ORG-01 POST, ORG-02 PATCH).
 
 Columnas reales de Organizacion.Agencia (anexo B, consulta 1):
-IdAgencia char(3) PK, Codigo varchar(10) único, TipoAgencia varchar(10)
-(CK Matriz/Sucursal), Estado char(1) (CK A/I/C, default 'A'), Telefono varchar(15) NULL,
+IdAgencia char(3) PK, Codigo varchar(20) único, TipoAgencia varchar(10)
+(CK Matriz/Sucursal), Estado char(1) (CK A/I/C/E, default 'A'), Telefono varchar(15) NULL,
 Direccion varchar(250) NULL, FechaCreacion datetime2 (default SQL), IdCiudad int (FK
 Catalogo.Ciudad).
 """
 
 from datetime import date, datetime
+from decimal import Decimal
 from typing import Annotated, Literal, Self
 from zoneinfo import ZoneInfo
 
@@ -21,7 +22,8 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, Money
+from app.modules.boveda.schemas import IdInt, TipoBoveda
 
 ZONA_ECUADOR = ZoneInfo("America/Guayaquil")
 INT32_MAX = 2_147_483_647
@@ -29,7 +31,7 @@ INT32_MAX = 2_147_483_647
 TipoAgencia = Literal["Matriz", "Sucursal"]
 # 'C' existe en CK_Agencia_Estado, pero su significado no está confirmado: la API no
 # permite llegar a él ni salir de él (ver service._TRANSICIONES).
-EstadoAgencia = Literal["A", "I", "C"]
+EstadoAgencia = Literal["A", "I", "C", "E"]
 EstadoSolicitado = Literal["A", "I"]
 
 # Mismo juego de caracteres que los ejemplos reales (001, MTZ-UIO). No se infiere un
@@ -38,14 +40,23 @@ IdAgencia = Annotated[str, StringConstraints(pattern=r"^[0-9A-Z]{3}$")]
 Codigo = Annotated[
     str,
     StringConstraints(
-        strip_whitespace=True, min_length=1, max_length=10, pattern=r"^[A-Z0-9-]+$"
+        strip_whitespace=True, min_length=1, max_length=20, pattern=r"^[A-Z0-9-]+$"
     ),
 ]
+
+
+def validar_telefono_agencia(valor: str) -> str:
+    if sum(c in "0123456789" for c in valor) < 6:
+        raise ValueError("El telefono debe contener al menos seis digitos.")
+    return valor
+
+
 Telefono = Annotated[
     str,
     StringConstraints(
-        strip_whitespace=True, min_length=6, max_length=15, pattern=r"^[0-9+() -]+$"
+        strip_whitespace=True, min_length=6, max_length=15, pattern=r"^[+]?[0-9() -]+$"
     ),
+    AfterValidator(validar_telefono_agencia),
 ]
 # Sin caracteres de control: termina en reportes y en la auditoría
 Direccion = Annotated[
@@ -130,10 +141,60 @@ class PropuestaBajaAgencia(_Entrada):
     motivo: Motivo | None = None
 
 
+class PropuestaEliminacionAgencia(_Entrada):
+    estado: Literal["E"]
+    motivo: Motivo
+    confirmacion: Literal["ELIMINAR"]
+
+
+class RestauracionAgencia(_Entrada):
+    motivo: Motivo
+
+
+LimiteBoveda = Annotated[Money, Field(ge=Decimal(0), max_digits=18, decimal_places=2)]
+
+
+class BovedaAgenciaCreate(_Entrada):
+    codigo_boveda: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=10, pattern=r"^[A-Z0-9_-]+$"
+        ),
+    ]
+    tipo_boveda: TipoBoveda
+    id_boveda_superior: IdInt | None = None
+    limite_minimo: LimiteBoveda
+    limite_maximo: LimiteBoveda
+
+    @model_validator(mode="after")
+    def _validar(self) -> Self:
+        if (self.tipo_boveda == "General") != (self.id_boveda_superior is None):
+            raise ValueError("Solo la bóveda General se configura sin bóveda superior.")
+        if self.limite_minimo >= self.limite_maximo:
+            raise ValueError("El límite mínimo debe ser menor al máximo.")
+        return self
+
+
+class BovedaAgencia(CamelModel):
+    id_boveda: int
+    codigo_boveda: str
+    tipo_boveda: TipoBoveda
+    id_agencia: str
+    id_boveda_superior: int | None
+    limite_minimo: Money
+    limite_maximo: Money
+    estado: Literal["A", "I"]
+
+
+class ConfiguracionBovedasAgencia(CamelModel):
+    bovedas: list[BovedaAgencia]
+    superiores_mayor: list[BovedaAgencia]
+    bloqueos_activacion: list[str]
+
+
 # Contratos heredados: endpoint PATCH /agencias/{id_agencia}/estado.
-class AgenciaEstadoUpdate(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-    estado: EstadoAgencia
+class AgenciaEstadoUpdate(_Entrada):
+    estado: Literal["A", "I", "C"]
     motivo: Motivo | None = None
 
 

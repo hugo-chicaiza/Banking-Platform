@@ -426,3 +426,30 @@ def test_main_tiene_las_3_operaciones_de_transacciones() -> None:
         "TRX02",
         "TRX03",
     }
+
+
+@pytest.mark.parametrize("faltante", ["desde", "hasta"])
+def test_trx01_exige_rango(ctx: Contexto, faltante: str) -> None:
+    fechas = {"desde": "2026-11-01", "hasta": "2026-11-04"}
+    fechas.pop(faltante)
+    assert ctx.cliente.get(BASE, params=fechas).status_code == 400
+
+
+def test_trx01_ventana_y_agencia_operativa(ctx: Contexto) -> None:
+    consulta = Mock(return_value=([], 0))
+    ctx.fake("listar_transacciones", consulta)
+    fechas = {"desde": "2026-11-01", "hasta": "2026-11-04"}
+    assert (
+        ctx.cliente.get(BASE, params={**fechas, "idAgencia": "002"}).status_code == 403
+    )
+    assert (
+        ctx.cliente.get(BASE, params={**fechas, "hasta": "2026-10-31"}).status_code
+        == 400
+    )
+    consulta.assert_not_called()
+
+    assert ctx.cliente.get(BASE, params=fechas).status_code == 200
+    filtros = consulta.call_args.args[1]
+    assert filtros["alcance"] == "001"
+    assert filtros["desde"] == datetime(2026, 11, 1)
+    assert filtros["hasta"] == datetime(2026, 11, 5)

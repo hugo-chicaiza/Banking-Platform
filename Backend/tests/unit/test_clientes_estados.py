@@ -558,6 +558,12 @@ def test_manejador_aplicar_eliminado_llama_anonimizar(monkeypatch):
         direccion_ip="192.0.2.20",
         id_solicitud=99,
     )
+    conn.execute.assert_called_once()
+    sql, parametros = conn.execute.call_args.args
+    assert "Estado='PendienteDeposito'" in str(sql)
+    assert "Saldo=0 AND SaldoRetenido=0" in str(sql)
+    assert "INSERT Cuentas.CuentaEvento" in str(sql)
+    assert parametros == {"cliente": 10, "actor": 15, "solicitud": 99}
     conn.commit.assert_not_called()
 
 

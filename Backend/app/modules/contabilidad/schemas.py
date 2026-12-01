@@ -32,6 +32,7 @@ class CuentaContable(CamelModel):
     tipo_cuenta: str
     id_cuenta_superior: int | None  # None en las cuentas de primer nivel
     es_imputable: bool  # solo las imputables reciben movimientos
+    solo_automatica: bool
     saldo: Money
     estado: str
 

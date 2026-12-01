@@ -28,6 +28,8 @@ from .plantillas import router as plantillas_router
 router = APIRouter(
     prefix="/contabilidad",
     tags=["contabilidad"],
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
     dependencies=[Depends(require_auth), Depends(exigir_matriz)],
 )
 
@@ -183,11 +185,11 @@ def editar_cuenta_contable(
         "CON_CUENTA_EDITADA",
         "Contabilidad.CuentasContables",
         usuario,
-        request.client.host if request.client else "",
+        ip_cliente(request.scope),
         "",
         str(id_cuenta),
-    ):
-        return service.editar_cuenta_contable(conn, id_cuenta, datos, actor)
+    ) as registro:
+        return service.editar_cuenta_contable(conn, id_cuenta, datos, actor, registro)
 
 
 @_cuentas_escritura_router.patch(

@@ -26,6 +26,28 @@ Rama `feat/backend-351-e010` rebasada sobre `origin/develop` en `f988d9b` (PR #4
 - **Frontend revisado en solo lectura.** En la referencia local de frontend `origin/develop` (`7476261`), `AgenciasPage.tsx` usa `useAgencias()` de catálogos. `agencias.api.ts` valida el PATCH con `agenciaDetalleSchema`. El listado administrativo y la respuesta de solicitud ya están disponibles en backend. La pantalla existente necesita consumir ambos contratos antes de validar el flujo de punta a punta.
 - **Auditoría institucional.** En develop, E0-08 proporciona el patrón de bandeja, detalle inmutable y relevo requerido por E0-05. Se reutilizaron esas piezas y se retiró la migración local anterior de `DetalleJson`. La auditoría de denegaciones sigue en el mecanismo institucional. Queda por probar la configuración real de identidades y permisos en un entorno autorizado. [E0-05 #347](https://github.com/hugo-chicaiza/Banking-Platform/issues/347)
 
+## Eliminación recuperable
+
+Una sucursal inactiva puede pasar a `E` con motivo, confirmación exacta `ELIMINAR` y aprobación independiente. El PATCH de estado devuelve `202` y reutiliza `ORG-AGENCIA-EDITAR`. La ejecución vuelve a comprobar la versión y los bloqueos operativos. Las solicitudes de desactivación existentes conservan el destino `I`.
+
+El listado administrativo y CAT-06 omiten las agencias eliminadas. Directorios conserva la ficha por ID. Un ADMIN con alcance puede enviar `POST /api/v1/organizacion/agencias/{id_agencia}/restauracion` con `{"motivo":"…"}`; la agencia vuelve a `I` y cualquier activación posterior usa su flujo habitual. Ambos cambios registran el motivo y el estado anterior y nuevo en la bandeja de auditoría.
+
+### Despliegue
+
+1. En SSMS, conectar a `CooperativaDB` y ejecutar `EXEC sys.sp_set_session_context @key=N'migration_database', @value=N'CooperativaDB';` en la misma sesión.
+2. Aplicar `migrations/cooperativa/202611301700_agencias_eliminacion_recuperable.up.sql`. Verificar que `CK_Agencia_Estado` queda habilitada, confiable y admite `A`, `I`, `C` y `E`.
+3. Desplegar el backend y después el frontend.
+
+Para revertir, cancelar las solicitudes de eliminación pendientes y restaurar las agencias en `E` mientras el backend compatible esté activo. El script `.down.sql` aborta si encuentra alguna agencia eliminada.
+
+## Bóvedas para activar una agencia
+
+Al activar una agencia inactiva, los PATCH de datos y de estado comprueban que haya una Mayor activa de esa agencia y una Pulmón activa de la misma agencia que apunte a esa Mayor. Pulmón se registra con el tipo SQL existente `Menor`. Una General activa de la Matriz puede ser la superior de las bóvedas Mayor, y la agencia debe tener su par local para activarse. Si falta el par, la API responde `409 AGENCIA_SIN_BOVEDAS` con los requisitos pendientes.
+
+En **Agencias → Bóvedas** se pueden consultar y registrar las bóvedas y sus superiores. La General se registra en la Matriz. Cada alta parte con saldo cero y registra `ORG_BOVEDA_CREADA` en la misma transacción. Las dotaciones, devoluciones y remesas siguen sus flujos operativos.
+
+En SSMS, seleccionar **SeguridadDB**, confirmar el nombre de la base en la sesión con `sp_set_session_context` y aplicar `migrations/seguridad/202611301900_agencias_bovedas_evento.up.sql`. Verificar el código en `Auditoria.TipoEvento` y desplegar backend y frontend en ese orden.
+
 ## SQL local
 
 El esquema inspeccionado ya protege el código único y la matriz única. Se conserva la secuencia de E0-10 para instalaciones que carecen de ella y se agrega la versión de concurrencia. El laboratorio usa dos bases desechables con datos sintéticos y ensaya migraciones E0-08, subida y bajada repetida de secuencia y versión, concurrencia, recuperación y relevo. La prueba requiere `E010_SQL_LOCAL=1` y corre con `tests/integration/test_e010_sql_local.py` usando SQL Server local y autenticación integrada.

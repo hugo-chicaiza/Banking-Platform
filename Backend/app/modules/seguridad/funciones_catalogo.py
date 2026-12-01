@@ -168,6 +168,30 @@ FUNCIONES = (
         ("clientes.consultar",),
     ),
     _f(
+        "clientes.archivos.consultar",
+        "Consultar archivos del cliente",
+        "Clientes",
+        PERMISOS["cli-archivo-ver"],
+        (
+            ("GET", C + "/{idCliente}/archivos"),
+            ("GET", C + "/{idCliente}/archivos/{idArchivo}/contenido"),
+        ),
+        "/clientes-busqueda",
+        ("clientes.consultar",),
+    ),
+    _f(
+        "clientes.archivos.gestionar",
+        "Subir o reemplazar archivos del cliente",
+        "Clientes",
+        PERMISOS["cli-archivo"],
+        (
+            ("POST", C + "/{idCliente}/archivos"),
+            ("GET", C + "/{idCliente}/archivos/clases"),
+        ),
+        "/clientes-busqueda",
+        ("clientes.consultar",),
+    ),
+    _f(
         "clientes.direcciones.consultar",
         "Consultar direcciones",
         "Clientes",
@@ -262,6 +286,7 @@ FUNCIONES = (
         (*ATENCION, "CUMPLIMIENTO"),
         (
             ("GET", Q),
+            ("POST", Q + "/busqueda"),
             ("GET", Q + "/{idCuenta}"),
             ("GET", Q + "/{idCuenta}/autorizados"),
             ("GET", Q + "/{idCuenta}/eventos"),
@@ -475,6 +500,7 @@ FUNCIONES = (
             ("GET", "/api/v1/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ),
         "/organizacion/agencias",
     ),
@@ -498,6 +524,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ),
         "/organizacion/agencias",
         ("agencias.consultar",),
@@ -510,6 +537,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}/estado"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
+            ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
         ),
         "/organizacion/agencias",
         ("agencias.consultar",),
@@ -826,6 +854,7 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("GET", U),
+            ("POST", U + "/busqueda"),
             ("GET", U + "/{idUsuario}"),
             ("GET", U + "/{idUsuario}/agencias"),
             ("GET", U + "/{idUsuario}/agencias/historial"),

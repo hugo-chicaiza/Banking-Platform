@@ -18,6 +18,9 @@ SET XACT_ABORT ON;
 IF DB_NAME()<>N'CooperativaDB' AND DB_NAME() NOT LIKE N'CooperativaDB_E201_Lab[_]%'
  THROW 56300,N'Base fuera del alcance E201.',1;
 IF @@TRANCOUNT<>0 THROW 56300,N'Instalar sin transaccion previa.',1;
+IF CHARINDEX(N'/* E201-008 BEGIN */',
+    COALESCE(OBJECT_DEFINITION(OBJECT_ID(N'E201.usp_EjecutarCorte',N'P')),N'')) > 0
+ THROW 56421,N'El ejecutor ya tiene auditoria E201 008; no reinstale 004.',1;
 BEGIN TRY
 BEGIN TRANSACTION;
 IF SCHEMA_ID('E201') IS NULL EXEC('CREATE SCHEMA E201 AUTHORIZATION dbo');

@@ -100,6 +100,23 @@ class CuentaResumen(CamelModel):
     estado: EstadoCuenta
 
 
+class BuscarCuentas(CamelModel):
+    model_config = ConfigDict(extra="forbid", validate_by_name=False)
+
+    id_cliente: Annotated[int | None, Field(gt=0, le=2147483647)] = None
+    numero_cuenta: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=20)
+        ]
+        | None
+    ) = None
+    estado: EstadoCuenta | None = None
+    id_agencia: Annotated[str | None, Field(min_length=3, max_length=3)] = None
+    page: Annotated[int, Field(ge=1, le=21474836)] = 1
+    page_size: Annotated[int, Field(ge=1, le=100)] = 20
+    sort: Annotated[str | None, Field(max_length=40)] = None
+
+
 class PageCuenta(CamelModel):
     items: list[CuentaResumen]
     page: int

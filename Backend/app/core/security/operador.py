@@ -261,6 +261,8 @@ def auditar(
     ip: str,
     detalle: str,
     id_registro: str | None = None,
+    *,
+    solo_fallos: bool = False,
 ) -> Iterator[RegistroAuditado]:
     """Audita el éxito o el fallo de una operación, en SeguridadDB.
 
@@ -270,7 +272,8 @@ def auditar(
     Sin confirmar(), la auditoría es best-effort (audit.registrar). Las operaciones de
     dinero llaman registro.confirmar(conn) dentro de su transacción (E0-05 B): el evento
     de éxito queda en la bandeja junto con el movimiento, o ninguno de los dos. Los fallos
-    siguen siendo best-effort: la transacción ya se revirtió.
+    siguen siendo best-effort: la transacción ya se revirtió. Usar solo_fallos si
+    el procedimiento de negocio ya confirmó el éxito en la bandeja SQL.
     """
     registro = RegistroAuditado(id_registro)
     registro._evento = {
@@ -301,7 +304,7 @@ def auditar(
             )
         )
         raise
-    if registro._confirmado:
+    if registro._confirmado or solo_fallos:
         return  # E0-05 B: el evento ya quedó en la bandeja con la operación
     audit.registrar(
         audit.EventoAuditoria(

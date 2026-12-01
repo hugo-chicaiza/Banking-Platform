@@ -135,6 +135,7 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
     monkeypatch.setattr(repo, "insertar_agencia", falsa.insertar)
     monkeypatch.setattr(repo, "actualizar_agencia", falsa.actualizar)
     monkeypatch.setattr(repo, "dependencias_activas", falsa.dependencias)
+    monkeypatch.setattr(repo, "bovedas_para_activar", lambda *_: (True, True))
     return falsa
 
 
@@ -274,7 +275,7 @@ def test_ciudad_inexistente_422(cliente, bd) -> None:
         {"idAgencia": "0055"},
         {"idAgencia": "a05"},
         {"codigo": ""},
-        {"codigo": "SUC-AMBATO-1"},
+        {"codigo": "A" * 21},
         {"codigo": "suc amb"},
         {"tipoAgencia": "Oficina"},
         {"idCiudad": 0},
@@ -328,6 +329,32 @@ def test_ids_generados_en_orden(cliente, bd) -> None:
     assert primero.json()["idAgencia"] == "005"
     assert segundo.json()["idAgencia"] == "006"
     assert "005" in bd.agencias and "006" in bd.agencias
+
+
+@pytest.mark.parametrize("longitud", [10, 11, 20])
+def test_codigo_de_agencia_en_alta_y_edicion(cliente, bd, bandeja, longitud) -> None:
+    codigo = "A" * longitud
+    respuesta = cliente.post(BASE, json={**NUEVA, "codigo": codigo})
+    assert respuesta.status_code == 201, respuesta.text
+    assert respuesta.json()["codigo"] == codigo
+    id_agencia = respuesta.json()["idAgencia"]
+
+    nuevo_codigo = "B" * longitud
+    actualizada = _patch(cliente, id_agencia, {"codigo": nuevo_codigo})
+    assert actualizada.status_code == 200, actualizada.text
+    assert actualizada.json()["codigo"] == nuevo_codigo
+    cambios = bandeja.call_args.kwargs["cambios"]
+    assert cambios["antes"]["codigo"] == codigo
+    assert cambios["despues"]["codigo"] == nuevo_codigo
+
+    duplicada = cliente.post(BASE, json={**NUEVA, "codigo": nuevo_codigo})
+    assert duplicada.status_code == 409
+    assert _codigo_json(duplicada) == "CODIGO_DUPLICADO"
+
+    demasiado_largo = _patch(cliente, id_agencia, {"codigo": "C" * 21})
+    assert demasiado_largo.status_code == 400
+    assert _codigo_json(demasiado_largo) == "DATOS_INVALIDOS"
+    assert bd.agencias[id_agencia]["Codigo"] == nuevo_codigo
 
 
 def test_repositorio_inserta_id_generado_por_secuencia() -> None:
@@ -771,3 +798,39 @@ def test_consulta_agencia_exige_admin(cliente, app, bd, monkeypatch):
 @pytest.mark.parametrize("id_agencia", ["01", "0001", "abc", "A-1"])
 def test_consulta_agencia_valida_id_como_patch(cliente, bd, id_agencia):
     assert cliente.get(f"{BASE}/{id_agencia}").status_code == 400
+
+
+def test_listado_ordinario_excluye_cerradas_y_eliminadas_que_conserva_directorio(
+    cliente, bd, monkeypatch
+):
+    bd.agencias["006"] = _fila("006", "SUC-ELIMINADA", Estado="E")
+    monkeypatch.setattr(
+        repo, "listar_agencias", lambda _conn, _estado: list(bd.agencias.values())
+    )
+
+    ordinario = cliente.get("/api/v1/organizacion/agencias")
+    directorio = cliente.get("/api/v1/seguridad/directorio-agencias")
+
+    assert ordinario.status_code == directorio.status_code == 200
+    assert {item["estado"] for item in ordinario.json()} == {"A", "I"}
+    assert {item["estado"] for item in directorio.json()} == {"A", "I", "C", "E"}
+
+
+@pytest.mark.parametrize("telefono", ["------", "123+4567", "+1234567890123456"])
+def test_alta_rechaza_telefono_invalido(cliente, bd, telefono):
+    respuesta = cliente.post(BASE, json={**NUEVA, "telefono": telefono})
+    assert respuesta.status_code == 400
+    assert len(bd.agencias) == 4
+
+
+def test_alta_propaga_el_trace_id_al_outbox(app, bd, bandeja):
+    from app.core.api.middleware import TraceIdMiddleware
+
+    app.add_middleware(TraceIdMiddleware)
+    with TestClient(app) as cliente:
+        respuesta = cliente.post(BASE, json=NUEVA)
+
+    assert respuesta.status_code == 201
+    contexto = bandeja.call_args.args[5]
+    assert contexto.correlacion == respuesta.headers["X-Request-Id"]
+    assert contexto.correlacion

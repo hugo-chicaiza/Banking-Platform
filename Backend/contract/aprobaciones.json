@@ -621,6 +621,28 @@
               ],
               "title": "Formato"
             }
+          },
+          {
+            "in": "query",
+            "name": "estado",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "Ejecutada",
+                    "Rechazada",
+                    "Cancelada",
+                    "Fallida"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Estado"
+            }
           }
         ],
         "responses": {

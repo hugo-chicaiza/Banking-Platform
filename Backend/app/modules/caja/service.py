@@ -25,6 +25,7 @@ from app.core.security.operador import (
 )
 from app.modules.auth import agencias_repository
 from app.modules.auth.service import proteger_apertura_caja
+from app.modules.boveda.repository import vincular_asiento
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
@@ -1104,7 +1105,7 @@ def registrar_devolucion(
 
             id_devolucion = int(salida["IdDevolucionCaja"])
             registro.id_registro = str(id_devolucion)
-            id_movimiento = str(salida["IdMovimientoBoveda"])
+            id_movimiento = int(salida["IdMovimientoBoveda"])
 
             fila = repo.obtener_devolucion(
                 conn,
@@ -1115,7 +1116,7 @@ def registrar_devolucion(
                 raise RuntimeError("La devolución no se encontró tras registrarla")
 
             ahora = ahora_ecuador()
-            generar_asiento(
+            id_asiento = generar_asiento(
                 conn,
                 OperacionContable(
                     codigo_plantilla="DEV_CAJA",
@@ -1127,10 +1128,11 @@ def registrar_devolucion(
                     importes={"PRINCIPAL": decimal(fila["Monto"])},
                 ),
             )
+            vincular_asiento(conn, id_movimiento, id_asiento)
             registro.confirmar(
                 conn,
                 objetivo="Boveda.MovimientoBoveda",
-                id_objetivo=id_movimiento,
+                id_objetivo=str(id_movimiento),
                 cambios={"idDevolucionCaja": registro.id_registro},
             )
             return Devolucion(

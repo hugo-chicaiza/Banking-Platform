@@ -169,6 +169,7 @@ def solicitar(
     id_jornada: int,
     datos: SolicitarDotacion,
     clave: str,
+    ip: str = "",
 ) -> SolicitudDotacion:
     detalle = sorted(datos.desglose, key=lambda d: d.id_denominacion)
     desglose = service.desglose_json(detalle)
@@ -183,7 +184,16 @@ def solicitar(
         ]
     )
     huella = hashlib.sha256(contenido.encode()).hexdigest()
-    with conn.begin():
+    with (
+        auditar(
+            "SOLICITAR_DOTACION",
+            "Caja.SolicitudDotacion",
+            usuario,
+            ip,
+            f"jornada={id_jornada}",
+        ) as registro,
+        conn.begin(),
+    ):
         jornada = service.jornada_bloqueada(conn, id_jornada)
         service.verificar_alcance(usuario, actor, jornada, ("CAJERO",))
         agencia = jornada["IdAgencia"].strip()
@@ -207,6 +217,8 @@ def solicitar(
                     "IDEMPOTENCIA_CONFLICTO",
                     "La clave ya corresponde a otra solicitud.",
                 )
+            registro.id_registro = str(previa["IdSolicitud"])
+            registro.detalle = "sin_cambio"
             return _respuesta(dict(previa), fecha)
         _abierta(jornada)
         if datos.autorizado_por == actor:
@@ -256,7 +268,10 @@ def solicitar(
             .mappings()
             .one()
         )
-        return _respuesta(dict(fila), fecha)
+        respuesta = _respuesta(dict(fila), fecha)
+        registro.id_registro = str(respuesta.id_solicitud)
+        registro.confirmar(conn)
+        return respuesta
 
 
 def consultar(
@@ -319,6 +334,8 @@ def confirmar(
         fila = _fila(conn, id_solicitud, bloquear=True)
         _supervisor(usuario, actor, fila)
         if fila["Estado"] == "CONFIRMADA":
+            auditoria.id_registro = str(fila["IdDotacionCaja"])
+            auditoria.detalle = "sin_cambio"
             return _efectiva(
                 conn, fila["IdDotacionCaja"], fila["BovedaBajoMinimo"]
             ), True
@@ -426,8 +443,19 @@ def rechazar(
     actor: int,
     id_solicitud: int,
     motivo: str,
+    ip: str = "",
 ) -> SolicitudDotacion:
-    with conn.begin():
+    with (
+        auditar(
+            "RECHAZAR_DOTACION",
+            "Caja.SolicitudDotacion",
+            usuario,
+            ip,
+            "",
+            str(id_solicitud),
+        ) as registro,
+        conn.begin(),
+    ):
         fila = _fila(conn, id_solicitud, bloquear=True)
         _supervisor(usuario, actor, fila)
         fecha = service.fecha_contable(conn, ahora_ecuador())
@@ -436,6 +464,7 @@ def rechazar(
             and fila["ResueltoPor"] == actor
             and fila["Motivo"] == motivo
         ):
+            registro.detalle = "sin_cambio"
             return _respuesta(fila, fecha)
         _pendiente(fila)
         resuelta = (
@@ -450,4 +479,6 @@ def rechazar(
             .mappings()
             .one()
         )
-        return _respuesta(dict(resuelta), fecha)
+        respuesta = _respuesta(dict(resuelta), fecha)
+        registro.confirmar(conn)
+        return respuesta

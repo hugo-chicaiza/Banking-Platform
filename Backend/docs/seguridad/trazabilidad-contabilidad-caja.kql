@@ -1,0 +1,44 @@
+// Ajustar el ID, la ventana y, opcionalmente, el recurso de App Service.
+let traceBuscado = "seguridad-lab.contabilidad-01";
+let desde = ago(2h);
+let recurso = ""; // _ResourceId exacto, o vacío para buscar en el ámbito actual.
+let logsCorrelacionados = AppServiceConsoleLogs
+| where TimeGenerated >= desde
+| where isempty(recurso) or _ResourceId =~ recurso
+| where ResultDescription contains_cs traceBuscado
+| extend json = parse_json(ResultDescription)
+| extend TraceId = coalesce(tostring(json.traceId),
+    extract(@"^\S+\s+\S+\s+\S+\s+trace=([A-Za-z0-9._-]{1,64})\s", 1, ResultDescription))
+| where TraceId == traceBuscado
+| extend Origen = coalesce(tostring(json.origen),
+    extract(@"^\S+\s+\S+\s+(\S+)\s+trace=", 1, ResultDescription)),
+    Mensaje = coalesce(tostring(json.mensaje),
+    extract(@"^\S+\s+\S+\s+\S+\s+trace=\S+\s+(.*)$", 1, ResultDescription))
+| extend EstadoHTTP = toint(extract(@"\bstatus=(\d+)\b", 1, Mensaje)),
+    Codigo = extract(@"\bcode=(\S+)", 1, Mensaje),
+    Ruta = iff(Origen == "app.peticiones", extract(@"^\S+\s+(\S+)\s", 1, Mensaje), "");
+// A. Secuencia. Proyecta metadatos sin mostrar la línea completa.
+logsCorrelacionados
+| project TimeGenerated, TraceId, Origen, Ruta, EstadoHTTP, Codigo, _ResourceId
+| order by TimeGenerated asc
+
+// B. Para verificar duplicados, reemplazar la expresión de A por:
+// logsCorrelacionados
+// | summarize LineasPeticion=countif(Origen == "app.peticiones"),
+//     ErroresTecnicos=countif(Origen == "app.core.api.errors"),
+//     Estados=make_set_if(EstadoHTTP, Origen == "app.peticiones") by TraceId, _ResourceId
+// | extend UnaLineaPorPeticion = LineasPeticion == 1
+
+// C. Para buscar un marcador ficticio enviado en query, cuerpo o texto libre,
+// reemplazar la expresión de A por la siguiente y esperar cero coincidencias.
+// logsCorrelacionados
+// | where Mensaje contains_cs "dato-ficticio-que-no-debe-registrarse"
+// | project TimeGenerated, TraceId, Origen, _ResourceId
+
+// D. Privacidad sin depender del Trace ID. Reemplazar la expresión de A
+// por esta búsqueda. Debe devolver cero filas en la ventana de la prueba.
+// AppServiceConsoleLogs
+// | where TimeGenerated >= desde
+// | where isempty(recurso) or _ResourceId =~ recurso
+// | where ResultDescription contains "dato-ficticio-que-no-debe-registrarse"
+// | project TimeGenerated, _ResourceId

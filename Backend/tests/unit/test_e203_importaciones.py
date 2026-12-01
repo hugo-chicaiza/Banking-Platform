@@ -73,11 +73,12 @@ def test_archivo_invalido(nombre, contenido):
 
 def test_carga_csv_fragmentada_conserva_utf8_y_no_escribe_directamente(monkeypatch):
     import asyncio
-    from unittest.mock import Mock
+    from unittest.mock import ANY, Mock
 
     from fastapi import Request
 
     from app.modules.contabilidad import importaciones
+    from tests.sesion import USUARIO
 
     contenido = CABECERA + "1,Ahorro Ni\u00f1ez,,DEUDORA\n".encode()
     posicion = contenido.index(bytes([0xC3])) + 1
@@ -99,10 +100,10 @@ def test_carga_csv_fragmentada_conserva_utf8_y_no_escribe_directamente(monkeypat
     guardar = Mock(return_value={"IdImportacion": 7})
     monkeypatch.setattr(importaciones, "guardar_revision", guardar)
     conn = Mock()
-    respuesta = asyncio.run(importaciones.subir(conn, 101, request, "cuc.csv"))
+    respuesta = asyncio.run(importaciones.subir(conn, 101, request, USUARIO, "cuc.csv"))
     assert respuesta == {"IdImportacion": 7}
     guardar.assert_called_once_with(
-        conn, 101, "cuc.csv", leer_csv("cuc.csv", contenido)
+        conn, 101, "cuc.csv", leer_csv("cuc.csv", contenido), ANY
     )
     assert guardar.call_args.args[3][0]["Naturaleza"] == "DEUDORA"
     conn.execute.assert_not_called()
@@ -115,6 +116,7 @@ def test_carga_csv_rechaza_limite_antes_de_guardar(monkeypatch):
     from fastapi import Request
 
     from app.modules.contabilidad import importaciones
+    from tests.sesion import USUARIO
 
     monkeypatch.setattr(importaciones, "MAX_BYTES", 3)
 
@@ -133,7 +135,7 @@ def test_carga_csv_rechaza_limite_antes_de_guardar(monkeypatch):
     guardar = Mock()
     monkeypatch.setattr(importaciones, "guardar_revision", guardar)
     with pytest.raises(HTTPException) as error:
-        asyncio.run(importaciones.subir(Mock(), 101, request, "cuc.csv"))
+        asyncio.run(importaciones.subir(Mock(), 101, request, USUARIO, "cuc.csv"))
     assert error.value.status_code == 422
     guardar.assert_not_called()
 

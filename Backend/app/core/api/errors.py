@@ -32,6 +32,16 @@ _DB_NUMERO_RE = re.compile(r"\((\d+)\) \(SQL\w+\)")
 _DB_DUPLICADO = frozenset({2627, 2601})
 # Tabla de F-04. 52004 no aparece allí, pero lo necesita TAR-01
 _DB_ERRORES: dict[int, tuple[int, str, str]] = {
+    56327: (
+        422,
+        "CUENTA_RESERVADA_CIERRE",
+        "La cuenta está reservada para el cierre autorizado del ejercicio.",
+    ),
+    56328: (
+        422,
+        "NIVEL_CONTABLE_NO_HABILITADO",
+        "El nivel de la cuenta no permite imputación contable.",
+    ),
     59010: (
         409,
         "SOLICITUD_MOVIMIENTO_INMUTABLE",

@@ -17,14 +17,21 @@ from pathlib import PurePath
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request
+from fastapi.concurrency import contextmanager_in_threadpool
 from sqlalchemy import Connection, text
 from starlette.concurrency import run_in_threadpool
 
 from app.core.api.errors import ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.documentos.analisis import analizar
 from app.core.security.auth import UsuarioActual, require_permiso
-from app.core.security.operador import IdInterno, auditar, exigir_id_interno
+from app.core.security.operador import (
+    IdInterno,
+    RegistroAuditado,
+    auditar,
+    exigir_id_interno,
+)
 from app.modules.contabilidad.schemas import INT32_MAX
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.parametros import general
@@ -228,22 +235,34 @@ async def subir(
     conn: Db,
     id_interno: IdInterno,
     request: Request,
+    usuario: UsuarioActual,
     nombre: Annotated[str, Header(alias="X-Nombre-Archivo")] = "",
 ) -> dict[str, Any]:
     actor = exigir_id_interno(id_interno)
-    if (
-        request.headers.get("content-type", "").split(";")[0].strip().lower()
-        != "text/csv"
-    ):
-        raise archivo_invalido()
-    contenido = bytearray()
-    async for fragmento in request.stream():
-        if len(contenido) + len(fragmento) > MAX_BYTES:
+    async with contextmanager_in_threadpool(
+        auditar(
+            "CON_CATALOGO_CARGADO",
+            "Contabilidad.ImportacionCatalogo",
+            usuario,
+            ip_cliente(request.scope),
+            "",
+        )
+    ) as registro:
+        if (
+            request.headers.get("content-type", "").split(";")[0].strip().lower()
+            != "text/csv"
+        ):
             raise archivo_invalido()
-        contenido.extend(fragmento)
-    # En un hilo: el análisis puede consultar la reputación por red (timeout corto)
-    filas = await run_in_threadpool(leer_csv, nombre, bytes(contenido))
-    return await run_in_threadpool(guardar_revision, conn, actor, nombre, filas)
+        contenido = bytearray()
+        async for fragmento in request.stream():
+            if len(contenido) + len(fragmento) > MAX_BYTES:
+                raise archivo_invalido()
+            contenido.extend(fragmento)
+        # En un hilo: el análisis puede consultar la reputación por red (timeout corto)
+        filas = await run_in_threadpool(leer_csv, nombre, bytes(contenido))
+        return await run_in_threadpool(
+            guardar_revision, conn, actor, nombre, filas, registro
+        )
 
 
 def _limite_filas(conn: Connection) -> int:
@@ -271,7 +290,11 @@ def _limite_filas(conn: Connection) -> int:
 
 
 def guardar_revision(
-    conn: Connection, actor: int, nombre: str, filas: list[dict[str, Any]]
+    conn: Connection,
+    actor: int,
+    nombre: str,
+    filas: list[dict[str, Any]],
+    registro: RegistroAuditado | None = None,
 ) -> dict[str, Any]:
     with conn.begin():
         if len(filas) > _limite_filas(conn):
@@ -290,7 +313,11 @@ def guardar_revision(
                 "actor": actor,
             },
         ).scalar_one()
-        return obtener(conn, id_importacion, actor)
+        respuesta = obtener(conn, id_importacion, actor)
+        if registro is not None:
+            registro.id_registro = str(id_importacion)
+            registro.confirmar(conn, cambios={"filas": len(filas)})
+        return respuesta
 
 
 @router.get("/{id_importacion}")
@@ -313,17 +340,24 @@ def aplicar_ruta(
         "CON_CATALOGO_IMPORTADO",
         "Contabilidad.ImportacionCatalogo",
         usuario,
-        request.client.host if request.client else "",
+        ip_cliente(request.scope),
         "",
         str(id_importacion),
-    ):
-        return aplicar(conn, id_importacion, actor)
+    ) as registro:
+        return aplicar(conn, id_importacion, actor, registro)
 
 
-def aplicar(conn: Connection, id_importacion: int, actor: int) -> dict[str, Any]:
+def aplicar(
+    conn: Connection,
+    id_importacion: int,
+    actor: int,
+    registro: RegistroAuditado | None = None,
+) -> dict[str, Any]:
     with conn.begin():
         datos = obtener(conn, id_importacion, actor)
         if datos["AplicadoPor"] is not None:
+            if registro is not None:
+                registro.detalle = "sin_cambio"
             return datos
         if datos["FilasError"]:
             raise problema(
@@ -365,4 +399,7 @@ def aplicar(conn: Connection, id_importacion: int, actor: int) -> dict[str, Any]
         """),
             {"actor": actor, "id": id_importacion},
         )
-        return obtener(conn, id_importacion, actor)
+        respuesta = obtener(conn, id_importacion, actor)
+        if registro is not None:
+            registro.confirmar(conn)
+        return respuesta

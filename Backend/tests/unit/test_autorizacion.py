@@ -143,6 +143,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/auth/me"): AUTH,
     # AUT-05..09 (C-05): usuarios internos
     ("GET", "/api/v1/usuarios"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/busqueda"): ("ADMIN",),
     ("POST", "/api/v1/usuarios"): ("ADMIN",),
     ("GET", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PATCH", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
@@ -232,6 +233,14 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("GET", "/api/v1/clientes/{idCliente}/perfil"): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/archivos"): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/archivos/clases"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/archivos"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/archivos/{idArchivo}/contenido"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
     ("GET", "/api/v1/clientes/{idCliente}/documentos"): (
         "ASESOR",
         "CAJERO",
@@ -421,6 +430,13 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
         "CUMPLIMIENTO",
     ),
+    ("POST", "/api/v1/cuentas/busqueda"): (
+        "ASESOR",
+        "CAJERO",
+        "SUPERVISOR",
+        "ADMIN",
+        "CUMPLIMIENTO",
+    ),
     ("GET", "/api/v1/cuentas/{idCuenta}"): (
         "ASESOR",
         "CAJERO",
@@ -586,12 +602,16 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN",),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
+    ("POST", "/api/v1/seguridad/directorio-usuarios/busqueda"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/historial-parametros"): AUTH,
     ("GET", "/api/v1/seguridad/historial-parametros/{clave}"): AUTH,
     ("POST", "/api/v1/organizacion/agencias"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
     ("GET", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     # Productos: consultar exige prd-consultar (todos menos CAJERO en WorkOS); escribir prd-editar
@@ -816,6 +836,11 @@ def client():
 
 
 def _llamar(client: TestClient, metodo: str, ruta: str):
+    if metodo == "POST" and ruta in {
+        "/api/v1/usuarios/busqueda",
+        "/api/v1/seguridad/directorio-usuarios/busqueda",
+    }:
+        return client.request(metodo, _concreta(ruta), json={})
     return client.request(metodo, _concreta(ruta))
 
 
@@ -871,7 +896,7 @@ def test_toda_ruta_de_la_api_exige_sesion(client, eventos_auditados, ruta):
         "Fallido",
         None,
     )
-    assert evento.descripcion.startswith(f"401 {metodo} {_concreta(path)} trace=")
+    assert evento.descripcion.startswith(f"401 {metodo} {path} trace=")
 
 
 def test_atm_registrado_exige_credencial_aun_con_sesion_workos(
@@ -990,7 +1015,10 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(
             identidad, "get_organizacion_id", lambda: usuario.id_organizacion
         )
-    if ruta[1] == "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes":
+    if ruta[1] in {
+        "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
+        "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
+    }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
 

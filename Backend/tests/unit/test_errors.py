@@ -284,7 +284,7 @@ def test_openapi_documenta_problem_details_en_los_routers_migrados():
         assert "application/problem+json" in respuestas["400"]["content"]
 
 
-def test_modulos_sin_migrar_conservan_su_formato(real, monkeypatch):
+def test_fecha_contable_devuelve_problem_details(real, monkeypatch):
     from app.modules.contabilidad import repository
 
     for nombre in dir(repository):
@@ -294,6 +294,6 @@ def test_modulos_sin_migrar_conservan_su_formato(real, monkeypatch):
     r = real.get("/api/v1/contabilidad/fechas-contables/2026-13-99")
 
     assert r.status_code == 400
-    assert r.headers["content-type"].startswith("application/json")
-    assert "code" in r.json()["detail"]
-    assert r.headers["x-request-id"]
+    assert r.headers["content-type"].startswith("application/problem+json")
+    assert r.json()["code"] == "FECHA_INVALIDA"
+    assert r.json()["traceId"] == r.headers["x-request-id"]

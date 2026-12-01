@@ -31,14 +31,14 @@ class ErrorContable(ValueError):
     """La operación no puede generar un asiento válido."""
 
 
-def _auxiliar_imputable(cuenta: dict[str, Any] | None) -> bool:
-    # E3-05 (D-17): se registra en la cuenta del último nivel de su rama, tenga 4, 6 u 8
-    # dígitos (CUC sec. 7). Imputable implica sin hijas (trg_CuentasContables_PadreNoImputable).
+def cuenta_imputable_ordinaria(cuenta: dict[str, Any] | None) -> bool:
+    # El cierre del ejercicio tendrá su propia ruta autorizada para la cuenta 59.
     return bool(
         cuenta
         and cuenta["Estado"]
         and cuenta["EsImputable"]
         and not cuenta.get("TieneHijas")
+        and len(cuenta.get("CodigoCuenta") or "") in (4, 6, 8, 10)
     )
 
 
@@ -74,7 +74,7 @@ def resolver_lineas(
                 if conn is not None and id_cuenta is not None
                 else None
             )
-        if not _auxiliar_imputable(cuenta):
+        if not cuenta_imputable_ordinaria(cuenta):
             raise ErrorContable("La cuenta debe ser un auxiliar activo e imputable.")
         lado = detalle["TipoMovimiento"]
         if lado == "DEBITO":
@@ -151,7 +151,7 @@ def generar_asiento(conn: Connection, operacion: OperacionContable) -> int:
     id_plantilla = plantilla["IdPlantillaAsiento"]
 
     lineas = resolver_lineas(
-        repository.obtener_lineas_plantilla(conn, id_plantilla),
+        repository.obtener_lineas_plantilla(conn, id_plantilla, para_imputacion=True),
         operacion.importes,
         conn=conn,
         cuentas_por_rol=operacion.cuentas_por_rol,
@@ -265,7 +265,9 @@ def reversar(
             409, "PERIODO_CONTABLE_NO_ABIERTO", "El período contable no está abierto."
         )
     for cuenta in sorted({m["id_cuenta_contable"] for m in detalle}):
-        if not _auxiliar_imputable(repository.cuenta_para_plantilla(conn, cuenta)):
+        if not cuenta_imputable_ordinaria(
+            repository.cuenta_para_plantilla(conn, cuenta)
+        ):
             raise problema(
                 409,
                 "CUENTA_CONTABLE_NO_HABILITADA",

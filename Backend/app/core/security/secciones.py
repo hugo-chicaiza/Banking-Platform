@@ -74,6 +74,10 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PATCH", "/api/v1/clientes/{idCliente}/estado"),
         ("GET", "/api/v1/clientes/{idCliente}/historial"),
         ("GET", "/api/v1/clientes/{idCliente}/perfil"),
+        ("GET", "/api/v1/clientes/{idCliente}/archivos"),
+        ("GET", "/api/v1/clientes/{idCliente}/archivos/clases"),
+        ("POST", "/api/v1/clientes/{idCliente}/archivos"),
+        ("GET", "/api/v1/clientes/{idCliente}/archivos/{idArchivo}/contenido"),
         ("GET", "/api/v1/clientes/{idCliente}/documentos"),
         ("POST", "/api/v1/clientes/{idCliente}/documentos"),
         ("PATCH", "/api/v1/clientes/{idCliente}/documentos/{idDocumento}"),
@@ -102,6 +106,7 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "cuentas.consultar": (
         ("GET", "/api/v1/cuentas"),
+        ("POST", "/api/v1/cuentas/busqueda"),
         ("GET", "/api/v1/cuentas/{idCuenta}"),
         ("GET", "/api/v1/cuentas/{idCuenta}/saldo"),
         ("GET", "/api/v1/cuentas/{idCuenta}/autorizados"),
@@ -145,6 +150,9 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
+        ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
+        ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
+        ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
     ),
     "productos.consultar": (
         ("GET", "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}"),
@@ -232,6 +240,7 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     ),
     "seguridad.usuarios": (
         ("GET", "/api/v1/usuarios"),
+        ("POST", "/api/v1/usuarios/busqueda"),
         ("POST", "/api/v1/usuarios"),
         ("GET", "/api/v1/usuarios/{idUsuario}"),
         ("PATCH", "/api/v1/usuarios/{idUsuario}"),
