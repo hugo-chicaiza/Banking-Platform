@@ -44,7 +44,7 @@ def dependencias_deposito(
         or canal <= 0
         or not pais
         or len(pais) != 3
-        or not movimiento
+        or movimiento != "DEPOSITO"
         or not procesamiento
         or len(procesamiento) != 6
         or not procesamiento.isascii()

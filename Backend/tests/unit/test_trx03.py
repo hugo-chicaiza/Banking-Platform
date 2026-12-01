@@ -298,7 +298,7 @@ def test_trx03_reverso_de_ventanilla_mueve_caja(
 
     assert respuesta.status_code == 201, respuesta.text
 
-    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("RET_I",)]
+    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("RET_I", "I")]
 
     assert ctx.llamadas["insertar_movimiento_caja"][0][:2] == (
         ID_REVERSO,

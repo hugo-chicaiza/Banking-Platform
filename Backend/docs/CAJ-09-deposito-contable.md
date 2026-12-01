@@ -5,6 +5,8 @@ parámetros de despliegue `CAJA_DEPOSITO_CANAL`, `CAJA_DEPOSITO_PAIS`,
 `CAJA_DEPOSITO_MOVIMIENTO` y `CAJA_DEPOSITO_PROCESAMIENTO`. Sus valores
 deben corresponder al canal activo, al país de origen, al movimiento de
 ingreso de caja y al código de procesamiento institucional de seis dígitos.
+El código institucional de ingreso para CAJ-09 es `DEPOSITO`. El
+repositorio lo resuelve por código, estado activo y naturaleza de ingreso.
 El prefijo de comprobante propuesto es `CAJA` y reutiliza el consecutivo
 diario y el bloqueo transaccional de numeración.
 

@@ -58,7 +58,7 @@ def test_dependencias_deposito_exigen_configuracion(
     configuracion = SimpleNamespace(
         caja_deposito_canal=2,
         caja_deposito_pais="ECU",
-        caja_deposito_movimiento="DEP_I",
+        caja_deposito_movimiento="DEPOSITO",
         caja_deposito_procesamiento=procesamiento,
     )
     monkeypatch.setattr(modulo, "get_settings", lambda: configuracion)
@@ -69,6 +69,6 @@ def test_dependencias_deposito_exigen_configuracion(
         return
     assert isinstance(dependencias, modulo.DependenciasDeposito)
     assert dependencias.id_canal_ventanilla == 2
-    assert dependencias.codigo_tipo_movimiento_caja("Deposito", "I") == "DEP_I"
+    assert dependencias.codigo_tipo_movimiento_caja("Deposito", "I") == "DEPOSITO"
     with pytest.raises(HTTPException, match="COMISION_DEPOSITO_NO_DISPONIBLE"):
         dependencias.registrar_comision(Mock(), 1, Decimal("0.45"))

@@ -57,7 +57,7 @@ def test_caj11_retiro_completo(ctx: Contexto) -> None:
     assert ctx.llamadas["autorizar_operacion"] == [(501, 4, "Retiro", Decimal("100.0"))]
     assert ctx.llamadas["aplicar_movimiento_cuenta"][0][2] == "D"
     assert deps.comisiones == [(5001, Decimal("0.50"))]
-    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("RET_E",)]
+    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("RET_E", "E")]
 
 
 def test_retiro_comparte_instante_con_autorizacion_y_calendario(

@@ -66,7 +66,7 @@ def test_caj09_deposito_completo(ctx: Contexto) -> None:
         (5001, 501, "C", None, Decimal("150.0"), 20261104)
     ]
     assert deps.asientos[0].tipo_transaccion == "Deposito"
-    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("DEP_I",)]
+    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("DEP_I", "I")]
     assert ctx.llamadas["insertar_movimiento_caja"][0][6] == 777  # id del asiento
 
 
