@@ -133,6 +133,7 @@ def buscar_por_registro_unico(
                     t.CodigoRespuesta,
                     t.Monto,
                     t.IdCuenta,
+                    t.IdAgencia,
                     t.IdJornadaCaja,
                     t.CreadoPor,
                     t.FechaHoraSistema,
