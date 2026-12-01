@@ -15,6 +15,7 @@ from app.modules.creditos.schemas import (
     Simulacion,
     SimulacionRequest,
 )
+from app.modules.creditos.solicitudes_api import router as solicitudes_router
 
 router = APIRouter(
     tags=["creditos"],
@@ -84,3 +85,4 @@ router.include_router(_simulacion_router, prefix="/creditos")
 router.include_router(configuracion_router)
 router.include_router(situacion.router)
 router.include_router(buro_router)
+router.include_router(solicitudes_router)

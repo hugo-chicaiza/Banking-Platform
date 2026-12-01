@@ -3,6 +3,7 @@
 import os
 from datetime import date
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import pyodbc
@@ -198,3 +199,72 @@ def test_reversion_del_evaluador_restaura_la_version_anterior_y_es_repetible(bd)
 
         _migrar(conn, aplicar)
         assert conn.exec_driver_sql(consulta).scalar_one() == vigente
+
+
+def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
+    from fastapi import HTTPException
+
+    from app.modules.creditos.configuracion_schemas import Condiciones
+    from app.modules.creditos.registro_solicitud import evaluar
+    from app.modules.creditos.schemas import SistemaAmortizacion
+
+    condiciones = Condiciones(
+        plazo_minimo_meses=1,
+        plazo_maximo_meses=60,
+        sistemas_amortizacion=[SistemaAmortizacion.FRANCES],
+        dias_gracia_mora=0,
+        garante_personal="NO_EXIGIDO",
+    )
+
+    consulta = (
+        "SELECT OBJECT_DEFINITION(OBJECT_ID('Credito.usp_EvaluarSolicitudCredito'))"
+    )
+    with bd.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA Cuentas")
+        conn.exec_driver_sql("CREATE TABLE Cuentas.Cuenta (IdCuenta int PRIMARY KEY)")
+        conn.exec_driver_sql("""
+            ALTER TABLE Credito.CreditoSolicitud WITH CHECK ADD
+                CONSTRAINT CK_CreditoSolicitud_Estado
+                CHECK (Estado IN ('APROBADA','RECHAZADA','DESISTIDA','REVISION_MANUAL')),
+                CONSTRAINT CK_CreditoSolicitud_Resolucion
+                CHECK (Estado IN ('APROBADA','REVISION_MANUAL') OR FechaResolucion IS NOT NULL)
+        """)
+        definicion = conn.exec_driver_sql(consulta).scalar_one()
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud SET Estado='RECHAZADA', FechaResolucion=SYSUTCDATETIME()
+            WHERE IdSolicitud<>1;
+        """)
+        _migrar(conn, "cooperativa/202611301230_creditos_solicitudes.up.sql")
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud SET Estado='REGISTRADA', FechaResolucion=NULL
+            WHERE IdSolicitud=1;
+        """)
+        assert conn.exec_driver_sql(consulta).scalar_one() == definicion
+        assert _evaluar(conn, 1) == "APROBADA"
+        fecha = conn.exec_driver_sql(
+            "SELECT FechaSolicitud FROM Credito.CreditoSolicitud WHERE IdSolicitud=1"
+        ).scalar_one()
+        exige = condiciones.model_copy(update={"garante_personal": "SIEMPRE"})
+        with pytest.raises(HTTPException) as error:
+            evaluar(conn, 1, 7, fecha, exige)
+        detalle = cast(dict[str, object], error.value.detail)
+        assert detalle["code"] == "GARANTE_REQUERIDO"
+        evaluar(conn, 1, 7, fecha, condiciones)
+        fila = conn.exec_driver_sql("""
+            SELECT EstadoNuevo, CodigoMotivo, JSON_VALUE(Valores, '$.cuota')
+            FROM Credito.CreditoSolicitudHistorialEstado WHERE IdSolicitud=1
+        """).one()
+        assert fila[0:2] == ("APROBADA", "EVALUACION_APROBADA")
+        assert fila[2] is not None
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud
+            SET Estado='REGISTRADA', FechaResolucion=NULL, CuotaReferencial=450
+            WHERE IdSolicitud=1;
+        """)
+        evaluar(conn, 1, 7, fecha, exige)
+        rechazo = conn.exec_driver_sql("""
+            SELECT CodigoMotivo, CONVERT(decimal(10,2),JSON_VALUE(Valores, '$.porcentajeCuotaCapacidad'))
+            FROM Credito.CreditoSolicitudHistorialEstado WHERE EstadoNuevo='RECHAZADA'
+        """).one()
+        assert rechazo[0] == "CUOTA_INGRESO_MAX"
+        assert rechazo[1] == 45
