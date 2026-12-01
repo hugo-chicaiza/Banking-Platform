@@ -311,6 +311,11 @@ FUERA_DEL_EDITOR = (
     ("GET", "/api/v1/parametros/exoneraciones"),
     ("POST", "/api/v1/parametros/exoneraciones"),
     ("PATCH", "/api/v1/parametros/exoneraciones/{idExoneracion}"),
+    # E1-11 (#368): feriados, como en la rama de E1-11
+    ("GET", "/api/v1/parametros/feriados"),
+    ("POST", "/api/v1/parametros/feriados"),
+    ("PATCH", "/api/v1/parametros/feriados/{id_feriado}"),
+    ("DELETE", "/api/v1/parametros/feriados/{id_feriado}"),
 )
 
 AMBITOS = (

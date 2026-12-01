@@ -24,7 +24,7 @@ from app.core.security.auth import (
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.parametros import mantenimiento, repository, service
+from app.modules.parametros import feriados_api, mantenimiento, repository, service
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
 from app.modules.parametros.schemas import (
     AsociarComision,
@@ -178,6 +178,9 @@ def actualizar_exoneracion(
         conn, id_exoneracion, payload, actor, ip_cliente(request.scope)
     )
 
+
+# E1-11 (#368): feriados, rutas estáticas antes de /{clave}
+router.include_router(feriados_api.router)
 
 # Despues de las rutas estaticas E1-12 para evitar capturarlas con /{clave}.
 router_e112 = router
