@@ -47,6 +47,7 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "cre-evaluacion": ("ASESOR", "ADMIN"),
     "cre-ver-financiero": (),
     "cta-retencion": ("SUPERVISOR", "CUMPLIMIENTO"),
+    "trx-comprobante": ("CAJERO",),
 }
 
 
