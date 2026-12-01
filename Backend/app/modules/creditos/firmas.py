@@ -266,3 +266,68 @@ async def pdf(
         ip_cliente(request.scope),
         contenido=bytes(contenido),
     )
+
+
+class Requisito(CamelModel):
+    codigo: str
+    estado: Literal["CUMPLIDO", "FALTANTE", "PENDIENTE_VALIDACION"]
+
+
+@router.get(
+    "/{idSolicitud}/requisitos-desembolso", openapi_extra={"x-roles": ["ASESOR"]}
+)
+def requisitos_desembolso(
+    idSolicitud: IdSolicitud,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+) -> list[Requisito]:
+    agencia, actor = _identidad(usuario)
+    fila = (
+        conn.execute(
+            text("""
+        SELECT s.Estado,
+               p.VersionPlan,
+               CASE WHEN EXISTS(
+                   SELECT 1 FROM Cuentas.Cuenta c JOIN ProductosFinancieros.Producto producto
+                     ON producto.IdProducto=c.IdProducto
+                   WHERE c.IdCuenta=s.IdCuentaDestino AND c.IdCliente=s.IdCliente
+                     AND c.Estado='Activa' AND producto.TipoProducto='Cuenta' AND producto.TipoCuenta='Ahorro'
+               ) THEN 1 ELSE 0 END AS CuentaActiva
+        FROM Credito.CreditoSolicitud s
+        OUTER APPLY (
+          SELECT MAX(d.VersionPlan) AS VersionPlan FROM Credito.CreditoPlanDocumento d
+          WHERE d.IdSolicitud=s.IdSolicitud
+        ) p
+        WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia AND s.CreadoPor=:actor
+    """),
+            {"id": idSolicitud, "agencia": agencia, "actor": actor},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+    soportes = set(
+        conn.execute(
+            text("""
+        SELECT Tipo FROM Credito.CreditoFirmaSolicitud
+        WHERE IdSolicitud=:id AND VersionPlan=:version
+    """),
+            {"id": idSolicitud, "version": fila["VersionPlan"]},
+        ).scalars()
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return [
+        Requisito(codigo=codigo, estado="CUMPLIDO" if cumple else "FALTANTE")
+        for codigo, cumple in (
+            ("SOLICITUD_APROBADA", fila["Estado"] == "APROBADA"),
+            ("PLAN_VERSIONADO", fila["VersionPlan"] is not None),
+            ("PAGARE_FIRMADO", "PAGARE" in soportes),
+            ("CONTRATO_FIRMADO", "CONTRATO" in soportes),
+            ("CUENTA_DESTINO_ACTIVA", bool(fila["CuentaActiva"])),
+        )
+    ] + [
+        Requisito(codigo=codigo, estado="PENDIENTE_VALIDACION")
+        for codigo in ("GARANTIA_CONSTITUIDA", "SEGURO_ACEPTADO")
+    ]

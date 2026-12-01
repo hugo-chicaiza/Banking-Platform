@@ -419,6 +419,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "APROBADOR_CREDITO",
     ),
     ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/firmas"): ("ASESOR",),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/requisitos-desembolso"): (
+        "ASESOR",
+    ),
     (
         "POST",
         "/api/v1/creditos/solicitudes/{idSolicitud}/firmas/{version}/{tipo}/archivo-fisico",
@@ -1045,7 +1048,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             usuario, permisos=(*usuario.permisos, "cre-solicitar:aprobar")
         )
 
-    if "/firmas" in ruta[1]:
+    if "/firmas" in ruta[1] or "/requisitos-desembolso" in ruta[1]:
         usuario = replace(usuario, permisos=(*usuario.permisos, "cre-documento"))
 
     if (
