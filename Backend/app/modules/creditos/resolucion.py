@@ -1,5 +1,5 @@
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -51,7 +51,7 @@ class Resultado(CamelModel):
 _SOLICITUD = text("""
     SELECT s.IdSolicitud,s.IdCliente,s.IdGarante,s.CreadoPor,s.Estado,s.Monto,s.PlazoMeses,
            s.IdTipoCredito,s.IdProducto,s.IdSubProducto,s.SistemaAmortizacion,s.DeclaraLicitudFondos,
-           s.TasaNominalAnual,s.CuotaReferencial,s.TotalIntereses,s.TotalSeguros,s.TotalImpuestos,
+           s.CapacidadPago,s.TasaNominalAnual,s.CuotaReferencial,s.TotalIntereses,s.TotalSeguros,s.TotalImpuestos,
            c.Identificacion
     FROM Credito.CreditoSolicitud s WITH (UPDLOCK,HOLDLOCK)
     JOIN Clientes.Cliente c WITH (HOLDLOCK) ON c.IdCliente=s.IdCliente
@@ -160,6 +160,37 @@ def _plan(
         }
     )
     return service.simular(conn, datos, fecha)
+
+
+def _limite_cuota(conn: Connection, fecha: date) -> Decimal:
+    valor = conn.execute(
+        text("""SELECT Valor FROM Credito.fn_PoliticaVigente(:fecha)
+                WHERE Clave='CUOTA_INGRESO_MAX'"""),
+        {"fecha": fecha},
+    ).scalar_one_or_none()
+    try:
+        limite = Decimal(str(valor))
+    except InvalidOperation:
+        limite = Decimal(0)
+    if not limite.is_finite() or not 0 < limite <= 100:
+        raise problema(
+            503,
+            "POLITICA_CAPACIDAD_NO_CONFIGURADA",
+            "Falta el limite de capacidad de pago.",
+        )
+    return limite
+
+
+def _validar_capacidad(
+    conn: Connection, cuota: Decimal, capacidad: Decimal, fecha: date
+) -> None:
+    limite = _limite_cuota(conn, fecha)
+    if capacidad <= 0 or cuota * 100 > capacidad * limite:
+        raise problema(
+            422,
+            "CUOTA_INGRESO_MAX",
+            "La cuota recalculada excede la capacidad de pago.",
+        )
 
 
 def _historial(
@@ -275,6 +306,9 @@ def decidir(
                     "Solo se puede reducir el monto o plazo.",
                 )
             plan = _plan(conn, fila, monto, plazo, fecha)
+            _validar_capacidad(
+                conn, plan.cuota_referencial, fila["CapacidadPago"], fecha
+            )
             cambio = (
                 monto != fila["Monto"]
                 or plazo != fila["PlazoMeses"]
