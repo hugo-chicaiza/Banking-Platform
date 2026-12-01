@@ -1,10 +1,14 @@
+from datetime import date
 from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 
-from app.modules.transacciones.numeracion import reservar_comprobante_ventanilla
+from app.modules.transacciones.numeracion import (
+    reservar_comprobante_ventanilla,
+    reservar_secuencial_diario,
+)
 
 
 def test_reserva_numero_con_agencia_y_canal():
@@ -32,3 +36,15 @@ def test_reserva_rechaza_agencia_invalida_o_contador_agotado(agencia, codigo):
         reservar_comprobante_ventanilla(conn, agencia, 4)
 
     assert cast(dict[str, object], error.value.detail)["code"] == codigo
+
+
+def test_secuencia_diaria_propaga_agotamiento_y_no_hace_commit():
+    conn = MagicMock()
+    conn.execute.return_value.scalar_one_or_none.side_effect = [23, None]
+    fecha = date(2026, 12, 1)
+    assert reservar_secuencial_diario(conn, fecha, 19) == 23
+    assert conn.execute.call_args.args[1] == {"fecha": fecha, "siguiente": 19}
+    with pytest.raises(HTTPException) as error:
+        reservar_secuencial_diario(conn, fecha, 24)
+    assert cast(dict[str, object], error.value.detail)["code"] == "NUMERACION_AGOTADA"
+    conn.commit.assert_not_called()
