@@ -201,7 +201,19 @@ def test_reversion_del_evaluador_restaura_la_version_anterior_y_es_repetible(bd)
 
 
 def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
+    from fastapi import HTTPException
+
+    from app.modules.creditos.configuracion_schemas import Condiciones
     from app.modules.creditos.registro_solicitud import evaluar
+    from app.modules.creditos.schemas import SistemaAmortizacion
+
+    condiciones = Condiciones(
+        plazo_minimo_meses=1,
+        plazo_maximo_meses=60,
+        sistemas_amortizacion=[SistemaAmortizacion.FRANCES],
+        dias_gracia_mora=0,
+        garante_personal="NO_EXIGIDO",
+    )
 
     consulta = (
         "SELECT OBJECT_DEFINITION(OBJECT_ID('Credito.usp_EvaluarSolicitudCredito'))"
@@ -231,7 +243,11 @@ def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
         fecha = conn.exec_driver_sql(
             "SELECT FechaSolicitud FROM Credito.CreditoSolicitud WHERE IdSolicitud=1"
         ).scalar_one()
-        evaluar(conn, 1, 7, fecha)
+        exige = condiciones.model_copy(update={"garante_personal": "SIEMPRE"})
+        with pytest.raises(HTTPException) as error:
+            evaluar(conn, 1, 7, fecha, exige)
+        assert error.value.detail["code"] == "GARANTE_REQUERIDO"
+        evaluar(conn, 1, 7, fecha, condiciones)
         fila = conn.exec_driver_sql("""
             SELECT EstadoNuevo, CodigoMotivo, JSON_VALUE(Valores, '$.cuota')
             FROM Credito.CreditoSolicitudHistorialEstado WHERE IdSolicitud=1
@@ -243,7 +259,7 @@ def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
             SET Estado='REGISTRADA', FechaResolucion=NULL, CuotaReferencial=450
             WHERE IdSolicitud=1;
         """)
-        evaluar(conn, 1, 7, fecha)
+        evaluar(conn, 1, 7, fecha, exige)
         rechazo = conn.exec_driver_sql("""
             SELECT CodigoMotivo, CONVERT(decimal(10,2),JSON_VALUE(Valores, '$.porcentajeCuotaCapacidad'))
             FROM Credito.CreditoSolicitudHistorialEstado WHERE EstadoNuevo='RECHAZADA'

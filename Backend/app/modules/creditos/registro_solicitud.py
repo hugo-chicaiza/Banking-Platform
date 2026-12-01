@@ -12,6 +12,7 @@ from app.core.api.schemas import CamelModel
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.creditos import buro, service, situacion
+from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import SimulacionRequest, SistemaAmortizacion
 from app.modules.parametros.service import hoy
 
@@ -242,11 +243,23 @@ def registrar(
             "proposito": datos.proposito,
         },
     ).scalar_one()
-    evaluar(conn, id_solicitud, actor, dia_contable)
+    evaluar(
+        conn,
+        id_solicitud,
+        actor,
+        dia_contable,
+        service._reglas(conn, id_subproducto, dia_contable),
+    )
     return id_solicitud
 
 
-def evaluar(conn: Connection, id_solicitud: int, actor: int, fecha: date) -> None:
+def evaluar(
+    conn: Connection,
+    id_solicitud: int,
+    actor: int,
+    fecha: date,
+    condiciones: Condiciones | None,
+) -> None:
     resultado = (
         conn.execute(_EVALUAR, {"id": id_solicitud, "actor": actor}).mappings().one()
     )
@@ -272,6 +285,32 @@ def evaluar(conn: Connection, id_solicitud: int, actor: int, fecha: date) -> Non
         "El score de buró es menor al mínimo.": "SCORE_MINIMO",
         "El solicitante no cumple la edad mínima.": "EDAD_MINIMA",
     }
+    motivo = resultado["motivo"]
+    codigo = motivos.get(motivo, f"EVALUACION_{estado}")
+    if estado != "RECHAZADA":
+        if "CUOTA_INGRESO_MAX" not in politica:
+            raise problema(
+                503,
+                "POLITICA_CAPACIDAD_NO_CONFIGURADA",
+                "Falta el límite vigente de cuota sobre capacidad.",
+            )
+        if capacidad <= 0 or cuota * 100 > capacidad * Decimal(
+            politica["CUOTA_INGRESO_MAX"]
+        ):
+            estado, codigo = "RECHAZADA", "CUOTA_INGRESO_MAX"
+            motivo = "La cuota supera el porcentaje permitido de la capacidad de pago."
+        elif condiciones is None or condiciones.garante_personal is None:
+            raise problema(
+                422,
+                "POLITICA_GARANTE_NO_CONFIGURADA",
+                "Defina y apruebe la regla de garante del subproducto.",
+            )
+        elif condiciones.exige_garante(resultado["monto"], cuota, capacidad):
+            raise problema(
+                422,
+                "GARANTE_REQUERIDO",
+                "La política vigente exige un garante válido para esta solicitud.",
+            )
     conn.execute(
         _RESOLVER,
         {
@@ -287,8 +326,8 @@ def evaluar(conn: Connection, id_solicitud: int, actor: int, fecha: date) -> Non
             "actor": actor,
             "anterior": "REGISTRADA",
             "estado": estado,
-            "codigo": motivos.get(resultado["motivo"], f"EVALUACION_{estado}"),
-            "motivo": resultado["motivo"][:500],
+            "codigo": codigo,
+            "motivo": motivo[:500],
             "valores": dumps(
                 {
                     "politica": politica,
@@ -296,6 +335,9 @@ def evaluar(conn: Connection, id_solicitud: int, actor: int, fecha: date) -> Non
                     "capacidad": str(capacidad),
                     "monto": str(resultado["monto"]),
                     "tasa": str(resultado["tasa"]),
+                    "reglaGarante": condiciones.model_dump(mode="json", by_alias=True)
+                    if condiciones is not None
+                    else None,
                     "porcentajeCuotaCapacidad": str(porcentaje)
                     if porcentaje is not None
                     else None,

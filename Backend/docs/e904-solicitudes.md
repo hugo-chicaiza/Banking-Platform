@@ -18,4 +18,6 @@ La primera migración conserva el evaluador existente. Si detecta solicitudes ab
 
 El middleware registra el identificador de la petición en el log técnico y lo devuelve en `X-Request-Id`. Los errores incluyen `traceId`. El registro, la evaluación y el desistimiento escriben eventos correlacionados dentro de la misma transacción, con el identificador de la solicitud y su estado.
 
-La vinculación de garantes y las reglas que determinan cuándo exigirlos siguen pendientes. El formulario disponible cubre el flujo sin garante.
+En Créditos → Configuración → Condiciones, cada subproducto puede declarar garante personal no exigido, obligatorio siempre o condicional. En el modo condicional se exige al alcanzar cualquiera de los umbrales configurados, por monto o por porcentaje de cuota sobre capacidad de pago. Se aplica la versión aprobada vigente para la fecha contable. Las versiones anteriores se siguen leyendo. Una solicitud que supera la evaluación debe tener una regla explícita para continuar.
+
+La exigencia de garante no cambia el máximo de cuota sobre capacidad. El historial guarda la política y los valores aplicados. Mientras el flujo de validación y vinculación de E9-05 esté pendiente, una solicitud elegible que exige garante devuelve `GARANTE_REQUERIDO` y la transacción se revierte. Las garantías sobre bienes y la antigüedad del negocio requieren sus propias reglas y evidencia.
