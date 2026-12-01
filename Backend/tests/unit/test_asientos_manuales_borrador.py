@@ -19,7 +19,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from app.core.database.db import cooperativa
 from app.main import app
 from app.modules.auth import agencias
-from app.modules.contabilidad import repository, service
+from app.modules.contabilidad import asientos_manuales, repository, service
 from tests.sesion import ID_AUDITORIA, simular_sesion, usuario_con_roles
 
 _BASE = "/api/v1/contabilidad/asientos"
@@ -178,6 +178,8 @@ def repo(monkeypatch):
     monkeypatch.setattr(repository, "obtener_asiento", obtener_asiento)
     monkeypatch.setattr(repository, "movimientos_asiento", lambda c, i: [])
     monkeypatch.setattr(repository, "lineas_borrador_manual", lambda c, i: [])
+    # Un PENDIENTE con su solicitud en curso no se edita ni se anula
+    monkeypatch.setattr(asientos_manuales, "solicitud_en_curso", lambda i: True)
     return estado
 
 

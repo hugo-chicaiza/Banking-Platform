@@ -470,29 +470,55 @@ def editar_asiento_manual(
     response_model=SolicitudAceptada,
     responses={
         202: _PENDIENTE_APROBACION,
-        403: _SIN_PERMISO_Y_AUTOAPROBACION,
+        403: _error(
+            403,
+            f"{_SIN_PERMISO_Y_AUTOAPROBACION['description']} "
+            "AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia "
+            "operativa.",
+        ),
         **_ASIENTO_NO_EXISTE,
         409: _error(
             409,
-            f"{_NO_EDITABLE} CUENTA_CONTABLE_NO_HABILITADA: una cuenta está "
+            f"{_NO_EDITABLE} Mientras la solicitud está en curso no se edita ni se "
+            "anula. CUENTA_CONTABLE_NO_HABILITADA: una cuenta no existe, está "
             "inactiva, no es imputable o tiene subcuentas. "
-            "PERIODO_CONTABLE_NO_ABIERTO: el día o el mes contable no están abiertos.",
+            "PERIODO_CONTABLE_NO_ABIERTO: el día o el mes contable no están abiertos. "
+            "SOLICITUD_YA_PENDIENTE: ya hay una solicitud en curso.",
         ),
         422: _error(
             422,
             "ASIENTO_NO_CUADRA: tiene menos de dos líneas o los débitos no suman lo "
             "mismo que los créditos. CUENTA_SOLO_AUTOMATICA: una cuenta solo admite "
-            "asientos automáticos.",
+            "asientos automáticos. AGENCIA_INVALIDA: la agencia no existe o no está "
+            "activa.",
         ),
     },
     openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
 )
 def enviar_asiento_manual(
-    conn: Db, id_asiento: IdAsiento, usuario: UsuarioActual
+    conn: Db,
+    id_asiento: IdAsiento,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    request: Request,
 ) -> Any:
-    """Valida el borrador y lo deja PENDIENTE_APROBACION; 202 con la solicitud."""
+    """Valida el borrador otra vez (cuentas, agencia, día y mes) y exige el cuadre; lo
+    deja PENDIENTE_APROBACION con la solicitud CON-ASIENTO-MANUAL; 202.
+
+    Un asiento PENDIENTE cuya solicitud ya no está en curso vuelve a BORRADOR y se
+    puede enviar de nuevo.
+    """
+    from app.modules.aprobaciones import router as aprobaciones
+
+    exigir_id_interno(id_interno)
     with funcion_pendiente(_CLAVE_ASIENTO_MANUAL, conn, usuario):
-        return service.enviar_asiento_manual(conn, id_asiento)
+        return service.enviar_asiento_manual(
+            conn,
+            id_asiento,
+            usuario,
+            ip_cliente(request.scope),
+            aprobaciones.contexto(request, usuario),
+        )
 
 
 @_asientos_manuales_router.post(

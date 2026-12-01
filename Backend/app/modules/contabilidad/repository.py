@@ -763,8 +763,10 @@ def bloquear_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None
         conn,
         """
         SELECT IdAsientoContable AS id_asiento_contable,
+               NumeroAsiento     AS numero_asiento,
                Estado            AS estado,
                Origen            AS origen,
+               Concepto          AS concepto,
                IdAgencia         AS id_agencia,
                FechaAsiento      AS fecha_asiento,
                IdFechaContable   AS id_fecha_contable
@@ -773,6 +775,37 @@ def bloquear_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None
         """,
         {"id": id_asiento},
     )
+
+
+def marcar_pendiente_manual(conn: Connection, id_asiento: int) -> None:
+    """BORRADOR -> PENDIENTE_APROBACION al enviarlo a E0-08."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable SET Estado = 'PENDIENTE_APROBACION'
+            WHERE IdAsientoContable = :id AND Estado = 'BORRADOR' AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento},
+    )
+    if resultado.rowcount != 1:
+        raise RuntimeError("El borrador cambió de estado durante el envío.")
+
+
+def volver_a_borrador_manual(conn: Connection, id_asiento: int) -> int:
+    """PENDIENTE_APROBACION -> BORRADOR (rechazo, cancelación o solicitud que ya no
+    está en curso). Idempotente: devuelve las filas cambiadas (0 o 1)."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable SET Estado = 'BORRADOR'
+            WHERE IdAsientoContable = :id AND Estado = 'PENDIENTE_APROBACION'
+              AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento},
+    )
+    return int(resultado.rowcount)
 
 
 def actualizar_borrador_manual(

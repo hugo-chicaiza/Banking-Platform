@@ -1,7 +1,7 @@
 """Contrato de E4-04 (#383): asientos manuales con aprobación y reverso.
 
-Alta, edición y anulación del borrador ya tienen lógica (test_asientos_manuales_borrador).
-Envío y reverso siguen pendientes: como las demás ramas de E0-09 responden 404
+Alta, edición y anulación del borrador (test_asientos_manuales_borrador) y el envío
+(test_asientos_manuales_envio) ya tienen lógica. El reverso sigue pendiente: como las demás ramas de E0-09 responden 404
 FUNCION_NO_DISPONIBLE con datos válidos (funcion_pendiente). La bandera se simula y la
 conexión es un Mock que no debe usarse en las rutas pendientes.
 """
@@ -49,7 +49,7 @@ _CLAVES = {
 _CON_CUERPO_DE_ASIENTO = [op for op in _OPERACIONES if op[2] is _BORRADOR]
 _CON_MOTIVO = [op for op in _OPERACIONES if op[2] is _MOTIVO]
 # Rutas que siguen en la rama pendiente de E0-09
-_PENDIENTES = [op for op in _OPERACIONES if op[1].endswith(("/envio", "/reverso"))]
+_PENDIENTES = [op for op in _OPERACIONES if op[1].endswith("/reverso")]
 
 
 @pytest.fixture
@@ -206,8 +206,10 @@ def test_envio_no_lleva_cuerpo():
             f"{_RUTA_ID}/envio",
             "post",
             "403",
-            {"SIN_PERMISO", "APROBADOR_ES_SOLICITANTE"},
+            {"SIN_PERMISO", "APROBADOR_ES_SOLICITANTE", "AGENCIA_OPERATIVA_REQUERIDA"},
         ),
+        (f"{_RUTA_ID}/envio", "post", "409", {"SOLICITUD_YA_PENDIENTE"}),
+        (f"{_RUTA_ID}/envio", "post", "422", {"AGENCIA_INVALIDA"}),
         (f"{_RUTA_ID}/anulacion", "post", "409", {"ASIENTO_NO_EDITABLE"}),
         (
             f"{_RUTA_ID}/reverso",
@@ -267,8 +269,8 @@ def test_con03_publica_solo_automatica():
 
 
 # ---------------------------------------------------------------------------
-# Rama pendiente (E0-09): envío y reverso responden 404 FUNCION_NO_DISPONIBLE, sin
-# tocar la BD
+# Rama pendiente (E0-09): el reverso responde 404 FUNCION_NO_DISPONIBLE, sin tocar
+# la BD
 # ---------------------------------------------------------------------------
 
 

@@ -175,3 +175,32 @@ def test_permiso_de_aprobacion_para_los_tres_roles():
         assert "con-asiento-aprobar" in permisos_de((rol,))
     for rol in ("AUDITOR", "CAJERO", "ASESOR", "APROBADOR_CREDITO"):
         assert "con-asiento-aprobar" not in permisos_de((rol,))
+
+
+# ---------------------------------------------------------------------------
+# Seguridad: eventos del envío, la contabilización y el reverso
+# ---------------------------------------------------------------------------
+
+_EVENTOS_EJECUCION = (
+    _MIGRACIONES / "seguridad" / "202611302020_contabilidad_asientos_manuales_eventos"
+)
+
+
+def test_eventos_de_ejecucion_con_su_modo_de_transaccion():
+    sql = _leer(_EVENTOS_EJECUCION, ".up.sql")
+
+    assert NOMBRE.fullmatch(_EVENTOS_EJECUCION.name + ".up.sql")
+    assert len(lotes(sql)) == 1
+    # Envío y solicitud de reverso: auditoría al terminar
+    assert "('CON_ASIENTO_MANUAL_ENVIADO', 'contabilidad', 'Sensible', 0)" in sql
+    assert "('CON_ASIENTO_REVERSO_SOLICITADO', 'contabilidad', 'Sensible', 0)" in sql
+    # Contabilización y reverso: los escribe E0-08 en la transacción que aplica
+    assert "('CON_ASIENTO_MANUAL_CONTABILIZADO', 'contabilidad', 'Sensible', 1)" in sql
+    assert "('CON_ASIENTO_MANUAL_REVERSADO', 'contabilidad', 'Sensible', 1)" in sql
+
+
+def test_eventos_de_ejecucion_down_conserva_la_bitacora():
+    sql = _sin_espacios(_leer(_EVENTOS_EJECUCION, ".down.sql"))
+
+    assert sql.index("FROM Auditoria.vw_Bitacora") < sql.index("DELETE t FROM")
+    assert sql.rstrip().endswith("COMMIT TRANSACTION;")

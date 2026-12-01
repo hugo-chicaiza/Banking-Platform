@@ -1,23 +1,24 @@
 import logging
 import re
+from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, NoReturn
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
-from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import RegistroAuditado, auditar
-from app.modules.contabilidad import repository
+from app.modules.aprobaciones.auditoria import ContextoAuditoria
+from app.modules.contabilidad import asientos_manuales, repository
 from app.modules.contabilidad.schemas import (
     AsientoManual,
     CuentaContableCrear,
     CuentaContableEditar,
     CuentaContableEstado,
-    LineaAsientoManual,
     MotivoAsientoManual,
 )
 
@@ -522,9 +523,13 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
 #   como el reverso del motor en asientos.py).
 # - Solo un borrador MANUAL se edita, se envía o se anula (409 ASIENTO_NO_EDITABLE).
 # - La agencia sigue el alcance de CON-04/05 (agencia_consulta_asientos).
-# - Envío y reverso siguen pendientes: lanzan el 501 interno y el router responde 404
+# - El envío vuelve a validar todo, exige el cuadre y deja PENDIENTE_APROBACION con la
+#   solicitud CON-ASIENTO-MANUAL (asientos_manuales.py); mientras siga en curso, el
+#   asiento no se edita ni se anula. Quien envía no aprueba lo propio (403 en
+#   /aprobaciones).
+# - El reverso sigue pendiente: lanza el 501 interno y el router responde 404
 #   FUNCION_NO_DISPONIBLE. Solo se reversa un asiento MANUAL contabilizado (409
-#   ASIENTO_DE_OPERACION) y quien envía no aprueba lo propio (403 en /aprobaciones).
+#   ASIENTO_DE_OPERACION).
 
 _TABLA_ASIENTOS = "Contabilidad.AsientoContable"
 # Triggers de AsientoContable: día no contable (56006) y mes cerrado (56007)
@@ -575,13 +580,13 @@ def _validar_agencia(conn: Connection, id_agencia: str) -> None:
 
 
 def validar_cuentas_asiento_manual(
-    conn: Connection, lineas: list[LineaAsientoManual]
+    conn: Connection, ids_cuentas: Iterable[int]
 ) -> None:
     """Cuentas de un asiento manual: al guardar y al enviar (los triggers de las líneas
     solo corren al aprobar)."""
     from .asientos import cuenta_imputable_ordinaria
 
-    ids = sorted({linea.id_cuenta_contable for linea in lineas})
+    ids = sorted(set(ids_cuentas))
     cuentas = repository.cuentas_asiento_manual(conn, ids)
     if not all(cuenta_imputable_ordinaria(cuentas.get(id_)) for id_ in ids):
         raise problema(
@@ -609,6 +614,38 @@ def _lineas_borrador(datos: AsientoManual) -> list[dict[str, Any]]:
     ]
 
 
+def _cuentas(datos: AsientoManual) -> list[int]:
+    return [linea.id_cuenta_contable for linea in datos.lineas]
+
+
+def validar_para_contabilizar(
+    conn: Connection, actual: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Todo lo que exige contabilizar el asiento manual: al enviarlo y otra vez al
+    aprobarlo (las cuentas pudieron deshabilitarse mientras esperaba).
+
+    Agencia activa, día contable y mes abiertos, cuentas habilitadas y no solo
+    automáticas, y al menos dos líneas con débitos = créditos. Devuelve las líneas.
+    """
+    lineas = repository.lineas_borrador_manual(conn, actual["id_asiento_contable"])
+    _validar_agencia(conn, actual["id_agencia"])
+    _validar_dia_abierto(conn, actual["id_fecha_contable"])
+    validar_cuentas_asiento_manual(conn, [l["id_cuenta_contable"] for l in lineas])
+    debito = sum(
+        (l["monto"] for l in lineas if l["tipo_movimiento"] == "DEBITO"), Decimal(0)
+    )
+    credito = sum(
+        (l["monto"] for l in lineas if l["tipo_movimiento"] == "CREDITO"), Decimal(0)
+    )
+    if len(lineas) < 2 or debito != credito or debito <= 0:
+        raise problema(
+            422,
+            "ASIENTO_NO_CUADRA",
+            "El asiento necesita al menos dos líneas y débitos iguales a créditos.",
+        )
+    return lineas
+
+
 def _borrador_bloqueado(
     conn: Connection, id_asiento: int, usuario: Usuario
 ) -> dict[str, Any]:
@@ -618,6 +655,15 @@ def _borrador_bloqueado(
     if actual is None:
         raise _asiento_no_encontrado()
     agencia_consulta_asientos(usuario, actual["id_agencia"])
+    if (
+        actual["origen"] == "MANUAL"
+        and actual["estado"] == "PENDIENTE_APROBACION"
+        and not asientos_manuales.solicitud_en_curso(id_asiento)
+    ):
+        # La solicitud terminó sin contabilizar (falló, el rechazo no se aplicó o el
+        # envío no llegó a crearla): el asiento vuelve a ser un borrador.
+        repository.volver_a_borrador_manual(conn, id_asiento)
+        actual = {**actual, "estado": "BORRADOR"}
     if actual["origen"] != "MANUAL" or actual["estado"] != "BORRADOR":
         raise _asiento_no_editable()
     return actual
@@ -655,7 +701,7 @@ def crear_asiento_manual(
                 ahora = ahora_ecuador()
                 id_fecha = resolver_id_fecha_contable(conn, ahora)
                 fecha = _validar_dia_abierto(conn, id_fecha)
-                validar_cuentas_asiento_manual(conn, datos.lineas)
+                validar_cuentas_asiento_manual(conn, _cuentas(datos))
                 id_asiento = repository.insertar_borrador_manual(
                     conn,
                     {
@@ -712,7 +758,7 @@ def editar_asiento_manual(
                 agencia_consulta_asientos(usuario, datos.id_agencia)
                 _validar_agencia(conn, datos.id_agencia)
                 _validar_dia_abierto(conn, actual["id_fecha_contable"])
-                validar_cuentas_asiento_manual(conn, datos.lineas)
+                validar_cuentas_asiento_manual(conn, _cuentas(datos))
                 repository.actualizar_borrador_manual(
                     conn, id_asiento, datos.concepto, datos.id_agencia
                 )
@@ -726,15 +772,74 @@ def editar_asiento_manual(
     return respuesta
 
 
-def enviar_asiento_manual(conn: Connection, id_asiento: int) -> NoReturn:
-    """POST /asientos/{idAsiento}/envio: valida el borrador y lo deja pendiente de
-    aprobación; 202 con la solicitud.
+def enviar_asiento_manual(
+    conn: Connection,
+    id_asiento: int,
+    usuario: Usuario,
+    ip: str,
+    contexto: ContextoAuditoria,
+) -> dict[str, Any]:
+    """POST /asientos/{idAsiento}/envio: valida el borrador, lo deja
+    PENDIENTE_APROBACION y crea la solicitud CON-ASIENTO-MANUAL en E0-08; 202.
+
+    Si la solicitud no se crea, el asiento vuelve a BORRADOR en otra transacción.
 
     Raises:
-        HTTPException 501 OPERACION_NO_HABILITADA (contrato sin lógica; el router
-            responde 404 FUNCION_NO_DISPONIBLE)
+        HTTPException 404 ASIENTO_NO_ENCONTRADO
+        HTTPException 403 AGENCIA_OPERATIVA_REQUERIDA, SIN_PERMISO
+        HTTPException 409 ASIENTO_NO_EDITABLE, CUENTA_CONTABLE_NO_HABILITADA,
+            PERIODO_CONTABLE_NO_ABIERTO, SOLICITUD_YA_PENDIENTE
+        HTTPException 422 ASIENTO_NO_CUADRA, CUENTA_SOLO_AUTOMATICA, AGENCIA_INVALIDA
     """
-    raise _no_habilitada()
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.aprobaciones.servicio import Servicio
+
+    actor = aprobaciones.actual(usuario)
+    with auditar(
+        "CON_ASIENTO_MANUAL_ENVIADO",
+        _TABLA_ASIENTOS,
+        usuario,
+        ip,
+        "estado=BORRADOR->PENDIENTE_APROBACION",
+        str(id_asiento),
+    ) as auditado:
+        try:
+            with conn.begin():
+                actual = _borrador_bloqueado(conn, id_asiento, usuario)
+                objetivo = asientos_manuales.objetivo_asiento(
+                    id_asiento, actual["id_agencia"]
+                )
+                Servicio.puede_solicitar(
+                    actor, asientos_manuales.OPERACION_ASIENTO_MANUAL, objetivo
+                )
+                validar_para_contabilizar(conn, actual)
+                repository.marcar_pendiente_manual(conn, id_asiento)
+        except DBAPIError as exc:
+            raise _error_bd_asiento(exc) from None
+        try:
+            id_solicitud = aprobaciones.servicio().solicitar(
+                actor,
+                asientos_manuales.CODIGO_ASIENTO,
+                objetivo,
+                {"idAsientoContable": id_asiento},
+                ahora_ecuador().date(),
+                contexto,
+            )
+        except BaseException:
+            _devolver_a_borrador(conn, id_asiento)
+            raise
+        auditado.detalle = f"solicitud={id_solicitud}"
+    return {"id_solicitud": id_solicitud}
+
+
+def _devolver_a_borrador(conn: Connection, id_asiento: int) -> None:
+    """Compensa un envío cuya solicitud no se creó. Si tampoco se puede, el asiento
+    queda PENDIENTE sin solicitud y vuelve a BORRADOR al siguiente intento."""
+    try:
+        with conn.begin():
+            repository.volver_a_borrador_manual(conn, id_asiento)
+    except SQLAlchemyError:
+        log.error("No se pudo devolver a BORRADOR el asiento manual %s", id_asiento)
 
 
 def anular_asiento_manual(
