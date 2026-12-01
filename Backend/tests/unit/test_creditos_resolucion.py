@@ -25,6 +25,7 @@ def solicitud(monkeypatch):
         "DeclaraLicitudFondos": True,
         "TasaNominalAnual": Decimal("0.10"),
         "CuotaReferencial": Decimal(100),
+        "CapacidadPago": Decimal(500),
         "TotalIntereses": Decimal(200),
         "TotalSeguros": Decimal(0),
         "TotalImpuestos": Decimal(0),
@@ -55,6 +56,7 @@ def solicitud(monkeypatch):
     )
     monkeypatch.setattr(resolucion, "regla", lambda *_: (3, 2))
     monkeypatch.setattr(resolucion, "_plan", lambda *_: plan)
+    monkeypatch.setattr(resolucion, "_limite_cuota", lambda *_: Decimal(30))
     monkeypatch.setattr(resolucion.plan_versionado, "guardar_plan", almacen)
 
     def ejecutar(sentencia, parametros):
@@ -175,3 +177,14 @@ def test_regla_comite_usa_parametro_vigente_sobre_maximo(monkeypatch):
     parametro.assert_called_once_with(
         conn, "CRE_APROBACIONES_SOBRE_MAXIMO", FECHA, "002"
     )
+
+
+def test_reduccion_de_plazo_no_burla_capacidad_de_pago(solicitud, monkeypatch):
+    conn, votos, almacen = solicitud
+    monkeypatch.setattr(resolucion, "_limite_cuota", lambda *_: Decimal(10))
+    with pytest.raises(HTTPException) as error:
+        decidir(conn, plazoMeses=6)
+    assert error.value.status_code == 422
+    assert cast(dict[str, str], error.value.detail)["code"] == "CUOTA_INGRESO_MAX"
+    assert not votos
+    almacen.assert_not_called()

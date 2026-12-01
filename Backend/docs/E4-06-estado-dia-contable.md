@@ -120,6 +120,8 @@ El issue define un solo código (`DIA_CERRADO`), y `docs/CAJ-07-doble-custodia.m
 
 ## Queda para el PR 2
 
+El PR 2 (alcance mínimo) está en [E4-06-cierre-diario.md](E4-06-cierre-diario.md); lo que sigue pendiente se lista allí. Lista original:
+
 - Rutas `GET /contabilidad/cierres-diarios/pendiente`, `POST /contabilidad/cierres-diarios` y `GET /contabilidad/cierres-diarios`, con su contrato.
 - Las cinco verificaciones del issue y `409 CIERRE_BLOQUEADO`; conectar `Contabilidad.usp_ValidarCierreDiario` (E6-05) como paso.
 - Cierre en orden (`409 DIA_ANTERIOR_ABIERTO`) y **la fecha de inicio del primer cierre**: con días anteriores sin fila, hay que decidir desde qué día se exige el orden.
