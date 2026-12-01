@@ -1555,6 +1555,12 @@ def operacion_ventanilla(
             )
 
             if previa is not None:
+                if exigir_agencia(usuario) != str(previa["IdAgencia"] or "").strip():
+                    raise problema(
+                        409,
+                        "REGISTRO_UNICO_REUTILIZADO",
+                        "El registroUnico ya se usó en otra operación.",
+                    )
                 _validar_repeticion(
                     previa,
                     tipo,

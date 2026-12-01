@@ -145,6 +145,7 @@ def test_caj09_reintento_idempotente_200(ctx: Contexto) -> None:
         {**TRANSACCION, "Monto": Decimal("151.00")},
         {**TRANSACCION, "IdCuenta": 502},
         {**TRANSACCION, "CreadoPor": 8},
+        {**TRANSACCION, "IdAgencia": "002"},
         {**TRANSACCION, "TipoTransaccion": "Retiro"},
     ],
 )
