@@ -1012,6 +1012,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ruta[1].startswith(
             (
                 "/api/v1/aprobaciones",
+                "/api/v1/caja/solicitudes/",
                 "/api/v1/productos",
                 "/api/v1/contabilidad/cuentas-producto",
                 "/api/v1/seguridad/historial-parametros",
