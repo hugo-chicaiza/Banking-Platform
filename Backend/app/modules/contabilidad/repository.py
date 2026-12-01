@@ -792,6 +792,41 @@ def marcar_pendiente_manual(conn: Connection, id_asiento: int) -> None:
         raise RuntimeError("El borrador cambió de estado durante el envío.")
 
 
+def generar_numero_asiento(conn: Connection, fecha: date, agencia: str) -> str:
+    """Número real YYYYMMDD-AAA-000001 (usp_GenerarNumeroAsiento, dentro de la
+    transacción que lo asigna)."""
+    return str(
+        ejecutar_con_salidas(
+            conn,
+            """
+        DECLARE @Numero varchar(20);
+        EXEC Contabilidad.usp_GenerarNumeroAsiento @FechaAsiento = ?, @IdAgencia = ?, @NumeroAsiento = @Numero OUTPUT;
+        SELECT @Numero AS numero;
+    """,
+            (fecha, agencia),
+        )["numero"]
+    )
+
+
+def asignar_numero_asiento_manual(
+    conn: Connection, id_asiento: int, numero: str
+) -> None:
+    """Reemplaza el número provisional por el real. Solo el número: la fecha del
+    asiento (FechaAsiento, IdFechaContable) es la que vio el aprobador."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable SET NumeroAsiento = :numero
+            WHERE IdAsientoContable = :id AND Estado = 'PENDIENTE_APROBACION'
+              AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento, "numero": numero},
+    )
+    if resultado.rowcount != 1:
+        raise RuntimeError("El asiento cambió de estado durante la aprobación.")
+
+
 def volver_a_borrador_manual(conn: Connection, id_asiento: int) -> int:
     """PENDIENTE_APROBACION -> BORRADOR (rechazo, cancelación o solicitud que ya no
     está en curso). Idempotente: devuelve las filas cambiadas (0 o 1)."""

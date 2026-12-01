@@ -13,14 +13,15 @@ se anula o se envía: no queda bloqueado para siempre.
 
 import hashlib
 import json
+import re
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Connection, text
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
-from app.core.api.errors import problema
+from app.core.api.errors import problema, traducir_error_bd
 from app.core.database.db import get_engine
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.contabilidad import repository
@@ -160,6 +161,90 @@ class AprobacionAsientoManual:
         raise RuntimeError("El asiento manual requiere un aprobador acreditado.")
 
 
+# Errores de los triggers al contabilizar -> códigos del contrato (#554)
+_DB_NUMERO_RE = re.compile(r"\((\d+)\) \(SQL\w+\)")
+_CUENTA_BD = frozenset({56008, 56311, 56327, 56328})  # cuenta no imputable o reservada
+_SOLO_AUTOMATICA_BD = 56312
+_PERIODO_BD = frozenset({56006, 56007})  # día no contable, mes cerrado
+_NO_CUADRA_BD = 51403  # usp_ContabilizarAsiento
+
+
+def error_bd(exc: DBAPIError) -> Exception:
+    numeros = {int(n) for n in _DB_NUMERO_RE.findall(str(exc.orig))}
+    if numeros & _CUENTA_BD:
+        return problema(
+            409,
+            "CUENTA_CONTABLE_NO_HABILITADA",
+            "Una cuenta no existe, está inactiva, no es imputable o tiene subcuentas.",
+        )
+    if _SOLO_AUTOMATICA_BD in numeros:
+        return problema(
+            422,
+            "CUENTA_SOLO_AUTOMATICA",
+            "Una cuenta solo admite asientos automáticos.",
+        )
+    if numeros & _PERIODO_BD:
+        return problema(
+            409, "PERIODO_CONTABLE_NO_ABIERTO", "El período contable no está abierto."
+        )
+    if _NO_CUADRA_BD in numeros:
+        return problema(
+            422,
+            "ASIENTO_NO_CUADRA",
+            "El asiento necesita al menos dos líneas y débitos iguales a créditos.",
+        )
+    return traducir_error_bd(exc)
+
+
+def contabilizar(conn: Connection, objetivo: Objetivo, aprobador: int) -> None:
+    """Aplica la aprobación en la transacción de E0-08: todo o nada.
+
+    Con el applock tomado vuelve a validar (las cuentas pudieron deshabilitarse
+    mientras esperaba), asigna el número real con usp_GenerarNumeroAsiento sin
+    cambiar FechaAsiento ni IdFechaContable, pasa las líneas a MovimientosContables
+    y contabiliza igual que el motor: usp_ContabilizarAsiento y usp_E401_AplicarSaldos
+    (repository.contabilizar_asiento). Si algo falla, E0-08 revierte la transacción,
+    la solicitud queda Fallida y el asiento, PENDIENTE sin solicitud en curso, vuelve
+    a BORRADOR al siguiente intento. El aprobador queda en la solicitud.
+    """
+    from app.modules.contabilidad import service
+
+    actual, _ = pendiente(conn, objetivo)
+    lineas = service.validar_para_contabilizar(conn, actual)
+    id_asiento = actual["id_asiento_contable"]
+    ahora = service.ahora_ecuador()
+    try:
+        numero = repository.generar_numero_asiento(
+            conn, actual["fecha_asiento"], actual["id_agencia"]
+        )
+        repository.asignar_numero_asiento_manual(conn, id_asiento, numero)
+        repository.insertar_lineas_asiento(
+            conn,
+            [
+                {
+                    "cuenta": linea["id_cuenta_contable"],
+                    "transaccion": None,
+                    "agencia": actual["id_agencia"],
+                    "lado": linea["tipo_movimiento"],
+                    "monto": linea["monto"],
+                    "fecha_hora": ahora,
+                    "asiento": id_asiento,
+                }
+                for linea in lineas
+            ],
+        )
+        repository.contabilizar_asiento(conn, id_asiento)
+    except DBAPIError as exc:
+        raise error_bd(exc) from None
+
+
+def descartar(conn: Connection, fila: dict[str, Any]) -> None:
+    """Rechazo o cancelación: el asiento vuelve a BORRADOR. El comentario queda en
+    Seguridad.SolicitudAprobacion. Idempotente (E0-08 puede reintentarlo)."""
+    objetivo = Objetivo(fila["TipoObjetivo"], fila["IdObjetivo"], fila["IdAgencia"])
+    repository.volver_a_borrador_manual(conn, id_objetivo(objetivo))
+
+
 OPERACION_ASIENTO_MANUAL = Operacion(
     CODIGO_ASIENTO,
     TIPO_OBJETIVO,
@@ -168,5 +253,11 @@ OPERACION_ASIENTO_MANUAL = Operacion(
     PERMISO_APROBACION,
     AprobacionAsientoManual(),
     tabla_auditada=TABLA,
+    evento_ejecucion="CON_ASIENTO_MANUAL_CONTABILIZADO",
     solicitud_directa=False,
+    aplicar_con_aprobador=contabilizar,
+    # Si quien envió pierde el acceso, la solicitud la resuelve otra persona con un
+    # motivo; no se cancela sola (el asiento quedaría esperando sin explicación).
+    cancelar_por_revocacion=False,
+    aplicar_descarte=descartar,
 )
