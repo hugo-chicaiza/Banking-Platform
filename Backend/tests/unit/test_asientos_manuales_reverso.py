@@ -8,6 +8,7 @@ saldos y después marca REVERSADO el original, como exige el trigger 56003.
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -25,6 +26,12 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.auth import agencias
 from app.modules.contabilidad import asientos, asientos_manuales, repository, service
 from tests.sesion import simular_sesion, usuario_con_roles
+
+
+def _codigo(error: pytest.ExceptionInfo) -> str:
+    assert isinstance(error.value, HTTPException)
+    return cast(dict[str, str], error.value.detail)["code"]
+
 
 _BASE = "/api/v1/contabilidad/asientos"
 _REVERSO = f"{_BASE}/7/reverso"
@@ -358,7 +365,7 @@ def test_preparar_exige_un_motivo(original, contenido):
     with pytest.raises(HTTPException) as error:
         _MANEJADOR.preparar(MagicMock(), _OBJETIVO, contenido, date(2026, 12, 2))
 
-    assert error.value.detail["code"] == "MOTIVO_INVALIDO"
+    assert _codigo(error) == "MOTIVO_INVALIDO"
 
 
 @pytest.mark.parametrize("usuario", [None, 0, "4", True])
@@ -368,7 +375,7 @@ def test_preparar_exige_quien_solicita(original, usuario):
             MagicMock(), _OBJETIVO, {"motivo": "x", "idUsuario": usuario}, date.today()
         )
 
-    assert error.value.detail["code"] == "CONTENIDO_INVALIDO"
+    assert _codigo(error) == "CONTENIDO_INVALIDO"
 
 
 def test_version_cambia_si_el_original_cambia(original):
@@ -392,7 +399,7 @@ def test_preparar_vuelve_a_validar_el_original(original, cabecera, codigo):
     with pytest.raises(HTTPException) as error:
         _MANEJADOR.version(MagicMock(), _OBJETIVO)
 
-    assert error.value.detail["code"] == codigo
+    assert _codigo(error) == codigo
 
 
 def test_aplicar_usa_el_reverso_del_motor(monkeypatch):
@@ -428,7 +435,7 @@ def test_aplicar_traduce_los_errores_de_la_base(monkeypatch, numero, codigo):
     with pytest.raises(HTTPException) as error:
         _MANEJADOR.aplicar(MagicMock(), _OBJETIVO, _CONTENIDO, "user_contador", 901)
 
-    assert error.value.detail["code"] == codigo
+    assert _codigo(error) == codigo
 
 
 def test_operacion_de_reverso_registrada():

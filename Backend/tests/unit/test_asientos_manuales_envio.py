@@ -8,9 +8,11 @@ el cuadre y deja el asiento PENDIENTE_APROBACION con la solicitud CON-ASIENTO-MA
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -25,6 +27,12 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.auth import agencias
 from app.modules.contabilidad import asientos_manuales, repository, service
 from tests.sesion import simular_sesion, usuario_con_roles
+
+
+def _codigo(error: pytest.ExceptionInfo) -> str:
+    assert isinstance(error.value, HTTPException)
+    return cast(dict[str, str], error.value.detail)["code"]
+
 
 _BASE = "/api/v1/contabilidad/asientos"
 _ENVIO = f"{_BASE}/7/envio"
@@ -564,10 +572,10 @@ def test_la_version_cambia_si_cambian_las_lineas_o_la_cabecera(pendiente):
 def test_preparar_exige_el_asiento_pendiente(pendiente, cabecera):
     pendiente.estado["cabecera"] = cabecera
 
-    with pytest.raises(Exception) as error:
+    with pytest.raises(HTTPException) as error:
         _MANEJADOR.preparar(MagicMock(), _OBJETIVO, {}, date(2026, 11, 30))
 
-    assert error.value.detail["code"] == "SOLICITUD_DESACTUALIZADA"
+    assert _codigo(error) == "SOLICITUD_DESACTUALIZADA"
 
 
 @pytest.mark.parametrize(
@@ -580,10 +588,10 @@ def test_preparar_exige_el_asiento_pendiente(pendiente, cabecera):
     ],
 )
 def test_objetivo_invalido_es_422(objetivo):
-    with pytest.raises(Exception) as error:
+    with pytest.raises(HTTPException) as error:
         asientos_manuales.id_objetivo(objetivo)
 
-    assert error.value.detail["code"] == "OBJETIVO_INVALIDO"
+    assert _codigo(error) == "OBJETIVO_INVALIDO"
 
 
 def test_aplicar_sin_aprobador_no_se_usa():

@@ -207,7 +207,7 @@ def test_aprobar_contabiliza_con_numero_real_y_saldos(repo):
 
 def _codigo(error: pytest.ExceptionInfo) -> str:
     assert isinstance(error.value, HTTPException)
-    return error.value.detail["code"]
+    return cast(dict[str, str], error.value.detail)["code"]
 
 
 @pytest.mark.parametrize(
