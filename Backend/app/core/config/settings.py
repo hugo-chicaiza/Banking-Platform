@@ -71,6 +71,8 @@ def _validar_regex_origen(regex: str, frontend_url: str | None, clave: str) -> N
 
 
 class Settings(BaseSettings):
+    e111_grupos_workos: dict[str, Annotated[int, Field(gt=0, le=2147483647)]] = {}
+
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_env: Literal["development", "staging", "production"] = "production"

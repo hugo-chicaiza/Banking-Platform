@@ -9,7 +9,7 @@ from hmac import compare_digest
 from typing import Any, cast
 
 from fastapi import HTTPException
-from sqlalchemy import Engine
+from sqlalchemy import Connection, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
@@ -89,6 +89,8 @@ class Servicio:
         contenido: dict[str, Any],
         hoy: date,
         contexto: ContextoAuditoria,
+        *,
+        conexion_objetivo: Connection | None = None,
     ) -> int:
         operacion = self.registro.obtener(codigo, objetivo.tipo)
         self.puede_solicitar(actor, operacion, objetivo)
@@ -117,6 +119,10 @@ class Servicio:
                 )
             if operacion.base == "seguridad":
                 plan = operacion.manejador.preparar(seg, objetivo, contenido, hoy)
+            elif conexion_objetivo is not None:
+                plan = operacion.manejador.preparar(
+                    conexion_objetivo, objetivo, contenido, hoy
+                )
             else:
                 with self.cooperativa.begin() as coop:
                     plan = operacion.manejador.preparar(coop, objetivo, contenido, hoy)

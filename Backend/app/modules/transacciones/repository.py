@@ -35,13 +35,22 @@ _FILTROS = {
     "desde": " AND t.FechaHoraSistema >= :desde",
     "hasta": " AND t.FechaHoraSistema < :hasta",
     # SUPERVISOR: solo su agencia (de la transacción o, si no tiene, de la cuenta)
-    "alcance": " AND COALESCE(t.IdAgencia, c.IdAgencia) = :alcance",
+    "alcance": " AND t.AgenciaOperacion = :alcance",
 }
 ORDEN = {
     "fechaHoraSistema": "t.FechaHoraSistema",
     "monto": "t.Monto",
     "idTransaccion": "t.IdTransaccion",
 }
+
+
+_RECHAZOS_SIN_CUENTA = """
+SELECT NULL,NULL,NULL,NULL,NULL,NULL,'Normal',r.TipoTransaccion,r.CuentaSolicitada,
+       NULL,NULL,canal.IdCanal,NULL,r.IdAgencia,r.IdJornada,NULL,r.Monto,
+       r.CodigoRespuesta,'Rechazada',NULL,r.FechaHora,r.IdCajero,NULL,r.IdAgencia,r.IdRechazo
+FROM Transacciones.RechazoVentanillaSinCuenta r
+LEFT JOIN Canal.Canal canal ON canal.CodigoCanal='VENT'
+"""
 
 
 def listar_transacciones(
@@ -58,17 +67,25 @@ def listar_transacciones(
     orden_sql = f"{columna} {direccion}"
     if orden[0] != "idTransaccion":
         orden_sql += f", t.IdTransaccion {direccion}"
+    origen = (
+        " FROM (SELECT"
+        + _COLUMNAS
+        + ", CAST(NULL AS bigint) AS IdRechazoSinCuenta"
+        + _ORIGEN
+        + " UNION ALL "
+        + _RECHAZOS_SIN_CUENTA
+        + ") t"
+    )
     total = conn.execute(
-        text("SELECT COUNT_BIG(*)" + _ORIGEN + where),  # fijo
+        text("SELECT COUNT_BIG(*)" + origen + where),
         parametros,
     ).scalar_one()
     filas = conn.execute(
         text(
-            "SELECT"  # fragmentos fijos de este módulo
-            + _COLUMNAS
-            + _ORIGEN
+            "SELECT t.*"
+            + origen
             + where
-            + f" ORDER BY {orden_sql}"
+            + f" ORDER BY {orden_sql}, t.IdRechazoSinCuenta {direccion}"
             + " OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY"
         ),
         {**parametros, "offset": offset, "limite": limite},

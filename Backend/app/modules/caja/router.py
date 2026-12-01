@@ -10,6 +10,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -22,7 +23,11 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa, seguridad
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
 from app.core.security.operador import IdInterno, exigir_id_interno
-from app.modules.caja import dotaciones, service
+from app.modules.aprobaciones import lecturas as lecturas_aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada, SolicitudDetalle
+from app.modules.aprobaciones.router import Actual, Cola, alcance_operativo
+from app.modules.aprobaciones.router import Id as IdSolicitudAprobacion
+from app.modules.caja import aprobacion_monetaria, dotaciones, service
 from app.modules.caja.schemas import (
     INT32_MAX,
     AutorizacionCuadre,
@@ -662,7 +667,10 @@ def cerrar_jornada(
     response_model=Comprobante,
     status_code=201,
     operation_id="CAJ09",
-    responses={200: {"model": Comprobante, "description": "Repetición idempotente"}},
+    responses={
+        202: {"model": SolicitudAceptada},
+        200: {"model": Comprobante, "description": "Repetición idempotente"},
+    },
     dependencies=[Depends(require_roles("CAJERO"))],
 )
 def registrar_deposito(
@@ -677,18 +685,24 @@ def registrar_deposito(
         DependenciasOperacion,
         Depends(dependencias_deposito),
     ],
-) -> Comprobante:
+) -> Comprobante | JSONResponse:
     """Registra un depósito idempotente."""
-    with funcion_pendiente("FUNCION_CAJA_DEPOSITO", conn, usuario):
-        comprobante, repeticion = service.operacion_ventanilla(
-            conn,
-            usuario,
-            id_interno,
-            id_jornada,
-            datos,
-            ip_cliente(request.scope),
-            deps,
-            "Deposito",
+    try:
+        with funcion_pendiente("FUNCION_CAJA_DEPOSITO", conn, usuario):
+            comprobante, repeticion = service.operacion_ventanilla(
+                conn,
+                usuario,
+                id_interno,
+                id_jornada,
+                datos,
+                ip_cliente(request.scope),
+                deps,
+                "Deposito",
+            )
+    except aprobacion_monetaria.Pendiente as pendiente:
+        return JSONResponse(
+            status_code=202,
+            content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
         )
 
     if repeticion:
@@ -696,6 +710,26 @@ def registrar_deposito(
         response.headers["Idempotent-Replay"] = "true"
 
     return comprobante
+
+
+@router.get(
+    "/solicitudes/{idSolicitud}",
+    response_model=SolicitudDetalle,
+    operation_id="CAJSolicitudMonetaria",
+)
+def consultar_solicitud_monetaria(
+    id_solicitud: IdSolicitudAprobacion,
+    actor: Actual,
+    cola: Cola,
+    usuario: UsuarioActual,
+) -> SolicitudDetalle:
+    datos = lecturas_aprobaciones.detalle(cola, actor, id_solicitud)
+    if datos.codigo_transaccion != aprobacion_monetaria.CODIGO:
+        raise problema(
+            404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no esta disponible."
+        )
+    alcance_operativo(actor, usuario, datos.id_agencia)
+    return datos
 
 
 # --- CAJ-10: series de billetes ----------
@@ -747,6 +781,7 @@ _ERROR_422 = RESPUESTAS_ERROR[422]["content"]["application/problem+json"]["schem
     status_code=201,
     operation_id="CAJ11",
     responses={
+        202: {"model": SolicitudAceptada},
         422: {
             "description": RESPUESTAS_ERROR[422]["description"],
             "content": {
@@ -765,7 +800,7 @@ _ERROR_422 = RESPUESTAS_ERROR[422]["content"]["application/problem+json"]["schem
                     }
                 }
             },
-        }
+        },
     },
     dependencies=[Depends(require_roles("CAJERO"))],
 )
@@ -781,7 +816,7 @@ def registrar_retiro(
         DependenciasOperacion,
         Depends(dependencias_retiro),
     ],
-) -> Comprobante:
+) -> Comprobante | JSONResponse:
     """Autoriza el retiro y valida el efectivo de la caja.
 
     La operación es idempotente por registroUnico.
@@ -794,16 +829,22 @@ def registrar_retiro(
                 service.ahora_ecuador().date(),
                 usuario.agencia(),
             )
-    with funcion_pendiente("FUNCION_CAJA_RETIRO", conn, usuario):
-        comprobante, repeticion = service.operacion_ventanilla(
-            conn,
-            usuario,
-            id_interno,
-            id_jornada,
-            datos,
-            ip_cliente(request.scope),
-            deps,
-            "Retiro",
+    try:
+        with funcion_pendiente("FUNCION_CAJA_RETIRO", conn, usuario):
+            comprobante, repeticion = service.operacion_ventanilla(
+                conn,
+                usuario,
+                id_interno,
+                id_jornada,
+                datos,
+                ip_cliente(request.scope),
+                deps,
+                "Retiro",
+            )
+    except aprobacion_monetaria.Pendiente as pendiente:
+        return JSONResponse(
+            status_code=202,
+            content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
         )
 
     if repeticion:

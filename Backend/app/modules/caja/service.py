@@ -6,7 +6,7 @@ Las operaciones de escritura deben ejecutarse en transacciones de BD.
 
 import json
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from secrets import token_hex
@@ -29,7 +29,7 @@ from app.core.security.operador import (
 from app.modules.auth import agencias_repository
 from app.modules.auth.service import proteger_apertura_caja
 from app.modules.boveda.repository import vincular_asiento
-from app.modules.caja import reintentos
+from app.modules.caja import aprobacion_monetaria, reintentos
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
@@ -882,6 +882,11 @@ def generar_cuadre(
                 ("CAJERO",),
             )
 
+            if usuario.id_organizacion:
+                aprobacion_monetaria.verificar_sin_pendientes(
+                    usuario.id_organizacion, id_jornada
+                )
+
             if jornada["Estado"] == "CANCELADA":
                 raise problema(
                     409,
@@ -1302,6 +1307,11 @@ def cerrar_jornada(
                 ("CAJERO",),
             )
 
+            if usuario.id_organizacion:
+                aprobacion_monetaria.verificar_sin_pendientes(
+                    usuario.id_organizacion, id_jornada
+                )
+
             if jornada["Estado"] == "CERRADA":
                 raise problema(
                     409,
@@ -1494,12 +1504,15 @@ def _validar_limite_institucional(
     tipo: TipoVentanilla,
     fecha: date,
     agencia: str,
-) -> None:
+    roles: tuple[str, ...],
+) -> bool:
+    asignaciones = get_settings().e111_grupos_workos
+    grupos = tuple(sorted({asignaciones[rol] for rol in roles if rol in asignaciones}))
     limite = cuentas_repo.limite_institucional(
-        conn, id_canal, fecha, tipo=tipo, grupo=None, agencia=agencia.strip()
+        conn, id_canal, fecha, tipo=tipo, grupo=grupos or None, agencia=agencia.strip()
     )
     if limite is None:
-        return
+        return False
     por_operacion = limite["MontoMaximoOperacion"]
     if por_operacion is not None and datos.monto > por_operacion:
         raise problema(
@@ -1520,12 +1533,7 @@ def _validar_limite_institucional(
             )
 
     umbral = limite.get("MontoRequiereAprobacion")
-    if umbral is not None and datos.monto >= umbral:
-        raise problema(
-            409,
-            "SEGUNDA_APROBACION_REQUERIDA",
-            "La operación requiere una segunda aprobación.",
-        )
+    return umbral is not None and datos.monto >= umbral
 
 
 def _error_autorizacion(
@@ -1714,6 +1722,41 @@ def _insertar_transaccion_ventanilla(
     return id_tx, id_fecha
 
 
+def _error_jornada_ventanilla(
+    conn: Connection, jornada: Fila, id_jornada: int
+) -> HTTPException | None:
+    if jornada["Estado"] != "ABIERTA":
+        return problema(
+            409,
+            "JORNADA_NO_ABIERTA",
+            "La jornada no está ABIERTA.",
+        )
+
+    if not repo.dotacion_inicial_registrada(
+        conn,
+        id_jornada,
+    ):
+        return problema(
+            409,
+            "DOTACION_INICIAL_PENDIENTE",
+            "La jornada no opera sin la dotación INICIAL.",
+        )
+
+    if (
+        repo.obtener_cuadre_de_jornada(
+            conn,
+            id_jornada,
+        )
+        is not None
+    ):
+        return problema(
+            409,
+            "JORNADA_EN_CUADRE",
+            "La jornada ya tiene cuadre; no admite operaciones.",
+        )
+    return None
+
+
 def operacion_ventanilla(
     conn: Connection,
     usuario: Usuario,
@@ -1723,8 +1766,13 @@ def operacion_ventanilla(
     ip: str,
     deps: DependenciasOperacion,
     tipo: TipoVentanilla,
+    *,
+    id_solicitud_aprobada: int | None = None,
 ) -> tuple[Comprobante, bool]:
     """Depósito o retiro. Devuelve (comprobante, es_repeticion)."""
+
+    if id_solicitud_aprobada is not None and not conn.in_transaction():
+        raise RuntimeError("La ejecucion aprobada requiere la transaccion de E0-08.")
 
     with auditar(
         evento_ventanilla(tipo),
@@ -1744,9 +1792,17 @@ def operacion_ventanilla(
 
         with (
             _persistir_rechazo_al_revertir(
-                conn, usuario, ip, deps, cajero, id_jornada, datos, tipo, huella
+                conn,
+                usuario,
+                ip,
+                deps,
+                cajero,
+                id_jornada,
+                datos,
+                tipo,
+                huella if id_solicitud_aprobada is None else None,
             ),
-            conn.begin(),
+            conn.begin() if id_solicitud_aprobada is None else nullcontext(),
         ):
             if isinstance(deps, DependenciasVentanilla):
                 fecha_hora = conn.execute(
@@ -1755,10 +1811,12 @@ def operacion_ventanilla(
                             AT TIME ZONE 'SA Pacific Standard Time')
                     """)
                 ).scalar_one()
-                if tipo == "Deposito":
+                if tipo == "Deposito" or id_solicitud_aprobada is not None:
                     verificar_funcion(
                         conn,
-                        "FUNCION_CAJA_DEPOSITO",
+                        "FUNCION_CAJA_DEPOSITO"
+                        if tipo == "Deposito"
+                        else "FUNCION_CAJA_RETIRO",
                         fecha_hora.date(),
                         usuario.agencia(),
                     )
@@ -1826,35 +1884,24 @@ def operacion_ventanilla(
                 ("CAJERO",),
             )
 
-            if jornada["Estado"] != "ABIERTA":
-                raise problema(
-                    409,
-                    "JORNADA_NO_ABIERTA",
-                    "La jornada no está ABIERTA.",
-                )
-
-            if not repo.dotacion_inicial_registrada(
-                conn,
-                id_jornada,
-            ):
-                raise problema(
-                    409,
-                    "DOTACION_INICIAL_PENDIENTE",
-                    "La jornada no opera sin la dotación INICIAL.",
-                )
-
             if (
-                repo.obtener_cuadre_de_jornada(
-                    conn,
-                    id_jornada,
-                )
-                is not None
+                id_solicitud_aprobada is None
+                and huella is not None
+                and usuario.id_organizacion
             ):
-                raise problema(
-                    409,
-                    "JORNADA_EN_CUADRE",
-                    "La jornada ya tiene cuadre; no admite operaciones.",
+                aprobacion_monetaria.recuperar_pendiente(
+                    usuario,
+                    id_jornada,
+                    datos,
+                    tipo,
+                    cajero,
+                    jornada["IdAgencia"].strip(),
                 )
+            error_jornada = _error_jornada_ventanilla(conn, jornada, id_jornada)
+            if error_jornada is not None and not isinstance(
+                deps, DependenciasVentanilla
+            ):
+                raise error_jornada
 
             configurado = _tipo_configurado(conn, tipo)
             # Crédito a la cuenta = entra efectivo a la caja (depósito); débito = sale
@@ -1877,6 +1924,11 @@ def operacion_ventanilla(
                     "14",
                     jornada["IdAgencia"].strip(),
                     fecha_hora,
+                )
+
+            if error_jornada is not None:
+                raise _RechazoVentanilla(
+                    error_jornada, "05", jornada["IdAgencia"].strip(), fecha_hora
                 )
 
             try:
@@ -1952,15 +2004,17 @@ def operacion_ventanilla(
                     jornada["IdAgencia"].strip(),
                     fecha_hora,
                 )
+            requiere_aprobacion = False
             if not ingreso or isinstance(deps, DependenciasVentanilla):
                 try:
-                    _validar_limite_institucional(
+                    requiere_aprobacion = _validar_limite_institucional(
                         conn,
                         datos,
                         id_canal,
                         tipo,
                         fecha_hora.date(),
                         jornada["IdAgencia"],
+                        usuario.roles,
                     )
                 except HTTPException as error:
                     if error.status_code != 422:
@@ -2018,6 +2072,19 @@ def operacion_ventanilla(
                     fecha_hora,
                 )
 
+            if requiere_aprobacion and id_solicitud_aprobada is None:
+                aprobacion_monetaria.solicitar(
+                    conn,
+                    usuario,
+                    id_jornada,
+                    datos,
+                    tipo,
+                    cajero,
+                    jornada["IdAgencia"].strip(),
+                    fecha_hora.date(),
+                    ip,
+                )
+
             id_transaccion, id_fecha = _insertar_transaccion_ventanilla(
                 conn,
                 deps,
@@ -2030,6 +2097,15 @@ def operacion_ventanilla(
                 fecha_hora,
                 "00",
             )
+
+            if id_solicitud_aprobada is not None:
+                conn.execute(
+                    text("""
+                        UPDATE Transacciones.Transaccion SET IdSolicitud=:solicitud
+                        WHERE IdTransaccion=:transaccion
+                    """),
+                    {"solicitud": id_solicitud_aprobada, "transaccion": id_transaccion},
+                )
 
             registro.id_registro = str(id_transaccion)
 

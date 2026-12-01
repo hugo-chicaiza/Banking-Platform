@@ -35,8 +35,22 @@ class Transaccion(CamelModel):
     creado_por: int | None = None
 
 
+class RechazoSinCuenta(CamelModel):
+    id_rechazo_sin_cuenta: int
+    cuenta_solicitada: int
+    tipo_transaccion: str
+    id_canal: int | None = None
+    id_agencia: str
+    id_jornada_caja: int
+    monto: Money
+    codigo_respuesta: str
+    estado: str
+    fecha_hora_sistema: FechaHoraEc
+    creado_por: int
+
+
 class PageTransaccion(CamelModel):
-    items: list[Transaccion]
+    items: list[Transaccion | RechazoSinCuenta]
     page: int
     page_size: int
     total: int

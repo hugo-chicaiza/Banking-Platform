@@ -8,8 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.modules.caja import service
+from app.modules.caja import aprobacion_monetaria, service
 from app.modules.caja.router import router
+from app.modules.caja.schemas import OperacionVentanilla
+from app.modules.cuentas import repository as cuentas_repo
 from app.modules.transacciones import contabilidad_ventanilla
 from app.modules.transacciones import repository as trx_repo
 from app.modules.transacciones.dependencias import DatosAsiento
@@ -22,6 +24,7 @@ from tests.caja_contexto import (
     Contexto,
     code,
     crear_contexto,
+    usuario,
 )
 from tests.caja_ventanilla import (
     CUERPO_DEPOSITO,
@@ -70,9 +73,19 @@ def test_caj09_deposito_completo(ctx: Contexto) -> None:
     assert ctx.llamadas["insertar_movimiento_caja"][0][6] == 777  # id del asiento
 
 
-@pytest.mark.parametrize("respuesta", ["00", "05"])
+@pytest.mark.parametrize(
+    ("respuesta", "modo"),
+    [
+        ("00", "normal"),
+        ("05", "normal"),
+        ("00", "aprobada"),
+        ("00", "pendiente"),
+        ("00", "sin_cuenta"),
+        ("00", "jornada_cerrada"),
+    ],
+)
 def test_caj09_invoca_adaptador_configurado(
-    ctx: Contexto, monkeypatch: pytest.MonkeyPatch, respuesta: str
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch, respuesta: str, modo: str
 ) -> None:
     preparar_ventanilla(ctx)
     ctx.fake(
@@ -111,8 +124,76 @@ def test_caj09_invoca_adaptador_configurado(
     numerar = Mock(return_value=secuencia)
     monkeypatch.setattr(contabilidad_ventanilla, "numerar_transaccion", numerar)
 
+    if modo == "aprobada":
+        ctx.conn.in_transaction.return_value = False
+        peticion = OperacionVentanilla.model_validate(CUERPO_DEPOSITO)
+        with pytest.raises(RuntimeError, match="transaccion de E0-08"):
+            service.operacion_ventanilla(
+                ctx.conn,
+                usuario("CAJERO"),
+                ID_CAJERO,
+                55,
+                peticion,
+                "127.0.0.1",
+                real,
+                "Deposito",
+                id_solicitud_aprobada=52,
+            )
+        ctx.conn.in_transaction.return_value = True
+        comprobante_real, replay = service.operacion_ventanilla(
+            ctx.conn,
+            usuario("CAJERO"),
+            ID_CAJERO,
+            55,
+            peticion,
+            "127.0.0.1",
+            real,
+            "Deposito",
+            id_solicitud_aprobada=52,
+        )
+        assert comprobante_real.id_transaccion == 5001 and not replay
+        assert any(
+            llamada.args[1] == {"solicitud": 52, "transaccion": 5001}
+            for llamada in ctx.conn.execute.call_args_list
+            if len(llamada.args) > 1
+        )
+        return
+    if modo == "pendiente":
+        ctx.fake(
+            "limite_institucional",
+            {
+                "MontoMaximoOperacion": 1000,
+                "MontoMaximoDiario": None,
+                "MontoRequiereAprobacion": 50,
+            },
+            cuentas_repo,
+        )
+        monkeypatch.setattr(
+            aprobacion_monetaria,
+            "solicitar",
+            Mock(side_effect=aprobacion_monetaria.Pendiente(17)),
+        )
+    if modo == "sin_cuenta":
+        ctx.fake("obtener_cuenta", None, trx_repo)
+        monkeypatch.setattr(
+            service.reintentos, "guardar_sin_cuenta", Mock(return_value=9)
+        )
+    if modo == "jornada_cerrada":
+        ctx.fake("obtener_jornada", {**JORNADA, "Estado": "CANCELADA"})
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
 
+    if modo == "pendiente":
+        assert r.status_code == 202 and r.json()["idSolicitud"] == 17
+        assert not ctx.llamadas["insertar_transaccion"]
+        return
+    if modo == "sin_cuenta":
+        assert r.status_code == 422 and code(r) == "CUENTA_NO_ENCONTRADA"
+        assert not ctx.llamadas["insertar_transaccion"]
+        return
+    if modo == "jornada_cerrada":
+        assert r.status_code == 409 and code(r) == "JORNADA_NO_ABIERTA"
+        assert ctx.llamadas["insertar_transaccion"][0][0]["estado"] == "Rechazada"
+        return
     if respuesta == "05":
         assert r.status_code == 422, r.text
         assert code(r) == "OPERACION_RECHAZADA"

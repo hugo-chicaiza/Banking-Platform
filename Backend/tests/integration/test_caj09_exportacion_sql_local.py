@@ -3,6 +3,7 @@
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
@@ -13,15 +14,21 @@ import pyodbc
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import Connection, create_engine, text
+from sqlalchemy import Connection, Engine, create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa
+from app.modules.aprobaciones import identidad
+from app.modules.aprobaciones import router as rutas_aprobaciones
+from app.modules.aprobaciones.auditoria import ContextoAuditoria
+from app.modules.aprobaciones.manejadores import registro_inicial
+from app.modules.aprobaciones.servicio import Servicio
 from app.modules.caja import service
 from app.modules.caja.router import router
 from app.modules.caja.schemas import RetiroVentanilla
 from app.modules.transacciones.contabilidad_ventanilla import DependenciasRetiro
+from app.modules.transacciones.router import router as router_transacciones
 from tests.caja_contexto import usuario
 from tests.sesion import simular_sesion
 
@@ -41,6 +48,233 @@ ESTADO_OPERACIONES = text("""
      (SELECT COUNT(*) FROM Auditoria.EventoPendiente),
      (SELECT SUM(Saldo) FROM Contabilidad.CuentasContables)
 """)
+
+
+def comprobar_aprobacion_real(
+    app: FastAPI,
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    jornada: int,
+    canal: int,
+    cuenta: int,
+    titular: int,
+) -> None:
+    def abrir_seguridad():
+        return pyodbc.connect(
+            "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
+            "DATABASE=SeguridadDB_E7_Actual_Lab;Trusted_Connection=yes;"
+            "Encrypt=yes;TrustServerCertificate=yes;",
+            timeout=5,
+        )
+
+    seguridad = create_engine(
+        "mssql+pyodbc://", creator=abrir_seguridad, poolclass=NullPool
+    )
+    monkeypatch.setenv("E111_GRUPOS_WORKOS", '{"CAJERO":71}')
+    get_settings.cache_clear()
+    org = "org_e7lab"
+    cajero = replace(
+        usuario("CAJERO"), id_organizacion=org, id_usuario="user_e7_cajero"
+    )
+    supervisor = replace(
+        usuario("SUPERVISOR"), id_organizacion=org, id_usuario="user_e7_supervisor"
+    )
+    actores = {
+        cajero.id_usuario: identidad.Actor(
+            cajero.id_usuario, org, "Cajero", 7, ("CAJERO",), frozenset(), ("001",)
+        ),
+        supervisor.id_usuario: identidad.Actor(
+            supervisor.id_usuario,
+            org,
+            "Supervisor",
+            9,
+            ("SUPERVISOR",),
+            frozenset({"caja:aprobar-monetaria"}),
+            ("001",),
+        ),
+    }
+
+    def vigente(sujeto: str, organizacion: str) -> identidad.Actor:
+        assert organizacion == org
+        return actores[sujeto]
+
+    cola = Servicio(seguridad, engine, registro_inicial(), vigente)
+    monkeypatch.setattr(identidad, "vigente", vigente)
+    fabrica = rutas_aprobaciones.servicio
+    app.include_router(rutas_aprobaciones.router)
+    app.include_router(router_transacciones)
+    app.dependency_overrides[fabrica] = lambda: cola
+    monkeypatch.setattr(rutas_aprobaciones, "servicio", lambda: cola)
+    with engine.begin() as conn:
+        limite = conn.scalar(
+            text("""
+            INSERT Parametros.LimiteOperacion (
+                CodigoTipoTransaccion,IdCanal,IdAgencia,GrupoID,MontoRequiereAprobacion,
+                MontoMaximoOperacion,VigenciaDesde
+            )
+            OUTPUT inserted.IdLimiteOperacion
+            VALUES ('Retiro',:canal,'001',71,10,100,'20200101')
+        """),
+            {"canal": canal},
+        )
+        antes = tuple(conn.execute(ESTADO_OPERACIONES).one())
+    try:
+        simular_sesion(app, cajero)
+        ruta = f"/caja/jornadas/{jornada}/retiros"
+        datos = {
+            "idCuenta": cuenta,
+            "idClientePresentante": titular,
+            "monto": "20.00",
+            "registroUnico": uuid4().hex[:12].upper(),
+        }
+        with TestClient(app) as cliente:
+            pendiente = cliente.post(ruta, json=datos)
+            assert pendiente.status_code == 202, pendiente.text
+            id_solicitud = pendiente.json()["idSolicitud"]
+            repetido = cliente.post(ruta, json=datos)
+            assert repetido.status_code == 202 and repetido.json() == pendiente.json()
+            conflicto = cliente.post(ruta, json={**datos, "monto": "21.00"})
+            assert conflicto.status_code == 409
+            cuadre = cliente.post(f"/caja/jornadas/{jornada}/cuadre", json={})
+            assert (
+                cuadre.status_code == 409
+                and cuadre.json()["code"] == "SOLICITUDES_PENDIENTES"
+            )
+            self_approval = cliente.post(
+                f"/aprobaciones/{id_solicitud}/aprobar", json={}
+            )
+            assert self_approval.status_code == 403, self_approval.text
+            with engine.connect() as conn:
+                assert tuple(conn.execute(ESTADO_OPERACIONES).one()) == antes
+            maximo = cliente.post(
+                ruta,
+                json={
+                    **datos,
+                    "monto": "101.00",
+                    "registroUnico": uuid4().hex[:12].upper(),
+                },
+            )
+            assert (
+                maximo.status_code == 422
+                and maximo.json()["code"] == "LIMITE_INSTITUCIONAL_EXCEDIDO"
+            )
+            simular_sesion(app, supervisor)
+            ficha = cliente.get(f"/caja/solicitudes/{id_solicitud}")
+            assert (
+                ficha.status_code == 200 and ficha.json()["despues"]["monto"] == "20.00"
+            )
+            aprobado = cliente.post(f"/aprobaciones/{id_solicitud}/aprobar", json={})
+            assert aprobado.status_code == 200, aprobado.text
+            assert aprobado.json()["estado"] == "Ejecutada"
+            hoy = service.ahora_ecuador().date().isoformat()
+            consulta = cliente.get(
+                "/transacciones",
+                params={
+                    "desde": hoy,
+                    "hasta": hoy,
+                    "idCuenta": 2147483647,
+                    "estado": "Rechazada",
+                    "idCanal": canal,
+                },
+            )
+            assert consulta.status_code == 200, consulta.text
+            assert consulta.json()["total"] >= 2
+            assert all(
+                fila["codigoRespuesta"] == "14"
+                and fila["cuentaSolicitada"] == 2147483647
+                for fila in consulta.json()["items"]
+            )
+            simular_sesion(app, cajero)
+            ejecucion = cliente.post(ruta, json=datos)
+            assert (
+                ejecucion.status_code == 200
+                and ejecucion.headers["Idempotent-Replay"] == "true"
+            )
+            with engine.connect() as conn:
+                assert (
+                    conn.scalar(
+                        text("""
+                    SELECT COUNT(*) FROM Transacciones.Transaccion
+                    WHERE IdSolicitud=:id AND Estado='Completada'
+                """),
+                        {"id": id_solicitud},
+                    )
+                    == 1
+                )
+        with TestClient(app) as cliente:
+            nueva = {**datos, "registroUnico": uuid4().hex[:12].upper()}
+            espera = cliente.post(ruta, json=nueva)
+            assert espera.status_code == 202, espera.text
+            id_revalidar = espera.json()["idSolicitud"]
+            with engine.begin() as conn:
+                conn.execute(
+                    text("""
+                    UPDATE Parametros.LimiteOperacion SET MontoMaximoOperacion=15
+                    WHERE IdLimiteOperacion=:id
+                """),
+                    {"id": limite},
+                )
+                antes_revalidacion = tuple(conn.execute(ESTADO_OPERACIONES).one())
+            simular_sesion(app, supervisor)
+            denegada = cliente.post(f"/aprobaciones/{id_revalidar}/aprobar", json={})
+            assert denegada.status_code == 503, denegada.text
+            assert denegada.json()["code"] == "APROBACION_PENDIENTE_RECUPERACION"
+            with engine.begin() as conn:
+                assert (
+                    tuple(conn.execute(ESTADO_OPERACIONES).one()) == antes_revalidacion
+                )
+                conn.execute(
+                    text("""
+                    UPDATE Parametros.LimiteOperacion SET MontoMaximoOperacion=100
+                    WHERE IdLimiteOperacion=:id
+                """),
+                    {"id": limite},
+                )
+            barrera = Barrier(2)
+
+            def recuperar():
+                barrera.wait(timeout=10)
+                return cola.ejecutar(
+                    id_revalidar,
+                    org,
+                    actores[supervisor.id_usuario],
+                    ContextoAuditoria(),
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as ejecutores:
+                uno, dos = [ejecutores.submit(recuperar) for _ in range(2)]
+                assert (
+                    uno.result(timeout=25)["estado"]
+                    == dos.result(timeout=25)["estado"]
+                    == "Ejecutada"
+                )
+            with engine.connect() as conn:
+                assert (
+                    conn.scalar(
+                        text("""
+                    SELECT COUNT(*) FROM Transacciones.Transaccion WHERE IdSolicitud=:id
+                """),
+                        {"id": id_revalidar},
+                    )
+                    == 1
+                )
+                assert (
+                    conn.scalar(
+                        text("""
+                    SELECT COUNT(*) FROM Seguridad.AprobacionAplicada
+                    WHERE IdSolicitud=:id AND IdOrganizacion=:org
+                """),
+                        {"id": id_revalidar, "org": org},
+                    )
+                    == 1
+                )
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text("DELETE Parametros.LimiteOperacion WHERE IdLimiteOperacion=:id"),
+                {"id": limite},
+            )
+        seguridad.dispose()
 
 
 @pytest.mark.parametrize("estado_inicial", ["Activa", "PendienteDeposito"])
@@ -919,6 +1153,74 @@ def test_caj09_contabiliza_deposito_sql(
                                         WHERE CodigoPlantilla='CUENTAS_COMISION'
                                     """)
                                     )
+                            with engine.begin() as conn:
+                                cajero_prueba = int(uuid4().hex[:7], 16) + 100
+                                caja_prueba = conn.scalar(
+                                    text("""
+                                    INSERT Caja.CajaFisica (IdAgencia,CodigoCaja)
+                                    OUTPUT inserted.IdCajaFisica VALUES ('001',:codigo)
+                                """),
+                                    {"codigo": f"E7J-{uuid4().hex[:9]}"},
+                                )
+                                jornadas_tempranas = conn.execute(
+                                    text("""
+                                    INSERT Caja.JornadasCaja (IdUsuario,IdCajaFisica,IdAgencia,DineroInicial,Estado)
+                                    OUTPUT inserted.IdJornadaCaja,inserted.Estado
+                                    VALUES (:cajero,:caja,'001',0,'ABIERTA'),(:cajero,:caja,'001',0,'CANCELADA')
+                                """),
+                                    {"caja": caja_prueba, "cajero": cajero_prueba},
+                                ).all()
+                                antes_jornadas = tuple(
+                                    conn.execute(ESTADO_OPERACIONES).one()
+                                )
+                            with TestClient(aplicacion(cajero_prueba)) as cliente:
+                                for (
+                                    jornada_temprana,
+                                    estado_jornada,
+                                ) in jornadas_tempranas:
+                                    intento_temprano = {
+                                        "idCuenta": cuenta,
+                                        "idClientePresentante": presentante,
+                                        "monto": "20.00",
+                                        "registroUnico": uuid4().hex[:12].upper(),
+                                    }
+                                    for _ in range(2):
+                                        rechazo_jornada = cliente.post(
+                                            f"/caja/jornadas/{jornada_temprana}/retiros",
+                                            json=intento_temprano,
+                                        )
+                                        assert rechazo_jornada.status_code == 409, (
+                                            rechazo_jornada.text
+                                        )
+                                        codigo_temprano = (
+                                            "DOTACION_INICIAL_PENDIENTE"
+                                            if estado_jornada == "ABIERTA"
+                                            else "JORNADA_NO_ABIERTA"
+                                        )
+                                        assert (
+                                            rechazo_jornada.json()["code"]
+                                            == codigo_temprano
+                                        )
+                            with engine.connect() as conn:
+                                assert tuple(
+                                    conn.execute(ESTADO_OPERACIONES).one()
+                                ) == (
+                                    antes_jornadas[0] + 2,
+                                    *antes_jornadas[1:5],
+                                    antes_jornadas[5] + 2,
+                                    antes_jornadas[6] + 2,
+                                    antes_jornadas[7],
+                                )
+                            if os.getenv("E7_APROBACIONES_EXPORTACION_SQL") == "1":
+                                comprobar_aprobacion_real(
+                                    app,
+                                    engine,
+                                    monkeypatch,
+                                    int(jornada),
+                                    int(canal),
+                                    int(cuenta),
+                                    int(presentante),
+                                )
                         finally:
                             with engine.begin() as conn:
                                 conn.execute(
