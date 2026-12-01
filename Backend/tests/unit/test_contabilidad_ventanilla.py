@@ -72,3 +72,24 @@ def test_dependencias_deposito_exigen_configuracion(
     assert dependencias.codigo_tipo_movimiento_caja("Deposito", "I") == "DEPOSITO"
     with pytest.raises(HTTPException, match="COMISION_DEPOSITO_NO_DISPONIBLE"):
         dependencias.registrar_comision(Mock(), 1, Decimal("0.45"))
+
+
+@pytest.mark.parametrize("procesamiento", [None, "010000"])
+def test_dependencias_retiro_exigen_configuracion(
+    monkeypatch: pytest.MonkeyPatch, procesamiento: str | None
+) -> None:
+    configuracion = SimpleNamespace(
+        caja_retiro_canal=2,
+        caja_retiro_pais="ECU",
+        caja_retiro_movimiento="RETIRO",
+        caja_retiro_procesamiento=procesamiento,
+    )
+    monkeypatch.setattr(modulo, "get_settings", lambda: configuracion)
+    base = DependenciasNoConfiguradas()
+    dependencias = modulo.dependencias_retiro(base)
+    if procesamiento is None:
+        assert dependencias is base
+        return
+    assert isinstance(dependencias, modulo.DependenciasRetiro)
+    assert dependencias.id_canal_ventanilla == 2
+    assert dependencias.codigo_tipo_movimiento_caja("Retiro", "E") == "RETIRO"
