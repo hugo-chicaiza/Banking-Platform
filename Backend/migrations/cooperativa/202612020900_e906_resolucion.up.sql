@@ -77,6 +77,6 @@ WHERE p.Clave='CRE_APROBACIONES_SOBRE_MAXIMO'
 COMMIT TRANSACTION;
 SELECT OBJECT_ID(N'Credito.CreditoAprobacion') AS Votos,
        OBJECT_ID(N'Credito.CreditoCondicionesAprobacion') AS Condiciones,
-       OBJECT_ID(N'Credito.CreditoPlanDocumento') AS Plan,
+       OBJECT_ID(N'Credito.CreditoPlanDocumento') AS PlanVersionado,
        OBJECT_ID(N'Credito.CreditoPlanPendiente') AS Recuperacion,
        COL_LENGTH(N'Credito.CreditoSolicitud',N'InicioVigenciaAprobacion') AS Vigencia;
