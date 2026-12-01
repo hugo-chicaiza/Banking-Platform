@@ -24,7 +24,6 @@ from app.modules.contabilidad.schemas import (
     MotivoAsientoManual,
     PageAsiento,
 )
-from app.modules.parametros.funciones import funcion_pendiente
 
 from .cuentas_producto_api import router as cuentas_producto_router
 from .plantillas import router as plantillas_router
@@ -105,7 +104,7 @@ router.include_router(_cuentas_contables_router)
 
 
 # ---------------------------------------------------------------------------
-# #206: alta, edicion y estado funcionales; baja pendiente con contrato E0-09.
+# #206: alta, edicion, estado y baja funcionales (baja: borrado fisico, CON-03).
 # ---------------------------------------------------------------------------
 # Roles: CONTADOR, ADMIN y SUPERVISOR crean y editan; el AUDITOR solo lee (CON-03).
 _ROLES_ESCRITURA_CUENTAS = ["CONTADOR", "ADMIN", "SUPERVISOR"]
@@ -229,17 +228,44 @@ def cambiar_estado_cuenta_contable(
     responses={
         **_PENDIENTE,
         **_NO_EXISTE,
-        409: _error(409, "CUENTA_EN_USO: la cuenta tiene movimientos o subcuentas."),
-        **_NO_HABILITADA,
+        403: _error(
+            403,
+            "SIN_PERMISO: el rol no escribe cuentas. USUARIO_INTERNO_NO_VINCULADO: "
+            "el usuario no tiene vínculo institucional. ACCESO_EXCLUSIVO_MATRIZ: "
+            "la agencia activa no es la matriz.",
+        ),
+        409: _error(
+            409,
+            "CUENTA_DEL_REGULADOR: es del catálogo del regulador o no es un auxiliar "
+            "de 8 o 10 dígitos (igual que la edición). "
+            "CUENTA_CON_SUBCUENTAS: tiene cuentas hijas. "
+            "CUENTA_CON_SALDO: su saldo no es 0. "
+            "CUENTA_EN_USO: tiene movimientos o asientos (también borradores de "
+            "asientos manuales y solicitudes de bóveda). "
+            "CUENTA_PARAMETRIZADA: la usan plantillas contables o de bóveda, cuentas "
+            "por producto, seguros, impuestos, categorías de servicio o la "
+            "reclasificación. Para una cuenta con historia está la baja lógica "
+            "(PATCH .../estado).",
+        ),
     },
     openapi_extra={"x-roles": _ROLES_ESCRITURA_CUENTAS},
 )
 def eliminar_cuenta_contable(
-    conn: Db, id_cuenta: IdCuentaContable, usuario: UsuarioActual
+    conn: Db,
+    id_cuenta: IdCuentaContable,
+    id_interno: IdInterno,
+    usuario: UsuarioActual,
+    request: Request,
 ) -> Response:
-    """Elimina la cuenta: 204, o 202 si queda pendiente de aprobación."""
-    with funcion_pendiente("FUNCION_CONTABILIDAD_BAJA_CUENTA", conn, usuario):
-        service.eliminar_cuenta_contable(conn, id_cuenta)
+    """Borra una cuenta creada por error y nunca usada: 204 sin cuerpo.
+
+    Sin aprobación, igual que el alta. Si la cuenta superior queda sin hijas, sin
+    movimientos y sin saldo, vuelve a ser imputable (contrario del alta).
+    """
+    exigir_id_interno(id_interno)
+    service.eliminar_cuenta_contable(
+        conn, usuario, ip_cliente(request.scope), id_cuenta
+    )
     return Response(status_code=204)
 
 
