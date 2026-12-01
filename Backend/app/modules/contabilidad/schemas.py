@@ -81,7 +81,12 @@ class CuentaContableEstado(CamelModel):
 
 
 class MovimientoAsiento(CamelModel):
-    """Una línea del asiento (Contabilidad.MovimientosContables)."""
+    """Una línea del asiento (Contabilidad.MovimientosContables).
+
+    En un asiento manual sin contabilizar es una línea del borrador
+    (Contabilidad.AsientoManualLinea): `idMovimientoContable` es el id de esa línea e
+    `idTransaccion` va en null.
+    """
 
     id_movimiento_contable: int
     id_cuenta_contable: int
@@ -95,7 +100,9 @@ class MovimientoAsiento(CamelModel):
 class Asiento(CamelModel):
     """Cabecera de Contabilidad.AsientoContable con su detalle.
 
-    En CON-04 `detalle` va vacío; el detalle completo se pide a CON-05.
+    En CON-04 `detalle` va vacío; el detalle completo se pide a CON-05. Un asiento
+    manual sin contabilizar tiene la cabecera en 0/0: sus totales y su detalle salen
+    de las líneas del borrador (pueden no cuadrar hasta enviarlo).
     """
 
     id_asiento_contable: int

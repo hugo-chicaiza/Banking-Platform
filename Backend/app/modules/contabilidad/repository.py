@@ -258,11 +258,16 @@ ORDEN_ASIENTOS = {
     "fechaAsiento": "FechaAsiento",
     "numeroAsiento": "NumeroAsiento",
     "idAsientoContable": "IdAsientoContable",
-    "totalDebito": "TotalDebito",
+    # Alias del SELECT: ordena por el total que se muestra (el del borrador incluido)
+    "totalDebito": "total_debito",
     "estado": "Estado",
     "origen": "Origen",
 }
 
+# E4-04: un asiento manual que no está CONTABILIZADO ni REVERSADO (BORRADOR,
+# PENDIENTE_APROBACION o ANULADO) tiene la cabecera en 0/0 y sus líneas en
+# AsientoManualLinea; sus totales salen de esas líneas. El resto, de la cabecera.
+# Misma regla que service.lineas_de_borrador para el detalle de CON-05.
 _ASIENTO = """
     SELECT IdAsientoContable  AS id_asiento_contable,
            NumeroAsiento      AS numero_asiento,
@@ -270,12 +275,22 @@ _ASIENTO = """
            IdTipoAsiento      AS id_tipo_asiento,
            Origen             AS origen,
            Concepto           AS concepto,
-           TotalDebito        AS total_debito,
-           TotalCredito       AS total_credito,
+           COALESCE(b.BorradorDebito, TotalDebito)   AS total_debito,
+           COALESCE(b.BorradorCredito, TotalCredito) AS total_credito,
            Estado             AS estado,
            IdAsientoReversion AS id_asiento_reversion,
            IdAgencia          AS id_agencia
-    FROM Contabilidad.AsientoContable
+    FROM Contabilidad.AsientoContable a
+    OUTER APPLY (
+        SELECT SUM(CASE WHEN l.TipoMovimiento = 'DEBITO' THEN l.Monto ELSE 0 END)
+                   AS BorradorDebito,
+               SUM(CASE WHEN l.TipoMovimiento = 'CREDITO' THEN l.Monto ELSE 0 END)
+                   AS BorradorCredito
+        FROM Contabilidad.AsientoManualLinea l
+        WHERE l.IdAsientoContable = a.IdAsientoContable
+          AND a.Origen = 'MANUAL'
+          AND a.Estado NOT IN ('CONTABILIZADO', 'REVERSADO')
+    ) b
 """
 
 # Filtros de CON-04: parámetro -> condición (todas por igualdad).
@@ -347,6 +362,30 @@ def movimientos_asiento(conn: Connection, id_asiento: int) -> list[dict[str, Any
           ON c.IdCuentaContable = m.IdCuentaContable
         WHERE m.IdAsientoContable = :id
         ORDER BY m.IdMovimientoContable
+    """
+    filas = conn.execute(text(sql), {"id": id_asiento}).mappings().all()
+    return [dict(f) for f in filas]
+
+
+def lineas_borrador_manual(conn: Connection, id_asiento: int) -> list[dict[str, Any]]:
+    """Líneas de un asiento manual sin contabilizar (CON-05), con la forma de
+    movimientos_asiento: el id es el de AsientoManualLinea, sin transacción y con la
+    agencia de la cabecera. En el orden en que se registraron."""
+    sql = """
+        SELECT l.IdAsientoManualLinea AS id_movimiento_contable,
+               l.IdCuentaContable     AS id_cuenta_contable,
+               c.CodigoCuenta         AS codigo_cuenta,
+               l.TipoMovimiento       AS tipo_movimiento,
+               l.Monto                AS monto,
+               CAST(NULL AS bigint)   AS id_transaccion,
+               a.IdAgencia            AS id_agencia
+        FROM Contabilidad.AsientoManualLinea l
+        JOIN Contabilidad.CuentasContables c
+          ON c.IdCuentaContable = l.IdCuentaContable
+        JOIN Contabilidad.AsientoContable a
+          ON a.IdAsientoContable = l.IdAsientoContable
+        WHERE l.IdAsientoContable = :id
+        ORDER BY l.Orden
     """
     filas = conn.execute(text(sql), {"id": id_asiento}).mappings().all()
     return [dict(f) for f in filas]

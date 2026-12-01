@@ -291,7 +291,11 @@ def listar_asientos(
         str | None, Query(max_length=40, description="campo,asc|desc")
     ] = None,
 ) -> Any:
-    """CON-04 · Asientos paginados; por defecto fechaAsiento desc. Sin detalle."""
+    """CON-04 · Asientos paginados; por defecto fechaAsiento desc. Sin detalle.
+
+    Un asiento manual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO)
+    muestra los totales de sus líneas de borrador, que pueden no cuadrar.
+    """
     return service.listar_asientos(
         conn,
         fecha=fecha,
@@ -316,7 +320,13 @@ def obtener_asiento(
     usuario: Annotated[Usuario, Depends(require_auth)],
     id_asiento: Annotated[int, Path(alias="idAsiento", ge=1, le=INT32_MAX)],
 ) -> Any:
-    """CON-05 · Asiento con su detalle (líneas ordenadas por IdMovimientoContable)."""
+    """CON-05 · Asiento con su detalle.
+
+    Contabilizado o reversado: líneas de MovimientosContables ordenadas por
+    IdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,
+    PENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de
+    la línea del borrador en idMovimientoContable e idTransaccion en null.
+    """
     resultado = service.obtener_asiento(conn, id_asiento)
     agencia_consulta_asientos(usuario, resultado["id_agencia"])
     return resultado

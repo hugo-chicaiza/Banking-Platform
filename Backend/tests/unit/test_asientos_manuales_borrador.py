@@ -177,6 +177,7 @@ def repo(monkeypatch):
     monkeypatch.setattr(repository, "anular_borrador_manual", anular)
     monkeypatch.setattr(repository, "obtener_asiento", obtener_asiento)
     monkeypatch.setattr(repository, "movimientos_asiento", lambda c, i: [])
+    monkeypatch.setattr(repository, "lineas_borrador_manual", lambda c, i: [])
     return estado
 
 

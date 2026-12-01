@@ -475,8 +475,23 @@ def listar_asientos(
     }
 
 
+def lineas_de_borrador(asiento: dict[str, Any]) -> bool:
+    """E4-04: un asiento manual sin contabilizar ni reversar (BORRADOR,
+    PENDIENTE_APROBACION o ANULADO) tiene sus líneas en AsientoManualLinea; llegan a
+    MovimientosContables recién al aprobarse. Misma regla que los totales de CON-04."""
+    return asiento["origen"] == "MANUAL" and asiento["estado"] not in (
+        "CONTABILIZADO",
+        "REVERSADO",
+    )
+
+
 def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
-    """CON-05: un asiento con sus líneas, ordenadas por IdMovimientoContable.
+    """CON-05: un asiento con sus líneas.
+
+    Las de un asiento contabilizado salen de MovimientosContables, ordenadas por
+    IdMovimientoContable. Las de un asiento manual sin contabilizar salen de
+    AsientoManualLinea en su orden; `idMovimientoContable` es el id de esa línea,
+    `idTransaccion` va en null y `idAgencia` es la de la cabecera.
 
     Raises:
         HTTPException 404 ASIENTO_NO_ENCONTRADO
@@ -484,10 +499,12 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
     asiento = repository.obtener_asiento(conn, id_asiento)
     if asiento is None:
         raise problema(404, "ASIENTO_NO_ENCONTRADO", "El asiento contable no existe.")
-    return {
-        **_concepto_publico(asiento),
-        "detalle": repository.movimientos_asiento(conn, id_asiento),
-    }
+    detalle = (
+        repository.lineas_borrador_manual(conn, id_asiento)
+        if lineas_de_borrador(asiento)
+        else repository.movimientos_asiento(conn, id_asiento)
+    )
+    return {**_concepto_publico(asiento), "detalle": detalle}
 
 
 # ---------------------------------------------------------------------------
