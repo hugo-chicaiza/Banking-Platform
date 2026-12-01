@@ -246,7 +246,9 @@ def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
         exige = condiciones.model_copy(update={"garante_personal": "SIEMPRE"})
         with pytest.raises(HTTPException) as error:
             evaluar(conn, 1, 7, fecha, exige)
-        assert error.value.detail["code"] == "GARANTE_REQUERIDO"
+        detalle = error.value.detail
+        assert isinstance(detalle, dict)
+        assert detalle["code"] == "GARANTE_REQUERIDO"
         evaluar(conn, 1, 7, fecha, condiciones)
         fila = conn.exec_driver_sql("""
             SELECT EstadoNuevo, CodigoMotivo, JSON_VALUE(Valores, '$.cuota')
