@@ -873,6 +873,25 @@ FUNCIONES = (
         ),
         "/contabilidad/fecha-contable",
     ),
+    # E4-06 (#384): cierre diario. Sin segunda persona: lo bloquean las verificaciones
+    _f(
+        "contabilidad.cierre.consultar",
+        "Consultar el cierre diario pendiente",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("GET", B + "/cierres-diarios/pendiente"),),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.fecha.consultar",),
+    ),
+    _f(
+        "contabilidad.cierre.cerrar",
+        "Cerrar el día contable",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("POST", B + "/cierres-diarios"),),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.cierre.consultar",),
+    ),
     _f(
         "usuarios.consultar",
         "Consultar usuarios",
