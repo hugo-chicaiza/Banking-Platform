@@ -9,7 +9,7 @@ import pytest
 from fastapi import HTTPException
 from workos.exceptions import ServerException
 
-from app.core.security import audit
+from app.core.security import audit, operador
 from app.core.security.auth import _contexto_pagina_vigente
 from app.core.security.operador import agencia_de_consulta, exigir_agencia_autorizada
 from app.main import app
@@ -305,7 +305,11 @@ def actor_admin_global():
 
 def test_admin_abre_cuenta_y_conserva_acceso_global(client, base, monkeypatch):
     eventos = []
+    pendientes = []
     monkeypatch.setattr(audit, "registrar", eventos.append)
+    monkeypatch.setattr(
+        operador, "encolar_evento", lambda _, **evento: pendientes.append(evento)
+    )
     monkeypatch.setattr(
         cuentas.clientes_repository,
         "bloquear_cliente",
@@ -383,6 +387,10 @@ def test_admin_abre_cuenta_y_conserva_acceso_global(client, base, monkeypatch):
         assert r.status_code == 201, r.text
         assert r.json()["idAgencia"] == destino
     assert aperturas == [("002", ID_AUDITORIA), ("001", ID_AUDITORIA)]
+    assert [(e["codigo"], e["agencia"]) for e in pendientes] == [
+        ("CTA_APERTURA", "002"),
+        ("CTA_APERTURA", "001"),
+    ]
     assert base.multi == asignaciones
     assert not _contexto_pagina_vigente(actor_admin_global(), "global")
     assert _contexto_pagina_vigente(actor_admin_global(), "001")

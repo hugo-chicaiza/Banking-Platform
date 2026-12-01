@@ -406,3 +406,34 @@ def test_consulta_retenciones_limita_cuenta_a_la_agencia_en_sql():
     sql, parametros = conn.execute.call_args.args
     assert "WHERE IdCuenta=:id AND IdAgencia=" in str(sql)
     assert parametros == {"id": 8, "agencia": "002"}
+
+
+@pytest.mark.parametrize("agencia", [None, "002"])
+def test_cambio_subproducto_rechaza_agencia_ajena_antes_de_bloquear(
+    monkeypatch, agencia
+):
+    conn = Mock(spec=Connection)
+    conn.execute.return_value.mappings.return_value = []
+    proteger_cliente = Mock()
+    proteger_cuenta = Mock()
+    monkeypatch.setattr(cambio.clientes, "bloquear_cliente", proteger_cliente)
+    monkeypatch.setattr(cambio, "bloquear_cuenta", proteger_cuenta)
+
+    with pytest.raises(HTTPException) as error:
+        cambio.CambioSubproducto().preparar(
+            conn,
+            Objetivo("Cuenta", "8", agencia),
+            {"idSubProducto": 5, "realizadoPor": 1},
+            date(2026, 12, 1),
+        )
+
+    assert error.value.status_code == 404
+    if agencia is None:
+        conn.execute.assert_not_called()
+    else:
+        assert conn.execute.call_count == 1
+        sql, parametros = conn.execute.call_args.args
+        assert "IdAgencia = :agencia" in str(sql)
+        assert parametros == {"id_cuenta": 8, "agencia": agencia}
+    proteger_cliente.assert_not_called()
+    proteger_cuenta.assert_not_called()
