@@ -70,10 +70,16 @@ def test_caj09_deposito_completo(ctx: Contexto) -> None:
     assert ctx.llamadas["insertar_movimiento_caja"][0][6] == 777  # id del asiento
 
 
+@pytest.mark.parametrize("respuesta", ["00", "05"])
 def test_caj09_invoca_adaptador_configurado(
-    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch, respuesta: str
 ) -> None:
     preparar_ventanilla(ctx)
+    ctx.fake(
+        "autorizar_operacion",
+        {"CodigoRespuesta": respuesta, "Comision": 0, "Mensaje": "Resultado"},
+        trx_repo,
+    )
     real = contabilidad_ventanilla.DependenciasDeposito(4, "ECU", "DEP_I", "210000")
     ctx.app.dependency_overrides[contabilidad_ventanilla.dependencias_deposito] = (
         lambda: real
@@ -105,6 +111,13 @@ def test_caj09_invoca_adaptador_configurado(
 
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
 
+    if respuesta == "05":
+        assert r.status_code == 422, r.text
+        assert code(r) == "OPERACION_RECHAZADA"
+        assert ctx.llamadas["insertar_transaccion"][0][0]["estado"] == "Rechazada"
+        assert not ctx.llamadas["aplicar_movimiento_cuenta"]
+        motor.assert_not_called()
+        return
     assert r.status_code == 201, r.text
     verificar.assert_called_once_with(
         ctx.conn, "FUNCION_CAJA_DEPOSITO", reloj.date(), "001"

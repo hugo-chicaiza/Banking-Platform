@@ -1,5 +1,8 @@
-"""Resultado inmutable de una operación de ventanilla confirmada."""
+"""Resultado inmutable de una operación de ventanilla registrada."""
 
+import json
+
+from fastapi import HTTPException
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
@@ -35,18 +38,42 @@ def recuperar(
             "REGISTRO_UNICO_REUTILIZADO",
             "El registroUnico ya se usó con datos diferentes.",
         )
-    return Comprobante.model_validate_json(fila["Comprobante"])
+    resultado = json.loads(fila["Comprobante"])
+    if "rechazo" in resultado:
+        rechazo = resultado["rechazo"]
+        raise HTTPException(rechazo["estado"], rechazo["detalle"])
+    return Comprobante.model_validate(resultado)
 
 
 def guardar(conn: Connection, resultado: Comprobante, huella: bytes) -> None:
+    _guardar(
+        conn,
+        resultado.id_transaccion,
+        huella,
+        resultado.model_dump_json(round_trip=True),
+    )
+
+
+def guardar_rechazo(
+    conn: Connection, id_transaccion: int, huella: bytes, error: HTTPException
+) -> None:
+    resultado = json.dumps(
+        {"rechazo": {"estado": error.status_code, "detalle": error.detail}}
+    )
+    _guardar(conn, id_transaccion, huella, resultado)
+
+
+def _guardar(
+    conn: Connection, id_transaccion: int, huella: bytes, resultado: str
+) -> None:
     conn.execute(
         text("""
             INSERT Transacciones.ReintentoVentanilla (IdTransaccion,Huella,Comprobante)
             VALUES (:id,:huella,:comprobante)
         """),
         {
-            "id": resultado.id_transaccion,
+            "id": id_transaccion,
             "huella": huella,
-            "comprobante": resultado.model_dump_json(round_trip=True),
+            "comprobante": resultado,
         },
     )

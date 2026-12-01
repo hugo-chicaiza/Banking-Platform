@@ -31,6 +31,15 @@ usada con cambios en el cuerpo devuelve HTTP 409. Los registros previos
 sin huella conservan la comparación disponible de tipo, cuenta, monto,
 jornada, cajero y agencia.
 
+Cuando el procedimiento de autorización devuelve un código de rechazo, el
+backend revierte el intento original y registra la transacción `Rechazada`
+con ese código y el evento `TRX_RECHAZADA` en un commit independiente. El
+registro conserva la respuesta de error para reintentos con la misma huella.
+Las validaciones previas a la autorización y los fallos técnicos conservan
+sus respuestas actuales.
+La migración `202612011100_e7401_evento_rechazo` registra el evento en
+el catálogo de auditoría de SeguridadDB.
+
 ## Validación con exportaciones institucionales
 
 `Backend/scripts/sql/reconstruir_e7_exportaciones.ps1` crea dos bases
