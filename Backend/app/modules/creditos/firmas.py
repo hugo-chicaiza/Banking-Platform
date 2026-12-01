@@ -1,10 +1,10 @@
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import ConfigDict
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from starlette.concurrency import run_in_threadpool
 
 from app.core.api.errors import ProblemDetailsRoute, problema
@@ -26,8 +26,9 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
-from app.modules.creditos import plan_pdf
+from app.modules.creditos import plan_pdf, vencimiento
 from app.modules.creditos.solicitudes_api import Db, IdSolicitud
+from app.modules.parametros.service import hoy
 
 router = APIRouter(
     prefix="/creditos/solicitudes",
@@ -268,6 +269,12 @@ async def pdf(
     )
 
 
+def _vigente(conn: Connection, inicio: date | None, fecha: date) -> bool:
+    return (
+        inicio is not None and vencimiento.fecha_limite(conn, fecha) <= inicio <= fecha
+    )
+
+
 class Requisito(CamelModel):
     codigo: str
     estado: Literal["CUMPLIDO", "FALTANTE", "PENDIENTE_VALIDACION"]
@@ -287,6 +294,7 @@ def requisitos_desembolso(
         conn.execute(
             text("""
         SELECT s.Estado,
+               COALESCE(s.InicioVigenciaAprobacion,CAST(s.FechaResolucion AS date)) AS InicioVigencia,
                p.VersionPlan,
                CASE WHEN EXISTS(
                    SELECT 1 FROM Cuentas.Cuenta c JOIN ProductosFinancieros.Producto producto
@@ -322,6 +330,11 @@ def requisitos_desembolso(
         Requisito(codigo=codigo, estado="CUMPLIDO" if cumple else "FALTANTE")
         for codigo, cumple in (
             ("SOLICITUD_APROBADA", fila["Estado"] == "APROBADA"),
+            (
+                "APROBACION_VIGENTE",
+                fila["Estado"] == "APROBADA"
+                and _vigente(conn, fila["InicioVigencia"], hoy()),
+            ),
             ("PLAN_VERSIONADO", fila["VersionPlan"] is not None),
             ("PAGARE_FIRMADO", "PAGARE" in soportes),
             ("CONTRATO_FIRMADO", "CONTRATO" in soportes),
