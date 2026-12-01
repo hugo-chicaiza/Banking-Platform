@@ -40,8 +40,9 @@ def test_codigo_de_4_caracteres_valido_solo_para_su_usuario_catalogo_y_tiempo():
         with pytest.raises(Exception) as exc:
             confirmacion.exigir(usuario, catalogo, token, cod, ahora=ahora)
         assert exc.value.detail["code"] == "CONFIRMACION_INVALIDA"  # type: ignore[attr-defined]
+    token_alterado = token[:-1] + ("1" if token.endswith("0") else "0")
     with pytest.raises(Exception) as exc:
-        confirmacion.exigir("u1", "canales", token[:-2] + "00", codigo, ahora=1100)
+        confirmacion.exigir("u1", "canales", token_alterado, codigo, ahora=1100)
     assert exc.value.detail["code"] == "CONFIRMACION_INVALIDA"  # type: ignore[attr-defined]
     with pytest.raises(Exception) as exc:
         confirmacion.exigir("u1", "canales", None, None)
