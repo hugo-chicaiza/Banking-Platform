@@ -291,6 +291,30 @@ def test_reglas_de_la_baja_son_409_sin_borrar(client, conn, repo, preparar, code
     assert _sin_evento_encolado(conn)
 
 
+@pytest.mark.parametrize(
+    "codigo", ["1", "14", "1402", "140205", "140205991", "14020599011"]
+)
+def test_codigo_que_no_es_auxiliar_es_del_regulador(client, conn, repo, codigo):
+    """Misma regla que la edición: solo auxiliares de 8 o 10 dígitos. Los niveles 1,
+    2, 4 y 6 son estructura del catálogo SEPS aunque no tengan EsCatalogoRegulador."""
+    repo["cuentas"][2000].update(codigo_cuenta=codigo, es_catalogo_regulador=False)
+
+    r = client.delete(_URL)
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "CUENTA_DEL_REGULADOR"
+    assert repo["borradas"] == []
+    assert _sin_evento_encolado(conn)
+
+
+@pytest.mark.parametrize("codigo", ["14020599", "1402059901"])
+def test_auxiliar_de_8_o_10_digitos_se_borra(client, repo, codigo):
+    repo["cuentas"][2000].update(codigo_cuenta=codigo)
+
+    assert client.delete(_URL).status_code == 204
+    assert repo["borradas"] == [2000]
+
+
 def test_las_reglas_se_validan_en_el_orden_del_contrato(client, repo):
     """Con todo a la vez, gana el regulador; sin él, las subcuentas; y así."""
     repo["cuentas"][2000].update(es_catalogo_regulador=True, saldo=Decimal(1))

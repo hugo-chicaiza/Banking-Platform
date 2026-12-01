@@ -28,7 +28,7 @@ Todo ocurre en una sola transacción, en este orden:
 | Código | Cuándo |
 |---|---|
 | 404 `CUENTA_NO_ENCONTRADA` | La cuenta no existe, o la borró otra petición. |
-| 409 `CUENTA_DEL_REGULADOR` | `EsCatalogoRegulador = 1`: el catálogo SEPS solo cambia por importación. |
+| 409 `CUENTA_DEL_REGULADOR` | `EsCatalogoRegulador = 1`, o el código no tiene 8 ni 10 dígitos. Es la misma regla de la edición: los niveles 1, 2, 4 y 6 son estructura del catálogo SEPS aunque no tengan la marca, y el catálogo solo cambia por importación. |
 | 409 `CUENTA_CON_SUBCUENTAS` | Tiene cuentas hijas. |
 | 409 `CUENTA_CON_SALDO` | `Saldo <> 0`. |
 | 409 `CUENTA_EN_USO` | Tiene filas en `MovimientosContables`, en `AsientoManualLinea` (borradores de asientos manuales) o en `Boveda.SolicitudMovimientoBoveda.IdCuentaTransito`. También responde así si la base devuelve el error 547 (FK) al borrar. |

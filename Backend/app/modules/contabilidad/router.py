@@ -232,7 +232,8 @@ def cambiar_estado_cuenta_contable(
         ),
         409: _error(
             409,
-            "CUENTA_DEL_REGULADOR: es del catálogo del regulador. "
+            "CUENTA_DEL_REGULADOR: es del catálogo del regulador o no es un auxiliar "
+            "de 8 o 10 dígitos (igual que la edición). "
             "CUENTA_CON_SUBCUENTAS: tiene cuentas hijas. "
             "CUENTA_CON_SALDO: su saldo no es 0. "
             "CUENTA_EN_USO: tiene movimientos o asientos (también borradores de "

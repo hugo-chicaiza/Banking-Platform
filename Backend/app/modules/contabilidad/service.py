@@ -269,6 +269,16 @@ def crear_cuenta_contable(
         return respuesta
 
 
+# Largos de código de un auxiliar de la cooperativa. Los niveles 1, 2, 4 y 6 son
+# estructura del catálogo SEPS aunque no tengan EsCatalogoRegulador: la edición y la
+# baja solo tocan auxiliares de 8 o 10 dígitos (los que crea el alta).
+_LARGOS_AUXILIAR = (8, 10)
+
+
+def _es_auxiliar(codigo: str) -> bool:
+    return len(codigo) in _LARGOS_AUXILIAR
+
+
 def editar_cuenta_contable(
     conn: Connection,
     id_cuenta: int,
@@ -292,7 +302,7 @@ def editar_cuenta_contable(
         )
         if cuenta is None:
             raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe.")
-        if cuenta["EsCatalogoRegulador"] or len(cuenta["CodigoCuenta"]) not in (8, 10):
+        if cuenta["EsCatalogoRegulador"] or not _es_auxiliar(cuenta["CodigoCuenta"]):
             raise problema(
                 409,
                 "CUENTA_DEL_REGULADOR",
@@ -395,7 +405,7 @@ def _error_bd_baja(exc: DBAPIError) -> HTTPException:
 def _validar_baja(conn: Connection, cuenta: dict[str, Any]) -> None:
     """Reglas de la baja física, en el orden del contrato."""
     id_cuenta = cuenta["id_cuenta_contable"]
-    if cuenta["es_catalogo_regulador"]:
+    if cuenta["es_catalogo_regulador"] or not _es_auxiliar(cuenta["codigo_cuenta"]):
         raise problema(
             409,
             "CUENTA_DEL_REGULADOR",

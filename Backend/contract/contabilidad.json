@@ -4235,7 +4235,7 @@
                 }
               }
             },
-            "description": "CUENTA_DEL_REGULADOR: es del catálogo del regulador. CUENTA_CON_SUBCUENTAS: tiene cuentas hijas. CUENTA_CON_SALDO: su saldo no es 0. CUENTA_EN_USO: tiene movimientos o asientos (también borradores de asientos manuales y solicitudes de bóveda). CUENTA_PARAMETRIZADA: la usan plantillas contables o de bóveda, cuentas por producto, seguros, impuestos, categorías de servicio o la reclasificación. Para una cuenta con historia está la baja lógica (PATCH .../estado)."
+            "description": "CUENTA_DEL_REGULADOR: es del catálogo del regulador o no es un auxiliar de 8 o 10 dígitos (igual que la edición). CUENTA_CON_SUBCUENTAS: tiene cuentas hijas. CUENTA_CON_SALDO: su saldo no es 0. CUENTA_EN_USO: tiene movimientos o asientos (también borradores de asientos manuales y solicitudes de bóveda). CUENTA_PARAMETRIZADA: la usan plantillas contables o de bóveda, cuentas por producto, seguros, impuestos, categorías de servicio o la reclasificación. Para una cuenta con historia está la baja lógica (PATCH .../estado)."
           },
           "422": {
             "content": {
