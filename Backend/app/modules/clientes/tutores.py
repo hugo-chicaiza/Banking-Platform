@@ -20,10 +20,13 @@ from app.core.security.auth import (
     require_roles,
 )
 from app.modules.clientes import contacto_tutor
+from app.modules.clientes.habilitacion import activar_si_cumple, respaldo_limpio
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
 from app.modules.clientes.schemas import DatosAltaCliente, EmailPrincipal, RiesgoCreate
 from app.modules.clientes.visibilidad import ficha_completa
+from app.modules.parametros import general
 from app.modules.parametros.service import hoy
+from app.modules.seguridad import funciones
 
 
 def _requiere_ficha_completa(
@@ -51,10 +54,12 @@ class AltaTutor(CamelModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
     ]
     revision_correo_tutor: UUID | None = None
+    id_archivo_soporte_alta: int | None = Field(default=None, gt=0, le=2**53 - 1)
 
 
 class RelevoTutor(AltaTutor):
     id_relacion_anterior: int = Field(gt=0)
+    id_archivo_soporte_fin: int | None = Field(default=None, gt=0, le=2**53 - 1)
 
 
 class ClienteAlta(DatosAltaCliente):
@@ -79,6 +84,8 @@ class Tutor(CamelModel):
     respaldo_alta: str | None
     tipo_respaldo_fin: str | None
     respaldo_fin: str | None
+    id_archivo_soporte_alta: int | None = None
+    id_archivo_soporte_fin: int | None = None
     creado_por: int | None
     fecha_creacion: datetime
     finalizado_por: int | None
@@ -134,6 +141,8 @@ def listar(idCliente: int, conn: Db) -> HistorialTutor:
             r.FechaInicio AS fecha_inicio, r.FechaFin AS fecha_fin,
             r.TipoRespaldoAlta AS tipo_respaldo_alta, r.RespaldoAlta AS respaldo_alta,
             r.TipoRespaldoFin AS tipo_respaldo_fin, r.RespaldoFin AS respaldo_fin,
+            r.IdArchivoSoporte AS id_archivo_soporte_alta,
+            r.IdArchivoSoporteFin AS id_archivo_soporte_fin,
             r.CreadoPor AS creado_por, r.FechaCreacion AS fecha_creacion,
             r.FinalizadoPor AS finalizado_por, r.FinalizadoEn AS finalizado_en
         FROM Clientes.ClienteRelacion AS r
@@ -185,14 +194,22 @@ def _validar_persona(
         )
 
 
+def _validar_respaldo(conn: Connection, titular: int, archivo: int | None) -> None:
+    if archivo is not None and not respaldo_limpio(conn, titular, archivo):
+        raise problema(
+            422, "RESPALDO_INVALIDO", "Elige un respaldo limpio de esta ficha."
+        )
+
+
 def insertar_tutor(conn: Connection, titular: int, datos: AltaTutor, actor: int) -> int:
+    _validar_respaldo(conn, titular, datos.id_archivo_soporte_alta)
     return conn.execute(
         text("""
             INSERT Clientes.ClienteRelacion
                 (IdCliente,IdClienteRelacionado,TipoRelacion,FechaInicio,
-                 TipoRespaldoAlta,RespaldoAlta,CreadoPor)
+                 TipoRespaldoAlta,RespaldoAlta,IdArchivoSoporte,CreadoPor)
             OUTPUT inserted.IdRelacion
-            VALUES (:id,:persona,'Tutor',:inicio,:tipo,:referencia,:actor)
+            VALUES (:id,:persona,'Tutor',:inicio,:tipo,:referencia,:archivo,:actor)
         """),
         {
             "id": titular,
@@ -201,6 +218,7 @@ def insertar_tutor(conn: Connection, titular: int, datos: AltaTutor, actor: int)
             "tipo": datos.tipo_respaldo,
             "referencia": datos.referencia_respaldo,
             "actor": actor,
+            "archivo": datos.id_archivo_soporte_alta,
         },
     ).scalar_one()
 
@@ -223,9 +241,30 @@ def _guardar(
     datos: AltaTutor,
     actor: int,
     anterior: int | None,
+    usuario: Usuario | None = None,
+    direccion_ip: str = "desconocida",
 ) -> int:
     fecha = hoy()
     with conn.begin():
+        if datos.id_archivo_soporte_alta is not None or (
+            isinstance(datos, RelevoTutor) and datos.id_archivo_soporte_fin is not None
+        ):
+            from app.modules.clientes.archivos import _cliente
+
+            if usuario is None:
+                raise problema(
+                    403, "SIN_PERMISO", "Se requiere acceso a los respaldos."
+                )
+            autorizado = (
+                "clientes.archivos.consultar" in funciones.efectivos(usuario).funciones
+                if funciones.activa()
+                else "cli-archivo-ver" in usuario.permisos
+            )
+            if not autorizado:
+                raise problema(
+                    403, "SIN_PERMISO", "Se requiere acceso a los respaldos."
+                )
+            _cliente(conn, titular, usuario, escribir=True)
         # El bloqueo de la ficha serializa el alta y el relevo para este menor.
         if not _titular(conn, titular, fecha, datos.fecha_efectiva):
             raise problema(
@@ -278,14 +317,22 @@ def _guardar(
                     "FECHA_INVALIDA",
                     "El relevo debe ser posterior al inicio del tutor anterior.",
                 )
+            archivo_fin = (
+                datos.id_archivo_soporte_fin if isinstance(datos, RelevoTutor) else None
+            )
+            _validar_respaldo(conn, titular, archivo_fin)
             conn.execute(
                 text("""
                 UPDATE Clientes.ClienteRelacion SET FechaFin=:fin,
-                    TipoRespaldoFin=:tipo, RespaldoFin=:referencia,
+                    TipoRespaldoFin=:tipo, RespaldoFin=:referencia, IdArchivoSoporteFin=:archivo_fin,
                     FinalizadoPor=:actor, FinalizadoEn=SYSUTCDATETIME()
                 WHERE IdRelacion=:anterior
                 """),
-                {**valores, "fin": datos.fecha_efectiva - timedelta(days=1)},
+                {
+                    **valores,
+                    "fin": datos.fecha_efectiva - timedelta(days=1),
+                    "archivo_fin": archivo_fin,
+                },
             )
         if anterior is not None:
             contacto_tutor.finalizar(conn, titular, "RELEVO")
@@ -300,6 +347,11 @@ def _guardar(
                 actor,
                 fecha,
             )
+        if (
+            datos.id_archivo_soporte_alta is not None
+            and general.valor(conn, "CLI_EXIGE_ARCHIVOS", fecha) is True
+        ):
+            activar_si_cumple(conn, titular, fecha, actor, direccion_ip)
         return relacion
 
 
@@ -406,7 +458,15 @@ def alta(
     actor: UsuarioAuditoria,
     request: Request,
 ) -> int:
-    relacion = _guardar(conn, idCliente, datos, actor, None)
+    relacion = _guardar(
+        conn,
+        idCliente,
+        datos,
+        actor,
+        None,
+        getattr(request.state, "usuario", None),
+        ip_cliente(request.scope),
+    )
     auditar_tutor("CLI_RELACION_INICIADA", relacion, actor, ip_cliente(request.scope))
     return relacion
 
@@ -422,8 +482,16 @@ def relevo(
     request: Request,
 ) -> int:
     anterior = datos.id_relacion_anterior
-    relacion = _guardar(conn, idCliente, datos, actor, anterior)
     direccion_ip = ip_cliente(request.scope)
+    relacion = _guardar(
+        conn,
+        idCliente,
+        datos,
+        actor,
+        anterior,
+        getattr(request.state, "usuario", None),
+        direccion_ip,
+    )
     auditar_tutor("CLI_RELACION_TERMINADA", anterior, actor, direccion_ip)
     auditar_tutor("CLI_RELACION_INICIADA", relacion, actor, direccion_ip)
     return relacion

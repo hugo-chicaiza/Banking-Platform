@@ -2,6 +2,8 @@
 
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from hashlib import sha256
+from hmac import compare_digest
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
@@ -14,7 +16,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
-from app.core.api.middleware import ip_cliente
+from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, get_engine
 from app.core.documentos import (
@@ -29,7 +31,7 @@ from app.core.documentos import (
 from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
 from app.core.security import audit
 from app.core.security.auth import Usuario, require_permiso
-from app.modules.clientes import repository
+from app.core.security.operador import agencia_de_consulta
 from app.modules.clientes.habilitacion import activar_si_cumple
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -100,7 +102,7 @@ _ARCHIVO = text("""
     TamanoBytes AS tamanoBytes, EstadoAnalisis AS estadoAnalisis,
     Version AS version, Reemplazado AS reemplazado,
     IdArchivoAnterior AS idArchivoAnterior, FechaSubida AS fechaSubida,
-    ClaveAlmacenamiento AS clave FROM Clientes.ClienteArchivo
+    ClaveAlmacenamiento AS clave, HashSha256 AS hash FROM Clientes.ClienteArchivo
     WHERE IdArchivo=:archivo AND IdCliente=:cliente
 """)
 _LISTADO = text("""
@@ -114,11 +116,27 @@ _LISTADO = text("""
 """)
 
 
-def _cliente(conn: Connection, id_cliente: int, *, escribir: bool = False) -> None:
+_CLIENTE_LECTURA = text("""
+    SELECT Estado AS estado FROM Clientes.Cliente
+    WHERE IdCliente=:cliente
+      AND (CAST(:agencia AS char(3)) IS NULL OR IdAgenciaRegistro=:agencia)
+""")
+_CLIENTE_ESCRITURA = text("""
+    SELECT Estado AS estado FROM Clientes.Cliente WITH (UPDLOCK, HOLDLOCK)
+    WHERE IdCliente=:cliente
+      AND (CAST(:agencia AS char(3)) IS NULL OR IdAgenciaRegistro=:agencia)
+""")
+
+
+def _cliente(
+    conn: Connection, id_cliente: int, usuario: Usuario, *, escribir: bool = False
+) -> None:
+    query = _CLIENTE_ESCRITURA if escribir else _CLIENTE_LECTURA
+    agencia = agencia_de_consulta(usuario, None)
     cliente = (
-        repository.bloquear_cliente(conn, id_cliente)
-        if escribir
-        else repository.obtener_cliente_por_id(conn, id_cliente)
+        conn.execute(query, {"cliente": id_cliente, "agencia": agencia})
+        .mappings()
+        .first()
     )
     if cliente is None:
         raise problema(404, "CLIENTE_NO_ENCONTRADO", "No se encontró el cliente.")
@@ -202,9 +220,7 @@ class CargaArchivo(BaseModel):
     reemplaza: int | None
 
 
-async def recibir_archivo(
-    request: Request, _usuario: GestionarArchivos
-) -> CargaArchivo:
+async def recibir_archivo(request: Request, usuario: GestionarArchivos) -> CargaArchivo:
     if (
         request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
         != "multipart/form-data"
@@ -289,6 +305,7 @@ def _auditar(
         roles=usuario.roles_texto(),
         agencia=usuario.id_agencia,
         sesion=usuario.id_sesion,
+        correlacion=obtener_trace_id(request.scope),
         cambios={"idCliente": cliente, "idArchivo": archivo},
     )
     if obligatorio:
@@ -306,22 +323,26 @@ def _auditar(
 
 
 @router.get("/{idCliente}/archivos", operation_id="CLIArchivosListar")
-def listar(idCliente: IdCliente, conn: Db, _usuario: VerArchivos) -> ListadoArchivos:
-    _cliente(conn, idCliente)
+def listar(
+    idCliente: IdCliente, conn: Db, usuario: VerArchivos, request: Request
+) -> ListadoArchivos:
+    _cliente(conn, idCliente, usuario)
     catalogo = _catalogo(conn)
     filas = conn.execute(_LISTADO, {"cliente": idCliente}).mappings()
-    return ListadoArchivos(
+    listado = ListadoArchivos(
         clases=catalogo.clases,
         maxBytes=catalogo.maxBytes,
         archivos=[Archivo.model_validate(f) for f in filas],
     )
+    _auditar("CLI_ARCHIVO_VISTO", idCliente, None, usuario, request, obligatorio=True)
+    return listado
 
 
 @router.get("/{idCliente}/archivos/clases", operation_id="CLIArchivosClases")
 def clases(
-    idCliente: IdCliente, conn: Db, _usuario: GestionarArchivos
+    idCliente: IdCliente, conn: Db, usuario: GestionarArchivos
 ) -> CatalogoArchivos:
-    _cliente(conn, idCliente)
+    _cliente(conn, idCliente, usuario)
     return _catalogo(conn)
 
 
@@ -358,7 +379,7 @@ def subir(
     request: Request,
     carga: Annotated[CargaArchivo, Depends(recibir_archivo)],
 ) -> Archivo:
-    _cliente(conn, idCliente)
+    _cliente(conn, idCliente, usuario)
     try:
         if len(carga.contenido) > _limite(conn):
             raise ArchivoMuyGrande()
@@ -390,7 +411,7 @@ def subir(
     # Serializa versiones y bajas por ficha. Si falla antes del commit, compensar
     # en MongoDB; un commit de resultado incierto lo resuelve la limpieza diferida.
     try:
-        _cliente(conn, idCliente, escribir=True)
+        _cliente(conn, idCliente, usuario, escribir=True)
         clase = conn.execute(
             text("""
             SELECT Codigo FROM Catalogo.ClaseDocumentoCliente WITH (HOLDLOCK)
@@ -480,7 +501,7 @@ def contenido(
     usuario: VerArchivos,
     request: Request,
 ) -> Response:
-    _cliente(conn, idCliente)
+    _cliente(conn, idCliente, usuario)
     fila = _archivo(conn, idCliente, idArchivo)
     if fila["estadoAnalisis"] != ESTADO_LIMPIO:
         raise problema(
@@ -490,11 +511,13 @@ def contenido(
         documento = obtener_servicio().leer(fila["clave"])
     except ErrorDocumento as exc:
         raise problema_documento(exc) from None
-    if documento.tipo_contenido != fila["tipoContenido"]:
+    if documento.tipo_contenido != fila["tipoContenido"] or not compare_digest(
+        sha256(documento.contenido).digest(), bytes(fila["hash"])
+    ):
         raise problema(
             503,
             "ALMACENAMIENTO_NO_DISPONIBLE",
-            "No se pudo verificar el tipo del archivo.",
+            "No se pudo verificar la integridad del archivo.",
         )
     _auditar(
         "CLI_ARCHIVO_VISTO", idCliente, idArchivo, usuario, request, obligatorio=True

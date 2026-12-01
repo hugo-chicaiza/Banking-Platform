@@ -121,11 +121,12 @@ def test_contenido_no_se_entrega_si_falla_auditoria(monkeypatch):
                 "clave": "objeto",
                 "tipoContenido": "image/png",
                 "nombreOriginal": "evidencia.png",
+                "hash": archivos.sha256(b"evidencia").digest(),
             }
         ),
     )
     almacen = Mock()
-    almacen.leer.return_value.tipo_contenido = "image/png"
+    almacen.leer.return_value = Documento(b"evidencia", "image/png")
     monkeypatch.setattr(archivos, "obtener_servicio", lambda: almacen)
 
     @contextmanager
@@ -184,6 +185,7 @@ def test_acceso_directo_a_archivo_exige_permiso_y_audita_ambos_resultados(
             "clave": "opaca",
             "tipoContenido": "image/png",
             "nombreOriginal": "respaldo.png",
+            "hash": archivos.sha256(b"contenido").digest(),
         },
     )
     almacen = Mock()
@@ -293,3 +295,97 @@ def test_limpieza_conserva_objetos_con_metadatos_historicos(monkeypatch):
     filtro = mongo.delete_many.call_args.args[0]
     assert filtro["origen"] == archivos.ORIGEN
     assert filtro["_id"] == {"$in": ["huerfano"]}
+
+
+def test_descarga_rechaza_documento_con_hash_distinto(monkeypatch):
+    monkeypatch.setattr(archivos, "_cliente", Mock())
+    monkeypatch.setattr(
+        archivos,
+        "_archivo",
+        lambda *_: {
+            "estadoAnalisis": "Limpio",
+            "clave": "opaca",
+            "tipoContenido": "image/png",
+            "hash": archivos.sha256(b"original").digest(),
+        },
+    )
+    almacen = Mock()
+    almacen.leer.return_value = Documento(b"distinto", "image/png")
+    monkeypatch.setattr(archivos, "obtener_servicio", lambda: almacen)
+    auditoria = Mock()
+    monkeypatch.setattr(archivos, "_auditar", auditoria)
+
+    with pytest.raises(HTTPException) as error:
+        archivos.contenido(42, 9, Mock(), Mock(), _peticion())
+
+    assert error.value.status_code == 503
+    auditoria.assert_not_called()
+
+
+def test_archivo_usa_alcance_operativo_en_sql(monkeypatch):
+    agencia = Mock(return_value="003")
+    monkeypatch.setattr(archivos, "agencia_de_consulta", agencia)
+    conn = Mock()
+    conn.execute.return_value.mappings.return_value.first.return_value = None
+    usuario = Mock()
+
+    with pytest.raises(HTTPException) as error:
+        archivos._cliente(conn, 42, usuario, escribir=True)
+
+    assert error.value.status_code == 404
+    consulta, parametros = conn.execute.call_args.args
+    assert "IdAgenciaRegistro=:agencia" in str(consulta)
+    assert "UPDLOCK, HOLDLOCK" in str(consulta)
+    assert parametros == {"cliente": 42, "agencia": "003"}
+    agencia.assert_called_once_with(usuario, None)
+
+
+def test_respaldo_tutor_debe_ser_version_limpia_de_la_misma_ficha():
+    from app.modules.clientes.habilitacion import respaldo_limpio
+
+    conn = Mock()
+    conn.execute.return_value.first.return_value = None
+    assert not respaldo_limpio(conn, 42, 9)
+    consulta, parametros = conn.execute.call_args.args
+    assert "ClaseDocumento='RESPALDO_TUTOR'" in str(consulta)
+    assert "EstadoAnalisis='Limpio'" in str(consulta)
+    assert parametros == {"cliente": 42, "archivo": 9}
+
+
+@pytest.mark.parametrize("estado", ["Pendiente", "Rechazado"])
+def test_no_lee_en_mongo_archivo_no_limpio(monkeypatch, estado):
+    monkeypatch.setattr(archivos, "_cliente", Mock())
+    monkeypatch.setattr(archivos, "_archivo", lambda *_: {"estadoAnalisis": estado})
+    servicio = Mock()
+    monkeypatch.setattr(archivos, "obtener_servicio", servicio)
+
+    with pytest.raises(HTTPException) as error:
+        archivos.contenido(42, 9, Mock(), Mock(), _peticion())
+
+    assert error.value.status_code == 409
+    servicio.assert_not_called()
+
+
+def test_caida_de_mongo_responde_503_en_carga_y_descarga(monkeypatch):
+    from app.core.documentos import AlmacenamientoNoDisponible
+
+    monkeypatch.setattr(archivos, "_cliente", Mock())
+    monkeypatch.setattr(archivos, "_limite", lambda _: archivos.MAX_BYTES)
+    monkeypatch.setattr(archivos, "_archivo", lambda *_: {"estadoAnalisis": "Limpio"})
+    monkeypatch.setattr(
+        archivos, "obtener_servicio", Mock(side_effect=AlmacenamientoNoDisponible)
+    )
+    conn = Mock()
+    carga = archivos.CargaArchivo(
+        clase="OTRO", nombre="qa.png", contenido=b"ficticio", reemplaza=None
+    )
+
+    with pytest.raises(HTTPException) as subida:
+        archivos.subir(42, conn, Mock(), _peticion(), carga)
+    with pytest.raises(HTTPException) as descarga:
+        archivos.contenido(42, 9, conn, Mock(), _peticion())
+
+    for error in (subida, descarga):
+        assert error.value.status_code == 503
+        assert error.value.detail["code"] == "ALMACENAMIENTO_NO_DISPONIBLE"
+    conn.commit.assert_not_called()

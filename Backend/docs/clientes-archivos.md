@@ -36,3 +36,22 @@ Usar una ficha ficticia, ambas bases SQL locales migradas y una clave de documen
 La página de datos es la unidad de evidencia que describe el [Doc 9303 de OACI, parte 4 §4](https://www.icao.int/publications/documents/9303_p4_cons_en.pdf). La [resolución SEPS 2026-0119, art. 53](https://www.seps.gob.ec/wp-content/uploads/RESOLUCIO%CC%81N-Nro.-SEPS-IGT-IGS-IGJ-INR-INSESF-INGINT-2026-0119-signed.pdf) sustenta la verificación y conservación de evidencia de representación antes de operar según el flujo de Enquo. Las clases y el momento de su exigencia digital son decisiones del producto. El análisis de seguridad determina si el archivo se puede manejar. El asesor verifica el documento y las facultades de representación.
 
 La habilitación y el catálogo ya aplican estas condiciones en el #389. La captura temporal y la confirmación idempotente necesitan el consumidor #39. El alta, fin e historial de relaciones necesitan el consumidor #387. Como prueba conjunta, confirmar una empresa con dos constancias que comparten PDF, perder la respuesta y reintentar. Repetir con fallo antes del commit. Verificar que cada escenario deje una sola ficha, que se rechacen archivos de otra ficha y archivos pendientes, y que sustituir el PDF conserve el respaldo histórico.
+
+
+
+## Integración actual sobre develop
+
+El servidor aplica el alcance de agencia de registro en SQL para consultar o cargar archivos. Administración sin rol operativo conserva el alcance global. Un archivo se busca por cliente e identificador. La descarga coteja el MIME y el SHA-256 de MongoDB con los metadatos en SQL antes de auditar y entregar los bytes. El listado y la descarga registran CLI_ARCHIVO_VISTO con Trace ID. El listado registra el cliente. La descarga registra el cliente y el archivo.
+
+El alta y relevo del tutor de una ficha existente reciben idArchivoSoporteAlta e idArchivoSoporteFin, respectivamente. Solo se aceptan versiones limpias de la clase RESPALDO_TUTOR pertenecientes a la misma ficha. Se comprueba acceso a archivos y agencia. El relevo registra ambos identificadores en su acto correspondiente y los conserva en el historial cuando se reemplaza el PDF. Si la bandera digital está activa y se vincula un respaldo de alta, se vuelve a evaluar la habilitación en la misma transacción.
+
+El análisis estructural integrado por #533 y ClamAV son controles distintos. E5-08 valida tipo y estructura antes de enviar a ClamAV privado. Si ClamAV falla o no confirma un veredicto, responde 503 y la carga no se confirma. Este flujo deshabilita la reputación de VirusTotal incluso si el servicio compartido tiene una clave configurada para otros usos.
+
+### Orden de preparación del ambiente
+
+1. En CooperativaDB, comprobar la migración existente de relaciones y tutores de #555. Aplicar 202611271300_clientes_archivos y 202611271310_clientes_clases_respaldo, seguidas de 202611302000_clientes_respaldo_relevo.
+2. En SeguridadDB, aplicar 202611271300_clientes_archivos para registrar auditoría y la tarea de huérfanos.
+3. En QA aislado, preparar MongoDB y ClamAV privados, permisos efectivos, cifrado y programación e índice de la tarea según el recorrido de este documento. Verificar carga, 503, descarga e historial usando archivos ficticios.
+4. Mantener CLI_EXIGE_ARCHIVOS inactivo durante el despliegue. Antes de programar su vigencia, medir expedientes incompletos para natural, jurídica, pasaporte y tutor. Completar la captura temporal del alta y respaldos de representantes. Verificar impacto en clientes existentes y productos dependientes.
+
+La captura temporal con confirmación idempotente de #39 y la referencia digital de actos de representante legal de #387 quedan pendientes. El alta y relevo de tutor de una ficha existente ya exponen su referencia de versión exacta. Estas correcciones se revisan como continuación de los borradores #553 y #151.

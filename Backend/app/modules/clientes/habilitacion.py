@@ -186,6 +186,7 @@ def respaldo_limpio(conn: Connection, cliente: int, archivo: int | None) -> bool
             text("""
             SELECT 1 FROM Clientes.ClienteArchivo WITH (HOLDLOCK)
             WHERE IdCliente=:cliente AND IdArchivo=:archivo AND EstadoAnalisis='Limpio'
+              AND ClaseDocumento='RESPALDO_TUTOR'
         """),
             {"cliente": cliente, "archivo": archivo},
         ).first()
