@@ -243,6 +243,9 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "contabilidad.fecha": (
         ("GET", "/api/v1/contabilidad/fechas-contables/actual"),
         ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"),
+        # E4-06 (#384): cierre diario, en la pantalla de la fecha contable
+        ("GET", "/api/v1/contabilidad/cierres-diarios/pendiente"),
+        ("POST", "/api/v1/contabilidad/cierres-diarios"),
     ),
     "seguridad.usuarios": (
         ("GET", "/api/v1/usuarios"),
