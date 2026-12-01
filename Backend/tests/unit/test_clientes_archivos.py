@@ -387,7 +387,7 @@ def test_caida_de_mongo_responde_503_en_carga_y_descarga(monkeypatch):
 
     for error in (subida, descarga):
         assert error.value.status_code == 503
-        detalle = error.value.detail
+        detalle = cast(dict[str, str], error.value.detail)
         assert isinstance(detalle, dict)
         assert detalle["code"] == "ALMACENAMIENTO_NO_DISPONIBLE"
     conn.commit.assert_not_called()
