@@ -1,6 +1,7 @@
 /* E4-04 (#383) · Aprobación de asientos manuales y de su reverso (E0-08), y eventos de
    auditoría del borrador. CONTADOR, ADMIN y SUPERVISOR envían y aprueban (permiso
-   con-asiento-aprobar en permisos.py); APROBADOR_ES_SOLICITANTE impide aprobar lo propio.
+   con-plantilla-aprobar, el mismo de CON-PLANTILLA y CON-MAPEO);
+   APROBADOR_ES_SOLICITANTE impide aprobar lo propio.
    Idempotente: se detiene si una fila existente tiene otra definición. */
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
@@ -23,7 +24,7 @@ INSERT Seguridad.TransaccionesInterfaz
     (CodigoTransaccion, NombreTransaccion, Modulo, BaseObjetivo, RolesEjecucion,
      PermisoAprobacion, EsSensible, Estado)
 SELECT o.CodigoTransaccion, o.NombreTransaccion, 'Contabilidad', 'cooperativa',
-       N'["ADMIN","CONTADOR","SUPERVISOR"]', 'con-asiento-aprobar', 1, 'A'
+       N'["ADMIN","CONTADOR","SUPERVISOR"]', 'con-plantilla-aprobar', 1, 'A'
 FROM @Operaciones AS o
 WHERE NOT EXISTS (
     SELECT 1 FROM Seguridad.TransaccionesInterfaz AS t WITH (UPDLOCK, HOLDLOCK)
@@ -36,7 +37,7 @@ IF EXISTS (
         WHERE t.CodigoTransaccion = o.CodigoTransaccion
           AND t.Modulo = 'Contabilidad' AND t.BaseObjetivo = 'cooperativa'
           AND t.RolesEjecucion = N'["ADMIN","CONTADOR","SUPERVISOR"]'
-          AND t.PermisoAprobacion = 'con-asiento-aprobar'
+          AND t.PermisoAprobacion = 'con-plantilla-aprobar'
           AND t.EsSensible = 1 AND t.Estado = 'A'
     )
 )

@@ -368,7 +368,7 @@ _APROBADOR = Actor(
     None,
     2,
     ("SUPERVISOR",),
-    frozenset({"con-asiento-aprobar"}),
+    frozenset({"con-plantilla-aprobar"}),
     ("001",),
 )
 _CONTEXTO = ContextoAuditoria("sesion", "127.0.0.1", "traza")

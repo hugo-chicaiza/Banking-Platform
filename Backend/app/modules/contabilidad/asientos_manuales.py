@@ -1,7 +1,7 @@
 """E4-04 (#383): aprobación de asientos manuales en E0-08.
 
 El envío deja el borrador en PENDIENTE_APROBACION y crea la solicitud
-CON-ASIENTO-MANUAL; otra persona con con-asiento-aprobar la resuelve en /aprobaciones
+CON-ASIENTO-MANUAL; otra persona con con-plantilla-aprobar la resuelve en /aprobaciones
 (APROBADOR_ES_SOLICITANTE impide aprobar lo propio). La versión de la solicitud es la
 huella de la cabecera y de las líneas del borrador: si algo cambia antes de aplicar,
 E0-08 responde SOLICITUD_DESACTUALIZADA.
@@ -30,7 +30,8 @@ CODIGO_ASIENTO = "CON-ASIENTO-MANUAL"
 TIPO_OBJETIVO = "AsientoContable"
 # Igual que Seguridad.TransaccionesInterfaz (migración seguridad 202611302010)
 ROLES = frozenset({"CONTADOR", "ADMIN", "SUPERVISOR"})
-PERMISO_APROBACION = "con-asiento-aprobar"
+# Permiso de aprobación contable ya existente (CON-PLANTILLA y CON-MAPEO)
+PERMISO_APROBACION = "con-plantilla-aprobar"
 TABLA = "Contabilidad.AsientoContable"
 
 

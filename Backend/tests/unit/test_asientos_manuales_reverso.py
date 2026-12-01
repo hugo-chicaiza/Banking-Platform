@@ -435,7 +435,7 @@ def test_operacion_de_reverso_registrada():
     operacion = registro_inicial().obtener("CON-ASIENTO-REVERSO", "AsientoContable")
 
     assert operacion.roles_ejecucion == frozenset({"CONTADOR", "ADMIN", "SUPERVISOR"})
-    assert operacion.permiso_aprobacion == "con-asiento-aprobar"
+    assert operacion.permiso_aprobacion == "con-plantilla-aprobar"
     assert operacion.solicitud_directa is False
     assert operacion.evento_ejecucion == "CON_ASIENTO_MANUAL_REVERSADO"
     assert operacion.aplicar_con_aprobador is None  # aplica el manejador (motivo)

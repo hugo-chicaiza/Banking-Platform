@@ -140,7 +140,8 @@ def test_seguridad_registra_las_dos_operaciones_con_los_roles_de_escritura():
         assert f"('{codigo}', N'" in sql
     assert "'Contabilidad', 'cooperativa'" in sql
     assert (
-        """N'["ADMIN","CONTADOR","SUPERVISOR"]', 'con-asiento-aprobar', 1, 'A'""" in sql
+        """N'["ADMIN","CONTADOR","SUPERVISOR"]', 'con-plantilla-aprobar', 1, 'A'"""
+        in sql
     )
     # Idempotente y sin sobrescribir una definición distinta
     assert "WHERE NOT EXISTS ( SELECT 1 FROM Seguridad.TransaccionesInterfaz" in sql
@@ -170,11 +171,26 @@ def test_seguridad_down_conserva_el_historial():
 def test_permiso_de_aprobacion_para_los_tres_roles():
     from app.core.security.permisos import PERMISOS, permisos_de
 
-    assert PERMISOS["con-asiento-aprobar"] == ("CONTADOR", "ADMIN", "SUPERVISOR")
+    assert PERMISOS["con-plantilla-aprobar"] == ("CONTADOR", "ADMIN", "SUPERVISOR")
     for rol in ("CONTADOR", "ADMIN", "SUPERVISOR"):
-        assert "con-asiento-aprobar" in permisos_de((rol,))
+        assert "con-plantilla-aprobar" in permisos_de((rol,))
     for rol in ("AUDITOR", "CAJERO", "ASESOR", "APROBADOR_CREDITO"):
-        assert "con-asiento-aprobar" not in permisos_de((rol,))
+        assert "con-plantilla-aprobar" not in permisos_de((rol,))
+
+
+def test_reutiliza_el_permiso_de_aprobacion_contable_existente():
+    # Sin permiso nuevo en WorkOS: el mismo de CON-PLANTILLA y CON-MAPEO
+    from app.core.security.permisos import PERMISOS
+    from app.modules.contabilidad import asientos_manuales, cuentas_producto, plantillas
+
+    assert "con-asiento-aprobar" not in PERMISOS
+    assert asientos_manuales.PERMISO_APROBACION == "con-plantilla-aprobar"
+    assert "con-plantilla-aprobar" in Path(plantillas.__file__).read_text(
+        encoding="utf-8"
+    )
+    assert "con-plantilla-aprobar" in Path(cuentas_producto.__file__).read_text(
+        encoding="utf-8"
+    )
 
 
 # ---------------------------------------------------------------------------

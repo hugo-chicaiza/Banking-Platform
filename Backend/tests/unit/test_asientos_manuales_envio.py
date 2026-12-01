@@ -626,7 +626,7 @@ def test_operacion_registrada_como_la_migracion_de_seguridad():
 
     assert operacion.base == "cooperativa"
     assert operacion.roles_ejecucion == frozenset({"CONTADOR", "ADMIN", "SUPERVISOR"})
-    assert operacion.permiso_aprobacion == "con-asiento-aprobar"
+    assert operacion.permiso_aprobacion == "con-plantilla-aprobar"
     assert operacion.solicitud_directa is False  # solo por POST .../envio
     # Rechazada una solicitud, el asiento se puede volver a enviar
     assert operacion.solicitud_unica is False
