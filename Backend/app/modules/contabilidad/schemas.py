@@ -1,4 +1,4 @@
-from datetime import date, time
+from datetime import date, datetime, time
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints
@@ -194,3 +194,54 @@ class MotivoAsientoManual(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     motivo: MotivoAsiento
+
+
+# E4-06 (#384) · Cierre diario
+
+
+class PasoCierre(CamelModel):
+    """Resultado de una verificación del cierre. NO_DISPONIBLE: la vista o tabla que
+    usa no existe en esta base; se informa y no bloquea."""
+
+    codigo: str
+    nombre: str
+    estado: Literal["OK", "FALLIDO", "NO_DISPONIBLE"]
+    cantidad: int | None
+    detalle: str
+
+
+class CierrePendiente(CamelModel):
+    """GET /cierres-diarios/pendiente: el día que toca cerrar y sus verificaciones.
+
+    `fecha` es None si no hay día por cerrar (todos los días contables anteriores al
+    vigente ya están cerrados). En el primer cierre (`primerCierre`) se propone el
+    último día contable anterior al vigente; se puede cerrar cualquier día pasado.
+    """
+
+    fecha: date | None
+    id_fecha_contable: int | None
+    primer_cierre: bool
+    ultimo_cerrado: date | None
+    puede_cerrar: bool
+    pasos: list[PasoCierre]
+
+
+class CierreDiarioCrear(CamelModel):
+    """Cuerpo de POST /cierres-diarios: el día contable que se cierra."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fecha: date
+
+
+class CierreDiario(CamelModel):
+    """201 de POST /cierres-diarios: el día quedó CERRADO."""
+
+    id_fecha_contable: int
+    fecha: date
+    estado: Literal["CERRADO"]
+    fecha_cierre: datetime
+    numero_asientos: int
+    total_debitos: Money
+    total_creditos: Money
+    pasos: list[PasoCierre]
