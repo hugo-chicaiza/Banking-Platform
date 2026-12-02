@@ -50,6 +50,9 @@ LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
 EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
+    ("GET", "/api/v1/parametros/limites-operacion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
+    ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
     ("POST", "/api/v1/parametros/{clave}/valores"): AUTH,

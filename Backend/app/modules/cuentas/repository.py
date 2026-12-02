@@ -1,3 +1,4 @@
+import json
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -44,7 +45,7 @@ def limite_institucional(
     fecha: date,
     *,
     tipo: str,
-    grupo: int | None,
+    grupo: int | tuple[int, ...] | None,
     agencia: str,
 ) -> dict[str, Any] | None:
     # El catálogo de E1-11 se despliega por separado y puede aún no existir.
@@ -61,7 +62,7 @@ def limite_institucional(
         SELECT TOP (1) MontoMaximoOperacion, MontoMaximoDiario, MontoRequiereAprobacion
         FROM Parametros.LimiteOperacion WITH (HOLDLOCK)
         WHERE CodigoTipoTransaccion=:tipo AND IdCanal=:canal AND Estado='A'
-          AND (GrupoID IS NULL OR GrupoID=:grupo)
+          AND (GrupoID IS NULL OR GrupoID IN (SELECT CONVERT(int, value) FROM OPENJSON(:grupos)))
           AND (IdAgencia IS NULL OR IdAgencia=:agencia)
           AND VigenciaDesde<=:fecha AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)
         ORDER BY CASE WHEN IdAgencia IS NULL THEN 0 ELSE 2 END
@@ -71,7 +72,7 @@ def limite_institucional(
         {
             "tipo": tipo,
             "canal": id_canal,
-            "grupo": grupo,
+            "grupos": json.dumps([grupo] if isinstance(grupo, int) else grupo or []),
             "agencia": agencia,
             "fecha": fecha,
         },

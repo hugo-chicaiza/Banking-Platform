@@ -35,6 +35,9 @@ RUTAS_SECCION = {
 
 RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "parametros.consultar": (
+        ("GET", "/api/v1/parametros/limites-operacion"),
+        ("POST", "/api/v1/parametros/limites-operacion"),
+        ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"),
         ("GET", "/api/v1/parametros"),
         ("GET", "/api/v1/parametros/{clave}"),
         ("POST", "/api/v1/parametros/{clave}/valores"),
