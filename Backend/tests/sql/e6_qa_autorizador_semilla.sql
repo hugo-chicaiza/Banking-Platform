@@ -68,7 +68,7 @@ INSERT Contabilidad.FechaContable VALUES (1,'2026-12-01'),(2,'2026-12-02'),(3,'2
 INSERT Canal.Canal VALUES (4,'VENT','A',1);
 INSERT ProductosFinancieros.ProductoCanalCupo
 VALUES (1,1,4,'A',150,230,90,10,'2026-01-01',NULL);
-INSERT Canal.CanalCupoClienteCustom VALUES (1,2,4,100,150,70,8,'2026-12-31');
+INSERT Canal.CanalCupoClienteCustom VALUES (1,2,4,100,150,70,8,'A','2026-12-31');
 INSERT Transacciones.TipoTransaccion VALUES ('Deposito','C','A'),('Retiro','D','A');
 INSERT Transacciones.TipoTransaccionCanal VALUES (4,'Deposito',1),(4,'Retiro',1);
 INSERT Parametros.LimiteOperacion VALUES (1,'Retiro',4,NULL,'002','A','2026-01-01',NULL,80,150,NULL);
