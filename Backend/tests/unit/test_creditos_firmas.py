@@ -65,3 +65,37 @@ def test_evidencia_exige_permiso_y_version_de_condiciones():
         )
         assert garantia.status_code == 422
         assert garantia.json()["code"] == "VERSION_CONDICIONES_INVALIDA"
+
+
+def test_requisito_distingue_evidencia_pendiente_de_faltante(monkeypatch):
+    from app.core.database.db import cooperativa
+
+    app = FastAPI()
+    app.include_router(firmas.router)
+    asesor = replace(
+        usuario_con_roles("ASESOR"),
+        id_agencia="002",
+        id_interno=7,
+        permisos=("cre-documento",),
+    )
+    simular_sesion(app, asesor)
+    conn = MagicMock()
+    consulta, soportes, evidencias = (MagicMock() for _ in range(3))
+    conn.execute.side_effect = (consulta, soportes, evidencias)
+    consulta.mappings.return_value.one_or_none.return_value = {
+        "Estado": "APROBADA",
+        "InicioVigencia": date(2026, 12, 1),
+        "VersionPlan": 1,
+        "CuentaActiva": True,
+    }
+    soportes.scalars.return_value = ["PAGARE", "CONTRATO"]
+    evidencias.scalars.return_value = ["SEGURO_ACEPTADO"]
+    monkeypatch.setattr(firmas, "_vigente", lambda *_: True)
+    app.dependency_overrides[cooperativa] = lambda: conn
+    with TestClient(app) as cliente:
+        respuesta = cliente.get("/creditos/solicitudes/7/requisitos-desembolso")
+    assert respuesta.status_code == 200
+    estados = {fila["codigo"]: fila["estado"] for fila in respuesta.json()}
+    assert estados["GARANTIA_CONSTITUIDA"] == "FALTANTE"
+    assert estados["SEGURO_ACEPTADO"] == "PENDIENTE_VALIDACION"
+    assert estados["PLAN_VERSIONADO"] == "CUMPLIDO"
