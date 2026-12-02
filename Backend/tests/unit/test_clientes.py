@@ -474,15 +474,17 @@ def test_alta_empresarial_confirma_junto_con_representacion_y_auditoria(
         fecha_nacimiento=None,
         razon_social="Empresa ficticia S.A.",
     )
-    payload = tutores.ClienteAltaEmpresarial(
-        **base,
-        fecha_constitucion=date(2020, 1, 1),
-        representacion={
-            "fechaEfectiva": fecha,
-            "representantes": [],
-            "minimoFirmantes": 1,
-        },
-        consentimiento_empresarial={"versionTexto": "QA-v1", "firmas": []},
+    payload = tutores.ClienteAltaEmpresarial.model_validate(
+        {
+            **base,
+            "fecha_constitucion": date(2020, 1, 1),
+            "representacion": {
+                "fechaEfectiva": fecha,
+                "representantes": [],
+                "minimoFirmantes": 1,
+            },
+            "consentimiento_empresarial": {"versionTexto": "QA-v1", "firmas": []},
+        }
     )
     conn = MagicMock()
     operaciones = MagicMock()

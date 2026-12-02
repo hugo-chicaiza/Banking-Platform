@@ -69,7 +69,7 @@ def test_rechaza_constancias_insuficientes_o_invalidas(regla, firmantes, codigo)
     with pytest.raises(HTTPException) as error:
         validar_firmas(regla, consentimiento(*firmantes), HOY)
     assert error.value.status_code == 422
-    assert error.value.detail["code"] == codigo
+    assert codigo_error(error.value.detail) == codigo
 
 
 def test_periodo_terminado_requiere_respaldo_de_continuidad(regla):
@@ -78,7 +78,7 @@ def test_periodo_terminado_requiere_respaldo_de_continuidad(regla):
 
     with pytest.raises(HTTPException) as error:
         validar_firmas(regla, consentimiento(1, 2), HOY)
-    assert error.value.detail["code"] == "FIRMA_NO_VALIDA"
+    assert codigo_error(error.value.detail) == "FIRMA_NO_VALIDA"
 
     laura.respaldo_continuidad = NOMBRAMIENTO
     validar_firmas(regla, consentimiento(1, 2), HOY)
@@ -125,7 +125,7 @@ def test_guardado_sin_firma_obligatoria_no_escribe(regla):
             actor=20,
             fecha=HOY,
         )
-    assert error.value.detail["code"] == "FIRMA_OBLIGATORIA_FALTANTE"
+    assert codigo_error(error.value.detail) == "FIRMA_OBLIGATORIA_FALTANTE"
     conn.execute.assert_not_called()
 
 
@@ -138,7 +138,9 @@ def test_puerta_de_cuentas_no_usa_el_consentimiento_como_autorizacion(minimo):
     if minimo == 2:
         with pytest.raises(HTTPException) as error:
             representacion_empresarial.verificar_apertura_empresarial(conn, 42, HOY)
-        assert error.value.detail["code"] == "APERTURA_FIRMA_CONJUNTA_NO_VERIFICABLE"
+        assert (
+            codigo_error(error.value.detail) == "APERTURA_FIRMA_CONJUNTA_NO_VERIFICABLE"
+        )
     else:
         representacion_empresarial.verificar_apertura_empresarial(conn, 42, HOY)
     assert conn.execute.call_count == 1
@@ -253,7 +255,7 @@ def test_apertura_empresarial_vincula_evidencia_o_rechaza_antes_de_escribir(
     if codigo:
         with pytest.raises(HTTPException) as error:
             cuentas.abrir_cuenta_pendiente(conn, solicitud, "001", 20)
-        assert error.value.detail["code"] == codigo
+        assert codigo_error(error.value.detail) == codigo
         numero.assert_not_called()
         crear.assert_not_called()
         assert conn.execute.call_count == 1
@@ -277,3 +279,8 @@ def test_apertura_empresarial_vincula_evidencia_o_rechaza_antes_de_escribir(
         }
         conn.commit.assert_called_once()
     legado.assert_not_called()
+
+
+def codigo_error(detalle: object) -> object:
+    assert isinstance(detalle, dict)
+    return detalle["code"]
