@@ -411,25 +411,28 @@ def consultar_cupos_efectivos(
         conn,
         """
         WITH Reloj AS (
-            SELECT CONVERT(date, SYSDATETIMEOFFSET()
-                AT TIME ZONE 'SA Pacific Standard Time') AS hoy
+            SELECT f.IdFechaContable, f.Fecha AS hoy
+            FROM Contabilidad.FechaContable AS f
+            WHERE f.IdFechaContable = Contabilidad.fn_IdFechaContable(
+                CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time' AS datetime2)
+            )
         ), Limites AS (
-            SELECT hoy, DATEFROMPARTS(YEAR(hoy), MONTH(hoy), 1) AS inicio_mes,
-                   DATEADD(day, 1, hoy) AS manana
+            SELECT IdFechaContable, hoy, DATEFROMPARTS(YEAR(hoy), MONTH(hoy), 1) AS inicio_mes
             FROM Reloj
         ), Consumo AS (
             SELECT t.IdCanal,
-                   SUM(CASE WHEN t.FechaHoraSistema >= l.hoy THEN t.Monto ELSE 0 END)
+                   SUM(CASE WHEN t.IdFechaContable = l.IdFechaContable THEN t.Monto ELSE 0 END)
                        AS consumido_hoy,
                    SUM(t.Monto) AS consumido_mes
             FROM Transacciones.Transaccion AS t
             JOIN Transacciones.TipoTransaccion AS tt ON tt.CodigoTipo = t.TipoTransaccion
+            JOIN Contabilidad.FechaContable AS f ON f.IdFechaContable = t.IdFechaContable
             CROSS JOIN Limites AS l
             WHERE t.IdCuenta = :id_cuenta
               AND (:id_canal IS NULL OR t.IdCanal = :id_canal)
               AND t.Estado = 'Completada' AND t.TipoOperacion = 'Normal'
               AND tt.Naturaleza = 'D'
-              AND t.FechaHoraSistema >= l.inicio_mes AND t.FechaHoraSistema < l.manana
+              AND f.Fecha >= l.inicio_mes AND f.Fecha <= l.hoy
             GROUP BY t.IdCanal
         )
         SELECT canal.IdCanal AS id_canal,
@@ -445,8 +448,8 @@ def consultar_cupos_efectivos(
                COALESCE(cons.consumido_hoy, 0) AS consumido_hoy,
                COALESCE(cons.consumido_mes, 0) AS consumido_mes
         FROM Canal.Canal AS canal
-        CROSS APPLY Canal.fn_CupoVigente(:id_cuenta, canal.IdCanal) AS v
         CROSS JOIN Reloj AS reloj
+        CROSS APPLY Canal.fn_CupoVigenteFecha(:id_cuenta, canal.IdCanal, reloj.hoy) AS v
         OUTER APPLY (
             SELECT TOP (1) pc.CupoDiarioMaximo, pc.CupoMensualMaximo,
                    pc.MontoMaxTransaccion, pc.MaxTransaccionesDia
