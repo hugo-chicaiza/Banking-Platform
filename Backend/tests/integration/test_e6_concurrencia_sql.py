@@ -166,14 +166,38 @@ def test_inactividad_respeta_movimiento_del_cliente_y_no_duplica_eventos(motor_s
         ).all() == [(2,)]
 
 
-def test_periodo_legacy_no_verifica_cierres_diarios(motor_sql):
+def test_cierre_mensual_exige_cierres_diarios(motor_sql):
+    """E4-07 (#385): usp_CerrarPeriodo y trg_PeriodoContable_Cierre (tests/sql/e407_*,
+    las mismas definiciones que la migración cooperativa/202612031200)."""
     definiciones = Path(__file__).resolve().parents[1] / "sql"
+
+    def cerrar(anio: int, mes: int) -> None:
+        with motor_sql.begin() as conn:
+            conn.exec_driver_sql(f"EXEC Contabilidad.usp_CerrarPeriodo {anio},{mes},42")
+
+    def estados() -> list[tuple[int, int, str]]:
+        with motor_sql.connect() as conn:
+            return [
+                tuple(fila)
+                for fila in conn.exec_driver_sql(
+                    "SELECT Anio, Mes, Estado FROM Contabilidad.PeriodoContable "
+                    "ORDER BY Anio, Mes"
+                ).all()
+            ]
+
     with motor_sql.begin() as conn:
         conn.exec_driver_sql("CREATE SCHEMA Contabilidad")
         conn.exec_driver_sql("""
             CREATE TABLE Contabilidad.PeriodoContable (
                 IdPeriodoContable int PRIMARY KEY, Anio smallint, Mes tinyint,
                 Estado varchar(12), FechaCierre datetime2, CerradoPor int
+            );
+            CREATE TABLE Contabilidad.FechaContable (
+                IdFechaContable int PRIMARY KEY, Fecha date, EsDiaContable bit
+            );
+            CREATE TABLE Contabilidad.CierreDiario (
+                IdCierreDiario int IDENTITY PRIMARY KEY, IdFechaContable int,
+                Estado varchar(10)
             );
             CREATE TABLE Contabilidad.AsientoContable (
                 IdAsientoContable int PRIMARY KEY, FechaAsiento date,
@@ -182,40 +206,70 @@ def test_periodo_legacy_no_verifica_cierres_diarios(motor_sql):
             CREATE TABLE Contabilidad.MovimientosContables (
                 IdAsientoContable int, TipoMovimiento varchar(12), Monto decimal(18,2)
             );
-            CREATE TABLE Contabilidad.CierreDiario (Fecha date PRIMARY KEY);
-            INSERT Contabilidad.PeriodoContable VALUES (1,2026,12,'ABIERTO',NULL,NULL);
+            INSERT Contabilidad.PeriodoContable VALUES
+                (1,2026,11,'ABIERTO',NULL,NULL),
+                (2,2026,12,'ABIERTO',NULL,NULL),
+                (3,2027,1,'ABIERTO',NULL,NULL);
+            INSERT Contabilidad.FechaContable VALUES
+                (1,'2026-11-30',1), (2,'2026-12-01',1), (3,'2026-12-02',1),
+                (4,'2026-12-05',0), (5,'2027-01-04',1);
             INSERT Contabilidad.AsientoContable VALUES (1,'2026-12-01','BORRADOR',0,0);
         """)
         for nombre in ("usp_CerrarPeriodo", "trg_PeriodoContable_Cierre"):
             sql = (definiciones / f"e407_{nombre}.sql").read_text(encoding="utf-8")
             conn.exec_driver_sql(sql)
 
-    with pytest.raises(DBAPIError, match="56002"), motor_sql.begin() as conn:
-        conn.exec_driver_sql("EXEC Contabilidad.usp_CerrarPeriodo 2026,12,42")
+    # Sin cierres diarios el mes no se cierra (antes sí: QA E6). Noviembre no bloquea:
+    # es anterior al sistema (sin días cerrados, todos sus días lo son)
+    with pytest.raises(DBAPIError, match="51505"):
+        cerrar(2026, 12)
+    # Un UPDATE directo tampoco pasa: el trigger repite la regla
+    with pytest.raises(DBAPIError, match="56013"), motor_sql.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE Contabilidad.PeriodoContable SET Estado='CERRADO', "
+            "FechaCierre=SYSDATETIME(), CerradoPor=42 WHERE Anio=2026 AND Mes=12"
+        )
+
     with motor_sql.begin() as conn:
-        assert (
-            conn.exec_driver_sql(
-                "SELECT Estado FROM Contabilidad.PeriodoContable"
-            ).scalar_one()
-            == "ABIERTO"
+        conn.exec_driver_sql(
+            "INSERT Contabilidad.CierreDiario (IdFechaContable, Estado) "
+            "VALUES (2,'CERRADO'), (3,'CERRADO'), (5,'CERRADO')"
         )
+    # Todos los días cerrados, pero queda un asiento en BORRADOR
+    with pytest.raises(DBAPIError, match="51506"):
+        cerrar(2026, 12)
+    # Enero no se cierra antes que diciembre (que ya no es anterior al sistema)
+    with pytest.raises(DBAPIError, match="51503"):
+        cerrar(2027, 1)
+    assert estados() == [
+        (2026, 11, "ABIERTO"),
+        (2026, 12, "ABIERTO"),
+        (2027, 1, "ABIERTO"),
+    ]
+
+    with motor_sql.begin() as conn:
         conn.exec_driver_sql("DELETE Contabilidad.AsientoContable")
+    cerrar(2026, 12)
+    with pytest.raises(DBAPIError, match="51502"):
+        cerrar(2026, 12)
+    cerrar(2027, 1)
+    assert estados() == [
+        (2026, 11, "ABIERTO"),
+        (2026, 12, "CERRADO"),
+        (2027, 1, "CERRADO"),
+    ]
+    with motor_sql.connect() as conn:
         assert (
             conn.exec_driver_sql(
-                "SELECT COUNT(*) FROM Contabilidad.CierreDiario"
+                "SELECT CerradoPor FROM Contabilidad.PeriodoContable WHERE Mes = 12"
             ).scalar_one()
-            == 0
-        )
-        conn.exec_driver_sql("EXEC Contabilidad.usp_CerrarPeriodo 2026,12,42")
-        assert (
-            conn.exec_driver_sql(
-                "SELECT Estado FROM Contabilidad.PeriodoContable"
-            ).scalar_one()
-            == "CERRADO"
+            == 42
         )
 
     with pytest.raises(DBAPIError, match="56001"), motor_sql.begin() as conn:
-        conn.exec_driver_sql("UPDATE Contabilidad.PeriodoContable SET Estado='ABIERTO'")
+        conn.exec_driver_sql(
+            "UPDATE Contabilidad.PeriodoContable SET Estado='ABIERTO' WHERE Mes = 12"
+        )
 
 
 def test_autorizador_e7_aplica_retenciones_y_cupos_por_fecha_contable(motor_sql):
