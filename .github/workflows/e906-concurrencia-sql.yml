@@ -23,8 +23,13 @@ jobs:
           MSSQL_SA_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
         ports:
           - 1433:1433
+      mongo:
+        image: mongo:8.0
+        ports:
+          - 27017:27017
     env:
       E906_SQL_CI_PORT: "1433"
+      E906_MONGO_CI_PORT: "27017"
       E906_SQL_CI_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
       PYTHONPATH: Backend
     steps:
