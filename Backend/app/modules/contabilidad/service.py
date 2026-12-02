@@ -3,7 +3,7 @@ import re
 from collections.abc import Iterable
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
-from typing import Any, NoReturn
+from typing import Any
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
@@ -122,8 +122,8 @@ def listar_cuentas_contables(
     ]
 
 
-# #206 · Alta, edición, estado y baja de cuentas. Alta y estado tienen lógica; edición
-# y baja siguen solo con contrato (501). Aún no hay flujo de aprobación (202).
+# #206 · Alta, edición, estado y baja de cuentas, todas con lógica. Aún no hay flujo
+# de aprobación (202); si el alta pasa por aprobación, la baja irá con ella.
 
 _TABLA_CUENTAS = "Contabilidad.CuentasContables"
 _DUPLICADO_RE = re.compile(r"\((2627|2601)\)")
@@ -132,14 +132,6 @@ _DUPLICADO_RE = re.compile(r"\((2627|2601)\)")
 # traduce traducir_error_bd (422 DB_51100, mensaje genérico).
 _CODIGO_PADRE_BD = 56010
 _DB_NUMERO_RE = re.compile(r"\((\d+)\) \(SQL\w+\)")
-
-
-def _no_habilitada() -> HTTPException:
-    return problema(
-        501,
-        "OPERACION_NO_HABILITADA",
-        "La operación aún no está habilitada en este ambiente.",
-    )
 
 
 def _subcuenta_de_ultimo_nivel(
@@ -281,6 +273,16 @@ def crear_cuenta_contable(
         return respuesta
 
 
+# Largos de código de un auxiliar de la cooperativa. Los niveles 1, 2, 4 y 6 son
+# estructura del catálogo SEPS aunque no tengan EsCatalogoRegulador: la edición y la
+# baja solo tocan auxiliares de 8 o 10 dígitos (los que crea el alta).
+_LARGOS_AUXILIAR = (8, 10)
+
+
+def _es_auxiliar(codigo: str) -> bool:
+    return len(codigo) in _LARGOS_AUXILIAR
+
+
 def editar_cuenta_contable(
     conn: Connection,
     id_cuenta: int,
@@ -304,7 +306,7 @@ def editar_cuenta_contable(
         )
         if cuenta is None:
             raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe.")
-        if cuenta["EsCatalogoRegulador"] or len(cuenta["CodigoCuenta"]) not in (8, 10):
+        if cuenta["EsCatalogoRegulador"] or not _es_auxiliar(cuenta["CodigoCuenta"]):
             raise problema(
                 409,
                 "CUENTA_DEL_REGULADOR",
@@ -384,13 +386,127 @@ def cambiar_estado_cuenta_contable(
         return respuesta
 
 
-def eliminar_cuenta_contable(conn: Connection, id_cuenta: int) -> NoReturn:
-    """Baja: 204, o 202 si queda pendiente de aprobación.
+# Error de FK de SQL Server: la fila todavía es referenciada (otra transacción la usó
+# entre las validaciones y el DELETE, o una tabla que la baja no consulta).
+_REFERENCIA_BD = 547
+
+
+def _cuenta_en_uso() -> HTTPException:
+    return problema(
+        409, "CUENTA_EN_USO", "La cuenta tiene movimientos o asientos registrados."
+    )
+
+
+def _error_bd_baja(exc: DBAPIError) -> HTTPException:
+    """Errores de la BD al borrar una cuenta: el 547 es CUENTA_EN_USO; el resto, como
+    en las demás escrituras de cuentas."""
+    numeros = {int(n) for n in _DB_NUMERO_RE.findall(str(exc.orig))}
+    if _REFERENCIA_BD in numeros:
+        return _cuenta_en_uso()
+    return _error_bd_cuenta(exc)
+
+
+def _validar_baja(conn: Connection, cuenta: dict[str, Any]) -> None:
+    """Reglas de la baja física, en el orden del contrato."""
+    id_cuenta = cuenta["id_cuenta_contable"]
+    if cuenta["es_catalogo_regulador"] or not _es_auxiliar(cuenta["codigo_cuenta"]):
+        raise problema(
+            409,
+            "CUENTA_DEL_REGULADOR",
+            "Las cuentas del catálogo del regulador no se eliminan.",
+        )
+    if repository.tiene_hijas(conn, id_cuenta):
+        raise problema(
+            409, "CUENTA_CON_SUBCUENTAS", "La cuenta tiene subcuentas registradas."
+        )
+    if cuenta["saldo"] != 0:
+        raise problema(
+            409, "CUENTA_CON_SALDO", "No se puede eliminar una cuenta con saldo."
+        )
+    usos = repository.usos_cuenta(conn, id_cuenta)
+    if usos["en_uso"]:
+        raise _cuenta_en_uso()
+    if usos["parametrizada"]:
+        raise problema(
+            409,
+            "CUENTA_PARAMETRIZADA",
+            "La cuenta está configurada en plantillas o productos.",
+        )
+
+
+def _reponer_imputable(conn: Connection, padre: dict[str, Any] | None) -> bool:
+    """Contrario del alta: si la cuenta superior queda sin hijas, sin movimientos y
+    sin saldo, vuelve a ser imputable. True si se marcó."""
+    if padre is None or padre["es_imputable"] or padre["saldo"] != 0:
+        return False
+    id_padre = padre["id_cuenta_contable"]
+    if repository.tiene_hijas(conn, id_padre) or repository.tiene_movimientos(
+        conn, id_padre
+    ):
+        return False
+    return repository.marcar_imputable(conn, id_padre) == 1
+
+
+def eliminar_cuenta_contable(
+    conn: Connection, usuario: Usuario, ip: str, id_cuenta: int
+) -> None:
+    """Borrado físico de una cuenta creada por error y nunca usada; 204.
+
+    Para una cuenta con historia está la baja lógica (PATCH .../estado). Sin
+    aprobación, igual que el alta. En una sola transacción: bloquea la cuenta
+    superior y luego la cuenta (el mismo orden que el alta), valida, borra y, si la
+    superior queda sin hijas, sin movimientos y sin saldo, la vuelve a marcar como
+    imputable; la auditoría registra `padre_marcado=<id>`.
 
     Raises:
-        HTTPException 501 OPERACION_NO_HABILITADA (contrato sin lógica)
+        HTTPException 404 CUENTA_NO_ENCONTRADA
+        HTTPException 409 CUENTA_DEL_REGULADOR, CUENTA_CON_SUBCUENTAS,
+            CUENTA_CON_SALDO, CUENTA_EN_USO (también el 547 de la BD) o
+            CUENTA_PARAMETRIZADA
     """
-    raise _no_habilitada()
+    with auditar(
+        "CON_CUENTA_ELIMINADA",
+        _TABLA_CUENTAS,
+        usuario,
+        ip,
+        f"cuenta={id_cuenta}",
+        id_registro=str(id_cuenta),
+    ) as auditado:
+        try:
+            with conn.begin():
+                ubicacion = repository.cuenta_superior_de(conn, id_cuenta)
+                id_padre = ubicacion["id_cuenta_superior"] if ubicacion else None
+                padre = (
+                    repository.bloquear_cuenta(conn, id_padre)
+                    if id_padre is not None
+                    else None
+                )
+                cuenta = repository.bloquear_cuenta_baja(conn, id_cuenta)
+                if cuenta is None:
+                    raise problema(
+                        404, "CUENTA_NO_ENCONTRADA", "La cuenta contable no existe."
+                    )
+                if cuenta["id_cuenta_superior"] != id_padre:
+                    # La jerarquía no se edita por la API; por si cambió por otra vía
+                    id_padre = cuenta["id_cuenta_superior"]
+                    padre = (
+                        repository.bloquear_cuenta(conn, id_padre)
+                        if id_padre is not None
+                        else None
+                    )
+                _validar_baja(conn, cuenta)
+                if repository.eliminar_cuenta(conn, id_cuenta) != 1:
+                    raise problema(
+                        404, "CUENTA_NO_ENCONTRADA", "La cuenta contable no existe."
+                    )
+                auditado.detalle = f"codigo={cuenta['codigo_cuenta']}"
+                if _reponer_imputable(conn, padre):
+                    auditado.detalle += (
+                        f" padre_marcado={id_padre} padre_es_imputable=0->1"
+                    )
+                auditado.confirmar(conn)
+        except DBAPIError as exc:
+            raise _error_bd_baja(exc) from None
 
 
 def _texto_filtro(valor: str | None) -> str | None:

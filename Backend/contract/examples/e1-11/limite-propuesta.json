@@ -1,0 +1,10 @@
+{
+  "codigoTipoTransaccion": "Retiro",
+  "grupoId": null,
+  "idAgencia": "001",
+  "idCanal": 1,
+  "montoMaximoDiario": "500.00",
+  "montoMaximoOperacion": "300.00",
+  "montoRequiereAprobacion": "200.00",
+  "vigenciaDesde": "2027-02-01"
+}

@@ -9,9 +9,10 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
+from app.core.database.db import get_engine
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
-from app.modules.creditos import buro, garantes, service, situacion
+from app.modules.creditos import buro, garantes, plan_versionado, service, situacion
 from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import SimulacionRequest, SistemaAmortizacion
 from app.modules.parametros.service import hoy
@@ -42,7 +43,7 @@ _CLIENTE = text("""
     WHERE IdCliente=:cliente AND (CAST(:agencia AS char(3)) IS NULL OR IdAgenciaRegistro=:agencia)
 """)
 _OPERADOR = text(
-    "SELECT Cedula, AgenciaID FROM Organizacion.Usuarios WHERE UsuarioID=:actor"
+    "SELECT Cedula, AgenciaID FROM Organizacion.Usuarios WHERE UsuarioID=:actor AND Estado='Activo'"
 )
 _PRODUCTO = text("""
     SELECT p.IdTipoCredito, p.IdProducto
@@ -124,7 +125,10 @@ def registrar(
     ).scalar_one_or_none()
     if documento is None:
         raise problema(404, "CLIENTE_NO_ENCONTRADO", "El cliente no existe.")
-    operador = conn.execute(_OPERADOR, {"actor": actor}).mappings().one_or_none()
+    with get_engine("seguridad").connect() as seguridad:
+        operador = (
+            seguridad.execute(_OPERADOR, {"actor": actor}).mappings().one_or_none()
+        )
     if operador is None or not operador["Cedula"] or not operador["AgenciaID"]:
         raise problema(
             403,
@@ -254,6 +258,14 @@ def registrar(
     )
     if estado != "RECHAZADA" and datos.id_garante is not None:
         garantes.vincular(conn, id_solicitud, datos.id_garante, agencia)
+    if estado == "APROBADA":
+        plan_versionado.guardar_plan(conn, id_solicitud, plan, dia_contable)
+        conn.execute(
+            text(
+                "UPDATE Credito.CreditoSolicitud SET InicioVigenciaAprobacion=:fecha WHERE IdSolicitud=:id"
+            ),
+            {"id": id_solicitud, "fecha": dia_contable},
+        )
     return id_solicitud
 
 

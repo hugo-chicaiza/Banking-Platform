@@ -35,6 +35,9 @@ RUTAS_SECCION = {
 
 RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "parametros.consultar": (
+        ("GET", "/api/v1/parametros/limites-operacion"),
+        ("POST", "/api/v1/parametros/limites-operacion"),
+        ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"),
         ("GET", "/api/v1/parametros"),
         ("GET", "/api/v1/parametros/{clave}"),
         ("POST", "/api/v1/parametros/{clave}/valores"),
@@ -243,6 +246,9 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "contabilidad.fecha": (
         ("GET", "/api/v1/contabilidad/fechas-contables/actual"),
         ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"),
+        # E4-06 (#384): cierre diario, en la pantalla de la fecha contable
+        ("GET", "/api/v1/contabilidad/cierres-diarios/pendiente"),
+        ("POST", "/api/v1/contabilidad/cierres-diarios"),
     ),
     "seguridad.usuarios": (
         ("GET", "/api/v1/usuarios"),
@@ -308,6 +314,11 @@ FUERA_DEL_EDITOR = (
     ("GET", "/api/v1/parametros/exoneraciones"),
     ("POST", "/api/v1/parametros/exoneraciones"),
     ("PATCH", "/api/v1/parametros/exoneraciones/{idExoneracion}"),
+    # E1-11 (#368): feriados, como en la rama de E1-11
+    ("GET", "/api/v1/parametros/feriados"),
+    ("POST", "/api/v1/parametros/feriados"),
+    ("PATCH", "/api/v1/parametros/feriados/{id_feriado}"),
+    ("DELETE", "/api/v1/parametros/feriados/{id_feriado}"),
 )
 
 AMBITOS = (

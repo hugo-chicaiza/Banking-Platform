@@ -156,9 +156,11 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
+    from app.modules.parametros.limites import OPERACION as operacion_limites
     from app.modules.tarjetas.aprobacion import OPERACION as solicitud_tarjeta
 
     registro = Registro()
+    registro.agregar(operacion_limites)
     registro.agregar(
         Operacion(
             "PAR-EDITAR",
