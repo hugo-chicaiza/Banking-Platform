@@ -283,6 +283,55 @@
         "title": "AsignacionesVista",
         "type": "object"
       },
+      "BalanceComprobacion": {
+        "properties": {
+          "cuentas": {
+            "items": {
+              "$ref": "#/components/schemas/CuentaBalance"
+            },
+            "title": "Cuentas",
+            "type": "array"
+          },
+          "fechaDesde": {
+            "format": "date",
+            "title": "Fechadesde",
+            "type": "string"
+          },
+          "fechaHasta": {
+            "format": "date",
+            "title": "Fechahasta",
+            "type": "string"
+          },
+          "idAgencia": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencia"
+          },
+          "nivel": {
+            "title": "Nivel",
+            "type": "integer"
+          },
+          "totales": {
+            "$ref": "#/components/schemas/TotalesBalance"
+          }
+        },
+        "required": [
+          "fechaDesde",
+          "fechaHasta",
+          "idAgencia",
+          "nivel",
+          "cuentas",
+          "totales"
+        ],
+        "title": "BalanceComprobacion",
+        "type": "object"
+      },
       "Cambio": {
         "additionalProperties": false,
         "description": "Una asignación nueva (o el fin de una excepción si idCuentaContable es null).",
@@ -658,6 +707,59 @@
         "title": "Clase",
         "type": "object"
       },
+      "CuentaBalance": {
+        "properties": {
+          "codigoCuenta": {
+            "title": "Codigocuenta",
+            "type": "string"
+          },
+          "creditos": {
+            "title": "Creditos",
+            "type": "number"
+          },
+          "debitos": {
+            "title": "Debitos",
+            "type": "number"
+          },
+          "idCuentaContable": {
+            "title": "Idcuentacontable",
+            "type": "integer"
+          },
+          "naturaleza": {
+            "title": "Naturaleza",
+            "type": "string"
+          },
+          "nivel": {
+            "title": "Nivel",
+            "type": "integer"
+          },
+          "nombreCuenta": {
+            "title": "Nombrecuenta",
+            "type": "string"
+          },
+          "saldoFinal": {
+            "title": "Saldofinal",
+            "type": "number"
+          },
+          "saldoInicial": {
+            "title": "Saldoinicial",
+            "type": "number"
+          }
+        },
+        "required": [
+          "idCuentaContable",
+          "codigoCuenta",
+          "nombreCuenta",
+          "naturaleza",
+          "nivel",
+          "saldoInicial",
+          "debitos",
+          "creditos",
+          "saldoFinal"
+        ],
+        "title": "CuentaBalance",
+        "type": "object"
+      },
       "CuentaContable": {
         "description": "Una cuenta del plan de cuentas (Contabilidad.CuentasContables).",
         "properties": {
@@ -960,6 +1062,107 @@
         "title": "LineaAsientoManual",
         "type": "object"
       },
+      "MayorCuenta": {
+        "description": "Mayor de una cuenta (o de un grupo con todas sus descendientes) en un rango.\nsaldoInicial + débitos − créditos (deudora) = saldoFinal.",
+        "properties": {
+          "codigoCuenta": {
+            "title": "Codigocuenta",
+            "type": "string"
+          },
+          "esGrupo": {
+            "title": "Esgrupo",
+            "type": "boolean"
+          },
+          "fechaDesde": {
+            "format": "date",
+            "title": "Fechadesde",
+            "type": "string"
+          },
+          "fechaHasta": {
+            "format": "date",
+            "title": "Fechahasta",
+            "type": "string"
+          },
+          "idAgencia": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencia"
+          },
+          "idCuentaContable": {
+            "title": "Idcuentacontable",
+            "type": "integer"
+          },
+          "movimientos": {
+            "items": {
+              "$ref": "#/components/schemas/MovimientoMayor"
+            },
+            "title": "Movimientos",
+            "type": "array"
+          },
+          "naturaleza": {
+            "title": "Naturaleza",
+            "type": "string"
+          },
+          "nombreCuenta": {
+            "title": "Nombrecuenta",
+            "type": "string"
+          },
+          "page": {
+            "title": "Page",
+            "type": "integer"
+          },
+          "pageSize": {
+            "title": "Pagesize",
+            "type": "integer"
+          },
+          "saldoFinal": {
+            "title": "Saldofinal",
+            "type": "number"
+          },
+          "saldoInicial": {
+            "title": "Saldoinicial",
+            "type": "number"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "totalCredito": {
+            "title": "Totalcredito",
+            "type": "number"
+          },
+          "totalDebito": {
+            "title": "Totaldebito",
+            "type": "number"
+          }
+        },
+        "required": [
+          "idCuentaContable",
+          "codigoCuenta",
+          "nombreCuenta",
+          "naturaleza",
+          "esGrupo",
+          "fechaDesde",
+          "fechaHasta",
+          "idAgencia",
+          "saldoInicial",
+          "totalDebito",
+          "totalCredito",
+          "saldoFinal",
+          "page",
+          "pageSize",
+          "total",
+          "movimientos"
+        ],
+        "title": "MayorCuenta",
+        "type": "object"
+      },
       "MotivoAsientoManual": {
         "additionalProperties": false,
         "description": "Cuerpo de la anulación de un borrador y del reverso de un asiento manual.",
@@ -1033,6 +1236,68 @@
           "idAgencia"
         ],
         "title": "MovimientoAsiento",
+        "type": "object"
+      },
+      "MovimientoMayor": {
+        "description": "Una línea del mayor con el saldo acumulado tras ella (signo de la cuenta).",
+        "properties": {
+          "codigoCuenta": {
+            "title": "Codigocuenta",
+            "type": "string"
+          },
+          "concepto": {
+            "title": "Concepto",
+            "type": "string"
+          },
+          "fechaAsiento": {
+            "format": "date",
+            "title": "Fechaasiento",
+            "type": "string"
+          },
+          "idAgencia": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencia"
+          },
+          "idAsientoContable": {
+            "title": "Idasientocontable",
+            "type": "integer"
+          },
+          "monto": {
+            "title": "Monto",
+            "type": "number"
+          },
+          "numeroAsiento": {
+            "title": "Numeroasiento",
+            "type": "string"
+          },
+          "saldoAcumulado": {
+            "title": "Saldoacumulado",
+            "type": "number"
+          },
+          "tipoMovimiento": {
+            "title": "Tipomovimiento",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fechaAsiento",
+          "idAsientoContable",
+          "numeroAsiento",
+          "concepto",
+          "codigoCuenta",
+          "tipoMovimiento",
+          "monto",
+          "saldoAcumulado",
+          "idAgencia"
+        ],
+        "title": "MovimientoMayor",
         "type": "object"
       },
       "PageAsiento": {
@@ -2096,6 +2361,60 @@
           "nombreSubProducto"
         ],
         "title": "SubproductoDelTipo",
+        "type": "object"
+      },
+      "TotalesBalance": {
+        "description": "Débitos y créditos del rango y la ecuación contable al cierre del rango:\nactivo = pasivo + patrimonio + resultado (ingresos − gastos).",
+        "properties": {
+          "activo": {
+            "title": "Activo",
+            "type": "number"
+          },
+          "creditos": {
+            "title": "Creditos",
+            "type": "number"
+          },
+          "cuadra": {
+            "title": "Cuadra",
+            "type": "boolean"
+          },
+          "debitos": {
+            "title": "Debitos",
+            "type": "number"
+          },
+          "gastos": {
+            "title": "Gastos",
+            "type": "number"
+          },
+          "ingresos": {
+            "title": "Ingresos",
+            "type": "number"
+          },
+          "pasivo": {
+            "title": "Pasivo",
+            "type": "number"
+          },
+          "patrimonio": {
+            "title": "Patrimonio",
+            "type": "number"
+          },
+          "resultado": {
+            "title": "Resultado",
+            "type": "number"
+          }
+        },
+        "required": [
+          "debitos",
+          "creditos",
+          "activo",
+          "pasivo",
+          "patrimonio",
+          "ingresos",
+          "gastos",
+          "resultado",
+          "cuadra"
+        ],
+        "title": "TotalesBalance",
         "type": "object"
       },
       "Version": {
@@ -6303,6 +6622,627 @@
         ],
         "x-roles": [
           "CONTADOR",
+          "ADMIN",
+          "SUPERVISOR"
+        ]
+      }
+    },
+    "/api/v1/contabilidad/balance-comprobacion": {
+      "get": {
+        "description": "#454 · Balance de comprobación por cuenta al nivel pedido, con los totales\ndel rango y la ecuación contable. Máximo 366 días.",
+        "operationId": "CON09Balance",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "fechaDesde",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fechadesde"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fechaHasta",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fechahasta"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idAgencia",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 3,
+                  "minLength": 3,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idagencia"
+            }
+          },
+          {
+            "description": "Dígitos del código: 1, 2, 4 o 6 (por defecto 6)",
+            "in": "query",
+            "name": "nivel",
+            "required": false,
+            "schema": {
+              "default": 6,
+              "description": "Dígitos del código: 1, 2, 4 o 6 (por defecto 6)",
+              "title": "Nivel",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BalanceComprobacion"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "RANGO_REQUERIDO: faltan fechaDesde o fechaHasta. RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_EXCEDIDO: más de 366 días. NIVEL_INVALIDO: el nivel debe ser 1, 2, 4 o 6."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "SIN_PERMISO: el rol no consulta libros. ACCESO_EXCLUSIVO_MATRIZ: la agencia activa no es la matriz. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Balance Comprobacion",
+        "tags": [
+          "contabilidad"
+        ],
+        "x-roles": [
+          "CONTADOR",
+          "AUDITOR",
           "ADMIN",
           "SUPERVISOR"
         ]
@@ -11997,6 +12937,650 @@
         ],
         "x-roles": [
           "CONTADOR",
+          "ADMIN",
+          "SUPERVISOR"
+        ]
+      }
+    },
+    "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor": {
+      "get": {
+        "description": "#453 · Libro mayor de una cuenta (con sus descendientes si es de grupo):\nsaldo inicial, débitos, créditos, saldo final y las líneas del rango con su\nsaldo acumulado. Solo asientos CONTABILIZADO y REVERSADO; máximo 93 días.",
+        "operationId": "CON08Mayor",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idCuentaContable",
+            "required": true,
+            "schema": {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Idcuentacontable",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fechaDesde",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fechadesde"
+            }
+          },
+          {
+            "in": "query",
+            "name": "fechaHasta",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Fechahasta"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idAgencia",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 3,
+                  "minLength": 3,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idagencia"
+            }
+          },
+          {
+            "in": "query",
+            "name": "page",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "maximum": 2147483647,
+              "minimum": 1,
+              "title": "Page",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "pageSize",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Pagesize",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MayorCuenta"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "RANGO_REQUERIDO: faltan fechaDesde o fechaHasta. RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_EXCEDIDO: más de 93 días."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "SIN_PERMISO: el rol no consulta libros. ACCESO_EXCLUSIVO_MATRIZ: la agencia activa no es la matriz. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "CUENTA_NO_ENCONTRADA: la cuenta no existe."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Mayor Cuenta",
+        "tags": [
+          "contabilidad"
+        ],
+        "x-roles": [
+          "CONTADOR",
+          "AUDITOR",
           "ADMIN",
           "SUPERVISOR"
         ]

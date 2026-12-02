@@ -27,6 +27,7 @@ from app.modules.contabilidad.schemas import (
 
 from .cierre_diario_api import router as cierre_diario_router
 from .cuentas_producto_api import router as cuentas_producto_router
+from .libros_api import router as libros_router
 from .plantillas import router as plantillas_router
 
 router = APIRouter(
@@ -42,6 +43,7 @@ Db = Annotated[Connection, Depends(cooperativa)]
 router.include_router(plantillas_router)
 router.include_router(cuentas_producto_router)
 router.include_router(cierre_diario_router)
+router.include_router(libros_router)
 
 # ---------------------------------------------------------------------------
 # AC-02 · Fecha contable

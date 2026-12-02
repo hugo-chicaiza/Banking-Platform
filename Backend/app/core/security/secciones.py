@@ -246,6 +246,9 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/envio"),
         ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/anulacion"),
         ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/reverso"),
+        # E4-02 (#453, #454): libro mayor y balance de comprobación
+        ("GET", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor"),
+        ("GET", "/api/v1/contabilidad/balance-comprobacion"),
     ),
     "contabilidad.fecha": (
         ("GET", "/api/v1/contabilidad/fechas-contables/actual"),

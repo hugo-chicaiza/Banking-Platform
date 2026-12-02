@@ -245,3 +245,78 @@ class CierreDiario(CamelModel):
     total_debitos: Money
     total_creditos: Money
     pasos: list[PasoCierre]
+
+
+# E4-02 (#453, #454) · Libro mayor y balance de comprobación
+
+
+class MovimientoMayor(CamelModel):
+    """Una línea del mayor con el saldo acumulado tras ella (signo de la cuenta)."""
+
+    fecha_asiento: date
+    id_asiento_contable: int
+    numero_asiento: str
+    concepto: str
+    codigo_cuenta: str
+    tipo_movimiento: str
+    monto: Money
+    saldo_acumulado: Money
+    id_agencia: str | None
+
+
+class MayorCuenta(CamelModel):
+    """Mayor de una cuenta (o de un grupo con todas sus descendientes) en un rango.
+    saldoInicial + débitos − créditos (deudora) = saldoFinal."""
+
+    id_cuenta_contable: int
+    codigo_cuenta: str
+    nombre_cuenta: str
+    naturaleza: str
+    es_grupo: bool
+    fecha_desde: date
+    fecha_hasta: date
+    id_agencia: str | None
+    saldo_inicial: Money
+    total_debito: Money
+    total_credito: Money
+    saldo_final: Money
+    page: int
+    page_size: int
+    total: int
+    movimientos: list[MovimientoMayor]
+
+
+class CuentaBalance(CamelModel):
+    id_cuenta_contable: int
+    codigo_cuenta: str
+    nombre_cuenta: str
+    naturaleza: str
+    nivel: int
+    saldo_inicial: Money
+    debitos: Money
+    creditos: Money
+    saldo_final: Money
+
+
+class TotalesBalance(CamelModel):
+    """Débitos y créditos del rango y la ecuación contable al cierre del rango:
+    activo = pasivo + patrimonio + resultado (ingresos − gastos)."""
+
+    debitos: Money
+    creditos: Money
+    activo: Money
+    pasivo: Money
+    patrimonio: Money
+    ingresos: Money
+    gastos: Money
+    resultado: Money
+    cuadra: bool
+
+
+class BalanceComprobacion(CamelModel):
+    fecha_desde: date
+    fecha_hasta: date
+    id_agencia: str | None
+    nivel: int
+    cuentas: list[CuentaBalance]
+    totales: TotalesBalance
