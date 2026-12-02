@@ -55,8 +55,8 @@ aborta si no coinciden.
 - Fecha contable (`@IdFechaContable`): ventanas de día y mes de los cupos por día contable.
 - Institución (E1-11, `Parametros.LimiteOperacion`): máximo por operación y diario; umbral de
   segunda persona (`@RequiereAprobacion`). La precedencia (agencia > grupo > global) replica la de
-  `cuentas.repository.limite_institucional` de E1-11; una prueba SQL compara ambas en 5
-  combinaciones. Si E1-11 cambia la precedencia, hay que cambiar ambas (ver §7).
+  `cuentas.repository.limite_institucional` de E1-11; una prueba SQL compara ambas en 10
+  casos, también con varios grupos por usuario. Si E1-11 cambia la precedencia, hay que cambiar ambas (ver §7).
 - Subproducto y cuenta: `fn_CupoVigenteFecha` (el menor de ambos); `@CapaLimite` indica cuál.
 - Cliente presente (`@IdClientePresentante`, débitos): titular y presentante deben estar
   `Activo`. Que el presentante sea titular o autorizado vigente lo decide E6-01 en la aplicación.
@@ -170,10 +170,9 @@ implementó nada en E6 ni una excepción en E7.
 
 ## 7. E1-11 (#368) y E6
 
-- La migración mixta `202611301630_parametros_e111` se retiró de E7 (y de la rama E1-11): sus
-  cambios de feriados no aplican tras #619. Los límites llegan por la rama E1-11 con
-  `202612030900_e111_limites_operacion` y `202612030900_e111_limite_evento` (ver
-  `E7-inventario-migraciones.md` §6). E7 solo lee `Parametros.LimiteOperacion`. La precedencia institucional ahora la aplica el SP con la misma
+- E1-11 ya está en develop (#621) y sus dos migraciones `202612030900` están aplicadas en Azure.
+  E7 se actualizó sobre ese develop sin duplicarlas (ver `E7-inventario-migraciones.md` §6): solo
+  lee `Parametros.LimiteOperacion` y consume `limites.grupos_autorizados`. La precedencia institucional ahora la aplica el SP con la misma
   regla que `cuentas.repository.limite_institucional` (E1-11), verificada por SQL. Recomendación
   para E1-11: exponer esa selección como función SQL propia para que haya una sola fuente.
 - E6-01: se consume `cuentas.service.listar_autorizados`; se eliminó la consulta propia
@@ -186,9 +185,9 @@ implementó nada en E6 ni una excepción en E7.
 Inventario definitivo, con dependencias, estado en Azure, reversión, autorizaciones y procedimiento:
 **`docs/E7-inventario-migraciones.md`**. Resumen del orden:
 
-- CooperativaDB: `202612030900_e111_limites_operacion` (rama E1-11; opcional para E7) → `202612011200` → `011300` →
+- CooperativaDB: `202612011200` → `011300` →
   `011400` → `011450` → `011500` (SP) → `011600` → `021000` → `021100` → `021200` → `021300` →
-  `021400` (SP). `010900` y `011000` ya están en Azure.
+  `021400` (SP). `010900`, `011000` y la de E1-11 (`202612030900`) ya están en Azure.
 - SeguridadDB: `202612011100` → `202612021005` → `202612021010`.
 
 Todas exigen confirmar la base destino y son idempotentes; las reversiones se niegan si hay datos

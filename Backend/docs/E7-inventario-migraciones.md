@@ -1,7 +1,9 @@
 # E7-01 · E7-03 · E7-04 — Inventario de migraciones para Azure
 
-Inventario para aplicar en Azure de forma controlada. **Nada de esto se ha ejecutado en Azure.**
-Estado de Azure leído el 2026-12-01 en solo lectura con `scripts/sql/verificacion/e7_esquema_ventanilla.sql`.
+Inventario para aplicar en Azure de forma controlada. En Azure solo están aplicadas las E7 1 y 2 y
+las dos de E1-11 (#621, ya en develop); **las demás de E7 están pendientes**. Estado de Azure leído
+el 2026-12-01 en solo lectura con `scripts/sql/verificacion/e7_esquema_ventanilla.sql`; la
+aplicación de E1-11 la confirmó el equipo el 2026-12-02.
 
 ## 1. Reglas comunes
 
@@ -22,7 +24,7 @@ Estado de Azure leído el 2026-12-01 en solo lectura con `scripts/sql/verificaci
 
 | # | Migración | Qué hace | Depende de | Estado Azure | Reversión | Autorización |
 | --- | --- | --- | --- | --- | --- | --- |
-| 0 | `202612030900_e111_limites_operacion` | Solo `Parametros.LimiteOperacion` (restricciones, unicidad por alcance, índice que cubre al autorizador) | Tipo, canal y agencia | Falta (confirmado: la tabla no existe) | Se niega si hay límites | **Rama E1-11**, no E7; con sqlcmd/SSMS, no con el ejecutor. Opcional para E7: sin la tabla, el SP omite la capa institucional |
+| 0 | `202612030900_e111_limites_operacion` | Solo `Parametros.LimiteOperacion` (restricciones, unicidad por alcance, índice que cubre al autorizador) | Tipo, canal y agencia | **Aplicada** (E1-11, #621) | Se niega si hay límites | — (de develop; E7 no la incluye ni la modifica) |
 | 1 | `202612010900_e7401_reintento_ventanilla` | Huella y resultado de idempotencia | `Transaccion` | **Aplicada** | Se niega con datos | — (ya aplicada) |
 | 2 | `202612011000_e7401_secuencia_comprobante` | Contador de comprobante por agencia y canal | — | **Aplicada** | Se niega si se usó | — (ya aplicada; sin guarda de destino, no se edita) |
 | 3 | `202612011200_e7401_secuencia_diaria` | Contador diario de secuencial/STAN | — | Falta | Se niega con datos | — |
@@ -41,7 +43,7 @@ Estado de Azure leído el 2026-12-01 en solo lectura con `scripts/sql/verificaci
 
 | # | Migración | Qué hace | Depende de | Reversión |
 | --- | --- | --- | --- | --- |
-| 0 | `202612030900_e111_limite_evento` | Solo `PAR_LIMITE_REGISTRADO` (`PAR_FERIADO_EDITADO` ya está en develop, #619) | `Auditoria.TipoEvento` | Conserva el tipo si ya se usó (**rama E1-11**) |
+| 0 | `202612030900_e111_limite_evento` | Solo `PAR_LIMITE_REGISTRADO` (`PAR_FERIADO_EDITADO` ya está en develop, #619) | `Auditoria.TipoEvento` | **Aplicada** (E1-11, #621; de develop, E7 no la modifica) |
 | 1 | `202612011100_e7401_evento_rechazo` | Evento `TRX_RECHAZADA` | `Auditoria.TipoEvento` | Borra el evento |
 | 2 | `202612021005_e706_aprobacion_monetaria` | Operación E0-08 `CAJA-MONETARIA` | `Seguridad.TransaccionesInterfaz` | No borra si ya hay solicitudes |
 | 3 | `202612021010_e7401_evento_operacion` | Evento `TRX_OPERACION` (procesos SIS) | `Auditoria.TipoEvento` | Borra el evento |
@@ -54,8 +56,8 @@ Estado de Azure leído el 2026-12-01 en solo lectura con `scripts/sql/verificaci
 1. **Antes:** respaldo (E0-02) y `scripts/sql/verificacion/e7_esquema_ventanilla.sql` en ambas bases
    (solo lectura). Guardar el resultado.
 2. **Autorizaciones:** confirmar por escrito 7 y 13 (SP compartido) y los códigos de procesamiento
-   de 5. La migración 0 (límites de E1-11) llega por el PR de E1-11; puede ir antes o después: el
-   autorizador la usa si existe y la omite si no.
+   de 5. Las migraciones 0 (E1-11) ya están aplicadas: el autorizador aplicará la capa
+   institucional en cuanto exista la 13.
 3. **Aplicar** con el ejecutor E0-01 (`MIGRACIONES_HABILITADAS=true`, login administrativo), primero
    SeguridadDB y luego CooperativaDB, en el orden de las tablas. Si el ejecutor aún no está activo,
    aplicar a mano archivo por archivo fijando antes el contexto de destino.
@@ -74,39 +76,18 @@ El núcleo E7 envía `@ComisionAplicada` (7) y las capas (13) al SP: desplegar e
 migraciones hace fallar cada autorización. Desplegar primero las migraciones (con las banderas
 apagadas no hay operaciones) y luego el código.
 
-## 6. E1-11: límites separados de feriados (2026-12-01)
+## 6. E1-11 integrado (#621, 2026-12-02)
 
-- La migración mixta `202611301630_parametros_e111` se **retiró** de la rama E7 y de la rama
-  `feat/backend-e111-operational-parameters`: traía cambios de feriados (`Feriado.Anulado`,
-  `EsExtraordinario`, `CoberturaFeriado`) que develop no usa. Los feriados vigentes son los de
-  #619/#620, sin migración de CooperativaDB y con `PAR_FERIADO_EDITADO` en
-  `202612021100_parametros_feriado_evento`.
-- En la rama de E1-11 la sustituyen `202612030900_e111_limites_operacion` (CooperativaDB) y
-  `202612030900_e111_limite_evento` (SeguridadDB). Mismo esquema que el original más:
-  `CK_LimiteOperacion_AlgunMonto` (el servicio ya lo exige), `CK_LimiteOperacion_Grupo`
-  (`GrupoID > 0`), `UX_LimiteOperacion_Alcance` (único por tipo, canal, grupo, agencia y desde,
-  solo activos; el servicio ya impide solapes) e `IX_LimiteOperacion_Vigente` (filtrado a activos,
-  incluye montos y vigencia). En una base existente solo agrega lo que falta.
-- Ajustes finales de las dos migraciones E1-11 (2026-12-02): una sola transacción atómica; destino
-  explícito `CooperativaDB` o `SeguridadDB` (o un laboratorio local autorizado con
-  `migration_lab_database`); rechazo si hay una transacción previa (57719). Por esto último **no se
-  aplican con el ejecutor E0-01** (siempre abre una transacción): se aplican con sqlcmd o SSMS.
-- Compatibilidad con el autorizador E7 (202612021400): misma condición de vigencia
-  (`VigenciaDesde <= día`, `VigenciaHasta` nula o posterior), `Estado = 'A'`, la misma precedencia
-  (agencia > grupo > global, luego desde e Id) y el SP usa `IX_LimiteOperacion_Vigente`
-  (52 búsquedas en la suite E7, 0 en el índice antiguo). Suite SQL de E7: 11/11 con la migración
-  aplicada. Con varios grupos por usuario, el SP y `limite_institucional` eligen la misma fila en 10
-  casos (`test_autorizador_sql_local.py`): con la misma especificidad gana `VigenciaDesde`, luego
-  el `IdLimiteOperacion` mayor, sin importar el orden de los grupos.
-- Ensayo en una copia desechable sin la tabla (como Azure): creación, idempotencia, rechazo de
-  duplicado por alcance, de montos vacíos, de `GrupoID = 0`, de umbral mayor que el máximo y de
-  vigencia invertida; reversión negada con datos y permitida vacía.
-- La rama E1-11 se actualizó sobre `origin/develop` (fusión local **sin commit**): conserva los
-  feriados de #619/#620 sin cambios y retira la implementación anterior de feriados y sus pruebas
-  obsoletas; quedan solo los límites (rutas, permisos, auditoría y las migraciones `202612030900`).
-  Pruebas E1-11: unitarias 6284 pasan (1 omitida), SQL `test_e111_sql.py` 4/4.
-- **`E111_GRUPOS_WORKOS` es propiedad de E1-11** (`settings.e111_grupos_workos` y
-  `parametros.limites.grupos_autorizados`). E7 ya no declara el ajuste: `nucleo.grupos_limite`
-  consume `grupos_autorizados` y, si E1-11 aún no está integrado, devuelve `()` (sin grupos, la capa
-  institucional solo aplica límites globales o de agencia, y sin la tabla no aplica). **Orden de
-  integración:** E1-11 antes que E7; en otro orden E7 funciona, pero sin límites por grupo.
+- E1-11 llegó a develop con `202612030900_e111_limites_operacion` y `202612030900_e111_limite_evento`,
+  ya aplicadas en Azure. La rama E7 se actualizó sobre ese develop: **no duplica** sus migraciones,
+  rutas ni ajustes. Se retiró la copia mixta `202611301630_parametros_e111` y el ajuste
+  `e111_grupos_workos` propio de E7.
+- **`E111_GRUPOS_WORKOS` es propiedad de E1-11** (`settings.e111_grupos_workos`,
+  `parametros.limites.grupos_autorizados`); `nucleo.grupos_limite` la importa directamente.
+- Compatibilidad con el autorizador E7 (13): misma vigencia (`VigenciaDesde <= día`,
+  `VigenciaHasta` nula o posterior), `Estado = 'A'` y la misma precedencia que
+  `cuentas.repository.limite_institucional` (agencia > grupo > global; luego `VigenciaDesde` y el
+  `IdLimiteOperacion` mayor, sin importar el orden de los grupos). Una prueba SQL lo compara en 10
+  casos (`test_autorizador_sql_local.py`); el SP usa `IX_LimiteOperacion_Vigente`.
+- Las migraciones de E1-11 rechazan una transacción previa y por eso no se aplican con el ejecutor
+  E0-01 (siempre abre una). Las de E7 no tienen esa guarda: siguen siendo aplicables con el ejecutor.
