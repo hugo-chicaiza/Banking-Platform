@@ -65,6 +65,29 @@ def motor() -> Engine:
     return create_engine("mssql+pyodbc://", creator=abrir, poolclass=NullPool)
 
 
+def app_ventanilla(
+    monkeypatch: pytest.MonkeyPatch, engine: Engine, canal: int
+) -> FastAPI:
+    """App con las rutas de Caja sobre el laboratorio, como CAJERO y depósito habilitado."""
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("CAJA_DEPOSITO_CANAL", str(canal))
+    monkeypatch.setenv("CAJA_DEPOSITO_PAIS", "ECU")
+    monkeypatch.setenv("CAJA_DEPOSITO_MOVIMIENTO", "DEPOSITO")
+    monkeypatch.setenv("CAJA_DEPOSITO_PROCESAMIENTO", "210000")
+    get_settings.cache_clear()
+
+    def conexion() -> Iterator[Connection]:
+        with engine.connect() as conn:
+            yield conn
+
+    app = FastAPI()
+    app.include_router(router)
+    simular_sesion(app, usuario("CAJERO"))
+    app.dependency_overrides[cooperativa] = conexion
+    app.dependency_overrides[resolver_id_interno] = lambda: CAJERO
+    return app
+
+
 def nueva_cuenta(conn: Connection, estado: str) -> int:
     numero = f"E7PER-{uuid4().hex[:12]}"
     conn.execute(
@@ -166,22 +189,7 @@ def test_persona_origen_fondos_exceso_y_documento_sql(
             )
             assert creados["umbral"] is not None, "Falta la migración 202612021200"
 
-        monkeypatch.setenv("APP_ENV", "development")
-        monkeypatch.setenv("CAJA_DEPOSITO_CANAL", str(canal))
-        monkeypatch.setenv("CAJA_DEPOSITO_PAIS", "ECU")
-        monkeypatch.setenv("CAJA_DEPOSITO_MOVIMIENTO", "DEPOSITO")
-        monkeypatch.setenv("CAJA_DEPOSITO_PROCESAMIENTO", "210000")
-        get_settings.cache_clear()
-
-        def conexion() -> Iterator[Connection]:
-            with engine.connect() as conn:
-                yield conn
-
-        app = FastAPI()
-        app.include_router(router)
-        simular_sesion(app, usuario("CAJERO"))
-        app.dependency_overrides[cooperativa] = conexion
-        app.dependency_overrides[resolver_id_interno] = lambda: CAJERO
+        app = app_ventanilla(monkeypatch, engine, canal)
         ruta = f"/caja/jornadas/{jornada}/depositos"
 
         def deposito(id_cuenta: int, monto: int, **extra: object) -> dict:
@@ -601,22 +609,7 @@ def test_prevalidacion_sin_efectos_sql(monkeypatch: pytest.MonkeyPatch) -> None:
                 WHERE Clave='CAJ_MONTO_ORIGEN_FONDOS'
                 """)
             )
-        monkeypatch.setenv("APP_ENV", "development")
-        monkeypatch.setenv("CAJA_DEPOSITO_CANAL", str(canal))
-        monkeypatch.setenv("CAJA_DEPOSITO_PAIS", "ECU")
-        monkeypatch.setenv("CAJA_DEPOSITO_MOVIMIENTO", "DEPOSITO")
-        monkeypatch.setenv("CAJA_DEPOSITO_PROCESAMIENTO", "210000")
-        get_settings.cache_clear()
-
-        def conexion() -> Iterator[Connection]:
-            with engine.connect() as conn:
-                yield conn
-
-        app = FastAPI()
-        app.include_router(router)
-        simular_sesion(app, usuario("CAJERO"))
-        app.dependency_overrides[cooperativa] = conexion
-        app.dependency_overrides[resolver_id_interno] = lambda: CAJERO
+        app = app_ventanilla(monkeypatch, engine, canal)
         ruta = f"/caja/jornadas/{jornada}/operaciones/prevalidacion"
         base = {
             "tipo": "Deposito",

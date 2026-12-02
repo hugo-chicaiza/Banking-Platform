@@ -662,6 +662,43 @@ def cerrar_jornada(
 # --- CAJ-09: depósito en ventanilla ----------
 
 
+def _operacion_ventanilla(
+    request: Request,
+    response: Response,
+    usuario: Usuario,
+    id_interno: int | None,
+    id_jornada: int,
+    datos: DepositoVentanilla | RetiroVentanilla,
+    conn: Connection,
+    deps: DependenciasOperacion,
+    tipo: Literal["Deposito", "Retiro"],
+) -> Comprobante | JSONResponse:
+    """Envío común de depósito y retiro: 201, 202 si queda pendiente de aprobación
+    monetaria y 200 con Idempotent-Replay si es una repetición."""
+    bandera = "FUNCION_CAJA_DEPOSITO" if tipo == "Deposito" else "FUNCION_CAJA_RETIRO"
+    try:
+        with funcion_pendiente(bandera, conn, usuario):
+            comprobante, repeticion = service.operacion_ventanilla(
+                conn,
+                usuario,
+                id_interno,
+                id_jornada,
+                datos,
+                ip_cliente(request.scope),
+                deps,
+                tipo,
+            )
+    except aprobacion_monetaria.Pendiente as pendiente:
+        return JSONResponse(
+            status_code=202,
+            content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
+        )
+    if repeticion:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return comprobante
+
+
 @router.post(
     "/jornadas/{idJornada}/depositos",
     response_model=Comprobante,
@@ -687,29 +724,17 @@ def registrar_deposito(
     ],
 ) -> Comprobante | JSONResponse:
     """Registra un depósito idempotente."""
-    try:
-        with funcion_pendiente("FUNCION_CAJA_DEPOSITO", conn, usuario):
-            comprobante, repeticion = service.operacion_ventanilla(
-                conn,
-                usuario,
-                id_interno,
-                id_jornada,
-                datos,
-                ip_cliente(request.scope),
-                deps,
-                "Deposito",
-            )
-    except aprobacion_monetaria.Pendiente as pendiente:
-        return JSONResponse(
-            status_code=202,
-            content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
-        )
-
-    if repeticion:
-        response.status_code = 200
-        response.headers["Idempotent-Replay"] = "true"
-
-    return comprobante
+    return _operacion_ventanilla(
+        request,
+        response,
+        usuario,
+        id_interno,
+        id_jornada,
+        datos,
+        conn,
+        deps,
+        "Deposito",
+    )
 
 
 @router.get(
@@ -866,26 +891,6 @@ def registrar_retiro(
     La operación es idempotente por registroUnico.
     """
     # La bandera FUNCION_CAJA_RETIRO la verifica el adaptador dentro de la transacción.
-    try:
-        with funcion_pendiente("FUNCION_CAJA_RETIRO", conn, usuario):
-            comprobante, repeticion = service.operacion_ventanilla(
-                conn,
-                usuario,
-                id_interno,
-                id_jornada,
-                datos,
-                ip_cliente(request.scope),
-                deps,
-                "Retiro",
-            )
-    except aprobacion_monetaria.Pendiente as pendiente:
-        return JSONResponse(
-            status_code=202,
-            content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
-        )
-
-    if repeticion:
-        response.status_code = 200
-        response.headers["Idempotent-Replay"] = "true"
-
-    return comprobante
+    return _operacion_ventanilla(
+        request, response, usuario, id_interno, id_jornada, datos, conn, deps, "Retiro"
+    )
