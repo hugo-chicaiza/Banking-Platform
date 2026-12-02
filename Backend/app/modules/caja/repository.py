@@ -4,7 +4,6 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
@@ -298,7 +297,7 @@ def obtener_cuadre_de_jornada(
             SaldoInicial, TotalDotaciones, TotalDepositos, TotalRetiros,
             TotalPagos, TotalDevolucionesBoveda, SaldoFinalFisico,
             DiferenciaDinero, EstadoCuadre, IdAutorizadoPor,
-            IdFechaContable, Observaciones
+            IdFechaContable, Observaciones, BorradorConteo
         FROM Caja.CuadreCaja
         WHERE IdJornadaCaja = :id
         ORDER BY IdCuadreCaja
@@ -310,7 +309,7 @@ def obtener_cuadre_de_jornada(
             SaldoInicial, TotalDotaciones, TotalDepositos, TotalRetiros,
             TotalPagos, TotalDevolucionesBoveda, SaldoFinalFisico,
             DiferenciaDinero, EstadoCuadre, IdAutorizadoPor,
-            IdFechaContable, Observaciones
+            IdFechaContable, Observaciones, BorradorConteo
         FROM Caja.CuadreCaja WITH (UPDLOCK, HOLDLOCK)
         WHERE IdJornadaCaja = :id
         ORDER BY IdCuadreCaja
@@ -563,33 +562,16 @@ def id_fecha_contable(conn: Connection, fecha_hora: datetime | None = None) -> i
     )
 
 
-def autorizador_vigente(id_usuario: int) -> bool:
-    """True si `id_usuario` está Activo y su último rol de WorkOS incluye SUPERVISOR.
-
-    Organizacion.Usuarios vive en SeguridadDB (la misma tabla que usa auth para el
-    vínculo KeyUsuario). RolesWorkOS es la copia que auth guarda en cada inicio de
-    sesión de ese usuario: un supervisor que nunca inició sesión no autoriza.
-    Falla cerrada: sin fila, sin roles o con la base caída, devuelve False.
-    No reemplaza la autenticación del supervisor (D-11).
-    """
-    try:
-        with get_engine("seguridad").connect() as conn:
-            roles = conn.execute(
-                text(
-                    "SELECT RolesWorkOS FROM Organizacion.Usuarios "
-                    "WHERE UsuarioID = :id AND Estado = 'Activo'"
-                ),
-                {"id": id_usuario},
-            ).scalar()
-    except SQLAlchemyError as exc:
-        logger.warning(
-            "caja: no se pudo validar el autorizador error=%s", type(exc).__name__
+def exigir_jornada_en_dia_contable(
+    conn: Connection, jornada: Fila, ahora: datetime | None = None
+) -> None:
+    apertura = id_fecha_contable(conn, jornada["FechaHoraApertura"])
+    if apertura != id_fecha_contable(conn, ahora):
+        raise problema(
+            409,
+            "JORNADA_FUERA_DE_CORTE",
+            "La jornada superó su corte contable. Debe cerrarla.",
         )
-        return False
-    if not isinstance(roles, str):
-        return False
-    # Misma lectura que la sesión: org-supervisor o supervisor también cuentan
-    return "SUPERVISOR" in normalizar_roles(roles.split(","), None)
 
 
 def autorizadores_dotacion(
@@ -764,6 +746,7 @@ def calcular_totales(conn: Connection, id_jornada: int) -> Fila | None:
                 FROM Caja.DotacionesCaja d
                 WHERE d.IdJornadaCaja = j.IdJornadaCaja
                   AND d.TipoDotacion = 'ADICIONAL'
+                  AND d.Estado <> 'ANULADA'
             ), 0) AS TotalDotaciones,
             COALESCE((
                 SELECT SUM(
@@ -807,8 +790,15 @@ def calcular_totales(conn: Connection, id_jornada: int) -> Fila | None:
             COALESCE((
                 SELECT SUM(dv.Monto)
                 FROM Caja.DevolucionesCaja dv
+                WHERE dv.IdJornadaCaja = j.IdJornadaCaja AND dv.Estado = 'REGISTRADA'
+            ), 0) AS TotalDevolucionesBoveda,
+            COALESCE((
+                SELECT SUM(dv.Monto)
+                FROM Caja.DevolucionesCaja dv
                 WHERE dv.IdJornadaCaja = j.IdJornadaCaja
-            ), 0) AS TotalDevolucionesBoveda
+                  AND dv.Estado = 'REGISTRADA'
+                  AND dv.IdCuadreCaja IS NOT NULL
+            ), 0) AS TotalDevolucionFinal
         FROM Caja.JornadasCaja j
         WHERE j.IdJornadaCaja = :id
         """,
@@ -950,7 +940,8 @@ def registrar_conteo(
                 SaldoFinalFisico = :fisico,
                 DiferenciaDinero = :diferencia,
                 EstadoCuadre = :estado,
-                Observaciones = COALESCE(:observaciones, Observaciones)
+                Observaciones = COALESCE(:observaciones, Observaciones),
+                BorradorConteo = NULL
             WHERE IdCuadreCaja = :id
               AND IdAutorizadoPor IS NULL
             """
@@ -976,14 +967,91 @@ def registrar_conteo(
 # --- CAJ-15: devolución a bóveda ----------
 
 
+def obtener_solicitud_devolucion(
+    conn: Connection, jornada: int, clave: str
+) -> Fila | None:
+    return _fila(
+        conn,
+        """
+        SELECT SolicitadoPor, AutorizadoPor, Clave, Datos, Resultado, Cancelada, Monto
+        FROM Caja.SolicitudDevolucion
+        WHERE IdJornadaCaja=:jornada AND Clave=:clave
+    """,
+        {"jornada": jornada, "clave": clave},
+    )
+
+
+def solicitudes_devolucion(conn: Connection, jornada: int, actor: int) -> list[Fila]:
+    return _filas(
+        conn,
+        """
+        SELECT SolicitadoPor, AutorizadoPor, Clave, Datos, Resultado, Cancelada, Monto
+        FROM Caja.SolicitudDevolucion
+        WHERE IdJornadaCaja=:jornada AND Resultado IS NULL AND Cancelada = 0
+          AND (SolicitadoPor=:actor OR AutorizadoPor=:actor)
+        ORDER BY Clave
+    """,
+        {"jornada": jornada, "actor": actor},
+    )
+
+
+def insertar_solicitud_devolucion(
+    conn: Connection,
+    jornada: int,
+    clave: str,
+    cajero: int,
+    custodio: int,
+    datos: str,
+    monto: Decimal,
+) -> None:
+    conn.execute(
+        text("""
+        INSERT Caja.SolicitudDevolucion (IdJornadaCaja, Clave, SolicitadoPor, AutorizadoPor, Datos, Monto)
+        VALUES (:jornada, :clave, :cajero, :custodio, :datos, :monto)
+    """),
+        {
+            "jornada": jornada,
+            "clave": clave,
+            "cajero": cajero,
+            "custodio": custodio,
+            "datos": datos,
+            "monto": monto,
+        },
+    )
+
+
+def cancelar_solicitud_devolucion(conn: Connection, jornada: int, clave: str) -> None:
+    conn.execute(
+        text("""
+        UPDATE Caja.SolicitudDevolucion SET Cancelada=1
+        WHERE IdJornadaCaja=:jornada AND Clave=:clave AND Resultado IS NULL
+    """),
+        {"jornada": jornada, "clave": clave},
+    )
+
+
+def completar_solicitud_devolucion(
+    conn: Connection, jornada: int, clave: str, resultado: str
+) -> None:
+    conn.execute(
+        text("""
+        UPDATE Caja.SolicitudDevolucion SET Resultado=:resultado
+        WHERE IdJornadaCaja=:jornada AND Clave=:clave
+    """),
+        {"jornada": jornada, "clave": clave, "resultado": resultado},
+    )
+
+
 def registrar_devolucion(
     conn: Connection,
     id_jornada: int,
-    id_cuadre: int,
+    id_cuadre: int | None,
     id_boveda: int,
     autorizado_por: int,
     desglose_json: str,
     observacion: str | None,
+    clave: str | None = None,
+    huella: bytes | None = None,
 ) -> Fila:
     """Ejecuta Caja.usp_RegistrarDevolucionCaja con parámetros de salida."""
     return ejecutar_con_salidas(
@@ -994,7 +1062,7 @@ def registrar_devolucion(
         DECLARE
             @IdDevolucionCaja int,
             @IdMovimientoBoveda bigint,
-            @SuperaLimiteMaximo bit;
+            @SuperaLimiteMaximo bit, @Repetida bit;
 
         EXEC Caja.usp_RegistrarDevolucionCaja
             @IdJornadaCaja = ?,
@@ -1005,12 +1073,13 @@ def registrar_devolucion(
             @Observacion = ?,
             @IdDevolucionCaja = @IdDevolucionCaja OUTPUT,
             @IdMovimientoBoveda = @IdMovimientoBoveda OUTPUT,
-            @SuperaLimiteMaximo = @SuperaLimiteMaximo OUTPUT;
+            @SuperaLimiteMaximo = @SuperaLimiteMaximo OUTPUT,
+            @Clave = ?, @Huella = ?, @Repetida = @Repetida OUTPUT;
 
         SELECT
             @IdDevolucionCaja AS IdDevolucionCaja,
             @IdMovimientoBoveda AS IdMovimientoBoveda,
-            @SuperaLimiteMaximo AS SuperaLimiteMaximo;
+            @SuperaLimiteMaximo AS SuperaLimiteMaximo, @Repetida AS Repetida;
         """,
         (
             id_jornada,
@@ -1019,6 +1088,8 @@ def registrar_devolucion(
             autorizado_por,
             desglose_json,
             observacion,
+            clave,
+            huella,
         ),
     )
 
@@ -1038,11 +1109,25 @@ def obtener_devolucion(
             IdBovedaDestino,
             Monto,
             IdMovimientoBoveda,
+            IdFechaContable,
+            IdAsientoContable,
             Estado
         FROM Caja.DevolucionesCaja
         WHERE IdDevolucionCaja = :id
         """,
         {"id": id_devolucion},
+    )
+
+
+def vincular_asiento_devolucion(
+    conn: Connection, devolucion: int, asiento: int
+) -> None:
+    conn.execute(
+        text(
+            "UPDATE Caja.DevolucionesCaja SET IdAsientoContable = :asiento "
+            "WHERE IdDevolucionCaja = :devolucion"
+        ),
+        {"devolucion": devolucion, "asiento": asiento},
     )
 
 

@@ -356,6 +356,8 @@ def reversar(
                         "La jornada ya está cerrada.",
                     )
 
+                caja_repo.exigir_jornada_en_dia_contable(conn, jornada)
+
                 if (
                     caja_repo.obtener_cuadre_de_jornada(
                         conn,

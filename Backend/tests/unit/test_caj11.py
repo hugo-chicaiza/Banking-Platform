@@ -15,12 +15,14 @@ from app.modules.transacciones import repository as trx_repo
 from tests.caja_contexto import (
     BASE,
     ID_SUPERVISOR,
+    JORNADA,
     TOTALES,
     Contexto,
     code,
     crear_contexto,
 )
 from tests.caja_ventanilla import (
+    CUERPO_DEPOSITO,
     PRESENTANTE,
     DependenciasFalsas,
     preparar_ventanilla,
@@ -234,6 +236,11 @@ def test_main_expone_las_operaciones_de_caja() -> None:
         "CAJ07Solicitudes",
         "CAJ07Confirmacion",
         "CAJ07Rechazo",
+        "CAJ15Solicitud",
+        "CAJ15Solicitudes",
+        "CAJ15CancelarSolicitud",
+        "CAJ16ConsultarBorrador",
+        "CAJ16GuardarBorrador",
     }
 
 
@@ -247,3 +254,33 @@ def test_grupos_limite_delega_en_e111(monkeypatch: pytest.MonkeyPatch) -> None:
     finally:
         monkeypatch.delenv("E111_GRUPOS_WORKOS")
         get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("ruta", "tipo", "cuerpo"),
+    [
+        ("depositos", "Deposito", CUERPO_DEPOSITO),
+        ("retiros", "Retiro", CUERPO_RETIRO),
+        (
+            "operaciones/prevalidacion",
+            "Retiro",
+            {
+                **{k: v for k, v in CUERPO_RETIRO.items() if k != "registroUnico"},
+                "tipo": "Retiro",
+            },
+        ),
+    ],
+)
+def test_ventanilla_fuera_de_corte_no_escribe(ctx, ruta, tipo, cuerpo):
+    deps = preparar_ventanilla(ctx, tipo)
+    ctx.fake(
+        "id_fecha_contable",
+        lambda conn, fecha=None: 1 if fecha == JORNADA["FechaHoraApertura"] else 2,
+    )
+    respuesta = ctx.cliente.post(f"{BASE}/jornadas/55/{ruta}", json=cuerpo)
+    assert respuesta.status_code == 409, respuesta.text
+    assert code(respuesta) == "JORNADA_FUERA_DE_CORTE"
+    assert not ctx.llamadas["aplicar_movimiento_cuenta"]
+    assert not ctx.llamadas["insertar_movimiento_caja"]
+    assert not ctx.llamadas["insertar_transaccion"]
+    assert not deps.asientos

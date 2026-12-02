@@ -45,6 +45,9 @@ def test_procedimientos_tienen_la_firma_esperada(conn: Connection) -> None:
             "@IdDevolucionCaja",
             "@IdMovimientoBoveda",
             "@SuperaLimiteMaximo",
+            "@Clave",
+            "@Huella",
+            "@Repetida",
         ],
         "Boveda.usp_RegistrarSeriesBilletes": [
             "@IdTransaccion",

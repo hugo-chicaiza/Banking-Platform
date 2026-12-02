@@ -19,6 +19,7 @@ from app.modules.transacciones.dependencias import (
 from app.modules.transacciones.router import router
 from tests.caja_contexto import (
     ID_SUPERVISOR,
+    JORNADA,
     TOTALES,
     Contexto,
     code,
@@ -182,7 +183,7 @@ def preparar_reverso(
     for metodo, respuesta in (
         ("id_fecha_contable", FECHA),
         ("calcular_totales", TOTALES),
-        ("obtener_jornada", {"Estado": "ABIERTA"}),
+        ("obtener_jornada", {**JORNADA, "Estado": "ABIERTA"}),
         ("obtener_cuadre_de_jornada", None),
     ):
         ctx.fake(metodo, respuesta, caja_repo)

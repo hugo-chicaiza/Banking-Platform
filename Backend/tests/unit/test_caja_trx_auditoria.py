@@ -7,11 +7,10 @@ hallazgo del INFORME_AUDITORIA_CAJA_TRX.md que protege.
 from collections.abc import Iterator
 from dataclasses import replace
 from decimal import Decimal
-from typing import Any, Self
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy.exc import OperationalError
 
 from app.core.security.operador import auditar
 from app.modules.caja import repository as caja_repo
@@ -154,17 +153,12 @@ def test_h02_caj18_sigue_rechazando_cuadre_desactualizado(ctx: Contexto) -> None
     assert code(r) == "CUADRE_DESACTUALIZADO"
 
 
-def test_h04_caj15_cajero_con_autorizador_no_valido_422(ctx: Contexto) -> None:
+def test_h04_caj15_cajero_con_custodio_no_habilitado(ctx: Contexto) -> None:
     ctx.fake("obtener_jornada", JORNADA)
-    ctx.fake(
-        "obtener_cuadre_de_jornada",
-        cuadre(SaldoFinalFisico=Decimal("150.00"), DiferenciaDinero=Decimal(0)),
-    )
-    ctx.fake("autorizador_vigente", False)
-    ctx.fake("registrar_devolucion", AssertionError("No debe llamar al SP"))
-
+    ctx.fake("autorizadores_dotacion", [])
     r = ctx.cliente.post(
-        f"{BASE}/jornadas/55/devoluciones",
+        f"{BASE}/jornadas/55/solicitudes-devolucion",
+        headers={"Idempotency-Key": f"solicitud-{ID_CAJERO}"},
         json={
             "idCuadreCaja": 70,
             "idBovedaDestino": 2,
@@ -172,68 +166,8 @@ def test_h04_caj15_cajero_con_autorizador_no_valido_422(ctx: Contexto) -> None:
             "desglose": [{"idDenominacion": 1, "cantidad": 3}],
         },
     )
-
-    assert r.status_code == 422
-    assert code(r) == "AUTORIZADOR_NO_VALIDO"
-
-
-class _MotorFalso:
-    """get_engine("seguridad") con el valor que devolvería RolesWorkOS."""
-
-    def __init__(self, roles: Any) -> None:
-        self.roles = roles
-        self.sql: list[str] = []
-
-    def connect(self) -> Any:
-        motor = self
-
-        class _Conexion:
-            def __enter__(self) -> Self:
-                return self
-
-            def __exit__(self, *_: object) -> None:
-                return None
-
-            def execute(self, sentencia: Any, parametros: dict[str, Any]) -> Any:
-                motor.sql.append(str(sentencia))
-                assert parametros == {"id": ID_SUPERVISOR}
-                if isinstance(motor.roles, BaseException):
-                    raise motor.roles
-                resultado = MagicMock()
-                resultado.scalar.return_value = motor.roles
-                return resultado
-
-        return _Conexion()
-
-
-@pytest.mark.parametrize(
-    ("roles", "esperado"),
-    [
-        ("CAJERO,SUPERVISOR", True),
-        ("SUPERVISOR", True),
-        ("org-supervisor", True),
-        ("CAJERO", False),
-        ("org-cajero", False),
-        ("SUPERVISORA", False),
-        (None, False),
-        (OperationalError("SELECT", None, Exception("caida")), False),
-    ],
-)
-def test_h04_autorizador_vigente_falla_cerrada(
-    monkeypatch: pytest.MonkeyPatch, roles: Any, esperado: bool
-) -> None:
-    motores: dict[str, _MotorFalso] = {}
-
-    def motor(nombre: str) -> _MotorFalso:
-        motores[nombre] = _MotorFalso(roles)
-        return motores[nombre]
-
-    monkeypatch.setattr(caja_repo, "get_engine", motor)
-
-    assert caja_repo.autorizador_vigente(ID_SUPERVISOR) is esperado
-    # Organizacion.Usuarios vive en SeguridadDB, la misma base del vínculo de auth
-    assert set(motores) == {"seguridad"}
-    assert "Estado = 'Activo'" in motores["seguridad"].sql[0]
+    assert r.status_code == 403
+    assert code(r) == "CUSTODIO_NO_HABILITADO"
 
 
 # --- H-05 · ventanilla sin validar titular ni producto (CAJ-09 y CAJ-11) -------------
@@ -528,6 +462,21 @@ def _reverso_de_deposito(trx: Contexto, **cuenta: Any) -> None:
             **cuenta,
         },
     )
+
+
+def test_reverso_de_ventanilla_fuera_de_corte_no_escribe(trx: Contexto) -> None:
+    _reverso_de_deposito(trx)
+    trx.fake(
+        "id_fecha_contable",
+        lambda conn, fecha=None: 1 if fecha == JORNADA["FechaHoraApertura"] else 2,
+        caja_repo,
+    )
+    respuesta = solicitar_reverso(trx)
+    assert respuesta.status_code == 409, respuesta.text
+    assert code(respuesta) == "JORNADA_FUERA_DE_CORTE"
+    assert not trx.llamadas["insertar_transaccion"]
+    assert not trx.llamadas["aplicar_movimiento_cuenta"]
+    assert not trx.llamadas["insertar_movimiento_caja"]
 
 
 def test_h08_reverso_de_deposito_sin_disponible_422(trx: Contexto) -> None:
