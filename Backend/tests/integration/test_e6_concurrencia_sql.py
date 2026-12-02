@@ -223,12 +223,16 @@ def test_cierre_mensual_exige_cierres_diarios(motor_sql):
     # es anterior al sistema (sin días cerrados, todos sus días lo son)
     with pytest.raises(DBAPIError, match="51505"):
         cerrar(2026, 12)
-    # Un UPDATE directo tampoco pasa: el trigger repite la regla
-    with pytest.raises(DBAPIError, match="56013"), motor_sql.begin() as conn:
-        conn.exec_driver_sql(
-            "UPDATE Contabilidad.PeriodoContable SET Estado='CERRADO', "
-            "FechaCierre=SYSDATETIME(), CerradoPor=42 WHERE Anio=2026 AND Mes=12"
-        )
+    # Un UPDATE directo tampoco pasa: el trigger repite las reglas. Revisa primero los
+    # asientos (56002, diciembre tiene uno en BORRADOR) y después los días (56013,
+    # noviembre no tiene asientos y su único día contable está sin cerrar)
+    for mes, numero in ((12, "56002"), (11, "56013")):
+        with pytest.raises(DBAPIError, match=numero), motor_sql.begin() as conn:
+            conn.exec_driver_sql(
+                "UPDATE Contabilidad.PeriodoContable SET Estado='CERRADO', "
+                "FechaCierre=SYSDATETIME(), CerradoPor=42 "
+                f"WHERE Anio=2026 AND Mes={mes}"
+            )
 
     with motor_sql.begin() as conn:
         conn.exec_driver_sql(
