@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from datetime import date
 from hashlib import sha256
 from hmac import compare_digest
+from uuid import UUID
 
 from app.core.documentos import (
     Documento,
@@ -26,6 +27,7 @@ def guardar_plan_pdf(
     cuotas: Sequence[CuotaSimulada],
     institucion: Institucion,
     generado_por: str,
+    clave_reservada: UUID | None = None,
 ) -> Referencia:
     """Guarda una copia nueva de los importes calculados por CRE-02.
 
@@ -77,7 +79,11 @@ def guardar_plan_pdf(
         anchos=(1, 2.3, 2.2, 2, 2, 2, 2, 2, 2.2),
     )
     return documentos.guardar(
-        doc.contenido(), origen="creditos", generado_por_sistema=True, tipos=(_PDF,)
+        doc.contenido(),
+        origen="creditos",
+        generado_por_sistema=True,
+        tipos=(_PDF,),
+        clave_reservada=clave_reservada,
     )
 
 

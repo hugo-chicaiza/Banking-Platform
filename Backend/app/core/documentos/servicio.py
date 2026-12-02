@@ -128,6 +128,7 @@ class ServicioDocumentos:
         generado_por_sistema: bool = False,
         tipos: tuple[str, ...] | None = None,
         analisis_adicional: Callable[[bytes], None] | None = None,
+        clave_reservada: uuid.UUID | None = None,
     ) -> Referencia:
         """Valida, cifra y guarda. `origen` dice qué módulo lo guardó (p. ej.
         "clientes", "creditos"); `tipos` restringe los permitidos (p. ej. solo PDF)."""
@@ -147,7 +148,7 @@ class ServicioDocumentos:
                 raise ArchivoRechazado(resultado.motivo)
             if analisis_adicional is not None:
                 analisis_adicional(contenido)
-        clave = uuid.uuid4().hex
+        clave = (clave_reservada or uuid.uuid4()).hex
         sha256 = hashlib.sha256(contenido).hexdigest()
         nonce = os.urandom(_NONCE)
         cifrado = nonce + AESGCM(self.clave_cifrado).encrypt(
@@ -192,12 +193,14 @@ class ServicioDocumentos:
             raise AlmacenamientoNoDisponible() from None
         return Documento(contenido, guardado.tipo_contenido)
 
-    def eliminar(self, clave: str) -> None:
+    def eliminar(self, clave: str, *, estricto: bool = False) -> None:
         """Compensación best-effort: si falla, queda huérfano para la limpieza."""
         try:
             self.almacen.eliminar(clave)
         except ErrorAlmacen as exc:
             logger.warning("documentos: no se pudo eliminar error=%s", exc)
+            if estricto:
+                raise AlmacenamientoNoDisponible() from None
 
     def marcar_analisis(self, clave: str, analisis: Analisis) -> None:
         """Para un análisis posterior (p. ej. reanalizar o un análisis asíncrono)."""

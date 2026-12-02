@@ -394,6 +394,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/creditos/simulaciones"): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/creditos/solicitudes"): ("ASESOR", "ADMIN", "APROBADOR_CREDITO"),
     ("POST", "/api/v1/creditos/solicitudes"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"): (
+        "APROBADOR_CREDITO",
+    ),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/confirmacion-condiciones"): (
+        "ASESOR",
+    ),
     ("GET", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes/{idGarante}/bienes"): ("ASESOR", "ADMIN"),
@@ -410,6 +416,40 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
         "APROBADOR_CREDITO",
     ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion"): (
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/planes"): (
+        "ASESOR",
+        "ADMIN",
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}"): (
+        "ASESOR",
+        "ADMIN",
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"): (
+        "ASESOR",
+        "ADMIN",
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/firmas"): ("ASESOR",),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/requisitos-desembolso"): (
+        "ASESOR",
+    ),
+    (
+        "POST",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/firmas/{version}/{tipo}/archivo-fisico",
+    ): ("ASESOR",),
+    (
+        "POST",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/firmas/{version}/{tipo}/pdf",
+    ): ("ASESOR",),
+    (
+        "POST",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}",
+    ): ("ASESOR",),
     ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/historial"): (
         "ASESOR",
         "ADMIN",
@@ -1023,6 +1063,17 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta == ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"):
+        usuario = replace(
+            usuario, permisos=(*usuario.permisos, "cre-solicitar:aprobar")
+        )
+
+    if any(
+        segmento in ruta[1]
+        for segmento in ("/firmas", "/requisitos-desembolso", "/evidencias-desembolso")
+    ):
+        usuario = replace(usuario, permisos=(*usuario.permisos, "cre-documento"))
+
     if (
         ruta[1].startswith(
             (
@@ -1056,6 +1107,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     if ruta[1] in {
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
         # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
         "/api/v1/contabilidad/asientos/{idAsiento}/envio",
         "/api/v1/contabilidad/asientos/{idAsiento}/reverso",
