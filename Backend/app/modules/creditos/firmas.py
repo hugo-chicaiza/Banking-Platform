@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Path, Request, Response
-from pydantic import ConfigDict
+from pydantic import ConfigDict, Field
 from sqlalchemy import Connection, text
 from starlette.concurrency import run_in_threadpool
 
@@ -325,6 +325,15 @@ def requisitos_desembolso(
             {"id": idSolicitud, "version": fila["VersionPlan"]},
         ).scalars()
     )
+    evidencias = set(
+        conn.execute(
+            text("""
+                SELECT Tipo FROM Credito.CreditoEvidenciaDesembolso
+                WHERE IdSolicitud=:id AND VersionPlan=:version
+            """),
+            {"id": idSolicitud, "version": fila["VersionPlan"]},
+        ).scalars()
+    )
     response.headers["Cache-Control"] = "no-store"
     return [
         Requisito(codigo=codigo, estado="CUMPLIDO" if cumple else "FALTANTE")
@@ -341,6 +350,130 @@ def requisitos_desembolso(
             ("CUENTA_DESTINO_ACTIVA", bool(fila["CuentaActiva"])),
         )
     ] + [
-        Requisito(codigo=codigo, estado="PENDIENTE_VALIDACION")
+        Requisito(
+            codigo=codigo,
+            estado="PENDIENTE_VALIDACION" if codigo in evidencias else "FALTANTE",
+        )
         for codigo in ("GARANTIA_CONSTITUIDA", "SEGURO_ACEPTADO")
     ]
+
+
+TipoEvidencia = Literal["GARANTIA_CONSTITUIDA", "SEGURO_ACEPTADO"]
+_TABLA_EVIDENCIA = "Credito.CreditoEvidenciaDesembolso"
+
+
+class DatosEvidencia(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    referencia: UUID
+    version_condiciones: Annotated[int, Field(gt=0, le=2147483647)] | None = None
+
+
+class Evidencia(CamelModel):
+    tipo: TipoEvidencia
+    version_plan: int
+    fecha_utc: datetime
+    estado: Literal["PENDIENTE_VALIDACION"] = "PENDIENTE_VALIDACION"
+
+
+@router.post(
+    "/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}",
+    status_code=201,
+    openapi_extra={"x-roles": ["ASESOR"]},
+)
+def registrar_evidencia(
+    idSolicitud: IdSolicitud,
+    version: Version,
+    tipo: TipoEvidencia,
+    datos: DatosEvidencia,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+) -> Evidencia:
+    if (tipo == "SEGURO_ACEPTADO") != (datos.version_condiciones is not None):
+        raise problema(
+            422,
+            "VERSION_CONDICIONES_INVALIDA",
+            "Indique la version de condiciones solo para el seguro.",
+        )
+    agencia, actor = _identidad(usuario)
+    with (
+        auditar(
+            "CRE_EVIDENCIA_DESEMBOLSO",
+            _TABLA_EVIDENCIA,
+            usuario,
+            ip_cliente(request.scope),
+            "registro de evidencia",
+            str(idSolicitud),
+        ) as evento,
+        get_engine("cooperativa").begin() as conn,
+    ):
+        parametros = {
+            "id": idSolicitud,
+            "agencia": agencia,
+            "actor": actor,
+            "version": version,
+            "tipo": tipo,
+            "referencia": str(datos.referencia),
+            "condiciones": datos.version_condiciones,
+        }
+        solicitud = (
+            conn.execute(
+                text("""
+                SELECT Estado,
+                    COALESCE(InicioVigenciaAprobacion, CAST(FechaResolucion AS date))
+                        AS InicioVigencia
+                FROM Credito.CreditoSolicitud WITH(UPDLOCK,HOLDLOCK)
+                WHERE IdSolicitud=:id AND IdAgencia=:agencia AND CreadoPor=:actor
+            """),
+                parametros,
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if solicitud is None:
+            raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+        ultima = conn.execute(
+            text("""
+                SELECT MAX(VersionPlan) FROM Credito.CreditoPlanDocumento
+                WHERE IdSolicitud=:id
+            """),
+            parametros,
+        ).scalar()
+        if (
+            solicitud["Estado"] != "APROBADA"
+            or ultima != version
+            or not _vigente(conn, solicitud["InicioVigencia"], hoy())
+        ):
+            raise problema(
+                409, "PLAN_NO_VIGENTE", "Se requiere una aprobacion vigente."
+            )
+        if conn.execute(
+            text("""
+                SELECT 1 FROM Credito.CreditoEvidenciaDesembolso
+                WHERE IdSolicitud=:id AND VersionPlan=:version
+                  AND Tipo=:tipo AND Referencia=:referencia
+            """),
+            parametros,
+        ).scalar():
+            raise problema(
+                409, "EVIDENCIA_DUPLICADA", "La referencia ya esta registrada."
+            )
+        fecha_utc = conn.execute(
+            text("""
+                INSERT Credito.CreditoEvidenciaDesembolso
+                    (IdSolicitud,VersionPlan,Tipo,Referencia,VersionCondiciones,RegistradoPor,Agencia)
+                OUTPUT inserted.FechaUTC
+                VALUES (:id,:version,:tipo,:referencia,:condiciones,:actor,:agencia)
+            """),
+            parametros,
+        ).scalar_one()
+        evento.confirmar(
+            conn,
+            cambios={
+                "tipo": tipo,
+                "versionPlan": version,
+                "estado": "PENDIENTE_VALIDACION",
+            },
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return Evidencia(tipo=tipo, version_plan=version, fecha_utc=fecha_utc)
