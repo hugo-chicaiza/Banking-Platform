@@ -221,6 +221,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
         "SUPERVISOR",
     ),
+    # E4-02 (#453, #454): libro mayor y balance de comprobación
+    ("GET", "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor"): (
+        LECTURA_CONTABLE
+    ),
+    ("GET", "/api/v1/contabilidad/balance-comprobacion"): LECTURA_CONTABLE,
     # E4-04 (#383): asientos manuales, mismos roles que la escritura de cuentas
     # E4-06 (#384): cierre diario
     ("GET", "/api/v1/contabilidad/cierres-diarios/pendiente"): ESCRITURA_CONTABLE,
