@@ -247,6 +247,33 @@ class CierreDiario(CamelModel):
     pasos: list[PasoCierre]
 
 
+# E4-07 (#385) · Cierre mensual
+
+
+class SolicitudCierreMensual(CamelModel):
+    """La solicitud CON-CIERRE-MENSUAL en curso (Pendiente o Aprobada)."""
+
+    id_solicitud: int
+    estado: str
+    fecha_solicitud: datetime
+
+
+class CierreMensual(CamelModel):
+    """GET /periodos/{anio}/{mes}/cierre: el mes y sus precondiciones.
+
+    `pasos` va vacío si el mes ya está cerrado. `puedeSolicitar` es falso si el mes
+    está cerrado, alguna precondición falló o ya hay una solicitud en curso.
+    """
+
+    anio: int
+    mes: int
+    estado: Literal["ABIERTO", "CERRADO"]
+    fecha_cierre: datetime | None
+    puede_solicitar: bool
+    pasos: list[PasoCierre]
+    solicitud: SolicitudCierreMensual | None
+
+
 # E4-02 (#453, #454) · Libro mayor y balance de comprobación
 
 
