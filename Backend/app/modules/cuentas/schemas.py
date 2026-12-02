@@ -47,10 +47,20 @@ class CuentaDetalle(Cuenta):
     motivo_estado: str | None = None
 
 
+class AcreditacionApertura(CamelModel):
+    model_config = ConfigDict(extra="forbid", validate_by_name=False)
+    id_version: int = Field(gt=0, le=2147483647)
+    id_firmante: int = Field(gt=0, le=2147483647)
+    referencia: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
+    ]
+
+
 class CuentaPendienteCreate(CamelModel):
     model_config = ConfigDict(extra="forbid", validate_by_name=False)
     id_cliente: int = Field(gt=0, le=2147483647)
     id_sub_producto: int = Field(gt=0, le=2147483647)
+    acreditacion: AcreditacionApertura | None = None
 
 
 class AnularApertura(CamelModel):

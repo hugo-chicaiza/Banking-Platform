@@ -209,12 +209,12 @@ class DatosAltaCliente(CamelModel):
     fecha_emision: date | None = None
     fecha_vencimiento: date | None = None
     tipo_cliente: TipoCliente
-    nombres: TextoCliente
+    nombres: TextoCliente | None
     apellidos: TextoCliente | None = None
     razon_social: TextoCliente | None = None
     nombre_comercial: TextoCliente | None = None
     id_actividad_economica: int | None = None
-    fecha_nacimiento: date
+    fecha_nacimiento: date | None
     genero: Genero | None = None
     estado_civil: EstadoCivil | None = None
     codigo_pais_nacionalidad: str = Field(default="ECU", min_length=3, max_length=3)
@@ -225,6 +225,9 @@ class DatosAltaCliente(CamelModel):
 
 
 class ClienteCreate(DatosAltaCliente):
+    # El esquema de alta histórica exige ambos campos del esquema común.
+    nombres: TextoCliente  # pyright: ignore[reportIncompatibleVariableOverride]
+    fecha_nacimiento: date  # pyright: ignore[reportIncompatibleVariableOverride]
     email: EmailPrincipal
 
 
@@ -240,7 +243,8 @@ class Cliente(CamelModel):
     razon_social: str | None = None
     nombre_comercial: str | None = None
     id_actividad_economica: int | None = None
-    fecha_nacimiento: date
+    fecha_nacimiento: date | None
+    fecha_constitucion: date | None = None
     genero: Genero | None = None
     estado_civil: EstadoCivil | None = None
     codigo_pais_nacionalidad: str

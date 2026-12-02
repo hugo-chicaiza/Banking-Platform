@@ -22,6 +22,10 @@ from app.modules.clientes.relaciones import (
     edad_mayoria,
     relacion_vigente,
 )
+from app.modules.clientes.representacion_empresarial import (
+    validar_firmante_apertura,
+    verificar_apertura_empresarial,
+)
 from app.modules.contabilidad.service import ZONA_ECUADOR
 from app.modules.cuentas import repository
 from app.modules.cuentas.certificados import es_cuenta_certificado
@@ -491,12 +495,38 @@ def abrir_cuenta_pendiente(
         rol = rol_para_apertura(
             conn, cliente["tipo_cliente"], cliente["fecha_nacimiento"], fecha
         )
+        version = (
+            verificar_apertura_empresarial(conn, payload.id_cliente, fecha)
+            if rol == "RepresentanteLegal"
+            else None
+        )
+        acreditacion = payload.acreditacion
+        if version is not None:
+            if acreditacion is None:
+                raise problema(
+                    422,
+                    "ACREDITACION_APERTURA_REQUERIDA",
+                    "Registra la evidencia de la firma de esta apertura.",
+                )
+            if acreditacion.id_version != version:
+                raise problema(
+                    409,
+                    "REPRESENTACION_CAMBIO",
+                    "Consulta de nuevo la representación vigente.",
+                )
+            validar_firmante_apertura(conn, version, acreditacion.id_firmante, fecha)
+        elif acreditacion is not None:
+            raise problema(
+                409,
+                "REPRESENTACION_CAMBIO",
+                "La solicitud no tiene una versión vigente aplicable.",
+            )
         relacion = (
             None
-            if rol is None
+            if rol is None or version is not None
             else relacion_vigente(conn, payload.id_cliente, rol, fecha)
         )
-        if rol is not None and relacion is None:
+        if rol is not None and version is None and relacion is None:
             codigo = (
                 "MENOR_SIN_TUTOR" if rol == "Tutor" else "REPRESENTANTE_NO_VERIFICABLE"
             )
@@ -525,7 +555,24 @@ def abrir_cuenta_pendiente(
             condiciones["monto_apertura_minimo"],
             actor,
         )
-        if relacion is not None:
+        if version is not None and acreditacion is not None:
+            conn.execute(
+                text("""
+                    INSERT Cuentas.CuentaAutorizado
+                        (IdCuenta, IdClienteAutorizado, Rol, FechaInicio, CreadoPor,
+                         IdVersionRepresentacion, ReferenciaAcreditacionApertura)
+                    VALUES (:cuenta,:cliente,'RepresentanteLegal',:inicio,:actor,:version,:respaldo)
+                """),
+                {
+                    "cuenta": cuenta_id,
+                    "cliente": acreditacion.id_firmante,
+                    "inicio": fecha,
+                    "actor": actor,
+                    "version": version,
+                    "respaldo": acreditacion.referencia,
+                },
+            )
+        elif relacion is not None:
             conn.execute(
                 text("""
                     INSERT Cuentas.CuentaAutorizado
@@ -545,9 +592,11 @@ def abrir_cuenta_pendiente(
         cuenta = obtener_cuenta(conn, cuenta_id)
         if registro is not None:
             registro.id_registro = str(cuenta.id_cuenta)
-            registro.confirmar(
-                conn, cambios={"despues": {"estado": "PendienteDeposito"}}
-            )
+            despues: dict[str, str | int] = {"estado": "PendienteDeposito"}
+            if version is not None and acreditacion is not None:
+                despues["idVersionRepresentacion"] = version
+                despues["idFirmante"] = acreditacion.id_firmante
+            registro.confirmar(conn, cambios={"despues": despues})
         conn.commit()
         return cuenta
     except Exception:

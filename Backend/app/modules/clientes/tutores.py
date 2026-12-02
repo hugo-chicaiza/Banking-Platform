@@ -1,7 +1,7 @@
 """Alta y relevo directo del tutor de un menor existente (#387)."""
 
 from datetime import date, datetime, timedelta
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Request
@@ -19,10 +19,24 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
+from app.core.security.operador import agencia_de_consulta, auditar
 from app.modules.clientes import contacto_tutor
 from app.modules.clientes.habilitacion import activar_si_cumple, respaldo_limpio
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
-from app.modules.clientes.schemas import DatosAltaCliente, EmailPrincipal, RiesgoCreate
+from app.modules.clientes.representacion_empresarial import (
+    CambioRepresentacion,
+    ConsentimientoEmpresarial,
+    ReglaRepresentacion,
+    VersionRepresentacion,
+    cambiar_version,
+    listar_versiones,
+)
+from app.modules.clientes.schemas import (
+    DatosAltaCliente,
+    EmailPrincipal,
+    RiesgoCreate,
+    TextoCliente,
+)
 from app.modules.clientes.visibilidad import ficha_completa
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -63,6 +77,10 @@ class RelevoTutor(AltaTutor):
 
 
 class ClienteAlta(DatosAltaCliente):
+    # Pydantic restringe los campos comunes según el tipo de alta.
+    tipo_cliente: Literal["Natural"]  # pyright: ignore[reportIncompatibleVariableOverride]
+    nombres: TextoCliente  # pyright: ignore[reportIncompatibleVariableOverride]
+    fecha_nacimiento: date  # pyright: ignore[reportIncompatibleVariableOverride]
     email: EmailPrincipal | None = None
     tutor: AltaTutor | None = None
     # E5-06: la verificación de antecedentes es parte del alta; con ella se decide si el
@@ -70,9 +88,75 @@ class ClienteAlta(DatosAltaCliente):
     riesgo: RiesgoCreate
 
 
+class ClienteAltaEmpresarial(DatosAltaCliente):
+    tipo_cliente: Literal["Juridico"]  # pyright: ignore[reportIncompatibleVariableOverride]
+    tipo_documento: Literal["R", "RUC"]  # pyright: ignore[reportIncompatibleVariableOverride]
+    nombres: None = None  # pyright: ignore[reportIncompatibleVariableOverride]
+    fecha_nacimiento: None = None  # pyright: ignore[reportIncompatibleVariableOverride]
+    fecha_constitucion: date
+    email: EmailPrincipal
+    representacion: ReglaRepresentacion | None = None
+    consentimiento_empresarial: ConsentimientoEmpresarial
+
+
 class RequisitosAlta(CamelModel):
     edad_mayoria: int
     fecha_actual: date
+
+
+@router.get(
+    "/{idCliente}/relaciones/representacion",
+    dependencies=lectura,
+    response_model=list[VersionRepresentacion],
+)
+def versiones_representacion(
+    idCliente: int,
+    conn: Db,
+    usuario: Annotated[Usuario, Depends(require_auth)],
+) -> list[VersionRepresentacion]:
+    return listar_versiones(conn, idCliente, agencia_de_consulta(usuario, None))
+
+
+@router.post(
+    "/{idCliente}/relaciones/representacion", dependencies=edicion, status_code=201
+)
+def registrar_cambio_de_representacion(
+    idCliente: int,
+    cambio: CambioRepresentacion,
+    conn: Db,
+    actor: UsuarioAuditoria,
+    usuario: Annotated[Usuario, Depends(require_auth)],
+    request: Request,
+) -> dict[str, int]:
+    with auditar(
+        "CLI_RELACION_INICIADA",
+        "Clientes.RepresentacionEmpresarial",
+        usuario,
+        ip_cliente(request.scope),
+        "Cambio de representación",
+    ) as registro:
+        try:
+            version = cambiar_version(
+                conn,
+                idCliente,
+                agencia_de_consulta(usuario, None),
+                cambio,
+                actor,
+                hoy(),
+            )
+            registro.id_registro = str(version)
+            registro.confirmar(
+                conn,
+                cambios={
+                    "antes": {"idVersion": cambio.id_version_anterior},
+                    "despues": {"idVersion": version},
+                },
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    return {"idVersion": version}
 
 
 class Tutor(CamelModel):

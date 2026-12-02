@@ -11,7 +11,7 @@ from app.core.api.errors import problema
 from app.modules.clientes.schemas import ClienteCreate
 
 if TYPE_CHECKING:
-    from app.modules.clientes.tutores import ClienteAlta
+    from app.modules.clientes.tutores import ClienteAlta, ClienteAltaEmpresarial
 
 CAMPOS_EDICION_CLIENTE = {
     "nombres": "Nombres",
@@ -156,7 +156,7 @@ def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
 
 def crear_cliente(
     conn: Connection,
-    payload: ClienteCreate | ClienteAlta,
+    payload: ClienteCreate | ClienteAlta | ClienteAltaEmpresarial,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
@@ -170,7 +170,9 @@ def crear_cliente(
         "identificacion": payload.identificacion,
         "tipo_documento": payload.tipo_documento,
         "tipo_cliente": payload.tipo_cliente,
-        "nombres": payload.nombres,
+        "nombres": payload.nombres
+        if payload.nombres is not None
+        else payload.razon_social,
         "apellidos": payload.apellidos,
         "razon_social": payload.razon_social,
         "nombre_comercial": payload.nombre_comercial,
@@ -221,6 +223,15 @@ def crear_cliente(
         raise RuntimeError("No se pudo obtener el IdCliente generado tras el INSERT.")
 
     id_cliente = int(row_cliente["id_cliente"])
+    fecha_constitucion = getattr(payload, "fecha_constitucion", None)
+    if fecha_constitucion is not None:
+        conn.execute(
+            text(
+                "UPDATE Clientes.Cliente SET FechaConstitucion=:fecha WHERE IdCliente=:id"
+            ),
+            {"fecha": fecha_constitucion, "id": id_cliente},
+        )
+        datos_cliente["fecha_constitucion"] = fecha_constitucion
 
     # 2. Insertar Clientes.Direcciones
     dir_payload = payload.direccion
@@ -455,7 +466,8 @@ def consultar_clientes(
                    Nombres AS nombres, Apellidos AS apellidos,
                    RazonSocial AS razon_social, NombreComercial AS nombre_comercial,
                    IdActividadEconomica AS id_actividad_economica,
-                   FechaNacimiento AS fecha_nacimiento, Genero AS genero,
+                   FechaNacimiento AS fecha_nacimiento, FechaConstitucion AS fecha_constitucion,
+                   Genero AS genero,
                    EstadoCivil AS estado_civil,
                    CodigoPaisNacionalidad AS codigo_pais_nacionalidad,
                    TelefonoConvencional AS telefono_convencional,

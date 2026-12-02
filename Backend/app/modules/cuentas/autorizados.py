@@ -2,6 +2,9 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.clientes.relaciones import edad_en, edad_mayoria, relacion_vigente
+from app.modules.clientes.representacion_empresarial import (
+    verificar_apertura_empresarial,
+)
 from app.modules.cuentas.schemas import AutorizadoCuenta, AutorizadoCuentaCreate
 from app.modules.parametros.service import hoy
 
@@ -58,6 +61,8 @@ def agregar(
                 "Se requiere otro cliente activo y mayor de edad.",
             )
         relacion = None
+        if datos.rol == "RepresentanteLegal":
+            verificar_apertura_empresarial(conn, titular, fecha)
         if datos.rol != "Firmante":
             relacion = relacion_vigente(conn, titular, datos.rol, fecha)
             if relacion is None or relacion["IdClienteRelacionado"] != cliente:
