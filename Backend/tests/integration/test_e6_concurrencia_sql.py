@@ -2,7 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from threading import Event
@@ -16,6 +16,7 @@ from sqlalchemy import URL, create_engine
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.modules.cuentas import inactividad, service
+from app.modules.transacciones.repository import CapasAutorizacion, autorizar_operacion
 
 pytestmark = pytest.mark.skipif(
     os.getenv("GITHUB_ACTIONS") != "true" or not os.getenv("E6_SQL_CI_PORT"),
@@ -211,3 +212,66 @@ def test_periodo_legacy_no_verifica_cierres_diarios(motor_sql):
 
     with pytest.raises(DBAPIError, match="56001"), motor_sql.begin() as conn:
         conn.exec_driver_sql("UPDATE Contabilidad.PeriodoContable SET Estado='ABIERTO'")
+
+
+def test_autorizador_e7_aplica_retenciones_y_cupos_por_fecha_contable(motor_sql):
+    with motor_sql.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.exec_driver_sql("CREATE DATABASE E6_Autorizador_QA")
+    motor = create_engine(motor_sql.url.set(database="E6_Autorizador_QA"))
+    carpetas = Path(__file__).resolve().parents[1]
+    try:
+        with motor.begin() as conn:
+            assert (
+                conn.exec_driver_sql("SELECT DB_NAME()").scalar_one()
+                == "E6_Autorizador_QA"
+            )
+            for esquema in (
+                "Cuentas",
+                "Clientes",
+                "Contabilidad",
+                "Canal",
+                "ProductosFinancieros",
+                "Transacciones",
+                "Parametros",
+            ):
+                conn.exec_driver_sql(f"CREATE SCHEMA [{esquema}]")
+            for nombre in (
+                "autorizador_semilla",
+                "fn_CupoVigenteFecha",
+                "fn_CalcularComision",
+                "usp_AutorizarOperacion",
+            ):
+                ruta = carpetas / "sql" / f"e6_qa_{nombre}.sql"
+                conn.exec_driver_sql(ruta.read_text(encoding="utf-8"))
+
+        with motor.begin() as conn:
+
+            def codigo(cuenta, monto, fecha=1, tipo="Retiro"):
+                resultado = autorizar_operacion(
+                    conn,
+                    cuenta,
+                    4,
+                    tipo,
+                    Decimal(monto),
+                    fecha_hora=datetime(2026, 11, 30, 21),
+                    capas=CapasAutorizacion(fecha, True, id_agencia_limite="002"),
+                )
+                return resultado["CodigoRespuesta"], resultado["CapaLimite"]
+
+            assert codigo(1, 50) == ("51", None)
+            assert codigo(1, 40) == ("00", None)
+            assert codigo(3, 20) == ("05", None)
+            assert codigo(3, 20, tipo="Deposito") == ("00", None)
+            assert codigo(2, 81) == ("61", "INSTITUCION")
+            assert codigo(2, 71, fecha=2) == ("61", "CUENTA")
+            assert codigo(2, 41) == ("61", "CUENTA")
+            assert codigo(2, 41, fecha=2) == ("00", None)
+            conn.exec_driver_sql(
+                "UPDATE ProductosFinancieros.ProductoCanalCupo SET MontoMaxTransaccion=30"
+            )
+            assert codigo(2, 31, fecha=2)[0] == "61"
+            assert conn.exec_driver_sql(
+                "SELECT MontoMaxTransaccion FROM Canal.CanalCupoClienteCustom WHERE IdCuenta=2"
+            ).scalar_one() == Decimal(70)
+    finally:
+        motor.dispose()
