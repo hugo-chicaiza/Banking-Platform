@@ -46,6 +46,7 @@ F-08 (brechas de la base) **no** se aplica, por decisión.
       | SeguridadDB | E4-04 (#383): `202611302010_contabilidad_asientos_manuales` y `202611302020_contabilidad_asientos_manuales_eventos` (aplicadas a mano en dev el 2026-12-01) |
       | CooperativaDB | E4-04 (#383): `202611302005_contabilidad_asientos_manuales` (aplicada a mano en dev el 2026-12-01) |
       | SeguridadDB | E4-06 (#384), PR 2: `202612021000_contabilidad_cierre_diario_eventos` (aplicada a mano en dev el 2026-12-01) |
+      | SeguridadDB | E1-11 (#368), feriados: `202612021100_parametros_feriado_evento` (aplicada a mano en dev el 2026-12-01) |
       Todas son repetibles (`MERGE`, `IF NOT EXISTS`), pero no deben quedar fuera de `Migracion.Bitacora`.
 - [ ] **Activar**: `MIGRACIONES_HABILITADAS=true` solo donde se ejecuten migraciones.
 

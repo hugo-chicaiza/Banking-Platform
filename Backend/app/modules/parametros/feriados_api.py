@@ -1,0 +1,130 @@
+"""E1-11 (#368) · Rutas de feriados bajo /api/v1/parametros.
+
+Roles: ADMIN, SUPERVISOR y CONTADOR leen y escriben (los feriados mueven el calendario
+contable). Las escrituras exigen además la agencia matriz y el vínculo institucional
+(RegistradoPor). Rutas y nombres de parámetros como en la rama de E1-11 de Elizabeth
+Mendoza, para no romper sus ejemplos de contrato.
+"""
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from sqlalchemy import Connection
+
+from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
+from app.core.api.middleware import ip_cliente
+from app.core.database.db import cooperativa
+from app.core.security.auth import UsuarioActual, require_roles
+from app.core.security.operador import IdInterno, exigir_id_interno
+from app.modules.auth.agencias import exigir_matriz
+from app.modules.parametros import feriados
+
+ROLES_FERIADOS = ["ADMIN", "SUPERVISOR", "CONTADOR"]
+
+router = APIRouter(
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_roles(*ROLES_FERIADOS))],
+)
+Db = Annotated[Connection, Depends(cooperativa)]
+IdFeriado = Annotated[int, Path(gt=0, le=2147483647)]
+_ESCRITURA = [Depends(exigir_matriz), Depends(solo_parametros())]
+
+
+def _error(status: int, descripcion: str) -> dict[str, Any]:
+    return {**RESPUESTAS_ERROR[status], "description": descripcion}
+
+
+_VALIDACIONES = _error(
+    422,
+    "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). "
+    "RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_DEMASIADO_LARGO: más de "
+    "15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. "
+    "TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH "
+    "sin campos.",
+)
+_CALENDARIO = _error(
+    409,
+    "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha "
+    "inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO "
+    "(no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o "
+    "FECHA_CON_MOVIMIENTOS. Un día que aún no está en el calendario no bloquea.",
+)
+_NO_EXISTE = _error(404, "FERIADO_NO_ENCONTRADO: el feriado no existe.")
+
+
+@router.get(
+    "/feriados",
+    operation_id="PARFeriados",
+    response_model=list[feriados.Feriado],
+    dependencies=[Depends(solo_parametros("anio"))],
+    openapi_extra={"x-roles": ROLES_FERIADOS},
+)
+def consultar_feriados(conn: Db, anio: Annotated[int, Query(ge=1900, le=9999)]) -> Any:
+    """Feriados nacionales y locales cuyo rango toca el año, por fecha."""
+    return feriados.listar(conn, anio)
+
+
+@router.post(
+    "/feriados",
+    operation_id="PARFeriadoCrear",
+    status_code=201,
+    response_model=feriados.Feriado,
+    dependencies=_ESCRITURA,
+    responses={409: _CALENDARIO, 422: _VALIDACIONES},
+    openapi_extra={"x-roles": ROLES_FERIADOS},
+)
+def crear_feriado(
+    conn: Db,
+    datos: feriados.FeriadoEntrada,
+    id_interno: IdInterno,
+    usuario: UsuarioActual,
+    request: Request,
+) -> Any:
+    """Registra un feriado nacional y marca sus días en el calendario contable."""
+    actor = exigir_id_interno(id_interno)
+    return feriados.crear(conn, usuario, actor, ip_cliente(request.scope), datos)
+
+
+@router.patch(
+    "/feriados/{id_feriado}",
+    operation_id="PARFeriadoEditar",
+    response_model=feriados.Feriado,
+    dependencies=_ESCRITURA,
+    responses={404: _NO_EXISTE, 409: _CALENDARIO, 422: _VALIDACIONES},
+    openapi_extra={"x-roles": ROLES_FERIADOS},
+)
+def editar_feriado(
+    conn: Db,
+    id_feriado: IdFeriado,
+    datos: feriados.FeriadoParche,
+    id_interno: IdInterno,
+    usuario: UsuarioActual,
+    request: Request,
+) -> Any:
+    """Cambia un feriado nacional; si cambian sus fechas, mueve el calendario (los
+    días que se quitan y los que se agregan pasan por fn_FechaModificable)."""
+    exigir_id_interno(id_interno)
+    return feriados.editar(conn, usuario, ip_cliente(request.scope), id_feriado, datos)
+
+
+@router.delete(
+    "/feriados/{id_feriado}",
+    operation_id="PARFeriadoEliminar",
+    status_code=204,
+    response_class=Response,
+    dependencies=_ESCRITURA,
+    responses={404: _NO_EXISTE, 409: _CALENDARIO, 422: _VALIDACIONES},
+    openapi_extra={"x-roles": ROLES_FERIADOS},
+)
+def eliminar_feriado(
+    conn: Db,
+    id_feriado: IdFeriado,
+    id_interno: IdInterno,
+    usuario: UsuarioActual,
+    request: Request,
+) -> Response:
+    """Borra un feriado nacional (baja física) y desmarca sus días en el calendario."""
+    exigir_id_interno(id_interno)
+    feriados.eliminar(conn, usuario, ip_cliente(request.scope), id_feriado)
+    return Response(status_code=204)
