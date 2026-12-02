@@ -263,6 +263,12 @@ def test_autorizador_e7_aplica_retenciones_y_cupos_por_fecha_contable(motor_sql)
                 )
                 return resultado["CodigoRespuesta"], resultado["CapaLimite"]
 
+            assert conn.exec_driver_sql(
+                "SELECT Naturaleza, Estado FROM Transacciones.TipoTransaccion WHERE CodigoTipo='Retiro'"
+            ).one() == ("D", "A")
+            assert conn.exec_driver_sql(
+                "SELECT Saldo, SaldoRetenido FROM Cuentas.Cuenta WHERE IdCuenta=1"
+            ).one() == (Decimal(100), Decimal(60))
             assert codigo(1, 50) == ("51", None)
             assert codigo(1, 40) == ("00", None)
             assert codigo(3, 20) == ("05", None)

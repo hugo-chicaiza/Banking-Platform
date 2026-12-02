@@ -1,3 +1,4 @@
+SET NOCOUNT ON;
 CREATE TABLE Cuentas.Cuenta (
     IdCuenta int PRIMARY KEY, IdCliente int NOT NULL, IdSubProducto int NOT NULL,
     Estado varchar(20) NOT NULL, Saldo decimal(18,2) NOT NULL,
