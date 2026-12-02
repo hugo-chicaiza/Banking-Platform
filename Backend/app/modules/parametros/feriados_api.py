@@ -38,7 +38,8 @@ def _error(status: int, descripcion: str) -> dict[str, Any]:
 _VALIDACIONES = _error(
     422,
     "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). "
-    "RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_DEMASIADO_LARGO: más de "
+    "RANGO_INVALIDO: fechaHasta anterior a fechaDesde, o una fecha fuera de los años "
+    "1900 a 9999. RANGO_DEMASIADO_LARGO: más de "
     "15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. "
     "TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH "
     "sin campos.",
@@ -48,7 +49,8 @@ _CALENDARIO = _error(
     "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha "
     "inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO "
     "(no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o "
-    "FECHA_CON_MOVIMIENTOS. Un día que aún no está en el calendario no bloquea.",
+    "FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no "
+    "está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO.",
 )
 _NO_EXISTE = _error(404, "FERIADO_NO_ENCONTRADO: el feriado no existe.")
 
@@ -60,7 +62,10 @@ _NO_EXISTE = _error(404, "FERIADO_NO_ENCONTRADO: el feriado no existe.")
     dependencies=[Depends(solo_parametros("anio"))],
     openapi_extra={"x-roles": ROLES_FERIADOS},
 )
-def consultar_feriados(conn: Db, anio: Annotated[int, Query(ge=1900, le=9999)]) -> Any:
+def consultar_feriados(
+    conn: Db,
+    anio: Annotated[int, Query(ge=feriados.ANIO_MINIMO, le=feriados.ANIO_MAXIMO)],
+) -> Any:
     """Feriados nacionales y locales cuyo rango toca el año, por fecha."""
     return feriados.listar(conn, anio)
 

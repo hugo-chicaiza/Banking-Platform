@@ -91,6 +91,8 @@ def db(monkeypatch):
         "eliminados": [],
         "verificados": [],
         "orden": [],
+        "vigente": _VIGENTE,
+        "lecturas_vigente": 0,
     }
     calendario[date(2026, 12, 1)] = {"es_feriado": True, "id_feriado": 7}
     calendario[date(2026, 12, 25)] = {"es_feriado": True, "id_feriado": 9}
@@ -164,7 +166,13 @@ def db(monkeypatch):
         lambda conn: estado["orden"].append("applock"),
     )
     monkeypatch.setattr(contabilidad, "fecha_modificable", _modificable)
-    monkeypatch.setattr(repo, "bloquear", lambda conn, i: estado["feriados"].get(i))
+
+    def _bloquear(conn, id_):
+        # Como la base: una copia, no el registro que luego se actualiza
+        fila = estado["feriados"].get(id_)
+        return dict(fila) if fila else None
+
+    monkeypatch.setattr(repo, "bloquear", _bloquear)
     monkeypatch.setattr(repo, "hay_solape_nacional", _solape)
     monkeypatch.setattr(repo, "insertar", _insertar)
     monkeypatch.setattr(repo, "actualizar", _actualizar)
@@ -173,6 +181,12 @@ def db(monkeypatch):
     monkeypatch.setattr(repo, "dias_marcados_por", _marcados_por)
     monkeypatch.setattr(repo, "marcar_dia", _marcar)
     monkeypatch.setattr(repo, "desmarcar_dia", _desmarcar)
+
+    def _vigente(conn):
+        estado["lecturas_vigente"] += 1
+        return estado["vigente"]
+
+    monkeypatch.setattr(repo, "fecha_contable_vigente", _vigente)
     return estado
 
 
@@ -314,6 +328,138 @@ def test_alta_en_un_dia_que_no_se_puede_cambiar_es_409(client, conn, db, motivo)
     assert r.json()["code"] == motivo
     assert not any(p.startswith("marcar") for p in db["orden"])
     assert _sin_evento(conn)
+
+
+# Fechas sin calendario (bug del front: entraban días pasados de años sin calendario)
+
+
+@pytest.mark.parametrize("fecha", ["2025-06-10", "2026-11-30", "2026-12-02"])
+def test_dia_pasado_o_vigente_sin_calendario_es_fecha_en_curso(client, conn, db, fecha):
+    """FECHA_NO_ENCONTRADA ya no deja pasar un día igual o anterior al vigente."""
+    db["calendario"].pop(date.fromisoformat(fecha), None)
+
+    r = client.post(_BASE, json=_alta(fechaDesde=fecha, fechaHasta=fecha))
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "FECHA_EN_CURSO"
+    assert _sin_evento(conn)
+
+
+def test_dia_futuro_sin_calendario_se_guarda(client, db):
+    r = client.post(_BASE, json=_alta(fechaDesde="2027-03-01", fechaHasta="2027-03-01"))
+
+    assert r.status_code == 201
+    assert not any(p.startswith("marcar") for p in db["orden"])
+
+
+def test_sin_fecha_vigente_un_dia_sin_calendario_es_fecha_en_curso(client, db):
+    """Como fn_FechaModificable: sin fecha vigente, nada se puede cambiar."""
+    db["vigente"] = None
+
+    r = client.post(_BASE, json=_alta(fechaDesde="2027-03-01", fechaHasta="2027-03-01"))
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "FECHA_EN_CURSO"
+
+
+def test_la_fecha_vigente_se_lee_una_sola_vez_por_operacion(client, db):
+    r = client.post(_BASE, json=_alta(fechaDesde="2027-03-01", fechaHasta="2027-03-03"))
+
+    assert r.status_code == 201
+    assert db["lecturas_vigente"] == 1
+
+
+def test_con_calendario_no_lee_la_fecha_vigente(client, db):
+    assert client.post(_BASE, json=_alta()).status_code == 201
+
+    assert db["lecturas_vigente"] == 0
+
+
+def test_mover_a_un_dia_pasado_sin_calendario_es_409(client, db):
+    r = client.patch(
+        f"{_BASE}/9", json={"fechaDesde": "2025-06-10", "fechaHasta": "2025-06-10"}
+    )
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "FECHA_EN_CURSO"
+    assert _feriado_del_dia(db, date(2026, 12, 25))["id_feriado"] == 9
+
+
+def test_borrar_un_feriado_pasado_sin_calendario_es_409(client, conn, db):
+    """El día que se quita también se valida: un feriado guardado en un día pasado
+    sin calendario no se borra por la API (se limpia en la base)."""
+    db["feriados"][20] = _nacional(20, "Pasado sin calendario", date(2025, 6, 10))
+
+    r = client.delete(f"{_BASE}/20")
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "FECHA_EN_CURSO"
+    assert db["eliminados"] == []
+    assert _sin_evento(conn)
+
+
+def test_mover_un_feriado_pasado_sin_calendario_es_409(client, db):
+    db["feriados"][20] = _nacional(20, "Pasado sin calendario", date(2025, 6, 10))
+
+    r = client.patch(
+        f"{_BASE}/20", json={"fechaDesde": "2027-03-01", "fechaHasta": "2027-03-01"}
+    )
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "FECHA_EN_CURSO"
+
+
+def test_borrar_un_feriado_futuro_sin_calendario(client, db):
+    db["feriados"][21] = _nacional(21, "Futuro sin calendario", date(2027, 3, 1))
+
+    assert client.delete(f"{_BASE}/21").status_code == 204
+    assert db["eliminados"] == [21]
+
+
+def test_cambiar_el_nombre_de_un_feriado_pasado_sin_calendario(client, db):
+    """Sin cambio de fechas no hay días que validar."""
+    db["feriados"][20] = _nacional(20, "Pasado sin calendario", date(2025, 6, 10))
+
+    r = client.patch(f"{_BASE}/20", json={"nombre": "Corregido"})
+
+    assert r.status_code == 200
+    assert db["verificados"] == []
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"fechaDesde": "0009-06-10", "fechaHasta": "0009-06-10"},
+        {"fechaDesde": "1899-12-31", "fechaHasta": "1900-01-01"},
+    ],
+)
+def test_anio_fuera_del_rango_del_get_es_422(client, db, cambios):
+    r = client.post(_BASE, json=_alta(**cambios))
+
+    assert r.status_code == 422
+    assert r.json()["code"] == "RANGO_INVALIDO"
+    assert db["insertados"] == []
+    assert db["orden"] == []
+
+
+def test_patch_a_un_anio_fuera_del_rango_es_422(client, db):
+    r = client.patch(
+        f"{_BASE}/9", json={"fechaDesde": "0009-12-25", "fechaHasta": "0009-12-25"}
+    )
+
+    assert r.status_code == 422
+    assert r.json()["code"] == "RANGO_INVALIDO"
+    assert db["actualizados"] == []
+
+
+def test_sql_fecha_vigente_usa_la_expresion_de_fn_fechamodificable():
+    conn = MagicMock()
+    conn.execute.return_value.scalar.return_value = date(2026, 12, 2)
+
+    assert repo.fecha_contable_vigente(conn) == date(2026, 12, 2)
+    sql = str(conn.execute.call_args.args[0])
+    assert "Contabilidad.fn_IdFechaContable(" in sql
+    assert "SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'" in sql
 
 
 def test_alta_de_un_dia_pasado_es_fecha_en_curso(client, db):

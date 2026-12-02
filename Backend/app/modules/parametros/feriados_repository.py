@@ -207,6 +207,22 @@ def desmarcar_dia(conn: Connection, fecha: date) -> int:
     ).rowcount
 
 
+def fecha_contable_vigente(conn: Connection) -> date | None:
+    """Fecha del día contable en curso, con la misma expresión que usa
+    fn_FechaModificable para FECHA_EN_CURSO (fn_IdFechaContable con la hora de
+    Ecuador). None si el calendario no tiene fecha vigente."""
+    return conn.execute(
+        text(
+            """
+            SELECT v.Fecha
+            FROM Contabilidad.FechaContable AS v
+            WHERE v.IdFechaContable = Contabilidad.fn_IdFechaContable(
+                CONVERT(datetime2, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'))
+            """
+        )
+    ).scalar()
+
+
 def es_dia_contable(conn: Connection, fecha: date) -> bool | None:
     """FechaContable.EsDiaContable del día; None si no está en el calendario."""
     valor = conn.execute(

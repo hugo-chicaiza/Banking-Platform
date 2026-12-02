@@ -9,8 +9,10 @@ es_habil y el evento PAR_FERIADO_EDITADO. Cambios frente a esa rama:
 - Registrar, mover o borrar un feriado actualiza FechaContable.EsFeriado e IdFeriado en
   la misma transacción, con el applock de contabilización tomado (el mismo del motor,
   bóveda y el cierre diario) y Contabilidad.fn_FechaModificable para cada día que
-  cambia. FECHA_NO_ENCONTRADA no bloquea: si el año aún no está en el calendario, el
-  feriado se guarda y lo aplicará la generación anual (E4-05).
+  cambia. FECHA_NO_ENCONTRADA solo deja pasar los días posteriores a la fecha
+  contable vigente: si el año futuro aún no está en el calendario, el feriado se
+  guarda y lo aplicará la generación anual (E4-05). Un día igual o anterior al
+  vigente es FECHA_EN_CURSO, tenga o no calendario.
 - Las reglas de los CHECK de la tabla se validan antes, con 422 claros.
 
 Como FechaContable.EsDiaContable es una columna calculada a partir de EsFeriado, el
@@ -38,6 +40,9 @@ _TABLA = "Contabilidad.Feriado"
 # Un feriado nacional dura pocos días (Carnaval, dos). El tope acota el recorrido día
 # por día del calendario dentro de la transacción.
 MAX_DIAS_FERIADO = 15
+# Años que acepta el GET (?anio=): un feriado fuera de ese rango no se podría listar
+ANIO_MINIMO = 1900
+ANIO_MAXIMO = 9999
 _DUPLICADO_BD = ("(2627)", "(2601)")
 
 Nombre = Annotated[
@@ -128,6 +133,13 @@ def _validar(datos: dict[str, Any]) -> None:
             "Por ahora solo se registran feriados nacionales.",
         )
     desde, hasta = datos["fecha_desde"], datos["fecha_hasta"]
+    if desde.year < ANIO_MINIMO or hasta.year < ANIO_MINIMO:
+        # El GET solo lista desde 1900: un feriado anterior no se podría ver
+        raise problema(
+            422,
+            "RANGO_INVALIDO",
+            "Las fechas deben estar entre los años 1900 y 9999.",
+        )
     if hasta < desde:  # CK_Feriado_Rango
         raise problema(
             422, "RANGO_INVALIDO", "La fecha final no puede ser anterior a la inicial."
@@ -162,12 +174,28 @@ def _rango(desde: date, hasta: date) -> set[date]:
 
 def _verificar_modificables(conn: Connection, dias: set[date]) -> None:
     """fn_FechaModificable para cada día que cambia; al primer fallo, 409 con el
-    motivo como código. FECHA_NO_ENCONTRADA no bloquea (año sin calendario)."""
+    motivo como código.
+
+    FECHA_NO_ENCONTRADA (el año no está en el calendario) solo deja pasar los días
+    posteriores a la fecha contable vigente: un año futuro lo aplicará la generación
+    anual. Un día igual o anterior al vigente, o cualquiera si no hay fecha vigente,
+    es FECHA_EN_CURSO, como en fn_FechaModificable.
+    """
+    vigente: date | None = None
+    vigente_leida = False
     for dia in sorted(dias):
         resultado = contabilidad.fecha_modificable(conn, dia)
-        if resultado.modificable or resultado.motivo == "FECHA_NO_ENCONTRADA":
+        if resultado.modificable:
             continue
-        motivo = resultado.motivo or "FECHA_EN_CURSO"
+        if resultado.motivo == "FECHA_NO_ENCONTRADA":
+            if not vigente_leida:
+                vigente = repo.fecha_contable_vigente(conn)
+                vigente_leida = True
+            if vigente is not None and dia > vigente:
+                continue
+            motivo = "FECHA_EN_CURSO"
+        else:
+            motivo = resultado.motivo or "FECHA_EN_CURSO"
         raise problema(
             409,
             motivo,
@@ -209,9 +237,26 @@ def _sincronizar(
                 "FERIADO_DUPLICADO",
                 "La fecha efectiva se solapa con otro feriado nacional.",
             )
+    rango_anterior = (
+        _rango(anterior["fecha_desde"], anterior["fecha_hasta"]) if anterior else set()
+    )
     quitar = actuales - nuevos
-    agregar = {d for d in nuevos if not calendario.get(d, {}).get("es_feriado")}
-    _verificar_modificables(conn, quitar | agregar)
+    # Entra un día del calendario que aún no es feriado, o un día sin calendario que
+    # el feriado no cubría (uno que ya cubría no cambia: renombrar no valida días).
+    agregar = {
+        d
+        for d in nuevos
+        if (d in calendario and not calendario[d]["es_feriado"])
+        or (d not in calendario and d not in rango_anterior)
+    }
+    # Los días que el feriado deja de cubrir y no están en el calendario también se
+    # validan: así un feriado de un día pasado sin calendario no se mueve ni se borra.
+    sin_calendario: set[date] = set()
+    if anterior is not None:
+        sin_calendario = (rango_anterior - nuevos) - repo.dias_del_calendario(
+            conn, anterior["fecha_desde"], anterior["fecha_hasta"]
+        ).keys()
+    _verificar_modificables(conn, quitar | agregar | sin_calendario)
     desmarcados = sum(repo.desmarcar_dia(conn, dia) for dia in sorted(quitar))
     # Se escriben solo los días existentes que cambian: los que agregan el feriado y
     # los que ya eran feriado sin el vínculo (calendario sembrado), que solo ganan
