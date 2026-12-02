@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
@@ -12,7 +13,7 @@ from typing import cast
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import URL, create_engine
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.modules.cuentas import inactividad, service
 
@@ -158,3 +159,55 @@ def test_inactividad_respeta_movimiento_del_cliente_y_no_duplica_eventos(motor_s
         assert conn.exec_driver_sql(
             "SELECT IdCuenta FROM Cuentas.CuentaEvento WHERE TipoEvento='Inactivacion'"
         ).all() == [(2,)]
+
+
+def test_periodo_legacy_no_verifica_cierres_diarios(motor_sql):
+    definiciones = Path(__file__).resolve().parents[1] / "sql"
+    with motor_sql.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA Contabilidad")
+        conn.exec_driver_sql("""
+            CREATE TABLE Contabilidad.PeriodoContable (
+                IdPeriodoContable int PRIMARY KEY, Anio smallint, Mes tinyint,
+                Estado varchar(12), FechaCierre datetime2, CerradoPor int
+            );
+            CREATE TABLE Contabilidad.AsientoContable (
+                IdAsientoContable int PRIMARY KEY, FechaAsiento date,
+                Estado varchar(32), TotalDebito decimal(18,2), TotalCredito decimal(18,2)
+            );
+            CREATE TABLE Contabilidad.MovimientosContables (
+                IdAsientoContable int, TipoMovimiento varchar(12), Monto decimal(18,2)
+            );
+            CREATE TABLE Contabilidad.CierreDiario (Fecha date PRIMARY KEY);
+            INSERT Contabilidad.PeriodoContable VALUES (1,2026,12,'ABIERTO',NULL,NULL);
+            INSERT Contabilidad.AsientoContable VALUES (1,'2026-12-01','BORRADOR',0,0);
+        """)
+        for nombre in ("usp_CerrarPeriodo", "trg_PeriodoContable_Cierre"):
+            sql = (definiciones / f"e407_{nombre}.sql").read_text(encoding="utf-8")
+            conn.exec_driver_sql(sql)
+
+    with pytest.raises(DBAPIError, match="56002"), motor_sql.begin() as conn:
+        conn.exec_driver_sql("EXEC Contabilidad.usp_CerrarPeriodo 2026,12,42")
+    with motor_sql.begin() as conn:
+        assert (
+            conn.exec_driver_sql(
+                "SELECT Estado FROM Contabilidad.PeriodoContable"
+            ).scalar_one()
+            == "ABIERTO"
+        )
+        conn.exec_driver_sql("DELETE Contabilidad.AsientoContable")
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Contabilidad.CierreDiario"
+            ).scalar_one()
+            == 0
+        )
+        conn.exec_driver_sql("EXEC Contabilidad.usp_CerrarPeriodo 2026,12,42")
+        assert (
+            conn.exec_driver_sql(
+                "SELECT Estado FROM Contabilidad.PeriodoContable"
+            ).scalar_one()
+            == "CERRADO"
+        )
+
+    with pytest.raises(DBAPIError, match="56001"), motor_sql.begin() as conn:
+        conn.exec_driver_sql("UPDATE Contabilidad.PeriodoContable SET Estado='ABIERTO'")
