@@ -96,4 +96,74 @@ def test_registro_incluye_la_traza_en_la_auditoria(monkeypatch):
     assert trazas == [
         ("CRE_SOLICITUD_REGISTRADA", respuesta.headers["X-Request-Id"]),
         ("CRE_SOLICITUD_EVALUADA", respuesta.headers["X-Request-Id"]),
+        ("CRE_PLAN_GUARDADO", respuesta.headers["X-Request-Id"]),
     ]
+
+
+def test_expediente_requiere_rol_y_enlaza_auditoria_con_traza(monkeypatch):
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api/v1")
+    app.add_middleware(TraceIdMiddleware)
+    conn = MagicMock()
+    app.dependency_overrides[cooperativa] = lambda: conn
+    monkeypatch.setattr(
+        solicitudes_api.politica_roles,
+        "vigente",
+        lambda: SimpleNamespace(niveles={"APROBADOR_CREDITO": 4}),
+    )
+    eventos = []
+    monkeypatch.setattr(
+        "app.core.security.operador.encolar_evento",
+        lambda _, **evento: eventos.append((evento, trace_id_actual.get())),
+    )
+    consulta = MagicMock(
+        return_value=solicitudes_api.expediente.Expediente(
+            monto=Decimal(1000),
+            plazo_meses=12,
+            cuota_referencial=Decimal(90),
+            capacidad_evaluada=Decimal(200),
+            nivel_requerido=3,
+            ingreso_mensual=None,
+            gasto_mensual=None,
+            cuota_deuda_externa=None,
+            fecha_declaracion=None,
+            score=None,
+            dias_mora=None,
+            deuda_sistema=None,
+            fecha_reporte=None,
+            garantes=[],
+            historial=[],
+        )
+    )
+    monkeypatch.setattr(solicitudes_api.expediente, "consultar", consulta)
+    url = "/api/v1/creditos/solicitudes/7/expediente-aprobacion"
+    simular_sesion(app, usuario_con_roles("ASESOR"))
+    with TestClient(app) as api:
+        assert api.get(url).status_code == 403
+        consulta.assert_not_called()
+        simular_sesion(app, usuario_con_roles("APROBADOR_CREDITO"))
+        respuesta = api.get(url)
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.headers["Cache-Control"] == "no-store"
+    consulta.assert_called_once_with(conn, 7, "001", 1, 4, ver_financiero=False)
+    ((evento, trace),) = eventos
+    assert evento["codigo"] == "CRE_EXPEDIENTE_CONSULTADO"
+    assert evento["id_objetivo"] == "7"
+    assert trace == respuesta.headers["X-Request-Id"]
+
+
+def test_expediente_ajeno_no_lee_datos_hijos(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = None
+    servicio = solicitudes_api.expediente
+    monkeypatch.setattr(servicio, "documento_operador", lambda _: "QA-1")
+    with pytest.raises(HTTPException) as rechazado:
+        servicio.consultar(conn, 9, "002", 3, 1, ver_financiero=False)
+    assert rechazado.value.status_code == 404
+    conn.execute.assert_called_once()
