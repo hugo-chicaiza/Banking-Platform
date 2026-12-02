@@ -5,7 +5,14 @@
         "properties": {
           "items": {
             "items": {
-              "$ref": "#/components/schemas/Transaccion"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Transaccion"
+                },
+                {
+                  "$ref": "#/components/schemas/RechazoSinCuenta"
+                }
+              ]
             },
             "title": "Items",
             "type": "array"
@@ -30,6 +37,76 @@
           "total"
         ],
         "title": "PageTransaccion",
+        "type": "object"
+      },
+      "RechazoSinCuenta": {
+        "properties": {
+          "codigoRespuesta": {
+            "title": "Codigorespuesta",
+            "type": "string"
+          },
+          "creadoPor": {
+            "title": "Creadopor",
+            "type": "integer"
+          },
+          "cuentaSolicitada": {
+            "title": "Cuentasolicitada",
+            "type": "integer"
+          },
+          "estado": {
+            "title": "Estado",
+            "type": "string"
+          },
+          "fechaHoraSistema": {
+            "format": "date-time",
+            "title": "Fechahorasistema",
+            "type": "string"
+          },
+          "idAgencia": {
+            "title": "Idagencia",
+            "type": "string"
+          },
+          "idCanal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idcanal"
+          },
+          "idJornadaCaja": {
+            "title": "Idjornadacaja",
+            "type": "integer"
+          },
+          "idRechazoSinCuenta": {
+            "title": "Idrechazosincuenta",
+            "type": "integer"
+          },
+          "monto": {
+            "title": "Monto",
+            "type": "number"
+          },
+          "tipoTransaccion": {
+            "title": "Tipotransaccion",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idRechazoSinCuenta",
+          "cuentaSolicitada",
+          "tipoTransaccion",
+          "idAgencia",
+          "idJornadaCaja",
+          "monto",
+          "codigoRespuesta",
+          "estado",
+          "fechaHoraSistema",
+          "creadoPor"
+        ],
+        "title": "RechazoSinCuenta",
         "type": "object"
       },
       "ReversoRequest": {

@@ -1,15 +1,17 @@
 """Rutas reales + repositorios + SQL local; sesión WorkOS simulada, sin Azure."""
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
+from threading import Barrier
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.database.db import cooperativa
@@ -340,6 +342,47 @@ def test_persiste_auditoria_local_de_tarifa_y_exoneracion(api_sql, monkeypatch):
     ]
 
 
+def test_cupo_gratuito_se_serializa_con_mismo_instante_sql(api_sql):
+    client, _, motor = api_sql
+    alta = client.post(BASE + "/comisiones", json=nueva_comision())
+    assert alta.status_code == 201, alta.text
+    regla = client.post(
+        BASE + "/exoneraciones",
+        json={
+            "idComision": alta.json()["idComision"],
+            "idSubProducto": 1,
+            "porcentajeExonerado": 100,
+            "operacionesGratisMes": 1,
+            "vigenciaDesde": service.hoy().isoformat(),
+        },
+    )
+    assert regla.status_code == 201, regla.text
+    momento = datetime.combine(service.hoy(), time(12))
+    barrera = Barrier(2)
+
+    def registrar() -> Decimal:
+        barrera.wait(timeout=10)
+        with motor.begin() as conn:
+            cobro = service.comision(
+                conn, "Servicio_Lab", 1, 1, momento, monto_operacion=Decimal(100)
+            )[0]
+            conn.execute(
+                text("""
+                    INSERT Transacciones.Transaccion
+                    VALUES (1,'Servicio_Lab',1,'Normal','Completada',:momento)
+                """),
+                {"momento": momento},
+            )
+            return cobro.monto_cobrar
+
+    with ThreadPoolExecutor(max_workers=2) as ejecutores:
+        resultados = [ejecutores.submit(registrar) for _ in range(2)]
+        assert sorted(r.result(timeout=20) for r in resultados) == [
+            Decimal("0.00"),
+            Decimal("0.05"),
+        ]
+
+
 def test_exoneracion_crud_y_calculo_automatico_sql(api_sql, eventos_auditados):
     client, raw, motor = api_sql
     r = client.post(BASE + "/comisiones", json=nueva_comision())
@@ -398,6 +441,25 @@ def test_exoneracion_crud_y_calculo_automatico_sql(api_sql, eventos_auditados):
     assert (
         calcular()[0].monto_cobrar == Decimal("0.05")
         and calcular()[0].id_exoneracion is None
+    )
+    general = client.post(
+        BASE + "/exoneraciones",
+        json={
+            "idComision": id_comision,
+            "porcentajeExonerado": 20,
+            "vigenciaDesde": service.hoy().isoformat(),
+        },
+    )
+    assert general.status_code == 201, general.text
+    id_general = general.json()["idExoneracion"]
+    cobro = calcular()[0]
+    assert cobro.monto_cobrar == Decimal("0.04")
+    assert cobro.id_exoneracion == id_general
+    assert (
+        client.patch(
+            BASE + f"/exoneraciones/{id_general}", json={"estado": "I"}
+        ).status_code
+        == 200
     )
     r = client.patch(
         BASE + f"/exoneraciones/{id_regla}",

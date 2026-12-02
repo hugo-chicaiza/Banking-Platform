@@ -32,7 +32,12 @@ from tests.caja_contexto import (
     cuadre,
     usuario,
 )
-from tests.caja_ventanilla import CUERPO_DEPOSITO, preparar_ventanilla
+from tests.caja_ventanilla import (
+    CUERPO_DEPOSITO,
+    PRESENTANTE,
+    preparar_ventanilla,
+    solo_rechazos,
+)
 from tests.unit.test_trx03 import (
     MONTO,
     crear_fila_original,
@@ -267,11 +272,14 @@ def test_h05_ventanilla_rechaza_titular_o_producto(
     ctx.fake("restricciones_cuenta", restricciones, trx_repo)
     ctx.fake("autorizar_operacion", AssertionError("No debe autorizar"), trx_repo)
 
-    r = ctx.cliente.post(f"{BASE}/jornadas/55/{ruta}", json=CUERPO_DEPOSITO)
+    cuerpo = (
+        CUERPO_DEPOSITO if ruta == "depositos" else {**CUERPO_DEPOSITO, **PRESENTANTE}
+    )
+    r = ctx.cliente.post(f"{BASE}/jornadas/55/{ruta}", json=cuerpo)
 
     assert r.status_code == 409
     assert code(r) == codigo
-    assert not ctx.llamadas["insertar_transaccion"]
+    solo_rechazos(ctx)
     assert not ctx.llamadas["aplicar_movimiento_cuenta"]
 
 
@@ -342,7 +350,7 @@ def test_e602_deposito_rechazado_por_autorizador_no_mueve_dinero(ctx: Contexto) 
     respuesta = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
     assert respuesta.status_code == 422
     assert code(respuesta) == "OPERACION_RECHAZADA"
-    assert not ctx.llamadas["insertar_transaccion"]
+    solo_rechazos(ctx)
     assert not ctx.llamadas["aplicar_movimiento_cuenta"]
 
 
@@ -369,10 +377,12 @@ def test_e602_retiro_de_menor_sin_tutor(
         },
         trx_repo,
     )
-    respuesta = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_DEPOSITO)
+    respuesta = ctx.cliente.post(
+        f"{BASE}/jornadas/55/retiros", json={**CUERPO_DEPOSITO, **PRESENTANTE}
+    )
     assert respuesta.status_code == 409
     assert code(respuesta) == "MENOR_SIN_TUTOR"
-    assert not ctx.llamadas["insertar_transaccion"]
+    solo_rechazos(ctx)
 
 
 # --- H-06 · CAJ-16 reescribía el conteo sin rastro -----------------------------------
@@ -540,7 +550,7 @@ def test_h08_reverso_de_deposito_con_disponible_exacto_201(trx: Contexto) -> Non
     assert r.status_code == 201, r.text
     assert trx.llamadas["aplicar_movimiento_cuenta"][0][2] == "D"
     # Reversar un depósito saca efectivo: egreso de caja con el motivo
-    assert trx.llamadas["id_tipo_movimiento_caja"] == [("DEP_E",)]
+    assert trx.llamadas["id_tipo_movimiento_caja"] == [("DEP_E", "E")]
     assert (
         trx.llamadas["insertar_movimiento_caja"][0][5] == "Reverso: Cuenta equivocada"
     )
@@ -631,7 +641,7 @@ def test_h09_desglose_rechaza_campos_desconocidos(ctx: Contexto) -> None:
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=cuerpo)
 
     assert r.status_code == 400
-    assert not ctx.llamadas["insertar_transaccion"]
+    solo_rechazos(ctx)
 
 
 def test_h09_desglose_sigue_sirviendo_de_salida() -> None:

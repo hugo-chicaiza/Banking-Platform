@@ -1,5 +1,7 @@
 """SQL de Transacciones. Solo consultas parametrizadas con fragmentos fijos."""
 
+import json
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -35,13 +37,22 @@ _FILTROS = {
     "desde": " AND t.FechaHoraSistema >= :desde",
     "hasta": " AND t.FechaHoraSistema < :hasta",
     # SUPERVISOR: solo su agencia (de la transacción o, si no tiene, de la cuenta)
-    "alcance": " AND COALESCE(t.IdAgencia, c.IdAgencia) = :alcance",
+    "alcance": " AND t.AgenciaOperacion = :alcance",
 }
 ORDEN = {
     "fechaHoraSistema": "t.FechaHoraSistema",
     "monto": "t.Monto",
     "idTransaccion": "t.IdTransaccion",
 }
+
+
+_RECHAZOS_SIN_CUENTA = """
+SELECT NULL,NULL,NULL,NULL,NULL,NULL,'Normal',r.TipoTransaccion,r.CuentaSolicitada,
+       NULL,NULL,canal.IdCanal,NULL,r.IdAgencia,r.IdJornada,NULL,r.Monto,
+       r.CodigoRespuesta,'Rechazada',NULL,r.FechaHora,r.IdCajero,NULL,r.IdAgencia,r.IdRechazo
+FROM Transacciones.RechazoVentanillaSinCuenta r
+LEFT JOIN Canal.Canal canal ON canal.CodigoCanal='VENT'
+"""
 
 
 def listar_transacciones(
@@ -58,17 +69,25 @@ def listar_transacciones(
     orden_sql = f"{columna} {direccion}"
     if orden[0] != "idTransaccion":
         orden_sql += f", t.IdTransaccion {direccion}"
+    origen = (
+        " FROM (SELECT"
+        + _COLUMNAS
+        + ", CAST(NULL AS bigint) AS IdRechazoSinCuenta"
+        + _ORIGEN
+        + " UNION ALL "
+        + _RECHAZOS_SIN_CUENTA
+        + ") t"
+    )
     total = conn.execute(
-        text("SELECT COUNT_BIG(*)" + _ORIGEN + where),  # fijo
+        text("SELECT COUNT_BIG(*)" + origen + where),
         parametros,
     ).scalar_one()
     filas = conn.execute(
         text(
-            "SELECT"  # fragmentos fijos de este módulo
-            + _COLUMNAS
-            + _ORIGEN
+            "SELECT t.*"
+            + origen
             + where
-            + f" ORDER BY {orden_sql}"
+            + f" ORDER BY {orden_sql}, t.IdRechazoSinCuenta {direccion}"
             + " OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY"
         ),
         {**parametros, "offset": offset, "limite": limite},
@@ -115,40 +134,59 @@ def obtener_transaccion(
 # --- CAJ-09/11 y TRX-03: escritura -----------------------------
 
 
-def buscar_por_registro_unico(
-    conn: Connection,
-    registro_unico: str,
-) -> Fila | None:
-    """Busca una transacción previa y bloquea el registro."""
-
+def buscar_por_registro_unico(conn: Connection, registro_unico: str) -> Fila | None:
+    """Transacción con ese RegistroUnico del sistema, bloqueada."""
     fila = (
         conn.execute(
-            text(
-                """
-                SELECT
-                    t.IdTransaccion,
-                    t.NumeroComprobante,
-                    t.TipoTransaccion,
-                    t.Estado,
-                    t.CodigoRespuesta,
-                    t.Monto,
-                    t.IdCuenta,
-                    t.IdJornadaCaja,
-                    t.CreadoPor,
-                    t.FechaHoraSistema,
-                    t.NumeroAutorizacion
-                FROM Transacciones.Transaccion AS t
-                    WITH (UPDLOCK, HOLDLOCK)
+            text("""
+                SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
+                       t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
+                       t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
+                FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
                 WHERE t.RegistroUnico = :registro_unico
-                """
-            ),
+            """),
             {"registro_unico": registro_unico},
         )
         .mappings()
         .first()
     )
-
     return dict(fila) if fila is not None else None
+
+
+def buscar_por_clave(conn: Connection, id_canal: int, clave: str) -> Fila | None:
+    """Operación previa con esa clave de idempotencia en el canal, bloqueada.
+
+    Las filas anteriores a la columna guardaban la clave del cliente en RegistroUnico.
+    El bloqueo de rango (HOLDLOCK) serializa dos reintentos simultáneos de la misma clave.
+    """
+    fila = (
+        conn.execute(
+            text("""
+                SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
+                       t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
+                       t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
+                FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
+                WHERE t.IdCanal = :canal
+                  AND (t.ClaveIdempotencia = :clave
+                       OR (t.ClaveIdempotencia IS NULL AND t.RegistroUnico = :clave))
+            """),
+            {"canal": id_canal, "clave": clave},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(fila) if fila is not None else None
+
+
+def vincular_clave(conn: Connection, id_transaccion: int, clave: str) -> None:
+    conn.execute(
+        text("""
+            UPDATE Transacciones.Transaccion
+            SET ClaveIdempotencia = :clave
+            WHERE IdTransaccion = :id
+        """),
+        {"id": id_transaccion, "clave": clave},
+    )
 
 
 def obtener_cuenta(
@@ -256,6 +294,55 @@ def monto_diario_operaciones(
     ).scalar_one()
 
 
+def codigo_canal(conn: Connection, id_canal: int) -> str | None:
+    valor = conn.execute(
+        text(
+            "SELECT CodigoCanal FROM Canal.Canal WHERE IdCanal = :id AND Estado = 'A'"
+        ),
+        {"id": id_canal},
+    ).scalar_one_or_none()
+    return None if valor is None else str(valor).strip()
+
+
+def operacion_permitida_en_canal(conn: Connection, tipo: str, id_canal: int) -> bool:
+    return (
+        conn.execute(
+            text("""
+            SELECT 1 FROM Transacciones.TipoTransaccionCanal c WITH (HOLDLOCK)
+            JOIN Canal.Canal canal WITH (HOLDLOCK) ON canal.IdCanal=c.IdCanal
+            WHERE c.CodigoTipo=:tipo AND c.IdCanal=:canal
+              AND c.Permitido=1 AND canal.Estado='A'
+        """),
+            {"tipo": tipo, "canal": id_canal},
+        ).scalar_one_or_none()
+        is not None
+    )
+
+
+def vincular_solicitud(
+    conn: Connection, id_transaccion: int, id_solicitud: int
+) -> None:
+    """Enlaza la ejecución con su solicitud E0-08 (índice único: una sola ejecución)."""
+    conn.execute(
+        text("""
+            UPDATE Transacciones.Transaccion SET IdSolicitud=:solicitud
+            WHERE IdTransaccion=:transaccion
+        """),
+        {"solicitud": id_solicitud, "transaccion": id_transaccion},
+    )
+
+
+@dataclass(frozen=True)
+class CapasAutorizacion:
+    """Parámetros E7-01 del autorizador (202612021400). Sin ellos, la llamada es la anterior."""
+
+    id_fecha_contable: int
+    aplicar_limite_institucional: bool
+    grupos_limite: tuple[int, ...] = ()
+    id_agencia_limite: str | None = None
+    id_cliente_presentante: int | None = None
+
+
 def autorizar_operacion(
     conn: Connection,
     id_cuenta: int,
@@ -264,8 +351,13 @@ def autorizar_operacion(
     monto: Any,
     *,
     fecha_hora: datetime | None = None,
+    comision_aplicada: Decimal | None = None,
+    capas: CapasAutorizacion | None = None,
 ) -> Fila:
-    """Ejecuta Transacciones.usp_AutorizarOperacion."""
+    """Ejecuta Transacciones.usp_AutorizarOperacion.
+
+    Los consumidores ATM llaman sin `capas`: la llamada y su resultado no cambian.
+    """
 
     lote = """
         SET NOCOUNT ON;
@@ -310,6 +402,44 @@ def autorizar_operacion(
         tipo,
         monto,
     )
+    # Argumentos opcionales en el mismo orden en el texto y en los parámetros.
+    extra: list[str] = []
+    if comision_aplicada is not None:
+        extra.append("@ComisionAplicada = ?")
+        parametros += (comision_aplicada,)
+    if capas is not None:
+        extra += [
+            "@IdFechaContable = ?",
+            "@AplicarLimiteInstitucional = ?",
+            "@GruposLimite = ?",
+            "@IdAgenciaLimite = ?",
+            "@IdClientePresentante = ?",
+            "@RequiereAprobacion = @RequiereAprobacion OUTPUT",
+            "@CapaLimite = @CapaLimite OUTPUT",
+        ]
+        lote = lote.replace(
+            "@Comision decimal(18, 2),",
+            "@Comision decimal(18, 2), @RequiereAprobacion bit, @CapaLimite varchar(12),",
+            1,
+        ).replace(
+            "@Comision AS Comision;",
+            "@Comision AS Comision, @RequiereAprobacion AS RequiereAprobacion,"
+            " @CapaLimite AS CapaLimite;",
+            1,
+        )
+        parametros += (
+            capas.id_fecha_contable,
+            capas.aplicar_limite_institucional,
+            json.dumps(list(capas.grupos_limite)),
+            capas.id_agencia_limite,
+            capas.id_cliente_presentante,
+        )
+    if extra:
+        lote = lote.replace(
+            "@Comision = @Comision OUTPUT;",
+            "@Comision = @Comision OUTPUT, " + ", ".join(extra) + ";",
+            1,
+        )
     return ejecutar_con_salidas(conn, lote, parametros)
 
 
@@ -468,6 +598,7 @@ def tipo_transaccion(conn: Connection, codigo: str) -> dict | None:
 def id_tipo_movimiento_caja(
     conn: Connection,
     codigo: str,
+    naturaleza: str,
 ) -> int | None:
     """Obtiene el identificador del tipo de movimiento de caja."""
 
@@ -476,10 +607,10 @@ def id_tipo_movimiento_caja(
             """
             SELECT IdTipoMovimientoCaja
             FROM Caja.TipoMovimientoCaja
-            WHERE Codigo = :codigo
+            WHERE Codigo = :codigo AND Estado = 'A' AND Naturaleza = :naturaleza
             """
         ),
-        {"codigo": codigo},
+        {"codigo": codigo, "naturaleza": naturaleza},
     ).scalar()
 
     return int(valor) if valor is not None else None

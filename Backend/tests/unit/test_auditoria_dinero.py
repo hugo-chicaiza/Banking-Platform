@@ -21,7 +21,10 @@ SERVICIOS_DINERO = [
 
 
 def _es(item: ast.withitem, nombre: str) -> bool:
-    f = getattr(item.context_expr, "func", None)
+    expresion = item.context_expr
+    # Ventanilla usa la transaccion exterior de E0-08 durante la ejecucion aprobada.
+    expresion = expresion.body if isinstance(expresion, ast.IfExp) else expresion
+    f = getattr(expresion, "func", None)
     return getattr(f, "id", None) == nombre or getattr(f, "attr", None) == nombre
 
 

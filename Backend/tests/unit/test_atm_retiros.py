@@ -39,7 +39,7 @@ def retiro(request, monkeypatch):
     monkeypatch.setattr(svc, "revalidar_terminal", lambda *a: None)
     monkeypatch.setattr(svc.repo, "leer_registro", lambda *a: None)
     monkeypatch.setattr(svc.repo, "leer_gavetas", lambda *a: p.gavetas)
-    monkeypatch.setattr(svc, "autorizar_operacion", p.autorizar)
+    monkeypatch.setattr(svc.nucleo.repository, "autorizar_operacion", p.autorizar)
     return p
 
 
@@ -98,6 +98,7 @@ def test_preparacion_revierte_y_no_es_comprobante(retiro):
     retiro.conn.commit.assert_not_called()
     retiro.conn.begin.return_value.commit.assert_not_called()
     assert retiro.autorizar.call_args.kwargs["fecha_hora"] == retiro.origen["Ahora"]
+    assert "comision_aplicada" not in retiro.autorizar.call_args.kwargs
 
 
 def test_combinacion_no_greedy():

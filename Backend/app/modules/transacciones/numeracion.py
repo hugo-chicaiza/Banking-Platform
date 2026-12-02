@@ -47,6 +47,37 @@ def siguiente_secuencial(conn: Connection, fecha: date) -> int | None:
     return None if fila["Invalidos"] else int(fila["Maximo"]) + 1
 
 
+def reservar_secuencial_diario(conn: Connection, fecha: date, siguiente: int) -> int:
+    """Reserva el mayor siguiente sin perder registros de otros productores."""
+    reservado = conn.execute(
+        text("""
+            SET NOCOUNT ON;
+            DECLARE @fecha date = :fecha, @siguiente int = :siguiente;
+            DECLARE @ultimo int = (
+                SELECT UltimoNumero
+                FROM Transacciones.SecuenciaDiaria WITH (UPDLOCK, HOLDLOCK)
+                WHERE FechaSistema = @fecha
+            );
+            IF @ultimo IS NULL
+                INSERT Transacciones.SecuenciaDiaria (FechaSistema, UltimoNumero)
+                OUTPUT inserted.UltimoNumero
+                VALUES (@fecha, @siguiente);
+            ELSE IF @ultimo < 999999
+                UPDATE Transacciones.SecuenciaDiaria
+                SET UltimoNumero = CASE WHEN UltimoNumero >= @siguiente
+                                        THEN UltimoNumero + 1 ELSE @siguiente END
+                OUTPUT inserted.UltimoNumero
+                WHERE FechaSistema = @fecha;
+            ELSE
+                SELECT CAST(NULL AS int) WHERE 1 = 0;
+        """),
+        {"fecha": fecha, "siguiente": siguiente},
+    ).scalar_one_or_none()
+    if reservado is None:
+        raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
+    return int(reservado)
+
+
 def identificadores_ocupados(conn: Connection, datos: dict[str, Any]) -> bool:
     return (
         conn.execute(
@@ -68,6 +99,21 @@ def numerar_consulta(conn: Connection, ahora: datetime, tipo_cuenta: str) -> Num
     reloj SQL del llamador; no usar la fecha contable ni un contador en memoria.
     El applock se conserva hasta el commit. No habilita otras operaciones.
     """
+    if tipo_cuenta not in CODIGOS_CONSULTA:
+        raise problema(
+            409, "TIPO_CUENTA_NO_PERMITIDO", "La cuenta no permite consultas ATM."
+        )
+    return numerar_transaccion(conn, ahora, "ATM", CODIGOS_CONSULTA[tipo_cuenta])
+
+
+def numerar_transaccion(
+    conn: Connection,
+    ahora: datetime,
+    prefijo: str,
+    procesamiento: str,
+    comprobante_reservado: str | None = None,
+) -> Numeracion:
+    """Emite identificadores después de adquirir el bloqueo de numeración."""
     siguiente = siguiente_secuencial(conn, ahora.date())
     if siguiente is None:
         raise problema(
@@ -75,9 +121,13 @@ def numerar_consulta(conn: Connection, ahora: datetime, tipo_cuenta: str) -> Num
         )
     if not 1 <= siguiente <= 999999:
         raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
+    if comprobante_reservado is not None:
+        siguiente = reservar_secuencial_diario(conn, ahora.date(), siguiente)
     secuencial = f"{siguiente:06d}"
     rrn = ahora.strftime("%y%m%d") + secuencial
-    comprobante = "ATM-" + ahora.strftime("%Y%m%d") + "-" + secuencial
+    comprobante = comprobante_reservado or (
+        prefijo + "-" + ahora.strftime("%Y%m%d") + "-" + secuencial
+    )
     if identificadores_ocupados(
         conn,
         {
@@ -91,15 +141,58 @@ def numerar_consulta(conn: Connection, ahora: datetime, tipo_cuenta: str) -> Num
         raise problema(
             503, "NUMERACION_NO_DISPONIBLE", "El histórico requiere revisión."
         )
-    if tipo_cuenta not in CODIGOS_CONSULTA:
-        raise problema(
-            409, "TIPO_CUENTA_NO_PERMITIDO", "La cuenta no permite consultas ATM."
-        )
     return Numeracion(
         comprobante,
         secuencial,
-        CODIGOS_CONSULTA[tipo_cuenta],
+        procesamiento,
         secuencial,
         rrn,
         None,
     )
+
+
+def prefijo_valido(prefijo: str) -> bool:
+    return (
+        len(prefijo) == 3
+        and prefijo.isascii()
+        and prefijo.isalpha()
+        and prefijo.isupper()
+    )
+
+
+def reservar_comprobante_ventanilla(
+    conn: Connection, agencia: str, canal: int, prefijo_canal: str = "VEN"
+) -> str:
+    """Reserva el siguiente comprobante dentro de la transacción monetaria."""
+    if len(agencia) != 3 or not agencia.isascii() or not agencia.isalnum():
+        raise problema(503, "NUMERACION_NO_DISPONIBLE", "Código de agencia inválido.")
+    if not prefijo_valido(prefijo_canal):
+        raise problema(
+            503, "CONFIGURACION_INCOMPLETA", "Prefijo de comprobante inválido."
+        )
+    prefijo = f"{prefijo_canal}-{agencia}-"
+    numero = conn.execute(
+        text("""
+        SET NOCOUNT ON;
+        IF NOT EXISTS (
+            SELECT 1 FROM Transacciones.SecuenciaComprobante WITH (UPDLOCK, HOLDLOCK)
+            WHERE IdAgencia = :agencia AND IdCanal = :canal
+        )
+        BEGIN
+            INSERT INTO Transacciones.SecuenciaComprobante
+                (IdAgencia, IdCanal, UltimoNumero)
+            SELECT :agencia, :canal, COALESCE(MAX(TRY_CONVERT(bigint, RIGHT(NumeroComprobante, 7))), 0)
+            FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
+            WHERE NumeroComprobante LIKE :patron AND LEN(NumeroComprobante) = 15
+              AND RIGHT(NumeroComprobante, 7) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^0-9]%';
+        END;
+        UPDATE Transacciones.SecuenciaComprobante
+        SET UltimoNumero = UltimoNumero + 1
+        OUTPUT inserted.UltimoNumero
+        WHERE IdAgencia = :agencia AND IdCanal = :canal AND UltimoNumero < 9999999;
+        """),
+        {"agencia": agencia, "canal": canal, "patron": prefijo + "%"},
+    ).scalar_one_or_none()
+    if numero is None:
+        raise problema(503, "NUMERACION_AGOTADA", "La numeración no está disponible.")
+    return f"{prefijo}{numero:07d}"

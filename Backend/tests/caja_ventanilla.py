@@ -2,9 +2,13 @@
 
 from decimal import Decimal
 from typing import Any
+from unittest.mock import Mock
 
+from app.modules.caja import persona_ventanilla, reintentos
+from app.modules.caja import service as caja_service
 from app.modules.clientes import repository as clientes_repo
 from app.modules.cuentas import repository as cuentas_repo
+from app.modules.transacciones import nucleo
 from app.modules.transacciones import repository as trx_repo
 from app.modules.transacciones.dependencias import (
     DatosAsiento,
@@ -12,6 +16,13 @@ from app.modules.transacciones.dependencias import (
     dependencias_operacion,
 )
 from tests.caja_contexto import JORNADA, TRANSACCION, Contexto
+
+# Retiro presentado por el titular ficticio (125) con su documento ficticio.
+PRESENTANTE = {
+    "idClientePresentante": 125,
+    "tipoDocumentoVerificado": "C",
+    "numeroDocumentoVerificado": "0999999999",
+}
 
 CUERPO_DEPOSITO = {
     "idCuenta": 501,
@@ -74,7 +85,43 @@ class DependenciasFalsas:
 def preparar_ventanilla(ctx: Contexto, tipo: str = "Deposito") -> DependenciasFalsas:
     deps = DependenciasFalsas()
     ctx.app.dependency_overrides[dependencias_operacion] = lambda: deps
+    mp = ctx.monkeypatch
+    # Reloj SQL del núcleo: en pruebas, el reloj de caja (que algunas pruebas fijan).
+    mp.setattr(nucleo, "reloj", lambda conn: caja_service.ahora_ecuador())
+    mp.setattr(caja_service, "verificar_funcion", Mock())
+    # Comisiones E7-05: sin tarifas; las pruebas que cobran fijan sus cobros.
+    mp.setattr(nucleo, "calcular_comisiones", Mock(return_value=[]))
+    mp.setattr(nucleo.cobro_ventanilla, "registrar", Mock())
+    # Almacén de idempotencia (ReintentoVentanilla): sin resultado previo guardado.
+    mp.setattr(nucleo.idempotencia, "recuperar", Mock(return_value=None))
+    mp.setattr(nucleo.idempotencia, "guardar", Mock())
+    mp.setattr(nucleo.idempotencia, "guardar_rechazo", Mock())
+    mp.setattr(reintentos, "recuperar_sin_cuenta", Mock())
+    mp.setattr(caja_service, "_excedente_efectivo", Mock(return_value=None))
+    mp.setattr(caja_service, "_denominaciones_con_serie", Mock(return_value=None))
+    mp.setattr(
+        persona_ventanilla,
+        "umbral_origen_fondos",
+        Mock(return_value=Decimal("10000.00")),
+    )
+    mp.setattr(
+        persona_ventanilla,
+        "presentante_retiro",
+        Mock(
+            return_value=persona_ventanilla.PersonaVentanilla(
+                "Titular", 125, "C", None, None, True, None
+            )
+        ),
+    )
     ctx.fake("buscar_por_registro_unico", None, trx_repo)
+    ctx.fake("buscar_por_clave", None, trx_repo)
+    ctx.fake("vincular_clave", None, trx_repo)
+    ctx.fake("vincular_solicitud", None, trx_repo)
+    ctx.fake("operacion_permitida_en_canal", True, trx_repo)
+    ctx.fake("codigo_canal", "VENT", trx_repo)
+    # Fecha contable: una sola resolución en el núcleo.
+    ctx.fake("resolver_id_fecha_contable", 20261104, nucleo)
+    ctx.fake("registrar", None, persona_ventanilla)
     # Transacciones.TipoTransaccion: la naturaleza sale de la base, no del nombre
     ctx.fake(
         "tipo_transaccion",
@@ -129,3 +176,12 @@ def preparar_ventanilla(ctx: Contexto, tipo: str = "Deposito") -> DependenciasFa
     ctx.fake("comision_de", Decimal(0), trx_repo)
     ctx.fake("saldo_disponible", Decimal("1150.00"), trx_repo)
     return deps
+
+
+def solo_rechazos(ctx: Contexto) -> None:
+    """E7-01 AC5: el rechazo queda como Rechazada y no mueve saldo, efectivo ni asiento."""
+    insertadas = [args[0] for args in ctx.llamadas.get("insertar_transaccion", [])]
+    assert all(t["estado"] == "Rechazada" for t in insertadas), insertadas
+    assert all(t["codigo_respuesta"] != "00" for t in insertadas), insertadas
+    assert not ctx.llamadas.get("aplicar_movimiento_cuenta")
+    assert not ctx.llamadas.get("insertar_movimiento_caja")

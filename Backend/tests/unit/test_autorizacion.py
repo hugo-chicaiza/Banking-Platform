@@ -64,6 +64,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/aprobaciones/accesos"): AUTH,
     ("GET", "/api/v1/aprobaciones/notificaciones"): AUTH,
     ("GET", "/api/v1/aprobaciones/{idSolicitud}"): AUTH,
+    ("GET", "/api/v1/caja/solicitudes/{idSolicitud}"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/aprobar"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/rechazar"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/cancelar"): AUTH,
@@ -676,6 +677,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/caja/depositos/{idTransaccion}/series"): ("CAJERO",),
     # CAJ - 11
     ("POST", "/api/v1/caja/jornadas/{idJornada}/retiros"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/operaciones/prevalidacion"): (
+        "CAJERO",
+    ),
     # TRX - 03
     ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"): ("SUPERVISOR",),
     # Agencias
@@ -1081,6 +1085,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ruta[1].startswith(
             (
                 "/api/v1/aprobaciones",
+                "/api/v1/caja/solicitudes/",
                 "/api/v1/productos",
                 "/api/v1/contabilidad/cuentas-producto",
                 "/api/v1/seguridad/historial-parametros",
@@ -1136,6 +1141,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/caja/jornadas/{idJornada}/depositos"),
         ("POST", "/api/v1/caja/depositos/{idTransaccion}/series"),
         ("POST", "/api/v1/caja/jornadas/{idJornada}/retiros"),
+        ("POST", "/api/v1/caja/jornadas/{idJornada}/operaciones/prevalidacion"),
         ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes/{idRelacion}/fin"),

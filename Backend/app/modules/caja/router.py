@@ -10,6 +10,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -22,7 +23,11 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa, seguridad
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
 from app.core.security.operador import IdInterno, exigir_id_interno
-from app.modules.caja import dotaciones, service
+from app.modules.aprobaciones import lecturas as lecturas_aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada, SolicitudDetalle
+from app.modules.aprobaciones.router import Actual, Cola, alcance_operativo
+from app.modules.aprobaciones.router import Id as IdSolicitudAprobacion
+from app.modules.caja import aprobacion_monetaria, dotaciones, service
 from app.modules.caja.schemas import (
     INT32_MAX,
     AutorizacionCuadre,
@@ -32,26 +37,30 @@ from app.modules.caja.schemas import (
     ConteoFisico,
     CuadreCaja,
     CuadreCajaCreate,
+    DepositoVentanilla,
     Devolucion,
     DevolucionRequest,
     Dotacion,
     Entrada,
     Jornada,
     JornadaOpen,
-    OperacionVentanilla,
     PageJornada,
     PageMovimientoCaja,
+    PrevalidacionVentanilla,
     RechazarDotacion,
+    ResultadoPrevalidacion,
+    RetiroVentanilla,
     ReversoRequest,
     SeriesBilletesRequest,
     SolicitarDotacion,
     SolicitudDotacion,
 )
 from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones.dependencias import (
-    DependenciasOperacion,
-    dependencias_operacion,
+from app.modules.transacciones.contabilidad_ventanilla import (
+    dependencias_deposito,
+    dependencias_retiro,
 )
+from app.modules.transacciones.dependencias import DependenciasOperacion
 
 
 def _sin_cache(response: Response) -> None:
@@ -653,11 +662,52 @@ def cerrar_jornada(
 # --- CAJ-09: depósito en ventanilla ----------
 
 
+def _operacion_ventanilla(
+    request: Request,
+    response: Response,
+    usuario: Usuario,
+    id_interno: int | None,
+    id_jornada: int,
+    datos: DepositoVentanilla | RetiroVentanilla,
+    conn: Connection,
+    deps: DependenciasOperacion,
+    tipo: Literal["Deposito", "Retiro"],
+) -> Comprobante | JSONResponse:
+    """Envío común de depósito y retiro: 201, 202 si queda pendiente de aprobación
+    monetaria y 200 con Idempotent-Replay si es una repetición."""
+    bandera = "FUNCION_CAJA_DEPOSITO" if tipo == "Deposito" else "FUNCION_CAJA_RETIRO"
+    try:
+        with funcion_pendiente(bandera, conn, usuario):
+            comprobante, repeticion = service.operacion_ventanilla(
+                conn,
+                usuario,
+                id_interno,
+                id_jornada,
+                datos,
+                ip_cliente(request.scope),
+                deps,
+                tipo,
+            )
+    except aprobacion_monetaria.Pendiente as pendiente:
+        return JSONResponse(
+            status_code=202,
+            content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
+        )
+    if repeticion:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return comprobante
+
+
 @router.post(
     "/jornadas/{idJornada}/depositos",
     response_model=Comprobante,
     status_code=201,
     operation_id="CAJ09",
+    responses={
+        202: {"model": SolicitudAceptada},
+        200: {"model": Comprobante, "description": "Repetición idempotente"},
+    },
     dependencies=[Depends(require_roles("CAJERO"))],
 )
 def registrar_deposito(
@@ -666,34 +716,92 @@ def registrar_deposito(
     usuario: UsuarioActual,
     id_interno: IdInterno,
     id_jornada: IdJornada,
-    datos: OperacionVentanilla,
+    datos: DepositoVentanilla,
     conn: Conexion,
     deps: Annotated[
         DependenciasOperacion,
-        Depends(dependencias_operacion),
+        Depends(dependencias_deposito),
     ],
-) -> Comprobante:
+) -> Comprobante | JSONResponse:
     """Registra un depósito idempotente."""
-    with funcion_pendiente("FUNCION_CAJA_DEPOSITO", conn, usuario):
-        comprobante, repeticion = service.operacion_ventanilla(
+    return _operacion_ventanilla(
+        request,
+        response,
+        usuario,
+        id_interno,
+        id_jornada,
+        datos,
+        conn,
+        deps,
+        "Deposito",
+    )
+
+
+@router.get(
+    "/solicitudes/{idSolicitud}",
+    response_model=SolicitudDetalle,
+    operation_id="CAJSolicitudMonetaria",
+)
+def consultar_solicitud_monetaria(
+    id_solicitud: IdSolicitudAprobacion,
+    actor: Actual,
+    cola: Cola,
+    usuario: UsuarioActual,
+) -> SolicitudDetalle:
+    datos = lecturas_aprobaciones.detalle(cola, actor, id_solicitud)
+    if datos.codigo_transaccion != aprobacion_monetaria.CODIGO:
+        raise problema(
+            404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no esta disponible."
+        )
+    alcance_operativo(actor, usuario, datos.id_agencia)
+    return datos
+
+
+# --- CAJ-10: series de billetes ----------
+
+
+@router.post(
+    "/jornadas/{idJornada}/operaciones/prevalidacion",
+    response_model=ResultadoPrevalidacion,
+    operation_id="CAJ09Prevalidacion",
+    dependencies=[Depends(require_roles("CAJERO"))],
+)
+def prevalidar_operacion(
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    datos: PrevalidacionVentanilla,
+    conn: Conexion,
+    deposito: Annotated[DependenciasOperacion, Depends(dependencias_deposito)],
+    retiro: Annotated[DependenciasOperacion, Depends(dependencias_retiro)],
+) -> ResultadoPrevalidacion:
+    """Comisión, exoneración, autorización y activación previstas, sin registrar nada.
+
+    Aplica las mismas validaciones que el envío: no numera, no mueve saldo ni efectivo,
+    no activa la cuenta, no registra rechazos y no crea solicitudes de aprobación.
+    """
+    deposito_ = datos.tipo == "Deposito"
+    with funcion_pendiente(
+        "FUNCION_CAJA_DEPOSITO" if deposito_ else "FUNCION_CAJA_RETIRO", conn, usuario
+    ):
+        previsto = service.prevalidar_ventanilla(
             conn,
             usuario,
             id_interno,
             id_jornada,
-            datos,
-            ip_cliente(request.scope),
-            deps,
-            "Deposito",
+            datos.como_operacion(),
+            deposito if deposito_ else retiro,
+            datos.tipo,
         )
-
-    if repeticion:
-        response.status_code = 200
-        response.headers["Idempotent-Replay"] = "true"
-
-    return comprobante
-
-
-# --- CAJ-10: series de billetes ----------
+    return ResultadoPrevalidacion(
+        tipo=datos.tipo,
+        monto=datos.monto,
+        comision=previsto.comision,
+        total=previsto.total,
+        requiere_autorizacion=previsto.requiere_autorizacion,
+        activa_cuenta=previsto.activa_cuenta,
+        saldo_disponible=previsto.disponible,
+    )
 
 
 @router.post(
@@ -742,6 +850,7 @@ _ERROR_422 = RESPUESTAS_ERROR[422]["content"]["application/problem+json"]["schem
     status_code=201,
     operation_id="CAJ11",
     responses={
+        202: {"model": SolicitudAceptada},
         422: {
             "description": RESPUESTAS_ERROR[422]["description"],
             "content": {
@@ -760,7 +869,7 @@ _ERROR_422 = RESPUESTAS_ERROR[422]["content"]["application/problem+json"]["schem
                     }
                 }
             },
-        }
+        },
     },
     dependencies=[Depends(require_roles("CAJERO"))],
 )
@@ -770,31 +879,18 @@ def registrar_retiro(
     usuario: UsuarioActual,
     id_interno: IdInterno,
     id_jornada: IdJornada,
-    datos: OperacionVentanilla,
+    datos: RetiroVentanilla,
     conn: Conexion,
     deps: Annotated[
         DependenciasOperacion,
-        Depends(dependencias_operacion),
+        Depends(dependencias_retiro),
     ],
-) -> Comprobante:
+) -> Comprobante | JSONResponse:
     """Autoriza el retiro y valida el efectivo de la caja.
 
     La operación es idempotente por registroUnico.
     """
-    with funcion_pendiente("FUNCION_CAJA_RETIRO", conn, usuario):
-        comprobante, repeticion = service.operacion_ventanilla(
-            conn,
-            usuario,
-            id_interno,
-            id_jornada,
-            datos,
-            ip_cliente(request.scope),
-            deps,
-            "Retiro",
-        )
-
-    if repeticion:
-        response.status_code = 200
-        response.headers["Idempotent-Replay"] = "true"
-
-    return comprobante
+    # La bandera FUNCION_CAJA_RETIRO la verifica el adaptador dentro de la transacción.
+    return _operacion_ventanilla(
+        request, response, usuario, id_interno, id_jornada, datos, conn, deps, "Retiro"
+    )

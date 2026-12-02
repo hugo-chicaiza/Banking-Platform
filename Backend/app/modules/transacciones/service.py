@@ -31,7 +31,11 @@ from app.modules.transacciones.dependencias import (
     contabilizar_operacion,
 )
 from app.modules.transacciones.repository import Fila
-from app.modules.transacciones.schemas import PageTransaccion, Transaccion
+from app.modules.transacciones.schemas import (
+    PageTransaccion,
+    RechazoSinCuenta,
+    Transaccion,
+)
 
 # Roles que ven transacciones de todas las agencias. SUPERVISOR: solo la suya.
 ROLES_GLOBALES = frozenset({"AUDITOR", "CONTADOR", "ADMIN"})
@@ -65,6 +69,22 @@ def _transaccion(fila: Fila) -> Transaccion:
 
 
 # --- TRX-01 --------------------------------------------------------------------------
+
+
+def _rechazo_sin_cuenta(fila: Fila) -> RechazoSinCuenta:
+    return RechazoSinCuenta(
+        id_rechazo_sin_cuenta=fila["IdRechazoSinCuenta"],
+        cuenta_solicitada=fila["IdCuenta"],
+        tipo_transaccion=fila["TipoTransaccion"],
+        id_canal=fila["IdCanal"],
+        id_agencia=fila["IdAgencia"],
+        id_jornada_caja=fila["IdJornadaCaja"],
+        monto=fila["Monto"],
+        codigo_respuesta=fila["CodigoRespuesta"],
+        estado=fila["Estado"],
+        fecha_hora_sistema=fila["FechaHoraSistema"],
+        creado_por=fila["CreadoPor"],
+    )
 
 
 def listar_transacciones(
@@ -103,7 +123,12 @@ def listar_transacciones(
         page_size,
     )
     return PageTransaccion(
-        items=[_transaccion(f) for f in filas],
+        items=[
+            _rechazo_sin_cuenta(f)
+            if f.get("IdRechazoSinCuenta") is not None
+            else _transaccion(f)
+            for f in filas
+        ],
         page=page,
         page_size=page_size,
         total=total,
@@ -454,6 +479,7 @@ def reversar(
                         original["TipoTransaccion"],
                         naturaleza,
                     ),
+                    naturaleza,
                 )
 
                 if id_tipo is None:

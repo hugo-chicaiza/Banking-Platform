@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -116,3 +117,110 @@ def test_trx01_roles_no_permitidos_403(ctx: Contexto, roles: tuple[str, ...]) ->
 def test_trx01_sin_sesion_401(ctx: Contexto) -> None:
     ctx.sin_sesion()
     assert ctx.cliente.get(BASE, params=FECHAS).status_code == 401
+
+
+def test_trx01_proyecta_rechazo_sin_identificador_financiero(ctx: Contexto) -> None:
+    rechazo = {
+        **FILA,
+        "IdTransaccion": None,
+        "IdRechazoSinCuenta": 71,
+        "IdCuenta": 900,
+        "IdAgencia": "001",
+        "IdJornadaCaja": 5,
+        "CodigoRespuesta": "14",
+        "Estado": "Rechazada",
+    }
+    ctx.fake("listar_transacciones", ([FILA, rechazo], 2))
+    respuesta = ctx.cliente.get(BASE, params=FECHAS)
+    assert respuesta.status_code == 200, respuesta.text
+    normal, rechazado = respuesta.json()["items"]
+    assert normal["idTransaccion"] == 2001
+    assert rechazado["idRechazoSinCuenta"] == 71
+    assert rechazado["cuentaSolicitada"] == 900
+    assert rechazado["codigoRespuesta"] == "14"
+    assert "idTransaccion" not in rechazado
+
+
+def test_repositorio_unifica_rechazos_antes_de_paginar() -> None:
+    conn = MagicMock()
+    conn.execute.return_value.scalar_one.return_value = 2
+    conn.execute.return_value.mappings.return_value = [FILA]
+    filtros = {
+        "estado": "Rechazada",
+        "alcance": "001",
+        "id_cuenta": 22,
+        "id_canal": None,
+    }
+    filas, total = repo.listar_transacciones(conn, filtros, ("monto", "asc"), 4, 2)
+    assert filas == [FILA] and total == 2
+    conteo, pagina = conn.execute.call_args_list
+    assert "UNION ALL" in str(conteo.args[0])
+    sentencia = str(pagina.args[0])
+    assert "t.AgenciaOperacion = :alcance" in sentencia
+    assert (
+        "ORDER BY t.Monto ASC, t.IdTransaccion ASC, t.IdRechazoSinCuenta ASC"
+        in sentencia
+    )
+    assert pagina.args[1] == {
+        "estado": "Rechazada",
+        "alcance": "001",
+        "id_cuenta": 22,
+        "offset": 4,
+        "limite": 2,
+    }
+
+
+def test_repositorio_conserva_lectura_institucional_y_clave_cliente() -> None:
+    conn = MagicMock()
+    resultado = conn.execute.return_value.mappings.return_value
+    resultado.first.return_value = FILA
+    assert repo.buscar_por_registro_unico(conn, "ATM000000002") == FILA
+    assert "ClaveIdempotencia" not in str(conn.execute.call_args.args[0])
+    assert repo.buscar_por_clave(conn, 4, "ATM000000002") == FILA
+    consulta = str(conn.execute.call_args.args[0])
+    assert "t.IdCanal = :canal" in consulta
+    assert "t.ClaveIdempotencia IS NULL" in consulta
+    assert conn.execute.call_args.args[1] == {"canal": 4, "clave": "ATM000000002"}
+    resultado.first.return_value = None
+    assert repo.buscar_por_clave(conn, 4, "ATM000000002") is None
+
+
+def test_repositorio_bloquea_cuenta_y_consulta_canal() -> None:
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.first.return_value = {"IdCuenta": 7}
+    assert repo.obtener_cuenta(conn, 7) == {"IdCuenta": 7}
+    assert "UPDLOCK" in str(conn.execute.call_args.args[0])
+    resultado = conn.execute.return_value.scalar_one_or_none
+    resultado.return_value = 1
+    assert repo.operacion_permitida_en_canal(conn, "Retiro", 4)
+    # Canal por Id desde el catálogo TipoTransaccionCanal, no por un código fijo.
+    assert "CodigoCanal" not in str(conn.execute.call_args.args[0])
+    assert conn.execute.call_args.args[1] == {"tipo": "Retiro", "canal": 4}
+    resultado.return_value = None
+    assert not repo.operacion_permitida_en_canal(conn, "Retiro", 4)
+
+
+def test_repositorio_envia_importe_neto_de_comision_al_autorizador(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = MagicMock()
+    salidas = MagicMock(return_value={"CodigoRespuesta": "51", "Comision": Decimal(2)})
+    monkeypatch.setattr(repo, "ejecutar_con_salidas", salidas)
+    ahora = datetime(2026, 12, 1)
+    assert (
+        repo.autorizar_operacion(
+            conn,
+            7,
+            4,
+            "Retiro",
+            Decimal(100),
+            fecha_hora=ahora,
+            comision_aplicada=Decimal(2),
+        )["CodigoRespuesta"]
+        == "51"
+    )
+    _, lote, parametros = salidas.call_args.args
+    assert "@ComisionAplicada = ?" in lote
+    assert parametros == (ahora, 7, 4, "Retiro", Decimal(100), Decimal(2))
+    repo.autorizar_operacion(conn, 7, 4, "Retiro", Decimal(100), fecha_hora=ahora)
+    assert "@ComisionAplicada" not in salidas.call_args.args[1]

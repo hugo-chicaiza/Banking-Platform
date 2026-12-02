@@ -333,6 +333,185 @@ class OperacionVentanilla(Entrada):
         return self
 
 
+CodigoTipoDocumento = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=10, pattern=r"^[A-Za-z0-9]+$"
+    ),
+]
+
+
+class DepositanteVentanilla(Entrada):
+    """Quién trae el efectivo (E7-03). El titular se identifica por su cliente."""
+
+    rol: Literal["Titular", "Tercero"]
+    id_cliente: IdInt | None = None
+    tipo_documento: CodigoTipoDocumento | None = None
+    numero_documento: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=3,
+                max_length=20,
+                pattern=r"^[A-Za-z0-9]+$",
+            ),
+        ]
+        | None
+    ) = None
+    nombre: (
+        Annotated[
+            str,
+            StringConstraints(strip_whitespace=True, min_length=3, max_length=150),
+        ]
+        | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _segun_rol(self) -> "DepositanteVentanilla":
+        tercero = (self.tipo_documento, self.numero_documento, self.nombre)
+        if self.rol == "Titular":
+            if self.id_cliente is None or any(v is not None for v in tercero):
+                raise ValueError("El titular se identifica solo por idCliente")
+        elif self.id_cliente is not None or any(v is None for v in tercero):
+            raise ValueError("El tercero requiere tipo, número de documento y nombre")
+        return self
+
+
+DeclaracionOrigenFondos = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=5, max_length=250),
+]
+
+
+class DepositoVentanilla(OperacionVentanilla):
+    """CAJ-09. Los campos nuevos son opcionales para no romper el contrato vigente."""
+
+    depositante: DepositanteVentanilla | None = None
+    declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+
+    @model_validator(mode="after")
+    def _declaracion_con_depositante(self) -> "DepositoVentanilla":
+        if self.declaracion_origen_fondos is not None and self.depositante is None:
+            raise ValueError(
+                "La declaración de origen de fondos requiere el depositante"
+            )
+        return self
+
+
+class RetiroVentanilla(OperacionVentanilla):
+    id_cliente_presentante: IdInt | None = None
+    tipo_documento_verificado: CodigoTipoDocumento | None = Field(
+        default=None,
+        description="Tipo del documento que el cajero revisó al presentante.",
+    )
+    numero_documento_verificado: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=3,
+                max_length=20,
+                pattern=r"^[A-Za-z0-9]+$",
+            ),
+        ]
+        | None
+    ) = Field(
+        default=None,
+        description=(
+            "Número del documento revisado. Debe ser el de quien retira (titular o "
+            "autorizado vigente); no se guarda ni se audita."
+        ),
+    )
+
+
+# Clave interna de la prevalidación: no se guarda ni se busca (no hay idempotencia).
+CLAVE_PREVALIDACION = "PREVALIDACIO"
+
+
+class PrevalidacionVentanilla(Entrada):
+    """E7-03: los datos del depósito o retiro que se van a enviar, sin registroUnico."""
+
+    tipo: Literal["Deposito", "Retiro"]
+    id_cuenta: IdInt
+    monto: MontoPositivo
+    desglose: DesgloseLista | None = None
+    depositante: DepositanteVentanilla | None = None
+    declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+    id_cliente_presentante: IdInt | None = None
+    tipo_documento_verificado: CodigoTipoDocumento | None = None
+    numero_documento_verificado: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=3,
+                max_length=20,
+                pattern=r"^[A-Za-z0-9]+$",
+            ),
+        ]
+        | None
+    ) = None
+
+    @model_validator(mode="after")
+    def _campos_del_tipo(self) -> "PrevalidacionVentanilla":
+        sin_denominaciones_repetidas(self.desglose)
+        de_deposito = (self.depositante, self.declaracion_origen_fondos)
+        de_retiro = (
+            self.id_cliente_presentante,
+            self.tipo_documento_verificado,
+            self.numero_documento_verificado,
+        )
+        ajenos = de_retiro if self.tipo == "Deposito" else de_deposito
+        if any(valor is not None for valor in ajenos):
+            raise ValueError("Hay campos que no corresponden al tipo de operación")
+        return self
+
+    def como_operacion(self) -> OperacionVentanilla:
+        """La petición que se validaría, con una clave interna que nunca se persiste."""
+        datos = self.model_dump(exclude={"tipo"}, exclude_none=True)
+        datos["registro_unico"] = CLAVE_PREVALIDACION
+        modelo = DepositoVentanilla if self.tipo == "Deposito" else RetiroVentanilla
+        return modelo.model_validate(datos)
+
+
+class ResultadoPrevalidacion(CamelModel):
+    tipo: Literal["Deposito", "Retiro"]
+    monto: Money
+    comision: Money
+    total: Money = Field(
+        description="Monto más comisión en retiros; el monto en depósitos."
+    )
+    requiere_autorizacion: bool = Field(
+        description="Supera el umbral de segunda persona: el envío responderá 202."
+    )
+    activa_cuenta: bool = Field(description="El depósito activará la cuenta pendiente.")
+    saldo_disponible: Money | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description="Solo en retiros, para mostrar el disponible antes de enviar.",
+    )
+
+
+# Campos agregados después de que existieran reintentos y solicitudes guardados: si no
+# vienen, no entran en la huella, para que un reintento anterior siga siendo idéntico.
+CAMPOS_OPCIONALES_HUELLA = (
+    "depositante",
+    "declaracion_origen_fondos",
+    "tipo_documento_verificado",
+    "numero_documento_verificado",
+)
+
+
+def peticion_estable(datos: OperacionVentanilla) -> dict:
+    contenido = datos.model_dump(mode="json")
+    for campo in CAMPOS_OPCIONALES_HUELLA:
+        if contenido.get(campo, "") is None:
+            del contenido[campo]
+    contenido["monto"] = f"{datos.monto:.2f}"
+    return contenido
+
+
 class Comprobante(CamelModel):
     id_transaccion: int
     numero_comprobante: str
@@ -350,6 +529,22 @@ class Comprobante(CamelModel):
     denominaciones: list[Desglose] | None = None
     fecha_hora_sistema: FechaHoraEc | None = None
     numero_autorizacion: str | None = None
+    denominaciones_con_serie: list[int] | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description=(
+            "Depósito: denominaciones del desglose cuyas series deben registrarse "
+            "(CAJ-10), según CAJ_SERIES_DENOMINACIONES."
+        ),
+    )
+    excedente_limite_efectivo: Money | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description=(
+            "Depósito aceptado que deja la ventanilla sobre su límite: "
+            "monto a devolver a la bóveda."
+        ),
+    )
 
 
 # --- CAJ-10: series de billetes ----------
