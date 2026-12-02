@@ -35,11 +35,6 @@ RUTAS_SECCION = {
 
 RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "parametros.consultar": (
-        ("GET", "/api/v1/parametros/feriados"),
-        ("GET", "/api/v1/parametros/feriados/habilidad"),
-        ("POST", "/api/v1/parametros/feriados"),
-        ("PATCH", "/api/v1/parametros/feriados/{id_feriado}"),
-        ("DELETE", "/api/v1/parametros/feriados/{id_feriado}"),
         ("GET", "/api/v1/parametros/limites-operacion"),
         ("POST", "/api/v1/parametros/limites-operacion"),
         ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"),
@@ -82,6 +77,10 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PATCH", "/api/v1/clientes/{idCliente}/estado"),
         ("GET", "/api/v1/clientes/{idCliente}/historial"),
         ("GET", "/api/v1/clientes/{idCliente}/perfil"),
+        ("GET", "/api/v1/clientes/{idCliente}/archivos"),
+        ("GET", "/api/v1/clientes/{idCliente}/archivos/clases"),
+        ("POST", "/api/v1/clientes/{idCliente}/archivos"),
+        ("GET", "/api/v1/clientes/{idCliente}/archivos/{idArchivo}/contenido"),
         ("GET", "/api/v1/clientes/{idCliente}/documentos"),
         ("POST", "/api/v1/clientes/{idCliente}/documentos"),
         ("PATCH", "/api/v1/clientes/{idCliente}/documentos/{idDocumento}"),
@@ -154,6 +153,9 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
+        ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
+        ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
+        ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
     ),
     "productos.consultar": (
         ("GET", "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}"),
@@ -234,10 +236,19 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "contabilidad.asientos": (
         ("GET", "/api/v1/contabilidad/asientos"),
         ("GET", "/api/v1/contabilidad/asientos/{idAsiento}"),
+        # E4-04 (#383): asientos manuales (contrato)
+        ("POST", "/api/v1/contabilidad/asientos"),
+        ("PUT", "/api/v1/contabilidad/asientos/{idAsiento}"),
+        ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/envio"),
+        ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/anulacion"),
+        ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/reverso"),
     ),
     "contabilidad.fecha": (
         ("GET", "/api/v1/contabilidad/fechas-contables/actual"),
         ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"),
+        # E4-06 (#384): cierre diario, en la pantalla de la fecha contable
+        ("GET", "/api/v1/contabilidad/cierres-diarios/pendiente"),
+        ("POST", "/api/v1/contabilidad/cierres-diarios"),
     ),
     "seguridad.usuarios": (
         ("GET", "/api/v1/usuarios"),
@@ -303,6 +314,11 @@ FUERA_DEL_EDITOR = (
     ("GET", "/api/v1/parametros/exoneraciones"),
     ("POST", "/api/v1/parametros/exoneraciones"),
     ("PATCH", "/api/v1/parametros/exoneraciones/{idExoneracion}"),
+    # E1-11 (#368): feriados, como en la rama de E1-11
+    ("GET", "/api/v1/parametros/feriados"),
+    ("POST", "/api/v1/parametros/feriados"),
+    ("PATCH", "/api/v1/parametros/feriados/{id_feriado}"),
+    ("DELETE", "/api/v1/parametros/feriados/{id_feriado}"),
 )
 
 AMBITOS = (

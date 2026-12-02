@@ -1,8 +1,9 @@
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, bindparam, text
 
 from app.core.database.procedimientos import ejecutar_con_salidas
 
@@ -250,6 +251,164 @@ def actualizar_estado_cuenta(conn: Connection, id_cuenta: int, activa: bool) -> 
     return resultado.rowcount
 
 
+# CON-03 eliminar · Borrado físico de una cuenta creada por error y nunca usada.
+# Orden de bloqueo igual que el alta: primero la cuenta superior y luego la hija. Así
+# un alta bajo el mismo padre y una baja no se bloquean en cruz.
+
+
+def cuenta_superior_de(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
+    """IdCuentaSuperior de la cuenta, sin bloqueo (solo para saber qué padre bloquear
+    primero; la jerarquía de una cuenta no se edita). None si la cuenta no existe."""
+    return _one(
+        conn,
+        """
+        SELECT IdCuentaSuperior AS id_cuenta_superior
+        FROM Contabilidad.CuentasContables
+        WHERE IdCuentaContable = :id
+        """,
+        {"id": id_cuenta},
+    )
+
+
+def bloquear_cuenta_baja(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
+    """La cuenta a borrar, bloqueada hasta el fin de la transacción, con lo que
+    deciden las reglas de la baja. None si no existe."""
+    return _one(
+        conn,
+        """
+        SELECT IdCuentaContable    AS id_cuenta_contable,
+               CodigoCuenta        AS codigo_cuenta,
+               IdCuentaSuperior    AS id_cuenta_superior,
+               Saldo               AS saldo,
+               EsCatalogoRegulador AS es_catalogo_regulador
+        FROM Contabilidad.CuentasContables WITH (UPDLOCK, HOLDLOCK)
+        WHERE IdCuentaContable = :id
+        """,
+        {"id": id_cuenta},
+    )
+
+
+# Tablas que impiden borrar la cuenta, con las FK de la base. Las que no se crean en
+# todas las bases (o llegan con otra rama, como AsientoManualLinea del #554) se
+# consultan solo si existen. No hace falta SQL dinámico: con la tabla ausente, la
+# consulta del IF interior queda con resolución diferida y nunca se ejecuta.
+#   En uso: MovimientosContables, AsientoManualLinea (borradores de asientos
+#   manuales) y Boveda.SolicitudMovimientoBoveda (cuenta de tránsito).
+#   Parametrizada: PlantillaAsientoDetalle, PlantillaBoveda (débito y crédito),
+#   CuentaProducto, Credito.Seguro, Credito.Impuesto, Transacciones.CategoriaServicio
+#   y E201.LineaReclasificacion.
+_USOS_CUENTA = """
+    SET NOCOUNT ON;
+    DECLARE @EnUso bit = 0, @Parametrizada bit = 0;
+
+    IF EXISTS (SELECT 1 FROM Contabilidad.MovimientosContables
+               WHERE IdCuentaContable = :id)
+        SET @EnUso = 1;
+    IF @EnUso = 0 AND OBJECT_ID(N'Contabilidad.AsientoManualLinea', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.AsientoManualLinea
+                   WHERE IdCuentaContable = :id)
+            SET @EnUso = 1;
+    END
+    IF @EnUso = 0 AND OBJECT_ID(N'Boveda.SolicitudMovimientoBoveda', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Boveda.SolicitudMovimientoBoveda
+                   WHERE IdCuentaTransito = :id)
+            SET @EnUso = 1;
+    END
+
+    IF OBJECT_ID(N'Contabilidad.PlantillaAsientoDetalle', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsientoDetalle
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Contabilidad.PlantillaBoveda', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.PlantillaBoveda
+                   WHERE IdCuentaDebito = :id OR IdCuentaCredito = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Contabilidad.CuentaProducto', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Contabilidad.CuentaProducto
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Credito.Seguro', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Credito.Seguro WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'Credito.Impuesto', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Credito.Impuesto WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0
+       AND OBJECT_ID(N'Transacciones.CategoriaServicio', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM Transacciones.CategoriaServicio
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+    IF @Parametrizada = 0 AND OBJECT_ID(N'E201.LineaReclasificacion', N'U') IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM E201.LineaReclasificacion
+                   WHERE IdCuentaContable = :id)
+            SET @Parametrizada = 1;
+    END
+
+    SELECT @EnUso AS en_uso, @Parametrizada AS parametrizada;
+"""
+
+
+def usos_cuenta(conn: Connection, id_cuenta: int) -> dict[str, bool]:
+    """Si la cuenta tiene movimientos o asientos (`en_uso`) y si alguna
+    parametrización la usa (`parametrizada`). Sin bloqueo propio: la fila de la
+    cuenta ya está bloqueada y, si otra transacción la referencia mientras tanto, la
+    FK hace fallar el DELETE (547)."""
+    fila = conn.execute(text(_USOS_CUENTA), {"id": id_cuenta}).mappings().one()
+    return {
+        "en_uso": bool(fila["en_uso"]),
+        "parametrizada": bool(fila["parametrizada"]),
+    }
+
+
+def eliminar_cuenta(conn: Connection, id_cuenta: int) -> int:
+    """Borra la fila de la cuenta; filas afectadas."""
+    resultado = conn.execute(
+        text("DELETE FROM Contabilidad.CuentasContables WHERE IdCuentaContable = :id"),
+        {"id": id_cuenta},
+    )
+    return resultado.rowcount
+
+
+def marcar_imputable(conn: Connection, id_cuenta: int) -> int:
+    """Pone EsImputable = 1 si la cuenta ya no tiene hijas (contrario de
+    desmarcar_imputable); FechaModificacion en hora de Ecuador. Filas afectadas."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE c
+            SET EsImputable = 1,
+                FechaModificacion = CONVERT(
+                    datetime2,
+                    SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'
+                )
+            FROM Contabilidad.CuentasContables AS c
+            WHERE c.IdCuentaContable = :id AND c.EsImputable = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM Contabilidad.CuentasContables AS h WITH (HOLDLOCK)
+                  WHERE h.IdCuentaSuperior = c.IdCuentaContable
+              )
+            """
+        ),
+        {"id": id_cuenta},
+    )
+    return resultado.rowcount
+
+
 # CON-04 / CON-05 · Asientos contables
 
 # Lista blanca del sort de CON-04: campo del contrato -> columna. Solo estos nombres
@@ -258,11 +417,16 @@ ORDEN_ASIENTOS = {
     "fechaAsiento": "FechaAsiento",
     "numeroAsiento": "NumeroAsiento",
     "idAsientoContable": "IdAsientoContable",
-    "totalDebito": "TotalDebito",
+    # Alias del SELECT: ordena por el total que se muestra (el del borrador incluido)
+    "totalDebito": "total_debito",
     "estado": "Estado",
     "origen": "Origen",
 }
 
+# E4-04: un asiento manual que no está CONTABILIZADO ni REVERSADO (BORRADOR,
+# PENDIENTE_APROBACION o ANULADO) tiene la cabecera en 0/0 y sus líneas en
+# AsientoManualLinea; sus totales salen de esas líneas. El resto, de la cabecera.
+# Misma regla que service.lineas_de_borrador para el detalle de CON-05.
 _ASIENTO = """
     SELECT IdAsientoContable  AS id_asiento_contable,
            NumeroAsiento      AS numero_asiento,
@@ -270,12 +434,22 @@ _ASIENTO = """
            IdTipoAsiento      AS id_tipo_asiento,
            Origen             AS origen,
            Concepto           AS concepto,
-           TotalDebito        AS total_debito,
-           TotalCredito       AS total_credito,
+           COALESCE(b.BorradorDebito, TotalDebito)   AS total_debito,
+           COALESCE(b.BorradorCredito, TotalCredito) AS total_credito,
            Estado             AS estado,
            IdAsientoReversion AS id_asiento_reversion,
            IdAgencia          AS id_agencia
-    FROM Contabilidad.AsientoContable
+    FROM Contabilidad.AsientoContable a
+    OUTER APPLY (
+        SELECT SUM(CASE WHEN l.TipoMovimiento = 'DEBITO' THEN l.Monto ELSE 0 END)
+                   AS BorradorDebito,
+               SUM(CASE WHEN l.TipoMovimiento = 'CREDITO' THEN l.Monto ELSE 0 END)
+                   AS BorradorCredito
+        FROM Contabilidad.AsientoManualLinea l
+        WHERE l.IdAsientoContable = a.IdAsientoContable
+          AND a.Origen = 'MANUAL'
+          AND a.Estado NOT IN ('CONTABILIZADO', 'REVERSADO')
+    ) b
 """
 
 # Filtros de CON-04: parámetro -> condición (todas por igualdad).
@@ -347,6 +521,30 @@ def movimientos_asiento(conn: Connection, id_asiento: int) -> list[dict[str, Any
           ON c.IdCuentaContable = m.IdCuentaContable
         WHERE m.IdAsientoContable = :id
         ORDER BY m.IdMovimientoContable
+    """
+    filas = conn.execute(text(sql), {"id": id_asiento}).mappings().all()
+    return [dict(f) for f in filas]
+
+
+def lineas_borrador_manual(conn: Connection, id_asiento: int) -> list[dict[str, Any]]:
+    """Líneas de un asiento manual sin contabilizar (CON-05), con la forma de
+    movimientos_asiento: el id es el de AsientoManualLinea, sin transacción y con la
+    agencia de la cabecera. En el orden en que se registraron."""
+    sql = """
+        SELECT l.IdAsientoManualLinea AS id_movimiento_contable,
+               l.IdCuentaContable     AS id_cuenta_contable,
+               c.CodigoCuenta         AS codigo_cuenta,
+               l.TipoMovimiento       AS tipo_movimiento,
+               l.Monto                AS monto,
+               CAST(NULL AS bigint)   AS id_transaccion,
+               a.IdAgencia            AS id_agencia
+        FROM Contabilidad.AsientoManualLinea l
+        JOIN Contabilidad.CuentasContables c
+          ON c.IdCuentaContable = l.IdCuentaContable
+        JOIN Contabilidad.AsientoContable a
+          ON a.IdAsientoContable = l.IdAsientoContable
+        WHERE l.IdAsientoContable = :id
+        ORDER BY l.Orden
     """
     filas = conn.execute(text(sql), {"id": id_asiento}).mappings().all()
     return [dict(f) for f in filas]
@@ -554,6 +752,69 @@ def periodo_abierto(conn: Connection, fecha: date) -> bool:
     return fila is not None and fila["Estado"] == "ABIERTO"
 
 
+# E4-06 (#384) · Estado del día contable
+# Una fila en Contabilidad.CierreDiario: EN_CIERRE (el cierre empezó) o CERRADO. Sin
+# fila, el día está abierto. El trigger trg_AsientoContable_DiaCerrado (THROW 56110)
+# protege la base; esta lectura adelanta el 409 dentro del applock de contabilización.
+
+
+def dia_cerrado(conn: Connection, id_fecha_contable: int) -> bool:
+    """¿El día contable está CERRADO o EN_CIERRE?
+
+    Se llama con el applock (bloquear_contabilizacion) tomado. HOLDLOCK, como
+    periodo_abierto: un cierre que empieza espera a esta transacción. Los asientos del
+    propio cierre (Origen = 'CIERRE') los decidirá el proceso de cierre (PR 2).
+    Mientras la migración 202611302100 no esté aplicada, no hay días cerrados.
+    """
+    fila = _one(
+        conn,
+        """
+        IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NULL
+            SELECT CAST(0 AS bit) AS cerrado;
+        ELSE
+            SELECT CAST(CASE WHEN EXISTS (
+                SELECT 1 FROM Contabilidad.CierreDiario WITH (HOLDLOCK)
+                WHERE IdFechaContable = :id
+            ) THEN 1 ELSE 0 END AS bit) AS cerrado;
+        """,
+        {"id": id_fecha_contable},
+    )
+    return bool(fila and fila["cerrado"])
+
+
+@dataclass(frozen=True)
+class FechaModificable:
+    """Resultado de Contabilidad.fn_FechaModificable.
+
+    `motivo` es None si se puede cambiar; si no: FECHA_NO_ENCONTRADA, FECHA_EN_CURSO,
+    DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS (en ese orden de prioridad).
+    """
+
+    modificable: bool
+    motivo: str | None
+
+
+def fecha_modificable(conn: Connection, fecha: date) -> FechaModificable:
+    """¿Se puede cambiar este día del calendario contable (por ejemplo, un feriado)?
+
+    El servicio de feriados debe llamarla dentro de su transacción y con el applock de
+    contabilización tomado (bloquear_contabilizacion), y escribir el cambio en esa
+    misma transacción: así ninguna operación toma ese día entre la consulta y el
+    cambio.
+    """
+    fila = _one(
+        conn,
+        """
+        SELECT Modificable AS modificable, Motivo AS motivo
+        FROM Contabilidad.fn_FechaModificable(:fecha)
+        """,
+        {"fecha": fecha},
+    )
+    if fila is None:  # la función siempre devuelve una fila
+        raise RuntimeError("fn_FechaModificable no devolvió resultado.")
+    return FechaModificable(bool(fila["modificable"]), fila["motivo"])
+
+
 def insertar_asiento_automatico(conn: Connection, datos: dict[str, Any]) -> int:
     valor = conn.execute(
         text(
@@ -627,6 +888,251 @@ def contabilizar_asiento(conn: Connection, id_asiento: int) -> None:
     conn.execute(
         text("EXEC Contabilidad.usp_E401_AplicarSaldos @IdAsiento = :id"),
         {"id": id_asiento},
+    )
+
+
+# E4-04 (#383) · Asientos manuales: borrador
+# La cabecera vive en AsientoContable desde el borrador (BORRADOR, totales 0/0 y número
+# provisional 'B' + Contabilidad.SeqBorradorAsiento); sus líneas, en AsientoManualLinea
+# hasta que se aprueba. Origen 'MANUAL' y tipo ASIENTO_MANUAL (EsManual = 1).
+
+TIPO_ASIENTO_MANUAL = "ASIENTO_MANUAL"
+
+
+def id_tipo_asiento_manual(conn: Connection) -> int | None:
+    """IdTipoAsiento del tipo manual activo, o None si falta o está desactivado."""
+    fila = _one(
+        conn,
+        """
+        SELECT IdTipoAsiento
+        FROM Contabilidad.TiposAsiento
+        WHERE Codigo = :codigo AND EsManual = 1 AND Estado = 'A'
+        """,
+        {"codigo": TIPO_ASIENTO_MANUAL},
+    )
+    return int(fila["IdTipoAsiento"]) if fila else None
+
+
+def agencia_activa(conn: Connection, id_agencia: str) -> bool:
+    fila = _one(
+        conn,
+        "SELECT 1 AS activa FROM Organizacion.Agencia WHERE IdAgencia = :id AND Estado = 'A'",
+        {"id": id_agencia},
+    )
+    return fila is not None
+
+
+def cuentas_asiento_manual(
+    conn: Connection, ids: list[int]
+) -> dict[int, dict[str, Any]]:
+    """Cuentas de las líneas, por id, con lo que exige una línea manual: activa,
+    imputable, sin hijas, de un nivel imputable y que no sea solo automática."""
+    if not ids:
+        return {}
+    filas = (
+        conn.execute(
+            text(
+                """
+            SELECT c.IdCuentaContable, c.Estado, c.EsImputable, c.CodigoCuenta,
+                   c.SoloAutomatica,
+                   CASE WHEN EXISTS (SELECT 1 FROM Contabilidad.CuentasContables h
+                                     WHERE h.IdCuentaSuperior = c.IdCuentaContable)
+                        THEN 1 ELSE 0 END AS TieneHijas
+            FROM Contabilidad.CuentasContables c WITH (HOLDLOCK)
+            WHERE c.IdCuentaContable IN :ids
+            """
+            ).bindparams(bindparam("ids", expanding=True)),
+            {"ids": ids},
+        )
+        .mappings()
+        .all()
+    )
+    return {int(f["IdCuentaContable"]): dict(f) for f in filas}
+
+
+def insertar_borrador_manual(conn: Connection, datos: dict[str, Any]) -> int:
+    """Cabecera del borrador: BORRADOR, totales 0/0 y número provisional 'B' + n."""
+    valor = conn.execute(
+        text(
+            """
+            SET NOCOUNT ON;
+            DECLARE @n bigint = NEXT VALUE FOR Contabilidad.SeqBorradorAsiento;
+            DECLARE @asiento TABLE (IdAsientoContable int NOT NULL);
+
+            INSERT INTO Contabilidad.AsientoContable (
+                NumeroAsiento, FechaAsiento, FechaSistema, IdTipoAsiento, Origen,
+                Concepto, TotalDebito, TotalCredito, Estado, IdUsuarioCreacion,
+                IdAgencia, IdFechaContable
+            )
+            OUTPUT inserted.IdAsientoContable INTO @asiento
+            VALUES (
+                CONCAT('B', @n), :fecha, :fecha_hora, :tipo, 'MANUAL',
+                :concepto, 0, 0, 'BORRADOR', :usuario,
+                :agencia, :id_fecha
+            );
+
+            SELECT IdAsientoContable FROM @asiento;
+            """
+        ),
+        datos,
+    ).scalar_one()
+    return int(valor)
+
+
+def bloquear_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None:
+    """Cabecera bloqueada (UPDLOCK) para editar, anular, enviar o reversar."""
+    return _one(
+        conn,
+        """
+        SELECT IdAsientoContable AS id_asiento_contable,
+               NumeroAsiento     AS numero_asiento,
+               Estado            AS estado,
+               Origen            AS origen,
+               Concepto          AS concepto,
+               IdAgencia         AS id_agencia,
+               FechaAsiento      AS fecha_asiento,
+               IdFechaContable   AS id_fecha_contable,
+               IdAsientoReversion AS id_asiento_reversion
+        FROM Contabilidad.AsientoContable WITH (UPDLOCK, HOLDLOCK)
+        WHERE IdAsientoContable = :id
+        """,
+        {"id": id_asiento},
+    )
+
+
+def marcar_pendiente_manual(conn: Connection, id_asiento: int) -> None:
+    """BORRADOR -> PENDIENTE_APROBACION al enviarlo a E0-08."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable SET Estado = 'PENDIENTE_APROBACION'
+            WHERE IdAsientoContable = :id AND Estado = 'BORRADOR' AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento},
+    )
+    if resultado.rowcount != 1:
+        raise RuntimeError("El borrador cambió de estado durante el envío.")
+
+
+def generar_numero_asiento(conn: Connection, fecha: date, agencia: str) -> str:
+    """Número real YYYYMMDD-AAA-000001 (usp_GenerarNumeroAsiento, dentro de la
+    transacción que lo asigna)."""
+    return str(
+        ejecutar_con_salidas(
+            conn,
+            """
+        DECLARE @Numero varchar(20);
+        EXEC Contabilidad.usp_GenerarNumeroAsiento @FechaAsiento = ?, @IdAgencia = ?, @NumeroAsiento = @Numero OUTPUT;
+        SELECT @Numero AS numero;
+    """,
+            (fecha, agencia),
+        )["numero"]
+    )
+
+
+def asignar_numero_asiento_manual(
+    conn: Connection, id_asiento: int, numero: str
+) -> None:
+    """Reemplaza el número provisional por el real. Solo el número: la fecha del
+    asiento (FechaAsiento, IdFechaContable) es la que vio el aprobador."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable SET NumeroAsiento = :numero
+            WHERE IdAsientoContable = :id AND Estado = 'PENDIENTE_APROBACION'
+              AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento, "numero": numero},
+    )
+    if resultado.rowcount != 1:
+        raise RuntimeError("El asiento cambió de estado durante la aprobación.")
+
+
+def volver_a_borrador_manual(conn: Connection, id_asiento: int) -> int:
+    """PENDIENTE_APROBACION -> BORRADOR (rechazo, cancelación o solicitud que ya no
+    está en curso). Idempotente: devuelve las filas cambiadas (0 o 1)."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable SET Estado = 'BORRADOR'
+            WHERE IdAsientoContable = :id AND Estado = 'PENDIENTE_APROBACION'
+              AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento},
+    )
+    return int(resultado.rowcount)
+
+
+def actualizar_borrador_manual(
+    conn: Connection, id_asiento: int, concepto: str, agencia: str
+) -> None:
+    """Concepto y agencia del borrador; la fecha contable no cambia."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable
+            SET Concepto = :concepto, IdAgencia = :agencia
+            WHERE IdAsientoContable = :id AND Estado = 'BORRADOR' AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento, "concepto": concepto, "agencia": agencia},
+    )
+    if resultado.rowcount != 1:
+        raise RuntimeError("El borrador cambió de estado durante la edición.")
+
+
+def reemplazar_lineas_manuales(
+    conn: Connection, id_asiento: int, lineas: list[dict[str, Any]]
+) -> None:
+    """Reemplaza todas las líneas del borrador (`orden`, `cuenta`, `lado`, `monto`)."""
+    conn.execute(
+        text(
+            "DELETE FROM Contabilidad.AsientoManualLinea WHERE IdAsientoContable = :id"
+        ),
+        {"id": id_asiento},
+    )
+    if not lineas:
+        return
+    conn.execute(
+        text(
+            """
+            INSERT INTO Contabilidad.AsientoManualLinea (
+                IdAsientoContable, Orden, IdCuentaContable, TipoMovimiento, Monto
+            )
+            VALUES (:asiento, :orden, :cuenta, :lado, :monto)
+            """
+        ),
+        [{**linea, "asiento": id_asiento} for linea in lineas],
+    )
+
+
+def anular_borrador_manual(
+    conn: Connection, id_asiento: int, motivo: str, actor: int
+) -> None:
+    """ANULADO con su número provisional; el motivo queda en AsientoManualAnulacion."""
+    resultado = conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.AsientoContable SET Estado = 'ANULADO'
+            WHERE IdAsientoContable = :id AND Estado = 'BORRADOR' AND Origen = 'MANUAL'
+            """
+        ),
+        {"id": id_asiento},
+    )
+    if resultado.rowcount != 1:
+        raise RuntimeError("El borrador cambió de estado durante la anulación.")
+    conn.execute(
+        text(
+            """
+            INSERT INTO Contabilidad.AsientoManualAnulacion
+                (IdAsientoContable, Motivo, AnuladoPor)
+            VALUES (:id, :motivo, :actor)
+            """
+        ),
+        {"id": id_asiento, "motivo": motivo, "actor": actor},
     )
 
 

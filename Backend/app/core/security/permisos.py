@@ -28,6 +28,8 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "cuentas:aprobar": ("SUPERVISOR",),
     # E5-04: aprobación de cambios sensibles en clientes
     "clientes:aprobar": ("SUPERVISOR",),
+    "cli-archivo": ("ADMIN", "ASESOR"),
+    "cli-archivo-ver": ("ADMIN", "ASESOR", "SUPERVISOR"),
     "prd-consultar": tuple(r for r in _TODOS if r != "CAJERO"),
     "prd-editar": ("ADMIN",),
     "prd-condicion": ("ADMIN",),
@@ -35,7 +37,9 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "prd-estado": ("ADMIN",),
     "productos:aprobar": ("SUPERVISOR",),
     "prd-exportar": _TODOS,
-    # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR
+    # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR.
+    # Es la aprobación contable general: también CON-MAPEO y los asientos manuales
+    # y su reverso (E4-04).
     "con-plantilla-editar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     "con-plantilla-aprobar": ("CONTADOR", "ADMIN", "SUPERVISOR"),
     # Cuentas por producto: ADMIN y SUPERVISOR asignan igual que el CONTADOR
@@ -44,7 +48,10 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "con-reclasificacion-aprobar": ("CONTADOR",),
     "cre-evaluacion": ("ASESOR", "ADMIN"),
     "cre-ver-financiero": (),
+    "cre-solicitar:aprobar": (),
+    "cre-documento": (),
     "cta-retencion": ("SUPERVISOR", "CUMPLIMIENTO"),
+    "trx-comprobante": ("CAJERO",),
 }
 
 

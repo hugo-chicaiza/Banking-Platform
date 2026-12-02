@@ -14,6 +14,8 @@ CONTABLES = ("ADMIN", "CONTADOR", "AUDITOR")
 # El plan de cuentas lo lee también el SUPERVISOR: elige cuentas al asignarlas a los
 # productos y en las plantillas
 PLAN_CUENTAS = (*CONTABLES, "SUPERVISOR")
+# Los asientos también: el SUPERVISOR registra asientos manuales (E4-04)
+ASIENTOS = (*CONTABLES, "SUPERVISOR")
 APROBAR_SOLICITUD_TARJETA = "tarjetas.aprobarSolicitud"
 APROBAR_DESBLOQUEO_TARJETA = "tarjetas.aprobarDesbloqueo"
 FUNCIONES_TARJETA_OPERATIVAS = frozenset(
@@ -164,6 +166,30 @@ FUNCIONES = (
         "Clientes",
         GESTORES,
         (("GET", C + "/{idCliente}/perfil"),),
+        "/clientes-busqueda",
+        ("clientes.consultar",),
+    ),
+    _f(
+        "clientes.archivos.consultar",
+        "Consultar archivos del cliente",
+        "Clientes",
+        PERMISOS["cli-archivo-ver"],
+        (
+            ("GET", C + "/{idCliente}/archivos"),
+            ("GET", C + "/{idCliente}/archivos/{idArchivo}/contenido"),
+        ),
+        "/clientes-busqueda",
+        ("clientes.consultar",),
+    ),
+    _f(
+        "clientes.archivos.gestionar",
+        "Subir o reemplazar archivos del cliente",
+        "Clientes",
+        PERMISOS["cli-archivo"],
+        (
+            ("POST", C + "/{idCliente}/archivos"),
+            ("GET", C + "/{idCliente}/archivos/clases"),
+        ),
         "/clientes-busqueda",
         ("clientes.consultar",),
     ),
@@ -476,6 +502,7 @@ FUNCIONES = (
             ("GET", "/api/v1/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ),
         "/organizacion/agencias",
     ),
@@ -499,6 +526,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ),
         "/organizacion/agencias",
         ("agencias.consultar",),
@@ -511,6 +539,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}/estado"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
+            ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
         ),
         "/organizacion/agencias",
         ("agencias.consultar",),
@@ -805,9 +834,33 @@ FUNCIONES = (
         "contabilidad.asientos.consultar",
         "Consultar asientos",
         "Contabilidad",
-        CONTABLES,
+        ASIENTOS,
         (("GET", B + "/asientos"), ("GET", B + "/asientos/{idAsiento}")),
         "/contabilidad/asientos",
+    ),
+    # E4-04 (#383): el envío y el reverso quedan pendientes de aprobación (E0-08)
+    _f(
+        "contabilidad.asientos.registrar",
+        "Registrar asientos manuales",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (
+            ("POST", B + "/asientos"),
+            ("PUT", B + "/asientos/{idAsiento}"),
+            ("POST", B + "/asientos/{idAsiento}/envio"),
+            ("POST", B + "/asientos/{idAsiento}/anulacion"),
+        ),
+        "/contabilidad/asientos",
+        ("contabilidad.asientos.consultar",),
+    ),
+    _f(
+        "contabilidad.asientos.reversar",
+        "Solicitar reverso de asientos manuales",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("POST", B + "/asientos/{idAsiento}/reverso"),),
+        "/contabilidad/asientos",
+        ("contabilidad.asientos.consultar",),
     ),
     _f(
         "contabilidad.fecha.consultar",
@@ -819,6 +872,25 @@ FUNCIONES = (
             ("GET", B + "/fechas-contables/{fecha}"),
         ),
         "/contabilidad/fecha-contable",
+    ),
+    # E4-06 (#384): cierre diario. Sin segunda persona: lo bloquean las verificaciones
+    _f(
+        "contabilidad.cierre.consultar",
+        "Consultar el cierre diario pendiente",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("GET", B + "/cierres-diarios/pendiente"),),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.fecha.consultar",),
+    ),
+    _f(
+        "contabilidad.cierre.cerrar",
+        "Cerrar el día contable",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("POST", B + "/cierres-diarios"),),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.cierre.consultar",),
     ),
     _f(
         "usuarios.consultar",

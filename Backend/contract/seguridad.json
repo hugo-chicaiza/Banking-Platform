@@ -916,7 +916,8 @@
             "enum": [
               "A",
               "I",
-              "C"
+              "C",
+              "E"
             ],
             "title": "Estado",
             "type": "string"
@@ -2097,7 +2098,8 @@
                   "enum": [
                     "A",
                     "I",
-                    "C"
+                    "C",
+                    "E"
                   ],
                   "type": "string"
                 },
@@ -2509,7 +2511,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "429": {
             "content": {

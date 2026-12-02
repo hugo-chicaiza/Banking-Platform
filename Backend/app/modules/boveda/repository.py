@@ -76,6 +76,44 @@ def obtener_boveda(
     return _fila(conn, _BOVEDA + bloqueo + " WHERE IdBoveda = :id", {"id": id_boveda})
 
 
+def generales_de_matriz(conn: Connection) -> list[Fila]:
+    return _filas(
+        conn,
+        """
+        SELECT b.IdBoveda AS id_boveda, b.CodigoBoveda AS codigo_boveda,
+               b.TipoBoveda AS tipo_boveda, RTRIM(b.IdAgencia) AS id_agencia,
+               b.IdBovedaSuperior AS id_boveda_superior, b.LimiteMinimo AS limite_minimo,
+               b.LimiteMaximo AS limite_maximo, b.Estado AS estado
+        FROM Boveda.Boveda AS b
+        JOIN Organizacion.Agencia AS a ON a.IdAgencia = b.IdAgencia
+        WHERE b.TipoBoveda = 'General' AND b.Estado = 'A'
+            AND a.TipoAgencia = 'Matriz' AND a.Estado IN ('A', 'I')
+        ORDER BY b.CodigoBoveda
+        """,
+        {},
+    )
+
+
+def insertar_boveda(conn: Connection, agencia: str, datos: Fila) -> int:
+    return conn.execute(
+        text("""
+            SET NOCOUNT ON;
+            DECLARE @nueva TABLE (IdBoveda int);
+            INSERT Boveda.Boveda (
+                CodigoBoveda, TipoBoveda, IdAgencia, IdBovedaSuperior,
+                LimiteMinimo, LimiteMaximo, SaldoActual, Estado
+            )
+            OUTPUT inserted.IdBoveda INTO @nueva
+            VALUES (
+                :codigo_boveda, :tipo_boveda, :agencia, :id_boveda_superior,
+                :limite_minimo, :limite_maximo, 0, 'A'
+            );
+            SELECT IdBoveda FROM @nueva;
+        """),
+        {**datos, "agencia": agencia},
+    ).scalar_one()
+
+
 def inventarios(conn: Connection, ids: list[int]) -> dict[int, list[Fila]]:
     resultado: dict[int, list[Fila]] = {i: [] for i in ids}
     for inicio in range(0, len(ids), 1000):

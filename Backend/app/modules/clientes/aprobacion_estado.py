@@ -125,12 +125,15 @@ class ManejadorEstado:
             )
         if datos.estado == "Eliminado":
             service._validar_productos_cliente(conn, id_cliente)
-            # La cola ya tiene bloqueado al titular; Caja toma el mismo bloqueo
-            # antes de la cuenta en un depósito. El commit pertenece a la cola.
+            # La cola ya tiene bloqueado al titular y confirma todos los cambios.
             from app.modules.cuentas.service import anular_pendientes_por_baja_cliente
+            from app.modules.tarjetas.service import anular_por_baja_cliente
 
             anular_pendientes_por_baja_cliente(
                 conn, id_cliente, datos.modificado_por, id_solicitud
+            )
+            anular_por_baja_cliente(
+                conn, id_cliente, datos.modificado_por, id_solicitud, datos.direccion_ip
             )
 
         motivo_historial = f"{datos.motivo} (solicitud {id_solicitud})"

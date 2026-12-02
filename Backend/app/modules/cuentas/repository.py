@@ -342,12 +342,19 @@ def registrar_apertura(
     ).scalar_one()
 
 
-def obtener_titular_cuenta(conn: Connection, id_cuenta: int) -> int | None:
-    fila = _one(
-        conn,
-        "SELECT IdCliente AS id_cliente FROM Cuentas.Cuenta WHERE IdCuenta = :id_cuenta",
-        {"id_cuenta": id_cuenta},
-    )
+def obtener_titular_cuenta(
+    conn: Connection, id_cuenta: int, *, agencia: str | None = None
+) -> int | None:
+    if agencia is None:
+        consulta = "SELECT IdCliente AS id_cliente FROM Cuentas.Cuenta WHERE IdCuenta = :id_cuenta"
+        parametros = {"id_cuenta": id_cuenta}
+    else:
+        consulta = """
+            SELECT IdCliente AS id_cliente FROM Cuentas.Cuenta
+            WHERE IdCuenta = :id_cuenta AND IdAgencia = :agencia
+        """
+        parametros = {"id_cuenta": id_cuenta, "agencia": agencia}
+    fila = _one(conn, consulta, parametros)
     return int(fila["id_cliente"]) if fila is not None else None
 
 

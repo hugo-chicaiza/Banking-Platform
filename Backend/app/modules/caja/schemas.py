@@ -342,7 +342,11 @@ class Comprobante(CamelModel):
     descripcion_respuesta: str | None = None
     monto: Money | None = None
     comision: Money | None = None
-    saldo_disponible: Money | None = None
+    saldo_disponible: Money | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description="Saldo omitido en comprobantes de depósito.",
+    )
     denominaciones: list[Desglose] | None = None
     fecha_hora_sistema: FechaHoraEc | None = None
     numero_autorizacion: str | None = None

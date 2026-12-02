@@ -4,14 +4,17 @@
 cierran fuera de development.
 """
 
+import json
 import logging
 import re
 from dataclasses import replace
 from datetime import date, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError
 
@@ -1916,3 +1919,68 @@ def test_commit_ambiguo_con_sobre_exige_reconciliar_sin_reintento(
     assert conns.coop.commits == 0
     # Conserva el descarte original de TAR-07; no implica que SQL haya revertido.
     assert not (sobres / "301.json").exists()
+
+
+def test_baja_registra_historial_y_evento_de_cada_tarjeta_en_la_misma_conexion():
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value = [
+        {"id_tarjeta": 301, "estado_anterior": "Generada", "id_agencia": "001"},
+        {"id_tarjeta": 302, "estado_anterior": "Solicitada", "id_agencia": "002"},
+    ]
+    service.anular_por_baja_cliente(conn, 4, 12, 99, "192.0.2.10")
+
+    actualizacion, historial_1, evento_1, historial_2, evento_2 = (
+        llamada.args for llamada in conn.execute.call_args_list
+    )
+    assert actualizacion[1] == {"cliente": 4}
+    for historial, evento, id_tarjeta, estado in (
+        (historial_1, evento_1, 301, "Generada"),
+        (historial_2, evento_2, 302, "Solicitada"),
+    ):
+        assert historial[1]["id_tarjeta"] == id_tarjeta
+        assert historial[1]["estado_anterior"] == estado
+        assert historial[1]["estado_actual"] == "Anulada"
+        assert historial[1]["realizado_por"] == 12
+        contenido = json.loads(evento[1]["contenido"])
+        assert contenido["idObjetivo"] == str(id_tarjeta)
+        assert contenido["idSolicitud"] == 99
+        assert contenido["cambios"]["motivo"] == "BAJA_CLIENTE"
+    conn.commit.assert_not_called()
+
+
+@pytest.mark.parametrize("caso", ["publicada", "sin_publicar", "error"])
+def test_conciliar_tarjeta_anulada_por_baja(monkeypatch, caso):
+    cola = MagicMock()
+    lectura = cola.cooperativa.connect.return_value.__enter__.return_value
+    lectura.execute.side_effect = [
+        SimpleNamespace(scalar=lambda: 100),
+        SimpleNamespace(all=lambda: [(301, None, 1)]),
+    ]
+    conn = cola.cooperativa.begin.return_value.__enter__.return_value
+    monkeypatch.setattr(
+        aprobacion, "_cadena_solicitud", lambda *_a, **_k: {"Conciliada": False}
+    )
+    monkeypatch.setattr(
+        aprobacion,
+        "_solicitud_en_cola",
+        lambda *_a: None if caso == "sin_publicar" else {"IdSolicitud": 90},
+    )
+    publicar = MagicMock()
+    monkeypatch.setattr(aprobacion, "publicar", publicar)
+    if caso == "error":
+        cola.cancelar_sistema.side_effect = HTTPException(503)
+
+    assert aprobacion.reconciliar(cola, "org_qa") == (
+        (1, 0, 1) if caso == "error" else (1, 1, 0)
+    )
+
+    publicar.assert_not_called()
+    if caso == "sin_publicar":
+        cola.cancelar_sistema.assert_not_called()
+    else:
+        assert cola.cancelar_sistema.call_args.args[:3] == (
+            90,
+            "org_qa",
+            "BAJA_CLIENTE",
+        )
+    assert conn.execute.call_count == (1 if caso == "error" else 2)

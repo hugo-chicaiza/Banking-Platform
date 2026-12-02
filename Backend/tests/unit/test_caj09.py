@@ -53,7 +53,7 @@ def test_caj09_deposito_completo(ctx: Contexto) -> None:
     cuerpo = r.json()
     assert cuerpo["numeroComprobante"] == "COMP-000123"
     assert cuerpo["codigoRespuesta"] == "00"
-    assert cuerpo["saldoDisponible"] == 1150.0
+    assert "saldoDisponible" not in cuerpo
     assert cuerpo["denominaciones"] is None
     assert "idempotent-replay" not in r.headers
     datos = ctx.llamadas["insertar_transaccion"][0][0]
@@ -94,6 +94,7 @@ def test_caj09_reintento_idempotente_200(ctx: Contexto) -> None:
     assert r.status_code == 200
     assert r.headers["idempotent-replay"] == "true"
     assert r.json()["idTransaccion"] == 5001
+    assert "saldoDisponible" not in r.json()
     assert not ctx.llamadas["insertar_transaccion"]
 
 

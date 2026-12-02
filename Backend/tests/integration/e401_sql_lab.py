@@ -169,6 +169,12 @@ def probar(database: str, laboratorio: Path) -> None:
         assert cabecera["id_asiento_reversion"] == id_asiento
         original = repository.obtener_asiento(conn, id_asiento)
         assert original is not None and original["estado"] == "REVERSADO"
+        cantidad_asientos = conn.scalar(
+            text("SELECT COUNT(*) FROM Contabilidad.AsientoContable")
+        )
+        cantidad_movimientos = conn.scalar(
+            text("SELECT COUNT(*) FROM Contabilidad.MovimientosContables")
+        )
         try:
             reversar(conn, id_asiento, "Reintento", actor=102)
         except HTTPException as error:
@@ -179,6 +185,14 @@ def probar(database: str, laboratorio: Path) -> None:
             )
         else:
             raise AssertionError("Se permitió un segundo reverso.")
+        assert (
+            conn.scalar(text("SELECT COUNT(*) FROM Contabilidad.AsientoContable"))
+            == cantidad_asientos
+        )
+        assert (
+            conn.scalar(text("SELECT COUNT(*) FROM Contabilidad.MovimientosContables"))
+            == cantidad_movimientos
+        )
         saldo = conn.execute(
             text(
                 "SELECT Saldo FROM Contabilidad.CuentasContables WHERE CodigoCuenta='11010510'"

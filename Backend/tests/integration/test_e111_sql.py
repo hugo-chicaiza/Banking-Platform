@@ -2,7 +2,6 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -14,15 +13,13 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, text
 
-from app.modules.contabilidad.feriados import reconciliar
 from app.modules.cuentas.repository import limite_institucional
-from app.modules.parametros import feriados, limites
+from app.modules.parametros import limites
 from app.modules.transacciones.repository import (
     monto_diario_operaciones,
     obtener_cuenta,
 )
 from tests.integration.e201_sql_lab import batches
-from tests.sesion import usuario_con_roles
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("E111_SQL_LOCAL") != "1", reason="E1-11 SQL lab disabled"
@@ -78,14 +75,15 @@ def engine():
             "INSERT Contabilidad.FechaContable (Fecha) VALUES ('20270107')",
             "CREATE TABLE Contabilidad.EvidenciaAuditoria (IdRegistro int NOT NULL)",
             "DECLARE @db sysname=DB_NAME(); EXEC sys.sp_set_session_context N'migration_database', @db;",
+            # Autorización explícita de laboratorio local (el nombre no es CooperativaDB).
+            "DECLARE @db sysname=DB_NAME(); EXEC sys.sp_set_session_context N'migration_lab_database', @db;",
         ):
             local.execute(sql)
-        archivo = (
-            Path(__file__).resolve().parents[2]
-            / "migrations/cooperativa/202611301630_parametros_e111.up.sql"
-        )
+        migraciones = Path(__file__).resolve().parents[2] / "migrations"
+        # Límites separados de feriados (los feriados vigentes son los de develop, #619).
+        archivo = migraciones / "cooperativa/202612030900_e111_limites_operacion.up.sql"
         batches(local, archivo)
-        batches(local, archivo.parents[1] / "seguridad" / archivo.name)
+        batches(local, migraciones / "seguridad/202612030900_e111_limite_evento.up.sql")
         batches(
             local, archivo.parents[2] / "scripts/sql/ac02/001_corte_precision.up.sql"
         )
@@ -96,75 +94,6 @@ def engine():
         yield eng
     finally:
         eng.dispose()
-
-
-def alta(ciudad=None, dia=6):
-    return feriados.FeriadoEntrada.model_validate(
-        {
-            "nombre": "Feriado de prueba",
-            "fechaDesde": date(2027, 1, dia),
-            "fechaHasta": date(2027, 1, dia),
-            "idCiudad": ciudad,
-            "fechaOriginal": date(2027, 1, 5),
-            "motivoTraslado": "Prueba",
-            "esExtraordinario": True,
-        }
-    )
-
-
-def test_feriado_local_concurrente_y_reversion(engine, monkeypatch):
-    class Auditoria:
-        id_registro: str
-
-        def confirmar(self, conn, **kwargs):
-            conn.execute(
-                text("INSERT Contabilidad.EvidenciaAuditoria VALUES (:id)"),
-                {"id": self.id_registro},
-            )
-            if simular_falla:
-                raise RuntimeError("auditoria")
-
-    @contextmanager
-    def auditar(*args):
-        yield Auditoria()
-
-    simular_falla = False
-    monkeypatch.setattr(feriados, "auditar", auditar)
-    usuario = usuario_con_roles("ADMIN")
-
-    def intentar() -> int | dict[str, str]:
-        with engine.connect() as conn:
-            try:
-                return feriados.guardar(conn, usuario, "", alta(1)).id_feriado
-            except HTTPException as exc:
-                return cast(dict[str, str], exc.detail)
-
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        resultados = list(executor.map(lambda _: intentar(), range(2)))
-    id_feriado = next(id_ for id_ in resultados if isinstance(id_, int))
-    assert any(
-        isinstance(r, dict) and r["code"] == "FERIADO_DUPLICADO" for r in resultados
-    )
-    with engine.connect() as conn:
-        assert not feriados.es_habil(conn, date(2027, 1, 6), 1)
-        assert feriados.es_habil(conn, date(2027, 1, 6), 2)
-        conn.rollback()
-        with pytest.raises(HTTPException, match="CALENDARIO_BLOQUEO_NO_COORDINADO"):
-            feriados.guardar(conn, usuario, "", alta(dia=7))
-        simular_falla = True
-        with pytest.raises(RuntimeError, match="auditoria"):
-            feriados.guardar(conn, usuario, "", None, id_feriado)
-        assert len(feriados.listar(conn, 2027, False)) == 1
-        assert (
-            conn.execute(
-                text("SELECT COUNT(*) FROM Contabilidad.EvidenciaAuditoria")
-            ).scalar_one()
-            == 1
-        )
-        conn.rollback()
-        simular_falla = False
-        assert feriados.guardar(conn, usuario, "", None, id_feriado).anulado
-        assert feriados.es_habil(conn, date(2027, 1, 6), 1)
 
 
 def test_limite_solo_se_persiste_al_aplicar_y_rechaza_solapamiento(engine):
@@ -188,61 +117,6 @@ def test_limite_solo_se_persiste_al_aplicar_y_rechaza_solapamiento(engine):
         assert len(limites.listar(conn, None)) == 1
         with pytest.raises(HTTPException, match="VIGENCIA_SOLAPADA"):
             manejador.preparar(conn, objetivo, datos, date(2026, 11, 30))
-
-
-def test_recalculo_sobre_dia_abierto_reutiliza_corte_y_protege_contabilidad(engine):
-    feriado = alta(dia=7)
-
-    def bloquear(conn, id_dia):
-        conn.execute(
-            text("""
-            SELECT IdFechaContable FROM Contabilidad.FechaContable WITH (UPDLOCK,HOLDLOCK)
-            WHERE IdFechaContable=:id
-        """),
-            {"id": id_dia},
-        ).scalar_one()
-
-    with engine.begin() as conn:
-        conn.execute(
-            text("""
-            INSERT Contabilidad.Feriado (Nombre,FechaDesde,FechaHasta,FestivaNacional,FestivaLocal,EsTrasladado)
-            VALUES ('Ficticio','20270107','20270107',1,0,0)
-        """)
-        )
-        reconciliar(conn, None, feriado, bloquear_dia=bloquear)
-        assert conn.execute(
-            text("""
-            SELECT Fecha FROM Contabilidad.FechaContable
-            WHERE IdFechaContable=Contabilidad.fn_IdFechaContable('20270107 10:00:00')
-        """)
-        ).scalar_one() == date(2027, 1, 8)
-
-    with engine.begin() as conn:
-        assert feriados.feriados_efectivos(conn, 2027) is None
-        conn.execute(
-            text(
-                "INSERT Contabilidad.CoberturaFeriado (Anio,ConfirmadoPor) VALUES (2027,1)"
-            )
-        )
-        efectivos = feriados.feriados_efectivos(conn, 2027)
-        assert efectivos is not None and list(efectivos) == [date(2027, 1, 7)]
-
-    for proteccion in (
-        "UPDATE Contabilidad.FechaContable SET EstadoDia='CERRADO' WHERE Fecha='20270107'",
-        "UPDATE Contabilidad.PeriodoContable SET Estado='CERRADO'",
-        "INSERT Contabilidad.AsientoContable SELECT IdFechaContable FROM Contabilidad.FechaContable WHERE Fecha='20270107'",
-    ):
-        with engine.connect() as conn:
-            conn.execute(text(proteccion))
-            conn.execute(text("UPDATE Contabilidad.Feriado SET Anulado=1"))
-            with pytest.raises(HTTPException, match="DIA_CONTABLE_PROTEGIDO"):
-                reconciliar(conn, feriado, None, bloquear_dia=bloquear)
-            conn.rollback()
-            assert conn.execute(
-                text(
-                    "SELECT EsFeriado FROM Contabilidad.FechaContable WHERE Fecha='20270107'"
-                )
-            ).scalar_one()
 
 
 def test_limites_concurrentes_y_precedencia_por_agencia(engine):
@@ -334,3 +208,137 @@ def test_edicion_vigente_programa_sustitucion_sin_reescribir_historico(
         assert anterior.vigencia_hasta == date(2027, 1, 31)
         assert anterior.monto_maximo_operacion == 100
         assert nuevo.monto_maximo_operacion == 50
+
+
+_MIG = Path(__file__).resolve().parents[2] / "migrations"
+_UP = _MIG / "cooperativa/202612030900_e111_limites_operacion.up.sql"
+_DOWN = _MIG / "cooperativa/202612030900_e111_limites_operacion.down.sql"
+_SEG = _MIG / "seguridad/202612030900_e111_limite_evento.up.sql"
+
+
+def _rechazo(conn, ruta: Path) -> str:
+    with pytest.raises(pyodbc.Error) as error:
+        batches(conn, ruta)
+    return str(error.value)
+
+
+def _local(db: str, *, destino: str | None, laboratorio: str | None):
+    conn = pyodbc.connect(_ODBC + f"DATABASE={db};", autocommit=True)
+    for clave, valor in (
+        ("migration_database", destino),
+        ("migration_lab_database", laboratorio),
+    ):
+        if valor is not None:
+            conn.execute("EXEC sys.sp_set_session_context ?, ?", clave, valor)
+    return conn
+
+
+def test_migraciones_validan_destino_transaccion_previa_y_atomicidad(engine):
+    with engine.connect() as c:
+        db = c.exec_driver_sql("SELECT DB_NAME()").scalar()
+
+    # Transacción previa: se rechaza y queda intacta (ni revertida ni confirmada).
+    with _local(db, destino=db, laboratorio=db) as conn:
+        conn.execute("BEGIN TRANSACTION; INSERT Canal.Canal VALUES (99);")
+        for ruta in (_UP, _DOWN, _SEG):
+            assert "57719" in _rechazo(conn, ruta)
+        assert conn.execute("SELECT @@TRANCOUNT").fetchval() == 1
+        assert (
+            conn.execute("SELECT COUNT(*) FROM Canal.Canal WHERE IdCanal=99").fetchval()
+            == 1
+        )
+        conn.execute("ROLLBACK")
+
+    # El ejecutor E0-01 (pyodbc sin autocommit) siempre tiene una transacción abierta.
+    with pyodbc.connect(_ODBC + f"DATABASE={db};", autocommit=False) as conn:
+        conn.execute("EXEC sys.sp_set_session_context N'migration_database', ?", db)
+        conn.execute("EXEC sys.sp_set_session_context N'migration_lab_database', ?", db)
+        assert "57719" in _rechazo(conn, _UP)
+        conn.rollback()
+
+    # Destino: sin confirmar, laboratorio sin autorización o con otra base autorizada.
+    with _local(db, destino=None, laboratorio=db) as conn:
+        assert "57712" in _rechazo(conn, _UP)
+    for laboratorio in (None, "CooperativaDB_Otra_Lab"):
+        with _local(db, destino=db, laboratorio=laboratorio) as conn:
+            for ruta in (_UP, _DOWN, _SEG):
+                assert "57718" in _rechazo(conn, ruta)
+
+    # Atomicidad: si falla un índice, tampoco queda la tabla.
+    with _local(db, destino=db, laboratorio=db) as conn:
+        batches(conn, _DOWN)
+        conn.execute(
+            "CREATE TRIGGER trg_falla_indice ON DATABASE FOR CREATE_INDEX AS "
+            "THROW 50000, 'indice bloqueado por la prueba', 1;"
+        )
+        assert "indice bloqueado" in _rechazo(conn, _UP)
+        assert conn.execute("SELECT @@TRANCOUNT").fetchval() == 0
+        assert (
+            conn.execute("SELECT OBJECT_ID(N'Parametros.LimiteOperacion')").fetchval()
+            is None
+        )
+        conn.execute("DROP TRIGGER trg_falla_indice ON DATABASE")
+        batches(conn, _UP)
+        batches(conn, _UP)  # idempotente
+        objetos = {
+            fila[0]
+            for fila in conn.execute(
+                "SELECT name FROM sys.objects WHERE parent_object_id=OBJECT_ID(N'Parametros.LimiteOperacion') "
+                "AND type='C' UNION ALL SELECT name FROM sys.indexes "
+                "WHERE object_id=OBJECT_ID(N'Parametros.LimiteOperacion') AND name IS NOT NULL"
+            ).fetchall()
+        }
+        assert {
+            "CK_LimiteOperacion_AlgunMonto",
+            "CK_LimiteOperacion_Grupo",
+            "UX_LimiteOperacion_Alcance",
+            "IX_LimiteOperacion_Vigente",
+        } <= objetos
+
+
+def test_limite_institucional_con_varios_grupos(engine):
+    """Precedencia agencia > grupo > global; empate por VigenciaDesde y luego IdLimiteOperacion,
+    sin importar el orden de los grupos del usuario (misma consulta que el autorizador E7)."""
+    with engine.begin() as conn:
+        for grupo, agencia, maximo, desde in (
+            (72, "001", 58, "20260201"),  # Id menor, pero vigencia más reciente
+            (None, None, 90, "20260101"),
+            (71, None, 80, "20260101"),
+            (
+                72,
+                None,
+                85,
+                "20260101",
+            ),  # mismo alcance y desde que 71: gana el Id mayor
+            (None, "001", 70, "20260101"),
+            (71, "001", 60, "20260101"),
+        ):
+            conn.execute(
+                text(
+                    "INSERT Parametros.LimiteOperacion (CodigoTipoTransaccion,IdCanal,GrupoID,"
+                    "IdAgencia,MontoMaximoOperacion,VigenciaDesde) VALUES ('Retiro',1,:g,:a,:m,:d)"
+                ),
+                {"g": grupo, "a": agencia, "m": maximo, "d": desde},
+            )
+    casos = {
+        ((71, 72), ""): 85,
+        ((72, 71), ""): 85,
+        ((71,), ""): 80,
+        ((71, 72), "001"): 58,
+        ((72, 71), "001"): 58,
+        ((71,), "001"): 60,
+        ((73,), "001"): 70,
+        ((), ""): 90,
+    }
+    with engine.connect() as conn:
+        for (grupos, agencia), esperado in casos.items():
+            fila = limite_institucional(
+                conn,
+                1,
+                date(2026, 3, 1),
+                tipo="Retiro",
+                grupo=grupos or None,
+                agencia=agencia,
+            )
+            assert fila is not None
+            assert Decimal(fila["MontoMaximoOperacion"]) == esperado, (grupos, agencia)

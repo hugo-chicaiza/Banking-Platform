@@ -733,11 +733,35 @@ def registrar_series(
 
 
 # CAJ-11. Roles: CAJERO
+_ERROR_422 = RESPUESTAS_ERROR[422]["content"]["application/problem+json"]["schema"]
+
+
 @router.post(
     "/jornadas/{idJornada}/retiros",
     response_model=Comprobante,
     status_code=201,
     operation_id="CAJ11",
+    responses={
+        422: {
+            "description": RESPUESTAS_ERROR[422]["description"],
+            "content": {
+                "application/problem+json": {
+                    "schema": {
+                        **_ERROR_422,
+                        "properties": {
+                            **_ERROR_422["properties"],
+                            "montoRequerido": {
+                                "type": "string",
+                                "pattern": r"^\d+\.\d{2}$",
+                                "description": "Monto del retiro más la comisión cuando faltan fondos.",
+                                "example": "50.45",
+                            },
+                        },
+                    }
+                }
+            },
+        }
+    },
     dependencies=[Depends(require_roles("CAJERO"))],
 )
 def registrar_retiro(

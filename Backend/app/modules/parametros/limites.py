@@ -19,7 +19,6 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.config.settings import get_settings
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
-from app.modules.parametros.feriados import bloquear
 
 _Id = Annotated[int, Field(gt=0, le=2147483647)]
 _Monto = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
@@ -97,6 +96,21 @@ FROM Parametros.LimiteOperacion
 """
 
 
+def _bloquear(conn: Connection, recurso: str) -> None:
+    """Serializa los cambios de límites dentro de la transacción del llamador."""
+    resultado = conn.execute(
+        text("""
+        DECLARE @r int;
+        EXEC @r=sys.sp_getapplock @Resource=:recurso, @LockMode='Exclusive',
+             @LockOwner='Transaction', @LockTimeout=5000;
+        SELECT @r;
+    """),
+        {"recurso": recurso},
+    ).scalar_one()
+    if resultado < 0:
+        raise problema(409, "PARAMETRO_OCUPADO", "Intente nuevamente el cambio.")
+
+
 def grupos_autorizados(roles: tuple[str, ...]) -> tuple[int, ...]:
     asignaciones = get_settings().e111_grupos_workos
     return tuple(sorted({asignaciones[rol] for rol in roles if rol in asignaciones}))
@@ -156,7 +170,7 @@ def objetivo_de(propuesta: Propuesta) -> Objetivo:
 
 
 def _estado(conn: Connection, objetivo: Objetivo) -> list[Limite]:
-    bloquear(conn, "Parametros.LimiteOperacion")
+    _bloquear(conn, "Parametros.LimiteOperacion")
     return [
         limite
         for limite in listar(conn, objetivo.agencia)

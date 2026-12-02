@@ -12,6 +12,7 @@ from sqlalchemy import Connection
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema, traducir_error_bd
+from app.core.config.logs import trace_id_actual
 from app.core.security import audit
 from app.core.security.hsm import (
     REFERENCIA_HMAC_PAN,
@@ -24,6 +25,7 @@ from app.core.security.hsm import (
     obtener_hsm,
 )
 from app.core.security.pin_version import PinVersionNoDisponible
+from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.productos.service import cliente_elegible
 from app.modules.seguridad.funciones_catalogo import (
@@ -58,6 +60,7 @@ from app.modules.tarjetas.schemas import (
 
 logger = logging.getLogger(__name__)
 
+MOTIVO_BAJA_CLIENTE = "BAJA_CLIENTE"
 _LONGITUD_PAN = 16
 _ESTADOS_TERMINALES = {"Cancelada", "Anulada", "Vencida", "Cerrada"}
 # Estados en los que existe (o puede regenerarse) un PIN: desde la aprobación
@@ -926,6 +929,43 @@ def descartar_solicitud_en_cola(
         actor,
         None,
     )
+
+
+def anular_por_baja_cliente(
+    conn: Connection, id_cliente: int, solicitante: int, id_solicitud: int, ip: str
+) -> None:
+    """Anula tarjetas pendientes dentro de la transacción de baja del titular."""
+    contexto = ContextoAuditoria(
+        origen=ip, correlacion=trace_id_actual.get() or "", canal="SISTEMA"
+    )
+    for tarjeta in repository.anular_pendientes_por_baja_cliente(conn, id_cliente):
+        id_tarjeta = tarjeta["id_tarjeta"]
+        anterior = tarjeta["estado_anterior"]
+        repository.insertar_historial(
+            conn,
+            id_tarjeta,
+            "Anulacion",
+            anterior,
+            "Anulada",
+            MOTIVO_BAJA_CLIENTE,
+            solicitante,
+            ip,
+        )
+        encolar(
+            conn,
+            "TAR_ANULADA_BAJA_CLIENTE",
+            None,
+            id_solicitud,
+            tarjeta["id_agencia"],
+            contexto,
+            cambios={
+                "antes": {"estado": anterior},
+                "despues": {"estado": "Anulada"},
+                "motivo": MOTIVO_BAJA_CLIENTE,
+            },
+            tabla="Tarjeta.Tarjeta",
+            objetivo=str(id_tarjeta),
+        )
 
 
 def _exigir_aprobacion(

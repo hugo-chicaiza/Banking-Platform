@@ -75,13 +75,15 @@ def listar_transacciones(
     estado: str | None,
     id_canal: int | None,
     id_agencia: str | None,
-    desde: date | None,
-    hasta: date | None,
+    desde: date,
+    hasta: date,
     page: int,
     page_size: int,
     sort: str | None,
 ) -> PageTransaccion:
     alcance = agencia_de_consulta(usuario, id_agencia)
+    if not (set(usuario.roles) & ROLES_GLOBALES) and alcance != exigir_agencia(usuario):
+        raise problema(403, "SIN_ACCESO_AGENCIA", "No tiene acceso a esa agencia.")
     inicio, fin = rango_fechas(desde, hasta)
     orden = orden_desde_texto(sort, repo.ORDEN, ("fechaHoraSistema", "desc"))
     filas, total = repo.listar_transacciones(

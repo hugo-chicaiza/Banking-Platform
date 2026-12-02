@@ -3,16 +3,19 @@
 import os
 from datetime import date
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 import pyodbc
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 
 from app.core.migraciones.archivos import lotes
 from app.modules.aprobaciones.manejadores import Parametro
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.creditos import configuracion as c
+from app.modules.creditos import garantes
 from app.modules.creditos.repository import tasas_vigentes
 
 pytestmark = pytest.mark.skipif(
@@ -23,6 +26,56 @@ DSN = (
     "Trusted_Connection=yes;Encrypt=no;DATABASE="
 )
 MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
+
+
+def test_e905_vincula_con_consentimiento_y_limite(bd):
+    with bd.begin() as conn:
+        conn.exec_driver_sql("""
+            ALTER TABLE Clientes.Cliente ADD Identificacion varchar(13) NULL, IdAgenciaRegistro char(3) NULL,
+                FechaConsentimiento datetime2(7) NULL, ConsentimientoDatos bit NULL, Estado varchar(10) NULL;
+            ALTER TABLE Credito.CreditoSolicitud ADD IdAgencia char(3) NULL, IdGarante int NULL;
+            CREATE TABLE Credito.Garante (
+                IdGarante int PRIMARY KEY, IdCliente int NULL, Identificacion varchar(13),
+                EsExterno bit NOT NULL
+            );
+            CREATE TABLE Credito.CreditoGarante (
+                IdSolicitud bigint NOT NULL, IdGarante int NOT NULL,
+                Estado varchar(10) NOT NULL DEFAULT 'Activo', PRIMARY KEY (IdSolicitud,IdGarante)
+            );
+        """)
+        conn.exec_driver_sql("""
+            UPDATE Clientes.Cliente SET Identificacion='0100000001' WHERE IdCliente=1;
+            UPDATE Credito.CreditoSolicitud SET IdAgencia='001';
+            INSERT Credito.Garante VALUES (5,NULL,'0100000002',1),(6,NULL,'0100000001',1);
+        """)
+        _migrar(
+            conn,
+            "cooperativa/202612012100_creditos_garantes.up.sql",
+            "seguridad/202612012100_creditos_garantes_eventos.up.sql",
+        )
+        conn.exec_driver_sql("""
+            UPDATE Credito.Garante SET IdAgenciaRegistro='001', FechaNacimiento='19900101';
+        """)
+        with pytest.raises(HTTPException, match="CONSENTIMIENTO_GARANTE_REQUERIDO"):
+            garantes.vincular(conn, 1, 5, "001")
+        conn.exec_driver_sql(
+            "UPDATE Credito.Garante SET FechaConsentimiento='20200101'"
+        )
+        with pytest.raises(HTTPException, match="GARANTE_ES_DEUDOR"):
+            garantes.vincular(conn, 1, 6, "001")
+        garantes.vincular(conn, 1, 5, "001")
+        conn.exec_driver_sql("""
+            UPDATE Parametros.ParametroValor SET Valor='1'
+            WHERE IdParametro=(SELECT IdParametro FROM Parametros.Parametro WHERE Clave='CRE_GARANTE_MAX_CREDITOS');
+        """)
+        with pytest.raises(HTTPException, match="GARANTE_EXCEDE_LIMITE"):
+            garantes.vincular(conn, 2, 5, "001")
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Credito.CreditoGarante"
+            ).scalar_one()
+            == 1
+        )
 
 
 def _migrar(conn, *archivos):
@@ -198,3 +251,72 @@ def test_reversion_del_evaluador_restaura_la_version_anterior_y_es_repetible(bd)
 
         _migrar(conn, aplicar)
         assert conn.exec_driver_sql(consulta).scalar_one() == vigente
+
+
+def test_esquema_e904_conserva_el_evaluador_y_admite_registrada(bd):
+    from fastapi import HTTPException
+
+    from app.modules.creditos.configuracion_schemas import Condiciones
+    from app.modules.creditos.registro_solicitud import evaluar
+    from app.modules.creditos.schemas import SistemaAmortizacion
+
+    condiciones = Condiciones(
+        plazo_minimo_meses=1,
+        plazo_maximo_meses=60,
+        sistemas_amortizacion=[SistemaAmortizacion.FRANCES],
+        dias_gracia_mora=0,
+        garante_personal="NO_EXIGIDO",
+    )
+
+    consulta = (
+        "SELECT OBJECT_DEFINITION(OBJECT_ID('Credito.usp_EvaluarSolicitudCredito'))"
+    )
+    with bd.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA Cuentas")
+        conn.exec_driver_sql("CREATE TABLE Cuentas.Cuenta (IdCuenta int PRIMARY KEY)")
+        conn.exec_driver_sql("""
+            ALTER TABLE Credito.CreditoSolicitud WITH CHECK ADD
+                CONSTRAINT CK_CreditoSolicitud_Estado
+                CHECK (Estado IN ('APROBADA','RECHAZADA','DESISTIDA','REVISION_MANUAL')),
+                CONSTRAINT CK_CreditoSolicitud_Resolucion
+                CHECK (Estado IN ('APROBADA','REVISION_MANUAL') OR FechaResolucion IS NOT NULL)
+        """)
+        definicion = conn.exec_driver_sql(consulta).scalar_one()
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud SET Estado='RECHAZADA', FechaResolucion=SYSUTCDATETIME()
+            WHERE IdSolicitud<>1;
+        """)
+        _migrar(conn, "cooperativa/202611301230_creditos_solicitudes.up.sql")
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud SET Estado='REGISTRADA', FechaResolucion=NULL
+            WHERE IdSolicitud=1;
+        """)
+        assert conn.exec_driver_sql(consulta).scalar_one() == definicion
+        assert _evaluar(conn, 1) == "APROBADA"
+        fecha = conn.exec_driver_sql(
+            "SELECT FechaSolicitud FROM Credito.CreditoSolicitud WHERE IdSolicitud=1"
+        ).scalar_one()
+        exige = condiciones.model_copy(update={"garante_personal": "SIEMPRE"})
+        with pytest.raises(HTTPException) as error:
+            evaluar(conn, 1, 7, fecha, exige)
+        detalle = cast(dict[str, object], error.value.detail)
+        assert detalle["code"] == "GARANTE_REQUERIDO"
+        evaluar(conn, 1, 7, fecha, condiciones)
+        fila = conn.exec_driver_sql("""
+            SELECT EstadoNuevo, CodigoMotivo, JSON_VALUE(Valores, '$.cuota')
+            FROM Credito.CreditoSolicitudHistorialEstado WHERE IdSolicitud=1
+        """).one()
+        assert fila[0:2] == ("APROBADA", "EVALUACION_APROBADA")
+        assert fila[2] is not None
+        conn.exec_driver_sql("""
+            UPDATE Credito.CreditoSolicitud
+            SET Estado='REGISTRADA', FechaResolucion=NULL, CuotaReferencial=450
+            WHERE IdSolicitud=1;
+        """)
+        evaluar(conn, 1, 7, fecha, exige)
+        rechazo = conn.exec_driver_sql("""
+            SELECT CodigoMotivo, CONVERT(decimal(10,2),JSON_VALUE(Valores, '$.porcentajeCuotaCapacidad'))
+            FROM Credito.CreditoSolicitudHistorialEstado WHERE EstadoNuevo='RECHAZADA'
+        """).one()
+        assert rechazo[0] == "CUOTA_INGRESO_MAX"
+        assert rechazo[1] == 45

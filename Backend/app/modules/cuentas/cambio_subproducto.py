@@ -46,7 +46,11 @@ class CambioAprobable(Destino):
 def _actual(conn: Connection, objetivo: Objetivo, *, bloquear: bool = False):
     id_cuenta = int(objetivo.id)
     if bloquear:
-        titular = obtener_titular_cuenta(conn, id_cuenta)
+        titular = (
+            obtener_titular_cuenta(conn, id_cuenta, agencia=objetivo.agencia)
+            if objetivo.agencia is not None
+            else None
+        )
         if titular is None or clientes.bloquear_cliente(conn, titular) is None:
             raise problema(
                 404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe en la agencia activa."
