@@ -61,8 +61,13 @@ applock del motor, bóveda y el cierre diario.
 3. **Cada día que cambia pasa por `fn_FechaModificable`.** Al primer fallo, 409 con el
    motivo como código: `FECHA_EN_CURSO` (no es posterior al día vigente), `DIA_CERRADO`,
    `PERIODO_CERRADO` o `FECHA_CON_MOVIMIENTOS`.
-   - **`FECHA_NO_ENCONTRADA` no bloquea:** si el año aún no está en el calendario, el
-     feriado se guarda y lo aplicará la generación anual (E4-05).
+   - **`FECHA_NO_ENCONTRADA` solo deja pasar los días posteriores a la fecha contable
+     vigente:** si un año futuro aún no está en el calendario, el feriado se guarda y lo
+     aplicará la generación anual (E4-05). Un día igual o anterior al vigente sin
+     calendario responde `FECHA_EN_CURSO`, igual que si no hay fecha vigente. La fecha
+     vigente se lee con la misma expresión que usa `fn_FechaModificable`.
+   - Las fechas deben estar entre los años 1900 y 9999, los mismos que acepta el `GET`
+     (422 `RANGO_INVALIDO`), para que nunca entre un feriado que no se pueda listar.
 4. **Se marcan o desmarcan solo los días que existen en el calendario.**
    - Un día ya vinculado no se reescribe. Por eso, cambiar el nombre de un feriado
      pasado no toca el calendario.
