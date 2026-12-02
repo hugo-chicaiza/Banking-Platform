@@ -1012,12 +1012,12 @@ def test_cta07_efectivo_y_consumo_decimal_solo_lectura(origen, vigencia, hoy, me
     assert isinstance(resultado.cupo_diario, Decimal)
     assert db.commits == db.rollbacks == 0
     sql, params = db.consultas[-1]
-    assert "Canal.fn_CupoVigente(:id_cuenta, canal.IdCanal)" in sql
+    assert "Canal.fn_CupoVigenteFecha(:id_cuenta, canal.IdCanal, reloj.hoy)" in sql
     assert params == {"id_cuenta": 501, "id_canal": None}
     assert "t.Estado = 'Completada' AND t.TipoOperacion = 'Normal'" in sql
     assert "tt.Naturaleza = 'D'" in sql
-    assert "t.FechaHoraSistema >= l.inicio_mes AND t.FechaHoraSistema < l.manana" in sql
-    assert "t.FechaHoraSistema >= l.hoy" in sql
+    assert "f.Fecha >= l.inicio_mes AND f.Fecha <= l.hoy" in sql
+    assert "t.IdFechaContable = l.IdFechaContable" in sql
     assert (
         "CAST(t.FechaHoraSistema" not in sql
         and "CONVERT(date, t.FechaHoraSistema" not in sql

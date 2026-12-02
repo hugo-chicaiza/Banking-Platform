@@ -6,6 +6,7 @@ from decimal import Decimal
 from threading import Event
 from time import monotonic, sleep
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from fastapi import HTTPException
@@ -75,7 +76,9 @@ def test_primer_deposito_respeta_minimo_rollback_y_concurrencia(monkeypatch):
         with pytest.raises(HTTPException) as rechazo, motor.begin() as conn:
             service.activar_si_corresponde(conn, 1, Decimal(10), 10)
         assert rechazo.value.status_code == 422
-        assert rechazo.value.detail["code"] == "MONTO_BAJO_APERTURA"
+        assert (
+            cast(dict[str, str], rechazo.value.detail)["code"] == "MONTO_BAJO_APERTURA"
+        )
 
         with motor.connect() as conn:
             with conn.begin() as transaccion:
