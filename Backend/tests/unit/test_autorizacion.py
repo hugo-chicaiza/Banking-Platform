@@ -618,6 +618,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/caja/depositos/{idTransaccion}/series"): ("CAJERO",),
     # CAJ - 11
     ("POST", "/api/v1/caja/jornadas/{idJornada}/retiros"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/operaciones/prevalidacion"): (
+        "CAJERO",
+    ),
     # TRX - 03
     ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"): ("SUPERVISOR",),
     # Agencias
@@ -1067,6 +1070,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/caja/jornadas/{idJornada}/depositos"),
         ("POST", "/api/v1/caja/depositos/{idTransaccion}/series"),
         ("POST", "/api/v1/caja/jornadas/{idJornada}/retiros"),
+        ("POST", "/api/v1/caja/jornadas/{idJornada}/operaciones/prevalidacion"),
         ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes/{idRelacion}/fin"),

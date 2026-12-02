@@ -1,4 +1,6 @@
 SET XACT_ABORT ON;
+IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
+    THROW 57450, 'Confirme la base destino del enlace con solicitudes de E7-06.', 1;
 BEGIN TRANSACTION;
 IF COL_LENGTH(N'Transacciones.Transaccion',N'IdSolicitud') IS NULL
     ALTER TABLE Transacciones.Transaccion ADD IdSolicitud bigint NULL;

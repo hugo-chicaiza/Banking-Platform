@@ -38,4 +38,15 @@ BEGIN
     VALUES (@plantilla,1,NULL,'DEBITO','PRINCIPAL','PRODUCTO','CAPITAL'),
            (@plantilla,2,@efectivo,'CREDITO','PRINCIPAL','FIJA',NULL);
 END;
+-- Bandera del retiro habilitada solo en el laboratorio (202612021300 la crea apagada).
+IF NOT EXISTS (SELECT 1 FROM Parametros.Parametro WHERE Clave='FUNCION_CAJA_RETIRO')
+    INSERT Parametros.Parametro (Clave,Modulo,Descripcion,TipoDato)
+    VALUES ('FUNCION_CAJA_RETIRO','Caja','Habilitación de fixture aislado','Booleano');
+UPDATE v SET Valor='true'
+FROM Parametros.ParametroValor v JOIN Parametros.Parametro p ON p.IdParametro=v.IdParametro
+WHERE p.Clave='FUNCION_CAJA_RETIRO';
+INSERT Parametros.ParametroValor (IdParametro,Valor,VigenciaDesde)
+SELECT IdParametro,'true','20200101' FROM Parametros.Parametro p
+WHERE Clave='FUNCION_CAJA_RETIRO'
+  AND NOT EXISTS (SELECT 1 FROM Parametros.ParametroValor v WHERE v.IdParametro=p.IdParametro);
 COMMIT;

@@ -30,7 +30,7 @@ def test_registra_cobro_y_exoneracion_en_la_conexion_del_principal(monkeypatch):
     }
     insertar = Mock(return_value=12)
     debitar = Mock()
-    asiento = Mock()
+    asiento = Mock(return_value=13)
     monkeypatch.setattr(modulo.repository, "insertar_transaccion", insertar)
     monkeypatch.setattr(modulo.repository, "aplicar_movimiento_cuenta", debitar)
     monkeypatch.setattr(modulo, "generar_asiento", asiento)
@@ -71,6 +71,7 @@ def test_registra_cobro_y_exoneracion_en_la_conexion_del_principal(monkeypatch):
     evidencia = conn.execute.call_args.args[1]
     assert evidencia["regla"] == 3 and evidencia["cobro"] is None
     conn.commit.assert_not_called()
+    conn.in_transaction.assert_called_once_with()
 
 
 def test_cobro_positivo_exige_configuracion_de_sis():

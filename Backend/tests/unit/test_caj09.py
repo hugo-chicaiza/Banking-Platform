@@ -11,8 +11,7 @@ import pytest
 from app.modules.caja import aprobacion_monetaria, service
 from app.modules.caja.router import router
 from app.modules.caja.schemas import OperacionVentanilla
-from app.modules.cuentas import repository as cuentas_repo
-from app.modules.transacciones import contabilidad_ventanilla
+from app.modules.transacciones import contabilidad_ventanilla, nucleo
 from app.modules.transacciones import repository as trx_repo
 from app.modules.transacciones.dependencias import DatosAsiento
 from tests.caja_contexto import (
@@ -28,8 +27,12 @@ from tests.caja_contexto import (
 )
 from tests.caja_ventanilla import (
     CUERPO_DEPOSITO,
+    PRESENTANTE,
     preparar_ventanilla,
+    solo_rechazos,
 )
+
+nucleo_reloj_real = nucleo.reloj
 
 
 @pytest.fixture
@@ -99,16 +102,36 @@ def test_caj09_invoca_adaptador_configurado(
     )
     reloj = datetime(2026, 11, 4, 10)
     ctx.conn.execute.return_value.scalar_one.return_value = reloj
+    # Este caso usa el reloj SQL real del núcleo (scalar_one de la conexión).
+    monkeypatch.setattr(nucleo, "reloj", nucleo_reloj_real)
     ctx.conn.execute.return_value.mappings.return_value.one.return_value = {
         "IdSubProducto": 501,
         "CreadoPor": ID_CAJERO,
         "FechaHoraSistema": reloj,
     }
+    ctx.conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "CodigoProcesamiento": "210001",
+        "CodigoTipoAsiento": "CAJA_DEPOSITO",
+        "CodigoMovimientoCaja": "DEPOSITO",
+        "PrefijoComprobante": "VEN",
+    }
     verificar = Mock()
     motor = Mock(return_value=777)
     monkeypatch.setattr(service, "verificar_funcion", verificar)
+    monkeypatch.setattr(
+        service.persona_ventanilla,
+        "umbral_origen_fondos",
+        Mock(return_value=Decimal("10000.00")),
+    )
+    monkeypatch.setattr(service, "_excedente_efectivo", Mock(return_value=None))
+    # Rechazos numerados antes de `con_catalogo` resuelven el prefijo en el catálogo.
+    monkeypatch.setattr(
+        contabilidad_ventanilla.DependenciasVentanilla,
+        "_prefijo_comprobante",
+        lambda self, conn: self._prefijo or "VEN",
+    )
     monkeypatch.setattr(service.reintentos, "recuperar_sin_cuenta", Mock())
-    monkeypatch.setattr(service, "calcular_comisiones", Mock(return_value=[]))
+    monkeypatch.setattr(service.nucleo, "calcular_comisiones", Mock(return_value=[]))
     monkeypatch.setattr(contabilidad_ventanilla, "contabilizar_deposito", motor)
     monkeypatch.setattr(
         contabilidad_ventanilla, "bloquear_numeracion", lambda conn: True
@@ -119,7 +142,7 @@ def test_caj09_invoca_adaptador_configurado(
         contabilidad_ventanilla, "reservar_comprobante_ventanilla", reservar
     )
     secuencia = contabilidad_ventanilla.Numeracion(
-        comprobante, "000001", "210000", "000001", "261104000001", None
+        comprobante, "000001", "210001", "000001", "261104000001", None
     )
     numerar = Mock(return_value=secuencia)
     monkeypatch.setattr(contabilidad_ventanilla, "numerar_transaccion", numerar)
@@ -152,21 +175,19 @@ def test_caj09_invoca_adaptador_configurado(
             id_solicitud_aprobada=52,
         )
         assert comprobante_real.id_transaccion == 5001 and not replay
-        assert any(
-            llamada.args[1] == {"solicitud": 52, "transaccion": 5001}
-            for llamada in ctx.conn.execute.call_args_list
-            if len(llamada.args) > 1
-        )
+        assert ctx.llamadas["vincular_solicitud"] == [(5001, 52)]
         return
     if modo == "pendiente":
+        # El autorizador informa que supera el umbral de segunda persona (E1-11).
         ctx.fake(
-            "limite_institucional",
+            "autorizar_operacion",
             {
-                "MontoMaximoOperacion": 1000,
-                "MontoMaximoDiario": None,
-                "MontoRequiereAprobacion": 50,
+                "CodigoRespuesta": "00",
+                "Comision": 0,
+                "Mensaje": "Resultado",
+                "RequiereAprobacion": True,
             },
-            cuentas_repo,
+            trx_repo,
         )
         monkeypatch.setattr(
             aprobacion_monetaria,
@@ -205,8 +226,8 @@ def test_caj09_invoca_adaptador_configurado(
     verificar.assert_called_once_with(
         ctx.conn, "FUNCION_CAJA_DEPOSITO", reloj.date(), "001"
     )
-    reservar.assert_called_once_with(ctx.conn, "001", 4)
-    numerar.assert_called_once_with(ctx.conn, reloj, "VEN", "210000", comprobante)
+    reservar.assert_called_once_with(ctx.conn, "001", 4, "VEN")
+    numerar.assert_called_once_with(ctx.conn, reloj, "VEN", "210001", comprobante)
     assert motor.call_args.args == (ctx.conn,)
     assert motor.call_args.kwargs["id_subproducto"] == 501
     assert ctx.llamadas["insertar_movimiento_caja"][0][6] == 777
@@ -225,14 +246,14 @@ def test_deposito_comparte_instante_con_el_calendario(
 
     assert r.status_code == 201, r.text
     reloj.assert_called_once_with()
-    assert ctx.llamadas["id_fecha_contable"] == [(instante,)]
+    assert ctx.llamadas["resolver_id_fecha_contable"] == [(instante,)]
     datos = ctx.llamadas["insertar_transaccion"][0][0]
     assert datos["fecha_hora"] == instante
 
 
 def test_caj09_reintento_idempotente_200(ctx: Contexto) -> None:
     preparar_ventanilla(ctx)
-    ctx.fake("buscar_por_registro_unico", TRANSACCION, trx_repo)
+    ctx.fake("buscar_por_clave", TRANSACCION, trx_repo)
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
     assert r.status_code == 200
     assert r.headers["idempotent-replay"] == "true"
@@ -255,7 +276,7 @@ def test_caj09_registro_unico_reutilizado_409(
     ctx: Contexto, previa: dict[str, Any]
 ) -> None:
     preparar_ventanilla(ctx)
-    ctx.fake("buscar_por_registro_unico", previa, trx_repo)
+    ctx.fake("buscar_por_clave", previa, trx_repo)
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
     assert r.status_code == 409
     assert code(r) == "REGISTRO_UNICO_REUTILIZADO"
@@ -292,7 +313,7 @@ def test_caj09_reglas(
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=cuerpo)
     assert r.status_code == status
     assert code(r) == codigo
-    assert not ctx.llamadas["insertar_transaccion"]
+    solo_rechazos(ctx)
 
 
 def test_caj09_cuenta_cerrada_o_inexistente(ctx: Contexto) -> None:
@@ -385,3 +406,33 @@ def test_caj09_naturaleza_desde_la_base(ctx: Contexto) -> None:
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
     assert r.status_code == 201, r.text
     assert ctx.llamadas["aplicar_movimiento_cuenta"][0][2] == "C"
+
+
+@pytest.mark.parametrize("ruta", ["depositos", "retiros", "operaciones/prevalidacion"])
+def test_ventanilla_no_opera_con_el_canal_sis(ctx: Contexto, ruta: str) -> None:
+    """Si la configuración apunta al Id de SIS, nada se registra: SIS no tiene cupos."""
+    preparar_ventanilla(ctx)
+    ctx.fake("codigo_canal", "SIS", trx_repo)
+    cuerpo = (
+        {**CUERPO_DEPOSITO, **PRESENTANTE} if ruta == "retiros" else CUERPO_DEPOSITO
+    )
+    if ruta.startswith("operaciones"):
+        cuerpo = {
+            "tipo": "Deposito",
+            **{k: v for k, v in CUERPO_DEPOSITO.items() if k != "registroUnico"},
+        }
+    r = ctx.cliente.post(f"{BASE}/jornadas/55/{ruta}", json=cuerpo)
+    assert (r.status_code, code(r)) == (503, "CONFIGURACION_INCOMPLETA")
+    assert not ctx.llamadas.get("insertar_transaccion")
+    assert not ctx.llamadas.get("autorizar_operacion")
+    assert not ctx.llamadas.get("obtener_cuenta")
+
+
+def test_el_cuerpo_no_elige_el_canal() -> None:
+    from pydantic import ValidationError
+
+    from app.modules.caja.schemas import DepositoVentanilla, RetiroVentanilla
+
+    for modelo in (DepositoVentanilla, RetiroVentanilla):
+        with pytest.raises(ValidationError):
+            modelo.model_validate({**CUERPO_DEPOSITO, "idCanal": 6})

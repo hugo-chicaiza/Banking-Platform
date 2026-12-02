@@ -27,15 +27,21 @@ from app.modules.aprobaciones.servicio import Servicio
 from app.modules.caja import service
 from app.modules.caja.router import router
 from app.modules.caja.schemas import RetiroVentanilla
+from app.modules.transacciones import nucleo
 from app.modules.transacciones.contabilidad_ventanilla import DependenciasRetiro
 from app.modules.transacciones.router import router as router_transacciones
 from tests.caja_contexto import usuario
+from tests.e7_jornadas import dinero_inicial_consistente, jornada_nueva
 from tests.sesion import simular_sesion
 
 pytestmark = pytest.mark.skipif(
     os.getenv("E7_CAJ09_EXPORTACION_SQL") != "1",
     reason="Requiere una exportación institucional restaurada y la semilla CAJ-09.",
 )
+
+# Tipo de documento del cliente ficticio de la semilla E7LAB.
+DOCUMENTO_LAB = "P"
+IDENTIFICACION_LAB = "E7FICTICIO"
 
 ESTADO_OPERACIONES = text("""
     SELECT
@@ -70,8 +76,10 @@ def comprobar_aprobacion_real(
     seguridad = create_engine(
         "mssql+pyodbc://", creator=abrir_seguridad, poolclass=NullPool
     )
-    monkeypatch.setenv("E111_GRUPOS_WORKOS", '{"CAJERO":71}')
-    get_settings.cache_clear()
+    # La traducción rol → GrupoID es de E1-11 (parametros.limites); aquí se sustituye.
+    monkeypatch.setattr(
+        nucleo, "grupos_limite", lambda roles: (71,) if "CAJERO" in roles else ()
+    )
     org = "org_e7lab"
     cajero = replace(
         usuario("CAJERO"), id_organizacion=org, id_usuario="user_e7_cajero"
@@ -124,6 +132,8 @@ def comprobar_aprobacion_real(
         datos = {
             "idCuenta": cuenta,
             "idClientePresentante": titular,
+            "tipoDocumentoVerificado": DOCUMENTO_LAB,
+            "numeroDocumentoVerificado": IDENTIFICACION_LAB,
             "monto": "20.00",
             "registroUnico": uuid4().hex[:12].upper(),
         }
@@ -422,7 +432,7 @@ def test_caj09_contabiliza_deposito_sql(
                             SELECT t.Estado,t.CodigoRespuesta,c.Estado,c.Saldo
                             FROM Transacciones.Transaccion t
                             JOIN Cuentas.Cuenta c ON c.IdCuenta=t.IdCuenta
-                            WHERE t.ClaveIdempotenciaVentanilla=:clave
+                            WHERE t.ClaveIdempotencia=:clave
                         """),
                                 {"clave": intento["registroUnico"]},
                             ).one()
@@ -458,10 +468,14 @@ def test_caj09_contabiliza_deposito_sql(
                     WHERE CodigoPlantilla='CAJA_DEPOSITO'
                 """)
                 )
+                antes_sin_plantilla = tuple(conn.execute(ESTADO_OPERACIONES).one())
             try:
                 fallo = client.post(ruta, json=cuerpo)
                 assert fallo.status_code >= 400, fallo.text
                 with engine.connect() as conn:
+                    assert tuple(conn.execute(ESTADO_OPERACIONES).one()) == (
+                        antes_sin_plantilla
+                    )
                     assert tuple(
                         conn.execute(
                             text("""
@@ -559,7 +573,7 @@ def test_caj09_contabiliza_deposito_sql(
             assert respuesta.json()["numeroComprobante"].startswith("VEN-001-")
             registro_institucional, clave_cliente = conn.execute(
                 text("""
-                    SELECT RegistroUnico,ClaveIdempotenciaVentanilla
+                    SELECT RegistroUnico,ClaveIdempotencia
                     FROM Transacciones.Transaccion WHERE IdTransaccion=:id
                 """),
                 {"id": transaccion},
@@ -614,47 +628,11 @@ def test_caj09_contabiliza_deposito_sql(
 
         if estado_inicial == "Activa":
             with engine.begin() as conn:
-                jornada_segundo = conn.scalar(
-                    text("""
-                    SET NOCOUNT ON;
-                    IF NOT EXISTS (SELECT 1 FROM Caja.JornadasCaja WHERE IdUsuario=8)
-                    BEGIN
-                        INSERT Caja.CajaFisica (
-                            IdAgencia, CodigoCaja, Estado, FechaCreacion
-                        ) VALUES ('001', 'E7LAB-CONTADOR-2', 1, SYSDATETIME());
-                        INSERT Caja.JornadasCaja (
-                            IdUsuario, IdCajaFisica, IdAgencia, FechaHoraApertura,
-                            DineroInicial, Estado
-                        ) VALUES (8, CONVERT(int, SCOPE_IDENTITY()), '001', SYSDATETIME(),
-                                  500, 'ABIERTA');
-                    END;
-                    DECLARE @jornada int = (
-                        SELECT IdJornadaCaja FROM Caja.JornadasCaja WHERE IdUsuario=8
-                    );
-                    IF NOT EXISTS (
-                        SELECT 1 FROM Caja.DotacionesCaja
-                        WHERE IdJornadaCaja=@jornada AND TipoDotacion='INICIAL'
-                    )
-                    BEGIN
-                        DECLARE @boveda int = (
-                            SELECT IdBoveda FROM Boveda.Boveda WHERE CodigoBoveda='E7LAB'
-                        );
-                        DECLARE @fecha int = (
-                            SELECT TOP (1) IdFechaContable FROM Contabilidad.FechaContable
-                            ORDER BY Fecha
-                        );
-                        INSERT Boveda.MovimientoBoveda (
-                            IdBoveda, TipoMovimiento, Naturaleza, Monto, SaldoAnterior,
-                            SaldoPosterior, AutorizadoPor, IdUsuarioMovimiento, IdFechaContable
-                        ) VALUES (@boveda, 'DotacionCaja', 'E', 500, 1000, 500, 9, 8, @fecha);
-                        INSERT Caja.DotacionesCaja (
-                            IdJornadaCaja, IdBoveda, AutorizadoPor, Monto, TipoDotacion,
-                            IdMovimientoBoveda, IdFechaContable
-                        ) VALUES (@jornada, @boveda, 9, 500, 'INICIAL', SCOPE_IDENTITY(), @fecha);
-                    END;
-                    SELECT @jornada;
-                """)
-                )
+                # Jornada nueva en cada corrida: antes era persistente y su efectivo
+                # dependía de qué retiro concurrente había ganado en corridas previas.
+                jornada_segundo = jornada_nueva(conn, 8, Decimal(500))
+                for id_jornada in (jornada, jornada_segundo):
+                    assert dinero_inicial_consistente(conn, id_jornada), id_jornada
             barrera_dos_cajeros = Barrier(2)
 
             def depositar_por_cajero(cajero: int, id_jornada: object):
@@ -691,6 +669,8 @@ def test_caj09_contabiliza_deposito_sql(
                             "idCuenta": cuenta,
                             "monto": "200.00",
                             "idClientePresentante": presentante,
+                            "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                            "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                             "registroUnico": uuid4().hex[:12].upper(),
                         }
                     )
@@ -720,6 +700,14 @@ def test_caj09_contabiliza_deposito_sql(
                         return ejecutar(conn), ejecutar(conn)
 
                 assert jornada is not None and jornada_segundo is not None
+                # Precondición: ambas cajas pueden pagar 200; así el único límite del
+                # segundo retiro es el saldo de la cuenta, gane quien gane la carrera.
+                with engine.connect() as conn:
+                    for id_jornada in (jornada, jornada_segundo):
+                        efectivo = service.saldo_esperado(
+                            service._totales(conn, id_jornada)
+                        )
+                        assert efectivo >= Decimal(200), (id_jornada, efectivo)
                 with ThreadPoolExecutor(max_workers=2) as ejecutores:
                     retiro_a = ejecutores.submit(retirar, 7, jornada)
                     retiro_b = ejecutores.submit(retirar, 8, jornada_segundo)
@@ -764,7 +752,7 @@ def test_caj09_contabiliza_deposito_sql(
                         Decimal(200),
                     )
                 for identidad, codigo_esperado in (
-                    (None, "PRESENTANTE_NO_AUTORIZADO"),
+                    (None, "PERSONA_NO_AUTORIZADA"),
                     (presentante, "FONDOS_INSUFICIENTES"),
                 ):
                     with engine.begin() as conn:
@@ -778,6 +766,8 @@ def test_caj09_contabiliza_deposito_sql(
                         {
                             "idCuenta": cuenta,
                             "idClientePresentante": identidad,
+                            "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                            "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                             "monto": "40.00",
                             "registroUnico": uuid4().hex[:12].upper(),
                         }
@@ -865,6 +855,8 @@ def test_caj09_contabiliza_deposito_sql(
                                 "idCuenta": cuenta,
                                 "monto": "600.00",
                                 "idClientePresentante": presentante,
+                                "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                                "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                                 "registroUnico": uuid4().hex[:12].upper(),
                             }
                         )
@@ -884,7 +876,7 @@ def test_caj09_contabiliza_deposito_sql(
                             assert conn.execute(
                                 text("""
                                 SELECT Estado,CodigoRespuesta
-                                FROM Transacciones.Transaccion WHERE ClaveIdempotenciaVentanilla=:clave
+                                FROM Transacciones.Transaccion WHERE ClaveIdempotencia=:clave
                             """),
                                 {"clave": intento_limite.registro_unico},
                             ).one() == ("Rechazada", "61")
@@ -930,19 +922,21 @@ def test_caj09_contabiliza_deposito_sql(
                         monkeypatch.setenv("CAJA_RETIRO_PROCESAMIENTO", "010000")
                         get_settings.cache_clear()
                         with engine.begin() as conn:
+                            # La bandera la crea 202612021300 (apagada): valor temporal
+                            # de agencia, que prevalece sobre el global y se borra al final.
                             id_bandera = conn.scalar(
                                 text("""
-                                INSERT Parametros.Parametro (Clave,Modulo,Descripcion,TipoDato)
-                                OUTPUT inserted.IdParametro
-                                VALUES ('FUNCION_CAJA_RETIRO','Caja','Fixture local E7','Booleano');
+                                SET NOCOUNT ON;
+                                IF NOT EXISTS (SELECT 1 FROM Parametros.Parametro
+                                               WHERE Clave='FUNCION_CAJA_RETIRO')
+                                    INSERT Parametros.Parametro (Clave,Modulo,Descripcion,TipoDato)
+                                    VALUES ('FUNCION_CAJA_RETIRO','Caja','Fixture local E7','Booleano');
+                                INSERT Parametros.ParametroValor
+                                    (IdParametro,IdAgencia,Valor,VigenciaDesde)
+                                OUTPUT inserted.IdParametroValor
+                                SELECT IdParametro,'001','true','20200101'
+                                FROM Parametros.Parametro WHERE Clave='FUNCION_CAJA_RETIRO';
                             """)
-                            )
-                            conn.execute(
-                                text("""
-                                INSERT Parametros.ParametroValor (IdParametro,Valor,VigenciaDesde)
-                                VALUES (:id,'true','20200101');
-                            """),
-                                {"id": id_bandera},
                             )
                         try:
                             with engine.begin() as conn:
@@ -965,6 +959,8 @@ def test_caj09_contabiliza_deposito_sql(
                                         {
                                             "monto": "20.00",
                                             "idClientePresentante": presentante,
+                                            "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                                            "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                                         },
                                     ),
                                 ):
@@ -1021,6 +1017,8 @@ def test_caj09_contabiliza_deposito_sql(
                                 datos = {
                                     "idCuenta": cuenta,
                                     "idClientePresentante": presentante,
+                                    "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                                    "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                                     "monto": "20.00",
                                     "registroUnico": uuid4().hex[:12].upper(),
                                 }
@@ -1105,6 +1103,8 @@ def test_caj09_contabiliza_deposito_sql(
                                     json={
                                         "idCuenta": cuenta,
                                         "idClientePresentante": presentante,
+                                        "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                                        "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                                         "monto": str(saldo_para_retiro),
                                         "registroUnico": uuid4().hex[:12].upper(),
                                     },
@@ -1131,6 +1131,8 @@ def test_caj09_contabiliza_deposito_sql(
                                         json={
                                             "idCuenta": cuenta,
                                             "idClientePresentante": presentante,
+                                            "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                                            "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                                             "monto": "20.00",
                                             "registroUnico": uuid4().hex[:12].upper(),
                                         },
@@ -1181,6 +1183,8 @@ def test_caj09_contabiliza_deposito_sql(
                                     intento_temprano = {
                                         "idCuenta": cuenta,
                                         "idClientePresentante": presentante,
+                                        "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                                        "numeroDocumentoVerificado": IDENTIFICACION_LAB,
                                         "monto": "20.00",
                                         "registroUnico": uuid4().hex[:12].upper(),
                                     }
@@ -1225,8 +1229,7 @@ def test_caj09_contabiliza_deposito_sql(
                             with engine.begin() as conn:
                                 conn.execute(
                                     text("""
-                                    DELETE Parametros.ParametroValor WHERE IdParametro=:id;
-                                    DELETE Parametros.Parametro WHERE IdParametro=:id;
+                                    DELETE Parametros.ParametroValor WHERE IdParametroValor=:id;
                                 """),
                                     {"id": id_bandera},
                                 )

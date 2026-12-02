@@ -1,3 +1,7 @@
+SET XACT_ABORT ON;
+IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
+    THROW 57449, 'Confirme la base destino de los rechazos sin cuenta de E7-01.', 1;
+BEGIN TRANSACTION;
 IF OBJECT_ID(N'Transacciones.RechazoVentanillaSinCuenta', N'U') IS NULL
 BEGIN
     CREATE TABLE Transacciones.RechazoVentanillaSinCuenta (
@@ -15,3 +19,4 @@ BEGIN
         Resultado nvarchar(max) NOT NULL CHECK (ISJSON(Resultado)=1)
     );
 END;
+COMMIT;

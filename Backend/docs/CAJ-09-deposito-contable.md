@@ -58,7 +58,7 @@ su inspección local.
 ## Aprobaciones monetarias y consulta de rechazos
 
 - Cooperativa requiere el catálogo E1-11 de `ab2996e0`, el comprobante de ejecución de E0-08 y la migración `202612021000_e706_transaccion_solicitud`.
-- Seguridad requiere el catálogo y la cola E0-08, y la migración `202612021000_e706_aprobacion_monetaria`. La decisión exige el permiso efectivo `caja:aprobar-monetaria` y el alcance de la agencia.
+- Seguridad requiere el catálogo y la cola E0-08, y la migración `202612021005_e706_aprobacion_monetaria` (renombrada desde `202612021000`, sello que ocupa el cierre diario de #618). La decisión exige el permiso efectivo `caja:aprobar-monetaria` y el alcance de la agencia.
 - `E111_GRUPOS_WORKOS` vincula roles efectivos con los identificadores de grupo del catálogo de límites. La revalidación usa los roles vigentes al ejecutar.
 - El solicitante consulta `GET /api/v1/caja/solicitudes/{idSolicitud}` y recupera el comprobante reenviando la misma petición cuando la solicitud queda ejecutada. E0-08 conserva el rechazo y la cancelación de la solicitud.
 - TRX-01 incluye los rechazos sin cuenta con `idRechazoSinCuenta` y `cuentaSolicitada`. El registro conserva su propio identificador y queda fuera de las tablas de movimientos.

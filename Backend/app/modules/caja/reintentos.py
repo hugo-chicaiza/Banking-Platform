@@ -1,4 +1,8 @@
-"""Resultado inmutable de una operación de ventanilla registrada."""
+"""Ventanilla sobre el almacén común de idempotencia (`transacciones.idempotencia`).
+
+Aquí queda lo propio del canal: la huella del cuerpo de ventanilla, el comprobante y los
+rechazos de cuentas inexistentes, que no tienen fila en Transaccion.
+"""
 
 import json
 from datetime import datetime
@@ -8,46 +12,25 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.congelacion import congelar
-from app.modules.caja.schemas import Comprobante, OperacionVentanilla
+from app.modules.caja.schemas import Comprobante, OperacionVentanilla, peticion_estable
+from app.modules.transacciones import idempotencia
 
 
 def huella_peticion(datos: OperacionVentanilla) -> bytes:
-    contenido = datos.model_dump(mode="json", exclude={"registro_unico", "monto"})
-    contenido["monto"] = f"{datos.monto:.2f}"
+    contenido = peticion_estable(datos)
+    del contenido["registro_unico"]
     return congelar(contenido).huella
 
 
 def recuperar(
     conn: Connection, id_transaccion: int, huella: bytes
 ) -> Comprobante | None:
-    fila = (
-        conn.execute(
-            text("""
-            SELECT Huella, Comprobante FROM Transacciones.ReintentoVentanilla
-            WHERE IdTransaccion=:id
-        """),
-            {"id": id_transaccion},
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if fila is None:
-        return None
-    if bytes(fila["Huella"]) != huella:
-        raise problema(
-            409,
-            "REGISTRO_UNICO_REUTILIZADO",
-            "El registroUnico ya se usó con datos diferentes.",
-        )
-    resultado = json.loads(fila["Comprobante"])
-    if "rechazo" in resultado:
-        rechazo = resultado["rechazo"]
-        raise HTTPException(rechazo["estado"], rechazo["detalle"])
-    return Comprobante.model_validate(resultado)
+    contenido = idempotencia.recuperar(conn, id_transaccion, huella)
+    return None if contenido is None else Comprobante.model_validate_json(contenido)
 
 
 def guardar(conn: Connection, resultado: Comprobante, huella: bytes) -> None:
-    _guardar(
+    idempotencia.guardar(
         conn,
         resultado.id_transaccion,
         huella,
@@ -58,26 +41,7 @@ def guardar(conn: Connection, resultado: Comprobante, huella: bytes) -> None:
 def guardar_rechazo(
     conn: Connection, id_transaccion: int, huella: bytes, error: HTTPException
 ) -> None:
-    resultado = json.dumps(
-        {"rechazo": {"estado": error.status_code, "detalle": error.detail}}
-    )
-    _guardar(conn, id_transaccion, huella, resultado)
-
-
-def _guardar(
-    conn: Connection, id_transaccion: int, huella: bytes, resultado: str
-) -> None:
-    conn.execute(
-        text("""
-            INSERT Transacciones.ReintentoVentanilla (IdTransaccion,Huella,Comprobante)
-            VALUES (:id,:huella,:comprobante)
-        """),
-        {
-            "id": id_transaccion,
-            "huella": huella,
-            "comprobante": resultado,
-        },
-    )
+    idempotencia.guardar_rechazo(conn, id_transaccion, huella, error)
 
 
 def recuperar_sin_cuenta(

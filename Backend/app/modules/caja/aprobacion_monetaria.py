@@ -12,7 +12,12 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
-from app.modules.caja.schemas import OperacionVentanilla, RetiroVentanilla
+from app.modules.caja.schemas import (
+    DepositoVentanilla,
+    OperacionVentanilla,
+    RetiroVentanilla,
+    peticion_estable,
+)
 
 CODIGO = "CAJA-MONETARIA"
 TIPO_OBJETIVO = "OperacionVentanilla"
@@ -32,10 +37,8 @@ def _objetivo(jornada: int, datos: OperacionVentanilla) -> str:
 def _contenido(
     usuario: Usuario, datos: OperacionVentanilla, tipo: Tipo, cajero: int, ip: str
 ) -> dict[str, Any]:
-    peticion = datos.model_dump(mode="json")
-    peticion["monto"] = f"{datos.monto:.2f}"
     return {
-        "peticion": peticion,
+        "peticion": peticion_estable(datos),
         "tipo": tipo,
         "organizacion": usuario.id_organizacion,
         "cajero": cajero,
@@ -182,7 +185,7 @@ class Monetaria:
 
         tipo: Tipo = contenido["tipo"]
         retiro = tipo == "Retiro"
-        modelo = RetiroVentanilla if retiro else OperacionVentanilla
+        modelo = RetiroVentanilla if retiro else DepositoVentanilla
         datos = modelo.model_validate(contenido["peticion"])
         actor = identidad.vigente(solicitante, contenido["organizacion"])
         actor.alcance(objetivo.agencia)

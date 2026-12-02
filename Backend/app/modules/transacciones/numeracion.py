@@ -151,11 +151,26 @@ def numerar_transaccion(
     )
 
 
-def reservar_comprobante_ventanilla(conn: Connection, agencia: str, canal: int) -> str:
+def prefijo_valido(prefijo: str) -> bool:
+    return (
+        len(prefijo) == 3
+        and prefijo.isascii()
+        and prefijo.isalpha()
+        and prefijo.isupper()
+    )
+
+
+def reservar_comprobante_ventanilla(
+    conn: Connection, agencia: str, canal: int, prefijo_canal: str = "VEN"
+) -> str:
     """Reserva el siguiente comprobante dentro de la transacción monetaria."""
     if len(agencia) != 3 or not agencia.isascii() or not agencia.isalnum():
         raise problema(503, "NUMERACION_NO_DISPONIBLE", "Código de agencia inválido.")
-    prefijo = f"VEN-{agencia}-"
+    if not prefijo_valido(prefijo_canal):
+        raise problema(
+            503, "CONFIGURACION_INCOMPLETA", "Prefijo de comprobante inválido."
+        )
+    prefijo = f"{prefijo_canal}-{agencia}-"
     numero = conn.execute(
         text("""
         SET NOCOUNT ON;

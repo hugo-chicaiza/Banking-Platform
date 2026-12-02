@@ -1,4 +1,6 @@
 SET XACT_ABORT ON;
+IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
+    THROW 57448, 'Confirme la base destino del catalogo por canal de E7-01.', 1;
 BEGIN TRANSACTION;
 IF OBJECT_ID(N'Transacciones.TipoTransaccionCanal', N'U') IS NULL
 BEGIN

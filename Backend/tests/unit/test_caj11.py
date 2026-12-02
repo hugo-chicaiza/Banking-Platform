@@ -1,5 +1,7 @@
 """CAJ-11 · POST /api/v1/caja/jornadas/{idJornada}/retiros (pruebas sin BD)."""
 
+import sys
+import types
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import Decimal
@@ -7,9 +9,10 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.core.config.settings import get_settings
 from app.modules.caja import service
 from app.modules.caja.router import router
-from app.modules.cuentas import repository as cuentas_repo
+from app.modules.transacciones import nucleo
 from app.modules.transacciones import repository as trx_repo
 from tests.caja_contexto import (
     BASE,
@@ -20,8 +23,10 @@ from tests.caja_contexto import (
     crear_contexto,
 )
 from tests.caja_ventanilla import (
+    PRESENTANTE,
     DependenciasFalsas,
     preparar_ventanilla,
+    solo_rechazos,
 )
 
 
@@ -35,6 +40,7 @@ CUERPO_RETIRO = {
     "monto": 100.0,
     "registroUnico": "R1B2C3D4E5F6",
     "desglose": [{"idDenominacion": 1, "cantidad": 2}],
+    **PRESENTANTE,
 }
 
 
@@ -49,14 +55,19 @@ def preparar_retiro(ctx: Contexto, codigo: str = "00") -> DependenciasFalsas:
     return deps
 
 
-def test_caj11_retiro_completo(ctx: Contexto) -> None:
-    deps = preparar_retiro(ctx)
+def test_caj11_retiro_completo(ctx: Contexto, monkeypatch: pytest.MonkeyPatch) -> None:
+    preparar_retiro(ctx)
+    # E7-05: la comisión sale del catálogo y se cobra por SIS en la misma transacción.
+    cobros = [Mock(monto_cobrar=Decimal("0.50"))]
+    monkeypatch.setattr(nucleo, "calcular_comisiones", Mock(return_value=cobros))
     r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
     assert r.status_code == 201, r.text
     assert r.json()["denominaciones"] == [{"idDenominacion": 1, "cantidad": 2}]
     assert ctx.llamadas["autorizar_operacion"] == [(501, 4, "Retiro", Decimal("100.0"))]
     assert ctx.llamadas["aplicar_movimiento_cuenta"][0][2] == "D"
-    assert deps.comisiones == [(5001, Decimal("0.50"))]
+    cobrar = nucleo.cobro_ventanilla.registrar
+    assert isinstance(cobrar, Mock)
+    cobrar.assert_called_once_with(ctx.conn, 5001, cobros)
     assert ctx.llamadas["id_tipo_movimiento_caja"] == [("RET_E", "E")]
 
 
@@ -75,7 +86,7 @@ def test_retiro_comparte_instante_con_autorizacion_y_calendario(
     assert r.status_code == 201, r.text
     reloj.assert_called_once_with()
     assert autorizar.call_args.kwargs["fecha_hora"] == instante
-    assert ctx.llamadas["id_fecha_contable"] == [(instante,)]
+    assert ctx.llamadas["resolver_id_fecha_contable"] == [(instante,)]
     assert ctx.llamadas["insertar_transaccion"][0][0]["fecha_hora"] == instante
 
 
@@ -94,7 +105,7 @@ def test_caj11_rechazos_de_autorizacion(
     r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
     assert r.status_code == status
     assert code(r) == codigo
-    assert not ctx.llamadas["insertar_transaccion"]
+    solo_rechazos(ctx)
 
 
 def test_caj11_fondos_insuficientes_indica_monto_mas_comision(ctx: Contexto) -> None:
@@ -111,42 +122,62 @@ def test_caj11_fondos_insuficientes_indica_monto_mas_comision(ctx: Contexto) -> 
     assert r.status_code == 422
     assert code(r) == "FONDOS_INSUFICIENTES"
     assert r.json()["montoRequerido"] == "50.45"
-    assert not ctx.llamadas["insertar_transaccion"] and not deps.asientos
+    solo_rechazos(ctx)
+    assert not deps.asientos
 
 
 @pytest.mark.parametrize(
-    ("por_operacion", "por_dia", "usado", "estado"),
-    [(99, 200, 0, 422), (200, 150, 51, 422), (100, 150, 50, 201)],
+    ("respuesta", "capa", "estado", "codigo"),
+    [
+        ("61", "INSTITUCION", 422, "LIMITE_INSTITUCIONAL_EXCEDIDO"),
+        ("61", "SUBPRODUCTO", 422, "OPERACION_RECHAZADA"),
+        ("61", "CUENTA", 422, "OPERACION_RECHAZADA"),
+        ("00", None, 201, None),
+    ],
 )
-def test_caj11_aplica_maximos_institucionales_antes_del_retiro(
+def test_caj11_tres_capas_en_el_autorizador(
     ctx: Contexto,
     monkeypatch: pytest.MonkeyPatch,
-    por_operacion,
-    por_dia,
-    usado,
-    estado,
+    respuesta: str,
+    capa: str | None,
+    estado: int,
+    codigo: str | None,
 ) -> None:
+    """E7-01: institución, subproducto y cuenta se evalúan en usp_AutorizarOperacion
+    con la fecha contable, el cliente presente y la agencia; el núcleo traduce la capa."""
     deps = preparar_retiro(ctx)
-    limite = Mock(
+    # La traducción rol → GrupoID es de E1-11 (parametros.limites); aquí se sustituye.
+    monkeypatch.setattr(
+        nucleo, "grupos_limite", lambda roles: (71,) if "CAJERO" in roles else ()
+    )
+    autorizar = Mock(
         return_value={
-            "MontoMaximoOperacion": por_operacion,
-            "MontoMaximoDiario": por_dia,
+            "CodigoRespuesta": respuesta,
+            "Mensaje": "Resultado",
+            "Comision": Decimal(0),
+            "RequiereAprobacion": False,
+            "CapaLimite": capa,
         }
     )
-    monkeypatch.setattr(cuentas_repo, "limite_institucional", limite)
-    ctx.fake("monto_diario_operaciones", Decimal(usado), trx_repo)
-
-    r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
+    monkeypatch.setattr(trx_repo, "autorizar_operacion", autorizar)
+    try:
+        r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
+    finally:
+        get_settings.cache_clear()
 
     assert r.status_code == estado, r.text
-    assert limite.call_args.kwargs == {
-        "tipo": "Retiro",
-        "agencia": "001",
-        "grupo": None,
-    }
-    if estado == 422:
-        assert code(r) == "LIMITE_INSTITUCIONAL_EXCEDIDO"
-        assert not ctx.llamadas["insertar_transaccion"] and not deps.asientos
+    capas = autorizar.call_args.kwargs["capas"]
+    assert capas == trx_repo.CapasAutorizacion(
+        id_fecha_contable=20261104,
+        aplicar_limite_institucional=True,
+        grupos_limite=(71,),
+        id_agencia_limite="001",
+        id_cliente_presentante=125,
+    )
+    if codigo is not None:
+        assert code(r) == codigo
+        solo_rechazos(ctx)
+        assert not deps.asientos
 
 
 def test_caj11_efectivo_insuficiente_en_caja(ctx: Contexto) -> None:
@@ -199,9 +230,32 @@ def test_main_expone_las_operaciones_de_caja() -> None:
     ids = {op for (_, ruta), op in _operaciones().items() if "/api/v1/caja" in ruta}
     assert ids == {f"CAJ{n:02d}" for n in range(1, 19)} | {
         "CAJSolicitudMonetaria",
+        "CAJ09Prevalidacion",
         "CAJ07Autorizadores",
         "CAJ07Solicitud",
         "CAJ07Solicitudes",
         "CAJ07Confirmacion",
         "CAJ07Rechazo",
     }
+
+
+def test_grupos_limite_delega_en_e111(monkeypatch: pytest.MonkeyPatch) -> None:
+    """E1-11 es propietario de E111_GRUPOS_WORKOS; el núcleo E7 solo consume su traducción."""
+    vistos: list[tuple[str, ...]] = []
+    falso = types.ModuleType("app.modules.parametros.limites")
+
+    def grupos_autorizados(roles: tuple[str, ...]) -> tuple[int, ...]:
+        vistos.append(roles)
+        return (5, 71)
+
+    vars(falso)["grupos_autorizados"] = grupos_autorizados
+    monkeypatch.setitem(sys.modules, "app.modules.parametros.limites", falso)
+    assert nucleo.grupos_limite(("CAJERO",)) == (5, 71)
+    assert vistos == [("CAJERO",)]
+
+
+def test_grupos_limite_sin_e111_no_aplica_grupos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "app.modules.parametros.limites", None)
+    assert nucleo.grupos_limite(("CAJERO", "SUPERVISOR")) == ()

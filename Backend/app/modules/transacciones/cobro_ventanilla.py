@@ -15,6 +15,7 @@ from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.parametros.schemas import CobroComision
 from app.modules.transacciones import repository
+from app.modules.transacciones.dependencias import DatosAsiento
 from app.modules.transacciones.numeracion import numerar_transaccion
 
 TIPO_COBRO = "Cobro_Comision"
@@ -95,61 +96,87 @@ def _debitar(conn: Connection, id_principal: int, cobro: CobroComision) -> int:
     # The parent already holds the shared numbering lock in this transaction.
     numero = numerar_transaccion(conn, fecha_hora, "COM", fila["CodigoProcesamiento"])
     monto: Decimal = cobro.monto_cobrar
-    id_cobro = repository.insertar_transaccion(
-        conn,
-        {
-            "numero_comprobante": numero.numero_comprobante,
-            "secuencial": numero.secuencial,
-            "registro_unico": token_hex(6).upper(),
-            "numero_autorizacion": numero.numero_autorizacion,
-            "codigo_procesamiento": numero.codigo_procesamiento,
-            "stan": numero.stan,
-            "rrn": numero.rrn,
-            "mti": "0200",
-            "tipo_operacion": "Normal",
-            "tipo_transaccion": TIPO_COBRO,
-            "id_cuenta": fila["IdCuenta"],
-            "id_cuenta_destino": None,
-            "id_canal": fila["IdCanal"],
-            "id_agencia": agencia,
-            "id_jornada": None,
-            "id_relacionada": id_principal,
-            "monto": monto,
-            "codigo_pais": fila["CodigoPaisOrigen"],
-            "codigo_respuesta": "00",
-            "ip": fila["DireccionIP"],
-            "estado": "Completada",
-            "creado_por": fila["CreadoPor"],
-            "id_fecha_contable": id_fecha,
-            "fecha_hora": fecha_hora,
-        },
-    )
-    repository.aplicar_movimiento_cuenta(
-        conn, id_cobro, fila["IdCuenta"], "D", None, monto, id_fecha
-    )
-    plantilla = fila["CodigoTipoAsiento"]
-    try:
-        generar_asiento(
+
+    def registrar_cobro() -> tuple[int, int]:
+        id_cobro = repository.insertar_transaccion(
             conn,
-            OperacionContable(
-                plantilla,
-                f"{plantilla}:{id_cobro}",
-                agencia,
-                id_fecha,
-                fila["CreadoPor"],
-                fecha_hora,
-                {"COMISION": monto},
-                id_transaccion=id_cobro,
-                cuentas_por_rol={
-                    ("PRODUCTO", "CAPITAL"): capital,
-                    ("COMISION", None): fila["IdCuentaContableIngreso"],
-                },
-            ),
+            {
+                "numero_comprobante": numero.numero_comprobante,
+                "secuencial": numero.secuencial,
+                "registro_unico": token_hex(6).upper(),
+                "numero_autorizacion": numero.numero_autorizacion,
+                "codigo_procesamiento": numero.codigo_procesamiento,
+                "stan": numero.stan,
+                "rrn": numero.rrn,
+                "mti": "0200",
+                "tipo_operacion": "Normal",
+                "tipo_transaccion": TIPO_COBRO,
+                "id_cuenta": fila["IdCuenta"],
+                "id_cuenta_destino": None,
+                "id_canal": fila["IdCanal"],
+                "id_agencia": agencia,
+                "id_jornada": None,
+                "id_relacionada": id_principal,
+                "monto": monto,
+                "codigo_pais": fila["CodigoPaisOrigen"],
+                "codigo_respuesta": "00",
+                "ip": fila["DireccionIP"],
+                "estado": "Completada",
+                "creado_por": fila["CreadoPor"],
+                "id_fecha_contable": id_fecha,
+                "fecha_hora": fecha_hora,
+            },
         )
-    except ErrorContable as error:
-        raise problema(
-            409,
-            "CONTABILIZACION_COMISION_RECHAZADA",
-            "No se pudo contabilizar la comision.",
-        ) from error
-    return id_cobro
+        return id_cobro, id_fecha
+
+    plantilla = fila["CodigoTipoAsiento"]
+
+    def contabilizar(datos: DatosAsiento) -> int:
+        try:
+            return generar_asiento(
+                conn,
+                OperacionContable(
+                    plantilla,
+                    f"{plantilla}:{datos.id_transaccion}",
+                    agencia,
+                    id_fecha,
+                    fila["CreadoPor"],
+                    fecha_hora,
+                    {"COMISION": monto},
+                    id_transaccion=datos.id_transaccion,
+                    cuentas_por_rol={
+                        ("PRODUCTO", "CAPITAL"): capital,
+                        ("COMISION", None): fila["IdCuentaContableIngreso"],
+                    },
+                ),
+            )
+        except ErrorContable as error:
+            raise problema(
+                409,
+                "CONTABILIZACION_COMISION_RECHAZADA",
+                "No se pudo contabilizar la comision.",
+            ) from error
+
+    # Import local: el núcleo también registra los cobros de la operación padre.
+    # El cobro corre dentro de la transacción de su operación (misma idempotencia,
+    # auditoría y bloqueos), así que usa solo la fase de registro del núcleo.
+    from app.modules.transacciones.nucleo import ContextoRegistro, registrar_operacion
+
+    return registrar_operacion(
+        conn,
+        TIPO_COBRO,
+        fila["IdCanal"],
+        fila["IdCuenta"],
+        monto,
+        ContextoRegistro(
+            deps=None,
+            agencia=agencia,
+            naturaleza="D",
+            cobros=[],
+            comision=Decimal(0),
+            registrar=registrar_cobro,
+            registrar_efectivo=lambda _trx, _fecha, _asiento: None,
+            finalizar=lambda trx: trx,
+            contabilizar=contabilizar,
+        ),
+    )

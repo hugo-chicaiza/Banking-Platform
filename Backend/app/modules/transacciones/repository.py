@@ -1,5 +1,7 @@
 """SQL de Transacciones. Solo consultas parametrizadas con fragmentos fijos."""
 
+import json
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -132,58 +134,58 @@ def obtener_transaccion(
 # --- CAJ-09/11 y TRX-03: escritura -----------------------------
 
 
-def buscar_por_registro_unico(
-    conn: Connection,
-    registro_unico: str,
-    *,
-    clave_ventanilla: bool = False,
-) -> Fila | None:
-    """Busca una transacción previa y bloquea el registro."""
+_COLUMNAS_PREVIA = """
+    t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
+    t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
+    t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
+"""
 
-    criterio = (
-        "(t.ClaveIdempotenciaVentanilla = :registro_unico OR "
-        "(t.ClaveIdempotenciaVentanilla IS NULL AND t.RegistroUnico = :registro_unico))"
-        if clave_ventanilla
-        else "t.RegistroUnico = :registro_unico"
-    )
+
+def buscar_por_registro_unico(conn: Connection, registro_unico: str) -> Fila | None:
+    """Transacción con ese RegistroUnico del sistema, bloqueada."""
     fila = (
         conn.execute(
-            text(
-                f"""
-                SELECT
-                    t.IdTransaccion,
-                    t.NumeroComprobante,
-                    t.TipoTransaccion,
-                    t.Estado,
-                    t.CodigoRespuesta,
-                    t.Monto,
-                    t.IdCuenta,
-                    t.IdAgencia,
-                    t.IdJornadaCaja,
-                    t.CreadoPor,
-                    t.FechaHoraSistema,
-                    t.NumeroAutorizacion
-                FROM Transacciones.Transaccion AS t
-                    WITH (UPDLOCK, HOLDLOCK)
-                WHERE {criterio}
-                """
-            ),
+            text(f"""
+                SELECT {_COLUMNAS_PREVIA}
+                FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
+                WHERE t.RegistroUnico = :registro_unico
+            """),
             {"registro_unico": registro_unico},
         )
         .mappings()
         .first()
     )
-
     return dict(fila) if fila is not None else None
 
 
-def vincular_clave_ventanilla(
-    conn: Connection, id_transaccion: int, clave: str
-) -> None:
+def buscar_por_clave(conn: Connection, id_canal: int, clave: str) -> Fila | None:
+    """Operación previa con esa clave de idempotencia en el canal, bloqueada.
+
+    Las filas anteriores a la columna guardaban la clave del cliente en RegistroUnico.
+    El bloqueo de rango (HOLDLOCK) serializa dos reintentos simultáneos de la misma clave.
+    """
+    fila = (
+        conn.execute(
+            text(f"""
+                SELECT {_COLUMNAS_PREVIA}
+                FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
+                WHERE t.IdCanal = :canal
+                  AND (t.ClaveIdempotencia = :clave
+                       OR (t.ClaveIdempotencia IS NULL AND t.RegistroUnico = :clave))
+            """),
+            {"canal": id_canal, "clave": clave},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(fila) if fila is not None else None
+
+
+def vincular_clave(conn: Connection, id_transaccion: int, clave: str) -> None:
     conn.execute(
         text("""
             UPDATE Transacciones.Transaccion
-            SET ClaveIdempotenciaVentanilla = :clave
+            SET ClaveIdempotencia = :clave
             WHERE IdTransaccion = :id
         """),
         {"id": id_transaccion, "clave": clave},
@@ -295,29 +297,14 @@ def monto_diario_operaciones(
     ).scalar_one()
 
 
-def cliente_puede_retirar(
-    conn: Connection, id_cuenta: int, id_presentante: int, fecha: date
-) -> bool:
-    return (
-        conn.execute(
-            text("""
-            SELECT 1
-            FROM Cuentas.Cuenta c
-            JOIN Clientes.Cliente cli WITH (HOLDLOCK)
-              ON cli.IdCliente=:presentante AND cli.Estado='Activo'
-            WHERE c.IdCuenta=:cuenta AND (
-                c.IdCliente=:presentante OR EXISTS (
-                    SELECT 1 FROM Cuentas.CuentaAutorizado a WITH (HOLDLOCK)
-                    WHERE a.IdCuenta=c.IdCuenta AND a.IdClienteAutorizado=:presentante
-                      AND a.RevocadoEn IS NULL AND a.FechaInicio<=:fecha
-                      AND (a.FechaFin IS NULL OR a.FechaFin>=:fecha)
-                )
-            )
-        """),
-            {"cuenta": id_cuenta, "presentante": id_presentante, "fecha": fecha},
-        ).scalar_one_or_none()
-        is not None
-    )
+def codigo_canal(conn: Connection, id_canal: int) -> str | None:
+    valor = conn.execute(
+        text(
+            "SELECT CodigoCanal FROM Canal.Canal WHERE IdCanal = :id AND Estado = 'A'"
+        ),
+        {"id": id_canal},
+    ).scalar_one_or_none()
+    return None if valor is None else str(valor).strip()
 
 
 def operacion_permitida_en_canal(conn: Connection, tipo: str, id_canal: int) -> bool:
@@ -327,12 +314,36 @@ def operacion_permitida_en_canal(conn: Connection, tipo: str, id_canal: int) -> 
             SELECT 1 FROM Transacciones.TipoTransaccionCanal c WITH (HOLDLOCK)
             JOIN Canal.Canal canal WITH (HOLDLOCK) ON canal.IdCanal=c.IdCanal
             WHERE c.CodigoTipo=:tipo AND c.IdCanal=:canal
-              AND c.Permitido=1 AND canal.Estado='A' AND canal.CodigoCanal='VENT'
+              AND c.Permitido=1 AND canal.Estado='A'
         """),
             {"tipo": tipo, "canal": id_canal},
         ).scalar_one_or_none()
         is not None
     )
+
+
+def vincular_solicitud(
+    conn: Connection, id_transaccion: int, id_solicitud: int
+) -> None:
+    """Enlaza la ejecución con su solicitud E0-08 (índice único: una sola ejecución)."""
+    conn.execute(
+        text("""
+            UPDATE Transacciones.Transaccion SET IdSolicitud=:solicitud
+            WHERE IdTransaccion=:transaccion
+        """),
+        {"solicitud": id_solicitud, "transaccion": id_transaccion},
+    )
+
+
+@dataclass(frozen=True)
+class CapasAutorizacion:
+    """Parámetros E7-01 del autorizador (202612021400). Sin ellos, la llamada es la anterior."""
+
+    id_fecha_contable: int
+    aplicar_limite_institucional: bool
+    grupos_limite: tuple[int, ...] = ()
+    id_agencia_limite: str | None = None
+    id_cliente_presentante: int | None = None
 
 
 def autorizar_operacion(
@@ -344,8 +355,12 @@ def autorizar_operacion(
     *,
     fecha_hora: datetime | None = None,
     comision_aplicada: Decimal | None = None,
+    capas: CapasAutorizacion | None = None,
 ) -> Fila:
-    """Ejecuta Transacciones.usp_AutorizarOperacion."""
+    """Ejecuta Transacciones.usp_AutorizarOperacion.
+
+    Los consumidores ATM llaman sin `capas`: la llamada y su resultado no cambian.
+    """
 
     lote = """
         SET NOCOUNT ON;
@@ -383,11 +398,6 @@ def autorizar_operacion(
             @Mensaje AS Mensaje,
             @Comision AS Comision;
         """
-    if comision_aplicada is not None:
-        lote = lote.replace(
-            "@Comision = @Comision OUTPUT;",
-            "@Comision = @Comision OUTPUT, @ComisionAplicada = ?;",
-        )
     parametros: tuple[Any, ...] = (
         fecha_hora if fecha_hora is not None else ahora_ecuador(),
         id_cuenta,
@@ -395,8 +405,44 @@ def autorizar_operacion(
         tipo,
         monto,
     )
+    # Argumentos opcionales en el mismo orden en el texto y en los parámetros.
+    extra: list[str] = []
     if comision_aplicada is not None:
+        extra.append("@ComisionAplicada = ?")
         parametros += (comision_aplicada,)
+    if capas is not None:
+        extra += [
+            "@IdFechaContable = ?",
+            "@AplicarLimiteInstitucional = ?",
+            "@GruposLimite = ?",
+            "@IdAgenciaLimite = ?",
+            "@IdClientePresentante = ?",
+            "@RequiereAprobacion = @RequiereAprobacion OUTPUT",
+            "@CapaLimite = @CapaLimite OUTPUT",
+        ]
+        lote = lote.replace(
+            "@Comision decimal(18, 2),",
+            "@Comision decimal(18, 2), @RequiereAprobacion bit, @CapaLimite varchar(12),",
+            1,
+        ).replace(
+            "@Comision AS Comision;",
+            "@Comision AS Comision, @RequiereAprobacion AS RequiereAprobacion,"
+            " @CapaLimite AS CapaLimite;",
+            1,
+        )
+        parametros += (
+            capas.id_fecha_contable,
+            capas.aplicar_limite_institucional,
+            json.dumps(list(capas.grupos_limite)),
+            capas.id_agencia_limite,
+            capas.id_cliente_presentante,
+        )
+    if extra:
+        lote = lote.replace(
+            "@Comision = @Comision OUTPUT;",
+            "@Comision = @Comision OUTPUT, " + ", ".join(extra) + ";",
+            1,
+        )
     return ejecutar_con_salidas(conn, lote, parametros)
 
 

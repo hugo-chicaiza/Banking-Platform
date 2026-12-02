@@ -1,0 +1,858 @@
+"""Núcleo de operaciones de dinero (E7-01 #401).
+
+`ejecutar_operacion(conn, tipo, canal, cuenta, monto, contexto)` decide el orden y la
+frontera transaccional de toda operación monetaria. El canal entra como argumento y sus
+reglas particulares viven en un `AdaptadorCanal` (ventanilla: jornada, desglose, persona
+presente, efectivo de la caja). El núcleo controla, en este orden:
+
+1. Reloj SQL único y banderas del canal.
+2. Idempotencia por (canal, clave): misma clave y contenido devuelve el primer resultado;
+   otro contenido, 409.
+3. Bloqueos en orden fijo: contexto del canal (jornada) → cliente titular → cuenta →
+   contadores → cuentas contables (motor de asientos).
+4. Fecha contable resuelta una sola vez.
+5. Validaciones comunes: tipo activo, estado de la cuenta, `cuenta_operable`, tipo permitido
+   en el canal, cupos institucionales (salvo canales sin cupos, como SIS), autorización con
+   fondos, saldo mínimo, cupos de producto y cuenta y comisiones (`usp_AutorizarOperacion`).
+6. Umbral de segunda persona: E0-08 registra la solicitud y no se mueve nada (202).
+7. Registro: numeración, transacción, movimiento de cuenta, comisiones, asiento, efectivo.
+8. Auditoría en la bandeja dentro de la misma transacción; si falla, nada ocurre.
+
+Un rechazo de negocio (`Rechazo`) revierte todo y queda como `Rechazada`, con su código, en
+un commit propio. `prevalidar` recorre las mismas validaciones sin registrar nada.
+"""
+
+import importlib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import dataclass, field
+from datetime import datetime
+from decimal import Decimal
+from secrets import token_hex
+from typing import Any, Generic, NoReturn, TypeVar
+
+from fastapi import HTTPException
+from sqlalchemy import Connection, text
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.api.errors import problema
+from app.core.security.auth import Usuario
+from app.core.security.operador import RegistroAuditado, auditar
+from app.modules.clientes import repository as clientes_repo
+from app.modules.contabilidad.service import resolver_id_fecha_contable
+from app.modules.cuentas import repository as cuentas_repo
+from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
+from app.modules.parametros.schemas import CobroComision
+from app.modules.parametros.service import comision as calcular_comisiones
+from app.modules.transacciones import cobro_ventanilla, idempotencia, repository
+from app.modules.transacciones.dependencias import (
+    DatosAsiento,
+    DependenciasOperacion,
+    Numeracion,
+    contabilizar_operacion,
+)
+
+Fila = dict[str, Any]
+R = TypeVar("R")
+
+# Validaciones de la cuenta que se registran como operación Rechazada (código 05).
+CODIGOS_RECHAZO_CUENTA = frozenset(
+    {
+        "CUENTA_NO_ACTIVA",
+        "CLIENTE_NO_ACTIVO",
+        "PRODUCTO_SIN_OPERACION_PRESENCIAL",
+        "CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO",
+        "MENOR_SIN_TUTOR",
+        "MONTO_BAJO_APERTURA",
+    }
+)
+# Un crédito llega también a cuentas no movilizables; un débito solo a cuentas Activas.
+ESTADOS_ADMITIDOS = {
+    "C": frozenset({"Activa", "PendienteDeposito", "Inactiva", "Bloqueada"}),
+    "D": frozenset({"Activa"}),
+}
+
+
+class Rechazo(Exception):
+    """Rechazo de negocio: se revierte y se registra como Rechazada en commit propio."""
+
+    def __init__(self, error: HTTPException, codigo: str) -> None:
+        super().__init__(codigo)
+        self.error = error
+        self.codigo = codigo
+
+
+def _codigo(error: HTTPException) -> str | None:
+    return error.detail.get("code") if isinstance(error.detail, dict) else None
+
+
+@dataclass
+class Peticion:
+    """Datos comunes de la operación. Los fija el sistema, no el cuerpo de la petición."""
+
+    usuario: Usuario
+    id_usuario: int
+    ip: str
+    clave: str
+    huella: bytes
+    id_solicitud_aprobada: int | None = None
+    # Se completan durante la ejecución.
+    fecha_hora: datetime | None = None
+    id_fecha_contable: int | None = None
+    id_titular: int | None = None
+    cuenta: Fila = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Prevalidacion:
+    """Resultado de `prevalidar`: lo que pasaría, sin registrar nada."""
+
+    comision: Decimal
+    total: Decimal
+    requiere_autorizacion: bool
+    activa_cuenta: bool
+    disponible: Decimal | None
+
+
+class AdaptadorCanal(Generic[R]):
+    """Reglas propias de un canal. El núcleo decide cuándo se llama cada fase."""
+
+    codigo_canal: str = ""
+    aplica_cupos: bool = True
+    tabla_auditoria: str = "Transacciones.Transaccion"
+    # Errores HTTP de `validar` que se registran como operación Rechazada (código 05).
+    codigos_rechazo: frozenset[str] = frozenset()
+
+    def __init__(self, deps: DependenciasOperacion) -> None:
+        self.deps = deps
+        self.agencia = ""
+
+    # --- identidad de la operación -------------------------------------------------
+    def evento(self, tipo: str) -> str:
+        return f"REGISTRAR_{tipo.upper()}"
+
+    def detalle(self) -> str:
+        """Ids y estados para la auditoría; nunca datos personales."""
+        raise NotImplementedError
+
+    # --- antes de bloquear ---------------------------------------------------------
+    def preparar(self, conn: Connection, fecha_hora: datetime) -> None:
+        """Banderas o habilitaciones del canal."""
+
+    def validar_repeticion(self, conn: Connection, previa: Fila) -> None:
+        """Reglas del canal para repetir (actor, jornada...). Tipo, cuenta y monto los
+        compara el núcleo; el contenido completo, la huella."""
+
+    def resultado_previo(self, conn: Connection, previa: Fila) -> R:
+        """Resultado de una operación previa sin resultado guardado (históricos)."""
+        raise NotImplementedError
+
+    def leer_resultado(self, contenido: str) -> R:
+        raise NotImplementedError
+
+    def escribir_resultado(self, resultado: R) -> str:
+        raise NotImplementedError
+
+    def recuperar_sin_fila(self, conn: Connection) -> None:
+        """Repite el rechazo guardado de una clave que no llegó a tener transacción."""
+
+    def bloquear_contexto(
+        self, conn: Connection, peticion: Peticion, *, prevalidacion: bool
+    ) -> HTTPException | None:
+        """Bloquea el contexto propio (jornada) y fija `agencia`.
+
+        Devuelve un error que se registrará como rechazo cuando la cuenta exista.
+        """
+        return None
+
+    # --- validaciones ----------------------------------------------------------------
+    def validar(self, conn: Connection, peticion: Peticion, ingreso: bool) -> None:
+        """Reglas del canal sobre la cuenta ya bloqueada (desglose, persona presente)."""
+
+    def roles_cupo(self, peticion: Peticion) -> tuple[str, ...]:
+        return peticion.usuario.roles
+
+    def presentante(self) -> int | None:
+        """Cliente que opera en persona (débitos); el autorizador exige que esté Activo."""
+        return None
+
+    def traducir_autorizacion(
+        self, codigo: str, autorizacion: Fila, monto: Decimal, ingreso: bool
+    ) -> HTTPException:
+        if codigo == "51":
+            requerido = (
+                f"{monto + Decimal(str(autorizacion['Comision'])):.2f}"
+                if not ingreso and autorizacion.get("Comision") is not None
+                else None
+            )
+            return problema(
+                422,
+                "FONDOS_INSUFICIENTES",
+                "El disponible no cubre el monto y la comisión.",
+                monto_requerido=requerido,
+            )
+        if codigo == "61" and autorizacion.get("CapaLimite") == "INSTITUCION":
+            return problema(
+                422,
+                "LIMITE_INSTITUCIONAL_EXCEDIDO",
+                str(autorizacion.get("Mensaje") or "Supera el límite institucional."),
+            )
+        if codigo == "05" and not ingreso:
+            return problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está Activa.")
+        return problema(422, "OPERACION_RECHAZADA", "La operación fue rechazada.")
+
+    def verificar_custodio(
+        self, conn: Connection, peticion: Peticion, monto: Decimal, ingreso: bool
+    ) -> None:
+        """Efectivo del custodio (caja, bóveda, terminal) para la operación."""
+
+    def solicitar_aprobacion(
+        self, conn: Connection, peticion: Peticion, tipo: str
+    ) -> NoReturn:
+        raise problema(
+            409, "APROBACION_NO_DISPONIBLE", "El canal no admite aprobación."
+        )
+
+    # --- registro --------------------------------------------------------------------
+    def catalogar(self, conn: Connection) -> None:
+        """Configuración del catálogo por canal antes de numerar."""
+
+    def numerar(self, conn: Connection, peticion: Peticion, tipo: str) -> Numeracion:
+        raise NotImplementedError
+
+    def campos_transaccion(self, peticion: Peticion) -> dict[str, Any]:
+        """Columnas propias del canal (jornada, país, IP...)."""
+        raise NotImplementedError
+
+    def despues_de_registrar(
+        self, conn: Connection, peticion: Peticion, id_transaccion: int
+    ) -> None:
+        """Datos del canal ligados a la transacción (persona presente)."""
+
+    def registrar_efectivo(
+        self,
+        conn: Connection,
+        peticion: Peticion,
+        tipo: str,
+        ingreso: bool,
+        id_transaccion: int,
+        id_asiento: int,
+    ) -> None:
+        """Movimiento de efectivo del custodio."""
+
+    def resultado(
+        self, conn: Connection, peticion: Peticion, fila: Fila, descripcion: str
+    ) -> R:
+        raise NotImplementedError
+
+    def guardar_rechazo_sin_cuenta(
+        self, conn: Connection, peticion: Peticion, tipo: str, rechazo: Rechazo
+    ) -> int:
+        raise rechazo.error
+
+
+# --- fases reutilizables ---------------------------------------------------------------
+
+
+def reloj(conn: Connection) -> datetime:
+    """Hora de Ecuador continental desde SQL Server: una sola lectura por operación."""
+    return conn.execute(
+        text("""
+            SELECT CONVERT(datetime2, SYSDATETIMEOFFSET()
+                AT TIME ZONE 'SA Pacific Standard Time')
+        """)
+    ).scalar_one()
+
+
+def tipo_configurado(conn: Connection, tipo: str) -> Fila:
+    """Tipo de transacción desde la base; sin él (o inactivo) la operación no corre."""
+    fila = repository.tipo_transaccion(conn, tipo)
+    if fila is None or fila["Estado"] != "A" or fila["Naturaleza"] not in ("C", "D"):
+        raise problema(
+            500, "CONFIGURACION_INCOMPLETA", "Falta configurar el tipo de transacción."
+        )
+    return fila
+
+
+def verificar_operable(
+    conn: Connection, id_cuenta: int, naturaleza: str, codigo_canal: str
+) -> None:
+    """Titular Activo y producto que admite el canal. Falla cerrada."""
+    operable, motivos = cuenta_operable(conn, id_cuenta, naturaleza, codigo_canal)
+    if operable:
+        return
+    codigo = motivos[0]
+    if codigo == "CUENTA_NO_ENCONTRADA":
+        codigo = "CLIENTE_NO_ACTIVO"
+    detalles = {
+        "CLIENTE_NO_ACTIVO": "El cliente no está Activo.",
+        "PRODUCTO_SIN_OPERACION_PRESENCIAL": "El producto no admite ventanilla.",
+        "CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO": (
+            "El certificado requiere el flujo contable de aportes."
+        ),
+        "CUENTA_NO_ACTIVA": "La cuenta no admite este movimiento.",
+        "MENOR_SIN_TUTOR": "La cuenta del menor no tiene un tutor autorizado vigente.",
+    }
+    raise problema(409, codigo, detalles.get(codigo, "La cuenta no admite el canal."))
+
+
+def grupos_limite(roles: tuple[str, ...]) -> tuple[int, ...]:
+    """GrupoID de los límites institucionales para los roles efectivos.
+
+    E1-11 es propietario del ajuste `E111_GRUPOS_WORKOS` y de esta traducción
+    (`parametros.limites.grupos_autorizados`); E7 solo la consume. Sin E1-11 integrado no
+    hay grupos (ni `Parametros.LimiteOperacion`): la capa institucional no aplica.
+    """
+    try:
+        limites = importlib.import_module("app.modules.parametros.limites")
+    except ModuleNotFoundError:
+        return ()
+    return tuple(limites.grupos_autorizados(roles))
+
+
+def fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
+    """IdFechaContable de la operación (calendario y hora de corte de contabilidad)."""
+    return resolver_id_fecha_contable(conn, fecha_hora)
+
+
+def validar_repeticion(previa: Fila, tipo: str, cuenta: int, monto: Decimal) -> None:
+    """Misma clave en el canal: debe ser el mismo tipo, cuenta y monto."""
+    if (
+        previa["TipoTransaccion"] != tipo
+        or previa["IdCuenta"] != cuenta
+        or Decimal(str(previa["Monto"])) != monto
+    ):
+        raise problema(
+            409,
+            "REGISTRO_UNICO_REUTILIZADO",
+            "El registroUnico ya se usó en otra operación.",
+        )
+
+
+def verificar_canal(conn: Connection, canal: int, codigo: str) -> None:
+    """El Id de canal debe ser el del adaptador: nadie opera como SIS desde otro canal."""
+    if repository.codigo_canal(conn, canal) != codigo:
+        raise problema(
+            503,
+            "CONFIGURACION_INCOMPLETA",
+            "El canal configurado no corresponde a la operación.",
+        )
+
+
+def autorizar(
+    conn: Connection,
+    tipo: str,
+    canal: int,
+    cuenta: int,
+    monto: Decimal,
+    fecha_hora: datetime,
+    *,
+    calcular_cobros: bool = True,
+    capas: repository.CapasAutorizacion | None = None,
+) -> tuple[Fila, list[CobroComision] | None]:
+    """Comisiones y `usp_AutorizarOperacion` con la cuenta ya bloqueada."""
+    cobros = (
+        calcular_comisiones(
+            conn, tipo, canal, cuenta, fecha_hora, monto_operacion=monto
+        )
+        if calcular_cobros
+        else None
+    )
+    total = sum((c.monto_cobrar for c in cobros or []), Decimal(0))
+    autorizacion = repository.autorizar_operacion(
+        conn,
+        cuenta,
+        canal,
+        tipo,
+        monto,
+        fecha_hora=fecha_hora,
+        capas=capas,
+        **({"comision_aplicada": total} if cobros is not None else {}),
+    )
+    return autorizacion, cobros
+
+
+def aplicar_movimientos(
+    conn: Connection,
+    deps: DependenciasOperacion | None,
+    datos: DatosAsiento,
+    *,
+    id_cuenta: int,
+    naturaleza: str,
+    cobros: list[CobroComision] | None,
+    comision: Decimal,
+    contabilizar: Callable[[DatosAsiento], int] | None = None,
+) -> int:
+    """Movimiento de cuenta, comisiones y asiento; no confirma ni revierte."""
+    if deps is None and (contabilizar is None or (cobros is None and comision > 0)):
+        raise ValueError("Faltan dependencias monetarias.")
+    repository.aplicar_movimiento_cuenta(
+        conn,
+        datos.id_transaccion,
+        id_cuenta,
+        naturaleza,
+        None,
+        datos.monto,
+        datos.id_fecha_contable,
+    )
+    if cobros is not None:
+        cobro_ventanilla.registrar(conn, datos.id_transaccion, cobros)
+    elif comision > 0 and deps is not None:
+        deps.registrar_comision(conn, datos.id_transaccion, comision)
+
+    if contabilizar is not None:
+        id_asiento = contabilizar(datos)
+        if id_asiento <= 0:
+            raise ValueError("Asiento no generado.")
+        return id_asiento
+    assert deps is not None
+    return contabilizar_operacion(conn, deps, datos)
+
+
+@dataclass(frozen=True)
+class ContextoRegistro(Generic[R]):
+    """Fase de registro de una operación ya validada (la usa el cobro por SIS)."""
+
+    deps: DependenciasOperacion | None
+    agencia: str
+    naturaleza: str
+    cobros: list[CobroComision] | None
+    comision: Decimal
+    registrar: Callable[[], tuple[int, int]]
+    registrar_efectivo: Callable[[int, int, int], None]
+    finalizar: Callable[[int], R]
+    contabilizar: Callable[[DatosAsiento], int] | None = None
+
+
+def registrar_operacion(
+    conn: Connection,
+    tipo: str,
+    canal: int,
+    cuenta: int,
+    monto: Decimal,
+    contexto: ContextoRegistro[R],
+) -> R:
+    """Registro monetario dentro de la transacción del llamador (sin commit)."""
+    if not conn.in_transaction():
+        raise RuntimeError("La operación requiere una transacción activa.")
+    if canal <= 0 or cuenta <= 0 or monto <= 0:
+        raise ValueError("Datos monetarios inválidos.")
+    id_transaccion, id_fecha = contexto.registrar()
+    id_asiento = aplicar_movimientos(
+        conn,
+        contexto.deps,
+        DatosAsiento(
+            id_transaccion=id_transaccion,
+            tipo_transaccion=tipo,
+            tipo_operacion="Normal",
+            monto=monto,
+            id_agencia=contexto.agencia,
+            id_fecha_contable=id_fecha,
+        ),
+        id_cuenta=cuenta,
+        naturaleza=contexto.naturaleza,
+        cobros=contexto.cobros,
+        comision=contexto.comision,
+        contabilizar=contexto.contabilizar,
+    )
+    contexto.registrar_efectivo(id_transaccion, id_fecha, id_asiento)
+    return contexto.finalizar(id_transaccion)
+
+
+# --- orquestador ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ContextoOperacion(Generic[R]):
+    adaptador: AdaptadorCanal[R]
+    peticion: Peticion
+
+
+def _insertar(
+    conn: Connection,
+    adaptador: AdaptadorCanal[Any],
+    peticion: Peticion,
+    tipo: str,
+    canal: int,
+    cuenta: int,
+    monto: Decimal,
+    codigo: str,
+) -> int:
+    assert peticion.fecha_hora is not None and peticion.id_fecha_contable is not None
+    numeracion = adaptador.numerar(conn, peticion, tipo)
+    for _ in range(5):
+        # RegistroUnico lo emite el sistema; la clave del cliente va en ClaveIdempotencia.
+        registro_unico = token_hex(6).upper()
+        if (
+            registro_unico != peticion.clave
+            and repository.buscar_por_registro_unico(conn, registro_unico) is None
+        ):
+            break
+    else:
+        raise problema(
+            503,
+            "NUMERACION_NO_DISPONIBLE",
+            "No se pudo emitir el registro institucional.",
+        )
+    id_transaccion = repository.insertar_transaccion(
+        conn,
+        {
+            "numero_comprobante": numeracion.numero_comprobante,
+            "secuencial": numeracion.secuencial,
+            "registro_unico": registro_unico,
+            "numero_autorizacion": numeracion.numero_autorizacion,
+            "mti": "0200",
+            "codigo_procesamiento": numeracion.codigo_procesamiento,
+            "stan": numeracion.stan,
+            "rrn": numeracion.rrn,
+            "tipo_operacion": "Normal",
+            "tipo_transaccion": tipo,
+            "id_cuenta": cuenta,
+            "id_cuenta_destino": None,
+            "id_canal": canal,
+            "id_agencia": adaptador.agencia,
+            "id_relacionada": None,
+            "monto": monto,
+            "codigo_respuesta": codigo,
+            "estado": "Completada" if codigo == "00" else "Rechazada",
+            "creado_por": peticion.id_usuario,
+            "id_fecha_contable": peticion.id_fecha_contable,
+            "fecha_hora": peticion.fecha_hora,
+            **adaptador.campos_transaccion(peticion),
+        },
+    )
+    repository.vincular_clave(conn, id_transaccion, peticion.clave)
+    return id_transaccion
+
+
+@contextmanager
+def _persistir_rechazo(
+    conn: Connection,
+    adaptador: AdaptadorCanal[Any],
+    peticion: Peticion,
+    tipo: str,
+    canal: int,
+    cuenta: int,
+    monto: Decimal,
+) -> Iterator[None]:
+    """Revierte la operación y registra el rechazo en un commit propio."""
+    try:
+        yield
+    except Rechazo as rechazo:
+        if peticion.id_solicitud_aprobada is not None or peticion.fecha_hora is None:
+            # Dentro de la transacción de E0-08 no hay commit propio posible.
+            raise rechazo.error from None
+        with (
+            auditar(
+                "TRX_RECHAZADA",
+                adaptador.tabla_auditoria,
+                peticion.usuario,
+                peticion.ip,
+                f"{adaptador.detalle()} codigo={rechazo.codigo}",
+            ) as auditoria,
+            conn.begin(),
+        ):
+            previa = repository.buscar_por_clave(conn, canal, peticion.clave)
+            if previa is not None:
+                # Otro intento con la misma clave confirmó primero.
+                validar_repeticion(previa, tipo, cuenta, monto)
+                adaptador.validar_repeticion(conn, previa)
+                idempotencia.recuperar(conn, previa["IdTransaccion"], peticion.huella)
+                raise idempotencia.reutilizada()
+            adaptador.recuperar_sin_fila(conn)
+            if rechazo.codigo == "14":
+                id_registro = adaptador.guardar_rechazo_sin_cuenta(
+                    conn, peticion, tipo, rechazo
+                )
+            else:
+                id_registro = _insertar(
+                    conn,
+                    adaptador,
+                    peticion,
+                    tipo,
+                    canal,
+                    cuenta,
+                    monto,
+                    rechazo.codigo,
+                )
+                idempotencia.guardar_rechazo(
+                    conn, id_registro, peticion.huella, rechazo.error
+                )
+            auditoria.id_registro = str(id_registro)
+            _confirmar_auditoria(auditoria, conn)
+        raise rechazo.error from None
+
+
+def _confirmar_auditoria(registro: RegistroAuditado, conn: Connection) -> None:
+    try:
+        registro.confirmar(conn)
+    except SQLAlchemyError as error:
+        raise problema(
+            503,
+            "AUDITORIA_OPERACION_NO_DISPONIBLE",
+            "No se pudo registrar la auditoría de la operación.",
+        ) from error
+
+
+def _validar(
+    conn: Connection,
+    adaptador: AdaptadorCanal[Any],
+    peticion: Peticion,
+    tipo: str,
+    canal: int,
+    cuenta: int,
+    monto: Decimal,
+    *,
+    prevalidacion: bool,
+) -> tuple[Fila, bool, bool, Fila, list[CobroComision] | None]:
+    """Bloqueos y validaciones comunes. Devuelve (tipo, ingreso, aprobación, autorización, cobros)."""
+    diferido = adaptador.bloquear_contexto(conn, peticion, prevalidacion=prevalidacion)
+    assert peticion.fecha_hora is not None
+    peticion.id_fecha_contable = fecha_contable(conn, peticion.fecha_hora)
+    configurado = tipo_configurado(conn, tipo)
+    naturaleza = configurado["Naturaleza"]
+    ingreso = naturaleza == "C"
+
+    # Orden fijo para todos los canales y tipos: cliente titular → cuenta.
+    peticion.id_titular = cuentas_repo.obtener_titular_cuenta(conn, cuenta)
+    if peticion.id_titular is not None:
+        clientes_repo.bloquear_cliente(conn, peticion.id_titular)
+    fila_cuenta = repository.obtener_cuenta(conn, cuenta)
+    if fila_cuenta is None:
+        raise Rechazo(
+            problema(422, "CUENTA_NO_ENCONTRADA", "La cuenta no existe."), "14"
+        )
+    peticion.cuenta = fila_cuenta
+    if diferido is not None:
+        raise Rechazo(diferido, "05")
+
+    try:
+        adaptador.validar(conn, peticion, ingreso)
+        if fila_cuenta["Estado"] not in ESTADOS_ADMITIDOS[naturaleza]:
+            raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está Activa.")
+        verificar_operable(conn, cuenta, naturaleza, adaptador.codigo_canal)
+        if ingreso and fila_cuenta["Estado"] == "PendienteDeposito":
+            # Misma transacción: si algo falla después, la cuenta vuelve a Pendiente.
+            if prevalidacion:
+                # Servicio de E6 sin cambios: valida y activa en un punto de guardado
+                # que se revierte enseguida (y la prevalidación revierte todo al final).
+                punto = conn.begin_nested()
+                try:
+                    activar_si_corresponde(conn, cuenta, monto, peticion.id_usuario)
+                finally:
+                    punto.rollback()
+            else:
+                activar_si_corresponde(conn, cuenta, monto, peticion.id_usuario)
+    except HTTPException as error:
+        if _codigo(error) not in CODIGOS_RECHAZO_CUENTA | adaptador.codigos_rechazo:
+            raise
+        raise Rechazo(error, "05") from error
+
+    if not repository.operacion_permitida_en_canal(conn, tipo, canal):
+        raise Rechazo(
+            problema(
+                422,
+                "OPERACION_NO_PERMITIDA_EN_CANAL",
+                "El canal no permite la operación.",
+            ),
+            "05",
+        )
+    # Tres capas (institución, subproducto, cuenta) por fecha contable en el autorizador.
+    # SIS no tiene cupos: el autorizador lo exime solo si el tipo está permitido en SIS.
+    assert peticion.id_fecha_contable is not None
+    capas = repository.CapasAutorizacion(
+        id_fecha_contable=peticion.id_fecha_contable,
+        aplicar_limite_institucional=adaptador.aplica_cupos,
+        grupos_limite=grupos_limite(adaptador.roles_cupo(peticion)),
+        id_agencia_limite=adaptador.agencia or None,
+        id_cliente_presentante=None if ingreso else adaptador.presentante(),
+    )
+    autorizacion, cobros = autorizar(
+        conn, tipo, canal, cuenta, monto, peticion.fecha_hora, capas=capas
+    )
+    requiere_aprobacion = bool(autorizacion.get("RequiereAprobacion"))
+    codigo = str(autorizacion["CodigoRespuesta"] or "").strip()
+    if codigo != "00":
+        error = adaptador.traducir_autorizacion(codigo, autorizacion, monto, ingreso)
+        if (
+            codigo == "14"
+            or len(codigo) != 2
+            or not codigo.isascii()
+            or not codigo.isdecimal()
+        ):
+            raise error
+        raise Rechazo(error, codigo)
+    try:
+        adaptador.verificar_custodio(conn, peticion, monto, ingreso)
+    except HTTPException as error:
+        raise Rechazo(error, "05") from error
+    return configurado, ingreso, requiere_aprobacion, autorizacion, cobros
+
+
+def ejecutar_operacion(
+    conn: Connection,
+    tipo: str,
+    canal: int,
+    cuenta: int,
+    monto: Decimal,
+    contexto: ContextoOperacion[R],
+) -> tuple[R, bool]:
+    """Ejecuta la operación completa. Devuelve (resultado, es_repeticion).
+
+    Con `id_solicitud_aprobada`, corre dentro de la transacción del ejecutor de E0-08;
+    si no, abre y confirma la suya.
+    """
+    adaptador = contexto.adaptador
+    peticion = contexto.peticion
+    aprobada = peticion.id_solicitud_aprobada is not None
+    if aprobada and not conn.in_transaction():
+        raise RuntimeError("La ejecucion aprobada requiere la transaccion de E0-08.")
+
+    with auditar(
+        adaptador.evento(tipo),
+        adaptador.tabla_auditoria,
+        peticion.usuario,
+        peticion.ip,
+        adaptador.detalle(),
+    ) as registro:
+        adaptador.deps.verificar_habilitadas()
+        if canal <= 0 or cuenta <= 0 or monto <= 0:
+            raise ValueError("Datos monetarios inválidos.")
+        with (
+            _persistir_rechazo(conn, adaptador, peticion, tipo, canal, cuenta, monto),
+            nullcontext() if aprobada else conn.begin(),
+        ):
+            peticion.fecha_hora = reloj(conn)
+            verificar_canal(conn, canal, adaptador.codigo_canal)
+            adaptador.preparar(conn, peticion.fecha_hora)
+
+            previa = repository.buscar_por_clave(conn, canal, peticion.clave)
+            if previa is not None:
+                validar_repeticion(previa, tipo, cuenta, monto)
+                adaptador.validar_repeticion(conn, previa)
+                registro.id_registro = str(previa["IdTransaccion"])
+                guardado = idempotencia.recuperar(
+                    conn, previa["IdTransaccion"], peticion.huella
+                )
+                if guardado is not None:
+                    return adaptador.leer_resultado(guardado), True
+                return adaptador.resultado_previo(conn, previa), True
+            adaptador.recuperar_sin_fila(conn)
+
+            configurado, ingreso, requiere_aprobacion, autorizacion, cobros = _validar(
+                conn,
+                adaptador,
+                peticion,
+                tipo,
+                canal,
+                cuenta,
+                monto,
+                prevalidacion=False,
+            )
+            if requiere_aprobacion and not aprobada:
+                # E0-08 confirma la solicitud por su cuenta; aquí todo se revierte (202).
+                adaptador.solicitar_aprobacion(conn, peticion, tipo)
+            adaptador.catalogar(conn)
+            comision = Decimal(str(autorizacion["Comision"] or 0))
+            descripcion = str(autorizacion["Mensaje"] or "Aprobada")
+
+            def registrar() -> tuple[int, int]:
+                id_transaccion = _insertar(
+                    conn, adaptador, peticion, tipo, canal, cuenta, monto, "00"
+                )
+                if peticion.id_solicitud_aprobada is not None:
+                    repository.vincular_solicitud(
+                        conn, id_transaccion, peticion.id_solicitud_aprobada
+                    )
+                adaptador.despues_de_registrar(conn, peticion, id_transaccion)
+                registro.id_registro = str(id_transaccion)
+                assert peticion.id_fecha_contable is not None
+                return id_transaccion, peticion.id_fecha_contable
+
+            def finalizar(id_transaccion: int) -> R:
+                fila = repository.obtener_transaccion(conn, id_transaccion)
+                if fila is None:
+                    raise RuntimeError("La transacción no se encontró tras registrarla")
+                resultado = adaptador.resultado(conn, peticion, fila, descripcion)
+                idempotencia.guardar(
+                    conn,
+                    id_transaccion,
+                    peticion.huella,
+                    adaptador.escribir_resultado(resultado),
+                )
+                _confirmar_auditoria(registro, conn)
+                return resultado
+
+            resultado = registrar_operacion(
+                conn,
+                tipo,
+                canal,
+                cuenta,
+                monto,
+                ContextoRegistro(
+                    deps=adaptador.deps,
+                    agencia=adaptador.agencia,
+                    naturaleza=configurado["Naturaleza"],
+                    cobros=cobros,
+                    comision=comision,
+                    registrar=registrar,
+                    registrar_efectivo=lambda id_tx, _fecha, id_asiento: (
+                        adaptador.registrar_efectivo(
+                            conn, peticion, tipo, ingreso, id_tx, id_asiento
+                        )
+                    ),
+                    finalizar=finalizar,
+                ),
+            )
+            return resultado, False
+
+
+def prevalidar(
+    conn: Connection,
+    tipo: str,
+    canal: int,
+    cuenta: int,
+    monto: Decimal,
+    contexto: ContextoOperacion[Any],
+) -> Prevalidacion:
+    """Las mismas validaciones que `ejecutar_operacion`, sin registrar nada.
+
+    Corre en una transacción que siempre se revierte: no numera, no registra la
+    transacción ni rechazos, no mueve saldo ni efectivo, no activa la cuenta y no crea
+    solicitudes de aprobación. Los errores son los mismos que devolvería la operación.
+    """
+    adaptador = contexto.adaptador
+    peticion = contexto.peticion
+    if canal <= 0 or cuenta <= 0 or monto <= 0:
+        raise ValueError("Datos monetarios inválidos.")
+    adaptador.deps.verificar_habilitadas()
+    trx = conn.begin()
+    try:
+        peticion.fecha_hora = reloj(conn)
+        verificar_canal(conn, canal, adaptador.codigo_canal)
+        adaptador.preparar(conn, peticion.fecha_hora)
+        try:
+            _, ingreso, requiere_aprobacion, autorizacion, _ = _validar(
+                conn,
+                adaptador,
+                peticion,
+                tipo,
+                canal,
+                cuenta,
+                monto,
+                prevalidacion=True,
+            )
+        except Rechazo as rechazo:
+            raise rechazo.error from None
+        comision = Decimal(str(autorizacion["Comision"] or 0))
+        disponible = None if ingreso else repository.saldo_disponible(conn, cuenta)
+        return Prevalidacion(
+            comision=comision,
+            total=monto if ingreso else monto + comision,
+            requiere_autorizacion=requiere_aprobacion,
+            activa_cuenta=ingreso
+            and peticion.cuenta.get("Estado") == "PendienteDeposito",
+            disponible=disponible,
+        )
+    finally:
+        trx.rollback()

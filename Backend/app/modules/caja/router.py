@@ -37,16 +37,18 @@ from app.modules.caja.schemas import (
     ConteoFisico,
     CuadreCaja,
     CuadreCajaCreate,
+    DepositoVentanilla,
     Devolucion,
     DevolucionRequest,
     Dotacion,
     Entrada,
     Jornada,
     JornadaOpen,
-    OperacionVentanilla,
     PageJornada,
     PageMovimientoCaja,
+    PrevalidacionVentanilla,
     RechazarDotacion,
+    ResultadoPrevalidacion,
     RetiroVentanilla,
     ReversoRequest,
     SeriesBilletesRequest,
@@ -54,9 +56,7 @@ from app.modules.caja.schemas import (
     SolicitudDotacion,
 )
 from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones.contabilidad_ventanilla import (
-    DependenciasRetiro,
     dependencias_deposito,
     dependencias_retiro,
 )
@@ -679,7 +679,7 @@ def registrar_deposito(
     usuario: UsuarioActual,
     id_interno: IdInterno,
     id_jornada: IdJornada,
-    datos: OperacionVentanilla,
+    datos: DepositoVentanilla,
     conn: Conexion,
     deps: Annotated[
         DependenciasOperacion,
@@ -733,6 +733,50 @@ def consultar_solicitud_monetaria(
 
 
 # --- CAJ-10: series de billetes ----------
+
+
+@router.post(
+    "/jornadas/{idJornada}/operaciones/prevalidacion",
+    response_model=ResultadoPrevalidacion,
+    operation_id="CAJ09Prevalidacion",
+    dependencies=[Depends(require_roles("CAJERO"))],
+)
+def prevalidar_operacion(
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    datos: PrevalidacionVentanilla,
+    conn: Conexion,
+    deposito: Annotated[DependenciasOperacion, Depends(dependencias_deposito)],
+    retiro: Annotated[DependenciasOperacion, Depends(dependencias_retiro)],
+) -> ResultadoPrevalidacion:
+    """Comisión, exoneración, autorización y activación previstas, sin registrar nada.
+
+    Aplica las mismas validaciones que el envío: no numera, no mueve saldo ni efectivo,
+    no activa la cuenta, no registra rechazos y no crea solicitudes de aprobación.
+    """
+    deposito_ = datos.tipo == "Deposito"
+    with funcion_pendiente(
+        "FUNCION_CAJA_DEPOSITO" if deposito_ else "FUNCION_CAJA_RETIRO", conn, usuario
+    ):
+        previsto = service.prevalidar_ventanilla(
+            conn,
+            usuario,
+            id_interno,
+            id_jornada,
+            datos.como_operacion(),
+            deposito if deposito_ else retiro,
+            datos.tipo,
+        )
+    return ResultadoPrevalidacion(
+        tipo=datos.tipo,
+        monto=datos.monto,
+        comision=previsto.comision,
+        total=previsto.total,
+        requiere_autorizacion=previsto.requiere_autorizacion,
+        activa_cuenta=previsto.activa_cuenta,
+        saldo_disponible=previsto.disponible,
+    )
 
 
 @router.post(
@@ -821,14 +865,7 @@ def registrar_retiro(
 
     La operación es idempotente por registroUnico.
     """
-    if isinstance(deps, DependenciasRetiro):
-        with conn.begin():
-            verificar_funcion(
-                conn,
-                "FUNCION_CAJA_RETIRO",
-                service.ahora_ecuador().date(),
-                usuario.agencia(),
-            )
+    # La bandera FUNCION_CAJA_RETIRO la verifica el adaptador dentro de la transacción.
     try:
         with funcion_pendiente("FUNCION_CAJA_RETIRO", conn, usuario):
             comprobante, repeticion = service.operacion_ventanilla(

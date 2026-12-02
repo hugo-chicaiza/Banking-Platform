@@ -40,6 +40,11 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
                     Path(__file__).resolve().parents[2]
                     / "migrations/cooperativa/202612011000_e7401_secuencia_comprobante.up.sql"
                 )
+                # Como el ejecutor E0-01: confirma la base destino antes de migrar.
+                conn.exec_driver_sql(
+                    "EXEC sys.sp_set_session_context N'migration_database', ?",
+                    (conn.exec_driver_sql("SELECT DB_NAME()").scalar(),),
+                )
                 conn.exec_driver_sql(migracion.read_text(encoding="utf-8"))
                 diaria = migracion.with_name(
                     "202612011200_e7401_secuencia_diaria.up.sql"
@@ -51,6 +56,15 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
                     INSERT Transacciones.Transaccion
                     VALUES ('2026-11-29','000125','VEN-001-0000125','261129000125','000125'),
                            ('2026-11-29','000999','VEN-002-0000999','261129000999','000999');
+                """)
+                # Catálogo mínimo: el prefijo del comprobante viene de TipoTransaccionCanal.
+                conn.exec_driver_sql("""
+                    CREATE TABLE Transacciones.TipoTransaccionCanal (
+                        CodigoTipo varchar(30) NOT NULL, IdCanal int NOT NULL,
+                        PrefijoComprobante char(3) NULL,
+                        PRIMARY KEY (CodigoTipo, IdCanal)
+                    );
+                    INSERT Transacciones.TipoTransaccionCanal VALUES ('Deposito', 4, 'VEN');
                 """)
             adaptador = DependenciasDeposito(4, "ECU", "DEP_I", "210000")
             ahora = datetime(2026, 11, 30, 11)

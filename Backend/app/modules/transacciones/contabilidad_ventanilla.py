@@ -1,5 +1,6 @@
 """Adaptador contable de ventanilla. Usa la conexión del productor."""
 
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated
@@ -26,6 +27,7 @@ from app.modules.transacciones.dependencias import (
 from app.modules.transacciones.numeracion import (
     bloquear_numeracion,
     numerar_transaccion,
+    prefijo_valido,
     reservar_comprobante_ventanilla,
 )
 
@@ -91,6 +93,50 @@ class DependenciasVentanilla(DependenciasNoConfiguradas):
         self._pais = pais
         self._movimiento = movimiento
         self._procesamiento = procesamiento
+        self._evento: str | None = None
+        self._prefijo: str | None = None
+
+    def con_catalogo(self, conn: Connection) -> "DependenciasVentanilla":
+        """Resuelve la configuración institucional sin mutar el adaptador compartido."""
+        config = configuracion_canal(
+            conn, self.tipo, self._canal, "VENT", sin_jornada=False
+        )
+        if config.movimiento != {"Deposito": "DEPOSITO", "Retiro": "RETIRO"}.get(
+            self.tipo
+        ) or config.asiento != {
+            "Deposito": "CAJA_DEPOSITO",
+            "Retiro": "CAJA_RETIRO",
+        }.get(self.tipo):
+            raise problema(
+                503, "CONFIGURACION_INCOMPLETA", "El catálogo del canal es inválido."
+            )
+        configurado = type(self)(
+            self._canal, self._pais, config.movimiento, config.procesamiento
+        )
+        configurado._evento = config.asiento
+        configurado._prefijo = config.prefijo
+        return configurado
+
+    def _prefijo_comprobante(self, conn: Connection) -> str:
+        """Prefijo del catálogo; también para rechazos numerados antes de `con_catalogo`."""
+        if self._prefijo is not None:
+            return self._prefijo
+        prefijo = str(
+            conn.execute(
+                text("""
+                    SELECT c.PrefijoComprobante
+                    FROM Transacciones.TipoTransaccionCanal c WITH (HOLDLOCK)
+                    WHERE c.CodigoTipo=:tipo AND c.IdCanal=:canal
+                """),
+                {"tipo": self.tipo, "canal": self._canal},
+            ).scalar_one_or_none()
+            or ""
+        ).strip()
+        if not prefijo_valido(prefijo):
+            raise problema(
+                503, "CONFIGURACION_INCOMPLETA", "Falta el prefijo del comprobante."
+            )
+        return prefijo
 
     def verificar_habilitadas(self) -> None:
         return None
@@ -117,40 +163,21 @@ class DependenciasVentanilla(DependenciasNoConfiguradas):
             raise problema(
                 503, "NUMERACION_NO_DISPONIBLE", "No se pudo reservar el consecutivo."
             )
-        comprobante = reservar_comprobante_ventanilla(conn, agencia, self._canal)
-        return numerar_transaccion(conn, ahora, "VEN", self._procesamiento, comprobante)
+        prefijo = self._prefijo_comprobante(conn)
+        comprobante = reservar_comprobante_ventanilla(
+            conn, agencia, self._canal, prefijo
+        )
+        return numerar_transaccion(
+            conn, ahora, prefijo, self._procesamiento, comprobante
+        )
 
     def contabilizar(self, conn: Connection, datos: DatosAsiento) -> int | None:
         if (datos.tipo_transaccion, datos.tipo_operacion) != (self.tipo, "Normal"):
             return super().contabilizar(conn, datos)
-        fila = (
-            conn.execute(
-                text("""
-                SELECT t.CreadoPor, t.FechaHoraSistema, c.IdSubProducto
-                FROM Transacciones.Transaccion AS t
-                JOIN Cuentas.Cuenta AS c ON c.IdCuenta = t.IdCuenta
-                WHERE t.IdTransaccion = :id
-            """),
-                {"id": datos.id_transaccion},
-            )
-            .mappings()
-            .one()
+        evento = self._evento or (
+            "CAJA_DEPOSITO" if self.tipo == "Deposito" else "CAJA_RETIRO"
         )
-        if datos.id_agencia is None:
-            raise problema(409, "AGENCIA_NO_ASIGNADA", "La operación requiere agencia.")
-        motor = (
-            contabilizar_deposito if self.tipo == "Deposito" else contabilizar_retiro
-        )
-        return motor(
-            conn,
-            id_transaccion=datos.id_transaccion,
-            id_subproducto=fila["IdSubProducto"],
-            id_agencia=datos.id_agencia,
-            id_fecha_contable=datos.id_fecha_contable,
-            id_cajero=fila["CreadoPor"],
-            fecha_hora=fila["FechaHoraSistema"],
-            monto=datos.monto,
-        )
+        return contabilizar_por_plantilla(conn, datos, evento)
 
     def registrar_comision(
         self, conn: Connection, id_transaccion: int, monto: Decimal
@@ -175,6 +202,98 @@ class DependenciasDeposito(DependenciasVentanilla):
 class DependenciasRetiro(DependenciasVentanilla):
     tipo = "Retiro"
     naturaleza = "E"
+
+
+@dataclass(frozen=True)
+class ConfiguracionCanal:
+    """Fila validada de TipoTransaccionCanal para un tipo en un canal."""
+
+    procesamiento: str
+    asiento: str
+    movimiento: str
+    prefijo: str
+
+
+def configuracion_canal(
+    conn: Connection, tipo: str, id_canal: int, codigo_canal: str, *, sin_jornada: bool
+) -> ConfiguracionCanal:
+    """Configuración institucional del tipo en el canal; falla cerrada (503).
+
+    Canales sin jornada (SIS) solo se aceptan si el canal lo declara.
+    """
+    fila = (
+        conn.execute(
+            text("""
+                SELECT c.CodigoProcesamiento, c.CodigoTipoAsiento,
+                       c.CodigoMovimientoCaja, c.PrefijoComprobante
+                FROM Transacciones.TipoTransaccionCanal c WITH (HOLDLOCK)
+                JOIN Canal.Canal canal WITH (HOLDLOCK) ON canal.IdCanal = c.IdCanal
+                WHERE c.CodigoTipo = :tipo AND c.IdCanal = :canal
+                  AND canal.CodigoCanal = :codigo AND c.Permitido = 1
+                  AND canal.Estado = 'A'
+                  AND (:sin_jornada = 0 OR canal.RequiereJornadaCaja = 0)
+            """),
+            {
+                "tipo": tipo,
+                "canal": id_canal,
+                "codigo": codigo_canal,
+                "sin_jornada": 1 if sin_jornada else 0,
+            },
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        raise problema(503, "CONFIGURACION_INCOMPLETA", "Falta el catálogo del canal.")
+    configuracion = ConfiguracionCanal(
+        str(fila["CodigoProcesamiento"] or "").strip(),
+        str(fila["CodigoTipoAsiento"] or "").strip(),
+        str(fila["CodigoMovimientoCaja"] or "").strip(),
+        str(fila["PrefijoComprobante"] or "").strip(),
+    )
+    if (
+        len(configuracion.procesamiento) != 6
+        or not configuracion.procesamiento.isascii()
+        or not configuracion.procesamiento.isdecimal()
+        or not configuracion.asiento
+        or not prefijo_valido(configuracion.prefijo)
+    ):
+        raise problema(
+            503, "CONFIGURACION_INCOMPLETA", "El catálogo del canal es inválido."
+        )
+    return configuracion
+
+
+def contabilizar_por_plantilla(
+    conn: Connection, datos: DatosAsiento, evento: str
+) -> int:
+    """Asiento de la operación con la plantilla del catálogo y el CAPITAL del subproducto."""
+    fila = (
+        conn.execute(
+            text("""
+            SELECT t.CreadoPor, t.FechaHoraSistema, c.IdSubProducto
+            FROM Transacciones.Transaccion AS t
+            JOIN Cuentas.Cuenta AS c ON c.IdCuenta = t.IdCuenta
+            WHERE t.IdTransaccion = :id
+        """),
+            {"id": datos.id_transaccion},
+        )
+        .mappings()
+        .one()
+    )
+    if datos.id_agencia is None:
+        raise problema(409, "AGENCIA_NO_ASIGNADA", "La operación requiere agencia.")
+    return contabilizar_deposito(
+        conn,
+        id_transaccion=datos.id_transaccion,
+        id_subproducto=fila["IdSubProducto"],
+        id_agencia=datos.id_agencia,
+        id_fecha_contable=datos.id_fecha_contable,
+        id_cajero=fila["CreadoPor"],
+        fecha_hora=fila["FechaHoraSistema"],
+        monto=datos.monto,
+        evento=evento,
+    )
 
 
 def contabilizar_deposito(

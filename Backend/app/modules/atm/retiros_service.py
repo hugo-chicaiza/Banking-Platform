@@ -16,8 +16,8 @@ from app.modules.atm.schemas import AtmRetiroRequest
 from app.modules.atm.session import SesionATM
 from app.modules.atm.terminal_auth import TerminalAutenticado, revalidar_terminal
 from app.modules.cuentas.schemas import ID_MONEDA_USD
+from app.modules.transacciones import nucleo
 from app.modules.transacciones.dependencias import DependenciasOperacion
-from app.modules.transacciones.repository import autorizar_operacion
 
 
 def no_habilitada():
@@ -223,13 +223,14 @@ def _prevalidar(conn, sesion, terminal, entrada) -> PreparacionRetiro:
     if cuenta["Estado"] != "Activa":
         raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está activa.")
     candidato = validar_reutilizacion(anterior, sesion, entrada, atm["id_canal"])
-    autorizacion = autorizar_operacion(
+    autorizacion, _ = nucleo.autorizar(
         conn,
-        entrada.id_cuenta,
-        atm["id_canal"],
         "Retiro",
+        atm["id_canal"],
+        entrada.id_cuenta,
         entrada.monto,
         fecha_hora=ahora,
+        calcular_cobros=False,
     )
     codigo = autorizacion.get("CodigoRespuesta")
     if codigo == "51":
