@@ -12,7 +12,7 @@ IF OBJECT_ID(N'Credito.CreditoEvidenciaDesembolso',N'U') IS NULL
         Referencia uniqueidentifier NOT NULL,
         VersionCondiciones int NULL,
         RegistradoPor int NOT NULL,
-        Agencia char(3) NOT NULL,
+        Agencia varchar(3) NOT NULL CHECK(DATALENGTH(Agencia)=3),
         FechaUTC datetime2 NOT NULL DEFAULT SYSUTCDATETIME(),
         CONSTRAINT PK_E907_Evidencia PRIMARY KEY(IdSolicitud,VersionPlan,Tipo,Referencia),
         CONSTRAINT FK_E907_EvidenciaPlan FOREIGN KEY(IdSolicitud,VersionPlan)
