@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date
 from decimal import Decimal
 from threading import Event
 from time import monotonic, sleep
@@ -13,7 +14,7 @@ from fastapi import HTTPException
 from sqlalchemy import URL, create_engine
 from sqlalchemy.exc import OperationalError
 
-from app.modules.cuentas import service
+from app.modules.cuentas import inactividad, service
 
 pytestmark = pytest.mark.skipif(
     os.getenv("GITHUB_ACTIONS") != "true" or not os.getenv("E6_SQL_CI_PORT"),
@@ -21,7 +22,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def test_primer_deposito_respeta_minimo_rollback_y_concurrencia(monkeypatch):
+@pytest.fixture(scope="module")
+def motor_sql():
     motor = create_engine(
         URL.create(
             "mssql+pyodbc",
@@ -36,14 +38,6 @@ def test_primer_deposito_respeta_minimo_rollback_y_concurrencia(monkeypatch):
             },
         ),
         connect_args={"timeout": 3},
-    )
-    monkeypatch.setattr(
-        service.repository,
-        "obtener_subproducto",
-        lambda *_: {"estado_producto": "A", "estado_subproducto": "A"},
-    )
-    monkeypatch.setattr(
-        service, "cliente_habilitado", lambda *_: SimpleNamespace(habilitado=True)
     )
     try:
         fin = monotonic() + 80
@@ -64,60 +58,103 @@ def test_primer_deposito_respeta_minimo_rollback_y_concurrencia(monkeypatch):
             conn.exec_driver_sql("""
                 CREATE TABLE Cuentas.Cuenta (
                     IdCuenta int PRIMARY KEY, Estado varchar(20), IdCliente int, IdSubProducto int,
-                    MontoAperturaAplicado decimal(18,2), IdAgencia varchar(3), FechaActivacion datetime2
+                    MontoAperturaAplicado decimal(18,2), IdAgencia varchar(3), FechaActivacion datetime2,
+                    FechaUltimoMovimientoCliente datetime2, FechaApertura datetime2
                 );
                 CREATE TABLE Cuentas.CuentaEvento (
                     IdCuenta int, TipoEvento varchar(20), EstadoAnterior varchar(20),
                     EstadoActual varchar(20), Detalle nvarchar(80), RealizadoPor int,
-                    IdAgencia varchar(3), FechaEvento datetime2
+                    IdAgencia varchar(3), FechaEvento datetime2 DEFAULT SYSUTCDATETIME(),
+                    IdCuentaEvento int IDENTITY
                 );
-                INSERT Cuentas.Cuenta VALUES (1,'PendienteDeposito',1,1,20,'002',NULL);
+                INSERT Cuentas.Cuenta VALUES (1,'PendienteDeposito',1,1,20,'002',NULL,NULL,'2026-01-01');
             """)
-        with pytest.raises(HTTPException) as rechazo, motor.begin() as conn:
-            service.activar_si_corresponde(conn, 1, Decimal(10), 10)
-        assert rechazo.value.status_code == 422
-        assert (
-            cast(dict[str, str], rechazo.value.detail)["code"] == "MONTO_BAJO_APERTURA"
-        )
-
-        with motor.connect() as conn:
-            with conn.begin() as transaccion:
-                assert service.activar_si_corresponde(conn, 1, Decimal(20), 10)
-                transaccion.rollback()
-            assert (
-                conn.exec_driver_sql("SELECT Estado FROM Cuentas.Cuenta").scalar_one()
-                == "PendienteDeposito"
-            )
-            assert (
-                conn.exec_driver_sql(
-                    "SELECT COUNT(*) FROM Cuentas.CuentaEvento"
-                ).scalar_one()
-                == 0
-            )
-
-        esperando = Event()
-
-        def segundo():
-            with motor.begin() as conn:
-                conn.exec_driver_sql("SET LOCK_TIMEOUT 10000")
-                esperando.set()
-                return service.activar_si_corresponde(conn, 1, Decimal(20), 11)
-
-        with ThreadPoolExecutor(max_workers=1) as ejecutor:
-            with motor.begin() as conn:
-                assert service.activar_si_corresponde(conn, 1, Decimal(20), 10)
-                pendiente = ejecutor.submit(segundo)
-                assert esperando.wait(5)
-                assert not pendiente.done()
-            assert pendiente.result(timeout=12) is False
-
-        with motor.connect() as conn:
-            estado, fecha = conn.exec_driver_sql(
-                "SELECT Estado, FechaActivacion FROM Cuentas.Cuenta"
-            ).one()
-            assert estado == "Activa" and fecha is not None
-            assert conn.exec_driver_sql(
-                "SELECT TipoEvento, RealizadoPor FROM Cuentas.CuentaEvento"
-            ).all() == [("Activacion", 10)]
+        yield motor
     finally:
         motor.dispose()
+
+
+def test_primer_deposito_respeta_minimo_rollback_y_concurrencia(monkeypatch, motor_sql):
+    motor = motor_sql
+    monkeypatch.setattr(
+        service.repository,
+        "obtener_subproducto",
+        lambda *_: {"estado_producto": "A", "estado_subproducto": "A"},
+    )
+    monkeypatch.setattr(
+        service, "cliente_habilitado", lambda *_: SimpleNamespace(habilitado=True)
+    )
+    with pytest.raises(HTTPException) as rechazo, motor.begin() as conn:
+        service.activar_si_corresponde(conn, 1, Decimal(10), 10)
+    assert rechazo.value.status_code == 422
+    assert cast(dict[str, str], rechazo.value.detail)["code"] == "MONTO_BAJO_APERTURA"
+
+    with motor.connect() as conn:
+        with conn.begin() as transaccion:
+            assert service.activar_si_corresponde(conn, 1, Decimal(20), 10)
+            transaccion.rollback()
+        assert (
+            conn.exec_driver_sql(
+                "SELECT Estado FROM Cuentas.Cuenta WHERE IdCuenta=1"
+            ).scalar_one()
+            == "PendienteDeposito"
+        )
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Cuentas.CuentaEvento WHERE IdCuenta=1"
+            ).scalar_one()
+            == 0
+        )
+
+    esperando = Event()
+
+    def segundo():
+        with motor.begin() as conn:
+            conn.exec_driver_sql("SET LOCK_TIMEOUT 10000")
+            esperando.set()
+            return service.activar_si_corresponde(conn, 1, Decimal(20), 11)
+
+    with ThreadPoolExecutor(max_workers=1) as ejecutor:
+        with motor.begin() as conn:
+            assert service.activar_si_corresponde(conn, 1, Decimal(20), 10)
+            pendiente = ejecutor.submit(segundo)
+            assert esperando.wait(5)
+            assert not pendiente.done()
+        assert pendiente.result(timeout=12) is False
+
+    with motor.connect() as conn:
+        estado, fecha = conn.exec_driver_sql(
+            "SELECT Estado, FechaActivacion FROM Cuentas.Cuenta WHERE IdCuenta=1"
+        ).one()
+        assert estado == "Activa" and fecha is not None
+        assert conn.exec_driver_sql(
+            "SELECT TipoEvento, RealizadoPor FROM Cuentas.CuentaEvento WHERE IdCuenta=1"
+        ).all() == [("Activacion", 10)]
+
+
+def test_inactividad_respeta_movimiento_del_cliente_y_no_duplica_eventos(motor_sql):
+    with motor_sql.begin() as conn:
+        conn.exec_driver_sql("CREATE SCHEMA ProductosFinancieros")
+        conn.exec_driver_sql("""
+            CREATE TABLE ProductosFinancieros.SubProductoCondicion (
+                IdCondicion int PRIMARY KEY, IdSubProducto int, MesesInactividad int,
+                Estado varchar(12), VigenciaDesde date, VigenciaHasta date
+            );
+            INSERT ProductosFinancieros.SubProductoCondicion
+            VALUES (1,2,3,'Vigente','2026-01-01',NULL);
+            INSERT Cuentas.Cuenta VALUES
+                (2,'Activa',1,2,20,'002','2026-01-01','2026-01-01','2026-01-01'),
+                (3,'Activa',1,2,20,'002','2026-01-01','2026-11-15','2026-01-01'),
+                (4,'Activa',1,2,20,'002','2026-01-01','2026-01-01','2026-01-01');
+            INSERT Cuentas.CuentaEvento
+                (IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,FechaEvento)
+            VALUES (4,'Reactivacion','Inactiva','Activa','2026-11-15');
+        """)
+        assert inactividad.inactivar_cuentas(conn, date(2026, 12, 1)).modificados == 1
+        assert inactividad.inactivar_cuentas(conn, date(2026, 12, 1)).modificados == 0
+        assert conn.exec_driver_sql(
+            "SELECT IdCuenta,Estado FROM Cuentas.Cuenta WHERE IdCuenta BETWEEN 2 AND 4 ORDER BY IdCuenta"
+        ).all() == [(2, "Inactiva"), (3, "Activa"), (4, "Activa")]
+        assert conn.exec_driver_sql(
+            "SELECT IdCuenta FROM Cuentas.CuentaEvento WHERE TipoEvento='Inactivacion'"
+        ).all() == [(2,)]
