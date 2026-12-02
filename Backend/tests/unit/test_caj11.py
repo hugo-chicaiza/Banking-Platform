@@ -1,7 +1,5 @@
 """CAJ-11 · POST /api/v1/caja/jornadas/{idJornada}/retiros (pruebas sin BD)."""
 
-import sys
-import types
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import Decimal
@@ -241,21 +239,11 @@ def test_main_expone_las_operaciones_de_caja() -> None:
 
 def test_grupos_limite_delega_en_e111(monkeypatch: pytest.MonkeyPatch) -> None:
     """E1-11 es propietario de E111_GRUPOS_WORKOS; el núcleo E7 solo consume su traducción."""
-    vistos: list[tuple[str, ...]] = []
-    falso = types.ModuleType("app.modules.parametros.limites")
-
-    def grupos_autorizados(roles: tuple[str, ...]) -> tuple[int, ...]:
-        vistos.append(roles)
-        return (5, 71)
-
-    vars(falso)["grupos_autorizados"] = grupos_autorizados
-    monkeypatch.setitem(sys.modules, "app.modules.parametros.limites", falso)
-    assert nucleo.grupos_limite(("CAJERO",)) == (5, 71)
-    assert vistos == [("CAJERO",)]
-
-
-def test_grupos_limite_sin_e111_no_aplica_grupos(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setitem(sys.modules, "app.modules.parametros.limites", None)
-    assert nucleo.grupos_limite(("CAJERO", "SUPERVISOR")) == ()
+    monkeypatch.setenv("E111_GRUPOS_WORKOS", '{"CAJERO": 71, "SUPERVISOR": 5}')
+    get_settings.cache_clear()
+    try:
+        assert nucleo.grupos_limite(("CAJERO", "SUPERVISOR", "AUDITOR")) == (5, 71)
+        assert nucleo.grupos_limite(("AUDITOR",)) == ()
+    finally:
+        monkeypatch.delenv("E111_GRUPOS_WORKOS")
+        get_settings.cache_clear()

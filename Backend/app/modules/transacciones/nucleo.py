@@ -22,7 +22,6 @@ Un rechazo de negocio (`Rechazo`) revierte todo y queda como `Rechazada`, con su
 un commit propio. `prevalidar` recorre las mismas validaciones sin registrar nada.
 """
 
-import importlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
@@ -42,6 +41,7 @@ from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad.service import resolver_id_fecha_contable
 from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
+from app.modules.parametros import limites
 from app.modules.parametros.schemas import CobroComision
 from app.modules.parametros.service import comision as calcular_comisiones
 from app.modules.transacciones import cobro_ventanilla, idempotencia, repository
@@ -299,14 +299,8 @@ def verificar_operable(
 def grupos_limite(roles: tuple[str, ...]) -> tuple[int, ...]:
     """GrupoID de los límites institucionales para los roles efectivos.
 
-    E1-11 es propietario del ajuste `E111_GRUPOS_WORKOS` y de esta traducción
-    (`parametros.limites.grupos_autorizados`); E7 solo la consume. Sin E1-11 integrado no
-    hay grupos (ni `Parametros.LimiteOperacion`): la capa institucional no aplica.
+    E1-11 es propietario del ajuste `E111_GRUPOS_WORKOS` y de esta traducción; E7 la consume.
     """
-    try:
-        limites = importlib.import_module("app.modules.parametros.limites")
-    except ModuleNotFoundError:
-        return ()
     return tuple(limites.grupos_autorizados(roles))
 
 
