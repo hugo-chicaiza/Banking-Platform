@@ -29,12 +29,12 @@ aplicación de E1-11 la confirmó el equipo el 2026-12-02.
 | 2 | `202612011000_e7401_secuencia_comprobante` | Contador de comprobante por agencia y canal | — | **Aplicada** | Se niega si se usó | — (ya aplicada; sin guarda de destino, no se edita) |
 | 3 | `202612011200_e7401_secuencia_diaria` | Contador diario de secuencial/STAN | — | Falta | Se niega con datos | — |
 | 4 | `202612011300_e7401_idempotencia_operacion` | `Transaccion.ClaveIdempotencia varchar(64)`, única por (IdCanal, clave) | 1 | Falta | Se niega con claves | — |
-| 5 | `202612011400_e7401_operaciones_canal` | `TipoTransaccionCanal`, canal `SIS`, filas VENT/ATM | `TipoTransaccion`, `Canal` | Falta | Revierte (configuración) | Códigos `210000`/`010000` del issue #401: confirmar |
+| 5 | `202612011400_e7401_operaciones_canal` | `TipoTransaccionCanal` (`CodigoProcesamiento varchar(6)` de seis dígitos), canal `SIS`, filas VENT/ATM | `TipoTransaccion`, `Canal` | Falta | Revierte (configuración) | Códigos `210000`/`010000` del issue #401: confirmar |
 | 6 | `202612011450_e705_trazabilidad_comision` | Exoneración y cobro en `TransaccionComision` | `ExoneracionComision` (E1-12, existe) | Falta | Se niega con datos | — |
 | 7 | `202612011500_e705_autorizacion_comision` | `@ComisionAplicada` en `usp_AutorizarOperacion` | SP vigente | Falta | Restaura el SP | **SP compartido** |
 | 8 | `202612011600_e7401_rechazo_sin_cuenta` | Rechazos de cuentas inexistentes | `Agencia`, `JornadasCaja`, `CodigosRespuesta` | Falta | Se niega con datos | — |
 | 9 | `202612021000_e706_transaccion_solicitud` | `Transaccion.IdSolicitud` único (E0-08) | — | Falta | Se niega con datos | — |
-| 10 | `202612021100_e7401_metadatos_operacion` | Prefijo de comprobante (siembra `VEN`), `EsReversible`, `RequierePresencia`, `MotivoReverso` | 5 | Falta | Revierte; se niega si hay `MotivoReverso` | — |
+| 10 | `202612021100_e7401_metadatos_operacion` | Prefijo de comprobante `varchar(3)` de tres letras (siembra `VEN`), `EsReversible`, `RequierePresencia`, `MotivoReverso` | 5 | Falta | Revierte; se niega si hay `MotivoReverso` | — |
 | 11 | `202612021200_e703_transaccion_persona` | Persona presente; define `CAJ_MONTO_ORIGEN_FONDOS` **sin valor** | `Cliente`, `Parametros` | Falta | Se niega con datos | — |
 | 12 | `202612021300_e7_parametros_caja` | `FUNCION_CAJA_*` **apagadas**; `CAJ_SERIES_DENOMINACIONES` sin valor | `Parametros` | Falta | Revierte si siguen apagadas | — |
 | 13 | `202612021400_e7401_autorizador_capas` | SP: tres capas por fecha contable, cliente presente, SIS sin cupos | 5 y 7 (verifica ambas) | Falta | Restaura la versión de 7 | **SP compartido**; autorizado solo en laboratorio |

@@ -1658,7 +1658,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     def validar(
         self, conn: Connection, peticion: nucleo.Peticion, ingreso: bool
     ) -> None:
-        assert self.fecha_hora is not None
+        if self.fecha_hora is None:
+            raise RuntimeError("Estado interno incompleto de la operación.")
         self.ingreso = ingreso
         _validar_desglose(conn, self.datos, obligatorio=ingreso)
         if ingreso:
@@ -1706,7 +1707,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     def solicitar_aprobacion(
         self, conn: Connection, peticion: nucleo.Peticion, tipo: str
     ) -> NoReturn:
-        assert self.fecha_hora is not None
+        if self.fecha_hora is None:
+            raise RuntimeError("Estado interno incompleto de la operación.")
         aprobacion_monetaria.solicitar(
             conn,
             self.usuario,
@@ -1726,7 +1728,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     def numerar(
         self, conn: Connection, peticion: nucleo.Peticion, tipo: str
     ) -> Numeracion:
-        assert peticion.fecha_hora is not None
+        if peticion.fecha_hora is None:
+            raise RuntimeError("Estado interno incompleto de la operación.")
         if isinstance(self.deps, DependenciasVentanilla):
             return self.deps.numerar_ventanilla(conn, peticion.fecha_hora, self.agencia)
         return self.deps.numerar(conn, tipo, "Normal")
@@ -1753,7 +1756,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         id_transaccion: int,
         id_asiento: int,
     ) -> None:
-        assert self.jornada is not None and peticion.id_fecha_contable is not None
+        if self.jornada is None or peticion.id_fecha_contable is None:
+            raise RuntimeError("Estado interno incompleto de la operación.")
         naturaleza = "I" if ingreso else "E"
         id_tipo = trx_repo.id_tipo_movimiento_caja(
             conn, self.deps.codigo_tipo_movimiento_caja(tipo, naturaleza), naturaleza
@@ -1806,7 +1810,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         tipo: str,
         rechazo: nucleo.Rechazo,
     ) -> int:
-        assert peticion.fecha_hora is not None
+        if peticion.fecha_hora is None:
+            raise RuntimeError("Estado interno incompleto de la operación.")
         return reintentos.guardar_sin_cuenta(
             conn,
             self.datos,

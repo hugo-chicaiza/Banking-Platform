@@ -134,19 +134,14 @@ def obtener_transaccion(
 # --- CAJ-09/11 y TRX-03: escritura -----------------------------
 
 
-_COLUMNAS_PREVIA = """
-    t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
-    t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
-    t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
-"""
-
-
 def buscar_por_registro_unico(conn: Connection, registro_unico: str) -> Fila | None:
     """Transacción con ese RegistroUnico del sistema, bloqueada."""
     fila = (
         conn.execute(
-            text(f"""
-                SELECT {_COLUMNAS_PREVIA}
+            text("""
+                SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
+                       t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
+                       t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
                 FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
                 WHERE t.RegistroUnico = :registro_unico
             """),
@@ -166,8 +161,10 @@ def buscar_por_clave(conn: Connection, id_canal: int, clave: str) -> Fila | None
     """
     fila = (
         conn.execute(
-            text(f"""
-                SELECT {_COLUMNAS_PREVIA}
+            text("""
+                SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
+                       t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
+                       t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
                 FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
                 WHERE t.IdCanal = :canal
                   AND (t.ClaveIdempotencia = :clave

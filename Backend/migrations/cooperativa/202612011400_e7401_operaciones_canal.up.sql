@@ -8,7 +8,10 @@ BEGIN
         CodigoTipo varchar(30) NOT NULL REFERENCES Transacciones.TipoTransaccion(CodigoTipo),
         IdCanal int NOT NULL REFERENCES Canal.Canal(IdCanal),
         Permitido bit NOT NULL,
-        CodigoProcesamiento char(6) NOT NULL,
+        -- Código de procesamiento ISO 8583: exactamente seis dígitos.
+        CodigoProcesamiento varchar(6) NOT NULL
+            CONSTRAINT CK_TipoTransaccionCanal_Procesamiento
+            CHECK (CodigoProcesamiento LIKE '[0-9][0-9][0-9][0-9][0-9][0-9]'),
         CodigoTipoAsiento varchar(30) NOT NULL,
         CodigoMovimientoCaja varchar(20) NULL,
         CONSTRAINT PK_TipoTransaccionCanal PRIMARY KEY (CodigoTipo,IdCanal)

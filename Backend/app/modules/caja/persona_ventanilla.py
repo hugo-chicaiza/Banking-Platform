@@ -116,7 +116,8 @@ def depositante(
         return PersonaVentanilla(
             "Titular", id_titular, None, None, None, False, declaracion
         )
-    assert persona.tipo_documento is not None
+    if persona.tipo_documento is None:
+        raise RuntimeError("Estado interno incompleto de la operación.")
     if not _tipo_documento_activo(conn, persona.tipo_documento):
         raise problema(
             422, "TIPO_DOCUMENTO_NO_VALIDO", "El tipo de documento no es válido."

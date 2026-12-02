@@ -134,7 +134,8 @@ class AdaptadorSistema(nucleo.AdaptadorCanal[ResultadoSistema]):
     def numerar(
         self, conn: Connection, peticion: nucleo.Peticion, tipo: str
     ) -> Numeracion:
-        assert peticion.fecha_hora is not None
+        if peticion.fecha_hora is None:
+            raise RuntimeError("Estado interno incompleto de la operación.")
         if not bloquear_numeracion(conn):
             raise problema(
                 503, "NUMERACION_NO_DISPONIBLE", "No se pudo reservar el consecutivo."

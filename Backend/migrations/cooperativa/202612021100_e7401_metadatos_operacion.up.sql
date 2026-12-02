@@ -18,7 +18,7 @@ IF COL_LENGTH(N'Transacciones.TipoTransaccion', N'EsReversible') IS NULL
 IF COL_LENGTH(N'Transacciones.TipoTransaccion', N'RequierePresencia') IS NULL
     ALTER TABLE Transacciones.TipoTransaccion ADD RequierePresencia bit NULL;
 IF COL_LENGTH(N'Transacciones.TipoTransaccionCanal', N'PrefijoComprobante') IS NULL
-    ALTER TABLE Transacciones.TipoTransaccionCanal ADD PrefijoComprobante char(3) NULL;
+    ALTER TABLE Transacciones.TipoTransaccionCanal ADD PrefijoComprobante varchar(3) NULL;  -- tres letras (CK_E7401_PrefijoComprobante)
 IF COL_LENGTH(N'Transacciones.Transaccion', N'MotivoReverso') IS NULL
     ALTER TABLE Transacciones.Transaccion ADD MotivoReverso varchar(300) NULL;
 COMMIT;

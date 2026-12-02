@@ -399,7 +399,8 @@ def aplicar_movimientos(
         if id_asiento <= 0:
             raise ValueError("Asiento no generado.")
         return id_asiento
-    assert deps is not None
+    if deps is None:
+        raise RuntimeError("Estado interno incompleto de la operación.")
     return contabilizar_operacion(conn, deps, datos)
 
 
@@ -472,7 +473,8 @@ def _insertar(
     monto: Decimal,
     codigo: str,
 ) -> int:
-    assert peticion.fecha_hora is not None and peticion.id_fecha_contable is not None
+    if peticion.fecha_hora is None or peticion.id_fecha_contable is None:
+        raise RuntimeError("Estado interno incompleto de la operación.")
     numeracion = adaptador.numerar(conn, peticion, tipo)
     for _ in range(5):
         # RegistroUnico lo emite el sistema; la clave del cliente va en ClaveIdempotencia.
@@ -601,7 +603,8 @@ def _validar(
 ) -> tuple[Fila, bool, bool, Fila, list[CobroComision] | None]:
     """Bloqueos y validaciones comunes. Devuelve (tipo, ingreso, aprobación, autorización, cobros)."""
     diferido = adaptador.bloquear_contexto(conn, peticion, prevalidacion=prevalidacion)
-    assert peticion.fecha_hora is not None
+    if peticion.fecha_hora is None:
+        raise RuntimeError("Estado interno incompleto de la operación.")
     peticion.id_fecha_contable = fecha_contable(conn, peticion.fecha_hora)
     configurado = tipo_configurado(conn, tipo)
     naturaleza = configurado["Naturaleza"]
@@ -653,7 +656,8 @@ def _validar(
         )
     # Tres capas (institución, subproducto, cuenta) por fecha contable en el autorizador.
     # SIS no tiene cupos: el autorizador lo exime solo si el tipo está permitido en SIS.
-    assert peticion.id_fecha_contable is not None
+    if peticion.id_fecha_contable is None:
+        raise RuntimeError("Estado interno incompleto de la operación.")
     capas = repository.CapasAutorizacion(
         id_fecha_contable=peticion.id_fecha_contable,
         aplicar_limite_institucional=adaptador.aplica_cupos,
@@ -760,7 +764,8 @@ def ejecutar_operacion(
                     )
                 adaptador.despues_de_registrar(conn, peticion, id_transaccion)
                 registro.id_registro = str(id_transaccion)
-                assert peticion.id_fecha_contable is not None
+                if peticion.id_fecha_contable is None:
+                    raise RuntimeError("Estado interno incompleto de la operación.")
                 return id_transaccion, peticion.id_fecha_contable
 
             def finalizar(id_transaccion: int) -> R:
