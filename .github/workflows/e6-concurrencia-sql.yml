@@ -7,6 +7,7 @@ on:
       - "Backend/app/modules/cuentas/service.py"
       - "Backend/tests/integration/test_e6_concurrencia_sql.py"
       - "Backend/tests/sql/e6_qa_*.sql"
+      - "Backend/tests/sql/e407_*.sql"
       - ".github/workflows/e6-concurrencia-sql.yml"
 
 permissions:

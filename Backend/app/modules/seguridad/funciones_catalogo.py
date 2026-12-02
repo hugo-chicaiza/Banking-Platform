@@ -911,6 +911,26 @@ FUNCIONES = (
         "/contabilidad/fecha-contable",
         ("contabilidad.cierre.consultar",),
     ),
+    # E4-07 (#385): cierre mensual. Lo aprueba otra persona en E0-08
+    # (CON-CIERRE-MENSUAL, con-plantilla-aprobar)
+    _f(
+        "contabilidad.cierreMensual.consultar",
+        "Consultar el cierre mensual",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("GET", B + "/periodos/{anio}/{mes}/cierre"),),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.fecha.consultar",),
+    ),
+    _f(
+        "contabilidad.cierreMensual.solicitar",
+        "Solicitar el cierre del mes contable",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("POST", B + "/periodos/{anio}/{mes}/cierre"),),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.cierreMensual.consultar",),
+    ),
     _f(
         "usuarios.consultar",
         "Consultar usuarios",
