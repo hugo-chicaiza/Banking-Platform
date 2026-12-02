@@ -16,7 +16,11 @@ from sqlalchemy import URL, create_engine
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.modules.cuentas import inactividad, service
-from app.modules.transacciones.repository import CapasAutorizacion, autorizar_operacion
+from app.modules.transacciones.repository import (
+    CapasAutorizacion,
+    aplicar_movimiento_cuenta,
+    autorizar_operacion,
+)
 
 pytestmark = pytest.mark.skipif(
     os.getenv("GITHUB_ACTIONS") != "true" or not os.getenv("E6_SQL_CI_PORT"),
@@ -240,6 +244,7 @@ def test_autorizador_e7_aplica_retenciones_y_cupos_por_fecha_contable(motor_sql)
                 "fn_CupoVigenteFecha",
                 "fn_CalcularComision",
                 "usp_AutorizarOperacion",
+                "usp_AplicarMovimientoCuenta",
             ):
                 ruta = carpetas / "sql" / f"e6_qa_{nombre}.sql"
                 conn.exec_driver_sql(ruta.read_text(encoding="utf-8"))
@@ -273,5 +278,45 @@ def test_autorizador_e7_aplica_retenciones_y_cupos_por_fecha_contable(motor_sql)
             assert conn.exec_driver_sql(
                 "SELECT MontoMaxTransaccion FROM Canal.CanalCupoClienteCustom WHERE IdCuenta=2"
             ).scalar_one() == Decimal(70)
+
+        with motor.connect() as conn:
+            with conn.begin() as transaccion:
+                aplicar_movimiento_cuenta(conn, 10, 1, "D", None, Decimal(30), 1)
+                assert conn.exec_driver_sql(
+                    "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=1"
+                ).scalar_one() == Decimal(70)
+                transaccion.rollback()
+            assert (
+                conn.exec_driver_sql(
+                    "SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion"
+                ).scalar_one()
+                == 0
+            )
+
+        inicio = Event()
+
+        def segundo_debito():
+            with motor.begin() as conn:
+                conn.exec_driver_sql("SET LOCK_TIMEOUT 10000")
+                inicio.set()
+                with pytest.raises(DBAPIError, match="52203"):
+                    aplicar_movimiento_cuenta(conn, 12, 1, "D", None, Decimal(30), 1)
+                conn.rollback()
+
+        with ThreadPoolExecutor(max_workers=1) as ejecutor:
+            with motor.begin() as conn:
+                aplicar_movimiento_cuenta(conn, 11, 1, "D", None, Decimal(30), 1)
+                futuro = ejecutor.submit(segundo_debito)
+                assert inicio.wait(5)
+                assert not futuro.done()
+            futuro.result(timeout=12)
+
+        with motor.connect() as conn:
+            assert conn.exec_driver_sql(
+                "SELECT Saldo, SaldoRetenido FROM Cuentas.Cuenta WHERE IdCuenta=1"
+            ).one() == (Decimal(70), Decimal(60))
+            assert conn.exec_driver_sql(
+                "SELECT IdTransaccion, SaldoAnterior, SaldoPosterior FROM Cuentas.MovimientoTransaccion"
+            ).all() == [(11, Decimal(100), Decimal(70))]
     finally:
         motor.dispose()

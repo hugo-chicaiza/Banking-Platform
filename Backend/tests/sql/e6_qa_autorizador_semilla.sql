@@ -1,7 +1,13 @@
 CREATE TABLE Cuentas.Cuenta (
     IdCuenta int PRIMARY KEY, IdCliente int NOT NULL, IdSubProducto int NOT NULL,
     Estado varchar(20) NOT NULL, Saldo decimal(18,2) NOT NULL,
-    SaldoRetenido decimal(18,2) NOT NULL, FechaApertura datetime2 NOT NULL
+    SaldoRetenido decimal(18,2) NOT NULL, FechaApertura datetime2 NOT NULL, FechaUltimoMovimiento datetime2 NULL
+);
+CREATE TABLE Cuentas.MovimientoTransaccion (
+    IdMovimiento bigint IDENTITY PRIMARY KEY, IdTransaccion bigint, IdCuenta int,
+    TipoMovimiento varchar(1), RolCuenta varchar(7), Monto decimal(18,2),
+    SaldoAnterior decimal(18,2), SaldoPosterior decimal(18,2),
+    IdFechaContable int, FechaHoraSistema datetime2
 );
 CREATE TABLE Clientes.Cliente (IdCliente int PRIMARY KEY, Estado varchar(20) NOT NULL);
 CREATE TABLE Contabilidad.FechaContable (IdFechaContable int PRIMARY KEY, Fecha date NOT NULL);
@@ -52,7 +58,7 @@ CREATE TABLE Parametros.LimiteOperacion (
 );
 
 INSERT Clientes.Cliente VALUES (1,'Activo'),(2,'Inactivo');
-INSERT Cuentas.Cuenta VALUES
+INSERT Cuentas.Cuenta (IdCuenta,IdCliente,IdSubProducto,Estado,Saldo,SaldoRetenido,FechaApertura) VALUES
     (1,1,1,'Activa',100,60,'2026-01-01'),
     (2,1,1,'Activa',1000,0,'2026-01-01'),
     (3,1,1,'Bloqueada',100,0,'2026-01-01'),
