@@ -219,7 +219,8 @@
           "estado": {
             "enum": [
               "A",
-              "I"
+              "I",
+              "E"
             ],
             "title": "Estado",
             "type": "string"

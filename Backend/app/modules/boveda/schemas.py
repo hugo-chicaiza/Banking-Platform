@@ -69,7 +69,7 @@ class Boveda(CamelModel):
     limite_maximo: Money
     limite_minimo: Money
     saldo_actual: Money
-    estado: Literal["A", "I"]
+    estado: Literal["A", "I", "E"]
     denominaciones: list[DenominacionBoveda]
     total_desglose: Money
 

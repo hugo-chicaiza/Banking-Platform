@@ -33,6 +33,7 @@ from app.core.security.operador import auditar
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
+from app.modules.boveda.schemas import INT32_MAX
 from app.modules.organizacion import bovedas_agencia, service
 from app.modules.organizacion.aprobacion import CODIGO_BAJA, TIPO_OBJETIVO
 from app.modules.organizacion.schemas import (
@@ -43,6 +44,7 @@ from app.modules.organizacion.schemas import (
     AgenciaUpdate,
     BovedaAgencia,
     BovedaAgenciaCreate,
+    BovedaEstadoUpdate,
     ConfiguracionBovedasAgencia,
     Entidad,
     EntidadCreate,
@@ -110,6 +112,7 @@ router = APIRouter(
 
 Db = Annotated[Connection, Depends(cooperativa)]
 IdAgenciaPath = Annotated[str, Path(pattern=r"^[0-9A-Z]{3}$")]
+IdBovedaPath = Annotated[int, Path(alias="idBoveda", gt=0, le=INT32_MAX)]
 
 
 def autorizar_listado_agencias(
@@ -444,6 +447,38 @@ def crear_boveda_agencia(
     aprobaciones.alcance_operativo(actor, usuario, id_agencia)
     return bovedas_agencia.crear(
         conn, id_agencia, datos, actor, aprobaciones.contexto(request, usuario)
+    )
+
+
+@router.patch(
+    "/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
+    response_model=BovedaAgencia,
+    tags=["organizacion"],
+    operation_id="OrganizacionAgenciaCambiarEstadoBoveda",
+    dependencies=[
+        Depends(require_roles(*_ROLES)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _ROLES},
+)
+def cambiar_estado_boveda_agencia(
+    id_agencia: IdAgenciaPath,
+    id_boveda: IdBovedaPath,
+    datos: BovedaEstadoUpdate,
+    request: Request,
+    usuario: UsuarioActual,
+    conn: Db,
+) -> BovedaAgencia:
+    actor = aprobaciones.actual(usuario)
+    aprobaciones.alcance_operativo(actor, usuario, id_agencia)
+    return bovedas_agencia.cambiar_estado(
+        conn,
+        id_agencia,
+        id_boveda,
+        datos,
+        actor,
+        aprobaciones.contexto(request, usuario),
     )
 
 

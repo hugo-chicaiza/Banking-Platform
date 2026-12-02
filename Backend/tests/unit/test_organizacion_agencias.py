@@ -19,8 +19,9 @@ from sqlalchemy.exc import DBAPIError
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.identidad import Actor
+from app.modules.organizacion import bovedas_agencia, service
 from app.modules.organizacion import repository as repo
-from app.modules.organizacion import service
 from app.modules.organizacion.router import router
 from tests.sesion import ID_AUDITORIA, USUARIO, simular_sesion, usuario_con_roles
 
@@ -207,6 +208,98 @@ def test_crea_agencia_inactiva(cliente, bd, conn, bandeja) -> None:
     assert cambios["antes"] is None
     assert cambios["despues"] == r.json()
     assert argumentos[5].agencia_actor == "001"
+
+
+@pytest.fixture
+def boveda_baja(monkeypatch):
+    actor = Actor(
+        "user_prueba", "org_prueba", None, ID_AUDITORIA, ("ADMIN",), frozenset(), ()
+    )
+    monkeypatch.setattr(aprobaciones, "actual", lambda _: actor)
+    fila = {
+        "id_boveda": 7,
+        "codigo_boveda": "PUL-002",
+        "tipo_boveda": "Menor",
+        "id_agencia": "002",
+        "id_boveda_superior": 6,
+        "limite_minimo": 0,
+        "limite_maximo": 1000,
+        "saldo_actual": 0,
+        "estado": "A",
+    }
+    monkeypatch.setattr(bovedas_agencia.bovedas, "obtener_boveda", lambda *a, **k: fila)
+    monkeypatch.setattr(bovedas_agencia.bovedas, "tiene_inventario", lambda *_: False)
+    monkeypatch.setattr(bovedas_agencia.bovedas, "tiene_subordinadas", lambda *_: False)
+    monkeypatch.setattr(
+        bovedas_agencia.bovedas, "tiene_operacion_pendiente", lambda *_: False
+    )
+    actualizar = Mock(side_effect=lambda _conn, _id, estado: fila.update(estado=estado))
+    escribir = Mock()
+    monkeypatch.setattr(bovedas_agencia.bovedas, "actualizar_estado", actualizar)
+    monkeypatch.setattr(bovedas_agencia, "encolar", escribir)
+    return fila, actualizar, escribir
+
+
+RUTA_BAJA_BOVEDA = "/api/v1/organizacion/agencias/002/bovedas/7/estado"
+
+
+def test_baja_logica_boveda_en_dos_pasos(cliente, bd, boveda_baja, conn):
+    fila, actualizar, escribir = boveda_baja
+    eliminado_con_agencia_activa = cliente.patch(RUTA_BAJA_BOVEDA, json={"estado": "E"})
+    assert eliminado_con_agencia_activa.status_code == 409
+    assert _codigo_json(eliminado_con_agencia_activa) == "AGENCIA_ACTIVA"
+    actualizar.assert_not_called()
+    escribir.assert_not_called()
+
+    desactivar = cliente.patch(RUTA_BAJA_BOVEDA, json={"estado": "I"})
+    assert desactivar.status_code == 200, desactivar.text
+    assert desactivar.json()["estado"] == fila["estado"] == "I"
+    assert escribir.call_args.args[1] == "ORG_BOVEDA_EDITADA"
+    assert escribir.call_args.kwargs["objetivo"] == "7"
+    assert escribir.call_args.kwargs["cambios"]["antes"]["estado"] == "A"
+    assert escribir.call_args.kwargs["cambios"]["despues"]["estado"] == "I"
+
+    bd.agencias["002"]["Estado"] = "I"
+    for _ in range(2):
+        eliminar = cliente.patch(RUTA_BAJA_BOVEDA, json={"estado": "E"})
+        assert eliminar.status_code == 200, eliminar.text
+        assert eliminar.json()["estado"] == fila["estado"] == "E"
+    assert actualizar.call_count == escribir.call_count == 2
+    conn.commit.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("dependencia", "codigo"),
+    [
+        ("tiene_inventario", "BOVEDA_CON_SALDO"),
+        ("tiene_subordinadas", "BOVEDA_CON_SUBORDINADAS"),
+        ("tiene_operacion_pendiente", "BOVEDA_CON_OPERACION"),
+    ],
+)
+def test_desactivar_boveda_rechaza_recursos_pendientes(
+    cliente, bd, boveda_baja, monkeypatch, dependencia, codigo
+):
+    _, actualizar, escribir = boveda_baja
+    monkeypatch.setattr(bovedas_agencia.bovedas, dependencia, lambda *_: True)
+    respuesta = cliente.patch(RUTA_BAJA_BOVEDA, json={"estado": "I"})
+    assert respuesta.status_code == 409
+    assert _codigo_json(respuesta) == codigo
+    actualizar.assert_not_called()
+    escribir.assert_not_called()
+
+
+def test_baja_boveda_exige_admin_y_la_agencia_asociada(cliente, app, bd, boveda_baja):
+    respuesta = cliente.patch(
+        RUTA_BAJA_BOVEDA.replace("/002/", "/003/"), json={"estado": "I"}
+    )
+    assert respuesta.status_code == 404
+    assert _codigo_json(respuesta) == "BOVEDA_NO_ENCONTRADA"
+    simular_sesion(app, usuario_con_roles("SUPERVISOR"))
+    respuesta = cliente.patch(RUTA_BAJA_BOVEDA, json={"estado": "I"})
+    assert respuesta.status_code == 403
+    _, actualizar, escribir = boveda_baja
+    actualizar.assert_not_called()
+    escribir.assert_not_called()
 
 
 def test_listado_incluye_agencia_recien_creada(cliente, bd, monkeypatch):

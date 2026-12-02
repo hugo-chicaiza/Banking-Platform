@@ -16,6 +16,8 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.modules.aprobaciones.auditoria import ContextoAuditoria
+from app.modules.aprobaciones.identidad import Actor
 from app.modules.boveda import repository as boveda_repo
 from app.modules.boveda import service
 from app.modules.boveda.schemas import ArqueoBovedaRequest
@@ -36,6 +38,8 @@ from app.modules.contabilidad.plantillas import (
     crear,
 )
 from app.modules.contabilidad.reglas import listar_reglas
+from app.modules.organizacion import bovedas_agencia
+from app.modules.organizacion.schemas import BovedaEstadoUpdate
 from tests.integration.boveda_sql_lab import LaboratorioBoveda
 from tests.sesion import USUARIO
 
@@ -91,6 +95,85 @@ def motor(monkeypatch):
         yield engine
     finally:
         lab.borrar()
+
+
+def test_ciclo_boveda_conserva_referencias_y_audita(motor):
+    migracion = Path(__file__).resolve().parents[2] / "migrations" / "cooperativa"
+    subir = (migracion / "202612031110_bovedas_ciclo_vida.up.sql").read_text(
+        encoding="utf-8"
+    )
+    actor = Actor("user_qa", "org_qa", "Operador QA", 7, ("ADMIN",), frozenset(), ())
+    contexto = ContextoAuditoria(correlacion="boveda-ciclo-qa")
+    with motor.begin() as conn:
+        conn.exec_driver_sql("""
+            DECLARE @base sysname=DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database', @base;
+            EXEC(N'CREATE SCHEMA Caja');
+            CREATE TABLE Caja.JornadasCaja (IdJornadaCaja int PRIMARY KEY, Estado varchar(20));
+            CREATE TABLE Caja.SolicitudDotacion (IdJornada int, IdBoveda int, Estado varchar(20));
+        """)
+        conn.exec_driver_sql(subir)
+        conn.exec_driver_sql(subir)
+        conn.exec_driver_sql("""
+            INSERT Boveda.Boveda (CodigoBoveda, TipoBoveda, IdAgencia, IdBovedaSuperior, LimiteMaximo, LimiteMinimo, SaldoActual)
+            VALUES ('MAY-002','Mayor','002',1,1000,0,0);
+            INSERT Boveda.BovedaDenominacion (IdBoveda,IdDenominacion,CantidadActual) VALUES (3,1,0);
+            INSERT Caja.JornadasCaja VALUES (1,'ABIERTA');
+            INSERT Caja.SolicitudDotacion VALUES (1,3,'CONFIRMADA');
+        """)
+    with motor.connect() as conn:
+        with pytest.raises(HTTPException) as rechazada:
+            bovedas_agencia.cambiar_estado(
+                conn, "002", 3, BovedaEstadoUpdate(estado="I"), actor, contexto
+            )
+        assert (
+            cast(dict[str, Any], rechazada.value.detail)["code"]
+            == "BOVEDA_CON_OPERACION"
+        )
+    with motor.begin() as conn:
+        conn.exec_driver_sql("UPDATE Caja.JornadasCaja SET Estado='CERRADA'")
+    with motor.connect() as conn:
+        inactiva = bovedas_agencia.cambiar_estado(
+            conn, "002", 3, BovedaEstadoUpdate(estado="I"), actor, contexto
+        )
+        assert inactiva.estado == "I"
+        with pytest.raises(HTTPException) as rechazada:
+            bovedas_agencia.cambiar_estado(
+                conn, "002", 3, BovedaEstadoUpdate(estado="E"), actor, contexto
+            )
+        assert cast(dict[str, Any], rechazada.value.detail)["code"] == "AGENCIA_ACTIVA"
+    with motor.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE Organizacion.Agencia SET Estado='I' WHERE IdAgencia='002'"
+        )
+    with motor.connect() as conn:
+        for _ in range(2):
+            eliminada = bovedas_agencia.cambiar_estado(
+                conn, "002", 3, BovedaEstadoUpdate(estado="E"), actor, contexto
+            )
+            assert eliminada.estado == "E"
+        assert [
+            fila["id_boveda"] for fila in boveda_repo.listar_bovedas(conn, "002", None)
+        ] == [2]
+        fila = boveda_repo.obtener_boveda(conn, 3)
+        assert fila and fila["estado"] == "E"
+        assert (
+            conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Boveda.BovedaDenominacion WHERE IdBoveda=3"
+            ).scalar_one()
+            == 1
+        )
+        eventos = [
+            json.loads(evento)
+            for evento in conn.exec_driver_sql(
+                "SELECT Contenido FROM Auditoria.EventoPendiente WHERE CodigoEvento='ORG_BOVEDA_EDITADA'"
+            ).scalars()
+        ]
+        assert sorted(evento["cambios"]["despues"]["estado"] for evento in eventos) == [
+            "E",
+            "I",
+        ]
+        assert all(evento["correlacion"] == "boveda-ciclo-qa" for evento in eventos)
 
 
 def movimiento(tipo="ProvisionExterna", cantidad=2, **extra):

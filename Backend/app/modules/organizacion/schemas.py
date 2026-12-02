@@ -175,6 +175,10 @@ class BovedaAgenciaCreate(_Entrada):
         return self
 
 
+class BovedaEstadoUpdate(_Entrada):
+    estado: Literal["I", "E"]
+
+
 class BovedaAgencia(CamelModel):
     id_boveda: int
     codigo_boveda: str
@@ -183,7 +187,7 @@ class BovedaAgencia(CamelModel):
     id_boveda_superior: int | None
     limite_minimo: Money
     limite_maximo: Money
-    estado: Literal["A", "I"]
+    estado: Literal["A", "I", "E"]
 
 
 class ConfiguracionBovedasAgencia(CamelModel):
