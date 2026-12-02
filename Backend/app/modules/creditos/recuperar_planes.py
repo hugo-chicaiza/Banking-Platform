@@ -38,6 +38,7 @@ def recuperar() -> int:
             publicado = conn.execute(
                 text("""
                 SELECT 1 FROM Credito.CreditoPlanDocumento WHERE ClaveDocumento=:clave
+                UNION ALL SELECT 1 FROM Credito.CreditoFirmaSolicitud WHERE ClaveDocumento=:clave
             """),
                 {"clave": clave},
             ).scalar()
