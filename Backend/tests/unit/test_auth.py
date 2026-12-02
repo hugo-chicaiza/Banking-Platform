@@ -1150,3 +1150,93 @@ def test_token_recien_emitido_con_reloj_local_atrasado_es_valido(monkeypatch):
     assert workos_client.JWT_LEEWAY >= 2
     assert resultado.authenticated is True
     assert resultado.session_id == "session_1"
+
+
+@pytest.mark.parametrize(
+    ("sesion", "efectivos", "agencias", "codigo"),
+    [
+        (False, True, ("001",), "SIN_PERMISO"),
+        (True, False, ("001",), "SIN_PERMISO"),
+        (True, True, ("002",), "SOLICITUD_NO_ENCONTRADA"),
+        (True, True, ("001",), "NIVEL_INSUFICIENTE"),
+        (True, True, ("001",), "APROBADOR_IGUAL_CREADOR"),
+        (True, True, ("001",), "APROBADOR_ES_DEUDOR"),
+        (True, True, ("001",), "APROBADOR_ES_GARANTE"),
+    ],
+)
+def test_e906_resolucion_autoriza_con_workos_vigente(
+    client, workos, monkeypatch, sesion, efectivos, agencias, codigo
+):
+    from unittest.mock import MagicMock
+
+    from app.core.database.db import cooperativa
+    from app.modules.aprobaciones import identidad
+    from app.modules.creditos import resolucion
+
+    permiso = resolucion.PERMISO
+    slug = "org-aprobador-credito"
+    workos.roles = [slug]
+    workos.permisos = [permiso] if sesion else []
+    cliente = SimpleNamespace(
+        user_management=SimpleNamespace(
+            list_organization_memberships=lambda **_: [
+                SimpleNamespace(roles=[{"slug": slug}])
+            ],
+        ),
+        authorization=SimpleNamespace(
+            get_organization_role=lambda *_: SimpleNamespace(
+                permissions=[permiso] if efectivos else []
+            ),
+        ),
+    )
+    monkeypatch.setattr(identidad, "get_workos", lambda: cliente)
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.all.return_value = [
+        {"UsuarioID": 1, "Estado": "Activo", "Nombres": "", "Apellidos": ""}
+    ]
+    monkeypatch.setattr(identidad, "motor", lambda _: conn)
+    conn.connect.return_value.__enter__.return_value = conn
+    monkeypatch.setattr(identidad, "asignaciones", lambda *_: agencias)
+    monkeypatch.setenv("E104_PERMISO_APROBAR_ROLES", "")
+    monkeypatch.setenv("E104_RECUPERAR_CORREO", "false")
+    monkeypatch.setattr(
+        "app.modules.auth.politica_roles.vigente",
+        lambda: SimpleNamespace(niveles={"APROBADOR_CREDITO": 1}),
+    )
+    monkeypatch.setattr(
+        resolucion,
+        "solicitud_en_revision",
+        lambda *_: {
+            "IdSolicitud": 7,
+            "CreadoPor": 1 if codigo == "APROBADOR_IGUAL_CREADOR" else 2,
+            "Identificacion": "ACTOR-QA"
+            if codigo == "APROBADOR_ES_DEUDOR"
+            else "DEUDOR-QA",
+            "IdGarante": None,
+            "Monto": 100,
+        },
+    )
+    monkeypatch.setattr(
+        resolucion.expediente, "documento_operador", lambda _: "ACTOR-QA"
+    )
+    monkeypatch.setattr(resolucion, "regla", lambda *_: (2, 1))
+    negocio = MagicMock()
+    negocio.execute.return_value.all.return_value = (
+        [("ACTOR-QA", None)] if codigo == "APROBADOR_ES_GARANTE" else []
+    )
+    negocio.execute.return_value.mappings.return_value.one_or_none.return_value = None
+    monkeypatch.setitem(app.dependency_overrides, cooperativa, lambda: negocio)
+    respuesta = client.post(
+        "/api/v1/creditos/solicitudes/7/resolucion",
+        headers=_con_sesion(Origin=FRONT),
+        json={"decision": "APROBAR", "observacion": "QA"},
+    )
+    assert respuesta.status_code == (
+        404 if codigo == "SOLICITUD_NO_ENCONTRADA" else 403
+    )
+    assert respuesta.json()["code"] == codigo
+    assert respuesta.headers["X-Request-Id"]
+    assert not any(
+        "INSERT" in str(llamada.args[0]) or "UPDATE" in str(llamada.args[0])
+        for llamada in negocio.execute.call_args_list
+    )
