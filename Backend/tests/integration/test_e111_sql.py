@@ -214,6 +214,7 @@ _MIG = Path(__file__).resolve().parents[2] / "migrations"
 _UP = _MIG / "cooperativa/202612030900_e111_limites_operacion.up.sql"
 _DOWN = _MIG / "cooperativa/202612030900_e111_limites_operacion.down.sql"
 _SEG = _MIG / "seguridad/202612030900_e111_limite_evento.up.sql"
+_SEG_DOWN = _MIG / "seguridad/202612030900_e111_limite_evento.down.sql"
 
 
 def _rechazo(conn, ruta: Path) -> str:
@@ -240,7 +241,7 @@ def test_migraciones_validan_destino_transaccion_previa_y_atomicidad(engine):
     # Transacción previa: se rechaza y queda intacta (ni revertida ni confirmada).
     with _local(db, destino=db, laboratorio=db) as conn:
         conn.execute("BEGIN TRANSACTION; INSERT Canal.Canal VALUES (99);")
-        for ruta in (_UP, _DOWN, _SEG):
+        for ruta in (_UP, _DOWN, _SEG, _SEG_DOWN):
             assert "57719" in _rechazo(conn, ruta)
         assert conn.execute("SELECT @@TRANCOUNT").fetchval() == 1
         assert (
@@ -261,7 +262,7 @@ def test_migraciones_validan_destino_transaccion_previa_y_atomicidad(engine):
         assert "57712" in _rechazo(conn, _UP)
     for laboratorio in (None, "CooperativaDB_Otra_Lab"):
         with _local(db, destino=db, laboratorio=laboratorio) as conn:
-            for ruta in (_UP, _DOWN, _SEG):
+            for ruta in (_UP, _DOWN, _SEG, _SEG_DOWN):
                 assert "57718" in _rechazo(conn, ruta)
 
     # Atomicidad: si falla un índice, tampoco queda la tabla.
@@ -294,6 +295,52 @@ def test_migraciones_validan_destino_transaccion_previa_y_atomicidad(engine):
             "UX_LimiteOperacion_Alcance",
             "IX_LimiteOperacion_Vigente",
         } <= objetos
+
+
+def test_reversiones_conservan_garantias_y_evidencia(engine):
+    """Las dos DOWN tienen estructuras distintas pero las mismas garantías que las UP."""
+    with engine.connect() as c:
+        db = c.exec_driver_sql("SELECT DB_NAME()").scalar()
+    with _local(db, destino=db, laboratorio=db) as conn:
+        for tabla in ("Auditoria", "EventoPendiente", "AuditoriaArchivo"):
+            conn.execute(f"CREATE TABLE Auditoria.{tabla} (CodigoEvento varchar(60))")
+
+    # Destino sin confirmar: cada reversión con su propio código.
+    with _local(db, destino=None, laboratorio=db) as conn:
+        assert "57713" in _rechazo(conn, _DOWN)
+        assert "57717" in _rechazo(conn, _SEG_DOWN)
+    with _local(db, destino="OtraBase_Lab", laboratorio=db) as conn:
+        assert "57713" in _rechazo(conn, _DOWN)
+        assert "57717" in _rechazo(conn, _SEG_DOWN)
+
+    with _local(db, destino=db, laboratorio=db) as conn:
+        evento = "SELECT COUNT(*) FROM Auditoria.TipoEvento WHERE CodigoEvento='PAR_LIMITE_REGISTRADO'"
+        tabla = "SELECT OBJECT_ID(N'Parametros.LimiteOperacion')"
+        # Con evidencia: la tabla con límites y el tipo de evento usado se conservan.
+        conn.execute(
+            "INSERT Parametros.LimiteOperacion (CodigoTipoTransaccion,IdCanal,"
+            "MontoMaximoOperacion,VigenciaDesde) VALUES ('Retiro',1,100,'20260101')"
+        )
+        conn.execute("INSERT Auditoria.Auditoria VALUES ('PAR_LIMITE_REGISTRADO')")
+        assert "57714" in _rechazo(conn, _DOWN)
+        batches(conn, _SEG_DOWN)
+        assert conn.execute(tabla).fetchval() is not None
+        assert conn.execute(evento).fetchval() == 1
+        assert conn.execute("SELECT @@TRANCOUNT").fetchval() == 0
+
+        # Sin evidencia: se revierten, y repetirlas no falla ni cambia nada.
+        conn.execute("DELETE Parametros.LimiteOperacion; DELETE Auditoria.Auditoria;")
+        for _ in range(2):
+            batches(conn, _DOWN)
+            batches(conn, _SEG_DOWN)
+            assert conn.execute(tabla).fetchval() is None
+            assert conn.execute(evento).fetchval() == 0
+
+        # Reproducibilidad: UP después de DOWN deja de nuevo la estructura completa.
+        batches(conn, _UP)
+        batches(conn, _SEG)
+        assert conn.execute(tabla).fetchval() is not None
+        assert conn.execute(evento).fetchval() == 1
 
 
 def test_limite_institucional_con_varios_grupos(engine):
