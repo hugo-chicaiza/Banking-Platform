@@ -85,7 +85,7 @@ no tiene ruta HTTP; el SP exige el tipo en el catálogo SIS.
 | 8 | Dos cajeros → comprobantes consecutivos | Cumplido | SQL |
 | — | `ejecutar_operacion` centraliza idempotencia, fecha, validaciones, autorización, bloqueos, registro, asiento, auditoría | Cumplido | §1 |
 | — | Concurrencia: dos retiros; depósito y retiro simultáneos | Cumplido | SQL |
-| — | Canal `SIS` sin jornada ni cupos | Cumplido en el laboratorio | SQL `test_operacion_interna_sis_sql`, `test_sis_sin_cupos_solo_con_el_tipo_permitido`. En Azure requiere aplicar 202612021400 (autorización) |
+| — | Canal `SIS` sin jornada ni cupos | Cumplido en el laboratorio | SQL `test_operacion_interna_sis_sql`, `test_sis_sin_cupos_solo_con_el_tipo_permitido`. Autorizador 202612021400 aplicado en Azure |
 | — | `usp_AutorizarOperacion`: tres capas por fecha contable, cliente, autorizado, comisiones | Cumplido en el laboratorio | SQL `test_autorizador_sql_local.py` (4 pruebas, regresión incluida). Autorizado: lo decide E6-01 (no se reconstruye en SQL). Comisión con su Id: E7-05 en la aplicación |
 
 ### E7-03 (#60)
@@ -180,18 +180,12 @@ implementó nada en E6 ni una excepción en E7.
   (en la prevalidación, dentro de un punto de guardado que se revierte).
 - E4-06: el motor de asientos ya consulta `repository.dia_cerrado`.
 
-## 8. Migraciones pendientes en Azure (no ejecutadas)
+## 8. Migraciones aplicadas y verificadas en Azure
 
-Inventario definitivo, con dependencias, estado en Azure, reversión, autorizaciones y procedimiento:
-**`docs/E7-inventario-migraciones.md`**. Resumen del orden:
+Todas las migraciones E7 están aplicadas en CooperativaDB y SeguridadDB, incluida
+`202612031000_e7401_secuencia_comprobante_varchar`. Consultar
+`docs/E7-inventario-migraciones.md` para ver el estado y las dependencias de cada migración.
 
-- CooperativaDB: `202612011200` → `011300` →
-  `011400` → `011450` → `011500` (SP) → `011600` → `021000` → `021100` → `021200` → `021300` →
-  `021400` (SP). `010900`, `011000` y la de E1-11 (`202612030900`) ya están en Azure.
-- SeguridadDB: `202612011100` → `202612021005` → `202612021010`.
-
-Todas exigen confirmar la base destino y son idempotentes; las reversiones se niegan si hay datos
-de operación. Ensayado sobre una copia desechable del laboratorio (reversión y reaplicación ×2).
 Configuración: `scripts/sql/e7/configurar_azure_e7.sql`. Verificación:
 `scripts/sql/verificacion/e7_esquema_ventanilla.sql` (solo lectura).
 
@@ -231,14 +225,16 @@ laboratorio.
 ```powershell
 $tmp = Join-Path $env:LOCALAPPDATA ("pytest-e7-" + [guid]::NewGuid().ToString("N"))
 foreach ($v in "E7_CAJ09_EXPORTACION_SQL","E7_CAJ11_EXPORTACION_SQL","E7_LIMITES_EXPORTACION_SQL",
-               "E7_COMISIONES_EXPORTACION_SQL","E7_APROBACIONES_EXPORTACION_SQL","E7_NUMERACION_SQL") {
+               "E7_COMISIONES_EXPORTACION_SQL","E7_APROBACIONES_EXPORTACION_SQL","E7_NUMERACION_SQL","E7_COMPROBANTES_SQL") {
     Set-Item "env:$v" "1" }
 python -m pytest tests/integration/test_caj09_exportacion_sql_local.py `
   tests/integration/test_numeracion_ventanilla_sql_local.py `
   tests/integration/test_persona_ventanilla_sql_local.py `
   tests/integration/test_sistema_sql_local.py `
   tests/integration/test_autorizador_sql_local.py `
-  tests/integration/test_efectivo_caja_sql_local.py --basetemp="$tmp" -p no:cacheprovider
+  tests/integration/test_efectivo_caja_sql_local.py `
+  tests/integration/test_comprobantes_sql_local.py `
+  tests/integration/test_secuencia_comprobante_sql_local.py --basetemp="$tmp" -p no:cacheprovider
 ```
 
 `test_autorizador_sql_local.py` baja y vuelve a subir 202612021400 en el laboratorio para la
@@ -249,7 +245,6 @@ regresión; al terminar deja la versión nueva aplicada.
 - Cumplido: E7-01 (núcleo, idempotencia, tres capas, SIS en laboratorio), E7-03 (backend) y E7-04
   (backend) salvo lo indicado.
 - **Bloqueado:** retiro final de cierre (E6-07, §5). No se implementó nada de E6.
-- **Requiere autorización para Azure:** migraciones 7 y 13 del inventario (SP compartido).
 - **Decisiones institucionales:** umbral de origen de fondos, código de procesamiento del cobro
   SIS, billetes con serie y encendido de banderas (§6).
 - Frontend fuera de alcance.

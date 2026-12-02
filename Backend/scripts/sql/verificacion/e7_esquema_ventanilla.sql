@@ -42,10 +42,26 @@ FROM (VALUES
     ('202612021400_e7401_autorizador_capas (SP compartido)', 'usp_AutorizarOperacion capas E7-01',
         NULLIF(CHARINDEX(N'E7401_AUTORIZADOR_CAPAS',
             OBJECT_DEFINITION(OBJECT_ID(N'Transacciones.usp_AutorizarOperacion'))), 0)),
+    ('202612031000_e7401_secuencia_comprobante_varchar', 'IdAgencia varchar(3) NOT NULL + PK + CK',
+        (SELECT c.column_id
+         FROM sys.columns c
+         JOIN sys.check_constraints ck ON ck.parent_object_id = c.object_id
+         WHERE c.object_id = OBJECT_ID(N'Transacciones.SecuenciaComprobante', N'U')
+           AND c.name = N'IdAgencia' AND TYPE_NAME(c.user_type_id) = N'varchar'
+           AND c.max_length = 3 AND c.is_nullable = 0
+           AND ck.name = N'CK_SecuenciaComprobante_Agencia'
+           AND ck.is_disabled = 0 AND ck.is_not_trusted = 0
+           AND OBJECT_ID(N'Transacciones.PK_SecuenciaComprobante', N'PK') IS NOT NULL)),
     ('PR #618 (reutilizar, no crear)', 'Contabilidad.CierreDiario',
         OBJECT_ID(N'Contabilidad.CierreDiario', N'U'))
 ) AS v (Migracion, Objeto, Existe)
 ORDER BY v.Migracion;
+
+-- Contrastar la intercalación con la lectura previa a la reconciliación.
+SELECT c.collation_name AS IntercalacionIdAgencia
+FROM sys.columns c
+WHERE c.object_id = OBJECT_ID(N'Transacciones.SecuenciaComprobante', N'U')
+  AND c.name = N'IdAgencia';
 
 -- Columnas de versiones preliminares que NO deben existir (idempotencia duplicada o global).
 SELECT c.name AS ColumnaPreliminar, TYPE_NAME(c.user_type_id) AS Tipo

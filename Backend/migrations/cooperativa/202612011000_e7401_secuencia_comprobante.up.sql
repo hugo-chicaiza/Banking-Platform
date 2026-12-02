@@ -1,7 +1,7 @@
 IF OBJECT_ID(N'Transacciones.SecuenciaComprobante', N'U') IS NULL
 BEGIN
     CREATE TABLE Transacciones.SecuenciaComprobante (
-        IdAgencia char(3) NOT NULL,
+        IdAgencia varchar(3) NOT NULL,
         IdCanal int NOT NULL,
         UltimoNumero bigint NOT NULL,
         CONSTRAINT PK_SecuenciaComprobante PRIMARY KEY (IdAgencia, IdCanal),
