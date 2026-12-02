@@ -62,7 +62,7 @@ def listar_bovedas(
         _BOVEDA
         + " WITH (HOLDLOCK)"
         + """
-        WHERE (:agencia IS NULL OR IdAgencia = :agencia)
+        WHERE Estado <> 'E' AND (:agencia IS NULL OR IdAgencia = :agencia)
           AND (:tipo IS NULL OR TipoBoveda = :tipo) ORDER BY IdBoveda
         """,
         {"agencia": agencia, "tipo": tipo},
@@ -91,6 +91,66 @@ def generales_de_matriz(conn: Connection) -> list[Fila]:
         ORDER BY b.CodigoBoveda
         """,
         {},
+    )
+
+
+def tiene_subordinadas(conn: Connection, id_boveda: int, eliminar: bool) -> bool:
+    return (
+        conn.execute(
+            text("""
+            SELECT TOP (1) 1 FROM Boveda.Boveda
+            WHERE IdBovedaSuperior = :id AND (Estado = 'A' OR (:eliminar = 1 AND Estado = 'I'))
+        """),
+            {"id": id_boveda, "eliminar": eliminar},
+        ).first()
+        is not None
+    )
+
+
+def tiene_inventario(conn: Connection, id_boveda: int) -> bool:
+    return (
+        conn.execute(
+            text("""
+            SELECT TOP (1) 1 FROM Boveda.BovedaDenominacion
+            WHERE IdBoveda = :id AND CantidadActual > 0
+        """),
+            {"id": id_boveda},
+        ).first()
+        is not None
+    )
+
+
+def tiene_operacion_pendiente(conn: Connection, id_boveda: int) -> bool:
+    return bool(
+        conn.execute(
+            text("""
+            SELECT CASE WHEN EXISTS (
+                SELECT 1 FROM Boveda.SolicitudMovimientoBoveda
+                WHERE (IdBoveda = :id OR IdBovedaContraparte = :id)
+                  AND Estado IN ('PENDIENTE', 'APROBADO', 'DESPACHADO')
+            ) OR EXISTS (
+                SELECT 1 FROM Caja.SolicitudDotacion AS s
+                JOIN Caja.JornadasCaja AS j ON j.IdJornadaCaja = s.IdJornada
+                WHERE s.IdBoveda = :id AND j.Estado = 'ABIERTA'
+                  AND s.Estado IN ('PENDIENTE', 'CONFIRMADA')
+            ) OR EXISTS (
+                SELECT 1 FROM Boveda.ArqueoBoveda AS a
+                LEFT JOIN Boveda.NovedadCajero AS n ON n.IdArqueoBoveda = a.IdArqueoBoveda
+                WHERE a.IdBoveda = :id AND (
+                    a.Estado = 'REGISTRADO'
+                    OR (n.IdNovedad IS NOT NULL AND n.FechaResolucion IS NULL)
+                )
+            ) THEN 1 ELSE 0 END
+        """),
+            {"id": id_boveda},
+        ).scalar_one()
+    )
+
+
+def actualizar_estado(conn: Connection, id_boveda: int, estado: str) -> None:
+    conn.execute(
+        text("UPDATE Boveda.Boveda SET Estado = :estado WHERE IdBoveda = :id"),
+        {"id": id_boveda, "estado": estado},
     )
 
 

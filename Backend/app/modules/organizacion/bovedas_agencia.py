@@ -11,6 +11,7 @@ from app.modules.organizacion import repository as agencias
 from app.modules.organizacion.schemas import (
     BovedaAgencia,
     BovedaAgenciaCreate,
+    BovedaEstadoUpdate,
     ConfiguracionBovedasAgencia,
 )
 from app.modules.organizacion.service import bloqueos_activacion
@@ -110,3 +111,89 @@ def crear(
             ) from None
         raise traducir_error_bd(exc) from None
     return creada
+
+
+def cambiar_estado(
+    conn: Connection,
+    id_agencia: str,
+    id_boveda: int,
+    datos: BovedaEstadoUpdate,
+    actor: Actor,
+    contexto: ContextoAuditoria,
+) -> BovedaAgencia:
+    try:
+        with conn.begin():
+            # Mismo orden que el alta y la activación de la agencia.
+            agencia = agencias.obtener_agencia(conn, id_agencia, bloquear=True)
+            if agencia is None:
+                raise problema(404, "AGENCIA_NO_ENCONTRADA", "La agencia no existe.")
+            fila = bovedas.obtener_boveda(conn, id_boveda, bloquear=True)
+            if fila is None or fila["id_agencia"] != id_agencia:
+                raise problema(
+                    404, "BOVEDA_NO_ENCONTRADA", "La bóveda no existe en esta agencia."
+                )
+            anterior = BovedaAgencia.model_validate(fila)
+            if anterior.estado == datos.estado:
+                return anterior
+            _validar_baja(conn, id_boveda, fila, agencia["Estado"], datos.estado == "E")
+            bovedas.actualizar_estado(conn, id_boveda, datos.estado)
+            actual = anterior.model_copy(update={"estado": datos.estado})
+            encolar(
+                conn,
+                "ORG_BOVEDA_EDITADA",
+                actor,
+                None,
+                id_agencia,
+                contexto,
+                cambios={
+                    "antes": anterior.model_dump(mode="json", by_alias=True),
+                    "despues": actual.model_dump(mode="json", by_alias=True),
+                },
+                tabla="Boveda.Boveda",
+                objetivo=str(id_boveda),
+            )
+    except DBAPIError as exc:
+        raise traducir_error_bd(exc) from None
+    return actual
+
+
+def _validar_baja(
+    conn: Connection,
+    id_boveda: int,
+    fila: bovedas.Fila,
+    estado_agencia: str,
+    eliminar: bool,
+) -> None:
+    if eliminar and estado_agencia == "A":
+        raise problema(
+            409, "AGENCIA_ACTIVA", "Desactive la agencia antes de eliminar la bóveda."
+        )
+    esperado = "I" if eliminar else "A"
+    if fila["estado"] != esperado:
+        raise problema(
+            409,
+            "BOVEDA_TRANSICION_INVALIDA",
+            "Desactive la bóveda antes de eliminarla."
+            if eliminar
+            else "Solo se puede desactivar una bóveda activa.",
+        )
+    if fila["saldo_actual"] != 0 or bovedas.tiene_inventario(conn, id_boveda):
+        raise problema(
+            409,
+            "BOVEDA_CON_SALDO",
+            "Retire el efectivo de la bóveda antes de continuar.",
+        )
+    if bovedas.tiene_subordinadas(conn, id_boveda, eliminar):
+        raise problema(
+            409,
+            "BOVEDA_CON_SUBORDINADAS",
+            "Elimine primero las bóvedas subordinadas."
+            if eliminar
+            else "Desactive primero las bóvedas subordinadas activas.",
+        )
+    if bovedas.tiene_operacion_pendiente(conn, id_boveda):
+        raise problema(
+            409,
+            "BOVEDA_CON_OPERACION",
+            "Resuelva los movimientos, dotaciones y arqueos pendientes antes de continuar.",
+        )
