@@ -1086,11 +1086,10 @@ def registrar_cliente(
             )
         correo_principal.validar_dominio(conn, payload.email, fecha)
     relacion = None
+    empresa = payload if isinstance(payload, tutores.ClienteAltaEmpresarial) else None
+    representacion = empresa.representacion if empresa is not None else None
     try:
-        if (
-            isinstance(payload, tutores.ClienteAltaEmpresarial)
-            and payload.representacion is None
-        ):
+        if empresa is not None and representacion is None:
             raise _problema(
                 422, "JURIDICO_SIN_REPRESENTANTE", "Acredita un representante."
             )
@@ -1123,13 +1122,12 @@ def registrar_cliente(
                     creado_por,
                     fecha,
                 )
-        if isinstance(payload, tutores.ClienteAltaEmpresarial):
-            assert payload.representacion is not None
+        if empresa is not None and representacion is not None:
             version = guardar_representacion_inicial(
                 conn,
                 id_cliente=cliente_dict["id_cliente"],
-                regla=payload.representacion,
-                consentimiento=payload.consentimiento_empresarial,
+                regla=representacion,
+                consentimiento=empresa.consentimiento_empresarial,
                 actor=creado_por,
                 fecha=fecha,
             )

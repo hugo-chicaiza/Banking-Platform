@@ -452,9 +452,9 @@ def test_registrar_cliente_juridico_exitoso(monkeypatch):
     assert cliente.apellidos is None
 
 
-@pytest.mark.parametrize("falla", [False, True])
+@pytest.mark.parametrize("caso", ["guardado", "falla_auditoria", "sin_representante"])
 def test_alta_empresarial_confirma_junto_con_representacion_y_auditoria(
-    monkeypatch, falla
+    monkeypatch, caso
 ):
     from app.modules.clientes import tutores
 
@@ -490,7 +490,7 @@ def test_alta_empresarial_confirma_junto_con_representacion_y_auditoria(
     operaciones = MagicMock()
     registro = operaciones.registro
     registro.confirmar.side_effect = (
-        RuntimeError("Encolado de prueba") if falla else None
+        RuntimeError("Encolado de prueba") if caso == "falla_auditoria" else None
     )
     operaciones.crear.return_value = {"id_cliente": 44}
     operaciones.guardar.return_value = 8
@@ -499,7 +499,22 @@ def test_alta_empresarial_confirma_junto_con_representacion_y_auditoria(
     monkeypatch.setattr(service, "guardar_representacion_inicial", operaciones.guardar)
     monkeypatch.setattr(service, "Cliente", lambda **datos: datos)
 
-    if falla:
+    if caso == "sin_representante":
+        payload.representacion = None
+        with pytest.raises(HTTPException) as error:
+            service.registrar_cliente(conn, payload, 7, "127.0.0.1", registro=registro)
+        assert error.value.status_code == 422
+        assert error.value.detail == {
+            "code": "JURIDICO_SIN_REPRESENTANTE",
+            "message": "Acredita un representante.",
+        }
+        operaciones.crear.assert_not_called()
+        operaciones.guardar.assert_not_called()
+        registro.confirmar.assert_not_called()
+        conn.rollback.assert_called_once()
+        conn.commit.assert_not_called()
+        return
+    if caso == "falla_auditoria":
         with pytest.raises(RuntimeError, match="Encolado de prueba"):
             service.registrar_cliente(conn, payload, 7, "127.0.0.1", registro=registro)
         conn.rollback.assert_called_once()
@@ -514,7 +529,7 @@ def test_alta_empresarial_confirma_junto_con_representacion_y_auditoria(
         < orden.index("guardar")
         < orden.index("registro.confirmar")
     )
-    if not falla:
+    if caso == "guardado":
         assert orden.index("registro.confirmar") < orden.index("conn.commit")
 
 
