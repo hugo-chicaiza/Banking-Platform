@@ -10,6 +10,7 @@ from sqlalchemy import Connection, bindparam, text
 
 from app.core.database.db import DbName, get_engine
 from app.core.database.session_scope import ERRORES_SQL, sesion_sql_acotada
+from app.core.security.auth import Usuario
 from app.modules.reportes.definicion import Definicion
 
 _LISTAR_DEFINICIONES = text(
@@ -144,6 +145,21 @@ def _clausula_agencia(defn: Definicion, agencias: tuple[str, ...] | None) -> str
     return ""
 
 
+def _filtrar_fuente(
+    conn: Connection,
+    defn: Definicion,
+    filtros: dict[str, Any],
+    agencias: tuple[str, ...] | None,
+    usuario: Usuario | None,
+) -> list[dict[str, Any]]:
+    if defn.fuente is None or usuario is None:
+        raise ValueError("El reporte requiere fuente y usuario.")
+    filas = defn.fuente(conn, filtros, usuario)
+    if defn.columna_agencia is not None and agencias is not None:
+        return [f for f in filas if f.get(defn.columna_agencia) in agencias]
+    return filas
+
+
 def ejecutar_vista(
     conn: Connection,
     defn: Definicion,
@@ -151,7 +167,21 @@ def ejecutar_vista(
     agencias: tuple[str, ...] | None,
     page: int,
     page_size: int,
+    usuario: Usuario | None = None,
 ) -> tuple[list[dict[str, Any]], int, dict[str, Decimal]]:
+    if defn.fuente is not None:
+        todas = _filtrar_fuente(conn, defn, filtros, agencias, usuario)
+        totales = {
+            c.clave: sum(
+                (_a_decimal(f[c.clave]) for f in todas if f.get(c.clave) is not None),
+                Decimal(0),
+            )
+            for c in defn.columnas
+            if c.total
+        }
+        offset = (page - 1) * page_size
+        return todas[offset : offset + page_size], len(todas), totales
+
     where_agencia = _clausula_agencia(defn, agencias)
     orden_sql = ", ".join("_rep." + c for c in defn.orden)
     cols_sql = ", ".join("_rep." + c.clave for c in defn.columnas)
@@ -200,7 +230,12 @@ def ejecutar_exportacion(
     filtros: dict[str, Any],
     agencias: tuple[str, ...] | None,
     max_filas: int,
+    usuario: Usuario | None = None,
 ) -> list[dict[str, Any]]:
+    if defn.fuente is not None:
+        todas = _filtrar_fuente(conn, defn, filtros, agencias, usuario)
+        return todas[: max_filas + 1]
+
     where_agencia = _clausula_agencia(defn, agencias)
     orden_sql = ", ".join("_rep." + c for c in defn.orden)
     cols_sql = ", ".join("_rep." + c.clave for c in defn.columnas)
