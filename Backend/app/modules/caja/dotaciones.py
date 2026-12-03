@@ -221,6 +221,7 @@ def solicitar(
             registro.detalle = "sin_cambio"
             return _respuesta(dict(previa), fecha)
         _abierta(jornada)
+        repo.exigir_jornada_en_dia_contable(conn, jornada)
         if datos.autorizado_por == actor:
             raise problema(403, "DOBLE_CUSTODIA", "Debe asignar a otra persona.")
         if not repo.autorizadores_dotacion(agencia, actor, datos.autorizado_por):
@@ -360,6 +361,7 @@ def confirmar(
                 "Cambió el valor de las denominaciones.",
             )
         ahora = ahora_ecuador()
+        repo.exigir_jornada_en_dia_contable(conn, jornada, ahora)
         fecha = service.fecha_contable(conn, ahora)
         if fecha != fila["IdFechaContable"]:
             raise problema(

@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from app.modules.caja import service
 from app.modules.caja.router import router
 from tests.caja_contexto import (
     BASE,
@@ -35,22 +36,50 @@ def preparar_autorizacion(ctx: Contexto, **cambios: Any) -> None:
     )
     ctx.fake("obtener_cuadre_de_jornada", {**contado, **cambios})
     ctx.fake("autorizar_cuadre", True)
+    ctx.fake("generar_asiento", 701, service)
     # Sin movimientos después del conteo: los totales actuales son los del cuadre
     ctx.fake("calcular_totales", TOTALES)
     ctx.fake("obtener_cuadre", {**contado, "IdAutorizadoPor": ID_SUPERVISOR})
 
 
-def test_caj17_autoriza_con_observacion(ctx: Contexto) -> None:
-    preparar_autorizacion(ctx)
+@pytest.mark.parametrize("enviar_id", [True, False])
+@pytest.mark.parametrize(
+    ("diferencia", "plantilla"),
+    [
+        (Decimal("-0.01"), "CAJA_FALTANTE"),
+        (Decimal("0.01"), "CAJA_SOBRANTE"),
+        (Decimal("0.00"), None),
+    ],
+)
+def test_caj17_autoriza_con_observacion(
+    ctx: Contexto, enviar_id: bool, diferencia: Decimal, plantilla: str | None
+) -> None:
+    preparar_autorizacion(
+        ctx,
+        DiferenciaDinero=diferencia,
+        EstadoCuadre=plantilla.removeprefix("CAJA_") if plantilla else "CUADRADO",
+    )
+    cuerpo: dict[str, Any] = {"observaciones": "Diferencia verificada"}
+    if enviar_id:
+        cuerpo["autorizadoPor"] = ID_SUPERVISOR
     r = ctx.cliente.post(
         f"{BASE}/jornadas/55/cuadre/autorizacion",
-        json={"autorizadoPor": ID_SUPERVISOR, "observaciones": "Faltante de 1 ctv"},
+        json=cuerpo,
     )
     assert r.status_code == 200, r.text
     assert r.json()["idAutorizadoPor"] == ID_SUPERVISOR
     assert ctx.llamadas["autorizar_cuadre"] == [
-        (70, ID_SUPERVISOR, "Faltante de 1 ctv")
+        (70, ID_SUPERVISOR, "Diferencia verificada")
     ]
+    asientos = ctx.llamadas["generar_asiento"]
+    if plantilla:
+        asiento = asientos[0][0]
+        assert asiento.codigo_plantilla == plantilla
+        assert asiento.importes == {"DIFERENCIA": abs(diferencia)}
+        assert asiento.id_usuario == ID_SUPERVISOR
+        assert asiento.clave_evento == "DIFERENCIA_CUADRE_CAJA:70"
+    else:
+        assert not asientos
 
 
 @pytest.mark.parametrize(
@@ -106,3 +135,18 @@ def test_caj17_sin_vinculo_y_cajero(ctx: Contexto) -> None:
     ctx.como("CAJERO", id_interno=ID_CAJERO)
     r = ctx.cliente.post(f"{BASE}/jornadas/55/cuadre/autorizacion", json=cuerpo)
     assert r.status_code == 403
+
+
+def test_caj17_fallo_contable_no_confirma_auditoria(ctx: Contexto) -> None:
+    preparar_autorizacion(ctx)
+    ctx.fake(
+        "generar_asiento",
+        service.problema(409, "PLANTILLA_NO_DEFINIDA", "Sin plantilla"),
+        service,
+    )
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas/55/cuadre/autorizacion", json={"observaciones": "Verificado"}
+    )
+    assert code(r) == "PLANTILLA_NO_DEFINIDA"
+    assert ctx.conn.begin.return_value.__exit__.call_args.args[0] is not None
+    assert [evento.resultado for evento in ctx.eventos] == ["Fallido"]

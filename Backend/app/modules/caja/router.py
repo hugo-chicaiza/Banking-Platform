@@ -32,6 +32,7 @@ from app.modules.caja.schemas import (
     INT32_MAX,
     AutorizacionCuadre,
     AutorizadorDotacion,
+    BorradorConteo,
     CajaFisica,
     Comprobante,
     ConteoFisico,
@@ -53,6 +54,7 @@ from app.modules.caja.schemas import (
     ReversoRequest,
     SeriesBilletesRequest,
     SolicitarDotacion,
+    SolicitudDevolucion,
     SolicitudDotacion,
 )
 from app.modules.parametros.funciones import funcion_pendiente
@@ -575,7 +577,100 @@ def registrar_conteo(
     )
 
 
+@router.get(
+    "/jornadas/{idJornada}/cuadre/conteo/borrador",
+    operation_id="CAJ16ConsultarBorrador",
+    response_model=BorradorConteo | None,
+    dependencies=[Depends(require_roles("CAJERO"))],
+)
+def obtener_borrador_conteo(
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    conn: Conexion,
+) -> BorradorConteo | None:
+    """Recupera el conteo en progreso de la jornada."""
+    return service.borrador_conteo(conn, usuario, id_interno, id_jornada)
+
+
+@router.put(
+    "/jornadas/{idJornada}/cuadre/conteo/borrador",
+    operation_id="CAJ16GuardarBorrador",
+    response_model=BorradorConteo,
+    dependencies=[Depends(require_roles("CAJERO"))],
+)
+def guardar_borrador_conteo(
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    datos: BorradorConteo,
+    conn: Conexion,
+) -> BorradorConteo | None:
+    """Guarda el desglose acumulado, sin finalizar el conteo."""
+    return service.borrador_conteo(conn, usuario, id_interno, id_jornada, datos)
+
+
 # --- CAJ-15: devolución a bóveda ----------
+
+
+@router.post(
+    "/jornadas/{idJornada}/solicitudes-devolucion",
+    operation_id="CAJ15Solicitud",
+    response_model=SolicitudDevolucion,
+    status_code=201,
+    dependencies=[Depends(require_roles("CAJERO"))],
+)
+def solicitar_devolucion(
+    request: Request,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    datos: DevolucionRequest,
+    clave: ClaveDotacion,
+    conn: Conexion,
+) -> SolicitudDevolucion:
+    """El cajero registra la entrega y asigna al custodio de bóveda."""
+    return service.solicitar_devolucion(
+        conn, usuario, id_interno, id_jornada, datos, clave, ip_cliente(request.scope)
+    )
+
+
+@router.get(
+    "/jornadas/{idJornada}/solicitudes-devolucion",
+    operation_id="CAJ15Solicitudes",
+    response_model=list[SolicitudDevolucion],
+    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR"))],
+)
+def consultar_solicitudes_devolucion(
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    conn: Conexion,
+) -> list[SolicitudDevolucion]:
+    """Solicitudes pendientes del cajero o custodio autenticado."""
+    return service.consultar_solicitudes_devolucion(
+        conn, usuario, id_interno, id_jornada
+    )
+
+
+@router.post(
+    "/jornadas/{idJornada}/solicitudes-devolucion/cancelacion",
+    operation_id="CAJ15CancelarSolicitud",
+    status_code=204,
+    dependencies=[Depends(require_roles("CAJERO"))],
+)
+def cancelar_solicitud_devolucion(
+    request: Request,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    clave: ClaveDotacion,
+    conn: Conexion,
+) -> Response:
+    service.cancelar_solicitud_devolucion(
+        conn, usuario, id_interno, id_jornada, clave, ip_cliente(request.scope)
+    )
+    return Response(status_code=204)
 
 
 @router.post(
@@ -583,7 +678,7 @@ def registrar_conteo(
     response_model=Devolucion,
     status_code=201,
     operation_id="CAJ15",
-    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR"))],
+    dependencies=[Depends(require_roles("SUPERVISOR"))],
 )
 def registrar_devolucion(
     request: Request,
@@ -592,8 +687,12 @@ def registrar_devolucion(
     id_jornada: IdJornada,
     datos: DevolucionRequest,
     conn: Conexion,
+    clave: ClaveDotacion,
 ) -> Devolucion:
-    """Registra una devolución de caja a bóveda."""
+    """Confirma una devolución solicitada por el cajero con la misma clave y el mismo desglose.
+
+    Omita idCuadreCaja en una devolución parcial.
+    """
     return service.registrar_devolucion(
         conn,
         usuario,
@@ -601,6 +700,7 @@ def registrar_devolucion(
         id_jornada,
         datos,
         ip_cliente(request.scope),
+        clave,
     )
 
 
@@ -649,7 +749,7 @@ def cerrar_jornada(
     id_jornada: IdJornada,
     conn: Conexion,
 ) -> Jornada:
-    """Cierra una jornada con conteo físico vigente."""
+    """Cierra con conteo vigente, diferencia autorizada y efectivo contado devuelto."""
     return service.cerrar_jornada(
         conn,
         usuario,

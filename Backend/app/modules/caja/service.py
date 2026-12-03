@@ -4,6 +4,7 @@ Las consultas respetan los permisos de WorkOS y el aislamiento por agencia.
 Las operaciones de escritura deben ejecutarse en transacciones de BD.
 """
 
+import hashlib
 import json
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
@@ -11,7 +12,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal, NoReturn
 
 from fastapi import HTTPException
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
@@ -31,6 +32,7 @@ from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
     AutorizacionCuadre,
+    BorradorConteo,
     CajaFisica,
     Comprobante,
     ConteoFisico,
@@ -48,6 +50,7 @@ from app.modules.caja.schemas import (
     PageMovimientoCaja,
     RetiroVentanilla,
     SeriesBilletesRequest,
+    SolicitudDevolucion,
 )
 from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
@@ -796,18 +799,6 @@ def validar_custodia(
         )
 
 
-def verificar_autorizador(modo: str, autorizado_por: int) -> None:
-    """Con el cajero como actor, autorizadoPor llega en el cuerpo (D-11): al menos
-    debe ser un supervisor Activo. Con el supervisor como actor ya coincide con él.
-    """
-    if modo == "CAJERO" and not repo.autorizador_vigente(autorizado_por):
-        raise problema(
-            422,
-            "AUTORIZADOR_NO_VALIDO",
-            "autorizadoPor no corresponde a un supervisor activo.",
-        )
-
-
 def monto_de_desglose(conn: Connection, desglose: list[Desglose]) -> Decimal:
     """Suma valor facial x cantidad; 422 si alguna denominación no existe."""
     valores = repo.valores_denominaciones(
@@ -924,6 +915,39 @@ def generar_cuadre(
 # --- CAJ-16: conteo físico ----------
 
 
+def borrador_conteo(
+    conn: Connection,
+    usuario: Usuario,
+    id_interno: int | None,
+    id_jornada: int,
+    datos: BorradorConteo | None = None,
+) -> BorradorConteo | None:
+    actor = exigir_id_interno(id_interno)
+    with conn.begin():
+        jornada = jornada_bloqueada(conn, id_jornada)
+        verificar_alcance(usuario, actor, jornada, ("CAJERO",))
+        cuadre = repo.obtener_cuadre_de_jornada(conn, id_jornada, bloquear=True)
+        if cuadre is None:
+            raise cuadre_no_encontrado()
+        if datos is None:
+            guardado = cuadre["BorradorConteo"]
+            return BorradorConteo.model_validate_json(guardado) if guardado else None
+        if jornada["Estado"] != "ABIERTA" or cuadre["SaldoFinalFisico"] is not None:
+            raise problema(
+                409,
+                "BORRADOR_CONTEO_NO_EDITABLE",
+                "El conteo ya se finalizó o la jornada no está abierta.",
+            )
+        monto_de_desglose(conn, datos.desglose)
+        conn.execute(
+            text("""
+            UPDATE Caja.CuadreCaja SET BorradorConteo=:datos WHERE IdCuadreCaja=:id
+        """),
+            {"datos": datos.model_dump_json(), "id": cuadre["IdCuadreCaja"]},
+        )
+        return datos
+
+
 def registrar_conteo(
     conn: Connection,
     usuario: Usuario,
@@ -985,8 +1009,25 @@ def registrar_conteo(
                 )
 
             totales = _totales(conn, id_jornada)
+            if decimal(totales.get("TotalDevolucionFinal", 0)):
+                raise problema(
+                    409, "CUADRE_YA_DEVUELTO", "El efectivo contado ya se devolvió."
+                )
 
             fisico = decimal(datos.saldo_final_fisico)
+            borrador = cuadre.get("BorradorConteo")
+            if (
+                borrador
+                and monto_de_desglose(
+                    conn, BorradorConteo.model_validate_json(borrador).desglose
+                )
+                != fisico
+            ):
+                raise problema(
+                    422,
+                    "CONTEO_NO_COINCIDE_CON_BORRADOR",
+                    "El total debe coincidir con el borrador por denominación.",
+                )
 
             diferencia = fisico - saldo_esperado(totales)
 
@@ -1022,6 +1063,154 @@ def registrar_conteo(
 # --- CAJ-15: devolución a bóveda ----------
 
 
+def _datos_devolucion(datos: DevolucionRequest, custodio: int) -> str:
+    return datos.model_copy(
+        update={
+            "autorizado_por": custodio,
+            "desglose": sorted(datos.desglose, key=lambda pieza: pieza.id_denominacion),
+        }
+    ).model_dump_json()
+
+
+def _solicitud_devolucion(fila: Fila) -> SolicitudDevolucion:
+    resultado = fila["Resultado"]
+    return SolicitudDevolucion(
+        clave=fila["Clave"],
+        solicitado_por=fila["SolicitadoPor"],
+        autorizado_por=fila["AutorizadoPor"],
+        datos=DevolucionRequest.model_validate_json(fila["Datos"]),
+        cancelada=bool(fila["Cancelada"]),
+        monto=fila["Monto"],
+        resultado=Devolucion.model_validate_json(resultado) if resultado else None,
+    )
+
+
+def solicitar_devolucion(
+    conn: Connection,
+    usuario: Usuario,
+    id_interno: int | None,
+    id_jornada: int,
+    datos: DevolucionRequest,
+    clave: str,
+    ip: str,
+) -> SolicitudDevolucion:
+    actor = exigir_id_interno(id_interno)
+    with (
+        auditar(
+            "REGISTRAR_DEVOLUCION",
+            "Caja.SolicitudDevolucion",
+            usuario,
+            ip,
+            f"jornada={id_jornada} fase=solicitud",
+            solo_fallos=True,
+        ) as registro,
+        conn.begin(),
+    ):
+        jornada = jornada_bloqueada(conn, id_jornada)
+        verificar_alcance(usuario, actor, jornada, ("CAJERO",))
+        custodio = datos.autorizado_por
+        if custodio is None or not repo.autorizadores_dotacion(
+            jornada["IdAgencia"].strip(), actor, custodio
+        ):
+            raise problema(
+                403,
+                "CUSTODIO_NO_HABILITADO",
+                "Seleccione un custodio distinto y habilitado en la agencia.",
+            )
+        contenido = _datos_devolucion(datos, custodio)
+        previa = repo.obtener_solicitud_devolucion(conn, id_jornada, clave)
+        if previa is not None:
+            if previa["SolicitadoPor"] != actor or previa["Datos"] != contenido:
+                raise problema(
+                    409,
+                    "CLAVE_IDEMPOTENCIA_REUTILIZADA",
+                    "La clave ya corresponde a otra solicitud.",
+                )
+            return _solicitud_devolucion(previa)
+        if jornada["Estado"] != "ABIERTA":
+            raise problema(409, "JORNADA_NO_ABIERTA", "La jornada no está abierta.")
+        if datos.id_cuadre_caja is None:
+            repo.exigir_jornada_en_dia_contable(conn, jornada)
+        monto = monto_de_desglose(conn, datos.desglose)
+        repo.insertar_solicitud_devolucion(
+            conn, id_jornada, clave, actor, custodio, contenido, monto
+        )
+        registro.confirmar(
+            conn,
+            id_objetivo=str(id_jornada),
+            cambios={
+                "fase": "SOLICITADA",
+                "clave": clave,
+                "solicitadoPor": actor,
+                "autorizadoPor": custodio,
+            },
+        )
+        return SolicitudDevolucion(
+            clave=clave,
+            solicitado_por=actor,
+            autorizado_por=custodio,
+            datos=DevolucionRequest.model_validate_json(contenido),
+            monto=monto,
+        )
+
+
+def consultar_solicitudes_devolucion(
+    conn: Connection,
+    usuario: Usuario,
+    id_interno: int | None,
+    id_jornada: int,
+) -> list[SolicitudDevolucion]:
+    actor = exigir_id_interno(id_interno)
+    jornada = repo.obtener_jornada(conn, id_jornada)
+    if jornada is None:
+        raise jornada_no_encontrada()
+    verificar_alcance(usuario, actor, jornada, ("CAJERO", "SUPERVISOR"))
+    return [
+        _solicitud_devolucion(fila)
+        for fila in repo.solicitudes_devolucion(conn, id_jornada, actor)
+    ]
+
+
+def cancelar_solicitud_devolucion(
+    conn: Connection,
+    usuario: Usuario,
+    id_interno: int | None,
+    id_jornada: int,
+    clave: str,
+    ip: str,
+) -> None:
+    actor = exigir_id_interno(id_interno)
+    with (
+        auditar(
+            "REGISTRAR_DEVOLUCION",
+            "Caja.SolicitudDevolucion",
+            usuario,
+            ip,
+            f"jornada={id_jornada} fase=cancelacion",
+        ) as registro,
+        conn.begin(),
+    ):
+        jornada = jornada_bloqueada(conn, id_jornada)
+        verificar_alcance(usuario, actor, jornada, ("CAJERO",))
+        solicitud = repo.obtener_solicitud_devolucion(conn, id_jornada, clave)
+        if solicitud is None or solicitud["SolicitadoPor"] != actor:
+            raise problema(
+                404,
+                "SOLICITUD_DEVOLUCION_NO_ENCONTRADA",
+                "No existe la solicitud de devolución.",
+            )
+        if solicitud["Resultado"] is not None:
+            raise problema(
+                409, "DEVOLUCION_YA_CONFIRMADA", "La devolución ya se confirmó."
+            )
+        repo.cancelar_solicitud_devolucion(conn, id_jornada, clave)
+        registro.confirmar(
+            conn,
+            id_objetivo=str(id_jornada),
+            cambios={"fase": "CANCELADA", "clave": clave},
+        )
+
+
 def registrar_devolucion(
     conn: Connection,
     usuario: Usuario,
@@ -1029,8 +1218,10 @@ def registrar_devolucion(
     id_jornada: int,
     datos: DevolucionRequest,
     ip: str,
+    clave: str | None = None,
 ) -> Devolucion:
     """Registra una devolución de efectivo a bóveda."""
+    parcial = datos.id_cuadre_caja is None
     with auditar(
         "REGISTRAR_DEVOLUCION",
         "Caja.DevolucionesCaja",
@@ -1038,78 +1229,118 @@ def registrar_devolucion(
         ip,
         f"jornada={id_jornada} cuadre={datos.id_cuadre_caja}"
         f" boveda={datos.id_boveda_destino}",
+        solo_fallos=True,
     ) as registro:
         actor = exigir_id_interno(id_interno)
 
         with conn.begin():
             jornada = jornada_bloqueada(conn, id_jornada)
 
-            modo = verificar_alcance(
-                usuario,
-                actor,
-                jornada,
-                ("CAJERO", "SUPERVISOR"),
-            )
-
-            if jornada["Estado"] == "CANCELADA":
-                raise problema(
-                    409,
-                    "JORNADA_CANCELADA",
-                    "La jornada está CANCELADA.",
-                )
-
-            if jornada["Estado"] != "ABIERTA":
-                raise problema(
-                    409,
-                    "JORNADA_NO_ABIERTA",
-                    "La jornada no está ABIERTA.",
-                )
-
-            cuadre = repo.obtener_cuadre_de_jornada(
-                conn,
-                id_jornada,
-                bloquear=True,
-            )
-
-            if cuadre is None:
-                raise problema(
-                    409,
-                    "CUADRE_NO_GENERADO",
-                    "La jornada aún no tiene cuadre.",
-                )
-
-            if cuadre["IdCuadreCaja"] != datos.id_cuadre_caja:
+            verificar_alcance(usuario, actor, jornada, ("SUPERVISOR",))
+            if clave is None:
                 raise problema(
                     422,
-                    "CUADRE_NO_CORRESPONDE",
-                    "El cuadre no pertenece a la jornada.",
+                    "CLAVE_IDEMPOTENCIA_REQUERIDA",
+                    "La confirmación requiere Idempotency-Key.",
                 )
-
-            if cuadre["IdAutorizadoPor"] is not None:
+            solicitud = repo.obtener_solicitud_devolucion(conn, id_jornada, clave)
+            if solicitud is None:
                 raise problema(
                     409,
-                    "CUADRE_YA_CERRADO",
-                    "El cuadre ya fue cerrado.",
+                    "SOLICITUD_DEVOLUCION_REQUERIDA",
+                    "El cajero debe solicitar la devolución primero.",
                 )
+            if (
+                solicitud["SolicitadoPor"] != jornada["IdUsuario"]
+                or solicitud["AutorizadoPor"] != actor
+                or not repo.autorizadores_dotacion(
+                    jornada["IdAgencia"].strip(), jornada["IdUsuario"], actor
+                )
+            ):
+                raise problema(
+                    403,
+                    "CUSTODIO_NO_HABILITADO",
+                    "La sesión no corresponde al custodio habilitado de la solicitud.",
+                )
+            autorizado = actor if datos.autorizado_por is None else datos.autorizado_por
+            validar_custodia("SUPERVISOR", actor, autorizado, jornada["IdUsuario"])
+            if solicitud["Datos"] != _datos_devolucion(datos, autorizado):
+                raise problema(
+                    409,
+                    "SOLICITUD_DEVOLUCION_NO_COINCIDE",
+                    "El cuerpo no coincide con la solicitud del cajero.",
+                )
+            if solicitud["Cancelada"]:
+                raise problema(
+                    409,
+                    "SOLICITUD_DEVOLUCION_CANCELADA",
+                    "La solicitud fue cancelada por el cajero.",
+                )
+            if solicitud["Resultado"] is not None:
+                return Devolucion.model_validate_json(solicitud["Resultado"])
+            if jornada["Estado"] != "ABIERTA":
+                raise problema(409, "JORNADA_NO_ABIERTA", "La jornada no está abierta.")
 
-            validar_custodia(
-                modo,
-                actor,
-                datos.autorizado_por,
-                jornada["IdUsuario"],
+            if monto_de_desglose(conn, datos.desglose) != solicitud["Monto"]:
+                raise problema(
+                    409,
+                    "SOLICITUD_DEVOLUCION_NO_COINCIDE",
+                    "Cambió el valor del desglose solicitado.",
+                )
+            desglose = desglose_json(
+                sorted(datos.desglose, key=lambda pieza: pieza.id_denominacion)
             )
-
-            verificar_autorizador(modo, datos.autorizado_por)
-
-            salida = repo.registrar_devolucion(
-                conn,
-                id_jornada,
-                datos.id_cuadre_caja,
-                datos.id_boveda_destino,
-                datos.autorizado_por,
-                desglose_json(datos.desglose),
-                datos.observacion,
-            )
+            huella = None
+            if parcial:
+                huella = hashlib.sha256(
+                    json.dumps(
+                        [actor, datos.id_boveda_destino, desglose, datos.observacion],
+                        ensure_ascii=False,
+                    ).encode()
+                ).digest()
+                salida = repo.registrar_devolucion(
+                    conn,
+                    id_jornada,
+                    None,
+                    datos.id_boveda_destino,
+                    actor,
+                    desglose,
+                    datos.observacion,
+                    clave,
+                    huella,
+                )
+            else:
+                cuadre = repo.obtener_cuadre_de_jornada(conn, id_jornada, bloquear=True)
+                if cuadre is None:
+                    raise problema(
+                        409, "CUADRE_NO_GENERADO", "La jornada aún no tiene cuadre."
+                    )
+                if cuadre["IdCuadreCaja"] != datos.id_cuadre_caja:
+                    raise problema(
+                        422,
+                        "CUADRE_NO_CORRESPONDE",
+                        "El cuadre no pertenece a la jornada.",
+                    )
+                exigir_conteo_vigente(conn, id_jornada, cuadre, devolucion_final=True)
+                if (
+                    cuadre["SaldoFinalFisico"] is not None
+                    and decimal(cuadre["DiferenciaDinero"])
+                    and cuadre["IdAutorizadoPor"] is None
+                ):
+                    raise problema(
+                        409,
+                        "CUADRE_NO_AUTORIZADO",
+                        "La diferencia requiere autorización.",
+                    )
+                salida = repo.registrar_devolucion(
+                    conn,
+                    id_jornada,
+                    datos.id_cuadre_caja,
+                    datos.id_boveda_destino,
+                    autorizado,
+                    desglose,
+                    datos.observacion,
+                )
 
             id_devolucion = int(salida["IdDevolucionCaja"])
             registro.id_registro = str(id_devolucion)
@@ -1123,53 +1354,75 @@ def registrar_devolucion(
             if fila is None:
                 raise RuntimeError("La devolución no se encontró tras registrarla")
 
-            ahora = ahora_ecuador()
-            id_asiento = generar_asiento(
-                conn,
-                OperacionContable(
-                    codigo_plantilla="DEV_CAJA",
-                    clave_evento=f"DEVOLUCION_CAJA:{id_devolucion}",
-                    id_agencia=jornada["IdAgencia"].strip(),
-                    id_fecha_contable=cuadre["IdFechaContable"],
-                    id_usuario=actor,
-                    fecha_hora=ahora,
-                    importes={"PRINCIPAL": decimal(fila["Monto"])},
-                ),
-            )
-            vincular_asiento(conn, id_movimiento, id_asiento)
-            registro.confirmar(
-                conn,
-                objetivo="Boveda.MovimientoBoveda",
-                id_objetivo=str(id_movimiento),
-                cambios={"idDevolucionCaja": registro.id_registro},
-            )
-            return Devolucion(
+            if decimal(fila["Monto"]) != solicitud["Monto"]:
+                raise problema(
+                    409,
+                    "SOLICITUD_DEVOLUCION_NO_COINCIDE",
+                    "Cambió el monto de la devolución.",
+                )
+            id_asiento = fila.get("IdAsientoContable")
+            if not salida.get("Repetida"):
+                id_asiento = generar_asiento(
+                    conn,
+                    OperacionContable(
+                        codigo_plantilla="DEV_CAJA",
+                        clave_evento=f"DEVOLUCION_CAJA:{id_devolucion}",
+                        id_agencia=jornada["IdAgencia"].strip(),
+                        id_fecha_contable=fila["IdFechaContable"],
+                        id_usuario=actor,
+                        fecha_hora=ahora_ecuador(),
+                        importes={"PRINCIPAL": decimal(fila["Monto"])},
+                    ),
+                )
+                vincular_asiento(conn, id_movimiento, id_asiento)
+                repo.vincular_asiento_devolucion(conn, id_devolucion, id_asiento)
+                registro.confirmar(
+                    conn,
+                    objetivo="Boveda.MovimientoBoveda",
+                    id_objetivo=str(id_movimiento),
+                    cambios={
+                        "idDevolucionCaja": id_devolucion,
+                        "idAsientoContable": id_asiento,
+                    },
+                )
+            resultado = Devolucion(
                 id_devolucion_caja=fila["IdDevolucionCaja"],
                 id_jornada_caja=fila["IdJornadaCaja"],
                 id_cuadre_caja=fila["IdCuadreCaja"],
                 id_boveda_destino=fila["IdBovedaDestino"],
                 monto=fila["Monto"],
                 id_movimiento_boveda=fila["IdMovimientoBoveda"],
+                id_asiento_contable=id_asiento,
                 supera_limite_maximo=bool(salida["SuperaLimiteMaximo"]),
             )
+            repo.completar_solicitud_devolucion(
+                conn, id_jornada, clave, resultado.model_dump_json()
+            )
+            return resultado
 
 
 # --- CAJ-17: autorización del cuadre ----------
 
 
-def exigir_conteo_vigente(conn: Connection, id_jornada: int, cuadre: Fila) -> None:
+def exigir_conteo_vigente(
+    conn: Connection, id_jornada: int, cuadre: Fila, *, devolucion_final: bool = False
+) -> Decimal:
     """409 si los totales cambiaron después del último conteo físico.
 
     Una devolución o una dotación posterior al conteo cambia el saldo esperado.
     Autorizar ese conteo dejaría la jornada sin salida: CAJ-18 lo rechaza por
     desactualizado y CAJ-16 ya no admite un conteo nuevo sobre un cuadre autorizado.
     """
-    if saldo_esperado(_totales(conn, id_jornada)) != saldo_esperado(cuadre):
+    totales = _totales(conn, id_jornada)
+    devuelto = decimal(totales.get("TotalDevolucionFinal", 0))
+    saldo = saldo_esperado(totales) + (devuelto if devolucion_final else Decimal(0))
+    if saldo != saldo_esperado(cuadre):
         raise problema(
             409,
             "CUADRE_DESACTUALIZADO",
             "Hubo movimientos después del conteo; registre el conteo otra vez.",
         )
+    return devuelto
 
 
 def autorizar_cuadre(
@@ -1221,7 +1474,7 @@ def autorizar_cuadre(
             validar_custodia(
                 "SUPERVISOR",
                 actor,
-                datos.autorizado_por,
+                actor if datos.autorizado_por is None else datos.autorizado_por,
                 cuadre["IdUsuario"],
             )
 
@@ -1239,7 +1492,7 @@ def autorizar_cuadre(
                     "El cuadre ya fue autorizado.",
                 )
 
-            exigir_conteo_vigente(conn, id_jornada, cuadre)
+            exigir_conteo_vigente(conn, id_jornada, cuadre, devolucion_final=True)
 
             if (
                 cuadre["EstadoCuadre"] in ("SOBRANTE", "FALTANTE")
@@ -1263,7 +1516,23 @@ def autorizar_cuadre(
                     "El cuadre ya fue autorizado.",
                 )
 
-            registro.confirmar(conn)
+            diferencia = decimal(cuadre["DiferenciaDinero"])
+            cambios = {"idAutorizadoPor": actor}
+            if diferencia:
+                plantilla = "CAJA_FALTANTE" if diferencia < 0 else "CAJA_SOBRANTE"
+                cambios["idAsientoContable"] = generar_asiento(
+                    conn,
+                    OperacionContable(
+                        codigo_plantilla=plantilla,
+                        clave_evento=f"DIFERENCIA_CUADRE_CAJA:{cuadre['IdCuadreCaja']}",
+                        id_agencia=jornada["IdAgencia"].strip(),
+                        id_fecha_contable=cuadre["IdFechaContable"],
+                        id_usuario=actor,
+                        fecha_hora=ahora_ecuador(),
+                        importes={"DIFERENCIA": abs(diferencia)},
+                    ),
+                )
+            registro.confirmar(conn, cambios=cambios)
             return _recargar_cuadre(
                 conn,
                 cuadre["IdCuadreCaja"],
@@ -1342,7 +1611,9 @@ def cerrar_jornada(
 
             # Comprobar que los totales no cambiaron
             # después del conteo físico.
-            exigir_conteo_vigente(conn, id_jornada, cuadre)
+            devuelto = exigir_conteo_vigente(
+                conn, id_jornada, cuadre, devolucion_final=True
+            )
 
             # Si existe diferencia, exigir autorización.
             if (
@@ -1353,6 +1624,20 @@ def cerrar_jornada(
                     409,
                     "CUADRE_NO_AUTORIZADO",
                     "El cuadre no tiene autorización del supervisor.",
+                )
+
+            if devuelto != decimal(cuadre["SaldoFinalFisico"]):
+                raise problema(
+                    409,
+                    "EFECTIVO_NO_DEVUELTO",
+                    "Debe devolver a bóveda todo el efectivo contado antes de cerrar.",
+                )
+
+            if repo.solicitudes_devolucion(conn, id_jornada, actor):
+                raise problema(
+                    409,
+                    "DEVOLUCIONES_PENDIENTES",
+                    "Hay solicitudes de devolución pendientes.",
                 )
 
             # Registrar el cierre.
@@ -1638,6 +1923,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     ) -> HTTPException | None:
         jornada = jornada_bloqueada(conn, self.id_jornada)
         verificar_alcance(self.usuario, self.cajero, jornada, ("CAJERO",))
+        if jornada["Estado"] == "ABIERTA":
+            repo.exigir_jornada_en_dia_contable(conn, jornada, self.fecha_hora)
         self.jornada = jornada
         self.agencia = str(jornada["IdAgencia"]).strip()
         aprobada = peticion.id_solicitud_aprobada is not None

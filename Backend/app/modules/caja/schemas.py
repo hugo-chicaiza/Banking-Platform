@@ -265,9 +265,14 @@ class ConteoFisico(Entrada):
 
 
 class DevolucionRequest(Entrada):
-    id_cuadre_caja: IdInt
+    id_cuadre_caja: IdInt | None = Field(
+        default=None, description="Omitir para una devolución parcial antes del cuadre."
+    )
     id_boveda_destino: IdInt
-    autorizado_por: IdInt
+    autorizado_por: IdInt | None = Field(
+        default=None,
+        description="El cajero lo asigna al solicitar. En la confirmación se usa la sesión.",
+    )
     desglose: DesgloseLista
     observacion: Texto500 | None = None
 
@@ -285,13 +290,35 @@ class Devolucion(CamelModel):
     monto: Money | None = None
     id_movimiento_boveda: int | None = None
     supera_limite_maximo: bool | None = None
+    id_asiento_contable: int | None = None
+
+
+class SolicitudDevolucion(CamelModel):
+    clave: str
+    solicitado_por: int
+    autorizado_por: int
+    datos: DevolucionRequest
+    resultado: Devolucion | None = None
+    monto: Money
+    cancelada: bool = False
+
+
+class BorradorConteo(Entrada):
+    desglose: DesgloseLista
+
+    @model_validator(mode="after")
+    def _desglose_unico(self) -> "BorradorConteo":
+        sin_denominaciones_repetidas(self.desglose)
+        return self
 
 
 # --- CAJ-17: autorización del cuadre ----------
 
 
 class AutorizacionCuadre(Entrada):
-    autorizado_por: IdInt
+    autorizado_por: IdInt | None = Field(
+        default=None, description="ID interno del supervisor de la sesión, si se envía."
+    )
     observaciones: Texto500 | None = None
 
 

@@ -103,6 +103,23 @@ _DB_ERRORES: dict[int, tuple[int, str, str]] = {
     51110: (409, "DB_51110", "La bóveda de destino es de otra agencia."),
     51111: (409, "DB_51111", "El cuadre no tiene conteo físico."),
     51113: (409, "DB_51113", "El cuadre ya tiene devolución."),
+    51114: (422, "CLAVE_IDEMPOTENCIA_REQUERIDA", "Se requiere Idempotency-Key."),
+    51115: (
+        409,
+        "CLAVE_IDEMPOTENCIA_REUTILIZADA",
+        "La clave ya corresponde a otra devolución.",
+    ),
+    51116: (409, "CUADRE_YA_EXISTE", "La devolución parcial debe preceder al cuadre."),
+    51117: (
+        409,
+        "EFECTIVO_INSUFICIENTE",
+        "El efectivo disponible no cubre la devolución.",
+    ),
+    51118: (
+        409,
+        "JORNADA_FUERA_DE_CORTE",
+        "La jornada superó su corte. Debe cerrarla.",
+    ),
 }
 
 _ESQUEMA_PROBLEMA: dict[str, Any] = {
