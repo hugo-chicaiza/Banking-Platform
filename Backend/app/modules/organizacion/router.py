@@ -129,6 +129,9 @@ def autorizar_listado_agencias(
     return usuario
 
 
+_ESTADO_AGENCIA = {"A": "Activo", "I": "Inactivo", "C": "Cerrado", "E": "Eliminado"}
+
+
 @router.get(
     "/organizacion/agencias",
     tags=["organizacion"],
@@ -171,7 +174,15 @@ def listar_agencias(
         "agencias",
         "Organizacion.Agencia",
         ("idAgencia", "codigo", "tipoAgencia", "estado"),
-        ((a.id_agencia, a.codigo, a.tipo_agencia, a.estado) for a in agencias),
+        (
+            (
+                a.id_agencia,
+                a.codigo,
+                a.tipo_agencia,
+                _ESTADO_AGENCIA.get(a.estado, a.estado),
+            )
+            for a in agencias
+        ),
     )
 
 
