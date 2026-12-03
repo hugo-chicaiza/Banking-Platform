@@ -322,7 +322,7 @@ def _contribucion_no_pagada(conn: Connection, mes: cierre_mensual.Mes) -> Result
         return Resultado(
             "NO_DISPONIBLE",
             None,
-            "No hay plantilla vigente de la prima del Seguro de Depósitos.",
+            "No hay plantilla aprobada de la prima del Seguro de Depósitos.",
         )
     pendiente = pendiente_contribucion(movimientos, mes.desde)
     if pendiente <= 0:

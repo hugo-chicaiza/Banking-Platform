@@ -3,8 +3,8 @@
 Definiciones tomadas de los datos, no del código:
 - Depósitos sujetos al seguro: cuentas de los tipos de producto que tienen la clase
   contable DEPOSITO_NO_CUBIERTO (E3-05: hoy ahorro, corriente y depósito a plazo).
-- Cuenta de la contribución por pagar: las cuentas que acredita la plantilla vigente
-  CON_PRIMA_SEGURO_DEPOSITOS (hoy 25059015).
+- Cuenta de la contribución por pagar: las cuentas que acredita la plantilla
+  CON_PRIMA_SEGURO_DEPOSITOS en sus versiones aprobadas (hoy 25059015).
 - Cuentas de no cubiertos: las asignadas a la clase DEPOSITO_NO_CUBIERTO (hoy 740405).
 
 Los asientos se cuentan como el mayor: CONTABILIZADO y REVERSADO (el reverso tiene su
@@ -52,7 +52,9 @@ def movimientos_contribucion(
 ) -> list[dict[str, Any]] | None:
     """Créditos y débitos de la cuenta de la contribución hasta `hasta`, por fecha.
 
-    None si no hay plantilla vigente de la prima (no se sabe qué cuenta revisar).
+    La cuenta es la que acredita cualquier versión aprobada de la plantilla de la prima,
+    sin mirar su vigencia: un mes anterior a la plantilla también se revisa (sin
+    movimientos, queda en cero). None si la plantilla no existe o no está aprobada.
     """
     cuentas = conn.execute(
         text(
@@ -62,12 +64,10 @@ def movimientos_contribucion(
             JOIN Contabilidad.PlantillaAsientoDetalle AS d
               ON d.IdPlantillaAsiento = p.IdPlantillaAsiento
             WHERE p.CodigoPlantilla = :plantilla AND p.Estado = 1
-              AND p.VigenciaDesde <= :hasta
-              AND (p.VigenciaHasta IS NULL OR p.VigenciaHasta >= :hasta)
               AND d.TipoMovimiento = 'CREDITO' AND d.IdCuentaContable IS NOT NULL
             """
         ),
-        {"plantilla": PLANTILLA_PRIMA, "hasta": hasta},
+        {"plantilla": PLANTILLA_PRIMA},
     ).scalar()
     if not cuentas:
         return None
@@ -80,8 +80,6 @@ def movimientos_contribucion(
                 JOIN Contabilidad.PlantillaAsientoDetalle AS d
                   ON d.IdPlantillaAsiento = p.IdPlantillaAsiento
                 WHERE p.CodigoPlantilla = :plantilla AND p.Estado = 1
-                  AND p.VigenciaDesde <= :hasta
-                  AND (p.VigenciaHasta IS NULL OR p.VigenciaHasta >= :hasta)
                   AND d.TipoMovimiento = 'CREDITO' AND d.IdCuentaContable IS NOT NULL
             )
             SELECT a.FechaAsiento AS fecha, m.TipoMovimiento AS tipo,

@@ -59,8 +59,9 @@ no les pone valor.
 ## Precondición del cierre mensual (criterio 4)
 
 `CONTRIBUCION_NO_PAGADA` se agrega a `cierre_mensual.PASOS` al importar `seguro_depositos`
-(después de las cuatro de E4-07). Revisa la cuenta que acredita la plantilla vigente
-`CON_PRIMA_SEGURO_DEPOSITOS` (hoy 25059015):
+(después de las cuatro de E4-07). Revisa la cuenta que acredita la plantilla
+`CON_PRIMA_SEGURO_DEPOSITOS` en cualquiera de sus versiones aprobadas, sin mirar la
+vigencia (hoy 25059015). Así también se revisan los meses anteriores a la plantilla:
 
 - suma los créditos con fecha anterior al mes (las primas de meses anteriores);
 - resta los débitos (pagos) hasta el fin del mes.
@@ -78,7 +79,7 @@ no se ve.
 |---|---|
 | `OK` | Lo pendiente es cero o negativo. |
 | `FALLIDO` | Queda contribución de meses anteriores sin pagar. |
-| `NO_DISPONIBLE` | No hay plantilla vigente de la prima. No bloquea el cierre. |
+| `NO_DISPONIBLE` | La plantilla de la prima no existe o no está aprobada. No bloquea el cierre. |
 
 Es una verificación solo de Python: `usp_CerrarPeriodo` no la repite.
 
