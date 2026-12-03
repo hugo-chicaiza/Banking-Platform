@@ -107,14 +107,21 @@ def _registrar(
         ) as evento,
         motor.begin() as conn,
     ):
-        estado = conn.execute(
-            text("""
-            SELECT Estado FROM Credito.CreditoSolicitud WITH(UPDLOCK,HOLDLOCK)
+        solicitud = (
+            conn.execute(
+                text("""
+            SELECT Estado,
+                   COALESCE(InicioVigenciaAprobacion, CAST(FechaResolucion AS date))
+                       AS InicioVigencia
+            FROM Credito.CreditoSolicitud WITH(UPDLOCK,HOLDLOCK)
             WHERE IdSolicitud=:id AND IdAgencia=:agencia AND CreadoPor=:actor
         """),
-            {"id": id_, "agencia": agencia, "actor": actor},
-        ).scalar()
-        if estado is None:
+                {"id": id_, "agencia": agencia, "actor": actor},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if solicitud is None:
             raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
         ultima = conn.execute(
             text("""
@@ -122,11 +129,15 @@ def _registrar(
         """),
             {"id": id_},
         ).scalar()
-        if estado != "APROBADA" or ultima != version:
+        if (
+            solicitud["Estado"] != "APROBADA"
+            or ultima != version
+            or not _vigente(conn, solicitud["InicioVigencia"], hoy())
+        ):
             raise problema(
                 409,
                 "PLAN_NO_VIGENTE",
-                "Se requiere la version vigente de un credito aprobado.",
+                "Se requiere la version actual del plan y una aprobacion vigente.",
             )
         if conn.execute(
             text("""
