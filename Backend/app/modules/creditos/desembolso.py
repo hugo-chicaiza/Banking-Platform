@@ -23,7 +23,7 @@ from app.modules.creditos.firmas import evaluar_requisitos
 from app.modules.creditos.schemas import Simulacion
 
 _SOLICITUD = text("""
-    SELECT s.Estado, s.CreadoPor, s.AprobadoPor, s.IdCuentaDestino, s.IdCliente,
+    SELECT s.Estado, s.CreadoPor, s.AprobadoPor, s.IdCuentaDestino, s.IdCliente, s.IdSubProducto,
            cl.Estado AS EstadoCliente,
            COALESCE(s.InicioVigenciaAprobacion, CAST(s.FechaResolucion AS date)) AS InicioVigencia,
            (SELECT MAX(d.VersionPlan) FROM Credito.CreditoPlanDocumento d WITH (HOLDLOCK)
