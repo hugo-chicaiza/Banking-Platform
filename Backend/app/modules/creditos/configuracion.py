@@ -99,11 +99,19 @@ def versiones(
 
 
 def vigente(
-    conn: Connection, clase: Clase, id_: int, fecha: date
+    conn: Connection,
+    clase: Clase,
+    id_: int,
+    fecha: date,
+    *,
+    solo_confirmadas: bool = False,
 ) -> list[dict[str, Any]] | None:
     contenido = conn.execute(
-        text("SELECT Filas FROM Credito.fn_ConfiguracionVigente(:clase,:id,:fecha)"),
-        {"clase": clase, "id": id_, "fecha": fecha},
+        text("""
+            SELECT Filas FROM Credito.fn_ConfiguracionVigente(:clase,:id,:fecha)
+            WHERE :confirmadas=0 OR PorConfirmar=0
+        """),
+        {"clase": clase, "id": id_, "fecha": fecha, "confirmadas": solo_confirmadas},
     ).scalar_one_or_none()
     return json.loads(contenido) if contenido is not None else None
 

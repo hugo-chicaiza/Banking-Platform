@@ -1,13 +1,23 @@
 """Precondiciones del desembolso dentro de la transacción del núcleo monetario."""
 
-from datetime import date
+from collections.abc import Mapping
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import Connection, text
 from sqlalchemy.engine import RowMapping
 
 from app.core.api.errors import problema
+from app.modules.contabilidad import repository as contabilidad_repo
+from app.modules.contabilidad.asientos import (
+    DistribucionContable,
+    OperacionContable,
+    generar_asiento,
+)
+from app.modules.contabilidad.cuentas_producto import cuenta_contable
+from app.modules.creditos import configuracion
 from app.modules.creditos.amortizacion import redondear, sumar_meses
+from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.firmas import evaluar_requisitos
 from app.modules.creditos.schemas import Simulacion
 
@@ -237,3 +247,149 @@ def registrar_credito(
         {"credito": credito, "actor": actor},
     )
     return int(credito)
+
+
+def repartir_cartera(
+    capital_por_auxiliar: Mapping[int, Decimal], impuesto: Decimal
+) -> DistribucionContable:
+    """Distribuye SOLCA proporcionalmente y conserva el capital de cada auxiliar."""
+    principal = sum(capital_por_auxiliar.values(), Decimal(0))
+    if (
+        not Decimal(0) <= impuesto < principal
+        or impuesto != redondear(impuesto)
+        or any(
+            cuenta <= 0 or monto <= 0 or monto != redondear(monto)
+            for cuenta, monto in capital_por_auxiliar.items()
+        )
+    ):
+        raise ValueError("Capital por auxiliar o impuesto inválido.")
+    netos: dict[int, Decimal] = {}
+    impuestos: dict[int, Decimal] = {}
+    capital_acumulado = impuesto_acumulado = Decimal(0)
+    for cuenta, monto in sorted(capital_por_auxiliar.items()):
+        capital_acumulado += monto
+        corte = redondear(impuesto * capital_acumulado / principal)
+        retenido = corte - impuesto_acumulado
+        impuesto_acumulado = corte
+        if monto > retenido:
+            netos[cuenta] = monto - retenido
+        if retenido:
+            impuestos[cuenta] = retenido
+    distribucion: dict[tuple[str, str | None, str], Mapping[int, Decimal]] = {
+        ("PRODUCTO", "CARTERA", "PRINCIPAL"): netos
+    }
+    if impuestos:
+        distribucion[("PRODUCTO", "CARTERA", "IMPUESTO")] = impuestos
+    return distribucion
+
+
+def capital_por_bandas(
+    conn: Connection, id_subproducto: int, fecha: date, plan: Simulacion
+) -> dict[int, Decimal]:
+    """Resuelve la cartera original por orden de maduración del catálogo vigente."""
+    configuradas = (
+        configuracion.vigente(conn, "bandas", 0, fecha, solo_confirmadas=True) or []
+    )
+    bandas = sorted(
+        (
+            Banda.model_validate(fila)
+            for fila in configuradas
+            if fila.get("estadoCartera") == "PorVencer"
+        ),
+        key=lambda banda: banda.dias_desde,
+    )
+    if not 1 <= len(bandas) <= 5:
+        raise problema(
+            409, "BANDAS_NO_CONFIGURADAS", "Faltan bandas de cartera vigentes."
+        )
+    auxiliares: dict[int, int] = {}
+    capital: dict[int, Decimal] = {}
+    for cuota in plan.plan:
+        dias = (cuota.vencimiento - fecha).days
+        tramos = [
+            tramo
+            for tramo, banda in enumerate(bandas, start=1)
+            if banda.dias_desde <= dias
+            and (banda.dias_hasta is None or dias <= banda.dias_hasta)
+        ]
+        if len(tramos) != 1 or dias <= 0:
+            raise problema(
+                409, "BANDA_NO_DETERMINADA", "El vencimiento no tiene una banda única."
+            )
+        (tramo,) = tramos
+        if tramo not in auxiliares:
+            auxiliares[tramo] = cuenta_contable(
+                conn,
+                id_subproducto,
+                "CARTERA",
+                fecha,
+                "POR_VENCER",
+                "ORIGINAL",
+                tramo,
+            )
+        auxiliar = auxiliares[tramo]
+        capital[auxiliar] = capital.get(auxiliar, Decimal(0)) + cuota.capital
+    return capital
+
+
+def contabilizar_desembolso(
+    conn: Connection,
+    *,
+    id_transaccion: int,
+    actor: int,
+    agencia: str,
+    id_fecha_contable: int,
+    instante: datetime,
+    subproducto_credito: int,
+    subproducto_destino: int,
+    cuenta_solca: int | None,
+    impuesto: Decimal,
+    plan: Simulacion,
+) -> int:
+    calendario = contabilidad_repo.obtener_por_id(conn, id_fecha_contable)
+    if calendario is None:
+        raise problema(409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable.")
+    fecha = calendario["fecha"]
+    cartera = capital_por_bandas(conn, subproducto_credito, fecha, plan)
+    principal = sum(cartera.values(), Decimal(0))
+    neto = principal - impuesto
+    capital = cuenta_contable(conn, subproducto_destino, "CAPITAL", fecha)
+    if impuesto and cuenta_solca is None:
+        raise problema(
+            409, "SOLCA_SIN_AUXILIAR", "Falta el auxiliar contable del impuesto."
+        )
+    asiento = generar_asiento(
+        conn,
+        OperacionContable(
+            codigo_plantilla="CREDITO_DESEMBOLSO_CUENTA",
+            clave_evento=f"CRE-DESEMBOLSO:{id_transaccion}",
+            id_agencia=agencia,
+            id_fecha_contable=id_fecha_contable,
+            id_usuario=actor,
+            fecha_hora=instante,
+            importes={"PRINCIPAL": neto, "IMPUESTO": impuesto},
+            id_transaccion=id_transaccion,
+            cuentas_por_rol={("CONTRAPRODUCTO", "CAPITAL"): capital},
+            distribuciones=repartir_cartera(cartera, impuesto),
+        ),
+    )
+    esperado = {("DEBITO", cuenta): monto for cuenta, monto in cartera.items()}
+    esperado["CREDITO", capital] = neto
+    if impuesto and cuenta_solca is not None:
+        if cuenta_solca == capital or cuenta_solca in cartera:
+            raise problema(
+                409, "SOLCA_SIN_AUXILIAR", "El auxiliar del impuesto es incompatible."
+            )
+        esperado["CREDITO", cuenta_solca] = impuesto
+
+    registrado: dict[tuple[str, int], Decimal] = {}
+    for linea in contabilidad_repo.movimientos_asiento(conn, asiento):
+        clave = (linea["tipo_movimiento"], linea["id_cuenta_contable"])
+        registrado[clave] = registrado.get(clave, Decimal(0)) + linea["monto"]
+    if registrado != esperado:
+        raise problema(
+            409,
+            "ASIENTO_DESEMBOLSO_INVALIDO",
+            "El asiento no refleja el reparto autorizado.",
+        )
+    return asiento

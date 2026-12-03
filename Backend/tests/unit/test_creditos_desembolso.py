@@ -46,3 +46,56 @@ def test_solca_retenido_se_excluye_de_las_cuotas_del_plan_final():
     detalle: object = vars(error.value).get("detail")
     assert isinstance(detalle, dict)
     assert detalle["code"] == "PLAN_DESACTUALIZADO"
+
+
+def test_cartera_multibanda_cuadra_neto_y_solca(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.modules.contabilidad import asientos
+    from app.modules.creditos.desembolso import repartir_cartera
+
+    imputable = {"Estado": True, "EsImputable": True, "CodigoCuenta": "140205"}
+    monkeypatch.setattr(
+        asientos.repository, "cuenta_para_plantilla", lambda *_: imputable
+    )
+    plantilla = [
+        {
+            "OrigenCuenta": "PRODUCTO",
+            "CodigoRol": "CARTERA",
+            "TipoMovimiento": "DEBITO",
+            "ComponenteImporte": componente,
+            "IdCuentaContable": None,
+        }
+        for componente in ("PRINCIPAL", "IMPUESTO")
+    ] + [
+        {
+            **imputable,
+            "TipoMovimiento": "CREDITO",
+            "ComponenteImporte": componente,
+            "IdCuentaContable": cuenta,
+        }
+        for componente, cuenta in (("PRINCIPAL", 3), ("IMPUESTO", 4))
+    ]
+    importes = {"PRINCIPAL": Decimal("2487.50"), "IMPUESTO": Decimal("12.50")}
+    distribucion = repartir_cartera(
+        {1: Decimal(1000), 2: Decimal(1500)}, Decimal("12.50")
+    )
+    lineas = asientos.resolver_lineas(
+        plantilla, importes, conn=MagicMock(), distribuciones=distribucion
+    )
+    assert sum(l["monto"] for l in lineas if l["cuenta"] == 1) == 1000
+    assert sum(l["monto"] for l in lineas if l["cuenta"] == 2) == 1500
+    assert [l["monto"] for l in lineas if l["lado"] == "CREDITO"] == [
+        Decimal("2487.50"),
+        Decimal("12.50"),
+    ]
+
+    with pytest.raises(asientos.ErrorContable, match="no coincide"):
+        asientos.resolver_lineas(
+            plantilla,
+            importes,
+            conn=MagicMock(),
+            distribuciones={
+                ("PRODUCTO", "CARTERA", "PRINCIPAL"): {1: Decimal("2487.49")}
+            },
+        )
