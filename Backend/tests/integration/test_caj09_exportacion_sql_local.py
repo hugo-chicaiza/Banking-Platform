@@ -757,10 +757,13 @@ def test_caj09_contabiliza_deposito_sql(
                     assert conn.execute(
                         text("""
                             SELECT m.TipoMovimiento, m.Monto, caja.Monto,
-                                   a.Estado, a.TotalDebito, a.TotalCredito
+                                   a.Estado, a.TotalDebito, a.TotalCredito,
+                                   p.CodigoPlantilla, t.Codigo
                             FROM Cuentas.MovimientoTransaccion m
                             JOIN Caja.MovimientosCaja caja ON caja.IdTransaccion=m.IdTransaccion
                             JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=caja.IdAsientoContable
+                            JOIN Contabilidad.PlantillaAsiento p ON p.IdPlantillaAsiento=a.IdPlantillaAsiento
+                            JOIN Contabilidad.TiposAsiento t ON t.IdTipoAsiento=a.IdTipoAsiento
                             WHERE m.IdTransaccion=:id
                         """),
                         {"id": comprobante},
@@ -771,6 +774,8 @@ def test_caj09_contabiliza_deposito_sql(
                         "CONTABILIZADO",
                         Decimal(200),
                         Decimal(200),
+                        "RET_EFECTIVO_CAJA",
+                        "CAJA_RETIRO",
                     )
                 for identidad, codigo_esperado in (
                     (None, "PERSONA_NO_AUTORIZADA"),

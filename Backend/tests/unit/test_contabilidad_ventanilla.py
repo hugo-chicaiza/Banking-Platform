@@ -171,4 +171,4 @@ def test_catalogo_retiro_valido() -> None:
     configurado = original.con_catalogo(conn)
     assert configurado is not original
     assert configurado.codigo_tipo_movimiento_caja("Retiro", "E") == "RETIRO"
-    assert configurado._evento == "CAJA_RETIRO"
+    assert configurado._evento == "RET_EFECTIVO_CAJA"
