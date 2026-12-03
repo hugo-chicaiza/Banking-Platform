@@ -38,3 +38,20 @@ La reversión de esta estructura solo procede antes de que existan créditos, ev
 ## Reparto y datos históricos
 
 La versión institucional CREDITO_DESEMBOLSO_CUENTA contabiliza neto y SOLCA con un auxiliar de cartera. El motor hoy admite una cuenta por par (origen, rol). La distribución multibanda requiere ampliar esa representación y validar la imputación de cada tramo antes de usar el productor. La migración histórica no se ejecutará con una distribución inferida: necesita validar desembolsos, capital pendiente, vencimientos, auxiliares vigentes y el asiento de reclasificación E2-01.
+
+## Plan estructurado versionado
+
+En CooperativaDB, después de verificar la estructura base, el paquete incluye
+[202612031710_e908_plan_estructurado.up.sql](../migrations/cooperativa/202612031710_e908_plan_estructurado.up.sql).
+Agrega PlanEstructurado a Credito.CreditoPlanDocumento. Conserva sin cambios los PDF y versiones anteriores.
+Los planes previos a esta migración mantienen NULL y requieren una regularización explícita con el plan
+aprobado verificable antes de desembolsar. No se recalculan silenciosamente con tasas o seguros actuales.
+
+```sql
+SELECT COL_LENGTH(N'Credito.CreditoPlanDocumento', N'PlanEstructurado') AS Columna,
+       OBJECT_ID(N'Credito.CK_E908_PlanEstructurado', N'C') AS Restriccion;
+```
+
+Se esperan dos valores no nulos. Se ejecutaron dos aplicaciones sobre la copia SQL aislada.
+El retroceso de esquema solo procede si la columna no contiene instantáneas que deban conservarse.
+En una reversión de aplicación, conservar la columna y sus datos para verificar las versiones publicadas.

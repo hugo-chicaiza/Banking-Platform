@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from datetime import date, datetime
 from decimal import Decimal
 
+from pydantic import ValidationError
 from sqlalchemy import Connection, text
 from sqlalchemy.engine import RowMapping
 
@@ -393,3 +394,94 @@ def contabilizar_desembolso(
             "El asiento no refleja el reparto autorizado.",
         )
     return asiento
+
+
+def cargar_plan_aprobado(
+    conn: Connection, id_solicitud: int, version: int
+) -> Simulacion:
+    """Lee la instantánea de la versión seleccionada bajo el bloqueo de la solicitud."""
+    plan = conn.execute(
+        text("""
+            SELECT PlanEstructurado
+            FROM Credito.CreditoPlanDocumento WITH (HOLDLOCK)
+            WHERE IdSolicitud=:id AND VersionPlan=:version
+        """),
+        {"id": id_solicitud, "version": version},
+    ).scalar_one_or_none()
+    if plan is not None:
+        try:
+            return Simulacion.model_validate_json(plan)
+        except ValidationError:
+            pass
+    raise problema(
+        409,
+        "PLAN_APROBADO_NO_REPRODUCIBLE",
+        "El plan aprobado debe contar con una instantánea estructurada comprobable.",
+    )
+
+
+def confirmar_desembolso(
+    conn: Connection,
+    *,
+    id_solicitud: int,
+    id_transaccion: int,
+    actor: int,
+    comprobante: str,
+    instante: datetime,
+    neto: Decimal,
+    impuesto: Decimal,
+    plan: Simulacion,
+) -> int:
+    """Vincula la operación monetaria ya registrada y cierra el expediente aprobado."""
+    principal = sum((cuota.capital for cuota in plan.plan), Decimal(0))
+    if neto <= 0 or impuesto < 0 or neto + impuesto != principal:
+        raise ValueError("El neto, el impuesto y el plan no cuadran.")
+    numero_credito = str(id_solicitud)
+    dia = instante.date()
+    credito = registrar_credito(conn, id_solicitud, actor, numero_credito, dia, plan)
+    conn.execute(
+        text("""
+            SET NOCOUNT ON;
+            INSERT Credito.CreditoDesembolso(
+                NumeroDesembolso,IdCliente,IdTipoCredito,IdCuentaDesembolso,IdAgencia,
+                MontoDesembolsado,TasaNominalAnual,Estado,FechaDesembolso,FechaResolucion,
+                AprobadoPor,DesembolsadoPor,IdTransaccionDesembolso,IdSolicitud,
+                IdCredito,ImpuestoRetenido,MontoNeto
+            )
+            SELECT :comprobante,IdCliente,IdTipoCredito,IdCuentaDestino,IdAgencia,
+                   Monto,TasaNominalAnual,'DESEMBOLSADO',:instante,FechaResolucion,
+                   AprobadoPor,:actor,:transaccion,IdSolicitud,:credito,:impuesto,:neto
+            FROM Credito.CreditoSolicitud
+            WHERE IdSolicitud=:id AND Estado='APROBADA' AND Monto=:principal
+              AND EXISTS (
+                SELECT 1 FROM Transacciones.Transaccion t
+                WHERE t.IdTransaccion=:transaccion
+                  AND t.IdCuenta=Credito.CreditoSolicitud.IdCuentaDestino
+                  AND t.TipoTransaccion='Desembolso_Credito'
+                  AND t.Monto=:neto AND t.Estado='Completada'
+              );
+            IF @@ROWCOUNT<>1
+                THROW 57682, 'La solicitud no coincide con el desembolso.', 1;
+
+            UPDATE Credito.CreditoSolicitud SET Estado='DESEMBOLSADA'
+            WHERE IdSolicitud=:id AND Estado='APROBADA';
+
+            INSERT Credito.CreditoSolicitudHistorialEstado(
+                IdSolicitud,Observacion,ModificadoPor,EstadoAnterior,EstadoNuevo,CodigoMotivo
+            )
+            VALUES(:id,N'Desembolso confirmado',:actor,'APROBADA','DESEMBOLSADA','CRE_DESEMBOLSO');
+            SELECT 1;
+        """),
+        {
+            "id": id_solicitud,
+            "transaccion": id_transaccion,
+            "actor": actor,
+            "comprobante": comprobante,
+            "instante": instante,
+            "neto": neto,
+            "impuesto": impuesto,
+            "principal": principal,
+            "credito": credito,
+        },
+    ).scalar_one()
+    return credito
