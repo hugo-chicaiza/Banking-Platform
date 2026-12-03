@@ -15,7 +15,11 @@ en curso; los días no contables no se cierran ni bloquean el orden.
 
 Las verificaciones forman un registro ampliable (`PASOS`, `registrar_paso`): un paso
 recibe la conexión y el día, y devuelve OK, FALLIDO o NO_DISPONIBLE (la vista o tabla
-que usa no existe en esta base; no bloquea). Diferidos: efectivo por custodio,
+que usa no existe en esta base; no bloquea). Un paso puede traer además `aplicar`, la
+parte que escribe (por ejemplo, los asientos del Seguro de Depósitos, E4-09). `aplicar`
+solo corre en `cerrar`, nunca en `pendiente`: después de que todas las verificaciones
+pasan y antes de calcular los totales del día, dentro de la misma transacción. Si
+`aplicar` falla, no queda nada escrito (ni el cierre ni sus asientos). Diferidos: efectivo por custodio,
 conciliación de efectivo y solicitudes pendientes (los totales de efectivo quedan
 NULL).
 """
@@ -59,10 +63,21 @@ class Resultado:
 
 
 @dataclass(frozen=True)
+class ContextoCierre:
+    """Quién cierra el día: lo necesitan los pasos que escriben (asientos y eventos)."""
+
+    usuario: Usuario
+    actor: int
+    ip: str
+
+
+@dataclass(frozen=True)
 class Paso:
     codigo: str
     nombre: str
     verificar: Callable[[Connection, Dia], Resultado]
+    # La parte que escribe; solo la corre `cerrar` (ver el docstring del módulo)
+    aplicar: Callable[[Connection, Dia, ContextoCierre], None] | None = None
 
 
 def _por_conteo(
@@ -162,6 +177,14 @@ def ejecutar_pasos(conn: Connection, dia: Dia) -> list[dict[str, Any]]:
             }
         )
     return resultados
+
+
+def aplicar_pasos(conn: Connection, dia: Dia, contexto: ContextoCierre) -> None:
+    """Corre la parte que escribe de cada paso, en el orden del registro. Solo desde
+    `cerrar`, con todas las verificaciones en OK o NO_DISPONIBLE."""
+    for paso in PASOS:
+        if paso.aplicar is not None:
+            paso.aplicar(conn, dia, contexto)
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +354,8 @@ def cerrar(
                     # applock; el 409 se lanza fuera de la auditoría del cierre.
                     bloqueo = (dia, fallidos)
                 else:
+                    # Lo que escriben los pasos entra en los totales del día
+                    aplicar_pasos(conn, dia, ContextoCierre(usuario, actor, ip))
                     totales = repo.totales_del_dia(conn, dia.id_fecha_contable)
                     registro = repo.insertar_cierre(
                         conn,

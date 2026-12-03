@@ -28,6 +28,7 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.auth import agencias
 from app.modules.contabilidad import cierre_mensual, repository, service
 from app.modules.contabilidad import cierre_mensual_repository as repo_mes
+from app.modules.contabilidad import seguro_depositos_repository as repo_seguro
 from tests.sesion import simular_sesion, usuario_con_roles
 
 _URL = "/api/v1/contabilidad/periodos/2026/6/cierre"
@@ -100,6 +101,8 @@ def datos(monkeypatch):
     )
     monkeypatch.setattr(repo_mes, "cerrar_periodo", cerrar)
     monkeypatch.setattr(repo_mes, "solicitud_en_curso", solicitud)
+    # E4-09: la contribución al Seguro de Depósitos está pagada (sin movimientos)
+    monkeypatch.setattr(repo_seguro, "movimientos_contribucion", lambda c, h: [])
     return estado
 
 
@@ -201,6 +204,7 @@ def test_consulta_de_mes_que_cumple_todo(client, datos):
         "DIAS_SIN_CERRAR",
         "ASIENTOS_SIN_CONTABILIZAR",
         "ASIENTOS_DESCUADRADOS",
+        "CONTRIBUCION_NO_PAGADA",
     ]
     assert {p["estado"] for p in cuerpo["pasos"]} == {"OK"}
     # Sin organización en la sesión no se consulta SeguridadDB
