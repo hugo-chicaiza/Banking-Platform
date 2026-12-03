@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import ConfigDict, Field
 from sqlalchemy import Connection, text
+from sqlalchemy.engine import RowMapping
 from starlette.concurrency import run_in_threadpool
 
 from app.core.api.errors import ProblemDetailsRoute, problema
@@ -327,13 +328,27 @@ def requisitos_desembolso(
     )
     if fila is None:
         raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+    response.headers["Cache-Control"] = "no-store"
+    return evaluar_requisitos(
+        conn, idSolicitud, fila, hoy(), cuenta_activa=bool(fila["CuentaActiva"])
+    )
+
+
+def evaluar_requisitos(
+    conn: Connection,
+    id_solicitud: int,
+    fila: RowMapping,
+    fecha: date,
+    *,
+    cuenta_activa: bool,
+) -> list[Requisito]:
     soportes = set(
         conn.execute(
             text("""
         SELECT Tipo FROM Credito.CreditoFirmaSolicitud
         WHERE IdSolicitud=:id AND VersionPlan=:version
     """),
-            {"id": idSolicitud, "version": fila["VersionPlan"]},
+            {"id": id_solicitud, "version": fila["VersionPlan"]},
         ).scalars()
     )
     evidencias = set(
@@ -342,10 +357,9 @@ def requisitos_desembolso(
                 SELECT Tipo FROM Credito.CreditoEvidenciaDesembolso
                 WHERE IdSolicitud=:id AND VersionPlan=:version
             """),
-            {"id": idSolicitud, "version": fila["VersionPlan"]},
+            {"id": id_solicitud, "version": fila["VersionPlan"]},
         ).scalars()
     )
-    response.headers["Cache-Control"] = "no-store"
     return [
         Requisito(codigo=codigo, estado="CUMPLIDO" if cumple else "FALTANTE")
         for codigo, cumple in (
@@ -353,12 +367,12 @@ def requisitos_desembolso(
             (
                 "APROBACION_VIGENTE",
                 fila["Estado"] == "APROBADA"
-                and _vigente(conn, fila["InicioVigencia"], hoy()),
+                and _vigente(conn, fila["InicioVigencia"], fecha),
             ),
             ("PLAN_VERSIONADO", fila["VersionPlan"] is not None),
             ("PAGARE_FIRMADO", "PAGARE" in soportes),
             ("CONTRATO_FIRMADO", "CONTRATO" in soportes),
-            ("CUENTA_DESTINO_ACTIVA", bool(fila["CuentaActiva"])),
+            ("CUENTA_DESTINO_ACTIVA", cuenta_activa),
         )
     ] + [
         Requisito(
