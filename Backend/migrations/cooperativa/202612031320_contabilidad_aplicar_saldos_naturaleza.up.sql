@@ -46,12 +46,14 @@ BEGIN
         SELECT p.IdCuentaContable,p.IdCuentaSuperior,a.Neto
         FROM arbol a JOIN Contabilidad.CuentasContables p ON p.IdCuentaContable=a.IdCuentaSuperior
     )
+    -- El signo va fuera del SUM: una naturaleza desconocida da NULL sin sumar NULL
+    -- (el aviso 8153 taparía el 56107 en el cliente).
     INSERT @Deltas
     SELECT a.IdCuentaContable,
-           CONVERT(decimal(18,2),SUM(CASE c.Naturaleza WHEN ''DEUDORA'' THEN a.Neto
-                                                       WHEN ''ACREEDORA'' THEN -a.Neto END))
+           CONVERT(decimal(18,2),CASE c.Naturaleza WHEN ''DEUDORA'' THEN SUM(a.Neto)
+                                                   WHEN ''ACREEDORA'' THEN -SUM(a.Neto) END)
     FROM arbol a JOIN Contabilidad.CuentasContables c ON c.IdCuentaContable=a.IdCuentaContable
-    GROUP BY a.IdCuentaContable
+    GROUP BY a.IdCuentaContable,c.Naturaleza
     OPTION (MAXRECURSION 100);
     IF EXISTS (SELECT 1 FROM @Deltas WHERE Monto IS NULL)
         THROW 56107, N''Una cuenta del asiento o de sus superiores no tiene naturaleza DEUDORA ni ACREEDORA.'', 1;

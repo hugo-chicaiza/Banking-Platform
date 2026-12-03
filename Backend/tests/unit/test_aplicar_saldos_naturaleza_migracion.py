@@ -70,10 +70,13 @@ def test_el_neto_sube_sin_signo_y_cada_cuenta_aplica_su_naturaleza():
     )
     # Y el signo se pone en cada cuenta del árbol, con la suya
     assert (
-        "SUM(CASE c.Naturaleza WHEN 'DEUDORA' THEN a.Neto "
-        "WHEN 'ACREEDORA' THEN -a.Neto END)" in procedimiento
+        "CASE c.Naturaleza WHEN 'DEUDORA' THEN SUM(a.Neto) "
+        "WHEN 'ACREEDORA' THEN -SUM(a.Neto) END" in procedimiento
     )
     assert "ON c.IdCuentaContable=a.IdCuentaContable" in procedimiento
+    assert "GROUP BY a.IdCuentaContable,c.Naturaleza" in procedimiento
+    # Ningún SUM recibe un NULL: el aviso 8153 llegaría al cliente antes que el 56107
+    assert not re.search(r"SUM\(CASE c\.Naturaleza", procedimiento)
 
 
 def test_detiene_una_naturaleza_desconocida_antes_de_tocar_saldos():
