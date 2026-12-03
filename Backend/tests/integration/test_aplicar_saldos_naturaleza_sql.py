@@ -196,12 +196,11 @@ def _contabilizar(
                     cuenta,
                 )
             conn.execute(procedimiento, id_asiento)
-        return dict(
-            conn.execute(
-                "SELECT CodigoCuenta, Saldo FROM Contabilidad.CuentasContables "
-                "WHERE Saldo <> 0"
-            ).fetchall()
-        )
+        filas = conn.execute(
+            "SELECT CodigoCuenta, Saldo FROM Contabilidad.CuentasContables "
+            "WHERE Saldo <> 0"
+        ).fetchall()
+        return {str(cuenta): Decimal(saldo) for cuenta, saldo in filas}
     finally:
         conn.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
 
