@@ -861,6 +861,11 @@ ROLES_POR_RUTA.update(
             "AUDITOR",
         ),
         ("GET", "/api/v1/auditoria/verificaciones"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+        # E8-03: motor de reportes (permiso por reporte en Reportes.Definicion)
+        ("GET", "/api/v1/reportes"): AUTH,
+        ("GET", "/api/v1/reportes/ejecuciones"): AUTH,
+        ("POST", "/api/v1/reportes/{codigo}/vista"): AUTH,
+        ("POST", "/api/v1/reportes/{codigo}/exportacion"): AUTH,
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
