@@ -8,7 +8,6 @@ responde 409 sin crear nada, y que la aplicación vuelve a verificar con el appl
 
 from dataclasses import replace
 from datetime import date, datetime
-from decimal import Decimal
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
@@ -102,10 +101,8 @@ def datos(monkeypatch):
     )
     monkeypatch.setattr(repo_mes, "cerrar_periodo", cerrar)
     monkeypatch.setattr(repo_mes, "solicitud_en_curso", solicitud)
-    # E4-09: la contribución al Seguro de Depósitos está pagada
-    monkeypatch.setattr(
-        repo_seguro, "contribucion_pendiente", lambda c, d, h: Decimal(0)
-    )
+    # E4-09: la contribución al Seguro de Depósitos está pagada (sin movimientos)
+    monkeypatch.setattr(repo_seguro, "movimientos_contribucion", lambda c, h: [])
     return estado
 
 

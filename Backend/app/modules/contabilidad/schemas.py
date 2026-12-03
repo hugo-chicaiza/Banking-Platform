@@ -285,14 +285,27 @@ class AsientoRegistrado(CamelModel):
     estado: str
 
 
+class NoCubiertoCuenta(CamelModel):
+    """No cubiertos de una pareja de cuentas contables (la de no cubiertos y su
+    contrapartida, según el subproducto de cada depósito). Cada pareja tiene su asiento."""
+
+    id_cuenta_no_cubierto: int
+    id_cuenta_contra: int
+    total: Money
+    saldo_anterior: Money
+    ajuste: Money
+    asiento: AsientoRegistrado | None
+
+
 class SeguroDepositosMes(CamelModel):
     """GET /periodos/{anio}/{mes}/seguro-depositos: el cálculo del mes, sin escribir.
 
     Saldos al final de `fechaCorte` (el último día contable del mes). Las tasas son
     porcentajes anuales; la prima del mes es base x tasa / 100 / 12. `ajusteNoCubierto`
     es la diferencia contra el saldo contable de no cubiertos antes del mes: positivo
-    aumenta, negativo disminuye. `asientoPrima` y `asientoNoCubiertos` son null hasta
-    que el cierre diario del último día contable los registre.
+    aumenta, negativo disminuye; `noCubiertosPorCuenta` lo detalla por cuenta contable.
+    Los asientos son null hasta que el cierre diario del último día contable del mes
+    los registre (paso SEGURO_DEPOSITOS).
     """
 
     anio: int
@@ -311,8 +324,8 @@ class SeguroDepositosMes(CamelModel):
     total_no_cubierto: Money
     saldo_no_cubierto_anterior: Money
     ajuste_no_cubierto: Money
+    no_cubiertos_por_cuenta: list[NoCubiertoCuenta]
     asiento_prima: AsientoRegistrado | None
-    asiento_no_cubiertos: AsientoRegistrado | None
 
 
 # E4-02 (#453, #454) · Libro mayor y balance de comprobación

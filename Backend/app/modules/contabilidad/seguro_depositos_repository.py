@@ -2,7 +2,7 @@
 
 Definiciones tomadas de los datos, no del código:
 - Depósitos sujetos al seguro: cuentas de los tipos de producto que tienen la clase
-  contable DEPOSITO_NO_CUBIERTO (E3-05: ahorro y corriente, entre otros).
+  contable DEPOSITO_NO_CUBIERTO (E3-05: hoy ahorro, corriente y depósito a plazo).
 - Cuenta de la contribución por pagar: las cuentas que acredita la plantilla vigente
   CON_PRIMA_SEGURO_DEPOSITOS (hoy 25059015).
 - Cuentas de no cubiertos: las asignadas a la clase DEPOSITO_NO_CUBIERTO (hoy 740405).
@@ -34,70 +34,90 @@ def ultimo_dia_contable(conn: Connection, desde: date, hasta: date) -> date | No
     ).scalar()
 
 
-def contribucion_pendiente(
-    conn: Connection, desde: date, hasta: date
-) -> Decimal | None:
-    """Contribución de meses anteriores sin pagar al terminar el mes.
-
-    Créditos a la cuenta de la contribución con fecha anterior al mes, menos los débitos
-    (pagos) hasta el fin del mes. None si no hay plantilla vigente de la prima (no se
-    sabe qué cuenta revisar).
-    """
-    fila = (
-        conn.execute(
-            text(
-                """
-                WITH cuentas AS (
-                    SELECT DISTINCT d.IdCuentaContable
-                    FROM Contabilidad.PlantillaAsiento AS p
-                    JOIN Contabilidad.PlantillaAsientoDetalle AS d
-                      ON d.IdPlantillaAsiento = p.IdPlantillaAsiento
-                    WHERE p.CodigoPlantilla = :plantilla AND p.Estado = 1
-                      AND p.VigenciaDesde <= :hasta
-                      AND (p.VigenciaHasta IS NULL OR p.VigenciaHasta >= :hasta)
-                      AND d.TipoMovimiento = 'CREDITO' AND d.IdCuentaContable IS NOT NULL
-                )
-                SELECT (SELECT COUNT(*) FROM cuentas) AS cuentas,
-                       ISNULL(SUM(CASE WHEN m.TipoMovimiento = 'CREDITO'
-                                        AND a.FechaAsiento < :desde
-                                       THEN m.Monto ELSE 0 END), 0)
-                     - ISNULL(SUM(CASE WHEN m.TipoMovimiento = 'DEBITO'
-                                       THEN m.Monto ELSE 0 END), 0) AS pendiente
-                FROM Contabilidad.MovimientosContables AS m
-                JOIN Contabilidad.AsientoContable AS a
-                  ON a.IdAsientoContable = m.IdAsientoContable
-                WHERE m.IdCuentaContable IN (SELECT IdCuentaContable FROM cuentas)
-                  AND a.Estado IN ('CONTABILIZADO', 'REVERSADO')
-                  AND a.FechaAsiento <= :hasta
-                """
-            ),
-            {"plantilla": PLANTILLA_PRIMA, "desde": desde, "hasta": hasta},
+def agencia_matriz(conn: Connection) -> str | None:
+    """La agencia de los asientos del mes: la matriz activa."""
+    return conn.execute(
+        text(
+            """
+            SELECT TOP (1) IdAgencia FROM Organizacion.Agencia
+            WHERE TipoAgencia = 'Matriz' AND Estado = 'A'
+            ORDER BY IdAgencia
+            """
         )
-        .mappings()
-        .one()
-    )
-    if not fila["cuentas"]:
+    ).scalar()
+
+
+def movimientos_contribucion(
+    conn: Connection, hasta: date
+) -> list[dict[str, Any]] | None:
+    """Créditos y débitos de la cuenta de la contribución hasta `hasta`, por fecha.
+
+    None si no hay plantilla vigente de la prima (no se sabe qué cuenta revisar).
+    """
+    cuentas = conn.execute(
+        text(
+            """
+            SELECT COUNT(DISTINCT d.IdCuentaContable)
+            FROM Contabilidad.PlantillaAsiento AS p
+            JOIN Contabilidad.PlantillaAsientoDetalle AS d
+              ON d.IdPlantillaAsiento = p.IdPlantillaAsiento
+            WHERE p.CodigoPlantilla = :plantilla AND p.Estado = 1
+              AND p.VigenciaDesde <= :hasta
+              AND (p.VigenciaHasta IS NULL OR p.VigenciaHasta >= :hasta)
+              AND d.TipoMovimiento = 'CREDITO' AND d.IdCuentaContable IS NOT NULL
+            """
+        ),
+        {"plantilla": PLANTILLA_PRIMA, "hasta": hasta},
+    ).scalar()
+    if not cuentas:
         return None
-    return Decimal(fila["pendiente"] or 0)
+    filas = conn.execute(
+        text(
+            """
+            WITH cuentas AS (
+                SELECT DISTINCT d.IdCuentaContable
+                FROM Contabilidad.PlantillaAsiento AS p
+                JOIN Contabilidad.PlantillaAsientoDetalle AS d
+                  ON d.IdPlantillaAsiento = p.IdPlantillaAsiento
+                WHERE p.CodigoPlantilla = :plantilla AND p.Estado = 1
+                  AND p.VigenciaDesde <= :hasta
+                  AND (p.VigenciaHasta IS NULL OR p.VigenciaHasta >= :hasta)
+                  AND d.TipoMovimiento = 'CREDITO' AND d.IdCuentaContable IS NOT NULL
+            )
+            SELECT a.FechaAsiento AS fecha, m.TipoMovimiento AS tipo,
+                   SUM(m.Monto) AS monto
+            FROM Contabilidad.MovimientosContables AS m
+            JOIN Contabilidad.AsientoContable AS a
+              ON a.IdAsientoContable = m.IdAsientoContable
+            WHERE m.IdCuentaContable IN (SELECT IdCuentaContable FROM cuentas)
+              AND a.Estado IN ('CONTABILIZADO', 'REVERSADO')
+              AND a.FechaAsiento <= :hasta
+            GROUP BY a.FechaAsiento, m.TipoMovimiento
+            ORDER BY a.FechaAsiento
+            """
+        ),
+        {"plantilla": PLANTILLA_PRIMA, "hasta": hasta},
+    ).mappings()
+    return [
+        {"fecha": f["fecha"], "tipo": f["tipo"], "monto": Decimal(f["monto"])}
+        for f in filas
+    ]
 
 
-def depositos_por_cliente(conn: Connection, corte: date) -> list[dict[str, Any]]:
-    """Saldo de los depósitos sujetos al seguro de cada cliente al final del día `corte`.
+def depositos_por_cuenta(conn: Connection, corte: date) -> list[dict[str, Any]]:
+    """Saldo de cada cuenta sujeta al seguro al final del día `corte`.
 
     El saldo al corte es el saldo actual menos el efecto (SaldoPosterior -
-    SaldoAnterior) de los movimientos con fecha contable posterior. Solo suman las
+    SaldoAnterior) de los movimientos con fecha contable posterior. Solo vienen las
     cuentas con saldo positivo (un sobregiro no es un depósito).
     """
     filas = conn.execute(
         text(
             """
             WITH sujetas AS (
-                SELECT c.IdCuenta, c.IdCliente, c.Saldo
+                SELECT c.IdCuenta, c.IdCliente, c.IdSubProducto, c.Saldo
                 FROM Cuentas.Cuenta AS c
-                LEFT JOIN ProductosFinancieros.SubProducto AS sp
-                       ON sp.IdSubProducto = c.IdSubProducto
-                JOIN ProductosFinancieros.Producto AS p
-                  ON p.IdProducto = COALESCE(c.IdProducto, sp.IdProducto)
+                JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = c.IdProducto
                 WHERE EXISTS (
                     SELECT 1 FROM Contabilidad.ClaseCuentaProducto AS k
                     WHERE k.IdTipoProducto = p.IdTipoProducto
@@ -113,37 +133,62 @@ def depositos_por_cliente(conn: Connection, corte: date) -> list[dict[str, Any]]
                 GROUP BY mt.IdCuenta
             ),
             al_corte AS (
-                SELECT s.IdCliente, s.Saldo - ISNULL(po.efecto, 0) AS saldo
+                SELECT s.IdCuenta, s.IdCliente, s.IdSubProducto,
+                       s.Saldo - ISNULL(po.efecto, 0) AS saldo
                 FROM sujetas AS s
                 LEFT JOIN posteriores AS po ON po.IdCuenta = s.IdCuenta
             )
-            SELECT IdCliente AS id_cliente, COUNT(*) AS cuentas, SUM(saldo) AS saldo
+            SELECT IdCuenta AS id_cuenta, IdCliente AS id_cliente,
+                   IdSubProducto AS id_subproducto, saldo
             FROM al_corte
             WHERE saldo > 0
-            GROUP BY IdCliente
-            ORDER BY IdCliente
+            ORDER BY IdCliente, IdCuenta
             """
         ),
         {"rol": ROL_NO_CUBIERTO, "corte": corte},
     ).mappings()
     return [
         {
+            "id_cuenta": int(f["id_cuenta"]),
             "id_cliente": int(f["id_cliente"]),
-            "cuentas": int(f["cuentas"]),
+            "id_subproducto": int(f["id_subproducto"]),
             "saldo": Decimal(f["saldo"]),
         }
         for f in filas
     ]
 
 
-def saldo_no_cubiertos(conn: Connection, antes_de: date) -> Decimal:
-    """Saldo contable (acreedor) de las cuentas de no cubiertos con asientos anteriores
+def subproductos_sujetos(conn: Connection) -> list[int]:
+    """Subproductos de los tipos de producto con la clase DEPOSITO_NO_CUBIERTO."""
+    return [
+        int(v)
+        for v in conn.execute(
+            text(
+                """
+                SELECT s.IdSubProducto
+                FROM ProductosFinancieros.SubProducto AS s
+                JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = s.IdProducto
+                WHERE EXISTS (
+                    SELECT 1 FROM Contabilidad.ClaseCuentaProducto AS k
+                    WHERE k.IdTipoProducto = p.IdTipoProducto
+                      AND k.CodigoRol = :rol AND k.Estado = 'A')
+                ORDER BY s.IdSubProducto
+                """
+            ),
+            {"rol": ROL_NO_CUBIERTO},
+        ).scalars()
+    ]
+
+
+def saldos_no_cubiertos(conn: Connection, antes_de: date) -> dict[int, Decimal]:
+    """Saldo contable (acreedor) de cada cuenta de no cubiertos con asientos anteriores
     a `antes_de`: el saldo antes del ajuste del mes."""
-    valor = conn.execute(
+    filas = conn.execute(
         text(
             """
-            SELECT ISNULL(SUM(CASE WHEN m.TipoMovimiento = 'CREDITO'
-                                   THEN m.Monto ELSE -m.Monto END), 0)
+            SELECT m.IdCuentaContable AS cuenta,
+                   SUM(CASE WHEN m.TipoMovimiento = 'CREDITO'
+                            THEN m.Monto ELSE -m.Monto END) AS saldo
             FROM Contabilidad.MovimientosContables AS m
             JOIN Contabilidad.AsientoContable AS a
               ON a.IdAsientoContable = m.IdAsientoContable
@@ -154,26 +199,30 @@ def saldo_no_cubiertos(conn: Connection, antes_de: date) -> Decimal:
                   FROM Contabilidad.CuentaProducto AS v
                   JOIN Contabilidad.ClaseCuentaProducto AS k ON k.IdClase = v.IdClase
                   WHERE k.CodigoRol = :rol AND v.Estado = 'A')
+            GROUP BY m.IdCuentaContable
             """
         ),
         {"rol": ROL_NO_CUBIERTO, "antes_de": antes_de},
-    ).scalar()
-    return Decimal(valor or 0)
+    ).mappings()
+    return {int(f["cuenta"]): Decimal(f["saldo"] or 0) for f in filas}
 
 
-def asientos_por_clave(
-    conn: Connection, clave_prima: str, clave_no_cubiertos: str
+def asientos_del_mes(
+    conn: Connection, clave_prima: str, prefijo_no_cubiertos: str
 ) -> dict[str, dict[str, Any]]:
-    """Asientos ya registrados con esas claves de evento (el paso es idempotente)."""
+    """Asientos ya registrados con las claves de evento del mes (el paso es
+    idempotente): la de la prima y las que empiezan con `prefijo_no_cubiertos`."""
+    patron = prefijo_no_cubiertos.replace("[", "[[]").replace("_", "[_]") + "%"
     filas = conn.execute(
         text(
             """
             SELECT ClaveEventoContable AS clave, IdAsientoContable AS id_asiento,
                    NumeroAsiento AS numero_asiento, Estado AS estado
             FROM Contabilidad.AsientoContable
-            WHERE ClaveEventoContable IN (:clave_prima, :clave_no_cubiertos)
+            WHERE ClaveEventoContable = :clave_prima
+               OR ClaveEventoContable LIKE :patron
             """
         ),
-        {"clave_prima": clave_prima, "clave_no_cubiertos": clave_no_cubiertos},
+        {"clave_prima": clave_prima, "patron": patron},
     ).mappings()
     return {f["clave"]: dict(f) for f in filas}
