@@ -499,7 +499,7 @@ FUNCIONES = (
         "agencias.consultar",
         "Consultar agencias",
         "Organización",
-        ("ADMIN",),
+        ("ADMIN", "SUPERVISOR", "AUDITOR"),
         (
             ("GET", "/api/v1/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias"),

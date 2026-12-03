@@ -37,6 +37,7 @@ from app.modules.organizacion.router import router_publico as institucion_router
 from app.modules.parametros.mantenimiento import historial_auditoria_router
 from app.modules.parametros.router import router as parametros_router
 from app.modules.productos.router import router as productos_router
+from app.modules.reportes.router import router as reportes_router
 from app.modules.seguridad.router import router as seguridad_router
 from app.modules.tarjetas.router import router as tarjetas_router
 from app.modules.tarjetas.router import router_pruebas as tarjetas_pruebas_router
@@ -120,6 +121,7 @@ app.include_router(boveda_router, prefix=API_V1)
 app.include_router(transacciones_router, prefix=API_V1)
 app.include_router(atm_router, prefix=API_V1)
 app.include_router(auditoria_router, prefix=API_V1)
+app.include_router(reportes_router, prefix=API_V1)
 # PIN pad simulado: su dependencia devuelve 404 fuera de development/test.
 app.include_router(tarjetas_pruebas_router, prefix=API_V1)
 

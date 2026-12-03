@@ -711,23 +711,31 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"): ("SUPERVISOR",),
     # Agencias
     ("POST", "/api/v1/agencias"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/agencias"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
     ("POST", "/api/v1/seguridad/directorio-usuarios/busqueda"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/historial-parametros"): AUTH,
     ("GET", "/api/v1/seguridad/historial-parametros/{clave}"): AUTH,
     ("POST", "/api/v1/organizacion/agencias"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado"): (
         "ADMIN",
     ),
-    ("GET", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
+    ("GET", "/api/v1/agencias/{id_agencia}"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("PATCH", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     # Productos: consultar exige prd-consultar (todos menos CAJERO en WorkOS); escribir prd-editar
     ("GET", "/api/v1/productos"): CONSULTA_PRODUCTOS,
@@ -862,6 +870,11 @@ ROLES_POR_RUTA.update(
             "AUDITOR",
         ),
         ("GET", "/api/v1/auditoria/verificaciones"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+        # E8-03: motor de reportes (permiso por reporte en Reportes.Definicion)
+        ("GET", "/api/v1/reportes"): AUTH,
+        ("GET", "/api/v1/reportes/ejecuciones"): AUTH,
+        ("POST", "/api/v1/reportes/{codigo}/vista"): AUTH,
+        ("POST", "/api/v1/reportes/{codigo}/exportacion"): AUTH,
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),

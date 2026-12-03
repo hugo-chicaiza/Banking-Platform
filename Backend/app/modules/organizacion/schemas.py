@@ -24,6 +24,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money
 from app.modules.boveda.schemas import IdInt, TipoBoveda
+from app.modules.clientes.service import validar_cedula_ecuatoriana, validar_ruc
 
 ZONA_ECUADOR = ZoneInfo("America/Guayaquil")
 INT32_MAX = 2_147_483_647
@@ -219,8 +220,34 @@ class PresentacionInstitucion(CamelModel):
 
 EstadoEntidad = Literal["A", "I"]
 
+
+def _ruc_valido(ruc: str) -> str:
+    valido, motivo = validar_ruc(ruc)
+    if not valido:
+        raise ValueError(motivo)
+    return ruc
+
+
+def _identificacion_representante(valor: str) -> str:
+    """El representante es una persona: cédula, o su RUC (cédula + 001)."""
+    if len(valor) == 13:
+        valido, motivo = validar_ruc(valor)
+        if valido and int(valor[2]) >= 6:
+            valido, motivo = (
+                False,
+                "El RUC del representante debe ser de persona natural.",
+            )
+    else:
+        valido, motivo = validar_cedula_ecuatoriana(valor)
+    if not valido:
+        raise ValueError(motivo)
+    return valor
+
+
 RucEntidad = Annotated[
-    str, StringConstraints(min_length=13, max_length=13, pattern=r"^[0-9]{10}001$")
+    str,
+    StringConstraints(min_length=13, max_length=13, pattern=r"^[0-9]{10}001$"),
+    AfterValidator(_ruc_valido),
 ]
 TextoEntidad = Annotated[
     str, StringConstraints(min_length=1, max_length=250, pattern=r"\S")
@@ -229,7 +256,9 @@ TipoOrganizacionEntidad = Annotated[
     str, StringConstraints(min_length=1, max_length=60, pattern=r"\S")
 ]
 IdentificacionRepresentanteEntidad = Annotated[
-    str, StringConstraints(min_length=5, max_length=13, pattern=r"^[0-9A-Z]{5,13}$")
+    str,
+    StringConstraints(min_length=10, max_length=13, pattern=r"^[0-9]{10}(001)?$"),
+    AfterValidator(_identificacion_representante),
 ]
 SegmentoEntidad = Annotated[int, Field(strict=True, ge=1, le=5)]
 
@@ -267,7 +296,7 @@ class EntidadCreate(CamelModel):
                     "razonSocial": "Cooperativa de prueba",
                     "fechaConstitucion": "2000-01-01",
                     "representanteLegal": "Representante de prueba",
-                    "identificacionRepresentante": "AB12345",
+                    "identificacionRepresentante": "1710034065",
                 }
             ]
         },

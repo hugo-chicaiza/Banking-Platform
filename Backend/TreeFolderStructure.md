@@ -40,7 +40,8 @@ backend/
 │   │   │   └── amortizacion.py    # Pure math: French/German plans (easy to unit test)
 │   │   ├── caja/                  # M5 · CAJ-01..18
 │   │   ├── boveda/                # M5 · BOV-01..06
-│   │   └── contabilidad/          # M6 · CON-01..07 + AC-01 asientos (internal service, no router)
+│   │   ├── contabilidad/          # M6 · CON-01..07 + AC-01 asientos (internal service, no router)
+│   │   └── reportes/              # E8-03/E8-05 · Motor de reportes (definiciones en código + vista/CSV/PDF + contables)
 │   │
 │   └── integrations/
 │       └── buro.py                # Simulated credit bureau client (replace with a real one later)

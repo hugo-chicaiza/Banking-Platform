@@ -99,3 +99,40 @@ def test_requisito_distingue_evidencia_pendiente_de_faltante(monkeypatch):
     assert estados["GARANTIA_CONSTITUIDA"] == "FALTANTE"
     assert estados["SEGURO_ACEPTADO"] == "PENDIENTE_VALIDACION"
     assert estados["PLAN_VERSIONADO"] == "CUMPLIDO"
+
+
+def test_firma_fisica_rechaza_aprobacion_caducada_antes_de_escribir(monkeypatch):
+    from contextlib import nullcontext
+
+    app = FastAPI()
+    app.include_router(firmas.router)
+    simular_sesion(
+        app,
+        replace(usuario_con_roles("ASESOR"), id_interno=7, permisos=("cre-documento",)),
+    )
+    conn = MagicMock()
+    solicitud, version = MagicMock(), MagicMock()
+    solicitud.mappings.return_value.one_or_none.return_value = {
+        "Estado": "APROBADA",
+        "InicioVigencia": date(2026, 10, 31),
+    }
+    version.scalar.return_value = 1
+    conn.execute.side_effect = (solicitud, version)
+    motor = MagicMock()
+    motor.begin.return_value = nullcontext(conn)
+    monkeypatch.setattr(firmas, "auditar", lambda *_: nullcontext())
+    monkeypatch.setattr(firmas, "get_engine", lambda _: motor)
+    monkeypatch.setattr(firmas, "hoy", lambda: date(2026, 12, 1))
+    monkeypatch.setattr(
+        firmas.vencimiento, "fecha_limite", lambda *_: date(2026, 11, 1)
+    )
+
+    with TestClient(app) as cliente:
+        respuesta = cliente.post(
+            "/creditos/solicitudes/7/firmas/1/CONTRATO/archivo-fisico",
+            json={"referencia": "00000000-0000-0000-0000-000000000001"},
+        )
+
+    assert respuesta.status_code == 409
+    assert respuesta.json()["code"] == "PLAN_NO_VIGENTE"
+    assert conn.execute.call_count == 2
