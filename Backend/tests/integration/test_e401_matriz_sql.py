@@ -95,6 +95,7 @@ def motor():
                 "20261117_e401_versiones.sql",
                 "cooperativa/202611180802_aprobaciones_entrega.up.sql",
                 f"cooperativa/{FK}.up.sql",
+                "cooperativa/202612031670_e401_totales_sin_aviso_null.up.sql",
             ):
                 _ejecutar(conn, MIGRACIONES / ruta)
             correccion = os.getenv("E401_SQL_MIGRACION_628")
@@ -325,6 +326,9 @@ def test_descuadre_nativo_revierte_y_audita(motor, monkeypatch):
     familia = next(f for f in FAMILIAS if f.codigo == "DOT_CAJA")
     with motor.begin() as conn:
         _version(conn, familia, 1, VIGENTE)
+        saldos_antes = conn.exec_driver_sql(
+            "SELECT IdCuentaContable, Saldo FROM Contabilidad.CuentasContables ORDER BY IdCuentaContable"
+        ).all()
     insertar = repository.insertar_lineas_asiento
     monkeypatch.setattr(
         repository,
@@ -334,7 +338,8 @@ def test_descuadre_nativo_revierte_y_audita(motor, monkeypatch):
     auditar = Mock()
     monkeypatch.setattr(asientos.audit, "registrar", auditar)
     clave = "E401:DESCUADRE"
-    with pytest.raises(DBAPIError, match="51403"), motor.begin() as conn:
+    with pytest.raises(DBAPIError, match="51403") as error, motor.begin() as conn:
+        conn.exec_driver_sql("SET ANSI_WARNINGS ON")
         conn.exec_driver_sql(
             "INSERT Transacciones.Transaccion VALUES (21,'Normal',NULL)"
         )
@@ -348,6 +353,7 @@ def test_descuadre_nativo_revierte_y_audita(motor, monkeypatch):
                 importes={"PRINCIPAL": Decimal(100)},
             ),
         )
+    assert "8153" not in str(error.value.orig)
     auditar.assert_called_once()
     assert auditar.call_args.args[0].accion == "CON_CONTROL_DESCUADRE"
     with motor.connect() as conn:
@@ -360,6 +366,12 @@ def test_descuadre_nativo_revierte_y_audita(motor, monkeypatch):
             == 0
         )
         assert repository.buscar_asiento_evento(conn, clave) is None
+        assert (
+            conn.exec_driver_sql(
+                "SELECT IdCuentaContable, Saldo FROM Contabilidad.CuentasContables ORDER BY IdCuentaContable"
+            ).all()
+            == saldos_antes
+        )
 
 
 def test_concurrencia_comision_cero_y_reverso_de_origen(motor, monkeypatch):

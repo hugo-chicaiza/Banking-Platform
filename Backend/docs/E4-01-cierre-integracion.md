@@ -33,6 +33,8 @@ El PR registra los eventos `CON_ASIENTO_AUTOMATICO` y `CON_CONTROL_DESCUADRE`, a
 
 Primero se registra el catálogo de eventos en **SeguridadDB** con `202612031230_e401_eventos_asiento.up.sql`. Después se valida la integridad referencial en **CooperativaDB** con `202612031240_e401_referencias_contables.up.sql`. Configurar `migration_database` con la base de cada conexión conforme a los scripts. Verificar con `Backend/scripts/sql/verificacion/e401_cierre_seguridad.sql` y `e401_cierre_cooperativa.sql` antes de desplegar el backend.
 
+En **CooperativaDB** también se aplica `202612031670_e401_totales_sin_aviso_null.up.sql`. Los dos agregados de `usp_ContabilizarAsiento` suman cero por cada línea del signo contrario. El `ISNULL` exterior sigue cubriendo el conjunto vacío. Así SQL Server conserva el cálculo y emite directamente el 51403 ante un descuadre, con `ANSI_WARNINGS` habilitado. En el [ensayo original de CI](https://github.com/hugo-chicaiza/Banking-Platform/actions/runs/47219160591), ODBC 18 en Linux presentó la advertencia 8153 como diagnóstico de la excepción. La prueba conserva la exigencia del 51403 y comprueba la auditoría, el rollback y la conservación de los saldos.
+
 La comprobación de saldos calcula el signo esperado de cada ancestro de forma independiente. El ensayo previo de `CON_DEPOSITOS_NO_CUBIERTOS_ALTA` en una proyección E2-01 reprodujo #628. La matriz con la corrección de Julián pasó 42 ensayos locales, incluidos tres escenarios de regresión. La validación de saldos históricos queda fuera de esos ensayos ficticios.
 
 ## Migraciones y decisiones
