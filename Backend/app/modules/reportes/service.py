@@ -318,7 +318,7 @@ def ejecutar_vista(
         _validar_rango(defn, filtros, int(fila_def["RangoMaximoDias"]))
         with repo.conexion_reportes(defn.base) as conn_rep:
             filas, total, totales = repo.ejecutar_vista(
-                conn_rep, defn, filtros, agencias, page, page_size
+                conn_rep, defn, filtros, agencias, page, page_size, usuario=usuario
             )
     except HTTPException as exc:
         if _codigo_http(exc) in _RECHAZOS_REGISTRABLES:
@@ -464,7 +464,7 @@ def exportar_reporte(
         max_efectivo = min(int(fila_def["FilasMaximas"]), tope_param)
         with repo.conexion_reportes(defn.base) as conn_rep:
             filas = repo.ejecutar_exportacion(
-                conn_rep, defn, filtros, agencias, max_efectivo
+                conn_rep, defn, filtros, agencias, max_efectivo, usuario=usuario
             )
         if len(filas) > max_efectivo:
             raise problema(

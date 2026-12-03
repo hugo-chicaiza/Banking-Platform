@@ -6,14 +6,19 @@ valores del cliente solo viajan como parámetros enlazados.
 """
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import Any, Literal
+
+from sqlalchemy import Connection
 
 from app.core.database.db import DbName
+from app.core.security.auth import Usuario
 
 TipoFiltro = Literal["fecha", "entero", "texto", "opcion"]
 TipoColumna = Literal["texto", "numero", "fecha"]
 TipoSensible = Literal["documento", "tarjeta"]
+FuenteReporte = Callable[[Connection, dict[str, Any], Usuario], list[dict[str, Any]]]
 
 _IDENTIFICADOR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _CODIGO_RE = re.compile(r"^[A-Z0-9-]{1,10}$")
@@ -55,6 +60,7 @@ class Definicion:
     filtro_desde: str | None = None
     filtro_hasta: str | None = None
     columna_agencia: str | None = None
+    fuente: FuenteReporte | None = None
 
 
 _REGISTRO: dict[str, Definicion] = {}
@@ -83,7 +89,14 @@ def registrar(definicion: Definicion) -> Definicion:
         raise ValueError(f"Código de reporte inválido: {definicion.codigo!r}")
     if definicion.codigo in _REGISTRO:
         raise ValueError(f"El reporte {definicion.codigo!r} ya está registrado.")
-    _validar_sql(definicion.sql)
+    tiene_sql = bool(definicion.sql.strip())
+    tiene_fuente = definicion.fuente is not None
+    if tiene_sql == tiene_fuente:
+        raise ValueError(
+            "El reporte debe definir exactamente una fuente: sql o fuente."
+        )
+    if tiene_sql:
+        _validar_sql(definicion.sql)
     if not definicion.columnas:
         raise ValueError("El reporte debe declarar al menos una columna.")
     claves_columnas: set[str] = set()
