@@ -10,6 +10,7 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.core.security import audit
+from app.core.security.operador import RegistroAuditado
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.catalogos.tipos_direccion import (
     validar_activo as validar_tipo_direccion,
@@ -17,6 +18,9 @@ from app.modules.catalogos.tipos_direccion import (
 from app.modules.clientes import contacto_tutor, correo_principal, repository, tutores
 from app.modules.clientes.habilitacion import activar_si_cumple
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
+from app.modules.clientes.representacion_empresarial import (
+    guardar_representacion_inicial,
+)
 from app.modules.clientes.schemas import (
     CAMPOS_CON_RESPALDO,
     CAMPOS_SENSIBLES,
@@ -549,7 +553,16 @@ def _validar_datos_alta(
         )
 
     # 2. Fecha de nacimiento o constitución anterior a hoy (Ecuador)
-    if payload.fecha_nacimiento >= hoy():
+    fecha_persona = (
+        payload.fecha_constitucion
+        if isinstance(payload, tutores.ClienteAltaEmpresarial)
+        else payload.fecha_nacimiento
+    )
+    if fecha_persona is None or fecha_persona >= hoy():
+        if isinstance(payload, tutores.ClienteAltaEmpresarial):
+            raise _problema(
+                422, "FECHA_CONSTITUCION_INVALIDA", "Revisa la fecha de constitución."
+            )
         raise _problema(
             422,
             "FECHA_NACIMIENTO_INVALIDA",
@@ -1013,10 +1026,12 @@ def validar_identificacion(
 
 def registrar_cliente(
     conn: Connection,
-    payload: ClienteCreate | tutores.ClienteAlta,
+    payload: ClienteCreate | tutores.ClienteAlta | tutores.ClienteAltaEmpresarial,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
+    *,
+    registro: RegistroAuditado | None = None,
 ) -> Cliente:
     """Valida reglas de negocio e inserta el cliente en la base de datos (CLI-02).
 
@@ -1045,9 +1060,11 @@ def registrar_cliente(
 
     _validar_persona_y_catalogos(conn, payload)
 
-    es_menor = payload.tipo_cliente == "Natural" and edad_en(
-        payload.fecha_nacimiento, fecha
-    ) < edad_mayoria(conn, fecha)
+    es_menor = (
+        payload.tipo_cliente == "Natural"
+        and payload.fecha_nacimiento is not None
+        and edad_en(payload.fecha_nacimiento, fecha) < edad_mayoria(conn, fecha)
+    )
     if es_menor and tutor is None:
         raise _problema(422, "MENOR_SIN_TUTOR", "Selecciona al tutor del menor.")
     if tutor is not None and not es_menor:
@@ -1069,7 +1086,13 @@ def registrar_cliente(
             )
         correo_principal.validar_dominio(conn, payload.email, fecha)
     relacion = None
+    empresa = payload if isinstance(payload, tutores.ClienteAltaEmpresarial) else None
+    representacion = empresa.representacion if empresa is not None else None
     try:
+        if empresa is not None and representacion is None:
+            raise _problema(
+                422, "JURIDICO_SIN_REPRESENTANTE", "Acredita un representante."
+            )
         cliente_dict: dict[str, Any] = repository.crear_cliente(
             conn,
             payload=payload,
@@ -1098,6 +1121,20 @@ def registrar_cliente(
                     revision_correo,
                     creado_por,
                     fecha,
+                )
+        if empresa is not None and representacion is not None:
+            version = guardar_representacion_inicial(
+                conn,
+                id_cliente=cliente_dict["id_cliente"],
+                regla=representacion,
+                consentimiento=empresa.consentimiento_empresarial,
+                actor=creado_por,
+                fecha=fecha,
+            )
+            if registro is not None:
+                registro.id_registro = str(cliente_dict["id_cliente"])
+                registro.confirmar(
+                    conn, cambios={"despues": {"idVersionRepresentacion": version}}
                 )
         cliente = Cliente(**cliente_dict)
         conn.commit()

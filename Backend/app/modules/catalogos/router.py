@@ -362,10 +362,21 @@ def listar_productos(
         edad = service.edad_en(nacimiento, fecha) if nacimiento is not None else -1
     productos = repository.listar_productos(conn, tipo, tipo_tarjeta, edad)
     if tipo == "Cuenta" and productos:
+        from app.modules.clientes.representacion_empresarial import (
+            regla_empresarial_vigente,
+        )
         from app.modules.cuentas.service import rol_para_apertura
 
         rol = rol_para_apertura(conn, tipo_cliente, nacimiento, fecha)
-        if rol is not None and relacion_vigente(conn, id_cliente, rol, fecha) is None:
+        usa_regla_empresarial = (
+            rol == "RepresentanteLegal"
+            and regla_empresarial_vigente(conn, id_cliente, fecha) is not None
+        )
+        if (
+            rol is not None
+            and not usa_regla_empresarial
+            and relacion_vigente(conn, id_cliente, rol, fecha) is None
+        ):
             return []
 
     from app.modules.productos.service import cliente_elegible, condiciones_vigentes

@@ -376,7 +376,7 @@ def solicitar_reincorporacion(
     dependencies=_EDITAR_CLIENTE,
 )
 def registrar_cliente(
-    payload: tutores.ClienteAlta,
+    payload: tutores.ClienteAlta | tutores.ClienteAltaEmpresarial,
     request: Request,
     creado_por: UsuarioAuditoria,
     conn: Db,
@@ -400,9 +400,15 @@ def registrar_cliente(
         direccion_ip,
         f"tipoCliente={payload.tipo_cliente}",
     ) as registro:
-        cliente = service.registrar_cliente(
-            conn, payload, creado_por, direccion_ip, usuario.agencia()
-        )
+        agencia = usuario.agencia()
+        if isinstance(payload, tutores.ClienteAltaEmpresarial):
+            cliente = service.registrar_cliente(
+                conn, payload, creado_por, direccion_ip, agencia, registro=registro
+            )
+        else:
+            cliente = service.registrar_cliente(
+                conn, payload, creado_por, direccion_ip, agencia
+            )
         registro.id_registro = str(cliente.id_cliente)
     log_evento(
         logger,
@@ -411,8 +417,12 @@ def registrar_cliente(
         cliente=cliente.id_cliente,
         tipoCliente=payload.tipo_cliente,
     )
-    evaluacion = _evaluar_en_alta(
-        conn, cliente.id_cliente, payload, creado_por, request, usuario
+    evaluacion = (
+        EvaluacionAlta(estado="NO_REGISTRADA", codigo="EVALUAR_DESDE_FICHA")
+        if isinstance(payload, tutores.ClienteAltaEmpresarial)
+        else _evaluar_en_alta(
+            conn, cliente.id_cliente, payload, creado_por, request, usuario
+        )
     )
     registrado = ClienteRegistrado(
         **service.obtener_cliente(conn, cliente.id_cliente).model_dump(),

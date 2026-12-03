@@ -2,6 +2,9 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.clientes.relaciones import edad_en, edad_mayoria, relacion_vigente
+from app.modules.clientes.representacion_empresarial import (
+    regla_empresarial_vigente,
+)
 from app.modules.cuentas.schemas import AutorizadoCuenta, AutorizadoCuentaCreate
 from app.modules.parametros.service import hoy
 
@@ -58,6 +61,15 @@ def agregar(
                 "Se requiere otro cliente activo y mayor de edad.",
             )
         relacion = None
+        if (
+            datos.rol == "RepresentanteLegal"
+            and regla_empresarial_vigente(conn, titular, fecha) is not None
+        ):
+            raise problema(
+                422,
+                "ACREDITACION_AUTORIZADO_REQUERIDA",
+                "Esta empresa requiere acreditar al representante para esta cuenta.",
+            )
         if datos.rol != "Firmante":
             relacion = relacion_vigente(conn, titular, datos.rol, fecha)
             if relacion is None or relacion["IdClienteRelacionado"] != cliente:

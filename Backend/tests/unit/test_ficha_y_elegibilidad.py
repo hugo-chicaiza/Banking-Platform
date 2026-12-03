@@ -14,6 +14,7 @@ from app.modules.catalogos import repository as catalogos_repo
 from app.modules.catalogos import router as catalogos_api
 from app.modules.catalogos import service as catalogos_service
 from app.modules.catalogos.router import router as catalogos_router
+from app.modules.clientes import representacion_empresarial
 from app.modules.clientes.habilitacion import HabilitacionCliente
 from app.modules.contabilidad import cuentas_producto
 from app.modules.cuentas import service as cuentas_service
@@ -358,6 +359,9 @@ def test_e601_catalogo_de_apertura(
 
     monkeypatch.setattr(catalogos_service, "hoy", lambda: fecha)
     monkeypatch.setattr(cuentas_service, "edad_mayoria", lambda *_a: 18)
+    monkeypatch.setattr(
+        representacion_empresarial, "regla_empresarial_vigente", lambda *_a: None
+    )
     monkeypatch.setattr(catalogos_api, "relacion_vigente", relacion)
     monkeypatch.setattr(productos_service, "relacion_vigente", relacion)
     monkeypatch.setattr(

@@ -4,6 +4,8 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException, Request
+from fastapi.routing import APIRoute
+from pydantic import ValidationError
 
 from app.modules.clientes import firmantes, relaciones, tutores
 
@@ -57,6 +59,25 @@ def solicitud(persona=3, fecha=HOY):
 
 def request():
     return Request({"type": "http", "headers": []})
+
+
+def test_tutor_no_se_puede_finalizar_sin_reemplazo():
+    rutas_de_escritura = {
+        ruta.path
+        for ruta in tutores.router.routes
+        if isinstance(ruta, APIRoute)
+        and "POST" in (ruta.methods or ())
+        and "/relaciones/tutor" in ruta.path
+    }
+    assert rutas_de_escritura == {
+        "/{idCliente}/relaciones/tutor",
+        "/{idCliente}/relaciones/tutor/relevo",
+    }
+    with pytest.raises(ValidationError) as error:
+        tutores.RelevoTutor.model_validate({"idRelacionAnterior": 7})
+    assert any(
+        "relacionado" in str(campo["loc"]).lower() for campo in error.value.errors()
+    )
 
 
 @pytest.mark.parametrize("relevo", [False, True])
