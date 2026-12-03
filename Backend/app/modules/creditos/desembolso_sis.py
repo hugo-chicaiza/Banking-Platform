@@ -177,7 +177,7 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
                 "Revise la configuración monetaria.",
             )
         plan_versionado.guardar_plan(conn, orden.solicitud, plan, instante.date())
-        desembolso.confirmar_desembolso(
+        credito = desembolso.confirmar_desembolso(
             conn,
             id_solicitud=orden.solicitud,
             id_transaccion=resultado.id_transaccion,
@@ -187,6 +187,26 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
             neto=orden.neto,
             impuesto=orden.impuesto,
             plan=plan,
+        )
+        if peticion.id_fecha_contable is None:
+            raise RuntimeError("Falta la fecha contable del desembolso.")
+        calendario = desembolso.contabilidad_repo.obtener_por_id(
+            conn, peticion.id_fecha_contable
+        )
+        if calendario is None:
+            raise problema(
+                409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
+            )
+        desembolso.constituir_deposito_garantia(
+            conn,
+            solicitud=orden.solicitud,
+            version=orden.version_aprobada,
+            credito=credito,
+            cuenta=orden.cuenta,
+            agencia=orden.agencia,
+            actor=peticion.id_usuario,
+            fecha=calendario["fecha"],
+            principal=orden.neto + orden.impuesto,
         )
         return resultado
 

@@ -21,6 +21,8 @@ from app.modules.creditos.amortizacion import redondear, sumar_meses
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.firmas import evaluar_requisitos
 from app.modules.creditos.schemas import Simulacion
+from app.modules.cuentas import retenciones
+from app.modules.parametros import general
 
 _SOLICITUD = text("""
     SELECT s.Estado, s.CreadoPor, s.AprobadoPor, s.IdCuentaDestino, s.IdCliente, s.IdSubProducto,
@@ -485,3 +487,100 @@ def confirmar_desembolso(
         },
     ).scalar_one()
     return credito
+
+
+def constituir_deposito_garantia(
+    conn: Connection,
+    *,
+    solicitud: int,
+    version: int,
+    credito: int,
+    cuenta: int,
+    agencia: str,
+    actor: int,
+    fecha: date,
+    principal: Decimal,
+) -> int | None:
+    porcentaje = general.valor(conn, "CRE_GARANTIA_DEPOSITO_PORCENTAJE", fecha, agencia)
+    if (
+        not isinstance(porcentaje, (Decimal, int))
+        or isinstance(porcentaje, bool)
+        or not 0 <= porcentaje <= 100
+    ):
+        raise problema(
+            409, "GARANTIA_NO_CONFIGURADA", "El porcentaje de garantía no es válido."
+        )
+    monto = redondear(principal * Decimal(porcentaje) / Decimal(100))
+    if not monto:
+        return None
+    referencia = conn.execute(
+        text("""
+            SELECT TOP (1) CONVERT(varchar(36),Referencia)
+            FROM Credito.CreditoEvidenciaDesembolso WITH (HOLDLOCK)
+            WHERE IdSolicitud=:id AND VersionPlan=:version
+              AND Tipo='GARANTIA_CONSTITUIDA' AND ValidadoPor IS NOT NULL
+            ORDER BY ValidadoUTC DESC, Referencia
+        """),
+        {"id": solicitud, "version": version},
+    ).scalar_one_or_none()
+    if referencia is None:
+        raise problema(
+            409,
+            "REQUISITOS_INCOMPLETOS",
+            "Falta una garantía validada.",
+            bloqueos=["GARANTIA_CONSTITUIDA"],
+        )
+    id_retencion = retenciones.crear_retencion(
+        conn,
+        retenciones.cuenta(conn, cuenta),
+        retenciones.Alta.model_validate(
+            {
+                "tipoRetencion": "GarantiaCredito",
+                "monto": monto,
+                "motivo": "Depósito en garantía del crédito",
+                "documentoReferencia": referencia,
+            }
+        ),
+        actor,
+        clave=f"CRE-GARANTIA:{solicitud}",
+        modulo="Credito",
+    )
+    conn.execute(
+        text(
+            "UPDATE Credito.Credito SET IdRetencionGarantia=:retencion WHERE IdCredito=:credito"
+        ),
+        {"retencion": id_retencion, "credito": credito},
+    )
+    return id_retencion
+
+
+def liberar_deposito_garantia(conn: Connection, credito: int, actor: int) -> int | None:
+    """Libera la retención del crédito como parte de la transacción de su reverso."""
+    fila = (
+        conn.execute(
+            text("""
+            SELECT IdCuentaDesembolso,IdRetencionGarantia
+            FROM Credito.Credito WITH (UPDLOCK,HOLDLOCK) WHERE IdCredito=:id
+        """),
+            {"id": credito},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
+    if fila["IdRetencionGarantia"] is None:
+        return None
+    cuenta = retenciones.cuenta(conn, fila["IdCuentaDesembolso"])
+    retencion = retenciones.retencion(
+        conn, fila["IdRetencionGarantia"], cuenta["IdCuenta"]
+    )
+    return retenciones.liberar_retencion(
+        conn,
+        cuenta,
+        retencion,
+        actor,
+        "Reverso del desembolso",
+        clave=f"CRE-GARANTIA-REVERSO:{credito}",
+        modulo="Credito",
+    )
