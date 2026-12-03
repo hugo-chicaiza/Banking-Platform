@@ -57,6 +57,11 @@ Son un registro ampliable: `cierre_diario.PASOS` y `registrar_paso`.
 | `ASIENTOS_SIN_CONTABILIZAR` | Asientos del día en `BORRADOR` o `PENDIENTE_APROBACION`. | `AsientoContable` por `IdFechaContable`. Tras el cierre, el trigger ya no deja aprobarlos ni editarlos. |
 | `RETENIDOS` (E6-05) | Cuentas con saldo retenido distinto de sus retenciones activas. | `Cuentas.vw_RetenidoDescuadrado`, que es global y no por día. No se llama a `usp_ValidarCierreDiario`. |
 | `CUADRE_DEL_DIA` | Que los débitos y los créditos contabilizados del día sumen lo mismo. | `AsientoContable` `CONTABILIZADO` o `REVERSADO`. Lo exige también `CK_CierreDiario_Cuadre`; este paso lo explica antes de que falle el `INSERT`. |
+| `SEGURO_DEPOSITOS` (E4-09) | Solo el último día contable del mes: que estén los parámetros, las cuentas y las plantillas del Seguro de Depósitos. | Es el primer paso que escribe: su `aplicar` registra la prima y el ajuste de no cubiertos al cerrar el día, antes de los totales. Ver [E4-09-seguro-depositos.md](E4-09-seguro-depositos.md). |
+
+**Pasos que escriben:** un `Paso` puede traer `aplicar(conn, dia, contexto)`. Solo corre en
+`cerrar`, después de que todas las verificaciones pasan y antes de calcular los totales,
+en la misma transacción. Nunca corre en `GET /pendiente`.
 
 **Diferidos:** el efectivo contable igual al físico por custodio, la conciliación de
 efectivo y las solicitudes de dinero pendientes. Mientras tanto, los totales de efectivo de
