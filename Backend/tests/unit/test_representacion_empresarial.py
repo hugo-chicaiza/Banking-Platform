@@ -293,7 +293,9 @@ def test_alta_de_autorizado_no_reutiliza_representante_anterior(monkeypatch):
     monkeypatch.setattr(autorizados, "regla_empresarial_vigente", lambda *_: (5, 1))
     anterior = Mock()
     monkeypatch.setattr(autorizados, "relacion_vigente", anterior)
-    datos = AutorizadoCuentaCreate(idClienteAutorizado=7, rol="RepresentanteLegal")
+    datos = AutorizadoCuentaCreate.model_validate(
+        {"idClienteAutorizado": 7, "rol": "RepresentanteLegal"}
+    )
 
     with pytest.raises(HTTPException) as error:
         autorizados.agregar(conn, 24, "001", datos, 20)

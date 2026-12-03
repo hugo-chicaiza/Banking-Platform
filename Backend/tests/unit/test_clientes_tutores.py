@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException, Request
+from fastapi.routing import APIRoute
 from pydantic import ValidationError
 
 from app.modules.clientes import firmantes, relaciones, tutores
@@ -64,7 +65,9 @@ def test_tutor_no_se_puede_finalizar_sin_reemplazo():
     rutas_de_escritura = {
         ruta.path
         for ruta in tutores.router.routes
-        if "POST" in ruta.methods and "/relaciones/tutor" in ruta.path
+        if isinstance(ruta, APIRoute)
+        and "POST" in ruta.methods
+        and "/relaciones/tutor" in ruta.path
     }
     assert rutas_de_escritura == {
         "/{idCliente}/relaciones/tutor",
