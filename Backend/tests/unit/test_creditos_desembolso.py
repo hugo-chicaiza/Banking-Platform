@@ -43,4 +43,6 @@ def test_solca_retenido_se_excluye_de_las_cuotas_del_plan_final():
 
     with pytest.raises(HTTPException) as error:
         plan_final(aprobado, principal, Decimal("13.00"), primer_pago)
-    assert error.value.detail["code"] == "PLAN_DESACTUALIZADO"
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "PLAN_DESACTUALIZADO"
