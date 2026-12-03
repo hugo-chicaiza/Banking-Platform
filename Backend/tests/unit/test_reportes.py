@@ -24,7 +24,7 @@ _FILA_TEST: dict[str, Any] = {
     "Codigo": "TEST",
     "Nombre": "Reporte de Prueba",
     "Modulo": "Clientes",
-    "CodigoPermiso": "rep-test",
+    "Roles": "CONTADOR,AUDITOR",
     "RangoMaximoDias": 30,
     "FilasMaximas": 100,
     "Formatos": "CSV,PDF",
@@ -229,7 +229,7 @@ def _texto_pdf(contenido: bytes) -> str:
 
 def test_sin_permiso_no_lista_y_devuelve_403(entorno):
     client, _ejecuciones, _ = entorno
-    sin_permiso = replace(USUARIO, permisos=())
+    sin_permiso = replace(USUARIO, roles=("CAJERO",), permisos=())
     simular_sesion(app, sin_permiso)
 
     r_lista = client.get("/api/v1/reportes")
@@ -245,7 +245,7 @@ def test_sin_permiso_no_lista_y_devuelve_403(entorno):
 
 def test_rango_excedido_rechaza_con_limite(entorno):
     client, ejecuciones, _ = entorno
-    simular_sesion(app, replace(USUARIO, permisos=("rep-test",)))
+    simular_sesion(app, replace(USUARIO, roles=("CONTADOR",), permisos=()))
 
     r = client.post(
         "/api/v1/reportes/TEST/vista",
@@ -264,7 +264,7 @@ def test_rango_excedido_rechaza_con_limite(entorno):
 
 def test_encabezados_exportacion_attachment_no_store_y_nombre_generado(entorno):
     client, _ejecuciones, _ = entorno
-    simular_sesion(app, replace(USUARIO, permisos=("rep-test",)))
+    simular_sesion(app, replace(USUARIO, roles=("CONTADOR",), permisos=()))
 
     r = client.post(
         "/api/v1/reportes/TEST/exportacion?formato=CSV",
@@ -280,7 +280,7 @@ def test_encabezados_exportacion_attachment_no_store_y_nombre_generado(entorno):
 
 def test_csv_neutraliza_formulas_y_lleva_bom(entorno):
     client, _ejecuciones, _ = entorno
-    simular_sesion(app, replace(USUARIO, permisos=("rep-test",)))
+    simular_sesion(app, replace(USUARIO, roles=("CONTADOR",), permisos=()))
 
     r = client.post(
         "/api/v1/reportes/TEST/exportacion?formato=CSV",
@@ -295,7 +295,7 @@ def test_csv_neutraliza_formulas_y_lleva_bom(entorno):
 
 def test_enmascarado_identico_en_vista_csv_y_pdf(entorno):
     client, _ejecuciones, _ = entorno
-    simular_sesion(app, replace(USUARIO, permisos=("rep-test",)))
+    simular_sesion(app, replace(USUARIO, roles=("CONTADOR",), permisos=()))
 
     r_vista = client.post(
         "/api/v1/reportes/TEST/vista",
@@ -332,7 +332,7 @@ def test_registro_ejecucion_tiene_usuario_reporte_filtros_filas_y_formato(
     entorno, eventos_auditados
 ):
     client, ejecuciones, _ = entorno
-    simular_sesion(app, replace(USUARIO, permisos=("rep-test",)))
+    simular_sesion(app, replace(USUARIO, roles=("CONTADOR",), permisos=()))
 
     r = client.post(
         "/api/v1/reportes/TEST/vista",
@@ -352,7 +352,7 @@ def test_registro_ejecucion_tiene_usuario_reporte_filtros_filas_y_formato(
 
 def test_pdf_contiene_institucion_nombre_filtros_autor_y_paginas(entorno):
     client, _ejecuciones, _ = entorno
-    simular_sesion(app, replace(USUARIO, permisos=("rep-test",)))
+    simular_sesion(app, replace(USUARIO, roles=("CONTADOR",), permisos=()))
 
     r = client.post(
         "/api/v1/reportes/TEST/exportacion?formato=PDF",
@@ -369,7 +369,7 @@ def test_pdf_contiene_institucion_nombre_filtros_autor_y_paginas(entorno):
 
 def test_dos_ejecuciones_identicas_y_totales_igual_suma_detalle(entorno):
     client, _ejecuciones, _ = entorno
-    simular_sesion(app, replace(USUARIO, permisos=("rep-test",)))
+    simular_sesion(app, replace(USUARIO, roles=("CONTADOR",), permisos=()))
 
     cuerpo = {"filtros": {"desde": "2026-11-01"}, "page": 1, "pageSize": 10}
     r1 = client.post("/api/v1/reportes/TEST/vista", json=cuerpo)

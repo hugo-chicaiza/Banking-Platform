@@ -14,7 +14,7 @@ from app.modules.reportes.definicion import Definicion
 
 _LISTAR_DEFINICIONES = text(
     """
-    SELECT Codigo, Nombre, Modulo, CodigoPermiso, RangoMaximoDias,
+    SELECT Codigo, Nombre, Modulo, Roles, RangoMaximoDias,
            FilasMaximas, Formatos, Estado
     FROM Reportes.Definicion
     WHERE Estado = 'A'
@@ -24,7 +24,7 @@ _LISTAR_DEFINICIONES = text(
 
 _OBTENER_DEFINICION = text(
     """
-    SELECT Codigo, Nombre, Modulo, CodigoPermiso, RangoMaximoDias,
+    SELECT Codigo, Nombre, Modulo, Roles, RangoMaximoDias,
            FilasMaximas, Formatos, Estado
     FROM Reportes.Definicion
     WHERE Codigo = :codigo

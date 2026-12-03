@@ -79,13 +79,19 @@ def enmascarar_filtros(defn: Definicion, filtros: Mapping[str, Any]) -> dict[str
     return resultado
 
 
+def _puede(fila: Mapping[str, Any], usuario: Usuario) -> bool:
+    """El rol decide quién consulta cada reporte (regla de core/security/permisos.py)."""
+    permitidos = {r.strip() for r in str(fila["Roles"]).split(",")}
+    return bool(permitidos & set(usuario.roles))
+
+
 def listar_reportes(coop: Connection, usuario: Usuario) -> list[ReporteCatalogo]:
     """Lista los reportes activos con definición en código y permiso del usuario."""
     filas = repo.listar_definiciones_activas(coop)
     resultado: list[ReporteCatalogo] = []
     for fila in filas:
         defn = registro.obtener(fila["Codigo"])
-        if defn is None or fila["CodigoPermiso"] not in usuario.permisos:
+        if defn is None or not _puede(fila, usuario):
             continue
         resultado.append(
             ReporteCatalogo(
@@ -131,7 +137,7 @@ def _resolver_reporte(
         raise problema(
             404, "REPORTE_NO_EXISTE", "El reporte no existe o no está disponible."
         )
-    if fila["CodigoPermiso"] not in usuario.permisos:
+    if not _puede(fila, usuario):
         raise problema(
             403, "SIN_PERMISO", "No tiene permiso para acceder a este reporte."
         )

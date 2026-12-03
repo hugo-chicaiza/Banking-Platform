@@ -1,5 +1,5 @@
 /* E8-03 #414 · Motor de reportes (CooperativaDB). Aditiva.
-   - Reportes.Definicion: permiso, límites y formatos de cada reporte; la consulta, columnas y enmascarado viven en código.
+   - Reportes.Definicion: roles que lo consultan (lista separada por comas; sin permisos nuevos en WorkOS), límites y formatos de cada reporte; la consulta, columnas y enmascarado viven en código.
      No se siembran filas: las agrega cada historia de reporte (E8-04 a E8-08, E9-17).
    - Reportes.Ejecucion: quién ejecutó qué, solo inserción. La app entra como dbo: DENY no la limita, el disparador sí.
    - Parámetros REP_FILAS_MAX_CSV y REP_FILAS_MAX_PDF: tope global; rige el menor entre este y el del reporte. */
@@ -13,7 +13,7 @@ BEGIN TRY
  IF OBJECT_ID('Reportes.Definicion','U') IS NULL
   CREATE TABLE Reportes.Definicion(
    Codigo varchar(10) NOT NULL CONSTRAINT PK_ReporteDefinicion PRIMARY KEY,
-   Nombre varchar(100) NOT NULL, Modulo varchar(30) NOT NULL, CodigoPermiso varchar(40) NOT NULL,
+   Nombre varchar(100) NOT NULL, Modulo varchar(30) NOT NULL, Roles varchar(120) NOT NULL,
    RangoMaximoDias int NOT NULL CONSTRAINT CK_ReporteDefinicion_Rango CHECK (RangoMaximoDias > 0),
    FilasMaximas int NOT NULL CONSTRAINT CK_ReporteDefinicion_Filas CHECK (FilasMaximas > 0),
    Formatos varchar(20) NOT NULL CONSTRAINT CK_ReporteDefinicion_Formatos CHECK (Formatos IN ('CSV','PDF','CSV,PDF')),
