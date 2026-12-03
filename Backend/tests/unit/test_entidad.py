@@ -22,7 +22,7 @@ DATOS_CREACION = {
     "razonSocial": "Cooperativa de prueba",
     "fechaConstitucion": "2000-01-01",
     "representanteLegal": "Representante de prueba",
-    "identificacionRepresentante": "AB12345",
+    "identificacionRepresentante": "1710034065",
 }
 
 
@@ -43,7 +43,7 @@ def ctx(monkeypatch):
         "numero_resolucion_seps": "SEPS-PRUEBA",
         "fecha_constitucion": date(2000, 1, 1),
         "representante_legal": "Representante de prueba",
-        "identificacion_representante": "AB12345",
+        "identificacion_representante": "1710034065",
         "telefono": "022345678",
         "email": "entidad@example.com",
         "sitio_web": "https://example.com",
@@ -209,7 +209,7 @@ def test_edicion_completa_de_campos_editables(ctx):
         "numeroResolucionSeps": "SEPS-NUEVA",
         "fechaConstitucion": "1999-12-31",
         "representanteLegal": "Otro representante",
-        "identificacionRepresentante": "ABC1234567890",
+        "identificacionRepresentante": "1710034065001",
         "telefono": "0999999999",
         "email": "nueva@example.com",
         "sitioWeb": "https://example.org",
@@ -264,6 +264,10 @@ def test_null_rechazado_para_campos_obligatorios(ctx, campo):
         {"identificacionRepresentante": "AB123456789012"},
         {"identificacionRepresentante": "ab123"},
         {"identificacionRepresentante": "AB-123"},
+        {"identificacionRepresentante": "AB12345"},
+        {"identificacionRepresentante": "1710034064"},
+        {"identificacionRepresentante": "1790000000001"},
+        {"ruc": "1710034064001"},
         {"fechaConstitucion": "2026-02-30"},
     ]
     + [

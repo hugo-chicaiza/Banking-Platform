@@ -27,7 +27,7 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "agencias:aprobar": ("SUPERVISOR",),
     "cuentas:aprobar": ("SUPERVISOR",),
     # E5-04: aprobación de cambios sensibles en clientes
-    "clientes:aprobar": ("SUPERVISOR",),
+    "clientes:aprobar": ("ADMIN", "SUPERVISOR"),  # ADMIN: cuenta maestra (2026-12-03)
     "cli-archivo": ("ADMIN", "ASESOR"),
     "cli-archivo-ver": ("ADMIN", "ASESOR", "SUPERVISOR"),
     "prd-consultar": tuple(r for r in _TODOS if r != "CAJERO"),
