@@ -8,6 +8,7 @@ responde 409 sin crear nada, y que la aplicación vuelve a verificar con el appl
 
 from dataclasses import replace
 from datetime import date, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
@@ -28,6 +29,7 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.auth import agencias
 from app.modules.contabilidad import cierre_mensual, repository, service
 from app.modules.contabilidad import cierre_mensual_repository as repo_mes
+from app.modules.contabilidad import seguro_depositos_repository as repo_seguro
 from tests.sesion import simular_sesion, usuario_con_roles
 
 _URL = "/api/v1/contabilidad/periodos/2026/6/cierre"
@@ -100,6 +102,10 @@ def datos(monkeypatch):
     )
     monkeypatch.setattr(repo_mes, "cerrar_periodo", cerrar)
     monkeypatch.setattr(repo_mes, "solicitud_en_curso", solicitud)
+    # E4-09: la contribución al Seguro de Depósitos está pagada
+    monkeypatch.setattr(
+        repo_seguro, "contribucion_pendiente", lambda c, d, h: Decimal(0)
+    )
     return estado
 
 
@@ -201,6 +207,7 @@ def test_consulta_de_mes_que_cumple_todo(client, datos):
         "DIAS_SIN_CERRAR",
         "ASIENTOS_SIN_CONTABILIZAR",
         "ASIENTOS_DESCUADRADOS",
+        "CONTRIBUCION_NO_PAGADA",
     ]
     assert {p["estado"] for p in cuerpo["pasos"]} == {"OK"}
     # Sin organización en la sesión no se consulta SeguridadDB

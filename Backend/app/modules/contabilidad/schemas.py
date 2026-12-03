@@ -274,6 +274,47 @@ class CierreMensual(CamelModel):
     solicitud: SolicitudCierreMensual | None
 
 
+# E4-09 (#506) · Seguro de Depósitos
+
+
+class AsientoRegistrado(CamelModel):
+    """Un asiento ya registrado por el paso del mes (clave de evento del mes)."""
+
+    id_asiento: int
+    numero_asiento: str
+    estado: str
+
+
+class SeguroDepositosMes(CamelModel):
+    """GET /periodos/{anio}/{mes}/seguro-depositos: el cálculo del mes, sin escribir.
+
+    Saldos al final de `fechaCorte` (el último día contable del mes). Las tasas son
+    porcentajes anuales; la prima del mes es base x tasa / 100 / 12. `ajusteNoCubierto`
+    es la diferencia contra el saldo contable de no cubiertos antes del mes: positivo
+    aumenta, negativo disminuye. `asientoPrima` y `asientoNoCubiertos` son null hasta
+    que el cierre diario del último día contable los registre.
+    """
+
+    anio: int
+    mes: int
+    fecha_corte: date
+    tasa_prima_fija: Money
+    tasa_prima_variable: Money
+    cobertura: Money
+    base: Money
+    clientes: int
+    cuentas: int
+    prima_fija: Money
+    prima_variable: Money
+    prima_total: Money
+    clientes_no_cubiertos: int
+    total_no_cubierto: Money
+    saldo_no_cubierto_anterior: Money
+    ajuste_no_cubierto: Money
+    asiento_prima: AsientoRegistrado | None
+    asiento_no_cubiertos: AsientoRegistrado | None
+
+
 # E4-02 (#453, #454) · Libro mayor y balance de comprobación
 
 
