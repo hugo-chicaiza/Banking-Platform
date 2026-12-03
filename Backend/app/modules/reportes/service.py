@@ -16,7 +16,7 @@ from sqlalchemy import Connection
 from app.core import pdf as pdf_tool
 from app.core.api.errors import problema
 from app.core.config.logs import trace_id_actual
-from app.core.csv import celda_csv, enmascarar_documento
+from app.core.csv import autorizar, celda_csv, enmascarar_documento
 from app.core.security import audit
 from app.core.security.auth import Usuario
 from app.core.security.operador import exigir_id_interno
@@ -440,6 +440,7 @@ def exportar_reporte(
 ) -> Response:
     inicio = time.monotonic()
     defn, fila_def = _resolver_reporte(coop, codigo, usuario)
+    autorizar(usuario)  # exportar exige además org-exportar, como los demás listados
     filtros = _validar_filtros(defn, filtros_crudos)
     agencias = _alcance_agencias(defn, usuario)
     mascarados = enmascarar_filtros(defn, filtros)
