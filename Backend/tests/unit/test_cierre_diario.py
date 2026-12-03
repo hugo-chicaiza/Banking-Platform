@@ -175,7 +175,9 @@ def motor(monkeypatch):
     monkeypatch.setattr(repository, "insertar_asiento_automatico", insertar)
     monkeypatch.setattr(repository, "insertar_lineas_asiento", Mock())
     monkeypatch.setattr(repository, "contabilizar_asiento", Mock())
-    estado.update(llamadas=llamadas, insertar=insertar)
+    encolar = Mock()
+    monkeypatch.setattr(asientos, "encolar_evento", encolar)
+    estado.update(llamadas=llamadas, insertar=insertar, encolar=encolar)
     return estado
 
 
@@ -203,6 +205,7 @@ def test_motor_rechaza_un_dia_cerrado_con_409(motor):
     assert error.value.status_code == 409
     assert _codigo(error) == "DIA_CERRADO"
     motor["insertar"].assert_not_called()
+    motor["encolar"].assert_not_called()
     # Dentro del applock, con el día del asiento
     assert motor["llamadas"].index("applock") < motor["llamadas"].index("dia_cerrado:2")
 
@@ -212,6 +215,7 @@ def test_motor_contabiliza_si_el_dia_esta_abierto(motor):
         assert generar_asiento(conn, _OPERACION) == 10
 
     assert "dia_cerrado:2" in motor["llamadas"]
+    motor["encolar"].assert_called_once()
 
 
 def test_reverso_rechaza_si_el_dia_vigente_esta_cerrado(motor, monkeypatch):

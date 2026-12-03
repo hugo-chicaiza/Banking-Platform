@@ -17,18 +17,24 @@ IF NOT EXISTS (SELECT 1 FROM Catalogo.CodigosRespuesta WHERE CodigoRespuesta='61
     INSERT Catalogo.CodigosRespuesta (CodigoRespuesta,Descripcion,Categoria)
     VALUES ('61','Limite de monto excedido','RechazoLimite');
 
-IF NOT EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla='CAJA_RETIRO')
+IF NOT EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla='RET_EFECTIVO_CAJA')
 BEGIN
     DECLARE @hoy date = CONVERT(date,SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time');
-    INSERT Contabilidad.ConceptoContable (CodigoConcepto,ConceptoDetalle)
-    VALUES ('RET_EFECTIVO','Retiro de prueba');
-    DECLARE @concepto int = SCOPE_IDENTITY();
-    INSERT Contabilidad.TiposAsiento (Codigo,Nombre,Descripcion)
-    VALUES ('CAJA_RETIRO','Retiro de prueba','Fixture CAJ-11');
-    DECLARE @tipo int = SCOPE_IDENTITY();
+    IF NOT EXISTS (SELECT 1 FROM Contabilidad.ConceptoContable WHERE CodigoConcepto='RET_EFECTIVO')
+        INSERT Contabilidad.ConceptoContable (CodigoConcepto,ConceptoDetalle)
+        VALUES ('RET_EFECTIVO','Retiro de prueba');
+    DECLARE @concepto int = (
+        SELECT IdConceptoContable FROM Contabilidad.ConceptoContable WHERE CodigoConcepto='RET_EFECTIVO'
+    );
+    IF NOT EXISTS (SELECT 1 FROM Contabilidad.TiposAsiento WHERE Codigo='CAJA_RETIRO')
+        INSERT Contabilidad.TiposAsiento (Codigo,Nombre,Descripcion)
+        VALUES ('CAJA_RETIRO','Retiro de prueba','Fixture CAJ-11');
+    DECLARE @tipo int = (
+        SELECT IdTipoAsiento FROM Contabilidad.TiposAsiento WHERE Codigo='CAJA_RETIRO'
+    );
     INSERT Contabilidad.PlantillaAsiento
       (CodigoPlantilla,IdConceptoContable,Origen,IdTipoAsiento,Nombre,Estado,VigenciaDesde)
-    VALUES ('CAJA_RETIRO',@concepto,'CAJA',@tipo,'Retiro de prueba',1,DATEADD(day,-1,@hoy));
+    VALUES ('RET_EFECTIVO_CAJA',@concepto,'CAJA',@tipo,'Retiro de prueba',1,DATEADD(day,-1,@hoy));
     DECLARE @plantilla int = SCOPE_IDENTITY();
     DECLARE @efectivo int = (
         SELECT IdCuentaContable FROM Contabilidad.CuentasContables WHERE CodigoCuenta='11010510'

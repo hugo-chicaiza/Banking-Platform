@@ -1,12 +1,14 @@
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import DBAPIError
 
-from app.modules.contabilidad import repository
+from app.modules.contabilidad import asientos, repository
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
@@ -73,6 +75,8 @@ def contabilidad(monkeypatch):
         "insertar_lineas_asiento": Mock(),
         "contabilizar_asiento": Mock(),
     }
+    monkeypatch.setattr(asientos, "encolar_evento", Mock())
+    monkeypatch.setattr(asientos.audit, "registrar", Mock())
     for nombre, doble in escrituras.items():
         monkeypatch.setattr(repository, nombre, doble)
     return lineas, escrituras
@@ -104,6 +108,10 @@ def test_generar_y_reintentar_evento(operacion, contabilidad, monkeypatch):
         with pytest.raises(ErrorContable, match="otro asiento"):
             generar_asiento(conn, replace(operacion, importes={"MONTO": Decimal(200)}))
         escrituras["insertar_asiento_automatico"].assert_called_once()
+        evento = cast(Mock, asientos.encolar_evento)
+        evento.assert_called_once()
+        assert evento.call_args.kwargs["codigo"] == "CON_ASIENTO_AUTOMATICO"
+        assert evento.call_args.kwargs["id_objetivo"] == "10"
 
 
 @pytest.mark.parametrize("caso", ["descuadrado", "no imputable", "cerrado"])
@@ -118,14 +126,35 @@ def test_rechaza_configuracion_invalida(operacion, contabilidad, caso, monkeypat
     with create_engine("sqlite://").begin() as conn, pytest.raises(ErrorContable):
         generar_asiento(conn, operacion)
     escrituras["insertar_asiento_automatico"].assert_not_called()
+    assert cast(Mock, asientos.audit.registrar).call_count == (
+        1 if caso == "descuadrado" else 0
+    )
 
 
-def test_fallo_contable_revierte_operacion(operacion, contabilidad, monkeypatch):
+def test_rechazo_nativo_de_cuadre_registra_control(operacion, contabilidad):
+    _, escrituras = contabilidad
+    escrituras["contabilizar_asiento"].side_effect = DBAPIError(
+        None, None, Exception("Asiento descuadrado (51403) (SQLExecDirectW)")
+    )
+    with pytest.raises(DBAPIError), create_engine("sqlite://").begin() as conn:
+        generar_asiento(conn, operacion)
+    cast(Mock, asientos.encolar_evento).assert_not_called()
+    evento = cast(Mock, asientos.audit.registrar).call_args.args[0]
+    assert evento.accion == "CON_CONTROL_DESCUADRE"
+    assert evento.resultado == "Fallido"
+
+
+@pytest.mark.parametrize("falla_bandeja", [False, True])
+def test_fallo_contable_revierte_operacion(
+    operacion, contabilidad, monkeypatch, falla_bandeja
+):
     engine = create_engine("sqlite://")
     with engine.begin() as conn:
         conn.execute(text("CREATE TABLE operacion (id int)"))
     monkeypatch.setattr(
-        repository, "contabilizar_asiento", Mock(side_effect=RuntimeError)
+        asientos if falla_bandeja else repository,
+        "encolar_evento" if falla_bandeja else "contabilizar_asiento",
+        Mock(side_effect=RuntimeError),
     )
     with pytest.raises(RuntimeError), engine.begin() as conn:
         conn.execute(text("INSERT INTO operacion VALUES (1)"))

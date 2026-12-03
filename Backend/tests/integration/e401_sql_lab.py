@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -102,6 +102,13 @@ def probar(database: str, laboratorio: Path) -> None:
         """)
         for _ in range(2):
             lab.batches(db, migraciones / "20261117_e401_versiones_semilla.sql")
+        db.execute(
+            "EXEC sys.sp_set_session_context @key=N'migration_database', @value=?",
+            database,
+        )
+        lab.batches(
+            db, migraciones / "cooperativa/202611180802_aprobaciones_entrega.up.sql"
+        )
 
     def conectar():
         conn = lab.connect(database)
@@ -163,12 +170,24 @@ def probar(database: str, laboratorio: Path) -> None:
             """)
             )
             espejo = reversar(conn, id_asiento, "Prueba local", actor=102)
-        cabecera = repository.obtener_asiento(conn, espejo)
-        assert cabecera is not None
-        assert cabecera["fecha_asiento"].isoformat() == "2026-10-15"
-        assert cabecera["id_asiento_reversion"] == id_asiento
-        original = repository.obtener_asiento(conn, id_asiento)
-        assert original is not None and original["estado"] == "REVERSADO"
+        cabecera = conn.execute(
+            text("""
+                SELECT FechaAsiento, IdAsientoReversion FROM Contabilidad.AsientoContable
+                WHERE IdAsientoContable=:id
+            """),
+            {"id": espejo},
+        ).one()
+        assert cabecera.FechaAsiento.isoformat() == "2026-10-15"
+        assert cabecera.IdAsientoReversion == id_asiento
+        assert (
+            conn.scalar(
+                text(
+                    "SELECT Estado FROM Contabilidad.AsientoContable WHERE IdAsientoContable=:id"
+                ),
+                {"id": id_asiento},
+            )
+            == "REVERSADO"
+        )
         cantidad_asientos = conn.scalar(
             text("SELECT COUNT(*) FROM Contabilidad.AsientoContable")
         )
@@ -231,7 +250,15 @@ def probar(database: str, laboratorio: Path) -> None:
             ]
         tx.rollback()
     with engine.connect() as conn:
-        assert repository.obtener_asiento(conn, id_asiento) is None
+        assert (
+            conn.scalar(
+                text(
+                    "SELECT IdAsientoContable FROM Contabilidad.AsientoContable WHERE IdAsientoContable=:id"
+                ),
+                {"id": id_asiento},
+            )
+            is None
+        )
 
     with engine.connect() as conn, conn.begin() as tx:
         conn.execute(
@@ -289,6 +316,7 @@ def probar(database: str, laboratorio: Path) -> None:
 
         insertar = repository.insertar_lineas_asiento
         clave = "E401_SQL_FALLO_CONTABILIZACION"
+        auditoria = Mock()
         try:
             with (
                 conn.begin(),
@@ -297,11 +325,14 @@ def probar(database: str, laboratorio: Path) -> None:
                     "insertar_lineas_asiento",
                     side_effect=lambda conexion, lineas: insertar(conexion, lineas[:1]),
                 ),
+                patch("app.modules.contabilidad.asientos.audit.registrar", auditoria),
             ):
                 conn.execute(text("INSERT #E401_Negocio VALUES (2)"))
                 generar_asiento(conn, replace(operacion, clave_evento=clave))
         except DBAPIError as error:
             assert "(51403)" in str(error.orig)
+            auditoria.assert_called_once()
+            assert auditoria.call_args.args[0].accion == "CON_CONTROL_DESCUADRE"
         else:
             raise AssertionError("El procedimiento aceptó un asiento descuadrado.")
         assert conn.scalar(text("SELECT COUNT(*) FROM #E401_Negocio")) == 0
@@ -320,6 +351,17 @@ def probar(database: str, laboratorio: Path) -> None:
     assert ids[0] == ids[1]
     with engine.connect() as conn:
         assert len(repository.movimientos_asiento(conn, ids[0])) == 2
+        assert (
+            conn.scalar(
+                text("""
+                SELECT COUNT(*) FROM Auditoria.EventoPendiente
+                WHERE CodigoEvento='CON_ASIENTO_AUTOMATICO'
+                  AND JSON_VALUE(Contenido, '$.idObjetivo')=:id
+            """),
+                {"id": str(ids[0])},
+            )
+            == 1
+        )
     probar_catalogo(engine, operacion, migraciones)
     print(
         "Migraciones repetibles, cuatro plantillas, comisión cero, reverso, idempotencia concurrente y rollback: OK"
