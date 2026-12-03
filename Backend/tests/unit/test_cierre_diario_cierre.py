@@ -16,11 +16,13 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError
 
+from app.core.api.errors import problema
 from app.core.database.db import cooperativa
 from app.core.security.operador import resolver_id_interno
 from app.main import app
 from app.modules.contabilidad import cierre_diario, repository
 from app.modules.contabilidad import cierre_diario_repository as repo
+from app.modules.contabilidad import seguro_depositos_repository as repo_seguro
 from tests.sesion import ID_AUDITORIA, simular_sesion, usuario_con_roles
 
 _BASE = "/api/v1/contabilidad/cierres-diarios"
@@ -44,6 +46,7 @@ _CODIGOS_PASOS = [
     "ASIENTOS_SIN_CONTABILIZAR",
     "RETENIDOS",
     "CUADRE_DEL_DIA",
+    "SEGURO_DEPOSITOS",  # E4-09: solo actúa el último día contable del mes
 ]
 
 
@@ -155,8 +158,15 @@ def cal(monkeypatch):
     monkeypatch.setattr(
         repo, "retenidos_descuadrados", lambda conn: estado["conteos"]["retenidos"]
     )
-    monkeypatch.setattr(repo, "totales_del_dia", lambda conn, i: estado["totales"])
+
+    def _totales(conn, i):
+        estado["orden"].append("totales")
+        return estado["totales"]
+
+    monkeypatch.setattr(repo, "totales_del_dia", _totales)
     monkeypatch.setattr(repo, "insertar_cierre", _insertar)
+    # E4-09: ningún día de estas pruebas es el último día contable de su mes
+    monkeypatch.setattr(repo_seguro, "ultimo_dia_contable", lambda conn, d, h: None)
     return estado
 
 
@@ -228,7 +238,14 @@ def test_toma_el_applock_antes_de_leer_el_dia_y_registra_al_final(client, cal):
     bóveda y las aprobaciones de asientos; el día se bloquea antes de verificar."""
     assert _cerrar(client, "2026-11-30").status_code == 201
 
-    assert cal["orden"] == ["applock", "dia_por_fecha", "bloquear_dia", "insertar"]
+    assert cal["orden"] == [
+        "applock",
+        "dia_por_fecha",
+        "bloquear_dia",
+        "totales",  # CUADRE_DEL_DIA
+        "totales",  # el registro del cierre
+        "insertar",
+    ]
 
 
 def test_jornadas_se_buscan_hasta_el_dia_que_se_cierra(client, cal):
@@ -480,6 +497,82 @@ def test_un_paso_registrado_se_ejecuta_y_puede_bloquear(client, cal, monkeypatch
     r = _cerrar(client, "2026-11-30")
 
     assert r.json()["bloqueos"] == ["DEVENGO_PRUEBA: Falta el devengo."]
+
+
+def _paso_que_escribe(cal, monkeypatch, estado: cierre_diario.Estado = "OK"):
+    monkeypatch.setattr(cierre_diario, "PASOS", list(cierre_diario.PASOS))
+
+    def verificar(conn, dia):
+        cal["orden"].append("verificar_escritura")
+        return cierre_diario.Resultado(estado, 0, "Vista previa.")
+
+    def aplicar(conn, dia, contexto):
+        cal["orden"].append("aplicar")
+        cal["aplicados"] = (dia, contexto.actor)
+
+    cierre_diario.registrar_paso(
+        cierre_diario.Paso("ASIENTO_PRUEBA", "Asiento de prueba", verificar, aplicar)
+    )
+
+
+def test_la_escritura_corre_despues_de_los_pasos_y_antes_de_los_totales(
+    client, cal, monkeypatch
+):
+    _paso_que_escribe(cal, monkeypatch)
+
+    r = _cerrar(client, "2026-11-30")
+
+    assert r.status_code == 201
+    orden = cal["orden"]
+    assert orden.index("verificar_escritura") < orden.index("aplicar")
+    # La última lectura de totales es la del registro (la primera es CUADRE_DEL_DIA)
+    ultimos_totales = len(orden) - 1 - orden[::-1].index("totales")
+    assert orden.index("aplicar") < ultimos_totales < orden.index("insertar")
+    dia, actor = cal["aplicados"]
+    assert dia == cierre_diario.Dia(330, date(2026, 11, 30))
+    assert actor == ID_AUDITORIA
+
+
+def test_la_vista_previa_no_escribe(client, cal, monkeypatch):
+    _paso_que_escribe(cal, monkeypatch)
+
+    r = client.get(_PENDIENTE)
+
+    assert r.status_code == 200
+    assert "verificar_escritura" in cal["orden"]
+    assert "aplicar" not in cal["orden"]
+
+
+def test_si_un_paso_falla_no_se_escribe(client, cal, monkeypatch):
+    _paso_que_escribe(cal, monkeypatch, estado="FALLIDO")
+
+    r = _cerrar(client, "2026-11-30")
+
+    assert r.status_code == 409
+    assert "aplicar" not in cal["orden"]
+    assert "insertar" not in cal["orden"]
+
+
+def test_si_la_escritura_falla_no_se_cierra_el_dia(client, cal, monkeypatch):
+    monkeypatch.setattr(cierre_diario, "PASOS", list(cierre_diario.PASOS))
+
+    def aplicar(conn, dia, contexto):
+        raise problema(409, "SEGURO_DEPOSITOS_RECHAZADO", "Rechazado.")
+
+    cierre_diario.registrar_paso(
+        cierre_diario.Paso(
+            "ASIENTO_PRUEBA",
+            "Asiento de prueba",
+            lambda conn, dia: cierre_diario.Resultado("OK", 0, "Bien."),
+            aplicar,
+        )
+    )
+
+    r = _cerrar(client, "2026-11-30")
+
+    assert r.status_code == 409
+    assert r.json()["code"] == "SEGURO_DEPOSITOS_RECHAZADO"
+    assert "insertar" not in cal["orden"]
 
 
 def test_no_se_registra_dos_veces_el_mismo_paso(monkeypatch):

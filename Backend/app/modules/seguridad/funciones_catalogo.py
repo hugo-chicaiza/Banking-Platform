@@ -931,6 +931,16 @@ FUNCIONES = (
         "/contabilidad/fecha-contable",
         ("contabilidad.cierreMensual.consultar",),
     ),
+    # E4-09 (#506): cálculo del Seguro de Depósitos del mes (solo lectura)
+    _f(
+        "contabilidad.seguroDepositos.consultar",
+        "Consultar el Seguro de Depósitos del mes",
+        "Contabilidad",
+        ("CONTADOR", "ADMIN", "SUPERVISOR"),
+        (("GET", B + "/periodos/{anio}/{mes}/seguro-depositos"),),
+        "/contabilidad/fecha-contable",
+        ("contabilidad.fecha.consultar",),
+    ),
     _f(
         "usuarios.consultar",
         "Consultar usuarios",

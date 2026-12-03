@@ -67,7 +67,12 @@ def cierre_pendiente(conn: Db) -> Any:
             409,
             "CIERRE_BLOQUEADO: alguna verificación falló; `bloqueos` trae una línea "
             "por paso fallido (TRANSACCIONES_SIN_ASIENTO, JORNADAS_ABIERTAS, "
-            "ASIENTOS_SIN_CONTABILIZAR, RETENIDOS, CUADRE_DEL_DIA). "
+            "ASIENTOS_SIN_CONTABILIZAR, RETENIDOS, CUADRE_DEL_DIA, SEGURO_DEPOSITOS). "
+            "SEGURO_DEPOSITOS solo actúa el último día contable del mes: falla si "
+            "faltan los parámetros, las cuentas o las plantillas del Seguro de "
+            "Depósitos (E4-09). SEGURO_DEPOSITOS_RECHAZADO, AGENCIA_MATRIZ_REQUERIDA: "
+            "no se pudieron registrar los asientos del Seguro de Depósitos; el día "
+            "no se cierra. "
             "DIA_ANTERIOR_ABIERTO: hay un día contable anterior sin cerrar. "
             "DIA_ANTERIOR_AL_INICIO: el día es anterior al último cierre. "
             "DIA_YA_CERRADO: el día ya está cerrado. DIA_EN_CURSO: el día no ha "
@@ -86,7 +91,9 @@ def cerrar_dia(
     """Cierra un día contable: 201 con el registro y el resultado de los pasos.
 
     Una sola transacción con el applock de contabilización: valida el día y el orden,
-    corre las verificaciones y, si todas pasan, registra el día como CERRADO. Desde
+    corre las verificaciones y, si todas pasan, registra lo que escriben los pasos (el
+    último día contable del mes, los asientos del Seguro de Depósitos) y el día como
+    CERRADO. Desde
     ahí, cualquier asiento con esa fecha se rechaza con DIA_CERRADO.
     """
     actor = exigir_id_interno(id_interno)

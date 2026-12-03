@@ -232,6 +232,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/contabilidad/cierres-diarios"): ESCRITURA_CONTABLE,
     ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
+    (
+        "GET",
+        "/api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos",
+    ): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/asientos"): ESCRITURA_CONTABLE,
     ("PUT", "/api/v1/contabilidad/asientos/{idAsiento}"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/envio"): ESCRITURA_CONTABLE,
@@ -679,10 +683,17 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # CAJ - 16
     ("PUT", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo"): ("CAJERO",),
     # CAJ - 15
-    ("POST", "/api/v1/caja/jornadas/{idJornada}/devoluciones"): (
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/devoluciones"): ("SUPERVISOR",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion/cancelacion"): (
+        "CAJERO",
+    ),
+    ("GET", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion"): (
         "CAJERO",
         "SUPERVISOR",
     ),
+    ("GET", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
+    ("PUT", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
     # CAJ-17
     ("POST", "/api/v1/caja/jornadas/{idJornada}/cuadre/autorizacion"): ("SUPERVISOR",),
     # CAJ-18

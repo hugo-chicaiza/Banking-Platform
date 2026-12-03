@@ -34,7 +34,18 @@ def preparar_cierre(ctx: Contexto, **cambios: Any) -> None:
     estados = iter([JORNADA, jornada(Estado="CERRADA")])
     ctx.fake("obtener_jornada", lambda *a: next(estados))
     ctx.fake("obtener_cuadre_de_jornada", {**contado, **cambios})
-    ctx.fake("calcular_totales", TOTALES)
+    devuelto = cambios.get("SaldoFinalFisico", Decimal("150.00")) or Decimal(0)
+    if cambios.get("DiferenciaDinero") and cambios.get("IdAutorizadoPor") is None:
+        devuelto = Decimal(0)
+    ctx.fake(
+        "calcular_totales",
+        {
+            **TOTALES,
+            "TotalDevolucionesBoveda": devuelto,
+            "TotalDevolucionFinal": devuelto,
+        },
+    )
+    ctx.fake("solicitudes_devolucion", [])
     ctx.fake("cerrar_jornada", True)
 
 
@@ -83,3 +94,10 @@ def test_caj18_ya_cerrada_409(ctx: Contexto) -> None:
     r = ctx.cliente.post(f"{BASE}/jornadas/55/cierre")
     assert r.status_code == 409
     assert code(r) == "JORNADA_YA_CERRADA"
+
+
+def test_caj18_requiere_devolucion_total(ctx: Contexto) -> None:
+    preparar_cierre(ctx)
+    ctx.fake("calcular_totales", TOTALES)
+    r = ctx.cliente.post(f"{BASE}/jornadas/55/cierre")
+    assert code(r) == "EFECTIVO_NO_DEVUELTO"
