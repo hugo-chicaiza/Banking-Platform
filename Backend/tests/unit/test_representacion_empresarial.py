@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from datetime import date, timedelta
 from unittest.mock import Mock
 
@@ -13,8 +14,9 @@ from app.modules.clientes.representacion_empresarial import (
     RespaldoRepresentacion,
     validar_firmas,
 )
+from app.modules.cuentas import autorizados
 from app.modules.cuentas import service as cuentas
-from app.modules.cuentas.schemas import CuentaPendienteCreate
+from app.modules.cuentas.schemas import AutorizadoCuentaCreate, CuentaPendienteCreate
 
 INICIO = date(2026, 11, 1)
 HOY = date(2026, 12, 2)
@@ -279,6 +281,26 @@ def test_apertura_empresarial_vincula_evidencia_o_rechaza_antes_de_escribir(
         }
         conn.commit.assert_called_once()
     legado.assert_not_called()
+
+
+def test_alta_de_autorizado_no_reutiliza_representante_anterior(monkeypatch):
+    conn = Mock()
+    conn.begin.return_value = nullcontext()
+    conn.execute.return_value.scalar_one_or_none.return_value = date(1980, 1, 1)
+    monkeypatch.setattr(autorizados, "_titular", lambda *_: 42)
+    monkeypatch.setattr(autorizados, "hoy", lambda: HOY)
+    monkeypatch.setattr(autorizados, "edad_mayoria", lambda *_: 18)
+    monkeypatch.setattr(autorizados, "regla_empresarial_vigente", lambda *_: (5, 1))
+    anterior = Mock()
+    monkeypatch.setattr(autorizados, "relacion_vigente", anterior)
+    datos = AutorizadoCuentaCreate(idClienteAutorizado=7, rol="RepresentanteLegal")
+
+    with pytest.raises(HTTPException) as error:
+        autorizados.agregar(conn, 24, "001", datos, 20)
+
+    assert codigo_error(error.value.detail) == "ACREDITACION_AUTORIZADO_REQUERIDA"
+    anterior.assert_not_called()
+    assert conn.execute.call_count == 1
 
 
 def codigo_error(detalle: object) -> object:

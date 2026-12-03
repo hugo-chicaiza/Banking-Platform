@@ -402,11 +402,10 @@ def cambiar_version(
     return insertar_version(conn, id_cliente, cambio, actor, fecha)
 
 
-def verificar_apertura_empresarial(
+def regla_empresarial_vigente(
     conn: Connection, id_cliente: int, fecha: date
-) -> int | None:
-    """La representación para el alta no acredita firmas de una apertura de cuenta."""
-    regla = conn.execute(
+) -> tuple[int, int] | None:
+    fila = conn.execute(
         text("""
         SELECT IdVersion, MinimoFirmantes FROM Clientes.RepresentacionEmpresarial WITH (HOLDLOCK)
         WHERE IdCliente=:cliente AND FechaInicio<=:fecha
@@ -414,15 +413,24 @@ def verificar_apertura_empresarial(
     """),
         {"cliente": id_cliente, "fecha": fecha},
     ).one_or_none()
+    return (int(fila.IdVersion), int(fila.MinimoFirmantes)) if fila else None
+
+
+def verificar_apertura_empresarial(
+    conn: Connection, id_cliente: int, fecha: date
+) -> int | None:
+    """La representación para el alta no acredita firmas de una apertura de cuenta."""
+    regla = regla_empresarial_vigente(conn, id_cliente, fecha)
     if regla is None:
         return None
-    if regla.MinimoFirmantes > 1:
+    version, minimo = regla
+    if minimo > 1:
         raise problema(
             422,
             "APERTURA_FIRMA_CONJUNTA_NO_VERIFICABLE",
             "La apertura requiere verificar firmas conjuntas para esta solicitud.",
         )
-    return int(regla.IdVersion)
+    return version
 
 
 def validar_firmante_apertura(
