@@ -66,7 +66,7 @@ def test_tutor_no_se_puede_finalizar_sin_reemplazo():
         ruta.path
         for ruta in tutores.router.routes
         if isinstance(ruta, APIRoute)
-        and "POST" in ruta.methods
+        and "POST" in (ruta.methods or ())
         and "/relaciones/tutor" in ruta.path
     }
     assert rutas_de_escritura == {
