@@ -2609,6 +2609,142 @@
         ],
         "title": "SolicitudCierreMensual",
         "type": "object"
+      },
+      "AsientoRegistrado": {
+        "description": "Un asiento ya registrado por el paso del mes (clave de evento del mes).",
+        "properties": {
+          "estado": {
+            "title": "Estado",
+            "type": "string"
+          },
+          "idAsiento": {
+            "title": "Idasiento",
+            "type": "integer"
+          },
+          "numeroAsiento": {
+            "title": "Numeroasiento",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idAsiento",
+          "numeroAsiento",
+          "estado"
+        ],
+        "title": "AsientoRegistrado",
+        "type": "object"
+      },
+      "SeguroDepositosMes": {
+        "description": "GET /periodos/{anio}/{mes}/seguro-depositos: el cálculo del mes, sin escribir.\n\nSaldos al final de `fechaCorte` (el último día contable del mes). Las tasas son\nporcentajes anuales; la prima del mes es base x tasa / 100 / 12. `ajusteNoCubierto`\nes la diferencia contra el saldo contable de no cubiertos antes del mes: positivo\naumenta, negativo disminuye. `asientoPrima` y `asientoNoCubiertos` son null hasta\nque el cierre diario del último día contable los registre.",
+        "properties": {
+          "ajusteNoCubierto": {
+            "title": "Ajustenocubierto",
+            "type": "number"
+          },
+          "anio": {
+            "title": "Anio",
+            "type": "integer"
+          },
+          "asientoNoCubiertos": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AsientoRegistrado"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asientoPrima": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AsientoRegistrado"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "base": {
+            "title": "Base",
+            "type": "number"
+          },
+          "clientes": {
+            "title": "Clientes",
+            "type": "integer"
+          },
+          "clientesNoCubiertos": {
+            "title": "Clientesnocubiertos",
+            "type": "integer"
+          },
+          "cobertura": {
+            "title": "Cobertura",
+            "type": "number"
+          },
+          "cuentas": {
+            "title": "Cuentas",
+            "type": "integer"
+          },
+          "fechaCorte": {
+            "format": "date",
+            "title": "Fechacorte",
+            "type": "string"
+          },
+          "mes": {
+            "title": "Mes",
+            "type": "integer"
+          },
+          "primaFija": {
+            "title": "Primafija",
+            "type": "number"
+          },
+          "primaTotal": {
+            "title": "Primatotal",
+            "type": "number"
+          },
+          "primaVariable": {
+            "title": "Primavariable",
+            "type": "number"
+          },
+          "saldoNoCubiertoAnterior": {
+            "title": "Saldonocubiertoanterior",
+            "type": "number"
+          },
+          "tasaPrimaFija": {
+            "title": "Tasaprimafija",
+            "type": "number"
+          },
+          "tasaPrimaVariable": {
+            "title": "Tasaprimavariable",
+            "type": "number"
+          },
+          "totalNoCubierto": {
+            "title": "Totalnocubierto",
+            "type": "number"
+          }
+        },
+        "required": [
+          "anio",
+          "mes",
+          "fechaCorte",
+          "tasaPrimaFija",
+          "tasaPrimaVariable",
+          "cobertura",
+          "base",
+          "clientes",
+          "cuentas",
+          "primaFija",
+          "primaVariable",
+          "primaTotal",
+          "clientesNoCubiertos",
+          "totalNoCubierto",
+          "saldoNoCubiertoAnterior",
+          "ajusteNoCubierto",
+          "asientoPrima",
+          "asientoNoCubiertos"
+        ],
+        "title": "SeguroDepositosMes",
+        "type": "object"
       }
     }
   },
@@ -25149,6 +25285,584 @@
           }
         ],
         "summary": "Cierre Mensual Solicitar",
+        "tags": [
+          "contabilidad"
+        ],
+        "x-roles": [
+          "ADMIN",
+          "CONTADOR",
+          "SUPERVISOR"
+        ]
+      }
+    },
+    "/api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos": {
+      "get": {
+        "description": "Base, prima fija y variable, y depósitos no cubiertos del mes, calculados al\nfinal de su último día contable, sin escribir nada. Muestra también los asientos\ndel mes si ya se registraron.",
+        "operationId": "E409SeguroDepositos",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "anio",
+            "required": true,
+            "schema": {
+              "maximum": 2100,
+              "minimum": 2000,
+              "title": "Anio",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "path",
+            "name": "mes",
+            "required": true,
+            "schema": {
+              "maximum": 12,
+              "minimum": 1,
+              "title": "Mes",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SeguroDepositosMes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PERIODO_NO_ENCONTRADO: el mes no está en PeriodoContable."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "PARAMETRO_SIN_VALOR: falta el valor vigente de una tasa o de la cobertura; `bloqueos` trae las claves. MES_SIN_DIAS_CONTABLES: el calendario no tiene días contables en el mes."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Seguro Depositos Mes",
         "tags": [
           "contabilidad"
         ],
