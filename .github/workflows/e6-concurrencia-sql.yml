@@ -8,6 +8,9 @@ on:
       - "Backend/tests/integration/test_e6_concurrencia_sql.py"
       - "Backend/tests/sql/e6_qa_*.sql"
       - "Backend/tests/sql/e407_*.sql"
+      - "Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py"
+      - "Backend/migrations/20261117_e401_versiones.sql"
+      - "Backend/migrations/cooperativa/202612031320_contabilidad_aplicar_saldos_naturaleza.*"
       - ".github/workflows/e6-concurrencia-sql.yml"
 
 permissions:
@@ -44,4 +47,7 @@ jobs:
           sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
       - run: |
           pip install --require-hashes --only-binary :all: -r Backend/requirements-dev.txt
-      - run: python -m pytest -q Backend/tests/integration/test_e6_concurrencia_sql.py
+      - run: >-
+          python -m pytest -q
+          Backend/tests/integration/test_e6_concurrencia_sql.py
+          Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
