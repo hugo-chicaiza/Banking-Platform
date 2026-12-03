@@ -1,0 +1,40 @@
+﻿# E9-08 #31 — estructura base de crédito
+
+La migración prepara la persistencia del crédito y su historial. El despliegue no debe activarse con este bloque solo. Aún faltan el productor monetario, el esquema y proceso de reverso, y la reclasificación histórica aprobada.
+
+## CooperativaDB
+
+1. En SSMS seleccione CooperativaDB y confirme la conexión con el bloque siguiente.
+2. En esa misma pestaña ejecute el archivo [202612031700_e908_credito.up.sql](../migrations/cooperativa/202612031700_e908_credito.up.sql).
+3. Ejecute las consultas posteriores.
+
+```sql
+IF DB_NAME() <> N'CooperativaDB'
+    THROW 57680, 'La base debe ser CooperativaDB.', 1;
+EXEC sys.sp_set_session_context @key=N'migration_database', @value=N'CooperativaDB';
+```
+
+```sql
+SELECT
+    OBJECT_ID(N'Credito.Credito', N'U') AS Credito,
+    OBJECT_ID(N'Credito.CreditoEvento', N'U') AS Historial,
+    OBJECT_ID(N'Credito.trg_CreditoEvento_Inmutable', N'TR') AS TriggerHistorial,
+    COL_LENGTH(N'Credito.CreditoCuota', N'IdCredito') AS VinculoCuota,
+    COL_LENGTH(N'Credito.CreditoDesembolso', N'MontoNeto') AS MontoNeto;
+SELECT name, is_disabled, is_not_trusted
+FROM sys.foreign_keys
+WHERE name IN ('FK_CreditoCuota_Credito', 'FK_CreditoDesembolso_Credito');
+SELECT name, is_unique, is_disabled, filter_definition
+FROM sys.indexes
+WHERE name IN ('UX_E908_Cuota_CreditoNumero', 'UX_E908_Desembolso_Credito');
+```
+
+Se esperan cinco valores no nulos en la primera consulta, dos FK habilitadas y confiables, y dos índices únicos habilitados que excluyen filas legadas sin crédito vinculado. No hay bloque para SeguridadDB en esta migración.
+
+El bloque se ejecutó dos veces en SQL Server Developer aislado. Añade columnas y claves sin transformar los desembolsos históricos. Puede tomar bloqueos de esquema al crear índices y validar restricciones. Ejecutar en ventana de mantenimiento una vez aprobada la integración.
+
+La reversión de esta estructura solo procede antes de que existan créditos, eventos o vínculos de cuotas y desembolsos. Después de comenzar operaciones, conservar las filas y corregir hacia adelante. El ensayo QA confirmó que revertir la transacción del productor elimina el crédito, el resumen, las cuotas y el evento nuevos.
+
+## Reparto y datos históricos
+
+La versión institucional CREDITO_DESEMBOLSO_CUENTA contabiliza neto y SOLCA con un auxiliar de cartera. El motor hoy admite una cuenta por par (origen, rol). La distribución multibanda requiere ampliar esa representación y validar la imputación de cada tramo antes de usar el productor. La migración histórica no se ejecutará con una distribución inferida: necesita validar desembolsos, capital pendiente, vencimientos, auxiliares vigentes y el asiento de reclasificación E2-01.

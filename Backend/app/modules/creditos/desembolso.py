@@ -1,12 +1,15 @@
 """Precondiciones del desembolso dentro de la transacción del núcleo monetario."""
 
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import Connection, text
 from sqlalchemy.engine import RowMapping
 
 from app.core.api.errors import problema
+from app.modules.creditos.amortizacion import redondear, sumar_meses
 from app.modules.creditos.firmas import evaluar_requisitos
+from app.modules.creditos.schemas import Simulacion
 
 _SOLICITUD = text("""
     SELECT s.Estado, s.CreadoPor, s.AprobadoPor, s.IdCuentaDestino, s.IdCliente,
@@ -70,3 +73,167 @@ def validar_desembolso(
             bloqueos=faltantes,
         )
     return solicitud
+
+
+def plan_final(
+    aprobado: Simulacion,
+    principal: Decimal,
+    impuesto_retenido: Decimal,
+    primer_vencimiento: date,
+) -> Simulacion:
+    """Conserva capital, interés y seguro aprobados y excluye de las cuotas el impuesto retenido."""
+    impuestos_restantes = aprobado.total_impuestos - impuesto_retenido
+    if (
+        not aprobado.plan
+        or sum(c.capital for c in aprobado.plan) != principal
+        or sum(c.total_impuestos for c in aprobado.plan) != aprobado.total_impuestos
+        or not Decimal(0) <= impuesto_retenido < principal
+        or impuestos_restantes < 0
+    ):
+        raise problema(
+            409, "PLAN_DESACTUALIZADO", "El impuesto o el plan requieren revisión."
+        )
+    cuotas = []
+    acumulado = Decimal(0)
+    cantidad = len(aprobado.plan)
+    for indice, cuota in enumerate(aprobado.plan, start=1):
+        total_al_corte = redondear(impuestos_restantes * indice / cantidad)
+        impuesto = total_al_corte - acumulado
+        acumulado = total_al_corte
+        cuotas.append(
+            cuota.model_copy(
+                update={
+                    "vencimiento": sumar_meses(primer_vencimiento, indice - 1),
+                    "total_impuestos": impuesto,
+                    "valor": cuota.capital
+                    + cuota.interes
+                    + cuota.total_seguros
+                    + impuesto,
+                }
+            )
+        )
+    return aprobado.model_copy(
+        update={
+            "plan": cuotas,
+            "cuota_referencial": cuotas[0].valor,
+            "total_impuestos": impuestos_restantes,
+            "costo_total": sum((cuota.valor for cuota in cuotas), Decimal(0)),
+        }
+    )
+
+
+def registrar_credito(
+    conn: Connection,
+    id_solicitud: int,
+    actor: int,
+    comprobante: str,
+    fecha: date,
+    plan: Simulacion,
+) -> int:
+    """Inserta el crédito y su plan en la misma transacción de la operación monetaria."""
+    if not conn.in_transaction():
+        raise RuntimeError("El registro del crédito requiere una transacción activa.")
+    credito = conn.execute(
+        text("""
+            SET NOCOUNT ON;
+            INSERT Credito.Credito(
+                NumeroCredito,IdSolicitud,IdCliente,IdSubProducto,IdAgencia,
+                IdCuentaDesembolso,MontoOriginal,CapitalPendiente,TasaNominalAnual,
+                Estado,EstadoCartera,FechaDesembolso,CreadoPor
+            )
+            SELECT :numero,IdSolicitud,IdCliente,IdSubProducto,IdAgencia,
+                   IdCuentaDestino,Monto,Monto,TasaNominalAnual,
+                   'Vigente','PorVencer',:fecha,:actor
+            FROM Credito.CreditoSolicitud WITH (UPDLOCK,HOLDLOCK)
+            WHERE IdSolicitud=:id AND Estado='APROBADA';
+            SELECT CONVERT(bigint,SCOPE_IDENTITY());
+        """),
+        {
+            "id": id_solicitud,
+            "numero": comprobante,
+            "fecha": fecha,
+            "actor": actor,
+        },
+    ).scalar_one()
+    if credito is None:
+        raise problema(409, "SOLICITUD_NO_APROBADA", "No se pudo registrar el crédito.")
+
+    version = conn.execute(
+        text("""
+            SELECT COALESCE(MAX(Version), 0) + 1
+            FROM Credito.CreditoPlanAmortizacion WITH(UPDLOCK,HOLDLOCK)
+            WHERE IdSolicitud=:id
+        """),
+        {"id": id_solicitud},
+    ).scalar_one()
+    conn.execute(
+        text("""
+            UPDATE Credito.CreditoPlanAmortizacion SET EsVigente=0
+            WHERE IdSolicitud=:id AND EsVigente=1
+        """),
+        {"id": id_solicitud},
+    )
+    conn.execute(
+        text("""
+            UPDATE Credito.CreditoResumen SET EsVigente=0
+            WHERE IdSolicitud=:id AND EsVigente=1
+        """),
+        {"id": id_solicitud},
+    )
+    conn.execute(
+        text("""
+            INSERT Credito.CreditoResumen(
+                IdSolicitud,Version,NumeroTotalCuotas,Vencimiento,Capital,Interes,
+                TotalSeguros,TotalImpuestos,SaldoFinal,RegistradoPor
+            )
+            VALUES(:id,:version,:cantidad,:vencimiento,:capital,:interes,
+                   :seguros,:impuestos,:saldo,:actor)
+        """),
+        {
+            "id": id_solicitud,
+            "version": version,
+            "cantidad": len(plan.plan),
+            "vencimiento": plan.plan[-1].vencimiento,
+            "capital": sum(c.capital for c in plan.plan),
+            "interes": plan.total_intereses,
+            "seguros": plan.total_seguros,
+            "impuestos": plan.total_impuestos,
+            "saldo": plan.plan[-1].saldo_final,
+            "actor": actor,
+        },
+    )
+    conn.execute(
+        text("""
+            INSERT Credito.CreditoPlanAmortizacion(
+                IdSolicitud,Version,Numero,Vencimiento,SaldoInicial,Capital,Interes,
+                TotalSeguros,TotalImpuestos,Valor,SaldoFinal,MotivoVersion
+            )
+            VALUES(:id,:version,:numero,:vencimiento,:saldo_inicial,:capital,:interes,
+                   :total_seguros,:total_impuestos,:valor,:saldo_final,'DESEMBOLSO')
+        """),
+        [
+            {**cuota.model_dump(), "id": id_solicitud, "version": version}
+            for cuota in plan.plan
+        ],
+    )
+    conn.execute(
+        text("""
+            INSERT Credito.CreditoCuota(
+                IdSolicitud,IdPlanCuota,Numero,Vencimiento,CapitalOriginal,Interes,
+                TotalSeguros,TotalImpuestos,IdCredito
+            )
+            SELECT IdSolicitud,IdPlanCuota,Numero,Vencimiento,Capital,Interes,
+                   TotalSeguros,TotalImpuestos,:credito
+            FROM Credito.CreditoPlanAmortizacion
+            WHERE IdSolicitud=:id AND Version=:version
+        """),
+        {"credito": credito, "id": id_solicitud, "version": version},
+    )
+    conn.execute(
+        text("""
+            INSERT Credito.CreditoEvento(IdCredito,TipoEvento,Detalle,UsuarioID)
+            VALUES(:credito,'Desembolso','Creación del crédito',:actor)
+        """),
+        {"credito": credito, "actor": actor},
+    )
+    return int(credito)
