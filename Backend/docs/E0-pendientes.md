@@ -49,6 +49,8 @@ F-08 (brechas de la base) **no** se aplica, por decisión.
       | SeguridadDB | E1-11 (#368), feriados: `202612021100_parametros_feriado_evento` (aplicada a mano en dev el 2026-12-01) |
       | CooperativaDB | E4-07 (#385): `202612031200_contabilidad_cierre_mensual` (aplicada a mano en dev el 2026-12-02) |
       | SeguridadDB | E4-07 (#385): `202612031210_contabilidad_cierre_mensual` (aplicada a mano en dev el 2026-12-02) |
+      | CooperativaDB | E4-09 (#506): `202612031300_contabilidad_seguro_depositos` (aplicada a mano en dev el 2026-12-02) |
+      | SeguridadDB | E4-09 (#506): `202612031310_contabilidad_seguro_depositos` (aplicada a mano en dev el 2026-12-02) |
       Todas son repetibles (`MERGE`, `IF NOT EXISTS`), pero no deben quedar fuera de `Migracion.Bitacora`.
 - [ ] **Activar**: `MIGRACIONES_HABILITADAS=true` solo donde se ejecuten migraciones.
 
