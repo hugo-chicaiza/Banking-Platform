@@ -10,7 +10,8 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
-from app.modules.creditos import desembolso, plan_versionado
+from app.modules.creditos import desembolso, plan_versionado, service
+from app.modules.creditos.amortizacion import _impuesto_total
 from app.modules.creditos.schemas import Simulacion
 from app.modules.transacciones import nucleo, sistema
 from app.modules.transacciones.dependencias import DatosAsiento
@@ -141,6 +142,12 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
             raise problema(
                 409, "PLAN_DESACTUALIZADO", "El expediente cambió antes del desembolso."
             )
+        if preparar_orden(conn, orden.solicitud, orden.agencia) != orden:
+            raise problema(
+                409,
+                "PLAN_DESACTUALIZADO",
+                "La configuración cambió antes del desembolso.",
+            )
         self.agencia = orden.agencia
         self.credito.instante = instante
         self.credito.plan = desembolso.plan_final(
@@ -212,3 +219,108 @@ def ejecutar(
         orden.neto,
         nucleo.ContextoOperacion(adaptador, peticion),
     )
+
+
+def preparar_orden(conn: Connection, solicitud: int, agencia: str) -> Orden:
+    fila = (
+        conn.execute(
+            text("""
+            SELECT s.IdCuentaDestino, s.IdSubProducto, s.IdTipoCredito, s.Monto,
+                   c.IdSubProducto AS Destino,
+                   COALESCE(s.InicioVigenciaAprobacion,CAST(s.FechaResolucion AS date)) AS Aprobacion,
+                   (SELECT MAX(d.VersionPlan) FROM Credito.CreditoPlanDocumento d
+                    WHERE d.IdSolicitud=s.IdSolicitud) AS VersionPlan
+            FROM Credito.CreditoSolicitud s
+            LEFT JOIN Cuentas.Cuenta c ON c.IdCuenta=s.IdCuentaDestino
+            WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia
+        """),
+            {"id": solicitud, "agencia": agencia},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+    if any(
+        fila[k] is None
+        for k in (
+            "IdCuentaDestino",
+            "IdSubProducto",
+            "Destino",
+            "Aprobacion",
+            "VersionPlan",
+        )
+    ):
+        raise problema(
+            409, "REQUISITOS_INCOMPLETOS", "Falta la cuenta o el plan de aprobación."
+        )
+    aprobado = desembolso.cargar_plan_aprobado(conn, solicitud, fila["VersionPlan"])
+    _, impuestos = service._rubros(
+        conn, fila["IdTipoCredito"], fila["Aprobacion"], fila["IdSubProducto"]
+    )
+    if (
+        sum((_impuesto_total(r, fila["Monto"]) for r in impuestos), Decimal(0))
+        != aprobado.total_impuestos
+    ):
+        raise problema(
+            409,
+            "PLAN_DESACTUALIZADO",
+            "Los impuestos no coinciden con el plan aprobado.",
+        )
+    cargos = [r for r in impuestos if r["codigo"] == "SOLCA"]
+    if len(cargos) > 1:
+        raise problema(
+            409, "SOLCA_NO_CONFIGURADO", "Existe más de una configuración de SOLCA."
+        )
+    impuesto = _impuesto_total(cargos[0], fila["Monto"]) if cargos else Decimal(0)
+    auxiliar = None
+    if impuesto:
+        auxiliar = conn.execute(
+            text("""
+                SELECT IdCuentaContable FROM Credito.Impuesto
+                WHERE CodigoImpuesto='SOLCA' AND Estado='A' AND VigenciaDesde<=:fecha
+                  AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)
+            """),
+            {"fecha": fila["Aprobacion"]},
+        ).scalar_one_or_none()
+        if auxiliar is None:
+            raise problema(409, "SOLCA_SIN_AUXILIAR", "Falta el auxiliar de SOLCA.")
+    return Orden(
+        solicitud,
+        agencia,
+        fila["IdCuentaDestino"],
+        fila["IdSubProducto"],
+        fila["Destino"],
+        fila["VersionPlan"],
+        aprobado,
+        impuesto,
+        auxiliar,
+    )
+
+
+def comprobante(
+    conn: Connection, solicitud: int, agencia: str, actor: int
+) -> dict[str, object] | None:
+    fila = (
+        conn.execute(
+            text("""
+            SELECT d.IdCredito AS idCredito,d.IdTransaccionDesembolso AS idTransaccion,
+                   d.NumeroDesembolso AS comprobante,d.MontoDesembolsado AS principal,
+                   d.ImpuestoRetenido AS solca,d.MontoNeto AS neto,d.DesembolsadoPor AS actor
+            FROM Credito.CreditoDesembolso d
+            WHERE d.IdSolicitud=:id AND d.IdAgencia=:agencia AND d.Estado='DESEMBOLSADO'
+              AND d.IdCredito IS NOT NULL
+        """),
+            {"id": solicitud, "agencia": agencia},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        return None
+    datos = dict(fila)
+    if datos.pop("actor") != actor:
+        raise problema(403, "SIN_PERMISO", "No puede recuperar esta operación.")
+    for campo in ("principal", "solca", "neto"):
+        datos[campo] = format(datos[campo], ".2f")
+    return datos

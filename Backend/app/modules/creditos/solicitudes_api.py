@@ -663,3 +663,72 @@ def desistir(
         )
         evento.confirmar(conn)
         return detalle(idSolicitud, conn, usuario, response)
+
+
+@router.post(
+    "/{idSolicitud}/desembolso",
+    operation_id="CREDesembolso",
+    dependencies=[
+        Depends(require_roles("SUPERVISOR")),
+        Depends(require_permiso("cre-desembolsar")),
+    ],
+    openapi_extra={"x-roles": ["SUPERVISOR"]},
+)
+def desembolsar(
+    idSolicitud: IdSolicitud,
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+) -> dict[str, object]:
+    from app.modules.creditos import desembolso, desembolso_sis
+    from app.modules.parametros.service import hoy
+
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    if usuario.id_organizacion is None:
+        raise problema(
+            403, "ORGANIZACION_NO_AUTORIZADA", "Se requiere una organización activa."
+        )
+    operador = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
+    operador.alcance(agencia)
+    if "SUPERVISOR" not in operador.roles or "cre-desembolsar" not in operador.permisos:
+        raise problema(403, "SIN_PERMISO", "La identidad ya no puede desembolsar.")
+    response.headers["Cache-Control"] = "no-store"
+    with conn.begin():
+        previo = desembolso_sis.comprobante(
+            conn, idSolicitud, agencia, operador.id_interno
+        )
+        if previo is not None:
+            return previo
+        desembolso.validar_desembolso(
+            conn, idSolicitud, agencia, operador.id_interno, hoy()
+        )
+        orden = desembolso_sis.preparar_orden(conn, idSolicitud, agencia)
+        canal = conn.execute(
+            text(
+                "SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='SIS' AND Estado='A'"
+            )
+        ).scalar_one_or_none()
+        if canal is None:
+            raise problema(
+                409, "CANAL_NO_DISPONIBLE", "El canal SIS no está configurado."
+            )
+
+    desembolso_sis.ejecutar(
+        conn,
+        orden,
+        canal,
+        "ECU",
+        usuario,
+        operador.id_interno,
+        ip_cliente(request.scope),
+    )
+    with conn.begin():
+        confirmado = desembolso_sis.comprobante(
+            conn, idSolicitud, agencia, operador.id_interno
+        )
+        if confirmado is None:
+            raise problema(
+                503, "COMPROBANTE_NO_DISPONIBLE", "No se pudo recuperar el comprobante."
+            )
+        return confirmado

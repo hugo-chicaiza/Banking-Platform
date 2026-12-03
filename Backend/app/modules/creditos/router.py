@@ -90,3 +90,5 @@ router.include_router(garantes_router)
 router.include_router(solicitudes_router)
 
 router.include_router(firmas.router)
+
+router.include_router(firmas.router_validacion)

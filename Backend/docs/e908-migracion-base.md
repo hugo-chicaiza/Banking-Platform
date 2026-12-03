@@ -55,3 +55,23 @@ SELECT COL_LENGTH(N'Credito.CreditoPlanDocumento', N'PlanEstructurado') AS Colum
 Se esperan dos valores no nulos. Se ejecutaron dos aplicaciones sobre la copia SQL aislada.
 El retroceso de esquema solo procede si la columna no contiene instantáneas que deban conservarse.
 En una reversión de aplicación, conservar la columna y sus datos para verificar las versiones publicadas.
+
+## Validación independiente de evidencia
+
+En CooperativaDB, el tercer script en orden es
+[202612031720_e907_validacion_evidencia.up.sql](../migrations/cooperativa/202612031720_e907_validacion_evidencia.up.sql).
+Requiere que exista Credito.CreditoEvidenciaDesembolso de E9-07. Añade ValidadoPor y ValidadoUTC.
+Los registros anteriores quedan pendientes. Si se revierte el código, conservar las validaciones registradas.
+
+```sql
+SELECT COL_LENGTH(N'Credito.CreditoEvidenciaDesembolso', N'ValidadoPor') AS Actor,
+       COL_LENGTH(N'Credito.CreditoEvidenciaDesembolso', N'ValidadoUTC') AS FechaUTC;
+SELECT name, is_disabled, is_not_trusted
+FROM sys.check_constraints
+WHERE name=N'CK_E908_ValidacionEvidencia';
+```
+
+Se esperan ambos tamaños no nulos y la restricción habilitada y confiable.
+El ensayo en SQL aislado conservó las validaciones anteriores y rechazó el desembolso con garantía faltante.
+El paquete aún no debe ejecutarse en Azure. Falta validar el recorrido positivo con el catálogo SIS de desembolso
+y completar reverso, garantía, migración histórica y despliegue.
