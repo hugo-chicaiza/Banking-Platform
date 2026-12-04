@@ -41,7 +41,7 @@ backend/
 │   │   ├── caja/                  # M5 · CAJ-01..18
 │   │   ├── boveda/                # M5 · BOV-01..06
 │   │   ├── contabilidad/          # M6 · CON-01..07 + AC-01 asientos (internal service, no router)
-│   │   └── reportes/              # E8-03/E8-05 · Motor de reportes (definiciones en código + vista/CSV/PDF + contables)
+│   │   └── reportes/              # E8-03/E8-05/E8-06 · Motor de reportes (definiciones en código + vista/CSV/PDF + contables + cuentas)
 │   │
 │   └── integrations/
 │       └── buro.py                # Simulated credit bureau client (replace with a real one later)
