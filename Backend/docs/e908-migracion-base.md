@@ -103,3 +103,26 @@ El guion de [prevalidación histórica](../scripts/sql/e908/prevalidar_historico
 es exclusivamente de lectura y se probó en el laboratorio. Si la consistencia es correcta,
 aún debe verificarse el capital pendiente por auxiliar y fecha contable y ensayarse el asiento
 de reclasificación. Este documento no es todavía autorización de ejecución sobre Azure.
+
+## Reconstrucción histórica en CooperativaDB
+
+Después de las migraciones de estructura y reverso, el archivo
+[202612031740_e908_reconstruccion_historica.up.sql](../migrations/cooperativa/202612031740_e908_reconstruccion_historica.up.sql)
+crea la entidad Credito a partir del contrato existente, con un evento de reconstrucción. Se vincula por la
+clave única IdSolicitud y conserva intactos desembolsos, transacciones, cuotas y saldos previos.
+
+Ejecutar primero el diagnóstico de solo lectura. Una inconsistencia de montos, cliente, cuenta, subproducto
+o múltiples desembolsos activos aborta la reconstrucción. Después revisar:
+
+```sql
+SELECT c.IdSolicitud,c.Estado,c.CapitalPendiente
+FROM Credito.Credito c
+WHERE EXISTS (SELECT 1 FROM Credito.CreditoEvento e
+              WHERE e.IdCredito=c.IdCredito AND e.TipoEvento='Migracion')
+ORDER BY c.IdSolicitud;
+```
+
+En QA se ensayaron cuatro solicitudes ficticias, una con cuota vencida. Cada una se reconstruyó una vez,
+los vínculos y las filas históricas previas se conservaron y el reintento generó cero filas.
+El ensayo se revirtió en la transacción externa de la prueba. Aún falta la conciliación de auxiliares y
+el asiento aprobado de reclasificación histórica. Este bloque por sí solo no se debe ejecutar en Azure.
