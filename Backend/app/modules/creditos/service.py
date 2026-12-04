@@ -90,12 +90,33 @@ def _reglas(conn: Connection, id_sub: int | None, fecha: date) -> Condiciones | 
 
 
 def _rubros(
-    conn: Connection, id_tipo: int, fecha: date, id_sub: int | None
+    conn: Connection,
+    id_tipo: int,
+    fecha: date,
+    id_sub: int | None,
+    *,
+    monto: Decimal | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     seguros = impuestos = None
     if id_sub is not None:
         seguros = repository.rubros_configurados(conn, "seguros", id_sub, fecha)
         impuestos = repository.rubros_configurados(conn, "impuestos", id_sub, fecha)
+    if monto is not None and seguros is not None:
+        aplicables = [
+            seguro
+            for seguro in seguros
+            if (seguro.get("monto_desde") or Decimal(0)) <= monto
+            and (seguro.get("monto_hasta") is None or monto <= seguro["monto_hasta"])
+        ]
+        codigos = {seguro["codigo"] for seguro in aplicables}
+        obligatorios = {seguro["codigo"] for seguro in seguros if seguro["obligatorio"]}
+        if len(codigos) != len(aplicables) or not obligatorios <= codigos:
+            raise problema(
+                409,
+                "SEGURO_RANGO_NO_CONFIGURADO",
+                "Revise la configuración de seguros para el monto.",
+            )
+        seguros = aplicables
     return (
         repository.seguros_activos(conn, id_tipo, fecha)
         if seguros is None
@@ -163,7 +184,9 @@ def obtener_condiciones(
         raise _sin_tasa_vigente()
     tasa = _tasa_unica(_del_tramo(candidatas, plazo_meses))
     configuracion.validar_tasa_vigente(conn, id_sub_producto, tasa, hoy)
-    seguros, impuestos = _rubros(conn, id_tipo_credito, hoy, id_sub_producto)
+    seguros, impuestos = _rubros(
+        conn, id_tipo_credito, hoy, id_sub_producto, monto=monto
+    )
     return CondicionesCredito(
         **tasa,
         seguros=[RubroCredito(**r) for r in seguros],
@@ -223,7 +246,7 @@ def simular(
     tasa = _tasa_unica(_del_tramo(por_plazo, datos.plazo_meses))
     configuracion.validar_tasa_vigente(conn, datos.id_sub_producto, tasa, hoy)
     seguros, impuestos = _rubros(
-        conn, datos.id_tipo_credito, hoy, datos.id_sub_producto
+        conn, datos.id_tipo_credito, hoy, datos.id_sub_producto, monto=datos.monto
     )
 
     plan = amortizacion.calcular_plan(

@@ -54,6 +54,15 @@ class Rubro(Fila):
         return self
 
 
+class SeguroConfigurado(Rubro):
+    monto_desde: Monto | None = Field(
+        default=None, exclude_if=lambda valor: valor is None
+    )
+    monto_hasta: Monto | None = Field(
+        default=None, exclude_if=lambda valor: valor is None
+    )
+
+
 class Condiciones(Fila):
     plazo_minimo_meses: Plazo
     plazo_maximo_meses: Plazo
@@ -121,7 +130,7 @@ class Banda(Fila):
 
 MODELOS: dict[Clase, type[Fila]] = {
     "tasas": Tasa,
-    "seguros": Rubro,
+    "seguros": SeguroConfigurado,
     "impuestos": Rubro,
     "condiciones": Condiciones,
     "niveles": Nivel,

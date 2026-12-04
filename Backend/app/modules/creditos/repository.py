@@ -168,6 +168,8 @@ def rubros_configurados(
                JSON_VALUE(r.value,'$.nombre') AS nombre,
                JSON_VALUE(r.value,'$.tipoCalculo') AS tipo_calculo,
                TRY_CONVERT(decimal(18,4),JSON_VALUE(r.value,'$.valor')) AS valor,
+               TRY_CONVERT(decimal(18,2),JSON_VALUE(r.value,'$.montoDesde')) AS monto_desde,
+               TRY_CONVERT(decimal(18,2),JSON_VALUE(r.value,'$.montoHasta')) AS monto_hasta,
                CAST(CASE WHEN JSON_VALUE(r.value,'$.obligatorio')='true' THEN 1 ELSE 0 END AS bit) AS obligatorio
         FROM Credito.fn_ConfiguracionVigente(:clase,:id,:fecha) c
         OUTER APPLY OPENJSON(c.Filas) r

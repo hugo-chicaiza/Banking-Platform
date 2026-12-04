@@ -27,6 +27,7 @@ from app.modules.creditos.configuracion_schemas import (
     Nivel,
     Recargo,
     Rubro,
+    SeguroConfigurado,
     Tasa,
 )
 from app.modules.parametros import general
@@ -190,6 +191,18 @@ def validar_filas(clase: Clase, entradas: list[dict[str, object]]) -> list[Fila]
             dias,
             lambda f: (f.dias_desde, f.dias_hasta),
             lambda f: f.estado_cartera if isinstance(f, Banda) else None,
+        )
+    elif clase == "seguros":
+        seguros = cast(list[SeguroConfigurado], filas)
+        sin_rango = [
+            f.codigo for f in seguros if not f.monto_desde and f.monto_hasta is None
+        ]
+        if len(sin_rango) != len(set(sin_rango)):
+            raise problema(422, "RUBRO_DUPLICADO", "No repita el código de un rubro.")
+        _rangos(
+            seguros,
+            lambda fila: (fila.monto_desde or Decimal(0), fila.monto_hasta),
+            lambda fila: fila.codigo,
         )
     else:
         rubros = cast(list[Rubro], filas)
