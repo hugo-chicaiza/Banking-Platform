@@ -42,7 +42,7 @@ backend/
 │   │   ├── boveda/                # M5 · BOV-01..06
 │   │   ├── contabilidad/          # M6 · CON-01..07 + AC-01 asientos (internal service, no router)
 │   │   ├── aprobaciones/          # E0-08/E8-07 · Doble autorización, relevo, historial e indicadores
-│   │   └── reportes/              # E8-03/E8-05/E8-06/E8-07 · Motor de reportes (definiciones en código + vista/CSV/PDF + contables + cuentas + aprobaciones)
+│   │   └── reportes/              # E8-03/E8-04/E8-05/E8-06/E8-07 · Motor de reportes (definiciones en código + vista/CSV/PDF + caja + contables + cuentas + aprobaciones)
 │   │
 │   └── integrations/
 │       └── buro.py                # Simulated credit bureau client (replace with a real one later)

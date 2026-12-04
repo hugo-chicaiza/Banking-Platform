@@ -840,6 +840,11 @@ def _totales(conn: Connection, id_jornada: int) -> Fila:
     return totales
 
 
+def totales_cuadre_jornada(conn: Connection, id_jornada: int) -> Fila:
+    """Expone los totales calculados del cuadre para reutilización en reportes."""
+    return _totales(conn, id_jornada)
+
+
 def generar_cuadre(
     conn: Connection,
     usuario: Usuario,
