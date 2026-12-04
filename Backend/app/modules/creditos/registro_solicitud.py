@@ -12,7 +12,14 @@ from app.core.api.schemas import CamelModel
 from app.core.database.db import get_engine
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
-from app.modules.creditos import buro, garantes, plan_versionado, service, situacion
+from app.modules.creditos import (
+    buro,
+    consentimiento_seguro,
+    garantes,
+    plan_versionado,
+    service,
+    situacion,
+)
 from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import SimulacionRequest, SistemaAmortizacion
 from app.modules.parametros.service import hoy
@@ -36,6 +43,9 @@ class NuevaSolicitud(CamelModel):
     proposito: Motivo
     consiente_consulta_buro: Annotated[bool, Field(strict=True)]
     declara_licitud_fondos: Annotated[bool, Field(strict=True)]
+    consentimiento_seguro: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = (
+        None
+    )
 
 
 _CLIENTE = text("""
@@ -209,6 +219,13 @@ def registrar(
         ),
         hoy=dia_contable,
     )
+    seguro = plan.condiciones_seguro
+    if seguro is not None and datos.consentimiento_seguro != seguro.huella:
+        raise problema(
+            409,
+            "CONSENTIMIENTO_SEGURO_REQUERIDO",
+            "Vuelva a simular y acepte las condiciones vigentes del seguro.",
+        )
     canal = conn.execute(
         text("SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='VENT' AND Estado='A'")
     ).scalar_one_or_none()
@@ -248,6 +265,20 @@ def registrar(
             "proposito": datos.proposito,
         },
     ).scalar_one()
+    if seguro is not None:
+        conn.execute(
+            text("""
+                INSERT Credito.ConsentimientoSeguroSolicitud
+                    (IdSolicitud,Huella,Condiciones,RegistradoPor)
+                VALUES(:id,:huella,:condiciones,:actor)
+            """),
+            {
+                "id": id_solicitud,
+                "huella": seguro.huella,
+                "condiciones": seguro.model_dump_json(),
+                "actor": actor,
+            },
+        )
     estado = evaluar(
         conn,
         id_solicitud,
@@ -259,7 +290,9 @@ def registrar(
     if estado != "RECHAZADA" and datos.id_garante is not None:
         garantes.vincular(conn, id_solicitud, datos.id_garante, agencia)
     if estado == "APROBADA":
-        plan_versionado.guardar_plan(conn, id_solicitud, plan, dia_contable)
+        version = plan_versionado.guardar_plan(conn, id_solicitud, plan, dia_contable)
+        if seguro is not None:
+            consentimiento_seguro.vincular(conn, id_solicitud, version, seguro)
         conn.execute(
             text(
                 "UPDATE Credito.CreditoSolicitud SET InicioVigenciaAprobacion=:fecha WHERE IdSolicitud=:id"
