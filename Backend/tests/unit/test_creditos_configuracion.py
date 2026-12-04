@@ -611,3 +611,16 @@ def test_consulta_configuracion_sin_base_general(monkeypatch):
         "baseHeredada": None,
         "basePorConfirmar": False,
     }
+
+
+def test_seguros_permite_el_mismo_codigo_en_rangos_disjuntos():
+    filas = [
+        {**RUBRO, "tipoCalculo": "Fijo", "montoHasta": "1000.00"},
+        {**RUBRO, "tipoCalculo": "Fijo", "montoDesde": "1000.01"},
+    ]
+    assert len(c.validar_filas("seguros", filas)) == 2
+    filas[1]["montoDesde"] = "1000.00"
+    with pytest.raises(HTTPException) as error:
+        c.validar_filas("seguros", filas)
+    assert error.value.status_code == 422
+    assert "RANGOS_SOLAPADOS" in str(error.value.detail)
