@@ -42,6 +42,7 @@ backend/
 │   │   ├── boveda/                # M5 · BOV-01..06
 │   │   ├── contabilidad/          # M6 · CON-01..07 + AC-01 asientos (internal service, no router)
 │   │   ├── aprobaciones/          # E0-08/E8-07 · Doble autorización, relevo, historial e indicadores
+│   │   ├── auditoria/             # E8-01/E8-02/E8-09 · Bitácora, verificación de integridad y alertas de seguridad
 │   │   ├── sistema/               # E8-08 · Monitor de tareas programadas y ejecución manual
 │   │   └── reportes/              # E8-03..E8-08 · Motor de reportes (definiciones en código + vista/CSV/PDF + caja + contables + cuentas + aprobaciones + tareas)
 │   │

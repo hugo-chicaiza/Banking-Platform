@@ -892,6 +892,12 @@ ROLES_POR_RUTA.update(
             "AUDITOR",
         ),
         ("GET", "/api/v1/auditoria/verificaciones"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+        # E8-09: alertas de seguridad
+        ("GET", "/api/v1/auditoria/alertas"): ("ADMIN",),
+        ("GET", "/api/v1/auditoria/alertas/{idAlerta}"): ("ADMIN",),
+        ("POST", "/api/v1/auditoria/alertas/{idAlerta}/revision"): ("ADMIN",),
+        ("GET", "/api/v1/auditoria/reglas-alerta"): ("ADMIN",),
+        ("PUT", "/api/v1/auditoria/reglas-alerta/{codigo}"): ("ADMIN",),
         # E8-03: motor de reportes (permiso por reporte en Reportes.Definicion)
         ("GET", "/api/v1/reportes"): AUTH,
         ("GET", "/api/v1/reportes/ejecuciones"): AUTH,
@@ -1158,6 +1164,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
                 "/api/v1/productos",
                 "/api/v1/contabilidad/cuentas-producto",
                 "/api/v1/seguridad/historial-parametros",
+                "/api/v1/auditoria/reglas-alerta/",
             )
         )
         or ruta[1]
