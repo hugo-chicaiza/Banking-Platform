@@ -1,7 +1,7 @@
 from datetime import date, datetime, time
 from typing import Annotated, Literal
 
-from pydantic import ConfigDict, Field, StringConstraints
+from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
 from app.core.api.schemas import CamelModel, Money
 
@@ -401,3 +401,106 @@ class BalanceComprobacion(CamelModel):
     nivel: int
     cuentas: list[CuentaBalance]
     totales: TotalesBalance
+
+
+# ---------------------------------------------------------------------------
+# E2-04 (#373) · Tipos de asiento y conceptos contables (contrato)
+# ---------------------------------------------------------------------------
+
+EstadoCatalogo = Literal["Activo", "Inactivo"]
+NombreTipoAsiento = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)
+]
+DescripcionTipoAsiento = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
+]
+CodigoConcepto = Annotated[str, StringConstraints(pattern=r"^[A-Z][A-Z0-9_]{0,29}$")]
+DetalleConcepto = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+]
+
+
+def _al_menos_un_campo(modelo: CamelModel) -> None:
+    # null cuenta como no enviado: no hay nada que cambiar
+    if all(getattr(modelo, campo) is None for campo in type(modelo).model_fields):
+        raise ValueError("Indique al menos un campo para cambiar.")
+
+
+class TipoAsiento(CamelModel):
+    """Un tipo de asiento. Los define el software: cada uno corresponde a una operación
+    del código y no se crean desde la API. El contador solo los activa o desactiva,
+    cambia su nombre y descripción y, en los manuales, decide si requieren aprobación."""
+
+    id_tipo_asiento: int
+    codigo: str
+    nombre: str
+    descripcion: str
+    es_manual: bool
+    modulo: str | None = Field(
+        description="Módulo cuya operación genera el tipo (Caja, ATM, Creditos, "
+        "Cuentas, Contabilidad); null mientras no esté asignado."
+    )
+    requiere_aprobacion: bool = Field(
+        description="Solo en tipos manuales: el asiento pasa por aprobación (E0-08) "
+        "antes de contabilizarse. En los automáticos es siempre false."
+    )
+    tiene_plantilla_vigente: bool = Field(
+        description="Tiene una plantilla aprobada y vigente: si es automático, no se "
+        "puede desactivar."
+    )
+    estado: EstadoCatalogo
+
+
+class TipoAsientoEditar(CamelModel):
+    """Cambios a un tipo existente; al menos un campo. El código, si es manual y el
+    módulo no se editan."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nombre: NombreTipoAsiento | None = None
+    descripcion: DescripcionTipoAsiento | None = None
+    estado: EstadoCatalogo | None = None
+    requiere_aprobacion: Annotated[bool, Field(strict=True)] | None = Field(
+        default=None, description="Solo se acepta en tipos manuales."
+    )
+
+    @model_validator(mode="after")
+    def _algun_cambio(self) -> "TipoAsientoEditar":
+        _al_menos_un_campo(self)
+        return self
+
+
+class ConceptoContable(CamelModel):
+    """Un concepto contable: catálogo libre con que se clasifican los asientos."""
+
+    id_concepto_contable: int
+    codigo: str
+    detalle: str
+    estado: EstadoCatalogo
+    tiene_asientos: bool = Field(
+        description="Ya lo usa algún asiento: no se elimina, solo se desactiva."
+    )
+
+
+class ConceptoContableCrear(CamelModel):
+    """Alta de un concepto; nace Activo. El código es único y no cambia después."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    codigo: CodigoConcepto
+    detalle: DetalleConcepto
+
+
+class ConceptoContableEditar(CamelModel):
+    """Cambios a un concepto; al menos un campo. Un concepto no se elimina: se
+    desactiva con estado Inactivo."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    detalle: DetalleConcepto | None = None
+    estado: EstadoCatalogo | None = None
+
+    @model_validator(mode="after")
+    def _algun_cambio(self) -> "ConceptoContableEditar":
+        _al_menos_un_campo(self)
+        return self

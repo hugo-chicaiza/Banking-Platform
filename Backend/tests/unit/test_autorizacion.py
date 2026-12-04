@@ -236,6 +236,18 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "GET",
         "/api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos",
     ): ESCRITURA_CONTABLE,
+    # E2-04 (#373): tipos de asiento y conceptos contables
+    ("GET", "/api/v1/contabilidad/tipos-asiento"): LECTURA_CONTABLE,
+    (
+        "PATCH",
+        "/api/v1/contabilidad/tipos-asiento/{idTipoAsiento}",
+    ): EDICION_PLANTILLAS,
+    ("GET", "/api/v1/contabilidad/conceptos"): LECTURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/conceptos"): EDICION_PLANTILLAS,
+    (
+        "PATCH",
+        "/api/v1/contabilidad/conceptos/{idConceptoContable}",
+    ): EDICION_PLANTILLAS,
     ("POST", "/api/v1/contabilidad/asientos"): ESCRITURA_CONTABLE,
     ("PUT", "/api/v1/contabilidad/asientos/{idAsiento}"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/envio"): ESCRITURA_CONTABLE,
