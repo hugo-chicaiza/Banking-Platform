@@ -31,6 +31,7 @@ from .cuentas_producto_api import router as cuentas_producto_router
 from .libros_api import router as libros_router
 from .plantillas import router as plantillas_router
 from .seguro_depositos_api import router as seguro_depositos_router
+from .tipos_conceptos_api import router as tipos_conceptos_router
 
 router = APIRouter(
     prefix="/contabilidad",
@@ -48,6 +49,7 @@ router.include_router(cierre_diario_router)
 router.include_router(cierre_mensual_router)
 router.include_router(seguro_depositos_router)
 router.include_router(libros_router)
+router.include_router(tipos_conceptos_router)
 
 # ---------------------------------------------------------------------------
 # AC-02 · Fecha contable
