@@ -5,19 +5,24 @@ from functools import lru_cache
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import ConfigDict, Field, field_validator
 
 from app.core import csv as exportacion
 from app.core.api.errors import ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.api.schemas import CamelModel
-from app.core.security.auth import UsuarioActual, require_auth
+from app.core.security import audit
+from app.core.security.auth import UsuarioActual, require_auth, require_roles
 from app.modules.aprobaciones import identidad, lecturas
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.contratos import (
     Aprobacion,
     Bandeja,
+    FiltrosHistorial,
+    HistorialAprobaciones,
+    IndicadoresAprobacion,
+    IndicadoresEntrada,
     Rechazo,
     SolicitudAceptada,
     SolicitudDetalle,
@@ -208,12 +213,135 @@ def solicitar(
     return SolicitudAceptada(id_solicitud=id_)
 
 
+_ROLES_HISTORIAL = ("ADMIN", "SUPERVISOR", "AUDITOR")
+
+
+def _sin_cache(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-store"
+
+
+_DEP_HISTORIAL = [Depends(require_roles(*_ROLES_HISTORIAL)), Depends(_sin_cache)]
+_X_HISTORIAL = {"x-roles": list(_ROLES_HISTORIAL)}
+
+
+def _auditar_consulta(
+    usuario: UsuarioActual,
+    request: Request,
+    descripcion: str,
+    filtros: dict[str, Any],
+) -> None:
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="APR_HISTORIAL_CONSULTA",
+            tabla="Seguridad.SolicitudAprobacion",
+            id_registro=None,
+            resultado="Exitoso",
+            usuario=usuario.interno(),
+            ip=ip_cliente(request.scope),
+            descripcion=descripcion,
+            roles=usuario.roles_texto(),
+            agencia=usuario.agencia(),
+            sesion=usuario.id_sesion,
+            cambios={"filtros": {k: v for k, v in filtros.items() if v is not None}},
+        )
+    )
+
+
+def _exigir_sin_query(request: Request) -> None:
+    if request.query_params:
+        raise problema(
+            400,
+            "FILTROS_EN_URL",
+            "Los filtros deben enviarse en el cuerpo de la peticion, no en la URL.",
+        )
+
+
+@router.post(
+    "/historial/busqueda",
+    response_model=HistorialAprobaciones,
+    dependencies=_DEP_HISTORIAL,
+    openapi_extra=_X_HISTORIAL,
+)
+def buscar_historial(
+    filtros: FiltrosHistorial,
+    request: Request,
+    actor: Actual,
+    cola: Cola,
+    usuario: UsuarioActual,
+) -> HistorialAprobaciones:
+    """Historial paginado de aprobaciones con filtros en el cuerpo (E8-07)."""
+    _exigir_sin_query(request)
+    datos = filtros.model_dump()
+    resultado = lecturas.historial(cola, actor, datos)
+    _auditar_consulta(usuario, request, f"historial filas={resultado.total}", datos)
+    return resultado
+
+
+@router.post(
+    "/indicadores",
+    response_model=IndicadoresAprobacion,
+    dependencies=_DEP_HISTORIAL,
+    openapi_extra=_X_HISTORIAL,
+)
+def obtener_indicadores(
+    entrada: IndicadoresEntrada,
+    request: Request,
+    actor: Actual,
+    cola: Cola,
+    usuario: UsuarioActual,
+) -> IndicadoresAprobacion:
+    """Indicadores mensuales de aprobaciones (E8-07)."""
+    _exigir_sin_query(request)
+    resultado = lecturas.indicadores(
+        cola, actor, entrada.anio, entrada.mes, entrada.agencia
+    )
+    _auditar_consulta(
+        usuario,
+        request,
+        f"indicadores {entrada.anio}-{entrada.mes:02d} total={resultado.total}",
+        entrada.model_dump(),
+    )
+    return resultado
+
+
+def _es_lectura_supervision(
+    actor: Actor, cola: Servicio, datos: SolicitudDetalle
+) -> bool:
+    if datos.solicitante.sujeto == actor.sujeto:
+        return False
+    if not (set(_ROLES_HISTORIAL) & set(actor.roles)):
+        return False
+    try:
+        operacion = cola.registro.obtener(datos.codigo_transaccion, datos.tipo_objetivo)
+    except HTTPException as error:
+        if error.status_code != 404:
+            raise
+        return True
+    return not operacion.permite_aprobar(actor)
+
+
 @router.get("/{idSolicitud}", response_model=SolicitudDetalle)
 def ficha(
-    id_: Id, actor: Actual, cola: Cola, usuario: UsuarioActual
+    id_: Id, actor: Actual, cola: Cola, usuario: UsuarioActual, request: Request
 ) -> SolicitudDetalle:
     datos = lecturas.detalle(cola, actor, id_)
     alcance_operativo(actor, usuario, datos.id_agencia)
+    if _es_lectura_supervision(actor, cola, datos):
+        audit.registrar(
+            audit.EventoAuditoria(
+                accion="APR_HISTORIAL_CONSULTA",
+                tabla="Seguridad.SolicitudAprobacion",
+                id_registro=str(id_),
+                resultado="Exitoso",
+                usuario=usuario.interno(),
+                ip=ip_cliente(request.scope),
+                descripcion=f"detalle supervision solicitud={id_}",
+                roles=usuario.roles_texto(),
+                agencia=usuario.agencia(),
+                sesion=usuario.id_sesion,
+                cambios=None,
+            )
+        )
     return datos
 
 

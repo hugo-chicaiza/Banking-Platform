@@ -1,17 +1,24 @@
 """Bandejas paginadas con alcance aplicado en SQL, nunca solo en el navegador."""
 
-from datetime import UTC, datetime
+import calendar
+import statistics
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import bindparam
+from sqlalchemy import Connection, bindparam
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.contratos import (
     Bandeja,
+    EstadoSolicitud,
     EventoSolicitud,
+    HistorialAprobaciones,
+    HistorialItem,
+    IndicadoresAprobacion,
+    IndicadorOperacion,
     Responsable,
     SolicitudDetalle,
     SolicitudResumen,
@@ -24,7 +31,9 @@ from app.modules.parametros import general
 
 
 def _fecha(valor: datetime | None) -> datetime | None:
-    return valor.replace(tzinfo=UTC) if valor else None
+    if valor is None:
+        return None
+    return valor.replace(tzinfo=UTC) if valor.tzinfo is None else valor
 
 
 def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> SolicitudResumen:
@@ -237,10 +246,17 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
         fila = obtener(seg, id_, actor.organizacion)
         actor.alcance(fila["IdAgencia"])
         if fila["SolicitadoPor"] != actor.sujeto:
-            operacion = servicio.registro.obtener(
-                fila["CodigoTransaccion"], fila["TipoObjetivo"]
-            )
-            autorizado = operacion.permite_aprobar(actor)
+            try:
+                operacion = servicio.registro.obtener(
+                    fila["CodigoTransaccion"], fila["TipoObjetivo"]
+                )
+            except HTTPException as error:
+                if error.status_code != 404:
+                    raise
+                operacion = None
+            autorizado = (
+                operacion is not None and operacion.permite_aprobar(actor)
+            ) or bool(_ROLES_SUPERVISION & set(actor.roles))
         else:
             autorizado = True
         if not autorizado:
@@ -276,4 +292,343 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
             )
             for e in eventos
         ],
+    )
+
+
+_DESFASE_UTC = timedelta(hours=5)
+MAX_DIAS_HISTORIAL = 366
+_ROLES_SUPERVISION = frozenset({"ADMIN", "SUPERVISOR", "AUDITOR"})
+_ESTADOS_APROBADOS = frozenset({"Aprobada", "Ejecutada", "Fallida"})
+
+_WHERE_HISTORIAL = """
+    FROM Seguridad.SolicitudAprobacion AS s
+    WHERE s.IdOrganizacion = :org
+      AND (:global = 1 OR s.IdAgencia IS NULL OR s.IdAgencia IN :agencias)
+      AND (:agencia IS NULL OR s.IdAgencia = :agencia)
+      AND (CAST(:utc_desde AS datetime2) IS NULL OR s.FechaSolicitud >= :utc_desde)
+      AND (CAST(:utc_hasta AS datetime2) IS NULL OR s.FechaSolicitud < :utc_hasta)
+      AND (CAST(:estado AS varchar(20)) IS NULL OR s.Estado = :estado)
+      AND (CAST(:operacion AS varchar(20)) IS NULL OR s.CodigoTransaccion = :operacion)
+      AND (CAST(:solicitante AS int) IS NULL OR s.IdInternoSolicitante = :solicitante)
+      AND (CAST(:aprobador AS int) IS NULL OR s.IdInternoResolutor = :aprobador)
+"""
+
+_SQL_HISTORIAL_PAGINA = consulta(
+    "SELECT s.*, COUNT(*) OVER() AS TotalFiltrado"  # nosec B608 - SQL fijo parametrizado; _WHERE_HISTORIAL es constante
+    + _WHERE_HISTORIAL
+    + " ORDER BY s.FechaSolicitud DESC, s.IdSolicitud DESC"
+    + " OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY"
+).bindparams(bindparam("agencias", expanding=True))
+
+_SQL_HISTORIAL_REPORTE = consulta(
+    "SELECT s.*"  # nosec B608 - SQL fijo parametrizado; _WHERE_HISTORIAL es constante
+    + _WHERE_HISTORIAL
+    + " ORDER BY s.FechaSolicitud DESC, s.IdSolicitud DESC"
+).bindparams(bindparam("agencias", expanding=True))
+
+_SQL_INDICADORES = consulta(
+    "SELECT s.CodigoTransaccion, s.Estado, s.FechaSolicitud, s.FechaResolucion,"  # nosec B608 - SQL fijo parametrizado; _WHERE_HISTORIAL es constante
+    " CASE WHEN s.Estado IN ('Ejecutada', 'Fallida') AND (s.Intentos > 0"
+    " OR EXISTS (SELECT 1 FROM Seguridad.SolicitudAprobacionEvento AS e"
+    " WHERE e.IdSolicitud = s.IdSolicitud AND e.EstadoAnterior = 'Aprobada'"
+    " AND e.EstadoNuevo IN ('Ejecutada', 'Fallida') AND e.Sujeto IS NULL))"
+    " THEN 1 ELSE 0 END AS PorRelevo" + _WHERE_HISTORIAL
+).bindparams(bindparam("agencias", expanding=True))
+
+
+def dias_alerta(coop: Connection) -> int:
+    dias = general.valor(
+        coop,
+        "APR_DIAS_RESALTAR",
+        datetime.now(ZoneInfo("America/Guayaquil")).date(),
+    )
+    if not isinstance(dias, int) or isinstance(dias, bool) or dias < 1:
+        raise problema(
+            503, "PARAMETRO_INVALIDO", "El umbral de antiguedad no es valido."
+        )
+    return dias
+
+
+def _validar_rango_historial(
+    desde: date | None,
+    hasta: date | None,
+    estado: EstadoSolicitud | str | None = None,
+) -> tuple[date | None, date | None]:
+    if estado == EstadoSolicitud.PENDIENTE and desde is None and hasta is None:
+        return None, None
+    if desde is None or hasta is None:
+        raise problema(
+            400, "RANGO_REQUERIDO", "Indique el rango de fechas (desde y hasta)."
+        )
+    if hasta < desde:
+        raise problema(
+            422, "RANGO_INVALIDO", "La fecha hasta no puede ser anterior a desde."
+        )
+    if (hasta - desde).days + 1 > MAX_DIAS_HISTORIAL:
+        raise problema(
+            422,
+            "RANGO_EXCEDIDO",
+            f"El rango no puede superar {MAX_DIAS_HISTORIAL} dias.",
+        )
+    return desde, hasta
+
+
+def _validar_alcance_agencia(
+    global_admin: bool, agencias: tuple[str, ...], agencia: str | None
+) -> None:
+    if agencia is not None and not global_admin and agencia not in agencias:
+        raise problema(
+            403,
+            "AGENCIA_NO_AUTORIZADA",
+            "No tiene acceso a las solicitudes de esa agencia.",
+        )
+
+
+def _params_historial(
+    *,
+    org: str,
+    global_admin: bool,
+    agencias: tuple[str, ...],
+    desde: date | None,
+    hasta: date | None,
+    agencia: str | None = None,
+    estado: EstadoSolicitud | str | None = None,
+    operacion: str | None = None,
+    solicitante: int | None = None,
+    aprobador: int | None = None,
+) -> dict[str, Any]:
+    utc_desde = (
+        datetime.combine(desde, time()) + _DESFASE_UTC if desde is not None else None
+    )
+    utc_hasta = (
+        datetime.combine(hasta + timedelta(days=1), time()) + _DESFASE_UTC
+        if hasta is not None
+        else None
+    )
+    return {
+        "org": org,
+        "global": int(global_admin),
+        "agencias": list(agencias) or [""],
+        "agencia": agencia,
+        "utc_desde": utc_desde,
+        "utc_hasta": utc_hasta,
+        "estado": estado.value if isinstance(estado, EstadoSolicitud) else estado,
+        "operacion": operacion,
+        "solicitante": solicitante,
+        "aprobador": aprobador,
+    }
+
+
+def _resultado_ejecucion(fila: dict[str, Any]) -> str | None:
+    if fila["Estado"] == "Ejecutada":
+        return "Exitoso"
+    if fila["Estado"] == "Fallida":
+        return fila["CodigoError"] or "Fallida"
+    return fila["CodigoError"]
+
+
+def _item_historial(
+    fila: dict[str, Any], umbral_alerta: int, ahora: datetime
+) -> HistorialItem:
+    fecha_sol = _fecha(fila["FechaSolicitud"])
+    if fecha_sol is None:
+        raise ValueError("FechaSolicitud requerida")
+    fecha_res = _fecha(fila["FechaResolucion"])
+    referencia = fecha_res or ahora
+    antiguedad = max((referencia - fecha_sol).days, 0)
+    vencida = fila["Estado"] == EstadoSolicitud.PENDIENTE and (
+        ahora - fecha_sol
+    ) > timedelta(days=umbral_alerta)
+    return HistorialItem(
+        id_solicitud=fila["IdSolicitud"],
+        codigo_transaccion=fila["CodigoTransaccion"],
+        tipo_objetivo=fila["TipoObjetivo"],
+        id_objetivo=fila["IdObjetivo"],
+        id_agencia=fila["IdAgencia"],
+        estado=EstadoSolicitud(fila["Estado"]),
+        solicitante=Responsable(
+            sujeto=fila["SolicitadoPor"],
+            nombre=fila["NombreSolicitante"],
+            id_interno=fila["IdInternoSolicitante"],
+        ),
+        aprobador=Responsable(
+            sujeto=fila["ResueltoPor"],
+            nombre=fila["NombreResolutor"],
+            id_interno=fila["IdInternoResolutor"],
+        )
+        if fila["ResueltoPor"]
+        else None,
+        fecha_solicitud=fecha_sol,
+        fecha_resolucion=fecha_res,
+        antiguedad_dias=antiguedad,
+        vencida=vencida,
+        resultado_ejecucion=_resultado_ejecucion(fila),
+        comentario=fila["Comentario"],
+        codigo_error=fila["CodigoError"],
+    )
+
+
+def historial(
+    servicio: Servicio,
+    actor: Actor,
+    filtros: dict[str, Any],
+    *,
+    ahora: datetime | None = None,
+) -> HistorialAprobaciones:
+    """Historial paginado de aprobaciones con antigüedad y alerta (E8-07)."""
+    estado = filtros.get("estado")
+    desde, hasta = _validar_rango_historial(
+        filtros.get("desde"), filtros.get("hasta"), estado
+    )
+    agencia = filtros.get("agencia")
+    _validar_alcance_agencia(actor.global_admin, actor.agencias, agencia)
+    page: int = filtros["page"]
+    page_size: int = filtros["page_size"]
+    params = _params_historial(
+        org=actor.organizacion,
+        global_admin=actor.global_admin,
+        agencias=actor.agencias,
+        desde=desde,
+        hasta=hasta,
+        agencia=agencia,
+        estado=estado,
+        operacion=filtros.get("operacion"),
+        solicitante=filtros.get("solicitante"),
+        aprobador=filtros.get("aprobador"),
+    )
+    args = {**params, "offset": (page - 1) * page_size, "limite": page_size}
+    with servicio.seguridad.connect() as seg:
+        filas = seg.execute(_SQL_HISTORIAL_PAGINA, args).mappings().all()
+        primera = (
+            filas[0]
+            if filas
+            else (
+                seg.execute(_SQL_HISTORIAL_PAGINA, {**args, "offset": 0, "limite": 1})
+                .mappings()
+                .first()
+                if page > 1
+                else None
+            )
+        )
+    with servicio.cooperativa.connect() as coop:
+        dias = dias_alerta(coop)
+    instante = ahora or datetime.now(UTC)
+    return HistorialAprobaciones(
+        items=[_item_historial(dict(f), dias, instante) for f in filas],
+        total=int(primera["TotalFiltrado"]) if primera else 0,
+        page=page,
+        page_size=page_size,
+        dias_alerta=dias,
+    )
+
+
+def consultar_historial_reporte(
+    seg: Connection,
+    *,
+    org: str,
+    global_admin: bool,
+    agencias: tuple[str, ...],
+    desde: date,
+    hasta: date,
+    dias_alerta: int,
+    agencia: str | None = None,
+    estado: str | None = None,
+    operacion: str | None = None,
+    ahora: datetime | None = None,
+) -> list[HistorialItem]:
+    """Reutiliza el mismo WHERE del historial para el reporte APR-01."""
+    _validar_alcance_agencia(global_admin, agencias, agencia)
+    params = _params_historial(
+        org=org,
+        global_admin=global_admin,
+        agencias=agencias,
+        desde=desde,
+        hasta=hasta,
+        agencia=agencia,
+        estado=estado,
+        operacion=operacion,
+    )
+    filas = seg.execute(_SQL_HISTORIAL_REPORTE, params).mappings().all()
+    instante = ahora or datetime.now(UTC)
+    return [_item_historial(dict(f), dias_alerta, instante) for f in filas]
+
+
+def indicadores(
+    servicio: Servicio,
+    actor: Actor,
+    anio: int,
+    mes: int,
+    agencia: str | None = None,
+) -> IndicadoresAprobacion:
+    """Indicadores mensuales usando el mismo WHERE que el historial (E8-07)."""
+    _validar_alcance_agencia(actor.global_admin, actor.agencias, agencia)
+    desde = date(anio, mes, 1)
+    hasta = date(anio, mes, calendar.monthrange(anio, mes)[1])
+    params = _params_historial(
+        org=actor.organizacion,
+        global_admin=actor.global_admin,
+        agencias=actor.agencias,
+        desde=desde,
+        hasta=hasta,
+        agencia=agencia,
+    )
+    with servicio.seguridad.connect() as seg:
+        filas = seg.execute(_SQL_INDICADORES, params).mappings().all()
+
+    total = len(filas)
+    por_op: dict[str, dict[str, int]] = {}
+    aprobadas_tot = 0
+    rechazadas_tot = 0
+    relevo_tot = 0
+    horas_resolucion: list[float] = []
+
+    for f in filas:
+        codigo = str(f["CodigoTransaccion"])
+        estado = str(f["Estado"])
+        grupo = por_op.setdefault(
+            codigo,
+            {
+                "total": 0,
+                "aprobadas": 0,
+                "rechazadas": 0,
+                "pendientes": 0,
+                "canceladas": 0,
+            },
+        )
+        grupo["total"] += 1
+        if estado in _ESTADOS_APROBADOS:
+            grupo["aprobadas"] += 1
+            aprobadas_tot += 1
+        elif estado == "Rechazada":
+            grupo["rechazadas"] += 1
+            rechazadas_tot += 1
+        elif estado == "Pendiente":
+            grupo["pendientes"] += 1
+        elif estado == "Cancelada":
+            grupo["canceladas"] += 1
+        if f["PorRelevo"]:
+            relevo_tot += 1
+        fecha_sol = _fecha(f["FechaSolicitud"])
+        fecha_res = _fecha(f["FechaResolucion"])
+        if fecha_sol is not None and fecha_res is not None:
+            duracion = (fecha_res - fecha_sol).total_seconds() / 3600.0
+            horas_resolucion.append(max(duracion, 0.0))
+
+    return IndicadoresAprobacion(
+        anio=anio,
+        mes=mes,
+        agencia=agencia,
+        total=total,
+        por_operacion=[
+            IndicadorOperacion(codigo_transaccion=codigo, **conteos)
+            for codigo, conteos in sorted(por_op.items())
+        ],
+        porcentaje_aprobadas=round(aprobadas_tot * 100.0 / total, 2) if total else 0.0,
+        porcentaje_rechazadas=round(rechazadas_tot * 100.0 / total, 2)
+        if total
+        else 0.0,
+        mediana_resolucion_horas=(
+            round(statistics.median(horas_resolucion), 2) if horas_resolucion else None
+        ),
+        resueltas_por_relevo=relevo_tot,
     )
