@@ -1,5 +1,25 @@
 [
   {
+    "familia": "ATM_FALTANTE",
+    "tipo": "ATM_FALTANTE",
+    "concepto": "AJUSTE_FALTANTE",
+    "lineas": [
+      ["DEBITO","DIFERENCIA","FIJA",null,"19902515"],
+      ["CREDITO","DIFERENCIA","FIJA",null,"11010515"]
+    ]
+  },
+  {
+    "familia": "CREDITO_DESEMBOLSO_CUENTA",
+    "tipo": "CREDITO_DESEMBOLSO",
+    "concepto": "DESEMBOLSO_CREDITO",
+    "lineas": [
+      ["DEBITO","PRINCIPAL","PRODUCTO","CARTERA","140205"],
+      ["CREDITO","PRINCIPAL","CONTRAPRODUCTO","CAPITAL","21013505"],
+      ["DEBITO","IMPUESTO","PRODUCTO","CARTERA","140205"],
+      ["CREDITO","IMPUESTO","FIJA",null,"25059005"]
+    ]
+  },
+  {
     "familia": "APORTE_CERTIFICADO",
     "tipo": "APORTE_CERTIFICADO",
     "concepto": "APORTE_CERTIFICADO",

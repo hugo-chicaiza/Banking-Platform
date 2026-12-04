@@ -31,6 +31,9 @@ from app.modules.transacciones.numeracion import (
     reservar_comprobante_ventanilla,
 )
 
+# El catálogo VENT contiene el tipo contable. AC-01 selecciona por familia.
+_FAMILIA_RETIRO = "RET_EFECTIVO_CAJA"
+
 
 def dependencias_deposito(
     base: Annotated[DependenciasOperacion, Depends(dependencias_operacion)],
@@ -113,7 +116,9 @@ class DependenciasVentanilla(DependenciasNoConfiguradas):
         configurado = type(self)(
             self._canal, self._pais, config.movimiento, config.procesamiento
         )
-        configurado._evento = config.asiento
+        configurado._evento = (
+            _FAMILIA_RETIRO if self.tipo == "Retiro" else config.asiento
+        )
         configurado._prefijo = config.prefijo
         return configurado
 
@@ -175,7 +180,7 @@ class DependenciasVentanilla(DependenciasNoConfiguradas):
         if (datos.tipo_transaccion, datos.tipo_operacion) != (self.tipo, "Normal"):
             return super().contabilizar(conn, datos)
         evento = self._evento or (
-            "CAJA_DEPOSITO" if self.tipo == "Deposito" else "CAJA_RETIRO"
+            "CAJA_DEPOSITO" if self.tipo == "Deposito" else _FAMILIA_RETIRO
         )
         return contabilizar_por_plantilla(conn, datos, evento)
 
@@ -355,5 +360,5 @@ def contabilizar_retiro(
         id_cajero=id_cajero,
         fecha_hora=fecha_hora,
         monto=monto,
-        evento="CAJA_RETIRO",
+        evento=_FAMILIA_RETIRO,
     )
