@@ -406,7 +406,7 @@ Las dos migraciones que siguen completan el paquete anterior; no reejecute los b
 
 Antes de ejecutar, compruebe que no hay pagos duplicados por transaccion/cuota y que existen las tablas base de E9-08/E9-11. Despues, confirme las dos tablas nuevas, FKs confiables, indices, CK_E909_CreditoCuota_Estado, plantilla contable con seis componentes y dos eventos de auditor?a activos. No active configuraci?n de cuentas de SEGUROS/IMPUESTOS sin aprobaci?n contable y cuentas auxiliares reales.
 
-La migraci?n de Cooperativa se ensayo en CooperativaDB_E7_Actual_Lab mediante una transaccion local revertida. La prueba encontro y corrigio el origen invalido CREDITOS a CREDITO; el segundo ensayo revirtio correctamente. No se ejecuto en Azure. El bloque de SeguridadDB tambien paso un ensayo local con rollback.
+La migraci?n de Cooperativa se ensayo en CooperativaDB_E7_Actual_Lab mediante una transaccion local revertida. La prueba encontro y corrigio el origen invalido CREDITOS a CREDITO; el segundo ensayo revirtio correctamente. No se ejecuto en Azure. El bloque de SeguridadDB tambien paso un ensayo local con rollback. CooperativaDB se ejecuto dos veces en una sola transaccion local, y ambas pasadas terminaron sin error antes del rollback.
 
 Verificaci?n posterior en CooperativaDB:
 
@@ -485,6 +485,12 @@ CREATE TABLE Credito.CreditoCuotaPagoMora (
     MontoMora decimal(18,2) NOT NULL CONSTRAINT CK_CreditoCuotaPagoMora_Monto CHECK (MontoMora > 0),
     CONSTRAINT UQ_CreditoCuotaPagoMora_Pago_Mora UNIQUE(IdCreditoCuotaPago,IdMora)
 );
+IF COL_LENGTH(N'Credito.CreditoCuotaPagoMora',N'IdCreditoCuotaPago') IS NULL
+   OR COL_LENGTH(N'Credito.CreditoCuotaPagoMora',N'IdMora') IS NULL
+   OR COL_LENGTH(N'Credito.CreditoCuotaPagoMora',N'MontoMora') IS NULL
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name=N'FK_CreditoCuotaPagoMora_Pago')
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name=N'FK_CreditoCuotaPagoMora_Mora')
+    THROW 57690, 'Credito.CreditoCuotaPagoMora existente incompatible.', 1;
 
 IF OBJECT_ID(N'Credito.CreditoCuotaPagoReverso', N'U') IS NULL
 CREATE TABLE Credito.CreditoCuotaPagoReverso (
@@ -496,8 +502,14 @@ CREATE TABLE Credito.CreditoCuotaPagoReverso (
     RegistradoPor int NOT NULL,
     FechaRegistroUTC datetime2(3) NOT NULL CONSTRAINT DF_CreditoCuotaPagoReverso_Fecha DEFAULT SYSUTCDATETIME()
 );
-CREATE UNIQUE INDEX UX_CreditoCuotaPagoReverso_Transaccion
-    ON Credito.CreditoCuotaPagoReverso(IdTransaccionReverso,IdCreditoCuotaPago);
+IF COL_LENGTH(N'Credito.CreditoCuotaPagoReverso',N'IdTransaccionReverso') IS NULL
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name=N'FK_CreditoCuotaPagoReverso_Pago')
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name=N'FK_CreditoCuotaPagoReverso_Transaccion')
+    THROW 57690, 'Credito.CreditoCuotaPagoReverso existente incompatible.', 1;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'Credito.CreditoCuotaPagoReverso')
+               AND name=N'UX_CreditoCuotaPagoReverso_Transaccion')
+    CREATE UNIQUE INDEX UX_CreditoCuotaPagoReverso_Transaccion
+        ON Credito.CreditoCuotaPagoReverso(IdTransaccionReverso,IdCreditoCuotaPago);
 
 IF OBJECT_ID(N'Credito.CuentaPagoRubro', N'U') IS NULL
 CREATE TABLE Credito.CuentaPagoRubro (
@@ -510,8 +522,16 @@ CREATE TABLE Credito.CuentaPagoRubro (
     IdSolicitud bigint NULL,
     CONSTRAINT CK_CuentaPagoRubro_Vigencia CHECK (VigenciaHasta IS NULL OR VigenciaHasta >= VigenciaDesde)
 );
-CREATE UNIQUE INDEX UX_CuentaPagoRubro_Vigente
-    ON Credito.CuentaPagoRubro(IdSubProducto,CodigoRubro) WHERE VigenciaHasta IS NULL;
+IF COL_LENGTH(N'Credito.CuentaPagoRubro',N'IdSubProducto') IS NULL
+   OR COL_LENGTH(N'Credito.CuentaPagoRubro',N'CodigoRubro') IS NULL
+   OR COL_LENGTH(N'Credito.CuentaPagoRubro',N'IdCuentaContable') IS NULL
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name=N'FK_CuentaPagoRubro_SubProducto')
+   OR NOT EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name=N'FK_CuentaPagoRubro_Cuenta')
+    THROW 57690, 'Credito.CuentaPagoRubro existente incompatible.', 1;
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'Credito.CuentaPagoRubro')
+               AND name=N'UX_CuentaPagoRubro_Vigente')
+    CREATE UNIQUE INDEX UX_CuentaPagoRubro_Vigente
+        ON Credito.CuentaPagoRubro(IdSubProducto,CodigoRubro) WHERE VigenciaHasta IS NULL;
 
 DECLARE @codigo varchar(30)='CREDITO_PAGO',
         @codigo_concepto varchar(30)='CRE_PAGO',
@@ -579,6 +599,10 @@ IF @vigente IS NULL OR EXISTS (
     ) e(Orden,Lado,Origen,Rol,Componente)
 )
     THROW 57690, 'La plantilla CREDITO_PAGO es incompatible con la matriz E9-09.', 1;
+IF (SELECT COUNT_BIG(*) FROM Contabilidad.PlantillaAsientoDetalle WHERE IdPlantillaAsiento=@vigente)<>6
+   OR EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsientoDetalle
+              WHERE IdPlantillaAsiento=@vigente AND IdCuentaContable IS NOT NULL)
+    THROW 57690, 'La plantilla CREDITO_PAGO tiene detalles duplicados o cuentas fijas incompatibles.', 1;
 
 COMMIT TRANSACTION;
 GO
