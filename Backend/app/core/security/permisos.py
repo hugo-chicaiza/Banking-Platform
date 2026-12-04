@@ -53,6 +53,7 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "cre-documento:validar": (),
     "cre-desembolsar": (),
     "cre-desembolsar:reversar": (),
+    "cre-pago": ("CAJERO",),
     "cta-retencion": ("SUPERVISOR", "CUMPLIMIENTO"),
     "trx-comprobante": ("CAJERO",),
 }

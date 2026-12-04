@@ -1,0 +1,300 @@
+"""Consultas de seguimiento de créditos y exigible a una fecha (E9-10)."""
+
+from datetime import date
+from decimal import Decimal
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from sqlalchemy import Connection, text
+
+from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.schemas import CamelModel
+from app.core.database.db import cooperativa
+from app.core.security.auth import UsuarioActual, require_roles
+from app.core.security.operador import exigir_agencia_autorizada
+
+router = APIRouter(
+    prefix="/creditos",
+    tags=["creditos"],
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_roles("AUDITOR", "CONTADOR", "ADMIN"))],
+)
+Db = Annotated[Connection, Depends(cooperativa)]
+IdCredito = Annotated[int, Path(gt=0, le=9223372036854775807)]
+
+
+class CuotaSeguimiento(CamelModel):
+    id_cuota: int
+    numero: int
+    vencimiento: date
+    capital: Decimal
+    capital_abonado: Decimal
+    interes: Decimal
+    interes_pagado: Decimal
+    seguros: Decimal
+    seguros_pagados: Decimal
+    impuestos: Decimal
+    impuestos_pagados: Decimal
+    estado: str
+
+
+class PagoSeguimiento(CamelModel):
+    id_transaccion: int
+    fecha_pago: date
+    monto: Decimal
+    estado: str
+
+
+class EventoSeguimiento(CamelModel):
+    tipo: str
+    fecha_utc: str
+
+
+class SeguimientoCredito(CamelModel):
+    id_credito: int
+    numero_credito: str
+    id_solicitud: int
+    id_cliente: int
+    id_agencia: str
+    id_subproducto: int
+    monto_original: Decimal
+    capital_pendiente: Decimal
+    tasa_nominal_anual: Decimal
+    estado: str
+    estado_cartera: str
+    condicion: str
+    fecha_desembolso: date
+    fecha_cancelacion: date | None
+    cuotas: list[CuotaSeguimiento]
+    pagos: list[PagoSeguimiento]
+    historial: list[EventoSeguimiento]
+
+
+class LiquidacionFecha(CamelModel):
+    id_credito: int
+    fecha_corte: date
+    capital_pendiente: Decimal
+    principal_vencido: Decimal
+    interes_vencido: Decimal
+    seguros_vencidos: Decimal
+    impuestos_vencidos: Decimal
+    mora_pendiente: Decimal
+    total_exigible_vencido: Decimal
+    incluye_interes_futuro: bool = False
+
+
+def _credito(conn: Connection, id_credito: int, usuario: UsuarioActual):
+    fila = (
+        conn.execute(
+            text("""
+                SELECT IdCredito,NumeroCredito,IdSolicitud,IdCliente,IdAgencia,
+                       IdSubProducto,MontoOriginal,CapitalPendiente,TasaNominalAnual,
+                       Estado,EstadoCartera,Condicion,FechaDesembolso,FechaCancelacion
+                FROM Credito.Credito WITH (HOLDLOCK)
+                WHERE IdCredito=:credito
+            """),
+            {"credito": id_credito},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
+    try:
+        exigir_agencia_autorizada(usuario, str(fila["IdAgencia"]).strip())
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise problema(
+                404, "CREDITO_NO_ENCONTRADO", "El crédito no existe."
+            ) from None
+        raise
+    return dict(fila)
+
+
+@router.get(
+    "/{idCredito}/seguimiento",
+    response_model=SeguimientoCredito,
+    operation_id="CRESeguimientoCredito",
+)
+def obtener_seguimiento(
+    idCredito: IdCredito,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+) -> SeguimientoCredito:
+    credito = _credito(conn, idCredito, usuario)
+    cuotas = (
+        conn.execute(
+            text("""
+            SELECT IdCuota AS id_cuota,Numero AS numero,Vencimiento AS vencimiento,
+                   CapitalOriginal AS capital,CapitalAbonado AS capital_abonado,
+                   Interes AS interes,InteresPagado AS interes_pagado,
+                   TotalSeguros AS seguros,SegurosPagados AS seguros_pagados,
+                   TotalImpuestos AS impuestos,ImpuestosPagados AS impuestos_pagados,
+                   Estado AS estado
+            FROM Credito.CreditoCuota WITH (HOLDLOCK)
+            WHERE IdCredito=:credito ORDER BY Numero
+        """),
+            {"credito": idCredito},
+        )
+        .mappings()
+        .all()
+    )
+    pagos = (
+        conn.execute(
+            text("""
+            SELECT p.IdTransaccion AS id_transaccion,p.FechaPago AS fecha_pago,
+                   p.TotalPagado AS monto,
+                   CASE WHEN r.IdCreditoCuotaPago IS NULL THEN 'APLICADO' ELSE 'REVERSADO' END AS estado
+            FROM Credito.CreditoCuotaPago p WITH (HOLDLOCK)
+            JOIN Credito.CreditoCuota q WITH (HOLDLOCK) ON q.IdCuota=p.IdCuota
+            LEFT JOIN Credito.CreditoCuotaPagoReverso r WITH (HOLDLOCK)
+              ON r.IdCreditoCuotaPago=p.IdCreditoCuotaPago
+            WHERE q.IdCredito=:credito
+            ORDER BY p.FechaPago,p.IdTransaccion
+        """),
+            {"credito": idCredito},
+        )
+        .mappings()
+        .all()
+    )
+    historial = (
+        conn.execute(
+            text("""
+            SELECT TipoEvento AS tipo,CONVERT(varchar(33),FechaUTC,126)+'Z' AS fecha_utc
+            FROM Credito.CreditoEvento WITH (HOLDLOCK)
+            WHERE IdCredito=:credito ORDER BY FechaUTC,IdEvento
+        """),
+            {"credito": idCredito},
+        )
+        .mappings()
+        .all()
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return SeguimientoCredito(
+        id_credito=credito["IdCredito"],
+        numero_credito=credito["NumeroCredito"],
+        id_solicitud=credito["IdSolicitud"],
+        id_cliente=credito["IdCliente"],
+        id_agencia=str(credito["IdAgencia"]).strip(),
+        id_subproducto=credito["IdSubProducto"],
+        monto_original=credito["MontoOriginal"],
+        capital_pendiente=credito["CapitalPendiente"],
+        tasa_nominal_anual=credito["TasaNominalAnual"],
+        estado=credito["Estado"],
+        estado_cartera=credito["EstadoCartera"],
+        condicion=credito["Condicion"],
+        fecha_desembolso=credito["FechaDesembolso"],
+        fecha_cancelacion=credito["FechaCancelacion"],
+        cuotas=[CuotaSeguimiento.model_validate(dict(fila)) for fila in cuotas],
+        pagos=[PagoSeguimiento.model_validate(dict(fila)) for fila in pagos],
+        historial=[EventoSeguimiento.model_validate(dict(fila)) for fila in historial],
+    )
+
+
+@router.get(
+    "/{idCredito}/liquidacion",
+    response_model=LiquidacionFecha,
+    operation_id="CRELiquidacionAFecha",
+)
+def liquidacion_a_fecha(
+    idCredito: IdCredito,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+    fecha_corte: Annotated[date, Query(alias="fechaCorte")],
+) -> LiquidacionFecha:
+    _credito(conn, idCredito, usuario)
+    fila = (
+        conn.execute(
+            text("""
+            WITH PagosValidos AS (
+                SELECT p.IdCuota,p.IdCreditoCuotaPago,p.Capital,p.Interes,
+                       p.TotalSeguros,p.TotalImpuestos,p.RecargoMora,p.IdMora
+                FROM Credito.CreditoCuotaPago p
+                LEFT JOIN Credito.CreditoCuotaPagoReverso r
+                  ON r.IdCreditoCuotaPago=p.IdCreditoCuotaPago
+                 AND r.FechaReverso<=:corte
+                WHERE p.FechaPago<=:corte AND r.IdCreditoCuotaPago IS NULL
+            ),
+            PagosMora AS (
+                SELECT pm.IdMora,SUM(pm.MontoMora) AS Monto
+                FROM Credito.CreditoCuotaPagoMora pm
+                JOIN PagosValidos p ON p.IdCreditoCuotaPago=pm.IdCreditoCuotaPago
+                GROUP BY pm.IdMora
+            ),
+            MoraLegacy AS (
+                SELECT p.IdMora,SUM(p.RecargoMora) AS Monto
+                FROM PagosValidos p WHERE p.IdMora IS NOT NULL
+                GROUP BY p.IdMora
+            ),
+            Mora AS (
+                SELECT SUM(CASE WHEN m.RecargoMora-COALESCE(pm.Monto,0)-COALESCE(ml.Monto,0)>0
+                                THEN m.RecargoMora-COALESCE(pm.Monto,0)-COALESCE(ml.Monto,0) ELSE 0 END) AS Pendiente
+                FROM Credito.CreditoCuotaMora m
+                JOIN Credito.CreditoCuota q ON q.IdCuota=m.IdCuota
+                LEFT JOIN PagosMora pm ON pm.IdMora=m.IdMora
+                LEFT JOIN MoraLegacy ml ON ml.IdMora=m.IdMora
+                WHERE q.IdCredito=:credito AND m.FechaCalculo<=:corte
+            ),
+            Resumen AS (
+                SELECT
+                    SUM(CASE WHEN q.Vencimiento<=:corte THEN q.CapitalOriginal-COALESCE(p.Capital,0) ELSE 0 END) AS PrincipalVencido,
+                    SUM(CASE WHEN q.Vencimiento<=:corte THEN q.Interes-COALESCE(p.Interes,0) ELSE 0 END) AS InteresVencido,
+                    SUM(CASE WHEN q.Vencimiento<=:corte THEN q.TotalSeguros-COALESCE(p.Seguros,0) ELSE 0 END) AS SegurosVencidos,
+                    SUM(CASE WHEN q.Vencimiento<=:corte THEN q.TotalImpuestos-COALESCE(p.Impuestos,0) ELSE 0 END) AS ImpuestosVencidos,
+                    SUM(q.CapitalOriginal)-COALESCE(SUM(p.Capital),0) AS CapitalPendiente
+                FROM Credito.CreditoCuota q
+                OUTER APPLY (
+                    SELECT SUM(v.Capital) Capital,SUM(v.Interes) Interes,
+                           SUM(v.TotalSeguros) Seguros,SUM(v.TotalImpuestos) Impuestos
+                    FROM PagosValidos v WHERE v.IdCuota=q.IdCuota
+                ) p
+                WHERE q.IdCredito=:credito
+            )
+            SELECT COALESCE(r.CapitalPendiente,0) AS CapitalPendiente,
+                   COALESCE(r.PrincipalVencido,0) AS PrincipalVencido,
+                   COALESCE(r.InteresVencido,0) AS InteresVencido,
+                   COALESCE(r.SegurosVencidos,0) AS SegurosVencidos,
+                   COALESCE(r.ImpuestosVencidos,0) AS ImpuestosVencidos,
+                   COALESCE(m.Pendiente,0) AS MoraPendiente
+            FROM Resumen r CROSS JOIN Mora m
+        """),
+            {"corte": fecha_corte, "credito": idCredito},
+        )
+        .mappings()
+        .one()
+    )
+    valores = {k: Decimal(str(v or 0)) for k, v in fila.items()}
+    if any(valor < 0 for valor in valores.values()):
+        raise problema(
+            409,
+            "SALDO_CREDITO_INCONSISTENTE",
+            "La historia de pagos supera el saldo contractual; solicite conciliación.",
+        )
+    total = sum(
+        (
+            valores[k]
+            for k in (
+                "PrincipalVencido",
+                "InteresVencido",
+                "SegurosVencidos",
+                "ImpuestosVencidos",
+                "MoraPendiente",
+            )
+        ),
+        Decimal(0),
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return LiquidacionFecha(
+        id_credito=idCredito,
+        fecha_corte=fecha_corte,
+        capital_pendiente=valores["CapitalPendiente"],
+        principal_vencido=valores["PrincipalVencido"],
+        interes_vencido=valores["InteresVencido"],
+        seguros_vencidos=valores["SegurosVencidos"],
+        impuestos_vencidos=valores["ImpuestosVencidos"],
+        mora_pendiente=valores["MoraPendiente"],
+        total_exigible_vencido=total,
+    )

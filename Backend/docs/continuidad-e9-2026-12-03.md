@@ -1,0 +1,70 @@
+# Continuidad E9 — 3 de diciembre de 2026
+
+## Estado y reglas para retomar
+
+- No repetir la certificación de E6: sus correcciones están integradas y las evidencias anteriores se conservan en `diagnostico-issues-2026-11-23.md` y `E6-QA-local/continuidad-certificacion-e6-2026-12-03.md`.
+- No crear ni modificar usuarios, roles, permisos, organizaciones o entornos WorkOS. No mapear permisos de otros dominios a aprobaciones de crédito.
+- No ejecutar migraciones en Azure ni tocar sus datos. El paquete para SSMS está en [e9-paquete-migraciones-ssms.md](e9-paquete-migraciones-ssms.md).
+- Mantener `CRE_VENCER_APROBACIONES` inactiva.
+- Issues #30, #72 y #31 siguen abiertas. Ninguna se cierra solo por tener PR mergeados o pruebas controladas.
+
+## E9-06 #30 — decisiones por nivel
+
+Los PR backend [#614](https://github.com/hugo-chicaiza/Banking-Platform/pull/614) y frontend [#189](https://github.com/Djtv1304/banking-platform-front/pull/189) están integrados. La implementación conserva middleware WorkOS, permiso exacto `cre-solicitar:aprobar`, agencia, jerarquía, segregación y concurrencia. La certificación controlada previa cubrió los cuatro criterios con dependencias reales de autorización y laboratorio SQL Server/MongoDB aislado; el resultado incluía 102 pruebas dirigidas, concurrencia, rollback y recuperación.
+
+La lectura WorkOS del 2026-12-03 está detallada en [e9-workos-staging.md](e9-workos-staging.md). `EnquoCoop` tiene 18 membresías activas y `Test Organization` no tiene membresías activas. `org-aprobador-credito` no tiene miembros y solo concede lectura/exportación de productos. No existe `cre-solicitar:aprobar`, `cre-documento` ni permiso de aprobación de crédito compatible. No se asignó ningún rol ni permiso. La ruta falla cerrada con 403 cuando el permiso no está presente; esto no causa errores de arranque o despliegue, pero no certifica operación real con un aprobador WorkOS y deja #30 abierta.
+
+## E9-07 #72 — plan, documentos, garantías y seguro
+
+Los PR base backend [#616](https://github.com/hugo-chicaiza/Banking-Platform/pull/616) y frontend [#190](https://github.com/Djtv1304/banking-platform-front/pull/190) están integrados. El PR backend [#643](https://github.com/hugo-chicaiza/Banking-Platform/pull/643) y frontend [#206](https://github.com/Djtv1304/banking-platform-front/pull/206) integraron la configuración de primas por rango y se preservaron.
+
+El código versiona y verifica por SHA-256 los PDF del plan, conserva versiones previas descargables, guarda el consentimiento del seguro por huella de condiciones y versión aprobada, registra las copias firmadas o su referencia física y mantiene evidencias de garantía/seguro pendientes hasta una validación segregada. Las propuestas de pagaré y contrato siguen rotuladas `BORRADOR QA - SIN VALIDEZ`; no son documentos institucionales aprobados. La configuración de rangos es parametrizable; no se inventan porcentajes ni reglas monetarias.
+
+En esta sesión se añadieron pruebas unitarias dirigidas para impedir que una huella de seguro modificada confirme el crédito y para verificar el vínculo del consentimiento a la versión del plan. Resultado de la línea backend: 13 pruebas dirigidas aprobadas; Ruff check y format aprobados. En frontend, Playwright aprobó la prueba sintética que invalida consentimiento al cambiar la simulación y envía la nueva huella. El código de confirmación está en la rama local `feat/e907-consentimiento` (backend `1faec55`, frontend `9c157a9`, además de pruebas locales sin commit); no se abrió otro PR ni se publicaron estos cambios.
+
+Pendiente para certificación operativa: WorkOS no contiene `cre-documento` ni `cre-documento:validar`; no hay asignación compatible que pueda hacerse sin elevar privilegios cruzados. La ausencia mantiene las acciones bloqueadas. Validar una evidencia requiere además documento/fuente institucional verificable; la existencia de garante o una referencia sin validación no significa garantía constituida ni seguro aceptado. E9-08 debe permanecer bloqueado frente a requisitos sin validar.
+
+## E9-08 #31 — desembolso y conciliación histórica
+
+La rama backend local `feat/e908-desembolso` parte del merge de develop `24055d8`; integra el desembolso HTTP/SIS, contabilización multibanda, SOLCA una sola vez, retención cuando aplica, crédito, cuotas, comprobante/PDF, reverso mediante autorizador y reconstrucción histórica idempotente. El backend pasó 90 pruebas dirigidas después de integrar la configuración de seguros de #643. Playwright pasó un escenario sintético de interfaz; no representa integración monetaria real. El ensayo histórico sintético trató cuatro solicitudes dentro de una transacción aislada y la revirtió.
+
+La consulta de conciliación no encontró aún asiento legible para los desembolsos históricos sintéticos (`ASIENTO_LEGADO_NO_LOCALIZADO`). No se deben inventar asientos ni trasladar saldos con DML; el mapeo y la conciliación deben validarse contra el mayor institucional y aplicar el mecanismo oficial E2-01. El merge de E9-08 sigue bloqueado hasta ejecutar/verificar el paquete SQL compatible y completar esa conciliación. No se ha hecho push ni se ha creado PR para esta rama en esta sesión.
+
+## Migraciones y evidencia del laboratorio
+
+El paquete SSMS tiene ocho scripts en el orden documentado: `1700`, `1710`, `1720`, `1730`, `1731` (SeguridadDB), `1740`, `1750` y `1751`; los dos últimos pertenecen a CooperativaDB. Los ocho bloques del documento se cotejaron contra sus scripts versionados y coinciden. No se ejecutó DDL en Azure. Las repeticiones de `1750`/`1751` aprobadas en esta sesión fueron únicamente contra el SQL Server local aislado; no prueban el esquema compartido.
+
+Las pruebas de consentimiento/evidencia en local no certifican WorkOS real, el mayor contable de Azure, la validez institucional de documentos, la constitución de garantías ni la aceptación de pólizas. No afirmar CI, SonarCloud o despliegues para las ramas locales no publicadas.
+
+## E9-09 a E9-15 — dependencias funcionales revisadas
+
+Esta revisión se hizo sobre `origin/develop` (`ba95342`) y los contratos GitHub de #34, #35, #36, #37, #421 y #422. No se volvió a consultar WorkOS ni a diagnosticar la conciliación histórica de #31.
+
+- **E9-09 #34, cobro de cuota:** en develop no están las rutas `POST /creditos/{idCredito}/pagos` ni `POST /caja/jornadas/{id}/pagos-credito`, ni un servicio que aplique pagos a `CreditoCuotaPago`. El laboratorio local sí contiene `CreditoCuotaPago`, `CreditoCuotaMora` y columnas de pago acumulado; esto demuestra esquema en ese laboratorio, no un flujo operativo en develop. El contrato también depende del crédito creado y enlazado por E9-08 y del pago de ventanilla E7-04. No hay implementación que pueda cerrarse sin desarrollar el flujo financiero.
+- **E9-10 #35, seguimiento y liquidación:** develop ofrece consultas de planes por `IdSolicitud`, pero no las rutas de crédito por `IdCredito`, sus cuotas/pagos/mora/eventos ni la liquidación a una fecha del contrato. Requiere el identificador y las relaciones de `Credito.Credito` de E9-08, aún no integrados en develop. La liquidación depende además de saldos de pago y mora coherentes con E9-09/E9-11.
+- **E9-11 #36, mora y vencimiento:** el módulo `Backend/app/modules/creditos/vencimiento.py` implementa únicamente el vencimiento de aprobaciones no desembolsadas. No existen los ejecutores `CRE_CUOTAS_VENCIDAS` ni `CRE_MORA`. `Condiciones.dias_gracia_mora` existe en la configuración E9-01; los rangos `recargos` están versionados como `PorConfirmar=1`, así que no se deben aplicar como política real hasta su aprobación. La migración 202612020930 registra únicamente `CRE_VENCER_APROBACIONES`; esa tarea debe permanecer inactiva. Las dos tareas faltantes dependen del crédito de E9-08 y de que E9-09 mantenga actualizado el capital pagado.
+- **E9-12 #37:** depende de cobros E9-09 para distinguir capital vencido de capital prepagable, de liquidación a fecha de E9-10 y de guardar la nueva versión PDF con E9-07; no se encontraron operaciones `AbonoCapital` o `Cancelacion` integradas en develop.
+- **E9-13 #421:** no hay proceso `CRE_DEVENGO`, entidad de devengo por crédito/fecha ni cambios de estado de cartera. Depende del estado de mora de E9-11 y del crédito enlazado por E9-08.
+- **E9-14 #422:** no hay cálculo mensual de calificación/provisión ni barrera del cierre mensual que compruebe esos resultados. Depende de E9-13; los rangos de categorías siguen marcados por confirmar, por lo que no se inferirán porcentajes.
+- **E9-15 #71:** no hay flujo de refinanciación/reestructuración. Depende de abonos/liquidación E9-12, devengo E9-13 y decisiones por nivel E9-06.
+- **E9-16 #423, débito automático:** depende del pago de cuota E9-09 (#34); no se debe automatizar un débito antes de tener el mismo núcleo de pagos, idempotencia, contabilización y reverso probado.
+- **E9-17 #424, listado de cartera:** depende de devengo/estado de cartera E9-13 (#421) y del motor de reportes E8-03 (#414); sus totales deben conciliar con los auxiliares contables, así que un reporte aislado no cumple el contrato.
+
+El inventario actual de issues abiertas no muestra otra historia E9 posterior que pueda completarse con solo la funcionalidad ya integrada en develop. E9-16 y E9-17 también quedan en la cadena indicada. Los objetos contables y de cuotas del laboratorio permiten pruebas sintéticas futuras, pero no sustituyen las migraciones y flujos de negocio que faltan en develop. No se habilitó ni se ejecutó ninguna tarea E9-11 en una base compartida.
+
+
+## Avance local E9-09/E9-10 - 2026-12-03
+
+Rama backend local: feat/e9-integracion-local. Rama frontend local: feat/e9-integracion-local, en worktree Banking-E908-Frontend/Banking-E9-Integracion-Frontend. Las ramas de origen y develop remoto no se modificaron.
+
+E9-09: se implementaron el distribuidor Decimal por cuota y rubro, POST /creditos/{idCredito}/pagos sobre el nucleo transaccional SIS, idempotencia, validacion de titular/agencia, asignaciones de mora por pago, contabilizacion de CARTERA por bandas y migraciones 202612031800/1801. Se corrigio el origen de plantilla CREDITOS a CREDITO despues de probar el CHECK real del laboratorio. Se conserva el historial en CreditoEvento y en el nucleo/auditoria del movimiento. La API exige el permiso efectivo cre-pago ademas del rol CAJERO; el cambio local del catalogo de roles no otorga el permiso en WorkOS. Debe permanecer fail-closed si el claim no existe.
+
+E9-10: se agregaron GET /creditos/{idCredito}/seguimiento y GET /creditos/{idCredito}/liquidacion?fechaCorte. Las consultas se limitan por agencia, separan pagos reversados y exponen el exigible vencido sin presentar interes futuro como cancelacion anticipada. No se formula una cotizacion oficial de pago total porque aun falta la regla de devengo/cancelacion de E9-13/E9-12.
+
+Pruebas backend: 95 pruebas unitarias de credito pasaron; Ruff y Pyright dirigidos pasaron; OpenAPI registro los tres operationId. Ambas migraciones se ensayaron dentro de transacciones revertidas en CooperativaDB_E7_Actual_Lab y SeguridadDB_E7_Actual_Lab. Cinco consultas SQL de seguimiento/liquidacion compilaron y ejecutaron con IdCredito inexistente dentro de la misma prueba revertida. Esto valida esquema y sintaxis, no un recorrido con credito sintetico ni contabilizacion real.
+
+Frontend: se integraron localmente las ramas E9-07 consentimiento y E9-08 desembolso. Se agregaron vistas de pago y seguimiento con control por rol. TypeScript, ESLint dirigido y 54 pruebas de navegacion pasaron. No se ejecuto Playwright de los nuevos flujos.
+
+Pendientes funcionales concretos: la ruta HTTP de reverso E9-09 no se expuso; ReversoPago solo es un callback interno y aun falta cerrar el caso de pago total con garantia liberada sin reabrir el credito dejando colateral sin retener. El cobro no se integro todavia a POST /caja/jornadas/{id}/pagos-credito y el cierre de jornada E7-04. Las cuentas contables de SEGUROS/IMPUESTOS requieren configuracion aprobada; el pago falla cerrado si faltan. Faltan recorridos HTTP con datos sinteticos persistidos y comprobacion del asiento contra la matriz real del producto. Las migraciones 1800 y 1801 no estan aplicadas en Azure y no se debe desplegar el codigo antes de aplicarlas.
+
+No hay PR, CI, SonarCloud, despliegue, issue cerrada o merge remoto de E9-09/E9-10.
