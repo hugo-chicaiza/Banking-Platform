@@ -25,6 +25,7 @@ from app.modules.aprobaciones import identidad
 from app.modules.auth import politica_roles
 from app.modules.creditos import expediente, plan_pdf, resolucion, situacion
 from app.modules.creditos import registro_solicitud as registro
+from app.modules.creditos.schemas import CondicionesSeguro, Simulacion
 
 ROLES = ("ASESOR", "ADMIN")
 ROLES_LECTURA = (*ROLES, "APROBADOR_CREDITO")
@@ -388,6 +389,7 @@ class SeguimientoDecision(CamelModel):
     monto_propuesto: Decimal | None
     plazo_propuesto: int | None
     confirmacion_pendiente: bool
+    condiciones_seguro: CondicionesSeguro | None = None
     inicio_vigencia: date | None
 
 
@@ -412,7 +414,7 @@ def consultar_resolucion(
         conn.execute(
             text("""
         SELECT s.Estado AS estado,s.InicioVigenciaAprobacion AS inicio_vigencia,
-               c.Monto AS monto_propuesto,c.Plazo AS plazo_propuesto,
+               c.Monto AS monto_propuesto,c.Plazo AS plazo_propuesto,c.Simulacion AS plan_propuesto,
                CAST(CASE WHEN s.Estado='REVISION_MANUAL' AND c.RequiereConfirmacion=1
                    AND c.ConfirmadoUTC IS NULL AND c.VotosRequeridos<=(
                        SELECT COUNT(*) FROM Credito.CreditoAprobacion a
@@ -439,7 +441,15 @@ def consultar_resolucion(
         .all()
     )
     response.headers["Cache-Control"] = "no-store"
-    return SeguimientoDecision.model_validate({**datos, "votos": votos})
+    plan = datos["plan_propuesto"]
+    seguro = (
+        Simulacion.model_validate_json(plan).condiciones_seguro
+        if plan and datos["confirmacion_pendiente"]
+        else None
+    )
+    return SeguimientoDecision.model_validate(
+        {**datos, "votos": votos, "condiciones_seguro": seguro}
+    )
 
 
 class VersionPlan(CamelModel):

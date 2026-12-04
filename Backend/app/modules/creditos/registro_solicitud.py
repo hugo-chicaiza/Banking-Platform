@@ -12,7 +12,14 @@ from app.core.api.schemas import CamelModel
 from app.core.database.db import get_engine
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
-from app.modules.creditos import buro, garantes, plan_versionado, service, situacion
+from app.modules.creditos import (
+    buro,
+    consentimiento_seguro,
+    garantes,
+    plan_versionado,
+    service,
+    situacion,
+)
 from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import SimulacionRequest, SistemaAmortizacion
 from app.modules.parametros.service import hoy
@@ -283,7 +290,9 @@ def registrar(
     if estado != "RECHAZADA" and datos.id_garante is not None:
         garantes.vincular(conn, id_solicitud, datos.id_garante, agencia)
     if estado == "APROBADA":
-        plan_versionado.guardar_plan(conn, id_solicitud, plan, dia_contable)
+        version = plan_versionado.guardar_plan(conn, id_solicitud, plan, dia_contable)
+        if seguro is not None:
+            consentimiento_seguro.vincular(conn, id_solicitud, version, seguro)
         conn.execute(
             text(
                 "UPDATE Credito.CreditoSolicitud SET InicioVigenciaAprobacion=:fecha WHERE IdSolicitud=:id"

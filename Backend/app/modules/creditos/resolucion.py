@@ -11,6 +11,7 @@ from sqlalchemy.engine import RowMapping
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.modules.creditos import (
+    consentimiento_seguro,
     expediente,
     plan_versionado,
     registro_solicitud,
@@ -35,6 +36,9 @@ class Decision(CamelModel):
 class Confirmacion(CamelModel):
     model_config = ConfigDict(extra="forbid")
     referencia_aceptacion: UUID
+    consentimiento_seguro: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = (
+        None
+    )
 
 
 class Resultado(CamelModel):
@@ -217,9 +221,21 @@ def _aprobar(
     condiciones: RowMapping,
     fecha: date,
     votos: int,
+    *,
+    referencia_seguro: str | None = None,
+    actor_seguro: int | None = None,
 ) -> Resultado:
     plan = Simulacion.model_validate_json(condiciones["Simulacion"])
-    plan_versionado.guardar_plan(conn, id_, plan, fecha)
+    version = plan_versionado.guardar_plan(conn, id_, plan, fecha)
+    if plan.condiciones_seguro is not None:
+        consentimiento_seguro.vincular(
+            conn,
+            id_,
+            version,
+            plan.condiciones_seguro,
+            referencia=referencia_seguro,
+            actor=actor_seguro,
+        )
     conn.execute(
         text("""
         UPDATE Credito.CreditoSolicitud SET Estado='APROBADA', TipoRevision='Manual',
@@ -312,6 +328,12 @@ def decidir(
             cambio = (
                 monto != fila["Monto"]
                 or plazo != fila["PlazoMeses"]
+                or (
+                    plan.condiciones_seguro is not None
+                    and not consentimiento_seguro.coincide_con_solicitud(
+                        conn, id_, plan.condiciones_seguro
+                    )
+                )
                 or any(
                     calculado != fila[columna]
                     for calculado, columna in (
@@ -415,6 +437,15 @@ def confirmar(
             "CONFIRMACION_NO_DISPONIBLE",
             "La propuesta no esta lista para confirmar.",
         )
+    seguro = Simulacion.model_validate_json(
+        condiciones["Simulacion"]
+    ).condiciones_seguro
+    if seguro is not None and datos.consentimiento_seguro != seguro.huella:
+        raise problema(
+            409,
+            "CONSENTIMIENTO_SEGURO_REQUERIDO",
+            "Confirme la aceptación de este seguro.",
+        )
     conn.execute(
         text("""
         UPDATE Credito.CreditoCondicionesAprobacion
@@ -424,5 +455,12 @@ def confirmar(
         {"actor": actor, "id": id_, "referencia": str(datos.referencia_aceptacion)},
     )
     return _aprobar(
-        conn, id_, int(favorables[-1]["UsuarioID"]), condiciones, fecha, len(favorables)
+        conn,
+        id_,
+        int(favorables[-1]["UsuarioID"]),
+        condiciones,
+        fecha,
+        len(favorables),
+        referencia_seguro=str(datos.referencia_aceptacion) if seguro else None,
+        actor_seguro=actor if seguro else None,
     )
