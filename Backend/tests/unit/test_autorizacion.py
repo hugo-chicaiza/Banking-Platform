@@ -897,6 +897,10 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/reportes/ejecuciones"): AUTH,
         ("POST", "/api/v1/reportes/{codigo}/vista"): AUTH,
         ("POST", "/api/v1/reportes/{codigo}/exportacion"): AUTH,
+        # E8-08: monitor de tareas programadas
+        ("GET", "/api/v1/sistema/tareas"): ("ADMIN", "AUDITOR"),
+        ("GET", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN", "AUDITOR"),
+        ("POST", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN",),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),

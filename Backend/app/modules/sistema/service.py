@@ -1,0 +1,257 @@
+"""Lógica de negocio del monitor de tareas programadas (E8-08)."""
+
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any, Literal
+
+from fastapi import HTTPException
+from sqlalchemy import Connection
+
+from app.core.api.errors import problema
+from app.core.security import audit
+from app.core.security.auth import Usuario
+from app.core.tareas import ejecutor, registro
+from app.core.tareas.ejecutor import Conteo, TareaEnCurso, TareaRechazada
+from app.modules.sistema import repository as repo
+from app.modules.sistema.schemas import (
+    EjecucionManualResultado,
+    EjecucionTarea,
+    PageEjecucionesTarea,
+    TareaEstado,
+)
+
+
+def _a_utc(valor: datetime | None) -> datetime | None:
+    if valor is None:
+        return None
+    return valor.replace(tzinfo=UTC) if valor.tzinfo is None else valor
+
+
+def _a_ejecucion(fila: Mapping[str, Any]) -> EjecucionTarea:
+    inicio_crudo = (
+        fila.get("InicioUTC") or fila.get("FechaInicioUTC") or fila.get("FechaUTC")
+    )
+    inicio = _a_utc(inicio_crudo) if isinstance(inicio_crudo, datetime) else None
+    fin_crudo = fila.get("FinUTC")
+    fin = _a_utc(fin_crudo) if isinstance(fin_crudo, datetime) else None
+    duracion_ms: int | None = None
+    if inicio is not None and fin is not None:
+        duracion_ms = max(int((fin - inicio).total_seconds() * 1000), 0)
+    return EjecucionTarea(
+        id_ejecucion=int(fila["IdEjecucion"]),
+        codigo=str(fila["Codigo"]),
+        inicio_utc=inicio,
+        fin_utc=fin,
+        resultado=fila.get("Resultado"),
+        procesados=int(fila.get("Procesados") or 0),
+        modificados=int(fila.get("Modificados") or 0),
+        codigo_error=fila.get("CodigoError"),
+        ejecutada_por=fila.get("EjecutadaPor"),
+        motivo=fila.get("Motivo"),
+        duracion_ms=duracion_ms,
+    )
+
+
+def _prioridad_estado(tarea: TareaEstado) -> tuple[int, str, str]:
+    ultima = tarea.ultima_ejecucion
+    if ultima is not None and ultima.resultado == "Fallido":
+        grupo = 0
+    elif ultima is not None and ultima.resultado == "Parcial":
+        grupo = 1
+    elif tarea.en_curso:
+        grupo = 2
+    else:
+        grupo = 3
+    return (grupo, tarea.modulo, tarea.codigo)
+
+
+def listar_tareas(conn: Connection) -> list[TareaEstado]:
+    """Lista las tareas programadas con su última ejecución, fallidas primero."""
+    tareas = repo.listar_tareas(conn)
+    ultimas = {
+        str(fila["Codigo"]): _a_ejecucion(fila)
+        for fila in repo.ultimas_ejecuciones(conn)
+    }
+    resultado: list[TareaEstado] = []
+    for fila in tareas:
+        codigo = str(fila["Codigo"])
+        ultima = ultimas.get(codigo)
+        en_curso = (
+            ultima is not None and ultima.fin_utc is None and ultima.resultado is None
+        )
+        resultado.append(
+            TareaEstado(
+                codigo=codigo,
+                descripcion=str(fila.get("Descripcion") or ""),
+                modulo=str(fila.get("Modulo") or ""),
+                programacion=str(fila.get("Programacion") or ""),
+                estado=str(fila.get("Estado") or ""),
+                permite_manual=bool(fila.get("PermiteManual")),
+                ventana_esperada_min=(
+                    None
+                    if fila.get("VentanaEsperadaMin") is None
+                    else int(fila["VentanaEsperadaMin"])
+                ),
+                en_curso=en_curso,
+                ultima_ejecucion=ultima,
+            )
+        )
+    resultado.sort(key=_prioridad_estado)
+    return resultado
+
+
+def historial_ejecuciones(
+    conn: Connection, codigo: str, page: int, page_size: int
+) -> PageEjecucionesTarea:
+    """Historial paginado de ejecuciones de una tarea."""
+    if repo.obtener_tarea(conn, codigo) is None:
+        raise problema(404, "TAREA_NO_EXISTE", "La tarea programada no existe.")
+    filas, total = repo.listar_ejecuciones(conn, codigo, page, page_size)
+    return PageEjecucionesTarea(
+        items=[_a_ejecucion(f) for f in filas],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+def _ejecutar_en_aprobaciones(
+    codigo: str, por: str, motivo: str, usuario: Usuario
+) -> Conteo:
+    from app.integrations.workos_client import get_organizacion_id
+    from app.modules.aprobaciones.manejadores import registro_inicial
+    from app.modules.aprobaciones.motores import motor
+    from app.modules.aprobaciones.servicio import Servicio
+    from app.modules.aprobaciones.tareas import ejecutar as ejecutar_aprobaciones
+
+    org = usuario.id_organizacion or get_organizacion_id()
+    servicio = Servicio(motor("seguridad"), motor("cooperativa"), registro_inicial())
+    try:
+        res = ejecutar_aprobaciones(servicio, org, codigo, por, motivo)
+    except HTTPException as exc:
+        code = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+        if code == "TAREA_EN_EJECUCION":
+            raise problema(
+                409, "TAREA_EN_CURSO", "La tarea ya se encuentra en ejecución."
+            ) from None
+        if code == "TAREA_NO_DISPONIBLE":
+            raise problema(
+                409,
+                "TAREA_NO_MANUAL",
+                "La tarea no admite ejecución manual o no está habilitada.",
+            ) from None
+        raise
+    return Conteo(res.procesados, res.modificados, res.errores)
+
+
+def _auditar_manual(
+    *,
+    codigo: str,
+    motivo: str,
+    usuario: Usuario,
+    ip: str,
+    resultado: Literal["Exitoso", "Fallido"],
+    id_ejecucion: int | None,
+    conteo: Conteo,
+) -> None:
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="SIS_TAREA_MANUAL",
+            tabla="Sistema.TareaEjecucion",
+            id_registro=str(id_ejecucion) if id_ejecucion is not None else codigo,
+            resultado=resultado,
+            usuario=usuario.interno(),
+            ip=ip,
+            descripcion=(
+                f"tarea={codigo} procesados={conteo.procesados}"
+                f" modificados={conteo.modificados}"
+            ),
+            roles=usuario.roles_texto(),
+            agencia=usuario.agencia(),
+            sesion=usuario.id_sesion,
+            cambios={
+                "codigo": codigo,
+                "motivo": motivo,
+                "procesados": conteo.procesados,
+                "modificados": conteo.modificados,
+                "errores": conteo.errores,
+            },
+        )
+    )
+
+
+def ejecutar_manual(
+    conn: Connection,
+    codigo: str,
+    motivo: str,
+    usuario: Usuario,
+    ip: str,
+) -> EjecucionManualResultado:
+    """Ejecuta manualmente una tarea usando el ejecutor existente (bloqueo y registro)."""
+    tarea_db = repo.obtener_tarea(conn, codigo)
+    if tarea_db is None or (
+        codigo not in registro.TAREAS and codigo not in registro.APROBACIONES
+    ):
+        raise problema(404, "TAREA_NO_EXISTE", "La tarea programada no existe.")
+    if not bool(tarea_db.get("PermiteManual")) or tarea_db.get("Estado") != "A":
+        raise problema(
+            409,
+            "TAREA_NO_MANUAL",
+            "La tarea no admite ejecución manual o no está habilitada.",
+        )
+
+    motivo_limpio = motivo.strip()
+    por = usuario.id_usuario
+    try:
+        if codigo in registro.APROBACIONES:
+            conteo = _ejecutar_en_aprobaciones(codigo, por, motivo_limpio, usuario)
+        else:
+            try:
+                conteo = ejecutor.ejecutar(
+                    registro.TAREAS[codigo], por=por, motivo=motivo_limpio
+                )
+            except TareaEnCurso:
+                raise problema(
+                    409, "TAREA_EN_CURSO", "La tarea ya se encuentra en ejecución."
+                ) from None
+            except TareaRechazada as exc:
+                raise problema(409, "TAREA_NO_MANUAL", str(exc)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        ultima_fallida = repo.ultima_ejecucion(conn, codigo)
+        _auditar_manual(
+            codigo=codigo,
+            motivo=motivo_limpio,
+            usuario=usuario,
+            ip=ip,
+            resultado="Fallido",
+            id_ejecucion=(
+                int(ultima_fallida["IdEjecucion"])
+                if ultima_fallida is not None
+                else None
+            ),
+            conteo=Conteo(),
+        )
+        raise
+
+    ultima = repo.ultima_ejecucion(conn, codigo)
+    ejecucion = _a_ejecucion(ultima) if ultima is not None else None
+    _auditar_manual(
+        codigo=codigo,
+        motivo=motivo_limpio,
+        usuario=usuario,
+        ip=ip,
+        resultado="Exitoso",
+        id_ejecucion=ejecucion.id_ejecucion if ejecucion is not None else None,
+        conteo=conteo,
+    )
+    resultado = "Parcial" if conteo.errores else "Exitoso"
+    return EjecucionManualResultado(
+        codigo=codigo,
+        resultado=resultado,
+        procesados=conteo.procesados,
+        modificados=conteo.modificados,
+        errores=conteo.errores,
+        ejecucion=ejecucion,
+    )
