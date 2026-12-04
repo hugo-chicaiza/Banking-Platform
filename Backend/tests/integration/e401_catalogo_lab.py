@@ -50,7 +50,7 @@ def _familias() -> list[Familia]:
         )
         for f in datos
     ]
-    assert len(familias) == len({f.codigo for f in familias}) == 32
+    assert len(familias) == len({f.codigo for f in familias}) == 34
     return familias
 
 
@@ -74,6 +74,15 @@ def _fecha(conn: Connection, fecha: date) -> int:
 
 
 def _catalogos(conn: Connection, familia: Familia) -> None:
+    if conn.scalar(
+        text("""
+            SELECT 1 FROM Contabilidad.TiposAsiento t
+            CROSS JOIN Contabilidad.ConceptoContable c
+            WHERE t.Codigo=:tipo AND c.CodigoConcepto=:concepto
+        """),
+        {"tipo": familia.tipo, "concepto": familia.concepto},
+    ):
+        return
     conn.execute(
         text("""
         IF NOT EXISTS (SELECT 1 FROM Contabilidad.TiposAsiento WHERE Codigo=:tipo)
@@ -193,6 +202,8 @@ def _probar_asiento(
 ) -> None:
     bases = dict.fromkeys(l.base for l in familia.lineas)
     importes = {base: Decimal(monto_inicial + 7 * i) for i, base in enumerate(bases)}
+    if familia.codigo == "CREDITO_DESEMBOLSO_CUENTA":
+        importes = {"PRINCIPAL": Decimal("2487.50"), "IMPUESTO": Decimal("12.50")}
     codigos = {l.cuenta for l in familia.lineas}
     esperadas = [(l.cuenta, l.lado, importes[l.base]) for l in familia.lineas]
     with engine.connect() as conn:
@@ -246,11 +257,10 @@ def _probar_asiento(
             ] == esperadas
             deltas: dict[str, Decimal] = defaultdict(Decimal)
             for cuenta, lado, monto in esperadas:
-                # El delta se calcula en la hoja y se propaga a sus ascendientes.
-                naturaleza = antes[cuenta][1]
-                signo = 1 if (naturaleza == "DEUDORA") == (lado == "DEBITO") else -1
                 codigo: str | None = cuenta
                 while codigo is not None:
+                    naturaleza = antes[codigo][1]
+                    signo = 1 if (naturaleza == "DEUDORA") == (lado == "DEBITO") else -1
                     deltas[codigo] += signo * monto
                     codigo = antes[codigo][2]
             despues = _saldos(conn, codigos)
@@ -265,6 +275,17 @@ def _probar_asiento(
             tx.rollback()
         assert repository.buscar_asiento_evento(conn, clave) is None
         assert not repository.movimientos_asiento(conn, id_asiento)
+        assert (
+            conn.scalar(
+                text("""
+                SELECT COUNT(*) FROM Auditoria.EventoPendiente
+                WHERE CodigoEvento='CON_ASIENTO_AUTOMATICO'
+                AND JSON_VALUE(Contenido,'$.idObjetivo')=:id
+            """),
+                {"id": str(id_asiento)},
+            )
+            == 0
+        )
         assert _saldos(conn, codigos) == antes
         assert conn.scalar(text("SELECT COUNT(*) FROM #E401_CatalogoNegocio")) == 0
         conn.rollback()
@@ -302,6 +323,7 @@ def probar_catalogo(
                  EsImputable,EsCuentaValuacion,SoloAutomatica,EsCatalogoRegulador)
             SELECT a.Codigo,a.Codigo,p.Naturaleza,p.IdCuentaContable,1,1,0,0,0
             FROM (VALUES ('16909005','169090'),('25059015','250590'),
+                         ('19902515','199025'),('25059005','250590'),
                          ('25909005','259090'),('25909010','259090')) a(Codigo,Padre)
             JOIN Contabilidad.CuentasContables p ON p.CodigoCuenta=a.Padre
             WHERE NOT EXISTS (SELECT 1 FROM Contabilidad.CuentasContables c
@@ -326,4 +348,4 @@ def probar_catalogo(
         engine, deposito, versiones[deposito.codigo], anterior, dia_anterior, modelo
     )
     _probar_asiento(engine, deposito, version_nueva, siguiente, dia_siguiente, modelo)
-    print("32 familias, transición v1/v2, saldos, idempotencia y rollback: OK")
+    print("34 familias, transición v1/v2, saldos, idempotencia y rollback: OK")

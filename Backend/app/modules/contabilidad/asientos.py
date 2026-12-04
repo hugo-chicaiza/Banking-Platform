@@ -9,8 +9,11 @@ from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
+from app.core.security import audit
+from app.core.security.operador import encolar_evento
 from app.modules.contabilidad import repository
 
 DistribucionContable = Mapping[tuple[str, str | None, str], Mapping[int, Decimal]]
@@ -32,6 +35,66 @@ class OperacionContable:
 
 class ErrorContable(ValueError):
     """La operación no puede generar un asiento válido."""
+
+
+class ControlDescuadre(ErrorContable):
+    """El asiento incumple el requisito de partida doble."""
+
+
+def _auditar_descuadre(actor: int, agencia: str, id_transaccion: int | None) -> None:
+    # SeguridadDB tiene su propia transacción. El intento queda trazado aunque
+    # el llamador revierta los movimientos de negocio en CooperativaDB.
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="CON_CONTROL_DESCUADRE",
+            tabla="Contabilidad.AsientoContable",
+            id_registro=None,
+            resultado="Fallido",
+            usuario=None,
+            ip=None,
+            descripcion="El control de partida doble rechazó el asiento.",
+            agencia=agencia,
+            cambios={"idUsuarioInterno": actor, "idTransaccion": id_transaccion},
+        )
+    )
+
+
+def _contabilizar_y_auditar(
+    conn: Connection,
+    asiento: int,
+    actor: int,
+    agencia: str,
+    transaccion: int | None,
+    *,
+    plantilla: int | None = None,
+    original: int | None = None,
+) -> None:
+    try:
+        repository.contabilizar_asiento(conn, asiento)
+    except DBAPIError as exc:
+        if "(51403)" in str(exc.orig):
+            _auditar_descuadre(actor, agencia, transaccion)
+        raise
+    encolar_evento(
+        conn,
+        codigo="CON_ASIENTO_AUTOMATICO",
+        sujeto="motor-contable",
+        organizacion=None,
+        roles=[],
+        agencia=agencia,
+        sesion="",
+        origen="",
+        canal="API",
+        tabla="Contabilidad.AsientoContable",
+        id_objetivo=str(asiento),
+        descripcion="Asiento automático contabilizado.",
+        cambios={
+            "idUsuarioInterno": actor,
+            "idTransaccion": transaccion,
+            "idPlantillaAsiento": plantilla,
+            "idAsientoOriginal": original,
+        },
+    )
 
 
 def error_dia_cerrado() -> Exception:
@@ -120,7 +183,7 @@ def resolver_lineas(
     if pendientes:
         raise ErrorContable("Hay distribuciones sin una línea de plantilla aplicable.")
     if debe != haber or debe <= 0 or len(lineas) < 2:
-        raise ErrorContable("El asiento requiere líneas positivas y debe cuadrar.")
+        raise ControlDescuadre("El asiento requiere líneas positivas y debe cuadrar.")
     return lineas
 
 
@@ -206,13 +269,21 @@ def generar_asiento(conn: Connection, operacion: OperacionContable) -> int:
         )
     id_plantilla = plantilla["IdPlantillaAsiento"]
 
-    lineas = resolver_lineas(
-        repository.obtener_lineas_plantilla(conn, id_plantilla, para_imputacion=True),
-        operacion.importes,
-        conn=conn,
-        cuentas_por_rol=operacion.cuentas_por_rol,
-        distribuciones=operacion.distribuciones,
-    )
+    try:
+        lineas = resolver_lineas(
+            repository.obtener_lineas_plantilla(
+                conn, id_plantilla, para_imputacion=True
+            ),
+            operacion.importes,
+            conn=conn,
+            cuentas_por_rol=operacion.cuentas_por_rol,
+            distribuciones=operacion.distribuciones,
+        )
+    except ControlDescuadre:
+        _auditar_descuadre(
+            operacion.id_usuario, operacion.id_agencia, operacion.id_transaccion
+        )
+        raise
     id_asiento = repository.insertar_asiento_automatico(
         conn,
         {
@@ -245,8 +316,72 @@ def generar_asiento(conn: Connection, operacion: OperacionContable) -> int:
             for linea in lineas
         ],
     )
-    repository.contabilizar_asiento(conn, id_asiento)
+    _contabilizar_y_auditar(
+        conn,
+        id_asiento,
+        operacion.id_usuario,
+        operacion.id_agencia,
+        operacion.id_transaccion,
+        plantilla=id_plantilla,
+    )
     return id_asiento
+
+
+def reversar_asientos_transaccion(
+    conn: Connection,
+    id_original: int,
+    id_reverso: int,
+    motivo: str,
+    *,
+    actor: int,
+) -> tuple[int, ...]:
+    """Paso contable interno del ejecutor aprobado de la operación de origen."""
+    if not conn.in_transaction():
+        raise ErrorContable("El reverso requiere la transacción del módulo de origen.")
+    if not conn.scalar(
+        text("""
+            SELECT 1
+            FROM Transacciones.Transaccion r WITH (HOLDLOCK)
+            JOIN Transacciones.Transaccion o WITH (HOLDLOCK)
+              ON o.IdTransaccion=r.IdTransaccionRelacionada
+            WHERE r.IdTransaccion=:reverso AND o.IdTransaccion=:original
+              AND r.TipoOperacion='Reverso' AND o.TipoOperacion='Normal'
+        """),
+        {"reverso": id_reverso, "original": id_original},
+    ):
+        raise problema(
+            409,
+            "REVERSO_DE_OPERACION_REQUERIDO",
+            "Falta la transacción espejo de origen.",
+        )
+
+    repository.bloquear_contabilizacion(conn)
+    asientos = conn.scalars(
+        text("""
+            SELECT IdAsientoContable FROM Contabilidad.AsientoContable
+            WHERE IdTransaccion=:original
+            UNION
+            SELECT IdAsientoContable FROM Contabilidad.MovimientosContables
+            WHERE IdTransaccion=:original
+            ORDER BY IdAsientoContable
+        """),
+        {"original": id_original},
+    ).all()
+    if not asientos:
+        raise problema(
+            409, "ASIENTO_NO_ENCONTRADO", "La transacción no tiene asiento asociado."
+        )
+    return tuple(
+        reversar(
+            conn,
+            id_asiento,
+            motivo,
+            actor=actor,
+            id_transaccion_reverso=id_reverso,
+            id_transaccion_original=id_original,
+        )
+        for id_asiento in asientos
+    )
 
 
 def reversar(
@@ -366,7 +501,14 @@ def reversar(
             for m in detalle
         ],
     )
-    repository.contabilizar_asiento(conn, espejo)
+    _contabilizar_y_auditar(
+        conn,
+        espejo,
+        actor,
+        original["IdAgencia"],
+        id_transaccion_reverso,
+        original=id_asiento,
+    )
     conn.execute(
         text("""
         UPDATE Contabilidad.AsientoContable SET Estado='REVERSADO' WHERE IdAsientoContable=:id
