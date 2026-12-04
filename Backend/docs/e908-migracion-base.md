@@ -75,3 +75,31 @@ Se esperan ambos tamaños no nulos y la restricción habilitada y confiable.
 El ensayo en SQL aislado conservó las validaciones anteriores y rechazó el desembolso con garantía faltante.
 El paquete aún no debe ejecutarse en Azure. Falta validar el recorrido positivo con el catálogo SIS de desembolso
 y completar reverso, garantía, migración histórica y despliegue.
+
+## Reverso autorizado
+
+Después de las migraciones de expedientes y validaciones, aplicar
+[202612031730_e908_reverso.up.sql](../migrations/cooperativa/202612031730_e908_reverso.up.sql)
+en CooperativaDB. La cuota admite CANCELADA y sus estados anteriores.
+Después, en SeguridadDB con SESSION_CONTEXT migration_database=SeguridadDB,
+[202612031731_e908_reverso.up.sql](../migrations/seguridad/202612031731_e908_reverso.up.sql)
+registra CRE-REVERSO (ejecución SUPERVISOR, aprobación cre-desembolsar:reversar).
+
+```sql
+-- CooperativaDB
+SELECT name, is_disabled, is_not_trusted
+FROM sys.check_constraints WHERE name='CK_E908_CreditoCuota_Estado';
+-- SeguridadDB, en su propia pestaña
+SELECT CodigoTransaccion,Estado,BaseObjetivo,PermisoAprobacion,EsSensible
+FROM Seguridad.TransaccionesInterfaz WHERE CodigoTransaccion='CRE-REVERSO';
+```
+
+Se espera una restricción habilitada y confiable y una sola operación activa con permiso
+cre-desembolsar:reversar. Ambas migraciones se ensayaron dos veces. La reversión técnica
+debe conservar los estados y sucesos ya generados. Deshabilitar nuevas solicitudes de reverso
+antes de cualquier retroceso de aplicación.
+
+El guion de [prevalidación histórica](../scripts/sql/e908/prevalidar_historico.sql)
+es exclusivamente de lectura y se probó en el laboratorio. Si la consistencia es correcta,
+aún debe verificarse el capital pendiente por auxiliar y fecha contable y ensayarse el asiento
+de reclasificación. Este documento no es todavía autorización de ejecución sobre Azure.

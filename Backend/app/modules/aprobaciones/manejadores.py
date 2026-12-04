@@ -152,6 +152,7 @@ def registro_inicial() -> Registro:
     )
     from app.modules.contabilidad.cierre_mensual import OPERACION_CIERRE_MENSUAL
     from app.modules.contabilidad.plantillas import OPERACION_PLANTILLA
+    from app.modules.creditos.desembolso_reverso import OPERACION as reverso_desembolso
     from app.modules.cuentas.cambio_subproducto import OPERACION as cambio_subproducto
     from app.modules.cuentas.cierre import OPERACION as cierre_cuenta
     from app.modules.cuentas.retenciones_aprobacion import (
@@ -184,6 +185,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_REVERSO)
     registro.agregar(OPERACION_CIERRE_MENSUAL)
     registro.agregar(cambio_subproducto)
+    registro.agregar(reverso_desembolso)
     registro.agregar(cierre_cuenta)
     registro.agregar(operacion_mapeo())
     registro.agregar(OPERACION_EDICION)

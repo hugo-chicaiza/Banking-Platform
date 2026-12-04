@@ -732,3 +732,35 @@ def desembolsar(
                 503, "COMPROBANTE_NO_DISPONIBLE", "No se pudo recuperar el comprobante."
             )
         return confirmado
+
+
+@router.post(
+    "/{idSolicitud}/desembolso/reverso",
+    operation_id="CREReversoDesembolso",
+    status_code=202,
+    dependencies=[
+        Depends(require_roles("SUPERVISOR")),
+        Depends(require_permiso("cre-desembolsar")),
+    ],
+    openapi_extra={"x-roles": ["SUPERVISOR"]},
+)
+def solicitar_reverso_desembolso(
+    idSolicitud: IdSolicitud, usuario: UsuarioActual, request: Request
+) -> dict[str, int]:
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.creditos.desembolso_reverso import CODIGO
+    from app.modules.parametros.service import hoy
+
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    actor = aprobaciones.actual(usuario)
+    actor.alcance(agencia)
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        CODIGO,
+        Objetivo("DesembolsoCredito", str(idSolicitud), agencia),
+        {},
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return {"idSolicitudAprobacion": id_solicitud}
