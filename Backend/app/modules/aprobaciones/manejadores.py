@@ -131,6 +131,7 @@ class Parametro:
 
 
 def registro_inicial() -> Registro:
+    from app.modules.auditoria.alertas import OPERACION_REGLA_ALERTA
     from app.modules.auth.aprobacion_roles import operacion as operacion_roles
     from app.modules.caja.aprobacion_monetaria import OPERACION as operacion_monetaria
     from app.modules.clientes.aprobacion import OPERACION_EDICION
@@ -194,6 +195,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_ESTADO)
     registro.agregar(OPERACION_REINCORPORACION)
     registro.agregar(solicitud_tarjeta)
+    registro.agregar(OPERACION_REGLA_ALERTA)
     for operacion in operaciones_estado():
         registro.agregar(operacion)
     for operacion in operaciones_retencion():

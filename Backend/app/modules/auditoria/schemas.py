@@ -141,3 +141,86 @@ class PageVerificaciones(CamelModel):
     total: int
     page: int
     page_size: int
+
+
+EstadoAlerta = Literal["Nueva", "Revisada"]
+AgrupacionAlerta = Literal["Usuario", "IP", "Agencia", "Ninguno"]
+
+
+class ReglaAlertaItem(CamelModel):
+    """Regla configurable de alertas de seguridad (E8-09)."""
+
+    codigo: str
+    nombre: str
+    descripcion: str
+    codigo_evento: str
+    filtro_resultado: str | None = None
+    filtro_texto: str | None = None
+    cantidad_minima: int
+    ventana_minutos: int
+    agrupar_por: AgrupacionAlerta
+    estado: Literal["A", "I"]
+    fecha_actualizacion_utc: datetime
+
+
+class ReglaAlertaEntrada(CamelModel):
+    """Propuesta de actualizacion de una regla de alerta."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cantidad_minima: Annotated[int, Field(ge=1, le=100000)]
+    ventana_minutos: Annotated[int, Field(ge=1, le=43200)]
+    agrupar_por: AgrupacionAlerta
+    estado: Literal["A", "I"]
+
+
+class AlertaItem(CamelModel):
+    """Alerta de seguridad generada a partir de eventos de auditoria."""
+
+    id_alerta: int
+    codigo_regla: str
+    nombre_regla: str | None = None
+    valor_grupo: str
+    inicio_ventana_utc: datetime
+    fin_ventana_utc: datetime
+    primer_evento_id: int
+    ultimo_evento_id: int
+    cantidad_eventos: int
+    estado: EstadoAlerta
+    revisada_por: int | None = None
+    nombre_revisor: str | None = None
+    nota_revision: str | None = None
+    fecha_creacion_utc: datetime
+    fecha_revision_utc: datetime | None = None
+
+
+class PageAlertas(CamelModel):
+    """Listado paginado de alertas con conteo de nuevas."""
+
+    items: list[AlertaItem]
+    total: int
+    nuevas: int
+    page: int
+    page_size: int
+
+
+class AlertaDetalle(AlertaItem):
+    """Detalle de alerta con los eventos que la dispararon."""
+
+    eventos: list[EventoItem] = Field(default_factory=list)
+
+
+class RevisionAlertaEntrada(CamelModel):
+    """Nota obligatoria para marcar una alerta como revisada."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nota: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=500,
+            pattern=r"^[^\x00-\x1f\x7f]+$",
+        ),
+    ]
