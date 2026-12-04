@@ -69,6 +69,11 @@ class CuotaSimulada(CamelModel):
     saldo_final: Money
 
 
+class CondicionesSeguro(CamelModel):
+    huella: str
+    rubros: list[RubroCredito]
+
+
 class Simulacion(CamelModel):
     tasa_nominal_anual: Money
     cuota_referencial: Money  # valor de la primera cuota
@@ -77,3 +82,6 @@ class Simulacion(CamelModel):
     total_impuestos: Money
     costo_total: Money  # suma de todas las cuotas (total a pagar)
     plan: list[CuotaSimulada]
+    condiciones_seguro: CondicionesSeguro | None = Field(
+        default=None, exclude_if=lambda valor: valor is None
+    )

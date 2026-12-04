@@ -36,6 +36,9 @@ class NuevaSolicitud(CamelModel):
     proposito: Motivo
     consiente_consulta_buro: Annotated[bool, Field(strict=True)]
     declara_licitud_fondos: Annotated[bool, Field(strict=True)]
+    consentimiento_seguro: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = (
+        None
+    )
 
 
 _CLIENTE = text("""
@@ -209,6 +212,13 @@ def registrar(
         ),
         hoy=dia_contable,
     )
+    seguro = plan.condiciones_seguro
+    if seguro is not None and datos.consentimiento_seguro != seguro.huella:
+        raise problema(
+            409,
+            "CONSENTIMIENTO_SEGURO_REQUERIDO",
+            "Vuelva a simular y acepte las condiciones vigentes del seguro.",
+        )
     canal = conn.execute(
         text("SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='VENT' AND Estado='A'")
     ).scalar_one_or_none()
@@ -248,6 +258,20 @@ def registrar(
             "proposito": datos.proposito,
         },
     ).scalar_one()
+    if seguro is not None:
+        conn.execute(
+            text("""
+                INSERT Credito.ConsentimientoSeguroSolicitud
+                    (IdSolicitud,Huella,Condiciones,RegistradoPor)
+                VALUES(:id,:huella,:condiciones,:actor)
+            """),
+            {
+                "id": id_solicitud,
+                "huella": seguro.huella,
+                "condiciones": seguro.model_dump_json(),
+                "actor": actor,
+            },
+        )
     estado = evaluar(
         conn,
         id_solicitud,
