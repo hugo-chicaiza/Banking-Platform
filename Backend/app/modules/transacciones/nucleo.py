@@ -169,6 +169,12 @@ class AdaptadorCanal(Generic[R]):
     def validar(self, conn: Connection, peticion: Peticion, ingreso: bool) -> None:
         """Reglas del canal sobre la cuenta ya bloqueada (desglose, persona presente)."""
 
+    def cuentas_relacionadas(self, conn: Connection, cuenta: int) -> tuple[int, ...]:
+        return ()
+
+    def contabilizar(self, conn: Connection, datos: DatosAsiento) -> int:
+        return contabilizar_operacion(conn, self.deps, datos)
+
     def roles_cupo(self, peticion: Peticion) -> tuple[str, ...]:
         return peticion.usuario.roles
 
@@ -212,6 +218,9 @@ class AdaptadorCanal(Generic[R]):
         raise problema(
             409, "APROBACION_NO_DISPONIBLE", "El canal no admite aprobación."
         )
+
+    def requiere_aprobacion_adicional(self) -> bool:
+        return False
 
     # --- registro --------------------------------------------------------------------
     def catalogar(self, conn: Connection) -> None:
@@ -611,10 +620,13 @@ def _validar(
     ingreso = naturaleza == "C"
 
     # Orden fijo para todos los canales y tipos: cliente titular → cuenta.
-    peticion.id_titular = cuentas_repo.obtener_titular_cuenta(conn, cuenta)
-    if peticion.id_titular is not None:
-        clientes_repo.bloquear_cliente(conn, peticion.id_titular)
-    fila_cuenta = repository.obtener_cuenta(conn, cuenta)
+    cuentas = sorted({cuenta, *adaptador.cuentas_relacionadas(conn, cuenta)})
+    titulares = {id_: cuentas_repo.obtener_titular_cuenta(conn, id_) for id_ in cuentas}
+    peticion.id_titular = titulares[cuenta]
+    for titular in sorted({id_ for id_ in titulares.values() if id_ is not None}):
+        clientes_repo.bloquear_cliente(conn, titular)
+    bloqueadas = {id_: repository.obtener_cuenta(conn, id_) for id_ in cuentas}
+    fila_cuenta = bloqueadas[cuenta]
     if fila_cuenta is None:
         raise Rechazo(
             problema(422, "CUENTA_NO_ENCONTRADA", "La cuenta no existe."), "14"
@@ -684,7 +696,13 @@ def _validar(
         adaptador.verificar_custodio(conn, peticion, monto, ingreso)
     except HTTPException as error:
         raise Rechazo(error, "05") from error
-    return configurado, ingreso, requiere_aprobacion, autorizacion, cobros
+    return (
+        configurado,
+        ingreso,
+        requiere_aprobacion or adaptador.requiere_aprobacion_adicional(),
+        autorizacion,
+        cobros,
+    )
 
 
 def ejecutar_operacion(
@@ -794,6 +812,7 @@ def ejecutar_operacion(
                     naturaleza=configurado["Naturaleza"],
                     cobros=cobros,
                     comision=comision,
+                    contabilizar=lambda datos: adaptador.contabilizar(conn, datos),
                     registrar=registrar,
                     registrar_efectivo=lambda id_tx, _fecha, id_asiento: (
                         adaptador.registrar_efectivo(

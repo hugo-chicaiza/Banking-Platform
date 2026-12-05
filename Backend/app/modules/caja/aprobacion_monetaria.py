@@ -1,6 +1,7 @@
 """Aprobaciones de ventanilla sobre el registro y ejecutor de E0-08."""
 
 from datetime import date
+from hashlib import sha256
 from typing import Any, Literal, NoReturn
 
 from sqlalchemy import Connection, text
@@ -16,12 +17,13 @@ from app.modules.caja.schemas import (
     DepositoVentanilla,
     OperacionVentanilla,
     RetiroVentanilla,
+    TransferenciaVentanilla,
     peticion_estable,
 )
 
 CODIGO = "CAJA-MONETARIA"
 TIPO_OBJETIVO = "OperacionVentanilla"
-Tipo = Literal["Deposito", "Retiro"]
+Tipo = Literal["Deposito", "Retiro", "Transferencia_Enviada"]
 
 
 class Pendiente(Exception):
@@ -35,15 +37,31 @@ def _objetivo(jornada: int, datos: OperacionVentanilla) -> str:
 
 
 def _contenido(
-    usuario: Usuario, datos: OperacionVentanilla, tipo: Tipo, cajero: int, ip: str
+    usuario: Usuario,
+    datos: OperacionVentanilla,
+    tipo: Tipo,
+    cajero: int,
+    ip: str,
+    destino: int | None = None,
 ) -> dict[str, Any]:
+    peticion = peticion_estable(datos)
+    referencia: dict[str, Any] = {}
+    if isinstance(datos, TransferenciaVentanilla):
+        del peticion["numero_cuenta_destino"]
+        referencia = {
+            "destino": destino,
+            "huella_destino": sha256(
+                datos.numero_cuenta_destino.get_secret_value().casefold().encode()
+            ).hexdigest(),
+        }
     return {
-        "peticion": peticion_estable(datos),
+        "peticion": peticion,
         "tipo": tipo,
         "organizacion": usuario.id_organizacion,
         "cajero": cajero,
         "ip": ip,
         "sesion": usuario.id_sesion,
+        **referencia,
     }
 
 
@@ -84,6 +102,7 @@ def recuperar_pendiente(
         fila["IdObjetivo"] != _objetivo(jornada, datos)
         or fila["IdAgencia"].strip() != agencia
         or fila["SolicitadoPor"] != usuario.id_usuario
+        or cambio.get("huella_destino") != actual.get("huella_destino")
         or any(
             cambio[k] != actual[k]
             for k in ("peticion", "tipo", "organizacion", "cajero")
@@ -105,6 +124,8 @@ def solicitar(
     agencia: str,
     fecha: date,
     ip: str,
+    *,
+    destino: int | None = None,
 ) -> NoReturn:
     from app.modules.aprobaciones.router import actual, servicio
 
@@ -117,7 +138,7 @@ def solicitar(
         actor,
         CODIGO,
         Objetivo(TIPO_OBJETIVO, _objetivo(jornada, datos), agencia),
-        _contenido(usuario, datos, tipo, cajero, ip),
+        _contenido(usuario, datos, tipo, cajero, ip, destino),
         fecha,
         ContextoAuditoria(usuario.id_sesion, ip, canal="VENT", agencia_actor=agencia),
         conexion_objetivo=conn,
@@ -185,8 +206,6 @@ class Monetaria:
 
         tipo: Tipo = contenido["tipo"]
         retiro = tipo == "Retiro"
-        modelo = RetiroVentanilla if retiro else DepositoVentanilla
-        datos = modelo.model_validate(contenido["peticion"])
         actor = identidad.vigente(solicitante, contenido["organizacion"])
         actor.alcance(objetivo.agencia)
         if objetivo.agencia is None or actor.id_interno != contenido["cajero"]:
@@ -206,6 +225,39 @@ class Monetaria:
             actor.id_interno,
             id_agencias=actor.agencias,
         )
+        if tipo == "Transferencia_Enviada":
+            from app.modules.caja.transferencias import transferir
+
+            if "CAJERO" not in actor.roles or "caj-transferir" not in actor.permisos:
+                raise problema(403, "SIN_PERMISO", "El cajero ya no puede transferir.")
+            numero = conn.scalar(
+                text("SELECT NumeroCuenta FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+                {"id": contenido["destino"]},
+            )
+            if (
+                numero is None
+                or sha256(numero.casefold().encode()).hexdigest()
+                != contenido["huella_destino"]
+            ):
+                raise problema(
+                    409, "CUENTA_DESTINO_INVALIDA", "El destino original cambió."
+                )
+            transferir(
+                conn,
+                usuario,
+                actor.id_interno,
+                jornada,
+                TransferenciaVentanilla.model_validate(
+                    contenido["peticion"] | {"numero_cuenta_destino": numero}
+                ),
+                contenido["ip"],
+                dependencias_retiro(DependenciasNoConfiguradas()),
+                id_solicitud_aprobada=id_solicitud,
+                destino_aprobado=contenido["destino"],
+            )
+            return
+        modelo = RetiroVentanilla if retiro else DepositoVentanilla
+        datos = modelo.model_validate(contenido["peticion"])
         fabrica = dependencias_retiro if retiro else dependencias_deposito
         operacion_ventanilla(
             conn,

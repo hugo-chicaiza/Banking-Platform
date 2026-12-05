@@ -21,13 +21,19 @@ from app.core.api.errors import (
 )
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa, seguridad
-from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
+from app.core.security.auth import (
+    Usuario,
+    UsuarioActual,
+    require_auth,
+    require_permiso,
+    require_roles,
+)
 from app.core.security.operador import IdInterno, exigir_id_interno
 from app.modules.aprobaciones import lecturas as lecturas_aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada, SolicitudDetalle
 from app.modules.aprobaciones.router import Actual, Cola, alcance_operativo
 from app.modules.aprobaciones.router import Id as IdSolicitudAprobacion
-from app.modules.caja import aprobacion_monetaria, dotaciones, service
+from app.modules.caja import aprobacion_monetaria, dotaciones, service, transferencias
 from app.modules.caja.schemas import (
     INT32_MAX,
     AutorizacionCuadre,
@@ -35,9 +41,11 @@ from app.modules.caja.schemas import (
     BorradorConteo,
     CajaFisica,
     Comprobante,
+    ConsultaCuentaDestino,
     ConteoFisico,
     CuadreCaja,
     CuadreCajaCreate,
+    CuentaDestino,
     DepositoVentanilla,
     Devolucion,
     DevolucionRequest,
@@ -56,6 +64,7 @@ from app.modules.caja.schemas import (
     SolicitarDotacion,
     SolicitudDevolucion,
     SolicitudDotacion,
+    TransferenciaVentanilla,
 )
 from app.modules.parametros.funciones import funcion_pendiente
 from app.modules.transacciones.contabilidad_ventanilla import (
@@ -83,6 +92,28 @@ router = APIRouter(
 )
 
 Conexion = Annotated[Connection, Depends(cooperativa)]
+
+
+@router.post(
+    "/cuentas-destino/consulta",
+    response_model=CuentaDestino,
+    operation_id="CAJTransferenciaConsultarDestino",
+    dependencies=[
+        Depends(require_roles("CAJERO")),
+        Depends(require_permiso("caj-transferir")),
+        Depends(solo_parametros()),
+    ],
+)
+def consultar_cuenta_destino(
+    datos: ConsultaCuentaDestino,
+    conn: Conexion,
+    id_interno: IdInterno,
+) -> CuentaDestino:
+    exigir_id_interno(id_interno)
+    return transferencias.consultar_destino(
+        conn, datos.numero_cuenta_destino.get_secret_value()
+    )
+
 
 CodigoAgencia = Annotated[
     str | None,
@@ -994,3 +1025,52 @@ def registrar_retiro(
     return _operacion_ventanilla(
         request, response, usuario, id_interno, id_jornada, datos, conn, deps, "Retiro"
     )
+
+
+@router.post(
+    "/jornadas/{idJornada}/transferencias",
+    response_model=Comprobante,
+    status_code=201,
+    operation_id="CAJTransferenciaInterna",
+    responses={
+        200: {"model": Comprobante, "description": "Repetición idempotente"},
+        202: {
+            "model": SolicitudAceptada,
+            "description": "Pendiente de segunda aprobación",
+        },
+    },
+    dependencies=[
+        Depends(require_roles("CAJERO")),
+        Depends(require_permiso("caj-transferir")),
+        Depends(solo_parametros()),
+    ],
+)
+def registrar_transferencia(
+    request: Request,
+    response: Response,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    datos: TransferenciaVentanilla,
+    conn: Conexion,
+    deps: Annotated[DependenciasOperacion, Depends(dependencias_retiro)],
+) -> Comprobante | JSONResponse:
+    try:
+        comprobante, repeticion = transferencias.transferir(
+            conn,
+            usuario,
+            id_interno,
+            id_jornada,
+            datos,
+            ip_cliente(request.scope),
+            deps,
+        )
+    except aprobacion_monetaria.Pendiente as pendiente:
+        return JSONResponse(
+            status_code=202,
+            content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
+        )
+    if repeticion:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return comprobante

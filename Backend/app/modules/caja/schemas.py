@@ -9,7 +9,9 @@ from pydantic import (
     AfterValidator,
     ConfigDict,
     Field,
+    SecretStr,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 from pydantic.alias_generators import to_camel
@@ -500,6 +502,38 @@ class PrevalidacionVentanilla(Entrada):
         datos["registro_unico"] = CLAVE_PREVALIDACION
         modelo = DepositoVentanilla if self.tipo == "Deposito" else RetiroVentanilla
         return modelo.model_validate(datos)
+
+
+class ConsultaCuentaDestino(Entrada):
+    numero_cuenta_destino: SecretStr = Field(
+        repr=False, json_schema_extra={"minLength": 1, "maxLength": 20}
+    )
+
+    @field_validator("numero_cuenta_destino", mode="before")
+    @classmethod
+    def validar_numero(cls, numero: object) -> str:
+        if (
+            not isinstance(numero, str)
+            or not 1 <= len(numero) <= 20
+            or numero != numero.strip()
+            or not numero.isprintable()
+        ):
+            raise ValueError("Número de cuenta inválido.")
+        return numero
+
+
+class CuentaDestino(CamelModel):
+    titular_enmascarado: str
+
+
+class TransferenciaVentanilla(RetiroVentanilla, ConsultaCuentaDestino):
+    @model_validator(mode="after")
+    def validar_transferencia(self) -> "TransferenciaVentanilla":
+        if self.id_cliente_presentante is None:
+            raise ValueError("La transferencia requiere identificar al presentante.")
+        if self.desglose is not None:
+            raise ValueError("La transferencia interna no admite desglose de efectivo.")
+        return self
 
 
 class ResultadoPrevalidacion(CamelModel):
