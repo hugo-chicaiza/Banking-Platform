@@ -889,7 +889,6 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/auditoria/objetivos/{tipo}/{id}/eventos"): (
             "ADMIN",
             "SUPERVISOR",
-            "AUDITOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/exportacion"): ("ADMIN", "AUDITOR"),
         # E8-02: integridad de la bitácora

@@ -1,6 +1,7 @@
 """E8-01 · Consultar la bitácora de auditoría (#412) · E8-02 · Verificar su integridad (#413).
 
-Lectura: ADMIN, SUPERVISOR y AUDITOR; exportación: ADMIN y AUDITOR con el permiso de
+Lectura: ADMIN, SUPERVISOR y AUDITOR (el historial dentro de una ficha, solo ADMIN y
+SUPERVISOR); exportación: ADMIN y AUDITOR con el permiso de
 exportar. El 403 queda registrado por AccesoDenegadoMiddleware (ASVS 16.3.2) y cada
 lectura exitosa como AUD_LECTURA. Los filtros van en el cuerpo, nunca en la URL.
 """
@@ -17,6 +18,7 @@ from app.core import csv as csv_tool
 from app.core import pdf as pdf_tool
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa, get_engine, seguridad
 from app.core.security import audit
 from app.core.security.auth import Usuario, require_auth, require_roles
@@ -47,6 +49,8 @@ from app.modules.auditoria.schemas import (
 from app.modules.auth.agencias import exigir_matriz
 
 _LECTURA = ("ADMIN", "SUPERVISOR", "AUDITOR")
+# Historial de auditoría dentro de las fichas: solo administración y supervisión
+_HISTORIAL = ("ADMIN", "SUPERVISOR")
 _EXPORTACION = ("ADMIN", "AUDITOR")
 MAX_FILAS_EXPORTACION = 1000
 
@@ -61,7 +65,23 @@ router = APIRouter(
     tags=["auditoria"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_auth), Depends(exigir_matriz), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        # Log con el traceId de cada petición; las lecturas ya dejan AUD_LECTURA
+        trazar(
+            "AUD",
+            "Auditoria.Auditoria",
+            consultas=frozenset(
+                {
+                    "/auditoria/eventos/busqueda",
+                    "/auditoria/eventos/opciones",
+                    "/auditoria/eventos/exportacion",
+                }
+            ),
+        ),
+        Depends(exigir_matriz),
+        Depends(_sin_cache),
+    ],
 )
 Seg = Annotated[Connection, Depends(seguridad)]
 Coop = Annotated[Connection, Depends(cooperativa)]
@@ -186,8 +206,8 @@ def tipos_evento(conn: Seg, _usuario: Lector) -> list[TipoEvento]:
     "/objetivos/{tipo}/{id}/eventos",
     operation_id="AUDEventosObjetivo",
     response_model=PageEventos,
-    dependencies=_ROL_LECTURA,
-    openapi_extra=_X_LECTURA,
+    dependencies=[Depends(require_roles(*_HISTORIAL))],
+    openapi_extra={"x-roles": list(_HISTORIAL)},
 )
 def eventos_objetivo(
     tipo: Annotated[str, Path(pattern=r"^[A-Za-z0-9_.]{1,100}$")],

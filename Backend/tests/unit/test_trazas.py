@@ -6,7 +6,9 @@ import logging
 import pytest
 from fastapi.testclient import TestClient
 
+from app.core.config.logs import trace_id_actual
 from app.core.database.db import cooperativa, seguridad
+from app.core.trazabilidad import SIN_TRAZA, en_traza_vigente
 from app.main import app
 from app.modules.catalogos import repository as catalogos_repo
 from app.modules.clientes import service as clientes_service
@@ -99,3 +101,28 @@ def test_operacion_deja_log_de_operacion(cliente, caplog):
 
     (linea,) = _lineas(caplog, "PRD_OPERACION")
     assert "metodo=POST" in linea.getMessage()
+
+
+@pytest.mark.parametrize(
+    ("url", "evento"),
+    [
+        ("/api/v1/auditoria/eventos/busqueda", "AUD_CONSULTA"),
+        ("/api/v1/auditoria/verificaciones", "AUD_OPERACION"),
+        ("/api/v1/sistema/tareas/AUD_ARCHIVAR/ejecuciones", "SIS_OPERACION"),
+    ],
+)
+def test_auditoria_y_monitor_dejan_log_con_el_trace(cliente, caplog, url, evento):
+    # Cuerpo vacío: basta el rechazo para comprobar que la petición queda trazada
+    with caplog.at_level(logging.INFO, logger="app.trazas"):
+        cliente.post(url, json={}, headers=TRAZA)
+
+    (linea,) = _lineas(caplog, evento)
+    assert getattr(linea, "trace_id", None) == "traza-grupo-1"
+
+
+def test_tarea_fuera_de_una_peticion_abre_su_propia_traza():
+    with en_traza_vigente() as propia:
+        assert trace_id_actual.get() == propia != SIN_TRAZA
+        with en_traza_vigente() as anidada:
+            assert anidada == propia
+    assert trace_id_actual.get() == SIN_TRAZA
