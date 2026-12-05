@@ -596,8 +596,8 @@ def test_historial_enmascara_columnas_y_json(campo, valor, esperado):
         valor_anterior=valor,
         valor_nuevo=valor,
         modificado_por=1,
-        direccion_ip="127.0.0.1",
-        fecha_modificacion="2026-12-01T00:00:00Z",
+        direccionIP="127.0.0.1",
+        fecha_modificacion=datetime(2026, 12, 1),
         observaciones=repository.observaciones_cambio(valor, valor, "motivo"),
     )
     oculto = enmascarar_historial(registro)
