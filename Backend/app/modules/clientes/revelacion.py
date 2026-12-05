@@ -2,8 +2,8 @@
 
 El MFA es la pieza común `app.core.security.mfa`: el desafío queda ligado a la acción
 `clientes.revelar`, al cliente y a los campos pedidos, así que un código obtenido para
-otro cliente, otros campos u otra acción no sirve aquí. Con REVELACION_EXIGE_MFA
-apagado se revela sin código (pendiente E5-05). Cada intento, exitoso o fallido, se
+otro cliente, otros campos u otra acción no sirve aquí. REVELACION_EXIGE_MFA viene
+encendido; apagado se revela sin código. Cada intento, exitoso o fallido, se
 audita con quién, qué cliente y qué campos, nunca con los valores (ASVS 8.2.3, 16.2.1,
 16.2.5, 16.3.1).
 """
@@ -16,7 +16,7 @@ from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.security import audit, mfa
 from app.core.security.auth import Usuario
-from app.modules.clientes import correos, service
+from app.modules.clientes import correos, service, visibilidad
 from app.modules.clientes.schemas import (
     CampoRevelable,
     DesafioRevelacion,
@@ -54,7 +54,7 @@ def _verificar(
     usuario: Usuario, id_cliente: int, solicitud: SolicitudRevelacion
 ) -> bool:
     if not get_settings().revelacion_exige_mfa:
-        return True  # Pendiente E5-05: MFA apagado; el permiso y la auditoría siguen.
+        return True  # MFA apagado por configuración; permiso y auditoría siguen.
     return mfa.verificar(
         usuario,
         ACCION,
@@ -93,6 +93,12 @@ def revelar(
     id_interno: int,
     ip: str,
 ) -> Revelacion:
+    if "direcciones" in solicitud.campos and not visibilidad.puede_ver_direcciones(
+        usuario
+    ):
+        raise problema(
+            403, "DIRECCIONES_NO_AUTORIZADAS", "No tienes acceso a las direcciones."
+        )
     cliente = service.obtener_cliente(conn, id_cliente)
     if not _verificar(usuario, id_cliente, solicitud):
         _auditar(id_cliente, solicitud.campos, "Fallido", id_interno, ip)
@@ -115,6 +121,12 @@ def revelar(
             fila["email"] for fila in correos.listar_activos(conn, id_cliente)
         ]
         if "correosSecundarios" in pedidos
+        else None,
+        fecha_nacimiento=cliente.fecha_nacimiento
+        if "fechaNacimiento" in pedidos
+        else None,
+        direcciones=service.listar_direcciones(conn, id_cliente)
+        if "direcciones" in pedidos
         else None,
     )
     _auditar(id_cliente, solicitud.campos, "Exitoso", id_interno, ip)

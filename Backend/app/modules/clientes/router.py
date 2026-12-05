@@ -89,7 +89,12 @@ from app.modules.clientes.schemas import (
     ValidacionDocumentoBody,
     ValidacionIdentificacion,
 )
-from app.modules.clientes.visibilidad import aplicar_visibilidad, puede_ver_direcciones
+from app.modules.clientes.visibilidad import (
+    aplicar_visibilidad,
+    enmascarar_direccion,
+    enmascarar_pagina_historial,
+    puede_ver_direcciones,
+)
 from app.modules.parametros.service import hoy
 
 
@@ -574,7 +579,9 @@ def listar_direcciones(
     conn: Db,
 ) -> Any:
     """Retorna las direcciones activas e inactivas del cliente (CLI-09 / C-07)."""
-    return service.listar_direcciones(conn, idCliente)
+    return [
+        enmascarar_direccion(d) for d in service.listar_direcciones(conn, idCliente)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -599,8 +606,10 @@ def agregar_direccion(
 ) -> Any:
     """Agrega una nueva dirección al cliente (CLI-10 / C-07)."""
     direccion_ip = _ip_cliente(request)
-    return service.agregar_direccion(
-        conn, idCliente, payload, modificado_por, direccion_ip
+    return enmascarar_direccion(
+        service.agregar_direccion(
+            conn, idCliente, payload, modificado_por, direccion_ip
+        )
     )
 
 
@@ -626,8 +635,10 @@ def editar_direccion(
 ) -> Any:
     """Edita una dirección o la promueve a principal."""
     direccion_ip = _ip_cliente(request)
-    return service.editar_direccion(
-        conn, idCliente, idDireccion, payload, modificado_por, direccion_ip
+    return enmascarar_direccion(
+        service.editar_direccion(
+            conn, idCliente, idDireccion, payload, modificado_por, direccion_ip
+        )
     )
 
 
@@ -1037,8 +1048,10 @@ def listar_historial_cliente(
     sort: str | None = None,
 ) -> PageClienteHistorial:
     """Historial inmutable; exige una sesión válida de WorkOS y el rol indicado."""
-    return service.listar_historial_cliente(
-        conn, idCliente, page=page, page_size=page_size, sort=sort
+    return enmascarar_pagina_historial(
+        service.listar_historial_cliente(
+            conn, idCliente, page=page, page_size=page_size, sort=sort
+        )
     )
 
 

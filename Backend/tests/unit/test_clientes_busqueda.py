@@ -407,7 +407,7 @@ def test_solo_asesor_supervisor_y_admin_revelan(http, mfa, roles):
         {**SOLICITUD, "codigo": "12345"},
         {**SOLICITUD, "campos": []},
         {**SOLICITUD, "campos": ["email", "email"]},
-        {**SOLICITUD, "campos": ["fechaNacimiento"]},
+        {**SOLICITUD, "campos": ["nombres"]},
         {**SOLICITUD, "idDesafio": "x;drop"},
     ],
 )
@@ -476,7 +476,7 @@ def test_exportar_sin_filtro_es_400(http):
 
 
 # ---------------------------------------------------------------------------
-# Pendiente E5-05: MFA apagado por defecto (REVELACION_EXIGE_MFA=false)
+# MFA apagado por configuración (REVELACION_EXIGE_MFA=false)
 # ---------------------------------------------------------------------------
 
 
@@ -535,3 +535,73 @@ def test_codigo_pedido_para_un_cliente_no_revela_otro(http, mfa):
     solicitud = _solicitud(http, ("email",), cliente=10)
     respuesta = http.post(f"{BASE}/11/revelacion", json=solicitud)
     assert respuesta.json()["code"] == "MFA_INVALIDO"
+
+
+# ---------------------------------------------------------------------------
+# E5-05: MFA encendido por defecto y enmascarado de fecha, direcciones e historial
+# ---------------------------------------------------------------------------
+
+
+def test_mfa_de_revelacion_viene_encendido():
+    from app.core.config.settings import Settings
+
+    assert Settings.model_fields["revelacion_exige_mfa"].default is True
+
+
+def test_direccion_sale_enmascarada():
+    from app.modules.clientes.schemas import Direccion
+    from app.modules.clientes.visibilidad import enmascarar_direccion
+
+    direccion = Direccion(
+        id_direccion=1,
+        tipo_direccion="Domicilio",
+        codigo_pais="ECU",
+        id_ciudad=1,
+        sector="La Floresta",
+        calle_direccion="Av. Amazonas N34-12",
+        referencia_ubicacion="Frente al parque",
+        codigo_postal="170135",
+        es_principal=True,
+    )
+    oculta = enmascarar_direccion(direccion)
+    assert oculta.calle_direccion == "Av.***"
+    assert (oculta.sector, oculta.referencia_ubicacion) == ("***", "***")
+    assert (oculta.id_ciudad, oculta.codigo_postal) == (1, "170135")
+
+
+@pytest.mark.parametrize(
+    ("campo", "valor", "esperado"),
+    [
+        ("Identificacion", "1712345678", "******5678"),
+        ("FechaNacimiento", "1990-05-17", "**/**/1990"),
+        ("Email", "maria@correo.ec", "m***@correo.ec"),
+        ("TelefonoCelular", "0991234567", "******4567"),
+        ("DIRECCION.calle_direccion", "Av. Amazonas", "***"),
+        ("DIRECCION.sector", "None", "None"),
+        ("DIRECCION.codigo_postal", "170135", "170135"),
+        ("Nombres", "Maria", "Maria"),
+    ],
+)
+def test_historial_enmascara_columnas_y_json(campo, valor, esperado):
+    import json
+
+    from app.modules.clientes import repository
+    from app.modules.clientes.schemas import ClienteHistorial
+    from app.modules.clientes.visibilidad import enmascarar_historial
+
+    registro = ClienteHistorial(
+        id_historial=1,
+        tipo_operacion="U",
+        campo_modificado=campo,
+        valor_anterior=valor,
+        valor_nuevo=valor,
+        modificado_por=1,
+        direccion_ip="127.0.0.1",
+        fecha_modificacion="2026-12-01T00:00:00Z",
+        observaciones=repository.observaciones_cambio(valor, valor, "motivo"),
+    )
+    oculto = enmascarar_historial(registro)
+    assert (oculto.valor_anterior, oculto.valor_nuevo) == (esperado, esperado)
+    detalle = json.loads(oculto.observaciones)
+    assert (detalle["valorAnterior"], detalle["valorNuevo"]) == (esperado, esperado)
+    assert detalle["motivo"] == "motivo"

@@ -2022,7 +2022,7 @@ def test_cli07_router_propaga_argumentos(monkeypatch):
     resultado = router.listar_historial_cliente(
         10, _usuario_historial("AUDITOR"), conn, 3, 7, "idHistorial,asc"
     )
-    assert resultado is esperado
+    assert resultado == esperado
     listar.assert_called_once_with(
         conn, 10, page=3, page_size=7, sort="idHistorial,asc"
     )
