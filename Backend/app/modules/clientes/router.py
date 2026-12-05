@@ -62,10 +62,10 @@ from app.modules.clientes.habilitacion import HabilitacionCliente, cliente_habil
 from app.modules.clientes.schemas import (
     Cliente,
     ClienteBusqueda,
-    ClienteCreate,
     ClienteEstadoUpdate,
     ClientePerfil,
     ClienteRegistrado,
+    ClienteReincorporacion,
     ClienteUpdate,
     ConsultaDocumentoBody,
     DesafioRevelacion,
@@ -344,14 +344,15 @@ def _solicitar_reincorporacion(
     openapi_extra={"x-roles": ["ASESOR", "ADMIN"]},
 )
 def solicitar_reincorporacion(
-    payload: ClienteCreate,
+    payload: ClienteReincorporacion,
     request: Request,
     response: Response,
     usuario: SolicitarReincorporacion,
     modificado_por: UsuarioAuditoria,
     conn: Db,
 ) -> Response:
-    """Reincorpora un cliente eliminado: valida y envía a la cola de aprobación (202)."""
+    """Reincorpora un cliente eliminado: valida los datos y su verificación de
+    antecedentes y los envía juntos a la cola de aprobación (202)."""
     resultado = service.solicitar_reincorporacion(
         conn,
         payload,

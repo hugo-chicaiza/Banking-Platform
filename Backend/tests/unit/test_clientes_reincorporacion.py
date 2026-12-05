@@ -36,7 +36,9 @@ from app.modules.clientes.aprobacion_reincorporacion import (
 )
 from app.modules.clientes.schemas import (
     ClienteCreate,
+    ClienteReincorporacion,
     DireccionCreate,
+    RiesgoCreate,
     ValidacionIdentificacion,
 )
 from tests.sesion import USUARIO, simular_sesion
@@ -89,6 +91,13 @@ def _payload_reincorporacion(**overrides: Any) -> ClienteCreate:
     }
     defaults.update(overrides)
     return ClienteCreate(**defaults)
+
+
+def _solicitud(**overrides: Any) -> ClienteReincorporacion:
+    return ClienteReincorporacion(
+        **_payload_reincorporacion(**overrides).model_dump(),
+        riesgo=RiesgoCreate(esPEP=False, antecedentes=[]),
+    )
 
 
 def _patch_catalogos_ok(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,7 +169,7 @@ def test_reincorporacion_202_y_no_escribe_nada(
 ) -> None:
     conn = MagicMock()
     _patch_catalogos_ok(monkeypatch)
-    payload = _payload_reincorporacion()
+    payload = _solicitud()
 
     monkeypatch.setattr(
         repository,
@@ -212,7 +221,7 @@ def test_reincorporacion_404_cliente_no_encontrado(
 ) -> None:
     conn = MagicMock()
     _patch_catalogos_ok(monkeypatch)
-    payload = _payload_reincorporacion()
+    payload = _solicitud()
 
     monkeypatch.setattr(
         repository, "obtener_cliente_por_identificacion", lambda _c, _doc: None
@@ -240,7 +249,7 @@ def test_reincorporacion_409_cliente_no_eliminado(
 ) -> None:
     conn = MagicMock()
     _patch_catalogos_ok(monkeypatch)
-    payload = _payload_reincorporacion()
+    payload = _solicitud()
 
     monkeypatch.setattr(
         repository,
@@ -285,7 +294,7 @@ def test_reincorporacion_422_datos_no_coinciden(
     conn = MagicMock()
     _patch_catalogos_ok(monkeypatch)
     # Payload envía Natural y C
-    payload = _payload_reincorporacion(tipo_cliente="Natural", tipo_documento="C")
+    payload = _solicitud(tipo_cliente="Natural", tipo_documento="C")
 
     monkeypatch.setattr(
         repository,
@@ -352,7 +361,7 @@ def test_reincorporacion_409_reincorporacion_pendiente(
 
 def test_reincorporacion_422_consentimiento_falso() -> None:
     conn = MagicMock()
-    payload = _payload_reincorporacion(consentimiento_datos=False)
+    payload = _solicitud(consentimiento_datos=False)
 
     with pytest.raises(HTTPException) as exc:
         service.solicitar_reincorporacion(
@@ -544,6 +553,93 @@ def test_aplicar_reincorporacion_completa(monkeypatch: pytest.MonkeyPatch) -> No
     assert payload.nombres not in h_reinc["observaciones"]
 
     # Sin commit
+    conn.commit.assert_not_called()
+
+
+def _contenido_con_riesgo() -> dict[str, Any]:
+    return ContenidoReincorporacion(
+        datos=_payload_reincorporacion(),
+        riesgo=RiesgoCreate(esPEP=True, antecedentes=[]),
+        modificado_por=15,
+        direccion_ip="192.0.2.10",
+    ).model_dump(mode="json", by_alias=True)
+
+
+def test_preparar_muestra_la_verificacion_al_aprobador(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(correo_principal.general, "valor", lambda *_: [])
+    monkeypatch.setattr(
+        repository,
+        "bloquear_datos_sensibles",
+        lambda _c, _id: {
+            "id_cliente": 10,
+            "estado": "Eliminado",
+            "tipo_cliente": "Natural",
+            "tipo_documento": "C",
+        },
+    )
+
+    plan = MANEJADOR_REINCORPORACION.preparar(
+        MagicMock(), OBJETIVO_10, _contenido_con_riesgo(), hoy=HOY
+    )
+
+    assert plan.despues == {
+        "estado": "Pendiente",
+        "esPEP": True,
+        "antecedentes": "Ninguno",
+        "nivelRiesgoLAFT": "Alto",
+        "resultadoEvaluacion": "Aprobado",
+        "observaciones": None,
+    }
+    assert plan.contenido["riesgo"]["esPEP"] is True
+
+
+def test_aplicar_registra_la_evaluacion_con_la_misma_solicitud(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(correo_principal.general, "valor", lambda *_: [])
+    monkeypatch.setattr(
+        repository,
+        "bloquear_datos_sensibles",
+        lambda _c, _id: {
+            "id_cliente": 10,
+            "estado": "Eliminado",
+            "tipo_cliente": "Natural",
+            "tipo_documento": "C",
+        },
+    )
+    for nombre in (
+        "reincorporar_cliente",
+        "insertar_direccion",
+        "invalidar_riesgos_cliente",
+        "insertar_historial_cliente",
+        "registrar_reevaluacion_riesgo",
+        "vincular_intento_riesgo",
+    ):
+        monkeypatch.setattr(repository, nombre, MagicMock())
+    estados = iter(
+        [{"evaluado": True, "id_apertura": None}, {"evaluado": True, "id_apertura": 5}]
+    )
+    monkeypatch.setattr(
+        repository, "estado_evaluacion_riesgo", lambda *_: next(estados)
+    )
+    intento = MagicMock(return_value=31)
+    monkeypatch.setattr(repository, "registrar_intento_riesgo", intento)
+    insertar = MagicMock(return_value={"id_evaluacion": 44})
+    monkeypatch.setattr(repository, "insertar_evaluacion_riesgo", insertar)
+    monkeypatch.setattr(service, "validar_datos_riesgo", lambda *_: 12)
+    activar = MagicMock(return_value=True)
+    monkeypatch.setattr(service, "activar_si_cumple", activar)
+    conn = MagicMock()
+
+    MANEJADOR_REINCORPORACION.aplicar(
+        conn, OBJETIVO_10, _contenido_con_riesgo(), "asesor@banco.ec", id_solicitud=77
+    )
+
+    intento.assert_called_once_with(conn, 10, 5, 15)
+    assert insertar.call_args.kwargs["id_solicitud"] == 77
+    assert activar.call_args.kwargs["solicitud_en_aplicacion"] == 77
     conn.commit.assert_not_called()
 
 

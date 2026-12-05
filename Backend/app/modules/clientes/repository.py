@@ -1371,7 +1371,7 @@ def tipos_antecedente_activos(
     consulta = text(
         """
         SELECT IdTipoAntecedente AS id_tipo_antecedente, Categoria AS categoria,
-               PuedeImpedirVinculacion AS impide_vinculacion
+               PuedeImpedirVinculacion AS impide_vinculacion, Nombre AS nombre
         FROM Catalogo.TipoAntecedente WITH (HOLDLOCK)
         WHERE Estado = 'Activo' AND IdTipoAntecedente IN :ids
         """

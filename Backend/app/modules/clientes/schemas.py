@@ -496,6 +496,13 @@ class RiesgoCreate(CamelModel):
         return valor
 
 
+class ClienteReincorporacion(ClienteCreate):
+    """Body de POST /api/v1/clientes/reincorporaciones (E5-07): los datos del cliente y su
+    verificación de antecedentes, que se aprueban juntos en una sola solicitud."""
+
+    riesgo: RiesgoCreate
+
+
 class RiesgoDatos(CamelModel):
     """Resultado de una evaluación (calculado por el backend)."""
 
