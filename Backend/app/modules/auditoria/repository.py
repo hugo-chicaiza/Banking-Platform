@@ -61,7 +61,55 @@ _PAGINA = """
     ORDER BY COALESCE(a.FechaHoraUTC, DATEADD(hour, 5, a.FechaHora)) DESC, a.AuditoriaID DESC
     OFFSET :offset ROWS FETCH NEXT :page_size ROWS ONLY"""
 
+# Valores para las listas de filtros: mismo rango y alcance que la búsqueda
+MAX_OPCIONES = 200
+_EN_RANGO = (
+    """
+    FROM Auditoria.vw_Bitacora AS a
+    WHERE ((a.FechaHoraUTC >= :utc_desde AND a.FechaHoraUTC < :utc_hasta)
+           OR (a.FechaHoraUTC IS NULL AND a.FechaHora >= :local_desde AND a.FechaHora < :local_hasta))
+      AND """
+    + _ALCANCE
+)
+_TIPO = "COALESCE(a.TipoObjetivo, a.TablaAfectada)"
+_ID = "COALESCE(a.IdObjetivo, a.IDRegistro)"
+
+
+def _distintos(columna: str) -> str:
+    return (
+        f"SELECT DISTINCT {columna} AS valor"
+        + _EN_RANGO
+        + f" AND {columna} IS NOT NULL ORDER BY valor"
+    )
+
+
+def _recientes(columna: str, condicion: str) -> str:
+    return (
+        f"SELECT TOP ({MAX_OPCIONES}) {columna} AS valor"
+        + _EN_RANGO
+        + f" AND {columna} IS NOT NULL AND {condicion}"
+        + f" GROUP BY {columna} ORDER BY MAX(a.AuditoriaID) DESC"
+    )
+
+
 _AGENCIAS = bindparam("agencias", expanding=True)
+_OPCIONES = {
+    clave: text(sql).bindparams(_AGENCIAS)
+    for clave, sql in (
+        ("agencias", _distintos("a.IdAgencia")),
+        ("tipos_objetivo", _distintos(_TIPO)),
+        ("canales", _distintos("a.Canal")),
+        ("ids_objetivo", _recientes(_ID, f"{_TIPO} = :tipo_objetivo")),
+        (
+            "correlaciones",
+            _recientes(
+                "a.IdCorrelacion",
+                f"(:tipo_objetivo IS NULL OR {_TIPO} = :tipo_objetivo)"
+                f" AND (:id_objetivo IS NULL OR {_ID} = :id_objetivo)",
+            ),
+        ),
+    )
+}
 _CONTAR_BUSQUEDA = text("SELECT COUNT(*)" + _BUSQUEDA).bindparams(_AGENCIAS)
 _PAGINA_BUSQUEDA = text("SELECT" + _COLUMNAS + _BUSQUEDA + _PAGINA).bindparams(
     _AGENCIAS
@@ -144,6 +192,26 @@ def buscar_eventos(
     params |= {"offset": (page - 1) * page_size, "page_size": page_size}
     filas = conn.execute(_PAGINA_BUSQUEDA, params).mappings().all()
     return [dict(f) for f in filas], int(total)
+
+
+def opciones_filtros(
+    conn: Connection,
+    filtros: dict[str, Any],
+    agencias: tuple[str, ...] | None,
+) -> dict[str, list[str]]:
+    params: dict[str, Any] = {
+        "tipo_objetivo": filtros.get("tipo_objetivo"),
+        "id_objetivo": filtros.get("id_objetivo"),
+    }
+    params |= _rango(filtros["desde"], filtros["hasta"]) | _alcance(agencias)
+    opciones: dict[str, list[str]] = {}
+    for clave, consulta in _OPCIONES.items():
+        if clave == "ids_objetivo" and params["tipo_objetivo"] is None:
+            opciones[clave] = []
+            continue
+        valores = conn.execute(consulta, params).scalars().all()
+        opciones[clave] = [str(v).strip() for v in valores if str(v).strip()]
+    return opciones
 
 
 def eventos_objetivo(

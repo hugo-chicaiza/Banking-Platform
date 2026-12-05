@@ -44,6 +44,29 @@ class FiltrosBusqueda(CamelModel):
     page_size: Annotated[int, Field(ge=1, le=100)] = 25
 
 
+class ConsultaOpciones(CamelModel):
+    """Rango y selección actual para armar las listas de la bitácora."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    desde: date | None = None
+    hasta: date | None = None
+    tipo_objetivo: _TextoCorto | None = None
+    id_objetivo: _TextoCorto | None = None
+
+
+class OpcionesFiltros(CamelModel):
+    """Valores presentes en la bitácora del rango. `idsObjetivo` solo llega con
+    `tipoObjetivo`; ids y correlaciones traen como máximo los más recientes."""
+
+    agencias: list[str]
+    tipos_objetivo: list[str]
+    canales: list[str]
+    ids_objetivo: list[str]
+    correlaciones: list[str]
+    limite: int
+
+
 class FiltrosExportacion(FiltrosBusqueda):
     """Filtros de exportación (mismos + formato)."""
 

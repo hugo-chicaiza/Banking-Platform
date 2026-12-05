@@ -875,6 +875,11 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
             "AUDITOR",
         ),
+        ("POST", "/api/v1/auditoria/eventos/opciones"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
         ("GET", "/api/v1/auditoria/eventos/{idEvento}"): (
             "ADMIN",
             "SUPERVISOR",

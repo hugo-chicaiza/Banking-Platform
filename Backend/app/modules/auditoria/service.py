@@ -20,6 +20,7 @@ from app.modules.auditoria.schemas import (
     Aprobacion,
     EventoDetalle,
     EventoItem,
+    OpcionesFiltros,
     PageEventos,
     Persona,
     TipoEvento,
@@ -151,6 +152,17 @@ def buscar(
     filas, total = repo.buscar_eventos(conn, filtros, alcance(usuario), page, page_size)
     return PageEventos(
         items=[_item(f) for f in filas], total=total, page=page, page_size=page_size
+    )
+
+
+def opciones_filtros(
+    conn: Connection, coop: Connection, filtros: dict[str, Any], usuario: Usuario
+) -> OpcionesFiltros:
+    """Valores para las listas de la bitácora, con el mismo rango y alcance."""
+    validar_filtros(coop, filtros, usuario)
+    return OpcionesFiltros(
+        **repo.opciones_filtros(conn, filtros, alcance(usuario)),
+        limite=repo.MAX_OPCIONES,
     )
 
 

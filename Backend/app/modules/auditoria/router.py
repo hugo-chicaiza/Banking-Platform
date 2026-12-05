@@ -28,10 +28,12 @@ from app.modules.auditoria import alertas, integridad, service
 from app.modules.auditoria.schemas import (
     AlertaDetalle,
     AlertaItem,
+    ConsultaOpciones,
     EstadoAlerta,
     EventoDetalle,
     FiltrosBusqueda,
     FiltrosExportacion,
+    OpcionesFiltros,
     PageAlertas,
     PageEventos,
     PageVerificaciones,
@@ -118,6 +120,27 @@ def buscar_eventos(
         )
     )
     return pagina
+
+
+@router.post(
+    "/eventos/opciones",
+    operation_id="AUDOpcionesFiltros",
+    response_model=OpcionesFiltros,
+    dependencies=_ROL_LECTURA,
+    openapi_extra=_X_LECTURA,
+)
+def opciones_filtros(
+    consulta: ConsultaOpciones,
+    request: Request,
+    conn: Seg,
+    coop: Coop,
+    usuario: Lector,
+) -> OpcionesFiltros:
+    """Agencias, tipos e ids de objetivo, canales y correlaciones presentes en el rango."""
+    datos = consulta.model_dump()
+    opciones = service.opciones_filtros(conn, coop, datos, usuario)
+    audit.registrar(_evento(usuario, request, "AUD_LECTURA", "opciones", datos))
+    return opciones
 
 
 @router.get(

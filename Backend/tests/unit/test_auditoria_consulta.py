@@ -2,7 +2,7 @@
 
 from collections.abc import Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -196,6 +196,82 @@ def test_busqueda_exitosa_audita_lectura(http, monkeypatch, eventos_auditados):
     assert len(lecturas) == 1
     assert lecturas[0].tabla == "Auditoria.Auditoria"
     assert "busqueda" in lecturas[0].descripcion
+
+
+def test_opciones_de_filtros_usan_rango_alcance_y_auditan(
+    http, monkeypatch, eventos_auditados
+):
+    _sesion("ADMIN")
+    _mock_valor(monkeypatch)
+    recibidos: dict = {}
+
+    def opciones(_conn, filtros, agencias):
+        recibidos.update(filtros=filtros, agencias=agencias)
+        return {
+            "agencias": ["001"],
+            "tipos_objetivo": ["Clientes.Cliente"],
+            "canales": ["API"],
+            "ids_objetivo": ["7"],
+            "correlaciones": ["abc12345"],
+        }
+
+    monkeypatch.setattr(repository, "opciones_filtros", opciones)
+
+    r = http.post(
+        f"{BASE}/eventos/opciones",
+        json={
+            "desde": "2026-11-01",
+            "hasta": "2026-11-20",
+            "tipoObjetivo": "Clientes.Cliente",
+        },
+    )
+
+    assert r.status_code == 200
+    assert r.json()["tiposObjetivo"] == ["Clientes.Cliente"]
+    assert r.json()["idsObjetivo"] == ["7"]
+    assert r.json()["limite"] == repository.MAX_OPCIONES
+    assert recibidos["agencias"] is None
+    assert recibidos["filtros"]["tipo_objetivo"] == "Clientes.Cliente"
+    assert [e.descripcion for e in eventos_auditados if e.accion == "AUD_LECTURA"] == [
+        "opciones"
+    ]
+
+
+def test_opciones_sin_rango_400(http, monkeypatch):
+    _sesion("ADMIN")
+    _mock_valor(monkeypatch)
+
+    r = http.post(f"{BASE}/eventos/opciones", json={})
+
+    assert r.status_code == 400
+    assert r.json()["code"] == "RANGO_REQUERIDO"
+
+
+def test_opciones_sin_tipo_no_consultan_ids():
+    consultas: list[dict] = []
+
+    class Conexion:
+        def execute(self, _consulta, params):
+            consultas.append(params)
+
+            class Resultado:
+                def scalars(self):
+                    return self
+
+                def all(self):
+                    return ["API", "  "]
+
+            return Resultado()
+
+    opciones = repository.opciones_filtros(
+        Conexion(),  # pyright: ignore[reportArgumentType]
+        {"desde": date(2026, 11, 1), "hasta": date(2026, 11, 20)},
+        None,
+    )
+
+    assert opciones["ids_objetivo"] == []
+    assert opciones["canales"] == ["API"]
+    assert len(consultas) == 4
 
 
 # ---------------------------------------------------------------------------
