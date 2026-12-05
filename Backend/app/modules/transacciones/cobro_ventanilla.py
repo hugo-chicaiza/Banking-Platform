@@ -19,12 +19,21 @@ from app.modules.transacciones.dependencias import DatosAsiento
 from app.modules.transacciones.numeracion import numerar_transaccion
 
 TIPO_COBRO = "Cobro_Comision"
+PREFIJO_COBRO = "COM"
 
 
-def registrar(conn: Connection, id_principal: int, cobros: list[CobroComision]) -> None:
+def registrar(
+    conn: Connection,
+    id_principal: int,
+    cobros: list[CobroComision],
+    *,
+    destino: bool = False,
+) -> None:
     for cobro in cobros:
         id_cobro = (
-            _debitar(conn, id_principal, cobro) if cobro.monto_cobrar > 0 else None
+            _debitar(conn, id_principal, cobro, destino=destino)
+            if cobro.monto_cobrar > 0
+            else None
         )
         if id_cobro is None and cobro.id_exoneracion is None:
             continue
@@ -49,15 +58,17 @@ def registrar(conn: Connection, id_principal: int, cobros: list[CobroComision]) 
         )
 
 
-def _debitar(conn: Connection, id_principal: int, cobro: CobroComision) -> int:
+def _debitar(
+    conn: Connection, id_principal: int, cobro: CobroComision, *, destino: bool = False
+) -> int:
     fila = (
         conn.execute(
             text("""
-            SELECT t.IdCuenta,sis.IdCanal,t.IdAgencia,t.CodigoPaisOrigen,t.DireccionIP,
+            SELECT c.IdCuenta,sis.IdCanal,t.IdAgencia,t.CodigoPaisOrigen,t.DireccionIP,
                    t.CreadoPor,t.IdFechaContable,t.FechaHoraSistema,c.IdSubProducto,
                    r.IdCuentaContableIngreso, cfg.CodigoProcesamiento, cfg.CodigoTipoAsiento
             FROM Transacciones.Transaccion t
-            JOIN Cuentas.Cuenta c ON c.IdCuenta=t.IdCuenta
+            JOIN Cuentas.Cuenta c ON c.IdCuenta=CASE WHEN :destino=1 THEN t.IdCuentaDestino ELSE t.IdCuenta END
             JOIN Transacciones.Comisiones r WITH (HOLDLOCK) ON r.IdComision=:comision
             JOIN Transacciones.CategoriaServicio cat WITH (HOLDLOCK)
                 ON cat.Codigo=r.Categoria AND cat.PermiteCobro=1
@@ -69,11 +80,13 @@ def _debitar(conn: Connection, id_principal: int, cobro: CobroComision) -> int:
                 ON tt.CodigoTipo=cfg.CodigoTipo AND tt.Estado='A'
                AND tt.Naturaleza='D' AND tt.AfectaSaldo=1
             WHERE t.IdTransaccion=:principal
+              AND (:destino=0 OR t.TipoTransaccion='Transferencia_Enviada')
             """),
             {
                 "principal": id_principal,
                 "comision": cobro.id_comision,
                 "tipo": TIPO_COBRO,
+                "destino": int(destino),
             },
         )
         .mappings()
@@ -94,7 +107,9 @@ def _debitar(conn: Connection, id_principal: int, cobro: CobroComision) -> int:
         conn, fila["IdSubProducto"], "CAPITAL", calendario["fecha"]
     )
     # The parent already holds the shared numbering lock in this transaction.
-    numero = numerar_transaccion(conn, fecha_hora, "COM", fila["CodigoProcesamiento"])
+    numero = numerar_transaccion(
+        conn, fecha_hora, PREFIJO_COBRO, fila["CodigoProcesamiento"]
+    )
     monto: Decimal = cobro.monto_cobrar
 
     def registrar_cobro() -> tuple[int, int]:
