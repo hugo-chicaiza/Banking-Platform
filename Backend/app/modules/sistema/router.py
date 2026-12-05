@@ -7,6 +7,7 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import seguridad
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.modules.sistema import service
@@ -31,7 +32,11 @@ router = APIRouter(
     tags=["sistema"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_auth), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        Depends(_sin_cache),
+        trazar("SIS", "Sistema.Tarea"),
+    ],
 )
 
 Seg = Annotated[Connection, Depends(seguridad)]

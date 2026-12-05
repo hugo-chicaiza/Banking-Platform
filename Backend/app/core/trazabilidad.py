@@ -51,6 +51,15 @@ def en_traza(id_traza: str | None = None) -> Iterator[str]:
         trace_id_actual.reset(token)
 
 
+@contextmanager
+def en_traza_vigente() -> Iterator[str]:
+    """Para trabajo que corre dentro o fuera de una petición: conserva el traceId de la
+    petición y, si no hay (tarea programada), abre uno propio para esa ejecución."""
+    actual = trace_id_actual.get()
+    with en_traza(None if actual == SIN_TRAZA else actual) as id_traza:
+        yield id_traza
+
+
 def _valor(valor: object) -> str:
     # Sin espacios ni saltos: cada campo queda como un solo clave=valor legible
     return str(valor).replace("\n", " ").replace("\r", " ").replace(" ", "_")
