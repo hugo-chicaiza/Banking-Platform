@@ -8,6 +8,7 @@ from sqlalchemy import Engine
 from app.core.config.settings import get_settings
 from app.core.security import audit
 from app.core.security.audit import cambios_json
+from app.core.security.identidad_auditoria import completar
 from app.modules.aprobaciones.congelacion import congelar
 from app.modules.aprobaciones.repositorio import consulta
 
@@ -96,6 +97,13 @@ def entregar(
                     {"id": fila["IdEvento"]},
                 ).scalar()
                 if existe is None:
+                    # Quien actuó y su agencia (operativa, asignada o Matriz) nunca van vacíos
+                    interno, agencia = completar(
+                        destino,
+                        contenido.get("idInterno"),
+                        contenido.get("sujeto"),
+                        contenido.get("agencia"),
+                    )
                     id_auditoria = destino.execute(
                         # E8-02: el escritor encadenado asigna secuencia y hash
                         consulta("""DECLARE @id int, @internoTipado int=:interno, @agenciaTipada char(3)=:agencia;
@@ -106,7 +114,7 @@ def entregar(
                         @IdSesion=:sesion,@Canal=:canal,@IdCorrelacion=:correlacion,@TipoObjetivo=:tipo_objetivo,
                         @IdObjetivo=:objetivo,@Cambios=:cambios,@AuditoriaID=@id OUTPUT; SELECT @id"""),
                         {
-                            "interno": contenido["idInterno"],
+                            "interno": interno,
                             "codigo": fila["CodigoEvento"],
                             # Recortes al tamaño de columna: un texto largo no debe trabar el relevo
                             "objetivo": _corto(contenido["idObjetivo"], 100),
@@ -137,7 +145,7 @@ def entregar(
                             "roles": ",".join(contenido["roles"]),
                             # E0-05: columnas del formato nuevo desde el evento ya filtrado
                             "id_evento": fila["IdEvento"],
-                            "agencia": _corto(contenido.get("agencia"), 3, exacto=True),
+                            "agencia": _corto(agencia, 3, exacto=True),
                             "sesion": _corto(contenido.get("sesion"), 64),
                             "canal": _corto(contenido.get("canal"), 10),
                             "correlacion": _corto(contenido.get("correlacion"), 64),

@@ -26,6 +26,7 @@ from app.core.api.errors import CODIGO_ERROR
 from app.core.api.middleware import CIERRE_TRAZA, ip_cliente
 from app.core.security import audit
 from app.core.security.auth import Usuario, require_auth
+from app.core.security.identidad_auditoria import agencia_operativa, interno_de
 from app.core.trazabilidad import log_evento
 
 logger = logging.getLogger("app.trazas")
@@ -53,12 +54,6 @@ def _id_registro(request: Request) -> str | None:
     # El primer parámetro de ruta (idCliente, idUsuario, rol...): ids, nunca búsquedas
     valores = list(request.path_params.values())
     return str(valores[0])[:64] if valores else None
-
-
-def _agencia(usuario: Usuario) -> str | None:
-    # La que la ruta ya leyó en esta petición, sin consultar la base (igual que operador)
-    valor = usuario._leidos.get("agencia", usuario.id_agencia)
-    return valor if isinstance(valor, str) else None
 
 
 def trazar(
@@ -131,14 +126,15 @@ def _cierre(
                 tabla=tabla,
                 id_registro=id_registro,
                 resultado="Exitoso" if exitoso else "Fallido",
-                usuario=None,
+                usuario=interno_de(usuario),
                 ip=ip,
                 descripcion=descripcion
                 if exitoso
                 else f"{descripcion} motivo={motivo}",
                 roles=usuario.roles_texto(),
-                agencia=_agencia(usuario),
+                agencia=agencia_operativa(usuario),
                 sesion=getattr(usuario, "id_sesion", None),
+                sujeto=usuario.id_usuario,
             )
         )
 
