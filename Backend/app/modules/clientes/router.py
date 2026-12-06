@@ -62,10 +62,10 @@ from app.modules.clientes.habilitacion import HabilitacionCliente, cliente_habil
 from app.modules.clientes.schemas import (
     Cliente,
     ClienteBusqueda,
-    ClienteCreate,
     ClienteEstadoUpdate,
     ClientePerfil,
     ClienteRegistrado,
+    ClienteReincorporacion,
     ClienteUpdate,
     ConsultaDocumentoBody,
     DesafioRevelacion,
@@ -89,7 +89,12 @@ from app.modules.clientes.schemas import (
     ValidacionDocumentoBody,
     ValidacionIdentificacion,
 )
-from app.modules.clientes.visibilidad import aplicar_visibilidad, puede_ver_direcciones
+from app.modules.clientes.visibilidad import (
+    aplicar_visibilidad,
+    enmascarar_direccion,
+    enmascarar_pagina_historial,
+    puede_ver_direcciones,
+)
 from app.modules.parametros.service import hoy
 
 
@@ -339,14 +344,15 @@ def _solicitar_reincorporacion(
     openapi_extra={"x-roles": ["ASESOR", "ADMIN"]},
 )
 def solicitar_reincorporacion(
-    payload: ClienteCreate,
+    payload: ClienteReincorporacion,
     request: Request,
     response: Response,
     usuario: SolicitarReincorporacion,
     modificado_por: UsuarioAuditoria,
     conn: Db,
 ) -> Response:
-    """Reincorpora un cliente eliminado: valida y envía a la cola de aprobación (202)."""
+    """Reincorpora un cliente eliminado: valida los datos y su verificación de
+    antecedentes y los envía juntos a la cola de aprobación (202)."""
     resultado = service.solicitar_reincorporacion(
         conn,
         payload,
@@ -376,7 +382,7 @@ def solicitar_reincorporacion(
     dependencies=_EDITAR_CLIENTE,
 )
 def registrar_cliente(
-    payload: tutores.ClienteAlta,
+    payload: tutores.ClienteAlta | tutores.ClienteAltaEmpresarial,
     request: Request,
     creado_por: UsuarioAuditoria,
     conn: Db,
@@ -400,9 +406,15 @@ def registrar_cliente(
         direccion_ip,
         f"tipoCliente={payload.tipo_cliente}",
     ) as registro:
-        cliente = service.registrar_cliente(
-            conn, payload, creado_por, direccion_ip, usuario.agencia()
-        )
+        agencia = usuario.agencia()
+        if isinstance(payload, tutores.ClienteAltaEmpresarial):
+            cliente = service.registrar_cliente(
+                conn, payload, creado_por, direccion_ip, agencia, registro=registro
+            )
+        else:
+            cliente = service.registrar_cliente(
+                conn, payload, creado_por, direccion_ip, agencia
+            )
         registro.id_registro = str(cliente.id_cliente)
     log_evento(
         logger,
@@ -411,8 +423,12 @@ def registrar_cliente(
         cliente=cliente.id_cliente,
         tipoCliente=payload.tipo_cliente,
     )
-    evaluacion = _evaluar_en_alta(
-        conn, cliente.id_cliente, payload, creado_por, request, usuario
+    evaluacion = (
+        EvaluacionAlta(estado="NO_REGISTRADA", codigo="EVALUAR_DESDE_FICHA")
+        if isinstance(payload, tutores.ClienteAltaEmpresarial)
+        else _evaluar_en_alta(
+            conn, cliente.id_cliente, payload, creado_por, request, usuario
+        )
     )
     registrado = ClienteRegistrado(
         **service.obtener_cliente(conn, cliente.id_cliente).model_dump(),
@@ -564,7 +580,9 @@ def listar_direcciones(
     conn: Db,
 ) -> Any:
     """Retorna las direcciones activas e inactivas del cliente (CLI-09 / C-07)."""
-    return service.listar_direcciones(conn, idCliente)
+    return [
+        enmascarar_direccion(d) for d in service.listar_direcciones(conn, idCliente)
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -589,8 +607,10 @@ def agregar_direccion(
 ) -> Any:
     """Agrega una nueva dirección al cliente (CLI-10 / C-07)."""
     direccion_ip = _ip_cliente(request)
-    return service.agregar_direccion(
-        conn, idCliente, payload, modificado_por, direccion_ip
+    return enmascarar_direccion(
+        service.agregar_direccion(
+            conn, idCliente, payload, modificado_por, direccion_ip
+        )
     )
 
 
@@ -616,8 +636,10 @@ def editar_direccion(
 ) -> Any:
     """Edita una dirección o la promueve a principal."""
     direccion_ip = _ip_cliente(request)
-    return service.editar_direccion(
-        conn, idCliente, idDireccion, payload, modificado_por, direccion_ip
+    return enmascarar_direccion(
+        service.editar_direccion(
+            conn, idCliente, idDireccion, payload, modificado_por, direccion_ip
+        )
     )
 
 
@@ -1027,8 +1049,10 @@ def listar_historial_cliente(
     sort: str | None = None,
 ) -> PageClienteHistorial:
     """Historial inmutable; exige una sesión válida de WorkOS y el rol indicado."""
-    return service.listar_historial_cliente(
-        conn, idCliente, page=page, page_size=page_size, sort=sort
+    return enmascarar_pagina_historial(
+        service.listar_historial_cliente(
+            conn, idCliente, page=page, page_size=page_size, sort=sort
+        )
     )
 
 

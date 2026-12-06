@@ -3,6 +3,7 @@
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,7 @@ from sqlalchemy.pool import NullPool
 
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa
+from app.core.database.procedimientos import ejecutar_con_salidas
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones import router as rutas_aprobaciones
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
@@ -54,6 +56,39 @@ ESTADO_OPERACIONES = text("""
      (SELECT COUNT(*) FROM Auditoria.EventoPendiente),
      (SELECT SUM(Saldo) FROM Contabilidad.CuentasContables)
 """)
+
+
+@contextmanager
+def caducar_plantillas_qa(engine: Engine, codigo: str):
+    # El motor protege Estado, incluso en QA, para plantillas ya utilizadas.
+    with engine.begin() as conn:
+        anteriores = (
+            conn.execute(
+                text(
+                    "SELECT IdPlantillaAsiento AS id, VigenciaHasta AS hasta FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla=:codigo"
+                ),
+                {"codigo": codigo},
+            )
+            .mappings()
+            .all()
+        )
+        assert anteriores
+        conn.execute(
+            text(
+                "UPDATE Contabilidad.PlantillaAsiento SET VigenciaHasta=VigenciaDesde WHERE CodigoPlantilla=:codigo"
+            ),
+            {"codigo": codigo},
+        )
+    try:
+        yield
+    finally:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "UPDATE Contabilidad.PlantillaAsiento SET VigenciaHasta=:hasta WHERE IdPlantillaAsiento=:id"
+                ),
+                [dict(fila) for fila in anteriores],
+            )
 
 
 def comprobar_aprobacion_real(
@@ -326,9 +361,7 @@ def test_caj09_contabiliza_deposito_sql(
                 {"numero": numero},
             ).one()
             assert estado == estado_inicial
-            jornada = conn.scalar(
-                text("SELECT IdJornadaCaja FROM Caja.JornadasCaja WHERE IdUsuario=7")
-            )
+            jornada = jornada_nueva(conn, 7, Decimal(500))
             denominacion = conn.scalar(
                 text("SELECT IdDenominacion FROM Catalogo.Denominacion WHERE Valor=10")
             )
@@ -397,19 +430,21 @@ def test_caj09_contabiliza_deposito_sql(
                         VALUES ('05','Rechazo de prueba','RechazoLimite');
                     """)
                     )
-                    restriccion = conn.scalar(
-                        text("""
+                    restriccion = ejecutar_con_salidas(
+                        conn,
+                        """
+                            SET NOCOUNT ON;
                             INSERT ProductosFinancieros.ProductoRestriccion (
                                 IdSubProducto,TipoRestriccion,Monto,Descripcion,
                                 VigenciaDesde,Estado,RegistradoPor
                             )
-                            OUTPUT inserted.IdRestriccion
                             SELECT IdSubProducto,'SALDO_MAXIMO',50,'Prueba ficticia AC5',
                                    '20200101','A',7
-                            FROM Cuentas.Cuenta WHERE IdCuenta=:id
-                        """),
-                        {"id": cuenta},
-                    )
+                            FROM Cuentas.Cuenta WHERE IdCuenta=?;
+                            SELECT CONVERT(int,SCOPE_IDENTITY()) AS id;
+                        """,
+                        (cuenta,),
+                    )["id"]
                     antes = tuple(conn.execute(ESTADO_OPERACIONES).one())
                 intento = {**cuerpo, "registroUnico": uuid4().hex[:12].upper()}
                 try:
@@ -461,15 +496,9 @@ def test_caj09_contabiliza_deposito_sql(
                 invalida = client.post(ruta, json={**cuerpo, campo: 1})
                 assert invalida.status_code == 400, invalida.text
                 assert campo in {error["field"] for error in invalida.json()["errors"]}
-            with engine.begin() as conn:
-                conn.execute(
-                    text("""
-                    UPDATE Contabilidad.PlantillaAsiento SET Estado=0
-                    WHERE CodigoPlantilla='CAJA_DEPOSITO'
-                """)
-                )
-                antes_sin_plantilla = tuple(conn.execute(ESTADO_OPERACIONES).one())
-            try:
+            with caducar_plantillas_qa(engine, "CAJA_DEPOSITO"):
+                with engine.connect() as conn:
+                    antes_sin_plantilla = tuple(conn.execute(ESTADO_OPERACIONES).one())
                 fallo = client.post(ruta, json=cuerpo)
                 assert fallo.status_code >= 400, fallo.text
                 with engine.connect() as conn:
@@ -493,14 +522,6 @@ def test_caj09_contabiliza_deposito_sql(
                             {"id": cuenta},
                         )
                         == 0
-                    )
-            finally:
-                with engine.begin() as conn:
-                    conn.execute(
-                        text("""
-                        UPDATE Contabilidad.PlantillaAsiento SET Estado=1
-                        WHERE CodigoPlantilla='CAJA_DEPOSITO'
-                    """)
                     )
 
             if estado_inicial == "Activa":
@@ -736,10 +757,13 @@ def test_caj09_contabiliza_deposito_sql(
                     assert conn.execute(
                         text("""
                             SELECT m.TipoMovimiento, m.Monto, caja.Monto,
-                                   a.Estado, a.TotalDebito, a.TotalCredito
+                                   a.Estado, a.TotalDebito, a.TotalCredito,
+                                   p.CodigoPlantilla, t.Codigo
                             FROM Cuentas.MovimientoTransaccion m
                             JOIN Caja.MovimientosCaja caja ON caja.IdTransaccion=m.IdTransaccion
                             JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=caja.IdAsientoContable
+                            JOIN Contabilidad.PlantillaAsiento p ON p.IdPlantillaAsiento=a.IdPlantillaAsiento
+                            JOIN Contabilidad.TiposAsiento t ON t.IdTipoAsiento=a.IdTipoAsiento
                             WHERE m.IdTransaccion=:id
                         """),
                         {"id": comprobante},
@@ -750,6 +774,8 @@ def test_caj09_contabiliza_deposito_sql(
                         "CONTABILIZADO",
                         Decimal(200),
                         Decimal(200),
+                        "RET_EFECTIVO_CAJA",
+                        "CAJA_RETIRO",
                     )
                 for identidad, codigo_esperado in (
                     (None, "PERSONA_NO_AUTORIZADA"),
@@ -822,14 +848,20 @@ def test_caj09_contabiliza_deposito_sql(
                     with engine.begin() as conn:
                         producto, maximo_previo = conn.execute(
                             text("""
-                            UPDATE p SET MontoMaxTransaccion=800
-                            OUTPUT inserted.IdProductoCanalCupo,deleted.MontoMaxTransaccion
-                            FROM ProductosFinancieros.ProductoCanalCupo p
+                            SELECT p.IdProductoCanalCupo,p.MontoMaxTransaccion
+                            FROM ProductosFinancieros.ProductoCanalCupo p WITH(UPDLOCK,HOLDLOCK)
                             JOIN Cuentas.Cuenta c ON c.IdSubProducto=p.IdSubProducto
                             WHERE c.IdCuenta=:cuenta AND p.IdCanal=:canal
                         """),
                             {"cuenta": cuenta, "canal": canal},
                         ).one()
+                        conn.execute(
+                            text(
+                                "UPDATE ProductosFinancieros.ProductoCanalCupo SET MontoMaxTransaccion=800 WHERE IdProductoCanalCupo=:id"
+                            ),
+                            {"id": producto},
+                        )
+
                         limite = conn.scalar(
                             text("""
                             INSERT Parametros.LimiteOperacion

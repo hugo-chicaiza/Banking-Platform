@@ -11,6 +11,8 @@ from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
 
+from app.modules.auditoria import tipos_objetivo
+
 # Ecuador: UTC-5 todo el año
 _DESFASE_UTC = timedelta(hours=5)
 
@@ -37,7 +39,9 @@ _BUSQUEDA = (
       AND (:modulo IS NULL OR t.Modulo = :modulo)
       AND (:codigo_evento IS NULL OR COALESCE(a.CodigoEvento, a.NombreAccion) = :codigo_evento)
       AND (:resultado IS NULL OR a.Resultado = :resultado)
-      AND (:tipo_objetivo IS NULL OR COALESCE(a.TipoObjetivo, a.TablaAfectada) = :tipo_objetivo)
+      AND (:tipo_modo = 0
+           OR (:tipo_modo = 1 AND COALESCE(a.TipoObjetivo, a.TablaAfectada) IN :tipos)
+           OR (:tipo_modo = 2 AND COALESCE(a.TipoObjetivo, a.TablaAfectada) NOT IN :tipos))
       AND (:id_objetivo IS NULL OR COALESCE(a.IdObjetivo, a.IDRegistro) = :id_objetivo)
       AND (:origen IS NULL OR a.DireccionIP = :origen)
       AND (:canal IS NULL OR a.Canal = :canal)
@@ -61,10 +65,86 @@ _PAGINA = """
     ORDER BY COALESCE(a.FechaHoraUTC, DATEADD(hour, 5, a.FechaHora)) DESC, a.AuditoriaID DESC
     OFFSET :offset ROWS FETCH NEXT :page_size ROWS ONLY"""
 
+# Valores para las listas de filtros: mismo rango y alcance que la búsqueda
+MAX_OPCIONES = 200
+_EN_RANGO = (
+    """
+    FROM Auditoria.vw_Bitacora AS a
+    LEFT JOIN Auditoria.TipoEvento AS t ON t.CodigoEvento = COALESCE(a.CodigoEvento, a.NombreAccion)
+    WHERE ((a.FechaHoraUTC >= :utc_desde AND a.FechaHoraUTC < :utc_hasta)
+           OR (a.FechaHoraUTC IS NULL AND a.FechaHora >= :local_desde AND a.FechaHora < :local_hasta))
+      AND """
+    + _ALCANCE
+)
+_TIPO = "COALESCE(a.TipoObjetivo, a.TablaAfectada)"
+_ID = "COALESCE(a.IdObjetivo, a.IDRegistro)"
+
+
+_CODIGO = "COALESCE(a.CodigoEvento, a.NombreAccion)"
+# Cada lista se limita por las que tiene encima: módulo → tipo de evento → tipo de objetivo
+_POR_MODULO = "(:modulo IS NULL OR t.Modulo = :modulo)"
+_POR_EVENTO = f"(:codigo_evento IS NULL OR {_CODIGO} = :codigo_evento)"
+_POR_TIPO = (
+    f"(:tipo_modo = 0 OR (:tipo_modo = 1 AND {_TIPO} IN :tipos)"
+    f" OR (:tipo_modo = 2 AND {_TIPO} NOT IN :tipos))"
+)
+
+
+def _distintos(columna: str, condicion: str = "1 = 1") -> str:
+    return (
+        f"SELECT DISTINCT {columna} AS valor"
+        + _EN_RANGO
+        + f" AND {columna} IS NOT NULL AND {condicion} ORDER BY valor"
+    )
+
+
+def _recientes(columna: str, condicion: str) -> str:
+    return (
+        f"SELECT TOP ({MAX_OPCIONES}) {columna} AS valor"
+        + _EN_RANGO
+        + f" AND {columna} IS NOT NULL AND {condicion}"
+        + f" GROUP BY {columna} ORDER BY MAX(a.AuditoriaID) DESC"
+    )
+
+
 _AGENCIAS = bindparam("agencias", expanding=True)
-_CONTAR_BUSQUEDA = text("SELECT COUNT(*)" + _BUSQUEDA).bindparams(_AGENCIAS)
+_TIPOS_FILTRO = bindparam("tipos", expanding=True)
+_OPCIONES = {
+    clave: text(sql).bindparams(_AGENCIAS, *extra)
+    for clave, sql, extra in (
+        ("modulos", _distintos("t.Modulo"), ()),
+        ("codigos_evento", _distintos(_CODIGO, _POR_MODULO), ()),
+        (
+            "tipos_objetivo",
+            _distintos(_TIPO, f"{_POR_MODULO} AND {_POR_EVENTO}"),
+            (),
+        ),
+        (
+            "canales",
+            _distintos("a.Canal", f"{_POR_MODULO} AND {_POR_EVENTO} AND {_POR_TIPO}"),
+            (_TIPOS_FILTRO,),
+        ),
+        (
+            "ids_objetivo",
+            _recientes(_ID, f"{_POR_MODULO} AND {_POR_EVENTO} AND {_POR_TIPO}"),
+            (_TIPOS_FILTRO,),
+        ),
+        (
+            "correlaciones",
+            _recientes(
+                "a.IdCorrelacion",
+                f"{_POR_MODULO} AND {_POR_EVENTO} AND {_POR_TIPO}"
+                f" AND (:id_objetivo IS NULL OR {_ID} = :id_objetivo)",
+            ),
+            (_TIPOS_FILTRO,),
+        ),
+    )
+}
+_CONTAR_BUSQUEDA = text("SELECT COUNT(*)" + _BUSQUEDA).bindparams(
+    _AGENCIAS, _TIPOS_FILTRO
+)
 _PAGINA_BUSQUEDA = text("SELECT" + _COLUMNAS + _BUSQUEDA + _PAGINA).bindparams(
-    _AGENCIAS
+    _AGENCIAS, _TIPOS_FILTRO
 )
 _CONTAR_OBJETIVO = text("SELECT COUNT(*)" + _OBJETIVO).bindparams(_AGENCIAS)
 _PAGINA_OBJETIVO = text("SELECT" + _COLUMNAS + _OBJETIVO + _PAGINA).bindparams(
@@ -102,6 +182,11 @@ def _alcance(agencias: tuple[str, ...] | None) -> dict[str, Any]:
     return {"todas": int(agencias is None), "agencias": list(agencias or ("",))}
 
 
+def _tipo(clave: str | None) -> dict[str, Any]:
+    modo, nombres = tipos_objetivo.expandir(clave)
+    return {"tipo_modo": modo, "tipos": nombres}
+
+
 def _rango(desde: date, hasta: date) -> dict[str, datetime]:
     """Días de la institución [desde, hasta] en UTC y en hora local (formato anterior)."""
     inicio = datetime.combine(desde, time())
@@ -130,7 +215,6 @@ def buscar_eventos(
             "modulo",
             "codigo_evento",
             "resultado",
-            "tipo_objetivo",
             "id_objetivo",
             "origen",
             "canal",
@@ -140,10 +224,51 @@ def buscar_eventos(
     solicitud = filtros.get("id_solicitud")
     params["id_solicitud"] = None if solicitud is None else str(solicitud)
     params |= _rango(filtros["desde"], filtros["hasta"]) | _alcance(agencias)
+    params |= _tipo(filtros.get("tipo_objetivo"))
     total = conn.execute(_CONTAR_BUSQUEDA, params).scalar_one()
     params |= {"offset": (page - 1) * page_size, "page_size": page_size}
     filas = conn.execute(_PAGINA_BUSQUEDA, params).mappings().all()
     return [dict(f) for f in filas], int(total)
+
+
+def opciones_filtros(
+    conn: Connection,
+    filtros: dict[str, Any],
+    agencias: tuple[str, ...] | None,
+) -> dict[str, list[Any]]:
+    """Listas encadenadas. Los tipos de objetivo salen como (clave, etiqueta): el nombre
+    técnico no sale de aquí."""
+    params: dict[str, Any] = {
+        "modulo": filtros.get("modulo"),
+        "codigo_evento": filtros.get("codigo_evento"),
+        "id_objetivo": filtros.get("id_objetivo"),
+    }
+    params |= _rango(filtros["desde"], filtros["hasta"]) | _alcance(agencias)
+    params |= _tipo(filtros.get("tipo_objetivo"))
+    opciones: dict[str, list[Any]] = {}
+    for clave, consulta in _OPCIONES.items():
+        if clave == "ids_objetivo" and params["tipo_modo"] == 0:
+            opciones[clave] = []
+            continue
+        valores = conn.execute(consulta, params).scalars().all()
+        opciones[clave] = [str(v).strip() for v in valores if str(v).strip()]
+    opciones["tipos_objetivo"] = tipos_objetivo.opciones(opciones["tipos_objetivo"])
+    return opciones
+
+
+def listar_agencias(
+    conn: Connection, agencias: tuple[str, ...] | None
+) -> list[dict[str, str]]:
+    """Agencias que el usuario puede consultar, no solo las que tienen eventos: el
+    administrador las ve todas (también las inactivas, que pueden tener historia)."""
+    consulta = text(
+        "SELECT RTRIM(IdAgencia) AS codigo, Codigo AS nombre FROM Organizacion.Agencia "
+        "WHERE :todas = 1 OR IdAgencia IN :agencias ORDER BY Codigo"
+    ).bindparams(_AGENCIAS)
+    filas = conn.execute(consulta, _alcance(agencias)).mappings().all()
+    return [
+        {"codigo": str(f["codigo"]), "nombre": str(f["nombre"]).strip()} for f in filas
+    ]
 
 
 def eventos_objetivo(

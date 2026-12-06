@@ -1,12 +1,15 @@
 """E8-01 · Consultar la bitácora de auditoría (#412) · E8-02 · Verificar su integridad (#413).
 
-Lectura: ADMIN, SUPERVISOR y AUDITOR; exportación: ADMIN y AUDITOR con el permiso de
+Lectura: ADMIN, SUPERVISOR y AUDITOR (el historial dentro de una ficha, solo ADMIN y
+SUPERVISOR); exportación: ADMIN y AUDITOR con el permiso de
 exportar. El 403 queda registrado por AccesoDenegadoMiddleware (ASVS 16.3.2) y cada
 lectura exitosa como AUD_LECTURA. Los filtros van en el cuerpo, nunca en la URL.
 """
 
 from dataclasses import asdict
+from datetime import datetime
 from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Connection
@@ -15,24 +18,39 @@ from app.core import csv as csv_tool
 from app.core import pdf as pdf_tool
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa, get_engine, seguridad
 from app.core.security import audit
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.core.security.operador import exigir_id_interno
-from app.modules.auditoria import integridad, service
+from app.modules.aprobaciones.contratos import SolicitudAceptada
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.aprobaciones.router import Actual, Cola, contexto
+from app.modules.auditoria import alertas, integridad, service
 from app.modules.auditoria.schemas import (
+    AlertaDetalle,
+    AlertaItem,
+    ConsultaOpciones,
+    EstadoAlerta,
     EventoDetalle,
     FiltrosBusqueda,
     FiltrosExportacion,
+    OpcionesFiltros,
+    PageAlertas,
     PageEventos,
     PageVerificaciones,
     RangoVerificacion,
+    ReglaAlertaEntrada,
+    ReglaAlertaItem,
+    RevisionAlertaEntrada,
     TipoEvento,
     Verificacion,
 )
 from app.modules.auth.agencias import exigir_matriz
 
 _LECTURA = ("ADMIN", "SUPERVISOR", "AUDITOR")
+# Historial de auditoría dentro de las fichas: solo administración y supervisión
+_HISTORIAL = ("ADMIN", "SUPERVISOR")
 _EXPORTACION = ("ADMIN", "AUDITOR")
 MAX_FILAS_EXPORTACION = 1000
 
@@ -47,7 +65,23 @@ router = APIRouter(
     tags=["auditoria"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_auth), Depends(exigir_matriz), Depends(_sin_cache)],
+    dependencies=[
+        Depends(require_auth),
+        # Log con el traceId de cada petición; las lecturas ya dejan AUD_LECTURA
+        trazar(
+            "AUD",
+            "Auditoria.Auditoria",
+            consultas=frozenset(
+                {
+                    "/auditoria/eventos/busqueda",
+                    "/auditoria/eventos/opciones",
+                    "/auditoria/eventos/exportacion",
+                }
+            ),
+        ),
+        Depends(exigir_matriz),
+        Depends(_sin_cache),
+    ],
 )
 Seg = Annotated[Connection, Depends(seguridad)]
 Coop = Annotated[Connection, Depends(cooperativa)]
@@ -56,6 +90,8 @@ Lector = Annotated[Usuario, Depends(require_auth)]
 Exportador = Lector
 _ROL_LECTURA = [Depends(require_roles(*_LECTURA))]
 _X_LECTURA = {"x-roles": list(_LECTURA)}
+_ROL_ADMIN = [Depends(require_roles("ADMIN"))]
+_X_ADMIN = {"x-roles": ["ADMIN"]}
 
 
 def _evento(
@@ -106,6 +142,27 @@ def buscar_eventos(
     return pagina
 
 
+@router.post(
+    "/eventos/opciones",
+    operation_id="AUDOpcionesFiltros",
+    response_model=OpcionesFiltros,
+    dependencies=_ROL_LECTURA,
+    openapi_extra=_X_LECTURA,
+)
+def opciones_filtros(
+    consulta: ConsultaOpciones,
+    request: Request,
+    conn: Seg,
+    coop: Coop,
+    usuario: Lector,
+) -> OpcionesFiltros:
+    """Agencias, tipos e ids de objetivo, canales y correlaciones presentes en el rango."""
+    datos = consulta.model_dump()
+    opciones = service.opciones_filtros(conn, coop, datos, usuario)
+    audit.registrar(_evento(usuario, request, "AUD_LECTURA", "opciones", datos))
+    return opciones
+
+
 @router.get(
     "/eventos/{idEvento}",
     operation_id="AUDDetalleEvento",
@@ -149,8 +206,8 @@ def tipos_evento(conn: Seg, _usuario: Lector) -> list[TipoEvento]:
     "/objetivos/{tipo}/{id}/eventos",
     operation_id="AUDEventosObjetivo",
     response_model=PageEventos,
-    dependencies=_ROL_LECTURA,
-    openapi_extra=_X_LECTURA,
+    dependencies=[Depends(require_roles(*_HISTORIAL))],
+    openapi_extra={"x-roles": list(_HISTORIAL)},
 )
 def eventos_objetivo(
     tipo: Annotated[str, Path(pattern=r"^[A-Za-z0-9_.]{1,100}$")],
@@ -368,3 +425,157 @@ def listar_verificaciones(
         page=page,
         page_size=page_size,
     )
+
+
+# E8-09 · Alertas de seguridad
+
+
+@router.get(
+    "/alertas",
+    operation_id="AUDListarAlertas",
+    response_model=PageAlertas,
+    dependencies=_ROL_ADMIN,
+    openapi_extra=_X_ADMIN,
+)
+def listar_alertas(
+    request: Request,
+    conn: Seg,
+    usuario: Lector,
+    estado: EstadoAlerta | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 25,
+) -> PageAlertas:
+    """Lista alertas de seguridad (nuevas primero, luego mas recientes) con total de nuevas."""
+    pagina = alertas.listar_alertas(conn, estado, page, page_size)
+    audit.registrar(
+        _evento(
+            usuario,
+            request,
+            "AUD_ALERTA_LECTURA",
+            f"alertas filas={pagina.total} nuevas={pagina.nuevas}",
+            {"estado": estado, "page": page},
+        )
+    )
+    return pagina
+
+
+@router.get(
+    "/alertas/{idAlerta}",
+    operation_id="AUDDetalleAlerta",
+    response_model=AlertaDetalle,
+    dependencies=_ROL_ADMIN,
+    openapi_extra=_X_ADMIN,
+)
+def detalle_alerta(
+    id_alerta: Annotated[
+        int, Path(alias="idAlerta", ge=1, le=9_223_372_036_854_775_807)
+    ],
+    request: Request,
+    conn: Seg,
+    usuario: Lector,
+) -> AlertaDetalle:
+    """Detalle de una alerta junto con los eventos de auditoria asociados."""
+    detalle = alertas.detalle_alerta(conn, id_alerta)
+    audit.registrar(
+        _evento(
+            usuario,
+            request,
+            "AUD_ALERTA_LECTURA",
+            "alerta detalle",
+            {"idAlerta": id_alerta},
+            str(id_alerta),
+        )
+    )
+    return detalle
+
+
+@router.post(
+    "/alertas/{idAlerta}/revision",
+    operation_id="AUDRevisarAlerta",
+    response_model=AlertaItem,
+    dependencies=_ROL_ADMIN,
+    openapi_extra=_X_ADMIN,
+)
+def revisar_alerta(
+    id_alerta: Annotated[
+        int, Path(alias="idAlerta", ge=1, le=9_223_372_036_854_775_807)
+    ],
+    datos: RevisionAlertaEntrada,
+    request: Request,
+    conn: Seg,
+    usuario: Lector,
+) -> AlertaItem:
+    """Marca una alerta como Revisada dejando revisor, nota y fecha."""
+    id_interno = exigir_id_interno(usuario.interno())
+    alerta = alertas.revisar_alerta(conn, id_alerta, id_interno, datos.nota)
+    conn.commit()
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="AUD_ALERTA_REVISION",
+            tabla="Auditoria.Alerta",
+            id_registro=str(id_alerta),
+            resultado="Exitoso",
+            usuario=id_interno,
+            ip=ip_cliente(request.scope),
+            descripcion=f"revision alerta={id_alerta}",
+            roles=usuario.roles_texto(),
+            agencia=usuario.agencia(),
+            sesion=usuario.id_sesion,
+            cambios={"nota": datos.nota},
+        )
+    )
+    return alerta
+
+
+@router.get(
+    "/reglas-alerta",
+    operation_id="AUDListarReglasAlerta",
+    response_model=list[ReglaAlertaItem],
+    dependencies=_ROL_ADMIN,
+    openapi_extra=_X_ADMIN,
+)
+def listar_reglas_alerta(
+    request: Request,
+    conn: Seg,
+    usuario: Lector,
+) -> list[ReglaAlertaItem]:
+    """Lista las reglas configurables de alertas de seguridad."""
+    reglas = alertas.listar_reglas(conn)
+    audit.registrar(
+        _evento(
+            usuario,
+            request,
+            "AUD_ALERTA_LECTURA",
+            f"reglas total={len(reglas)}",
+            {},
+        )
+    )
+    return reglas
+
+
+@router.put(
+    "/reglas-alerta/{codigo}",
+    operation_id="AUDActualizarReglaAlerta",
+    status_code=202,
+    response_model=SolicitudAceptada,
+    dependencies=_ROL_ADMIN,
+    openapi_extra=_X_ADMIN,
+)
+def solicitar_cambio_regla_alerta(
+    codigo: Annotated[str, Path(pattern=r"^[A-Z0-9_]{1,50}$")],
+    datos: ReglaAlertaEntrada,
+    request: Request,
+    actor: Actual,
+    cola: Cola,
+    usuario: Lector,
+) -> SolicitudAceptada:
+    """Solicita cambio a una regla de alerta mediante doble aprobacion (202)."""
+    id_solicitud = cola.solicitar(
+        actor,
+        alertas.CODIGO_OPERACION_REGLA,
+        Objetivo(alertas.TIPO_OBJETIVO_REGLA, codigo, None),
+        datos.model_dump(mode="json", by_alias=True),
+        datetime.now(ZoneInfo("America/Guayaquil")).date(),
+        contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)

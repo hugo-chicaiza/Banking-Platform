@@ -349,10 +349,16 @@ def operaciones_previas(
     return int(
         conn.execute(
             text("""
-        SELECT COUNT_BIG(*) FROM Transacciones.Transaccion
-        WHERE IdCuenta=:cuenta AND TipoTransaccion=:tipo AND IdCanal=:canal
-          AND TipoOperacion='Normal' AND Estado='Completada'
-          AND FechaHoraSistema>=:inicio AND FechaHoraSistema<DATEADD(month, 1, :inicio)
+        SELECT COUNT_BIG(*) FROM Transacciones.Transaccion t
+        WHERE t.IdCanal=:canal
+          AND ((t.IdCuenta=:cuenta AND t.TipoTransaccion=:tipo)
+            OR (:tipo='Transferencia_Recibida' AND t.TipoTransaccion='Transferencia_Enviada'
+                AND t.IdCuentaDestino=:cuenta AND EXISTS (
+                    SELECT 1 FROM Canal.Canal ca
+                    WHERE ca.IdCanal=t.IdCanal AND ca.CodigoCanal='VENT'
+                )))
+          AND t.TipoOperacion='Normal' AND t.Estado='Completada'
+          AND t.FechaHoraSistema>=:inicio AND t.FechaHoraSistema<DATEADD(month, 1, :inicio)
     """),
             {
                 "cuenta": cuenta,

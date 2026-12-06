@@ -95,6 +95,7 @@ FUNCIONES = (
             ("GET", C + "/{idCliente}/relaciones/firmantes"),
             ("GET", C + "/{idCliente}/relaciones/personales"),
             ("GET", C + "/{idCliente}/relaciones/tutor"),
+            ("GET", C + "/{idCliente}/relaciones/representacion"),
             ("GET", C + "/{idCliente}/contacto-tutor"),
         ),
         "/clientes-busqueda",
@@ -136,6 +137,7 @@ FUNCIONES = (
             ("POST", C + "/{idCliente}/relaciones/personales/{idRelacion}/fin"),
             ("POST", C + "/{idCliente}/relaciones/tutor"),
             ("POST", C + "/{idCliente}/relaciones/tutor/relevo"),
+            ("POST", C + "/{idCliente}/relaciones/representacion"),
             ("GET", C + "/{idCliente}/relaciones/tutor/candidatos/{idTutor}/correo"),
             ("GET", C + "/{idCliente}/contacto-tutor/revision"),
             ("PUT", C + "/{idCliente}/contacto-tutor"),
@@ -497,7 +499,7 @@ FUNCIONES = (
         "agencias.consultar",
         "Consultar agencias",
         "Organización",
-        ("ADMIN",),
+        ("ADMIN", "SUPERVISOR", "AUDITOR"),
         (
             ("GET", "/api/v1/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias"),
@@ -754,6 +756,28 @@ FUNCIONES = (
         (("DELETE", B + "/cuentas-contables/{idCuentaContable}"),),
         "/contabilidad",
         ("contabilidad.cuentas.consultar",),
+    ),
+    # E2-04 (#373): tipos de asiento (no se crean) y conceptos (no se eliminan)
+    _f(
+        "contabilidad.tiposConceptos.consultar",
+        "Consultar tipos de asiento y conceptos contables",
+        "Contabilidad",
+        ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"),
+        (("GET", B + "/tipos-asiento"), ("GET", B + "/conceptos")),
+        "/contabilidad",
+    ),
+    _f(
+        "contabilidad.tiposConceptos.editar",
+        "Editar tipos de asiento y mantener conceptos contables",
+        "Contabilidad",
+        PERMISOS["con-plantilla-editar"],
+        (
+            ("PATCH", B + "/tipos-asiento/{idTipoAsiento}"),
+            ("POST", B + "/conceptos"),
+            ("PATCH", B + "/conceptos/{idConceptoContable}"),
+        ),
+        "/contabilidad",
+        ("contabilidad.tiposConceptos.consultar",),
     ),
     _f(
         "contabilidad.importaciones.preparar",

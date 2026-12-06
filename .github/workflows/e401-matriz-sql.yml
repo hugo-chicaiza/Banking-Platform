@@ -1,0 +1,55 @@
+name: Matriz contable SQL E4-01
+
+on:
+  pull_request:
+    branches: [develop]
+    paths:
+      - "Backend/app/modules/contabilidad/**"
+      - "Backend/app/modules/transacciones/**"
+      - "Backend/app/core/security/**"
+      - "Backend/migrations/**"
+      - "Backend/tests/integration/e401_*"
+      - "Backend/tests/integration/test_e401_*"
+      - "Backend/tests/integration/boveda_schema.sql"
+      - "Backend/tests/sql/e401_*"
+      - "Backend/requirements*.txt"
+      - ".github/workflows/e401-matriz-sql.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  matriz:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      sql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: E401-${{ github.run_id }}-Aa1!
+        ports:
+          - 1433:1433
+    env:
+      E401_SQL_PRUEBAS: "1"
+      E401_SQL_REGRESION_628: "1"
+      E401_SQL_MIGRACION_628: 202612031320_contabilidad_aplicar_saldos_naturaleza.up.sql
+      E401_SQL_PASSWORD: E401-${{ github.run_id }}-Aa1!
+      PYTHONPATH: Backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.14"
+      - name: Instalar ODBC 18
+        run: |
+          curl --proto '=https' --proto-redir '=https' -fsSLo /tmp/microsoft-prod.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
+          sudo dpkg -i /tmp/microsoft-prod.deb
+          sudo apt-get update -q
+          sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+      - run: |
+          pip install --require-hashes --only-binary :all: -r Backend/requirements-dev.txt
+      - run: python -m pytest -q Backend/tests/integration/test_e401_matriz_sql.py

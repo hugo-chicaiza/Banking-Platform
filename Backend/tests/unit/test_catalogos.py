@@ -6,6 +6,9 @@ from fastapi.testclient import TestClient
 from app.core.database.db import cooperativa
 from app.main import app
 from app.modules.catalogos import repository
+from app.modules.catalogos.router import listar_productos
+from app.modules.clientes import representacion_empresarial
+from app.modules.productos import service as productos_service
 from tests.sesion import simular_sesion
 
 
@@ -226,6 +229,35 @@ def test_productos_sin_filtro_devuelve_nulos_y_monto_numerico(client, monkeypatc
             ],
         }
     ]
+
+
+def test_catalogo_cuenta_empresa_usa_regla_vigente_y_conserva_elegibilidad(monkeypatch):
+    monkeypatch.setattr(repository, "perfil_cliente", lambda *_: ("Juridico", None))
+    monkeypatch.setattr(
+        repository, "listar_productos", lambda *_: [dict(_PRODUCTO_CUENTA)]
+    )
+    monkeypatch.setattr(
+        representacion_empresarial, "regla_empresarial_vigente", lambda *_: (2, 1)
+    )
+    monkeypatch.setattr(productos_service, "cliente_elegible", lambda *_: (True, []))
+    monkeypatch.setattr(
+        productos_service, "condiciones_vigentes", lambda *_: {"vigente": True}
+    )
+
+    from unittest.mock import Mock
+
+    conexion = Mock()
+    assert (
+        listar_productos(conexion, tipo="Cuenta", id_cliente=56)[0]["subproductos"][0][
+            "id_sub_producto"
+        ]
+        == 1
+    )
+
+    monkeypatch.setattr(
+        productos_service, "cliente_elegible", lambda *_: (False, ["NO_ELEGIBLE"])
+    )
+    assert listar_productos(conexion, tipo="Cuenta", id_cliente=56) == []
 
 
 @pytest.mark.parametrize("tipo", ["Cuenta", "Tarjeta", "Credito"])

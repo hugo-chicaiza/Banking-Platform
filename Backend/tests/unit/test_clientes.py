@@ -452,6 +452,87 @@ def test_registrar_cliente_juridico_exitoso(monkeypatch):
     assert cliente.apellidos is None
 
 
+@pytest.mark.parametrize("caso", ["guardado", "falla_auditoria", "sin_representante"])
+def test_alta_empresarial_confirma_junto_con_representacion_y_auditoria(
+    monkeypatch, caso
+):
+    from app.modules.clientes import tutores
+
+    fecha = date(2026, 12, 2)
+    monkeypatch.setattr(service, "hoy", lambda: fecha)
+    _mock_documentos_alta(monkeypatch)
+    _patch_repo_catalogos_ok(monkeypatch)
+    base = _payload_natural_valido().model_dump()
+    base.update(
+        tipo_cliente="Juridico",
+        identificacion=RUC_VALIDO,
+        tipo_documento="R",
+        nombres=None,
+        apellidos=None,
+        genero=None,
+        estado_civil=None,
+        fecha_nacimiento=None,
+        razon_social="Empresa ficticia S.A.",
+    )
+    payload = tutores.ClienteAltaEmpresarial.model_validate(
+        {
+            **base,
+            "fecha_constitucion": date(2020, 1, 1),
+            "representacion": {
+                "fechaEfectiva": fecha,
+                "representantes": [],
+                "minimoFirmantes": 1,
+            },
+            "consentimiento_empresarial": {"versionTexto": "QA-v1", "firmas": []},
+        }
+    )
+    conn = MagicMock()
+    operaciones = MagicMock()
+    registro = operaciones.registro
+    registro.confirmar.side_effect = (
+        RuntimeError("Encolado de prueba") if caso == "falla_auditoria" else None
+    )
+    operaciones.crear.return_value = {"id_cliente": 44}
+    operaciones.guardar.return_value = 8
+    operaciones.attach_mock(conn, "conn")
+    monkeypatch.setattr(repository, "crear_cliente", operaciones.crear)
+    monkeypatch.setattr(service, "guardar_representacion_inicial", operaciones.guardar)
+    monkeypatch.setattr(service, "Cliente", lambda **datos: datos)
+
+    if caso == "sin_representante":
+        payload.representacion = None
+        with pytest.raises(HTTPException) as error:
+            service.registrar_cliente(conn, payload, 7, "127.0.0.1", registro=registro)
+        assert error.value.status_code == 422
+        assert error.value.detail == {
+            "code": "JURIDICO_SIN_REPRESENTANTE",
+            "message": "Acredita un representante.",
+        }
+        operaciones.crear.assert_not_called()
+        operaciones.guardar.assert_not_called()
+        registro.confirmar.assert_not_called()
+        conn.rollback.assert_called_once()
+        conn.commit.assert_not_called()
+        return
+    if caso == "falla_auditoria":
+        with pytest.raises(RuntimeError, match="Encolado de prueba"):
+            service.registrar_cliente(conn, payload, 7, "127.0.0.1", registro=registro)
+        conn.rollback.assert_called_once()
+        conn.commit.assert_not_called()
+    else:
+        service.registrar_cliente(conn, payload, 7, "127.0.0.1", registro=registro)
+        conn.rollback.assert_not_called()
+        conn.commit.assert_called_once()
+    orden = [llamada[0] for llamada in operaciones.mock_calls]
+    assert (
+        orden.index("crear")
+        < orden.index("guardar")
+        < orden.index("registro.confirmar")
+    )
+    if caso == "guardado":
+        assert orden.index("registro.confirmar") < orden.index("conn.commit")
+
+
 @pytest.mark.parametrize("caso", ["sin_tutor", "tutor_falla", "tutor_guardado"])
 def test_alta_menor_con_tutor_es_atomica(monkeypatch, caso):
     from app.modules.clientes import tutores
@@ -1941,7 +2022,7 @@ def test_cli07_router_propaga_argumentos(monkeypatch):
     resultado = router.listar_historial_cliente(
         10, _usuario_historial("AUDITOR"), conn, 3, 7, "idHistorial,asc"
     )
-    assert resultado is esperado
+    assert resultado == esperado
     listar.assert_called_once_with(
         conn, 10, page=3, page_size=7, sort="idHistorial,asc"
     )

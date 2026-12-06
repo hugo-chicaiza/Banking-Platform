@@ -11,7 +11,7 @@ from app.core.api.errors import problema
 from app.modules.clientes.schemas import ClienteCreate
 
 if TYPE_CHECKING:
-    from app.modules.clientes.tutores import ClienteAlta
+    from app.modules.clientes.tutores import ClienteAlta, ClienteAltaEmpresarial
 
 CAMPOS_EDICION_CLIENTE = {
     "nombres": "Nombres",
@@ -156,7 +156,7 @@ def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
 
 def crear_cliente(
     conn: Connection,
-    payload: ClienteCreate | ClienteAlta,
+    payload: ClienteCreate | ClienteAlta | ClienteAltaEmpresarial,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
@@ -170,7 +170,9 @@ def crear_cliente(
         "identificacion": payload.identificacion,
         "tipo_documento": payload.tipo_documento,
         "tipo_cliente": payload.tipo_cliente,
-        "nombres": payload.nombres,
+        "nombres": payload.nombres
+        if payload.nombres is not None
+        else payload.razon_social,
         "apellidos": payload.apellidos,
         "razon_social": payload.razon_social,
         "nombre_comercial": payload.nombre_comercial,
@@ -221,6 +223,15 @@ def crear_cliente(
         raise RuntimeError("No se pudo obtener el IdCliente generado tras el INSERT.")
 
     id_cliente = int(row_cliente["id_cliente"])
+    fecha_constitucion = getattr(payload, "fecha_constitucion", None)
+    if fecha_constitucion is not None:
+        conn.execute(
+            text(
+                "UPDATE Clientes.Cliente SET FechaConstitucion=:fecha WHERE IdCliente=:id"
+            ),
+            {"fecha": fecha_constitucion, "id": id_cliente},
+        )
+        datos_cliente["fecha_constitucion"] = fecha_constitucion
 
     # 2. Insertar Clientes.Direcciones
     dir_payload = payload.direccion
@@ -455,7 +466,8 @@ def consultar_clientes(
                    Nombres AS nombres, Apellidos AS apellidos,
                    RazonSocial AS razon_social, NombreComercial AS nombre_comercial,
                    IdActividadEconomica AS id_actividad_economica,
-                   FechaNacimiento AS fecha_nacimiento, Genero AS genero,
+                   FechaNacimiento AS fecha_nacimiento, FechaConstitucion AS fecha_constitucion,
+                   Genero AS genero,
                    EstadoCivil AS estado_civil,
                    CodigoPaisNacionalidad AS codigo_pais_nacionalidad,
                    TelefonoConvencional AS telefono_convencional,
@@ -1359,12 +1371,44 @@ def tipos_antecedente_activos(
     consulta = text(
         """
         SELECT IdTipoAntecedente AS id_tipo_antecedente, Categoria AS categoria,
-               PuedeImpedirVinculacion AS impide_vinculacion
+               PuedeImpedirVinculacion AS impide_vinculacion, Nombre AS nombre
         FROM Catalogo.TipoAntecedente WITH (HOLDLOCK)
         WHERE Estado = 'Activo' AND IdTipoAntecedente IN :ids
         """
     ).bindparams(bindparam("ids", expanding=True))
     return [dict(f) for f in conn.execute(consulta, {"ids": list(ids)}).mappings()]
+
+
+def nombres_antecedentes(conn: Connection, ids: Sequence[int]) -> dict[int, str]:
+    """Nombre de cada tipo de antecedente, activo o no: una evaluación antigua puede
+    citar un tipo que el catálogo ya dio de baja."""
+    if not ids:
+        return {}
+    consulta = text(
+        "SELECT IdTipoAntecedente AS id, Nombre AS nombre "
+        "FROM Catalogo.TipoAntecedente WHERE IdTipoAntecedente IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    return {
+        int(f["id"]): f["nombre"]
+        for f in conn.execute(consulta, {"ids": list(ids)}).mappings()
+    }
+
+
+def datos_baja_cliente(conn: Connection, id_cliente: int) -> dict[str, Any]:
+    """Motivo y fecha de la última baja (estado Eliminado), de la tabla de historial."""
+    fila = _one(
+        conn,
+        """
+        SELECT c.MotivoEstado AS motivo,
+               (SELECT MAX(h.FechaModificacion) FROM Clientes.ClientesHis AS h
+                WHERE h.IdCliente = c.IdCliente AND h.CampoModificado = 'Estado'
+                  AND h.ValorNuevo = 'Eliminado') AS fecha_baja
+        FROM Clientes.Cliente AS c
+        WHERE c.IdCliente = :id_cliente
+        """,
+        {"id_cliente": id_cliente},
+    )
+    return fila or {"motivo": None, "fecha_baja": None}
 
 
 def estado_evaluacion_riesgo(conn: Connection, id_cliente: int) -> dict[str, Any]:

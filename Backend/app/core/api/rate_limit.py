@@ -32,6 +32,7 @@ _SUFIJOS_SENSIBLES = (
     # E5-05: código MFA y revelación de datos completos del cliente
     "/revelacion",
     "/revelacion/desafio",
+    "/cuentas-destino/consulta",
 )
 
 

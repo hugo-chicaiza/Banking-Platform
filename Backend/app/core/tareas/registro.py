@@ -53,6 +53,12 @@ def _archivar_bitacora() -> Conteo:
     return tarea_archivar()
 
 
+def _evaluar_alertas() -> Conteo:
+    from app.modules.auditoria.alertas import tarea_evaluar
+
+    return tarea_evaluar()
+
+
 def _vencer_tarjetas() -> Conteo:
     from app.modules.tarjetas.tareas import vencer
 
@@ -85,6 +91,7 @@ TAREAS: dict[str, Tarea] = {
         "AUD_VERIFICAR_INTEGRIDAD", _verificar_integridad
     ),
     "AUD_ARCHIVAR": Tarea("AUD_ARCHIVAR", _archivar_bitacora),
+    "AUD_EVALUAR_ALERTAS": Tarea("AUD_EVALUAR_ALERTAS", _evaluar_alertas),
     "TAR_VENCER": Tarea("TAR_VENCER", _vencer_tarjetas),
     "TAR_ANULAR_NO_RETIRADAS": Tarea(
         "TAR_ANULAR_NO_RETIRADAS", _anular_tarjetas_no_retiradas

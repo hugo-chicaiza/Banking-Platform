@@ -92,7 +92,8 @@ def requisitos_cliente(
             or conn.execute(
                 text("""
                 SELECT 1 FROM Seguridad.AprobacionAplicada WITH (HOLDLOCK)
-                WHERE IdSolicitud=:solicitud AND CodigoTransaccion='CLI-RIESGO'
+                WHERE IdSolicitud=:solicitud
+                  AND CodigoTransaccion IN ('CLI-RIESGO','CLI-REINCORPORAR')
             """),
                 {"solicitud": solicitud},
             ).first()

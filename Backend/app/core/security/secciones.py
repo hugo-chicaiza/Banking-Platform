@@ -60,6 +60,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"),
         ("GET", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
+        ("GET", "/api/v1/clientes/{idCliente}/relaciones/representacion"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/representacion"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"),
         (
@@ -236,6 +238,12 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/contabilidad/cuentas-producto/clases"),
         ("GET", "/api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}"),
         ("PUT", "/api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}"),
+        # E2-04 (#373): tipos de asiento y conceptos contables
+        ("GET", "/api/v1/contabilidad/tipos-asiento"),
+        ("PATCH", "/api/v1/contabilidad/tipos-asiento/{idTipoAsiento}"),
+        ("GET", "/api/v1/contabilidad/conceptos"),
+        ("POST", "/api/v1/contabilidad/conceptos"),
+        ("PATCH", "/api/v1/contabilidad/conceptos/{idConceptoContable}"),
     ),
     "contabilidad.asientos": (
         ("GET", "/api/v1/contabilidad/asientos"),

@@ -516,9 +516,22 @@ def test_sql_version_aplicada_y_reverso_unico(motor):
     with motor.begin() as conn:
         with pytest.raises(HTTPException) as error:
             reversar(conn, asiento, "Reintento de ensayo", actor=9)
+        assert error.value.status_code == 409
         assert (
             cast(dict[str, Any], error.value.detail)["code"] == "ASIENTO_YA_REVERSADO"
         )
+        eventos = (
+            conn.execute(
+                text("""
+                SELECT CONVERT(int, JSON_VALUE(Contenido, '$.idObjetivo'))
+                FROM Auditoria.EventoPendiente
+                WHERE CodigoEvento = 'CON_ASIENTO_AUTOMATICO'
+            """)
+            )
+            .scalars()
+            .all()
+        )
+        assert sorted(eventos) == sorted([asiento, espejo])
 
 
 def proyectar_custodios_para_conciliacion(conn):

@@ -123,7 +123,8 @@ def _riesgo(conn: Connection, fecha: date) -> dict[Evento, Conteo]:
           AND r.VigenteHasta<=:hasta AND c.Estado NOT IN ('Eliminado','Cerrado')
           AND ((r.EsPEP=0 AND r.NivelRiesgoLAFT<>'Alto') OR EXISTS (
             SELECT 1 FROM Seguridad.AprobacionAplicada a WITH (HOLDLOCK)
-            WHERE a.IdSolicitud=r.IdSolicitud AND a.CodigoTransaccion='CLI-RIESGO'
+            WHERE a.IdSolicitud=r.IdSolicitud
+              AND a.CodigoTransaccion IN ('CLI-RIESGO','CLI-REINCORPORAR')
           ))
     """),
         {"hasta": fecha + timedelta(days=dias)},

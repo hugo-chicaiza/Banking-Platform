@@ -209,12 +209,12 @@ class DatosAltaCliente(CamelModel):
     fecha_emision: date | None = None
     fecha_vencimiento: date | None = None
     tipo_cliente: TipoCliente
-    nombres: TextoCliente
+    nombres: TextoCliente | None
     apellidos: TextoCliente | None = None
     razon_social: TextoCliente | None = None
     nombre_comercial: TextoCliente | None = None
     id_actividad_economica: int | None = None
-    fecha_nacimiento: date
+    fecha_nacimiento: date | None
     genero: Genero | None = None
     estado_civil: EstadoCivil | None = None
     codigo_pais_nacionalidad: str = Field(default="ECU", min_length=3, max_length=3)
@@ -225,6 +225,9 @@ class DatosAltaCliente(CamelModel):
 
 
 class ClienteCreate(DatosAltaCliente):
+    # El esquema de alta histórica exige ambos campos del esquema común.
+    nombres: TextoCliente  # pyright: ignore[reportIncompatibleVariableOverride]
+    fecha_nacimiento: date  # pyright: ignore[reportIncompatibleVariableOverride]
     email: EmailPrincipal
 
 
@@ -240,7 +243,10 @@ class Cliente(CamelModel):
     razon_social: str | None = None
     nombre_comercial: str | None = None
     id_actividad_economica: int | None = None
-    fecha_nacimiento: date
+    # E5-05: en las respuestas llega null; solo se muestra el año en el campo enmascarado.
+    fecha_nacimiento: date | None
+    fecha_nacimiento_enmascarada: str | None = None
+    fecha_constitucion: date | None = None
     genero: Genero | None = None
     estado_civil: EstadoCivil | None = None
     codigo_pais_nacionalidad: str
@@ -490,6 +496,13 @@ class RiesgoCreate(CamelModel):
         return valor
 
 
+class ClienteReincorporacion(ClienteCreate):
+    """Body de POST /api/v1/clientes/reincorporaciones (E5-07): los datos del cliente y su
+    verificación de antecedentes, que se aprueban juntos en una sola solicitud."""
+
+    riesgo: RiesgoCreate
+
+
 class RiesgoDatos(CamelModel):
     """Resultado de una evaluación (calculado por el backend)."""
 
@@ -644,6 +657,8 @@ CampoRevelable = Literal[
     "telefonoCelular",
     "telefonoConvencional",
     "correosSecundarios",
+    "fechaNacimiento",
+    "direcciones",
 ]
 
 
@@ -652,7 +667,7 @@ class SolicitudDesafio(CamelModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    campos: list[CampoRevelable] = Field(min_length=1, max_length=5)
+    campos: list[CampoRevelable] = Field(min_length=1, max_length=7)
 
     @field_validator("campos")
     @classmethod
@@ -676,7 +691,7 @@ class DesafioRevelacion(CamelModel):
 class SolicitudRevelacion(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
-    campos: list[CampoRevelable] = Field(min_length=1, max_length=5)
+    campos: list[CampoRevelable] = Field(min_length=1, max_length=7)
     id_desafio: str | None = Field(
         default=None, min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_]+$"
     )
@@ -701,6 +716,8 @@ class Revelacion(CamelModel):
     telefono_celular: str | None = None
     telefono_convencional: str | None = None
     correos_secundarios: list[str] | None = None
+    fecha_nacimiento: date | None = None
+    direcciones: list[Direccion] | None = None
 
 
 class PageCliente(CamelModel):

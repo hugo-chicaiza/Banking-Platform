@@ -101,8 +101,8 @@ class Settings(BaseSettings):
     caja_retiro_procesamiento: str | None = None
 
     # E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente.
-    # Pendiente: apagado hasta validarlo con usuarios; la revelación sigue auditada.
-    revelacion_exige_mfa: bool = False
+    # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
+    revelacion_exige_mfa: bool = True
 
     e104_politica_roles_activa: bool = False
     e104_politica_roles: str | None = None

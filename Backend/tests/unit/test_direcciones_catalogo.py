@@ -12,6 +12,7 @@ from app.modules.clientes import repository, service
 from app.modules.clientes.schemas import (
     Cliente,
     ClientePerfil,
+    Direccion,
     DireccionUpdate,
     PageCliente,
 )
@@ -57,6 +58,18 @@ def test_catalogo_rechaza_inactivos_desconocidos_e_inyeccion(catalogo, codigo):
     assert detalle["code"] == "TIPO_DIRECCION_INVALIDO"
 
 
+def _direccion(calle):
+    return Direccion(
+        id_direccion=1,
+        tipo_direccion="Domicilio",
+        codigo_pais="ECU",
+        id_ciudad=1,
+        calle_direccion=calle,
+        referencia_ubicacion="Parque",
+        es_principal=True,
+    )
+
+
 @pytest.mark.parametrize("tipo", ["detalle", "listado", "perfil"])
 @pytest.mark.parametrize("permite", [False, True])
 def test_no_eludir_permiso_en_respuestas_compartidas(monkeypatch, tipo, permite):
@@ -66,7 +79,8 @@ def test_no_eludir_permiso_en_respuestas_compartidas(monkeypatch, tipo, permite)
         email="m@x.ec",
         telefono_celular="0991234567",
         telefono_convencional=None,
-        direcciones=[{"calleDireccion": "Privada"}],
+        fecha_nacimiento=None,
+        direcciones=[_direccion("Privada 123")],
     )
     if tipo == "listado":
         resultado = PageCliente(items=[cliente], page=1, page_size=20, total=1)
@@ -104,10 +118,12 @@ def test_control_apagado_conserva_contrato_anterior(monkeypatch):
         email="m@x.ec",
         telefono_celular="0991234567",
         telefono_convencional=None,
-        direcciones=[{"calleDireccion": "Conservada"}],
+        fecha_nacimiento=None,
+        direcciones=[_direccion("Conservada 123")],
     )
     visto = aplicar_visibilidad(cliente, usuario_con_roles("ASESOR"))
-    assert visto.direcciones == cliente.direcciones
+    assert [x.id_direccion for x in visto.direcciones] == [1]
+    assert visto.direcciones[0].calle_direccion == "Con***"
     # E5-05: aun con el control apagado, los datos sensibles salen enmascarados.
     assert visto.identificacion == "******4065"
 

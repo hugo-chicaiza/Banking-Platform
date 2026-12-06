@@ -10,6 +10,7 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.core.security import audit
+from app.core.security.operador import RegistroAuditado
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.catalogos.tipos_direccion import (
     validar_activo as validar_tipo_direccion,
@@ -17,6 +18,9 @@ from app.modules.catalogos.tipos_direccion import (
 from app.modules.clientes import contacto_tutor, correo_principal, repository, tutores
 from app.modules.clientes.habilitacion import activar_si_cumple
 from app.modules.clientes.relaciones import edad_en, edad_mayoria
+from app.modules.clientes.representacion_empresarial import (
+    guardar_representacion_inicial,
+)
 from app.modules.clientes.schemas import (
     CAMPOS_CON_RESPALDO,
     CAMPOS_SENSIBLES,
@@ -27,6 +31,7 @@ from app.modules.clientes.schemas import (
     ClienteEstadoUpdate,
     ClienteHistorial,
     ClientePerfil,
+    ClienteReincorporacion,
     ClienteUpdate,
     ConsultaDocumentoBody,
     ContenidoEdicion,
@@ -549,7 +554,16 @@ def _validar_datos_alta(
         )
 
     # 2. Fecha de nacimiento o constitución anterior a hoy (Ecuador)
-    if payload.fecha_nacimiento >= hoy():
+    fecha_persona = (
+        payload.fecha_constitucion
+        if isinstance(payload, tutores.ClienteAltaEmpresarial)
+        else payload.fecha_nacimiento
+    )
+    if fecha_persona is None or fecha_persona >= hoy():
+        if isinstance(payload, tutores.ClienteAltaEmpresarial):
+            raise _problema(
+                422, "FECHA_CONSTITUCION_INVALIDA", "Revisa la fecha de constitución."
+            )
         raise _problema(
             422,
             "FECHA_NACIMIENTO_INVALIDA",
@@ -633,7 +647,7 @@ def _validar_persona_y_catalogos(conn: Connection, payload: DatosAltaCliente) ->
 
 def solicitar_reincorporacion(
     conn: Connection,
-    payload: ClienteCreate,
+    payload: ClienteReincorporacion,
     modificado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
@@ -726,10 +740,11 @@ def solicitar_reincorporacion(
 
     from app.modules.clientes.aprobacion_reincorporacion import ContenidoReincorporacion
 
-    datos_payload = payload.model_dump(mode="json", by_alias=True)
+    datos_payload = payload.model_dump(mode="json", by_alias=True, exclude={"riesgo"})
     contenido = ContenidoReincorporacion.model_validate(
         {
             "datos": datos_payload,
+            "riesgo": payload.riesgo.model_dump(mode="json", by_alias=True),
             "modificado_por": modificado_por,
             "direccion_ip": direccion_ip,
             "id_agencia": id_agencia,
@@ -1013,10 +1028,12 @@ def validar_identificacion(
 
 def registrar_cliente(
     conn: Connection,
-    payload: ClienteCreate | tutores.ClienteAlta,
+    payload: ClienteCreate | tutores.ClienteAlta | tutores.ClienteAltaEmpresarial,
     creado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
+    *,
+    registro: RegistroAuditado | None = None,
 ) -> Cliente:
     """Valida reglas de negocio e inserta el cliente en la base de datos (CLI-02).
 
@@ -1045,9 +1062,11 @@ def registrar_cliente(
 
     _validar_persona_y_catalogos(conn, payload)
 
-    es_menor = payload.tipo_cliente == "Natural" and edad_en(
-        payload.fecha_nacimiento, fecha
-    ) < edad_mayoria(conn, fecha)
+    es_menor = (
+        payload.tipo_cliente == "Natural"
+        and payload.fecha_nacimiento is not None
+        and edad_en(payload.fecha_nacimiento, fecha) < edad_mayoria(conn, fecha)
+    )
     if es_menor and tutor is None:
         raise _problema(422, "MENOR_SIN_TUTOR", "Selecciona al tutor del menor.")
     if tutor is not None and not es_menor:
@@ -1069,7 +1088,13 @@ def registrar_cliente(
             )
         correo_principal.validar_dominio(conn, payload.email, fecha)
     relacion = None
+    empresa = payload if isinstance(payload, tutores.ClienteAltaEmpresarial) else None
+    representacion = empresa.representacion if empresa is not None else None
     try:
+        if empresa is not None and representacion is None:
+            raise _problema(
+                422, "JURIDICO_SIN_REPRESENTANTE", "Acredita un representante."
+            )
         cliente_dict: dict[str, Any] = repository.crear_cliente(
             conn,
             payload=payload,
@@ -1098,6 +1123,20 @@ def registrar_cliente(
                     revision_correo,
                     creado_por,
                     fecha,
+                )
+        if empresa is not None and representacion is not None:
+            version = guardar_representacion_inicial(
+                conn,
+                id_cliente=cliente_dict["id_cliente"],
+                regla=representacion,
+                consentimiento=empresa.consentimiento_empresarial,
+                actor=creado_por,
+                fecha=fecha,
+            )
+            if registro is not None:
+                registro.id_registro = str(cliente_dict["id_cliente"])
+                registro.confirmar(
+                    conn, cambios={"despues": {"idVersionRepresentacion": version}}
                 )
         cliente = Cliente(**cliente_dict)
         conn.commit()
@@ -1513,6 +1552,73 @@ def validar_reevaluable(conn: Connection, id_cliente: int) -> None:
         )
 
 
+def contenido_evaluacion(
+    conn: Connection, declarado: RiesgoCreate, evaluador: int, direccion_ip: str
+) -> tuple[ContenidoRiesgo, list[dict[str, Any]]]:
+    """E5-06 · Calcula nivel y resultado de lo declarado; devuelve también el catálogo
+    de los antecedentes marcados."""
+    tipos = _antecedentes_marcados(conn, declarado.antecedentes)
+    nivel, resultado, principal = calcular_evaluacion_riesgo(tipos, declarado.es_pep)
+    contenido = ContenidoRiesgo.model_validate(
+        {
+            "nivel_riesgo_laft": nivel,
+            "es_pep": declarado.es_pep,
+            "resultado_evaluacion": resultado,
+            "tiene_antecedentes": bool(declarado.antecedentes),
+            "id_tipo_antecedente": principal,
+            "antecedentes": sorted(declarado.antecedentes),
+            "observaciones": declarado.observaciones,
+            "evaluador": evaluador,
+            "direccion_ip": direccion_ip,
+        }
+    )
+    return contenido, tipos
+
+
+def aplicar_evaluacion_reincorporado(
+    conn: Connection,
+    id_cliente: int,
+    declarado: RiesgoCreate,
+    *,
+    evaluador: int,
+    direccion_ip: str,
+    id_solicitud: int,
+) -> None:
+    """E5-07 · Registra la evaluación aprobada junto con la reincorporación: consume el
+    turno y activa al cliente si cumple todo. La transacción es la de la cola."""
+    fecha_evaluacion = datetime.now(UTC)
+    fecha_operativa = fecha_evaluacion.astimezone(ZONA_ECUADOR).date()
+    id_apertura = _turno_evaluacion(conn, id_cliente)
+    contenido, _ = contenido_evaluacion(conn, declarado, evaluador, direccion_ip)
+    meses_vigencia = validar_datos_riesgo(conn, contenido, fecha_operativa)
+    id_intento = repository.registrar_intento_riesgo(
+        conn, id_cliente, id_apertura, evaluador
+    )
+    fila = repository.insertar_evaluacion_riesgo(
+        conn,
+        id_cliente,
+        contenido.model_dump(exclude={"evaluador", "direccion_ip"}),
+        evaluador=evaluador,
+        direccion_ip=direccion_ip,
+        fecha_evaluacion=fecha_evaluacion,
+        fecha_operativa=fecha_operativa,
+        meses_vigencia=meses_vigencia,
+        id_solicitud=id_solicitud,
+        antecedentes=contenido.antecedentes,
+    )
+    repository.vincular_intento_riesgo(
+        conn, id_intento, id_evaluacion=fila["id_evaluacion"]
+    )
+    activar_si_cumple(
+        conn,
+        id_cliente,
+        fecha_operativa,
+        actor=evaluador,
+        ip=direccion_ip,
+        solicitud_en_aplicacion=id_solicitud,
+    )
+
+
 SolicitarRiesgo = Callable[[dict[str, Any]], SolicitudAceptada]
 
 
@@ -1539,21 +1645,9 @@ def registrar_evaluacion_riesgo(
         fecha_evaluacion = datetime.now(UTC)
         fecha_operativa = fecha_evaluacion.astimezone(ZONA_ECUADOR).date()
         id_apertura = _turno_evaluacion(conn, id_cliente)
-        tipos = _antecedentes_marcados(conn, payload.antecedentes)
-        nivel, resultado, principal = calcular_evaluacion_riesgo(tipos, payload.es_pep)
-        contenido = ContenidoRiesgo.model_validate(
-            {
-                "nivel_riesgo_laft": nivel,
-                "es_pep": payload.es_pep,
-                "resultado_evaluacion": resultado,
-                "tiene_antecedentes": bool(payload.antecedentes),
-                "id_tipo_antecedente": principal,
-                "antecedentes": sorted(payload.antecedentes),
-                "observaciones": payload.observaciones,
-                "evaluador": evaluador,
-                "direccion_ip": direccion_ip,
-            }
-        )
+        contenido, _ = contenido_evaluacion(conn, payload, evaluador, direccion_ip)
+        nivel = contenido.nivel_riesgo_laft
+        resultado = contenido.resultado_evaluacion
         meses_vigencia = validar_datos_riesgo(conn, contenido, fecha_operativa)
         revision = requiere_revision_supervisor(contenido)
         if revision and solicitar is None:

@@ -12,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
+from app.core.trazabilidad import en_traza_vigente
 from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.manejadores import registro_inicial
@@ -160,6 +161,7 @@ def resumir(servicio: Servicio, org: str) -> Conteo:
     return Conteo(len(filas), 1)
 
 
+@en_traza_vigente()
 def ejecutar(
     servicio: Servicio,
     org: str,

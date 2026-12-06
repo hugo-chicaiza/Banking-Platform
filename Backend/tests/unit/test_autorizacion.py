@@ -50,6 +50,8 @@ LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
 EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
+    ("POST", "/api/v1/caja/cuentas-destino/consulta"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/transferencias"): ("CAJERO",),
     ("GET", "/api/v1/parametros/limites-operacion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
@@ -63,6 +65,16 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/aprobaciones"): AUTH,
     ("GET", "/api/v1/aprobaciones/accesos"): AUTH,
     ("GET", "/api/v1/aprobaciones/notificaciones"): AUTH,
+    ("POST", "/api/v1/aprobaciones/historial/busqueda"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/aprobaciones/indicadores"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("GET", "/api/v1/aprobaciones/{idSolicitud}"): AUTH,
     ("GET", "/api/v1/caja/solicitudes/{idSolicitud}"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/aprobar"): AUTH,
@@ -236,6 +248,18 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "GET",
         "/api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos",
     ): ESCRITURA_CONTABLE,
+    # E2-04 (#373): tipos de asiento y conceptos contables
+    ("GET", "/api/v1/contabilidad/tipos-asiento"): LECTURA_CONTABLE,
+    (
+        "PATCH",
+        "/api/v1/contabilidad/tipos-asiento/{idTipoAsiento}",
+    ): EDICION_PLANTILLAS,
+    ("GET", "/api/v1/contabilidad/conceptos"): LECTURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/conceptos"): EDICION_PLANTILLAS,
+    (
+        "PATCH",
+        "/api/v1/contabilidad/conceptos/{idConceptoContable}",
+    ): EDICION_PLANTILLAS,
     ("POST", "/api/v1/contabilidad/asientos"): ESCRITURA_CONTABLE,
     ("PUT", "/api/v1/contabilidad/asientos/{idAsiento}"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/envio"): ESCRITURA_CONTABLE,
@@ -311,6 +335,15 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/relaciones/representacion"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/clientes/{idCliente}/relaciones/representacion"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"): (
         "ASESOR",
         "ADMIN",
@@ -702,23 +735,31 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"): ("SUPERVISOR",),
     # Agencias
     ("POST", "/api/v1/agencias"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/agencias"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
     ("POST", "/api/v1/seguridad/directorio-usuarios/busqueda"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/historial-parametros"): AUTH,
     ("GET", "/api/v1/seguridad/historial-parametros/{clave}"): AUTH,
     ("POST", "/api/v1/organizacion/agencias"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado"): (
         "ADMIN",
     ),
-    ("GET", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
+    ("GET", "/api/v1/agencias/{id_agencia}"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("PATCH", "/api/v1/agencias/{id_agencia}"): ("ADMIN",),
     # Productos: consultar exige prd-consultar (todos menos CAJERO en WorkOS); escribir prd-editar
     ("GET", "/api/v1/productos"): CONSULTA_PRODUCTOS,
@@ -834,6 +875,11 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
             "AUDITOR",
         ),
+        ("POST", "/api/v1/auditoria/eventos/opciones"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
         ("GET", "/api/v1/auditoria/eventos/{idEvento}"): (
             "ADMIN",
             "SUPERVISOR",
@@ -843,7 +889,6 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/auditoria/objetivos/{tipo}/{id}/eventos"): (
             "ADMIN",
             "SUPERVISOR",
-            "AUDITOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/exportacion"): ("ADMIN", "AUDITOR"),
         # E8-02: integridad de la bitácora
@@ -853,6 +898,21 @@ ROLES_POR_RUTA.update(
             "AUDITOR",
         ),
         ("GET", "/api/v1/auditoria/verificaciones"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+        # E8-09: alertas de seguridad
+        ("GET", "/api/v1/auditoria/alertas"): ("ADMIN",),
+        ("GET", "/api/v1/auditoria/alertas/{idAlerta}"): ("ADMIN",),
+        ("POST", "/api/v1/auditoria/alertas/{idAlerta}/revision"): ("ADMIN",),
+        ("GET", "/api/v1/auditoria/reglas-alerta"): ("ADMIN",),
+        ("PUT", "/api/v1/auditoria/reglas-alerta/{codigo}"): ("ADMIN",),
+        # E8-03: motor de reportes (permiso por reporte en Reportes.Definicion)
+        ("GET", "/api/v1/reportes"): AUTH,
+        ("GET", "/api/v1/reportes/ejecuciones"): AUTH,
+        ("POST", "/api/v1/reportes/{codigo}/vista"): AUTH,
+        ("POST", "/api/v1/reportes/{codigo}/exportacion"): AUTH,
+        # E8-08: monitor de tareas programadas
+        ("GET", "/api/v1/sistema/tareas"): ("ADMIN", "AUDITOR"),
+        ("GET", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN", "AUDITOR"),
+        ("POST", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN",),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
@@ -1110,6 +1170,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
                 "/api/v1/productos",
                 "/api/v1/contabilidad/cuentas-producto",
                 "/api/v1/seguridad/historial-parametros",
+                "/api/v1/auditoria/reglas-alerta/",
             )
         )
         or ruta[1]
@@ -1168,6 +1229,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/firmantes/{idRelacion}/fin"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales"),
+        ("POST", "/api/v1/clientes/{idCliente}/relaciones/representacion"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/personales/{idRelacion}/fin"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"),

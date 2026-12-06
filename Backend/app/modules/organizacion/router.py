@@ -56,6 +56,8 @@ from app.modules.organizacion.schemas import (
 )
 
 _ROLES = ["ADMIN"]
+# Consultar agencias y sus bóvedas; escribir sigue siendo solo de ADMIN (2026-12-03)
+_CONSULTA = ["ADMIN", "SUPERVISOR", "AUDITOR"]
 router_publico = APIRouter(
     prefix="/institucion", tags=["Institución"], route_class=ProblemDetailsRoute
 )
@@ -124,9 +126,12 @@ def autorizar_listado_agencias(
     ):
         exportacion.autorizar(usuario)
     else:
-        roles = ("ADMIN", "AUDITOR") if directorio else _ROLES
+        roles = ("ADMIN", "AUDITOR") if directorio else _CONSULTA
         require_roles(*roles)(usuario, request)
     return usuario
+
+
+_ESTADO_AGENCIA = {"A": "Activo", "I": "Inactivo", "C": "Cerrado", "E": "Eliminado"}
 
 
 @router.get(
@@ -171,7 +176,15 @@ def listar_agencias(
         "agencias",
         "Organizacion.Agencia",
         ("idAgencia", "codigo", "tipoAgencia", "estado"),
-        ((a.id_agencia, a.codigo, a.tipo_agencia, a.estado) for a in agencias),
+        (
+            (
+                a.id_agencia,
+                a.codigo,
+                a.tipo_agencia,
+                _ESTADO_AGENCIA.get(a.estado, a.estado),
+            )
+            for a in agencias
+        ),
     )
 
 
@@ -222,16 +235,16 @@ def crear_agencia(
     tags=["organizacion"],
     operation_id="OrganizacionAgenciaObtener",
     response_model=Agencia,
-    dependencies=[Depends(require_roles(*_ROLES)), Depends(solo_parametros())],
-    openapi_extra={"x-roles": _ROLES},
+    dependencies=[Depends(require_roles(*_CONSULTA)), Depends(solo_parametros())],
+    openapi_extra={"x-roles": _CONSULTA},
 )
 @router.get(
     "/agencias/{id_agencia}",
     tags=["organizacion"],
     operation_id="AgenciaObtener",
     response_model=Agencia,
-    dependencies=[Depends(solo_parametros()), Depends(require_roles(*_ROLES))],
-    openapi_extra={"x-roles": _ROLES},
+    dependencies=[Depends(solo_parametros()), Depends(require_roles(*_CONSULTA))],
+    openapi_extra={"x-roles": _CONSULTA},
 )
 def obtener_agencia(id_agencia: IdAgenciaPath, conn: Db) -> Agencia:
     return service.obtener_agencia(conn, id_agencia)
@@ -409,11 +422,11 @@ def restaurar_agencia(
     tags=["organizacion"],
     operation_id="OrganizacionAgenciaListarBovedas",
     dependencies=[
-        Depends(require_roles(*_ROLES)),
+        Depends(require_roles(*_CONSULTA)),
         Depends(solo_parametros()),
         Depends(_sin_cache),
     ],
-    openapi_extra={"x-roles": _ROLES},
+    openapi_extra={"x-roles": _CONSULTA},
 )
 def listar_bovedas_agencia(
     id_agencia: IdAgenciaPath, usuario: UsuarioActual, conn: Db

@@ -59,6 +59,50 @@ def datos_corte(plan: str, cut: str) -> dict:
     }
 
 
+def instalar_proteccion_capital(conn, db):
+    conn.execute("CREATE SCHEMA ProductosFinancieros")
+    conn.execute("""
+        CREATE TABLE ProductosFinancieros.TipoProducto (IdTipoProducto int PRIMARY KEY, Codigo varchar(30));
+        CREATE TABLE Contabilidad.ClaseCuentaProducto (
+            IdClase int PRIMARY KEY, IdTipoProducto int, Estado char(1), CodigoRol varchar(30), CuentaBase varchar(30)
+        );
+        CREATE TABLE Contabilidad.CuentaProducto (
+            IdCuentaProducto int PRIMARY KEY, IdClase int, IdCuentaContable int, Estado char(1),
+            IdProducto int, IdSubProducto int, VigenciaDesde date, VigenciaHasta date
+        );
+        INSERT ProductosFinancieros.TipoProducto VALUES (1,'CUENTA_AHORRO'),(2,'CUENTA_CORRIENTE');
+        INSERT Contabilidad.ClaseCuentaProducto VALUES
+            (1,1,'A','CAPITAL','210135'),(2,2,'A','CAPITAL','210110');
+        UPDATE Contabilidad.CuentasContables SET EsImputable=0 WHERE CodigoCuenta IN ('2101','210110');
+        IF NOT EXISTS (SELECT 1 FROM Contabilidad.CuentasContables WHERE CodigoCuenta='210110')
+            INSERT Contabilidad.CuentasContables
+                (CodigoCuenta,NombreCuenta,IdCuentaSuperior,Naturaleza,Estado,EsImputable,Saldo,SoloAutomatica)
+            SELECT '210110','Cuenta corriente',IdCuentaContable,Naturaleza,1,0,0,0
+            FROM Contabilidad.CuentasContables WHERE CodigoCuenta='2101';
+        INSERT Contabilidad.CuentasContables
+            (CodigoCuenta,NombreCuenta,IdCuentaSuperior,Naturaleza,Estado,EsImputable,Saldo,SoloAutomatica)
+        SELECT '21011005','Corriente laboratorio',IdCuentaContable,Naturaleza,1,1,0,0
+        FROM Contabilidad.CuentasContables WHERE CodigoCuenta='210110';
+    """)
+    conn.execute("EXEC sys.sp_set_session_context N'migration_database', ?", db)
+    migrations = ROOT / "Backend/migrations/cooperativa"
+    batches(
+        conn, migrations / "202612031620_e201_capital_corriente_solo_automatica.up.sql"
+    )
+    batches(conn, migrations / "202612031660_e201_proteger_capital_depositos.up.sql")
+    conn.execute("""
+        UPDATE Contabilidad.CuentasContables SET NombreCuenta='Corriente auxiliar laboratorio'
+        WHERE CodigoCuenta='21011005';
+    """)
+    assert (
+        conn.execute("""
+        SELECT SoloAutomatica FROM Contabilidad.CuentasContables
+        WHERE CodigoCuenta='21011005' AND NombreCuenta='Corriente auxiliar laboratorio'
+    """).fetchval()
+        == 1
+    )
+
+
 def run():
     db = "CooperativaDB_E201_Lab_" + uuid.uuid4().hex[:10]
     with connect("master") as c:
@@ -127,6 +171,12 @@ def run():
             "SELECT CodigoCuenta,EsImputable,Saldo FROM Contabilidad.CuentasContables ORDER BY CodigoCuenta",
         )
         checks["motor_install_does_not_create_children_or_change_flags"] = True
+        instalar_proteccion_capital(c, db)
+        checks["capital_protection_allows_account_maintenance"] = True
+        original = rows(
+            c,
+            "SELECT CodigoCuenta,EsImputable,Saldo FROM Contabilidad.CuentasContables ORDER BY CodigoCuenta",
+        )
         plan = str(uuid.uuid4())
         cut = str(uuid.uuid4())
         payload = datos_corte(plan, cut)
@@ -308,6 +358,9 @@ def run():
         )
         checks["automatic_account_rejects_manual_movements"] = expect_error(
             c, insertar_linea.format(asiento=borrador, codigo="11010505"), 56312
+        )
+        checks["current_account_rejects_ordinary_manual_entry"] = expect_error(
+            c, insertar_linea.format(asiento=borrador, codigo="21011005"), 56312
         )
         automatico = new_entry(c, "E201-AUTO-ONLY", manual=False)
         c.execute(insertar_linea.format(asiento=automatico, codigo="11010505"))

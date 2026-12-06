@@ -615,7 +615,12 @@ def test_consultas_contrato_openapi_sin_sockets():
         assert "application/problem+json" in apertura["responses"][status]["content"]
     cuerpo = esquemas["CuentaPendienteCreate"]
     assert set(cuerpo["required"]) == {"idCliente", "idSubProducto"}
-    assert set(cuerpo["properties"]) == set(cuerpo["required"])
+    assert set(cuerpo["properties"]) == {*cuerpo["required"], "acreditacion"}
+    assert set(esquemas["AcreditacionApertura"]["required"]) == {
+        "idVersion",
+        "idFirmante",
+        "referencia",
+    }
     assert all(
         isinstance(r, ProblemDetailsRoute) for r in router._apertura_router.routes
     )
