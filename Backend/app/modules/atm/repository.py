@@ -76,6 +76,21 @@ def obtener_atm(
     return dict(fila) if fila is not None else None
 
 
+def obtener_atm_por_id(conn: Connection, id_atm: int) -> dict[str, Any] | None:
+    """Estado del terminal por id (un reverso no exige que esté activo, solo no retirado)."""
+    fila = (
+        conn.execute(
+            text(
+                "SELECT IdATM AS id_atm, Estado AS estado FROM ATM.ATM WHERE IdATM = :id"
+            ),
+            {"id": id_atm},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(fila) if fila is not None else None
+
+
 def obtener_tarjeta(
     conn: Connection,
     id_tarjeta: int,

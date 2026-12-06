@@ -46,11 +46,14 @@ def mover_gaveta(
     tipo: str,
     id_transaccion: int | None,
     id_asiento: int | None,
+    *,
+    estricto: bool = True,
 ) -> tuple[int, int]:
     """Suma `delta` piezas (negativo = baja) a la gaveta y deja su movimiento.
 
     La fila ya viene bloqueada por la lectura de gavetas; la condición del UPDATE es la
-    defensa final contra saldo negativo y contra superar la capacidad. Devuelve
+    defensa final contra saldo negativo. `estricto` (retiros y abastecimientos) exige además
+    gaveta activa y no superar la capacidad; un reverso nunca debe quedar bloqueado por ellas. Devuelve
     (anterior, posterior). Lanza `ValueError` si la gaveta no admite el movimiento: el
     llamador está dentro de una transacción y debe revertirla.
     """
@@ -62,12 +65,16 @@ def mover_gaveta(
             UPDATE ATM.Gaveta
             SET CantidadActual = CantidadActual + :delta
             OUTPUT DELETED.CantidadActual, INSERTED.CantidadActual INTO @r
-            WHERE IdGaveta = :id AND Estado = 'A'
+            WHERE IdGaveta = :id AND (:estricto = 0 OR Estado = 'A')
               AND CantidadActual + :delta >= 0
-              AND CantidadActual + :delta <= Capacidad;
+              AND (:estricto = 0 OR CantidadActual + :delta <= Capacidad);
             SELECT Anterior, Posterior FROM @r;
         """),
-            {"id": id_gaveta, "delta": delta},
+            {
+                "id": id_gaveta,
+                "delta": delta,
+                "estricto": 1 if estricto else 0,
+            },
         )
         .mappings()
         .one_or_none()

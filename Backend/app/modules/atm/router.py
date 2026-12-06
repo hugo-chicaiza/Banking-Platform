@@ -19,13 +19,14 @@ from app.core.database.db import cooperativa, get_engine
 from app.modules.atm import (
     cambio_pin_service,
     retiros_nucleo,
-    reversos_service,
+    reversos_nucleo,
     saldo_service,
     service,
     session,
     transferencias_service,
 )
 from app.modules.atm.retiros_nucleo import ComprobanteRetiro
+from app.modules.atm.reversos_nucleo import ComprobanteReverso
 from app.modules.atm.schemas import (
     ATMAuthRequest,
     ATMAuthResponse,
@@ -411,10 +412,15 @@ async def leer_reverso_atm(
 
 @router.post(
     "/reversos",
-    status_code=404,
-    response_class=Response,
+    status_code=201,
+    response_model=ComprobanteReverso,
+    response_model_by_alias=False,
     operation_id="ATM08",
-    description="ATM-08 parcial: reversos financieros deshabilitados hasta resolver contabilidad, idempotencia y reglas de efectivo.",
+    description=(
+        "ATM-08: reverso iniciado por el terminal sobre un retiro propio. Idempotente por "
+        "la transacción original: repetirlo devuelve el mismo comprobante con 200 e "
+        "Idempotent-Replay: true. Cerrado (404) mientras FUNCION_ATM_REVERSO no esté habilitada."
+    ),
     openapi_extra={
         "security": ({"SesionATM": [], "APIKeyHeader": []},),
         "requestBody": {
@@ -425,20 +431,27 @@ async def leer_reverso_atm(
         },
     },
     responses={
-        404: {
-            "description": "Operación financiera no habilitada.",
-            "content": RESPUESTAS_ERROR[500]["content"],
-        }
+        200: {"description": "Reintento: comprobante del reverso original."},
+        409: RESPUESTAS_ERROR[409],
     },
 )
 def reversar_atm(
+    request: Request,
     solicitud: Annotated[ReversoAutenticado, Depends(leer_reverso_atm)],
-    dependencias: Annotated[DependenciasOperacion, Depends(dependencias_operacion)],
+    conn: Annotated[Connection, Depends(cooperativa)],
 ) -> Response:
-    with funcion_pendiente("FUNCION_ATM_REVERSO"):
-        reversos_service.solicitar_reverso(
-            solicitud.sesion, solicitud.terminal, solicitud.entrada, dependencias
-        )
+    comprobante, repeticion = reversos_nucleo.reversar_retiro(
+        conn,
+        solicitud.sesion,
+        solicitud.terminal,
+        solicitud.entrada,
+        ip_cliente(request.scope),
+    )
+    return JSONResponse(
+        content=jsonable_encoder(comprobante, by_alias=True),
+        status_code=200 if repeticion else 201,
+        headers={"Idempotent-Replay": "true"} if repeticion else None,
+    )
 
 
 @dataclass(frozen=True, repr=False)
