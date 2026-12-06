@@ -7,6 +7,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.core import csv as csv_tool
@@ -208,30 +209,41 @@ def test_opciones_de_filtros_usan_rango_alcance_y_auditan(
     def opciones(_conn, filtros, agencias):
         recibidos.update(filtros=filtros, agencias=agencias)
         return {
-            "agencias": ["001"],
-            "tipos_objetivo": ["Clientes.Cliente"],
+            "modulos": ["clientes"],
+            "codigos_evento": ["CLI_ESTADO"],
+            "tipos_objetivo": [{"codigo": "cliente", "nombre": "Cliente"}],
             "canales": ["API"],
             "ids_objetivo": ["7"],
             "correlaciones": ["abc12345"],
         }
 
     monkeypatch.setattr(repository, "opciones_filtros", opciones)
+    monkeypatch.setattr(
+        repository,
+        "listar_agencias",
+        lambda _conn, agencias: [{"codigo": "001", "nombre": "MATRIZ"}],
+    )
 
     r = http.post(
         f"{BASE}/eventos/opciones",
         json={
             "desde": "2026-11-01",
             "hasta": "2026-11-20",
-            "tipoObjetivo": "Clientes.Cliente",
+            "modulo": "clientes",
+            "tipoObjetivo": "cliente",
         },
     )
 
     assert r.status_code == 200
-    assert r.json()["tiposObjetivo"] == ["Clientes.Cliente"]
+    assert r.json()["tiposObjetivo"] == [{"codigo": "cliente", "nombre": "Cliente"}]
+    assert r.json()["agencias"] == [{"codigo": "001", "nombre": "MATRIZ"}]
+    assert r.json()["modulos"] == ["clientes"]
+    assert "Clientes." not in r.text
+    assert recibidos["filtros"]["modulo"] == "clientes"
     assert r.json()["idsObjetivo"] == ["7"]
     assert r.json()["limite"] == repository.MAX_OPCIONES
     assert recibidos["agencias"] is None
-    assert recibidos["filtros"]["tipo_objetivo"] == "Clientes.Cliente"
+    assert recibidos["filtros"]["tipo_objetivo"] == "cliente"
     assert [e.descripcion for e in eventos_auditados if e.accion == "AUD_LECTURA"] == [
         "opciones"
     ]
@@ -271,7 +283,10 @@ def test_opciones_sin_tipo_no_consultan_ids():
 
     assert opciones["ids_objetivo"] == []
     assert opciones["canales"] == ["API"]
-    assert len(consultas) == 4
+    assert opciones["tipos_objetivo"] == [{"codigo": "otro", "nombre": "Otro"}]
+    # módulos, eventos, tipos, canales y correlaciones; sin ids
+    assert len(consultas) == 5
+    assert consultas[0]["tipo_modo"] == 0
 
 
 # ---------------------------------------------------------------------------
@@ -410,3 +425,61 @@ def test_supervisor_no_ve_evento_de_otra_agencia(http, monkeypatch):
     r = http.get(f"{BASE}/eventos/100")
     assert r.status_code == 404
     assert r.json()["code"] == "EVENTO_NO_ENCONTRADO"
+
+
+# ---------------------------------------------------------------------------
+# Listas encadenadas, nombres cortos de objetivo y agencias por alcance
+# ---------------------------------------------------------------------------
+
+
+def test_tipo_objetivo_expande_la_clave_a_varios_nombres_tecnicos():
+    from app.modules.auditoria import tipos_objetivo
+
+    modo, nombres = tipos_objetivo.expandir("cliente")
+    assert modo == 1
+    assert {"Clientes.Cliente", "ClienteEstado"} <= set(nombres)
+    modo, nombres = tipos_objetivo.expandir("otro")
+    assert modo == 2
+    assert "Clientes.Cliente" in nombres
+    assert tipos_objetivo.expandir(None)[0] == 0
+    with pytest.raises(HTTPException) as error:
+        tipos_objetivo.expandir("Clientes.Cliente")
+    assert error.value.status_code == 422
+
+
+def test_nombre_desconocido_no_se_muestra_con_su_nombre_real():
+    from app.modules.auditoria import tipos_objetivo
+
+    assert tipos_objetivo.etiqueta("Clientes.Cliente") == "Cliente"
+    assert tipos_objetivo.etiqueta("Esquema.TablaNueva") == "Otro"
+    assert tipos_objetivo.etiqueta(None) is None
+    opciones = tipos_objetivo.opciones(["Clientes.Cliente", "ClienteEstado", "X.Y"])
+    assert opciones == [
+        {"codigo": "cliente", "nombre": "Cliente"},
+        {"codigo": "otro", "nombre": "Otro"},
+    ]
+
+
+def test_agencias_del_supervisor_se_limitan_y_las_del_administrador_son_todas():
+    consultas: list[dict] = []
+
+    class Conexion:
+        def execute(self, _consulta, params):
+            consultas.append(params)
+
+            class Resultado:
+                def mappings(self):
+                    return self
+
+                def all(self):
+                    return [{"codigo": "001", "nombre": "MATRIZ "}]
+
+            return Resultado()
+
+    conn = Conexion()
+    assert repository.listar_agencias(conn, None) == [  # pyright: ignore[reportArgumentType]
+        {"codigo": "001", "nombre": "MATRIZ"}
+    ]
+    repository.listar_agencias(conn, ("002", "003"))  # pyright: ignore[reportArgumentType]
+    assert consultas[0]["todas"] == 1
+    assert consultas[1] == {"todas": 0, "agencias": ["002", "003"]}

@@ -31,6 +31,7 @@ class FiltrosBusqueda(CamelModel):
     modulo: _TextoCorto | None = None
     codigo_evento: _TextoCorto | None = None
     resultado: Resultado | None = None
+    # Clave corta del tipo de objetivo (p. ej. «cliente»), no el nombre técnico
     tipo_objetivo: _TextoCorto | None = None
     id_objetivo: _TextoCorto | None = None
     origen: _TextoMedio | None = None
@@ -51,16 +52,30 @@ class ConsultaOpciones(CamelModel):
 
     desde: date | None = None
     hasta: date | None = None
+    modulo: _TextoCorto | None = None
+    codigo_evento: _TextoCorto | None = None
+    # Clave corta (p. ej. «cliente»), no el nombre técnico de la tabla
     tipo_objetivo: _TextoCorto | None = None
     id_objetivo: _TextoCorto | None = None
 
 
-class OpcionesFiltros(CamelModel):
-    """Valores presentes en la bitácora del rango. `idsObjetivo` solo llega con
-    `tipoObjetivo`; ids y correlaciones traen como máximo los más recientes."""
+class OpcionCatalogo(CamelModel):
+    """Valor que se envía al filtrar (`codigo`) y texto que se muestra (`nombre`)."""
 
-    agencias: list[str]
-    tipos_objetivo: list[str]
+    codigo: str
+    nombre: str
+
+
+class OpcionesFiltros(CamelModel):
+    """Listas encadenadas de la bitácora: módulo → tipo de evento → tipo de objetivo →
+    ID del objetivo. Las agencias salen del catálogo según el alcance del usuario; el
+    resto, de lo registrado en el rango. `idsObjetivo` solo llega con `tipoObjetivo`;
+    ids y correlaciones traen como máximo los más recientes."""
+
+    agencias: list[OpcionCatalogo]
+    modulos: list[str]
+    codigos_evento: list[str]
+    tipos_objetivo: list[OpcionCatalogo]
     canales: list[str]
     ids_objetivo: list[str]
     correlaciones: list[str]
