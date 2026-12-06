@@ -114,7 +114,7 @@ def cambios_json(cambios: dict[str, Any] | None) -> str | None:
 def _insertar(conn: Connection, evento: EventoAuditoria) -> None:
     # Quien actúa siempre queda identificado, con su agencia (o la asignada, o la Matriz)
     usuario, agencia = completar(
-        conn, evento.usuario, evento.sujeto, evento.agencia or None
+        conn, evento.usuario, evento.sujeto, evento.agencia or None, evento.sesion
     )
     # E8-02: único escritor encadenado (secuencia sin huecos y hash); la hora la pone la base
     conn.execute(

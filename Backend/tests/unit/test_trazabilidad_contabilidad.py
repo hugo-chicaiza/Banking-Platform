@@ -94,7 +94,9 @@ def test_fallo_de_bandeja_revierte_y_audita_con_la_misma_traza(
     almacen = MagicMock()
     # Estas pruebas miran el INSERT; completar usuario y agencia tiene las suyas
     monkeypatch.setattr(
-        audit, "completar", lambda _c, usuario, _s, agencia: (usuario, agencia)
+        audit,
+        "completar",
+        lambda _c, usuario, _s, agencia, _sesion=None: (usuario, agencia),
     )
     monkeypatch.setattr(
         audit, "_persistir", lambda evento: audit._insertar(almacen, evento)
@@ -137,7 +139,9 @@ def test_corte_audita_id_sin_comentario_ni_hash(cliente, monkeypatch, caplog):
     almacen = MagicMock()
     # Estas pruebas miran el INSERT; completar usuario y agencia tiene las suyas
     monkeypatch.setattr(
-        audit, "completar", lambda _c, usuario, _s, agencia: (usuario, agencia)
+        audit,
+        "completar",
+        lambda _c, usuario, _s, agencia, _sesion=None: (usuario, agencia),
     )
     monkeypatch.setattr(
         audit, "_persistir", lambda evento: audit._insertar(almacen, evento)

@@ -8,7 +8,7 @@ from sqlalchemy import Engine
 from app.core.config.settings import get_settings
 from app.core.security import audit
 from app.core.security.audit import cambios_json
-from app.core.security.identidad_auditoria import completar
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA, completar
 from app.modules.aprobaciones.congelacion import congelar
 from app.modules.aprobaciones.repositorio import consulta
 
@@ -49,6 +49,7 @@ def alertar_pendientes(*origenes: Engine) -> list[int]:
                     ip=None,
                     descripcion=f"evento pendiente de {edad} minutos (máximo {limite})",
                     canal="SISTEMA",
+                    sujeto=SUJETO_SISTEMA,
                 )
             )
     return edades
@@ -103,6 +104,7 @@ def entregar(
                         contenido.get("idInterno"),
                         contenido.get("sujeto"),
                         contenido.get("agencia"),
+                        contenido.get("sesion"),
                     )
                     id_auditoria = destino.execute(
                         # E8-02: el escritor encadenado asigna secuencia y hash

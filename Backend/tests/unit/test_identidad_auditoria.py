@@ -14,6 +14,9 @@ def _matriz(monkeypatch):
 
 def _conn(fila):
     conn = MagicMock()
+    # (UsuarioID, AgenciaID asignada, agencia del contexto de la sesión)
+    if fila is not None and len(fila) == 2:
+        fila = (*fila, None)
     conn.execute.return_value.first.return_value = fila
     return conn
 
@@ -58,15 +61,24 @@ def test_si_la_base_falla_el_evento_conserva_lo_que_traia():
     assert identidad.completar(conn, 7, "user_01X", "002") == (7, "002")
 
 
-def test_agencia_operativa_ignora_un_fallo_al_leerla():
-    class Falla:
-        def agencia(self):
-            raise RuntimeError("sin contexto")
+def test_usa_la_agencia_del_contexto_de_la_sesion_con_una_sola_consulta():
+    conn = _conn((12, 5, "004"))
+    assert identidad.completar(conn, None, "user_01X", None, "sid_1") == (12, "004")
+    conn.execute.assert_called_once()
+    assert conn.execute.call_args.args[1]["sesion"] == identidad._hash_sesion("sid_1")
 
-    class Ok:
-        def agencia(self):
-            return "004"
 
-    assert identidad.agencia_operativa(Falla()) is None
-    assert identidad.agencia_operativa(Ok()) == "004"
-    assert identidad.interno_de(Falla()) is None
+def test_sin_sesion_no_hay_contexto():
+    conn = _conn((12, 5, None))
+    assert identidad.completar(conn, None, "user_01X", None) == (12, "005")
+    assert conn.execute.call_args.args[1]["sesion"] is None
+
+
+def test_el_sistema_es_el_usuario_sys_en_la_matriz():
+    # sys no tiene AgenciaID: su agencia es la Matriz
+    conn = _conn((40, None, None))
+    assert identidad.completar(conn, None, identidad.SUJETO_SISTEMA, None) == (
+        40,
+        "001",
+    )
+    assert conn.execute.call_args.args[1]["sujeto"] == "sys"

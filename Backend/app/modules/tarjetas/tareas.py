@@ -6,6 +6,7 @@ from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
 from app.core.security import audit
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
 from app.modules.tarjetas import ciclo
 
@@ -68,6 +69,7 @@ def _resultado(evento: str, cambios: int) -> Conteo:
                 usuario=None,
                 ip=None,
                 descripcion=f"Tarjetas modificadas: {cambios}",
+                sujeto=SUJETO_SISTEMA,
             )
         )
     return Conteo(procesados=cambios, modificados=cambios)

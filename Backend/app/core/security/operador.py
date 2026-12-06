@@ -24,7 +24,6 @@ from app.core.api.errors import problema
 from app.core.config.logs import trace_id_actual
 from app.core.security import audit
 from app.core.security.auth import Usuario, UsuarioActual
-from app.core.security.identidad_auditoria import agencia_operativa, interno_de
 
 
 def resolver_id_interno(usuario: UsuarioActual) -> int | None:
@@ -145,7 +144,6 @@ def encolar_evento(
     id_objetivo: str,
     descripcion: str,
     cambios: dict[str, Any] | None = None,
-    id_interno: int | None = None,
 ) -> None:
     """E0-05 B: escribe un evento de éxito en `Auditoria.EventoPendiente` **dentro de la
     transacción abierta de la operación** (los dos o ninguno); el relevo lo pasa a la
@@ -160,8 +158,8 @@ def encolar_evento(
         {
             "codigo": codigo,
             "sujeto": sujeto,
-            # Si no se conoce aquí, el relevo lo busca por `sujeto`: sin FK que pueda perder el evento
-            "idInterno": id_interno,
+            # El relevo busca el UsuarioID por `sujeto` al pasar el evento a la bitácora
+            "idInterno": None,
             "organizacion": organizacion,
             "roles": roles,
             "agencia": agencia,
@@ -295,14 +293,14 @@ def auditar(
                 tabla=tabla,
                 id_registro=registro.id_registro,
                 resultado="Fallido",
-                usuario=interno_de(usuario),
+                usuario=None,
                 ip=ip,
                 descripcion=(
                     f"{_descripcion(usuario, detalle, registro)}"
                     f" motivo={_codigo_fallo(exc)}"
                 ),
                 roles=usuario.roles_texto(),
-                agencia=_agencia_leida(usuario) or agencia_operativa(usuario),
+                agencia=_agencia_leida(usuario),
                 sesion=getattr(usuario, "id_sesion", None),
                 sujeto=usuario.id_usuario,
             )
@@ -316,11 +314,11 @@ def auditar(
             tabla=tabla,
             id_registro=registro.id_registro,
             resultado="Exitoso",
-            usuario=interno_de(usuario),
+            usuario=None,
             ip=ip,
             descripcion=_descripcion(usuario, detalle, registro),
             roles=usuario.roles_texto(),
-            agencia=_agencia_leida(usuario) or agencia_operativa(usuario),
+            agencia=_agencia_leida(usuario),
             sesion=getattr(usuario, "id_sesion", None),
             sujeto=usuario.id_usuario,
         )
