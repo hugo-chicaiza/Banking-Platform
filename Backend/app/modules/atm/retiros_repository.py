@@ -48,6 +48,7 @@ def mover_gaveta(
     id_asiento: int | None,
     *,
     estricto: bool = True,
+    id_solicitud: int | None = None,
 ) -> tuple[int, int]:
     """Suma `delta` piezas (negativo = baja) a la gaveta y deja su movimiento.
 
@@ -85,11 +86,12 @@ def mover_gaveta(
         text("""
             INSERT INTO ATM.GavetaMovimiento (
                 IdGaveta, IdTransaccion, TipoMovimiento, Cantidad,
-                CantidadAnterior, CantidadPosterior, FechaMovimiento, IdAsientoContable
+                CantidadAnterior, CantidadPosterior, FechaMovimiento, IdAsientoContable,
+                IdSolicitud
             ) VALUES (
                 :id, :transaccion, :tipo, :cantidad, :anterior, :posterior,
                 CONVERT(datetime2, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'),
-                :asiento
+                :asiento, :solicitud
             )
         """),
         {
@@ -100,6 +102,7 @@ def mover_gaveta(
             "anterior": fila["Anterior"],
             "posterior": fila["Posterior"],
             "asiento": id_asiento,
+            "solicitud": id_solicitud,
         },
     )
     return int(fila["Anterior"]), int(fila["Posterior"])

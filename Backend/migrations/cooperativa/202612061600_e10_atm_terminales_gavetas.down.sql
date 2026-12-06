@@ -4,6 +4,11 @@ IF COALESCE(CONVERT(nvarchar(128),SESSION_CONTEXT(N'migration_database')),N'')<>
  THROW 57610,'Falta confirmar la base destino de E10.',1;
 IF DB_NAME()<>N'CooperativaDB' THROW 57610,'La migracion requiere CooperativaDB.',1;
 BEGIN TRANSACTION;
+IF OBJECT_ID(N'ATM.SolicitudEfectivoATM',N'U') IS NOT NULL
+ BEGIN
+  IF EXISTS (SELECT 1 FROM ATM.SolicitudEfectivoATM) THROW 57612,'Hay solicitudes de efectivo registradas.',1;
+  DROP TABLE ATM.SolicitudEfectivoATM;
+ END;
 IF EXISTS (SELECT 1 FROM ATM.ATM WHERE Estado = 'R')
     THROW 57612,'Hay terminales retirados: la reversa perderia su estado.',1;
 IF OBJECT_ID(N'ATM.CuadreATM',N'U') IS NOT NULL AND COL_LENGTH(N'ATM.CuadreATM',N'IdAsientoContable') IS NOT NULL

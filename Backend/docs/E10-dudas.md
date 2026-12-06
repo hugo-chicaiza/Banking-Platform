@@ -1,0 +1,41 @@
+# E10 — Dudas y decisiones tomadas por defecto
+
+Respóndelas con calma: cada una trae la decisión que ya apliqué para no detenerme. Si tu
+respuesta difiere, solo se cambia lo señalado en "Impacto".
+
+## Críticas (verificar antes de aplicar nada a un ambiente)
+
+| ID | Duda | Decisión por defecto | Impacto si difiere |
+|----|------|----------------------|--------------------|
+| D-01 | El DDL real de `ATM.GavetaMovimiento`, `ATM.CuadreATM` y `ATM.ATM` no está versionado en el repo. ¿Cuáles son las columnas reales? | La migración `202612061600_e10_atm_terminales_gavetas.up.sql` crea las tablas si faltan y solo agrega columnas nulas si existen. Asumí: GavetaMovimiento(IdGaveta, IdTransaccion, TipoMovimiento, Cantidad, CantidadAnterior, CantidadPosterior, FechaMovimiento, IdAsientoContable, IdSolicitud); CuadreATM(IdATM, FechaContable, SaldoInicial, TotalDepositos, TotalRetiros, SaldoFinalTeorico, SaldoFinalFisico, Diferencia, EstadoCuadre, IdResponsable, IdAutorizadoPor, Observaciones, FechaCierre, IdAsientoContable). | Ajustar nombres en `retiros_repository.py`, `reversos_repository.py` y la migración. |
+| D-02 | Vocabulario de `TipoMovimiento` de gaveta. | `Retiro`, `Reverso`, `Abastecimiento`, `Descarga` (constantes `MOV_*`). | Cambiar constantes. |
+| D-03 | Ninguna ruta SQL nueva se ejecutó contra SQL Server (no hay BD local). Solo se probó con simulaciones. | — | Hace falta una corrida en un ambiente de pruebas antes de habilitar las funciones. |
+
+## Reglas de negocio
+
+| ID | Duda | Decisión por defecto |
+|----|------|----------------------|
+| D-04 | Código 61 del autorizador (excede límite): no distingue por operación o diario. | Se traduce a `CUPO_DIARIO_EXCEDIDO`. |
+| D-05 | ¿Retiro por cajero requiere segunda aprobación (como ventanilla)? | No: se responde 409. El cajero no tiene segunda persona. |
+| D-06 | Ventana para reverso iniciado por el terminal. | 30 min (`VENTANA_MINUTOS`). |
+| D-07 | Reverso con efectivo ya entregado parcialmente o billetes retenidos. | `FALLA_DISPENSADOR`/`TIMEOUT` reponen gavetas; `CLIENTE_NO_RETIRO_EFECTIVO`/`OTRO` acreditan la cuenta pero no tocan gavetas (se regulariza en el cuadre). |
+| D-08 | Idempotencia del reverso. | La clave es la transacción original (la petición no trae registro único). |
+| D-09 | Comisión en reverso. | Se devuelve con su propio espejo y asiento. |
+| D-10 | Estados de terminal: el issue usa otro vocabulario. | A activo, I fuera de servicio, M mantenimiento, R retirado (final, exige gavetas vacías). |
+| D-11 | Permisos: el issue nombra `ORG-AGENCIA-EDITAR`; usé roles existentes. | SUPERVISOR/ADMIN consulta y estado; ADMIN alta, edición y gavetas. |
+| D-12 | Transferencia desde el ATM (ATM-05): alcance de destino y comisión. | **Se mantiene cerrada** hasta que definas destino permitido (¿solo cuentas propias o también de terceros?) y comisión. |
+| D-13 | Abastecimiento/descarga: doble custodia. | Solicitud por una persona y confirmación por otra (distinta, comprobado también por CHECK en BD); no se acepta `autorizadoPor` en el cuerpo. Usa la bóveda (`movimiento_efectivo_atm`) y asientos `DOT_ATM`/`DEV_ATM`. Depende de que existan esas plantillas (¿E7-13?). |
+| D-14 | Cuadre: `saldoInicial` ¿lo informa el cliente? | Se calcula (cierre anterior + movimientos), nunca se acepta del cliente. |
+| D-15 | Faltante/sobrante del cuadre. | Asiento `ATM_FALTANTE`/`ATM_SOBRANTE` con clave estable por cuadre. |
+| D-16 | Enmascarado del PAN. | Solo últimos 4 en respuestas/logs; PIN y PAN completos nunca se guardan. |
+
+## Normativa (a verificar por cumplimiento; no las cité como hechos)
+
+COMYF, resoluciones JPRF, SEPS segmento 3, LOPDP, PCI DSS 4.0 / PCI PIN, ASVS. En
+`docs/E10-plan-y-brechas.md` figuran como "a verificar".
+
+## Decisiones tuyas pendientes
+
+1. ¿Subo la rama y abro PR a `develop`? **No he hecho push ni PR** (solo commits locales).
+2. ¿Edito los issues de GitHub con las historias nuevas del plan? Solo hay borradores; no los toqué.
+3. Frontend (listado/formulario de terminales y gavetas): pendiente, iría en PR aparte enlazado.
