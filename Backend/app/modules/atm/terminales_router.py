@@ -9,7 +9,15 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_para
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_auth, require_roles
+from app.modules.aprobaciones.router import Actual
+from app.modules.atm import efectivo_service as efectivo
 from app.modules.atm import terminales_service as service
+from app.modules.atm.efectivo_schemas import (
+    EstadoSolicitud,
+    RechazoSolicitud,
+    SolicitudEfectivo,
+    SolicitudEfectivoCreate,
+)
 from app.modules.atm.terminales_schemas import (
     INT32_MAX,
     ATMTerminal,
@@ -150,4 +158,108 @@ def configurar_gaveta(
 ) -> list[Gaveta]:
     return service.configurar_gaveta(
         conn, usuario, id_atm, numero, datos, ip_cliente(request.scope)
+    )
+
+
+@router.post(
+    "/terminales/{idATM}/abastecimientos",
+    response_model=SolicitudEfectivo,
+    status_code=201,
+    operation_id="ATM14",
+)
+def solicitar_abastecimiento(
+    id_atm: IdATM,
+    datos: SolicitudEfectivoCreate,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> SolicitudEfectivo:
+    return efectivo.crear(
+        conn,
+        usuario,
+        actor.id_interno,
+        id_atm,
+        "Abastecimiento",
+        datos,
+        ip_cliente(request.scope),
+    )
+
+
+@router.post(
+    "/terminales/{idATM}/descargas",
+    response_model=SolicitudEfectivo,
+    status_code=201,
+    operation_id="ATM14Descarga",
+)
+def solicitar_descarga(
+    id_atm: IdATM,
+    datos: SolicitudEfectivoCreate,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> SolicitudEfectivo:
+    return efectivo.crear(
+        conn,
+        usuario,
+        actor.id_interno,
+        id_atm,
+        "Descarga",
+        datos,
+        ip_cliente(request.scope),
+    )
+
+
+@router.get(
+    "/solicitudes-efectivo",
+    response_model=list[SolicitudEfectivo],
+    operation_id="ATM14Listar",
+)
+def listar_solicitudes(
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros("idATM", "estado"))],
+    id_atm: Annotated[int | None, Query(alias="idATM", gt=0, le=INT32_MAX)] = None,
+    estado: EstadoSolicitud | None = None,
+) -> list[SolicitudEfectivo]:
+    return efectivo.listar(conn, usuario, id_atm, estado)
+
+
+@router.post(
+    "/solicitudes-efectivo/{idSolicitud}/confirmacion",
+    response_model=SolicitudEfectivo,
+    operation_id="ATM14Confirmar",
+)
+def confirmar_solicitud(
+    id_solicitud: Annotated[int, Path(alias="idSolicitud", gt=0, le=INT32_MAX)],
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> SolicitudEfectivo:
+    return efectivo.confirmar(
+        conn, usuario, actor.id_interno, id_solicitud, ip_cliente(request.scope)
+    )
+
+
+@router.post(
+    "/solicitudes-efectivo/{idSolicitud}/rechazo",
+    response_model=SolicitudEfectivo,
+    operation_id="ATM14Rechazar",
+)
+def rechazar_solicitud(
+    id_solicitud: Annotated[int, Path(alias="idSolicitud", gt=0, le=INT32_MAX)],
+    datos: RechazoSolicitud,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> SolicitudEfectivo:
+    return efectivo.rechazar(
+        conn, usuario, actor.id_interno, id_solicitud, datos, ip_cliente(request.scope)
     )

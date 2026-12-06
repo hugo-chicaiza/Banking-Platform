@@ -131,7 +131,7 @@ No se citan números de resolución de memoria: el equipo normativo debe complet
 | E10-01c | Reverso ATM con dispensación parcial y efectivo retenido | E10-01a | Parcial |
 | E10-01d | Consulta de estado de operación y reverso por tiempo de espera | E10-01a | Propuesto |
 | E10-02 | Terminales y gavetas (GET/POST/PATCH/estado, GET gavetas) | — | Implementado (back) |
-| E10-02b | Revocación de sesiones al cambiar el estado + mínimo por gaveta | E10-02 | Implementado (revocación) |
+| E10-02b | Mínimo por gaveta (alerta de reposición) | E10-02 | Pendiente. La revocación de sesiones no hace falta: cada operación lee `ATM.ATM.Estado`. |
 | E10-03a | Cuadre y arqueo con asiento de faltante/sobrante | E10-02 | Implementado |
 | E10-03b | Abastecimiento y descarga con segunda persona | E7-13, E10-02 | Parcial: ver dudas |
 | E10-04 | Redes de pago | E10-01 | Solo diseño |
@@ -152,3 +152,12 @@ con la partida por red cuando la tarjeta o el cajero son de otra entidad.
 ## 6. Decisiones de implementación tomadas por defecto
 
 Todas están listadas en `E10-dudas.md` con su alternativa para que puedan revertirse.
+
+
+## Estado al cierre de esta sesión
+
+Hecho (commits locales, sin push): terminales y gavetas (ATM-10..13), retiro por el núcleo (ATM-03),
+reverso por el motor contable (ATM-08), abastecimiento/descarga con doble custodia (ATM-14, rutas
+`/atm/terminales/{id}/abastecimientos|descargas`, `/atm/solicitudes-efectivo/...`), migración.
+Pendiente: transferencia ATM-05 (cerrada, ver D-12), movimientos ATM-07, cuadre y arqueo del cajero
+(E10-03 completo), mínimo por gaveta, frontend, y ejecutar todo contra SQL Server de pruebas (D-03).
