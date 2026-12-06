@@ -19,6 +19,7 @@ from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.core.security.audit import EventoAuditoria, registrar_en_transaccion
 from app.core.security.auth import Usuario
+from app.core.security.identidad_auditoria import agencia_operativa
 from app.core.security.operador import exigir_id_interno
 
 RESPUESTA_CSV: dict[int | str, dict[str, Any]] = {
@@ -95,6 +96,7 @@ def responder_csv(
         ip=ip,
         descripcion=f"listado={listado} filas={cantidad}",
         roles=usuario.roles_texto(),
+        agencia=agencia_operativa(usuario),
         sesion=usuario.id_sesion,
     )
     with get_engine("seguridad").begin() as conn:

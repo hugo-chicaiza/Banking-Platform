@@ -19,6 +19,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core.api.middleware import ip_cliente, obtener_trace_id, ruta_para_registro
 from app.core.config.logs import enmascarar, trace_id_actual
 from app.core.database.db import get_engine
+from app.core.security.identidad_auditoria import completar
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,9 @@ class EventoAuditoria:
     canal: str = "API"
     correlacion: str | None = None
     cambios: dict[str, Any] | None = None
+    # Id de WorkOS de quien actúa: con él se completan el usuario y la agencia que falten
+    # (identidad_auditoria). Lo llevan los eventos de una persona; los del sistema, no.
+    sujeto: str | None = None
 
 
 # Nunca en la bitácora: datos de tarjeta, PIN, tokens, cookies, contraseñas, invitaciones
@@ -108,6 +112,10 @@ def cambios_json(cambios: dict[str, Any] | None) -> str | None:
 
 
 def _insertar(conn: Connection, evento: EventoAuditoria) -> None:
+    # Quien actúa siempre queda identificado, con su agencia (o la asignada, o la Matriz)
+    usuario, agencia = completar(
+        conn, evento.usuario, evento.sujeto, evento.agencia or None
+    )
     # E8-02: único escritor encadenado (secuencia sin huecos y hash); la hora la pone la base
     conn.execute(
         text(
@@ -122,7 +130,7 @@ def _insertar(conn: Connection, evento: EventoAuditoria) -> None:
             """
         ),
         {
-            "usuario": evento.usuario,
+            "usuario": usuario,
             "accion": evento.accion,
             "tabla": evento.tabla,
             "id_registro": evento.id_registro,
@@ -130,9 +138,7 @@ def _insertar(conn: Connection, evento: EventoAuditoria) -> None:
             "descripcion": texto_seguro(evento.descripcion)[:_MAX_DESCRIPCION],
             "resultado": evento.resultado,
             "roles": evento.roles,
-            "agencia": (evento.agencia or None)
-            if len(evento.agencia or "") <= 3
-            else None,
+            "agencia": agencia if len(agencia or "") <= 3 else None,
             "sesion": (evento.sesion or None) and evento.sesion[:64],
             "canal": evento.canal[:10],
             "correlacion": (evento.correlacion or trace_id_actual.get())[:64],
@@ -195,6 +201,8 @@ def evento_acceso_denegado(scope: Scope, status: int) -> EventoAuditoria:
         agencia=getattr(usuario, "id_agencia", None),
         sesion=getattr(usuario, "id_sesion", None),
         correlacion=correlacion,
+        # Con sesión conocida (403) el usuario y la agencia se completan al escribir
+        sujeto=id_workos,
     )
 
 
