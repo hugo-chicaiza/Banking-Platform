@@ -4,6 +4,7 @@ from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
 from app.core.security import audit
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
 from app.modules.parametros.service import hoy
 
@@ -61,6 +62,7 @@ def ejecutar() -> Conteo:
                 usuario=None,
                 ip=None,
                 descripcion=f"Cuentas inactivadas por la tarea: {resultado.modificados}",
+                sujeto=SUJETO_SISTEMA,
             )
         )
     return resultado

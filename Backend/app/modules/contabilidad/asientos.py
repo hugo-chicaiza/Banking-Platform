@@ -47,7 +47,7 @@ def _auditar_descuadre(actor: int, agencia: str, id_transaccion: int | None) -> 
             tabla="Contabilidad.AsientoContable",
             id_registro=None,
             resultado="Fallido",
-            usuario=None,
+            usuario=actor,
             ip=None,
             descripcion="El control de partida doble rechazó el asiento.",
             agencia=agencia,

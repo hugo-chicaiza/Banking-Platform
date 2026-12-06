@@ -8,6 +8,7 @@ from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
 from app.core.security import audit
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.clientes import repository
 from app.modules.clientes.relaciones import edad_mayoria
@@ -193,6 +194,7 @@ def _ejecutar(tarea: Callable[[Connection, date], dict[Evento, Conteo]]) -> Cont
                     usuario=None,
                     ip=None,
                     descripcion=f"Registros de seguimiento: {conteo.modificados}",
+                    sujeto=SUJETO_SISTEMA,
                 )
             )
     return Conteo(

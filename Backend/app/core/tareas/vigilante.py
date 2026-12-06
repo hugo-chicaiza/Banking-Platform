@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 from app.core.database.db import get_engine
 from app.core.security import audit
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
 
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ def vigilar() -> Conteo:
                 ip=None,
                 descripcion=f"tarea={codigo} ventana={ventana} min; {detalle}",
                 canal="SISTEMA",
+                sujeto=SUJETO_SISTEMA,
             )
         )
     return Conteo(procesados=len(atrasadas), modificados=len(atrasadas))

@@ -91,6 +91,7 @@ def _historial(
                 ip=ip,
                 descripcion=f"operador={usuario.id_usuario} evento={correlacion} parte={indice}/{len(partes)} datos={parte}",
                 roles=usuario.roles_texto(),
+                sujeto=usuario.id_usuario,
             )
         )
 
