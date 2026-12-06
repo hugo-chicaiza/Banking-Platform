@@ -6,13 +6,12 @@ La agencia es, en este orden: la agencia en la que opera en ese momento (si quie
 el evento la conoce), la que tiene asignada y, si no tiene, la Matriz. Un administrador
 sin agencia seleccionada queda así en su Matriz y no en blanco.
 
-Los eventos sin persona (tareas del sistema, intentos sin sesión) no se completan:
-atribuirlos a una agencia sería falso.
+Las tareas y procesos automáticos van como `sys`. Los intentos sin sesión no se completan:
+atribuirlos a una persona o a una agencia sería falso.
 """
 
 import logging
 import time
-from typing import Any
 
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -21,6 +20,9 @@ from app.core.database.db import get_engine
 
 logger = logging.getLogger(__name__)
 
+# Eventos de las tareas y procesos automáticos: su UsuarioID es el de `sys`
+# (Organizacion.Usuarios, Inactivo, sin sesión) y su agencia, la Matriz
+SUJETO_SISTEMA = "sys"
 _VIGENCIA_MATRIZ = 300.0
 _matriz: tuple[float, str | None] | None = None
 
@@ -57,29 +59,20 @@ def codigo_matriz() -> str | None:
     return codigo
 
 
+def _hash_sesion(sesion: str | None) -> bytes | None:
+    if not sesion:
+        return None
+    # Misma clave que guarda el contexto de agencia de la sesión; importación diferida
+    # porque auth depende de core y no al revés al cargar
+    from app.modules.auth.agencias import hash_sesion
+
+    return hash_sesion(sesion)
+
+
 def _olvidar_matriz() -> None:
     """Para las pruebas."""
     global _matriz
     _matriz = None
-
-
-def agencia_operativa(usuario: Any) -> str | None:
-    """La agencia en la que opera la persona ahora (la de su sesión). Si no se puede
-    leer, None: `completar` pone la asignada o la Matriz."""
-    try:
-        valor = usuario.agencia()
-    except Exception:  # noqa: BLE001 - la auditoría no debe fallar por esto
-        return None
-    return valor if isinstance(valor, str) else None
-
-
-def interno_de(usuario: Any) -> int | None:
-    """UsuarioID de la persona; None si no se puede leer."""
-    try:
-        valor = usuario.interno()
-    except Exception:  # noqa: BLE001
-        return None
-    return valor if isinstance(valor, int) else None
 
 
 def completar(
@@ -87,36 +80,35 @@ def completar(
     usuario: int | None,
     sujeto: str | None,
     agencia: str | None,
+    sesion: str | None = None,
 ) -> tuple[int | None, str | None]:
-    """(UsuarioID, agencia) del evento con lo que falte. `sujeto` es el id de WorkOS.
+    """(UsuarioID, agencia) del evento con lo que falte. `sujeto` es el id de WorkOS
+    (o `SUJETO_SISTEMA`); `sesion`, el id de la sesión, para leer la agencia en que opera.
 
-    Nunca falla: si la base no responde, el evento se guarda con lo que traía; perderlo
-    sería peor que guardarlo incompleto."""
+    Una sola consulta por evento, sobre índices únicos (KeyUsuario o UsuarioID) y la clave
+    del contexto de sesión; sin abrir otras conexiones. Nunca falla: si la base no
+    responde, el evento se guarda con lo que traía; perderlo sería peor."""
     if usuario is None and not sujeto:
         return None, agencia
-    asignada: str | None = None
+    asignada = operativa = None
     try:
-        if usuario is None:
-            fila = conn.execute(
-                text(
-                    "SELECT UsuarioID, AgenciaID FROM Organizacion.Usuarios "
-                    "WHERE KeyUsuario = :sujeto"
-                ),
-                {"sujeto": sujeto},
-            ).first()
-        else:
-            fila = conn.execute(
-                text(
-                    "SELECT UsuarioID, AgenciaID FROM Organizacion.Usuarios "
-                    "WHERE UsuarioID = :id"
-                ),
-                {"id": usuario},
-            ).first()
+        fila = conn.execute(
+            text(
+                "SELECT u.UsuarioID, u.AgenciaID, RTRIM(c.IdAgencia) "
+                "FROM Organizacion.Usuarios AS u "
+                "LEFT JOIN Seguridad.ContextoAgenciaSesion AS c "
+                "  ON c.IdSesionHash = :sesion AND c.UsuarioID = u.UsuarioID "
+                "  AND c.ExpiraUTC > SYSUTCDATETIME() "
+                "WHERE (:usuario IS NOT NULL AND u.UsuarioID = :usuario) "
+                "   OR (:usuario IS NULL AND u.KeyUsuario = :sujeto)"
+            ),
+            {"usuario": usuario, "sujeto": sujeto, "sesion": _hash_sesion(sesion)},
+        ).first()
         if fila is not None:
             usuario = int(fila[0]) if usuario is None else usuario
-            asignada = _codigo(fila[1])
+            asignada, operativa = _codigo(fila[1]), fila[2] or None
     except SQLAlchemyError as exc:
         logger.warning(
             "auditoria: no se pudo completar el usuario tipo=%s", type(exc).__name__
         )
-    return usuario, agencia or asignada or codigo_matriz()
+    return usuario, agencia or operativa or asignada or codigo_matriz()

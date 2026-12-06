@@ -146,7 +146,8 @@ _CONTAR = text(
     """
     SELECT COUNT_BIG(*)
     FROM Organizacion.Usuarios
-    WHERE (:q IS NULL
+    WHERE (KeyUsuario IS NULL OR KeyUsuario <> 'sys')  -- `sys` es del sistema, no del directorio
+      AND (:q IS NULL
            OR NombreUsuario LIKE :q ESCAPE '\\'
            OR Nombres LIKE :q ESCAPE '\\'
            OR Apellidos LIKE :q ESCAPE '\\'
@@ -168,7 +169,8 @@ _LISTAR = text(
            CASE WHEN :incluir_correo = 1 THEN Email ELSE '' END AS Email,
            Estado, FechaCreacion, UltimoAcceso, Cedula, AgenciaID, KeyUsuario, RolesWorkOS
     FROM Organizacion.Usuarios
-    WHERE (:q IS NULL
+    WHERE (KeyUsuario IS NULL OR KeyUsuario <> 'sys')
+      AND (:q IS NULL
            OR NombreUsuario LIKE :q ESCAPE '\\'
            OR Nombres LIKE :q ESCAPE '\\'
            OR Apellidos LIKE :q ESCAPE '\\'

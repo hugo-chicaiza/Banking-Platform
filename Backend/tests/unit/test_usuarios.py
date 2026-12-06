@@ -874,7 +874,9 @@ def test_exportacion_directorio_registra_traza_sin_incluir_el_filtro(
     )
     # La prueba mira el INSERT; completar usuario y agencia tiene las suyas
     monkeypatch.setattr(
-        audit, "completar", lambda _c, usuario, _s, agencia: (usuario, agencia)
+        audit,
+        "completar",
+        lambda _c, usuario, _s, agencia, _sesion=None: (usuario, agencia),
     )
     base.usuarios[3]["Nombres"] = "=1+1"
     r = client.post(
