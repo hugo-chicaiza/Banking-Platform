@@ -452,6 +452,10 @@ def test_nombre_desconocido_no_se_muestra_con_su_nombre_real():
 
     assert tipos_objetivo.etiqueta("Clientes.Cliente") == "Cliente"
     assert tipos_objetivo.etiqueta("Esquema.TablaNueva") == "Otro"
+    assert tipos_objetivo.etiqueta("Credito.CreditoCuota") == "Crédito"
+    assert tipos_objetivo.etiqueta("Boveda.ArqueoBoveda") == "Bóveda"
+    assert tipos_objetivo.etiqueta("Organizacion.Usuarios") == "Usuario"
+    assert tipos_objetivo.etiqueta("dbo.sysdiagrams") == "Otro"
     assert tipos_objetivo.etiqueta(None) is None
     opciones = tipos_objetivo.opciones(["Clientes.Cliente", "ClienteEstado", "X.Y"])
     assert opciones == [

@@ -21,6 +21,7 @@ from app.modules.auditoria.schemas import (
     Aprobacion,
     EventoDetalle,
     EventoItem,
+    OpcionCatalogo,
     OpcionesFiltros,
     PageEventos,
     Persona,
@@ -163,7 +164,7 @@ def opciones_filtros(
     validar_filtros(coop, filtros, usuario)
     agencias = alcance(usuario)
     return OpcionesFiltros(
-        agencias=repo.listar_agencias(coop, agencias),
+        agencias=[OpcionCatalogo(**a) for a in repo.listar_agencias(coop, agencias)],
         **repo.opciones_filtros(conn, filtros, agencias),
         limite=repo.MAX_OPCIONES,
     )
