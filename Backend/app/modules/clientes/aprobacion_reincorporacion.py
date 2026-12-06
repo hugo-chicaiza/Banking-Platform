@@ -116,6 +116,42 @@ def _resumen_riesgo(
     }
 
 
+def _iso(valor: Any) -> str | None:
+    return valor.isoformat() if valor is not None else None
+
+
+def _historial_previo(conn: Connection, id_cliente: int) -> dict[str, Any]:
+    """Lo que se sabía del cliente antes de eliminarlo, para que quien aprueba decida
+    con los antecedentes y observaciones reales y no solo con lo que se declara ahora.
+
+    Va bajo una clave propia: el comparador oculta los campos iguales y esto debe verse
+    siempre. Los datos personales no se incluyen: la baja los anonimizó."""
+    evaluaciones = repository.listar_evaluaciones_riesgo(conn, id_cliente)
+    nombres = repository.nombres_antecedentes(
+        conn, sorted({a for e in evaluaciones for a in e["antecedentes"]})
+    )
+    baja = repository.datos_baja_cliente(conn, id_cliente)
+    return {
+        "motivoEliminacion": baja["motivo"] or "Sin motivo registrado",
+        "fechaEliminacion": _iso(baja["fecha_baja"]),
+        "evaluacionesPrevias": [
+            {
+                "fecha": _iso(e["fecha_evaluacion"]),
+                "esPEP": e["es_pep"],
+                "antecedentes": "; ".join(
+                    sorted(nombres.get(a, f"Tipo {a}") for a in e["antecedentes"])
+                )
+                or "Ninguno",
+                "nivelRiesgoLAFT": e["nivel_riesgo_laft"],
+                "resultadoEvaluacion": e["resultado_evaluacion"],
+                "observaciones": e["observaciones"] or "Sin observaciones",
+            }
+            for e in evaluaciones
+        ]
+        or "El cliente nunca fue evaluado",
+    }
+
+
 def _huella(fila: dict[str, Any]) -> str:
     return hashlib.sha256(fila["estado"].encode()).hexdigest()
 
@@ -129,7 +165,10 @@ class ManejadorReincorporacion:
         correo_principal.validar_dominio(conn, datos.datos.email, hoy)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
-            {"estado": "Eliminado"},
+            {
+                "estado": "Eliminado",
+                "historialPrevio": _historial_previo(conn, int(objetivo.id)),
+            },
             {"estado": "Pendiente", **_resumen_riesgo(conn, datos)},
             _huella(fila),
         )

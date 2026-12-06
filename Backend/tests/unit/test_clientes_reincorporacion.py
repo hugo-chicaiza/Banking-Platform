@@ -7,7 +7,8 @@
 """
 
 import hashlib
-from datetime import date
+import json
+from datetime import UTC, date, datetime
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -439,7 +440,10 @@ def test_preparar_sin_datos_personales_en_antes_despues(
 
     plan = MANEJADOR_REINCORPORACION.preparar(conn, OBJETIVO_10, contenido, hoy=HOY)
 
-    assert plan.antes == {"estado": "Eliminado"}
+    assert plan.antes["estado"] == "Eliminado"
+    assert plan.antes["historialPrevio"]["evaluacionesPrevias"] == (
+        "El cliente nunca fue evaluado"
+    )
     assert plan.despues == {"estado": "Pendiente"}
     # Verifica que antes y después no contengan datos personales
     for campo in (
@@ -593,6 +597,69 @@ def test_preparar_muestra_la_verificacion_al_aprobador(
         "observaciones": None,
     }
     assert plan.contenido["riesgo"]["esPEP"] is True
+
+
+def test_preparar_muestra_los_antecedentes_previos_a_la_eliminacion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(correo_principal.general, "valor", lambda *_: [])
+    monkeypatch.setattr(
+        repository,
+        "bloquear_datos_sensibles",
+        lambda _c, _id: {
+            "id_cliente": 10,
+            "estado": "Eliminado",
+            "tipo_cliente": "Natural",
+            "tipo_documento": "C",
+        },
+    )
+    monkeypatch.setattr(
+        repository,
+        "listar_evaluaciones_riesgo",
+        lambda _c, _id, **_k: [
+            {
+                "fecha_evaluacion": datetime(2026, 3, 1, 15, 0, tzinfo=UTC),
+                "es_pep": False,
+                "antecedentes": [7, 3],
+                "nivel_riesgo_laft": "Alto",
+                "resultado_evaluacion": "Observado",
+                "observaciones": "Presentó documentos dudosos",
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        repository,
+        "nombres_antecedentes",
+        lambda _c, ids: {3: "Lavado de activos", 7: "Fraude"},
+    )
+    monkeypatch.setattr(
+        repository,
+        "datos_baja_cliente",
+        lambda _c, _id: {
+            "motivo": "Fraude comprobado",
+            "fecha_baja": datetime(2026, 4, 2, 9, 0, tzinfo=UTC),
+        },
+    )
+
+    plan = MANEJADOR_REINCORPORACION.preparar(
+        MagicMock(), OBJETIVO_10, _contenido_con_riesgo(), hoy=HOY
+    )
+
+    previo = plan.antes["historialPrevio"]
+    assert previo["motivoEliminacion"] == "Fraude comprobado"
+    assert previo["fechaEliminacion"] == "2026-04-02T09:00:00+00:00"
+    assert previo["evaluacionesPrevias"] == [
+        {
+            "fecha": "2026-03-01T15:00:00+00:00",
+            "esPEP": False,
+            "antecedentes": "Fraude; Lavado de activos",
+            "nivelRiesgoLAFT": "Alto",
+            "resultadoEvaluacion": "Observado",
+            "observaciones": "Presentó documentos dudosos",
+        }
+    ]
+    # Plan serializable: se guarda como JSON en la solicitud
+    json.dumps(plan.antes)
 
 
 def test_aplicar_registra_la_evaluacion_con_la_misma_solicitud(
