@@ -131,3 +131,77 @@ def test_actualiza_estado_de_cuota_y_audita_transicion(monkeypatch) -> None:
     assert (modificados, errores) == (1, 0)
     assert conn.execute.call_count == 4  # cuotas, dos eventos e historial de crédito
     assert "CRE_CUOTA_VENCIDA" in str(conn.execute.call_args_list[1].args[0])
+
+
+def test_no_actualiza_credito_si_hay_condiciones_ambiguas(monkeypatch):
+    conn = Mock()
+    monkeypatch.setattr(
+        vencimientos_cuotas.configuracion,
+        "vigente",
+        lambda *_a, **_k: _condiciones() * 2,
+    )
+    fila = SimpleNamespace(
+        IdSubProducto=12,
+        VencimientoPendiente=date(2026, 12, 1),
+        IdCredito=9,
+        DiasMora=0,
+    )
+
+    assert vencimientos_cuotas._actualizar(
+        conn, fila, date(2026, 12, 5), "trace-10"
+    ) == (0, 1)
+    conn.execute.assert_not_called()
+
+
+def test_ejecutar_cuenta_fila_menor_al_lote(monkeypatch):
+    motor = Mock()
+    lectura = Mock()
+    lectura.__enter__ = Mock(return_value=Mock())
+    lectura.__exit__ = Mock(return_value=False)
+    motor.connect.return_value = lectura
+    escritura = Mock()
+    escritura.__enter__ = Mock(return_value=Mock())
+    escritura.__exit__ = Mock(return_value=False)
+    motor.begin.return_value = escritura
+    ejecucion = Mock()
+    ejecucion.return_value.all.return_value = [SimpleNamespace(IdCredito=9)]
+    escritura.__enter__.return_value.execute = ejecucion
+    monkeypatch.setattr(vencimientos_cuotas, "get_engine", lambda *_: motor)
+    monkeypatch.setattr(
+        vencimientos_cuotas,
+        "obtener_fecha_contable_actual",
+        lambda *_: {"fecha": date(2026, 12, 5)},
+    )
+    monkeypatch.setattr(vencimientos_cuotas, "trace_id", lambda: "trace-11")
+    monkeypatch.setattr(vencimientos_cuotas, "_actualizar", lambda *_: (2, 0))
+
+    conteo = vencimientos_cuotas.ejecutar()
+
+    assert (conteo.procesados, conteo.modificados, conteo.errores) == (1, 2, 0)
+    assert ejecucion.call_count == 1
+
+
+def test_ejecutar_finaliza_sin_candidatos(monkeypatch):
+    motor = Mock()
+    lectura = Mock()
+    lectura.__enter__ = Mock(return_value=Mock())
+    lectura.__exit__ = Mock(return_value=False)
+    motor.connect.return_value = lectura
+    escritura = Mock()
+    escritura.__enter__ = Mock(return_value=Mock())
+    escritura.__exit__ = Mock(return_value=False)
+    motor.begin.return_value = escritura
+    ejecucion = Mock()
+    ejecucion.return_value.all.return_value = []
+    escritura.__enter__.return_value.execute = ejecucion
+    monkeypatch.setattr(vencimientos_cuotas, "get_engine", lambda *_: motor)
+    monkeypatch.setattr(
+        vencimientos_cuotas,
+        "obtener_fecha_contable_actual",
+        lambda *_: {"fecha": date(2026, 12, 5)},
+    )
+
+    conteo = vencimientos_cuotas.ejecutar()
+
+    assert (conteo.procesados, conteo.modificados, conteo.errores) == (0, 0, 0)
+    ejecucion.assert_called_once()

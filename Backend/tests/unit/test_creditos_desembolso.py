@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
 from unittest.mock import Mock
@@ -456,3 +456,113 @@ def test_liberar_deposito_rechaza_credito_ausente_y_omite_si_no_hay_retenida(
     }
     assert desembolso.liberar_deposito_garantia(conn, 101, 12) is None
     assert conn.execute.call_count == 2
+
+
+def test_contabilizar_desembolso_falla_si_no_hay_fecha_contable(monkeypatch):
+    monkeypatch.setattr(desembolso.contabilidad_repo, "obtener_por_id", lambda *_: None)
+
+    with pytest.raises(HTTPException) as error:
+        desembolso.contabilizar_desembolso(
+            Mock(),
+            id_transaccion=30,
+            actor=12,
+            agencia="001",
+            id_fecha_contable=4,
+            instante=datetime(2026, 12, 7, tzinfo=UTC),
+            subproducto_credito=3,
+            subproducto_destino=4,
+            cuenta_solca=None,
+            impuesto=Decimal(0),
+            plan=_simulacion_con_plan(),
+        )
+
+    assert (
+        cast(dict[str, str], error.value.detail)["code"]
+        == "FECHA_CONTABLE_NO_DISPONIBLE"
+    )
+
+
+def test_contabilizar_desembolso_rechaza_solca_sin_auxiliar(monkeypatch):
+    fecha = date(2026, 12, 7)
+    monkeypatch.setattr(
+        desembolso.contabilidad_repo, "obtener_por_id", lambda *_: {"fecha": fecha}
+    )
+    monkeypatch.setattr(desembolso, "capital_por_bandas", lambda *_: {1: Decimal(100)})
+    monkeypatch.setattr(desembolso, "cuenta_contable", lambda *_a, **_k: 2)
+
+    with pytest.raises(HTTPException) as error:
+        desembolso.contabilizar_desembolso(
+            Mock(),
+            id_transaccion=30,
+            actor=12,
+            agencia="001",
+            id_fecha_contable=4,
+            instante=datetime(2026, 12, 7, tzinfo=UTC),
+            subproducto_credito=3,
+            subproducto_destino=4,
+            cuenta_solca=None,
+            impuesto=Decimal(10),
+            plan=_simulacion_con_plan(),
+        )
+
+    assert cast(dict[str, str], error.value.detail)["code"] == "SOLCA_SIN_AUXILIAR"
+
+
+@pytest.mark.parametrize("auxiliares_validos", [True, False])
+def test_contabilizar_desembolso_compara_asiento_con_esperado(
+    monkeypatch, auxiliares_validos
+):
+    fecha = date(2026, 12, 7)
+    monkeypatch.setattr(
+        desembolso.contabilidad_repo, "obtener_por_id", lambda *_: {"fecha": fecha}
+    )
+    monkeypatch.setattr(desembolso, "capital_por_bandas", lambda *_: {1: Decimal(100)})
+    monkeypatch.setattr(desembolso, "cuenta_contable", lambda *_a, **_k: 2)
+    monkeypatch.setattr(desembolso, "generar_asiento", lambda *_a, **_k: 77)
+    movimientos = [
+        {"tipo_movimiento": "DEBITO", "id_cuenta_contable": 1, "monto": Decimal(100)},
+        {"tipo_movimiento": "CREDITO", "id_cuenta_contable": 2, "monto": Decimal(90)},
+        {"tipo_movimiento": "CREDITO", "id_cuenta_contable": 3, "monto": Decimal(10)},
+    ]
+    if not auxiliares_validos:
+        movimientos[1] = {**movimientos[1], "monto": Decimal(89)}
+    monkeypatch.setattr(
+        desembolso.contabilidad_repo, "movimientos_asiento", lambda *_: movimientos
+    )
+
+    if auxiliares_validos:
+        assert (
+            desembolso.contabilizar_desembolso(
+                Mock(),
+                id_transaccion=30,
+                actor=12,
+                agencia="001",
+                id_fecha_contable=4,
+                instante=datetime(2026, 12, 7, tzinfo=UTC),
+                subproducto_credito=3,
+                subproducto_destino=4,
+                cuenta_solca=3,
+                impuesto=Decimal(10),
+                plan=_simulacion_con_plan(),
+            )
+            == 77
+        )
+    else:
+        with pytest.raises(HTTPException) as error:
+            desembolso.contabilizar_desembolso(
+                Mock(),
+                id_transaccion=30,
+                actor=12,
+                agencia="001",
+                id_fecha_contable=4,
+                instante=datetime(2026, 12, 7, tzinfo=UTC),
+                subproducto_credito=3,
+                subproducto_destino=4,
+                cuenta_solca=3,
+                impuesto=Decimal(10),
+                plan=_simulacion_con_plan(),
+            )
+        assert (
+            cast(dict[str, str], error.value.detail)["code"]
+            == "ASIENTO_DESEMBOLSO_INVALIDO"
+        )

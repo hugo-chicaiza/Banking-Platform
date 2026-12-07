@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -283,3 +284,118 @@ def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(monkeypatch) 
     assert _distribucion_cartera(
         cast(Connection, object()), credito, date(2026, 12, 1)
     ) == {701: Decimal("25.00")}
+
+
+class _ResultadoReverso:
+    def __init__(self, *, fila=None, filas=(), escalar=None):
+        self.fila = fila
+        self.filas = list(filas)
+        self.escalar = escalar
+
+    def mappings(self):
+        return self
+
+    def one_or_none(self):
+        return self.fila
+
+    def all(self):
+        return self.filas
+
+    def scalar(self):
+        return self.escalar
+
+    def scalar_one_or_none(self):
+        return self.escalar
+
+
+def test_reverso_pago_valida_titular_agencia_y_asignaciones(monkeypatch):
+    from app.modules.creditos import pagos
+
+    credito = {
+        "IdCliente": 2,
+        "Titular": 2,
+        "IdAgencia": "001 ",
+        "AgenciaCuenta": "001",
+        "Estado": "Vigente",
+        "EstadoRetencion": None,
+        "GarantesLiberados": 0,
+    }
+    pago = {
+        "IdCreditoCuotaPago": 50,
+        "IdCuota": 8,
+        "Capital": Decimal(4),
+        "Interes": Decimal(1),
+        "TotalSeguros": Decimal(0),
+        "TotalImpuestos": Decimal(0),
+        "RecargoMora": Decimal(0),
+        "TotalPagado": Decimal(5),
+        "IdCredito": 9,
+        "Estado": "PARCIAL",
+    }
+    conn = Mock()
+    conn.execute.side_effect = [
+        _ResultadoReverso(fila=credito),
+        _ResultadoReverso(filas=[pago]),
+        _ResultadoReverso(escalar=None),
+        _ResultadoReverso(escalar=None),
+    ]
+    original = {
+        "IdCuenta": 10,
+        "IdTransaccion": 70,
+        "AgenciaOperacion": "001",
+        "Monto": Decimal(5),
+        "FechaHoraSistema": date(2026, 12, 1),
+    }
+    reverso = pagos.ReversoPago(9)
+
+    reverso.preparar(conn, original, 12)
+
+    assert reverso.pagos == [pago]
+    assert conn.execute.call_count == 4
+
+
+def test_reverso_pago_completar_registra_restauracion_idempotente(monkeypatch):
+    from app.modules.contabilidad import repository as contabilidad_repo
+    from app.modules.creditos import pagos
+
+    monkeypatch.setattr(
+        contabilidad_repo,
+        "obtener_por_id",
+        lambda *_: {"fecha": date(2026, 12, 7)},
+    )
+    conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = 4
+    reverso = pagos.ReversoPago(9)
+    reverso.pagos = [
+        {
+            "IdCreditoCuotaPago": 50,
+            "IdCuota": 8,
+            "Capital": Decimal(4),
+            "Interes": Decimal(1),
+            "TotalSeguros": Decimal(0),
+            "TotalImpuestos": Decimal(0),
+        }
+    ]
+
+    reverso.completar(conn, {}, 71, 12)
+
+    assert conn.execute.call_count == 6
+    assert conn.execute.call_args_list[1].args[1]["reverso"] == 71
+    assert conn.execute.call_args_list[4].args[1]["capital"] == Decimal(4)
+
+
+@pytest.mark.parametrize("ids", [[9], [9, 10], []])
+def test_credito_de_transaccion_exige_unico_credito(ids):
+    from app.modules.creditos import pagos
+
+    conn = Mock()
+    conn.execute.return_value.scalars.return_value.all.return_value = ids
+    if len(ids) == 1:
+        assert pagos.credito_de_transaccion(conn, 70) == 9
+    else:
+        with pytest.raises(HTTPException) as error:
+            pagos.credito_de_transaccion(conn, 70)
+        assert (
+            cast(dict[str, str], error.value.detail)["code"]
+            == "PAGO_CREDITO_INCONSISTENTE"
+        )
