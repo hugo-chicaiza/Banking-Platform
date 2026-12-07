@@ -166,7 +166,9 @@ def test_desembolso_revalida_segregacion_y_requisitos(monkeypatch, aprobador_com
     with pytest.raises(HTTPException) as error:
         desembolso.validar_desembolso(conn, 4, "001", 9, fecha)
     assert error.value.status_code == 409
-    assert error.value.detail["bloqueos"] == ["SEGURO_ACEPTADO", "CLIENTE_HABILITADO"]
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["bloqueos"] == ["SEGURO_ACEPTADO", "CLIENTE_HABILITADO"]
 
 
 def test_productor_sis_registra_credito_cuotas_y_pdf_con_importes_aprobados(
@@ -305,7 +307,9 @@ def test_asiento_desembolso_valida_cartera_neto_y_solca(monkeypatch, aprobado):
     movimientos.pop()
     with pytest.raises(HTTPException) as error:
         desembolso.contabilizar_desembolso(MagicMock(), **campos)
-    assert error.value.detail["code"] == "ASIENTO_DESEMBOLSO_INVALIDO"
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "ASIENTO_DESEMBOLSO_INVALIDO"
 
 
 def test_reverso_libera_retencion_y_cancela_cuotas_en_la_transaccion(monkeypatch):
@@ -339,7 +343,9 @@ def test_reverso_libera_retencion_y_cancela_cuotas_en_la_transaccion(monkeypatch
 
     with pytest.raises(HTTPException) as error:
         origen.preparar(conn, {**original, "IdFechaContable": 9}, 5)
-    assert error.value.detail["code"] == "REVERSO_FUERA_DEL_DIA"
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "REVERSO_FUERA_DEL_DIA"
 
 
 def test_orden_recupera_plan_y_auxiliar_solca_y_protege_el_comprobante(
@@ -424,7 +430,9 @@ def test_garantia_usa_porcentaje_vigente_y_referencia_validada(monkeypatch):
     }
     with pytest.raises(HTTPException) as error:
         desembolso.constituir_deposito_garantia(conn, **campos)
-    assert error.value.detail["bloqueos"] == ["GARANTIA_CONSTITUIDA"]
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["bloqueos"] == ["GARANTIA_CONSTITUIDA"]
     crear.assert_not_called()
     assert desembolso.constituir_deposito_garantia(conn, **campos) == 88
     assert crear.call_args.args[2].monto == Decimal(125)
@@ -501,8 +509,12 @@ def test_validacion_de_evidencia_es_segregada_y_versionada(monkeypatch):
 
     with pytest.raises(HTTPException) as error:
         firmas.validar_evidencia(1, 2, "SEGURO_ACEPTADO", documento, usuario, request)
-    assert error.value.detail["code"] == "PLAN_NO_VIGENTE"
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "PLAN_NO_VIGENTE"
     solicitud["AprobadoPor"] = 5
     with pytest.raises(HTTPException) as error:
         firmas.validar_evidencia(1, 1, "SEGURO_ACEPTADO", documento, usuario, request)
-    assert error.value.detail["code"] == "SEGREGACION_EVIDENCIA"
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "SEGREGACION_EVIDENCIA"
