@@ -324,7 +324,7 @@ def reversar(
 
         if origen_aprobado is not None and not conn.in_transaction():
             raise RuntimeError("El reverso aprobado requiere una transacción activa.")
-        with nullcontext() if origen_aprobado is not None else conn.begin():
+        with conn.begin() if origen_aprobado is None else nullcontext():
             original = repo.obtener_transaccion(
                 conn,
                 id_transaccion,

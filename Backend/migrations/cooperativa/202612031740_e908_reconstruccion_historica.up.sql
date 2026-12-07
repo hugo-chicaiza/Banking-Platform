@@ -12,7 +12,7 @@ BEGIN TRY
         IdSolicitud bigint NOT NULL,
         IdCliente int NOT NULL,
         IdSubProducto int NULL,
-        IdAgencia char(3) NOT NULL,
+        IdAgencia char(3) COLLATE DATABASE_DEFAULT NOT NULL,
         IdCuenta int NOT NULL,
         Monto decimal(18,2) NOT NULL,
         Tasa decimal(6,4) NOT NULL,
