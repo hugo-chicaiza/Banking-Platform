@@ -40,6 +40,7 @@ from app.modules.transacciones.numeracion import (
 
 TIPO_PAGO = "Pago_Credito"
 PLANTILLA_PAGO = "CREDITO_PAGO"
+_ESTADOS_PAGABLES = {"Vigente", "Vencido"}
 
 CENTAVO = Decimal("0.01")
 _ORDEN_RUBROS = ("mora", "interes", "seguros", "impuestos", "capital")
@@ -86,6 +87,11 @@ class CuotaPendiente:
     seguros: Decimal
     impuestos: Decimal
     moras: tuple[MoraPendiente, ...] = ()
+
+    @property
+    def total(self) -> Decimal:
+        mora = sum((mora.saldo for mora in self.moras), Decimal(0))
+        return self.capital + self.interes + self.seguros + self.impuestos + mora
 
 
 @dataclass(frozen=True)
@@ -401,7 +407,7 @@ def _datos_credito(
         raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
     if str(fila["IdAgencia"]).strip() != agencia:
         raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
-    if fila["Estado"] != "Vigente":
+    if fila["Estado"] not in _ESTADOS_PAGABLES:
         raise problema(409, "CREDITO_NO_VIGENTE", "El crédito no admite pagos.")
     if (
         fila["EstadoCuenta"] != "Activa"
@@ -414,6 +420,22 @@ def _datos_credito(
             "La cuenta de débito no corresponde al cliente y agencia.",
         )
     return dict(fila)
+
+
+def previsualizar_pago(
+    conn: Connection,
+    *,
+    id_credito: int,
+    id_cuenta_origen: int,
+    agencia: str,
+    monto: Decimal,
+    fecha: date,
+) -> tuple[Decimal, tuple[CuotaAplicada, ...]]:
+    """Calcula la propuesta con el mismo orden del pago, sin registrar movimientos."""
+    _datos_credito(conn, id_credito, agencia, id_cuenta_origen)
+    cuotas = _cuotas_exigibles(conn, id_credito, fecha)
+    aplicacion = distribuir_pago(monto, cuotas)
+    return sum((cuota.total for cuota in cuotas), Decimal(0)), aplicacion
 
 
 def preparar_pago(
@@ -454,13 +476,17 @@ def registrar_pago(
                 INSERT Credito.CreditoCuotaPago
                     (IdCuota,IdTransaccion,Capital,Interes,TotalSeguros,TotalImpuestos,
                      RecargoMora,TotalPagado,DiasMora,EsCancelacionAnticipada,FechaPago,
-                     IdMora,RegistradoPor,CuotaTotal)
+                     IdMora,RegistradoPor,CuotaTotal,EstadoCuotaAnterior,EstadoCreditoAnterior)
                 OUTPUT inserted.IdCreditoCuotaPago
-                VALUES(:cuota,:transaccion,:capital,:interes,:seguros,:impuestos,
-                       :mora,:total,:dias,0,:fecha,NULL,:actor,:total)
+                SELECT q.IdCuota,:transaccion,:capital,:interes,:seguros,:impuestos,
+                       :mora,:total,:dias,0,:fecha,NULL,:actor,:total,q.Estado,c.Estado
+                FROM Credito.CreditoCuota q
+                JOIN Credito.Credito c ON c.IdCredito=q.IdCredito
+                WHERE q.IdCuota=:cuota AND c.IdCredito=:credito
             """),
             {
                 "cuota": fila.id_cuota,
+                "credito": pago.id_credito,
                 "transaccion": id_transaccion,
                 "capital": fila.capital,
                 "interes": fila.interes,
@@ -788,26 +814,22 @@ class DependenciasPago(sistema.DependenciasSistema):
             ): cuenta_contable(
                 conn, transaccion["IdSubProducto"], "CAPITAL", fecha["fecha"]
             ),
-            (
-                "PRODUCTO",
-                "INTERES_POR_COBRAR",
-            ): cuenta_contable(
+        }
+        if pago.interes:
+            cuentas["PRODUCTO", "INTERES_POR_COBRAR"] = cuenta_contable(
                 conn,
                 pago.id_subproducto_credito,
                 "INTERES_POR_COBRAR",
                 fecha["fecha"],
                 condicion=pago.condicion,
-            ),
-            (
-                "PRODUCTO",
-                "INTERES_MORA",
-            ): cuenta_contable(
+            )
+        if pago.mora:
+            cuentas["PRODUCTO", "INTERES_MORA"] = cuenta_contable(
                 conn,
                 pago.id_subproducto_credito,
                 "INTERES_MORA",
                 fecha["fecha"],
-            ),
-        }
+            )
         for codigo, importe, rol in (
             ("SEGUROS", pago.seguros, "SEGUROS_POR_PAGAR"),
             ("IMPUESTOS", pago.impuestos, "IMPUESTOS_POR_PAGAR"),
@@ -816,14 +838,13 @@ class DependenciasPago(sistema.DependenciasSistema):
                 cuentas[("PRODUCTO", rol)] = _rubro_pago(
                     conn, pago.id_subproducto_credito, codigo, fecha["fecha"]
                 )
-        distribuciones: DistribucionContable = {}
-        if pago.capital:
-            distribuciones = {
-                ("PRODUCTO", "CARTERA", "PRINCIPAL"): _distribucion_cartera(
-                    conn, pago, fecha["fecha"]
-                )
-            }
-        return generar_asiento(
+        cartera = (
+            _distribucion_cartera(conn, pago, fecha["fecha"]) if pago.capital else {}
+        )
+        distribuciones: DistribucionContable = (
+            {("PRODUCTO", "CARTERA", "PRINCIPAL"): cartera} if cartera else {}
+        )
+        asiento = generar_asiento(
             conn,
             OperacionContable(
                 codigo_plantilla=PLANTILLA_PAGO,
@@ -845,6 +866,30 @@ class DependenciasPago(sistema.DependenciasSistema):
                 distribuciones=distribuciones,
             ),
         )
+        esperado = {
+            ("DEBITO", cuentas["CONTRAPRODUCTO", "CAPITAL"]): pago.monto,
+            **{("CREDITO", auxiliar): monto for auxiliar, monto in cartera.items()},
+        }
+        for rol, monto in (
+            ("INTERES_POR_COBRAR", pago.interes),
+            ("INTERES_MORA", pago.mora),
+            ("SEGUROS_POR_PAGAR", pago.seguros),
+            ("IMPUESTOS_POR_PAGAR", pago.impuestos),
+        ):
+            if monto:
+                clave = ("CREDITO", cuentas["PRODUCTO", rol])
+                esperado[clave] = esperado.get(clave, Decimal(0)) + monto
+        registrado: dict[tuple[str, int], Decimal] = {}
+        for linea in contabilidad_repo.movimientos_asiento(conn, asiento):
+            clave = (linea["tipo_movimiento"], linea["id_cuenta_contable"])
+            registrado[clave] = registrado.get(clave, Decimal(0)) + linea["monto"]
+        if registrado != esperado:
+            raise problema(
+                409,
+                "ASIENTO_PAGO_INVALIDO",
+                "El asiento no refleja los rubros del pago.",
+            )
+        return asiento
 
 
 class AdaptadorPago(sistema.AdaptadorSistema):
@@ -863,6 +908,16 @@ class AdaptadorPago(sistema.AdaptadorSistema):
         self.agencia_solicitada = agencia
         self.actor = actor
 
+    def evento(self, tipo: str) -> str:
+        return "CRE_PAGO"
+
+    def validar_repeticion(self, conn: Connection, previa: nucleo.Fila) -> None:
+        if (
+            previa["CreadoPor"] != self.actor
+            or str(previa["IdAgencia"]).strip() != self.agencia_solicitada
+        ):
+            raise problema(403, "SIN_PERMISO", "No puede recuperar este pago.")
+
     def bloquear_contexto(
         self, conn: Connection, peticion: nucleo.Peticion, *, prevalidacion: bool
     ) -> HTTPException | None:
@@ -879,7 +934,7 @@ class AdaptadorPago(sistema.AdaptadorSistema):
         )
         if fila is None or str(fila["IdAgencia"]).strip() != self.agencia_solicitada:
             raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
-        if fila["Estado"] != "Vigente":
+        if fila["Estado"] not in _ESTADOS_PAGABLES:
             raise problema(409, "CREDITO_NO_VIGENTE", "El crédito no admite pagos.")
         return None
 
@@ -1009,7 +1064,8 @@ class ReversoPago:
             conn.execute(
                 text("""
                 SELECT p.IdCreditoCuotaPago,p.IdCuota,p.Capital,p.Interes,p.TotalSeguros,
-                       p.TotalImpuestos,p.RecargoMora,p.TotalPagado,q.IdCredito,q.Estado
+                       p.TotalImpuestos,p.RecargoMora,p.TotalPagado,q.IdCredito,q.Estado,
+                       p.EstadoCuotaAnterior,p.EstadoCreditoAnterior
                 FROM Credito.CreditoCuotaPago p WITH (UPDLOCK,HOLDLOCK)
                 JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK) ON q.IdCuota=p.IdCuota
                 WHERE p.IdTransaccion=:transaccion AND q.IdCredito=:credito
@@ -1078,6 +1134,19 @@ class ReversoPago:
             raise problema(
                 409, "PAGO_CREDITO_YA_REVERSADO", "El pago ya fue restaurado."
             )
+        estados_credito = {fila["EstadoCreditoAnterior"] for fila in filas}
+        estados_cuota = {fila["EstadoCuotaAnterior"] for fila in filas}
+        legado = estados_credito == {None} and estados_cuota == {None}
+        if not legado and (
+            len(estados_credito) != 1
+            or not estados_credito <= _ESTADOS_PAGABLES
+            or not estados_cuota <= {"PENDIENTE", "VENCIDA", "PARCIAL"}
+        ):
+            raise problema(
+                409,
+                "REVERSO_SIN_ESTADO_ANTERIOR",
+                "El pago requiere conciliación para reversarse.",
+            )
         self.pagos = [dict(fila) for fila in filas]
 
     def completar(
@@ -1121,9 +1190,9 @@ class ReversoPago:
                         InteresPagado=InteresPagado-:interes,
                         SegurosPagados=SegurosPagados-:seguros,
                         ImpuestosPagados=ImpuestosPagados-:impuestos,
-                        Estado=CASE WHEN CapitalAbonado-:capital=0
+                        Estado=COALESCE(:estado,CASE WHEN CapitalAbonado-:capital=0
                             AND InteresPagado-:interes=0 AND SegurosPagados-:seguros=0
-                            AND ImpuestosPagados-:impuestos=0 THEN 'PENDIENTE' ELSE 'PARCIAL' END
+                            AND ImpuestosPagados-:impuestos=0 THEN 'PENDIENTE' ELSE 'PARCIAL' END)
                     WHERE IdCuota=:cuota
                 """),
                 {
@@ -1131,6 +1200,7 @@ class ReversoPago:
                     "interes": pago["Interes"],
                     "seguros": pago["TotalSeguros"],
                     "impuestos": pago["TotalImpuestos"],
+                    "estado": pago["EstadoCuotaAnterior"],
                     "cuota": pago["IdCuota"],
                 },
             )
@@ -1179,10 +1249,16 @@ class ReversoPago:
         conn.execute(
             text("""
                 UPDATE Credito.Credito SET CapitalPendiente=CapitalPendiente+:capital,
-                    Estado='Vigente',FechaCancelacion=NULL
+                    Estado=CASE WHEN :estado IS NULL THEN 'Vigente'
+                                WHEN Estado='Cancelado' THEN :estado ELSE Estado END,
+                    FechaCancelacion=NULL
                 WHERE IdCredito=:credito
             """),
-            {"capital": capital, "credito": self.id_credito},
+            {
+                "capital": capital,
+                "credito": self.id_credito,
+                "estado": self.pagos[0]["EstadoCreditoAnterior"],
+            },
         )
         conn.execute(
             text("""

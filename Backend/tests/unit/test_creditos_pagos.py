@@ -1,12 +1,14 @@
 from datetime import date
 from decimal import Decimal
 from typing import cast
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import Connection
+from starlette.requests import Request
 
+from app.modules.creditos import pagos, pagos_api
 from app.modules.creditos.pagos import (
     CuotaAplicada,
     CuotaPendiente,
@@ -331,6 +333,8 @@ def test_reverso_pago_valida_titular_agencia_y_asignaciones(monkeypatch):
         "TotalPagado": Decimal(5),
         "IdCredito": 9,
         "Estado": "PARCIAL",
+        "EstadoCuotaAnterior": None,
+        "EstadoCreditoAnterior": None,
     }
     conn = Mock()
     conn.execute.side_effect = [
@@ -374,6 +378,8 @@ def test_reverso_pago_completar_registra_restauracion_idempotente(monkeypatch):
             "Interes": Decimal(1),
             "TotalSeguros": Decimal(0),
             "TotalImpuestos": Decimal(0),
+            "EstadoCuotaAnterior": None,
+            "EstadoCreditoAnterior": None,
         }
     ]
 
@@ -382,6 +388,8 @@ def test_reverso_pago_completar_registra_restauracion_idempotente(monkeypatch):
     assert conn.execute.call_count == 6
     assert conn.execute.call_args_list[1].args[1]["reverso"] == 71
     assert conn.execute.call_args_list[4].args[1]["capital"] == Decimal(4)
+    assert conn.execute.call_args_list[2].args[1]["estado"] is None
+    assert conn.execute.call_args_list[4].args[1]["estado"] is None
 
 
 @pytest.mark.parametrize("ids", [[9], [9, 10], []])
@@ -399,3 +407,250 @@ def test_credito_de_transaccion_exige_unico_credito(ids):
             cast(dict[str, str], error.value.detail)["code"]
             == "PAGO_CREDITO_INCONSISTENTE"
         )
+
+
+def test_previsualiza_un_credito_vencido_sin_registrar_movimientos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fecha = date(2026, 12, 7)
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "Estado": "Vencido",
+        "IdAgencia": "001",
+        "AgenciaCuenta": "001",
+        "EstadoCuenta": "Activa",
+        "Titular": 9,
+        "IdCliente": 9,
+    }
+    vencida = cuota(1, 1, date(2026, 12, 1), mora=(MoraPendiente(7, 3, Decimal(3)),))
+    consulta = MagicMock(return_value=(vencida,))
+    monkeypatch.setattr(pagos, "_cuotas_exigibles", consulta)
+
+    total, (aplicada,) = pagos.previsualizar_pago(
+        conn,
+        id_credito=10,
+        id_cuenta_origen=20,
+        agencia="001",
+        monto=Decimal(50),
+        fecha=fecha,
+    )
+
+    assert total == Decimal(124)
+    assert aplicada.capital == Decimal(26)
+    consulta.assert_called_once_with(conn, 10, fecha)
+    assert conn.execute.call_count == 1
+
+
+@pytest.mark.parametrize(("actor", "agencia"), [(99, "001"), (3, "002")])
+def test_repeticion_exige_el_mismo_actor_y_agencia(actor: int, agencia: str) -> None:
+    adaptador = pagos.AdaptadorPago(
+        pagos.DependenciasPago(1, "ECU"), 10, 20, "001", Decimal(50), 3
+    )
+    with pytest.raises(HTTPException) as error:
+        adaptador.validar_repeticion(
+            MagicMock(), {"CreadoPor": actor, "IdAgencia": agencia}
+        )
+    assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize("estado", ["Vigente", "Vencido", "Anulado"])
+def test_certificado_de_cancelacion_exige_credito_cancelado(
+    monkeypatch: pytest.MonkeyPatch, estado: str
+) -> None:
+    monkeypatch.setattr(pagos_api, "exigir_agencia", lambda _usuario: "001")
+    monkeypatch.setattr(
+        pagos_api, "exigir_agencia_autorizada", lambda _usuario, agencia: agencia
+    )
+    monkeypatch.setattr(pagos_api, "exigir_id_interno", lambda _actor: 3)
+    monkeypatch.setattr(pagos_api, "auditar", MagicMock())
+    generar = MagicMock()
+    monkeypatch.setattr(pagos_api, "DocumentoPdf", generar)
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "Estado": estado,
+    }
+
+    with pytest.raises(HTTPException) as error:
+        pagos_api.certificado_cancelacion(
+            7, conn, MagicMock(), Request({"type": "http"})
+        )
+
+    assert error.value.status_code == 409
+    generar.assert_not_called()
+
+
+def test_certificado_cancelado_emite_pdf_y_audita(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(pagos_api, "exigir_agencia", lambda _: "001")
+    monkeypatch.setattr(
+        pagos_api, "exigir_agencia_autorizada", lambda _, agencia: agencia
+    )
+    monkeypatch.setattr(pagos_api, "exigir_id_interno", lambda _: 3)
+    monkeypatch.setattr(pagos_api, "institucion_actual", lambda _: "Cooperativa QA")
+    auditoria = MagicMock()
+    monkeypatch.setattr(pagos_api, "auditar", auditoria)
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "NumeroCredito": "CRE-QA-7",
+        "Estado": "Cancelado",
+        "FechaCancelacion": date(2026, 12, 7),
+        "CapitalPendiente": Decimal(0),
+        "Nombres": "Titular",
+        "Apellidos": "QA",
+        "RazonSocial": None,
+    }
+
+    certificado = pagos_api.certificado_cancelacion(
+        7, conn, MagicMock(nombre="Cajero QA"), Request({"type": "http"})
+    )
+
+    assert bytes(certificado.body).startswith(b"%PDF")
+    assert certificado.headers["Cache-Control"] == "no-store"
+    assert "certificado-cancelacion-7.pdf" in certificado.headers["Content-Disposition"]
+    auditoria.return_value.__enter__.return_value.confirmar.assert_called_once_with(
+        conn
+    )
+
+
+def test_reverso_recupera_el_estado_anterior_de_la_cuota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = MagicMock()
+    conn.execute.return_value.scalar_one_or_none.return_value = 10
+    monkeypatch.setattr(
+        pagos.contabilidad_repo,
+        "obtener_por_id",
+        lambda *_: {"fecha": date(2026, 12, 7)},
+    )
+    reverso = pagos.ReversoPago(10)
+    reverso.pagos = [
+        {
+            "IdCreditoCuotaPago": 4,
+            "IdCuota": 8,
+            "Capital": Decimal(26),
+            "Interes": Decimal(20),
+            "TotalSeguros": Decimal(1),
+            "TotalImpuestos": Decimal(0),
+            "EstadoCuotaAnterior": "VENCIDA",
+            "EstadoCreditoAnterior": "Vencido",
+        }
+    ]
+
+    reverso.completar(conn, {}, 20, 3)
+
+    parametros = {
+        str(call.args[0]).split()[1]: call.args[1]
+        for call in conn.execute.call_args_list
+    }
+    assert parametros["Credito.CreditoCuota"]["estado"] == "VENCIDA"
+    assert parametros["Credito.Credito"]["estado"] == "Vencido"
+
+
+def test_pago_compara_asiento_con_el_debito_y_rubros(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = MagicMock()
+    fecha = date(2026, 12, 7)
+    conn.execute.return_value.mappings.return_value.one.return_value = {
+        "IdSubProducto": 4,
+        "CreadoPor": 3,
+        "FechaHoraSistema": fecha,
+    }
+    vencida = cuota(9, 1, fecha, mora=(MoraPendiente(7, 1, Decimal(3)),))
+    monto = Decimal(50)
+    pago = pagos.PagoCredito(
+        id_credito=11,
+        id_cliente=2,
+        agencia="001",
+        id_subproducto_credito=3,
+        condicion="ORIGINAL",
+        estado_cartera="VENCIDA",
+        id_cuenta_origen=4,
+        monto=monto,
+        fecha=fecha,
+        cuotas=distribuir_pago(monto, (vencida,)),
+    )
+    monkeypatch.setattr(
+        pagos.contabilidad_repo, "obtener_por_id", lambda *_: {"fecha": fecha}
+    )
+    monkeypatch.setattr(
+        pagos,
+        "cuenta_contable",
+        lambda *args, **_: {
+            "CAPITAL": 10,
+            "INTERES_POR_COBRAR": 20,
+            "INTERES_MORA": 30,
+        }[args[2]],
+    )
+    monkeypatch.setattr(pagos, "_rubro_pago", lambda *_: 40)
+    monkeypatch.setattr(pagos, "_distribucion_cartera", lambda *_: {50: Decimal(26)})
+    monkeypatch.setattr(pagos, "generar_asiento", lambda *_: 7)
+    lineas = [
+        {
+            "tipo_movimiento": lado,
+            "id_cuenta_contable": auxiliar,
+            "monto": Decimal(importe),
+        }
+        for lado, auxiliar, importe in (
+            ("DEBITO", 10, 50),
+            ("CREDITO", 20, 20),
+            ("CREDITO", 30, 3),
+            ("CREDITO", 40, 1),
+            ("CREDITO", 50, 26),
+        )
+    ]
+    monkeypatch.setattr(
+        pagos.contabilidad_repo, "movimientos_asiento", lambda *_: lineas
+    )
+    datos = MagicMock(
+        tipo_operacion="Normal", id_agencia="001", monto=monto, id_transaccion=7
+    )
+    deps = pagos.DependenciasPago(8, "ECU", pago=pago, actor=3)
+    assert deps.contabilizar(conn, datos) == 7
+    lineas.pop()
+    with pytest.raises(HTTPException) as error:
+        deps.contabilizar(conn, datos)
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "ASIENTO_PAGO_INVALIDO"
+
+
+def test_reverso_bloquea_el_pago_con_estados_inconsistentes() -> None:
+    conn = MagicMock()
+    respuesta = conn.execute.return_value
+    respuesta.mappings.return_value.one_or_none.return_value = {
+        "IdCliente": 9,
+        "Titular": 9,
+        "IdAgencia": "001",
+        "AgenciaCuenta": "001",
+        "Estado": "Vencido",
+        "EstadoRetencion": None,
+        "GarantesLiberados": False,
+    }
+    puntos = {
+        "IdCreditoCuotaPago": 4,
+        "TotalPagado": Decimal(50),
+        "EstadoCuotaAnterior": "VENCIDA",
+        "EstadoCreditoAnterior": "Vencido",
+    }
+    respuesta.mappings.return_value.all.return_value = [puntos]
+    respuesta.scalar_one_or_none.return_value = None
+    respuesta.scalar.return_value = None
+    original = {
+        "IdTransaccion": 7,
+        "IdCuenta": 4,
+        "AgenciaOperacion": "001",
+        "FechaHoraSistema": date(2026, 12, 7),
+        "Monto": Decimal(50),
+    }
+    reverso = pagos.ReversoPago(11)
+    reverso.preparar(conn, original, 3)
+    assert reverso.pagos[0]["EstadoCuotaAnterior"] == "VENCIDA"
+
+    puntos["EstadoCuotaAnterior"] = None
+    with pytest.raises(HTTPException) as error:
+        pagos.ReversoPago(11).preparar(conn, original, 3)
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "REVERSO_SIN_ESTADO_ANTERIOR"
