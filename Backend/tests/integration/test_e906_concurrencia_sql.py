@@ -148,7 +148,7 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
             text("""
             CREATE TABLE Credito.CreditoPlanDocumento (
                 IdSolicitud bigint, VersionPlan smallint, ClaveDocumento varchar(32),
-                HashSha256 binary(32), Tamano int, FechaPlan date,
+                HashSha256 binary(32), Tamano int, FechaPlan date, PlanEstructurado nvarchar(max),
                 PRIMARY KEY(IdSolicitud,VersionPlan), UNIQUE(ClaveDocumento)
             );
             CREATE TABLE Credito.CreditoPlanPendiente (
@@ -222,7 +222,7 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
         with motor.connect() as conn:
             fila = conn.execute(
                 text(
-                    "SELECT ClaveDocumento,HashSha256 FROM Credito.CreditoPlanDocumento"
+                    "SELECT ClaveDocumento,HashSha256,PlanEstructurado FROM Credito.CreditoPlanDocumento"
                 )
             ).one()
             assert (
@@ -234,5 +234,6 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
         assert plan_pdf.leer_plan_pdf(
             documentos, fila.ClaveDocumento, bytes(fila.HashSha256)
         ).contenido.startswith(b"%PDF")
+        assert Simulacion.model_validate_json(fila.PlanEstructurado) == simulacion
         assert recuperar_planes.recuperar() == 0
         assert coleccion.count_documents({}) == 1

@@ -25,6 +25,7 @@ from app.modules.aprobaciones import identidad
 from app.modules.auth import politica_roles
 from app.modules.creditos import expediente, plan_pdf, resolucion, situacion
 from app.modules.creditos import registro_solicitud as registro
+from app.modules.creditos.schemas import CondicionesSeguro, Simulacion
 
 ROLES = ("ASESOR", "ADMIN")
 ROLES_LECTURA = (*ROLES, "APROBADOR_CREDITO")
@@ -388,6 +389,7 @@ class SeguimientoDecision(CamelModel):
     monto_propuesto: Decimal | None
     plazo_propuesto: int | None
     confirmacion_pendiente: bool
+    condiciones_seguro: CondicionesSeguro | None = None
     inicio_vigencia: date | None
 
 
@@ -412,7 +414,7 @@ def consultar_resolucion(
         conn.execute(
             text("""
         SELECT s.Estado AS estado,s.InicioVigenciaAprobacion AS inicio_vigencia,
-               c.Monto AS monto_propuesto,c.Plazo AS plazo_propuesto,
+               c.Monto AS monto_propuesto,c.Plazo AS plazo_propuesto,c.Simulacion AS plan_propuesto,
                CAST(CASE WHEN s.Estado='REVISION_MANUAL' AND c.RequiereConfirmacion=1
                    AND c.ConfirmadoUTC IS NULL AND c.VotosRequeridos<=(
                        SELECT COUNT(*) FROM Credito.CreditoAprobacion a
@@ -439,7 +441,15 @@ def consultar_resolucion(
         .all()
     )
     response.headers["Cache-Control"] = "no-store"
-    return SeguimientoDecision.model_validate({**datos, "votos": votos})
+    plan = datos["plan_propuesto"]
+    seguro = (
+        Simulacion.model_validate_json(plan).condiciones_seguro
+        if plan and datos["confirmacion_pendiente"]
+        else None
+    )
+    return SeguimientoDecision.model_validate(
+        {**datos, "votos": votos, "condiciones_seguro": seguro}
+    )
 
 
 class VersionPlan(CamelModel):
@@ -663,3 +673,104 @@ def desistir(
         )
         evento.confirmar(conn)
         return detalle(idSolicitud, conn, usuario, response)
+
+
+@router.post(
+    "/{idSolicitud}/desembolso",
+    operation_id="CREDesembolso",
+    dependencies=[
+        Depends(require_roles("SUPERVISOR")),
+        Depends(require_permiso("cre-desembolsar")),
+    ],
+    openapi_extra={"x-roles": ["SUPERVISOR"]},
+)
+def desembolsar(
+    idSolicitud: IdSolicitud,
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+) -> dict[str, object]:
+    from app.modules.creditos import desembolso, desembolso_sis
+    from app.modules.parametros.service import hoy
+
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    if usuario.id_organizacion is None:
+        raise problema(
+            403, "ORGANIZACION_NO_AUTORIZADA", "Se requiere una organización activa."
+        )
+    operador = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
+    operador.alcance(agencia)
+    if "SUPERVISOR" not in operador.roles or "cre-desembolsar" not in operador.permisos:
+        raise problema(403, "SIN_PERMISO", "La identidad ya no puede desembolsar.")
+    response.headers["Cache-Control"] = "no-store"
+    with conn.begin():
+        previo = desembolso_sis.comprobante(
+            conn, idSolicitud, agencia, operador.id_interno
+        )
+        if previo is not None:
+            return previo
+        desembolso.validar_desembolso(
+            conn, idSolicitud, agencia, operador.id_interno, hoy()
+        )
+        orden = desembolso_sis.preparar_orden(conn, idSolicitud, agencia)
+        canal = conn.execute(
+            text(
+                "SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='SIS' AND Estado='A'"
+            )
+        ).scalar_one_or_none()
+        if canal is None:
+            raise problema(
+                409, "CANAL_NO_DISPONIBLE", "El canal SIS no está configurado."
+            )
+
+    desembolso_sis.ejecutar(
+        conn,
+        orden,
+        canal,
+        "ECU",
+        usuario,
+        operador.id_interno,
+        ip_cliente(request.scope),
+    )
+    with conn.begin():
+        confirmado = desembolso_sis.comprobante(
+            conn, idSolicitud, agencia, operador.id_interno
+        )
+        if confirmado is None:
+            raise problema(
+                503, "COMPROBANTE_NO_DISPONIBLE", "No se pudo recuperar el comprobante."
+            )
+        return confirmado
+
+
+@router.post(
+    "/{idSolicitud}/desembolso/reverso",
+    operation_id="CREReversoDesembolso",
+    status_code=202,
+    dependencies=[
+        Depends(require_roles("SUPERVISOR")),
+        Depends(require_permiso("cre-desembolsar")),
+    ],
+    openapi_extra={"x-roles": ["SUPERVISOR"]},
+)
+def solicitar_reverso_desembolso(
+    idSolicitud: IdSolicitud, usuario: UsuarioActual, request: Request
+) -> dict[str, int]:
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.creditos.desembolso_reverso import CODIGO
+    from app.modules.parametros.service import hoy
+
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    actor = aprobaciones.actual(usuario)
+    actor.alcance(agencia)
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        CODIGO,
+        Objetivo("DesembolsoCredito", str(idSolicitud), agencia),
+        {},
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return {"idSolicitudAprobacion": id_solicitud}

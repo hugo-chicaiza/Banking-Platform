@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import ConfigDict, Field
 from sqlalchemy import Connection, text
+from sqlalchemy.engine import RowMapping
 from starlette.concurrency import run_in_threadpool
 
 from app.core.api.errors import ProblemDetailsRoute, problema
@@ -26,6 +27,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.aprobaciones import identidad
 from app.modules.creditos import plan_pdf, vencimiento
 from app.modules.creditos.solicitudes_api import Db, IdSolicitud
 from app.modules.parametros.service import hoy
@@ -327,25 +329,41 @@ def requisitos_desembolso(
     )
     if fila is None:
         raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+    response.headers["Cache-Control"] = "no-store"
+    return evaluar_requisitos(
+        conn, idSolicitud, fila, hoy(), cuenta_activa=bool(fila["CuentaActiva"])
+    )
+
+
+def evaluar_requisitos(
+    conn: Connection,
+    id_solicitud: int,
+    fila: RowMapping,
+    fecha: date,
+    *,
+    cuenta_activa: bool,
+) -> list[Requisito]:
     soportes = set(
         conn.execute(
             text("""
         SELECT Tipo FROM Credito.CreditoFirmaSolicitud
         WHERE IdSolicitud=:id AND VersionPlan=:version
     """),
-            {"id": idSolicitud, "version": fila["VersionPlan"]},
+            {"id": id_solicitud, "version": fila["VersionPlan"]},
         ).scalars()
     )
-    evidencias = set(
-        conn.execute(
+    evidencias = {
+        codigo: valida
+        for codigo, valida in conn.execute(
             text("""
-                SELECT Tipo FROM Credito.CreditoEvidenciaDesembolso
+                SELECT Tipo, MAX(CASE WHEN ValidadoPor IS NOT NULL THEN 1 ELSE 0 END)
+                FROM Credito.CreditoEvidenciaDesembolso
                 WHERE IdSolicitud=:id AND VersionPlan=:version
+                GROUP BY Tipo
             """),
-            {"id": idSolicitud, "version": fila["VersionPlan"]},
-        ).scalars()
-    )
-    response.headers["Cache-Control"] = "no-store"
+            {"id": id_solicitud, "version": fila["VersionPlan"]},
+        ).all()
+    }
     return [
         Requisito(codigo=codigo, estado="CUMPLIDO" if cumple else "FALTANTE")
         for codigo, cumple in (
@@ -353,17 +371,23 @@ def requisitos_desembolso(
             (
                 "APROBACION_VIGENTE",
                 fila["Estado"] == "APROBADA"
-                and _vigente(conn, fila["InicioVigencia"], hoy()),
+                and _vigente(conn, fila["InicioVigencia"], fecha),
             ),
             ("PLAN_VERSIONADO", fila["VersionPlan"] is not None),
             ("PAGARE_FIRMADO", "PAGARE" in soportes),
             ("CONTRATO_FIRMADO", "CONTRATO" in soportes),
-            ("CUENTA_DESTINO_ACTIVA", bool(fila["CuentaActiva"])),
+            ("CUENTA_DESTINO_ACTIVA", cuenta_activa),
         )
     ] + [
         Requisito(
             codigo=codigo,
-            estado="PENDIENTE_VALIDACION" if codigo in evidencias else "FALTANTE",
+            estado=(
+                "CUMPLIDO"
+                if evidencias.get(codigo)
+                else "PENDIENTE_VALIDACION"
+                if codigo in evidencias
+                else "FALTANTE"
+            ),
         )
         for codigo in ("GARANTIA_CONSTITUIDA", "SEGURO_ACEPTADO")
     ]
@@ -488,3 +512,106 @@ def registrar_evidencia(
         )
     response.headers["Cache-Control"] = "no-store"
     return Evidencia(tipo=tipo, version_plan=version, fecha_utc=fecha_utc)
+
+
+router_validacion = APIRouter(
+    prefix="/creditos/solicitudes",
+    route_class=ProblemDetailsRoute,
+    dependencies=[
+        Depends(require_roles("SUPERVISOR")),
+        Depends(require_permiso("cre-documento:validar")),
+    ],
+)
+
+
+@router_validacion.post(
+    "/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}/validacion",
+    status_code=204,
+)
+def validar_evidencia(
+    idSolicitud: IdSolicitud,
+    version: Version,
+    tipo: TipoEvidencia,
+    datos: ArchivoFisico,
+    usuario: UsuarioActual,
+    request: Request,
+) -> Response:
+    agencia, actor = _identidad(usuario)
+    if usuario.id_organizacion is None:
+        raise problema(
+            403, "ORGANIZACION_NO_AUTORIZADA", "Se requiere una organización activa."
+        )
+    vigente = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
+    vigente.alcance(agencia)
+    if (
+        vigente.id_interno != actor
+        or "SUPERVISOR" not in vigente.roles
+        or "cre-documento:validar" not in vigente.permisos
+    ):
+        raise problema(
+            403, "SIN_PERMISO", "La identidad ya no puede validar evidencias."
+        )
+    with (
+        auditar(
+            "CRE_EVIDENCIA_DESEMBOLSO",
+            _TABLA_EVIDENCIA,
+            usuario,
+            ip_cliente(request.scope),
+            "validación de evidencia",
+            str(idSolicitud),
+        ) as evento,
+        get_engine("cooperativa").begin() as conn,
+    ):
+        solicitud = (
+            conn.execute(
+                text("""
+                SELECT s.Estado,s.CreadoPor,s.AprobadoPor,
+                       COALESCE(s.InicioVigenciaAprobacion,CAST(s.FechaResolucion AS date)) AS Inicio,
+                       (SELECT MAX(d.VersionPlan) FROM Credito.CreditoPlanDocumento d
+                        WHERE d.IdSolicitud=s.IdSolicitud) AS PlanActual
+                FROM Credito.CreditoSolicitud s WITH (UPDLOCK,HOLDLOCK)
+                WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia
+            """),
+                {"id": idSolicitud, "agencia": agencia},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if solicitud is None:
+            raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+        if actor in (solicitud["CreadoPor"], solicitud["AprobadoPor"]):
+            raise problema(
+                403, "SEGREGACION_EVIDENCIA", "Otra persona debe validar la evidencia."
+            )
+        if (
+            solicitud["Estado"] != "APROBADA"
+            or solicitud["PlanActual"] != version
+            or not _vigente(conn, solicitud["Inicio"], hoy())
+        ):
+            raise problema(
+                409, "PLAN_NO_VIGENTE", "Se requiere una aprobación vigente."
+            )
+        resultado = conn.execute(
+            text("""
+                UPDATE Credito.CreditoEvidenciaDesembolso
+                SET ValidadoPor=:actor,ValidadoUTC=SYSUTCDATETIME()
+                OUTPUT inserted.Tipo
+                WHERE IdSolicitud=:id AND VersionPlan=:version AND Tipo=:tipo
+                  AND Referencia=:referencia AND RegistradoPor<>:actor AND ValidadoPor IS NULL
+            """),
+            {
+                "id": idSolicitud,
+                "version": version,
+                "tipo": tipo,
+                "referencia": str(datos.referencia),
+                "actor": actor,
+            },
+        ).scalar_one_or_none()
+        if resultado is None:
+            raise problema(
+                409, "EVIDENCIA_NO_VALIDABLE", "La evidencia no se puede validar."
+            )
+        evento.confirmar(
+            conn, cambios={"tipo": tipo, "version": version, "validada": True}
+        )
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})

@@ -1,7 +1,9 @@
 """Consulta y reverso supervisado de transacciones."""
 
+from contextlib import nullcontext
 from datetime import date
 from decimal import Decimal
+from typing import Protocol
 
 from fastapi import HTTPException
 from sqlalchemy import Connection
@@ -189,10 +191,13 @@ _TIPOS_REVERSABLES = frozenset({"Deposito", "Retiro"})
 _LARGO_OBSERVACION_CAJA = 300  # Caja.MovimientosCaja.Observacion varchar(300)
 
 
-def verificar_reverso_soportado(original: Fila, supervisor: int) -> None:
+def verificar_reverso_soportado(
+    original: Fila, supervisor: int, *, tipo_adicional: str | None = None
+) -> None:
     """409 si el reverso dejaría efectos sin deshacer o si se autoaprueba."""
     if (
         original["TipoTransaccion"] not in _TIPOS_REVERSABLES
+        and original["TipoTransaccion"] != tipo_adicional
         or original["IdTerminal"] is not None
         or original["IdTarjeta"] is not None
         or original["IdCuentaDestino"] is not None
@@ -276,6 +281,16 @@ def verificar_efectivo_del_reverso(
         )
 
 
+class ReversoOrigen(Protocol):
+    tipo: str
+
+    def preparar(self, conn: Connection, original: Fila, actor: int) -> None: ...
+
+    def completar(
+        self, conn: Connection, original: Fila, reverso: int, actor: int
+    ) -> None: ...
+
+
 def reversar(
     conn: Connection,
     usuario: Usuario,
@@ -284,6 +299,8 @@ def reversar(
     motivo: str,
     ip: str,
     deps: DependenciasOperacion,
+    *,
+    origen_aprobado: ReversoOrigen | None = None,
 ) -> Transaccion:
     """Crea el reverso MTI 0400 y sus movimientos contrarios.
 
@@ -305,7 +322,9 @@ def reversar(
         deps.verificar_habilitadas()
         supervisor = exigir_id_interno(id_interno)
 
-        with conn.begin():
+        if origen_aprobado is not None and not conn.in_transaction():
+            raise RuntimeError("El reverso aprobado requiere una transacción activa.")
+        with nullcontext() if origen_aprobado is not None else conn.begin():
             original = repo.obtener_transaccion(
                 conn,
                 id_transaccion,
@@ -337,7 +356,19 @@ def reversar(
                     "La transacción no se puede reversar.",
                 )
 
-            verificar_reverso_soportado(original, supervisor)
+            verificar_reverso_soportado(
+                original,
+                supervisor,
+                tipo_adicional=origen_aprobado.tipo if origen_aprobado else None,
+            )
+            if origen_aprobado is not None:
+                if original["TipoTransaccion"] != origen_aprobado.tipo:
+                    raise problema(
+                        409,
+                        "REVERSO_NO_SOPORTADO",
+                        "La operación no corresponde al origen.",
+                    )
+                origen_aprobado.preparar(conn, original, supervisor)
 
             id_jornada = original["IdJornadaCaja"]
             caja = None
@@ -505,16 +536,16 @@ def reversar(
                     id_fecha,
                 )
 
-            if not repo.marcar_reversada(
-                conn,
-                id_transaccion,
-            ):
+            marcada = repo.marcar_reversada(conn, id_transaccion)
+            if not marcada and origen_aprobado is not None:
+                actual = repo.obtener_transaccion(conn, id_transaccion, bloquear=True)
+                marcada = actual is not None and actual["Estado"] == "Reversada"
+            if not marcada:
                 raise problema(
                     409,
                     "TRANSACCION_YA_REVERSADA",
                     "La transacción ya tiene reverso.",
                 )
-
             fila = repo.obtener_transaccion(
                 conn,
                 id_reverso,
@@ -522,6 +553,9 @@ def reversar(
 
             if fila is None:
                 raise RuntimeError("El reverso no se encontró tras registrarlo")
+
+            if origen_aprobado is not None:
+                origen_aprobado.completar(conn, original, id_reverso, supervisor)
 
             registro.confirmar(conn)
             return _transaccion(fila)
