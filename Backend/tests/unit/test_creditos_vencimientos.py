@@ -200,6 +200,7 @@ def test_ejecutar_finaliza_sin_candidatos(monkeypatch):
         "obtener_fecha_contable_actual",
         lambda *_: {"fecha": date(2026, 12, 5)},
     )
+    monkeypatch.setattr(vencimientos_cuotas, "trace_id", lambda: "trace-15")
 
     conteo = vencimientos_cuotas.ejecutar()
 
