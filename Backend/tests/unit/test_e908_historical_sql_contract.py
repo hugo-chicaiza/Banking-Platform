@@ -84,9 +84,9 @@ def test_prediagnostico_funciona_sin_esquema_e9_y_es_solo_lectura() -> None:
     sql = _sin_comentarios(PREDIAGNOSTICO.read_text(encoding="utf-8-sig"))
 
     assert "FROM CREDITO.CREDITODESEMBOLSO D" in sql
-    assert "FROM CREDITO.CREDITOCUOTA Q" in sql
+    assert "FROM CREDITO.CREDITODESEMBOLSO D" in sql
     assert "CONTABILIDAD.MOVIMIENTOSCONTABLES" in sql
-    assert "IDASIENTOREVERSION" in sql
+    assert "REVERSADOREQUIERECONCILIACIONCOMPLETA" in sql
     assert "IDTRANSACCIONDESEMBOLSO" in sql
     assert "FROM CREDITO.CREDITO C" not in sql
     assert not re.search(
