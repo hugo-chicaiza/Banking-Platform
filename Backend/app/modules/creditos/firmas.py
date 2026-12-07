@@ -527,6 +527,7 @@ router_validacion = APIRouter(
 @router_validacion.post(
     "/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}/validacion",
     status_code=204,
+    openapi_extra={"x-roles": ["SUPERVISOR"]},
 )
 def validar_evidencia(
     idSolicitud: IdSolicitud,

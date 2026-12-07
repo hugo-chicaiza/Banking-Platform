@@ -116,6 +116,7 @@ def _credito(conn: Connection, id_credito: int, usuario: UsuarioActual):
     "/{idCredito}/seguimiento",
     response_model=SeguimientoCredito,
     operation_id="CRESeguimientoCredito",
+    openapi_extra={"x-roles": ["AUDITOR", "CONTADOR", "ADMIN"]},
 )
 def obtener_seguimiento(
     idCredito: IdCredito,
@@ -197,6 +198,7 @@ def obtener_seguimiento(
     "/{idCredito}/liquidacion",
     response_model=LiquidacionFecha,
     operation_id="CRELiquidacionAFecha",
+    openapi_extra={"x-roles": ["AUDITOR", "CONTADOR", "ADMIN"]},
 )
 def liquidacion_a_fecha(
     idCredito: IdCredito,
