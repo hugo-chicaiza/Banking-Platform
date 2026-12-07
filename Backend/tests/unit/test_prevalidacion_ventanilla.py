@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.modules.caja import aprobacion_monetaria
+from app.modules.caja import aprobacion_monetaria, service
 from app.modules.caja.router import router
 from app.modules.transacciones import nucleo
 from app.modules.transacciones import repository as trx_repo
@@ -125,6 +125,29 @@ def test_prevalida_rechazo_sin_registrar_rechazada(ctx: Contexto) -> None:
     r = ctx.cliente.post(RUTA, json={"tipo": "Deposito", **DEPOSITO})
     assert (r.status_code, code(r)) == (409, "CUENTA_NO_ACTIVA")
     sin_efectos(ctx)
+
+
+def test_no_deposita_mas_billetes_serializados_de_los_que_caj10_admite(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(service, "_denominaciones_con_serie", Mock(return_value=[1]))
+    monkeypatch.setattr(service, "monto_de_desglose", Mock(return_value=Decimal(1001)))
+    datos = {
+        **DEPOSITO,
+        "monto": 1001,
+        "desglose": [{"idDenominacion": 1, "cantidad": 1001}],
+    }
+    revision = ctx.cliente.post(RUTA, json={"tipo": "Deposito", **datos})
+    assert (revision.status_code, code(revision)) == (422, "LIMITE_SERIES_SUPERADO")
+    sin_efectos(ctx)
+
+    envio = ctx.cliente.post(
+        f"{BASE}/jornadas/55/depositos",
+        json={**datos, "registroUnico": CUERPO_DEPOSITO["registroUnico"]},
+    )
+    assert (envio.status_code, code(envio)) == (422, "LIMITE_SERIES_SUPERADO")
+    assert not ctx.llamadas.get("aplicar_movimiento_cuenta")
+    assert not ctx.llamadas.get("insertar_movimiento_caja")
 
 
 @pytest.mark.parametrize(

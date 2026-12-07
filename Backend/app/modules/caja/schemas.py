@@ -611,6 +611,8 @@ class Comprobante(CamelModel):
 # --- CAJ-10: series de billetes ----------
 
 
+MAX_SERIES_BILLETES = 1_000
+
 Serie = Annotated[
     str,
     StringConstraints(
@@ -627,12 +629,12 @@ class SeriesBilletesRequest(Entrada):
 
     cantidad_declarada: Annotated[
         int,
-        Field(gt=0, le=1000),
+        Field(gt=0, le=MAX_SERIES_BILLETES),
     ]
 
     series: Annotated[
         list[Serie],
-        Field(min_length=1, max_length=1000),
+        Field(min_length=1, max_length=MAX_SERIES_BILLETES),
     ]
 
     @model_validator(mode="after")
