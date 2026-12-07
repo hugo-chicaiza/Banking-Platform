@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
 
@@ -148,7 +149,7 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
             text("""
             CREATE TABLE Credito.CreditoPlanDocumento (
                 IdSolicitud bigint, VersionPlan smallint, ClaveDocumento varchar(32),
-                HashSha256 binary(32), Tamano int, FechaPlan date, PlanEstructurado nvarchar(max),
+                HashSha256 binary(32), Tamano int, FechaPlan date,
                 PRIMARY KEY(IdSolicitud,VersionPlan), UNIQUE(ClaveDocumento)
             );
             CREATE TABLE Credito.CreditoPlanPendiente (
@@ -157,6 +158,17 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
             );
         """)
         )
+        conn.exec_driver_sql(
+            "EXEC sys.sp_set_session_context @key=N'migration_database', @value=N'tempdb'"
+        )
+        migraciones = Path(__file__).resolve().parents[2] / "migrations" / "cooperativa"
+        for archivo in (
+            "202612020920_e907_firmas.up.sql",
+            "202612031710_e908_plan_estructurado.up.sql",
+        ):
+            conn.exec_driver_sql(
+                (migraciones / archivo).read_text(encoding="utf-8-sig")
+            )
     port = int(os.environ["E906_MONGO_CI_PORT"])
     with MongoClient(
         f"mongodb://127.0.0.1:{port}", serverSelectionTimeoutMS=6000

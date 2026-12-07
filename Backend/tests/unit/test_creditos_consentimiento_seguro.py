@@ -1,4 +1,4 @@
-﻿from datetime import date
+from datetime import date
 from decimal import Decimal
 
 from app.modules.creditos.schemas import SimulacionRequest
