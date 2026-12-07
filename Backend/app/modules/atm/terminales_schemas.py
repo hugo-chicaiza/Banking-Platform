@@ -9,8 +9,8 @@ from app.core.api.schemas import CamelModel
 
 INT32_MAX = 2147483647
 
-# A activo · I fuera de servicio · M mantenimiento · R retirado (definitivo).
-EstadoTerminal = Literal["A", "I", "M", "R"]
+# A activo · I fuera de servicio · M mantenimiento (el CHECK real de ATM.ATM no admite más).
+EstadoTerminal = Literal["A", "I", "M"]
 TipoTerminal = Literal["ATM", "Kiosco", "POS"]
 Texto200 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
 
@@ -31,7 +31,6 @@ class ATMTerminal(CamelModel):
     estado: EstadoTerminal
     fecha_instalacion: date | None = None
     fecha_ultimo_mantenimiento: date | None = None
-    motivo_estado: str | None = None
 
 
 class PageATMTerminal(CamelModel):

@@ -105,7 +105,18 @@ def mundo(monkeypatch):
     monkeypatch.setattr(
         ef.gavetas_repo,
         "mover_gaveta",
-        lambda c, g, d, t, i, a, **k: m.movs.append((g, d, t, a, k["id_solicitud"])),
+        lambda c, g, d, t, f, **k: m.movs.append(
+            (
+                g,
+                d,
+                t,
+                f,
+                k["id_movimiento_boveda"],
+                k["registrado_por"],
+                k["autorizado_por"],
+                k["es_remanente"],
+            )
+        ),
     )
     monkeypatch.setattr(ef.terminales, "denominacion", lambda c, i: {"valor": 10})
     monkeypatch.setattr(ef, "_modelo", lambda f: f)
@@ -122,7 +133,7 @@ def test_el_solicitante_no_puede_confirmar(mundo):
 def test_confirma_abastecimiento_con_otra_persona(mundo):
     ef.confirmar(_Conn(), mundo.usuario, 2, 5, "")
     assert mundo.plantilla == "DOT_ATM"
-    assert mundo.movs == [(7, 10, "Abastecimiento", 88, 5)]
+    assert mundo.movs == [(7, 10, "ABASTECIMIENTO", 9, 50, 1, 2, None)]
     assert mundo.resueltas == ["Confirmada"]
 
 
@@ -130,6 +141,7 @@ def test_descarga_resta_y_usa_dev_atm(mundo):
     mundo.fila = _fila(tipo="Descarga")
     ef.confirmar(_Conn(), mundo.usuario, 2, 5, "")
     assert mundo.plantilla == "DEV_ATM" and mundo.movs[0][1] == -10
+    assert mundo.movs[0][2] == "DESCARGA" and mundo.movs[0][7] is False
 
 
 def test_solicitud_resuelta_no_se_repite(mundo):

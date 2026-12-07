@@ -82,17 +82,3 @@ def cobros_de(conn: Connection, id_transaccion: int) -> list[int]:
             {"id": id_transaccion},
         ).scalars()
     ]
-
-
-def piezas_dispensadas(conn: Connection, id_transaccion: int) -> list[tuple[int, int]]:
-    """(IdGaveta, cantidad) que el retiro sacó de las gavetas."""
-    filas = conn.execute(
-        text("""
-            SELECT IdGaveta, Cantidad
-            FROM ATM.GavetaMovimiento
-            WHERE IdTransaccion = :id AND TipoMovimiento = 'Retiro'
-            ORDER BY IdGaveta
-        """),
-        {"id": id_transaccion},
-    ).all()
-    return [(int(g), int(c)) for g, c in filas]

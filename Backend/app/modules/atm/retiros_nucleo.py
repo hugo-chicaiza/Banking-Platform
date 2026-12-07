@@ -331,7 +331,7 @@ class AdaptadorATM(nucleo.AdaptadorCanal[ComprobanteRetiro]):
                 billete.id_gaveta,
                 billete.cantidad,
                 id_transaccion,
-                id_asiento,
+                peticion.id_fecha_contable,
             )
 
     def resultado(

@@ -104,8 +104,6 @@ def crear(
                     409, "ATM_SIN_AGENCIA", "El terminal no tiene agencia asignada."
                 )
             exigir_agencia_autorizada(usuario, terminal["id_agencia"])
-            if terminal["estado"] == "R":
-                raise problema(409, "TERMINAL_RETIRADO", "El terminal está retirado.")
             detalle = [g.model_dump() for g in datos.gavetas]
             piezas, _ = _piezas_por_denominacion(conn, id_atm, detalle, tipo)
             valores = {
@@ -153,8 +151,8 @@ def confirmar(
             )
         tipo: TipoEfectivo = fila["tipo"]
         terminal = terminales.obtener(conn, fila["id_atm"], bloquear=True)
-        if terminal is None or terminal["estado"] == "R":
-            raise problema(409, "TERMINAL_RETIRADO", "El terminal está retirado.")
+        if terminal is None:
+            raise problema(404, "ATM_NO_ENCONTRADO", "El terminal no existe.")
         ahora = nucleo.reloj(conn)
         id_fecha = nucleo.fecha_contable(conn, ahora)
         piezas, por_gaveta = _piezas_por_denominacion(
@@ -206,9 +204,11 @@ def confirmar(
                 gavetas_repo.MOV_ABASTECIMIENTO
                 if tipo == "Abastecimiento"
                 else gavetas_repo.MOV_DESCARGA,
-                None,
-                id_asiento,
-                id_solicitud=id_solicitud,
+                id_fecha,
+                id_movimiento_boveda=id_mov,
+                registrado_por=fila["solicitado_por"],
+                autorizado_por=actor,
+                es_remanente=False if tipo == "Descarga" else None,
             )
         repo.resolver(
             conn,

@@ -14,8 +14,7 @@ SELECT a.IdATM AS id_atm, RTRIM(a.CodigoATM) AS codigo_atm,
        RTRIM(a.IdAgencia) AS id_agencia, a.Ubicacion AS ubicacion,
        a.NumeroSerieATM AS numero_serie_atm, a.Estado AS estado,
        a.FechaInstalacion AS fecha_instalacion,
-       a.FechaUltimoMantenimiento AS fecha_ultimo_mantenimiento,
-       a.MotivoEstado AS motivo_estado
+       a.FechaUltimoMantenimiento AS fecha_ultimo_mantenimiento
 FROM ATM.ATM a
 """
 _ORDEN = {
@@ -151,19 +150,17 @@ def cambiar_estado(
     conn: Connection,
     id_atm: int,
     estado: str,
-    motivo: str | None,
     mantenimiento: date | None,
 ) -> None:
     conn.execute(
         text("""
             UPDATE ATM.ATM
-            SET Estado = :estado, MotivoEstado = :motivo,
+            SET Estado = :estado,
                 FechaUltimoMantenimiento = COALESCE(:mantenimiento, FechaUltimoMantenimiento)
             WHERE IdATM = :id
         """),
         {
             "estado": estado,
-            "motivo": motivo,
             "mantenimiento": mantenimiento,
             "id": id_atm,
         },

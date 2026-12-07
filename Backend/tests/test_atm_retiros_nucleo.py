@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -132,8 +133,10 @@ def test_efectivo_baja_cada_gaveta_ligada_a_transaccion_y_asiento(monkeypatch):
     )
     a = _adaptador()
     a.billetes = (BilletesPreparados(1, 1, 1), BilletesPreparados(2, 2, 3))
-    a.registrar_efectivo("conn", None, "Retiro", False, 2001, 88)
-    assert llamadas == [("conn", 1, 1, 2001, 88), ("conn", 2, 3, 2001, 88)]
+    a.registrar_efectivo(
+        "conn", SimpleNamespace(id_fecha_contable=9), "Retiro", False, 2001, 88
+    )
+    assert llamadas == [("conn", 1, 1, 2001, 9), ("conn", 2, 3, 2001, 9)]
 
 
 def test_sin_billetes_no_se_registra_efectivo():
@@ -149,7 +152,9 @@ def test_si_falla_la_gaveta_la_excepcion_sube_para_revertir(monkeypatch):
     a = _adaptador()
     a.billetes = (BilletesPreparados(1, 1, 1),)
     with pytest.raises(ValueError):
-        a.registrar_efectivo("conn", None, "Retiro", False, 1, 1)
+        a.registrar_efectivo(
+            "conn", SimpleNamespace(id_fecha_contable=9), "Retiro", False, 1, 1
+        )
 
 
 def test_comprobante_agrupa_denominaciones_y_no_expone_pan(monkeypatch):

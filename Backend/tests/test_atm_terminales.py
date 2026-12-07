@@ -50,7 +50,6 @@ def mundo(monkeypatch):
             "estado": "A",
             "fecha_instalacion": date(2026, 11, 1),
             "fecha_ultimo_mantenimiento": None,
-            "motivo_estado": None,
         },
         piezas=0,
         canal={"id_canal": 2, "requiere_terminal": True, "estado": "A"},
@@ -72,7 +71,6 @@ def mundo(monkeypatch):
     monkeypatch.setattr(
         r, "obtener", lambda c, i, bloquear=False: estado.terminal if i == 1 else None
     )
-    monkeypatch.setattr(r, "efectivo_en_gavetas", lambda c, i: estado.piezas)
     monkeypatch.setattr(r, "canal", lambda c, i: estado.canal)
     monkeypatch.setattr(r, "agencia_activa", lambda c, a: estado.agencia_activa)
     monkeypatch.setattr(r, "codigo_existe", lambda c, cod: estado.existe)
@@ -80,9 +78,9 @@ def mundo(monkeypatch):
     monkeypatch.setattr(
         r,
         "cambiar_estado",
-        lambda c, i, e, m, f: (
-            estado.cambios.append((e, m, f)),
-            estado.terminal.update(estado=e, motivo_estado=m),
+        lambda c, i, e, f: (
+            estado.cambios.append((e, f)),
+            estado.terminal.update(estado=e),
         ),
     )
     monkeypatch.setattr(r, "denominacion", lambda c, i: estado.denominacion)
@@ -108,30 +106,9 @@ def _codigo(exc: pytest.ExceptionInfo[HTTPException]) -> str:
     return exc.value.detail["code"]
 
 
-def test_no_retira_terminal_con_efectivo(mundo):
-    mundo.piezas = 5
-    with pytest.raises(HTTPException) as e:
-        svc.cambiar_estado(
-            _Conn(),
-            _usuario(),
-            1,
-            ATMTerminalEstadoUpdate(estado="R", motivo="baja"),
-            "",
-        )
-    assert e.value.status_code == 409 and _codigo(e) == "TERMINAL_CON_EFECTIVO"
-    assert mundo.cambios == []
-
-
-def test_retira_terminal_vacio_y_es_definitivo(mundo):
-    svc.cambiar_estado(
-        _Conn(), _usuario(), 1, ATMTerminalEstadoUpdate(estado="R", motivo="baja"), ""
-    )
-    assert mundo.cambios == [("R", "baja", None)]
-    with pytest.raises(HTTPException) as e:
-        svc.cambiar_estado(
-            _Conn(), _usuario(), 1, ATMTerminalEstadoUpdate(estado="A"), ""
-        )
-    assert _codigo(e) == "TERMINAL_RETIRADO"
+def test_estado_retirado_ya_no_existe():
+    with pytest.raises(ValueError):
+        ATMTerminalEstadoUpdate(estado="R", motivo="baja")
 
 
 def test_mantenimiento_exige_motivo_y_fecha(mundo):
@@ -148,15 +125,15 @@ def test_mantenimiento_exige_motivo_y_fecha(mundo):
         "",
         hoy=date(2026, 12, 6),
     )
-    assert mundo.cambios == [("M", "revisión", date(2026, 12, 6))]
+    assert mundo.cambios == [("M", date(2026, 12, 6))]
 
 
-def test_reactivar_borra_el_motivo(mundo):
+def test_reactivar_no_registra_mantenimiento(mundo):
     mundo.terminal["estado"] = "I"
     svc.cambiar_estado(
         _Conn(), _usuario(), 1, ATMTerminalEstadoUpdate(estado="A", motivo="x"), ""
     )
-    assert mundo.cambios == [("A", None, None)]
+    assert mundo.cambios == [("A", None)]
 
 
 def test_mismo_estado_es_conflicto(mundo):

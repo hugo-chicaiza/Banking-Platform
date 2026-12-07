@@ -39,3 +39,16 @@ COMYF, resoluciones JPRF, SEPS segmento 3, LOPDP, PCI DSS 4.0 / PCI PIN, ASVS. E
 1. ¿Subo la rama y abro PR a `develop`? **No he hecho push ni PR** (solo commits locales).
 2. ¿Edito los issues de GitHub con las historias nuevas del plan? Solo hay borradores; no los toqué.
 3. Frontend (listado/formulario de terminales y gavetas): pendiente, iría en PR aparte enlazado.
+
+
+## Actualización tras consultar el esquema real (CooperativaDB, solo lectura)
+
+- D-01/D-02 resueltas: `TipoMovimiento` real = RETIRO, ABASTECIMIENTO, DESCARGA, RETRACT, AJUSTE_NEGATIVO,
+  AJUSTE_POSITIVO. `ATM.ATM.Estado` real = A, I, M (se eliminó el estado R). `GavetaMovimiento` exige
+  `IdFechaContable`, y `IdMovimientoBoveda` en ABASTECIMIENTO/DESCARGA.
+- El reverso NO repone gavetas: no existe tipo de movimiento para ello; la regularización va por
+  AJUSTE_* con doble custodia ligado a un cuadre (pendiente con E10-03 cuadre).
+- Transferencia ATM (D-12): solo cuentas internas activas, mismo cupo que el retiro según canal ATM,
+  comisión según catálogo. Falta fila `Transferencia` en `Transacciones.TipoTransaccionCanal` (IdCanal 2).
+- Cuadre: el asiento de faltante/sobrante sale al cerrar el arqueo. Tabla real `CuadreATM` usa
+  IdFechaContable, IdUsuarioResponsable, FechaHoraCuadre, ConteoMaquina y CHECK de doble custodia/fórmula.

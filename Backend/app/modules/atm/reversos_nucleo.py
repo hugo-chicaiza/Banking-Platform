@@ -3,18 +3,17 @@
 Un reverso de ATM nace de un retiro que el terminal no pudo entregar (falla del
 dispensador, tiempo de espera, efectivo no retirado). En una sola transacción:
 transacción espejo enlazada a la original, movimiento contrario de la cuenta, comisión
-devuelta con su propio espejo, asiento espejo (`reversar_asientos_transaccion`, E4-01) y,
-si el efectivo nunca salió, las piezas vuelven a sus gavetas. La original queda `Reversada`.
+devuelta con su propio espejo y asiento espejo (`reversar_asientos_transaccion`, E4-01).
+La original queda `Reversada`.
 
 Reglas por defecto (ver docs/E10-dudas.md; todas ajustables):
 - La clave de idempotencia es la transacción original: repetir el reverso devuelve el mismo
   comprobante (200 + Idempotent-Replay) y nunca crea un segundo espejo.
 - Solo se reversa un retiro Normal y Completado del mismo terminal, la misma tarjeta y una
   cuenta de la sesión, dentro de `VENTANA_MINUTOS`. Cualquier otro caso es 404 o 409.
-- `FALLA_DISPENSADOR` y `TIMEOUT`: el efectivo no salió, las gavetas se reponen.
-  `CLIENTE_NO_RETIRO_EFECTIVO` y `OTRO`: el efectivo pudo quedar retenido por el terminal;
-  se acredita la cuenta pero las gavetas no se tocan (esas piezas están en la bandeja de
-  rechazo y se regularizan en el cuadre del cajero).
+- Las gavetas NO se tocan: `GavetaMovimiento` no tiene un tipo de movimiento de reposición
+  (solo RETIRO, ABASTECIMIENTO, DESCARGA, RETRACT y AJUSTE_*). Las piezas que nunca salieron o
+  quedaron retenidas se regularizan en el cuadre del cajero con un AJUSTE con doble custodia.
 - Un reverso no se bloquea por el estado actual del terminal ni de la cuenta.
 """
 
@@ -28,7 +27,6 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, Money
 from app.core.security.operador import auditar
 from app.modules.atm import repository, saldo_repository
-from app.modules.atm import retiros_repository as repo_gavetas
 from app.modules.atm import reversos_repository as repo
 from app.modules.atm.retiros_nucleo import usuario_terminal
 from app.modules.atm.schemas import AtmReversoRequest
@@ -49,7 +47,6 @@ from app.modules.transacciones.numeracion import (
 FUNCION = "FUNCION_ATM_REVERSO"
 EVENTO = "ATM_REVERSO"
 VENTANA_MINUTOS = 30
-MOTIVOS_REPONEN_GAVETA = frozenset({"FALLA_DISPENSADOR", "TIMEOUT"})
 _OPUESTO = {"C": "D", "D": "C"}
 _PREFIJO_REVERSO = "REV"
 
@@ -235,7 +232,7 @@ def reversar_retiro(
             verificar_funcion(conn, FUNCION, ahora.date(), None)
             saldo_repository.bloquear_contexto(conn, sesion.id_atm, sesion.id_tarjeta)
             atm = repository.obtener_atm_por_id(conn, sesion.id_atm)
-            if atm is None or atm["estado"] == "R":
+            if atm is None:
                 raise problema(
                     403, "TERMINAL_NO_AUTORIZADO", "El terminal no permite operar."
                 )
@@ -283,19 +280,6 @@ def reversar_retiro(
                 actor=actor,
                 motivo=f"Reverso ATM {entrada.motivo}",
             )
-            if entrada.motivo in MOTIVOS_REPONEN_GAVETA:
-                for id_gaveta, cantidad in repo.piezas_dispensadas(
-                    conn, original["IdTransaccion"]
-                ):
-                    repo_gavetas.mover_gaveta(
-                        conn,
-                        id_gaveta,
-                        cantidad,
-                        repo_gavetas.MOV_REVERSO,
-                        id_reverso,
-                        id_asiento,
-                        estricto=False,
-                    )
             registro.id_registro = str(id_reverso)
             registro.confirmar(
                 conn,
@@ -303,7 +287,6 @@ def reversar_retiro(
                     "original": entrada.id_transaccion,
                     "motivo": entrada.motivo,
                     "idAsientoContable": id_asiento,
-                    "reponeGavetas": entrada.motivo in MOTIVOS_REPONEN_GAVETA,
                 },
             )
             return _comprobante(conn, id_reverso, comision), False

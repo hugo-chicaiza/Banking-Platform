@@ -66,7 +66,6 @@ def mundo(monkeypatch):
         cobros=[],
         espejos=[],
         gavetas=[],
-        piezas=[(1, 2), (2, 1)],
         atm={"id_atm": 10, "estado": "A"},
     )
     monkeypatch.setattr(rv, "auditar", _auditar)
@@ -82,7 +81,6 @@ def mundo(monkeypatch):
     monkeypatch.setattr(
         rv.repo, "cobros_de", lambda c, i: m.cobros if i == 2001 else []
     )
-    monkeypatch.setattr(rv.repo, "piezas_dispensadas", lambda c, i: m.piezas)
     monkeypatch.setattr(
         rv.trx,
         "obtener_transaccion",
@@ -105,11 +103,6 @@ def mundo(monkeypatch):
 
     monkeypatch.setattr(rv, "_espejo", espejo)
     monkeypatch.setattr(
-        rv.repo_gavetas,
-        "mover_gaveta",
-        lambda c, g, d, t, i, a, estricto=True: m.gavetas.append((g, d, t, estricto)),
-    )
-    monkeypatch.setattr(
         rv,
         "_comprobante",
         lambda c, i, comision: SimpleNamespace(id=i, comision=comision),
@@ -127,17 +120,14 @@ def _pedir(motivo="TIMEOUT", sesion=None):
     )
 
 
-def test_timeout_repone_las_gavetas_con_su_asiento(mundo):
+def test_reverso_registra_el_espejo_y_no_toca_las_gavetas(mundo):
     _comprobante, repeticion = _pedir("TIMEOUT")
     assert repeticion is False
     assert mundo.espejos == [(2001, "Reverso ATM TIMEOUT")]
-    assert mundo.gavetas == [
-        (1, 2, "Reverso", False),
-        (2, 1, "Reverso", False),
-    ]
+    assert mundo.gavetas == []
 
 
-def test_efectivo_no_retirado_no_toca_las_gavetas(mundo):
+def test_otros_motivos_tampoco_tocan_las_gavetas(mundo):
     _pedir("CLIENTE_NO_RETIRO_EFECTIVO")
     assert mundo.gavetas == [] and len(mundo.espejos) == 1
 
@@ -210,7 +200,7 @@ def test_fuera_de_plazo(mundo):
 def test_terminal_retirado_no_opera_pero_fuera_de_servicio_si_puede_reversar(mundo):
     mundo.atm = {"id_atm": 10, "estado": "I"}
     _pedir()
-    mundo.atm = {"id_atm": 10, "estado": "R"}
+    mundo.atm = None
     with pytest.raises(HTTPException) as e:
         _pedir()
     assert e.value.status_code == 403

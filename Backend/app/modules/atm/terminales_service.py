@@ -1,8 +1,8 @@
 """E10-02: administración de terminales y gavetas.
 
-Reglas: el código es único; el canal debe exigir terminal; un terminal con efectivo
-en sus gavetas no se retira; el retiro es definitivo; cada cambio se audita dentro de la
-misma transacción. Un terminal no activo rechaza operaciones porque cada operación del
+Reglas: el código es único; el canal debe exigir terminal; cada cambio se audita dentro de
+la misma transacción (el motivo del cambio de estado vive en la auditoría: la tabla no
+tiene columna para él). Estados reales de ATM.ATM: A, I, M. Un terminal no activo rechaza operaciones porque cada operación del
 cajero lee `ATM.ATM.Estado` (`service.validar_terminal`); no hace falta revocar sesiones.
 """
 
@@ -33,9 +33,8 @@ _NOMBRES = {
     "A": "activo",
     "I": "fuera de servicio",
     "M": "mantenimiento",
-    "R": "retirado",
 }
-_MOTIVO_OBLIGATORIO = frozenset({"I", "M", "R"})
+_MOTIVO_OBLIGATORIO = frozenset({"I", "M"})
 
 
 def _global(usuario: Usuario) -> bool:
@@ -149,11 +148,7 @@ def editar_terminal(
         raise problema(422, "SIN_CAMBIOS", "No se indicó ningún dato para cambiar.")
     with auditar(EVENTO, TABLA, usuario, ip, f"edicion atm={id_atm}") as aud:  # noqa: SIM117
         with conn.begin():
-            fila = _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
-            if fila["estado"] == "R":
-                raise problema(
-                    409, "TERMINAL_RETIRADO", "Un terminal retirado no se modifica."
-                )
+            _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
             repo.actualizar_datos(conn, id_atm, campos)
             aud.id_registro = str(id_atm)
             aud.confirmar(conn, cambios={"campos": sorted(campos)})
@@ -182,34 +177,28 @@ def cambiar_estado(
     ):
         fila = _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
         actual = fila["estado"]
-        if actual == "R":
-            raise problema(
-                409,
-                "TERMINAL_RETIRADO",
-                "Un terminal retirado no se reactiva.",
-            )
         if actual == datos.estado:
             raise problema(
                 409,
                 "ESTADO_SIN_CAMBIO",
                 f"El terminal ya está {_NOMBRES[actual]}.",
             )
-        if datos.estado == "R" and repo.efectivo_en_gavetas(conn, id_atm) > 0:
-            raise problema(
-                409,
-                "TERMINAL_CON_EFECTIVO",
-                "Descargue el efectivo de las gavetas antes de retirar el terminal.",
-            )
         mantenimiento = (hoy or ahora_ecuador().date()) if datos.estado == "M" else None
         repo.cambiar_estado(
             conn,
             id_atm,
             datos.estado,
-            datos.motivo if datos.estado != "A" else None,
             mantenimiento,
         )
         aud.id_registro = str(id_atm)
-        aud.confirmar(conn, cambios={"anterior": actual, "nuevo": datos.estado})
+        aud.confirmar(
+            conn,
+            cambios={
+                "anterior": actual,
+                "nuevo": datos.estado,
+                "motivo": datos.motivo,
+            },
+        )
         return _terminal(repo.obtener(conn, id_atm) or {})
 
 
@@ -242,11 +231,7 @@ def configurar_gaveta(
 ) -> list[Gaveta]:
     with auditar(EVENTO, TABLA, usuario, ip, f"gaveta atm={id_atm} n={numero}") as aud:  # noqa: SIM117
         with conn.begin():
-            terminal = _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
-            if terminal["estado"] == "R":
-                raise problema(
-                    409, "TERMINAL_RETIRADO", "Un terminal retirado no se modifica."
-                )
+            _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
             billete = repo.denominacion(conn, datos.id_denominacion)
             if (
                 billete is None

@@ -31,12 +31,12 @@ def leer_gavetas(conn: Connection, id_atm: int) -> list[dict[str, Any]]:
     return [dict(fila) for fila in filas]
 
 
-# Tipos de movimiento de gaveta (E10). Si el ambiente ya restringe `TipoMovimiento`
-# con otro vocabulario, ajustar aquí y en la migración 202612061600.
-MOV_RETIRO = "Retiro"
-MOV_REVERSO = "Reverso"
-MOV_ABASTECIMIENTO = "Abastecimiento"
-MOV_DESCARGA = "Descarga"
+# Vocabulario real de ATM.GavetaMovimiento.TipoMovimiento (CHECK CK_GavetaMovimiento_Tipo).
+# CK_GavetaMovimiento_Origen: RETIRO exige IdTransaccion; ABASTECIMIENTO/DESCARGA exigen
+# IdMovimientoBoveda; DESCARGA exige EsRemanente y los demás lo exigen nulo.
+MOV_RETIRO = "RETIRO"
+MOV_ABASTECIMIENTO = "ABASTECIMIENTO"
+MOV_DESCARGA = "DESCARGA"
 
 
 def mover_gaveta(
@@ -44,17 +44,18 @@ def mover_gaveta(
     id_gaveta: int,
     delta: int,
     tipo: str,
-    id_transaccion: int | None,
-    id_asiento: int | None,
+    id_fecha_contable: int,
     *,
-    estricto: bool = True,
-    id_solicitud: int | None = None,
+    id_transaccion: int | None = None,
+    id_movimiento_boveda: int | None = None,
+    registrado_por: int | None = None,
+    autorizado_por: int | None = None,
+    es_remanente: bool | None = None,
 ) -> tuple[int, int]:
     """Suma `delta` piezas (negativo = baja) a la gaveta y deja su movimiento.
 
     La fila ya viene bloqueada por la lectura de gavetas; la condición del UPDATE es la
-    defensa final contra saldo negativo. `estricto` (retiros y abastecimientos) exige además
-    gaveta activa y no superar la capacidad; un reverso nunca debe quedar bloqueado por ellas. Devuelve
+    defensa final contra saldo negativo, gaveta inactiva y capacidad excedida. Devuelve
     (anterior, posterior). Lanza `ValueError` si la gaveta no admite el movimiento: el
     llamador está dentro de una transacción y debe revertirla.
     """
@@ -66,16 +67,12 @@ def mover_gaveta(
             UPDATE ATM.Gaveta
             SET CantidadActual = CantidadActual + :delta
             OUTPUT DELETED.CantidadActual, INSERTED.CantidadActual INTO @r
-            WHERE IdGaveta = :id AND (:estricto = 0 OR Estado = 'A')
+            WHERE IdGaveta = :id AND Estado = 'A'
               AND CantidadActual + :delta >= 0
-              AND (:estricto = 0 OR CantidadActual + :delta <= Capacidad);
+              AND CantidadActual + :delta <= Capacidad;
             SELECT Anterior, Posterior FROM @r;
         """),
-            {
-                "id": id_gaveta,
-                "delta": delta,
-                "estricto": 1 if estricto else 0,
-            },
+            {"id": id_gaveta, "delta": delta},
         )
         .mappings()
         .one_or_none()
@@ -85,24 +82,28 @@ def mover_gaveta(
     conn.execute(
         text("""
             INSERT INTO ATM.GavetaMovimiento (
-                IdGaveta, IdTransaccion, TipoMovimiento, Cantidad,
-                CantidadAnterior, CantidadPosterior, FechaMovimiento, IdAsientoContable,
-                IdSolicitud
+                IdGaveta, TipoMovimiento, CantidadAnterior, Cantidad, CantidadPosterior,
+                IdTransaccion, IdMovimientoBoveda, FechaMovimiento, RegistradoPor,
+                AutorizadoPor, IdFechaContable, EsRemanente
             ) VALUES (
-                :id, :transaccion, :tipo, :cantidad, :anterior, :posterior,
+                :id, :tipo, :anterior, :cantidad, :posterior,
+                :transaccion, :boveda,
                 CONVERT(datetime2, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'),
-                :asiento, :solicitud
+                :registrado, :autorizado, :fecha, :remanente
             )
         """),
         {
             "id": id_gaveta,
-            "transaccion": id_transaccion,
             "tipo": tipo,
-            "cantidad": abs(delta),
             "anterior": fila["Anterior"],
+            "cantidad": abs(delta),
             "posterior": fila["Posterior"],
-            "asiento": id_asiento,
-            "solicitud": id_solicitud,
+            "transaccion": id_transaccion,
+            "boveda": id_movimiento_boveda,
+            "registrado": registrado_por,
+            "autorizado": autorizado_por,
+            "fecha": id_fecha_contable,
+            "remanente": None if es_remanente is None else int(es_remanente),
         },
     )
     return int(fila["Anterior"]), int(fila["Posterior"])
@@ -113,6 +114,13 @@ def descontar_gaveta(
     id_gaveta: int,
     cantidad: int,
     id_transaccion: int,
-    id_asiento: int,
+    id_fecha_contable: int,
 ) -> None:
-    mover_gaveta(conn, id_gaveta, -cantidad, MOV_RETIRO, id_transaccion, id_asiento)
+    mover_gaveta(
+        conn,
+        id_gaveta,
+        -cantidad,
+        MOV_RETIRO,
+        id_fecha_contable,
+        id_transaccion=id_transaccion,
+    )
