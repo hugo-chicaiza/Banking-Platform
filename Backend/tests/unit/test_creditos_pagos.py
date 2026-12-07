@@ -4,6 +4,7 @@ from typing import cast
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import Connection
 
 from app.modules.creditos.pagos import (
     CuotaAplicada,
@@ -208,7 +209,10 @@ def test_rubro_pago_exige_asignacion_contable_unica() -> None:
         def execute(self, *_):
             return Resultado()
 
-    assert _rubro_pago(Conexion(), 4, "CAPITAL", date(2026, 12, 1)) == 123
+    assert (
+        _rubro_pago(cast(Connection, Conexion()), 4, "CAPITAL", date(2026, 12, 1))
+        == 123
+    )
 
 
 def test_rubro_pago_rechaza_asignacion_duplicada() -> None:
@@ -224,7 +228,7 @@ def test_rubro_pago_rechaza_asignacion_duplicada() -> None:
             return Resultado()
 
     with pytest.raises(HTTPException) as error:
-        _rubro_pago(Conexion(), 4, "CAPITAL", date(2026, 12, 1))
+        _rubro_pago(cast(Connection, Conexion()), 4, "CAPITAL", date(2026, 12, 1))
     assert (
         cast(dict[str, str], error.value.detail)["code"]
         == "CUENTA_RUBRO_PAGO_NO_CONFIGURADA"
@@ -276,6 +280,6 @@ def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(monkeypatch) 
         (fila,),
     )
 
-    assert _distribucion_cartera(object(), credito, date(2026, 12, 1)) == {
-        701: Decimal("25.00")
-    }
+    assert _distribucion_cartera(
+        cast(Connection, object()), credito, date(2026, 12, 1)
+    ) == {701: Decimal("25.00")}

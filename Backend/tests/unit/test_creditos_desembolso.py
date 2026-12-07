@@ -1,8 +1,10 @@
 from datetime import date
 from decimal import Decimal
+from typing import cast
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import Connection
 
 from app.modules.creditos import configuracion, desembolso
 from app.modules.creditos.amortizacion import calcular_plan
@@ -160,16 +162,16 @@ def test_capital_por_bandas_usa_bandas_vigentes_y_auxiliares(monkeypatch):
     )
     monkeypatch.setattr(desembolso, "cuenta_contable", lambda *_args: 900 + _args[-1])
     resultado = capital_por_bandas(
-        object(),
+        cast(Connection, object()),
         3,
         date(2027, 1, 1),
         Simulacion(
             tasa_nominal_anual=Decimal("0.1"),
             cuota_referencial=plan[0].valor,
-            total_intereses=sum(c.interes for c in plan),
+            total_intereses=sum((c.interes for c in plan), Decimal(0)),
             total_seguros=Decimal(0),
             total_impuestos=Decimal(0),
-            costo_total=sum(c.valor for c in plan),
+            costo_total=sum((c.valor for c in plan), Decimal(0)),
             plan=plan,
         ),
     )
@@ -180,7 +182,7 @@ def test_capital_por_bandas_falla_cerrado_si_no_hay_banda(monkeypatch):
     monkeypatch.setattr(configuracion, "vigente", lambda *_args, **_kwargs: [])
     with pytest.raises(HTTPException) as error:
         capital_por_bandas(
-            object(),
+            cast(Connection, object()),
             3,
             date(2027, 1, 1),
             Simulacion(
@@ -193,7 +195,7 @@ def test_capital_por_bandas_falla_cerrado_si_no_hay_banda(monkeypatch):
                 plan=[],
             ),
         )
-    assert error.value.detail["code"] == "BANDAS_NO_CONFIGURADAS"
+    assert cast(dict[str, str], error.value.detail)["code"] == "BANDAS_NO_CONFIGURADAS"
 
 
 def test_validar_desembolso_requiere_aprobacion_distinta_y_requisitos(monkeypatch):
@@ -257,4 +259,4 @@ def test_validar_desembolso_rechaza_creador_o_aprobador(actor, monkeypatch):
         desembolso.validar_desembolso(
             conn, id_solicitud=7, agencia="001", actor=actor, fecha=date(2026, 12, 1)
         )
-    assert error.value.detail["code"] == "SEGREGACION_DESEMBOLSO"
+    assert cast(dict[str, str], error.value.detail)["code"] == "SEGREGACION_DESEMBOLSO"

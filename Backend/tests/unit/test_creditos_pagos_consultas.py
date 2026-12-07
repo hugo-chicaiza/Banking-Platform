@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
@@ -142,7 +143,7 @@ def test_datos_credito_rechaza_inconsistencias_de_agencia_estado_y_cuenta(
     with pytest.raises(HTTPException) as error:
         _datos_credito(conn, 8, agencia, 10)
     assert error.value.status_code in {404, 409}
-    assert error.value.detail["code"] == codigo
+    assert cast(dict[str, str], error.value.detail)["code"] == codigo
 
 
 def test_datos_credito_devuelve_fila_valida():
