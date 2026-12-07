@@ -869,6 +869,32 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
 # Cobertura de las rutas aditivas y de los contratos incorporados desde develop.
 ROLES_POR_RUTA.update(
     {
+        # E10: terminales, gavetas y solicitudes de efectivo del cajero
+        ("GET", "/api/v1/atm/terminales"): ("SUPERVISOR", "ADMIN"),
+        ("POST", "/api/v1/atm/terminales"): ("ADMIN",),
+        ("GET", "/api/v1/atm/terminales/{idATM}"): ("SUPERVISOR", "ADMIN"),
+        ("PATCH", "/api/v1/atm/terminales/{idATM}"): ("ADMIN",),
+        ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): ("SUPERVISOR", "ADMIN"),
+        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): (
+            "SUPERVISOR",
+            "CAJERO",
+            "ADMIN",
+        ),
+        ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): ("ADMIN",),
+        ("POST", "/api/v1/atm/terminales/{idATM}/abastecimientos"): (
+            "SUPERVISOR",
+            "ADMIN",
+        ),
+        ("POST", "/api/v1/atm/terminales/{idATM}/descargas"): ("SUPERVISOR", "ADMIN"),
+        ("GET", "/api/v1/atm/solicitudes-efectivo"): ("SUPERVISOR", "ADMIN"),
+        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion"): (
+            "SUPERVISOR",
+            "ADMIN",
+        ),
+        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): (
+            "SUPERVISOR",
+            "ADMIN",
+        ),
         # E8-01: bitácora de auditoría
         ("POST", "/api/v1/auditoria/eventos/busqueda"): (
             "ADMIN",
@@ -1202,6 +1228,11 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
         "/api/v1/contabilidad/asientos/{idAsiento}/envio",
         "/api/v1/contabilidad/asientos/{idAsiento}/reverso",
+        # E10: abastecimiento/descarga y su confirmación resuelven la identidad (WorkOS)
+        "/api/v1/atm/terminales/{idATM}/abastecimientos",
+        "/api/v1/atm/terminales/{idATM}/descargas",
+        "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion",
+        "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo",
     }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
