@@ -1,6 +1,23 @@
 ﻿# E9-08 #31 — estructura base de crédito
 
-La migración prepara la persistencia del crédito y su historial. El despliegue no debe activarse con este bloque solo. Aún faltan el productor monetario, el esquema y proceso de reverso, y la reclasificación histórica aprobada.
+El productor usa el canal SIS. Registra crédito, cuotas, abono neto, SOLCA, retención cuando aplica, asiento por bandas, comprobante y plan final. El reverso exige aprobación por la cola institucional y se limita al día contable del desembolso.
+
+## Orden en SSMS
+
+Partir del esquema de E9-01, E9-06 y E9-07 ya verificado en el entorno. Mantener una pestaña por base y establecer el contexto de sesión en cada una.
+
+| Orden | Base | Archivo |
+| --- | --- | --- |
+| 1 | CooperativaDB | [202612031700_e908_credito](../migrations/cooperativa/202612031700_e908_credito.up.sql) |
+| 2 | CooperativaDB | [202612031710_e908_plan_estructurado](../migrations/cooperativa/202612031710_e908_plan_estructurado.up.sql) |
+| 3 | CooperativaDB | [202612031720_e907_validacion_evidencia](../migrations/cooperativa/202612031720_e907_validacion_evidencia.up.sql) |
+| 4 | CooperativaDB | [202612031730_e908_reverso](../migrations/cooperativa/202612031730_e908_reverso.up.sql) |
+| 5 | SeguridadDB | [202612031731_e908_reverso](../migrations/seguridad/202612031731_e908_reverso.up.sql) |
+| 6 | CooperativaDB | [202612031740_e908_reconstruccion_historica](../migrations/cooperativa/202612031740_e908_reconstruccion_historica.up.sql), tras la prevalidación |
+| 7 | CooperativaDB | [202612031750_e907_consentimiento_seguro](../migrations/cooperativa/202612031750_e907_consentimiento_seguro.up.sql) |
+| 8 | CooperativaDB | [202612031751_e907_consentimiento_plan](../migrations/cooperativa/202612031751_e907_consentimiento_plan.up.sql) |
+
+Antes de la reconstrucción, cotejar cada desembolso y sus auxiliares con el mayor mediante los guiones de prevalidación y conciliación. La reclasificación se ejecuta por E2-01 con asiento aprobado. Antes de habilitar el flujo, verificar el tipo y canal SIS, la plantilla vigente y el mapeo de cartera por tramo, las fuentes institucionales de evidencia y los permisos efectivos de desembolso, reverso y validación. Certificar un desembolso positivo, la segregación, el reintento, el reverso y la conciliación histórica en QA.
 
 ## CooperativaDB
 
@@ -37,7 +54,7 @@ La reversión de esta estructura solo procede antes de que existan créditos, ev
 
 ## Reparto y datos históricos
 
-La versión institucional CREDITO_DESEMBOLSO_CUENTA contabiliza neto y SOLCA con un auxiliar de cartera. El motor hoy admite una cuenta por par (origen, rol). La distribución multibanda requiere ampliar esa representación y validar la imputación de cada tramo antes de usar el productor. La migración histórica no se ejecutará con una distribución inferida: necesita validar desembolsos, capital pendiente, vencimientos, auxiliares vigentes y el asiento de reclasificación E2-01.
+La versión institucional CREDITO_DESEMBOLSO_CUENTA contabiliza neto y SOLCA. El productor entrega al motor el reparto de cartera por auxiliar y comprueba que suma el capital contractual. La prueba positiva debe verificar cada tramo y la cuenta destino. La reconstrucción histórica requiere validar desembolsos, capital pendiente, vencimientos, auxiliares vigentes y el asiento de reclasificación E2-01.
 
 ## Plan estructurado versionado
 
@@ -73,8 +90,7 @@ WHERE name=N'CK_E908_ValidacionEvidencia';
 
 Se esperan ambos tamaños no nulos y la restricción habilitada y confiable.
 El ensayo en SQL aislado conservó las validaciones anteriores y rechazó el desembolso con garantía faltante.
-El paquete aún no debe ejecutarse en Azure. Falta validar el recorrido positivo con el catálogo SIS de desembolso
-y completar reverso, garantía, migración histórica y despliegue.
+La habilitación requiere validar el recorrido positivo con el catálogo SIS, la evidencia institucional y el mayor contable del entorno.
 
 ## Reverso autorizado
 
