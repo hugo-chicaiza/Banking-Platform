@@ -157,6 +157,8 @@ def validar_reverso_pago(
             "PAGO_CREDITO_INCONSISTENTE",
             "El total aplicado a cuotas no coincide con el movimiento monetario.",
         )
+
+
 def distribuir_pago(
     monto: Decimal, cuotas: tuple[CuotaPendiente, ...]
 ) -> tuple[CuotaAplicada, ...]:
@@ -1216,15 +1218,19 @@ def reversar_pago(
 
 
 def credito_de_transaccion(conn: Connection, id_transaccion: int) -> int:
-    creditos = conn.execute(
-        text("""
+    creditos = (
+        conn.execute(
+            text("""
             SELECT DISTINCT q.IdCredito
             FROM Credito.CreditoCuotaPago p WITH (HOLDLOCK)
             JOIN Credito.CreditoCuota q WITH (HOLDLOCK) ON q.IdCuota=p.IdCuota
             WHERE p.IdTransaccion=:transaccion
         """),
-        {"transaccion": id_transaccion},
-    ).scalars().all()
+            {"transaccion": id_transaccion},
+        )
+        .scalars()
+        .all()
+    )
     if len(creditos) != 1:
         raise problema(
             409,

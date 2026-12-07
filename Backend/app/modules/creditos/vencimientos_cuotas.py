@@ -88,14 +88,18 @@ def _actualizar(conn: Connection, fila, fecha: date, trace: str) -> tuple[int, i
     if gracia is None:
         return 0, 1
     dias = dias_mora(fecha, fila.VencimientoPendiente, gracia)
-    cuotas = conn.execute(
-        _CUOTAS,
-        {
-            "credito": fila.IdCredito,
-            "fecha": fecha,
-            "gracia": gracia,
-        },
-    ).mappings().all()
+    cuotas = (
+        conn.execute(
+            _CUOTAS,
+            {
+                "credito": fila.IdCredito,
+                "fecha": fecha,
+                "gracia": gracia,
+            },
+        )
+        .mappings()
+        .all()
+    )
     for cuota in cuotas:
         if (
             cuota["EstadoNuevo"] == "VENCIDA"

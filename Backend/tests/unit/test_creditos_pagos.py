@@ -150,9 +150,7 @@ def test_permite_reverso_supervisado_coherente_y_en_orden() -> None:
         ({"total_original": Decimal("42.51")}, "PAGO_CREDITO_INCONSISTENTE"),
     ],
 )
-def test_rechaza_reversos_que_rompen_integridad(
-    cambios: dict, codigo: str
-) -> None:
+def test_rechaza_reversos_que_rompen_integridad(cambios: dict, codigo: str) -> None:
     parametros = {
         "titular_valido": True,
         "agencia_valida": True,

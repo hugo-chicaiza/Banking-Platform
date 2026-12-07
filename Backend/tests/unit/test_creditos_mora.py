@@ -38,9 +38,10 @@ def test_recupera_fechas_omitidas_en_orden_sin_repetir_periodos_existentes() -> 
 
 
 def test_no_devenga_durante_gracia() -> None:
-    assert fechas_mora_pendientes(
-        date(2026, 12, 1), 3, date(2026, 12, 4), frozenset()
-    ) == ()
+    assert (
+        fechas_mora_pendientes(date(2026, 12, 1), 3, date(2026, 12, 4), frozenset())
+        == ()
+    )
 
 
 def test_calcula_capital_vencido_segun_fecha_de_pago_y_reverso() -> None:
@@ -49,9 +50,15 @@ def test_calcula_capital_vencido_segun_fecha_de_pago_y_reverso() -> None:
         PagoCapital(Decimal("10.00"), date(2026, 12, 4), date(2026, 12, 6)),
     )
 
-    assert capital_vencido_en_fecha(Decimal("100.00"), pagos, date(2026, 12, 3)) == Decimal("100.00")
-    assert capital_vencido_en_fecha(Decimal("100.00"), pagos, date(2026, 12, 4)) == Decimal("80.00")
-    assert capital_vencido_en_fecha(Decimal("100.00"), pagos, date(2026, 12, 7)) == Decimal("80.00")
+    assert capital_vencido_en_fecha(
+        Decimal("100.00"), pagos, date(2026, 12, 3)
+    ) == Decimal("100.00")
+    assert capital_vencido_en_fecha(
+        Decimal("100.00"), pagos, date(2026, 12, 4)
+    ) == Decimal("80.00")
+    assert capital_vencido_en_fecha(
+        Decimal("100.00"), pagos, date(2026, 12, 7)
+    ) == Decimal("80.00")
 
 
 def test_rechaza_historial_de_capital_inconsistente() -> None:

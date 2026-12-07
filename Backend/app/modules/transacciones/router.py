@@ -207,7 +207,9 @@ def reversar(
                     conn,
                     usuario,
                     exigir_id_interno(id_interno),
-                    id_credito=pagos_credito.credito_de_transaccion(conn, id_transaccion),
+                    id_credito=pagos_credito.credito_de_transaccion(
+                        conn, id_transaccion
+                    ),
                     id_transaccion=id_transaccion,
                     motivo=datos.motivo,
                     ip=ip_cliente(request.scope),

@@ -38,9 +38,7 @@ def test_no_usa_condiciones_pendientes_de_confirmacion(monkeypatch) -> None:
     llamada = Mock(return_value=None)
     monkeypatch.setattr(vencimientos_cuotas.configuracion, "vigente", llamada)
 
-    gracia = vencimientos_cuotas._gracia_confirmada(
-        conn, 120, date(2026, 12, 4)
-    )
+    gracia = vencimientos_cuotas._gracia_confirmada(conn, 120, date(2026, 12, 4))
 
     assert gracia is None
     llamada.assert_called_once_with(

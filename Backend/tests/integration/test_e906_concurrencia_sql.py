@@ -151,6 +151,8 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
                 HashSha256 binary(32), Tamano int, FechaPlan date, PlanEstructurado nvarchar(max),
                 PRIMARY KEY(IdSolicitud,VersionPlan), UNIQUE(ClaveDocumento)
             );
+            -- E9-07 recovery also checks signed-document keys before deleting a blob.
+            CREATE TABLE Credito.CreditoFirmaSolicitud (ClaveDocumento varchar(32) NULL);
             CREATE TABLE Credito.CreditoPlanPendiente (
                 ClaveDocumento varchar(32) PRIMARY KEY, IdSolicitud bigint,
                 CreadoUTC datetime2 DEFAULT SYSUTCDATETIME()
