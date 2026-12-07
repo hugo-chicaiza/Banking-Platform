@@ -11,18 +11,14 @@ IF OBJECT_ID(N'ATM.SolicitudEfectivoATM',N'U') IS NOT NULL
  END;
 IF EXISTS (SELECT 1 FROM ATM.ATM WHERE Estado = 'R')
     THROW 57612,'Hay terminales retirados: la reversa perderia su estado.',1;
-IF OBJECT_ID(N'ATM.CuadreATM',N'U') IS NOT NULL AND COL_LENGTH(N'ATM.CuadreATM',N'IdAsientoContable') IS NOT NULL
-BEGIN
-    IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_CuadreATM_Asiento')
-        ALTER TABLE ATM.CuadreATM DROP CONSTRAINT FK_CuadreATM_Asiento;
-    ALTER TABLE ATM.CuadreATM DROP COLUMN IdAsientoContable;
-END;
 IF OBJECT_ID(N'ATM.GavetaMovimiento',N'U') IS NOT NULL AND COL_LENGTH(N'ATM.GavetaMovimiento',N'IdAsientoContable') IS NOT NULL
 BEGIN
     IF EXISTS (SELECT 1 FROM sys.foreign_keys WHERE name = N'FK_GavetaMovimiento_Asiento')
         ALTER TABLE ATM.GavetaMovimiento DROP CONSTRAINT FK_GavetaMovimiento_Asiento;
     ALTER TABLE ATM.GavetaMovimiento DROP COLUMN IdAsientoContable;
 END;
+IF OBJECT_ID(N'ATM.GavetaMovimiento',N'U') IS NOT NULL AND COL_LENGTH(N'ATM.GavetaMovimiento',N'IdSolicitud') IS NOT NULL
+    ALTER TABLE ATM.GavetaMovimiento DROP COLUMN IdSolicitud;
 IF EXISTS (SELECT 1 FROM sys.check_constraints WHERE name = N'CK_ATM_Estado_E10')
     ALTER TABLE ATM.ATM DROP CONSTRAINT CK_ATM_Estado_E10;
 /* Las columnas Ubicacion, NumeroSerieATM, FechaUltimoMantenimiento y MotivoEstado se
