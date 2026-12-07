@@ -16,10 +16,13 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.modules.auditoria import repository as repo
+from app.modules.auditoria import tipos_objetivo
 from app.modules.auditoria.schemas import (
     Aprobacion,
     EventoDetalle,
     EventoItem,
+    OpcionCatalogo,
+    OpcionesFiltros,
     PageEventos,
     Persona,
     TipoEvento,
@@ -135,7 +138,7 @@ def _item(fila: dict[str, Any]) -> EventoItem:
         canal=fila["Canal"],
         origen=fila["DireccionIP"],
         resultado=fila["Resultado"],
-        tipo_objetivo=fila["TipoObjetivo"],
+        tipo_objetivo=tipos_objetivo.etiqueta(fila["TipoObjetivo"]),
         id_objetivo=fila["IdObjetivo"],
         correlacion=fila["IdCorrelacion"],
         descripcion=fila["Descripcion"],
@@ -151,6 +154,19 @@ def buscar(
     filas, total = repo.buscar_eventos(conn, filtros, alcance(usuario), page, page_size)
     return PageEventos(
         items=[_item(f) for f in filas], total=total, page=page, page_size=page_size
+    )
+
+
+def opciones_filtros(
+    conn: Connection, coop: Connection, filtros: dict[str, Any], usuario: Usuario
+) -> OpcionesFiltros:
+    """Valores para las listas de la bitácora, con el mismo rango y alcance."""
+    validar_filtros(coop, filtros, usuario)
+    agencias = alcance(usuario)
+    return OpcionesFiltros(
+        agencias=[OpcionCatalogo(**a) for a in repo.listar_agencias(coop, agencias)],
+        **repo.opciones_filtros(conn, filtros, agencias),
+        limite=repo.MAX_OPCIONES,
     )
 
 

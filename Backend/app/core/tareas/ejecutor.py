@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
+from app.core.trazabilidad import en_traza_vigente
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,7 @@ def _terminar(
     conn.commit()
 
 
+@en_traza_vigente()
 def ejecutar(
     tarea: Tarea, *, por: str | None = None, motivo: str | None = None
 ) -> Conteo:

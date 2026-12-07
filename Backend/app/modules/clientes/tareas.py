@@ -8,6 +8,7 @@ from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
 from app.core.security import audit
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.clientes import repository
 from app.modules.clientes.relaciones import edad_mayoria
@@ -123,7 +124,8 @@ def _riesgo(conn: Connection, fecha: date) -> dict[Evento, Conteo]:
           AND r.VigenteHasta<=:hasta AND c.Estado NOT IN ('Eliminado','Cerrado')
           AND ((r.EsPEP=0 AND r.NivelRiesgoLAFT<>'Alto') OR EXISTS (
             SELECT 1 FROM Seguridad.AprobacionAplicada a WITH (HOLDLOCK)
-            WHERE a.IdSolicitud=r.IdSolicitud AND a.CodigoTransaccion='CLI-RIESGO'
+            WHERE a.IdSolicitud=r.IdSolicitud
+              AND a.CodigoTransaccion IN ('CLI-RIESGO','CLI-REINCORPORAR')
           ))
     """),
         {"hasta": fecha + timedelta(days=dias)},
@@ -192,6 +194,7 @@ def _ejecutar(tarea: Callable[[Connection, date], dict[Evento, Conteo]]) -> Cont
                     usuario=None,
                     ip=None,
                     descripcion=f"Registros de seguimiento: {conteo.modificados}",
+                    sujeto=SUJETO_SISTEMA,
                 )
             )
     return Conteo(

@@ -2,8 +2,9 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Never
+from typing import Literal, Never
 
+from fastapi import HTTPException
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -277,6 +278,83 @@ def _aplicar(
         repo.vincular_asiento(conn, movimiento, asiento)
     boveda["saldo_actual"] = saldo
     return movimiento
+
+
+def movimiento_efectivo_atm(
+    conn: Connection,
+    id_boveda: int,
+    tipo: Literal["AbastecimientoATM", "RemanenteATM"],
+    piezas: dict[int, int],
+    *,
+    actor: int,
+    autorizador: int,
+    fecha_contable: int,
+    observaciones: str | None,
+    agencia: str,
+) -> tuple[int, Decimal]:
+    """Egreso (abastecimiento) o ingreso (remanente) de la bóveda por denominación (E10-03).
+
+    Corre en la transacción del llamador y NO contabiliza: el canal ATM genera su asiento
+    (`DOT_ATM` / `DEV_ATM`) y lo liga con `vincular_asiento`. Exige bóveda activa de la
+    agencia del terminal, inventario cuadrado y piezas suficientes. Devuelve
+    (IdMovimiento, monto).
+    """
+    if not conn.in_transaction():
+        raise RuntimeError("El movimiento requiere la transacción del llamador.")
+    boveda = _exigir_boveda(
+        repo.obtener_boveda(conn, id_boveda, bloquear=True), estado=True
+    )
+    if boveda["id_agencia"] != agencia:
+        raise problema(
+            409,
+            "BOVEDA_OTRA_AGENCIA",
+            "La bóveda no pertenece a la agencia del terminal.",
+        )
+    catalogo = repo.denominaciones(conn, sorted(piezas))
+    if len(catalogo) != len(piezas) or any(
+        d["estado"] != "A" for d in catalogo.values()
+    ):
+        raise problema(
+            422,
+            "DENOMINACION_NO_ENCONTRADA",
+            "Una denominación no existe o no está activa.",
+        )
+    valores = {i: Decimal(str(d["valor"])) for i, d in catalogo.items()}
+    ingreso = tipo == "RemanenteATM"
+    try:
+        movimiento = _aplicar(
+            conn,
+            boveda,
+            tipo,
+            ingreso,
+            piezas,
+            valores,
+            actor,
+            autorizador,
+            fecha_contable,
+            observaciones,
+            contabilizar=False,
+        )
+    except HTTPException as error:
+        if (
+            error.status_code == 422
+            and not ingreso
+            and _codigo(error) == "SALDO_INSUFICIENTE"
+        ):
+            raise problema(
+                422,
+                "BOVEDA_SIN_DENOMINACION",
+                "La bóveda no tiene las piezas pedidas.",
+            ) from None
+        raise
+    monto = sum((valores[i] * n for i, n in piezas.items()), Decimal(0))
+    return movimiento, monto
+
+
+def vincular_asiento_movimiento(
+    conn: Connection, movimiento: int, asiento: int
+) -> None:
+    repo.vincular_asiento(conn, movimiento, asiento)
 
 
 def registrar_movimiento() -> Never:
@@ -863,3 +941,7 @@ def resolver_novedad(
                 },
             )
             return _arqueo(conn, fila)
+
+
+def _codigo(error: HTTPException) -> str | None:
+    return error.detail.get("code") if isinstance(error.detail, dict) else None

@@ -21,6 +21,7 @@ from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
 from app.core.security import audit
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
 from app.modules.parametros import general
 
@@ -170,6 +171,7 @@ def verificar(
                 ip=None,
                 descripcion=f"primera secuencia rota={rota} rango={rango[0]}-{rango[1]}",
                 canal="SISTEMA" if ejecutada_por is None else "API",
+                sujeto=SUJETO_SISTEMA if ejecutada_por is None else None,
             )
         )
     return resultado
@@ -229,6 +231,7 @@ def tarea_archivar() -> Conteo:
             ip=None,
             descripcion=f"registros archivados={movidos} anteriores a {corte:%Y-%m-%d} UTC ({anios} años)",
             canal="SISTEMA",
+            sujeto=SUJETO_SISTEMA,
         )
     )
     return Conteo(procesados=movidos, modificados=movidos)

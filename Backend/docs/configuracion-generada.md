@@ -16,7 +16,7 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `LIMITE_PETICIONES_ACTIVO` | `<class 'bool'>` | `True` | Por minuto y por IP. Mientras no se configure el proxy en Azure, todos llegan con la misma IP y comparten el límite. |
 | `EDITOR_ACCESOS_ACTIVO` | `<class 'bool'>` | `False` | Parámetro editor accesos activo |
 | `EDITOR_FUNCIONES_ACTIVO` | `<class 'bool'>` | `False` | Parámetro editor funciones activo |
-| `REVELACION_EXIGE_MFA` | `<class 'bool'>` | `False` | E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente. Pendiente: apagado hasta validarlo con usuarios; la revelación sigue auditada. |
+| `REVELACION_EXIGE_MFA` | `<class 'bool'>` | `True` | E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente. Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría. |
 | `E104_POLITICA_ROLES_ACTIVA` | `<class 'bool'>` | `False` | Parámetro e104 politica roles activa |
 | `E104_POLITICA_ROLES` | `str \| None` | `None` | Parámetro e104 politica roles |
 | `E104_PERMISO_APROBAR_ROLES` | `<class 'str'>` | `''` | Parámetro e104 permiso aprobar roles |

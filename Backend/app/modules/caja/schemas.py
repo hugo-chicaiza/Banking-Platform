@@ -9,7 +9,9 @@ from pydantic import (
     AfterValidator,
     ConfigDict,
     Field,
+    SecretStr,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 from pydantic.alias_generators import to_camel
@@ -502,6 +504,38 @@ class PrevalidacionVentanilla(Entrada):
         return modelo.model_validate(datos)
 
 
+class ConsultaCuentaDestino(Entrada):
+    numero_cuenta_destino: SecretStr = Field(
+        repr=False, json_schema_extra={"minLength": 1, "maxLength": 20}
+    )
+
+    @field_validator("numero_cuenta_destino", mode="before")
+    @classmethod
+    def validar_numero(cls, numero: object) -> str:
+        if (
+            not isinstance(numero, str)
+            or not 1 <= len(numero) <= 20
+            or numero != numero.strip()
+            or not numero.isprintable()
+        ):
+            raise ValueError("Número de cuenta inválido.")
+        return numero
+
+
+class CuentaDestino(CamelModel):
+    titular_enmascarado: str
+
+
+class TransferenciaVentanilla(RetiroVentanilla, ConsultaCuentaDestino):
+    @model_validator(mode="after")
+    def validar_transferencia(self) -> "TransferenciaVentanilla":
+        if self.id_cliente_presentante is None:
+            raise ValueError("La transferencia requiere identificar al presentante.")
+        if self.desglose is not None:
+            raise ValueError("La transferencia interna no admite desglose de efectivo.")
+        return self
+
+
 class ResultadoPrevalidacion(CamelModel):
     tipo: Literal["Deposito", "Retiro"]
     monto: Money
@@ -577,6 +611,8 @@ class Comprobante(CamelModel):
 # --- CAJ-10: series de billetes ----------
 
 
+MAX_SERIES_BILLETES = 1_000
+
 Serie = Annotated[
     str,
     StringConstraints(
@@ -593,12 +629,12 @@ class SeriesBilletesRequest(Entrada):
 
     cantidad_declarada: Annotated[
         int,
-        Field(gt=0, le=1000),
+        Field(gt=0, le=MAX_SERIES_BILLETES),
     ]
 
     series: Annotated[
         list[Serie],
-        Field(min_length=1, max_length=1000),
+        Field(min_length=1, max_length=MAX_SERIES_BILLETES),
     ]
 
     @model_validator(mode="after")

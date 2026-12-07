@@ -158,7 +158,8 @@ def encolar_evento(
         {
             "codigo": codigo,
             "sujeto": sujeto,
-            "idInterno": None,  # sin FK a Organizacion.Usuarios que pueda perder el evento
+            # El relevo busca el UsuarioID por `sujeto` al pasar el evento a la bitácora
+            "idInterno": None,
             "organizacion": organizacion,
             "roles": roles,
             "agencia": agencia,
@@ -301,6 +302,7 @@ def auditar(
                 roles=usuario.roles_texto(),
                 agencia=_agencia_leida(usuario),
                 sesion=getattr(usuario, "id_sesion", None),
+                sujeto=usuario.id_usuario,
             )
         )
         raise
@@ -318,5 +320,6 @@ def auditar(
             roles=usuario.roles_texto(),
             agencia=_agencia_leida(usuario),
             sesion=getattr(usuario, "id_sesion", None),
+            sujeto=usuario.id_usuario,
         )
     )

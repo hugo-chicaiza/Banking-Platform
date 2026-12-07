@@ -1,12 +1,16 @@
 """ATM-08 HTTP con JWT y credencial sinteticos; ninguna conexion SQL real."""
 
+from datetime import datetime
+from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
 
+from app.core.api.errors import problema
+from app.core.database.db import cooperativa
+from app.modules.atm import reversos_nucleo
 from app.modules.atm import reversos_service as svc
 from app.modules.transacciones import service as trx_service
-from app.modules.transacciones.dependencias import dependencias_operacion
 from tests.integration.atm_http_scenarios import preparar_fallo_autenticacion
 from tests.integration.test_atm_transferencias_local import http  # noqa: F401 -- fixture sin SQL y con spies financieros.
 from tests.unit.test_atm_api import api  # noqa: F401 -- fixture RSA y credencial efimeras.
@@ -15,33 +19,60 @@ BODY = {"idTransaccion": 70, "motivo": "TIMEOUT"}
 URL = "/api/v1/atm/reversos"
 
 
+COMPROBANTE = reversos_nucleo.ComprobanteReverso(
+    id_transaccion=2002,
+    numero_comprobante="REV-20261206-000002",
+    estado="Completada",
+    codigo_respuesta="00",
+    monto=Decimal("40.00"),
+    comision=Decimal("0.45"),
+    saldo_disponible=Decimal("1000.00"),
+    fecha_hora_sistema=datetime(2026, 12, 6, 10, 31),
+)
+
+
 @pytest.fixture
 def cliente(request, monkeypatch):
     e = request.getfixturevalue("http")
     monkeypatch.setattr(svc, "prevalidar_reverso", e.prohibido)
     monkeypatch.setattr(trx_service, "reversar", e.prohibido)
-    return e
+    e.app.dependency_overrides[cooperativa] = lambda: MagicMock()
+    e.llamadas = []
+    e.resultado = (COMPROBANTE, False)
+
+    def reversar(conn, sesion, terminal, entrada, ip):
+        e.llamadas.append(entrada)
+        return e.resultado
+
+    monkeypatch.setattr(reversos_nucleo, "reversar_retiro", reversar)
+    yield e
+    e.app.dependency_overrides.pop(cooperativa, None)
 
 
-def test_cerrado_sin_efectos_y_sin_datos_sensibles(cliente, caplog):
-    for _ in range(2):
-        r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
-        assert r.status_code == 404
-        assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
-        assert r.headers["content-type"].startswith("application/problem+json")
-        assert r.headers["cache-control"] == "no-store"
-        assert "idTransaccion" not in r.json()
-        assert cliente.token not in caplog.text + r.text
-        assert cliente.secret not in caplog.text + r.text
-    cliente.prohibido.assert_not_called()
+def test_reverso_devuelve_201_y_el_reintento_200(cliente, caplog):
+    r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
+    assert r.status_code == 201 and "Idempotent-Replay" not in r.headers
+    assert r.headers["cache-control"] == "no-store"
+    cuerpo = r.json()
+    assert cuerpo["tipoTransaccion"] == "Reverso" and cuerpo["idTransaccion"] == 2002
+    assert cuerpo["comision"] == 0.45 and cuerpo["saldoDisponible"] == 1000.0
+    assert cliente.token not in caplog.text + r.text
+    cliente.resultado = (COMPROBANTE, True)
+    r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
+    assert r.status_code == 200 and r.headers["Idempotent-Replay"] == "true"
 
 
-def test_deps_de_otro_modulo_no_habilitan(cliente):
-    cliente.app.dependency_overrides[dependencias_operacion] = lambda: MagicMock()
-    assert (
-        cliente.client.post(URL, json=BODY, headers=cliente.headers).status_code == 404
-    )
-    cliente.prohibido.assert_not_called()
+def test_funcion_deshabilitada_no_filtra_nada(cliente, monkeypatch, caplog):
+    def cerrado(*a):
+        raise problema(404, "FUNCION_NO_DISPONIBLE", "La funcion no esta disponible.")
+
+    monkeypatch.setattr(reversos_nucleo, "reversar_retiro", cerrado)
+    r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
+    assert r.status_code == 404 and r.json()["code"] == "FUNCION_NO_DISPONIBLE"
+    assert r.headers["content-type"].startswith("application/problem+json")
+    assert "idTransaccion" not in r.json()
+    assert cliente.token not in caplog.text + r.text
+    assert cliente.secret not in caplog.text + r.text
 
 
 @pytest.mark.parametrize(
@@ -111,10 +142,10 @@ def test_lector_acotado_y_seguro(cliente):
     cliente.prohibido.assert_not_called()
 
 
-def test_openapi_parcial_sin_exito_ficticio(cliente):
+def test_openapi_documenta_exito_y_reintento(cliente):
     op = cliente.app.openapi()["paths"][URL]["post"]
     assert op["operationId"] == "ATM08"
-    assert "404" in op["responses"] and not {"200", "201"} & op["responses"].keys()
+    assert {"200", "201", "404", "409"} <= op["responses"].keys()
     assert op["security"] == [{"SesionATM": [], "APIKeyHeader": []}]
     assert set(
         op["requestBody"]["content"]["application/json"]["schema"]["properties"]

@@ -51,6 +51,7 @@ F-08 (brechas de la base) **no** se aplica, por decisión.
       | SeguridadDB | E4-07 (#385): `202612031210_contabilidad_cierre_mensual` (aplicada a mano en dev el 2026-12-02) |
       | CooperativaDB | E4-09 (#506): `202612031300_contabilidad_seguro_depositos` (aplicada a mano en dev el 2026-12-02) |
       | SeguridadDB | E4-09 (#506): `202612031310_contabilidad_seguro_depositos` (aplicada a mano en dev el 2026-12-02) |
+      | CooperativaDB | #628: `202612031320_contabilidad_aplicar_saldos_naturaleza` (aplicada a mano en dev el 2026-12-03) |
       Todas son repetibles (`MERGE`, `IF NOT EXISTS`), pero no deben quedar fuera de `Migracion.Bitacora`.
 - [ ] **Activar**: `MIGRACIONES_HABILITADAS=true` solo donde se ejecuten migraciones.
 
@@ -140,3 +141,18 @@ Guía: [E0-06-tareas.md](E0-06-tareas.md).
       migraciones y emergencias.
 - [ ] **Cerrar en GitHub los issues entregados**: E0-03, E0-05, E0-06, E0-11, E0-13, E0-16 y E0-18. Los PR los
       mencionan sin cerrarlos. E0-01 y E0-02 quedan abiertos hasta terminar lo de arriba.
+
+## E8-09 · WebJob de alertas (pendiente por activar)
+Anotado el 2026-12-05. Motivo: la cuenta de Azure es gratuita y se quiere cuidar el crédito.
+
+- [ ] **Decidir la activación de `aud-evaluar-alertas`** (`AUD_EVALUAR_ALERTAS`, cada 5 minutos).
+  - El despliegue de `develop` incluye `App_Data/jobs/triggered/aud-evaluar-alertas`: anotarlo aquí no lo detiene.
+  - Falta revisar en el portal de Azure (*WebJobs*) si aparece y si está corriendo, y el consumo del plan.
+- [ ] Al activarlo, comprobar sus ejecuciones en `Sistema.TareaEjecucion` y cerrar E8-09 (#420).
+
+## E8-02 · Integridad de la bitácora (pendiente)
+Anotado el 2026-12-05.
+
+- [ ] **Login de la aplicación sin `db_owner`**: la bitácora se protege con disparadores (#546) y un `db_owner` puede
+      deshabilitarlos. Es el mismo cambio de «Login de la aplicación con menos privilegios» (Transversales).
+- [ ] **Usuario de solo lectura para los reportes** (E8-03, pospuesto en #636). Anotado también en E11-02 (#429).

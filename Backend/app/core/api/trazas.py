@@ -56,7 +56,8 @@ def _id_registro(request: Request) -> str | None:
 
 
 def _agencia(usuario: Usuario) -> str | None:
-    # La que la ruta ya leyó en esta petición, sin consultar la base (igual que operador)
+    # La que la ruta ya leyó en esta petición, sin consultar la base; si no la leyó,
+    # el escritor la toma del contexto de la sesión, la asignada o la Matriz
     valor = usuario._leidos.get("agencia", usuario.id_agencia)
     return valor if isinstance(valor, str) else None
 
@@ -139,6 +140,7 @@ def _cierre(
                 roles=usuario.roles_texto(),
                 agencia=_agencia(usuario),
                 sesion=getattr(usuario, "id_sesion", None),
+                sujeto=usuario.id_usuario,
             )
         )
 

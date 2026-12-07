@@ -305,6 +305,7 @@ def _registrar_bloqueo(
             roles=usuario.roles_texto(),
             agencia=usuario.id_agencia,
             sesion=usuario.id_sesion,
+            sujeto=usuario.id_usuario,
         )
     )
 

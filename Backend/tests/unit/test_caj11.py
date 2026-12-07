@@ -241,6 +241,8 @@ def test_main_expone_las_operaciones_de_caja() -> None:
         "CAJ15CancelarSolicitud",
         "CAJ16ConsultarBorrador",
         "CAJ16GuardarBorrador",
+        "CAJTransferenciaConsultarDestino",
+        "CAJTransferenciaInterna",
     }
 
 

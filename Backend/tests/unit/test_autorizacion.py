@@ -50,6 +50,8 @@ LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
 EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
+    ("POST", "/api/v1/caja/cuentas-destino/consulta"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/transferencias"): ("CAJERO",),
     ("GET", "/api/v1/parametros/limites-operacion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
@@ -63,6 +65,16 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/aprobaciones"): AUTH,
     ("GET", "/api/v1/aprobaciones/accesos"): AUTH,
     ("GET", "/api/v1/aprobaciones/notificaciones"): AUTH,
+    ("POST", "/api/v1/aprobaciones/historial/busqueda"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/aprobaciones/indicadores"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("GET", "/api/v1/aprobaciones/{idSolicitud}"): AUTH,
     ("GET", "/api/v1/caja/solicitudes/{idSolicitud}"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/aprobar"): AUTH,
@@ -857,8 +869,39 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
 # Cobertura de las rutas aditivas y de los contratos incorporados desde develop.
 ROLES_POR_RUTA.update(
     {
+        # E10: terminales, gavetas y solicitudes de efectivo del cajero
+        ("GET", "/api/v1/atm/terminales"): ("SUPERVISOR", "ADMIN"),
+        ("POST", "/api/v1/atm/terminales"): ("ADMIN",),
+        ("GET", "/api/v1/atm/terminales/{idATM}"): ("SUPERVISOR", "ADMIN"),
+        ("PATCH", "/api/v1/atm/terminales/{idATM}"): ("ADMIN",),
+        ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): ("SUPERVISOR", "ADMIN"),
+        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): (
+            "SUPERVISOR",
+            "CAJERO",
+            "ADMIN",
+        ),
+        ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): ("ADMIN",),
+        ("POST", "/api/v1/atm/terminales/{idATM}/abastecimientos"): (
+            "SUPERVISOR",
+            "ADMIN",
+        ),
+        ("POST", "/api/v1/atm/terminales/{idATM}/descargas"): ("SUPERVISOR", "ADMIN"),
+        ("GET", "/api/v1/atm/solicitudes-efectivo"): ("SUPERVISOR", "ADMIN"),
+        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion"): (
+            "SUPERVISOR",
+            "ADMIN",
+        ),
+        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): (
+            "SUPERVISOR",
+            "ADMIN",
+        ),
         # E8-01: bitácora de auditoría
         ("POST", "/api/v1/auditoria/eventos/busqueda"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
+        ("POST", "/api/v1/auditoria/eventos/opciones"): (
             "ADMIN",
             "SUPERVISOR",
             "AUDITOR",
@@ -872,7 +915,6 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/auditoria/objetivos/{tipo}/{id}/eventos"): (
             "ADMIN",
             "SUPERVISOR",
-            "AUDITOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/exportacion"): ("ADMIN", "AUDITOR"),
         # E8-02: integridad de la bitácora
@@ -882,11 +924,21 @@ ROLES_POR_RUTA.update(
             "AUDITOR",
         ),
         ("GET", "/api/v1/auditoria/verificaciones"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+        # E8-09: alertas de seguridad
+        ("GET", "/api/v1/auditoria/alertas"): ("ADMIN",),
+        ("GET", "/api/v1/auditoria/alertas/{idAlerta}"): ("ADMIN",),
+        ("POST", "/api/v1/auditoria/alertas/{idAlerta}/revision"): ("ADMIN",),
+        ("GET", "/api/v1/auditoria/reglas-alerta"): ("ADMIN",),
+        ("PUT", "/api/v1/auditoria/reglas-alerta/{codigo}"): ("ADMIN",),
         # E8-03: motor de reportes (permiso por reporte en Reportes.Definicion)
         ("GET", "/api/v1/reportes"): AUTH,
         ("GET", "/api/v1/reportes/ejecuciones"): AUTH,
         ("POST", "/api/v1/reportes/{codigo}/vista"): AUTH,
         ("POST", "/api/v1/reportes/{codigo}/exportacion"): AUTH,
+        # E8-08: monitor de tareas programadas
+        ("GET", "/api/v1/sistema/tareas"): ("ADMIN", "AUDITOR"),
+        ("GET", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN", "AUDITOR"),
+        ("POST", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN",),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
@@ -1144,6 +1196,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
                 "/api/v1/productos",
                 "/api/v1/contabilidad/cuentas-producto",
                 "/api/v1/seguridad/historial-parametros",
+                "/api/v1/auditoria/reglas-alerta/",
             )
         )
         or ruta[1]
@@ -1175,6 +1228,11 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
         "/api/v1/contabilidad/asientos/{idAsiento}/envio",
         "/api/v1/contabilidad/asientos/{idAsiento}/reverso",
+        # E10: abastecimiento/descarga y su confirmación resuelven la identidad (WorkOS)
+        "/api/v1/atm/terminales/{idATM}/abastecimientos",
+        "/api/v1/atm/terminales/{idATM}/descargas",
+        "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion",
+        "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo",
     }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad

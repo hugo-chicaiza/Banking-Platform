@@ -20,6 +20,7 @@ from app.core.database.db import get_engine
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.database.session_scope import ERRORES_SQL, sesion_sql_acotada
 from app.core.security import audit
+from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.modules.atm.cambio_pin_service import (
     RecuperacionFueraVentana,
     RecuperacionNoConfirmada,
@@ -196,7 +197,7 @@ def elegible(conn: Connection, operacion: str, politica: Politica) -> bool:
 def observar(
     operacion: str, accion: str, resultado: str, *, ejecutor: str = "WEBJOB"
 ) -> bool:
-    """UsuarioID NULL: ejecutor tecnico, no suplanta al actor ni a WorkOS."""
+    """Ejecutor tecnico: va como `sys`, no suplanta al actor ni a WorkOS."""
     evento = audit.EventoAuditoria(
         accion=accion,
         tabla=TABLA,
@@ -206,6 +207,7 @@ def observar(
         ip=None,
         roles="",
         descripcion=f"ejecutor=ATM06_{ejecutor}; resultado={resultado}",
+        sujeto=SUJETO_SISTEMA,
     )
     try:
         audit._persistir(evento)

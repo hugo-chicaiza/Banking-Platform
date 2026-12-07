@@ -22,7 +22,7 @@ from app.core import csv as exportacion
 from app.core.config.settings import get_settings
 from app.core.csv import exportacion as csv_backend
 from app.core.database.db import cooperativa, seguridad
-from app.core.security import auth
+from app.core.security import audit, auth
 from app.main import app
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
@@ -871,6 +871,12 @@ def test_exportacion_directorio_registra_traza_sin_incluir_el_filtro(
         csv_backend,
         "get_engine",
         lambda _: SimpleNamespace(begin=lambda: nullcontext(conexion)),
+    )
+    # La prueba mira el INSERT; completar usuario y agencia tiene las suyas
+    monkeypatch.setattr(
+        audit,
+        "completar",
+        lambda _c, usuario, _s, agencia, _sesion=None: (usuario, agencia),
     )
     base.usuarios[3]["Nombres"] = "=1+1"
     r = client.post(

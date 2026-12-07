@@ -12,9 +12,12 @@ from app.core.csv import RESPUESTA_CSV
 from app.core.database.db import cooperativa
 from app.core.pdf import respuestas_pdf
 from app.core.security.auth import ROLES, Usuario, require_auth
+from app.modules.reportes import aprobaciones as _aprobaciones  # noqa: F401
+from app.modules.reportes import caja as _caja  # noqa: F401
 from app.modules.reportes import contables as _contables  # noqa: F401
 from app.modules.reportes import cuentas as _cuentas  # noqa: F401
 from app.modules.reportes import service
+from app.modules.reportes import tareas as _tareas  # noqa: F401
 from app.modules.reportes.schemas import (
     EntradaExportacion,
     EntradaVista,

@@ -31,6 +31,7 @@ from app.modules.clientes.schemas import (
     ClienteEstadoUpdate,
     ClienteHistorial,
     ClientePerfil,
+    ClienteReincorporacion,
     ClienteUpdate,
     ConsultaDocumentoBody,
     ContenidoEdicion,
@@ -646,7 +647,7 @@ def _validar_persona_y_catalogos(conn: Connection, payload: DatosAltaCliente) ->
 
 def solicitar_reincorporacion(
     conn: Connection,
-    payload: ClienteCreate,
+    payload: ClienteReincorporacion,
     modificado_por: int,
     direccion_ip: str,
     id_agencia: str | None = None,
@@ -739,10 +740,11 @@ def solicitar_reincorporacion(
 
     from app.modules.clientes.aprobacion_reincorporacion import ContenidoReincorporacion
 
-    datos_payload = payload.model_dump(mode="json", by_alias=True)
+    datos_payload = payload.model_dump(mode="json", by_alias=True, exclude={"riesgo"})
     contenido = ContenidoReincorporacion.model_validate(
         {
             "datos": datos_payload,
+            "riesgo": payload.riesgo.model_dump(mode="json", by_alias=True),
             "modificado_por": modificado_por,
             "direccion_ip": direccion_ip,
             "id_agencia": id_agencia,
@@ -1550,6 +1552,73 @@ def validar_reevaluable(conn: Connection, id_cliente: int) -> None:
         )
 
 
+def contenido_evaluacion(
+    conn: Connection, declarado: RiesgoCreate, evaluador: int, direccion_ip: str
+) -> tuple[ContenidoRiesgo, list[dict[str, Any]]]:
+    """E5-06 · Calcula nivel y resultado de lo declarado; devuelve también el catálogo
+    de los antecedentes marcados."""
+    tipos = _antecedentes_marcados(conn, declarado.antecedentes)
+    nivel, resultado, principal = calcular_evaluacion_riesgo(tipos, declarado.es_pep)
+    contenido = ContenidoRiesgo.model_validate(
+        {
+            "nivel_riesgo_laft": nivel,
+            "es_pep": declarado.es_pep,
+            "resultado_evaluacion": resultado,
+            "tiene_antecedentes": bool(declarado.antecedentes),
+            "id_tipo_antecedente": principal,
+            "antecedentes": sorted(declarado.antecedentes),
+            "observaciones": declarado.observaciones,
+            "evaluador": evaluador,
+            "direccion_ip": direccion_ip,
+        }
+    )
+    return contenido, tipos
+
+
+def aplicar_evaluacion_reincorporado(
+    conn: Connection,
+    id_cliente: int,
+    declarado: RiesgoCreate,
+    *,
+    evaluador: int,
+    direccion_ip: str,
+    id_solicitud: int,
+) -> None:
+    """E5-07 · Registra la evaluación aprobada junto con la reincorporación: consume el
+    turno y activa al cliente si cumple todo. La transacción es la de la cola."""
+    fecha_evaluacion = datetime.now(UTC)
+    fecha_operativa = fecha_evaluacion.astimezone(ZONA_ECUADOR).date()
+    id_apertura = _turno_evaluacion(conn, id_cliente)
+    contenido, _ = contenido_evaluacion(conn, declarado, evaluador, direccion_ip)
+    meses_vigencia = validar_datos_riesgo(conn, contenido, fecha_operativa)
+    id_intento = repository.registrar_intento_riesgo(
+        conn, id_cliente, id_apertura, evaluador
+    )
+    fila = repository.insertar_evaluacion_riesgo(
+        conn,
+        id_cliente,
+        contenido.model_dump(exclude={"evaluador", "direccion_ip"}),
+        evaluador=evaluador,
+        direccion_ip=direccion_ip,
+        fecha_evaluacion=fecha_evaluacion,
+        fecha_operativa=fecha_operativa,
+        meses_vigencia=meses_vigencia,
+        id_solicitud=id_solicitud,
+        antecedentes=contenido.antecedentes,
+    )
+    repository.vincular_intento_riesgo(
+        conn, id_intento, id_evaluacion=fila["id_evaluacion"]
+    )
+    activar_si_cumple(
+        conn,
+        id_cliente,
+        fecha_operativa,
+        actor=evaluador,
+        ip=direccion_ip,
+        solicitud_en_aplicacion=id_solicitud,
+    )
+
+
 SolicitarRiesgo = Callable[[dict[str, Any]], SolicitudAceptada]
 
 
@@ -1576,21 +1645,9 @@ def registrar_evaluacion_riesgo(
         fecha_evaluacion = datetime.now(UTC)
         fecha_operativa = fecha_evaluacion.astimezone(ZONA_ECUADOR).date()
         id_apertura = _turno_evaluacion(conn, id_cliente)
-        tipos = _antecedentes_marcados(conn, payload.antecedentes)
-        nivel, resultado, principal = calcular_evaluacion_riesgo(tipos, payload.es_pep)
-        contenido = ContenidoRiesgo.model_validate(
-            {
-                "nivel_riesgo_laft": nivel,
-                "es_pep": payload.es_pep,
-                "resultado_evaluacion": resultado,
-                "tiene_antecedentes": bool(payload.antecedentes),
-                "id_tipo_antecedente": principal,
-                "antecedentes": sorted(payload.antecedentes),
-                "observaciones": payload.observaciones,
-                "evaluador": evaluador,
-                "direccion_ip": direccion_ip,
-            }
-        )
+        contenido, _ = contenido_evaluacion(conn, payload, evaluador, direccion_ip)
+        nivel = contenido.nivel_riesgo_laft
+        resultado = contenido.resultado_evaluacion
         meses_vigencia = validar_datos_riesgo(conn, contenido, fecha_operativa)
         revision = requiere_revision_supervisor(contenido)
         if revision and solicitar is None:

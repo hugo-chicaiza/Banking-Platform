@@ -20,7 +20,9 @@ def jornada_nueva(conn: Connection, id_usuario: int, dotacion: Decimal) -> int:
             text("""
             SET NOCOUNT ON;
             UPDATE Caja.JornadasCaja
-            SET Estado = 'CERRADA', FechaHoraCierre = SYSDATETIME()
+            SET Estado = 'CERRADA',
+                FechaHoraCierre = CASE WHEN FechaHoraApertura >= SYSDATETIME()
+                    THEN DATEADD(second,1,FechaHoraApertura) ELSE SYSDATETIME() END
             WHERE IdUsuario = :u AND Estado = 'ABIERTA';
             INSERT Caja.CajaFisica (IdAgencia, CodigoCaja, Estado, FechaCreacion)
             VALUES ('001', :codigo, 1, SYSDATETIME());

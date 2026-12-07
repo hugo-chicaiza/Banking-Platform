@@ -100,10 +100,14 @@ def _redirect_uri(origen: str) -> str:
 
 
 def _auditar(
-    accion: str, resultado: audit.Resultado, descripcion: str, ip: str | None
+    accion: str,
+    resultado: audit.Resultado,
+    descripcion: str,
+    ip: str | None,
+    sujeto: str | None = None,
 ) -> None:
-    # UsuarioID tiene FK a Organizacion.Usuarios y el usuario vive en WorkOS: va NULL
-    # y el id de WorkOS queda en la descripción
+    # `sujeto` (id de WorkOS): al escribir se busca su UsuarioID y su agencia, que no
+    # pueden quedar vacíos. Sin sujeto (login fallido) no hay a quién atribuirlo.
     audit.registrar(
         audit.EventoAuditoria(
             accion=accion,
@@ -113,6 +117,7 @@ def _auditar(
             usuario=None,
             ip=ip,
             descripcion=descripcion,
+            sujeto=sujeto,
         )
     )
 
@@ -144,7 +149,13 @@ def _vincular(
         logger.warning("auth: no se pudo vincular error=%s", type(exc).__name__)
         return
     if vinculado:
-        _auditar("VINCULAR", "Exitoso", f"AUT-01 Vínculo workos_user={id_workos}", ip)
+        _auditar(
+            "VINCULAR",
+            "Exitoso",
+            f"AUT-01 Vínculo workos_user={id_workos}",
+            ip,
+            id_workos,
+        )
 
 
 def _descartar(id_sesion: str | None) -> None:
@@ -355,6 +366,7 @@ def completar_login(
         "Exitoso",
         f"AUT-01 Inicio de sesión workos_user={resultado.user.id}",
         ip,
+        resultado.user.id,
     )
     logger.info("auth: login usuario=%s", resultado.user.id)
     return f"{origen}{ruta}", resultado.sealed_session
@@ -395,6 +407,7 @@ def cerrar_sesion(sellada: str | None, ip: str | None, origen: str) -> str:
         "Exitoso",
         f"AUT-03 Cierre de sesión workos_user={sesion.usuario.id_usuario}",
         ip,
+        sesion.usuario.id_usuario,
     )
     return url
 

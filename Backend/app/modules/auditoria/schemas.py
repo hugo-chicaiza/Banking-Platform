@@ -31,6 +31,7 @@ class FiltrosBusqueda(CamelModel):
     modulo: _TextoCorto | None = None
     codigo_evento: _TextoCorto | None = None
     resultado: Resultado | None = None
+    # Clave corta del tipo de objetivo (p. ej. «cliente»), no el nombre técnico
     tipo_objetivo: _TextoCorto | None = None
     id_objetivo: _TextoCorto | None = None
     origen: _TextoMedio | None = None
@@ -42,6 +43,43 @@ class FiltrosBusqueda(CamelModel):
     id_solicitud: Annotated[int, Field(ge=1)] | None = None
     page: Annotated[int, Field(ge=1)] = 1
     page_size: Annotated[int, Field(ge=1, le=100)] = 25
+
+
+class ConsultaOpciones(CamelModel):
+    """Rango y selección actual para armar las listas de la bitácora."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    desde: date | None = None
+    hasta: date | None = None
+    modulo: _TextoCorto | None = None
+    codigo_evento: _TextoCorto | None = None
+    # Clave corta (p. ej. «cliente»), no el nombre técnico de la tabla
+    tipo_objetivo: _TextoCorto | None = None
+    id_objetivo: _TextoCorto | None = None
+
+
+class OpcionCatalogo(CamelModel):
+    """Valor que se envía al filtrar (`codigo`) y texto que se muestra (`nombre`)."""
+
+    codigo: str
+    nombre: str
+
+
+class OpcionesFiltros(CamelModel):
+    """Listas encadenadas de la bitácora: módulo → tipo de evento → tipo de objetivo →
+    ID del objetivo. Las agencias salen del catálogo según el alcance del usuario; el
+    resto, de lo registrado en el rango. `idsObjetivo` solo llega con `tipoObjetivo`;
+    ids y correlaciones traen como máximo los más recientes."""
+
+    agencias: list[OpcionCatalogo]
+    modulos: list[str]
+    codigos_evento: list[str]
+    tipos_objetivo: list[OpcionCatalogo]
+    canales: list[str]
+    ids_objetivo: list[str]
+    correlaciones: list[str]
+    limite: int
 
 
 class FiltrosExportacion(FiltrosBusqueda):
@@ -141,3 +179,86 @@ class PageVerificaciones(CamelModel):
     total: int
     page: int
     page_size: int
+
+
+EstadoAlerta = Literal["Nueva", "Revisada"]
+AgrupacionAlerta = Literal["Usuario", "IP", "Agencia", "Ninguno"]
+
+
+class ReglaAlertaItem(CamelModel):
+    """Regla configurable de alertas de seguridad (E8-09)."""
+
+    codigo: str
+    nombre: str
+    descripcion: str
+    codigo_evento: str
+    filtro_resultado: str | None = None
+    filtro_texto: str | None = None
+    cantidad_minima: int
+    ventana_minutos: int
+    agrupar_por: AgrupacionAlerta
+    estado: Literal["A", "I"]
+    fecha_actualizacion_utc: datetime
+
+
+class ReglaAlertaEntrada(CamelModel):
+    """Propuesta de actualizacion de una regla de alerta."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cantidad_minima: Annotated[int, Field(ge=1, le=100000)]
+    ventana_minutos: Annotated[int, Field(ge=1, le=43200)]
+    agrupar_por: AgrupacionAlerta
+    estado: Literal["A", "I"]
+
+
+class AlertaItem(CamelModel):
+    """Alerta de seguridad generada a partir de eventos de auditoria."""
+
+    id_alerta: int
+    codigo_regla: str
+    nombre_regla: str | None = None
+    valor_grupo: str
+    inicio_ventana_utc: datetime
+    fin_ventana_utc: datetime
+    primer_evento_id: int
+    ultimo_evento_id: int
+    cantidad_eventos: int
+    estado: EstadoAlerta
+    revisada_por: int | None = None
+    nombre_revisor: str | None = None
+    nota_revision: str | None = None
+    fecha_creacion_utc: datetime
+    fecha_revision_utc: datetime | None = None
+
+
+class PageAlertas(CamelModel):
+    """Listado paginado de alertas con conteo de nuevas."""
+
+    items: list[AlertaItem]
+    total: int
+    nuevas: int
+    page: int
+    page_size: int
+
+
+class AlertaDetalle(AlertaItem):
+    """Detalle de alerta con los eventos que la dispararon."""
+
+    eventos: list[EventoItem] = Field(default_factory=list)
+
+
+class RevisionAlertaEntrada(CamelModel):
+    """Nota obligatoria para marcar una alerta como revisada."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nota: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=500,
+            pattern=r"^[^\x00-\x1f\x7f]+$",
+        ),
+    ]

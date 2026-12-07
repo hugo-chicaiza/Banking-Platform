@@ -31,6 +31,7 @@ from app.modules.caja import aprobacion_monetaria, persona_ventanilla, reintento
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
+    MAX_SERIES_BILLETES,
     AutorizacionCuadre,
     BorradorConteo,
     CajaFisica,
@@ -838,6 +839,11 @@ def _totales(conn: Connection, id_jornada: int) -> Fila:
         raise jornada_no_encontrada()
 
     return totales
+
+
+def totales_cuadre_jornada(conn: Connection, id_jornada: int) -> Fila:
+    """Expone los totales calculados del cuadre para reutilización en reportes."""
+    return _totales(conn, id_jornada)
 
 
 def generar_cuadre(
@@ -1841,7 +1847,13 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
 
     codigo_canal = "VENT"
     codigos_rechazo = (
-        frozenset({"DESGLOSE_REQUERIDO", "DESGLOSE_NO_COINCIDE_CON_MONTO"})
+        frozenset(
+            {
+                "DESGLOSE_REQUERIDO",
+                "DESGLOSE_NO_COINCIDE_CON_MONTO",
+                "LIMITE_SERIES_SUPERADO",
+            }
+        )
         | persona_ventanilla.CODIGOS_RECHAZO
     )
 
@@ -1868,6 +1880,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.ingreso = tipo == "Deposito"
         self.persona: persona_ventanilla.PersonaVentanilla | None = None
         self.fecha_hora: datetime | None = None
+        self.denominaciones_con_serie: list[int] | None = None
 
     def detalle(self) -> str:
         return (
@@ -1950,6 +1963,20 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.ingreso = ingreso
         _validar_desglose(conn, self.datos, obligatorio=ingreso)
         if ingreso:
+            self.denominaciones_con_serie = _denominaciones_con_serie(
+                conn, self.datos.desglose, self.fecha_hora.date(), self.agencia
+            )
+            if self.denominaciones_con_serie and any(
+                pieza.id_denominacion in self.denominaciones_con_serie
+                and pieza.cantidad > MAX_SERIES_BILLETES
+                for pieza in self.datos.desglose or ()
+            ):
+                raise problema(
+                    422,
+                    "LIMITE_SERIES_SUPERADO",
+                    f"El depósito admite hasta {MAX_SERIES_BILLETES} billetes por "
+                    "cada denominación que exige registrar series.",
+                )
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
             self.persona = persona_ventanilla.depositante(
                 conn,
@@ -2073,14 +2100,10 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         comprobante = _comprobante(
             conn, fila, None if self.ingreso else self.datos.desglose, descripcion
         )
-        if self.ingreso and self.fecha_hora is not None:
-            series = _denominaciones_con_serie(
-                conn, self.datos.desglose, self.fecha_hora.date(), self.agencia
+        if self.denominaciones_con_serie:
+            comprobante = comprobante.model_copy(
+                update={"denominaciones_con_serie": self.denominaciones_con_serie}
             )
-            if series:
-                comprobante = comprobante.model_copy(
-                    update={"denominaciones_con_serie": series}
-                )
         if self.ingreso and self.jornada is not None:
             excedente = _excedente_efectivo(conn, self.jornada, self.id_jornada)
             if excedente is not None:

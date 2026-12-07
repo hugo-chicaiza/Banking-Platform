@@ -1371,12 +1371,44 @@ def tipos_antecedente_activos(
     consulta = text(
         """
         SELECT IdTipoAntecedente AS id_tipo_antecedente, Categoria AS categoria,
-               PuedeImpedirVinculacion AS impide_vinculacion
+               PuedeImpedirVinculacion AS impide_vinculacion, Nombre AS nombre
         FROM Catalogo.TipoAntecedente WITH (HOLDLOCK)
         WHERE Estado = 'Activo' AND IdTipoAntecedente IN :ids
         """
     ).bindparams(bindparam("ids", expanding=True))
     return [dict(f) for f in conn.execute(consulta, {"ids": list(ids)}).mappings()]
+
+
+def nombres_antecedentes(conn: Connection, ids: Sequence[int]) -> dict[int, str]:
+    """Nombre de cada tipo de antecedente, activo o no: una evaluación antigua puede
+    citar un tipo que el catálogo ya dio de baja."""
+    if not ids:
+        return {}
+    consulta = text(
+        "SELECT IdTipoAntecedente AS id, Nombre AS nombre "
+        "FROM Catalogo.TipoAntecedente WHERE IdTipoAntecedente IN :ids"
+    ).bindparams(bindparam("ids", expanding=True))
+    return {
+        int(f["id"]): f["nombre"]
+        for f in conn.execute(consulta, {"ids": list(ids)}).mappings()
+    }
+
+
+def datos_baja_cliente(conn: Connection, id_cliente: int) -> dict[str, Any]:
+    """Motivo y fecha de la última baja (estado Eliminado), de la tabla de historial."""
+    fila = _one(
+        conn,
+        """
+        SELECT c.MotivoEstado AS motivo,
+               (SELECT MAX(h.FechaModificacion) FROM Clientes.ClientesHis AS h
+                WHERE h.IdCliente = c.IdCliente AND h.CampoModificado = 'Estado'
+                  AND h.ValorNuevo = 'Eliminado') AS fecha_baja
+        FROM Clientes.Cliente AS c
+        WHERE c.IdCliente = :id_cliente
+        """,
+        {"id_cliente": id_cliente},
+    )
+    return fila or {"motivo": None, "fecha_baja": None}
 
 
 def estado_evaluacion_riesgo(conn: Connection, id_cliente: int) -> dict[str, Any]:

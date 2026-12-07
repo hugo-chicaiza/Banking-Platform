@@ -33,3 +33,52 @@ def leer_registro(conn: Connection, registro: str) -> trx.Fila | None:
         .one_or_none()
     )
     return dict(fila) if fila is not None else None
+
+
+def datos_numeracion(conn: Connection, id_transaccion: int) -> trx.Fila | None:
+    """Campos del original que el espejo hereda y que `obtener_transaccion` no trae."""
+    fila = (
+        conn.execute(
+            text("""
+            SELECT CodigoProcesamiento, CodigoPaisOrigen, IdFechaContable
+            FROM Transacciones.Transaccion WHERE IdTransaccion = :id
+        """),
+            {"id": id_transaccion},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(fila) if fila is not None else None
+
+
+def reverso_de(conn: Connection, id_original: int) -> trx.Fila | None:
+    """Espejo ya registrado de una transacción (clave de idempotencia del reverso)."""
+    fila = (
+        conn.execute(
+            text("""
+            SELECT IdTransaccion
+            FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
+            WHERE IdTransaccionRelacionada = :id AND TipoOperacion = 'Reverso'
+        """),
+            {"id": id_original},
+        )
+        .mappings()
+        .first()
+    )
+    return dict(fila) if fila is not None else None
+
+
+def cobros_de(conn: Connection, id_transaccion: int) -> list[int]:
+    """Transacciones de cobro de comisión enlazadas a la operación (no exoneradas)."""
+    return [
+        int(i)
+        for i in conn.execute(
+            text("""
+                SELECT IdTransaccionCobro
+                FROM Transacciones.TransaccionComision
+                WHERE IdTransaccion = :id AND IdTransaccionCobro IS NOT NULL
+                ORDER BY IdTransaccionCobro
+            """),
+            {"id": id_transaccion},
+        ).scalars()
+    ]
