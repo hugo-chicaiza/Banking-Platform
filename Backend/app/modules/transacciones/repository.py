@@ -447,8 +447,12 @@ def insertar_transaccion(
     conn: Connection,
     datos: dict[str, Any],
 ) -> int:
-    """Inserta una transacción y devuelve su identificador."""
+    """Inserta una transacción y devuelve su identificador.
 
+    `id_tarjeta` e `id_atm` son opcionales: solo el canal ATM los informa.
+    """
+
+    datos = {"id_tarjeta": None, "id_atm": None, **datos}
     fila = conn.execute(
         text(
             """
@@ -473,6 +477,8 @@ def insertar_transaccion(
                 IdCanal,
                 IdAgencia,
                 IdJornadaCaja,
+                IdTarjeta,
+                IdATM,
                 IdTransaccionRelacionada,
                 Monto,
                 CodigoPaisOrigen,
@@ -505,6 +511,8 @@ def insertar_transaccion(
                 :id_canal,
                 :id_agencia,
                 :id_jornada,
+                :id_tarjeta,
+                :id_atm,
                 :id_relacionada,
                 :monto,
                 :codigo_pais,

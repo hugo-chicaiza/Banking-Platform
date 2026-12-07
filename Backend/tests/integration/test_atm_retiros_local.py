@@ -1,12 +1,15 @@
 """ATM-03 HTTP: JWT/credencial sinteticos, sin SQL ni efectos financieros."""
 
+from datetime import datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
 
 import pytest
 
+from app.core.api.errors import problema
+from app.core.database.db import cooperativa
+from app.modules.atm import retiros_nucleo
 from app.modules.atm import retiros_service as svc
-from app.modules.transacciones.dependencias import dependencias_operacion
 from tests.integration.atm_http_scenarios import preparar_fallo_autenticacion
 from tests.integration.test_atm_transferencias_local import http  # noqa: F401 -- fixture con spies de escritores y SQL prohibido.
 from tests.unit.test_atm_api import api  # noqa: F401 -- RSA/credencial efimeras.
@@ -15,32 +18,74 @@ URL = "/api/v1/atm/retiros"
 BODY = {"idCuenta": 77, "monto": 150, "registroUnico": "A1B2C3D4E5F6"}
 
 
+EJECUTAR_REAL = retiros_nucleo.ejecutar_retiro
+COMPROBANTE = retiros_nucleo.ComprobanteRetiro(
+    id_transaccion=2001,
+    numero_comprobante="ATM-20261206-000001",
+    tipo_transaccion="Retiro",
+    estado="Completada",
+    codigo_respuesta="00",
+    monto=Decimal("40.00"),
+    comision=Decimal("0.45"),
+    saldo_disponible=Decimal("959.55"),
+    denominaciones=[
+        retiros_nucleo.DenominacionEntregada(id_denominacion=3, cantidad=2)
+    ],
+    fecha_hora_sistema=datetime(2026, 12, 6, 10, 30),
+)
+
+
 @pytest.fixture
 def cliente(request, monkeypatch):
     e = request.getfixturevalue("http")
     monkeypatch.setattr(svc, "prevalidar_retiro", e.prohibido)
     monkeypatch.setattr(svc.repo, "leer_gavetas", e.prohibido)
-    return e
+    e.app.dependency_overrides[cooperativa] = lambda: MagicMock()
+    e.llamadas = []
+
+    def ejecutar(conn, sesion, terminal, entrada, ip):
+        e.llamadas.append(entrada)
+        return e.resultado
+
+    e.resultado = (COMPROBANTE, False)
+    monkeypatch.setattr(retiros_nucleo, "ejecutar_retiro", ejecutar)
+    yield e
+    e.app.dependency_overrides.pop(cooperativa, None)
 
 
-def test_cerrado_sin_debito_reserva_ni_comprobante(cliente, caplog):
-    for _ in range(2):
-        r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
-        assert r.status_code == 404 and r.json()["code"] == "FUNCION_NO_DISPONIBLE"
-        assert r.headers["content-type"].startswith("application/problem+json")
-        assert r.headers["cache-control"] == "no-store"
-        assert "idTransaccion" not in r.json()
-        assert cliente.token not in caplog.text + r.text
-        assert cliente.secret not in caplog.text + r.text
-    cliente.prohibido.assert_not_called()
+def test_retiro_devuelve_201_con_comprobante_sin_pan(cliente, caplog):
+    r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
+    assert r.status_code == 201
+    assert "Idempotent-Replay" not in r.headers
+    assert r.headers["cache-control"] == "no-store"
+    cuerpo = r.json()
+    assert cuerpo["idTransaccion"] == 2001
+    assert cuerpo["numeroComprobante"] == "ATM-20261206-000001"
+    assert cuerpo["monto"] == 40.0 and cuerpo["comision"] == 0.45
+    assert cuerpo["saldoDisponible"] == 959.55
+    assert cuerpo["denominaciones"] == [{"idDenominacion": 3, "cantidad": 2}]
+    assert not {"numeroTarjeta", "pan", "pin"} & {k.lower() for k in cuerpo}
+    assert cliente.token not in caplog.text + r.text
 
 
-def test_dependencias_de_otro_modulo_no_habilitan(cliente):
-    cliente.app.dependency_overrides[dependencias_operacion] = lambda: MagicMock()
-    assert (
-        cliente.client.post(URL, json=BODY, headers=cliente.headers).status_code == 404
-    )
-    cliente.prohibido.assert_not_called()
+def test_reintento_devuelve_200_con_cabecera(cliente):
+    cliente.resultado = (COMPROBANTE, True)
+    r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
+    assert r.status_code == 200
+    assert r.headers["Idempotent-Replay"] == "true"
+    assert r.json()["idTransaccion"] == 2001
+
+
+def test_funcion_deshabilitada_no_filtra_nada(cliente, monkeypatch, caplog):
+    def cerrado(*a):
+        raise problema(404, "FUNCION_NO_DISPONIBLE", "La funcion no esta disponible.")
+
+    monkeypatch.setattr(retiros_nucleo, "ejecutar_retiro", cerrado)
+    r = cliente.client.post(URL, json=BODY, headers=cliente.headers)
+    assert r.status_code == 404 and r.json()["code"] == "FUNCION_NO_DISPONIBLE"
+    assert r.headers["content-type"].startswith("application/problem+json")
+    assert "idTransaccion" not in r.json()
+    assert cliente.token not in caplog.text + r.text
 
 
 @pytest.mark.parametrize(
@@ -64,14 +109,14 @@ def test_seguridad_se_aplica_antes_del_404(cliente, caso):
     cliente.prohibido.assert_not_called()
 
 
-def test_origen_fuera_de_sesion(cliente):
-    assert (
-        cliente.client.post(
-            URL, json={**BODY, "idCuenta": 999}, headers=cliente.headers
-        ).status_code
-        == 404
+def test_origen_fuera_de_sesion(cliente, monkeypatch):
+    # Servicio real: la cuenta de la sesión se valida antes de abrir SQL.
+    monkeypatch.setattr(retiros_nucleo, "ejecutar_retiro", EJECUTAR_REAL)
+    cliente.app.dependency_overrides[cooperativa] = lambda: cliente.prohibido
+    r = cliente.client.post(
+        URL, json={**BODY, "idCuenta": 999}, headers=cliente.headers
     )
-    cliente.prohibido.assert_not_called()
+    assert r.status_code == 404 and r.json()["code"] == "CUENTA_NO_ENCONTRADA"
 
 
 @pytest.mark.parametrize(
@@ -118,14 +163,7 @@ def test_lector_json_seguro(cliente):
     cliente.prohibido.assert_not_called()
 
 
-def test_importe_exacto_y_fecha_opcional(cliente, monkeypatch):
-    capturada = []
-
-    def cerrado(sesion, terminal, entrada, deps):
-        capturada.append(entrada)
-        raise svc.no_habilitada()
-
-    monkeypatch.setattr(svc, "solicitar_retiro", cerrado)
+def test_importe_exacto_y_fecha_opcional(cliente):
     raw = '{"idCuenta":77,"monto":9999999999999999.99,"registroUnico":"A1B2C3D4E5F6","fechaHoraDispositivo":"2026-11-09T12:30:00-05:00"}'
     assert (
         cliente.client.post(
@@ -133,16 +171,16 @@ def test_importe_exacto_y_fecha_opcional(cliente, monkeypatch):
             content=raw,
             headers={**cliente.headers, "Content-Type": "application/json"},
         ).status_code
-        == 404
+        == 201
     )
-    assert capturada[0].monto == Decimal("9999999999999999.99")
-    assert capturada[0].fecha_hora_dispositivo.hour == 12
+    assert cliente.llamadas[0].monto == Decimal("9999999999999999.99")
+    assert cliente.llamadas[0].fecha_hora_dispositivo.hour == 12
 
 
-def test_openapi_sin_exito_ficticio(cliente):
+def test_openapi_documenta_exito_y_reintento(cliente):
     op = cliente.app.openapi()["paths"][URL]["post"]
     assert op["operationId"] == "ATM03"
-    assert "404" in op["responses"] and not {"200", "201"} & op["responses"].keys()
+    assert {"200", "201", "404", "409", "422"} <= op["responses"].keys()
     assert op["security"] == [{"SesionATM": [], "APIKeyHeader": []}]
     schema = op["requestBody"]["content"]["application/json"]["schema"]
     assert set(schema["properties"]) == set(BODY) | {"fechaHoraDispositivo"}
