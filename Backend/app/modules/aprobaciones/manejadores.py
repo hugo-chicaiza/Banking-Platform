@@ -160,6 +160,7 @@ def registro_inicial() -> Registro:
     )
     from app.modules.parametros.limites import OPERACION as operacion_limites
     from app.modules.tarjetas.aprobacion import OPERACION as solicitud_tarjeta
+    from app.modules.transacciones.reversos import OPERACION as reverso_transaccion
 
     registro = Registro()
     registro.agregar(operacion_limites)
@@ -174,6 +175,7 @@ def registro_inicial() -> Registro:
         )
     )
     registro.agregar(operacion_monetaria)
+    registro.agregar(reverso_transaccion)
     registro.agregar(OPERACION_BAJA)
     registro.agregar(OPERACION_TARIFA)
     registro.agregar(OPERACION_DESBLOQUEO)

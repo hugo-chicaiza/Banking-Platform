@@ -8,14 +8,12 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.identidad import Actor
+from app.modules.aprobaciones.servicio import Servicio
 from app.modules.caja import repository as caja_repo
 from app.modules.transacciones import repository as repo
-from app.modules.transacciones import service
-from app.modules.transacciones.dependencias import (
-    DatosAsiento,
-    Numeracion,
-    dependencias_operacion,
-)
+from app.modules.transacciones import reversos
 from app.modules.transacciones.router import router
 from tests.caja_contexto import (
     ID_SUPERVISOR,
@@ -24,7 +22,6 @@ from tests.caja_contexto import (
     Contexto,
     code,
     crear_contexto,
-    usuario,
 )
 
 BASE = "/api/v1/transacciones"
@@ -51,7 +48,7 @@ def crear_fila_original(**cambios: Any) -> dict[str, Any]:
         "IdCanal": 4,
         "IdTerminal": None,
         "IdAgencia": "001",
-        "IdJornadaCaja": None,
+        "IdJornadaCaja": 55,
         "IdTransaccionRelacionada": None,
         "Monto": MONTO,
         "CodigoRespuesta": "00",
@@ -65,19 +62,6 @@ def crear_fila_original(**cambios: Any) -> dict[str, Any]:
     return {**fila, **cambios}
 
 
-def crear_fila_reverso() -> dict[str, Any]:
-    """Construye la respuesta esperada del reverso."""
-    return crear_fila_original(
-        IdTransaccion=ID_REVERSO,
-        NumeroComprobante="COMP-REV-001",
-        RegistroUnico="REV000000005",
-        MTI="0400",
-        TipoOperacion="Reverso",
-        IdTransaccionRelacionada=ID_ORIGINAL,
-        CreadoPor=ID_SUPERVISOR,
-    )
-
-
 @pytest.fixture
 def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
     yield crear_contexto(
@@ -89,106 +73,66 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
     )
 
 
-def crear_dependencias() -> Mock:
-    """Simula los servicios externos utilizados por TRX-03."""
-    deps = Mock()
+def preparar_reverso(ctx: Contexto, original: dict[str, Any] | None = None) -> Mock:
+    from app.modules.transacciones import router as rutas
 
-    deps.verificar_habilitadas.return_value = None
-    deps.id_canal_ventanilla = 4
-    deps.codigo_pais_origen = "ECU"
-
-    deps.codigo_tipo_movimiento_caja.side_effect = lambda tipo, naturaleza: (
-        f"{tipo[:3].upper()}_{naturaleza}"
+    ctx.monkeypatch.setattr(rutas, "requiere_funcion", lambda _: lambda *_: None)
+    ctx.monkeypatch.setattr(reversos, "exigir_control_denominaciones", lambda *_: None)
+    ctx.monkeypatch.setattr(reversos, "_validar_efectivo_fisico", lambda *args: None)
+    ctx.monkeypatch.setattr(
+        aprobaciones,
+        "actual",
+        lambda usuario: Actor(
+            usuario.id_usuario,
+            "org_qa",
+            None,
+            ID_SUPERVISOR,
+            usuario.roles,
+            frozenset({"trx-reversar"}),
+            ("001",),
+        ),
     )
 
-    deps.numerar.return_value = Numeracion(
-        "COMP-REV-001",
-        "000005",
-        "210000",
-        "000005",
-        "000000000005",
-        None,
-        "REV000000005",
-    )
-
-    deps.contabilizar.return_value = 778
-
-    deps.registrar_comision.side_effect = AssertionError(
-        "No debe registrar comisiones en el reverso"
-    )
-
-    return deps
-
-
-def preparar_reverso(
-    ctx: Contexto,
-    original: dict[str, Any] | None = None,
-) -> Mock:
-    """Prepara las respuestas simuladas para ejecutar un reverso."""
-    deps = crear_dependencias()
-
-    ctx.app.dependency_overrides[dependencias_operacion] = lambda: deps
-
-    transacciones = iter(
-        (
-            crear_fila_original() if original is None else original,
-            crear_fila_reverso(),
+    def solicitar(
+        actor, codigo, objetivo, contenido, hoy, contexto, *, conexion_objetivo
+    ):
+        Servicio.puede_solicitar(actor, reversos.OPERACION, objetivo)
+        reversos.OPERACION.manejador.preparar(
+            conexion_objetivo, objetivo, contenido, hoy
         )
-    )
+        return 901
 
+    cola = Mock()
+    cola.solicitar.side_effect = solicitar
+    ctx.monkeypatch.setattr(aprobaciones, "servicio", lambda: cola)
+    ctx.monkeypatch.setattr(reversos, "_cobros", Mock(return_value=[]))
     ctx.fake(
-        "obtener_transaccion",
-        lambda *args: next(transacciones),
+        "obtener_transaccion", crear_fila_original() if original is None else original
     )
-
-    respuestas = {
-        "existe_reverso": False,
-        "movimientos_de_transaccion": [
-            {
-                "IdMovimiento": 1,
-                "IdCuenta": 501,
-                "TipoMovimiento": "D",
-                "RolCuenta": None,
-                "Monto": MONTO,
-            }
+    ctx.fake("existe_reverso", False)
+    ctx.fake(
+        "movimientos_de_transaccion",
+        [
+            {"IdCuenta": 501, "TipoMovimiento": "D", "RolCuenta": None, "Monto": MONTO},
         ],
-        "insertar_transaccion": ID_REVERSO,
-        "aplicar_movimiento_cuenta": 10,
-        "movimiento_caja_de_transaccion": {
-            "IdJornadaCaja": 55,
-            "IdAgencia": "001",
-            "Monto": MONTO,
-            "Codigo": "RET_E",
-            "Naturaleza": "E",
-        },
-        "id_tipo_movimiento_caja": 3,
-        "insertar_movimiento_caja": None,
-        "marcar_reversada": True,
-    }
-
-    for metodo, respuesta in respuestas.items():
-        ctx.fake(metodo, respuesta)
-
+    )
     ctx.fake(
         "obtener_cuenta",
-        {
-            "IdCuenta": 501,
-            "IdAgencia": "001",
-            "Saldo": Decimal("1000.00"),
-            "SaldoRetenido": Decimal("0.00"),
-            "Estado": "Activa",
-        },
+        {"Saldo": Decimal(100), "SaldoRetenido": Decimal(0), "Estado": "Activa"},
     )
-
-    for metodo, respuesta in (
-        ("id_fecha_contable", FECHA),
-        ("calcular_totales", TOTALES),
-        ("obtener_jornada", {**JORNADA, "Estado": "ABIERTA"}),
-        ("obtener_cuadre_de_jornada", None),
+    ctx.fake("movimiento_caja_de_transaccion", {"Monto": MONTO, "Naturaleza": "E"})
+    for metodo in (
+        "insertar_transaccion",
+        "aplicar_movimiento_cuenta",
+        "insertar_movimiento_caja",
     ):
-        ctx.fake(metodo, respuesta, caja_repo)
-
-    return deps
+        ctx.fake(metodo, AssertionError("La solicitud no escribe movimientos"))
+    ctx.fake("jornada_abierta_de_usuario", {**JORNADA, "Estado": "ABIERTA"}, caja_repo)
+    ctx.fake("obtener_cuadre_de_jornada", None, caja_repo)
+    ctx.fake("dotacion_inicial_registrada", True, caja_repo)
+    ctx.fake("id_fecha_contable", FECHA, caja_repo)
+    ctx.fake("calcular_totales", TOTALES, caja_repo)
+    return cola
 
 
 def solicitar_reverso(
@@ -205,210 +149,109 @@ def solicitar_reverso(
     )
 
 
-def test_reverso_comparte_instante_con_el_calendario(
-    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    preparar_reverso(ctx)
-    instante = datetime(2026, 11, 6, 19)
-    reloj = Mock(side_effect=[instante, AssertionError("Se volvió a leer el reloj")])
-    monkeypatch.setattr(service, "ahora_ecuador", reloj)
-
-    respuesta = solicitar_reverso(ctx)
-
-    assert respuesta.status_code == 201, respuesta.text
-    reloj.assert_called_once_with()
-    assert ctx.llamadas["id_fecha_contable"] == [(instante,)]
-    assert ctx.llamadas["insertar_transaccion"][0][0]["fecha_hora"] == instante
-
-
-def test_trx03_sin_configuracion_404(ctx: Contexto) -> None:
-    ctx.conn.execute.return_value.mappings.return_value.first.return_value = None
-    respuesta = solicitar_reverso(ctx)
-
-    assert respuesta.status_code == 404
-    assert code(respuesta) == "FUNCION_NO_DISPONIBLE"
-    ctx.conn.begin.assert_not_called()
-    assert ctx.eventos[-1].resultado == "Fallido"
-
-    ctx.conn.execute.assert_called_once()
+@pytest.mark.parametrize("rol", ["CAJERO", "SUPERVISOR"])
+def test_trx03_solicita_sin_ejecutar(ctx: Contexto, rol: str) -> None:
+    ctx.como(rol, id_interno=ID_SUPERVISOR)
+    cola = preparar_reverso(ctx)
+    r = solicitar_reverso(ctx)
+    assert r.status_code == 202, r.text
+    assert r.json() == {
+        "idSolicitud": 901,
+        "estado": "Pendiente",
+        "requiereAprobacion": True,
+    }
+    cola.solicitar.assert_called_once()
+    assert not ctx.llamadas["insertar_transaccion"]
 
 
-def test_trx03_reverso_atm(ctx: Contexto) -> None:
-    deps = preparar_reverso(ctx)
-
-    respuesta = solicitar_reverso(ctx)
-
-    assert respuesta.status_code == 201, respuesta.text
-
-    cuerpo = respuesta.json()
-    assert cuerpo["tipoOperacion"] == "Reverso"
-    assert cuerpo["idTransaccionRelacionada"] == ID_ORIGINAL
-
-    datos = ctx.llamadas["insertar_transaccion"][0][0]
-
-    assert datos["mti"] == "0400"
-    assert datos["id_relacionada"] == ID_ORIGINAL
-    assert datos["creado_por"] == ID_SUPERVISOR
-    assert datos["registro_unico"] == "REV000000005"
-
-    assert ctx.llamadas["aplicar_movimiento_cuenta"] == [
-        (ID_REVERSO, 501, "C", None, MONTO, FECHA)
-    ]
-
-    deps.revertir_comisiones.assert_called_once_with(
-        ctx.conn,
-        ID_ORIGINAL,
-        ID_REVERSO,
-    )
-
-    deps.contabilizar.assert_called_once()
-    asiento = deps.contabilizar.call_args.args[1]
-
-    assert isinstance(asiento, DatosAsiento)
-    assert asiento.id_transaccion_original == ID_ORIGINAL
-
-    assert ctx.llamadas["marcar_reversada"] == [(ID_ORIGINAL,)]
-    assert not ctx.llamadas["insertar_movimiento_caja"]
-    assert "motivo=Solicitud" in ctx.eventos[-1].descripcion
+@pytest.mark.parametrize("rol", ["AUDITOR", "CONTADOR"])
+def test_trx03_roles_no_autorizados(ctx: Contexto, rol: str) -> None:
+    ctx.como(rol, id_interno=ID_SUPERVISOR)
+    cola = preparar_reverso(ctx)
+    assert solicitar_reverso(ctx).status_code == 403
+    cola.solicitar.assert_not_called()
 
 
-def test_trx03_proveedor_sin_asiento_revierte_y_no_marca_original(
-    ctx: Contexto,
-) -> None:
-    deps = preparar_reverso(ctx)
-    deps.contabilizar.return_value = None
-    respuesta = solicitar_reverso(ctx)
-    assert (respuesta.status_code, code(respuesta)) == (500, "ASIENTO_NO_GENERADO")
-    assert ctx.conn.begin.return_value.__exit__.call_args.args[0] is not None
-    assert ctx.llamadas["insertar_transaccion"]
-    assert not ctx.llamadas["marcar_reversada"]
+def test_trx03_transaccion_ya_reversada(ctx: Contexto) -> None:
+    preparar_reverso(ctx, crear_fila_original(Estado="Reversada"))
+    r = solicitar_reverso(ctx)
+    assert (r.status_code, code(r)) == (409, "YA_REVERSADA")
 
 
-def test_trx03_reverso_de_ventanilla_mueve_caja(
-    ctx: Contexto,
+@pytest.mark.parametrize("incorrecta", [False, True])
+def test_reverso_transferencia_valida_ambos_movimientos(
+    ctx: Contexto, incorrecta: bool
 ) -> None:
     preparar_reverso(
         ctx,
-        crear_fila_original(IdJornadaCaja=55),
+        crear_fila_original(
+            TipoTransaccion="Transferencia_Enviada", IdCuentaDestino=502
+        ),
     )
-
-    respuesta = solicitar_reverso(
-        ctx,
-        motivo="Error de digitación",
+    ctx.fake("movimiento_caja_de_transaccion", None)
+    ctx.fake(
+        "movimientos_de_transaccion",
+        [
+            {"IdCuenta": 501, "TipoMovimiento": "D", "Monto": MONTO},
+            {
+                "IdCuenta": 502 if not incorrecta else 503,
+                "TipoMovimiento": "C",
+                "Monto": MONTO,
+            },
+        ],
     )
-
-    assert respuesta.status_code == 201, respuesta.text
-
-    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("RET_I", "I")]
-
-    assert ctx.llamadas["insertar_movimiento_caja"][0][:2] == (
-        ID_REVERSO,
-        55,
-    )
+    solicitud = solicitar_reverso(ctx)
+    assert solicitud.status_code == (409 if incorrecta else 202), solicitud.text
+    if incorrecta:
+        assert code(solicitud) == "TRANSACCION_INCONSISTENTE"
+    else:
+        assert ctx.llamadas["obtener_cuenta"][-2:] == [(501,), (502,)]
 
 
 @pytest.mark.parametrize(
-    ("cambios", "simulacion", "codigo"),
-    [
-        (
-            {"Estado": "Reversada"},
-            None,
-            "TRANSACCION_YA_REVERSADA",
-        ),
-        (
-            {},
-            ("existe_reverso", True),
-            "TRANSACCION_YA_REVERSADA",
-        ),
-        (
-            {"TipoOperacion": "Reverso"},
-            None,
-            "TRANSACCION_NO_REVERSABLE",
-        ),
-        (
-            {"Estado": "Rechazada"},
-            None,
-            "TRANSACCION_NO_REVERSABLE",
-        ),
-        (
-            {},
-            ("movimientos_de_transaccion", []),
-            "TRANSACCION_NO_REVERSABLE",
-        ),
-        (
-            {"IdJornadaCaja": 55},
-            (
-                "obtener_jornada",
-                {"Estado": "CERRADA"},
-                caja_repo,
-            ),
-            "JORNADA_CERRADA",
-        ),
-        (
-            {},
-            ("marcar_reversada", False),
-            "TRANSACCION_YA_REVERSADA",
-        ),
-    ],
+    "tipo", ["Aporte_Certificado", "Redencion_Certificado", "Cobro_Comision"]
 )
-def test_trx03_conflictos_409(
-    ctx: Contexto,
-    cambios: dict[str, Any],
-    simulacion: tuple[Any, ...] | None,
-    codigo: str,
-) -> None:
-    preparar_reverso(
-        ctx,
-        crear_fila_original(**cambios),
-    )
-
-    if simulacion is not None:
-        ctx.fake(*simulacion)
-
-    respuesta = solicitar_reverso(ctx)
-
-    assert respuesta.status_code == 409
-    assert code(respuesta) == codigo
+def test_trx03_tipos_sin_productor_se_rechazan(ctx: Contexto, tipo: str) -> None:
+    """El aporte espera E7-10 y E6-09; la redención queda fuera de #405."""
+    preparar_reverso(ctx, crear_fila_original(TipoTransaccion=tipo))
+    r = solicitar_reverso(ctx)
+    assert (r.status_code, code(r)) == (409, "REVERSO_NO_SOPORTADO")
 
 
-def test_trx03_reglas_de_acceso(ctx: Contexto) -> None:
-    preparar_reverso(
-        ctx,
-        crear_fila_original(AgenciaOperacion="002"),
-    )
+def test_trx03_otra_agencia_no_revela_la_operacion(ctx: Contexto) -> None:
+    preparar_reverso(ctx, crear_fila_original(AgenciaOperacion="002"))
+    assert solicitar_reverso(ctx).status_code == 404
 
-    respuesta = solicitar_reverso(ctx)
-    assert respuesta.status_code == 404
 
-    ctx.id_interno = None
+def test_trx03_bandera_activa_no_elude_inventario(ctx: Contexto) -> None:
+    gate = reversos.exigir_control_denominaciones
+    cola = preparar_reverso(ctx)
+    ctx.monkeypatch.setattr(reversos, "exigir_control_denominaciones", gate)
+    r = solicitar_reverso(ctx)
+    assert (r.status_code, code(r)) == (503, "INVENTARIO_DENOMINACIONES_PENDIENTE")
+    cola.solicitar.assert_not_called()
 
-    respuesta = solicitar_reverso(ctx)
-    assert code(respuesta) == "USUARIO_INTERNO_NO_VINCULADO"
 
-    ctx.usuario = usuario("AUDITOR")
-
-    respuesta = solicitar_reverso(ctx)
-    assert respuesta.status_code == 403
+def test_trx03_exige_jornada_del_solicitante(ctx: Contexto) -> None:
+    preparar_reverso(ctx)
+    ctx.fake("jornada_abierta_de_usuario", None, caja_repo)
+    r = solicitar_reverso(ctx)
+    assert (r.status_code, code(r)) == (409, "JORNADA_REQUERIDA")
 
 
 @pytest.mark.parametrize(
     "cuerpo",
     [
         {},
-        {"motivo": ""},
-        {"motivo": "x", "monto": 1},
+        {"motivo": "  "},
+        {"motivo": "x" * 301},
+        {"motivo": "Ok", "idSolicitante": 4},
     ],
 )
-def test_trx03_validacion_400(
-    ctx: Contexto,
-    cuerpo: dict[str, Any],
-) -> None:
-    respuesta = solicitar_reverso(
-        ctx,
-        cuerpo=cuerpo,
-    )
-
-    assert respuesta.status_code == 400
+def test_trx03_validacion_400(ctx: Contexto, cuerpo: dict[str, Any]) -> None:
+    cola = preparar_reverso(ctx)
+    assert solicitar_reverso(ctx, cuerpo=cuerpo).status_code == 400
+    cola.solicitar.assert_not_called()
 
 
 def test_main_tiene_las_operaciones_de_transacciones() -> None:

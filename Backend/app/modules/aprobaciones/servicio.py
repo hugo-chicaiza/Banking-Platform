@@ -166,6 +166,17 @@ class Servicio:
                 actor.id_interno,
             )
             encolar(seg, "APR_SOLICITUD_CREADA", actor, id_, objetivo.agencia, contexto)
+            if operacion.evento_solicitud is not None:
+                encolar(
+                    seg,
+                    operacion.evento_solicitud,
+                    actor,
+                    id_,
+                    objetivo.agencia,
+                    contexto,
+                    tabla=operacion.tabla_auditada or "Seguridad.SolicitudAprobacion",
+                    objetivo=objetivo.id if operacion.tabla_auditada else None,
+                )
         return id_
 
     def _intento_propio(

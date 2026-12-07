@@ -187,6 +187,7 @@ def preparar_confirmacion(ctx: Contexto, fila: dict[str, Any] | None = None) -> 
     ctx.fake("vincular_asiento", None, dotaciones)
     ctx.fake("autorizadores_dotacion", [{"UsuarioID": ID_SUPERVISOR}])
     ctx.fake("preparar_dotacion_inicial")
+    ctx.fake("iniciar", None, dotaciones.inventario)
     ctx.fake("limite_efectivo_caja")
     ctx.fake("vincular_asiento_dotacion")
 
@@ -207,6 +208,7 @@ def test_custodio_confirma_con_identidad_y_asiento(ctx: Contexto) -> None:
     assert ctx.llamadas["vincular_asiento"] == [(9001, 1)]
     assert ctx.llamadas["vincular_asiento_dotacion"] == [(801, 1)]
     assert ctx.llamadas["preparar_dotacion_inicial"] == [(55, Decimal("100.50"))]
+    assert ctx.llamadas["iniciar"] == [(55, 801)]
     assert r.json()["idAsientoContable"] == 1
 
 

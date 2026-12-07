@@ -15,8 +15,8 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
 )
 from app.modules.boveda.repository import vincular_asiento
+from app.modules.caja import inventario, service
 from app.modules.caja import repository as repo
-from app.modules.caja import service
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
     AutorizadorDotacion,
@@ -393,6 +393,8 @@ def confirmar(
             fecha,
         )
         id_dotacion = int(salida["IdDotacionCaja"])
+        if inicial:
+            inventario.iniciar(conn, fila["IdJornada"], id_dotacion)
         alerta = bool(salida["BovedaBajoMinimo"])
         dotacion = _efectiva(conn, id_dotacion, alerta)
         monto = dotacion.monto

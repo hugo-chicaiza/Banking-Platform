@@ -27,7 +27,12 @@ from app.core.security.operador import (
 from app.modules.auth import agencias_repository
 from app.modules.auth.service import proteger_apertura_caja
 from app.modules.boveda.repository import vincular_asiento
-from app.modules.caja import aprobacion_monetaria, persona_ventanilla, reintentos
+from app.modules.caja import (
+    aprobacion_monetaria,
+    inventario,
+    persona_ventanilla,
+    reintentos,
+)
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
@@ -1035,6 +1040,15 @@ def registrar_conteo(
                 )
 
             diferencia = fisico - saldo_esperado(totales)
+            if inventario.existe(conn, id_jornada):
+                inventario.confirmar_conteo(
+                    conn,
+                    id_jornada,
+                    BorradorConteo.model_validate_json(borrador).desglose
+                    if borrador
+                    else None,
+                    fisico,
+                )
 
             # CuadreCaja guarda solo el último conteo: el anterior queda en la
             # auditoría para que una reescritura no borre el rastro (A-15).
@@ -1297,6 +1311,8 @@ def registrar_devolucion(
             )
             huella = None
             if parcial:
+                if inventario.existe(conn, id_jornada):
+                    inventario.validar_egreso(conn, id_jornada, datos.desglose)
                 huella = hashlib.sha256(
                     json.dumps(
                         [actor, datos.id_boveda_destino, desglose, datos.observacion],
@@ -1336,6 +1352,10 @@ def registrar_devolucion(
                         409,
                         "CUADRE_NO_AUTORIZADO",
                         "La diferencia requiere autorización.",
+                    )
+                if inventario.existe(conn, id_jornada):
+                    inventario.validar_devolucion_final(
+                        conn, id_jornada, datos.desglose
                     )
                 salida = repo.registrar_devolucion(
                     conn,
@@ -1646,6 +1666,8 @@ def cerrar_jornada(
                 )
 
             # Registrar el cierre.
+            if inventario.existe(conn, id_jornada):
+                inventario.validar_cierre(conn, id_jornada)
             if not repo.cerrar_jornada(conn, id_jornada):
                 raise problema(
                     409,
@@ -1947,13 +1969,18 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             raise error
         return error
 
+    def validar_efectivo(self, conn: Connection, ingreso: bool) -> None:
+        _validar_desglose(conn, self.datos, obligatorio=ingreso)
+        if not ingreso and inventario.existe(conn, self.id_jornada):
+            inventario.validar_egreso(conn, self.id_jornada, self.datos.desglose)
+
     def validar(
         self, conn: Connection, peticion: nucleo.Peticion, ingreso: bool
     ) -> None:
         if self.fecha_hora is None:
             raise RuntimeError("Estado interno incompleto de la operación.")
         self.ingreso = ingreso
-        _validar_desglose(conn, self.datos, obligatorio=ingreso)
+        self.validar_efectivo(conn, ingreso)
         if ingreso:
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
             self.persona = persona_ventanilla.depositante(
@@ -2070,6 +2097,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             self.datos.observacion,
             id_asiento,
             peticion.id_fecha_contable,
+            desglose_json(self.datos.desglose) if self.datos.desglose else None,
         )
 
     def resultado(

@@ -17,6 +17,7 @@ from app.modules.caja import repository as caja_repo
 from app.modules.caja.router import router as caja_router
 from app.modules.caja.schemas import Desglose, Jornada
 from app.modules.transacciones import repository as trx_repo
+from app.modules.transacciones import reversos
 from app.modules.transacciones.router import router as trx_router
 from tests.caja_contexto import (
     BASE,
@@ -392,7 +393,7 @@ def test_h07_fechas_de_cuadre_y_cierre_en_hora_de_ecuador(
 @pytest.mark.parametrize(
     "cambios",
     [
-        {"TipoTransaccion": "Transferencia_Enviada", "IdCuentaDestino": 502},
+        {"TipoTransaccion": "Transferencia_Enviada", "IdCuentaDestino": None},
         {"TipoTransaccion": "Pago_Credito"},
         {"TipoTransaccion": "Desembolso_Credito"},
         {"TipoTransaccion": "Pago_Tarjeta"},
@@ -416,13 +417,10 @@ def test_h08_trx03_no_reversa_lo_que_no_sabe_deshacer(
     )
 
 
-def test_h08_trx03_no_permite_autorreverso(trx: Contexto) -> None:
+def test_h08_trx03_el_creador_puede_solicitar_sin_aplicar(trx: Contexto) -> None:
     preparar_reverso(trx, crear_fila_original(CreadoPor=ID_SUPERVISOR))
-
-    r = solicitar_reverso(trx)
-
-    assert r.status_code == 409
-    assert code(r) == "AUTORREVERSO_NO_PERMITIDO"
+    assert solicitar_reverso(trx).status_code == 202
+    assert not trx.llamadas["insertar_transaccion"]
 
 
 def _reverso_de_deposito(trx: Contexto, **cuenta: Any) -> None:
@@ -473,36 +471,37 @@ def test_reverso_de_ventanilla_fuera_de_corte_no_escribe(trx: Contexto) -> None:
     )
     respuesta = solicitar_reverso(trx)
     assert respuesta.status_code == 409, respuesta.text
-    assert code(respuesta) == "JORNADA_FUERA_DE_CORTE"
+    assert code(respuesta) == "JORNADA_REQUERIDA"
     assert not trx.llamadas["insertar_transaccion"]
     assert not trx.llamadas["aplicar_movimiento_cuenta"]
     assert not trx.llamadas["insertar_movimiento_caja"]
 
 
-def test_h08_reverso_de_deposito_sin_disponible_422(trx: Contexto) -> None:
+def test_h08_reverso_de_deposito_sin_disponible_409(trx: Contexto) -> None:
     """Depósito 40, el cliente ya retiró: el reverso no deja la cuenta en negativo."""
     _reverso_de_deposito(trx, Saldo=Decimal("50.00"), SaldoRetenido=Decimal("20.00"))
 
     r = solicitar_reverso(trx)
 
-    assert r.status_code == 422
-    assert code(r) == "FONDOS_INSUFICIENTES"
+    assert r.status_code == 409
+    assert code(r) == "SALDO_INSUFICIENTE_REVERSO"
     assert not trx.llamadas["insertar_transaccion"]
     assert not trx.llamadas["aplicar_movimiento_cuenta"]
 
 
-def test_h08_reverso_de_deposito_con_disponible_exacto_201(trx: Contexto) -> None:
+def test_h08_reverso_de_deposito_con_disponible_exacto_202(trx: Contexto) -> None:
     _reverso_de_deposito(trx, Saldo=Decimal("40.00"))
-
     r = solicitar_reverso(trx, motivo="Cuenta equivocada")
+    assert r.status_code == 202, r.text
+    assert not trx.llamadas["aplicar_movimiento_cuenta"]
+    assert not trx.llamadas["insertar_movimiento_caja"]
 
-    assert r.status_code == 201, r.text
-    assert trx.llamadas["aplicar_movimiento_cuenta"][0][2] == "D"
-    # Reversar un depósito saca efectivo: egreso de caja con el motivo
-    assert trx.llamadas["id_tipo_movimiento_caja"] == [("DEP_E", "E")]
-    assert (
-        trx.llamadas["insertar_movimiento_caja"][0][5] == "Reverso: Cuenta equivocada"
-    )
+
+def test_e708_reintegro_de_comision_cubre_debito_del_deposito(trx: Contexto) -> None:
+    _reverso_de_deposito(trx, Saldo=Decimal("39.50"))
+    trx.fake("_cobros", [{"IdCuenta": 501, "Monto": Decimal("0.50")}], reversos)
+    assert solicitar_reverso(trx).status_code == 202
+    assert not trx.llamadas["aplicar_movimiento_cuenta"]
 
 
 @pytest.mark.parametrize("estado", ["Bloqueada", "Cerrada", "Inactiva"])
@@ -546,7 +545,7 @@ def test_h08_ventanilla_sin_movimiento_de_caja_409(trx: Contexto) -> None:
     assert not trx.llamadas["insertar_transaccion"]
 
 
-def test_h08_debitos_de_la_misma_cuenta_se_suman(trx: Contexto) -> None:
+def test_h08_reverso_rechaza_movimientos_inconsistentes(trx: Contexto) -> None:
     _reverso_de_deposito(trx, Saldo=Decimal("70.00"))
     trx.fake(
         "movimientos_de_transaccion",
@@ -564,17 +563,17 @@ def test_h08_debitos_de_la_misma_cuenta_se_suman(trx: Contexto) -> None:
 
     r = solicitar_reverso(trx)
 
-    assert r.status_code == 422  # 40 + 40 > 70
-    assert code(r) == "FONDOS_INSUFICIENTES"
+    assert r.status_code == 409
+    assert code(r) == "TRANSACCION_INCONSISTENTE"
 
 
-def test_h08_motivo_largo_se_recorta_al_tamano_de_la_columna(trx: Contexto) -> None:
+def test_h08_rechaza_motivo_excesivo(trx: Contexto) -> None:
     preparar_reverso(trx, crear_fila_original(IdJornadaCaja=55))
 
-    r = solicitar_reverso(trx, motivo="x" * 500)
+    r = solicitar_reverso(trx, motivo="x" * 501)
 
-    assert r.status_code == 201, r.text
-    assert len(trx.llamadas["insertar_movimiento_caja"][0][5]) == 300
+    assert r.status_code == 400, r.text
+    assert not trx.llamadas["insertar_movimiento_caja"]
 
 
 # --- H-09 · contratos de entrada y salida ---------------------------------------------

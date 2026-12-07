@@ -105,8 +105,10 @@ def motor():
                     IdAutorizadoPor int NULL, IdFechaContable int, Observaciones varchar(500));
                 ALTER TABLE Caja.CuadreCaja ADD UNIQUE (IdCuadreCaja, IdJornadaCaja);
                 CREATE TABLE Caja.DotacionesCaja (
+                    IdDotacionCaja int IDENTITY PRIMARY KEY,
                     IdJornadaCaja int, Monto decimal(18,2), TipoDotacion varchar(20), Estado varchar(20));
                 CREATE TABLE Caja.MovimientosCaja (
+                    IdMovimientoCaja bigint IDENTITY PRIMARY KEY,
                     IdJornadaCaja int, Monto decimal(18,2), IdTipoMovimiento int, IdTransaccion bigint);
                 CREATE TABLE Caja.TipoMovimientoCaja (IdTipoMovimientoCaja int, Naturaleza char(1), Codigo varchar(30));
                 CREATE TABLE Caja.DevolucionesCaja (
@@ -118,7 +120,7 @@ def motor():
                 CREATE INDEX IX_DevolucionesCaja_Cuadre ON Caja.DevolucionesCaja(IdCuadreCaja);
                 CREATE TABLE Caja.DevolucionCajaDenominacion (
                     IdDevolucionCaja int, IdDenominacion int, Cantidad int);
-                CREATE TABLE Catalogo.Denominacion (IdDenominacion int, Valor decimal(10,2), Estado char(1));
+                CREATE TABLE Catalogo.Denominacion (IdDenominacion int PRIMARY KEY, Valor decimal(10,2), Estado char(1));
                 CREATE TABLE Boveda.Boveda (
                     IdBoveda int PRIMARY KEY, IdAgencia char(3), Estado char(1),
                     SaldoActual decimal(18,2), LimiteMaximo decimal(18,2));
@@ -163,6 +165,11 @@ def motor():
             batches(db, MIGRACIONES / "202612031220_e709_devolucion_parcial.down.sql")
             batches(db, MIGRACIONES / "202612031220_e709_devolucion_parcial.up.sql")
             assert db.execute(objetos_cierre).fetchall() == cierre
+            for inventario in (
+                "202612031630_e708_movimiento_caja_denominacion.up.sql",
+                "202612031650_e708_inventario_jornada.up.sql",
+            ):
+                batches(db, MIGRACIONES / inventario)
 
         def conexion():
             db = connect(nombre)

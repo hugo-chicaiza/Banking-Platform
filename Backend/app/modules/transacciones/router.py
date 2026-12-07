@@ -11,14 +11,13 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import Usuario, require_auth, require_permiso, require_roles
-from app.core.security.operador import IdInterno
-from app.modules.caja.schemas import INT32_MAX, ReversoRequest
-from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones import comprobantes, service
-from app.modules.transacciones.dependencias import (
-    DependenciasOperacion,
-    dependencias_operacion,
-)
+from app.core.security.operador import exigir_agencia
+from app.modules.aprobaciones.contratos import SolicitudAceptada
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.caja.schemas import INT32_MAX
+from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.parametros.banderas import requiere_funcion
+from app.modules.transacciones import comprobantes, reversos, service
 from app.modules.transacciones.schemas import PageTransaccion, Transaccion
 
 
@@ -150,36 +149,51 @@ def imprimir_comprobante(
 # --- TRX-03: reverso de transacciones ----------
 
 
-# TRX-03. Roles: SUPERVISOR
 @router.post(
     "/{idTransaccion}/reverso",
-    response_model=Transaccion,
-    status_code=201,
+    response_model=SolicitudAceptada,
+    status_code=202,
     operation_id="TRX03",
+    responses={
+        409: {
+            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, JORNADA_REQUERIDA, SOLICITUD_YA_PENDIENTE o reverso no soportado."
+        },
+        503: {
+            "description": "INVENTARIO_DENOMINACIONES_PENDIENTE o configuración del circuito no disponible."
+        },
+    },
 )
 def reversar(
     request: Request,
     usuario: Annotated[
         Usuario,
-        Depends(require_roles("SUPERVISOR")),
+        Depends(require_roles("CAJERO", "SUPERVISOR")),
     ],
-    id_interno: IdInterno,
     id_transaccion: IdTransaccion,
-    datos: ReversoRequest,
+    datos: reversos.MotivoReverso,
     conn: Conexion,
-    deps: Annotated[
-        DependenciasOperacion,
-        Depends(dependencias_operacion),
-    ],
-) -> Transaccion:
-    """Registra el reverso con movimientos y asiento inverso."""
-    with funcion_pendiente("FUNCION_TRANSACCION_REVERSO", conn, usuario):
-        return service.reversar(
-            conn,
-            usuario,
-            id_interno,
-            id_transaccion,
-            datos.motivo,
-            ip_cliente(request.scope),
-            deps,
-        )
+) -> SolicitudAceptada:
+    """Solicita el reverso. Otra persona debe aprobarlo en la cola E0-08."""
+    from app.modules.aprobaciones import router as aprobaciones
+
+    requiere_funcion("FUNCION_TRANSACCION_REVERSO")(conn, usuario)
+    reversos.exigir_control_denominaciones(conn)
+    actor = aprobaciones.actual(usuario)
+    objetivo = Objetivo(reversos.OBJETIVO, str(id_transaccion), exigir_agencia(usuario))
+    propuesta = reversos.PropuestaReverso(
+        motivo=datos.motivo,
+        desglose=datos.desglose,
+        id_solicitante=actor.id_interno,
+        organizacion=actor.organizacion,
+        ip=ip_cliente(request.scope) or "",
+    )
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        reversos.CODIGO,
+        objetivo,
+        propuesta.model_dump(mode="json", by_alias=True),
+        ahora_ecuador().date(),
+        aprobaciones.contexto(request, usuario),
+        conexion_objetivo=conn,
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
