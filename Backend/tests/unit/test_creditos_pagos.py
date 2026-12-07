@@ -224,7 +224,7 @@ def test_certificado_cancelado_emite_pdf_y_audita(
         7, conn, MagicMock(nombre="Cajero QA"), Request({"type": "http"})
     )
 
-    assert certificado.body.startswith(b"%PDF")
+    assert bytes(certificado.body).startswith(b"%PDF")
     assert certificado.headers["Cache-Control"] == "no-store"
     assert "certificado-cancelacion-7.pdf" in certificado.headers["Content-Disposition"]
     auditoria.return_value.__enter__.return_value.confirmar.assert_called_once_with(
@@ -430,7 +430,9 @@ def test_pago_compara_asiento_con_el_debito_y_rubros(
     lineas.pop()
     with pytest.raises(HTTPException) as error:
         deps.contabilizar(conn, datos)
-    assert error.value.detail["code"] == "ASIENTO_PAGO_INVALIDO"
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "ASIENTO_PAGO_INVALIDO"
 
 
 def test_productor_pago_carga_y_bloquea_los_saldos_exigibles(
@@ -564,7 +566,9 @@ def test_reverso_bloquea_el_pago_legado_sin_estado_previo() -> None:
     puntos["EstadoCuotaAnterior"] = None
     with pytest.raises(HTTPException) as error:
         pagos.ReversoPago(11).preparar(conn, original, 3)
-    assert error.value.detail["code"] == "REVERSO_SIN_ESTADO_ANTERIOR"
+    detalle: object = vars(error.value).get("detail")
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "REVERSO_SIN_ESTADO_ANTERIOR"
 
 
 def test_permite_reverso_supervisado_coherente_y_en_orden() -> None:
