@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 from datetime import date
 from decimal import Decimal
@@ -12,6 +14,7 @@ from app.modules.creditos import amortizacion, configuracion, repository
 from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import (
     CondicionesCredito,
+    CondicionesSeguro,
     RubroCredito,
     Simulacion,
     SimulacionRequest,
@@ -194,6 +197,30 @@ def obtener_condiciones(
     )
 
 
+def _condiciones_seguro(
+    datos: SimulacionRequest,
+    seguros: list[dict[str, Any]],
+    fecha: date,
+) -> CondicionesSeguro | None:
+    if not seguros:
+        return None
+    rubros = [
+        RubroCredito.model_validate(r) for r in sorted(seguros, key=lambda r: r["id"])
+    ]
+    enviado = {
+        "tipo": datos.id_tipo_credito,
+        "producto": datos.id_producto,
+        "subproducto": datos.id_sub_producto,
+        "monto": str(datos.monto.normalize()),
+        "plazo": datos.plazo_meses,
+        "sistema": datos.sistema_amortizacion.value,
+        "fecha": fecha.isoformat(),
+        "rubros": [r.model_dump(mode="json") for r in rubros],
+    }
+    huella = hashlib.sha256(json.dumps(enviado, sort_keys=True).encode()).hexdigest()
+    return CondicionesSeguro(huella=huella, rubros=rubros)
+
+
 def simular(
     conn: Connection, datos: SimulacionRequest, hoy: date | None = None
 ) -> Simulacion:
@@ -267,4 +294,5 @@ def simular(
         total_impuestos=sum((c.total_impuestos for c in plan), Decimal(0)),
         costo_total=sum((c.valor for c in plan), Decimal(0)),
         plan=plan,
+        condiciones_seguro=_condiciones_seguro(datos, seguros, hoy),
     )
