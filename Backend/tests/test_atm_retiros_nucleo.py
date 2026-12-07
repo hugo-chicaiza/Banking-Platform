@@ -44,7 +44,7 @@ def _gaveta(idg, valor, cantidad, estado="A"):
 
 
 def _adaptador(gavetas=None) -> rn.AdaptadorATM:
-    a = rn.AdaptadorATM(rn.DependenciasATM(2), _sesion(), _terminal(), _entrada())
+    a = rn.AdaptadorATM(rn.DependenciasATM(2), _sesion(), _terminal(), _entrada(), 77)
     a.gavetas = gavetas if gavetas is not None else [_gaveta(1, 20, 10)]
     return a
 
