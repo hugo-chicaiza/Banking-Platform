@@ -1,5 +1,6 @@
 """Rutas de personal para terminales y gavetas (ATM-10 a ATM-13, E10-02)."""
 
+from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
@@ -10,8 +11,16 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.modules.aprobaciones.router import Actual
+from app.modules.atm import cuadres
 from app.modules.atm import efectivo_service as efectivo
 from app.modules.atm import terminales_service as service
+from app.modules.atm.cuadres import (
+    CuadreATM,
+    CuadreATMArqueo,
+    CuadreATMCreate,
+    EstadoCuadre,
+    PageCuadreATM,
+)
 from app.modules.atm.efectivo_schemas import (
     EstadoSolicitud,
     RechazoSolicitud,
@@ -262,4 +271,73 @@ def rechazar_solicitud(
 ) -> SolicitudEfectivo:
     return efectivo.rechazar(
         conn, usuario, actor.id_interno, id_solicitud, datos, ip_cliente(request.scope)
+    )
+
+
+@router.post(
+    "/terminales/{idATM}/cuadres",
+    response_model=CuadreATM,
+    status_code=201,
+    operation_id="ATM15",
+)
+def abrir_cuadre(
+    id_atm: IdATM,
+    datos: CuadreATMCreate,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> CuadreATM:
+    return cuadres.crear(
+        conn, usuario, actor.id_interno, id_atm, datos, ip_cliente(request.scope)
+    )
+
+
+@router.patch(
+    "/cuadres/{idCuadreATM}/arqueo",
+    response_model=CuadreATM,
+    operation_id="ATM16",
+)
+def registrar_arqueo(
+    id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
+    datos: CuadreATMArqueo,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> CuadreATM:
+    return cuadres.arquear(
+        conn, usuario, actor.id_interno, id_cuadre, datos, ip_cliente(request.scope)
+    )
+
+
+@router.get("/cuadres", response_model=PageCuadreATM, operation_id="ATM17")
+def listar_cuadres(
+    usuario: Annotated[
+        Usuario, Depends(require_roles("SUPERVISOR", "CONTADOR", "AUDITOR", "ADMIN"))
+    ],
+    conn: Conexion,
+    _: Annotated[
+        None,
+        Depends(
+            solo_parametros(
+                "idATM", "desde", "hasta", "estado", "page", "pageSize", "sort"
+            )
+        ),
+    ],
+    id_atm: Annotated[int | None, Query(alias="idATM", gt=0, le=INT32_MAX)] = None,
+    desde: date | None = None,
+    hasta: date | None = None,
+    estado: EstadoCuadre | None = None,
+    page: Annotated[int, Query(ge=1, le=INT32_MAX)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+    sort: Annotated[
+        str,
+        Query(pattern=r"^(idCuadreATM|fechaContable|estadoCuadre)(,(asc|desc))?$"),
+    ] = "fechaContable,desc",
+) -> PageCuadreATM:
+    return cuadres.listar(
+        conn, usuario, id_atm, desde, hasta, estado, page, page_size, sort
     )

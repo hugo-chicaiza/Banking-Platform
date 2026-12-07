@@ -8,12 +8,14 @@ from unittest.mock import MagicMock, Mock
 import jwt
 import pytest
 
-from app.modules.atm import repository, router, session
+from app.core.api.errors import problema
+from app.core.database.db import cooperativa
+from app.modules.atm import repository, router, session, transferencias_nucleo
 from app.modules.atm import transferencias_service as svc
+from app.modules.atm.retiros_nucleo import ComprobanteRetiro
 from app.modules.parametros import funciones
 from app.modules.transacciones import numeracion
 from app.modules.transacciones import repository as tx_repo
-from app.modules.transacciones.dependencias import dependencias_operacion
 from tests.pin_version import FECHA_PIN
 from tests.unit.test_atm_api import api  # noqa: F401 -- fixture de credencial/RSA sinteticos.
 
@@ -23,6 +25,21 @@ BODY = {
     "monto": 150,
     "registroUnico": "A1B2C3D4E5F6",
 }
+
+
+EJECUTAR_REAL = transferencias_nucleo.ejecutar_transferencia
+COMPROBANTE = ComprobanteRetiro(
+    id_transaccion=3001,
+    numero_comprobante="ATM-20261207-000003",
+    tipo_transaccion="Transferencia_Enviada",
+    estado="Completada",
+    codigo_respuesta="00",
+    monto=Decimal("150.00"),
+    comision=Decimal("0.00"),
+    saldo_disponible=Decimal("850.00"),
+    denominaciones=[],
+    fecha_hora_sistema=datetime(2026, 12, 7, 9, 0),
+)
 
 
 @pytest.fixture
@@ -57,29 +74,44 @@ def http(request, monkeypatch):
     monkeypatch.setattr(tx_repo, "insertar_transaccion", e.prohibido)
     monkeypatch.setattr(tx_repo, "aplicar_movimiento_cuenta", e.prohibido)
     monkeypatch.setattr(numeracion, "numerar_consulta", e.prohibido)
-    return e
+    e.app.dependency_overrides[cooperativa] = lambda: MagicMock()
+    e.llamadas = []
+    e.resultado = (COMPROBANTE, False)
+
+    def transferir(conn, sesion, terminal, entrada, ip):
+        e.llamadas.append(entrada)
+        return e.resultado
+
+    monkeypatch.setattr(transferencias_nucleo, "ejecutar_transferencia", transferir)
+    yield e
+    e.app.dependency_overrides.pop(cooperativa, None)
 
 
-def test_endpoint_cerrado_con_auth_real_y_sin_efectos(http, caplog):
-    for _ in range(2):
-        r = http.client.post(
-            "/api/v1/atm/transferencias", json=BODY, headers=http.headers
-        )
-        assert r.status_code == 404
-        assert r.json()["code"] == "FUNCION_NO_DISPONIBLE"
-        assert r.headers["content-type"].startswith("application/problem+json")
-        assert r.headers["cache-control"] == "no-store"
-        assert "idTransaccion" not in r.json()
-        for dato in (http.token, http.secret, BODY["numeroCuentaDestino"]):
-            assert dato not in r.text + caplog.text
-    http.prohibido.assert_not_called()
-
-
-def test_configurar_dependencias_de_otro_modulo_no_abre_endpoint(http):
-    http.app.dependency_overrides[dependencias_operacion] = lambda: MagicMock()
+def test_transferencia_201_y_reintento_200(http, caplog):
     r = http.client.post("/api/v1/atm/transferencias", json=BODY, headers=http.headers)
-    assert r.status_code == 404
-    http.prohibido.assert_not_called()
+    assert r.status_code == 201 and "Idempotent-Replay" not in r.headers
+    assert r.headers["cache-control"] == "no-store"
+    cuerpo = r.json()
+    assert cuerpo["tipoTransaccion"] == "Transferencia_Enviada"
+    assert cuerpo["saldoDisponible"] == 850.0
+    for dato in (http.token, http.secret, BODY["numeroCuentaDestino"]):
+        assert dato not in r.text + caplog.text
+    http.resultado = (COMPROBANTE, True)
+    r = http.client.post("/api/v1/atm/transferencias", json=BODY, headers=http.headers)
+    assert r.status_code == 200 and r.headers["Idempotent-Replay"] == "true"
+
+
+def test_funcion_deshabilitada_responde_404_sin_filtrar(http, monkeypatch, caplog):
+    def cerrado(*a):
+        raise problema(404, "FUNCION_NO_DISPONIBLE", "La funcion no esta disponible.")
+
+    monkeypatch.setattr(transferencias_nucleo, "ejecutar_transferencia", cerrado)
+    r = http.client.post("/api/v1/atm/transferencias", json=BODY, headers=http.headers)
+    assert r.status_code == 404 and r.json()["code"] == "FUNCION_NO_DISPONIBLE"
+    assert r.headers["content-type"].startswith("application/problem+json")
+    assert "idTransaccion" not in r.json()
+    for dato in (http.token, http.secret, BODY["numeroCuentaDestino"]):
+        assert dato not in r.text + caplog.text
 
 
 @pytest.mark.parametrize(
@@ -139,7 +171,8 @@ def test_controles_de_seguridad_se_aplican_antes_del_404(http, caso):
     http.prohibido.assert_not_called()
 
 
-def test_origen_fuera_de_sesion_se_oculta(http):
+def test_origen_fuera_de_sesion_se_oculta(http, monkeypatch):
+    monkeypatch.setattr(transferencias_nucleo, "ejecutar_transferencia", EJECUTAR_REAL)
     r = http.client.post(
         "/api/v1/atm/transferencias",
         json={**BODY, "idCuentaOrigen": 999},
@@ -170,31 +203,24 @@ def test_entrada_invalida_no_expone_datos_ni_consulta_cuentas(http, datos):
     http.prohibido.assert_not_called()
 
 
-def test_openapi_declara_barrera_sin_exito_ficticio(http):
+def test_openapi_documenta_exito_y_reintento(http):
     op = http.app.openapi()["paths"]["/api/v1/atm/transferencias"]["post"]
     assert op["operationId"] == "ATM05"
-    assert "404" in op["responses"] and not {"200", "201"} & op["responses"].keys()
+    assert {"200", "201", "404", "409", "422"} <= op["responses"].keys()
     assert op["security"] == [{"SesionATM": [], "APIKeyHeader": []}]
     schema = op["requestBody"]["content"]["application/json"]["schema"]
     assert set(schema["properties"]) == set(BODY)
 
 
-def test_importe_json_no_pierde_centavos_por_float(http, monkeypatch):
-    capturada = []
-
-    def cerrado(sesion, terminal, entrada, deps):
-        capturada.append(entrada)
-        raise svc.no_habilitada()
-
-    monkeypatch.setattr(svc, "solicitar_transferencia", cerrado)
+def test_importe_json_no_pierde_centavos_por_float(http):
     raw = '{"idCuentaOrigen":77,"numeroCuentaDestino":"AH00000002","monto":9999999999999999.99,"registroUnico":"A1B2C3D4E5F6"}'
     r = http.client.post(
         "/api/v1/atm/transferencias",
         content=raw,
         headers={**http.headers, "Content-Type": "application/json"},
     )
-    assert r.status_code == 404
-    assert capturada[0].monto == Decimal("9999999999999999.99")
+    assert r.status_code == 201
+    assert http.llamadas[0].monto == Decimal("9999999999999999.99")
 
 
 def test_json_duplicado_o_query_se_rechazan(http):

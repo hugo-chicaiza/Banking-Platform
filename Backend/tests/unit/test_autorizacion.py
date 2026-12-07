@@ -37,6 +37,7 @@ _TERMINALES = {
     ("POST", "/api/v1/atm/transferencias"),
     ("POST", "/api/v1/atm/reversos"),
     ("POST", "/api/v1/atm/retiros"),
+    ("GET", "/api/v1/atm/movimientos"),
 }
 _VALORES_PATH = {
     "codigo_pais": "ECU",
@@ -891,6 +892,9 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
             "ADMIN",
         ),
+        ("POST", "/api/v1/atm/terminales/{idATM}/cuadres"): ("SUPERVISOR", "ADMIN"),
+        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/arqueo"): ("SUPERVISOR", "ADMIN"),
+        ("GET", "/api/v1/atm/cuadres"): ("SUPERVISOR", "CONTADOR", "AUDITOR", "ADMIN"),
         ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): (
             "SUPERVISOR",
             "ADMIN",
@@ -1233,6 +1237,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/terminales/{idATM}/descargas",
         "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion",
         "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo",
+        "/api/v1/atm/terminales/{idATM}/cuadres",
+        "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
     }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
