@@ -38,6 +38,12 @@ def listar(
     campo, _, sentido = sort.partition(",")
     columna = _ORDEN.get(campo, "a.IdATM")
     direccion = "DESC" if sentido.lower() == "desc" else "ASC"
+    # Desempate estable, sin repetir la columna (SQL Server rechaza columnas repetidas).
+    orden = (
+        f"a.IdATM {direccion}"
+        if columna == "a.IdATM"
+        else f"{columna} {direccion}, a.IdATM"
+    )
     filtros = """
         WHERE (:agencia IS NULL OR RTRIM(a.IdAgencia) = :agencia)
           AND (:estado IS NULL OR a.Estado = :estado)
@@ -55,7 +61,7 @@ def listar(
     ).scalar_one()
     filas = conn.execute(
         text(
-            f"{_TERMINAL} {filtros} ORDER BY {columna} {direccion}, a.IdATM "
+            f"{_TERMINAL} {filtros} ORDER BY {orden} "
             "OFFSET :desde ROWS FETCH NEXT :limite ROWS ONLY"
         ),
         {**parametros, "desde": (page - 1) * page_size, "limite": page_size},
