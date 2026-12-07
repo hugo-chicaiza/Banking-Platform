@@ -1,4 +1,5 @@
 """E10-02: reglas de terminales y gavetas, con un repositorio simulado."""
+# pyright: reportArgumentType=false, reportCallIssue=false, reportIndexIssue=false, reportOptionalSubscript=false
 
 from contextlib import contextmanager
 from datetime import date
@@ -108,7 +109,7 @@ def _codigo(exc: pytest.ExceptionInfo[HTTPException]) -> str:
 
 def test_estado_retirado_ya_no_existe():
     with pytest.raises(ValueError):
-        ATMTerminalEstadoUpdate(estado="R", motivo="baja")
+        ATMTerminalEstadoUpdate.model_validate({"estado": "R", "motivo": "baja"})
 
 
 def test_mantenimiento_exige_motivo_y_fecha(mundo):
@@ -212,7 +213,12 @@ def test_gaveta_cambio_de_denominacion_con_efectivo(mundo):
     }
     with pytest.raises(HTTPException) as e:
         svc.configurar_gaveta(
-            _Conn(), _usuario(), 1, 1, GavetaConfig(idDenominacion=3, capacidad=100), ""
+            _Conn(),
+            _usuario(),
+            1,
+            1,
+            GavetaConfig.model_validate({"idDenominacion": 3, "capacidad": 100}),
+            "",
         )
     assert _codigo(e) == "GAVETA_CON_EFECTIVO"
 
@@ -227,7 +233,12 @@ def test_gaveta_capacidad_menor_al_efectivo(mundo):
     }
     with pytest.raises(HTTPException) as e:
         svc.configurar_gaveta(
-            _Conn(), _usuario(), 1, 1, GavetaConfig(idDenominacion=3, capacidad=10), ""
+            _Conn(),
+            _usuario(),
+            1,
+            1,
+            GavetaConfig.model_validate({"idDenominacion": 3, "capacidad": 10}),
+            "",
         )
     assert _codigo(e) == "CAPACIDAD_MENOR_AL_EFECTIVO"
 
@@ -241,13 +252,23 @@ def test_gaveta_denominacion_no_billete(mundo):
     }
     with pytest.raises(HTTPException) as e:
         svc.configurar_gaveta(
-            _Conn(), _usuario(), 1, 1, GavetaConfig(idDenominacion=3, capacidad=10), ""
+            _Conn(),
+            _usuario(),
+            1,
+            1,
+            GavetaConfig.model_validate({"idDenominacion": 3, "capacidad": 10}),
+            "",
         )
     assert _codigo(e) == "DENOMINACION_NO_VALIDA"
 
 
 def test_gaveta_nueva_se_inserta(mundo):
     svc.configurar_gaveta(
-        _Conn(), _usuario(), 1, 2, GavetaConfig(idDenominacion=3, capacidad=500), ""
+        _Conn(),
+        _usuario(),
+        1,
+        2,
+        GavetaConfig.model_validate({"idDenominacion": 3, "capacidad": 500}),
+        "",
     )
     assert mundo.gavetas[0][0] == "ins"

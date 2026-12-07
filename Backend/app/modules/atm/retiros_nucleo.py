@@ -323,7 +323,7 @@ class AdaptadorATM(nucleo.AdaptadorCanal[ComprobanteRetiro]):
         id_asiento: int,
     ) -> None:
         """Baja las gavetas y deja el movimiento ligado a la transacción y a su asiento."""
-        if not self.billetes:
+        if not self.billetes or peticion.id_fecha_contable is None:
             raise RuntimeError("Estado interno incompleto de la operación.")
         for billete in self.billetes:
             repo_gavetas.descontar_gaveta(

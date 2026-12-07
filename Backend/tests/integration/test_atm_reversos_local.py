@@ -1,5 +1,6 @@
 """ATM-08 HTTP con JWT y credencial sinteticos; ninguna conexion SQL real."""
 
+from datetime import datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
 
@@ -26,7 +27,7 @@ COMPROBANTE = reversos_nucleo.ComprobanteReverso(
     monto=Decimal("40.00"),
     comision=Decimal("0.45"),
     saldo_disponible=Decimal("1000.00"),
-    fecha_hora_sistema="2026-12-06T10:31:00",
+    fecha_hora_sistema=datetime(2026, 12, 6, 10, 31),
 )
 
 

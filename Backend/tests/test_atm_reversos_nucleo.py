@@ -1,4 +1,5 @@
 """E10-01: reglas del reverso del ATM, con el repositorio y el motor contable simulados."""
+# pyright: reportArgumentType=false, reportCallIssue=false, reportIndexIssue=false, reportOptionalSubscript=false
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta

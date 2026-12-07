@@ -1,4 +1,5 @@
 """E10-01: reglas del adaptador ATM sobre el núcleo, sin SQL."""
+# pyright: reportArgumentType=false, reportCallIssue=false, reportIndexIssue=false, reportOptionalSubscript=false
 
 from datetime import datetime
 from decimal import Decimal

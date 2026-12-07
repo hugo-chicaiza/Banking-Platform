@@ -7,6 +7,7 @@ Si la plantilla contable falta o falla, no se mueve nada.
 
 import json
 from decimal import Decimal
+from typing import Literal
 
 from sqlalchemy import Connection
 
@@ -34,7 +35,10 @@ from app.modules.transacciones import nucleo
 EVENTO = "ATM_EFECTIVO"
 TABLA = "ATM.SolicitudEfectivoATM"
 _PLANTILLA = {"Abastecimiento": "DOT_ATM", "Descarga": "DEV_ATM"}
-_TIPO_BOVEDA = {"Abastecimiento": "AbastecimientoATM", "Descarga": "RemanenteATM"}
+_TIPO_BOVEDA: dict[str, Literal["AbastecimientoATM", "RemanenteATM"]] = {
+    "Abastecimiento": "AbastecimientoATM",
+    "Descarga": "RemanenteATM",
+}
 
 
 def _modelo(f: dict) -> SolicitudEfectivo:
@@ -106,10 +110,14 @@ def crear(
             exigir_agencia_autorizada(usuario, terminal["id_agencia"])
             detalle = [g.model_dump() for g in datos.gavetas]
             piezas, _ = _piezas_por_denominacion(conn, id_atm, detalle, tipo)
-            valores = {
-                i: Decimal(str(terminales.denominacion(conn, i)["valor"]))
-                for i in piezas
-            }
+            valores: dict[int, Decimal] = {}
+            for i in piezas:
+                billete = terminales.denominacion(conn, i)
+                if billete is None:
+                    raise problema(
+                        422, "DENOMINACION_NO_VALIDA", "La denominación no existe."
+                    )
+                valores[i] = Decimal(str(billete["valor"]))
             monto = sum((valores[i] * n for i, n in piezas.items()), Decimal(0))
             id_solicitud = repo.insertar(
                 conn,

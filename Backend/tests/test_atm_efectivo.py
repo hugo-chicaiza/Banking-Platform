@@ -1,4 +1,5 @@
 """E10-03: abastecimiento/descarga con doble custodia; SQL y bóveda simulados."""
+# pyright: reportArgumentType=false, reportCallIssue=false, reportIndexIssue=false, reportOptionalSubscript=false
 
 from contextlib import contextmanager
 from datetime import datetime

@@ -1,5 +1,6 @@
 """ATM-03 HTTP: JWT/credencial sinteticos, sin SQL ni efectos financieros."""
 
+from datetime import datetime
 from decimal import Decimal
 from unittest.mock import MagicMock
 
@@ -30,7 +31,7 @@ COMPROBANTE = retiros_nucleo.ComprobanteRetiro(
     denominaciones=[
         retiros_nucleo.DenominacionEntregada(id_denominacion=3, cantidad=2)
     ],
-    fecha_hora_sistema="2026-12-06T10:30:00",
+    fecha_hora_sistema=datetime(2026, 12, 6, 10, 30),
 )
 
 
