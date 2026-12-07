@@ -498,6 +498,14 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "POST",
         "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}",
     ): ("ASESOR",),
+    (
+        "POST",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}/validacion",
+    ): ("SUPERVISOR",),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso"): ("SUPERVISOR",),
+    ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso"): (
+        "SUPERVISOR",
+    ),
     ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/historial"): (
         "ASESOR",
         "ADMIN",
@@ -1188,6 +1196,20 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     ):
         usuario = replace(usuario, permisos=(*usuario.permisos, "cre-documento"))
 
+    if ruta[1].endswith("/validacion") and "/evidencias-desembolso/" in ruta[1]:
+        usuario = replace(
+            usuario, permisos=(*usuario.permisos, "cre-documento:validar")
+        )
+    if ruta[1].split("/")[-1] == "desembolso" or ruta[1].endswith(
+        "/desembolso/reverso"
+    ):
+        usuario = replace(
+            usuario,
+            id_agencia="001",
+            id_agencias=("001",),
+            permisos=(*usuario.permisos, "cre-desembolsar"),
+        )
+
     if (
         ruta[1].startswith(
             (
@@ -1225,6 +1247,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
         "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso",
+        "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso",
         # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
         "/api/v1/contabilidad/asientos/{idAsiento}/envio",
         "/api/v1/contabilidad/asientos/{idAsiento}/reverso",
