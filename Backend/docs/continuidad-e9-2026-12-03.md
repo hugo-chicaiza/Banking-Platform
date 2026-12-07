@@ -71,3 +71,21 @@ No hay PR, CI, SonarCloud, despliegue, issue cerrada o merge remoto de E9-09/E9-
 
 
 Validacion adicional: 95 pruebas unitarias del modulo de creditos, Ruff y Pyright pasan. La suite frontend completa paso 168 archivos/1587 tests, npm run typecheck, npm run build y ESLint localizado pasaron. La suite general de Backend y el conjunto tests/unit se detuvieron tras quedarse esperando una solicitud de loopback; sus resultados son incompletos y no se declaran aprobados. El lint global del frontend tambien quedo esperando sin salida; ESLint dirigido si termino correctamente.
+
+## Consolidacion local E9 - 2026-12-07
+
+Se recupero la capacidad de ejecutar procesos locales. Los worktrees existentes se conservaron. `origin/develop` se actualizo en ambos repositorios. E6 no se volvio a diagnosticar: los PR E6 anteriores ya estan integrados segun las evidencias existentes.
+
+Los PR E9-06 #614/#189, E9-07 #616/#190 y #643/#206, y el PR de vencimiento de aprobaciones #617 ya aparecen mergeados en sus respectivos `develop`. CI/SonarCloud de #614/#616 y CI/SonarCloud/Workers Builds de #189/#190 aparecen aprobados; la tarea `CRE_VENCER_APROBACIONES` continua sujeta a la regla previa de permanecer inactiva.
+
+La rama local `feat/e9-integracion-local` de backend conserva los commits E9-08/E9-09/E9-10 anteriores y los cambios de reverso de pago y tareas E9-11. Ruff paso; Pyright dirigido paso con cero errores; las pruebas dirigidas de pagos, TRX-03, mora, vencimiento y tareas pasaron: 66 pruebas. No se repitieron las 95 pruebas anteriores ni la suite general. No hubo conexion SQL local disponible para validar estos dos scripts nuevos; no se ejecutaron en Azure.
+
+El reverso de pagos se expone por el mecanismo existente de TRX-03, conservando supervisor, agencia, separacion de funciones, validacion de pagos posteriores y proteccion de retenciones/garantias ya liberadas. La mora diaria utiliza la tasa aprobada vigente y el recargo regulatorio configurado; no crea cargos con parametros no confirmados. `CRE_CUOTAS_VENCIDAS` y `CRE_MORA` se registran inactivas y sin ejecucion manual. No se activo ni modifico `CRE_VENCER_APROBACIONES`.
+
+La rama local E9 de frontend ya se integro localmente con el `origin/develop` actualizado. Se resolvieron los conflictos de `playwright.config.ts` y `src/app/navigation/navigation.test.ts` manteniendo los modos de idioma, depositos, situacion/desembolso y las entradas de cartera autorizadas; la matriz de menu no concede alertas al rol AUDITOR. Vitest dirigido de navegacion y credito paso 54/54. Falta concluir el commit de merge, ejecutar build y publicar el PR.
+
+Los bloques 11 y 12 del [paquete SQL](e9-paquete-migraciones-ssms.md) coinciden exactamente con sus migraciones versionadas. Orden: ejecutar primero los bloques anteriores que no esten ya aplicados, luego #9 `202612031800_e909_pagos` en CooperativaDB, #10 `202612031801_e909_pagos` en SeguridadDB, #11 `202612041000_e911_cuotas_vencidas` en SeguridadDB y #12 `202612041001_e911_mora_idempotencia` en CooperativaDB. No repetir migraciones que ya fueron confirmadas; usar sus consultas previas/posteriores de solo lectura. Los bloques 9-12 siguen pendientes de aplicacion/confirmacion en el despliegue y bloquean el merge/despliegue de los flujos que dependen de ellos. Los bloques 11 y 12 no activan tareas ni cambian registros de cartera.
+
+E9-09 #34 y E9-10 #35 tienen ahora implementaciones locales de pagos, seguimiento y liquidacion; aun requieren aplicar/verificar sus migraciones y recorrido financiero persistido integrado a caja antes del merge. E9-11 #36 tiene calculo puro y ejecutores locales, pero permanece incompleta hasta certificar persistencia SQL, parametros institucionales y tareas; #30, #72 y #31 conservan los bloqueos WorkOS/documentales/conciliacion ya documentados, sin repetir su diagnostico. Ninguna issue se cierra por estos cambios locales.
+
+Estado de publicacion al actualizar este documento: las ramas de integracion no se han empujado y no hay PR nuevo para E9-08 a E9-11. No declarar merge, despliegue o certificacion operativa para estos cambios hasta que CI/SonarCloud y las dependencias de esquema esten verificadas. El checkout principal del frontend conserva su merge pendiente y cambios ajenos a esta rama; no se modifico ni se descarto.

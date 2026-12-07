@@ -1,10 +1,10 @@
-﻿# Paquete consolidado E9-07/E9-08/E9-09 para SSMS
+﻿# Paquete consolidado E9-07/E9-08/E9-09/E9-11 para SSMS
 
 **Estado:** preparado para ejecuciÃ³n manual; no ejecutado en Azure. Base SQL ensayada Ãºnicamente en `127.0.0.1:11433` (laboratorio local aislado). No copiar datos personales al laboratorio.
 
 ## QuÃ© cubre y quÃ© no repetir
 
-Este paquete contiene las ocho migraciones nuevas de E9-07/E9-08 y las dos migraciones de E9-09 indicadas abajo. No incluye los ocho bloques E9-06/E9-07/E9-11 que el operador ya confirmÃ³ aplicados el 1 de diciembre de 2026. No los vuelva a ejecutar.
+Este paquete conserva las ocho migraciones E9-07/E9-08 y las dos migraciones E9-09; agrega las tareas E9-11 inactivas y el indice unico para la idempotencia de mora diaria. No incluye los ocho bloques E9-06/E9-07/E9-11 que el operador ya confirmÃ³ aplicados el 1 de diciembre de 2026. No los vuelva a ejecutar.
 
 Orden de ejecuciÃ³n:
 
@@ -20,6 +20,8 @@ Orden de ejecuciÃ³n:
 | 8 | CooperativaDB | `202612031751_e907_consentimiento_plan` | Migraciones 2 y 7; PK compuesta del plan guardado |
 | 9 | CooperativaDB | `202612031800_e909_pagos` | E9-08 credito/cuotas y E9-11 mora; plantilla de asiento compatible |
 | 10 | SeguridadDB | `202612031801_e909_pagos` | Catalogo `Auditoria.TipoEvento` institucional |
+| 11 | SeguridadDB | `202612041000_e911_cuotas_vencidas` | Registra inactivas CRE_CUOTAS_VENCIDAS/CRE_MORA y CRE_CUOTA_VENCIDA |
+| 12 | CooperativaDB | `202612041001_e911_mora_idempotencia` | Indice unico por cuota/fecha para devengo diario idempotente |
 
 EjecÃºtelas en sesiones SSMS separadas por base; mantenga una misma sesiÃ³n por base para que `SESSION_CONTEXT` persista. Seleccione la base exacta antes de establecer el contexto. Cada archivo valida `DB_NAME()`/`SESSION_CONTEXT` y envuelve sus cambios en transacciÃ³n.
 
@@ -35,7 +37,7 @@ SELECT DB_NAME() AS BaseConfirmada,
        CONVERT(sysname, SESSION_CONTEXT(N'migration_database')) AS Contexto;
 ```
 
-Ambas columnas deben mostrar `CooperativaDB`. Ejecute allÃ­ y en el orden indicado los bloques 1â€“4, 6â€“8.
+Ambas columnas deben mostrar `CooperativaDB`. Ejecute alli los bloques 1-4, 6-9 y 12 en el orden indicado.
 
 En otra pestaÃ±a conectada a Seguridad:
 
@@ -47,7 +49,7 @@ SELECT DB_NAME() AS BaseConfirmada,
        CONVERT(sysname, SESSION_CONTEXT(N'migration_database')) AS Contexto;
 ```
 
-Ambas columnas deben mostrar `SeguridadDB`. Ejecute allÃ­ Ãºnicamente el bloque 5.
+Ambas columnas deben mostrar `SeguridadDB`. Ejecute alli los bloques 5, 10 y 11. El bloque 11 registra `CRE_CUOTAS_VENCIDAS` y `CRE_MORA` como inactivas (`Estado='I'`), no admite ejecucion manual y agrega `CRE_CUOTA_VENCIDA` al catalogo de auditoria.
 
 ## PrevalidaciÃ³n histÃ³rica (solo lectura)
 
@@ -630,5 +632,134 @@ IF EXISTS (
 )
     THROW 57691, 'Los eventos de auditoría de E9-09 tienen una definición incompatible.', 1;
 COMMIT TRANSACTION;
+GO
+```
+
+
+### 11. SeguridadDB - `202612041000_e911_cuotas_vencidas`
+
+Este script no activa el programador ni habilita `CRE_VENCER_APROBACIONES`. Registra dos tareas E9-11 inactivas y un evento de auditoria sensible. No activa valores de recargos ni escribe movimientos. Ejecute primero el bloque 12 en CooperativaDB; mantenga ambas tareas inactivas hasta certificar el laboratorio y aprobar la programacion institucional.
+
+```sql
+SET XACT_ABORT ON;
+IF DB_NAME()<>N'SeguridadDB'
+   OR COALESCE(CONVERT(sysname,SESSION_CONTEXT(N'migration_database')),N'')<>DB_NAME()
+    THROW 57700,'Confirme SeguridadDB para CRE_CUOTAS_VENCIDAS.',1;
+IF OBJECT_ID(N'Sistema.Tarea',N'U') IS NULL
+   OR OBJECT_ID(N'Auditoria.TipoEvento',N'U') IS NULL
+    THROW 57700,'Falta el catalogo institucional de tareas o auditoria.',1;
+
+BEGIN TRANSACTION;
+IF EXISTS (
+    SELECT 1 FROM Sistema.Tarea WITH(UPDLOCK,HOLDLOCK)
+    WHERE Codigo IN ('CRE_CUOTAS_VENCIDAS','CRE_MORA')
+      AND (Estado<>'I' OR PermiteManual<>0)
+)
+    THROW 57701,'Una tarea E9-11 ya existe activa o admite ejecucion manual; revise antes de continuar.',1;
+
+INSERT Sistema.Tarea(
+    Codigo,Descripcion,Modulo,Programacion,PermiteManual,VentanaEsperadaMin,Estado
+)
+SELECT v.Codigo,v.Descripcion,v.Modulo,v.Programacion,
+       v.PermiteManual,v.VentanaEsperadaMin,v.Estado
+FROM (VALUES
+    ('CRE_CUOTAS_VENCIDAS',N'Marca cuotas vencidas y actualiza dias de mora','Creditos',N'Diaria con fecha contable de Ecuador',0,1440,'I'),
+    ('CRE_MORA',N'Devenga mora diaria sobre capital vencido por cuota','Creditos',N'Diaria despues de CRE_CUOTAS_VENCIDAS',0,1440,'I')
+) v(Codigo,Descripcion,Modulo,Programacion,PermiteManual,VentanaEsperadaMin,Estado)
+WHERE NOT EXISTS (
+    SELECT 1 FROM Sistema.Tarea WITH(UPDLOCK,HOLDLOCK) WHERE Codigo=v.Codigo
+);
+
+INSERT Auditoria.TipoEvento(CodigoEvento,Modulo,Severidad,EnTransaccion)
+SELECT 'CRE_CUOTA_VENCIDA','creditos','Sensible',1
+WHERE NOT EXISTS (
+    SELECT 1 FROM Auditoria.TipoEvento WITH(UPDLOCK,HOLDLOCK)
+    WHERE CodigoEvento='CRE_CUOTA_VENCIDA'
+);
+
+IF EXISTS (
+    SELECT 1 FROM Auditoria.TipoEvento
+    WHERE CodigoEvento='CRE_CUOTA_VENCIDA'
+      AND (Modulo<>'creditos' OR Severidad<>'Sensible' OR EnTransaccion<>1 OR Estado<>'A')
+)
+    THROW 57703,'El evento CRE_CUOTA_VENCIDA tiene una definicion incompatible.',1;
+
+IF EXISTS (
+    SELECT 1 FROM (VALUES ('CRE_CUOTAS_VENCIDAS'),('CRE_MORA')) v(Codigo)
+    LEFT JOIN Sistema.Tarea t ON t.Codigo=v.Codigo
+    WHERE t.Codigo IS NULL OR t.Estado<>'I' OR t.PermiteManual<>0
+)
+    THROW 57702,'Las tareas E9-11 deben quedar inactivas y sin ejecucion manual.',1;
+
+COMMIT TRANSACTION;
+
+SELECT Codigo,Estado,PermiteManual,Programacion
+FROM Sistema.Tarea WHERE Codigo IN ('CRE_CUOTAS_VENCIDAS','CRE_MORA');
+SELECT CodigoEvento,Estado,EnTransaccion
+FROM Auditoria.TipoEvento WHERE CodigoEvento='CRE_CUOTA_VENCIDA';
+```
+
+
+### 12. CooperativaDB - `202612041001_e911_mora_idempotencia`
+
+Esta migracion no altera importes ni registros existentes. Si detecta duplicados historicos por cuota/fecha, cancela antes de crear el indice para que se concilien manualmente.
+
+```sql
+SET XACT_ABORT ON;
+IF DB_NAME()<>N'CooperativaDB'
+   OR COALESCE(CONVERT(sysname,SESSION_CONTEXT(N'migration_database')),N'')<>DB_NAME()
+    THROW 57710,'Confirme CooperativaDB para la idempotencia de mora E9-11.',1;
+IF OBJECT_ID(N'Credito.CreditoCuotaMora',N'U') IS NULL
+   OR COL_LENGTH(N'Credito.CreditoCuotaMora',N'IdCuota') IS NULL
+   OR COL_LENGTH(N'Credito.CreditoCuotaMora',N'FechaCalculo') IS NULL
+    THROW 57710,'Falta la tabla o las columnas de periodo de CreditoCuotaMora.',1;
+
+IF EXISTS (
+    SELECT 1 FROM Credito.CreditoCuotaMora
+    GROUP BY IdCuota,FechaCalculo HAVING COUNT_BIG(*)>1
+)
+    THROW 57711,'Hay periodos de mora duplicados. Concilie manualmente antes de crear el indice.',1;
+
+BEGIN TRANSACTION;
+IF EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE object_id=OBJECT_ID(N'Credito.CreditoCuotaMora')
+      AND name=N'UX_E911_CreditoCuotaMora_Cuota_Fecha'
+      AND is_unique=0
+)
+    THROW 57712,'El indice de idempotencia existe pero no es unico.',1;
+
+IF NOT EXISTS (
+    SELECT 1 FROM sys.indexes
+    WHERE object_id=OBJECT_ID(N'Credito.CreditoCuotaMora')
+      AND name=N'UX_E911_CreditoCuotaMora_Cuota_Fecha'
+)
+    CREATE UNIQUE INDEX UX_E911_CreditoCuotaMora_Cuota_Fecha
+        ON Credito.CreditoCuotaMora(IdCuota,FechaCalculo);
+
+IF NOT EXISTS (
+    SELECT 1
+    FROM sys.indexes i
+    WHERE i.object_id=OBJECT_ID(N'Credito.CreditoCuotaMora')
+      AND i.name=N'UX_E911_CreditoCuotaMora_Cuota_Fecha' AND i.is_unique=1
+      AND (SELECT COUNT(*) FROM sys.index_columns ic
+           WHERE ic.object_id=i.object_id AND ic.index_id=i.index_id AND ic.key_ordinal>0)=2
+      AND EXISTS (SELECT 1 FROM sys.index_columns ic
+                  WHERE ic.object_id=i.object_id AND ic.index_id=i.index_id
+                    AND ic.key_ordinal=1 AND COL_NAME(ic.object_id,ic.column_id)='IdCuota')
+      AND EXISTS (SELECT 1 FROM sys.index_columns ic
+                  WHERE ic.object_id=i.object_id AND ic.index_id=i.index_id
+                    AND ic.key_ordinal=2 AND COL_NAME(ic.object_id,ic.column_id)='FechaCalculo')
+)
+    THROW 57713,'El indice unico no tiene la clave (IdCuota, FechaCalculo) esperada.',1;
+COMMIT TRANSACTION;
+
+SELECT i.name AS Indice,i.is_unique,
+       COL_NAME(ic.object_id,ic.column_id) AS Columna,ic.key_ordinal
+FROM sys.indexes i
+JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
+WHERE i.object_id=OBJECT_ID(N'Credito.CreditoCuotaMora')
+  AND i.name=N'UX_E911_CreditoCuotaMora_Cuota_Fecha'
+ORDER BY ic.key_ordinal;
 GO
 ```

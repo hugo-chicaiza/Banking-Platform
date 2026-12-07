@@ -121,6 +121,42 @@ class CuotaAplicada:
         )
 
 
+def validar_reverso_pago(
+    *,
+    titular_valido: bool,
+    agencia_valida: bool,
+    credito_cancelado: bool,
+    retencion_liberada: bool,
+    garantes_liberados: bool,
+    existe_pago_posterior: bool,
+    total_aplicado: Decimal,
+    total_original: Decimal,
+) -> None:
+    """Rechaza reversos que romperían titularidad, secuencia o cobertura del crédito."""
+    if not titular_valido or not agencia_valida:
+        raise problema(
+            409,
+            "PAGO_CREDITO_INCONSISTENTE",
+            "La transacción no coincide con el titular y agencia del crédito.",
+        )
+    if credito_cancelado and (retencion_liberada or garantes_liberados):
+        raise problema(
+            409,
+            "REVERSO_GARANTIA_LIBERADA",
+            "No se puede reversar: la cancelación ya liberó una garantía.",
+        )
+    if existe_pago_posterior:
+        raise problema(
+            409,
+            "PAGO_POSTERIOR_IMPIDE_REVERSO",
+            "Debe reversarse primero el pago más reciente del crédito.",
+        )
+    if total_aplicado != total_original:
+        raise problema(
+            409,
+            "PAGO_CREDITO_INCONSISTENTE",
+            "El total aplicado a cuotas no coincide con el movimiento monetario.",
+        )
 def distribuir_pago(
     monto: Decimal, cuotas: tuple[CuotaPendiente, ...]
 ) -> tuple[CuotaAplicada, ...]:
@@ -938,11 +974,40 @@ class ReversoPago:
         self.pagos: list[dict[str, Any]] = []
 
     def preparar(self, conn: Connection, original: dict[str, Any], actor: int) -> None:
+        credito = (
+            conn.execute(
+                text("""
+                    SELECT c.Estado,c.IdCliente,c.IdAgencia,a.IdCliente AS Titular,
+                           a.IdAgencia AS AgenciaCuenta,r.Estado AS EstadoRetencion,
+                           CASE WHEN EXISTS (
+                               SELECT 1 FROM Credito.CreditoGarante g WITH (UPDLOCK,HOLDLOCK)
+                               JOIN Credito.CreditoSolicitud s WITH (HOLDLOCK)
+                                 ON s.IdSolicitud=g.IdSolicitud
+                               WHERE s.IdSolicitud=c.IdSolicitud AND g.Estado='Liberado'
+                           ) THEN 1 ELSE 0 END AS GarantesLiberados
+                    FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
+                    JOIN Cuentas.Cuenta a WITH (UPDLOCK,HOLDLOCK)
+                      ON a.IdCuenta=:cuenta
+                    LEFT JOIN Cuentas.Retencion r WITH (UPDLOCK,HOLDLOCK)
+                      ON r.IdRetencion=c.IdRetencionGarantia AND r.IdCuenta=a.IdCuenta
+                    WHERE c.IdCredito=:credito
+                """),
+                {"credito": self.id_credito, "cuenta": original["IdCuenta"]},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if credito is None:
+            raise problema(
+                409,
+                "PAGO_CREDITO_INCONSISTENTE",
+                "La transacción no coincide con el titular y agencia del crédito.",
+            )
         filas = (
             conn.execute(
                 text("""
                 SELECT p.IdCreditoCuotaPago,p.IdCuota,p.Capital,p.Interes,p.TotalSeguros,
-                       p.TotalImpuestos,p.RecargoMora,q.IdCredito,q.Estado
+                       p.TotalImpuestos,p.RecargoMora,p.TotalPagado,q.IdCredito,q.Estado
                 FROM Credito.CreditoCuotaPago p WITH (UPDLOCK,HOLDLOCK)
                 JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK) ON q.IdCuota=p.IdCuota
                 WHERE p.IdTransaccion=:transaccion AND q.IdCredito=:credito
@@ -958,6 +1023,47 @@ class ReversoPago:
                 "PAGO_CREDITO_NO_ENCONTRADO",
                 "La transacción no tiene asignación de cuotas.",
             )
+        posteriores = conn.execute(
+            text("""
+                SELECT TOP (1) p.IdTransaccion
+                FROM Credito.CreditoCuotaPago p WITH (UPDLOCK,HOLDLOCK)
+                JOIN Credito.CreditoCuota q WITH (HOLDLOCK) ON q.IdCuota=p.IdCuota
+                JOIN Transacciones.Transaccion t WITH (UPDLOCK,HOLDLOCK)
+                  ON t.IdTransaccion=p.IdTransaccion
+                WHERE q.IdCredito=:credito AND p.IdTransaccion<>:transaccion
+                  AND t.TipoOperacion='Normal'
+                  AND (t.FechaHoraSistema>:fecha OR
+                       (t.FechaHoraSistema=:fecha AND t.IdTransaccion>:transaccion))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM Credito.CreditoCuotaPagoReverso r WITH (HOLDLOCK)
+                      WHERE r.IdCreditoCuotaPago=p.IdCreditoCuotaPago
+                  )
+                ORDER BY t.FechaHoraSistema,t.IdTransaccion
+            """),
+            {
+                "credito": self.id_credito,
+                "transaccion": original["IdTransaccion"],
+                "fecha": original["FechaHoraSistema"],
+            },
+        ).scalar_one_or_none()
+        total_aplicado = sum(
+            (Decimal(str(fila["TotalPagado"])) for fila in filas), Decimal(0)
+        )
+        validar_reverso_pago(
+            titular_valido=credito["IdCliente"] == credito["Titular"],
+            agencia_valida=(
+                str(credito["IdAgencia"]).strip()
+                == str(original["AgenciaOperacion"]).strip()
+                and str(credito["AgenciaCuenta"]).strip()
+                == str(original["AgenciaOperacion"]).strip()
+            ),
+            credito_cancelado=credito["Estado"] == "Cancelado",
+            retencion_liberada=credito["EstadoRetencion"] in ("Liberada", "Ejecutada"),
+            garantes_liberados=bool(credito["GarantesLiberados"]),
+            existe_pago_posterior=posteriores is not None,
+            total_aplicado=total_aplicado,
+            total_original=Decimal(str(original["Monto"])),
+        )
         if any(
             conn.execute(
                 text(
@@ -1028,9 +1134,40 @@ class ReversoPago:
             )
             conn.execute(
                 text("""
-                    UPDATE Credito.CreditoCuotaMora SET Liquidada=0,FechaLiquidacion=NULL
-                    WHERE IdMora IN (SELECT IdMora FROM Credito.CreditoCuotaPagoMora
-                                     WHERE IdCreditoCuotaPago=:pago)
+                    UPDATE m
+                    SET Liquidada=CASE WHEN m.RecargoMora<=COALESCE(aplicado.Monto,0)
+                                        THEN 1 ELSE 0 END,
+                        FechaLiquidacion=CASE
+                            WHEN m.RecargoMora<=COALESCE(aplicado.Monto,0)
+                            THEN aplicado.UltimoPago
+                            ELSE NULL END
+                    FROM Credito.CreditoCuotaMora m
+                    CROSS APPLY (
+                        SELECT SUM(pagos.Monto) AS Monto,MAX(pagos.FechaPago) AS UltimoPago
+                        FROM (
+                            SELECT pm.MontoMora AS Monto,p.FechaPago
+                            FROM Credito.CreditoCuotaPagoMora pm
+                            JOIN Credito.CreditoCuotaPago p
+                              ON p.IdCreditoCuotaPago=pm.IdCreditoCuotaPago
+                            WHERE pm.IdMora=m.IdMora
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM Credito.CreditoCuotaPagoReverso r
+                                  WHERE r.IdCreditoCuotaPago=p.IdCreditoCuotaPago
+                              )
+                            UNION ALL
+                            SELECT p.RecargoMora AS Monto,p.FechaPago
+                            FROM Credito.CreditoCuotaPago p
+                            WHERE p.IdMora=m.IdMora AND p.RecargoMora>0
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM Credito.CreditoCuotaPagoReverso r
+                                  WHERE r.IdCreditoCuotaPago=p.IdCreditoCuotaPago
+                              )
+                        ) pagos
+                    ) aplicado
+                    WHERE m.IdMora IN (
+                        SELECT IdMora FROM Credito.CreditoCuotaPagoMora
+                        WHERE IdCreditoCuotaPago=:pago
+                    )
                 """),
                 {"pago": pago["IdCreditoCuotaPago"]},
             )
@@ -1076,3 +1213,22 @@ def reversar_pago(
         deps,
         origen_aprobado=origen,
     )
+
+
+def credito_de_transaccion(conn: Connection, id_transaccion: int) -> int:
+    creditos = conn.execute(
+        text("""
+            SELECT DISTINCT q.IdCredito
+            FROM Credito.CreditoCuotaPago p WITH (HOLDLOCK)
+            JOIN Credito.CreditoCuota q WITH (HOLDLOCK) ON q.IdCuota=p.IdCuota
+            WHERE p.IdTransaccion=:transaccion
+        """),
+        {"transaccion": id_transaccion},
+    ).scalars().all()
+    if len(creditos) != 1:
+        raise problema(
+            409,
+            "PAGO_CREDITO_INCONSISTENTE",
+            "La transacción no identifica un único crédito para reversar.",
+        )
+    return int(creditos[0])

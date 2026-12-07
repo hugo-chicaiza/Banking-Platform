@@ -4,15 +4,21 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    problema,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import Usuario, require_auth, require_permiso, require_roles
-from app.core.security.operador import IdInterno
+from app.core.security.operador import IdInterno, exigir_id_interno
 from app.modules.caja.schemas import INT32_MAX, ReversoRequest
+from app.modules.creditos import pagos as pagos_credito
 from app.modules.parametros.funciones import funcion_pendiente
 from app.modules.transacciones import comprobantes, service
 from app.modules.transacciones.dependencias import (
@@ -174,6 +180,39 @@ def reversar(
 ) -> Transaccion:
     """Registra el reverso con movimientos y asiento inverso."""
     with funcion_pendiente("FUNCION_TRANSACCION_REVERSO", conn, usuario):
+        tipo = conn.execute(
+            text(
+                "SELECT TipoTransaccion FROM Transacciones.Transaccion "
+                "WHERE IdTransaccion=:id"
+            ),
+            {"id": id_transaccion},
+        ).scalar_one_or_none()
+        conn.rollback()
+
+        if tipo == pagos_credito.TIPO_PAGO:
+            with conn.begin():
+                canal_sis = conn.execute(
+                    text(
+                        "SELECT IdCanal FROM Canal.Canal "
+                        "WHERE CodigoCanal='SIS' AND Estado='A'"
+                    )
+                ).scalar_one_or_none()
+                if canal_sis is None:
+                    raise problema(
+                        409,
+                        "CANAL_NO_DISPONIBLE",
+                        "El canal SIS no está configurado para reversar pagos.",
+                    )
+                return pagos_credito.reversar_pago(
+                    conn,
+                    usuario,
+                    exigir_id_interno(id_interno),
+                    id_credito=pagos_credito.credito_de_transaccion(conn, id_transaccion),
+                    id_transaccion=id_transaccion,
+                    motivo=datos.motivo,
+                    ip=ip_cliente(request.scope),
+                    canal=int(canal_sis),
+                )
         return service.reversar(
             conn,
             usuario,

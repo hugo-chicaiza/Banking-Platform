@@ -71,11 +71,25 @@ def _vencer_aprobaciones_credito() -> Conteo:
     return ejecutar()
 
 
+def _vencer_cuotas_credito() -> Conteo:
+    from app.modules.creditos.vencimientos_cuotas import ejecutar
+
+    return ejecutar()
+
+
+def _devengar_mora_credito() -> Conteo:
+    from app.modules.creditos.mora import ejecutar
+
+    return ejecutar()
+
+
 TAREAS: dict[str, Tarea] = {
     **TAREAS_CLIENTES,
     "CRE_VENCER_APROBACIONES": Tarea(
         "CRE_VENCER_APROBACIONES", _vencer_aprobaciones_credito
     ),
+    "CRE_CUOTAS_VENCIDAS": Tarea("CRE_CUOTAS_VENCIDAS", _vencer_cuotas_credito),
+    "CRE_MORA": Tarea("CRE_MORA", _devengar_mora_credito),
     "CLI_ARCHIVOS_HUERFANOS": Tarea("CLI_ARCHIVOS_HUERFANOS", _archivos_huerfanos),
     "ATM06_RECUPERACION": Tarea("ATM06_RECUPERACION", _atm06_recuperacion),
     "SIS_VIGILANTE": Tarea("SIS_VIGILANTE", _vigilante),

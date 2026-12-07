@@ -1,5 +1,6 @@
 from datetime import date
 from decimal import Decimal
+from typing import cast
 
 import pytest
 from fastapi import HTTPException
@@ -8,6 +9,7 @@ from app.modules.creditos.pagos import (
     CuotaPendiente,
     MoraPendiente,
     distribuir_pago,
+    validar_reverso_pago,
 )
 
 
@@ -70,7 +72,8 @@ def test_rechaza_importe_mayor_a_exigible_para_derivar_abono_a_capital() -> None
         distribuir_pago(Decimal("122.00"), (cuota(1, 1, date(2026, 12, 1)),))
 
     assert error.value.status_code == 409
-    assert error.value.detail["code"] == "MONTO_SUPERA_EXIGIBLE"
+    detail = cast(dict[str, str], error.value.detail)
+    assert detail["code"] == "MONTO_SUPERA_EXIGIBLE"
 
 
 @pytest.mark.parametrize("monto", [Decimal("0.00"), Decimal("1.001"), Decimal("NaN")])
@@ -117,3 +120,54 @@ def test_rechaza_moras_duplicadas_en_cuotas_distintas() -> None:
 
     with pytest.raises(ValueError, match="moras duplicadas"):
         distribuir_pago(Decimal("10.00"), cuotas)
+
+
+def test_permite_reverso_supervisado_coherente_y_en_orden() -> None:
+    validar_reverso_pago(
+        titular_valido=True,
+        agencia_valida=True,
+        credito_cancelado=False,
+        retencion_liberada=False,
+        garantes_liberados=False,
+        existe_pago_posterior=False,
+        total_aplicado=Decimal("42.50"),
+        total_original=Decimal("42.50"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("cambios", "codigo"),
+    [
+        ({"agencia_valida": False}, "PAGO_CREDITO_INCONSISTENTE"),
+        (
+            {
+                "credito_cancelado": True,
+                "garantes_liberados": True,
+            },
+            "REVERSO_GARANTIA_LIBERADA",
+        ),
+        ({"existe_pago_posterior": True}, "PAGO_POSTERIOR_IMPIDE_REVERSO"),
+        ({"total_original": Decimal("42.51")}, "PAGO_CREDITO_INCONSISTENTE"),
+    ],
+)
+def test_rechaza_reversos_que_rompen_integridad(
+    cambios: dict, codigo: str
+) -> None:
+    parametros = {
+        "titular_valido": True,
+        "agencia_valida": True,
+        "credito_cancelado": False,
+        "retencion_liberada": False,
+        "garantes_liberados": False,
+        "existe_pago_posterior": False,
+        "total_aplicado": Decimal("42.50"),
+        "total_original": Decimal("42.50"),
+        **cambios,
+    }
+
+    with pytest.raises(HTTPException) as error:
+        validar_reverso_pago(**parametros)
+
+    assert error.value.status_code == 409
+    detail = cast(dict[str, str], error.value.detail)
+    assert detail["code"] == codigo
