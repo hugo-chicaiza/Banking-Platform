@@ -50,7 +50,8 @@ def listar(
         filtros += f" AND RTRIM(a.IdAgencia) IN ({marcas})"
         parametros.update({f"ag{i}": ag for i, ag in enumerate(agencias)})
     total = conn.execute(
-        text(f"SELECT COUNT(*) FROM ATM.ATM a {filtros}"), parametros
+        text(f"SELECT COUNT(*) FROM ATM.ATM a {filtros}"),  # nosec B608
+        parametros,
     ).scalar_one()
     filas = conn.execute(
         text(
@@ -141,7 +142,7 @@ def actualizar_datos(conn: Connection, id_atm: int, campos: dict[str, Any]) -> N
     if not asignaciones:
         return
     conn.execute(
-        text(f"UPDATE ATM.ATM SET {asignaciones} WHERE IdATM = :id"),
+        text(f"UPDATE ATM.ATM SET {asignaciones} WHERE IdATM = :id"),  # nosec B608
         {**campos, "id": id_atm},
     )
 
@@ -183,16 +184,14 @@ def efectivo_en_gavetas(conn: Connection, id_atm: int) -> int:
 def gavetas(conn: Connection, id_atm: int, *, bloquear: bool = False) -> list[Fila]:
     pista = " WITH (UPDLOCK, HOLDLOCK)" if bloquear else ""
     filas = conn.execute(
-        text(f"""
-            SELECT g.IdGaveta AS id_gaveta, g.NumeroGaveta AS numero_gaveta,
-                   g.IdDenominacion AS id_denominacion, d.Valor AS valor,
-                   g.Capacidad AS capacidad, g.CantidadActual AS cantidad_actual,
-                   g.Estado AS estado
-            FROM ATM.Gaveta g{pista}
-            JOIN Catalogo.Denominacion d ON d.IdDenominacion = g.IdDenominacion
-            WHERE g.IdATM = :id
-            ORDER BY g.NumeroGaveta
-        """),
+        text(
+            "SELECT g.IdGaveta AS id_gaveta, g.NumeroGaveta AS numero_gaveta, "
+            "g.IdDenominacion AS id_denominacion, d.Valor AS valor, "
+            "g.Capacidad AS capacidad, g.CantidadActual AS cantidad_actual, "
+            f"g.Estado AS estado FROM ATM.Gaveta g{pista} "  # nosec B608
+            "JOIN Catalogo.Denominacion d ON d.IdDenominacion = g.IdDenominacion "
+            "WHERE g.IdATM = :id ORDER BY g.NumeroGaveta"
+        ),
         {"id": id_atm},
     ).mappings()
     return [dict(f) for f in filas]

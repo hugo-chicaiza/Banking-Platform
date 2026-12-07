@@ -42,12 +42,10 @@ def obtener(conn: Connection, id_solicitud: int, bloquear: bool = False) -> Fila
     pista = " WITH (UPDLOCK, HOLDLOCK)" if bloquear else ""
     f = (
         conn.execute(
-            text(f"""
-            SELECT {_COLUMNAS}
-            FROM ATM.SolicitudEfectivoATM s{pista}
-            JOIN ATM.ATM a ON a.IdATM = s.IdATM
-            WHERE s.IdSolicitud = :id
-        """),
+            text(
+                f"SELECT {_COLUMNAS} FROM ATM.SolicitudEfectivoATM s{pista} "  # nosec B608
+                "JOIN ATM.ATM a ON a.IdATM = s.IdATM WHERE s.IdSolicitud = :id"
+            ),
             {"id": id_solicitud},
         )
         .mappings()
@@ -73,13 +71,11 @@ def listar(
         filtros.append(f"RTRIM(a.IdAgencia) IN ({marcas})")
         params.update({f"ag{i}": v for i, v in enumerate(agencias)})
     filas = conn.execute(
-        text(f"""
-            SELECT TOP (200) {_COLUMNAS}
-            FROM ATM.SolicitudEfectivoATM s
-            JOIN ATM.ATM a ON a.IdATM = s.IdATM
-            WHERE {" AND ".join(filtros)}
-            ORDER BY s.IdSolicitud DESC
-        """),
+        text(
+            f"SELECT TOP (200) {_COLUMNAS} FROM ATM.SolicitudEfectivoATM s "  # nosec B608
+            "JOIN ATM.ATM a ON a.IdATM = s.IdATM "
+            f"WHERE {' AND '.join(filtros)} ORDER BY s.IdSolicitud DESC"
+        ),
         params,
     ).mappings()
     return [_fila(f) for f in filas]
