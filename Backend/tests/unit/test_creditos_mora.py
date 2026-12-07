@@ -153,3 +153,112 @@ def test_recargo_elige_unico_rango_vigente_y_reutiliza_cache(monkeypatch) -> Non
     assert recargo is not None and recargo.recargo_sobre_tasa == Decimal("5.0000")
     assert mora._recargo(Mock(), 2, date(2026, 12, 2), 20, cache) == recargo
     vigente.assert_called_once()
+
+
+def test_condiciones_y_recargo_faltantes_fallan_cerrado(monkeypatch):
+    from app.modules.creditos import mora
+
+    monkeypatch.setattr(mora.configuracion, "vigente", lambda *_a, **_k: [])
+    monkeypatch.setattr(mora.configuracion, "alcance", lambda *_a: {"IdTipoCredito": 6})
+    conn = Mock()
+
+    assert mora._condiciones(conn, 2, date(2026, 12, 7)) is None
+    assert mora._recargo(conn, 2, date(2026, 12, 7), 2, {}) is None
+
+
+def test_no_devenga_antes_de_terminar_gracia(monkeypatch):
+    from app.modules.creditos import mora
+
+    condiciones = mora.Condiciones.model_validate(
+        {
+            "plazoMinimoMeses": 1,
+            "plazoMaximoMeses": 24,
+            "sistemasAmortizacion": ["FRANCES"],
+            "frecuencia": "Mensual",
+            "diasGraciaMora": 3,
+        }
+    )
+    monkeypatch.setattr(mora, "_condiciones", lambda *_a: condiciones)
+    fila = SimpleNamespace(
+        IdSubProducto=2,
+        Vencimiento=date(2026, 12, 1),
+        IdCuota=8,
+        CapitalOriginal=Decimal(100),
+        TasaNominalAnual=Decimal("0.12"),
+        IdCredito=9,
+        Numero=1,
+    )
+    conn = Mock()
+
+    assert mora._procesar_cuota(conn, fila, date(2026, 12, 4), "trace-12", {}) == (0, 0)
+    conn.execute.assert_not_called()
+
+
+def test_cuota_con_capital_vencido_y_sin_recargo_se_reporta_como_error(monkeypatch):
+    from app.modules.creditos import mora
+
+    condiciones = mora.Condiciones.model_validate(
+        {
+            "plazoMinimoMeses": 1,
+            "plazoMaximoMeses": 24,
+            "sistemasAmortizacion": ["FRANCES"],
+            "frecuencia": "Mensual",
+            "diasGraciaMora": 0,
+        }
+    )
+    monkeypatch.setattr(mora, "_condiciones", lambda *_a: condiciones)
+    monkeypatch.setattr(mora, "_recargo", lambda *_a: None)
+
+    class Resultado:
+        def mappings(self):
+            return self
+
+        def __iter__(self):
+            return iter(())
+
+        def all(self):
+            return []
+
+    conn = Mock()
+    conn.execute.side_effect = [Resultado(), Resultado()]
+    fila = SimpleNamespace(
+        IdSubProducto=2,
+        Vencimiento=date(2026, 12, 1),
+        IdCuota=8,
+        CapitalOriginal=Decimal(100),
+        TasaNominalAnual=Decimal("0.12"),
+        IdCredito=9,
+        Numero=1,
+    )
+
+    assert mora._procesar_cuota(conn, fila, date(2026, 12, 2), "trace-13", {}) == (0, 1)
+    assert conn.execute.call_count == 2
+
+
+def test_tarea_mora_finaliza_sin_cuotas_candidatas(monkeypatch):
+    from app.modules.creditos import mora
+
+    motor = Mock()
+    lectura = Mock()
+    lectura.__enter__ = Mock(return_value=Mock())
+    lectura.__exit__ = Mock(return_value=False)
+    motor.connect.return_value = lectura
+    escritura = Mock()
+    escritura.__enter__ = Mock(return_value=Mock())
+    escritura.__exit__ = Mock(return_value=False)
+    motor.begin.return_value = escritura
+    consulta = Mock()
+    consulta.return_value.all.return_value = []
+    escritura.__enter__.return_value.execute = consulta
+    monkeypatch.setattr(mora, "get_engine", lambda *_: motor)
+    monkeypatch.setattr(
+        mora,
+        "obtener_fecha_contable_actual",
+        lambda *_: {"fecha": date(2026, 12, 7)},
+    )
+    monkeypatch.setattr(mora, "trace_id", lambda: "trace-14")
+
+    conteo = mora.ejecutar()
+
+    assert (conteo.procesados, conteo.modificados, conteo.errores) == (0, 0, 0)
+    consulta.assert_called_once()
