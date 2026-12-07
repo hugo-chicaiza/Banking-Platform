@@ -9,6 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from app.modules.caja import repository as caja_repo
+from app.modules.creditos import pagos as pagos_credito
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones import service
 from app.modules.transacciones.dependencias import (
@@ -17,6 +18,7 @@ from app.modules.transacciones.dependencias import (
     dependencias_operacion,
 )
 from app.modules.transacciones.router import router
+from app.modules.transacciones.schemas import Transaccion
 from tests.caja_contexto import (
     ID_SUPERVISOR,
     JORNADA,
@@ -230,7 +232,33 @@ def test_trx03_sin_configuracion_404(ctx: Contexto) -> None:
     ctx.conn.begin.assert_not_called()
     assert ctx.eventos[-1].resultado == "Fallido"
 
-    ctx.conn.execute.assert_called_once()
+    assert ctx.conn.execute.call_count == 2
+
+
+def test_trx03_de_pago_credito_reutiliza_reverso_supervisado(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx.conn.execute.return_value.scalar_one_or_none.side_effect = [
+        "Pago_Credito",
+        9,
+    ]
+    resultado = Transaccion(id_transaccion=ID_REVERSO)
+    resolver_credito = Mock(return_value=8001)
+    ejecutar_reverso = Mock(return_value=resultado)
+    monkeypatch.setattr(pagos_credito, "credito_de_transaccion", resolver_credito)
+    monkeypatch.setattr(pagos_credito, "reversar_pago", ejecutar_reverso)
+
+    respuesta = solicitar_reverso(ctx, motivo="Corrección supervisada")
+
+    assert respuesta.status_code == 201, respuesta.text
+    assert respuesta.json()["idTransaccion"] == ID_REVERSO
+    resolver_credito.assert_called_once_with(ctx.conn, ID_ORIGINAL)
+    ejecutar_reverso.assert_called_once()
+    argumentos = ejecutar_reverso.call_args.kwargs
+    assert argumentos["id_credito"] == 8001
+    assert argumentos["id_transaccion"] == ID_ORIGINAL
+    assert argumentos["motivo"] == "Corrección supervisada"
+    assert argumentos["canal"] == 9
 
 
 def test_trx03_reverso_atm(ctx: Contexto) -> None:
