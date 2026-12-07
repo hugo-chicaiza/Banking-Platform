@@ -4,8 +4,13 @@ from decimal import Decimal
 import pytest
 from fastapi import HTTPException
 
+from app.modules.creditos import configuracion, desembolso
 from app.modules.creditos.amortizacion import calcular_plan
-from app.modules.creditos.desembolso import plan_final
+from app.modules.creditos.desembolso import (
+    capital_por_bandas,
+    plan_final,
+    repartir_cartera,
+)
 from app.modules.creditos.schemas import Simulacion, SistemaAmortizacion
 
 
@@ -99,3 +104,157 @@ def test_cartera_multibanda_cuadra_neto_y_solca(monkeypatch):
                 ("PRODUCTO", "CARTERA", "PRINCIPAL"): {1: Decimal("2487.49")}
             },
         )
+
+
+@pytest.mark.parametrize(
+    ("principal", "impuesto"),
+    [
+        (Decimal("100.00"), Decimal("100.00")),
+        (Decimal("100.00"), Decimal("-0.01")),
+        (Decimal("100.001"), Decimal("1.00")),
+    ],
+)
+def test_repartir_cartera_rechaza_capital_o_impuesto_invalido(principal, impuesto):
+    with pytest.raises(ValueError, match="Capital por auxiliar"):
+        repartir_cartera({1: principal}, impuesto)
+
+
+def test_repartir_cartera_conserva_centavos_con_auxiliares_ordenados():
+    distribucion = repartir_cartera(
+        {9: Decimal("100.00"), 2: Decimal("200.00")}, Decimal("1.01")
+    )
+    principal = distribucion[("PRODUCTO", "CARTERA", "PRINCIPAL")]
+    impuesto = distribucion[("PRODUCTO", "CARTERA", "IMPUESTO")]
+    assert sum(principal.values()) == Decimal("298.99")
+    assert sum(impuesto.values()) == Decimal("1.01")
+    assert sum(principal.values()) + sum(impuesto.values()) == Decimal("300.00")
+
+
+def test_capital_por_bandas_usa_bandas_vigentes_y_auxiliares(monkeypatch):
+    plan = calcular_plan(
+        monto=Decimal("250.00"),
+        plazo_meses=2,
+        tasa_nominal_anual=Decimal("0.1"),
+        sistema=SistemaAmortizacion.FRANCES,
+        primer_vencimiento=date(2027, 1, 31),
+        seguros=[],
+        impuestos=[],
+    )
+    monkeypatch.setattr(
+        configuracion,
+        "vigente",
+        lambda *_args, **_kwargs: [
+            {
+                "estadoCartera": "PorVencer",
+                "diasDesde": 1,
+                "diasHasta": 30,
+                "nombre": "01",
+            },
+            {
+                "estadoCartera": "PorVencer",
+                "diasDesde": 31,
+                "diasHasta": None,
+                "nombre": "02",
+            },
+        ],
+    )
+    monkeypatch.setattr(desembolso, "cuenta_contable", lambda *_args: 900 + _args[-1])
+    resultado = capital_por_bandas(
+        object(),
+        3,
+        date(2027, 1, 1),
+        Simulacion(
+            tasa_nominal_anual=Decimal("0.1"),
+            cuota_referencial=plan[0].valor,
+            total_intereses=sum(c.interes for c in plan),
+            total_seguros=Decimal(0),
+            total_impuestos=Decimal(0),
+            costo_total=sum(c.valor for c in plan),
+            plan=plan,
+        ),
+    )
+    assert resultado == {901: plan[0].capital, 902: plan[1].capital}
+
+
+def test_capital_por_bandas_falla_cerrado_si_no_hay_banda(monkeypatch):
+    monkeypatch.setattr(configuracion, "vigente", lambda *_args, **_kwargs: [])
+    with pytest.raises(HTTPException) as error:
+        capital_por_bandas(
+            object(),
+            3,
+            date(2027, 1, 1),
+            Simulacion(
+                tasa_nominal_anual=Decimal("0.1"),
+                cuota_referencial=Decimal("1.00"),
+                total_intereses=Decimal(0),
+                total_seguros=Decimal(0),
+                total_impuestos=Decimal(0),
+                costo_total=Decimal("1.00"),
+                plan=[],
+            ),
+        )
+    assert error.value.detail["code"] == "BANDAS_NO_CONFIGURADAS"
+
+
+def test_validar_desembolso_requiere_aprobacion_distinta_y_requisitos(monkeypatch):
+    from unittest.mock import Mock
+
+    from app.modules.creditos import desembolso
+
+    class Resultado:
+        def __init__(self, fila=None, escalar=None):
+            self.fila, self.escalar = fila, escalar
+
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return self.fila
+
+        def scalar(self):
+            return self.escalar
+
+    solicitud = {
+        "CreadoPor": 10,
+        "AprobadoPor": 11,
+        "IdCuentaDestino": 90,
+        "IdCliente": 4,
+        "EstadoCliente": "Activo",
+    }
+    conn = Mock()
+    conn.execute.side_effect = [
+        Resultado(fila=solicitud),
+        Resultado(escalar=None),
+        Resultado(escalar=1),
+    ]
+    monkeypatch.setattr(desembolso, "evaluar_requisitos", lambda *_a, **_k: [])
+
+    assert (
+        desembolso.validar_desembolso(
+            conn, id_solicitud=7, agencia="001", actor=12, fecha=date(2026, 12, 1)
+        )
+        == solicitud
+    )
+    assert conn.execute.call_count == 3
+
+
+@pytest.mark.parametrize("actor", [10, 11])
+def test_validar_desembolso_rechaza_creador_o_aprobador(actor, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.modules.creditos import desembolso
+
+    class Resultado:
+        def mappings(self):
+            return self
+
+        def one_or_none(self):
+            return {"CreadoPor": 10, "AprobadoPor": 11}
+
+    conn = Mock()
+    conn.execute.return_value = Resultado()
+    with pytest.raises(HTTPException) as error:
+        desembolso.validar_desembolso(
+            conn, id_solicitud=7, agencia="001", actor=actor, fecha=date(2026, 12, 1)
+        )
+    assert error.value.detail["code"] == "SEGREGACION_DESEMBOLSO"

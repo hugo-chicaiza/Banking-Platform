@@ -6,8 +6,14 @@ import pytest
 from fastapi import HTTPException
 
 from app.modules.creditos.pagos import (
+    CuotaAplicada,
     CuotaPendiente,
     MoraPendiente,
+    PagoCredito,
+    _dinero,
+    _distribucion_cartera,
+    _estado_cartera,
+    _rubro_pago,
     distribuir_pago,
     validar_reverso_pago,
 )
@@ -169,3 +175,107 @@ def test_rechaza_reversos_que_rompen_integridad(cambios: dict, codigo: str) -> N
     assert error.value.status_code == 409
     detail = cast(dict[str, str], error.value.detail)
     assert detail["code"] == codigo
+
+
+@pytest.mark.parametrize("codigo", ["PorVencer", "POR_VENCER", "por-vencer"])
+def test_normaliza_estado_de_cartera(codigo: str) -> None:
+    assert _estado_cartera(codigo) == "POR_VENCER"
+
+
+def test_rechaza_estado_de_cartera_desconocido() -> None:
+    with pytest.raises(HTTPException) as error:
+        _estado_cartera("CERRADA")
+    assert cast(dict[str, str], error.value.detail)["code"] == "ESTADO_CARTERA_INVALIDO"
+
+
+@pytest.mark.parametrize(
+    "monto", [Decimal("-0.01"), Decimal("1.001"), Decimal("Infinity")]
+)
+def test_valida_montos_no_negativos_finitos_y_en_centavos(monto: Decimal) -> None:
+    with pytest.raises(ValueError):
+        _dinero(monto, "monto")
+
+
+def test_rubro_pago_exige_asignacion_contable_unica() -> None:
+    class Resultado:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [123]
+
+    class Conexion:
+        def execute(self, *_):
+            return Resultado()
+
+    assert _rubro_pago(Conexion(), 4, "CAPITAL", date(2026, 12, 1)) == 123
+
+
+def test_rubro_pago_rechaza_asignacion_duplicada() -> None:
+    class Resultado:
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [123, 124]
+
+    class Conexion:
+        def execute(self, *_):
+            return Resultado()
+
+    with pytest.raises(HTTPException) as error:
+        _rubro_pago(Conexion(), 4, "CAPITAL", date(2026, 12, 1))
+    assert (
+        cast(dict[str, str], error.value.detail)["code"]
+        == "CUENTA_RUBRO_PAGO_NO_CONFIGURADA"
+    )
+
+
+def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(monkeypatch) -> None:
+    from app.modules.creditos import configuracion, pagos
+
+    monkeypatch.setattr(
+        configuracion,
+        "vigente",
+        lambda *_args, **_kwargs: [
+            {
+                "estadoCartera": "Vencida",
+                "diasDesde": 0,
+                "diasHasta": 30,
+                "nombre": "01",
+            },
+            {
+                "estadoCartera": "Vencida",
+                "diasDesde": 31,
+                "diasHasta": None,
+                "nombre": "02",
+            },
+        ],
+    )
+    monkeypatch.setattr(pagos, "cuenta_contable", lambda *args: 700 + args[-1])
+    fila = CuotaAplicada(
+        10,
+        1,
+        date(2026, 11, 30),
+        Decimal("25.00"),
+        Decimal(0),
+        Decimal(0),
+        Decimal(0),
+        (),
+    )
+    credito = PagoCredito(
+        1,
+        2,
+        "001",
+        3,
+        "VENCIDA",
+        "VENCIDA",
+        5,
+        Decimal("25.00"),
+        date(2026, 12, 1),
+        (fila,),
+    )
+
+    assert _distribucion_cartera(object(), credito, date(2026, 12, 1)) == {
+        701: Decimal("25.00")
+    }
