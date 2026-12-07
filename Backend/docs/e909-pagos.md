@@ -9,6 +9,8 @@ El cajero con acceso efectivo a `cre-pago` y alcance de agencia puede previsuali
 3. En SeguridadDB, establecer el mismo contexto con valor `SeguridadDB` y aplicar [202612031801_e909_pagos](../migrations/seguridad/202612031801_e909_pagos.up.sql).
 4. Verificar el tipo `Pago_Credito` en el canal SIS. Aprobar la plantilla `CREDITO_PAGO` por E4-03 y verificar las cuentas por rubro. El asiento debe debitar el total en `CONTRAPRODUCTO/CAPITAL` y acreditar el capital por banda, interés por cobrar, mora, seguro e impuestos según los importes aplicados. Las migraciones de esquema no activan plantillas contables.
 
-Certificar en QA un débito parcial y su reintento, dos cobros simultáneos, el último pago con liberación y un reverso permitido. Cotejar el comprobante, los rubros y el asiento contra el mayor. La previsualización consulta el exigible y el reparto, sin reservar saldo ni registrar un pago.
+Certificar en QA un débito parcial y su reintento, dos cobros simultáneos, el último pago con liberación, el certificado de cancelación y un reverso permitido. Cotejar el comprobante, los rubros y el asiento contra el mayor. La previsualización consulta el exigible y el reparto, sin reservar saldo ni registrar un pago. El certificado se emite con saldo de capital cero y fecha de cancelación y queda auditado.
 
-El cobro en efectivo requiere el tipo y movimiento de ventanilla aprobados y la plantilla contable de efectivo con sus cuentas por rubro. También queda pendiente la emisión del certificado de cancelación y la certificación financiera integral.
+El reverso restaura el estado guardado al aplicar el pago. Los pagos históricos sin ese dato requieren conciliación antes de reversarse. Si ya se liberaron garantías, el reverso queda bloqueado hasta resolver el respaldo correspondiente.
+
+El cobro en efectivo requiere el tipo y movimiento de ventanilla aprobados y la plantilla contable de efectivo con sus cuentas por rubro. Queda pendiente la certificación financiera integral.

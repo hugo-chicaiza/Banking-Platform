@@ -476,13 +476,17 @@ def registrar_pago(
                 INSERT Credito.CreditoCuotaPago
                     (IdCuota,IdTransaccion,Capital,Interes,TotalSeguros,TotalImpuestos,
                      RecargoMora,TotalPagado,DiasMora,EsCancelacionAnticipada,FechaPago,
-                     IdMora,RegistradoPor,CuotaTotal)
+                     IdMora,RegistradoPor,CuotaTotal,EstadoCuotaAnterior,EstadoCreditoAnterior)
                 OUTPUT inserted.IdCreditoCuotaPago
-                VALUES(:cuota,:transaccion,:capital,:interes,:seguros,:impuestos,
-                       :mora,:total,:dias,0,:fecha,NULL,:actor,:total)
+                SELECT q.IdCuota,:transaccion,:capital,:interes,:seguros,:impuestos,
+                       :mora,:total,:dias,0,:fecha,NULL,:actor,:total,q.Estado,c.Estado
+                FROM Credito.CreditoCuota q
+                JOIN Credito.Credito c ON c.IdCredito=q.IdCredito
+                WHERE q.IdCuota=:cuota AND c.IdCredito=:credito
             """),
             {
                 "cuota": fila.id_cuota,
+                "credito": pago.id_credito,
                 "transaccion": id_transaccion,
                 "capital": fila.capital,
                 "interes": fila.interes,
@@ -1060,7 +1064,8 @@ class ReversoPago:
             conn.execute(
                 text("""
                 SELECT p.IdCreditoCuotaPago,p.IdCuota,p.Capital,p.Interes,p.TotalSeguros,
-                       p.TotalImpuestos,p.RecargoMora,p.TotalPagado,q.IdCredito,q.Estado
+                       p.TotalImpuestos,p.RecargoMora,p.TotalPagado,q.IdCredito,q.Estado,
+                       p.EstadoCuotaAnterior,p.EstadoCreditoAnterior
                 FROM Credito.CreditoCuotaPago p WITH (UPDLOCK,HOLDLOCK)
                 JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK) ON q.IdCuota=p.IdCuota
                 WHERE p.IdTransaccion=:transaccion AND q.IdCredito=:credito
@@ -1129,6 +1134,20 @@ class ReversoPago:
             raise problema(
                 409, "PAGO_CREDITO_YA_REVERSADO", "El pago ya fue restaurado."
             )
+        estados_credito = {fila["EstadoCreditoAnterior"] for fila in filas}
+        if (
+            len(estados_credito) != 1
+            or not estados_credito <= _ESTADOS_PAGABLES
+            or any(
+                fila["EstadoCuotaAnterior"] not in {"PENDIENTE", "VENCIDA", "PARCIAL"}
+                for fila in filas
+            )
+        ):
+            raise problema(
+                409,
+                "REVERSO_SIN_ESTADO_ANTERIOR",
+                "El pago requiere conciliación para reversarse.",
+            )
         self.pagos = [dict(fila) for fila in filas]
 
     def completar(
@@ -1172,9 +1191,7 @@ class ReversoPago:
                         InteresPagado=InteresPagado-:interes,
                         SegurosPagados=SegurosPagados-:seguros,
                         ImpuestosPagados=ImpuestosPagados-:impuestos,
-                        Estado=CASE WHEN CapitalAbonado-:capital=0
-                            AND InteresPagado-:interes=0 AND SegurosPagados-:seguros=0
-                            AND ImpuestosPagados-:impuestos=0 THEN 'PENDIENTE' ELSE 'PARCIAL' END
+                        Estado=:estado
                     WHERE IdCuota=:cuota
                 """),
                 {
@@ -1182,6 +1199,7 @@ class ReversoPago:
                     "interes": pago["Interes"],
                     "seguros": pago["TotalSeguros"],
                     "impuestos": pago["TotalImpuestos"],
+                    "estado": pago["EstadoCuotaAnterior"],
                     "cuota": pago["IdCuota"],
                 },
             )
@@ -1230,10 +1248,15 @@ class ReversoPago:
         conn.execute(
             text("""
                 UPDATE Credito.Credito SET CapitalPendiente=CapitalPendiente+:capital,
-                    Estado='Vigente',FechaCancelacion=NULL
+                    Estado=CASE WHEN Estado='Cancelado' THEN :estado ELSE Estado END,
+                    FechaCancelacion=NULL
                 WHERE IdCredito=:credito
             """),
-            {"capital": capital, "credito": self.id_credito},
+            {
+                "capital": capital,
+                "credito": self.id_credito,
+                "estado": self.pagos[0]["EstadoCreditoAnterior"],
+            },
         )
         conn.execute(
             text("""

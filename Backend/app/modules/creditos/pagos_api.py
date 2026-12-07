@@ -12,8 +12,12 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
+from app.core.pdf.documento import DocumentoPdf
+from app.core.pdf.institucion import institucion_actual
+from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
+    auditar,
     exigir_agencia,
     exigir_agencia_autorizada,
     exigir_id_interno,
@@ -55,6 +59,7 @@ class PagoResponse(CamelModel):
     monto: Decimal
     repetida: bool
     aplicaciones: list[AplicacionPago]
+    credito_cancelado: bool
 
 
 class VistaPago(CamelModel):
@@ -178,6 +183,13 @@ def pagar_cuota(
             .mappings()
             .all()
         )
+        cancelado = (
+            conn.execute(
+                text("SELECT Estado FROM Credito.Credito WHERE IdCredito=:credito"),
+                {"credito": idCredito},
+            ).scalar_one_or_none()
+            == "Cancelado"
+        )
     if not aplicaciones:
         raise problema(
             503, "PAGO_NO_RECUPERABLE", "No se pudo recuperar la aplicación del pago."
@@ -196,4 +208,79 @@ def pagar_cuota(
         aplicaciones=[
             AplicacionPago.model_validate(dict(fila)) for fila in aplicaciones
         ],
+        credito_cancelado=cancelado,
     )
+
+
+@router.get(
+    "/{idCredito}/certificado-cancelacion",
+    operation_id="CRECertificadoCancelacion",
+    dependencies=_ACCESO_COBRO,
+    responses={
+        **RESPUESTAS_ERROR,
+        **respuestas_pdf("Certificado de cancelación de crédito"),
+    },
+    openapi_extra={"x-roles": ["CAJERO"]},
+)
+def certificado_cancelacion(
+    idCredito: IdCredito, conn: Db, usuario: UsuarioActual, request: Request
+) -> Response:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    exigir_id_interno(usuario.interno())
+    with (
+        auditar(
+            "CRE_CERTIFICADO_CANCELACION",
+            "Credito.Credito",
+            usuario,
+            ip_cliente(request.scope),
+            "Consulta de certificado de cancelación",
+            str(idCredito),
+        ) as evento,
+        conn.begin(),
+    ):
+        fila = (
+            conn.execute(
+                text("""
+                SELECT c.NumeroCredito,c.Estado,c.FechaCancelacion,c.CapitalPendiente,
+                       cl.Nombres,cl.Apellidos,cl.RazonSocial
+                FROM Credito.Credito c WITH (HOLDLOCK)
+                JOIN Clientes.Cliente cl ON cl.IdCliente=c.IdCliente
+                WHERE c.IdCredito=:credito AND c.IdAgencia=:agencia
+            """),
+                {"credito": idCredito, "agencia": agencia},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if fila is None:
+            raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
+        if (
+            fila["Estado"] != "Cancelado"
+            or fila["FechaCancelacion"] is None
+            or fila["CapitalPendiente"] != 0
+        ):
+            raise problema(
+                409, "CREDITO_NO_CANCELADO", "El crédito todavía no está cancelado."
+            )
+        titular = fila["RazonSocial"] or " ".join(
+            valor for valor in (fila["Nombres"], fila["Apellidos"]) if valor
+        )
+        documento = DocumentoPdf(
+            "Certificado de cancelación de crédito",
+            institucion=institucion_actual(conn),
+            generado_por=usuario.nombre,
+        )
+        documento.titulo("Certificado de cancelación de crédito")
+        documento.parrafo(
+            "Se certifica que el crédito identificado a continuación fue cancelado."
+        )
+        documento.campos(
+            [
+                ("Titular", titular),
+                ("Número de crédito", fila["NumeroCredito"]),
+                ("Fecha de cancelación", fila["FechaCancelacion"].isoformat()),
+            ]
+        )
+        contenido = documento.contenido()
+        evento.confirmar(conn)
+    return respuesta_pdf(contenido, f"certificado-cancelacion-{idCredito}.pdf")

@@ -28,6 +28,11 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE object_id=OBJECT_ID(N'Credito.Cre
     CREATE UNIQUE INDEX UX_E909_CuotaPago_Transaccion_Cuota
         ON Credito.CreditoCuotaPago(IdTransaccion,IdCuota);
 
+IF COL_LENGTH(N'Credito.CreditoCuotaPago', N'EstadoCuotaAnterior') IS NULL
+    ALTER TABLE Credito.CreditoCuotaPago ADD EstadoCuotaAnterior varchar(12) NULL;
+IF COL_LENGTH(N'Credito.CreditoCuotaPago', N'EstadoCreditoAnterior') IS NULL
+    ALTER TABLE Credito.CreditoCuotaPago ADD EstadoCreditoAnterior varchar(12) NULL;
+
 IF OBJECT_ID(N'Credito.CreditoCuotaPagoMora', N'U') IS NULL
 CREATE TABLE Credito.CreditoCuotaPagoMora (
     IdPagoMora bigint IDENTITY(1,1) NOT NULL CONSTRAINT PK_CreditoCuotaPagoMora PRIMARY KEY,

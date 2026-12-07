@@ -5,8 +5,9 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
-from app.modules.creditos import pagos
+from app.modules.creditos import pagos, pagos_api
 from app.modules.creditos.pagos import (
     CuotaPendiente,
     MoraPendiente,
@@ -166,6 +167,66 @@ def test_repeticion_exige_el_mismo_actor_y_agencia(actor: int, agencia: str) -> 
             MagicMock(), {"CreadoPor": actor, "IdAgencia": agencia}
         )
     assert error.value.status_code == 403
+
+
+@pytest.mark.parametrize("estado", ["Vigente", "Vencido", "Anulado"])
+def test_certificado_de_cancelacion_exige_credito_cancelado(
+    monkeypatch: pytest.MonkeyPatch, estado: str
+) -> None:
+    monkeypatch.setattr(pagos_api, "exigir_agencia", lambda _usuario: "001")
+    monkeypatch.setattr(
+        pagos_api, "exigir_agencia_autorizada", lambda _usuario, agencia: agencia
+    )
+    monkeypatch.setattr(pagos_api, "exigir_id_interno", lambda _actor: 3)
+    monkeypatch.setattr(pagos_api, "auditar", MagicMock())
+    generar = MagicMock()
+    monkeypatch.setattr(pagos_api, "DocumentoPdf", generar)
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "Estado": estado,
+    }
+
+    with pytest.raises(HTTPException) as error:
+        pagos_api.certificado_cancelacion(
+            7, conn, MagicMock(), Request({"type": "http"})
+        )
+
+    assert error.value.status_code == 409
+    generar.assert_not_called()
+
+
+def test_reverso_recupera_el_estado_anterior_de_la_cuota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = MagicMock()
+    conn.execute.return_value.scalar_one_or_none.return_value = 10
+    monkeypatch.setattr(
+        pagos.contabilidad_repo,
+        "obtener_por_id",
+        lambda *_: {"fecha": date(2026, 12, 7)},
+    )
+    reverso = pagos.ReversoPago(10)
+    reverso.pagos = [
+        {
+            "IdCreditoCuotaPago": 4,
+            "IdCuota": 8,
+            "Capital": Decimal(26),
+            "Interes": Decimal(20),
+            "TotalSeguros": Decimal(1),
+            "TotalImpuestos": Decimal(0),
+            "EstadoCuotaAnterior": "VENCIDA",
+            "EstadoCreditoAnterior": "Vencido",
+        }
+    ]
+
+    reverso.completar(conn, {}, 20, 3)
+
+    parametros = {
+        str(call.args[0]).split()[1]: call.args[1]
+        for call in conn.execute.call_args_list
+    }
+    assert parametros["Credito.CreditoCuota"]["estado"] == "VENCIDA"
+    assert parametros["Credito.Credito"]["estado"] == "Vencido"
 
 
 def test_permite_reverso_supervisado_coherente_y_en_orden() -> None:

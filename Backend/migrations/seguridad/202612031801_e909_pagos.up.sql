@@ -6,13 +6,14 @@ IF OBJECT_ID(N'Auditoria.TipoEvento', N'U') IS NULL
 BEGIN TRANSACTION;
 INSERT Auditoria.TipoEvento(CodigoEvento,Modulo,Severidad,EnTransaccion)
 SELECT v.CodigoEvento,v.Modulo,v.Severidad,1
-FROM (VALUES ('CRE_PAGO','creditos','Sensible')) v(CodigoEvento,Modulo,Severidad)
+FROM (VALUES ('CRE_PAGO','creditos','Sensible'),
+             ('CRE_CERTIFICADO_CANCELACION','creditos','Sensible')) v(CodigoEvento,Modulo,Severidad)
 WHERE NOT EXISTS (
     SELECT 1 FROM Auditoria.TipoEvento WITH(UPDLOCK,HOLDLOCK) WHERE CodigoEvento=v.CodigoEvento
 );
 IF EXISTS (
     SELECT 1 FROM Auditoria.TipoEvento
-    WHERE CodigoEvento='CRE_PAGO'
+    WHERE CodigoEvento IN ('CRE_PAGO','CRE_CERTIFICADO_CANCELACION')
       AND (Modulo<>'creditos' OR Severidad<>'Sensible' OR EnTransaccion<>1 OR Estado<>'A')
 )
     THROW 57691, 'Los eventos de auditoría de E9-09 tienen una definición incompatible.', 1;
