@@ -1,4 +1,4 @@
-﻿# Paquete consolidado E9-07/E9-08/E9-09/E9-11 para SSMS
+# Paquete consolidado E9-07/E9-08/E9-09/E9-11 para SSMS
 
 **Estado:** preparado para ejecuciÃ³n manual; no ejecutado en Azure. Base SQL ensayada Ãºnicamente en `127.0.0.1:11433` (laboratorio local aislado). No copiar datos personales al laboratorio.
 
@@ -22,6 +22,9 @@ Orden de ejecuciÃ³n:
 | 10 | SeguridadDB | `202612031801_e909_pagos` | Catalogo `Auditoria.TipoEvento` institucional |
 | 11 | SeguridadDB | `202612041000_e911_cuotas_vencidas` | Registra inactivas CRE_CUOTAS_VENCIDAS/CRE_MORA y CRE_CUOTA_VENCIDA |
 | 12 | CooperativaDB | `202612041001_e911_mora_idempotencia` | Indice unico por cuota/fecha para devengo diario idempotente |
+| 13 | CooperativaDB | `202612071000_e908_historico_vinculos` | Después del bloque 6; completa IdCredito en desembolsos y cuotas sin referencias cruzadas |
+
+Para los diagnósticos previos/posteriores, las salidas esperadas y el tratamiento de excepciones contables, use `Backend/docs/e908-reconstruccion-historica-ssms.md`. El SQL de bloque 13, listo para ejecutar, está íntegro al final de este documento y como migración individual.
 
 EjecÃºtelas en sesiones SSMS separadas por base; mantenga una misma sesiÃ³n por base para que `SESSION_CONTEXT` persista. Seleccione la base exacta antes de establecer el contexto. Cada archivo valida `DB_NAME()`/`SESSION_CONTEXT` y envuelve sus cambios en transacciÃ³n.
 
@@ -37,7 +40,7 @@ SELECT DB_NAME() AS BaseConfirmada,
        CONVERT(sysname, SESSION_CONTEXT(N'migration_database')) AS Contexto;
 ```
 
-Ambas columnas deben mostrar `CooperativaDB`. Ejecute alli los bloques 1-4, 6-9 y 12 en el orden indicado.
+Ambas columnas deben mostrar `CooperativaDB`. Ejecute alli los bloques 1-4, 6-9, 12 y 13 en el orden indicado. El bloque 13 se ejecuta solo después del bloque 6 y de revisar los diagnósticos; es idempotente y aborta ante asignaciones ambiguas.
 
 En otra pestaÃ±a conectada a Seguridad:
 
@@ -762,4 +765,153 @@ WHERE i.object_id=OBJECT_ID(N'Credito.CreditoCuotaMora')
   AND i.name=N'UX_E911_CreditoCuotaMora_Cuota_Fecha'
 ORDER BY ic.key_ordinal;
 GO
+```
+
+
+### 13. CooperativaDB - `202612071000_e908_historico_vinculos` (E9-08)
+
+Ejecutar en CooperativaDB después de los bloques 1-12 y de revisar los diagnósticos. El script es forward-only; no cree asientos ni actualice saldos.
+
+```sql
+-- Completa los vínculos que omitió 202612031740_e908_reconstruccion_historica.
+-- No crea créditos ni asientos; solo enlaza filas por la solicitud inequívoca.
+SET XACT_ABORT ON;
+SET NOCOUNT ON;
+
+IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
+    THROW 57722, 'Confirme CooperativaDB para vincular créditos históricos.', 1;
+IF DB_NAME() <> N'CooperativaDB'
+    THROW 57722, 'Ejecute esta migración únicamente en CooperativaDB.', 1;
+IF OBJECT_ID(N'Credito.Credito', N'U') IS NULL
+   OR OBJECT_ID(N'Credito.CreditoDesembolso', N'U') IS NULL
+   OR OBJECT_ID(N'Credito.CreditoCuota', N'U') IS NULL
+   OR COL_LENGTH(N'Credito.CreditoDesembolso', N'IdCredito') IS NULL
+   OR COL_LENGTH(N'Credito.CreditoCuota', N'IdCredito') IS NULL
+    THROW 57723, 'Falta el esquema base y la reconstrucción histórica E9-08.', 1;
+
+SET TRANSACTION ISOLATION LEVEL SERIALIZABLE;
+BEGIN TRY
+    BEGIN TRANSACTION;
+
+    -- Los siguientes casos requieren revisión, no una asignación automática.
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoDesembolso d WITH (UPDLOCK,HOLDLOCK)
+        JOIN Credito.Credito c WITH (UPDLOCK,HOLDLOCK) ON c.IdSolicitud=d.IdSolicitud
+        WHERE d.Estado='DESEMBOLSADO'
+          AND d.IdCredito IS NOT NULL
+          AND d.IdCredito<>c.IdCredito
+    )
+        THROW 57724, 'Existe un IdCredito de desembolso que no corresponde a su solicitud.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoDesembolso d WITH (UPDLOCK,HOLDLOCK)
+        LEFT JOIN Credito.Credito c WITH (UPDLOCK,HOLDLOCK) ON c.IdSolicitud=d.IdSolicitud
+        WHERE d.Estado='DESEMBOLSADO' AND c.IdCredito IS NULL
+    )
+        THROW 57725, 'Hay desembolsos exitosos sin Credito.Credito; revise prevalidación y ejecute primero la reconstrucción.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoDesembolso d WITH (UPDLOCK,HOLDLOCK)
+        WHERE d.Estado='DESEMBOLSADO'
+        GROUP BY d.IdSolicitud
+        HAVING COUNT_BIG(*)<>1
+    )
+        THROW 57726, 'Una solicitud tiene más de un desembolso exitoso; no se puede asignar IdCredito inequívocamente.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
+        LEFT JOIN Credito.CreditoDesembolso d WITH (UPDLOCK,HOLDLOCK)
+          ON d.IdSolicitud=c.IdSolicitud AND d.Estado='DESEMBOLSADO'
+        GROUP BY c.IdCredito,c.IdSolicitud
+        HAVING COUNT_BIG(d.IdDesembolso)<>1
+    )
+        THROW 57727, 'Existe un crédito sin exactamente un desembolso exitoso.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoDesembolso d WITH (UPDLOCK,HOLDLOCK)
+        JOIN Credito.Credito c WITH (UPDLOCK,HOLDLOCK) ON c.IdSolicitud=d.IdSolicitud
+        OUTER APPLY (
+            SELECT COUNT_BIG(*) AS CantidadCuotas,
+                   SUM(q.CapitalOriginal) AS CapitalCuotas
+            FROM Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
+            WHERE q.IdSolicitud=d.IdSolicitud
+        ) q
+        WHERE d.Estado='DESEMBOLSADO'
+          AND (c.MontoOriginal<>d.MontoDesembolsado
+               OR q.CantidadCuotas=0
+               OR q.CapitalCuotas<>d.MontoDesembolsado)
+    )
+        THROW 57733, 'El principal del crédito, desembolso y cuotas no cuadra; no se vincularán datos inconsistentes.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
+        JOIN Credito.Credito c WITH (UPDLOCK,HOLDLOCK) ON c.IdSolicitud=q.IdSolicitud
+        WHERE q.IdCredito IS NOT NULL AND q.IdCredito<>c.IdCredito
+    )
+        THROW 57728, 'Existe una cuota vinculada a un crédito distinto al de su solicitud.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
+        LEFT JOIN Credito.Credito c WITH (UPDLOCK,HOLDLOCK) ON c.IdSolicitud=q.IdSolicitud
+        WHERE c.IdCredito IS NULL
+    )
+        THROW 57731, 'Hay cuotas sin crédito por IdSolicitud; revíselas antes de vincular.', 1;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
+        JOIN Credito.Credito c WITH (UPDLOCK,HOLDLOCK) ON c.IdSolicitud=q.IdSolicitud
+        GROUP BY c.IdCredito,q.Numero
+        HAVING COUNT_BIG(*)>1
+    )
+        THROW 57729, 'Hay números de cuota duplicados para un IdCredito; no se modificarán referencias.', 1;
+
+    DECLARE @DesembolsosVinculados int=0, @CuotasVinculadas int=0;
+
+    UPDATE d WITH (UPDLOCK,HOLDLOCK)
+       SET IdCredito=c.IdCredito
+    FROM Credito.CreditoDesembolso d
+    JOIN Credito.Credito c ON c.IdSolicitud=d.IdSolicitud
+    WHERE d.Estado='DESEMBOLSADO' AND d.IdCredito IS NULL;
+    SET @DesembolsosVinculados=@@ROWCOUNT;
+
+    UPDATE q WITH (UPDLOCK,HOLDLOCK)
+       SET IdCredito=c.IdCredito
+    FROM Credito.CreditoCuota q
+    JOIN Credito.Credito c ON c.IdSolicitud=q.IdSolicitud
+    WHERE q.IdCredito IS NULL;
+    SET @CuotasVinculadas=@@ROWCOUNT;
+
+    IF EXISTS (
+        SELECT 1
+        FROM Credito.CreditoDesembolso d
+        JOIN Credito.Credito c ON c.IdSolicitud=d.IdSolicitud
+        WHERE d.Estado='DESEMBOLSADO'
+          AND (d.IdCredito IS NULL OR d.IdCredito<>c.IdCredito)
+    ) OR EXISTS (
+        SELECT 1
+        FROM Credito.CreditoCuota q
+        JOIN Credito.Credito c ON c.IdSolicitud=q.IdSolicitud
+        WHERE q.IdCredito<>c.IdCredito OR q.IdCredito IS NULL
+    )
+        THROW 57730, 'La verificación posterior encontró referencias incompletas o cruzadas.', 1;
+
+    COMMIT TRANSACTION;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    SELECT @DesembolsosVinculados AS DesembolsosActualizados,
+           @CuotasVinculadas AS CuotasActualizadas,
+           CONVERT(bit,1) AS VinculosVerificados;
+END TRY
+BEGIN CATCH
+    IF XACT_STATE()<>0 ROLLBACK TRANSACTION;
+    SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+    THROW;
+END CATCH;
 ```
