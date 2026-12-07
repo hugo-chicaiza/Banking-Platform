@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
@@ -260,3 +261,198 @@ def test_validar_desembolso_rechaza_creador_o_aprobador(actor, monkeypatch):
             conn, id_solicitud=7, agencia="001", actor=actor, fecha=date(2026, 12, 1)
         )
     assert cast(dict[str, str], error.value.detail)["code"] == "SEGREGACION_DESEMBOLSO"
+
+
+def _simulacion_con_plan():
+    cuotas = calcular_plan(
+        monto=Decimal("100.00"),
+        plazo_meses=1,
+        tasa_nominal_anual=Decimal("0.12"),
+        sistema=SistemaAmortizacion.FRANCES,
+        primer_vencimiento=date(2027, 1, 31),
+        seguros=[],
+        impuestos=[],
+    )
+    return Simulacion(
+        tasa_nominal_anual=Decimal("0.12"),
+        cuota_referencial=cuotas[0].valor,
+        total_intereses=cuotas[0].interes,
+        total_seguros=Decimal(0),
+        total_impuestos=Decimal(0),
+        costo_total=cuotas[0].valor,
+        plan=cuotas,
+    )
+
+
+def test_registrar_credito_persiste_resumen_plan_cuotas_y_evento():
+    conn = Mock()
+    conn.in_transaction.return_value = True
+    conn.execute.side_effect = [
+        Mock(scalar_one=Mock(return_value=101)),
+        Mock(scalar_one=Mock(return_value=1)),
+        Mock(),
+        Mock(),
+        Mock(),
+        Mock(),
+        Mock(),
+        Mock(),
+    ]
+
+    resultado = desembolso.registrar_credito(
+        conn, 7, 12, "CR-7", date(2026, 12, 7), _simulacion_con_plan()
+    )
+
+    assert resultado == 101
+    assert conn.execute.call_count == 8
+    assert conn.execute.call_args_list[0].args[1]["numero"] == "CR-7"
+    assert conn.execute.call_args_list[-1].args[1]["actor"] == 12
+
+
+def test_registrar_credito_requiere_transaccion_activa():
+    conn = Mock()
+    conn.in_transaction.return_value = False
+
+    with pytest.raises(RuntimeError, match="transacción activa"):
+        desembolso.registrar_credito(
+            conn, 7, 12, "CR-7", date(2026, 12, 7), _simulacion_con_plan()
+        )
+
+    conn.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("valor", [None, "{mal-json}"])
+def test_cargar_plan_aprobado_rechaza_instantanea_invalida(valor):
+    conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = valor
+
+    with pytest.raises(HTTPException) as error:
+        desembolso.cargar_plan_aprobado(conn, 7, 2)
+
+    assert error.value.status_code == 409
+    assert (
+        cast(dict[str, str], error.value.detail)["code"]
+        == "PLAN_APROBADO_NO_REPRODUCIBLE"
+    )
+
+
+def test_cargar_plan_aprobado_reproduce_instantanea_json():
+    plan = _simulacion_con_plan()
+    conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = plan.model_dump_json()
+
+    assert desembolso.cargar_plan_aprobado(conn, 7, 2) == plan
+
+
+@pytest.mark.parametrize("porcentaje", [None, True, Decimal("100.01"), -1])
+def test_deposito_garantia_rechaza_porcentaje_invalido(porcentaje, monkeypatch):
+    from app.modules.parametros import general
+
+    monkeypatch.setattr(general, "valor", lambda *_: porcentaje)
+    with pytest.raises(HTTPException) as error:
+        desembolso.constituir_deposito_garantia(
+            Mock(),
+            solicitud=7,
+            version=2,
+            credito=101,
+            cuenta=10,
+            agencia="001",
+            actor=12,
+            fecha=date(2026, 12, 7),
+            principal=Decimal("100.00"),
+        )
+    assert cast(dict[str, str], error.value.detail)["code"] == "GARANTIA_NO_CONFIGURADA"
+
+
+def test_deposito_garantia_sin_porcentaje_no_crea_retencion(monkeypatch):
+    from app.modules.parametros import general
+
+    monkeypatch.setattr(general, "valor", lambda *_: Decimal(0))
+    conn = Mock()
+
+    assert (
+        desembolso.constituir_deposito_garantia(
+            conn,
+            solicitud=7,
+            version=2,
+            credito=101,
+            cuenta=10,
+            agencia="001",
+            actor=12,
+            fecha=date(2026, 12, 7),
+            principal=Decimal("100.00"),
+        )
+        is None
+    )
+    conn.execute.assert_not_called()
+
+
+def test_deposito_garantia_exige_evidencia_validada(monkeypatch):
+    from app.modules.parametros import general
+
+    monkeypatch.setattr(general, "valor", lambda *_: Decimal(10))
+    conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = None
+
+    with pytest.raises(HTTPException) as error:
+        desembolso.constituir_deposito_garantia(
+            conn,
+            solicitud=7,
+            version=2,
+            credito=101,
+            cuenta=10,
+            agencia="001",
+            actor=12,
+            fecha=date(2026, 12, 7),
+            principal=Decimal("100.00"),
+        )
+
+    assert cast(dict[str, object], error.value.detail)["bloqueos"] == [
+        "GARANTIA_CONSTITUIDA"
+    ]
+
+
+def test_deposito_garantia_constituye_retencion_con_referencia_validada(monkeypatch):
+    from app.modules.cuentas import retenciones
+    from app.modules.parametros import general
+
+    monkeypatch.setattr(general, "valor", lambda *_: Decimal(10))
+    monkeypatch.setattr(retenciones, "cuenta", lambda *_: {"IdCuenta": 10})
+    alta = Mock(return_value=55)
+    monkeypatch.setattr(retenciones, "crear_retencion", alta)
+    conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = "evidencia-77"
+
+    resultado = desembolso.constituir_deposito_garantia(
+        conn,
+        solicitud=7,
+        version=2,
+        credito=101,
+        cuenta=10,
+        agencia="001",
+        actor=12,
+        fecha=date(2026, 12, 7),
+        principal=Decimal("100.00"),
+    )
+
+    assert resultado == 55
+    datos_alta = alta.call_args.args[2]
+    assert datos_alta.documento_referencia == "evidencia-77"
+    assert datos_alta.monto == Decimal("10.00")
+    assert conn.execute.call_count == 2
+
+
+def test_liberar_deposito_rechaza_credito_ausente_y_omite_si_no_hay_retenida(
+    monkeypatch,
+):
+    conn = Mock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = None
+    with pytest.raises(HTTPException) as error:
+        desembolso.liberar_deposito_garantia(conn, 101, 12)
+    assert cast(dict[str, str], error.value.detail)["code"] == "CREDITO_NO_ENCONTRADO"
+
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "IdCuentaDesembolso": 10,
+        "IdRetencionGarantia": None,
+    }
+    assert desembolso.liberar_deposito_garantia(conn, 101, 12) is None
+    assert conn.execute.call_count == 2
