@@ -10,7 +10,7 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
-from app.core.database.db import cooperativa
+from app.core.database.db import cooperativa, seguridad
 from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
 from app.core.pdf import respuesta_pdf
 from app.core.security.auth import UsuarioActual, require_roles
@@ -21,6 +21,7 @@ from app.core.security.operador import (
 )
 from app.modules.creditos import plan_pdf
 from app.modules.creditos.devengo_contractual import interes_del_periodo
+from app.modules.creditos.trazabilidad import OperacionCredito, operaciones_credito
 
 router = APIRouter(
     prefix="/creditos",
@@ -421,6 +422,19 @@ def obtener_seguimiento(
         pagos=[PagoSeguimiento.model_validate(dict(fila)) for fila in pagos],
         historial=[EventoSeguimiento.model_validate(dict(fila)) for fila in historial],
     )
+
+
+@router.get("/{idCredito}/operaciones", operation_id="CREOperacionesCredito")
+def obtener_operaciones(
+    idCredito: IdCredito,
+    conn: Db,
+    bitacora: Annotated[Connection, Depends(seguridad)],
+    usuario: UsuarioActual,
+    response: Response,
+) -> list[OperacionCredito]:
+    _credito(conn, idCredito, usuario)
+    response.headers["Cache-Control"] = "no-store"
+    return operaciones_credito(conn, bitacora, idCredito)
 
 
 @router.get(
