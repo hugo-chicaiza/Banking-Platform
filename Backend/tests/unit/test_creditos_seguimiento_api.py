@@ -79,7 +79,25 @@ def test_seguimiento_retorna_cuotas_pagos_historial_y_no_cachea():
                 }
             ]
         ),
-        Resultado(filas=[{"tipo": "DESembolso", "fecha_utc": "2026-11-01T10:00:00Z"}]),
+        Resultado(
+            filas=[
+                {
+                    "tipo": "Desembolso",
+                    "fecha_utc": "2026-11-01T10:00:00Z",
+                    "usuario_id": 7,
+                    "referencia": "evento:12",
+                    "motivo": "Creación del crédito",
+                },
+                {
+                    "tipo": "APROBAR",
+                    "fecha_utc": "2026-11-01T09:00:00Z",
+                    "usuario_id": 8,
+                    "referencia": "decision:12",
+                    "nivel": 2,
+                    "motivo": "Evaluación aprobada",
+                },
+            ]
+        ),
     ]
     response = Response()
 
@@ -88,7 +106,11 @@ def test_seguimiento_retorna_cuotas_pagos_historial_y_no_cachea():
     assert resultado.id_agencia == "001"
     assert resultado.cuotas[0].capital == Decimal(20)
     assert resultado.pagos[0].estado == "APLICADO"
-    assert resultado.historial[0].tipo == "DESembolso"
+    assert resultado.historial[0].tipo == "Desembolso"
+    assert resultado.historial[0].nivel is None
+    assert resultado.historial[0].usuario_id == 7
+    assert resultado.historial[1].referencia == "decision:12"
+    assert resultado.historial[1].nivel == 2
     assert response.headers["Cache-Control"] == "no-store"
 
 
