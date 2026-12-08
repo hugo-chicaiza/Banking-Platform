@@ -1,11 +1,12 @@
 """Criterios E6-09 y límites de autorización del productor de redenciones."""
 
+from contextlib import nullcontext
 from datetime import date, datetime
 from decimal import Decimal
-from unittest.mock import Mock, call
+from unittest.mock import MagicMock, Mock, call
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import Connection
@@ -16,7 +17,7 @@ from app.core.security.operador import RegistroAuditado
 from app.main import app
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.cuentas import aportes, aportes_pago
+from app.modules.cuentas import aportes, aportes_api, aportes_pago
 from app.modules.cuentas import aportes_repository as repo
 from app.modules.transacciones.contabilidad_ventanilla import ConfiguracionCanal
 from app.modules.transacciones.dependencias import Numeracion
@@ -34,7 +35,7 @@ def _detalle(error: HTTPException) -> dict:
 
 @pytest.fixture
 def conn():
-    return Mock(spec=Connection)
+    return MagicMock(spec=Connection)
 
 
 @pytest.fixture
@@ -315,12 +316,22 @@ def abono_configurado(conn, monkeypatch):
 
 
 def test_abono_debita_certificados_y_acredita_ahorro_antes_de_confirmar(
-    conn, abono_configurado
+    conn, abono_configurado, monkeypatch
 ):
     efectos, auditoria = abono_configurado
-    resultado = aportes_pago.pagar_en_ahorro(
-        conn, 501, 502, "001", 10, "clave_abc", "", auditoria
+    monkeypatch.setattr(
+        aportes_api, "auditar", Mock(return_value=nullcontext(auditoria))
     )
+    resultado = aportes_api.pagar_en_ahorro(
+        501,
+        aportes_pago.RedimirEnAhorro(id_cuenta_destino=502),
+        usuario_con_roles("ASESOR"),
+        conn,
+        10,
+        Request({"type": "http", "headers": [(b"idempotency-key", b"clave_abc")]}),
+        "clave_abc",
+    )
+    conn.begin.return_value.__exit__.assert_called_once_with(None, None, None)
     monto = Decimal("80.00")
     assert resultado.model_dump() == {"numero_comprobante": "RED-001", "monto": "80.00"}
     assert efectos.movimiento.call_args_list == [
@@ -456,3 +467,103 @@ def test_rechazo_por_tope_se_audita_sin_activar_cuenta(conn, cuenta, monkeypatch
     assert evento.agencia == "001"
     assert evento.sujeto == usuario.id_usuario
     activar.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("tope_activo", "esperado"), [(True, "15.00"), (False, "90.00")]
+)
+def test_pago_voluntario_respeta_el_tope_vigente(
+    conn, cuenta, monkeypatch, tope_activo, esperado
+):
+    monkeypatch.setattr(repo, "bloquear_anio", Mock())
+    monkeypatch.setattr(repo, "fecha_asamblea", Mock(return_value=FECHA))
+    monkeypatch.setattr(
+        aportes.general,
+        "valor",
+        lambda _conn, clave, _fecha: (
+            tope_activo if clave == "CTA_REDENCION_TOPE_ACTIVO" else []
+        ),
+    )
+    monkeypatch.setattr(aportes, "_tope", Mock(return_value=Decimal("40.00")))
+    monkeypatch.setattr(repo, "total_anual", Mock(return_value=Decimal("25.00")))
+    monkeypatch.setattr(
+        repo, "disponible_redencion", Mock(return_value=Decimal("30.00"))
+    )
+    monkeypatch.setattr(
+        repo,
+        "redencion",
+        Mock(
+            return_value={
+                "IdRedencion": 17,
+                "Causa": "RetiroVoluntario",
+                "MontoNeto": Decimal("100.00"),
+                "MontoPagado": Decimal("10.00"),
+                "MontoDeudas": Decimal(0),
+            }
+        ),
+    )
+    ampliar = Mock()
+    monkeypatch.setattr(repo, "ampliar_asignacion", ampliar)
+
+    pago = aportes.preparar_pago(conn, 501, "001", FECHA)
+
+    assert pago.monto == Decimal(esperado)
+    assert pago.sujeto_a_tope
+    if tope_activo:
+        ampliar.assert_not_called()
+    else:
+        ampliar.assert_called_once_with(conn, 17, 2026, Decimal(esperado))
+
+
+def test_api_asamblea_audita_el_registro_en_la_transaccion(conn, monkeypatch):
+    registro = Mock()
+    monkeypatch.setattr(
+        aportes_api, "auditar", Mock(return_value=nullcontext(registro))
+    )
+    monkeypatch.setattr(aportes_api, "hoy", Mock(return_value=FECHA))
+    monkeypatch.setattr(repo, "bloquear_anio", Mock())
+    monkeypatch.setattr(repo, "fecha_asamblea", Mock(return_value=None))
+    guardar = Mock()
+    monkeypatch.setattr(repo, "guardar_asamblea", guardar)
+    datos = aportes.RegistrarAsamblea.model_validate(
+        {"anioEjercicio": 2025, "fechaAprobacion": FECHA.isoformat()}
+    )
+
+    respuesta = aportes_api.registrar_aprobacion_estados(
+        datos, conn, usuario_con_roles("CONTADOR"), 10, Request({"type": "http"})
+    )
+
+    assert respuesta.status_code == 204
+    guardar.assert_called_once_with(conn, 2025, FECHA, 10)
+    registro.confirmar.assert_called_once_with(
+        conn, cambios={"fechaAprobacion": FECHA.isoformat()}
+    )
+    conn.begin.return_value.__exit__.assert_called_once_with(None, None, None)
+
+
+def test_api_asignacion_confirma_auditoria_y_reserva_en_la_misma_transaccion(
+    conn, monkeypatch
+):
+    registro = Mock()
+    monkeypatch.setattr(
+        aportes_api, "auditar", Mock(return_value=nullcontext(registro))
+    )
+    monkeypatch.setattr(aportes, "fecha_contable", Mock(return_value=FECHA))
+    asignacion = aportes.AsignacionAnual(
+        anio=2026, solicitudes=2, asignado=Decimal("45.00")
+    )
+    asignar = Mock(return_value=asignacion)
+    monkeypatch.setattr(aportes, "asignar_redenciones", asignar)
+
+    respuesta = aportes_api.asignar_redenciones(
+        conn, usuario_con_roles("CONTADOR"), 10, Request({"type": "http"})
+    )
+
+    assert respuesta == asignacion
+    asignar.assert_called_once_with(conn, FECHA)
+    registro.confirmar.assert_called_once_with(
+        conn,
+        id_objetivo="2026",
+        cambios={"anio": 2026, "solicitudes": 2, "asignado": "45.00"},
+    )
+    conn.begin.return_value.__exit__.assert_called_once_with(None, None, None)
