@@ -2,9 +2,12 @@ import re
 import zlib
 from datetime import date
 from decimal import Decimal
+from io import BytesIO
 
 import pytest
+from pypdf import PdfReader, PdfWriter
 
+from app.core.documentos.analisis import LIMPIO, analizar
 from app.core.pdf import Institucion
 from app.modules.creditos.amortizacion import calcular_plan
 from app.modules.creditos.instrumentos_qa import (
@@ -69,3 +72,29 @@ def test_rechaza_montos_distintos_del_plan(datos):
             datos.model_copy(update={"monto": Decimal(301)}),
             Institucion(nombre="Cooperativa QA"),
         )
+
+
+@pytest.mark.parametrize("tipo", ["PAGARE", "CONTRATO"])
+def test_campos_rellenables_se_guardan_y_pasan_analisis(datos, tipo):
+    original = renderizar_propuesta_qa(
+        tipo, datos, Institucion(nombre="Cooperativa QA")
+    )
+    writer = PdfWriter(clone_from=BytesIO(original))
+    valores = {
+        "titular": "Persona QA",
+        "garante": "Garante QA",
+        "representante": "Asesor QA",
+    }
+    assert set(writer.get_fields() or {}) == set(valores)
+    writer.update_page_form_field_values(
+        writer.pages[-1], valores, auto_regenerate=False
+    )
+    salida = BytesIO()
+    writer.write(salida)
+    lector = PdfReader(salida)
+    assert lector.get_form_text_fields() == valores
+    for anotacion in lector.pages[-1]["/Annots"]:
+        campo = anotacion.get_object()
+        assert campo["/V"] == valores[campo["/T"]]
+        assert campo["/AP"]["/N"].get_data()
+    assert analizar(salida.getvalue(), "application/pdf", reputacion=False) == LIMPIO
