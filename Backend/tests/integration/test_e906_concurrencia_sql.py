@@ -73,7 +73,9 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
                     DeclaraLicitudFondos bit, CapacidadPago decimal(18,2),
                     TasaNominalAnual decimal(18,2), CuotaReferencial decimal(18,2), TotalIntereses decimal(18,2),
                     TotalSeguros decimal(18,2), TotalImpuestos decimal(18,2), IdAgencia char(3),
-                    TipoRevision varchar(20), FechaResolucion datetime2
+                    TipoRevision varchar(20), FechaResolucion datetime2, AprobadoPor int,
+                    CONSTRAINT CK_CreditoSolicitud_AprobadoPor
+                        CHECK (TipoRevision<>'Manual' OR AprobadoPor IS NOT NULL)
                 );
                 INSERT Credito.CreditoSolicitud (IdSolicitud,IdCliente,CreadoPor,Estado,Monto,IdAgencia)
                 VALUES (1,1,1,'REVISION_MANUAL',100,'002');
@@ -128,6 +130,10 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
             assert primero.result(timeout=15) == "RECHAZADA"
             assert segundo.result(timeout=15) == 409
         with motor.connect() as conn:
+            assert (
+                conn.scalar(text("SELECT AprobadoPor FROM Credito.CreditoSolicitud"))
+                == 2
+            )
             assert (
                 conn.execute(
                     text("SELECT Estado FROM Credito.CreditoSolicitud")
