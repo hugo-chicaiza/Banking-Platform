@@ -112,3 +112,21 @@ El detalle, base destino, orden reportado y separacion con las ocho migraciones 
 Estado de ramas remotas `develop`: backend `b9bf6346615967a17fbee70cd310b431431c5be2`; frontend `60afe08a0b0a713057436f3f19e55879b45f1781`. Las seis issues E6 trabajadas (#2, #391, #393, #23, #394, #395) estan cerradas en GitHub; se conserva la evidencia anterior sin repetir suites completas. E9-06 #30, E9-07 #72, E9-10 #35 y E9-11 #36 estan abiertas. E9-08 #31 y E9-09 #34 siguen a cargo de Ronald; no modificar su logica.
 
 No hay nuevo resultado de conciliacion del mayor ni verificacion de WorkOS en este corte. Mantener los jobs `CRE_VENCER_APROBACIONES`, `CRE_CUOTAS_VENCIDAS` y `CRE_MORA` inactivos. La ejecucion reportada de DDL no equivale a conciliacion financiera, certificacion de los flujos ni despliegue verificado.
+
+## Actualizacion de continuidad - E9-11 consulta de mora (2026-12-07)
+
+Se integro el detalle de mora por cuota y periodo para E9-11 #36. No se modificaron calculos, pagos, datos ni tareas compartidas; `CRE_CUOTAS_VENCIDAS`, `CRE_MORA` y `CRE_VENCER_APROBACIONES` siguen inactivas.
+
+- Backend PR [#667](https://github.com/hugo-chicaiza/Banking-Platform/pull/667), merge commit `05b057b5d3d58f0d519177f65182acbd1062e288`. Agrega `GET /api/v1/creditos/{idCredito}/mora`, restringido a AUDITOR/CONTADOR/ADMIN, validando agencia mediante `_credito`, consulta de solo lectura, respuesta sin cache y campos de periodo, capital vencido, tasa, dias, recargo, estado y liquidacion. No requiere migracion.
+- Frontend PR [#226](https://github.com/Djtv1304/banking-platform-front/pull/226), merge commit `05a49300f8b106e525c9f8e3016e3820fcf82dfa`. Agrega historial por cuota al seguimiento y Playwright con datos sinteticos.
+- Backend: 6 pruebas dirigidas del endpoint; Ruff y formato. CI de PR: 7,462 passed, 613 skipped; la primera corrida detecto una ruta que faltaba en la matriz de roles, se incorporo el rol autorizado del endpoint y la segunda corrida quedo verde. SonarCloud y analisis de codigo pasaron.
+- Frontend: Playwright dirigido 1 passed; ESLint y TypeScript pasaron. CI de develop post-merge completo: lint, tipos, Vitest, build, audit, Semgrep y Gitleaks pasaron. Preview Workers de PR paso.
+- Backend develop desplegado por Actions en Azure App Service de desarrollo (run `47963242209`, exitoso). El intento de consultar OpenAPI sin identidad recibio HTTP 403; no se hizo una llamada autenticada, por lo que no se afirma certificacion HTTP de produccion ni smoke funcional autenticado. El workflow confirma el despliegue del paquete.
+- Develop al corte: backend `05b057b5d3d58f0d519177f65182acbd1062e288`; frontend `05a49300f8b106e525c9f8e3016e3820fcf82dfa`.
+- E9-11 #36 permanece abierta: faltan certificacion operativa de tareas y parametros institucionales. Sin migraciones nuevas.
+
+E9-10 #35 permanece abierto. Inspeccion dirigida confirmo que el historial actual solo expone tipo/fecha desde `Credito.CreditoEvento`; el esquema no conserva estructuradamente actor, nivel de aprobacion, agencia, motivo ni cifras. SeguridadDB tiene bitacora con algunos de esos datos, pero `CreditoEvento` carece de clave estable de correlacion. Resolverlo requiere acordar y actualizar captura/correlacion en productores de aprobacion, desembolso y pago; desembolso/pago pertenecen al alcance de Ronald (#31/#34). No se fabrican campos ni se reporta AC1 como satisfecho.
+
+E9-13 #421 no tiene un corte funcional seguro independiente: no existe tabla/registro de devengo, tarea o paso de cierre diario para devengo. La mora de #36 calcula recargo sobre cuotas vencidas, no interes ordinario. La issue tambien requiere umbral de cartera y mapeo contable confirmados, recuperacion de dias y transiciones de estado; no se activan tareas ni se crea logica parcial de asientos.
+
+Los PR #667/#226 no cierran #36. No se modificaron #31/#34 ni se reejecutaron migraciones. Se mantienen los estados, limitaciones de WorkOS/documentos y confirmacion manual de las 15 migraciones registrados arriba.
