@@ -142,3 +142,23 @@ def test_pago_api_no_reporta_pago_si_no_recupera_aplicaciones(monkeypatch):
 
     assert error.value.status_code == 503
     assert cast(dict[str, str], error.value.detail)["code"] == "PAGO_NO_RECUPERABLE"
+
+
+def test_cotizacion_cancelacion_no_calcula_si_la_cuenta_no_esta_autorizada(monkeypatch):
+    conn = Mock()
+    conn.begin.return_value.__enter__ = Mock(return_value=None)
+    conn.begin.return_value.__exit__ = Mock(return_value=False)
+    monkeypatch.setattr(pagos_api, "exigir_agencia", lambda _usuario: "001")
+    monkeypatch.setattr(pagos_api, "exigir_agencia_autorizada", lambda _u, a: a)
+    monkeypatch.setattr(pagos_api.configuracion, "fecha_contable", Mock())
+    datos_credito = Mock(side_effect=HTTPException(status_code=409))
+    monkeypatch.setattr(pagos_api.pagos, "_datos_credito", datos_credito)
+    calcular = Mock()
+    monkeypatch.setattr(pagos_api, "calcular_liquidacion", calcular)
+
+    with pytest.raises(HTTPException) as error:
+        pagos_api.previsualizar_cancelacion(9, conn, USUARIO, Response(), 10)
+
+    assert error.value.status_code == 409
+    datos_credito.assert_called_once_with(conn, 9, "001", 10)
+    calcular.assert_not_called()
