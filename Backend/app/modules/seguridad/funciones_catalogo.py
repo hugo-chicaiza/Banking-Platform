@@ -305,6 +305,7 @@ FUNCIONES = (
         (
             ("GET", Q + "/{idCuenta}/cierre"),
             ("GET", Q + "/{idCuenta}/certificado-cierre"),
+            ("GET", Q + "/{idCuenta}/liquidacion-aportes"),
         ),
         "/cuentas",
         ("cuentas.consultar",),
@@ -314,7 +315,11 @@ FUNCIONES = (
         "Solicitar cierre de cuenta",
         "Cuentas",
         ("ASESOR", "ADMIN"),
-        (("POST", Q + "/{idCuenta}/cierre"),),
+        (
+            ("POST", Q + "/{idCuenta}/cierre"),
+            ("POST", Q + "/{idCuenta}/liquidacion-aportes"),
+            ("POST", Q + "/{idCuenta}/liquidacion-aportes/pago-ahorro"),
+        ),
         "/cuentas",
         ("cuentas.cierre.consultar",),
     ),
@@ -949,7 +954,11 @@ FUNCIONES = (
         "Solicitar el cierre del mes contable",
         "Contabilidad",
         ("CONTADOR", "ADMIN", "SUPERVISOR"),
-        (("POST", B + "/periodos/{anio}/{mes}/cierre"),),
+        (
+            ("POST", B + "/periodos/{anio}/{mes}/cierre"),
+            ("POST", B + "/aprobacion-estados"),
+            ("POST", B + "/redenciones-aportes/asignacion"),
+        ),
         "/contabilidad/fecha-contable",
         ("contabilidad.cierreMensual.consultar",),
     ),

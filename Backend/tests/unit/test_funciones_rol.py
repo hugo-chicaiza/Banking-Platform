@@ -165,6 +165,14 @@ def test_valores_iniciales_preservan_la_matriz_de_operaciones_del_equipo():
             if funcion.id == "contabilidad.plantillas.consultar":
                 # Ampliación acordada solo de lectura; apagado rige WorkOS anterior.
                 permitidos = {"ADMIN", "SUPERVISOR", "AUDITOR", "CONTADOR"}
+            if operacion in {
+                ("POST", "/api/v1/contabilidad/aprobacion-estados"),
+                ("POST", "/api/v1/contabilidad/redenciones-aportes/asignacion"),
+            }:
+                # Comparten la función de cierre mensual y exigen además rol CONTADOR.
+                assert permitidos == {"CONTADOR"}
+                assert permitidos <= set(funcion.roles_iniciales)
+                continue
             assert set(funcion.roles_iniciales) == permitidos, operacion
 
 

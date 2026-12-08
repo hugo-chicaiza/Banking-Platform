@@ -283,6 +283,7 @@ def obtener_subproducto(conn: Connection, id_subproducto: int) -> dict[str, Any]
         conn,
         """
         SELECT s.IdSubProducto AS id_subproducto,
+               s.CodigoSubProducto AS codigo_subproducto,
                s.IdProducto AS id_producto,
                CASE WHEN s.Estado = 'A' AND s.EstadoSubProducto = 'Activo'
                     THEN 'A' ELSE 'I' END AS estado_subproducto,
