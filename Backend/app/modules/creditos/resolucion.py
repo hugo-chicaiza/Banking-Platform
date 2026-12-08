@@ -376,12 +376,14 @@ def decidir(
         },
     )
     if datos.decision == "RECHAZAR":
+        # El esquema histórico exige responsable para toda resolución manual.
+        # La decisión efectiva queda en CreditoAprobacion y en Estado.
         conn.execute(
             text("""
             UPDATE Credito.CreditoSolicitud SET Estado='RECHAZADA', TipoRevision='Manual',
-                FechaResolucion=SYSUTCDATETIME() WHERE IdSolicitud=:id
+                FechaResolucion=SYSUTCDATETIME(), AprobadoPor=:actor WHERE IdSolicitud=:id
         """),
-            {"id": id_},
+            {"id": id_, "actor": actor},
         )
         _historial(conn, id_, actor, "RECHAZADA", "CRE_DECISION")
         return Resultado(
