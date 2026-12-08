@@ -46,6 +46,7 @@ def test_pago_api_aplica_el_resultado_y_no_cachea(monkeypatch):
                     "impuestos": Decimal(0),
                     "mora": Decimal(0),
                     "total": Decimal(10),
+                    "estado_credito": "Cancelado",
                 }
             ]
         ),
@@ -78,6 +79,7 @@ def test_pago_api_aplica_el_resultado_y_no_cachea(monkeypatch):
 
     assert resultado.id_transaccion == 30
     assert resultado.aplicaciones[0].total == Decimal(10)
+    assert resultado.credito_cancelado
     assert response.headers["Cache-Control"] == "no-store"
     assert ejecutar.call_args.kwargs["canal"] == 4
 
