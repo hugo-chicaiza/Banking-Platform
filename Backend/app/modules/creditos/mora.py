@@ -20,9 +20,10 @@ LOTE = 200
 
 _CUOTAS = text("""
     SELECT TOP (:lote) q.IdCuota,q.IdCredito,q.Numero,q.Vencimiento,
-           q.CapitalOriginal,c.IdSubProducto,c.TasaNominalAnual
-    FROM Credito.CreditoCuota q WITH (UPDLOCK,READPAST,ROWLOCK)
+           q.CapitalOriginal,c.IdSubProducto,c.TasaNominalAnual,s.IdTipoCredito
+    FROM Credito.CreditoCuota q WITH (UPDLOCK,ROWLOCK)
     JOIN Credito.Credito c WITH (HOLDLOCK) ON c.IdCredito=q.IdCredito
+    JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=c.IdSolicitud
     WHERE q.IdCuota>:cursor AND q.Estado<>'CANCELADA'
       AND q.Vencimiento<:fecha AND c.Estado<>'Anulado'
     ORDER BY q.IdCuota
@@ -92,9 +93,9 @@ def capital_vencido_en_fecha(
 ) -> Decimal:
     capital = capital_original
     for pago in pagos:
-        if pago.fecha_pago < fecha:
+        if pago.fecha_pago <= fecha:
             capital -= pago.capital
-        if pago.fecha_reverso is not None and pago.fecha_reverso < fecha:
+        if pago.fecha_reverso is not None and pago.fecha_reverso <= fecha:
             capital += pago.capital
     if capital < 0 or capital > capital_original:
         raise ValueError("El historial de capital de la cuota no cuadra.")
@@ -129,13 +130,11 @@ def _condiciones(conn: Connection, subproducto: int, fecha: date) -> Condiciones
 
 def _recargo(
     conn: Connection,
-    subproducto: int,
+    id_tipo: int,
     fecha: date,
     dias_desde_vencimiento: int,
     cache: dict[tuple[int, date], tuple[Recargo, ...] | None],
 ) -> Recargo | None:
-    alcance = configuracion.alcance(conn, "recargos", subproducto)
-    id_tipo = int(alcance["IdTipoCredito"])
     clave = id_tipo, fecha
     if clave not in cache:
         filas = configuracion.vigente(
@@ -164,13 +163,8 @@ def _procesar_cuota(
     fecha: date,
     trace: str,
     cache: dict[tuple[int, date], tuple[Recargo, ...] | None],
+    gracias: dict[tuple[int, date], Condiciones | None],
 ) -> tuple[int, int]:
-    condiciones = _condiciones(conn, int(fila.IdSubProducto), fecha)
-    if condiciones is None:
-        return 0, 1
-    primera_fecha = fila.Vencimiento + timedelta(days=condiciones.dias_gracia_mora + 1)
-    if primera_fecha > fecha:
-        return 0, 0
     pagos = tuple(
         PagoCapital(
             Decimal(str(p.Capital)),
@@ -187,20 +181,31 @@ def _procesar_cuota(
     capital_original = Decimal(str(fila.CapitalOriginal))
     for dia in fechas_mora_pendientes(
         fila.Vencimiento,
-        condiciones.dias_gracia_mora,
+        0,
         fecha,
         calculadas,
     ):
         capital = capital_vencido_en_fecha(capital_original, pagos, dia)
         dias_desde_vencimiento = (dia - fila.Vencimiento).days
+        if not capital:
+            continue
+        clave = int(fila.IdSubProducto), dia
+        if clave not in gracias:
+            gracias[clave] = _condiciones(conn, *clave)
+        condiciones = gracias[clave]
+        if condiciones is None:
+            errores += 1
+            continue
+        if dias_desde_vencimiento <= condiciones.dias_gracia_mora:
+            continue
         recargo = _recargo(
             conn,
-            int(fila.IdSubProducto),
+            int(fila.IdTipoCredito),
             dia,
             dias_desde_vencimiento,
             cache,
         )
-        if capital and recargo is not None:
+        if recargo is not None:
             tasa = tasa_mora_anual(
                 Decimal(str(fila.TasaNominalAnual)), recargo.recargo_sobre_tasa
             )
@@ -218,7 +223,7 @@ def _procesar_cuota(
                 },
             ).rowcount
             insertadas += max(guardado, 0)
-        elif capital:
+        else:
             errores += 1
     if insertadas:
         conn.execute(
@@ -243,6 +248,7 @@ def ejecutar() -> Conteo:
         fecha = obtener_fecha_contable_actual(conn)["fecha"]
     trace = trace_id()
     cache: dict[tuple[int, date], tuple[Recargo, ...] | None] = {}
+    gracias: dict[tuple[int, date], Condiciones | None] = {}
     cursor = 0
     conteo = Conteo()
     while True:
@@ -256,7 +262,9 @@ def ejecutar() -> Conteo:
             for fila in filas:
                 cursor = int(fila.IdCuota)
                 conteo.procesados += 1
-                nuevos, errores = _procesar_cuota(conn, fila, fecha, trace, cache)
+                nuevos, errores = _procesar_cuota(
+                    conn, fila, fecha, trace, cache, gracias
+                )
                 conteo.modificados += nuevos
                 conteo.errores += errores
         if len(filas) < LOTE:

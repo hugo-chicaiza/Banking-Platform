@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
@@ -17,6 +18,7 @@ from sqlalchemy.exc import OperationalError
 from app.core.documentos import ServicioDocumentos
 from app.core.documentos.almacen import AlmacenMongo
 from app.core.pdf import Institucion
+from app.modules.creditos import instrumentos_demo_api as instrumentos
 from app.modules.creditos import plan_pdf, plan_versionado, recuperar_planes, resolucion
 from app.modules.creditos.amortizacion import calcular_plan
 from app.modules.creditos.schemas import Simulacion, SistemaAmortizacion
@@ -249,3 +251,44 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
         assert Simulacion.model_validate_json(fila.PlanEstructurado) == simulacion
         assert recuperar_planes.recuperar() == 0
         assert coleccion.count_documents({}) == 1
+        _probar_instrumentos(motor, monkeypatch, documentos, coleccion, fecha)
+
+
+def _probar_instrumentos(motor, monkeypatch, documentos, coleccion, fecha):
+    # El motor de esta prueba apunta exclusivamente a tempdb en el servicio de CI.
+    # Reutilizar el plan persistido y comprobar la coordinación real SQL/Mongo.
+    with motor.begin() as conn:
+        ddl = (
+            Path(__file__).resolve().parents[2]
+            / "scripts/sql/e907/demo/01_cooperativa.sql"
+        )
+        conn.exec_driver_sql(
+            ddl.read_text(encoding="utf-8-sig").replace(
+                "N'CooperativaDB_E7_Actual_Lab'", "N'tempdb'"
+            )
+        )
+        fila = dict(
+            conn.execute(text("SELECT * FROM Credito.CreditoPlanDocumento"))
+            .mappings()
+            .one()
+        )
+    fila.update(Estado="APROBADA", SistemaAmortizacion="FRANCES", FechaPlan=fecha)
+    monkeypatch.setattr(instrumentos, "get_engine", lambda _: motor)
+    monkeypatch.setattr(instrumentos, "obtener_servicio", lambda: documentos)
+
+    for tipo in ("PAGARE", "CONTRATO"):
+        parametros = {"id": 1, "version": 1, "tipo": tipo}
+        with motor.begin() as conn:
+            referencia = instrumentos._generar(conn, parametros, fila, tipo)
+        with motor.connect() as conn:
+            guardado = instrumentos._buscar(conn, parametros)
+            assert guardado is not None
+            digest = bytes(guardado["HashSha256"])
+            clave = guardado["ClaveDocumento"]
+            assert (
+                conn.scalar(text("SELECT COUNT(*) FROM Credito.CreditoPlanPendiente"))
+                == 0
+            )
+        pdf = plan_pdf.leer_plan_pdf(documentos, clave, digest).contenido
+        assert sha256(pdf).hexdigest() == referencia.sha256
+    assert coleccion.count_documents({}) == 3

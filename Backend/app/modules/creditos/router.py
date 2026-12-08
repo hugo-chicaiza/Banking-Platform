@@ -11,6 +11,9 @@ from app.modules.creditos import firmas, seguimiento_api, service, situacion
 from app.modules.creditos.buro_api import router as buro_router
 from app.modules.creditos.configuracion_api import router as configuracion_router
 from app.modules.creditos.garantes_api import router as garantes_router
+from app.modules.creditos.instrumentos_demo_api import (
+    router as instrumentos_demo_router,
+)
 from app.modules.creditos.pagos_api import router as pagos_router
 from app.modules.creditos.schemas import (
     CondicionesCredito,
@@ -93,5 +96,6 @@ router.include_router(solicitudes_router)
 router.include_router(firmas.router)
 
 router.include_router(firmas.router_validacion)
+router.include_router(instrumentos_demo_router)
 router.include_router(pagos_router)
 router.include_router(seguimiento_api.router)
