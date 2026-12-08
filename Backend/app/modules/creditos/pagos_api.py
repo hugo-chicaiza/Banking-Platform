@@ -23,6 +23,7 @@ from app.core.security.operador import (
     exigir_id_interno,
 )
 from app.modules.creditos import configuracion, pagos
+from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
 
 router = APIRouter(
     prefix="/creditos",
@@ -120,6 +121,32 @@ def previsualizar(
             for fila in aplicacion
         ],
     )
+
+
+@router.get(
+    "/{idCredito}/pagos/cancelacion/previsualizacion",
+    operation_id="CREPrevisualizarCancelacion",
+    dependencies=_ACCESO_COBRO,
+    openapi_extra={"x-roles": ["CAJERO"]},
+)
+def previsualizar_cancelacion(
+    idCredito: IdCredito,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+    id_cuenta_origen: Annotated[
+        int, Query(alias="idCuentaOrigen", gt=0, le=9223372036854775807)
+    ],
+) -> LiquidacionFecha:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    with conn.begin():
+        fecha = configuracion.fecha_contable(conn)
+        credito = pagos._datos_credito(conn, idCredito, agencia, id_cuenta_origen)
+        liquidacion = calcular_liquidacion(
+            conn, idCredito, credito["FechaDesembolso"], credito["Estado"], fecha
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return liquidacion
 
 
 @router.post(

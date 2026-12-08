@@ -392,7 +392,7 @@ def _datos_credito(
         conn.execute(
             text("""
             SELECT c.IdCredito,c.IdCliente,c.IdAgencia,c.IdSubProducto,c.Condicion,
-                   c.EstadoCartera,c.Estado,cu.IdCuenta,cu.Estado AS EstadoCuenta,
+                   c.EstadoCartera,c.Estado,c.FechaDesembolso,cu.IdCuenta,cu.Estado AS EstadoCuenta,
                    cu.IdCliente AS Titular,cu.IdAgencia AS AgenciaCuenta
             FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
             JOIN Cuentas.Cuenta cu WITH (UPDLOCK,HOLDLOCK) ON cu.IdCuenta=:cuenta
