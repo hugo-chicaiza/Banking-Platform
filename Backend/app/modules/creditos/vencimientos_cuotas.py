@@ -16,7 +16,7 @@ LOTE = 200
 _CREDITOS = text("""
     SELECT TOP (:lote) c.IdCredito,c.IdSubProducto,c.DiasMora,c.Estado,
            c.EstadoCartera,MIN(q.Vencimiento) AS VencimientoPendiente
-    FROM Credito.Credito c WITH (UPDLOCK,READPAST,ROWLOCK)
+    FROM Credito.Credito c WITH (UPDLOCK,ROWLOCK)
     LEFT JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
       ON q.IdCredito=c.IdCredito AND q.Estado NOT IN ('PAGADA','CANCELADA')
     WHERE c.Estado IN ('Vigente','Vencido') AND c.IdCredito>:cursor
@@ -24,6 +24,8 @@ _CREDITOS = text("""
     ORDER BY c.IdCredito
 """)
 _CUOTAS = text("""
+    SET NOCOUNT ON;
+    DECLARE @cambios TABLE(IdCuota bigint, EstadoNuevo varchar(20), EstadoAnterior varchar(20));
     UPDATE Credito.CreditoCuota
     SET Estado=CASE
         WHEN Vencimiento<DATEADD(day,-:gracia,:fecha) THEN 'VENCIDA'
@@ -32,12 +34,13 @@ _CUOTAS = text("""
                        OR SegurosPagados>0 OR ImpuestosPagados>0
                  THEN 'PARCIAL' ELSE 'PENDIENTE' END
         ELSE Estado END
-    OUTPUT inserted.IdCuota,inserted.Estado AS EstadoNuevo,
-           deleted.Estado AS EstadoAnterior
+    OUTPUT inserted.IdCuota,inserted.Estado,deleted.Estado INTO @cambios
     WHERE IdCredito=:credito
       AND Estado IN ('PENDIENTE','PARCIAL','VENCIDA')
       AND ((Vencimiento<DATEADD(day,-:gracia,:fecha) AND Estado<>'VENCIDA')
-           OR (Vencimiento>=DATEADD(day,-:gracia,:fecha) AND Estado='VENCIDA'))
+           OR (Vencimiento>=DATEADD(day,-:gracia,:fecha) AND Estado='VENCIDA'));
+    SELECT IdCuota,EstadoNuevo,EstadoAnterior FROM @cambios;
+    SET NOCOUNT OFF;
 """)
 _CREDITO = text("""
     UPDATE Credito.Credito
