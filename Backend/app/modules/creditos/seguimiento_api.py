@@ -24,7 +24,7 @@ from app.modules.creditos.devengo_contractual import interes_del_periodo
 from app.modules.creditos.trazabilidad import (
     EvidenciaOperacion,
     OperacionCredito,
-    auditoria_votos,
+    auditoria_decisiones,
     operaciones_credito,
 )
 
@@ -399,6 +399,12 @@ def obtener_seguimiento(
                        UsuarioID, NivelJerarquia, Observacion
                 FROM Credito.CreditoAprobacion WITH (HOLDLOCK)
                 WHERE IdSolicitud=:solicitud
+                UNION ALL
+                SELECT 'CONFIRMACION_CONDICIONES', ConfirmadoUTC,
+                       CONCAT('confirmacion:', LOWER(CONVERT(char(36),ReferenciaAceptacion))),
+                       ConfirmadoPor, CAST(NULL AS int), NULL
+                FROM Credito.CreditoCondicionesAprobacion WITH (HOLDLOCK)
+                WHERE IdSolicitud=:solicitud AND ReferenciaAceptacion IS NOT NULL
             )
             SELECT tipo,CONVERT(varchar(33),FechaUTC,126)+'Z' AS fecha_utc,
                    referencia,usuario_id,nivel,motivo
@@ -409,7 +415,7 @@ def obtener_seguimiento(
         .mappings()
         .all()
     )
-    evidencia = auditoria_votos(bitacora, credito["IdSolicitud"])
+    evidencia = auditoria_decisiones(bitacora, credito["IdSolicitud"])
     response.headers["Cache-Control"] = "no-store"
     return SeguimientoCredito(
         id_credito=credito["IdCredito"],

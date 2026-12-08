@@ -119,12 +119,16 @@ def operaciones_credito(
     ]
 
 
-def auditoria_votos(
+def auditoria_decisiones(
     seguridad: Connection, id_solicitud: int
 ) -> dict[str, list[EvidenciaOperacion]]:
     filas = seguridad.execute(
         text("""
-            SELECT CONCAT('decision:', JSON_VALUE(a.Cambios,'$.idAprobacion')) AS referencia,
+            SELECT CASE WHEN JSON_VALUE(a.Cambios,'$.idAprobacion') IS NOT NULL
+                        THEN CONCAT('decision:', JSON_VALUE(a.Cambios,'$.idAprobacion'))
+                        ELSE CONCAT('confirmacion:',
+                                    LOWER(JSON_VALUE(a.Cambios,'$.referenciaAceptacion')))
+                   END AS referencia,
                    a.IdEvento AS id_evento, a.IdCorrelacion AS trace_id,
                    a.UsuarioID AS usuario_id, a.IdAgencia AS id_agencia,
                    a.RolesWorkOS AS roles_work_os,
@@ -134,14 +138,15 @@ def auditoria_votos(
             WHERE a.TipoObjetivo='Credito.CreditoSolicitud' AND a.IdObjetivo=:solicitud
               AND a.CodigoEvento='CRE_DECISION' AND a.Resultado='Exitoso'
               AND a.IdEvento IS NOT NULL AND a.FechaHoraUTC IS NOT NULL
-              AND JSON_VALUE(a.Cambios,'$.idAprobacion') IS NOT NULL
+              AND (JSON_VALUE(a.Cambios,'$.idAprobacion') IS NOT NULL
+                   OR JSON_VALUE(a.Cambios,'$.referenciaAceptacion') IS NOT NULL)
             ORDER BY a.FechaHoraUTC,a.IdEvento
         """),
         {"solicitud": str(id_solicitud)},
     ).mappings()
-    por_voto: dict[str, list[EvidenciaOperacion]] = {}
+    por_referencia: dict[str, list[EvidenciaOperacion]] = {}
     for fila in filas:
-        por_voto.setdefault(fila["referencia"], []).append(
+        por_referencia.setdefault(fila["referencia"], []).append(
             EvidenciaOperacion.model_validate(dict(fila))
         )
-    return por_voto
+    return por_referencia

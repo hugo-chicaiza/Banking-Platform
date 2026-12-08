@@ -326,6 +326,8 @@ def decidir_solicitud(
                 "estado": resultado.estado,
                 "decision": datos.decision,
                 "nivel": nivel,
+                "monto": str(resultado.monto) if resultado.monto is not None else None,
+                "plazo": resultado.plazo_meses,
             },
         )
         if resultado.estado == "APROBADA":
@@ -383,7 +385,14 @@ def confirmar_condiciones(
             conn, idSolicitud, agencia, actor, datos, registro.hoy()
         )
         evento.confirmar(
-            conn, cambios={"estado": resultado.estado, "acto": "confirmacion"}
+            conn,
+            cambios={
+                "estado": resultado.estado,
+                "acto": "confirmacion",
+                "referenciaAceptacion": str(datos.referencia_aceptacion),
+                "monto": str(resultado.monto) if resultado.monto is not None else None,
+                "plazo": resultado.plazo_meses,
+            },
         )
         _auditar_plan(conn, usuario, request, idSolicitud)
     response.headers["Cache-Control"] = "no-store"
