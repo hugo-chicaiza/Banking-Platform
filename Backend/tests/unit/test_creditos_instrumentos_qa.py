@@ -6,6 +6,7 @@ from io import BytesIO
 
 import pytest
 from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject
 
 from app.core.documentos.analisis import LIMPIO, analizar
 from app.core.pdf import Institucion
@@ -93,7 +94,9 @@ def test_campos_rellenables_se_guardan_y_pasan_analisis(datos, tipo):
     writer.write(salida)
     lector = PdfReader(salida)
     assert lector.get_form_text_fields() == valores
-    for anotacion in lector.pages[-1]["/Annots"]:
+    anotaciones = lector.pages[-1]["/Annots"]
+    assert isinstance(anotaciones, ArrayObject)
+    for anotacion in anotaciones:
         campo = anotacion.get_object()
         assert campo["/V"] == valores[campo["/T"]]
         assert campo["/AP"]["/N"].get_data()
