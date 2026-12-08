@@ -124,22 +124,22 @@ def auditoria_decisiones(
 ) -> dict[str, list[EvidenciaOperacion]]:
     filas = seguridad.execute(
         text("""
-            SELECT CASE WHEN JSON_VALUE(a.Cambios,'$.idAprobacion') IS NOT NULL
-                        THEN CONCAT('decision:', JSON_VALUE(a.Cambios,'$.idAprobacion'))
-                        ELSE CONCAT('confirmacion:',
-                                    LOWER(JSON_VALUE(a.Cambios,'$.referenciaAceptacion')))
-                   END AS referencia,
+            SELECT CONCAT(r.tipo, ':', r.id) AS referencia,
                    a.IdEvento AS id_evento, a.IdCorrelacion AS trace_id,
                    a.UsuarioID AS usuario_id, a.IdAgencia AS id_agencia,
                    a.RolesWorkOS AS roles_work_os,
                    a.FechaHoraUTC AT TIME ZONE 'UTC' AS fecha_utc,
                    CAST(NULL AS varchar(200)) AS motivo
             FROM Auditoria.vw_Bitacora a
+            CROSS APPLY (VALUES
+                ('decision', JSON_VALUE(a.Cambios,'$.idAprobacion')),
+                ('confirmacion', LOWER(JSON_VALUE(a.Cambios,'$.referenciaAceptacion'))),
+                ('estado-solicitud', JSON_VALUE(a.Cambios,'$.idHistorial'))
+            ) r(tipo,id)
             WHERE a.TipoObjetivo='Credito.CreditoSolicitud' AND a.IdObjetivo=:solicitud
               AND a.CodigoEvento='CRE_DECISION' AND a.Resultado='Exitoso'
               AND a.IdEvento IS NOT NULL AND a.FechaHoraUTC IS NOT NULL
-              AND (JSON_VALUE(a.Cambios,'$.idAprobacion') IS NOT NULL
-                   OR JSON_VALUE(a.Cambios,'$.referenciaAceptacion') IS NOT NULL)
+              AND r.id IS NOT NULL
             ORDER BY a.FechaHoraUTC,a.IdEvento
         """),
         {"solicitud": str(id_solicitud)},

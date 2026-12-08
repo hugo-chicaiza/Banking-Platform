@@ -324,6 +324,9 @@ def decidir_solicitud(
             cambios={
                 "idAprobacion": str(id_voto),
                 "estado": resultado.estado,
+                "idHistorial": str(resultado.id_historial)
+                if resultado.id_historial
+                else None,
                 "decision": datos.decision,
                 "nivel": nivel,
                 "monto": str(resultado.monto) if resultado.monto is not None else None,
@@ -388,6 +391,9 @@ def confirmar_condiciones(
             conn,
             cambios={
                 "estado": resultado.estado,
+                "idHistorial": str(resultado.id_historial)
+                if resultado.id_historial
+                else None,
                 "acto": "confirmacion",
                 "referenciaAceptacion": str(datos.referencia_aceptacion),
                 "monto": str(resultado.monto) if resultado.monto is not None else None,

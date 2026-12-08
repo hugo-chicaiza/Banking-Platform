@@ -83,6 +83,8 @@ class EventoSeguimiento(CamelModel):
     nivel: int | None = None
     motivo: str | None = None
     auditoria: list[EvidenciaOperacion]
+    estado_anterior: str | None = None
+    estado_nuevo: str | None = None
 
 
 class SeguimientoCredito(CamelModel):
@@ -391,23 +393,32 @@ def obtener_seguimiento(
                 SELECT TipoEvento AS tipo, FechaUTC, CONCAT('evento:',IdEvento) AS referencia,
                        UsuarioID AS usuario_id, CAST(NULL AS int) AS nivel,
                        CASE WHEN TipoEvento IN ('Desembolso','PagoCompleto','PagoCuota','PagoReversado')
-                            THEN Detalle END AS motivo
+                            THEN Detalle END AS motivo,
+                       CAST(NULL AS varchar(20)) AS estado_anterior,
+                       CAST(NULL AS varchar(20)) AS estado_nuevo
                 FROM Credito.CreditoEvento WITH (HOLDLOCK)
                 WHERE IdCredito=:credito
                 UNION ALL
                 SELECT Decision, FechaUTC, CONCAT('decision:',IdAprobacion),
-                       UsuarioID, NivelJerarquia, Observacion
+                       UsuarioID, NivelJerarquia, Observacion, NULL, NULL
                 FROM Credito.CreditoAprobacion WITH (HOLDLOCK)
                 WHERE IdSolicitud=:solicitud
                 UNION ALL
                 SELECT 'CONFIRMACION_CONDICIONES', ConfirmadoUTC,
                        CONCAT('confirmacion:', LOWER(CONVERT(char(36),ReferenciaAceptacion))),
-                       ConfirmadoPor, CAST(NULL AS int), NULL
+                       ConfirmadoPor, CAST(NULL AS int), NULL, NULL, NULL
                 FROM Credito.CreditoCondicionesAprobacion WITH (HOLDLOCK)
                 WHERE IdSolicitud=:solicitud AND ReferenciaAceptacion IS NOT NULL
+                UNION ALL
+                SELECT 'CAMBIO_ESTADO_SOLICITUD',
+                       CONVERT(datetime2, FechaHora AT TIME ZONE 'SA Pacific Standard Time' AT TIME ZONE 'UTC'),
+                       CONCAT('estado-solicitud:',IdSolicitudHis),
+                       ModificadoPor, NULL, CodigoMotivo, EstadoAnterior, EstadoNuevo
+                FROM Credito.CreditoSolicitudHistorialEstado WITH (HOLDLOCK)
+                WHERE IdSolicitud=:solicitud AND EstadoAnterior<>EstadoNuevo
             )
             SELECT tipo,CONVERT(varchar(33),FechaUTC,126)+'Z' AS fecha_utc,
-                   referencia,usuario_id,nivel,motivo
+                   referencia,usuario_id,nivel,motivo,estado_anterior,estado_nuevo
             FROM Historial ORDER BY FechaUTC,referencia
         """),
             {"credito": idCredito, "solicitud": credito["IdSolicitud"]},
