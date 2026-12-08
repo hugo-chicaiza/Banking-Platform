@@ -148,6 +148,8 @@ No continuar si hay solicitudes con desembolsos multiples, importes/principal in
 |11|SeguridadDB|`202612041000_e911_cuotas_vencidas`|No activa tareas; conservarlas inactivas.|
 |12|CooperativaDB|`202612041001_e911_mora_idempotencia`|Revisar duplicados y esperar cambios de pagos/mora de Ronald.|
 |13|CooperativaDB|`202612071000_e908_historico_vinculos`|**Retener** hasta #6, conciliacion y revision de guards de #663.|
+|14|CooperativaDB|`202612071010_e909_estados_reverso`|Despues de #9; **esperar revision de Ronald**; agrega snapshots de estado para reverso exacto.|
+|15|SeguridadDB|`202612071011_e909_certificado_cancelacion`|Despues de #10; **esperar revision de Ronald**; agrega evento de auditoria del certificado.|
 
 #1-5 son DDL de E9-08; aunque no hacen por si solos conciliacion, coordinar antes con Ronald por posible evolucion de esquema. No hay transaccion distribuida: ejecutar un bloque y verificar antes del siguiente.
 
@@ -929,6 +931,48 @@ BEGIN CATCH
 END CATCH;
 ```
 
+### 14. CooperativaDB - `202612071010_e909_estados_reverso`
+
+```sql
+SET XACT_ABORT ON;
+IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
+    THROW 57750, 'Confirme CooperativaDB para los estados de reverso E9-09.', 1;
+IF OBJECT_ID(N'Credito.CreditoCuotaPagoReverso', N'U') IS NULL
+    THROW 57750, 'Aplique primero 202612031800_e909_pagos.', 1;
+
+BEGIN TRANSACTION;
+IF COL_LENGTH(N'Credito.CreditoCuotaPago', N'EstadoCuotaAnterior') IS NULL
+    ALTER TABLE Credito.CreditoCuotaPago ADD EstadoCuotaAnterior varchar(12) NULL;
+IF COL_LENGTH(N'Credito.CreditoCuotaPago', N'EstadoCreditoAnterior') IS NULL
+    ALTER TABLE Credito.CreditoCuotaPago ADD EstadoCreditoAnterior varchar(12) NULL;
+COMMIT TRANSACTION;
+```
+
+### 15. SeguridadDB - `202612071011_e909_certificado_cancelacion`
+
+```sql
+SET XACT_ABORT ON;
+IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
+    THROW 57751, 'Confirme SeguridadDB para el certificado E9-09.', 1;
+IF OBJECT_ID(N'Auditoria.TipoEvento', N'U') IS NULL
+    THROW 57751, 'Falta Auditoria.TipoEvento.', 1;
+
+BEGIN TRANSACTION;
+INSERT Auditoria.TipoEvento(CodigoEvento,Modulo,Severidad,EnTransaccion)
+SELECT v.CodigoEvento,v.Modulo,v.Severidad,1
+FROM (VALUES ('CRE_CERTIFICADO_CANCELACION', 'creditos', 'Sensible')) v(CodigoEvento,Modulo,Severidad)
+WHERE NOT EXISTS (
+    SELECT 1 FROM Auditoria.TipoEvento WITH(UPDLOCK,HOLDLOCK) WHERE CodigoEvento=v.CodigoEvento
+);
+IF EXISTS (
+    SELECT 1 FROM Auditoria.TipoEvento
+    WHERE CodigoEvento='CRE_CERTIFICADO_CANCELACION'
+      AND (Modulo<>'creditos' OR Severidad<>'Sensible' OR EnTransaccion<>1 OR Estado<>'A')
+)
+    THROW 57751, 'La auditoría del certificado E9-09 tiene una definición incompatible.', 1;
+COMMIT TRANSACTION;
+```
+
 ## Verificacion posterior, solo lectura
 
 ### A. Esquema/FK/CHECK y catalogos
@@ -944,6 +988,22 @@ SELECT CodigoTransaccion,Estado,BaseObjetivo,PermisoAprobacion,EsSensible FROM S
 -- Esperado: una operaci?n activa con permiso cre-desembolsar:reversar.
 SELECT CodigoTarea,Estado,PermiteManual FROM Seguridad.TareaProgramada WHERE CodigoTarea IN ('CRE_CUOTAS_VENCIDAS','CRE_MORA','CRE_VENCER_APROBACIONES');
 -- Esperado: inactivas; no arrancar scheduler.
+```
+
+### Verificacion adicional de E9-09 (por base)
+
+```sql
+-- CooperativaDB: ambas columnas guardan el estado anterior para reverso exacto
+SELECT COL_LENGTH(N'Credito.CreditoCuotaPago',N'EstadoCuotaAnterior') AS EstadoCuotaAnterior,
+       COL_LENGTH(N'Credito.CreditoCuotaPago',N'EstadoCreditoAnterior') AS EstadoCreditoAnterior;
+-- Esperado: ambos valores no NULL (longitud de la columna).
+```
+
+```sql
+-- SeguridadDB: auditoria del certificado de cancelacion
+SELECT CodigoEvento,Modulo,Severidad,EnTransaccion,Estado
+FROM Auditoria.TipoEvento WHERE CodigoEvento='CRE_CERTIFICADO_CANCELACION';
+-- Esperado: una fila creditos/Sensible/1/A.
 ```
 
 ### B. Diagnostico posterior de vinculos historicos
@@ -1289,4 +1349,4 @@ ORDER BY l.IdSolicitud,c.CodigoCuenta;
 
 Sin huerfanos ni discrepancias: Credito, Desembolso y Cuota enlazan el mismo IdCredito e IdSolicitud; no omitir filas por IdCredito nulo. FKs/CHECKs con is_disabled=0/is_not_trusted=0. Conciliacion sin `ASIENTO_LEGADO_NO_LOCALIZADO`, `PRINCIPAL_NO_CUBIERTO` ni `REVISAR_PAGOS_Y_MAPEO_DE_BANDAS`; filas con estas banderas exigen mayor institucional/E2-01. En creditos activos, verificar principal y cuotas; en reversados, original y espejo deben neutralizarse por referencia trazable. Revisar cardinalidad para no contar un asiento compartido varias veces.
 
-El documento de paquete original registra ensayos anteriores en SQL Server local aislado; no se reejecutaron aqui. En #663, CI/Sonar/Ruff y 7 pruebas estaticas de contrato pasaron; el job "Aplicar migraciones en una copia" quedo `skipping`. La migracion #13 no ha sido verificada en motor SQL real en este corte. No se ejecuto Azure SQL. Los bloques 6/13 son los de mayor riesgo: #6 reconstruye historial; #13 puede abortar por validaciones globales, incluso en creditos fuera del conjunto candidato. No suavizar guardas. No hay `down` de estos bloques: ante fallo, detenerse, revisar transaccion/catalogo y corregir hacia adelante con DBA; no usar DROP generico ni inventar asientos.
+PR #661 confirma ejecucion de migraciones reales de firmas y plan estructurado en un SQL Server temporal aislado, con verificacion de recuperacion y conservacion del PDF; no aplico Azure ni el paquete entero. En #663, CI/Sonar/Ruff y 7 pruebas estaticas de contrato pasaron; el job "Aplicar migraciones en una copia" quedo `skipping`. Las migraciones #13-#15 no tienen evidencia de ejecucion en motor SQL real en este corte; #14/#15 vienen de #662 y su job de migracion en copia quedo `skipping`. No se ejecuto Azure SQL. Los bloques 6/13 son los de mayor riesgo: #6 reconstruye historial; #13 puede abortar por validaciones globales, incluso en creditos fuera del conjunto candidato. No suavizar guardas. No hay `down` de estos bloques: ante fallo, detenerse, revisar transaccion/catalogo y corregir hacia adelante con DBA; no usar DROP generico ni inventar asientos.
