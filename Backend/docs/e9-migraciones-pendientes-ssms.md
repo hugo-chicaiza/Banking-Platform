@@ -1,6 +1,9 @@
-# Migraciones E9 pendientes para SSMS - SQL completo
+# Archivo de migraciones E9 para SSMS - SQL completo
 
-Corte 2026-12-07. Scripts copiados desde `Backend/migrations`; diagnosticos desde `Backend/scripts/sql/e908`. No se ejecuto SQL en Azure ni bases compartidas. Antes de ejecutar, confirmar servidor/base, respaldo recuperable y ventana autorizada; mantener sesiones separadas por base, un bloque a la vez. No ejecutar automaticamente como transaccion entre bases.
+> **NO REEJECUTAR:** el operador confirmo manualmente la ejecucion de estos 15 bloques en Azure SQL por SSMS. La ejecucion esta registrada como declaracion del operador, no como verificacion independiente; no se recibieron resultados post-migracion. Ver [e9-migraciones-confirmadas-operador-2026-12-07.md](e9-migraciones-confirmadas-operador-2026-12-07.md). Este archivo conserva SQL y diagnosticos para trazabilidad.
+
+
+El corte de preparacion original fue 2026-12-07. Los scripts se copiaron desde `Backend/migrations`; los diagnosticos desde `Backend/scripts/sql/e908`. En la preparacion no se ejecuto SQL en Azure. Despues, el operador confirmo la ejecucion manual de los 15 bloques. No repetirlos. La confirmacion no demuestra por si sola que cada lote termino correctamente; no se ha hecho una consulta Azure independiente.
 
 ## Migraciones anteriores excluidas
 

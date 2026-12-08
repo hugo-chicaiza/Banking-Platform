@@ -55,3 +55,8 @@ El bloqueo de esquema del despliegue se levantó. La revisión de WorkOS encontr
 En QA, ejecutar simultáneamente dos POST de resolución con sesiones distintas, primero sobre un tramo de un voto y luego sobre uno de dos. En el primero debe persistir una decisión y el segundo debe recibir 409; en el segundo deben persistir dos votos únicos, una aprobación final y un solo plan. Verificar el mismo IdSolicitud y ambos X-Request-Id en aprobación, plan y relay. Repetir un voto, probar un actor de agencia ajena y probar una reducción aprobada que no pasa a APROBADA hasta registrar la aceptación. Interrumpir MongoDB antes de la escritura y forzar rollback SQL después de guardar el PDF en la copia aislada. La aprobación debe quedar sin confirmar y la reserva debe permitir la limpieza segura.
 
 Las plantillas institucionales vigentes de pagaré y contrato, las fuentes oficiales de garantía y seguro y la integración con el desembolso oficial siguen pendientes para E9-07.
+
+
+## Registro separado de las 15 migraciones posteriores
+
+El operador reporto su ejecucion manual via SSMS en Azure SQL. La confirmacion no incluye resultados posteriores ni equivale a verificacion independiente. Ver [e9-migraciones-confirmadas-operador-2026-12-07.md](e9-migraciones-confirmadas-operador-2026-12-07.md). No reejecutar esos scripts.
