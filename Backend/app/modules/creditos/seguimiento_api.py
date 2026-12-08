@@ -12,6 +12,7 @@ from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
 from app.core.security.auth import UsuarioActual, require_roles
 from app.core.security.operador import exigir_agencia_autorizada
+from app.modules.creditos.devengo_contractual import interes_del_periodo
 
 router = APIRouter(
     prefix="/creditos",
@@ -99,6 +100,8 @@ class LiquidacionFecha(CamelModel):
     impuestos_vencidos: Decimal
     mora_pendiente: Decimal
     total_exigible_vencido: Decimal
+    interes_ordinario_no_vencido: Decimal
+    total_cancelacion: Decimal
     incluye_interes_futuro: bool = False
 
 
@@ -238,7 +241,13 @@ def liquidacion_a_fecha(
     response: Response,
     fecha_corte: Annotated[date, Query(alias="fechaCorte")],
 ) -> LiquidacionFecha:
-    _credito(conn, idCredito, usuario)
+    credito = _credito(conn, idCredito, usuario)
+    if fecha_corte < credito["FechaDesembolso"] or credito["Estado"] == "Anulado":
+        raise problema(
+            409,
+            "CREDITO_NO_LIQUIDABLE",
+            "El crédito no admite liquidación para esta consulta.",
+        )
     fila = (
         conn.execute(
             text("""
@@ -260,6 +269,10 @@ def liquidacion_a_fecha(
             MoraLegacy AS (
                 SELECT p.IdMora,SUM(p.RecargoMora) AS Monto
                 FROM PagosValidos p WHERE p.IdMora IS NOT NULL
+                  AND NOT EXISTS (
+                    SELECT 1 FROM Credito.CreditoCuotaPagoMora pm
+                    WHERE pm.IdCreditoCuotaPago=p.IdCreditoCuotaPago
+                  )
                 GROUP BY p.IdMora
             ),
             Mora AS (
@@ -271,6 +284,10 @@ def liquidacion_a_fecha(
                 LEFT JOIN MoraLegacy ml ON ml.IdMora=m.IdMora
                 WHERE q.IdCredito=:credito AND m.FechaCalculo<=:corte
             ),
+            Periodos AS (
+                SELECT q.*, LAG(q.Vencimiento,1,:inicio) OVER(ORDER BY q.Numero,q.IdCuota) AS Inicio
+                FROM Credito.CreditoCuota q WHERE q.IdCredito=:credito
+            ),
             Resumen AS (
                 SELECT
                     SUM(CASE WHEN q.Vencimiento<=:corte THEN q.CapitalOriginal-COALESCE(p.Capital,0) ELSE 0 END) AS PrincipalVencido,
@@ -278,7 +295,7 @@ def liquidacion_a_fecha(
                     SUM(CASE WHEN q.Vencimiento<=:corte THEN q.TotalSeguros-COALESCE(p.Seguros,0) ELSE 0 END) AS SegurosVencidos,
                     SUM(CASE WHEN q.Vencimiento<=:corte THEN q.TotalImpuestos-COALESCE(p.Impuestos,0) ELSE 0 END) AS ImpuestosVencidos,
                     SUM(q.CapitalOriginal)-COALESCE(SUM(p.Capital),0) AS CapitalPendiente
-                FROM Credito.CreditoCuota q
+                FROM Periodos q
                 OUTER APPLY (
                     SELECT SUM(v.Capital) Capital,SUM(v.Interes) Interes,
                            SUM(v.TotalSeguros) Seguros,SUM(v.TotalImpuestos) Impuestos
@@ -291,15 +308,34 @@ def liquidacion_a_fecha(
                    COALESCE(r.InteresVencido,0) AS InteresVencido,
                    COALESCE(r.SegurosVencidos,0) AS SegurosVencidos,
                    COALESCE(r.ImpuestosVencidos,0) AS ImpuestosVencidos,
-                   COALESCE(m.Pendiente,0) AS MoraPendiente
+                   COALESCE(m.Pendiente,0) AS MoraPendiente,
+                   periodo.Inicio AS InicioPeriodo,
+                   periodo.Vencimiento AS FinPeriodo,
+                   periodo.Interes AS InteresPeriodo,
+                   periodo.Pagado AS InteresPagadoPeriodo
             FROM Resumen r CROSS JOIN Mora m
+            OUTER APPLY (
+                SELECT TOP(1) q.Inicio,q.Vencimiento,q.Interes,
+                       COALESCE((SELECT SUM(v.Interes) FROM PagosValidos v
+                                 WHERE v.IdCuota=q.IdCuota),0) AS Pagado
+                FROM Periodos q WHERE q.Vencimiento>:corte
+                ORDER BY q.Numero,q.IdCuota
+            ) periodo
         """),
-            {"corte": fecha_corte, "credito": idCredito},
+            {
+                "corte": fecha_corte,
+                "credito": idCredito,
+                "inicio": credito["FechaDesembolso"],
+            },
         )
         .mappings()
         .one()
     )
-    valores = {k: Decimal(str(v or 0)) for k, v in fila.items()}
+    valores = {
+        k: Decimal(str(v or 0))
+        for k, v in fila.items()
+        if k not in {"InicioPeriodo", "FinPeriodo"}
+    }
     if any(valor < 0 for valor in valores.values()):
         raise problema(
             409,
@@ -319,6 +355,29 @@ def liquidacion_a_fecha(
         ),
         Decimal(0),
     )
+    interes_no_vencido = Decimal(0)
+    if fila.get("FinPeriodo") is not None:
+        try:
+            interes_no_vencido = max(
+                Decimal(0),
+                interes_del_periodo(
+                    fila["InicioPeriodo"],
+                    fila["FinPeriodo"],
+                    fecha_corte,
+                    valores["InteresPeriodo"],
+                )
+                - valores["InteresPagadoPeriodo"],
+            )
+        except ValueError:
+            raise problema(
+                409, "PLAN_CREDITO_INCONSISTENTE", "El período del plan no es válido."
+            ) from None
+    cancelacion = (
+        total
+        - valores["PrincipalVencido"]
+        + valores["CapitalPendiente"]
+        + interes_no_vencido
+    )
     response.headers["Cache-Control"] = "no-store"
     return LiquidacionFecha(
         id_credito=idCredito,
@@ -330,6 +389,8 @@ def liquidacion_a_fecha(
         impuestos_vencidos=valores["ImpuestosVencidos"],
         mora_pendiente=valores["MoraPendiente"],
         total_exigible_vencido=total,
+        interes_ordinario_no_vencido=interes_no_vencido,
+        total_cancelacion=cancelacion,
     )
 
 

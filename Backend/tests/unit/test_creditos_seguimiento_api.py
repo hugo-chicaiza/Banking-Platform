@@ -193,6 +193,10 @@ def test_mora_no_consulta_detalles_de_agencia_no_autorizada(monkeypatch):
             "SegurosVencidos": Decimal(1),
             "ImpuestosVencidos": Decimal(0),
             "MoraPendiente": Decimal("0.5"),
+            "InicioPeriodo": date(2026, 11, 16),
+            "FinPeriodo": date(2026, 12, 16),
+            "InteresPeriodo": Decimal(6),
+            "InteresPagadoPeriodo": Decimal(1),
         },
         {
             "CapitalPendiente": Decimal(-1),
@@ -220,5 +224,7 @@ def test_liquidacion_calcula_exigible_o_rechaza_saldo_inconsistente(valores):
             9, conn, USUARIO, response, date(2026, 12, 1)
         )
         assert resultado.total_exigible_vencido == Decimal("13.5")
+        assert resultado.interes_ordinario_no_vencido == Decimal("2.00")
+        assert resultado.total_cancelacion == Decimal("85.50")
         assert resultado.incluye_interes_futuro is False
         assert response.headers["Cache-Control"] == "no-store"
