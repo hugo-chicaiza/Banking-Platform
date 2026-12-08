@@ -16,6 +16,10 @@ _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 _COOPERATIVA = (
     _MIGRACIONES / "cooperativa" / "202612082000_contabilidad_tipos_asiento_modulo"
 )
+_SEGURIDAD = (
+    _MIGRACIONES / "seguridad" / "202612082010_contabilidad_tipos_conceptos_eventos"
+)
+_EVENTOS = ("CON_CONCEPTO_CREADO", "CON_CONCEPTO_EDITADO", "CON_TIPO_ASIENTO_EDITADO")
 _MODULOS = ("Caja", "ATM", "Creditos", "Cuentas", "Contabilidad")
 # Los 38 tipos de dev por módulo (confirmados en la base el 2026-12-08)
 _POR_MODULO = {"Caja": 11, "ATM": 6, "Creditos": 4, "Cuentas": 7, "Contabilidad": 10}
@@ -136,3 +140,46 @@ def test_cooperativa_la_reversion_quita_check_default_y_columnas():
     ]
     posiciones = [sql.index(paso) for paso in orden]
     assert posiciones == sorted(posiciones)
+
+
+# ---------------------------------------------------------------------------
+# Seguridad: eventos de auditoría
+# ---------------------------------------------------------------------------
+
+
+def test_seguridad_tiene_up_y_down_con_nombre_valido():
+    assert NOMBRE.fullmatch(_SEGURIDAD.name + ".up.sql")
+    assert _SEGURIDAD.with_name(_SEGURIDAD.name + ".down.sql").exists()
+
+
+@pytest.mark.parametrize("sufijo", [".up.sql", ".down.sql"])
+def test_seguridad_exige_la_base_y_una_sola_transaccion(sufijo):
+    sql = _leer(_SEGURIDAD, sufijo)
+
+    assert sql.index("SESSION_CONTEXT(N'migration_database')") < sql.index(
+        "BEGIN TRANSACTION"
+    )
+    assert "SET XACT_ABORT ON" in sql
+    assert sql.rstrip().endswith("COMMIT TRANSACTION;")
+    assert len(lotes(sql)) == 1
+    assert "sp_set_session_context" not in sql
+    for evento in _EVENTOS:
+        assert f"'{evento}'" in sql
+
+
+def test_los_tres_eventos_van_en_la_transaccion_de_la_operacion():
+    sql = _sin_espacios(_leer(_SEGURIDAD, ".up.sql"))
+
+    assert "MERGE Auditoria.TipoEvento WITH (HOLDLOCK) AS d" in sql
+    for evento in _EVENTOS:
+        assert f"('{evento}', 'contabilidad', 'Sensible', CAST(1 AS bit))" in sql
+    # Comprueba la definición final, también si los eventos ya existían
+    assert "AND EnTransaccion = 1 AND Estado = 'A' ) <> 3 THROW 57373" in sql
+
+
+def test_seguridad_la_reversion_conserva_la_bitacora():
+    sql = _sin_espacios(_leer(_SEGURIDAD, ".down.sql"))
+
+    assert sql.index("Auditoria.vw_Bitacora") < sql.index(
+        "DELETE FROM Auditoria.TipoEvento"
+    )
