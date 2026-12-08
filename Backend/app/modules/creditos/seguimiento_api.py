@@ -4,14 +4,22 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
+from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
+from app.core.pdf import respuesta_pdf
 from app.core.security.auth import UsuarioActual, require_roles
-from app.core.security.operador import exigir_agencia_autorizada
+from app.core.security.operador import (
+    auditar,
+    exigir_agencia,
+    exigir_agencia_autorizada,
+)
+from app.modules.creditos import plan_pdf
 from app.modules.creditos.devengo_contractual import interes_del_periodo
 
 router = APIRouter(
@@ -103,6 +111,193 @@ class LiquidacionFecha(CamelModel):
     interes_ordinario_no_vencido: Decimal
     total_cancelacion: Decimal
     incluye_interes_futuro: bool = False
+
+
+class PlanExpediente(CamelModel):
+    version: int
+    fecha: date
+    vigente: bool
+
+
+class GaranteExpediente(CamelModel):
+    id_garante: int
+    nombre: str
+    estado: str
+
+
+class RetencionExpediente(CamelModel):
+    monto: Decimal
+    estado: str
+    fecha_inicio: datetime | date
+    fecha_fin: datetime | date | None
+
+
+class FirmaExpediente(CamelModel):
+    tipo: str
+    version: int
+    soporte: str
+
+
+class ExpedienteCredito(CamelModel):
+    planes: list[PlanExpediente]
+    garantes: list[GaranteExpediente]
+    retencion: RetencionExpediente | None
+    firmas: list[FirmaExpediente]
+
+
+class CreditoCliente(CamelModel):
+    id_credito: int
+    numero_credito: str
+    estado: str
+    capital_pendiente: Decimal
+    titular: bool
+    garante: bool
+
+
+@router.get("/clientes/{idCliente}/cartera", operation_id="CREClienteCartera")
+def obtener_cartera_cliente(
+    idCliente: Annotated[int, Path(gt=0, le=2147483647)],
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+) -> list[CreditoCliente]:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    filas = conn.execute(
+        text("""
+        SELECT c.IdCredito AS id_credito,c.NumeroCredito AS numero_credito,c.Estado AS estado,
+               c.CapitalPendiente AS capital_pendiente,
+               CAST(CASE WHEN c.IdCliente=:cliente THEN 1 ELSE 0 END AS bit) AS titular,
+               CAST(relacion.Garante AS bit) AS garante
+        FROM Credito.Credito c
+        JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=c.IdSolicitud
+        CROSS APPLY (SELECT CASE WHEN EXISTS(
+            SELECT 1 FROM Credito.Garante g WHERE g.IdCliente=:cliente AND (
+                EXISTS(SELECT 1 FROM Credito.CreditoGarante v WHERE v.IdSolicitud=s.IdSolicitud
+                       AND v.IdGarante=g.IdGarante AND v.Estado='Activo')
+                OR (g.IdGarante=s.IdGarante AND NOT EXISTS(
+                    SELECT 1 FROM Credito.CreditoGarante v WHERE v.IdSolicitud=s.IdSolicitud
+                           AND v.IdGarante=g.IdGarante))
+            )
+        ) THEN 1 ELSE 0 END AS Garante) relacion
+        WHERE c.IdAgencia=:agencia AND (c.IdCliente=:cliente OR relacion.Garante=1)
+        ORDER BY c.IdCredito DESC
+    """),
+        {"cliente": idCliente, "agencia": agencia},
+    ).mappings()
+    response.headers["Cache-Control"] = "no-store"
+    return [CreditoCliente.model_validate(dict(fila)) for fila in filas]
+
+
+@router.get("/{idCredito}/expediente", operation_id="CREExpedienteCredito")
+def obtener_expediente(
+    idCredito: IdCredito, conn: Db, usuario: UsuarioActual, response: Response
+) -> ExpedienteCredito:
+    credito = _credito(conn, idCredito, usuario)
+    params = {"solicitud": credito["IdSolicitud"], "credito": idCredito}
+    planes = conn.execute(
+        text("""
+        SELECT VersionPlan AS version, FechaPlan AS fecha,
+               CAST(CASE WHEN VersionPlan=MAX(VersionPlan) OVER()
+                              AND :anulado=0 THEN 1 ELSE 0 END AS bit) AS vigente
+        FROM Credito.CreditoPlanDocumento WHERE IdSolicitud=:solicitud
+        ORDER BY VersionPlan DESC
+    """),
+        {**params, "anulado": int(credito["Estado"] == "Anulado")},
+    ).mappings()
+    versiones = [PlanExpediente.model_validate(dict(fila)) for fila in planes]
+    garantes = conn.execute(
+        text("""
+        SELECT g.IdGarante AS id_garante,
+               CONCAT(g.Nombres, COALESCE(' '+g.Apellidos,'')) AS nombre,
+               COALESCE(v.Estado,'Legado') AS estado
+        FROM Credito.CreditoSolicitud s
+        JOIN Credito.Garante g ON g.IdGarante=s.IdGarante OR EXISTS(
+            SELECT 1 FROM Credito.CreditoGarante x
+            WHERE x.IdSolicitud=s.IdSolicitud AND x.IdGarante=g.IdGarante
+        )
+        LEFT JOIN Credito.CreditoGarante v ON v.IdSolicitud=s.IdSolicitud AND v.IdGarante=g.IdGarante
+        WHERE s.IdSolicitud=:solicitud
+        ORDER BY g.IdGarante
+    """),
+        params,
+    ).mappings()
+    personas = [GaranteExpediente.model_validate(dict(fila)) for fila in garantes]
+    retencion = (
+        conn.execute(
+            text("""
+        SELECT r.Monto AS monto,r.Estado AS estado,r.FechaInicio AS fecha_inicio,r.FechaFin AS fecha_fin
+        FROM Credito.Credito c JOIN Cuentas.Retencion r
+          ON r.IdRetencion=c.IdRetencionGarantia AND r.IdCuenta=c.IdCuentaDesembolso
+        WHERE c.IdCredito=:credito
+    """),
+            params,
+        )
+        .mappings()
+        .one_or_none()
+    )
+    firmas = conn.execute(
+        text("""
+        SELECT Tipo AS tipo,VersionPlan AS version,
+               CASE WHEN ClaveDocumento IS NULL THEN 'FISICO' ELSE 'PDF' END AS soporte
+        FROM Credito.CreditoFirmaSolicitud WHERE IdSolicitud=:solicitud
+        ORDER BY VersionPlan DESC,Tipo
+    """),
+        params,
+    ).mappings()
+    response.headers["Cache-Control"] = "no-store"
+    return ExpedienteCredito(
+        planes=versiones,
+        garantes=personas,
+        retencion=RetencionExpediente.model_validate(dict(retencion))
+        if retencion
+        else None,
+        firmas=[FirmaExpediente.model_validate(dict(fila)) for fila in firmas],
+    )
+
+
+@router.get("/{idCredito}/planes/{version}", operation_id="CREPlanCredito")
+def obtener_pdf_plan(
+    idCredito: IdCredito,
+    version: Annotated[int, Path(gt=0, le=32767)],
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+) -> Response:
+    with (
+        auditar(
+            "CRE_PLAN_DESCARGADO",
+            "Credito.Credito",
+            usuario,
+            ip_cliente(request.scope),
+            "Descarga de plan por crédito",
+            str(idCredito),
+        ) as evento,
+        conn.begin(),
+    ):
+        credito = _credito(conn, idCredito, usuario)
+        fila = (
+            conn.execute(
+                text("""
+            SELECT ClaveDocumento,HashSha256 FROM Credito.CreditoPlanDocumento
+            WHERE IdSolicitud=:solicitud AND VersionPlan=:version
+        """),
+                {"solicitud": credito["IdSolicitud"], "version": version},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if fila is None:
+            raise problema(404, "PLAN_NO_ENCONTRADO", "El plan no existe.")
+        try:
+            pdf = plan_pdf.leer_plan_pdf(
+                obtener_servicio(), fila["ClaveDocumento"], bytes(fila["HashSha256"])
+            )
+        except ErrorDocumento as exc:
+            raise problema(
+                503, "PLAN_NO_DISPONIBLE", "No se pudo verificar el plan."
+            ) from exc
+        evento.confirmar(conn, cambios={"version": version})
+    return respuesta_pdf(pdf.contenido, f"plan-credito-{idCredito}-v{version}.pdf")
 
 
 def _credito(conn: Connection, id_credito: int, usuario: UsuarioActual):
