@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import cast
 from unittest.mock import Mock
@@ -106,6 +106,59 @@ def test_seguimiento_oculta_credito_fuera_de_agencia(monkeypatch):
 
     assert error.value.status_code == 404
     assert cast(dict[str, str], error.value.detail)["code"] == "CREDITO_NO_ENCONTRADO"
+
+
+def test_mora_expone_periodos_y_estado_sin_cache():
+    conn = Mock()
+    conn.execute.side_effect = [
+        Resultado(fila=_credito()),
+        Resultado(
+            filas=[
+                {
+                    "id_mora": 17,
+                    "numero_cuota": 2,
+                    "fecha_calculo": date(2026, 12, 2),
+                    "capital_vencido": Decimal("80.00"),
+                    "tasa_mora_anual": Decimal("0.144"),
+                    "dias_mora": 1,
+                    "recargo_mora": Decimal("0.03"),
+                    "estado": "PENDIENTE",
+                    "fecha_inicio_mora": date(2026, 12, 2),
+                    "fecha_fin_mora": date(2026, 12, 2),
+                    "fecha_liquidacion": "2026-12-07T15:30:00Z",
+                }
+            ]
+        ),
+    ]
+    response = Response()
+
+    resultado = seguimiento_api.obtener_mora(9, conn, USUARIO, response)
+
+    assert resultado[0].id_mora == 17
+    assert resultado[0].numero_cuota == 2
+    assert resultado[0].capital_vencido == Decimal("80.00")
+    assert resultado[0].recargo_mora == Decimal("0.03")
+    assert resultado[0].estado == "PENDIENTE"
+    assert resultado[0].fecha_liquidacion == datetime(2026, 12, 7, 15, 30, tzinfo=UTC)
+    assert response.headers["Cache-Control"] == "no-store"
+    assert "q.IdCredito=:credito" in str(conn.execute.call_args_list[1].args[0])
+    assert conn.execute.call_args_list[1].args[1] == {"credito": 9}
+
+
+def test_mora_no_consulta_detalles_de_agencia_no_autorizada(monkeypatch):
+    conn = Mock()
+    conn.execute.return_value = Resultado(fila=_credito())
+    monkeypatch.setattr(
+        seguimiento_api,
+        "exigir_agencia_autorizada",
+        Mock(side_effect=HTTPException(status_code=403)),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        seguimiento_api.obtener_mora(9, conn, USUARIO, Response())
+
+    assert error.value.status_code == 404
+    assert conn.execute.call_count == 1
 
 
 @pytest.mark.parametrize(

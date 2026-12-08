@@ -1,6 +1,6 @@
 """Consultas de seguimiento de créditos y exigible a una fecha (E9-10)."""
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated
 
@@ -44,6 +44,20 @@ class PagoSeguimiento(CamelModel):
     fecha_pago: date
     monto: Decimal
     estado: str
+
+
+class PeriodoMora(CamelModel):
+    id_mora: int
+    numero_cuota: int
+    fecha_calculo: date
+    capital_vencido: Decimal
+    tasa_mora_anual: Decimal
+    dias_mora: int
+    recargo_mora: Decimal
+    estado: str
+    fecha_inicio_mora: date | None
+    fecha_fin_mora: date | None
+    fecha_liquidacion: datetime | None
 
 
 class EventoSeguimiento(CamelModel):
@@ -300,3 +314,45 @@ def liquidacion_a_fecha(
         mora_pendiente=valores["MoraPendiente"],
         total_exigible_vencido=total,
     )
+
+
+@router.get(
+    "/{idCredito}/mora",
+    response_model=list[PeriodoMora],
+    operation_id="CREMoraCredito",
+    openapi_extra={"x-roles": ["AUDITOR", "CONTADOR", "ADMIN"]},
+)
+def obtener_mora(
+    idCredito: IdCredito,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+) -> list[PeriodoMora]:
+    _credito(conn, idCredito, usuario)
+    filas = (
+        conn.execute(
+            text("""
+            SELECT m.IdMora AS id_mora,
+                   q.Numero AS numero_cuota,
+                   m.FechaCalculo AS fecha_calculo,
+                   m.CapitalVencido AS capital_vencido,
+                   m.TasaMoraAnual AS tasa_mora_anual,
+                   m.DiasMora AS dias_mora,
+                   m.RecargoMora AS recargo_mora,
+                   CASE WHEN m.Liquidada=1 THEN 'LIQUIDADA' ELSE 'PENDIENTE' END AS estado,
+                   m.FechaInicioMora AS fecha_inicio_mora,
+                   m.FechaFinMora AS fecha_fin_mora,
+                   CASE WHEN m.FechaLiquidacion IS NULL THEN NULL
+                        ELSE CONVERT(varchar(33),m.FechaLiquidacion,126)+'Z' END AS fecha_liquidacion
+            FROM Credito.CreditoCuotaMora m WITH (HOLDLOCK)
+            JOIN Credito.CreditoCuota q WITH (HOLDLOCK) ON q.IdCuota=m.IdCuota
+            WHERE q.IdCredito=:credito
+            ORDER BY q.Numero,m.FechaCalculo,m.IdMora
+        """),
+            {"credito": idCredito},
+        )
+        .mappings()
+        .all()
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return [PeriodoMora.model_validate(dict(fila)) for fila in filas]
