@@ -24,6 +24,7 @@ from app.modules.contabilidad.schemas import (
     MotivoAsientoManual,
     PageAsiento,
 )
+from app.modules.cuentas.aportes_api import router_contabilidad as aportes_router
 
 from .cierre_diario_api import router as cierre_diario_router
 from .cierre_mensual_api import router as cierre_mensual_router
@@ -47,6 +48,7 @@ router.include_router(plantillas_router)
 router.include_router(cuentas_producto_router)
 router.include_router(cierre_diario_router)
 router.include_router(cierre_mensual_router)
+router.include_router(aportes_router)
 router.include_router(seguro_depositos_router)
 router.include_router(libros_router)
 router.include_router(tipos_conceptos_router)

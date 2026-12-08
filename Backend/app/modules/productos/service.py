@@ -949,6 +949,8 @@ def cliente_elegible(
         if datos["maximo_por_cliente"] is None
         else int(datos["maximo_por_cliente"])
     )
+    if datos["codigo_sub_producto"] == "APO001-STD":
+        maximo = 1
     if datos["tipo_producto"] == "Cuenta":
         limites: list[int] = [
             int(r["cantidad"])

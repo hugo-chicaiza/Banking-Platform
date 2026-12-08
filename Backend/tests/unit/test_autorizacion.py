@@ -244,6 +244,19 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/contabilidad/cierres-diarios"): ESCRITURA_CONTABLE,
     ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/aprobacion-estados"): ("CONTADOR",),
+    ("POST", "/api/v1/contabilidad/redenciones-aportes/asignacion"): ("CONTADOR",),
+    ("GET", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+        "CUMPLIMIENTO",
+    ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes/pago-ahorro"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     (
         "GET",
         "/api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos",
@@ -1246,6 +1259,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre")
+        or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes")
         or ruta == ("POST", "/api/v1/tarjetas")
         or (ruta[0] == "PUT" and ruta[1].startswith("/api/v1/creditos/"))
         or ruta[1].startswith("/api/v1/creditos/solicitudes/{idSolicitud}/desembolso")

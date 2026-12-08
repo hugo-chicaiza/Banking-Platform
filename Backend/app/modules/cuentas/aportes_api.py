@@ -1,0 +1,213 @@
+"""Rutas de certificados sujetas a las funciones existentes de Cuentas y Contabilidad."""
+
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Header, Path, Request, Response
+from sqlalchemy import Connection
+
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    problema,
+    solo_parametros,
+)
+from app.core.api.middleware import ip_cliente
+from app.core.database.db import cooperativa
+from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
+from app.core.security.operador import (
+    IdInterno,
+    auditar,
+    exigir_agencia,
+    exigir_id_interno,
+)
+from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.cuentas import aportes, aportes_pago
+from app.modules.parametros.service import hoy
+
+router = APIRouter(
+    tags=["cuentas"],
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_auth), Depends(solo_parametros())],
+)
+_AutorizarContabilidad = Annotated[Usuario, Depends(require_roles("CONTADOR"))]
+
+
+def _exigir_contador(usuario: _AutorizarContabilidad) -> None:
+    # La función de cierre mensual se comparte con otros roles. El acta de asamblea
+    # y la asignación anual solo se registran por Contabilidad con rol CONTADOR.
+    if "CONTADOR" not in usuario.roles:
+        raise problema(403, "SIN_PERMISO", "No tiene permiso para esta operación.")
+
+
+router_contabilidad = APIRouter(
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(_exigir_contador), Depends(solo_parametros())],
+)
+Db = Annotated[Connection, Depends(cooperativa)]
+IdCuenta = Annotated[int, Path(gt=0, le=2147483647)]
+_Lectores = ("ASESOR", "SUPERVISOR", "ADMIN", "CUMPLIMIENTO")
+Lector = Annotated[Usuario, Depends(require_roles(*_Lectores))]
+Solicitante = Annotated[Usuario, Depends(require_roles(*sorted(aportes.ROLES)))]
+
+
+@router.get(
+    "/cuentas/{idCuenta}/liquidacion-aportes",
+    operation_id="CTACertificadosResumen",
+    response_model=aportes.ResumenCertificados,
+    openapi_extra={"x-roles": list(_Lectores)},
+)
+def consultar_aportes(
+    idCuenta: IdCuenta, usuario: Lector, conn: Db
+) -> aportes.ResumenCertificados:
+    return aportes.resumen(conn, idCuenta, exigir_agencia(usuario))
+
+
+@router.post(
+    "/cuentas/{idCuenta}/liquidacion-aportes",
+    operation_id="CTACertificadosLiquidacion",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    openapi_extra={"x-roles": sorted(aportes.ROLES)},
+)
+def solicitar_liquidacion(
+    idCuenta: IdCuenta,
+    datos: aportes.SolicitarLiquidacion,
+    usuario: Solicitante,
+    request: Request,
+    actor: aprobaciones.Actual,
+    cola: aprobaciones.Cola,
+) -> SolicitudAceptada:
+    agencia = exigir_agencia(usuario)
+    id_ = cola.solicitar(
+        actor,
+        aportes.CODIGO,
+        Objetivo(aportes.TIPO, str(idCuenta), agencia),
+        datos.model_dump(mode="json"),
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_)
+
+
+@router.post(
+    "/cuentas/{idCuenta}/liquidacion-aportes/pago-ahorro",
+    operation_id="CTACertificadosPagoAhorro",
+    response_model=aportes_pago.RedencionPagada,
+    openapi_extra={"x-roles": sorted(aportes.ROLES)},
+)
+def pagar_en_ahorro(
+    idCuenta: IdCuenta,
+    datos: aportes_pago.RedimirEnAhorro,
+    usuario: Solicitante,
+    conn: Db,
+    interno: IdInterno,
+    request: Request,
+    clave: Annotated[
+        str,
+        Header(
+            alias="Idempotency-Key",
+            min_length=8,
+            max_length=64,
+            pattern=r"^[A-Za-z0-9_-]+$",
+        ),
+    ],
+) -> aportes_pago.RedencionPagada:
+    if len(request.headers.getlist("idempotency-key")) != 1:
+        raise problema(
+            400, "CABECERA_INVALIDA", "Envíe una sola clave de idempotencia."
+        )
+    agencia = exigir_agencia(usuario)
+    actor = exigir_id_interno(interno)
+    ip = ip_cliente(request.scope)
+    with (
+        auditar(
+            "APO_REDENCION_PAGADA",
+            "Transacciones.Transaccion",
+            usuario,
+            ip,
+            "Pago de redención a ahorro.",
+            solo_fallos=True,
+        ) as auditoria,
+        conn.begin(),
+    ):
+        return aportes_pago.pagar_en_ahorro(
+            conn,
+            idCuenta,
+            datos.id_cuenta_destino,
+            agencia,
+            actor,
+            clave,
+            ip,
+            auditoria,
+        )
+
+
+@router_contabilidad.post(
+    "/aprobacion-estados",
+    operation_id="CONRegistrarAprobacionEstados",
+    status_code=204,
+    openapi_extra={"x-roles": ["CONTADOR"]},
+)
+def registrar_aprobacion_estados(
+    datos: aportes.RegistrarAsamblea,
+    conn: Db,
+    usuario: UsuarioActual,
+    interno: IdInterno,
+    request: Request,
+) -> Response:
+    actor = exigir_id_interno(interno)
+    with (
+        auditar(
+            "CON_APROBACION_ESTADOS",
+            "Contabilidad.AprobacionEstados",
+            usuario,
+            ip_cliente(request.scope),
+            "Registro de aprobación de estados por la asamblea.",
+            str(datos.anio_ejercicio),
+            solo_fallos=True,
+        ) as registro,
+        conn.begin(),
+    ):
+        if aportes.registrar_asamblea(conn, datos, actor, hoy()):
+            registro.confirmar(
+                conn, cambios={"fechaAprobacion": datos.fecha_aprobacion.isoformat()}
+            )
+    return Response(status_code=204)
+
+
+@router_contabilidad.post(
+    "/redenciones-aportes/asignacion",
+    operation_id="CONAsignarRedencionesAportes",
+    response_model=aportes.AsignacionAnual,
+    openapi_extra={"x-roles": ["CONTADOR"]},
+)
+def asignar_redenciones(
+    conn: Db,
+    usuario: UsuarioActual,
+    interno: IdInterno,
+    request: Request,
+) -> aportes.AsignacionAnual:
+    exigir_id_interno(interno)
+    with (
+        auditar(
+            "APO_ASIGNACION_ANUAL",
+            "Cuentas.AsignacionRedencion",
+            usuario,
+            ip_cliente(request.scope),
+            "Asignación anual del tope de redenciones.",
+            solo_fallos=True,
+        ) as registro,
+        conn.begin(),
+    ):
+        resultado = aportes.asignar_redenciones(conn, aportes.fecha_contable(conn))
+        if resultado.solicitudes:
+            registro.confirmar(
+                conn,
+                id_objetivo=str(resultado.anio),
+                cambios=resultado.model_dump(mode="json"),
+            )
+    return resultado

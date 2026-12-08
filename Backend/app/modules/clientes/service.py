@@ -460,7 +460,7 @@ def _importe(valor: Any) -> Decimal:
     return importe
 
 
-def _credito_tiene_deuda(conn: Connection, id_solicitud: int) -> bool:
+def deuda_credito(conn: Connection, id_solicitud: int) -> Decimal:
     """CR-06/CR-07: cuotas vigentes menos abonos, pagos comprobados y mora.
 
     Un plan incompleto o un pago que no justifica sus componentes no demuestra
@@ -502,7 +502,11 @@ def _credito_tiene_deuda(conn: Connection, id_solicitud: int) -> bool:
                 raise _deuda_no_verificable()
         else:
             raise _deuda_no_verificable()
-    return deuda > 0
+    return deuda
+
+
+def _credito_tiene_deuda(conn: Connection, id_solicitud: int) -> bool:
+    return deuda_credito(conn, id_solicitud) > 0
 
 
 def credito_tiene_deuda(conn: Connection, id_solicitud: int) -> bool:
