@@ -2,9 +2,12 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import Literal
+from io import BytesIO
+from typing import Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
+from pypdf import PdfWriter
+from pypdf.generic import DictionaryObject, NameObject, TextStringObject
 
 from app.core.pdf import DocumentoPdf, Institucion
 from app.modules.creditos.schemas import Simulacion, SistemaAmortizacion
@@ -100,8 +103,62 @@ def renderizar_propuesta_qa(
     )
     for numero, clausula in enumerate(propuesta.clausulas, start=1):
         documento.parrafo(f"{numero}. {clausula}")
-    documento.parrafo(
-        "Espacios de revisión QA: titular / Cooperativa / garantes cuando corresponda."
-    )
+    return _formulario_revision(documento, datos)
+
+
+def _formulario_revision(documento: DocumentoPdf, datos: DatosInstrumentoQA) -> bytes:
+    pdf = documento.pdf
+    pdf.add_page()
+    documento.titulo("Registro de revisión del borrador")
     documento.parrafo("BORRADOR QA - SIN VALIDEZ", negrita=True)
-    return documento.contenido()
+    documento.campos(
+        [
+            ("Solicitud", datos.numero_solicitud),
+            ("Versión del plan", datos.version_plan),
+        ]
+    )
+    documento.parrafo("Complete con datos ficticios. Las firmas se recogen en papel.")
+    campos = {}
+    for nombre, etiqueta in (
+        ("titular", "Nombre del titular"),
+        ("garante", "Nombre del garante, cuando corresponda"),
+        ("representante", "Representante de la cooperativa"),
+    ):
+        documento.parrafo(etiqueta)
+        x, y, ancho, alto = pdf.l_margin, pdf.get_y(), pdf.epw, 10
+        pdf.rect(x, y, ancho, alto)
+        campos[nombre] = (
+            x * pdf.k,
+            (pdf.h - y - alto) * pdf.k,
+            (x + ancho) * pdf.k,
+            (pdf.h - y) * pdf.k,
+        )
+        pdf.ln(alto + 3)
+        documento.parrafo("Firma en papel: ______________________________________")
+        pdf.ln(4)
+
+    writer = PdfWriter(clone_from=BytesIO(documento.contenido()))
+    pagina = writer.pages[-1]
+    for nombre, rectangulo in campos.items():
+        widget = writer.add_annotation(
+            pagina,
+            {
+                "/Type": "/Annot",
+                "/Subtype": "/Widget",
+                "/FT": "/Tx",
+                "/Rect": list(rectangulo),
+                "/T": nombre,
+                "/MaxLen": 80,
+                "/F": 4,
+            },
+        )
+        widget[NameObject("/DA")] = TextStringObject("/F1 11 Tf 0 g")
+    writer.reattach_fields(pagina)
+    formulario = cast(DictionaryObject, writer.root_object["/AcroForm"])
+    formulario[NameObject("/DR")] = pagina["/Resources"]
+    writer.update_page_form_field_values(
+        pagina, dict.fromkeys(campos, ""), auto_regenerate=False
+    )
+    salida = BytesIO()
+    writer.write(salida)
+    return salida.getvalue()

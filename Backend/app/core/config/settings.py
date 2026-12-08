@@ -110,6 +110,7 @@ class Settings(BaseSettings):
     e104_recuperar_correo: bool = False
     e104_verificar_asignacion_caja: bool = False
     e104_corte_asignacion_caja: bool = False
+    e907_instrumentos_demo: bool = False
 
     limite_lectura_por_minuto: int = 300
     limite_escritura_por_minuto: int = 60

@@ -16,12 +16,16 @@ MIGRACION = (
     BACKEND / "migrations" / "seguridad" / "202611191000_auditoria_formato.up.sql"
 )
 _FUNCIONES = {"auditar", "_auditar", "EventoAuditoria", "encolar"}
+_MODULO_QA = BACKEND / "app/modules/creditos/instrumentos_demo_api.py"
+_CATALOGO_QA = BACKEND / "scripts/sql/e907/demo/02_seguridad.sql"
 
 
-def _codigos_del_codigo() -> set[str]:
+def _codigos_del_codigo(*, solo_qa: bool = False) -> set[str]:
     """Códigos de evento escritos como texto en las llamadas de auditoría."""
     codigos: set[str] = set()
     for archivo in (BACKEND / "app").rglob("*.py"):
+        if (archivo == _MODULO_QA) != solo_qa:
+            continue
         for nodo in ast.walk(ast.parse(archivo.read_text(encoding="utf-8"))):
             if not isinstance(nodo, ast.Call):
                 continue
@@ -76,12 +80,14 @@ def _codigos_del_codigo() -> set[str]:
     return codigos
 
 
-def _codigos_del_catalogo() -> set[str]:
+def _codigos_del_catalogo(*, solo_qa: bool = False) -> set[str]:
     """Códigos sembrados en Auditoria.TipoEvento por todas las migraciones de SeguridadDB."""
     patron = r"\('([A-Z0-9_]+)', '[a-z]+', '(?:Informativo|Sensible|Seguridad)'"
     return {
         codigo
-        for archivo in MIGRACION.parent.glob("*.up.sql")
+        for archivo in (
+            [_CATALOGO_QA] if solo_qa else MIGRACION.parent.glob("*.up.sql")
+        )
         for codigo in re.findall(patron, archivo.read_text(encoding="utf-8"))
     }
 
@@ -90,6 +96,10 @@ def test_cada_evento_del_codigo_esta_en_el_catalogo():
     # Un evento nuevo se agrega al catálogo (migración) en el mismo pull request
     faltan = sorted(_codigos_del_codigo() - _codigos_del_catalogo())
     assert not faltan, f"eventos sin catálogo Auditoria.TipoEvento: {faltan}"
+
+
+def test_eventos_de_instrumentos_qa_tienen_catalogo_del_laboratorio():
+    assert _codigos_del_codigo(solo_qa=True) == _codigos_del_catalogo(solo_qa=True)
 
 
 def test_la_migracion_no_actualiza_la_bitacora_y_la_protege():
