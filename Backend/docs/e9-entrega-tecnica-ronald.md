@@ -8,15 +8,17 @@ Consolidar el estado de las historias trabajadas, verificar los merges remotos y
 
 ## Repositorios y cambios locales
 
-- Backend `hugo-chicaiza/Banking-Platform`, `origin/develop` = `f08fdb74f07f7f5e95468c786135dd6e3b375158`, merge de #663.
-- Frontend `Djtv1304/banking-platform-front`, `origin/develop` = `52b8cbd62c3be829d682292b01adf44ae3f6abdb`, merge de #223.
+- Backend `hugo-chicaiza/Banking-Platform`, `origin/develop` = `50dd75b96aa6785f4f6a1cbab7a71a3741ec3432`, incluye #663 y los merges #661/#662.
+- Frontend `Djtv1304/banking-platform-front`, `origin/develop` = `60afe08a0b0a713057436f3f19e55879b45f1781`, incluye #223 y #225.
+
+Estado al inicio de esta entrega: backend develop `f08fdb7` (#663 reci?n mergeado por el usuario) y frontend develop `52b8cbd` (#223). Durante la verificaci?n Ronald integr? #661, #662 y frontend #225; referencias finales al corte: backend `50dd75b`, frontend `60afe08`.
 - Checkout backend principal: rama `feat/backend-e3-01-tipos-vigencias`, remoto upstream gone, numerosos directorios/archivos untracked de otros trabajos. Se dejó intacto.
 - Checkout frontend principal: `feat/frontend-375-catalogo-productos`, con merge inconcluso y cambios staged/unstaged en muchas áreas. Se dejó intacto.
 - Worktree `Banking-E6-Integracion`, `feat/e9-integracion-local`, `df60275`: `Backend/docs/e908-migracion-base.md` modificado y `Backend/docs/e9-workos-staging.md` untracked. Se preservaron; no publicar porque no forman parte de la rama documental y pueden contener contexto sensible.
 - Worktree `Banking-E908-Historic-Fix`, `fix/e908-historical-links`, `e350173`: limpio; su corrección ya está en #663.
 - Worktrees `Banking-E9-Seguimiento-Validacion` y `Banking-E9-Documentos-Revision`: snapshots detached, sin cambios reportados en el último status.
-- `Banking-E907-Backend`, `feat/e907-consentimiento`, HEAD `1faec55`, dos commits ahead y 68 behind `origin/develop`; cambios unstaged en `test_creditos_consentimiento_seguro.py` y `test_creditos_resolucion.py`. Commits locales `e78fb18` (capturar huella) y `1faec55` (vincular aceptación a versión aprobada). No publicar esta rama atrasada; Ronald debe revisar y portar selectivamente si sigue faltando el cambio.
-- Worktree frontend E9 `feat/e9-integracion-local`, `35f59b4`, corresponde al trabajo del PR #223 ya mergeado.
+- `Banking-E907-Backend`, `feat/e907-consentimiento`, HEAD `1faec55`: commits `e78fb18` y `1faec55` ya son ancestros de `origin/develop` (0 ahead/104 behind al corte), por lo que el codigo de consentimiento esta integrado. Siguen sin commit dos archivos de prueba modificados: `test_creditos_consentimiento_seguro.py`, `test_creditos_resolucion.py`.
+- Worktree frontend E9 `feat/e9-integracion-local`, `35f59b4`, corresponde al trabajo del PR #223 ya mergeado. En `Banking-E906-Frontend` el branch `feat/e907-consentimiento` esta 0 ahead/66 behind y tiene `e2e/revision-credito.spec.ts` modificado sin commit; no se publico.
 
 ## Issues E6 trabajadas
 
@@ -44,8 +46,8 @@ PR backend [#626](https://github.com/hugo-chicaiza/Banking-Platform/pull/626), m
 | [E9-05 #70](https://github.com/hugo-chicaiza/Banking-Platform/issues/70) | Cerrada | Garantes/bienes. | Garante registrado no equivale a garantía constituida; respetar validación/evidencia. |
 | [E9-06 #30](https://github.com/hugo-chicaiza/Banking-Platform/issues/30) | Abierta | Bandeja/expediente; `POST /api/v1/creditos/solicitudes/{idSolicitud}/resolucion`; decisión por niveles/votos, agencia, segregación, concurrencia y auditoría. Backend [#614](https://github.com/hugo-chicaiza/Banking-Platform/pull/614), frontend [#189](https://github.com/Djtv1304/banking-platform-front/pull/189). | Catálogo WorkOS carece de `cre-solicitar:aprobar`; la ruta falla cerrada, pero falta identidad real autorizada y recorrido operativo. No reutilizar permisos ajenos ni modificar roles compartidos. |
 | [E9-07 #72](https://github.com/hugo-chicaiza/Banking-Platform/issues/72) | Abierta | Plan/PDF versionado y SHA-256, firmas/referencias, consentimiento versionado, evidencia, primas configurables por rango. PR backend [#616](https://github.com/hugo-chicaiza/Banking-Platform/pull/616), [#640](https://github.com/hugo-chicaiza/Banking-Platform/pull/640), [#643](https://github.com/hugo-chicaiza/Banking-Platform/pull/643); frontend [#190](https://github.com/Djtv1304/banking-platform-front/pull/190), [#206](https://github.com/Djtv1304/banking-platform-front/pull/206). | Faltan permisos `cre-documento`/`cre-documento:validar`, validación segregada y vinculación operativa al desembolso. Plantillas son borradores, no documentos oficiales. Consentimiento se invalida si cambia huella/versión de condiciones. |
-| [E9-08 #31](https://github.com/hugo-chicaiza/Banking-Platform/issues/31) | Abierta | Desembolso SIS, contabilidad multibanda, SOLCA una vez, retención, cuotas, comprobante/PDF, reverso y reconstrucción idempotente. Backend [#660](https://github.com/hugo-chicaiza/Banking-Platform/pull/660) y fix [#663](https://github.com/hugo-chicaiza/Banking-Platform/pull/663); frontend [#223](https://github.com/Djtv1304/banking-platform-front/pull/223). | Migraciones no verificadas en Azure, conciliación contable institucional e integración de Ronald. Cuatro hallazgos sin asiento fueron de ensayo sintético revertido; estado institucional desconocido. |
-| [E9-09 #34](https://github.com/hugo-chicaiza/Banking-Platform/issues/34) | Abierta | Pago Decimal por cuota/rubro, pagos parciales, idempotencia, reparto contable y reverso supervisado. `POST /api/v1/creditos/{idCredito}/pagos`, #660/#223. | Ronald continúa; validar caja E7-04, esquema #9/#10, persistencia SQL/contable y recorrido integrado. No tocar la lógica en paralelo. |
+| [E9-08 #31](https://github.com/hugo-chicaiza/Banking-Platform/issues/31) | Abierta | Desembolso SIS, multibanda, SOLCA, retencion, cuotas, comprobante/PDF, reverso y reconstruccion; backend #660/#663 y prueba SQL aislada #661; frontend #223. | #661 probo firmas/plan en SQL Server temporal, no el paquete completo ni Azure. Pendientes: migraciones productivas, conciliacion institucional e integracion de Ronald. Cuatro hallazgos sin asiento fueron del ensayo sintetico revertido; mayor institucional desconocido. |
+| [E9-09 #34](https://github.com/hugo-chicaiza/Banking-Platform/issues/34) | Abierta | Pago Decimal, parcial, idempotencia, reparto y reverso supervisado; `POST /api/v1/creditos/{idCredito}/pagos`. #662 agrega vista previa, certificado PDF auditado, cobro vencido y restauracion de estado; frontend #225. | Issue sigue abierta. Falta certificacion financiera institucional y efectivo; migraciones #9/#10/#14/#15 siguen sin verificacion Azure. Ronald continua, no tocar logica en paralelo. |
 | [E9-10 #35](https://github.com/hugo-chicaiza/Banking-Platform/issues/35) | Abierta | `GET /api/v1/creditos/{idCredito}/seguimiento`, `GET /api/v1/creditos/{idCredito}/liquidacion?fechaCorte=...`, #660/#223. | Validar esquema y saldos persistidos; liquidación anticipada depende E9-12/13. |
 | [E9-11 #36](https://github.com/hugo-chicaiza/Banking-Platform/issues/36) | Abierta | Cálculo/tareas de mora y vencimiento en #660, sin activación. | Parámetros institucionales, deduplicación SQL; las tareas permanecen inactivas. |
 | [E9-12 #37](https://github.com/hugo-chicaiza/Banking-Platform/issues/37) | Abierta | Sin entrega en esta línea. | Abono/cancelación; depende de pagos/liquidación/devengo. |
@@ -72,7 +74,7 @@ Estados Open/Closed consultados en GitHub el 7-dic. “Integrado” no significa
 
 ## Tablas, restricciones y migraciones
 
-Las ocho migraciones anteriores confirmadas por el operador están registradas en `e9-migraciones-verificadas-2026-12-01.md` y no se repiten. Los **13 bloques pendientes** (ocho E9-07/08, dos E9-09, dos E9-11 y el fix #663) tienen SQL íntegro, orden y consultas de diagnóstico/verificación en [e9-migraciones-pendientes-ssms.md](e9-migraciones-pendientes-ssms.md). No se ejecutó ninguno en esta entrega.
+Las ocho migraciones anteriores confirmadas por el operador estan registradas en `e9-migraciones-verificadas-2026-12-01.md` y no se repiten. Los **15 bloques pendientes** (ocho E9-07/08, dos E9-09 base, dos E9-11, el fix #663 y dos migraciones nuevas de #662) tienen SQL integro, orden y diagnosticos en [e9-migraciones-pendientes-ssms.md](e9-migraciones-pendientes-ssms.md). No se ejecuto ninguno de esos 15 en esta entrega.
 
 El esquema toca `Credito.Credito`, `Credito.CreditoEvento`, columnas/FK/índices únicos parciales de `Credito.CreditoDesembolso` y `Credito.CreditoCuota`, JSON del plan, metadatos de validación de evidencias, consentimiento de seguro/plan por versión, pagos/idempotencia, catálogos de auditoría/tareas e índice de mora. El nombre y estado esperado de cada constraint/índice está en el SQL fuente; no se afirma que esté aplicado hoy.
 
@@ -105,6 +107,10 @@ La rama consolidada que llego a PR #660 incluyo, entre otros commits verificable
 | [#643](https://github.com/hugo-chicaiza/Banking-Platform/pull/643) / [#206](https://github.com/Djtv1304/banking-platform-front/pull/206) | Primas configurables | `ba953427…` / `f2d630f7…` | Merged. |
 | [#660](https://github.com/hugo-chicaiza/Banking-Platform/pull/660) / [#223](https://github.com/Djtv1304/banking-platform-front/pull/223) | E9-08–11 | `3066b617…` / `52b8cbd6…` | Backend CI/concurrencia/matriz/Sonar pass; job migración-copy skipped. Front lint/build, audit, Semgrep, Gitleaks, Sonar pass; Workers preview pass. |
 | [#663](https://github.com/hugo-chicaiza/Banking-Platform/pull/663) | Vínculos históricos E9-08 | `f08fdb74f07f7f5e95468c786135dd6e3b375158` | CI, SonarCloud y matriz pass; 7 pruebas estáticas de SQL; job migración-copy skipped. |
+| [#661](https://github.com/hugo-chicaiza/Banking-Platform/pull/661) | Prueba SQL temporal de firmas/plan | `0b7ad4eb...` | CI/concurrencia pass; ejecuto migraciones de firmas y plan en SQL temporal, no Azure. |
+| [#662](https://github.com/hugo-chicaiza/Banking-Platform/pull/662) | E9-09 backend: preview, certificado, controles | `50dd75b96aa6785f4f6a1cbab7a71a3741ec3432` | CI, Sonar y matriz pass; job migracion-copy `skipping`. |
+| [#225](https://github.com/Djtv1304/banking-platform-front/pull/225) | E9-09 frontend | `60afe08a...` | lint/build, audit, Semgrep, Gitleaks, Sonar y preview pass; 55 pruebas navegacion y 2 Playwright con API simulada. |
+PR frontend [#224](https://github.com/Djtv1304/banking-platform-front/pull/224) se cerro sin merge; no contar como integracion.
 
 En esta revisión no hay evidencia de despliegue productivo/dev posterior a #660/#663; no afirmar despliegue verificado. La prueba de preview frontend no equivale a publicación productiva.
 
@@ -112,13 +118,15 @@ En esta revisión no hay evidencia de despliegue productivo/dev posterior a #660
 
 - #660: evidencia histórica reportó 7,434 pruebas backend pasadas, 613 omitidas, 20 warnings, cobertura 84.06%; concurrencia SQL/matriz/CI/Sonar aprobados. La aplicación migratoria en copia se omitió. No se repitieron suites completas.
 - #663: 7 pruebas dirigidas de contrato SQL, Ruff/diff check, CI/Sonar y matriz aprobados; migración-copy `skipping`. No prueba T-SQL en SQL Server.
+- #661: test de integracion aplico las migraciones reales de firmas E9-07 y plan E9-08 en SQL Server temporal; verifico recuperacion y conservacion del PDF. No aplico Azure ni todo el paquete.
+- #662: 152 pruebas dirigidas; CI, Sonar y matriz aprobados; migracion-copy `skipping`. #225: 55 pruebas de navegacion y 2 Playwright con API simulada; no acredita cobro financiero real.
 - #223: lint/build, npm audit, Semgrep, Gitleaks, Sonar y Worker preview aprobados; preview no es despliegue institucional.
 - Las ocho migraciones previas constan como confirmadas manualmente por usuario el 1-dic con consultas read-only en el registro de continuidad. Los 13 scripts del paquete nuevo no están verificados como aplicados.
 - Distinguir: código implementado e integrado ≠ esquema aplicado; pruebas unitarias/sintéticas ≠ recorrido financiero institucional; CI/Sonar ≠ despliegue; merge ≠ issue cerrada/certificada.
 
 ## Pasos concretos para Ronald
 
-1. Continuar en su rama E9-08/E9-09 sobre `origin/develop` `f08fdb7`. #663 está mergeado manualmente y verificado; no duplicar ni repetir su merge.
+1. Continuar en su rama E9-08/E9-09 sobre `origin/develop` `50dd75b` (backend) y `60afe08` (frontend). #663 ya esta mergeado; no duplicar su PR ni merge.
 2. Revisar sus cambios de esquema frente a [paquete SQL](e9-migraciones-pendientes-ssms.md) antes de pedir ejecución manual. Congelar/coordinar DDL de Crédito, pagos y mora.
 3. Obtener diagnósticos read-only históricos. Cruzar `IdTransaccionDesembolso`, `IdSolicitud`, `IdCredito`, cuotas y asientos/reversos en el mayor institucional. Confirmar si las cuatro referencias vistas son exclusivamente prueba sintética; esta entrega no determina el mayor real.
 4. Revisar guardas de #663 con reversados incluidos. Confirmar backfill solo en `IdCredito IS NULL`; demostrar que ambigüedades/duplicados/orfandad/inconsistencia abortan. No convertir filas globales inesperadas en excepciones silenciosas.
@@ -130,7 +138,7 @@ En esta revisión no hay evidencia de despliegue productivo/dev posterior a #660
 
 ## Esta entrega documental
 
-Los archivos `Backend/docs/e9-entrega-tecnica-ronald.md` y `Backend/docs/e9-migraciones-pendientes-ssms.md` se preparan en rama docs separada. Contienen documentación y SQL como código copiado; no modifican servicios, migraciones individuales ni datos.
+Los archivos `Backend/docs/e9-entrega-tecnica-ronald.md` y `Backend/docs/e9-migraciones-pendientes-ssms.md` contienen solo documentacion/SQL copiado. Commit documental `38d59368bc9497509cf99b8de872a093aa6f0075`; PR [#664](https://github.com/hugo-chicaiza/Banking-Platform/pull/664) hacia develop, pendiente de checks/revision al ultimo sondeo. No ejecuta SQL ni cambia servicios.
 
 ## Inventario local adicional conservado
 
@@ -148,6 +156,6 @@ La rama backend principal conserva directorios untracked de E1/E3/E6, diagnostic
 - `202612031800`: actualiza CHECK de cuota y crea `CreditoCuotaPagoMora`, `CreditoCuotaPagoReverso`, `CuentaPagoRubro` e indices idempotentes. `202612031801`: eventos `CRE_PAGO`/`CRE_CANCELADO`.
 - `202612041000`: evento `CRE_CUOTA_VENCIDA` y tareas E9-11 inactivas. `202612041001`: indice unico `UX_E911_CreditoCuotaMora_Cuota_Fecha` por cuota/fecha.
 
-La definicion completa de todas las columnas, tipos, defaults, FK, CHECK, triggers e indices esta en el documento enlazado [e9-migraciones-pendientes-ssms.md](e9-migraciones-pendientes-ssms.md). La migracion 202612071000 tiene pruebas estaticas de contrato, pero no prueba de ejecucion T-SQL en SQL Server real en este corte.
+La definicion completa de todas las columnas, tipos, defaults, FK, CHECK, triggers e indices esta en [e9-migraciones-pendientes-ssms.md](e9-migraciones-pendientes-ssms.md). PR #661 probo las migraciones reales de firmas y plan estructurado en SQL Server temporal, con recuperacion/conservacion del PDF; esto no confirma aplicacion en Azure. La migracion #663 202612071000 tiene pruebas estaticas, no ejecucion T-SQL real. Las migraciones #662 202612071010/011 tampoco tienen prueba en motor SQL real en este corte.
 
 PR backend [#617](https://github.com/hugo-chicaiza/Banking-Platform/pull/617), merge `5f43675b4595d78e53391ce8b94b8f38baf8de02`, integra el vencimiento de aprobaciones; no activar `CRE_VENCER_APROBACIONES`.
