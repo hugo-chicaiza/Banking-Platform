@@ -63,6 +63,10 @@ class PeriodoMora(CamelModel):
 class EventoSeguimiento(CamelModel):
     tipo: str
     fecha_utc: str
+    referencia: str | None = None
+    usuario_id: int | None = None
+    nivel: int | None = None
+    motivo: str | None = None
 
 
 class SeguimientoCredito(CamelModel):
@@ -177,11 +181,24 @@ def obtener_seguimiento(
     historial = (
         conn.execute(
             text("""
-            SELECT TipoEvento AS tipo,CONVERT(varchar(33),FechaUTC,126)+'Z' AS fecha_utc
-            FROM Credito.CreditoEvento WITH (HOLDLOCK)
-            WHERE IdCredito=:credito ORDER BY FechaUTC,IdEvento
+            WITH Historial AS (
+                SELECT TipoEvento AS tipo, FechaUTC, CONCAT('evento:',IdEvento) AS referencia,
+                       UsuarioID AS usuario_id, CAST(NULL AS int) AS nivel,
+                       CASE WHEN TipoEvento IN ('Desembolso','PagoCompleto','PagoCuota','PagoReversado')
+                            THEN Detalle END AS motivo
+                FROM Credito.CreditoEvento WITH (HOLDLOCK)
+                WHERE IdCredito=:credito
+                UNION ALL
+                SELECT Decision, FechaUTC, CONCAT('decision:',IdAprobacion),
+                       UsuarioID, NivelJerarquia, Observacion
+                FROM Credito.CreditoAprobacion WITH (HOLDLOCK)
+                WHERE IdSolicitud=:solicitud
+            )
+            SELECT tipo,CONVERT(varchar(33),FechaUTC,126)+'Z' AS fecha_utc,
+                   referencia,usuario_id,nivel,motivo
+            FROM Historial ORDER BY FechaUTC,referencia
         """),
-            {"credito": idCredito},
+            {"credito": idCredito, "solicitud": credito["IdSolicitud"]},
         )
         .mappings()
         .all()
