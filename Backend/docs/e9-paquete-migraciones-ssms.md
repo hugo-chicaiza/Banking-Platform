@@ -1,5 +1,8 @@
 # Paquete consolidado E9-07/E9-08/E9-09/E9-11 para SSMS
 
+> **ESTADO ACTUAL: NO REEJECUTAR.** El operador confirmo la ejecucion manual de los 15 bloques del paquete actualizado. Esta guia es una copia historica (solo 13 bloques) y no es la fuente actual de estado. Ver [registro del operador](e9-migraciones-confirmadas-operador-2026-12-07.md) y [paquete de 15 bloques](e9-migraciones-pendientes-ssms.md). No hay verificacion independiente de Azure registrada.
+
+
 **Estado:** preparado para ejecuciÃ³n manual; no ejecutado en Azure. Base SQL ensayada Ãºnicamente en `127.0.0.1:11433` (laboratorio local aislado). No copiar datos personales al laboratorio.
 
 ## QuÃ© cubre y quÃ© no repetir
