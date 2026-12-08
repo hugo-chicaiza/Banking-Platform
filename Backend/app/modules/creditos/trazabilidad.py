@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Literal
 from uuid import UUID
 
+from pydantic import field_serializer
 from sqlalchemy import Connection, text
 
 from app.core.api.schemas import CamelModel
@@ -31,6 +32,10 @@ class OperacionCredito(CamelModel):
     fecha_hora: datetime
     monto: Decimal
     auditoria: list[EvidenciaOperacion]
+
+    @field_serializer("id_transaccion", "id_transaccion_original", when_used="json")
+    def serializar_id(self, valor: int | None) -> str | None:
+        return str(valor) if valor is not None else None
 
 
 _OPERACIONES = text("""
@@ -69,11 +74,14 @@ SELECT r.id, a.IdEvento AS id_evento, a.IdCorrelacion AS trace_id,
        a.RolesWorkOS AS roles_work_os,
        a.FechaHoraUTC AT TIME ZONE 'UTC' AS fecha_utc,
        CASE WHEN r.codigo='REVERSAR_TRANSACCION' AND
-                 LEFT(a.Descripcion,DATALENGTH(r.prefijo))=r.prefijo
-            THEN SUBSTRING(a.Descripcion,DATALENGTH(r.prefijo)+1,200) END AS motivo
+                 m.inicio>0
+            THEN SUBSTRING(d.descripcion,m.inicio+DATALENGTH(r.prefijo),200) END AS motivo
 FROM OPENJSON(CAST(:referencias AS nvarchar(max)))
 WITH (id varchar(100),codigo varchar(100),prefijo varchar(100)) r
 JOIN Auditoria.vw_Bitacora a ON a.IdObjetivo=r.id AND a.CodigoEvento=r.codigo
+LEFT JOIN Auditoria.vw_EventoDetalle e ON e.IdEvento=a.IdEvento
+OUTER APPLY (SELECT JSON_VALUE(e.Contenido,'$.descripcion') AS descripcion) d
+OUTER APPLY (SELECT CHARINDEX(' '+r.prefijo,' '+d.descripcion) AS inicio) m
 WHERE a.TipoObjetivo='Transacciones.Transaccion' AND a.Resultado='Exitoso'
   AND a.IdEvento IS NOT NULL AND a.FechaHoraUTC IS NOT NULL
 ORDER BY a.FechaHoraUTC,a.IdEvento
@@ -109,3 +117,31 @@ def operaciones_credito(
         )
         for fila in filas
     ]
+
+
+def auditoria_votos(
+    seguridad: Connection, id_solicitud: int
+) -> dict[str, list[EvidenciaOperacion]]:
+    filas = seguridad.execute(
+        text("""
+            SELECT CONCAT('decision:', JSON_VALUE(a.Cambios,'$.idAprobacion')) AS referencia,
+                   a.IdEvento AS id_evento, a.IdCorrelacion AS trace_id,
+                   a.UsuarioID AS usuario_id, a.IdAgencia AS id_agencia,
+                   a.RolesWorkOS AS roles_work_os,
+                   a.FechaHoraUTC AT TIME ZONE 'UTC' AS fecha_utc,
+                   CAST(NULL AS varchar(200)) AS motivo
+            FROM Auditoria.vw_Bitacora a
+            WHERE a.TipoObjetivo='Credito.CreditoSolicitud' AND a.IdObjetivo=:solicitud
+              AND a.CodigoEvento='CRE_DECISION' AND a.Resultado='Exitoso'
+              AND a.IdEvento IS NOT NULL AND a.FechaHoraUTC IS NOT NULL
+              AND JSON_VALUE(a.Cambios,'$.idAprobacion') IS NOT NULL
+            ORDER BY a.FechaHoraUTC,a.IdEvento
+        """),
+        {"solicitud": str(id_solicitud)},
+    ).mappings()
+    por_voto: dict[str, list[EvidenciaOperacion]] = {}
+    for fila in filas:
+        por_voto.setdefault(fila["referencia"], []).append(
+            EvidenciaOperacion.model_validate(dict(fila))
+        )
+    return por_voto

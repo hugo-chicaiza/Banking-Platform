@@ -312,8 +312,21 @@ def decidir_solicitud(
         resultado = resolucion.decidir(
             conn, idSolicitud, agencia, actor, nivel, datos, registro.hoy()
         )
+        id_voto = conn.execute(
+            text("""
+                SELECT IdAprobacion FROM Credito.CreditoAprobacion
+                WHERE IdSolicitud=:solicitud AND UsuarioID=:actor
+            """),
+            {"solicitud": idSolicitud, "actor": actor},
+        ).scalar_one()
         evento.confirmar(
-            conn, cambios={"estado": resultado.estado, "decision": datos.decision}
+            conn,
+            cambios={
+                "idAprobacion": str(id_voto),
+                "estado": resultado.estado,
+                "decision": datos.decision,
+                "nivel": nivel,
+            },
         )
         if resultado.estado == "APROBADA":
             _auditar_plan(conn, usuario, request, idSolicitud)

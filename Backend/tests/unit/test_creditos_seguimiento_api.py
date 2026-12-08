@@ -104,7 +104,9 @@ def test_seguimiento_retorna_cuotas_pagos_historial_y_no_cachea():
     ]
     response = Response()
 
-    resultado = seguimiento_api.obtener_seguimiento(9, conn, USUARIO, response)
+    bitacora = Mock()
+    bitacora.execute.return_value.mappings.return_value = []
+    resultado = seguimiento_api.obtener_seguimiento(9, conn, bitacora, USUARIO, response)
 
     assert resultado.id_agencia == "001"
     assert resultado.cuotas[0].capital == Decimal(20)

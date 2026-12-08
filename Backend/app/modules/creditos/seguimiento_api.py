@@ -21,7 +21,12 @@ from app.core.security.operador import (
 )
 from app.modules.creditos import plan_pdf
 from app.modules.creditos.devengo_contractual import interes_del_periodo
-from app.modules.creditos.trazabilidad import OperacionCredito, operaciones_credito
+from app.modules.creditos.trazabilidad import (
+    EvidenciaOperacion,
+    OperacionCredito,
+    auditoria_votos,
+    operaciones_credito,
+)
 
 router = APIRouter(
     prefix="/creditos",
@@ -77,6 +82,7 @@ class EventoSeguimiento(CamelModel):
     usuario_id: int | None = None
     nivel: int | None = None
     motivo: str | None = None
+    auditoria: list[EvidenciaOperacion]
 
 
 class SeguimientoCredito(CamelModel):
@@ -338,6 +344,7 @@ def _credito(conn: Connection, id_credito: int, usuario: UsuarioActual):
 def obtener_seguimiento(
     idCredito: IdCredito,
     conn: Db,
+    bitacora: Annotated[Connection, Depends(seguridad)],
     usuario: UsuarioActual,
     response: Response,
 ) -> SeguimientoCredito:
@@ -402,6 +409,7 @@ def obtener_seguimiento(
         .mappings()
         .all()
     )
+    evidencia = auditoria_votos(bitacora, credito["IdSolicitud"])
     response.headers["Cache-Control"] = "no-store"
     return SeguimientoCredito(
         id_credito=credito["IdCredito"],
@@ -420,7 +428,12 @@ def obtener_seguimiento(
         fecha_cancelacion=credito["FechaCancelacion"],
         cuotas=[CuotaSeguimiento.model_validate(dict(fila)) for fila in cuotas],
         pagos=[PagoSeguimiento.model_validate(dict(fila)) for fila in pagos],
-        historial=[EventoSeguimiento.model_validate(dict(fila)) for fila in historial],
+        historial=[
+            EventoSeguimiento.model_validate(
+                {**fila, "auditoria": evidencia.get(fila["referencia"], [])}
+            )
+            for fila in historial
+        ],
     )
 
 
