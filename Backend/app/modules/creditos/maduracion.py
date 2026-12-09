@@ -3,13 +3,19 @@
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.modules.creditos.cartera_devengo import _cartera_destino, _cartera_origen
+from app.modules.contabilidad import repository
+from app.modules.contabilidad.asientos import OperacionContable
+from app.modules.creditos.cartera_devengo import (
+    _asentar,
+    _cartera_destino,
+    _cartera_origen,
+)
 from app.modules.creditos.devengo import BaseDevengo
 
 
@@ -65,3 +71,88 @@ def preparar(
         )
         for grupo, movimientos in por_subproducto.items()
     }
+
+
+def contabilizar(
+    conn: Connection,
+    *,
+    fecha: date,
+    id_fecha: int,
+    actor: int,
+    instante: datetime,
+    cartera: Iterable[tuple[BaseDevengo, bool]],
+) -> int:
+    repository.bloquear_contabilizacion(conn)
+    nuevos = 0
+    for (agencia, subproducto), reparto in preparar(conn, fecha, cartera).items():
+        params = {
+            "anio": fecha.year,
+            "mes": fecha.month,
+            "agencia": agencia,
+            "subproducto": subproducto,
+        }
+        previo = conn.execute(
+            text("""
+            SELECT IdMaduracion FROM Credito.CreditoMaduracionMes WITH(UPDLOCK,HOLDLOCK)
+            WHERE Anio=:anio AND Mes=:mes AND IdAgencia=:agencia AND IdSubProducto=:subproducto
+        """),
+            params,
+        ).scalar_one_or_none()
+        if previo is not None:
+            continue
+        importe = sum(reparto.debitos.values(), Decimal(0))
+        asiento = None
+        if importe != sum(reparto.creditos.values(), Decimal(0)):
+            raise problema(
+                409, "BANDAS_CAPITAL_NO_CONCILIADO", "El asiento de bandas no cuadra."
+            )
+        if importe:
+            asiento = _asentar(
+                conn,
+                OperacionContable(
+                    "CREDITO_RECLASIFICACION",
+                    f"CRE-BANDAS:{fecha:%Y%m}:{agencia}:{subproducto}",
+                    agencia,
+                    id_fecha,
+                    actor,
+                    instante,
+                    {"CAPITAL_ORIGEN": importe, "CAPITAL_DESTINO": importe},
+                    distribuciones={
+                        ("PRODUCTO", "CARTERA", "CAPITAL_DESTINO"): reparto.debitos,
+                        ("PRODUCTO", "CARTERA", "CAPITAL_ORIGEN"): reparto.creditos,
+                    },
+                ),
+                {
+                    **{
+                        ("DEBITO", cuenta): monto
+                        for cuenta, monto in reparto.debitos.items()
+                    },
+                    **{
+                        ("CREDITO", cuenta): monto
+                        for cuenta, monto in reparto.creditos.items()
+                    },
+                },
+            )
+        id_maduracion = conn.execute(
+            text("""
+            INSERT Credito.CreditoMaduracionMes(Anio,Mes,IdAgencia,IdSubProducto,IdFechaContable,IdAsiento)
+            OUTPUT inserted.IdMaduracion
+            VALUES(:anio,:mes,:agencia,:subproducto,:fecha,:asiento)
+        """),
+            {**params, "fecha": id_fecha, "asiento": asiento},
+        ).scalar_one()
+        filas = [
+            {"id": id_maduracion, "credito": credito, "cuenta": cuenta, "monto": monto}
+            for credito, variacion in reparto.variacion_por_credito.items()
+            for cuenta, monto in variacion.items()
+        ]
+        if filas:
+            conn.execute(
+                text("""
+                INSERT Credito.CreditoMaduracionDetalle(IdMaduracion,IdCredito,IdCuentaContable,Diferencia)
+                VALUES(:id,:credito,:cuenta,:monto)
+            """),
+                filas,
+            )
+        nuevos += 1
+    return nuevos

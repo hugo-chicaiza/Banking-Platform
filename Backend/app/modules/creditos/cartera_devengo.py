@@ -82,9 +82,28 @@ def _cartera_origen(conn: Connection, credito: int, fecha: date) -> dict[int, De
     """),
         {"credito": credito, "fecha": fecha},
     ).all()
-    if any(f.Saldo < 0 for f in filas):
+    saldos = {f.IdCuentaContable: f.Saldo for f in filas if f.Saldo}
+    if conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoMaduracionDetalle',N'U')")
+    ).scalar():
+        movimientos = conn.execute(
+            text("""
+            SELECT d.IdCuentaContable,SUM(d.Diferencia) AS Diferencia
+            FROM Credito.CreditoMaduracionDetalle d WITH (HOLDLOCK)
+            JOIN Credito.CreditoMaduracionMes m ON m.IdMaduracion=d.IdMaduracion
+            JOIN Contabilidad.FechaContable f ON f.IdFechaContable=m.IdFechaContable
+            WHERE d.IdCredito=:credito AND f.Fecha<=:fecha
+            GROUP BY d.IdCuentaContable
+        """),
+            {"credito": credito, "fecha": fecha},
+        ).all()
+        for fila in movimientos:
+            saldos[fila.IdCuentaContable] = (
+                saldos.get(fila.IdCuentaContable, Decimal(0)) + fila.Diferencia
+            )
+    if any(saldo < 0 for saldo in saldos.values()):
         raise _inconsistente()
-    return {f.IdCuentaContable: f.Saldo for f in filas if f.Saldo}
+    return {cuenta: saldo for cuenta, saldo in saldos.items() if saldo}
 
 
 def _auxiliar_cuota(
