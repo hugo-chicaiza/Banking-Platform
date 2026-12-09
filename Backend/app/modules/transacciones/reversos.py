@@ -287,7 +287,7 @@ def _validar_reverso(
         """),
             {"deposito": id_original},
         ).scalar_one_or_none()
-        is not None
+        == 1
     ):
         raise problema(
             409,
