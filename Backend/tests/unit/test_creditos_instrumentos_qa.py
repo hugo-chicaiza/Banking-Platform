@@ -86,6 +86,8 @@ def test_campos_rellenables_se_guardan_y_pasan_analisis(datos, tipo):
         "garante": "Garante QA",
         "representante": "Asesor QA",
     }
+    if tipo == "CONTRATO":
+        valores.update(cuenta_debito="Cuenta QA", debito_parcial="Si")
     assert set(writer.get_fields() or {}) == set(valores)
     writer.update_page_form_field_values(
         writer.pages[-1], valores, auto_regenerate=False
