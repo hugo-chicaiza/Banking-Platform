@@ -312,8 +312,26 @@ def decidir_solicitud(
         resultado = resolucion.decidir(
             conn, idSolicitud, agencia, actor, nivel, datos, registro.hoy()
         )
+        id_voto = conn.execute(
+            text("""
+                SELECT IdAprobacion FROM Credito.CreditoAprobacion
+                WHERE IdSolicitud=:solicitud AND UsuarioID=:actor
+            """),
+            {"solicitud": idSolicitud, "actor": actor},
+        ).scalar_one()
         evento.confirmar(
-            conn, cambios={"estado": resultado.estado, "decision": datos.decision}
+            conn,
+            cambios={
+                "idAprobacion": str(id_voto),
+                "estado": resultado.estado,
+                "idHistorial": str(resultado.id_historial)
+                if resultado.id_historial
+                else None,
+                "decision": datos.decision,
+                "nivel": nivel,
+                "monto": str(resultado.monto) if resultado.monto is not None else None,
+                "plazo": resultado.plazo_meses,
+            },
         )
         if resultado.estado == "APROBADA":
             _auditar_plan(conn, usuario, request, idSolicitud)
@@ -370,7 +388,17 @@ def confirmar_condiciones(
             conn, idSolicitud, agencia, actor, datos, registro.hoy()
         )
         evento.confirmar(
-            conn, cambios={"estado": resultado.estado, "acto": "confirmacion"}
+            conn,
+            cambios={
+                "estado": resultado.estado,
+                "idHistorial": str(resultado.id_historial)
+                if resultado.id_historial
+                else None,
+                "acto": "confirmacion",
+                "referenciaAceptacion": str(datos.referencia_aceptacion),
+                "monto": str(resultado.monto) if resultado.monto is not None else None,
+                "plazo": resultado.plazo_meses,
+            },
         )
         _auditar_plan(conn, usuario, request, idSolicitud)
     response.headers["Cache-Control"] = "no-store"

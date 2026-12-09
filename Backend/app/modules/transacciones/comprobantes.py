@@ -1,6 +1,8 @@
 """PDF de ventanilla construido solo con los campos autorizados del comprobante."""
 
-from sqlalchemy import Connection, text
+from typing import Any
+
+from sqlalchemy import Connection, RowMapping, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
@@ -16,6 +18,134 @@ from app.core.security.operador import (
 from app.modules.transacciones.repository import comision_de
 from app.modules.transacciones.service import transaccion_no_encontrada
 
+_EVENTO_IMPRESION = {
+    False: "TRX_COMPROBANTE_IMPRESO",
+    True: "TRX_COMPROBANTE_REIMPRESO",
+}
+_OPERACIONES = {
+    "Deposito": "Depósito",
+    "Retiro": "Retiro",
+    "Transferencia_Enviada": "Transferencia",
+}
+
+
+def _enmascarar(terminacion: object) -> str:
+    digitos = str(terminacion or "")
+    valida = len(digitos) == 4 and digitos.isascii() and digitos.isdecimal()
+    return f"****{digitos}" if valida else "****"
+
+
+def _muestra_saldo(fila: RowMapping, reimpresion: bool) -> bool:
+    """Solo si el titular o un autorizado estuvo en ventanilla con su documento revisado.
+
+    Una reimpresión lo omite: quien la recibe puede ser otra persona.
+    """
+    return (
+        not reimpresion
+        and fila["RolPersona"] in ("Titular", "Autorizado")
+        and bool(fila["DocumentoVerificado"])
+    )
+
+
+def _saldo_posterior(conn: Connection, id_transaccion: int) -> Any:
+    """Saldo que dejó la operación con sus comisiones; no es el saldo actual."""
+    return conn.execute(
+        text("""
+            SELECT TOP (1) m.SaldoPosterior
+            FROM Transacciones.Transaccion AS t
+            JOIN Cuentas.MovimientoTransaccion AS m ON m.IdCuenta = t.IdCuenta
+            WHERE t.IdTransaccion = :id
+              AND (m.IdTransaccion = t.IdTransaccion OR m.IdTransaccion IN (
+                  SELECT c.IdTransaccionCobro FROM Transacciones.TransaccionComision AS c
+                  WHERE c.IdTransaccion = t.IdTransaccion))
+            ORDER BY m.IdMovimiento DESC
+        """),
+        {"id": id_transaccion},
+    ).scalar_one_or_none()
+
+
+def _comision(conn: Connection, tipo: str, id_transaccion: int) -> Any:
+    if tipo != "Transferencia_Enviada":
+        return comision_de(conn, id_transaccion)
+    # La comisión de la recepción la paga el destinatario
+    return conn.execute(
+        text("""
+            SELECT COALESCE(SUM(c.MontoAplicado), 0)
+            FROM Transacciones.TransaccionComision AS c
+            JOIN Transacciones.Transaccion AS t ON t.IdTransaccion = c.IdTransaccion
+            JOIN Transacciones.Transaccion AS cobro
+              ON cobro.IdTransaccion = c.IdTransaccionCobro
+            WHERE c.IdTransaccion = :id AND cobro.IdCuenta = t.IdCuenta
+        """),
+        {"id": id_transaccion},
+    ).scalar_one()
+
+
+def _impuesto(conn: Connection, id_transaccion: int) -> Any:
+    """Parte de la comisión que es impuesto (E7-05), de la cuenta del comprobante."""
+    if (
+        conn.execute(
+            text(
+                "SELECT COL_LENGTH(N'Transacciones.TransaccionComision', N'MontoImpuesto')"
+            )
+        ).scalar()
+        is None
+    ):
+        return 0  # base sin la migración de E7-05
+    return conn.execute(
+        text("""
+            SELECT COALESCE(SUM(c.MontoImpuesto), 0)
+            FROM Transacciones.TransaccionComision AS c
+            JOIN Transacciones.Transaccion AS t ON t.IdTransaccion = c.IdTransaccion
+            JOIN Transacciones.Transaccion AS cobro
+              ON cobro.IdTransaccion = c.IdTransaccionCobro
+            WHERE c.IdTransaccion = :id AND cobro.IdCuenta = t.IdCuenta
+        """),
+        {"id": id_transaccion},
+    ).scalar_one()
+
+
+def _lineas(
+    conn: Connection,
+    fila: RowMapping,
+    id_transaccion: int,
+    numero: str,
+    agencia: str,
+    usuario: Usuario,
+    reimpresion: bool,
+) -> list[tuple[str, object]]:
+    tipo = fila["TipoTransaccion"]
+    lineas: list[tuple[str, object]] = [
+        ("Comprobante", numero),
+        ("Agencia", agencia),
+        ("Cajero", str(fila["Cajero"]).strip()),
+        ("Operación", _OPERACIONES[tipo]),
+        ("Cuenta", _enmascarar(fila["Terminacion"])),
+    ]
+    if tipo == "Transferencia_Enviada":
+        lineas.append(("Cuenta destino", _enmascarar(fila["TerminacionDestino"])))
+    comision = _comision(conn, tipo, id_transaccion)
+    impuesto = _impuesto(conn, id_transaccion) if comision else 0
+    lineas += [
+        ("Monto", f"{fila['Monto']:.2f}"),
+        ("Comisión", f"{comision - impuesto:.2f}"),
+    ]
+    if impuesto:
+        lineas.append(("Impuesto de la comisión", f"{impuesto:.2f}"))
+    if fila["Persona"]:
+        lineas.append(("En ventanilla", fila["Persona"]))
+    if _muestra_saldo(fila, reimpresion):
+        saldo = _saldo_posterior(conn, id_transaccion)
+        if saldo is not None:
+            lineas.append(("Saldo posterior", f"{saldo:.2f}"))
+    return [
+        *lineas,
+        ("Fecha contable", fila["FechaContable"]),
+        ("Fecha de operación", fila["FechaHoraSistema"]),
+        ("Generado por", usuario.nombre),
+        ("Generado el", fila["ImpresoEn"]),
+    ]
+
 
 def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -> bytes:
     actor = exigir_id_interno(usuario.interno())
@@ -28,10 +158,15 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                 SELECT t.NumeroComprobante, t.TipoTransaccion, t.Monto,
                        t.FechaHoraSistema, f.Fecha AS FechaContable,
                        RIGHT(RTRIM(c.NumeroCuenta), 4) AS Terminacion,
+                       RIGHT(RTRIM(d.NumeroCuenta), 4) AS TerminacionDestino,
                        CONCAT(u.Nombres, ' ', u.Apellidos) AS Cajero,
+                       p.Rol AS RolPersona, p.DocumentoVerificado,
+                       COALESCE(p.Nombre, NULLIF(TRIM(cl.RazonSocial), ''),
+                           NULLIF(TRIM(CONCAT_WS(' ', cl.Nombres, cl.Apellidos)), ''))
+                           AS Persona,
                        CASE WHEN EXISTS (
-                           SELECT 1 FROM Transacciones.ComprobanteImpresion AS p
-                           WHERE p.IdTransaccion = t.IdTransaccion
+                           SELECT 1 FROM Transacciones.ComprobanteImpresion AS i
+                           WHERE i.IdTransaccion = t.IdTransaccion
                        ) THEN 1 ELSE 0 END AS Reimpresion,
                        CONVERT(datetime2, SYSDATETIMEOFFSET()
                            AT TIME ZONE 'SA Pacific Standard Time') AS ImpresoEn
@@ -39,12 +174,16 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                 JOIN Caja.JornadasCaja AS j ON j.IdJornadaCaja = t.IdJornadaCaja
                 JOIN Cuentas.Cuenta AS c ON c.IdCuenta = t.IdCuenta
                 JOIN Contabilidad.FechaContable AS f ON f.IdFechaContable = t.IdFechaContable
+                LEFT JOIN Cuentas.Cuenta AS d ON d.IdCuenta = t.IdCuentaDestino
+                LEFT JOIN Transacciones.TransaccionPersona AS p
+                  ON p.IdTransaccion = t.IdTransaccion
+                LEFT JOIN Clientes.Cliente AS cl ON cl.IdCliente = p.IdCliente
                 LEFT JOIN Organizacion.Usuarios AS u ON u.UsuarioID = t.CreadoPor
                 WHERE t.IdTransaccion = :id AND t.IdAgencia = :agencia
                   AND j.IdAgencia = :agencia AND j.IdUsuario = :actor
                   AND t.Estado = 'Completada' AND t.TipoOperacion = 'Normal'
                   AND t.IdTarjeta IS NULL
-                  AND t.TipoTransaccion IN ('Deposito', 'Retiro')
+                  AND t.TipoTransaccion IN ('Deposito', 'Retiro', 'Transferencia_Enviada')
             """),
                 {"id": id_transaccion, "agencia": agencia, "actor": actor},
             )
@@ -59,39 +198,21 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                 409, "COMPROBANTE_NO_DISPONIBLE", "La operación no tiene comprobante."
             )
         reimpresion = bool(fila["Reimpresion"])
-        evento = (
-            "TRX_COMPROBANTE_REIMPRESO" if reimpresion else "TRX_COMPROBANTE_IMPRESO"
-        )
         tipo = "Reimpresion" if reimpresion else "Original"
         with auditar(
-            evento, "Transacciones.Transaccion", usuario, ip, tipo
+            _EVENTO_IMPRESION[reimpresion],
+            "Transacciones.Transaccion",
+            usuario,
+            ip,
+            tipo,
         ) as registro:
             doc = DocumentoPdf(
                 "Comprobante de ventanilla", institucion=institucion_actual(conn)
             )
             if reimpresion:
                 doc.subtitulo("REIMPRESIÓN")
-            terminacion = str(fila["Terminacion"] or "")
-            cuenta = (
-                f"****{terminacion}"
-                if len(terminacion) == 4
-                and terminacion.isascii()
-                and terminacion.isdecimal()
-                else "****"
-            )
-            comision = comision_de(conn, id_transaccion)
-            for etiqueta, valor in (
-                ("Comprobante", numero),
-                ("Agencia", agencia),
-                ("Cajero", str(fila["Cajero"]).strip()),
-                ("Operación", fila["TipoTransaccion"]),
-                ("Cuenta", cuenta),
-                ("Monto", f"{fila['Monto']:.2f}"),
-                ("Comisión", f"{comision:.2f}"),
-                ("Fecha contable", fila["FechaContable"]),
-                ("Fecha de operación", fila["FechaHoraSistema"]),
-                ("Generado por", usuario.nombre),
-                ("Generado el", fila["ImpresoEn"]),
+            for etiqueta, valor in _lineas(
+                conn, fila, id_transaccion, numero, agencia, usuario, reimpresion
             ):
                 doc.parrafo(f"{etiqueta}: {valor}")
             contenido = doc.contenido()

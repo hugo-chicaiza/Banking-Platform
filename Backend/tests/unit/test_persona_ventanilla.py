@@ -58,6 +58,7 @@ def umbral(monkeypatch: pytest.MonkeyPatch) -> None:
             **{k: v for k, v in TERCERO.items() if k != "rol"},
         },
         {"rol": "Autorizado", "idCliente": 5},
+        {"rol": "Titular", "idCliente": 5, "tipoDocumento": "C"},
         {**TERCERO, "numeroDocumento": "17-123"},
     ],
 )
@@ -150,6 +151,42 @@ def test_titular_debe_ser_el_de_la_cuenta() -> None:
     assert codigo(error) == "DEPOSITANTE_NO_ES_TITULAR"
     persona = modulo.depositante(conexion(1), datos, 8, FECHA, "001")
     assert persona is not None and (persona.rol, persona.id_cliente) == ("Titular", 8)
+
+
+@pytest.mark.usefixtures("umbral")
+@pytest.mark.parametrize(
+    ("rol", "cliente", "numero", "esperado"),
+    [
+        ("Titular", 8, "1712345678", "Titular"),
+        ("Autorizado", 9, "1712345678", "Autorizado"),
+        ("Titular", 8, "1700000000", None),
+    ],
+)
+def test_documento_revisado_del_depositante(
+    rol: str, cliente: int, numero: str, esperado: str | None
+) -> None:
+    """E7-07: solo un documento que coincide habilita el saldo en el comprobante."""
+    conn = Mock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "TipoDocumento": "C",
+        "Identificacion": "1712345678",
+    }
+    persona = {
+        "rol": rol,
+        "idCliente": cliente,
+        "tipoDocumento": "C",
+        "numeroDocumento": numero,
+    }
+    datos = DepositoVentanilla.model_validate({**BASE, "depositante": persona})
+    if esperado is None:
+        with pytest.raises(HTTPException) as error:
+            modulo.depositante(conn, datos, 8, FECHA, "001")
+        assert codigo(error) == "DOCUMENTO_NO_COINCIDE"
+        return
+    resultado = modulo.depositante(conn, datos, 8, FECHA, "001")
+    assert resultado is not None
+    assert (resultado.rol, resultado.documento_verificado) == (esperado, True)
+    assert resultado.numero_documento is None
 
 
 @pytest.mark.usefixtures("umbral")

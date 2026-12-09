@@ -90,6 +90,7 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
                     RequiereConfirmacion bit, ConfirmadoUTC datetime2, ReferenciaAceptacion uniqueidentifier
                 );
                 CREATE TABLE Credito.CreditoSolicitudHistorialEstado (
+                    IdSolicitudHis bigint IDENTITY PRIMARY KEY,
                     IdSolicitud bigint, Observacion nvarchar(300), ModificadoPor int,
                     EstadoAnterior varchar(20), EstadoNuevo varchar(20), CodigoMotivo varchar(40), Valores nvarchar(max)
                 );

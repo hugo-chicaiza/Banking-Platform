@@ -26,6 +26,7 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.parametros import (
     feriados_api,
+    impuesto_comision,
     limites_api,
     mantenimiento,
     repository,
@@ -137,6 +138,42 @@ def consultar_tarifa(id_comision: IdComision, fecha: date, conn: Db) -> TarifaVi
             404, "TARIFA_NO_ENCONTRADA", "No hay una tarifa para la fecha consultada."
         )
     return TarifaVigente.model_validate(fila)
+
+
+@router.get(
+    "/comisiones/{idComision}/impuestos",
+    response_model=list[impuesto_comision.TratamientoImpuesto],
+    dependencies=[Depends(require_roles(*_LECTURA)), Depends(solo_parametros())],
+)
+def listar_impuestos(
+    id_comision: IdComision, conn: Db
+) -> list[impuesto_comision.TratamientoImpuesto]:
+    return impuesto_comision.listar(conn, id_comision)
+
+
+@router.post(
+    "/comisiones/{idComision}/impuestos",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    dependencies=_ESCRITURA,
+)
+def proponer_impuesto(
+    id_comision: IdComision,
+    payload: impuesto_comision.PropuestaImpuesto,
+    request: Request,
+    usuario: UsuarioActual,
+) -> SolicitudAceptada:
+    """Propone el tratamiento tributario de una comisión; rige solo tras la aprobación."""
+    operacion = impuesto_comision.OPERACION_IMPUESTO
+    id_ = aprobaciones.servicio().solicitar(
+        aprobaciones.actual(usuario),
+        operacion.codigo,
+        Objetivo(operacion.tipo_objetivo, str(id_comision), None),
+        payload.model_dump(mode="json", by_alias=True),
+        service.hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_)
 
 
 @router.get(

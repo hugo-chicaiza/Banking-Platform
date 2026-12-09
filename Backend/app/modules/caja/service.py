@@ -27,7 +27,12 @@ from app.core.security.operador import (
 from app.modules.auth import agencias_repository
 from app.modules.auth.service import proteger_apertura_caja
 from app.modules.boveda.repository import vincular_asiento
-from app.modules.caja import aprobacion_monetaria, persona_ventanilla, reintentos
+from app.modules.caja import (
+    aprobacion_monetaria,
+    horario,
+    persona_ventanilla,
+    reintentos,
+)
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
@@ -39,6 +44,7 @@ from app.modules.caja.schemas import (
     ConteoFisico,
     CuadreCaja,
     CuadreCajaCreate,
+    DepositoVentanilla,
     Desglose,
     Devolucion,
     DevolucionRequest,
@@ -54,7 +60,13 @@ from app.modules.caja.schemas import (
     SolicitudDevolucion,
 )
 from app.modules.clientes import repository as clientes_repo
-from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
+from app.modules.contabilidad import cierre_diario_repository as cierre_diario
+from app.modules.contabilidad import repository as contabilidad_repo
+from app.modules.contabilidad.asientos import (
+    OperacionContable,
+    error_dia_cerrado,
+    generar_asiento,
+)
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.cuentas import service as cuentas_service
 from app.modules.cuentas.service import (
@@ -705,6 +717,19 @@ def abrir_jornada(
                     "CAJA_INACTIVA",
                     "La caja física no está activa.",
                 )
+
+            # El bloqueo dura hasta el commit: el cierre del día (E4-06) no puede
+            # empezar entre esta comprobación y la apertura.
+            ahora = ahora_ecuador()
+            id_fecha = fecha_contable(conn, ahora)
+            if cierre_diario.bloquear_dia(conn, id_fecha) is not None:
+                raise error_dia_cerrado()
+            dia = contabilidad_repo.obtener_por_id(conn, id_fecha)
+            if dia is None or not contabilidad_repo.periodo_abierto(conn, dia["fecha"]):
+                raise problema(
+                    409, "PERIODO_CERRADO", "El período contable no está abierto."
+                )
+            horario.exigir(conn, caja["IdAgencia"], ahora)
 
             id_jornada = repo.insertar_jornada(
                 conn,
@@ -1978,6 +2003,24 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
                     "cada denominación que exige registrar series.",
                 )
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
+            quien = (
+                self.datos.depositante
+                if isinstance(self.datos, DepositoVentanilla)
+                else None
+            )
+            if (
+                quien is not None
+                and quien.rol == "Autorizado"
+                and quien.id_cliente is not None
+                and not _puede_retirar(
+                    conn, peticion.cuenta, peticion.id_titular, quien.id_cliente
+                )
+            ):
+                raise problema(
+                    422,
+                    "PERSONA_NO_AUTORIZADA",
+                    "Quien deposita no es un autorizado vigente de la cuenta.",
+                )
             self.persona = persona_ventanilla.depositante(
                 conn,
                 self.datos,

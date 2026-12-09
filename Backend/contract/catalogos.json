@@ -35,13 +35,20 @@
             "type": "integer"
           },
           "modo": {
-            "enum": [
-              "Digital",
-              "Presencial",
-              "Ambos"
+            "anyOf": [
+              {
+                "enum": [
+                  "Digital",
+                  "Presencial",
+                  "Ambos"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Modo",
-            "type": "string"
+            "title": "Modo"
           },
           "nombreCanal": {
             "title": "Nombrecanal",

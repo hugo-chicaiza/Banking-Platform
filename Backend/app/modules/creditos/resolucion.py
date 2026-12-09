@@ -14,7 +14,6 @@ from app.modules.creditos import (
     consentimiento_seguro,
     expediente,
     plan_versionado,
-    registro_solicitud,
     service,
 )
 from app.modules.creditos.schemas import Simulacion, SimulacionRequest
@@ -50,6 +49,7 @@ class Resultado(CamelModel):
     monto: Decimal | None = None
     plazo_meses: int | None = None
     inicio_vigencia: date | None = None
+    id_historial: int | None = Field(default=None, exclude=True)
 
 
 _SOLICITUD = text("""
@@ -197,21 +197,22 @@ def _validar_capacidad(
         )
 
 
-def _historial(
-    conn: Connection, id_: int, actor: int, estado: str, codigo: str
-) -> None:
-    conn.execute(
-        registro_solicitud._HISTORIAL,
-        {
-            "id": id_,
-            "actor": actor,
-            "anterior": "REVISION_MANUAL",
-            "estado": estado,
-            "codigo": codigo,
-            "motivo": codigo,
-            "valores": None,
-        },
-    )
+def _historial(conn: Connection, id_: int, actor: int, estado: str, codigo: str) -> int:
+    return conn.execute(
+        text("""
+            DECLARE @nocount bit = CASE WHEN (512 & @@OPTIONS)=512 THEN 1 ELSE 0 END;
+            SET NOCOUNT ON;
+            DECLARE @historial TABLE (Id bigint);
+            INSERT Credito.CreditoSolicitudHistorialEstado
+                (IdSolicitud, Observacion, ModificadoPor, EstadoAnterior,
+                 EstadoNuevo, CodigoMotivo, Valores)
+            OUTPUT inserted.IdSolicitudHis INTO @historial
+            VALUES (:id, :codigo, :actor, 'REVISION_MANUAL', :estado, :codigo, NULL);
+            IF @nocount=0 SET NOCOUNT OFF;
+            SELECT Id FROM @historial;
+        """),
+        {"id": id_, "actor": actor, "estado": estado, "codigo": codigo},
+    ).scalar_one()
 
 
 def _aprobar(
@@ -257,10 +258,11 @@ def _aprobar(
             "impuesto": plan.total_impuestos,
         },
     )
-    _historial(conn, id_, actor, "APROBADA", "CRE_DECISION")
+    id_historial = _historial(conn, id_, actor, "APROBADA", "CRE_DECISION")
     return Resultado(
         id_solicitud=id_,
         estado="APROBADA",
+        id_historial=id_historial,
         votos=votos,
         requeridos=condiciones["VotosRequeridos"],
         confirmacion_pendiente=False,
@@ -385,10 +387,11 @@ def decidir(
         """),
             {"id": id_, "actor": actor},
         )
-        _historial(conn, id_, actor, "RECHAZADA", "CRE_DECISION")
+        id_historial = _historial(conn, id_, actor, "RECHAZADA", "CRE_DECISION")
         return Resultado(
             id_solicitud=id_,
             estado="RECHAZADA",
+            id_historial=id_historial,
             votos=aprobaciones,
             requeridos=cantidad,
             confirmacion_pendiente=False,

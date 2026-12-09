@@ -1,4 +1,8 @@
-"""SQL parametrizado de terminales y gavetas (E10-02). La transacción es del servicio."""
+"""SQL parametrizado de terminales y gavetas (E10-02). La transacción es del servicio.
+
+FechaUltimoMantenimiento es datetime2 y el contrato expone una fecha: se convierte al leer,
+porque una hora distinta de medianoche (cargada fuera de la API) no se valida como fecha.
+"""
 
 from datetime import date
 from typing import Any
@@ -14,7 +18,7 @@ SELECT a.IdATM AS id_atm, RTRIM(a.CodigoATM) AS codigo_atm,
        RTRIM(a.IdAgencia) AS id_agencia, a.Ubicacion AS ubicacion,
        a.NumeroSerieATM AS numero_serie_atm, a.Estado AS estado,
        a.FechaInstalacion AS fecha_instalacion,
-       a.FechaUltimoMantenimiento AS fecha_ultimo_mantenimiento
+       CAST(a.FechaUltimoMantenimiento AS date) AS fecha_ultimo_mantenimiento
 FROM ATM.ATM a
 """
 _ORDEN = {
@@ -38,6 +42,9 @@ def listar(
     campo, _, sentido = sort.partition(",")
     columna = _ORDEN.get(campo, "a.IdATM")
     direccion = "DESC" if sentido.lower() == "desc" else "ASC"
+    # IdATM desempata para que la paginación sea estable; si ya es el criterio, no se
+    # repite (SQL Server rechaza una columna dos veces en el ORDER BY: error 169).
+    orden = f"{columna} {direccion}" + ("" if columna == "a.IdATM" else ", a.IdATM")
     filtros = """
         WHERE (:agencia IS NULL OR RTRIM(a.IdAgencia) = :agencia)
           AND (:estado IS NULL OR a.Estado = :estado)
@@ -55,7 +62,7 @@ def listar(
     ).scalar_one()
     filas = conn.execute(
         text(
-            f"{_TERMINAL} {filtros} ORDER BY {columna} {direccion}, a.IdATM "
+            f"{_TERMINAL} {filtros} ORDER BY {orden} "
             "OFFSET :desde ROWS FETCH NEXT :limite ROWS ONLY"
         ),
         {**parametros, "desde": (page - 1) * page_size, "limite": page_size},

@@ -560,7 +560,7 @@
       },
       "DepositanteVentanilla": {
         "additionalProperties": false,
-        "description": "Quién trae el efectivo (E7-03). El titular se identifica por su cliente.",
+        "description": "Quién trae el efectivo (E7-03).\n\nEl titular y el autorizado se identifican por su cliente. El documento revisado es\nopcional para el titular; sin él, el comprobante no muestra el saldo (E7-07).",
         "properties": {
           "idCliente": {
             "anyOf": [
@@ -605,6 +605,7 @@
           "rol": {
             "enum": [
               "Titular",
+              "Autorizado",
               "Tercero"
             ],
             "title": "Rol",
