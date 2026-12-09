@@ -539,6 +539,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CAJERO",
     ),
     ("POST", "/api/v1/creditos/{idCredito}/pagos"): ("CAJERO",),
+    ("PUT", "/api/v1/creditos/{idCredito}/debito-automatico"): ("SUPERVISOR",),
     ("GET", "/api/v1/creditos/{idCredito}/pagos/abono/previsualizacion"): ("CAJERO",),
     ("GET", "/api/v1/creditos/{idCredito}/pagos/abonos"): ("CAJERO",),
     ("GET", "/api/v1/creditos/{idCredito}/pagos/abonos/{version}/plan"): ("CAJERO",),
@@ -1277,7 +1278,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso"),
     }:
         usuario = replace(usuario, permisos=(*usuario.permisos, "cre-desembolsar"))
-    if ruta[1].endswith("/validacion"):
+    if ruta[1].endswith(("/validacion", "/debito-automatico")):
         usuario = replace(
             usuario, permisos=(*usuario.permisos, "cre-documento:validar")
         )
