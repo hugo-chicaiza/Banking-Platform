@@ -4,10 +4,12 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from uuid import UUID
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, Row, text
 
 from app.core.api.errors import problema
+from app.core.api.schemas import CamelModel
 from app.modules.creditos import pagos, resolucion, service
 from app.modules.creditos.liquidacion import calcular_liquidacion
 from app.modules.creditos.schemas import Simulacion, SimulacionRequest
@@ -53,6 +55,22 @@ def _validar_maximo(conn: Connection, solicitud: int, fecha: date) -> None:
         )
 
 
+def _bloquear_credito(conn: Connection, credito: int, agencia: str) -> Row:
+    fila = conn.execute(
+        text("""
+        SELECT c.IdCredito,c.IdCliente,c.IdSolicitud,c.FechaDesembolso,c.Estado,
+               s.IdSituacion,s.IdTipoCredito,s.IdSubProducto,s.SistemaAmortizacion
+        FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
+        JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=c.IdSolicitud
+        WHERE c.IdCredito=:credito AND c.IdAgencia=:agencia
+    """),
+        {"credito": credito, "agencia": agencia},
+    ).one_or_none()
+    if fila is None:
+        raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
+    return fila
+
+
 def cotizar(
     conn: Connection,
     *,
@@ -69,18 +87,7 @@ def cotizar(
     La situación usada en la última revisión aplicada, si existe, prevalece sobre
     la evaluación original. El solicitante nunca puede aportar una capacidad libre.
     """
-    fila = conn.execute(
-        text("""
-        SELECT c.IdCredito,c.IdCliente,c.IdSolicitud,c.FechaDesembolso,c.Estado,
-               s.IdSituacion,s.IdTipoCredito,s.IdSubProducto,s.SistemaAmortizacion
-        FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
-        JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=c.IdSolicitud
-        WHERE c.IdCredito=:credito AND c.IdAgencia=:agencia
-    """),
-        {"credito": credito, "agencia": agencia},
-    ).one_or_none()
-    if fila is None:
-        raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
+    fila = _bloquear_credito(conn, credito, agencia)
     if fila.Estado not in {"Vigente", "Vencido"}:
         raise problema(
             409, "CREDITO_NO_VIGENTE", "El crédito no admite revisión de condiciones."
@@ -146,3 +153,146 @@ def cotizar(
     return PropuestaRevision(
         situacion.IdSituacion, liquidacion.capital_pendiente, interes, plan
     )
+
+
+@dataclass(frozen=True)
+class SolicitudCambio:
+    referencia: UUID
+    motivo: str
+    tipo: TipoRevision
+    plazo: int
+    capitalizar_interes: bool
+
+
+class RecepcionRevision(CamelModel):
+    id_revision: int
+    estado: str
+    nivel_requerido: int
+    aprobaciones_requeridas: int
+
+
+def _recepcion(fila: Row) -> RecepcionRevision:
+    return RecepcionRevision(
+        id_revision=fila.IdRevision,
+        estado=fila.Estado,
+        nivel_requerido=fila.NivelRequerido,
+        aprobaciones_requeridas=fila.AprobacionesRequeridas,
+    )
+
+
+def solicitar(
+    conn: Connection,
+    *,
+    credito: int,
+    agencia: str,
+    actor: int,
+    fecha: date,
+    datos: SolicitudCambio,
+) -> tuple[RecepcionRevision, bool]:
+    """Congela condiciones y nivel de aprobación sin modificar el crédito vigente."""
+    titular = _bloquear_credito(conn, credito, agencia)
+    parametros = {"credito": credito, "referencia": str(datos.referencia)}
+    existente = conn.execute(
+        text("""
+        SELECT IdRevision,Estado,NivelRequerido,AprobacionesRequeridas,CreadoPor,
+               Tipo,PlazoMeses,CapitalizaInteres,Motivo
+        FROM Credito.CreditoRevisionSolicitud WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdCredito=:credito AND Referencia=CAST(:referencia AS uniqueidentifier)
+    """),
+        parametros,
+    ).one_or_none()
+    if existente is not None:
+        if existente.CreadoPor != actor:
+            raise problema(404, "REVISION_NO_ENCONTRADA", "La revisión no existe.")
+        if (
+            existente.Tipo,
+            existente.PlazoMeses,
+            existente.CapitalizaInteres,
+            existente.Motivo,
+        ) != (datos.tipo, datos.plazo, datos.capitalizar_interes, datos.motivo):
+            raise problema(
+                409,
+                "REFERENCIA_REVISION_REUTILIZADA",
+                "La referencia ya identifica una solicitud con otras condiciones.",
+            )
+        return _recepcion(existente), False
+
+    estado = conn.execute(
+        text("""
+        SELECT MAX(CASE WHEN Estado='APLICADA' THEN IdSituacion END) AS UltimaSituacion,
+               MAX(CASE WHEN Estado='PENDIENTE' THEN 1 ELSE 0 END) AS Pendiente
+        FROM Credito.CreditoRevisionSolicitud WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdCredito=:credito
+    """),
+        {"credito": credito},
+    ).one()
+    if estado.Pendiente:
+        raise problema(
+            409, "REVISION_PENDIENTE", "El crédito ya tiene una revisión pendiente."
+        )
+
+    propuesta = cotizar(
+        conn,
+        credito=credito,
+        agencia=agencia,
+        fecha=fecha,
+        tipo=datos.tipo,
+        plazo=datos.plazo,
+        capitalizar_interes=datos.capitalizar_interes,
+        ultima_situacion=estado.UltimaSituacion,
+    )
+    version = conn.execute(
+        text("""
+        SELECT TOP (1) p.VersionPlan FROM Credito.CreditoPlanDocumento p WITH (HOLDLOCK)
+        WHERE p.IdSolicitud=:solicitud
+          AND NOT EXISTS (
+            SELECT 1 FROM Credito.CreditoAbonoPlan a WITH (HOLDLOCK)
+            WHERE a.IdSolicitud=p.IdSolicitud AND a.VersionPlan=p.VersionPlan
+              AND a.ReversadoDesde IS NOT NULL
+          )
+        ORDER BY p.VersionPlan DESC
+    """),
+        {"solicitud": titular.IdSolicitud},
+    ).scalar_one_or_none()
+    if version is None:
+        raise problema(
+            409,
+            "PLAN_VIGENTE_NO_DISPONIBLE",
+            "El crédito no tiene un plan verificable.",
+        )
+    nivel, votos = resolucion.regla(
+        conn,
+        propuesta.saldo_capital + propuesta.interes_capitalizado,
+        fecha,
+        agencia,
+    )
+    fila = conn.execute(
+        text("""
+        INSERT Credito.CreditoRevisionSolicitud(
+            IdCredito,IdSolicitud,IdSituacion,VersionPlanOrigen,Referencia,Tipo,
+            PlazoMeses,CapitalizaInteres,Motivo,Capital,InteresCapitalizado,
+            PlanPropuesto,NivelRequerido,AprobacionesRequeridas,FechaContable,CreadoPor)
+        OUTPUT inserted.IdRevision,inserted.Estado,inserted.NivelRequerido,
+               inserted.AprobacionesRequeridas
+        VALUES(:credito,:solicitud,:situacion,:version,CAST(:referencia AS uniqueidentifier),
+               :tipo,:plazo,:capitaliza,:motivo,:capital,:interes,:plan,:nivel,:votos,:fecha,:actor)
+    """),
+        {
+            **parametros,
+            "solicitud": titular.IdSolicitud,
+            "situacion": propuesta.situacion,
+            "version": version,
+            "tipo": datos.tipo.value,
+            "plazo": datos.plazo,
+            "capitaliza": datos.capitalizar_interes,
+            "motivo": datos.motivo,
+            "capital": propuesta.saldo_capital,
+            "interes": propuesta.interes_capitalizado,
+            "plan": propuesta.plan.model_dump_json(by_alias=True),
+            "nivel": nivel,
+            "votos": votos,
+            "fecha": fecha,
+            "actor": actor,
+        },
+    ).one()
+    return _recepcion(fila), True

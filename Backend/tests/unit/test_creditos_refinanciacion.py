@@ -3,6 +3,7 @@ from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
+from uuid import UUID
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -15,9 +16,8 @@ from tests.sesion import simular_sesion, usuario_con_roles
 FECHA = date(2026, 12, 9)
 
 
-def _conexion(situacion):
-    conn = Mock()
-    credito = SimpleNamespace(
+def _fila_credito():
+    return SimpleNamespace(
         IdCliente=4,
         IdSolicitud=12,
         Estado="Vigente",
@@ -27,8 +27,12 @@ def _conexion(situacion):
         IdSubProducto=5,
         SistemaAmortizacion="FRANCES",
     )
+
+
+def _conexion(situacion):
+    conn = Mock()
     conn.execute.side_effect = [
-        Mock(**{"one_or_none.return_value": credito}),
+        Mock(**{"one_or_none.return_value": _fila_credito()}),
         Mock(**{"one_or_none.return_value": situacion}),
     ]
     return conn
@@ -116,5 +120,137 @@ def test_cotizacion_exige_permiso_explicito():
         respuesta = cliente.post(
             "/creditos/7/refinanciaciones/cotizacion",
             json={"tipo": "Refinanciacion", "plazoMeses": 12},
+        )
+    assert respuesta.status_code == 403
+
+
+SOLICITUD = revision.SolicitudCambio(
+    UUID("68edbdee-e10a-4d0e-8d17-a902f373a847"),
+    "Ampliación de plazo",
+    revision.TipoRevision.REFINANCIACION,
+    12,
+    False,
+)
+
+
+def _solicitar(conn):
+    return revision.solicitar(
+        conn, credito=7, agencia="001", actor=8, fecha=FECHA, datos=SOLICITUD
+    )
+
+
+def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch):
+    conn = Mock()
+    conn.execute.side_effect = [
+        Mock(**{"one_or_none.return_value": _fila_credito()}),
+        Mock(**{"one_or_none.return_value": None}),
+        Mock(**{"one.return_value": SimpleNamespace(UltimaSituacion=9, Pendiente=0)}),
+        Mock(**{"scalar_one_or_none.return_value": 2}),
+        Mock(
+            **{
+                "one.return_value": SimpleNamespace(
+                    IdRevision=41,
+                    Estado="PENDIENTE",
+                    NivelRequerido=3,
+                    AprobacionesRequeridas=2,
+                )
+            }
+        ),
+    ]
+    plan = Mock(**{"model_dump_json.return_value": "{}"})
+    cotizar = Mock(
+        return_value=revision.PropuestaRevision(10, Decimal(100), Decimal(0), plan)
+    )
+    regla = Mock(return_value=(3, 2))
+    monkeypatch.setattr(revision, "cotizar", cotizar)
+    monkeypatch.setattr(revision.resolucion, "regla", regla)
+
+    recepcion, creada = _solicitar(conn)
+
+    assert (
+        creada
+        and recepcion.id_revision == 41
+        and recepcion.aprobaciones_requeridas == 2
+    )
+    assert cotizar.call_args.kwargs["ultima_situacion"] == 9
+    regla.assert_called_once_with(conn, Decimal(100), FECHA, "001")
+    persistido = conn.execute.call_args.args[1]
+    assert (
+        persistido["solicitud"],
+        persistido["situacion"],
+        persistido["version"],
+    ) == (12, 10, 2)
+    assert (persistido["nivel"], persistido["votos"], persistido["plan"]) == (
+        3,
+        2,
+        "{}",
+    )
+
+
+@pytest.mark.parametrize(
+    ("actor_existente", "motivo", "error"),
+    [(8, SOLICITUD.motivo, None), (8, "Otro motivo", 409), (9, SOLICITUD.motivo, 404)],
+)
+def test_reintento_reutiliza_identidad_y_rechaza_cambios(
+    monkeypatch, actor_existente, motivo, error
+):
+    conn = Mock()
+    existente = SimpleNamespace(
+        IdRevision=41,
+        Estado="PENDIENTE",
+        NivelRequerido=3,
+        AprobacionesRequeridas=2,
+        CreadoPor=actor_existente,
+        Motivo=motivo,
+        Tipo=SOLICITUD.tipo,
+        CapitalizaInteres=False,
+        PlazoMeses=12,
+    )
+    conn.execute.side_effect = [
+        Mock(**{"one_or_none.return_value": _fila_credito()}),
+        Mock(**{"one_or_none.return_value": existente}),
+    ]
+    cotizar = Mock()
+    monkeypatch.setattr(revision, "cotizar", cotizar)
+    if error is None:
+        recepcion, creada = _solicitar(conn)
+        assert not creada and recepcion.id_revision == 41
+    else:
+        with pytest.raises(HTTPException) as fallo:
+            _solicitar(conn)
+        assert fallo.value.status_code == error
+    cotizar.assert_not_called()
+    assert conn.execute.call_count == 2
+
+
+def test_bloquea_segunda_solicitud_pendiente(monkeypatch):
+    conn = Mock()
+    conn.execute.side_effect = [
+        Mock(**{"one_or_none.return_value": _fila_credito()}),
+        Mock(**{"one_or_none.return_value": None}),
+        Mock(
+            **{"one.return_value": SimpleNamespace(UltimaSituacion=None, Pendiente=1)}
+        ),
+    ]
+    cotizar = Mock()
+    monkeypatch.setattr(revision, "cotizar", cotizar)
+    with pytest.raises(HTTPException, match="REVISION_PENDIENTE"):
+        _solicitar(conn)
+    cotizar.assert_not_called()
+
+
+def test_solicitud_exige_permiso_explicito():
+    app = FastAPI()
+    app.include_router(refinanciacion_api.router)
+    simular_sesion(app, usuario_con_roles("ASESOR"))
+    with TestClient(app) as cliente:
+        respuesta = cliente.post(
+            "/creditos/7/refinanciaciones",
+            json={
+                "tipo": "Refinanciacion",
+                "plazoMeses": 12,
+                "referencia": str(SOLICITUD.referencia),
+                "motivo": SOLICITUD.motivo,
+            },
         )
     assert respuesta.status_code == 403
