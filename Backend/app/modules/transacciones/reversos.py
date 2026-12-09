@@ -277,6 +277,23 @@ def _validar_reverso(
         raise _ya_reversada()
     jornada = _jornada_solicitante(conn, datos.id_solicitante, objetivo.agencia)
     original = _operacion_original(conn, id_original, objetivo.agencia)
+    if (
+        original["TipoTransaccion"] == "Deposito"
+        and conn.execute(
+            text("""
+            SELECT 1 FROM Credito.CreditoCancelacionEfectivo v WITH (UPDLOCK,HOLDLOCK)
+            JOIN Transacciones.Transaccion p WITH (HOLDLOCK) ON p.IdTransaccion=v.IdPago
+            WHERE v.IdDeposito=:deposito AND p.Estado<>'Reversada'
+        """),
+            {"deposito": id_original},
+        ).scalar_one_or_none()
+        == 1
+    ):
+        raise problema(
+            409,
+            "CANCELACION_EFECTIVO_VIGENTE",
+            "Reverse primero la cancelación de crédito vinculada a este depósito.",
+        )
     movimiento_caja = repo.movimiento_caja_de_transaccion(conn, id_original)
     transferencia = original["TipoTransaccion"] == TRANSFERENCIA
     if transferencia:

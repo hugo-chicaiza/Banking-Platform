@@ -535,7 +535,14 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "POST",
         "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}/validacion",
     ): ("SUPERVISOR",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/cancelacion/previsualizacion"): (
+        "CAJERO",
+    ),
     ("POST", "/api/v1/creditos/{idCredito}/pagos"): ("CAJERO",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/abono/previsualizacion"): ("CAJERO",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/abonos"): ("CAJERO",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/abonos/{version}/plan"): ("CAJERO",),
+    ("POST", "/api/v1/creditos/{idCredito}/pagos/cancelacion/efectivo"): ("CAJERO",),
     ("GET", "/api/v1/creditos/{idCredito}/seguimiento"): (
         "AUDITOR",
         "CONTADOR",

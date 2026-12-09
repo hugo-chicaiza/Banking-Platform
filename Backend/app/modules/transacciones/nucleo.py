@@ -557,12 +557,18 @@ def _persistir_rechazo(
     canal: int,
     cuenta: int,
     monto: Decimal,
+    *,
+    transaccion_compartida: bool = False,
 ) -> Iterator[None]:
     """Revierte la operación y registra el rechazo en un commit propio."""
     try:
         yield
     except Rechazo as rechazo:
-        if peticion.id_solicitud_aprobada is not None or peticion.fecha_hora is None:
+        if (
+            transaccion_compartida
+            or peticion.id_solicitud_aprobada is not None
+            or peticion.fecha_hora is None
+        ):
             # Dentro de la transacción de E0-08 no hay commit propio posible.
             raise rechazo.error from None
         with (
@@ -734,6 +740,8 @@ def ejecutar_operacion(
     cuenta: int,
     monto: Decimal,
     contexto: ContextoOperacion[R],
+    *,
+    transaccion_compartida: bool = False,
 ) -> tuple[R, bool]:
     """Ejecuta la operación completa. Devuelve (resultado, es_repeticion).
 
@@ -743,7 +751,7 @@ def ejecutar_operacion(
     adaptador = contexto.adaptador
     peticion = contexto.peticion
     aprobada = peticion.id_solicitud_aprobada is not None
-    if aprobada and not conn.in_transaction():
+    if (aprobada or transaccion_compartida) and not conn.in_transaction():
         raise RuntimeError("La ejecucion aprobada requiere la transaccion de E0-08.")
 
     with auditar(
@@ -757,8 +765,17 @@ def ejecutar_operacion(
         if canal <= 0 or cuenta <= 0 or monto <= 0:
             raise ValueError("Datos monetarios inválidos.")
         with (
-            _persistir_rechazo(conn, adaptador, peticion, tipo, canal, cuenta, monto),
-            nullcontext() if aprobada else conn.begin(),
+            _persistir_rechazo(
+                conn,
+                adaptador,
+                peticion,
+                tipo,
+                canal,
+                cuenta,
+                monto,
+                transaccion_compartida=transaccion_compartida,
+            ),
+            nullcontext() if aprobada or transaccion_compartida else conn.begin(),
         ):
             peticion.fecha_hora = reloj(conn)
             verificar_canal(conn, canal, adaptador.codigo_canal)
@@ -788,6 +805,12 @@ def ejecutar_operacion(
                 prevalidacion=False,
             )
             if requiere_aprobacion and not aprobada:
+                if transaccion_compartida:
+                    raise problema(
+                        409,
+                        "OPERACION_REQUIERE_APROBACION",
+                        "La operación requiere el circuito de aprobación monetaria.",
+                    )
                 # E0-08 confirma la solicitud por su cuenta; aquí todo se revierte (202).
                 adaptador.solicitar_aprobacion(conn, peticion, tipo)
             adaptador.catalogar(conn)

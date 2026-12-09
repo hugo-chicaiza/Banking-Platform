@@ -28,7 +28,16 @@ class EvidenciaOperacion(CamelModel):
 class OperacionCredito(CamelModel):
     id_transaccion: int
     id_transaccion_original: int | None
-    tipo: Literal["DESEMBOLSO", "PAGO", "REVERSO_DESEMBOLSO", "REVERSO_PAGO"]
+    tipo: Literal[
+        "DESEMBOLSO",
+        "PAGO",
+        "ABONO",
+        "CANCELACION",
+        "REVERSO_DESEMBOLSO",
+        "REVERSO_PAGO",
+        "REVERSO_ABONO",
+        "REVERSO_CANCELACION",
+    ]
     usuario_id: int
     id_agencia: str | None
     fecha_contable: date
@@ -46,9 +55,14 @@ WITH Originales AS (
     SELECT IdTransaccionDesembolso AS id, 'DESEMBOLSO' AS tipo, 'TRX_OPERACION' AS codigo
     FROM Credito.CreditoDesembolso WHERE IdCredito=:credito
     UNION
-    SELECT p.IdTransaccion, 'PAGO', 'CRE_PAGO'
+    SELECT p.IdTransaccion,
+           CASE WHEN ab.IdTransaccion IS NOT NULL THEN 'ABONO'
+                WHEN p.EsCancelacionAnticipada=1 THEN 'CANCELACION' ELSE 'PAGO' END,
+           CASE WHEN ab.IdTransaccion IS NOT NULL THEN 'CRE_ABONO_CAPITAL'
+                WHEN p.EsCancelacionAnticipada=1 THEN 'CRE_CANCELACION_TOTAL' ELSE 'CRE_PAGO' END
     FROM Credito.CreditoCuotaPago p
     JOIN Credito.CreditoCuota q ON q.IdCuota=p.IdCuota
+    LEFT JOIN Credito.CreditoAbonoPlan ab ON ab.IdTransaccion=p.IdTransaccion AND ab.IdCredito=q.IdCredito
     WHERE q.IdCredito=:credito
 ),
 Referencias AS (

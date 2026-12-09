@@ -497,6 +497,17 @@ def test_h08_reverso_de_deposito_con_disponible_exacto_202(trx: Contexto) -> Non
     assert not trx.llamadas["insertar_movimiento_caja"]
 
 
+def test_reverso_deposito_protege_cancelacion_en_efectivo(trx: Contexto) -> None:
+    _reverso_de_deposito(trx, Saldo=Decimal("40.00"))
+    trx.conn.execute.return_value.scalar_one_or_none.return_value = 1
+
+    respuesta = solicitar_reverso(trx)
+
+    assert respuesta.status_code == 409
+    assert code(respuesta) == "CANCELACION_EFECTIVO_VIGENTE"
+    assert not trx.llamadas["aplicar_movimiento_cuenta"]
+
+
 def test_e708_reintegro_de_comision_cubre_debito_del_deposito(trx: Contexto) -> None:
     _reverso_de_deposito(trx, Saldo=Decimal("39.50"))
     trx.fake("_cobros", [{"IdCuenta": 501, "Monto": Decimal("0.50")}], reversos)

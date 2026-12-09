@@ -13,14 +13,22 @@ from app.modules.creditos import plan_pdf
 from app.modules.creditos.schemas import Simulacion
 
 
-def guardar_plan(conn: Connection, id_: int, plan: Simulacion, fecha: date) -> int:
-    version = conn.execute(
+def guardar_plan(
+    conn: Connection,
+    id_: int,
+    plan: Simulacion,
+    fecha: date,
+    *,
+    version_minima: int = 1,
+) -> int:
+    siguiente = conn.execute(
         text("""
         SELECT COALESCE(MAX(VersionPlan),0)+1
         FROM Credito.CreditoPlanDocumento WHERE IdSolicitud=:id
     """),
         {"id": id_},
     ).scalar_one()
+    version = max(siguiente, version_minima)
     clave = uuid4()
     # Commit the recovery intent before the external write. The request keeps the
     # application row locked until the business transaction commits or rolls back.
