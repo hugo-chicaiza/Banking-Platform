@@ -180,6 +180,7 @@ def preparar_confirmacion(ctx: Contexto, fila: dict[str, Any] | None = None) -> 
     ctx.fake("obtener_jornada", JORNADA)
     ctx.fake("id_fecha_contable", 20261104)
     ctx.fake("obtener_dotacion", DOTACION)
+    ctx.fake("obtener_cuadre_de_jornada", None)
     ctx.fake(
         "registrar_dotacion",
         {"IdDotacionCaja": 801, "IdMovimientoBoveda": 9001, "BovedaBajoMinimo": True},
@@ -397,4 +398,27 @@ def test_confirmacion_falla_si_se_revoca_autorizacion(ctx: Contexto) -> None:
     respuesta = ctx.cliente.post(RUTA)
     assert respuesta.status_code == 403
     assert code(respuesta) == "AUTORIZADOR_NO_VALIDO"
+    assert not ctx.llamadas["registrar_dotacion"]
+
+
+def test_dotacion_invalida_el_conteo_anterior(ctx: Contexto) -> None:
+    preparar_confirmacion(ctx)
+    ctx.fake("generar_asiento", 1, dotaciones)
+    ctx.fake("calcular_totales", {})
+    contado = {"IdCuadreCaja": 70, "SaldoFinalFisico": Decimal(100)}
+    ctx.fake("obtener_cuadre_de_jornada", contado)
+    ctx.fake("invalidar", {"idCuadreCaja": 70}, dotaciones.recuento)
+    r = ctx.cliente.post(RUTA)
+    assert r.status_code == 201, r.text
+    assert ctx.llamadas["invalidar"] == [
+        (55, contado, ID_SUPERVISOR, "Dotación 801 posterior al conteo")
+    ]
+
+
+def test_sin_dotacion_despues_de_la_devolucion_final(ctx: Contexto) -> None:
+    preparar_confirmacion(ctx)
+    ctx.fake("calcular_totales", {"TotalDevolucionFinal": Decimal(100)})
+    ctx.fake("obtener_cuadre_de_jornada", {"SaldoFinalFisico": Decimal(100)})
+    r = ctx.cliente.post(RUTA)
+    assert code(r) == "CUADRE_YA_DEVUELTO"
     assert not ctx.llamadas["registrar_dotacion"]

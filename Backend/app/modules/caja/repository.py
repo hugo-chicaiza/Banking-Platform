@@ -964,6 +964,38 @@ def registrar_conteo(
     return resultado.rowcount == 1
 
 
+def invalidar_conteo(conn: Connection, id_cuadre: int) -> None:
+    """Devuelve el cuadre a PENDIENTE. El llamador tiene bloqueada la jornada."""
+    conn.execute(
+        text(
+            """
+            UPDATE Caja.CuadreCaja
+            SET SaldoFinalFisico = NULL,
+                DiferenciaDinero = NULL,
+                EstadoCuadre = 'PENDIENTE',
+                IdAutorizadoPor = NULL,
+                BorradorConteo = NULL
+            WHERE IdCuadreCaja = :id
+            """
+        ),
+        {"id": id_cuadre},
+    )
+
+
+def devolucion_final_pendiente(conn: Connection, jornada: int) -> bool:
+    return (
+        conn.scalar(
+            text("""
+            SELECT TOP (1) 1 FROM Caja.SolicitudDevolucion
+            WHERE IdJornadaCaja=:jornada AND Resultado IS NULL AND Cancelada=0
+              AND JSON_VALUE(Datos, '$.id_cuadre_caja') IS NOT NULL
+        """),
+            {"jornada": jornada},
+        )
+        == 1
+    )
+
+
 # --- CAJ-15: devolución a bóveda ----------
 
 

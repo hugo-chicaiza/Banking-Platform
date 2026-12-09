@@ -32,6 +32,7 @@ from app.modules.caja import (
     horario,
     inventario,
     persona_ventanilla,
+    recuento,
     reintentos,
 )
 from app.modules.caja import repository as repo
@@ -964,12 +965,16 @@ def borrador_conteo(
         if datos is None:
             guardado = cuadre["BorradorConteo"]
             return BorradorConteo.model_validate_json(guardado) if guardado else None
-        if jornada["Estado"] != "ABIERTA" or cuadre["SaldoFinalFisico"] is not None:
+        totales = _totales(conn, id_jornada)
+        if jornada["Estado"] != "ABIERTA" or (
+            cuadre["IdAutorizadoPor"] is not None and recuento.vigente(totales, cuadre)
+        ):
             raise problema(
                 409,
                 "BORRADOR_CONTEO_NO_EDITABLE",
-                "El conteo ya se finalizó o la jornada no está abierta.",
+                "El cuadre ya se autorizó o la jornada no está abierta.",
             )
+        recuento.exigir_sin_devolucion_final(conn, id_jornada, totales)
         monto_de_desglose(conn, datos.desglose)
         conn.execute(
             text("""
@@ -996,14 +1001,14 @@ def registrar_conteo(
         ip,
         f"jornada={id_jornada}",
     ) as registro:
-        exigir_id_interno(id_interno)
+        actor = exigir_id_interno(id_interno)
 
         with conn.begin():
             jornada = jornada_bloqueada(conn, id_jornada)
 
             verificar_alcance(
                 usuario,
-                id_interno,
+                actor,
                 jornada,
                 ("CAJERO",),
             )
@@ -1033,28 +1038,35 @@ def registrar_conteo(
 
             registro.id_registro = str(cuadre["IdCuadreCaja"])
 
-            if cuadre["IdAutorizadoPor"] is not None:
+            totales = _totales(conn, id_jornada)
+            if cuadre["IdAutorizadoPor"] is not None and recuento.vigente(
+                totales, cuadre
+            ):
                 raise problema(
                     409,
                     "CUADRE_YA_CERRADO",
                     "El cuadre ya fue cerrado.",
                 )
-
-            totales = _totales(conn, id_jornada)
-            if decimal(totales.get("TotalDevolucionFinal", 0)):
-                raise problema(
-                    409, "CUADRE_YA_DEVUELTO", "El efectivo contado ya se devolvió."
-                )
+            recuento.exigir_sin_devolucion_final(conn, id_jornada, totales)
 
             fisico = decimal(datos.saldo_final_fisico)
-            borrador = cuadre.get("BorradorConteo")
-            if (
-                borrador
-                and monto_de_desglose(
-                    conn, BorradorConteo.model_validate_json(borrador).desglose
-                )
-                != fisico
-            ):
+            trazada = inventario.existe(conn, id_jornada)
+            # El borrador exige al menos una pieza: no puede expresar un conteo en cero.
+            guardado = cuadre.get("BorradorConteo") if fisico else None
+            desglose = (
+                BorradorConteo.model_validate_json(guardado).desglose
+                if guardado
+                else None
+            )
+            if desglose and monto_de_desglose(conn, desglose) != fisico:
+                # Con inventario el desglose es obligatorio: el mismo código que sin
+                # borrador permite al cliente reemplazarlo y repetir el conteo.
+                if trazada:
+                    raise problema(
+                        422,
+                        "DESGLOSE_REQUERIDO",
+                        "El borrador no coincide con el total. Guarde el desglose actual.",
+                    )
                 raise problema(
                     422,
                     "CONTEO_NO_COINCIDE_CON_BORRADOR",
@@ -1062,15 +1074,29 @@ def registrar_conteo(
                 )
 
             diferencia = fisico - saldo_esperado(totales)
-            if inventario.existe(conn, id_jornada):
-                inventario.confirmar_conteo(
+            cambios: dict[str, Any] = {"conteo": str(fisico)}
+            if cuadre["IdAutorizadoPor"] is not None:
+                cambios["conteoInvalidado"] = recuento.invalidar(
                     conn,
                     id_jornada,
-                    BorradorConteo.model_validate_json(borrador).desglose
-                    if borrador
-                    else None,
-                    fisico,
+                    cuadre,
+                    actor,
+                    "Movimientos posteriores al conteo autorizado",
                 )
+            elif cuadre["SaldoFinalFisico"] is not None:
+                cambios["conteoAnterior"] = {
+                    "conteo": str(cuadre["SaldoFinalFisico"]),
+                    "diferencia": str(cuadre["DiferenciaDinero"]),
+                    "piezas": inventario.conteo_confirmado(conn, id_jornada)
+                    if trazada
+                    else None,
+                }
+            if desglose:
+                cambios["piezas"] = {
+                    str(p.id_denominacion): p.cantidad for p in desglose
+                }
+            if trazada:
+                inventario.confirmar_conteo(conn, id_jornada, desglose, fisico)
 
             # CuadreCaja guarda solo el último conteo: el anterior queda en la
             # auditoría para que una reescritura no borre el rastro (A-15).
@@ -1094,7 +1120,7 @@ def registrar_conteo(
                     "El cuadre ya fue cerrado.",
                 )
 
-            registro.confirmar(conn)
+            registro.confirmar(conn, cambios=cambios)
             return _recargar_cuadre(
                 conn,
                 cuadre["IdCuadreCaja"],
@@ -1364,7 +1390,7 @@ def registrar_devolucion(
                         "CUADRE_NO_CORRESPONDE",
                         "El cuadre no pertenece a la jornada.",
                     )
-                exigir_conteo_vigente(conn, id_jornada, cuadre, devolucion_final=True)
+                exigir_conteo_vigente(conn, id_jornada, cuadre)
                 if (
                     cuadre["SaldoFinalFisico"] is not None
                     and decimal(cuadre["DiferenciaDinero"])
@@ -1451,19 +1477,14 @@ def registrar_devolucion(
 # --- CAJ-17: autorización del cuadre ----------
 
 
-def exigir_conteo_vigente(
-    conn: Connection, id_jornada: int, cuadre: Fila, *, devolucion_final: bool = False
-) -> Decimal:
+def exigir_conteo_vigente(conn: Connection, id_jornada: int, cuadre: Fila) -> Decimal:
     """409 si los totales cambiaron después del último conteo físico.
 
-    Una devolución o una dotación posterior al conteo cambia el saldo esperado.
-    Autorizar ese conteo dejaría la jornada sin salida: CAJ-18 lo rechaza por
-    desactualizado y CAJ-16 ya no admite un conteo nuevo sobre un cuadre autorizado.
+    Devuelve lo entregado a bóveda en la devolución final, que no cuenta como cambio.
     """
     totales = _totales(conn, id_jornada)
     devuelto = decimal(totales.get("TotalDevolucionFinal", 0))
-    saldo = saldo_esperado(totales) + (devuelto if devolucion_final else Decimal(0))
-    if saldo != saldo_esperado(cuadre):
+    if not recuento.vigente(totales, cuadre):
         raise problema(
             409,
             "CUADRE_DESACTUALIZADO",
@@ -1539,7 +1560,7 @@ def autorizar_cuadre(
                     "El cuadre ya fue autorizado.",
                 )
 
-            exigir_conteo_vigente(conn, id_jornada, cuadre, devolucion_final=True)
+            exigir_conteo_vigente(conn, id_jornada, cuadre)
 
             if (
                 cuadre["EstadoCuadre"] in ("SOBRANTE", "FALTANTE")
@@ -1567,11 +1588,12 @@ def autorizar_cuadre(
             cambios = {"idAutorizadoPor": actor}
             if diferencia:
                 plantilla = "CAJA_FALTANTE" if diferencia < 0 else "CAJA_SOBRANTE"
+                clave, _ = recuento.asiento_diferencia(conn, cuadre["IdCuadreCaja"])
                 cambios["idAsientoContable"] = generar_asiento(
                     conn,
                     OperacionContable(
                         codigo_plantilla=plantilla,
-                        clave_evento=f"DIFERENCIA_CUADRE_CAJA:{cuadre['IdCuadreCaja']}",
+                        clave_evento=clave,
                         id_agencia=jornada["IdAgencia"].strip(),
                         id_fecha_contable=cuadre["IdFechaContable"],
                         id_usuario=actor,
@@ -1658,9 +1680,7 @@ def cerrar_jornada(
 
             # Comprobar que los totales no cambiaron
             # después del conteo físico.
-            devuelto = exigir_conteo_vigente(
-                conn, id_jornada, cuadre, devolucion_final=True
-            )
+            devuelto = exigir_conteo_vigente(conn, id_jornada, cuadre)
 
             # Si existe diferencia, exigir autorización.
             if (

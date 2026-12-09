@@ -130,6 +130,25 @@ def _piezas(desglose: list[Desglose]) -> dict[int, int]:
     return {p.id_denominacion: p.cantidad for p in desglose if p.cantidad}
 
 
+def conteo_confirmado(conn: Connection, jornada: int) -> dict[str, int] | None:
+    guardado = conn.scalar(
+        text(
+            "SELECT ConteoConfirmado FROM Caja.InventarioJornada WHERE IdJornadaCaja=:jornada"
+        ),
+        {"jornada": jornada},
+    )
+    return json.loads(guardado) if guardado else None
+
+
+def anular_conteo(conn: Connection, jornada: int) -> None:
+    conn.execute(
+        text(
+            "UPDATE Caja.InventarioJornada SET ConteoConfirmado=NULL WHERE IdJornadaCaja=:jornada"
+        ),
+        {"jornada": jornada},
+    )
+
+
 def confirmar_conteo(
     conn: Connection,
     jornada: int,
