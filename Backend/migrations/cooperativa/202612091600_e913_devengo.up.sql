@@ -8,6 +8,8 @@ IF OBJECT_ID(N'Credito.Credito',N'U') IS NULL
 
 BEGIN TRY
     BEGIN TRANSACTION;
+    IF COL_LENGTH(N'Contabilidad.TiposAsiento',N'Modulo') IS NULL
+        THROW 57988,'Falta Modulo en el catalogo contable. Valide el esquema de destino.',1;
     INSERT Parametros.Parametro(Clave,Modulo,Descripcion,TipoDato,EsSensible)
     SELECT 'CRE_INICIO_DEVENGO','Creditos',N'Fecha inicial aprobada para el devengo ordinario (AAAA-MM-DD)','Texto',1
     WHERE NOT EXISTS(SELECT 1 FROM Parametros.Parametro WITH(UPDLOCK,HOLDLOCK) WHERE Clave='CRE_INICIO_DEVENGO');
@@ -40,8 +42,11 @@ BEGIN TRY
     DECLARE @codigo varchar(30)='CREDITO_INTERES_DEVENGO',
             @nombre nvarchar(100)=N'Devengo ordinario de interes de credito';
     IF NOT EXISTS(SELECT 1 FROM Contabilidad.TiposAsiento WITH(UPDLOCK,HOLDLOCK) WHERE Codigo=@codigo)
-        INSERT Contabilidad.TiposAsiento(Codigo,Nombre,Descripcion,EsManual,Estado)
-        VALUES(@codigo,@nombre,@nombre,0,'A');
+        INSERT Contabilidad.TiposAsiento(Codigo,Nombre,Descripcion,EsManual,Estado,RequiereAprobacion,Modulo)
+        VALUES(@codigo,@nombre,@nombre,0,'A',0,'Creditos');
+    IF NOT EXISTS(SELECT 1 FROM Contabilidad.TiposAsiento WHERE Codigo=@codigo
+                  AND Modulo='Creditos' AND Estado='A' AND EsManual=0 AND RequiereAprobacion=0)
+        THROW 57985,'El tipo de devengo existente no coincide con el catalogo de Creditos.',1;
     IF NOT EXISTS(SELECT 1 FROM Contabilidad.ConceptoContable WITH(UPDLOCK,HOLDLOCK) WHERE CodigoConcepto='CRE_DEVENGO')
         INSERT Contabilidad.ConceptoContable(CodigoConcepto,ConceptoDetalle,Estado)
         VALUES('CRE_DEVENGO',@nombre,'Activo');

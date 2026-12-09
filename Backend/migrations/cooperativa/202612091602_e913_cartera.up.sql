@@ -5,6 +5,8 @@ IF OBJECT_ID(N'Credito.CreditoDevengo',N'U') IS NULL
     THROW 57987,'Aplique primero 202612091600_e913_devengo.',1;
 BEGIN TRY
     BEGIN TRANSACTION;
+    IF COL_LENGTH(N'Contabilidad.TiposAsiento',N'Modulo') IS NULL
+        THROW 57988,'Falta Modulo en el catalogo contable. Valide el esquema de destino.',1;
     IF COL_LENGTH(N'Credito.CreditoDevengo',N'InteresContabilizado') IS NULL
         ALTER TABLE Credito.CreditoDevengo ADD InteresContabilizado decimal(18,2) NULL;
     IF OBJECT_ID(N'Credito.CreditoCarteraEvento',N'U') IS NULL
@@ -22,9 +24,13 @@ BEGIN TRY
     INSERT @tipos VALUES ('CREDITO_RECLASIFICACION',N'Reclasificacion de cartera de credito'),
                          ('CREDITO_SUSPENSO',N'Suspension del interes ordinario de credito'),
                          ('CREDITO_REACTIVA_INTERES',N'Reactivacion del interes ordinario de credito');
-    INSERT Contabilidad.TiposAsiento(Codigo,Nombre,Descripcion,EsManual,Estado)
-    SELECT t.Codigo,t.Nombre,t.Nombre,0,'A' FROM @tipos t
+    INSERT Contabilidad.TiposAsiento(Codigo,Nombre,Descripcion,EsManual,Estado,RequiereAprobacion,Modulo)
+    SELECT t.Codigo,t.Nombre,t.Nombre,0,'A',0,'Creditos' FROM @tipos t
     WHERE NOT EXISTS(SELECT 1 FROM Contabilidad.TiposAsiento a WITH(UPDLOCK,HOLDLOCK) WHERE a.Codigo=t.Codigo);
+    IF EXISTS(SELECT 1 FROM @tipos t WHERE NOT EXISTS (
+              SELECT 1 FROM Contabilidad.TiposAsiento a WHERE a.Codigo=t.Codigo
+                  AND a.Modulo='Creditos' AND a.Estado='A' AND a.EsManual=0 AND a.RequiereAprobacion=0))
+        THROW 57987,'Un tipo de cartera existente no coincide con el catalogo de Creditos.',1;
     INSERT Contabilidad.ConceptoContable(CodigoConcepto,ConceptoDetalle,Estado)
     SELECT t.Codigo,t.Nombre,'Activo' FROM @tipos t
     WHERE NOT EXISTS(SELECT 1 FROM Contabilidad.ConceptoContable a WITH(UPDLOCK,HOLDLOCK) WHERE a.CodigoConcepto=t.Codigo);
@@ -50,6 +56,16 @@ BEGIN TRY
         ('CREDITO_REACTIVA_INTERES',3,'CREDITO','INTERES_SUSPENSO','INTERES'),
         ('CREDITO_REACTIVA_INTERES',4,'DEBITO','CONTRA_INTERES_SUSPENSO','INTERES')
     ) l(Codigo,Orden,Lado,Rol,Componente) ON l.Codigo=n.Codigo;
+    IF EXISTS(SELECT 1 FROM @tipos t WHERE NOT EXISTS (
+              SELECT 1 FROM Contabilidad.PlantillaAsiento p
+              JOIN Contabilidad.TiposAsiento a ON a.IdTipoAsiento=p.IdTipoAsiento
+              JOIN Contabilidad.ConceptoContable c ON c.IdConceptoContable=p.IdConceptoContable
+              WHERE p.CodigoPlantilla=t.Codigo AND a.Codigo=t.Codigo AND c.CodigoConcepto=t.Codigo
+                AND p.Origen='CREDITO' AND p.Estado=1 AND c.Estado='Activo'
+                AND (SELECT COUNT(*) FROM Contabilidad.PlantillaAsientoDetalle l
+                     WHERE l.IdPlantillaAsiento=p.IdPlantillaAsiento)=
+                    CASE WHEN t.Codigo='CREDITO_RECLASIFICACION' THEN 2 ELSE 4 END))
+        THROW 57987,'Falta una plantilla activa y completa de cartera. Revise el catalogo existente.',1;
     COMMIT TRANSACTION;
 END TRY
 BEGIN CATCH
