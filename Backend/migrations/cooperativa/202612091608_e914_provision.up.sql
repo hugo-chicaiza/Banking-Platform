@@ -19,8 +19,18 @@ BEGIN TRY
             PorcentajeProvision decimal(5,2) NOT NULL CHECK(PorcentajeProvision BETWEEN 0 AND 100),
             ProvisionEjercicio decimal(18,2) NOT NULL CHECK(ProvisionEjercicio>=0),
             ProvisionAnteriores decimal(18,2) NOT NULL CHECK(ProvisionAnteriores>=0),
+            IdCuentaProvision int NOT NULL REFERENCES Contabilidad.CuentasContables(IdCuentaContable),
             IdAsiento int NULL REFERENCES Contabilidad.AsientoContable(IdAsientoContable),
             CONSTRAINT PK_E914_Clasificacion PRIMARY KEY(IdCredito,Anio,Mes)
+        );
+    IF OBJECT_ID(N'Credito.CreditoCorteMensual',N'U') IS NULL
+        CREATE TABLE Credito.CreditoCorteMensual(
+            Anio smallint NOT NULL CHECK(Anio>=1900),
+            Mes tinyint NOT NULL CHECK(Mes BETWEEN 1 AND 12),
+            IdFechaContable int NOT NULL REFERENCES Contabilidad.FechaContable(IdFechaContable),
+            Creditos int NOT NULL CHECK(Creditos>=0),
+            GruposBandas int NOT NULL CHECK(GruposBandas>=0),
+            CONSTRAINT PK_E914_CorteMensual PRIMARY KEY(Anio,Mes)
         );
     IF NOT EXISTS(SELECT 1 FROM Contabilidad.RolCuentaProducto WITH(UPDLOCK,HOLDLOCK)
                   WHERE CodigoRol='RECUPERACION_PROVISION')

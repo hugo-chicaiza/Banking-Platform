@@ -5,6 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from decimal import Decimal
+from itertools import pairwise
 
 from sqlalchemy import Connection, text
 
@@ -13,6 +14,7 @@ from app.modules.contabilidad import repository
 from app.modules.contabilidad.asientos import OperacionContable
 from app.modules.creditos.cartera_devengo import (
     _asentar,
+    _bandas_vigentes,
     _cartera_destino,
     _cartera_origen,
 )
@@ -72,6 +74,24 @@ def preparar(
         )
         for grupo, movimientos in por_subproducto.items()
     }
+
+
+def validar_cinco_bandas(conn: Connection, fecha: date) -> None:
+    vigentes = _bandas_vigentes(conn, fecha).get("PorVencer", [])
+    if (
+        len(vigentes) != 5
+        or vigentes[0].dias_desde not in (0, 1)
+        or vigentes[-1].dias_hasta is not None
+        or any(
+            desde.dias_hasta is None or desde.dias_hasta + 1 != hasta.dias_desde
+            for desde, hasta in pairwise(vigentes)
+        )
+    ):
+        raise problema(
+            409,
+            "BANDAS_MADURACION_INCOMPLETAS",
+            "El corte requiere cinco bandas vigentes y contiguas para cartera por vencer.",
+        )
 
 
 def contabilizar(
