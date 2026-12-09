@@ -136,7 +136,9 @@ def auditoria_decisiones(
                    a.UsuarioID AS usuario_id, a.IdAgencia AS id_agencia,
                    a.RolesWorkOS AS roles_work_os,
                    a.FechaHoraUTC AT TIME ZONE 'UTC' AS fecha_utc,
-                   CAST(NULL AS varchar(200)) AS motivo
+                   CAST(NULL AS varchar(200)) AS motivo,
+                   TRY_CONVERT(int,COALESCE(JSON_VALUE(a.Cambios,'$.nivelJerarquia'),JSON_VALUE(a.Cambios,'$.nivel'))) AS nivel,
+                   TRY_CONVERT(decimal(18,2),COALESCE(JSON_VALUE(a.Cambios,'$.principal'),JSON_VALUE(a.Cambios,'$.monto'))) AS principal
             FROM Auditoria.vw_Bitacora a
             CROSS APPLY (VALUES
                 ('decision', JSON_VALUE(a.Cambios,'$.idAprobacion')),
@@ -144,7 +146,7 @@ def auditoria_decisiones(
                 ('estado-solicitud', JSON_VALUE(a.Cambios,'$.idHistorial'))
             ) r(tipo,id)
             WHERE a.TipoObjetivo='Credito.CreditoSolicitud' AND a.IdObjetivo=:solicitud
-              AND a.CodigoEvento='CRE_DECISION' AND a.Resultado='Exitoso'
+              AND a.CodigoEvento IN ('CRE_DECISION','CRE_SOLICITUD_EVALUADA') AND a.Resultado='Exitoso'
               AND a.IdEvento IS NOT NULL AND a.FechaHoraUTC IS NOT NULL
               AND r.id IS NOT NULL
             ORDER BY a.FechaHoraUTC,a.IdEvento

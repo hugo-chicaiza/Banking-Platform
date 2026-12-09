@@ -68,10 +68,13 @@ def test_registro_incluye_la_traza_en_la_auditoria(monkeypatch):
     ]
     app.dependency_overrides[cooperativa] = lambda: conn
     monkeypatch.setattr(solicitudes_api.registro, "registrar", lambda *_: 7)
+    conn.execute.return_value.scalar_one.return_value = 17
     trazas = []
 
     def evento(*args, **kwargs):
         trazas.append((kwargs["codigo"], trace_id_actual.get()))
+        if kwargs["codigo"] == "CRE_SOLICITUD_EVALUADA":
+            assert kwargs["cambios"]["idHistorial"] == "17"
 
     monkeypatch.setattr("app.core.security.operador.encolar_evento", evento)
     monkeypatch.setattr(solicitudes_api, "encolar_evento", evento)
