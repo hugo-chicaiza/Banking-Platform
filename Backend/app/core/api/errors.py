@@ -120,6 +120,27 @@ _DB_ERRORES: dict[int, tuple[int, str, str]] = {
         "JORNADA_FUERA_DE_CORTE",
         "La jornada superó su corte. Debe cerrarla.",
     ),
+    # CAJ-10: Boveda.usp_RegistrarSeriesBilletes según CAJ_SERIES_DENOMINACIONES.
+    51206: (
+        422,
+        "DENOMINACION_NO_VALIDA",
+        "La denominación debe ser un billete activo del catálogo.",
+    ),
+    51212: (
+        503,
+        "CONFIGURACION_INCOMPLETA",
+        "La lista de series no corresponde a billetes activos del catálogo.",
+    ),
+    51213: (
+        422,
+        "DENOMINACION_SIN_SERIE",
+        "La política vigente no exige registrar series de esa denominación.",
+    ),
+    51214: (
+        422,
+        "SERIES_SUPERAN_DESGLOSE",
+        "Las series superan los billetes de esa denominación en el depósito.",
+    ),
 }
 
 _ESQUEMA_PROBLEMA: dict[str, Any] = {
