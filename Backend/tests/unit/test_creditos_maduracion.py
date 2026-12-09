@@ -37,8 +37,19 @@ def test_maduracion_concilia_por_credito_y_netea_solo_en_el_mismo_subproducto(
         Mock(), date(2026, 12, 31), [(uno, False), (dos, False), (tres, False)]
     )
     assert grupos == {
-        ("001", 4): maduracion.RepartoBandas({12: Decimal(20)}, {11: Decimal(20)}),
-        ("002", 4): maduracion.RepartoBandas({12: Decimal(10)}, {11: Decimal(10)}),
+        ("001", 4): maduracion.RepartoBandas(
+            {12: Decimal(20)},
+            {11: Decimal(20)},
+            {
+                1: {11: Decimal(-100), 12: Decimal(100)},
+                2: {12: Decimal(-80), 11: Decimal(80)},
+            },
+        ),
+        ("002", 4): maduracion.RepartoBandas(
+            {12: Decimal(10)},
+            {11: Decimal(10)},
+            {3: {11: Decimal(-10), 12: Decimal(10)}},
+        ),
     }
     with pytest.raises(HTTPException, match="COHORTE_CARTERA_DUPLICADA"):
         maduracion.preparar(Mock(), date(2026, 12, 31), [(uno, False), (uno, False)])

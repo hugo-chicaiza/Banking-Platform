@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 
@@ -17,6 +17,7 @@ from app.modules.creditos.devengo import BaseDevengo
 class RepartoBandas:
     debitos: dict[int, Decimal]
     creditos: dict[int, Decimal]
+    variacion_por_credito: dict[int, dict[int, Decimal]] = field(default_factory=dict)
 
 
 def preparar(
@@ -26,6 +27,9 @@ def preparar(
 ) -> dict[tuple[str, int], RepartoBandas]:
     por_subproducto: dict[tuple[str, int], dict[int, Decimal]] = defaultdict(
         lambda: defaultdict(Decimal)
+    )
+    por_credito: dict[tuple[str, int], dict[int, dict[int, Decimal]]] = defaultdict(
+        dict
     )
     vistos: set[int] = set()
     for base, suspendida in cartera:
@@ -45,15 +49,19 @@ def preparar(
                 "BANDAS_CAPITAL_NO_CONCILIADO",
                 "El mayor o el plan vigente difieren del capital al corte.",
             )
-        acumulado = por_subproducto[(base.agencia, base.subproducto)]
-        for cuenta, monto in origen.items():
-            acumulado[cuenta] -= monto
-        for cuenta, monto in destino.items():
-            acumulado[cuenta] += monto
+        grupo = (base.agencia, base.subproducto)
+        acumulado = por_subproducto[grupo]
+        variacion = por_credito[grupo][base.credito] = {}
+        for cuenta in origen.keys() | destino.keys():
+            monto = destino.get(cuenta, Decimal(0)) - origen.get(cuenta, Decimal(0))
+            if monto:
+                variacion[cuenta] = monto
+                acumulado[cuenta] += monto
     return {
         grupo: RepartoBandas(
             {cuenta: monto for cuenta, monto in movimientos.items() if monto > 0},
             {cuenta: -monto for cuenta, monto in movimientos.items() if monto < 0},
+            por_credito[grupo],
         )
         for grupo, movimientos in por_subproducto.items()
     }
