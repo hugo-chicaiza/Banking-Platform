@@ -68,6 +68,15 @@ def test_usa_interes_vencido_y_evalua_cuota_maxima(monkeypatch, capitalizar):
         revision, "calcular_liquidacion", Mock(return_value=liquidacion)
     )
     monkeypatch.setattr(revision.service, "simular", simular)
+    monkeypatch.setattr(
+        revision.pagos,
+        "_cuotas_exigibles",
+        Mock(
+            return_value=[
+                SimpleNamespace(vencimiento=date(2026, 12, 8), total=Decimal(35))
+            ]
+        ),
+    )
     monkeypatch.setattr(revision.resolucion, "_validar_capacidad", validar)
     conn = _conexion(situacion)
     propuesta = revision.cotizar(

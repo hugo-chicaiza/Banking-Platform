@@ -8,7 +8,7 @@ from enum import StrEnum
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.modules.creditos import resolucion, service
+from app.modules.creditos import pagos, resolucion, service
 from app.modules.creditos.liquidacion import calcular_liquidacion
 from app.modules.creditos.schemas import Simulacion, SimulacionRequest
 from app.modules.parametros.general import valor
@@ -109,7 +109,10 @@ def cotizar(
     liquidacion = calcular_liquidacion(
         conn, credito, fila.FechaDesembolso, fila.Estado, fecha
     )
-    en_mora = liquidacion.total_exigible_vencido > 0
+    en_mora = any(
+        cuota.vencimiento < fecha and cuota.total > 0
+        for cuota in pagos._cuotas_exigibles(conn, credito, fecha)
+    )
     if en_mora != (tipo is TipoRevision.REESTRUCTURACION):
         raise problema(
             409,
@@ -131,6 +134,12 @@ def cotizar(
         }
     )
     plan = service.simular(conn, datos, fecha)
+    if situacion.CapacidadPago is None:
+        raise problema(
+            409,
+            "CAPACIDAD_NO_DISPONIBLE",
+            "La situación no contiene capacidad de pago.",
+        )
     resolucion._validar_capacidad(
         conn, max(c.valor for c in plan.plan), situacion.CapacidadPago, fecha
     )
