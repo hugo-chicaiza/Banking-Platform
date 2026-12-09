@@ -61,7 +61,7 @@ queda apagada y los horarios, sin valor. El código también funciona sin la mig
 Queda pendiente que la institución defina los horarios y active la función, primero en una agencia.
 Con la función encendida se necesitan las ocho claves de día y feriado.
 
-Scripts en `scripts/sql/e7/`, con los valores en blanco y en modo ensayo: `configurar_e702_horarios.sql`,
-`verificar_e702_horarios.sql` (solo lectura) y `activar_e702_horarios.sql`, que se niega a encender si falta
-un horario aprobado. Son para la carga inicial aprobada por acta: no pasan por la cola E0-08 ni registran
-auditoría. Los cambios posteriores van por E1-10.
+Scripts en `scripts/sql/e7/`: `verificar_e702_horarios.sql` (solo lectura) y `configurar_e702_horarios.sql`, con los
+valores en blanco y en modo ensayo. Su `@Accion` carga los horarios (`CARGAR`) o enciende y apaga la función
+(`ACTIVAR`, `APAGAR`); se niega a encender si falta un horario aprobado. Es para la carga
+inicial aprobada por acta: no pasa por la cola E0-08 ni registra auditoría. Los cambios posteriores van por E1-10.
