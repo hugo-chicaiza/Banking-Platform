@@ -100,11 +100,12 @@ def _registrar(
             provision_ejercicio=actual,
             provision_anteriores=anterior,
         )
-    else:
-        assert previo is not None
+    elif previo is not None:
         resultado = provision.ProvisionMes(
             previo.Categoria, Decimal(0), Decimal(0), Decimal(0), actual, anterior
         )
+    else:
+        return
     cuenta = cuenta_contable(
         conn, base.subproducto, "PROVISION", fecha, condicion=base.condicion
     )

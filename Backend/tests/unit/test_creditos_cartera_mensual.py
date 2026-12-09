@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,7 +8,8 @@ from fastapi import HTTPException
 
 from app.modules.contabilidad import cierre_mensual
 from app.modules.creditos import cartera_mensual as corte
-from app.modules.creditos import maduracion
+from app.modules.creditos import maduracion, provision
+from app.modules.creditos.devengo import BaseDevengo
 
 FECHA = date(2026, 12, 31)
 
@@ -90,3 +91,94 @@ def test_libros_con_saldo_sin_atribucion_bloquean_el_corte():
     conn.execute.side_effect = [historial, mayor]
     with pytest.raises(HTTPException, match="PROVISION_NO_CONCILIADA"):
         corte._conciliar_provision(conn, FECHA)
+
+
+@pytest.mark.parametrize("capital", [Decimal(100), Decimal(0)])
+def test_registrar_reconoce_arrastre_y_libera_provision_al_cancelar(
+    monkeypatch, capital
+):
+    conn = Mock()
+    conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        Anio=2025,
+        Mes=12,
+        Categoria="B1",
+        ProvisionEjercicio=Decimal(4),
+        ProvisionAnteriores=Decimal(6),
+        IdCuentaProvision=31,
+    )
+    fila = SimpleNamespace(IdTipoCredito=2, VencidaDesde=date(2026, 11, 21))
+    base = BaseDevengo(7, "001", 4, "ORIGINAL", capital, Decimal("0.16"))
+    calcular = Mock(
+        return_value=provision.ProvisionMes(
+            "B1", Decimal(10), Decimal(10), Decimal(0), Decimal(0), Decimal(0)
+        )
+    )
+    monkeypatch.setattr(provision, "calcular_vigente", calcular)
+    asiento = Mock(return_value=51)
+    monkeypatch.setattr(provision, "contabilizar_diferencia", asiento)
+    monkeypatch.setattr(corte, "cuenta_contable", lambda *_a, **_k: 31)
+    corte._registrar(conn, FECHA, 16, 3, fila, base)
+    params = conn.execute.call_args.args[1]
+    assert params["actual"] == Decimal(0)
+    assert params["asiento"] == 51
+    if capital:
+        assert params["anterior"] == Decimal(10)
+        assert calcular.call_args.kwargs["dias_mora"] == 40
+        assert calcular.call_args.kwargs["provision_anteriores"] == Decimal(10)
+    else:
+        calcular.assert_not_called()
+        assert params["anterior"] == Decimal(0)
+        assert asiento.call_args.kwargs["resultado"].recuperar_anteriores == Decimal(10)
+    monkeypatch.setattr(corte, "cuenta_contable", lambda *_a, **_k: 40)
+    with pytest.raises(HTTPException, match="PROVISION_NO_CONCILIADA"):
+        corte._registrar(conn, FECHA, 16, 3, fila, base)
+
+
+def test_asiento_resumen_guarda_variacion_y_deduplica(monkeypatch):
+    conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = None
+    conn.execute.return_value.scalar_one.return_value = 33
+    grupos = {
+        ("001", 4): maduracion.RepartoBandas(
+            {12: Decimal(20)},
+            {11: Decimal(20)},
+            {7: {11: Decimal(-20), 12: Decimal(20)}},
+        )
+    }
+    monkeypatch.setattr(maduracion.repository, "bloquear_contabilizacion", Mock())
+    monkeypatch.setattr(maduracion, "preparar", lambda *_: grupos)
+    asentar = Mock(return_value=55)
+    monkeypatch.setattr(maduracion, "_asentar", asentar)
+
+    assert (
+        maduracion.contabilizar(
+            conn,
+            fecha=FECHA,
+            id_fecha=16,
+            actor=3,
+            instante=datetime(2026, 12, 31),
+            cartera=[],
+        )
+        == 1
+    )
+    assert asentar.call_args.args[2] == {
+        ("DEBITO", 12): Decimal(20),
+        ("CREDITO", 11): Decimal(20),
+    }
+    assert conn.execute.call_args.args[1] == [
+        {"id": 33, "credito": 7, "cuenta": 11, "monto": Decimal(-20)},
+        {"id": 33, "credito": 7, "cuenta": 12, "monto": Decimal(20)},
+    ]
+    conn.execute.return_value.scalar_one_or_none.return_value = 33
+    assert (
+        maduracion.contabilizar(
+            conn,
+            fecha=FECHA,
+            id_fecha=16,
+            actor=3,
+            instante=datetime(2026, 12, 31),
+            cartera=[],
+        )
+        == 0
+    )
+    assert asentar.call_count == 1
