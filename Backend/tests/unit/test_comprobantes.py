@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -24,6 +25,10 @@ def test_pdf_registra_impresion_y_auditoria(
         "FechaHoraSistema": instante,
         "FechaContable": date(2026, 11, 30),
         "Terminacion": "1234",
+        "TerminacionDestino": None,
+        "RolPersona": None,
+        "DocumentoVerificado": None,
+        "Persona": None,
         "Cajero": "Ana",
         "Reimpresion": reimpresion,
         "ImpresoEn": instante,
@@ -48,3 +53,94 @@ def test_pdf_registra_impresion_y_auditoria(
     )
     registro = auditoria.return_value.__enter__.return_value
     registro.confirmar.assert_called_once_with(conn)
+
+
+def _lineas(
+    monkeypatch: pytest.MonkeyPatch,
+    reimpresion: bool = False,
+    impuesto: Decimal = Decimal(0),
+    **cambios: Any,
+) -> dict[str, object]:
+    monkeypatch.setattr(comprobantes, "_impuesto", lambda *_: impuesto)
+    monkeypatch.setattr(comprobantes, "comision_de", lambda *_: Decimal("0.50"))
+    conn = MagicMock()
+    conn.execute.return_value.scalar_one.return_value = Decimal("0.25")
+    conn.execute.return_value.scalar_one_or_none.return_value = Decimal("899.50")
+    fila = {
+        "TipoTransaccion": "Retiro",
+        "Monto": Decimal("100.00"),
+        "FechaHoraSistema": datetime(2026, 11, 30, 12),
+        "FechaContable": date(2026, 11, 30),
+        "Terminacion": "1234",
+        "TerminacionDestino": None,
+        "RolPersona": "Titular",
+        "DocumentoVerificado": True,
+        "Persona": "Luz Prueba",
+        "Cajero": "Ana",
+        "ImpresoEn": datetime(2026, 11, 30, 12),
+        **cambios,
+    }
+    actor = usuario("CAJERO")
+    return dict(
+        comprobantes._lineas(conn, fila, 1, "COMP-1", "001", actor, reimpresion)  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize("rol", ["Titular", "Autorizado"])
+def test_saldo_para_titular_o_autorizado_verificado(
+    monkeypatch: pytest.MonkeyPatch, rol: str
+) -> None:
+    lineas = _lineas(monkeypatch, RolPersona=rol)
+    assert lineas["Saldo posterior"] == "899.50"
+    assert lineas["En ventanilla"] == "Luz Prueba"
+
+
+@pytest.mark.parametrize(
+    ("reimpresion", "cambios"),
+    [
+        (False, {"RolPersona": "Tercero"}),
+        (False, {"RolPersona": None, "DocumentoVerificado": None, "Persona": None}),
+        (False, {"DocumentoVerificado": False}),
+        (True, {}),
+    ],
+)
+def test_saldo_omitido(
+    monkeypatch: pytest.MonkeyPatch, reimpresion: bool, cambios: dict[str, Any]
+) -> None:
+    assert "Saldo posterior" not in _lineas(monkeypatch, reimpresion, **cambios)
+
+
+def test_transferencia_enmascara_ambas_cuentas_y_usa_comision_del_origen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lineas = _lineas(
+        monkeypatch, TipoTransaccion="Transferencia_Enviada", TerminacionDestino="9876"
+    )
+    assert lineas["Operación"] == "Transferencia"
+    assert lineas["Cuenta"] == "****1234"
+    assert lineas["Cuenta destino"] == "****9876"
+    assert lineas["Comisión"] == "0.25"
+
+
+def test_el_impuesto_se_separa_de_la_comision(monkeypatch: pytest.MonkeyPatch) -> None:
+    lineas = _lineas(monkeypatch, impuesto=Decimal("0.07"))
+    assert lineas["Comisión"] == "0.43"
+    assert lineas["Impuesto de la comisión"] == "0.07"
+    sin_impuesto = _lineas(monkeypatch)
+    assert sin_impuesto["Comisión"] == "0.50"
+    assert "Impuesto de la comisión" not in sin_impuesto
+
+
+@pytest.mark.parametrize(("columna", "esperado"), [(None, 0), (9, Decimal("0.07"))])
+def test_impuesto_sin_la_migracion_de_e705(
+    columna: int | None, esperado: Decimal
+) -> None:
+    conn = MagicMock()
+    conn.execute.return_value.scalar.return_value = columna
+    conn.execute.return_value.scalar_one.return_value = Decimal("0.07")
+    assert comprobantes._impuesto(conn, 1) == esperado
+
+
+@pytest.mark.parametrize("terminacion", [None, "", "123", "12a4"])
+def test_terminacion_invalida_no_se_muestra(terminacion: str | None) -> None:
+    assert comprobantes._enmascarar(terminacion) == "****"

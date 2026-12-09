@@ -4,7 +4,7 @@ Todo corre en la transacción monetaria del llamador; nada confirma ni revierte 
 La auditoría no recibe nombres ni números de documento: solo la tabla de la operación.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from hmac import compare_digest
@@ -84,7 +84,10 @@ def depositante(
     fecha: date,
     agencia: str,
 ) -> PersonaVentanilla | None:
-    """Valida quién trae el dinero y la declaración de origen de fondos."""
+    """Valida quién trae el dinero y la declaración de origen de fondos.
+
+    El llamador comprueba antes que un autorizado siga vigente (E6-01).
+    """
     persona = datos.depositante if isinstance(datos, DepositoVentanilla) else None
     declaracion = (
         datos.declaracion_origen_fondos
@@ -106,12 +109,25 @@ def depositante(
             )
     if persona is None:
         return None
-    if persona.rol == "Titular":
-        if id_titular is None or persona.id_cliente != id_titular:
+    if persona.rol != "Tercero":
+        if persona.rol == "Titular" and (
+            id_titular is None or persona.id_cliente != id_titular
+        ):
             raise problema(
                 422,
                 "DEPOSITANTE_NO_ES_TITULAR",
                 "El cliente indicado no es el titular de la cuenta.",
+            )
+        if persona.numero_documento is not None and persona.id_cliente is not None:
+            return replace(
+                presentante_retiro(
+                    conn,
+                    id_titular,
+                    persona.id_cliente,
+                    persona.tipo_documento,
+                    persona.numero_documento,
+                ),
+                declaracion_origen_fondos=declaracion,
             )
         return PersonaVentanilla(
             "Titular", id_titular, None, None, None, False, declaracion
@@ -174,7 +190,7 @@ def presentante_retiro(
         raise problema(
             422,
             "DOCUMENTO_NO_COINCIDE",
-            "El documento revisado no corresponde a quien retira.",
+            "El documento revisado no corresponde a la persona indicada.",
         )
     return PersonaVentanilla(
         "Titular" if id_presentante == id_titular else "Autorizado",
