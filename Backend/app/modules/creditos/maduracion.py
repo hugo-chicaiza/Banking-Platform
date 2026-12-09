@@ -1,4 +1,4 @@
-"""Conciliaci?n de bandas por cr?dito y resumen por agencia y subproducto."""
+"""Conciliación de bandas por crédito y resumen por agencia y subproducto."""
 
 from collections import defaultdict
 from collections.abc import Iterable
@@ -44,7 +44,7 @@ def preparar(
     for base, suspendida in cartera:
         if base.credito in vistos:
             raise problema(
-                409, "COHORTE_CARTERA_DUPLICADA", "El cr?dito se repite en el cierre."
+                409, "COHORTE_CARTERA_DUPLICADA", "El crédito se repite en el cierre."
             )
         vistos.add(base.credito)
         origen = _cartera_origen(conn, base.credito, fecha)

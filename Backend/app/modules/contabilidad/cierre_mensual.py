@@ -143,9 +143,9 @@ def _cartera_completada(conn: Connection, mes: Mes) -> Resultado:
     ).scalar_one_or_none()
     if not completo:
         return Resultado(
-            "FALLIDO", 1, "Falta completar bandas y calificaci?n de cartera."
+            "FALLIDO", 1, "Falta completar bandas y calificación de cartera."
         )
-    return Resultado("OK", 0, "El corte de cartera est? conciliado.")
+    return Resultado("OK", 0, "El corte de cartera está conciliado.")
 
 
 PASOS: list[PasoMes] = [
@@ -167,7 +167,7 @@ PASOS: list[PasoMes] = [
 if get_settings().e914_cierre_mensual:
     PASOS.append(
         PasoMes(
-            "CRE_CORTE_MENSUAL", "Bandas y provisi?n de cartera", _cartera_completada
+            "CRE_CORTE_MENSUAL", "Bandas y provisión de cartera", _cartera_completada
         )
     )
 

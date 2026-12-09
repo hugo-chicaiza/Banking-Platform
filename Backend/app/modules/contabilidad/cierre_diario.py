@@ -190,7 +190,7 @@ if get_settings().e914_cierre_mensual:
         Paso(
             "CRE_CORTE_MENSUAL",
             "Corte de cartera al fin de mes",
-            lambda *_: Resultado("OK", 0, "Validaci?n en el corte transaccional."),
+            lambda *_: Resultado("OK", 0, "Validación en el corte transaccional."),
             _aplicar_cartera_mensual,
         )
     )

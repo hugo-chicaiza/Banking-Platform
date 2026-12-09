@@ -1,4 +1,4 @@
-"""C?lculo mensual de la provisi?n de cartera con un cat?logo confirmado."""
+"""Cálculo mensual de la provisión de cartera con un catálogo confirmado."""
 
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -45,7 +45,7 @@ def calcular(
             )
     if dias_mora < 0:
         raise problema(
-            409, "PROVISION_NO_CONCILIADA", "Los d?as de mora no son v?lidos."
+            409, "PROVISION_NO_CONCILIADA", "Los días de mora no son válidos."
         )
     aplicables = [
         fila
@@ -57,7 +57,7 @@ def calcular(
         raise problema(
             409,
             "CATEGORIA_RIESGO_NO_DETERMINADA",
-            "Debe existir una sola categor?a vigente para los d?as de mora.",
+            "Debe existir una sola categoría vigente para los días de mora.",
         )
     categoria = aplicables[0]
     requerida = (capital * categoria.porcentaje_provision / 100).quantize(
@@ -118,7 +118,7 @@ def contabilizar_diferencia(
         raise problema(
             409,
             "PROVISION_NO_CONCILIADA",
-            "La provisi?n tiene movimientos incompatibles.",
+            "La provisión tiene movimientos incompatibles.",
         )
     cuentas: dict[tuple[str, str | None], int] = {}
     prefijos = {"PROVISION": "1499"}
@@ -137,7 +137,7 @@ def contabilizar_diferencia(
             raise problema(
                 409,
                 "PROVISION_AUXILIAR_INVALIDO",
-                "La cuenta de provisi?n es incompatible.",
+                "La cuenta de provisión es incompatible.",
             )
         cuentas["PRODUCTO", rol] = cuenta
     if resultado.recuperar_anteriores:
@@ -151,7 +151,7 @@ def contabilizar_diferencia(
             raise problema(
                 409,
                 "PROVISION_AUXILIAR_INVALIDO",
-                "Falta la cuenta de recuperaci?n 560410.",
+                "Falta la cuenta de recuperación 560410.",
             )
         cuentas["PRODUCTO", "RECUPERACION_PROVISION"] = recuperacion
 

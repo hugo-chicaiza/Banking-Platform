@@ -1,4 +1,4 @@
-"""Corte de cartera ejecutado al cerrar el ?ltimo d?a contable del mes."""
+"""Corte de cartera ejecutado al cerrar el último día contable del mes."""
 
 from datetime import date
 from decimal import Decimal
@@ -63,7 +63,7 @@ def _conciliar_provision(conn: Connection, fecha: date) -> None:
     }
     if reporte != libros:
         raise problema(
-            409, "PROVISION_NO_CONCILIADA", "La provisi?n al corte difiere del mayor."
+            409, "PROVISION_NO_CONCILIADA", "La provisión al corte difiere del mayor."
         )
 
 
@@ -117,7 +117,7 @@ def _registrar(
         raise problema(
             409,
             "PROVISION_NO_CONCILIADA",
-            "Cambi? el auxiliar con provisi?n pendiente.",
+            "Cambió el auxiliar con provisión pendiente.",
         )
     asiento = provision.contabilizar_diferencia(
         conn,
@@ -197,7 +197,7 @@ def completar(conn: Connection, fecha: date, id_fecha: int, actor: int) -> int:
                 raise problema(
                     409,
                     "BANDAS_CAPITAL_NO_CONCILIADO",
-                    "Falta la evidencia de suspensi?n.",
+                    "Falta la evidencia de suspensión.",
                 )
             cartera.append((base, bool(fila.Suspendida)))
         _registrar(conn, fecha, id_fecha, actor, fila, base)
