@@ -876,7 +876,7 @@ def _rubro_pago(conn: Connection, subproducto: int, codigo: str, fecha: date) ->
 
 
 def _distribucion_cartera(
-    conn: Connection, pago: PagoCredito, fecha: date
+    conn: Connection, pago: PagoCredito, fecha: date, *, debito_automatico: bool = False
 ) -> dict[int, Decimal]:
     if pago.cartera_abono is not None:
         return pago.cartera_abono
@@ -932,6 +932,8 @@ def _distribucion_cartera(
             if banda.dias_desde <= dias
             and (banda.dias_hasta is None or dias <= banda.dias_hasta)
         ]
+        if not candidatas and debito_automatico and dias == 0:
+            candidatas = [banda for banda in bandas if banda.dias_desde == 1]
         if len(candidatas) != 1:
             raise problema(
                 409, "BANDA_NO_DETERMINADA", "La banda de cartera del pago no es única."
@@ -965,6 +967,7 @@ class DependenciasPago(sistema.DependenciasSistema):
         super().__init__(canal, pais, TIPO_PAGO)
         self.pago = pago
         self.actor = actor
+        self.debito_automatico = False
 
     def numerar(self, conn: Connection, tipo_transaccion: str, tipo_operacion: str):
         self.cargar(conn)
@@ -1034,9 +1037,14 @@ class DependenciasPago(sistema.DependenciasSistema):
             raise problema(
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
             )
-        cartera = (
-            _distribucion_cartera(conn, pago, fecha["fecha"]) if pago.capital else {}
-        )
+        cartera = {}
+        if pago.capital:
+            if self.debito_automatico:
+                cartera = _distribucion_cartera(
+                    conn, pago, fecha["fecha"], debito_automatico=True
+                )
+            else:
+                cartera = _distribucion_cartera(conn, pago, fecha["fecha"])
         interes_suspendido = (
             interes_cobro_suspendido(
                 conn, pago.id_credito, fecha["fecha"], pago.interes
@@ -1311,12 +1319,14 @@ def ejecutar_pago(
     cancelacion: bool = False,
     opcion_abono: tuple[abono.ModalidadAbono, str] | None = None,
     id_deposito_efectivo: int | None = None,
+    debito_automatico: bool = False,
 ) -> tuple[sistema.ResultadoSistema, bool]:
     if not 8 <= len(clave) <= 30 or not clave.isascii():
         raise problema(
             422, "CLAVE_IDEMPOTENCIA_INVALIDA", "La clave idempotente no es válida."
         )
     deps = DependenciasPago(canal, pais, actor=actor)
+    deps.debito_automatico = debito_automatico
     adaptador = AdaptadorPago(
         deps,
         id_credito,
@@ -1342,6 +1352,8 @@ def ejecutar_pago(
             "nivelJerarquia": nivel_auditado(usuario.roles),
             "motivoOperacion": "ABONO_CAPITAL"
             if opcion_abono
+            else "DEBITO_AUTOMATICO"
+            if debito_automatico
             else "PAGO_CUOTA_CREDITO",
             **(
                 {"idDepositoEfectivo": id_deposito_efectivo}
@@ -1363,7 +1375,7 @@ def ejecutar_pago(
         id_cuenta_origen,
         monto,
         nucleo.ContextoOperacion(adaptador, peticion),
-        transaccion_compartida=id_deposito_efectivo is not None,
+        transaccion_compartida=debito_automatico or id_deposito_efectivo is not None,
     )
 
 

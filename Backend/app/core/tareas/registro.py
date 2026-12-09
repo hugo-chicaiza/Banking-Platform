@@ -83,9 +83,29 @@ def _vencer_cuotas_credito() -> Conteo:
     return ejecutar()
 
 
+def _debitar_cuota_credito() -> Conteo:
+    from app.modules.creditos.debito_automatico import ejecutar
+
+    return ejecutar()
+
+
 def _devengar_mora_credito() -> Conteo:
+    from sqlalchemy import text
+
+    from app.core.database.db import get_engine
+    from app.core.tareas.ejecutor import ejecutar as ejecutar_tarea
     from app.modules.creditos.mora import ejecutar
 
+    with get_engine("seguridad").connect() as conn:
+        activo = conn.execute(
+            text(
+                "SELECT 1 FROM Sistema.Tarea WHERE Codigo='CRE_DEBITO_AUTOMATICO' AND Estado='A'"
+            )
+        ).scalar_one_or_none()
+    if activo and ejecutar_tarea(TAREAS["CRE_DEBITO_AUTOMATICO"]).errores:
+        raise TareaRechazada(
+            "El d?bito autom?tico debe concluir antes de calcular la mora."
+        )
     return ejecutar()
 
 
@@ -101,6 +121,7 @@ TAREAS: dict[str, Tarea] = {
         "CRE_VENCER_APROBACIONES", _vencer_aprobaciones_credito
     ),
     "CRE_CUOTAS_VENCIDAS": Tarea("CRE_CUOTAS_VENCIDAS", _vencer_cuotas_credito),
+    "CRE_DEBITO_AUTOMATICO": Tarea("CRE_DEBITO_AUTOMATICO", _debitar_cuota_credito),
     "CRE_MORA": Tarea("CRE_MORA", _devengar_mora_credito),
     "CRE_DEVENGO": Tarea("CRE_DEVENGO", _devengar_interes_credito),
     "CLI_ARCHIVOS_HUERFANOS": Tarea("CLI_ARCHIVOS_HUERFANOS", _archivos_huerfanos),
