@@ -75,10 +75,10 @@ def test_revision_preserva_documento_previo_y_recalcula_desde_corte(modalidad):
     previo = Simulacion(
         tasa_nominal_anual=Decimal("0.12"),
         cuota_referencial=original[0].valor,
-        total_intereses=sum(q.interes for q in original),
+        total_intereses=sum((q.interes for q in original), Decimal(0)),
         total_seguros=Decimal(0),
         total_impuestos=Decimal(0),
-        costo_total=sum(q.valor for q in original),
+        costo_total=sum((q.valor for q in original), Decimal(0)),
         plan=original,
     ).model_dump_json()
     conn = Mock()
