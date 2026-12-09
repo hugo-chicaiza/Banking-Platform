@@ -20,7 +20,7 @@ from app.modules.contabilidad.asientos import (
     reversar_asientos_transaccion,
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
-from app.modules.creditos import configuracion
+from app.modules.creditos import configuracion, garantias_cancelacion
 from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
@@ -711,14 +711,22 @@ def registrar_pago(
             .mappings()
             .one()
         )
-        conn.execute(
-            text("""
-                UPDATE Credito.CreditoGarante SET Estado='Liberado'
-                WHERE IdSolicitud=:solicitud AND Estado='Activo'
-            """),
-            {"solicitud": credito["IdSolicitud"]},
-        )
-        if credito["IdRetencionGarantia"] is not None:
+        if pago.cancelacion_anticipada:
+            garantias_cancelacion.liberar(
+                conn, pago.id_credito, credito, id_transaccion, actor
+            )
+        else:
+            conn.execute(
+                text("""
+                    UPDATE Credito.CreditoGarante SET Estado='Liberado'
+                    WHERE IdSolicitud=:solicitud AND Estado='Activo'
+                """),
+                {"solicitud": credito["IdSolicitud"]},
+            )
+        if (
+            not pago.cancelacion_anticipada
+            and credito["IdRetencionGarantia"] is not None
+        ):
             cuenta = retenciones.cuenta(conn, credito["IdCuentaDesembolso"])
             retencion = retenciones.retencion(
                 conn, credito["IdRetencionGarantia"], cuenta["IdCuenta"]
@@ -1079,22 +1087,6 @@ class AdaptadorPago(sistema.AdaptadorSistema):
                     "COTIZACION_DESACTUALIZADA",
                     "Consulte el nuevo monto a cancelar.",
                 )
-            garantia = conn.execute(
-                text("""
-                    SELECT 1 FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
-                    WHERE c.IdCredito=:credito AND (c.IdRetencionGarantia IS NOT NULL OR EXISTS (
-                        SELECT 1 FROM Credito.CreditoGarante g WITH (UPDLOCK,HOLDLOCK)
-                        WHERE g.IdSolicitud=c.IdSolicitud AND g.Estado IN ('Activo','Liberado')
-                    ))
-                """),
-                {"credito": self.id_credito},
-            ).scalar_one_or_none()
-            if garantia:
-                raise problema(
-                    409,
-                    "CANCELACION_GARANTIA_NO_HABILITADA",
-                    "Esta operacion requiere un flujo autorizado de restitucion de garantia.",
-                )
         else:
             pago = preparar_pago(
                 conn,
@@ -1182,12 +1174,14 @@ class ReversoPago:
     def __init__(self, id_credito: int) -> None:
         self.id_credito = id_credito
         self.pagos: list[dict[str, Any]] = []
+        self.garantias: garantias_cancelacion.GarantiasLiberadas | None = None
 
     def preparar(self, conn: Connection, original: dict[str, Any], actor: int) -> None:
         credito = (
             conn.execute(
                 text("""
-                    SELECT c.Estado,c.IdCliente,c.IdAgencia,a.IdCliente AS Titular,
+                    SELECT c.Estado,c.IdCliente,c.IdAgencia,c.IdSolicitud,
+                           c.IdCuentaDesembolso,c.IdRetencionGarantia,a.IdCliente AS Titular,
                            a.IdAgencia AS AgenciaCuenta,r.Estado AS EstadoRetencion,
                            CASE WHEN EXISTS (
                                SELECT 1 FROM Credito.CreditoGarante g WITH (UPDLOCK,HOLDLOCK)
@@ -1199,7 +1193,7 @@ class ReversoPago:
                     JOIN Cuentas.Cuenta a WITH (UPDLOCK,HOLDLOCK)
                       ON a.IdCuenta=:cuenta
                     LEFT JOIN Cuentas.Retencion r WITH (UPDLOCK,HOLDLOCK)
-                      ON r.IdRetencion=c.IdRetencionGarantia AND r.IdCuenta=a.IdCuenta
+                      ON r.IdRetencion=c.IdRetencionGarantia AND r.IdCuenta=c.IdCuentaDesembolso
                     WHERE c.IdCredito=:credito
                 """),
                 {"credito": self.id_credito, "cuenta": original["IdCuenta"]},
@@ -1218,7 +1212,7 @@ class ReversoPago:
                 text("""
                 SELECT p.IdCreditoCuotaPago,p.IdCuota,p.Capital,p.Interes,p.TotalSeguros,
                        p.TotalImpuestos,p.RecargoMora,p.TotalPagado,q.IdCredito,q.Estado,
-                       p.EstadoCuotaAnterior,p.EstadoCreditoAnterior
+                       p.EstadoCuotaAnterior,p.EstadoCreditoAnterior,p.EsCancelacionAnticipada
                 FROM Credito.CreditoCuotaPago p WITH (UPDLOCK,HOLDLOCK)
                 JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK) ON q.IdCuota=p.IdCuota
                 WHERE p.IdTransaccion=:transaccion AND q.IdCredito=:credito
@@ -1260,6 +1254,7 @@ class ReversoPago:
         total_aplicado = sum(
             (Decimal(str(fila["TotalPagado"])) for fila in filas), Decimal(0)
         )
+        cancelacion = all(fila.get("EsCancelacionAnticipada") for fila in filas)
         validar_reverso_pago(
             titular_valido=credito["IdCliente"] == credito["Titular"],
             agencia_valida=(
@@ -1269,8 +1264,9 @@ class ReversoPago:
                 == str(original["AgenciaOperacion"]).strip()
             ),
             credito_cancelado=credito["Estado"] == "Cancelado",
-            retencion_liberada=credito["EstadoRetencion"] in ("Liberada", "Ejecutada"),
-            garantes_liberados=bool(credito["GarantesLiberados"]),
+            retencion_liberada=not cancelacion
+            and credito["EstadoRetencion"] in ("Liberada", "Ejecutada"),
+            garantes_liberados=not cancelacion and bool(credito["GarantesLiberados"]),
             existe_pago_posterior=posteriores is not None,
             total_aplicado=total_aplicado,
             total_original=Decimal(str(original["Monto"])),
@@ -1301,11 +1297,17 @@ class ReversoPago:
                 "El pago requiere conciliación para reversarse.",
             )
         self.pagos = [dict(fila) for fila in filas]
+        if cancelacion:
+            self.garantias = garantias_cancelacion.preparar_restitucion(
+                conn, self.id_credito, credito, original["IdTransaccion"]
+            )
 
     def completar(
         self, conn: Connection, original: dict[str, Any], reverso: int, actor: int
     ) -> None:
         id_transaccion_reverso = reverso
+        if self.garantias is not None:
+            garantias_cancelacion.restituir(conn, self.garantias, reverso, actor)
         id_fecha_contable = conn.execute(
             text(
                 "SELECT IdFechaContable FROM Transacciones.Transaccion WHERE IdTransaccion=:id"

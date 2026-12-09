@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
 
-from app.modules.creditos import pagos
+from app.modules.creditos import garantias_cancelacion, pagos
 from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.liquidacion import LiquidacionFecha
 
@@ -100,20 +100,10 @@ def test_cancelacion_usa_capital_futuro_sin_cobrar_rubros_futuros(
     assert exigible.total + futuro.total == liquidacion.total_cancelacion
 
 
-@pytest.mark.parametrize(
-    ("cotizado", "garantia", "codigo"),
-    [
-        (Decimal(109), None, "COTIZACION_DESACTUALIZADA"),
-        (Decimal(108), 1, "CANCELACION_GARANTIA_NO_HABILITADA"),
-    ],
-)
-def test_adaptador_cancelacion_falla_antes_del_debito(
-    monkeypatch, cotizado, garantia, codigo
-):
+def test_adaptador_cancelacion_rechaza_cotizacion_desactualizada(monkeypatch):
     from datetime import datetime
 
     conn = Mock()
-    conn.execute.return_value.scalar_one_or_none.return_value = garantia
     deps = Mock(pago=None)
     peticion = Mock(fecha_hora=datetime(2026, 12, 8), id_fecha_contable=1)
     monkeypatch.setattr(
@@ -126,12 +116,42 @@ def test_adaptador_cancelacion_falla_antes_del_debito(
         "preparar_cancelacion_total",
         lambda *_a, **_k: (None, Mock(monto=Decimal(108))),
     )
-    adaptador = pagos.AdaptadorPago(deps, 7, 8, "001", cotizado, 4, cancelacion=True)
+    adaptador = pagos.AdaptadorPago(
+        deps, 7, 8, "001", Decimal(109), 4, cancelacion=True
+    )
 
     with pytest.raises(HTTPException) as error:
         adaptador.validar(conn, peticion, ingreso=False)
     assert error.value.status_code == 409
     detalle = cast(object, error.value.detail)
     assert isinstance(detalle, dict)
-    assert detalle["code"] == codigo
+    assert detalle["code"] == "COTIZACION_DESACTUALIZADA"
     assert deps.pago is None
+
+
+def test_restitucion_usa_vinculo_exacto_del_garante():
+    conn = Mock()
+    conn.execute.side_effect = [
+        Mock(all=lambda: [("CancelacionLiberaGarante", "900:13")]),
+        Mock(rowcount=1),
+    ]
+    datos = {"IdSolicitud": 44, "IdRetencionGarantia": None, "GarantesLiberados": True}
+
+    liberadas = garantias_cancelacion.preparar_restitucion(conn, 7, datos, 900)
+    garantias_cancelacion.restituir(conn, liberadas, 901, 5)
+
+    consulta, parametros = conn.execute.call_args.args
+    assert "IdCreditoGarante=:garante" in str(consulta)
+    assert parametros == {"solicitud": 44, "garante": 13}
+
+
+def test_restitucion_rechaza_garantia_sin_evidencia_de_liberacion():
+    conn = Mock()
+    conn.execute.return_value.all.return_value = []
+    datos = {"IdSolicitud": 44, "IdRetencionGarantia": None, "GarantesLiberados": True}
+
+    with pytest.raises(HTTPException) as error:
+        garantias_cancelacion.preparar_restitucion(conn, 7, datos, 900)
+
+    assert error.value.status_code == 409
+    assert conn.execute.call_count == 1
