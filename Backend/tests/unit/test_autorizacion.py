@@ -810,6 +810,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/caja/jornadas/{idJornada}/cierre"): ("CAJERO",),
     # CAJ-09
     ("POST", "/api/v1/caja/jornadas/{idJornada}/depositos"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/pagos-credito"): ("CAJERO",),
     # CAJ-10
     ("POST", "/api/v1/caja/depositos/{idTransaccion}/series"): ("CAJERO",),
     # CAJ - 11
@@ -1263,6 +1264,8 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta == ("POST", "/api/v1/caja/jornadas/{idJornada}/pagos-credito"):
+        usuario = replace(usuario, permisos=(*usuario.permisos, "caj-deposito"))
     if ruta[1] == "/api/v1/creditos/{idCredito}/certificado-cancelacion":
         usuario = replace(usuario, id_agencia="001", id_agencias=("001",), id_interno=3)
     if ruta == ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"):

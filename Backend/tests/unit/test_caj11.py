@@ -263,6 +263,7 @@ def test_main_expone_las_operaciones_de_caja() -> None:
     assert ids == {f"CAJ{n:02d}" for n in range(1, 19)} | {
         "CAJSolicitudMonetaria",
         "CAJ09Prevalidacion",
+        "CAJPagoCuotaCredito",
         "CAJ07Autorizadores",
         "CAJ07Solicitud",
         "CAJ07Solicitudes",
