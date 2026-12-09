@@ -1,12 +1,45 @@
 from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
 
 from app.modules.creditos import pagos
+from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.liquidacion import LiquidacionFecha
+
+
+@pytest.mark.parametrize("capital_pendiente", [Decimal(89), Decimal(90)])
+def test_cancelacion_concilia_auxiliares_del_desembolso_y_pagos(capital_pendiente):
+    conn = Mock()
+    conn.execute.side_effect = [
+        Mock(
+            all=lambda: [
+                SimpleNamespace(IdCuentaContable=1, Capital=Decimal(25)),
+                SimpleNamespace(IdCuentaContable=2, Capital=Decimal(75)),
+            ]
+        ),
+        Mock(all=lambda: [SimpleNamespace(IdTransaccion=50, Capital=Decimal(10))]),
+        Mock(
+            all=lambda: [
+                SimpleNamespace(IdCuentaContable=1, Capital=Decimal(10)),
+                SimpleNamespace(IdCuentaContable=3, Capital=Decimal(2)),
+            ]
+        ),
+    ]
+
+    if capital_pendiente != 90:
+        with pytest.raises(HTTPException) as error:
+            auxiliares_para_cancelacion(conn, 35, capital_pendiente)
+        assert error.value.detail["code"] == "CARTERA_CANCELACION_NO_CONCILIADA"
+        return
+
+    assert auxiliares_para_cancelacion(conn, 35, capital_pendiente) == {
+        1: Decimal(15),
+        2: Decimal(75),
+    }
 
 
 @pytest.mark.parametrize("capital_proyectado", [90, 91])

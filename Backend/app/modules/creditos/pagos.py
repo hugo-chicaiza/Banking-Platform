@@ -21,6 +21,7 @@ from app.modules.contabilidad.asientos import (
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.creditos import configuracion
+from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
 from app.modules.cuentas import retenciones
@@ -775,6 +776,15 @@ def _rubro_pago(conn: Connection, subproducto: int, codigo: str, fecha: date) ->
 def _distribucion_cartera(
     conn: Connection, pago: PagoCredito, fecha: date
 ) -> dict[int, Decimal]:
+    if pago.cancelacion_anticipada:
+        if pago.estado_cartera != "POR_VENCER" or pago.condicion != "ORIGINAL":
+            raise problema(
+                409,
+                "CARTERA_CANCELACION_NO_CONCILIADA",
+                "Se requiere conciliar la cartera reclasificada antes de cancelarla.",
+            )
+        return auxiliares_para_cancelacion(conn, pago.id_credito, pago.capital)
+
     filas = configuracion.vigente(conn, "bandas", 0, fecha, solo_confirmadas=True) or []
     bandas = sorted(
         (
