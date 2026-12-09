@@ -1,9 +1,8 @@
 """Contrato de E2-04 (#373): tipos de asiento y conceptos contables.
 
-Sin lógica todavía: cada operación responde 501 OPERACION_NO_HABILITADA sin tocar la
-base (la conexión es un Mock). Aquí van el OpenAPI, los roles, la validación de la
-entrada (400) y los criterios 2 y 3 del issue: los tipos no se crean y los conceptos
-no se eliminan.
+Aquí van el OpenAPI, los roles, la validación de la entrada (400) y los criterios 2 y 3
+del issue: los tipos no se crean y los conceptos no se eliminan. El servicio se simula
+(la conexión es un Mock); sus reglas se prueban en test_tipos_conceptos_servicio.py.
 """
 
 import json
@@ -15,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
 from app.main import app
+from app.modules.contabilidad import tipos_conceptos
 from tests.sesion import simular_sesion, usuario_con_roles
 
 _BASE = "/api/v1/contabilidad"
@@ -37,9 +37,50 @@ _OPERACIONES = [
 ]
 
 
+_TIPO_RESPUESTA = {
+    "id_tipo_asiento": 7,
+    "codigo": "CAJA_DEPOSITO",
+    "nombre": "Depósito en ventanilla",
+    "descripcion": "Depósito",
+    "es_manual": False,
+    "modulo": "Caja",
+    "requiere_aprobacion": False,
+    "tiene_plantilla_vigente": True,
+    "estado": "Activo",
+}
+_CONCEPTO_RESPUESTA = {
+    "id_concepto_contable": 3,
+    "codigo": "AJUSTE_FX",
+    "detalle": "Ajuste",
+    "estado": "Activo",
+    "tiene_asientos": False,
+}
+_EXITO = {"GET": 200, "PATCH": 200, "POST": 201}
+
+
 @pytest.fixture
 def conn():
     return MagicMock()
+
+
+@pytest.fixture
+def servicio(monkeypatch):
+    """Simula el servicio y anota cada llamada (nombre de la función)."""
+    llamadas: list[str] = []
+
+    def simular(nombre: str, respuesta: object) -> None:
+        def falso(*_args: object) -> object:
+            llamadas.append(nombre)
+            return respuesta
+
+        monkeypatch.setattr(tipos_conceptos, nombre, falso)
+
+    simular("listar_tipos", [_TIPO_RESPUESTA])
+    simular("editar_tipo", _TIPO_RESPUESTA)
+    simular("listar_conceptos", [_CONCEPTO_RESPUESTA])
+    simular("crear_concepto", _CONCEPTO_RESPUESTA)
+    simular("editar_concepto", _CONCEPTO_RESPUESTA)
+    return llamadas
 
 
 @pytest.fixture
@@ -75,7 +116,8 @@ def test_openapi_publica_la_operacion(ruta, metodo, operation_id, exito, roles):
     assert op["operationId"] == operation_id
     assert exito in op["responses"]
     assert set(op["x-roles"]) == set(roles)
-    assert op["responses"]["501"]["description"].startswith("OPERACION_NO_HABILITADA")
+    # Con la lógica de E2-04 ya no responde 501 OPERACION_NO_HABILITADA
+    assert "501" not in op["responses"]
 
 
 def test_los_tipos_no_se_crean_ni_se_eliminan():
@@ -107,10 +149,9 @@ def test_los_conceptos_no_se_eliminan():
 def test_reglas_documentadas_en_el_contrato():
     paths = app.openapi()["paths"]
 
-    assert (
-        "TIPO_ASIENTO_CON_PLANTILLA_VIGENTE"
-        in (paths[_TIPO]["patch"]["responses"]["409"]["description"])
-    )
+    conflicto = paths[_TIPO]["patch"]["responses"]["409"]["description"]
+    assert "TIPO_ASIENTO_CON_PLANTILLA_VIGENTE" in conflicto
+    assert "TIPO_ASIENTO_PROTEGIDO" in conflicto
     assert (
         "APROBACION_SOLO_MANUAL"
         in (paths[_TIPO]["patch"]["responses"]["422"]["description"])
@@ -148,19 +189,68 @@ def test_contract_json_tiene_las_rutas_del_codigo():
         )
 
 
+def test_textos_de_requiere_aprobacion_y_estado_del_concepto():
+    esquemas = app.openapi()["components"]["schemas"]
+    aprobacion = esquemas["TipoAsientoEditar"]["properties"]["requiereAprobacion"]
+    tipo = esquemas["TipoAsiento"]["properties"]["requiereAprobacion"]
+
+    assert aprobacion["description"] == (
+        "true solo se acepta en tipos manuales; false se acepta siempre."
+    )
+    assert "el flujo sin aprobación va en otro issue" in tipo["description"]
+    for esquema in ("ConceptoContable", "ConceptoContableEditar"):
+        assert esquemas[esquema]["properties"]["estado"]["description"] == (
+            "Inactivo impide crear plantillas nuevas con el concepto; no afecta las "
+            "existentes ni los asientos automáticos."
+        )
+
+
 # ---------------------------------------------------------------------------
-# 501 sin tocar la base
+# Cada ruta llama a su función del servicio
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("metodo", "url", "cuerpo", "roles"), _OPERACIONES)
-def test_responde_501_sin_tocar_la_base(client, conn, metodo, url, cuerpo, roles):
+@pytest.mark.parametrize(
+    ("metodo", "url", "cuerpo", "funcion", "respuesta"),
+    [
+        ("GET", _TIPOS, None, "listar_tipos", [_TIPO_RESPUESTA]),
+        (
+            "PATCH",
+            f"{_TIPOS}/7",
+            {"nombre": "Depósito"},
+            "editar_tipo",
+            _TIPO_RESPUESTA,
+        ),
+        ("GET", _CONCEPTOS, None, "listar_conceptos", [_CONCEPTO_RESPUESTA]),
+        (
+            "POST",
+            _CONCEPTOS,
+            {"codigo": "AJUSTE_FX", "detalle": "Ajuste"},
+            "crear_concepto",
+            _CONCEPTO_RESPUESTA,
+        ),
+        (
+            "PATCH",
+            f"{_CONCEPTOS}/3",
+            {"estado": "Inactivo"},
+            "editar_concepto",
+            _CONCEPTO_RESPUESTA,
+        ),
+    ],
+)
+def test_la_ruta_llama_al_servicio(
+    client, servicio, metodo, url, cuerpo, funcion, respuesta
+):
     r = client.request(metodo, url, json=cuerpo)
 
-    assert r.status_code == 501
-    assert r.json()["code"] == "OPERACION_NO_HABILITADA"
-    assert r.json()["detail"] == "La operación aún no está habilitada en este ambiente."
-    assert not conn.mock_calls
+    assert r.status_code == _EXITO[metodo]
+    assert servicio == [funcion]
+    cuerpo_respuesta = r.json()
+    primero = (
+        cuerpo_respuesta[0] if isinstance(cuerpo_respuesta, list) else cuerpo_respuesta
+    )
+    clave = "idTipoAsiento" if "tipos" in url else "idConceptoContable"
+    assert clave in primero
 
 
 # ---------------------------------------------------------------------------
@@ -172,15 +262,17 @@ def test_responde_501_sin_tocar_la_base(client, conn, metodo, url, cuerpo, roles
 @pytest.mark.parametrize(
     "rol", ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR", "CAJERO"]
 )
-def test_roles(client, conn, metodo, url, cuerpo, roles, rol):
+def test_roles(client, conn, servicio, metodo, url, cuerpo, roles, rol):
     _como(rol)
 
     r = client.request(metodo, url, json=cuerpo)
 
     if rol in roles:
-        assert r.status_code == 501
+        assert r.status_code == _EXITO[metodo]
+        assert len(servicio) == 1
     else:
         assert r.status_code == 403
+        assert servicio == []
     assert not conn.mock_calls
 
 
