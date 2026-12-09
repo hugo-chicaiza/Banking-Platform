@@ -4,6 +4,19 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+_USUARIO_ASIGNACION = text("""
+    SELECT AgenciaID, RolesWorkOS FROM Organizacion.Usuarios WHERE UsuarioID=:id
+""")
+_USUARIO_ASIGNACION_BLOQUEADO = text("""
+    SELECT AgenciaID, RolesWorkOS FROM Organizacion.Usuarios WITH (UPDLOCK, ROWLOCK)
+    WHERE UsuarioID=:id
+""")
+
+
+def usuario_asignacion(conn: Connection, usuario: int, *, bloquear: bool):
+    consulta = _USUARIO_ASIGNACION_BLOQUEADO if bloquear else _USUARIO_ASIGNACION
+    return conn.execute(consulta, {"id": usuario}).mappings().first()
+
 
 def principal_asignada(conn: Connection, usuario: int) -> str | None:
     """Agencia principal explícita y activa, sin recurrir a datos anteriores."""
