@@ -25,13 +25,13 @@ from app.modules.creditos import (
     amortizacion,
     configuracion,
     garantias_cancelacion,
+    reverso_cartera,
 )
 from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.cartera_devengo import (
     PLANTILLA_COBRO_SUSPENDIDO,
     capital_cobro_suspendido,
     interes_cobro_suspendido,
-    verificar_reverso_cobro_suspendido,
 )
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
@@ -1375,6 +1375,7 @@ class ReversoPago:
         self.pagos: list[dict[str, Any]] = []
         self.garantias: garantias_cancelacion.GarantiasLiberadas | None = None
         self.reverso_abono = False
+        self.reactivacion: reverso_cartera.CobroSuspendidoReactivado | None = None
 
     def preparar(self, conn: Connection, original: dict[str, Any], actor: int) -> None:
         credito = (
@@ -1407,7 +1408,7 @@ class ReversoPago:
                 "PAGO_CREDITO_INCONSISTENTE",
                 "La transacción no coincide con el titular y agencia del crédito.",
             )
-        verificar_reverso_cobro_suspendido(
+        self.reactivacion = reverso_cartera.detectar_reactivacion(
             conn, self.id_credito, original["IdTransaccion"]
         )
         filas = (
@@ -1631,6 +1632,17 @@ class ReversoPago:
                 "estado": self.pagos[0]["EstadoCreditoAnterior"],
             },
         )
+        if self.reactivacion is not None and id_fecha_contable is not None:
+            reverso_cartera.ajustar_reverso_reactivado(
+                conn,
+                self.reactivacion,
+                self.id_credito,
+                original["IdTransaccion"],
+                reverso,
+                id_fecha_contable,
+                fecha,
+                actor,
+            )
         conn.execute(
             text("""
                 INSERT Credito.CreditoEvento(IdCredito,TipoEvento,Detalle,UsuarioID)

@@ -16,6 +16,7 @@ from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.creditos import configuracion
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.devengo import BaseDevengo
+from app.modules.creditos.interes_suspenso import saldo_fifo_orden
 
 
 def _inconsistente():
@@ -53,6 +54,13 @@ def _cartera_origen(conn: Connection, credito: int, fecha: date) -> dict[int, De
             JOIN Credito.CreditoCuotaPago p ON p.IdCuota=q.IdCuota
             JOIN Contabilidad.AsientoContable a ON a.IdTransaccion=p.IdTransaccion
               AND a.ClaveEventoContable=CONCAT('CRE-PAGO:',p.IdTransaccion)
+            WHERE q.IdCredito=:credito
+            UNION
+            SELECT a.IdAsientoContable FROM Credito.CreditoCuota q
+            JOIN Credito.CreditoCuotaPago p ON p.IdCuota=q.IdCuota
+            JOIN Credito.CreditoCuotaPagoReverso r ON r.IdCreditoCuotaPago=p.IdCreditoCuotaPago
+            JOIN Contabilidad.AsientoContable a ON a.IdTransaccion=r.IdTransaccionReverso
+              AND a.ClaveEventoContable=CONCAT('CRE-REV-CARTERA:',r.IdTransaccionReverso)
             WHERE q.IdCredito=:credito
             UNION
             SELECT e.IdAsientoCartera FROM Credito.CreditoCarteraEvento e
@@ -233,42 +241,6 @@ def _ultima_suspension(conn: Connection, credito: int, fecha: date):
     return origen
 
 
-def verificar_reverso_cobro_suspendido(
-    conn: Connection, credito: int, transaccion: int
-) -> None:
-    # El espejo por s? solo devuelve fondos a auxiliares que pudieron reclasificarse.
-    # Hasta conciliar el efecto posterior, no ejecutar el reverso sobre el mayor.
-    if (
-        conn.execute(
-            text("SELECT OBJECT_ID(N'Credito.CreditoCarteraEvento', N'U')")
-        ).scalar()
-        is None
-    ):
-        return
-    incompatible = conn.execute(
-        text("""
-        SELECT 1 FROM Contabilidad.AsientoContable a
-        JOIN Contabilidad.PlantillaAsiento p ON p.IdPlantillaAsiento=a.IdPlantillaAsiento
-        JOIN Contabilidad.FechaContable original ON original.IdFechaContable=a.IdFechaContable
-        JOIN Credito.CreditoCarteraEvento e WITH (UPDLOCK,HOLDLOCK) ON e.IdCredito=:credito
-        JOIN Contabilidad.FechaContable cambio ON cambio.IdFechaContable=e.IdFechaContable
-        WHERE a.IdTransaccion=:transaccion AND a.ClaveEventoContable=CONCAT('CRE-PAGO:',:transaccion)
-          AND p.CodigoPlantilla=:plantilla AND e.Suspendida=0 AND cambio.Fecha>=original.Fecha
-        """),
-        {
-            "credito": credito,
-            "transaccion": transaccion,
-            "plantilla": PLANTILLA_COBRO_SUSPENDIDO,
-        },
-    ).first()
-    if incompatible:
-        raise problema(
-            409,
-            "REVERSO_SUSPENSO_REQUIERE_CONCILIACION",
-            "La cartera se reactiv? despu?s del cobro. El reverso requiere conciliar su reclasificaci?n.",
-        )
-
-
 def interes_cobro_suspendido(
     conn: Connection, credito: int, fecha: date, interes: Decimal
 ) -> InteresCobroSuspendido | None:
@@ -372,9 +344,22 @@ def _ejercicio_no_conciliado():
     )
 
 
+@dataclass(frozen=True)
+class InteresPorEjercicio:
+    actual: Decimal
+    anterior: Decimal
+
+    @property
+    def total(self) -> Decimal:
+        return self.actual + self.anterior
+
+
+ROL_EJERCICIO_ANTERIOR = "INTERES_EJERCICIO_ANTERIOR"
+
+
 def _saldo_interes_para_suspender(
     conn: Connection, credito: int, fecha: date
-) -> Decimal:
+) -> InteresPorEjercicio:
     saldo = conn.execute(
         text("""
         WITH Devengos AS (
@@ -423,9 +408,42 @@ def _saldo_interes_para_suspender(
     pendiente = Decimal(saldo.Devengado or 0) - Decimal(saldo.Cobrado)
     if saldo.SinImputacion or pendiente < 0:
         raise _inconsistente()
-    if pendiente and saldo.Anterior:
+    # En el DEMO, la recuperaci?n reduce primero el devengo de mayor antig?edad.
+    anterior = max(Decimal(saldo.Anterior or 0) - Decimal(saldo.Cobrado), Decimal(0))
+    if anterior > pendiente:
+        raise _inconsistente()
+    return InteresPorEjercicio(pendiente - anterior, anterior)
+
+
+def _interes_por_reactivar(
+    conn: Connection, credito: int, fecha: date, origen
+) -> InteresPorEjercicio:
+    saldo = _cuentas_y_saldo_suspenso(conn, credito, fecha, origen)
+    pendiente = saldo.descarga
+    if not pendiente:
+        return InteresPorEjercicio(Decimal(0), Decimal(0))
+    if origen.Fecha.year != fecha.year:
         raise _ejercicio_no_conciliado()
-    return pendiente
+    anterior = Decimal(0)
+    for fila in repository.movimientos_asiento(conn, origen.IdAsientoInteres):
+        cuenta = repository.cuenta_para_plantilla(conn, fila["id_cuenta_contable"])
+        if cuenta is not None and cuenta["CodigoCuenta"] == "4703":
+            if fila["tipo_movimiento"] != "DEBITO":
+                raise _inconsistente()
+            anterior += fila["monto"]
+    if anterior:
+        anterior = saldo_fifo_orden(
+            conn,
+            credito=credito,
+            codigo_plantilla=PLANTILLA_COBRO_SUSPENDIDO,
+            asiento_suspension=origen.IdAsientoInteres,
+            cuenta_orden=saldo.cuenta_suspenso,
+            fecha=fecha,
+            saldo_inicial=anterior,
+        )
+    if anterior > pendiente:
+        raise _inconsistente()
+    return InteresPorEjercicio(pendiente - anterior, anterior)
 
 
 def transicion(
@@ -456,13 +474,12 @@ def transicion(
     ):
         raise _inconsistente()
     if suspender:
-        interes = _saldo_interes_para_suspender(conn, base.credito, fecha)
+        por_ejercicio = _saldo_interes_para_suspender(conn, base.credito, fecha)
     else:
         if ultimo is None or not ultimo.Suspendida:
             raise _inconsistente()
-        interes = _cuentas_y_saldo_suspenso(conn, base.credito, fecha, ultimo).descarga
-        if interes and ultimo.Fecha.year != fecha.year:
-            raise _ejercicio_no_conciliado()
+        por_ejercicio = _interes_por_reactivar(conn, base.credito, fecha, ultimo)
+    interes = por_ejercicio.total
     debe = {
         i: m - origen.get(i, Decimal(0))
         for i, m in destino.items()
@@ -505,40 +522,77 @@ def transicion(
             "CONTRA_INTERES_SUSPENSO": "7209",
         }
         cuentas = {}
+        previas: dict[str, int] = {}
+        if not suspender:
+            if ultimo is None or ultimo.IdAsientoInteres is None:
+                raise _inconsistente()
+            for movimiento in repository.movimientos_asiento(
+                conn, ultimo.IdAsientoInteres
+            ):
+                id_ = movimiento["id_cuenta_contable"]
+                cuenta = repository.cuenta_para_plantilla(conn, id_)
+                if cuenta is None:
+                    raise _inconsistente()
+                codigo = str(cuenta["CodigoCuenta"])
+                for prefijo in (*roles.values(), "4703"):
+                    if codigo.startswith(prefijo):
+                        if prefijo in previas:
+                            raise _inconsistente()
+                        previas[prefijo] = id_
         for rol, prefijo in roles.items():
-            id_ = cuenta_contable(
-                conn,
-                base.subproducto,
-                rol,
-                fecha,
-                condicion=base.condicion
-                if rol in ("INTERES_POR_COBRAR", "INTERES_GANADO")
-                else None,
-            )
+            if rol == "INTERES_GANADO" and not por_ejercicio.actual:
+                continue
+            id_ = previas.get(prefijo)
+            if suspender:
+                id_ = cuenta_contable(
+                    conn,
+                    base.subproducto,
+                    rol,
+                    fecha,
+                    condicion=base.condicion
+                    if rol in ("INTERES_POR_COBRAR", "INTERES_GANADO")
+                    else None,
+                )
+            if id_ is None:
+                raise _inconsistente()
             cuenta = repository.cuenta_para_plantilla(conn, id_)
             if cuenta is None or not str(cuenta["CodigoCuenta"]).startswith(prefijo):
                 raise _inconsistente()
             cuentas["PRODUCTO", rol] = id_
-        if not suspender:
-            if ultimo is None or ultimo.IdAsientoInteres is None:
-                raise _inconsistente()
-            previas = {
-                f["id_cuenta_contable"]
-                for f in repository.movimientos_asiento(conn, ultimo.IdAsientoInteres)
-            }
-            if previas != set(cuentas.values()):
-                raise _inconsistente()
-        plantilla = "CREDITO_SUSPENSO" if suspender else "CREDITO_REACTIVA_INTERES"
+
+        if por_ejercicio.anterior:
+            cuenta_anterior = (
+                conn.execute(
+                    text("""
+                    SELECT IdCuentaContable FROM Contabilidad.CuentasContables
+                    WHERE CodigoCuenta='4703' AND EsImputable=1 AND Estado=1
+                """)
+                ).scalar_one_or_none()
+                if suspender
+                else previas.get("4703")
+            )
+            if cuenta_anterior is None:
+                raise _ejercicio_no_conciliado()
+            cuentas["PRODUCTO", ROL_EJERCICIO_ANTERIOR] = cuenta_anterior
+            plantilla = (
+                "CREDITO_SUSPENSO_EJERCICIOS"
+                if suspender
+                else "CREDITO_REACTIVA_EJERCICIOS"
+            )
+        else:
+            plantilla = "CREDITO_SUSPENSO" if suspender else "CREDITO_REACTIVA_INTERES"
         ips = "DEBITO" if suspender else "CREDITO"
         contra = "CREDITO" if suspender else "DEBITO"
         esperado_interes: dict[tuple[str, int], Decimal] = defaultdict(Decimal)
-        for lado, rol in (
-            (ips, "INTERES_GANADO"),
-            (ips, "INTERES_SUSPENSO"),
-            (contra, "INTERES_POR_COBRAR"),
-            (contra, "CONTRA_INTERES_SUSPENSO"),
+        for lado, rol, monto in (
+            (ips, "INTERES_GANADO", por_ejercicio.actual),
+            (ips, ROL_EJERCICIO_ANTERIOR, por_ejercicio.anterior),
+            (ips, "INTERES_SUSPENSO", interes),
+            (contra, "INTERES_POR_COBRAR", interes),
+            (contra, "CONTRA_INTERES_SUSPENSO", interes),
         ):
-            esperado_interes[lado, cuentas["PRODUCTO", rol]] += interes
+            if monto:
+                esperado_interes[lado, cuentas["PRODUCTO", rol]] += monto
         asiento_interes = _asentar(
             conn,
             OperacionContable(
@@ -548,7 +602,11 @@ def transicion(
                 id_fecha,
                 actor,
                 instante,
-                {"INTERES": interes},
+                {
+                    "INTERES": interes,
+                    "INTERES_ACTUAL": por_ejercicio.actual,
+                    "INTERES_ANTERIOR": por_ejercicio.anterior,
+                },
                 cuentas_por_rol=cuentas,
             ),
             dict(esperado_interes),

@@ -433,12 +433,13 @@ def test_deuda_legacy_tambien_funciona_sin_objetos_e913() -> None:
     [
         (None, None, 0, 0, None),
         (5, 0, 2, 0, None),
-        (5, 2, 2, 0, "DEVENGO_EJERCICIO_NO_CONCILIADO"),
+        (5, 2, 2, 0, None),
+        (5, 3, 1, 0, None),
         (5, 0, 6, 0, "DEVENGO_CARTERA_NO_CONCILIADA"),
         (5, 0, 2, 1, "DEVENGO_CARTERA_NO_CONCILIADA"),
     ],
 )
-def test_suspension_no_compensa_interes_con_ejercicios_o_importes_no_conciliados(
+def test_suspension_aplica_cobros_por_antiguedad_y_exige_saldos_conciliados(
     devengado: int | None,
     anterior: int | None,
     cobrado: int,
@@ -456,9 +457,11 @@ def test_suspension_no_compensa_interes_con_ejercicios_o_importes_no_conciliados
         with pytest.raises(HTTPException, match=codigo):
             cartera_devengo._saldo_interes_para_suspender(conn, BASE.credito, FECHA)
     else:
-        assert cartera_devengo._saldo_interes_para_suspender(
+        resultado = cartera_devengo._saldo_interes_para_suspender(
             conn, BASE.credito, FECHA
-        ) == Decimal((devengado or 0) - cobrado)
+        )
+        assert resultado.total == Decimal((devengado or 0) - cobrado)
+        assert resultado.anterior == Decimal(max((anterior or 0) - cobrado, 0))
     consulta, params = conn.execute.call_args.args
     assert "p.FechaPago BETWEEN d.Desde AND :fecha" in str(consulta)
     assert "r.FechaReverso<=:fecha" in str(consulta)
@@ -488,13 +491,32 @@ def test_reactivacion_de_interes_de_otro_ejercicio_no_genera_asientos(
     asentar.assert_not_called()
 
 
-def test_reverso_antes_de_reactivar_puede_usar_espejo_y_despues_exige_conciliar() -> (
-    None
-):
+def test_reactivacion_resta_primero_recuperacion_del_ejercicio_anterior(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     conn = Mock()
-    conn.execute.return_value.first.return_value = None
-    cartera_devengo.verificar_reverso_cobro_suspendido(conn, 7, 1001)
-    assert conn.execute.call_args.args[1]["transaccion"] == 1001
-    conn.execute.return_value.first.return_value = (1,)
-    with pytest.raises(HTTPException, match="REVERSO_SUSPENSO_REQUIERE_CONCILIACION"):
-        cartera_devengo.verificar_reverso_cobro_suspendido(conn, 7, 1001)
+    origen = SimpleNamespace(
+        Fecha=FECHA, InteresSuspenso=Decimal(10), IdAsientoInteres=19
+    )
+    monkeypatch.setattr(
+        cartera_devengo,
+        "_cuentas_y_saldo_suspenso",
+        lambda *_: cartera_devengo.InteresCobroSuspendido(Decimal(7), 71, 72),
+    )
+    monkeypatch.setattr(
+        cartera_devengo.repository,
+        "movimientos_asiento",
+        lambda *_: [
+            {"id_cuenta_contable": 47, "tipo_movimiento": "DEBITO", "monto": Decimal(5)}
+        ],
+    )
+    monkeypatch.setattr(
+        cartera_devengo.repository,
+        "cuenta_para_plantilla",
+        lambda *_: {"CodigoCuenta": "4703"},
+    )
+    fifo = Mock(return_value=Decimal(2))
+    monkeypatch.setattr(cartera_devengo, "saldo_fifo_orden", fifo)
+    assert cartera_devengo._interes_por_reactivar(
+        conn, BASE.credito, FECHA, origen
+    ) == (cartera_devengo.InteresPorEjercicio(Decimal(5), Decimal(2)))
