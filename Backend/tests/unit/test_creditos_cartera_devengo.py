@@ -18,7 +18,7 @@ def test_transicion_contabiliza_capital_e_interes_y_encola_auditoria(
     monkeypatch: pytest.MonkeyPatch, suspender: bool
 ) -> None:
     conn = Mock()
-    primera, segunda, tercera, cuarta = Mock(), Mock(), Mock(), Mock()
+    primera, segunda, escritura = Mock(), Mock(), Mock()
     primera.one_or_none.return_value = (
         None
         if suspender
@@ -29,10 +29,11 @@ def test_transicion_contabiliza_capital_e_interes_y_encola_auditoria(
             IdAsientoInteres=200,
         )
     )
-    segunda.one.return_value = SimpleNamespace(Devengado=Decimal(5), SinImputacion=0)
-    tercera.scalar_one.return_value = Decimal(2)
+    segunda.one.return_value = SimpleNamespace(
+        Devengado=Decimal(5), Anterior=Decimal(0), SinImputacion=0, Cobrado=Decimal(2)
+    )
     conn.execute.side_effect = (
-        [primera, segunda, tercera, cuarta] if suspender else [primera, cuarta]
+        [primera, segunda, escritura] if suspender else [primera, escritura]
     )
     origen, destino = ({1: Decimal(100)}, {2: Decimal(30), 3: Decimal(70)})
     if not suspender:
@@ -391,3 +392,58 @@ def test_deuda_legacy_tambien_funciona_sin_objetos_e913() -> None:
         is None
     )
     conn.execute.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("devengado", "anterior", "cobrado", "sin_imputacion", "codigo"),
+    [
+        (None, None, 0, 0, None),
+        (5, 0, 2, 0, None),
+        (5, 2, 2, 0, "DEVENGO_EJERCICIO_NO_CONCILIADO"),
+        (5, 0, 6, 0, "DEVENGO_CARTERA_NO_CONCILIADA"),
+        (5, 0, 2, 1, "DEVENGO_CARTERA_NO_CONCILIADA"),
+    ],
+)
+def test_suspension_no_compensa_interes_con_ejercicios_o_importes_no_conciliados(
+    devengado: int | None,
+    anterior: int | None,
+    cobrado: int,
+    sin_imputacion: int,
+    codigo: str | None,
+) -> None:
+    conn = Mock()
+    conn.execute.return_value.one.return_value = SimpleNamespace(
+        Devengado=devengado,
+        Anterior=anterior,
+        SinImputacion=sin_imputacion,
+        Cobrado=cobrado,
+    )
+    if codigo:
+        with pytest.raises(HTTPException, match=codigo):
+            cartera_devengo._saldo_interes_para_suspender(conn, BASE.credito, FECHA)
+    else:
+        assert cartera_devengo._saldo_interes_para_suspender(
+            conn, BASE.credito, FECHA
+        ) == Decimal((devengado or 0) - cobrado)
+    consulta, params = conn.execute.call_args.args
+    assert "p.FechaPago BETWEEN d.Desde AND :fecha" in str(consulta)
+    assert "r.FechaReverso<=:fecha" in str(consulta)
+    assert params["inicio_ejercicio"] == date(2026, 1, 1)
+
+
+def test_reactivacion_de_interes_de_otro_ejercicio_no_genera_asientos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = Mock()
+    conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        Fecha=date(2025, 12, 31), Suspendida=True, InteresSuspenso=Decimal(3)
+    )
+    monkeypatch.setattr(cartera_devengo, "_cartera_origen", lambda *_: {1: BASE.saldo})
+    monkeypatch.setattr(cartera_devengo, "_cartera_destino", lambda *_: {2: BASE.saldo})
+    asentar = Mock()
+    monkeypatch.setattr(cartera_devengo, "_asentar", asentar)
+    with pytest.raises(HTTPException, match="DEVENGO_EJERCICIO_NO_CONCILIADO"):
+        cartera_devengo.transicion(
+            conn, BASE, FECHA, 15, 9, datetime(2026, 12, 9), False
+        )
+    asentar.assert_not_called()

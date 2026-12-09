@@ -231,6 +231,53 @@ def _cartera_destino(
     return resultado
 
 
+def _ejercicio_no_conciliado():
+    return problema(
+        409,
+        "DEVENGO_EJERCICIO_NO_CONCILIADO",
+        "Concilie el inter?s de ejercicios anteriores antes de reclasificarlo.",
+    )
+
+
+def _saldo_interes_para_suspender(
+    conn: Connection, credito: int, fecha: date
+) -> Decimal:
+    saldo = conn.execute(
+        text("""
+        WITH Devengos AS (
+            SELECT MIN(f.Fecha) AS Desde, SUM(d.InteresContabilizado) AS Devengado,
+                   SUM(CASE WHEN f.Fecha<:inicio_ejercicio
+                            THEN d.InteresContabilizado ELSE 0 END) AS Anterior,
+                   COUNT(*)-COUNT(d.InteresContabilizado) AS SinImputacion
+            FROM Credito.CreditoDevengo d WITH (HOLDLOCK)
+            JOIN Contabilidad.FechaContable f ON f.IdFechaContable=d.IdFechaContable
+            WHERE d.IdCredito=:credito AND f.Fecha<=:fecha
+        )
+        SELECT d.Devengado,d.Anterior,d.SinImputacion,COALESCE(p.Cobrado,0) AS Cobrado
+        FROM Devengos d
+        OUTER APPLY (
+            SELECT SUM(p.Interes) AS Cobrado FROM Credito.CreditoCuotaPago p WITH (HOLDLOCK)
+            JOIN Credito.CreditoCuota q ON q.IdCuota=p.IdCuota
+            LEFT JOIN Credito.CreditoCuotaPagoReverso r WITH (HOLDLOCK)
+              ON r.IdCreditoCuotaPago=p.IdCreditoCuotaPago AND r.FechaReverso<=:fecha
+            WHERE q.IdCredito=:credito AND p.FechaPago BETWEEN d.Desde AND :fecha
+              AND r.IdCreditoCuotaPago IS NULL
+        ) p
+        """),
+        {
+            "credito": credito,
+            "fecha": fecha,
+            "inicio_ejercicio": fecha.replace(month=1, day=1),
+        },
+    ).one()
+    pendiente = Decimal(saldo.Devengado or 0) - Decimal(saldo.Cobrado)
+    if saldo.SinImputacion or pendiente < 0:
+        raise _inconsistente()
+    if pendiente and saldo.Anterior:
+        raise _ejercicio_no_conciliado()
+    return pendiente
+
+
 def transicion(
     conn: Connection,
     base: BaseDevengo,
@@ -258,6 +305,14 @@ def transicion(
         or sum(destino.values(), Decimal(0)) != base.saldo
     ):
         raise _inconsistente()
+    if suspender:
+        interes = _saldo_interes_para_suspender(conn, base.credito, fecha)
+    else:
+        if ultimo is None or not ultimo.Suspendida:
+            raise _inconsistente()
+        interes = ultimo.InteresSuspenso
+        if interes and ultimo.Fecha.year != fecha.year:
+            raise _ejercicio_no_conciliado()
     debe = {
         i: m - origen.get(i, Decimal(0))
         for i, m in destino.items()
@@ -291,34 +346,6 @@ def transicion(
                 **{("CREDITO", i): m for i, m in haber.items()},
             },
         )
-    if suspender:
-        saldos = conn.execute(
-            text("""
-            SELECT SUM(d.InteresContabilizado) AS Devengado,
-                COUNT(*)-COUNT(d.InteresContabilizado) AS SinImputacion
-            FROM Credito.CreditoDevengo d
-            JOIN Contabilidad.FechaContable f ON f.IdFechaContable=d.IdFechaContable
-            WHERE d.IdCredito=:credito AND f.Fecha<=:fecha
-        """),
-            {"credito": base.credito, "fecha": fecha},
-        ).one()
-        cobrado = conn.execute(
-            text("""
-            SELECT COALESCE(SUM(p.Interes),0) FROM Credito.CreditoCuotaPago p
-            JOIN Credito.CreditoCuota q ON q.IdCuota=p.IdCuota
-            LEFT JOIN Credito.CreditoCuotaPagoReverso r ON r.IdCreditoCuotaPago=p.IdCreditoCuotaPago
-              AND r.FechaReverso<=:fecha
-            WHERE q.IdCredito=:credito AND p.FechaPago<=:fecha AND r.IdCreditoCuotaPago IS NULL
-        """),
-            {"credito": base.credito, "fecha": fecha},
-        ).scalar_one()
-        interes = (saldos.Devengado or Decimal(0)) - cobrado
-        if saldos.SinImputacion or interes < 0:
-            raise _inconsistente()
-    else:
-        if ultimo is None or not ultimo.Suspendida:
-            raise _inconsistente()
-        interes = ultimo.InteresSuspenso
     asiento_interes = None
     if interes:
         roles = {
