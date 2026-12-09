@@ -560,16 +560,21 @@ def registrar_pago(
     for fila in pago.cuotas:
         pago_id = conn.execute(
             text("""
+                DECLARE @nocount bit = CASE WHEN (512 & @@OPTIONS)=512 THEN 1 ELSE 0 END;
+                SET NOCOUNT ON;
+                DECLARE @pago TABLE (Id bigint);
                 INSERT Credito.CreditoCuotaPago
                     (IdCuota,IdTransaccion,Capital,Interes,TotalSeguros,TotalImpuestos,
                      RecargoMora,TotalPagado,DiasMora,EsCancelacionAnticipada,FechaPago,
-                     IdMora,RegistradoPor,CuotaTotal,EstadoCuotaAnterior,EstadoCreditoAnterior)
-                OUTPUT inserted.IdCreditoCuotaPago
+                     IdMora,RegistradoPor,EstadoCuotaAnterior,EstadoCreditoAnterior)
+                OUTPUT inserted.IdCreditoCuotaPago INTO @pago
                 SELECT q.IdCuota,:transaccion,:capital,:interes,:seguros,:impuestos,
-                       :mora,:total,:dias,:anticipada,:fecha,NULL,:actor,:total,q.Estado,c.Estado
+                       :mora,:total,:dias,:anticipada,:fecha,NULL,:actor,q.Estado,c.Estado
                 FROM Credito.CreditoCuota q
                 JOIN Credito.Credito c ON c.IdCredito=q.IdCredito
-                WHERE q.IdCuota=:cuota AND c.IdCredito=:credito
+                WHERE q.IdCuota=:cuota AND c.IdCredito=:credito;
+                IF @nocount=0 SET NOCOUNT OFF;
+                SELECT Id FROM @pago;
             """),
             {
                 "cuota": fila.id_cuota,
