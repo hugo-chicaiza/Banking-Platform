@@ -74,18 +74,23 @@ _ABIERTA = text("""
       AND Estado IN ('REGISTRADA','REVISION_MANUAL','APROBADA')
 """)
 _INSERTAR = text("""
+    DECLARE @nocount bit = CASE WHEN (512 & @@OPTIONS)=512 THEN 1 ELSE 0 END;
+    SET NOCOUNT ON;
+    DECLARE @solicitud TABLE (Id bigint);
     INSERT Credito.CreditoSolicitud
         (NumeroSolicitud, IdCliente, IdTipoCredito, IdProducto, IdSubProducto, IdAgencia,
          IdCanal, IdSituacion, IdReporteBuro, Monto, PlazoMeses, SistemaAmortizacion,
          TasaNominalAnual, CuotaReferencial, TotalIntereses, TotalSeguros, TotalImpuestos,
          CapacidadPago, Estado, ConsienteConsultaBuro, DeclaraLicitudFondos,
          FechaSolicitud, CreadoPor, IdFechaContable, IdCuentaDestino, Proposito)
-    OUTPUT INSERTED.IdSolicitud
+    OUTPUT INSERTED.IdSolicitud INTO @solicitud
     VALUES
         (:numero, :cliente, :tipo, :producto, :subproducto, :agencia,
          :canal, :situacion, :buro, :monto, :plazo, :sistema,
          :tasa, :cuota, :intereses, :seguros, :impuestos,
-         :capacidad, 'REGISTRADA', 1, 1, :fecha, :actor, :fecha_contable, :cuenta, :proposito)
+         :capacidad, 'REGISTRADA', 1, 1, :fecha, :actor, :fecha_contable, :cuenta, :proposito);
+    IF @nocount=0 SET NOCOUNT OFF;
+    SELECT Id FROM @solicitud;
 """)
 _EVALUAR = text("""
     DECLARE @Resultado varchar(20), @Motivo nvarchar(500);
