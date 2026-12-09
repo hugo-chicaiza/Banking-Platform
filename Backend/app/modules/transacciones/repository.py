@@ -337,6 +337,18 @@ def vincular_solicitud(
     )
 
 
+def registrar_motivo_reverso(
+    conn: Connection, id_transaccion: int, motivo: str
+) -> None:
+    conn.execute(
+        text("""
+            UPDATE Transacciones.Transaccion SET MotivoReverso=:motivo
+            WHERE IdTransaccion=:transaccion AND TipoOperacion='Reverso'
+        """),
+        {"motivo": motivo, "transaccion": id_transaccion},
+    )
+
+
 @dataclass(frozen=True)
 class CapasAutorizacion:
     """Parámetros E7-01 del autorizador (202612021400). Sin ellos, la llamada es la anterior."""
@@ -639,12 +651,19 @@ def insertar_movimiento_caja(
     observacion: str | None,
     id_asiento: int | None,
     id_fecha_contable: int,
+    desglose_json: str | None = None,
 ) -> None:
     """Registra el movimiento físico de caja."""
 
     conn.execute(
         text(
             """
+            DECLARE @NoCountAnterior bit = CASE WHEN @@OPTIONS & 512 = 512 THEN 1 ELSE 0 END;
+            SET NOCOUNT ON;
+            DECLARE @Movimiento TABLE (IdMovimientoCaja bigint NOT NULL);
+            DECLARE @Desglose nvarchar(max) = :desglose;
+
+            BEGIN TRY
             INSERT INTO Caja.MovimientosCaja (
                 IdTransaccion,
                 IdJornadaCaja,
@@ -656,6 +675,7 @@ def insertar_movimiento_caja(
                 IdAsientoContable,
                 IdFechaContable
             )
+            OUTPUT INSERTED.IdMovimientoCaja INTO @Movimiento
             VALUES (
                 :id_transaccion,
                 :id_jornada,
@@ -667,7 +687,32 @@ def insertar_movimiento_caja(
                 :observacion,
                 :id_asiento,
                 :id_fecha_contable
-            )
+            );
+
+            IF @Desglose IS NOT NULL
+            BEGIN
+                INSERT INTO Caja.MovimientoCajaDenominacion
+                    (IdMovimientoCaja, IdDenominacion, Cantidad)
+                SELECT m.IdMovimientoCaja,p.IdDenominacion,p.Cantidad
+                FROM @Movimiento m
+                CROSS JOIN OPENJSON(@Desglose) WITH (IdDenominacion int, Cantidad int) p;
+
+                IF NOT EXISTS (
+                    SELECT 1
+                    FROM @Movimiento m
+                    JOIN Caja.MovimientoCajaDenominacion p ON p.IdMovimientoCaja=m.IdMovimientoCaja
+                    JOIN Catalogo.Denominacion d ON d.IdDenominacion=p.IdDenominacion
+                    GROUP BY m.IdMovimientoCaja
+                    HAVING SUM(d.Valor * p.Cantidad)=:monto
+                )
+                    THROW 57898, N'El desglose físico no coincide con el movimiento de Caja.', 1;
+            END;
+            END TRY
+            BEGIN CATCH
+                IF @NoCountAnterior=0 SET NOCOUNT OFF;
+                THROW;
+            END CATCH;
+            IF @NoCountAnterior=0 SET NOCOUNT OFF;
             """
         ),
         {
@@ -679,6 +724,7 @@ def insertar_movimiento_caja(
             "observacion": observacion,
             "id_asiento": id_asiento,
             "id_fecha_contable": id_fecha_contable,
+            "desglose": desglose_json,
         },
     )
 

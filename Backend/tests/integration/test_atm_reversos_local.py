@@ -10,7 +10,7 @@ from app.core.api.errors import problema
 from app.core.database.db import cooperativa
 from app.modules.atm import reversos_nucleo
 from app.modules.atm import reversos_service as svc
-from app.modules.transacciones import service as trx_service
+from app.modules.transacciones import reversos as reversos_ventanilla
 from tests.integration.atm_http_scenarios import preparar_fallo_autenticacion
 from tests.integration.test_atm_transferencias_local import http  # noqa: F401 -- fixture sin SQL y con spies financieros.
 from tests.unit.test_atm_api import api  # noqa: F401 -- fixture RSA y credencial efimeras.
@@ -35,7 +35,7 @@ COMPROBANTE = reversos_nucleo.ComprobanteReverso(
 def cliente(request, monkeypatch):
     e = request.getfixturevalue("http")
     monkeypatch.setattr(svc, "prevalidar_reverso", e.prohibido)
-    monkeypatch.setattr(trx_service, "reversar", e.prohibido)
+    monkeypatch.setattr(reversos_ventanilla.Reverso, "aplicar", e.prohibido)
     e.app.dependency_overrides[cooperativa] = lambda: MagicMock()
     e.llamadas = []
     e.resultado = (COMPROBANTE, False)

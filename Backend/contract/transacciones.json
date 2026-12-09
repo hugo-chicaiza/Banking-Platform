@@ -425,23 +425,6 @@
         "title": "RechazoSinCuenta",
         "type": "object"
       },
-      "ReversoRequest": {
-        "additionalProperties": false,
-        "description": "Motivo de cancelación de jornada o reverso.",
-        "properties": {
-          "motivo": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Motivo",
-            "type": "string"
-          }
-        },
-        "required": [
-          "motivo"
-        ],
-        "title": "ReversoRequest",
-        "type": "object"
-      },
       "ReversoTransaccion": {
         "properties": {
           "estado": {
@@ -486,6 +469,66 @@
           "fechaHoraSistema"
         ],
         "title": "ReversoTransaccion",
+        "type": "object"
+      },
+      "SolicitudAceptada": {
+        "properties": {
+          "estado": {
+            "const": "Pendiente",
+            "default": "Pendiente",
+            "title": "Estado",
+            "type": "string"
+          },
+          "idSolicitud": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Idsolicitud",
+            "type": "integer"
+          },
+          "requiereAprobacion": {
+            "const": true,
+            "default": true,
+            "title": "Requiereaprobacion",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "idSolicitud"
+        ],
+        "title": "SolicitudAceptada",
+        "type": "object"
+      },
+      "SolicitudReverso": {
+        "additionalProperties": false,
+        "description": "El pago de crédito (E9) conserva su motivo de 500 caracteres; ventanilla, 300.",
+        "properties": {
+          "desglose": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/app__modules__caja__schemas__Desglose"
+                },
+                "maxItems": 30,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desglose"
+          },
+          "motivo": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Motivo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "motivo"
+        ],
+        "title": "SolicitudReverso",
         "type": "object"
       },
       "Transaccion": {
@@ -1061,6 +1104,30 @@
           "asientos"
         ],
         "title": "TransaccionDetalle",
+        "type": "object"
+      },
+      "app__modules__caja__schemas__Desglose": {
+        "additionalProperties": false,
+        "description": "Entrada como el cuerpo que la contiene: campos desconocidos son 400.",
+        "properties": {
+          "cantidad": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 100000.0,
+            "title": "Cantidad",
+            "type": "integer"
+          },
+          "idDenominacion": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Iddenominacion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "idDenominacion",
+          "cantidad"
+        ],
+        "title": "Desglose",
         "type": "object"
       }
     }
@@ -2948,7 +3015,7 @@
     },
     "/api/v1/transacciones/{idTransaccion}/reverso": {
       "post": {
-        "description": "Registra el reverso con movimientos y asiento inverso.",
+        "description": "Ventanilla: solicita el reverso para aprobarlo en E0-08. Pago de crédito: E9.",
         "operationId": "TRX03",
         "parameters": [
           {
@@ -2967,7 +3034,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ReversoRequest"
+                "$ref": "#/components/schemas/SolicitudReverso"
               }
             }
           },
@@ -2982,7 +3049,17 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Pago de crédito (E9): reverso supervisado registrado."
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SolicitudAceptada"
+                }
+              }
+            },
+            "description": "Ventanilla (E7-08): solicitud pendiente de aprobación E0-08."
           },
           "400": {
             "content": {
@@ -3217,62 +3294,7 @@
             "description": "Not Found"
           },
           "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Conflict"
+            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, JORNADA_REQUERIDA, SOLICITUD_YA_PENDIENTE o reverso no soportado. Pago de crédito: CANAL_NO_DISPONIBLE o TRANSACCION_YA_REVERSADA."
           },
           "422": {
             "content": {
@@ -3449,62 +3471,7 @@
             "description": "Internal Server Error"
           },
           "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Service Unavailable"
+            "description": "INVENTARIO_DENOMINACIONES_PENDIENTE o configuración del circuito no disponible."
           }
         },
         "security": [

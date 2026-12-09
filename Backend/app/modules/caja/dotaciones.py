@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import UTC
 from decimal import Decimal
+from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
 
@@ -15,8 +16,8 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
 )
 from app.modules.boveda.repository import vincular_asiento
+from app.modules.caja import inventario, recuento, service
 from app.modules.caja import repository as repo
-from app.modules.caja import service
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
     AutorizadorDotacion,
@@ -342,6 +343,14 @@ def confirmar(
             ), True
         _pendiente(fila)
         _abierta(jornada)
+        cuadre = repo.obtener_cuadre_de_jornada(conn, fila["IdJornada"], bloquear=True)
+        # Dotar después de la devolución final dejaría efectivo que ya no se puede contar.
+        if cuadre is not None and service._totales(conn, fila["IdJornada"]).get(
+            "TotalDevolucionFinal", 0
+        ):
+            raise problema(
+                409, "CUADRE_YA_DEVUELTO", "El efectivo de la jornada ya se devolvió."
+            )
         agencia = jornada["IdAgencia"].strip()
         if (
             agencia != fila["IdAgencia"].strip()
@@ -393,11 +402,25 @@ def confirmar(
             fecha,
         )
         id_dotacion = int(salida["IdDotacionCaja"])
+        if inicial:
+            inventario.iniciar(conn, fila["IdJornada"], id_dotacion)
         alerta = bool(salida["BovedaBajoMinimo"])
         dotacion = _efectiva(conn, id_dotacion, alerta)
         monto = dotacion.monto
         if monto is None or monto != fila["Monto"]:
             raise RuntimeError("El monto aplicado difiere de la solicitud.")
+        cambios: dict[str, Any] = {
+            "idSolicitudDotacion": id_solicitud,
+            "idDotacionCaja": id_dotacion,
+        }
+        if cuadre is not None and cuadre["SaldoFinalFisico"] is not None:
+            cambios["conteoInvalidado"] = recuento.invalidar(
+                conn,
+                fila["IdJornada"],
+                cuadre,
+                actor,
+                f"Dotación {id_dotacion} posterior al conteo",
+            )
         id_asiento = generar_asiento(
             conn,
             OperacionContable(
@@ -431,10 +454,7 @@ def confirmar(
             conn,
             objetivo="Boveda.MovimientoBoveda",
             id_objetivo=str(movimiento),
-            cambios={
-                "idSolicitudDotacion": id_solicitud,
-                "idDotacionCaja": id_dotacion,
-            },
+            cambios=cambios,
         )
         return dotacion.model_copy(update={"id_asiento_contable": id_asiento}), False
 

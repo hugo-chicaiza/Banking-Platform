@@ -228,7 +228,12 @@ def verificar_reverso_soportado(
         )
 
 
-def verificar_cuentas_del_reverso(conn: Connection, movimientos: list[Fila]) -> None:
+def verificar_cuentas_del_reverso(
+    conn: Connection,
+    movimientos: list[Fila],
+    *,
+    abonos_previos: dict[int, Decimal] | None = None,
+) -> None:
     """Bloquea cada cuenta afectada y comprueba que admita el movimiento contrario.
 
     Un crédito original se reversa con un débito: el disponible (Saldo -
@@ -255,7 +260,10 @@ def verificar_cuentas_del_reverso(conn: Connection, movimientos: list[Fila]) -> 
                 "La cuenta no está Activa.",
             )
 
-        disponible = decimal(cuenta["Saldo"]) - decimal(cuenta["SaldoRetenido"])
+        abonos = (abonos_previos or {}).get(id_cuenta, Decimal(0))
+        disponible = (
+            decimal(cuenta["Saldo"]) - decimal(cuenta["SaldoRetenido"]) + abonos
+        )
 
         if debitos[id_cuenta] > disponible:
             raise problema(

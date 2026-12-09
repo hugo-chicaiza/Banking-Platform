@@ -220,7 +220,14 @@ class ConfiguracionCanal:
 
 
 def configuracion_canal(
-    conn: Connection, tipo: str, id_canal: int, codigo_canal: str, *, sin_jornada: bool
+    conn: Connection,
+    tipo: str,
+    id_canal: int,
+    codigo_canal: str,
+    *,
+    sin_jornada: bool,
+    prefijo_sis: str | None = None,
+    reverso: bool = False,
 ) -> ConfiguracionCanal:
     """Configuración institucional del tipo en el canal; falla cerrada (503).
 
@@ -234,7 +241,7 @@ def configuracion_canal(
                 FROM Transacciones.TipoTransaccionCanal c WITH (HOLDLOCK)
                 JOIN Canal.Canal canal WITH (HOLDLOCK) ON canal.IdCanal = c.IdCanal
                 WHERE c.CodigoTipo = :tipo AND c.IdCanal = :canal
-                  AND canal.CodigoCanal = :codigo AND c.Permitido = 1
+                  AND canal.CodigoCanal = :codigo AND (c.Permitido = 1 OR :reverso = 1)
                   AND canal.Estado = 'A'
                   AND (:sin_jornada = 0 OR canal.RequiereJornadaCaja = 0)
             """),
@@ -243,6 +250,7 @@ def configuracion_canal(
                 "canal": id_canal,
                 "codigo": codigo_canal,
                 "sin_jornada": 1 if sin_jornada else 0,
+                "reverso": 1 if reverso else 0,
             },
         )
         .mappings()
@@ -254,7 +262,9 @@ def configuracion_canal(
         str(fila["CodigoProcesamiento"] or "").strip(),
         str(fila["CodigoTipoAsiento"] or "").strip(),
         str(fila["CodigoMovimientoCaja"] or "").strip(),
-        str(fila["PrefijoComprobante"] or "").strip(),
+        str(
+            fila["PrefijoComprobante"] or (prefijo_sis if sin_jornada else None) or ""
+        ).strip(),
     )
     if (
         len(configuracion.procesamiento) != 6

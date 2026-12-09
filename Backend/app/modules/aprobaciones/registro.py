@@ -65,6 +65,7 @@ class Operacion:
     cancelar_por_revocacion: bool = True
     aplicar_descarte: Callable[[Connection, dict[str, Any]], None] | None = None
     roles_aprobacion: frozenset[str] | None = None
+    evento_solicitud: str | None = None
 
     def permite_aprobar(self, actor: Actor) -> bool:
         if self.roles_aprobacion is not None:
