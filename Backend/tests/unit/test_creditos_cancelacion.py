@@ -1,0 +1,62 @@
+from datetime import date
+from decimal import Decimal
+from unittest.mock import Mock
+
+import pytest
+from fastapi import HTTPException
+
+from app.modules.creditos import pagos
+from app.modules.creditos.liquidacion import LiquidacionFecha
+
+
+@pytest.mark.parametrize("capital_proyectado", [90, 91])
+def test_cancelacion_usa_capital_futuro_sin_cobrar_rubros_futuros(
+    monkeypatch, capital_proyectado
+):
+    corte = date(2026, 12, 8)
+    d = Decimal
+    vencida = pagos.CuotaPendiente(
+        1,
+        1,
+        date(2026, 12, 7),
+        d(10),
+        d(3),
+        d(1),
+        d(2),
+        (pagos.MoraPendiente(1, 1, d(1)),),
+    )
+    monkeypatch.setattr(pagos, "_cuotas_exigibles", lambda *_: (vencida,))
+    conn = Mock()
+    conn.execute.return_value.mappings.return_value = [
+        {
+            "IdCuota": 2,
+            "Numero": 2,
+            "Vencimiento": date(2027, 1, 7),
+            "Capital": d(capital_proyectado),
+        }
+    ]
+    liquidacion = LiquidacionFecha(
+        id_credito=7,
+        fecha_corte=corte,
+        capital_pendiente=d(100),
+        principal_vencido=d(10),
+        interes_vencido=d(3),
+        seguros_vencidos=d(1),
+        impuestos_vencidos=d(2),
+        mora_pendiente=d(1),
+        total_exigible_vencido=d(17),
+        interes_ordinario_no_vencido=d(1),
+        total_cancelacion=d(108),
+    )
+    if capital_proyectado != 90:
+        with pytest.raises(HTTPException) as error:
+            pagos.distribuir_cancelacion(conn, liquidacion)
+        assert error.value.status_code == 409
+        return
+
+    exigible, futuro = pagos.distribuir_cancelacion(conn, liquidacion)
+    assert exigible.total == d(17)
+    assert futuro.capital == d(90)
+    assert futuro.interes == d(1)
+    assert futuro.seguros == futuro.impuestos == 0
+    assert exigible.total + futuro.total == liquidacion.total_cancelacion

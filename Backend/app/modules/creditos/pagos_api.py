@@ -123,6 +123,10 @@ def previsualizar(
     )
 
 
+class VistaCancelacion(LiquidacionFecha):
+    aplicaciones: list[AplicacionPago]
+
+
 @router.get(
     "/{idCredito}/pagos/cancelacion/previsualizacion",
     operation_id="CREPrevisualizarCancelacion",
@@ -137,7 +141,7 @@ def previsualizar_cancelacion(
     id_cuenta_origen: Annotated[
         int, Query(alias="idCuentaOrigen", gt=0, le=9223372036854775807)
     ],
-) -> LiquidacionFecha:
+) -> VistaCancelacion:
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     with conn.begin():
         fecha = configuracion.fecha_contable(conn)
@@ -145,8 +149,24 @@ def previsualizar_cancelacion(
         liquidacion = calcular_liquidacion(
             conn, idCredito, credito["FechaDesembolso"], credito["Estado"], fecha
         )
+        distribucion = pagos.distribuir_cancelacion(conn, liquidacion)
     response.headers["Cache-Control"] = "no-store"
-    return liquidacion
+    return VistaCancelacion(
+        **liquidacion.model_dump(),
+        aplicaciones=[
+            AplicacionPago(
+                id_cuota=fila.id_cuota,
+                numero_cuota=fila.numero,
+                capital=fila.capital,
+                interes=fila.interes,
+                seguros=fila.seguros,
+                impuestos=fila.impuestos,
+                mora=fila.recargo_mora,
+                total=fila.total,
+            )
+            for fila in distribucion
+        ],
+    )
 
 
 @router.post(

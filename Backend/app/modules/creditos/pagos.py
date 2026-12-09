@@ -21,6 +21,7 @@ from app.modules.contabilidad.asientos import (
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.creditos import configuracion
 from app.modules.creditos.configuracion_schemas import Banda
+from app.modules.creditos.liquidacion import LiquidacionFecha
 from app.modules.cuentas import retenciones
 from app.modules.transacciones import (
     nucleo,
@@ -436,6 +437,60 @@ def previsualizar_pago(
     cuotas = _cuotas_exigibles(conn, id_credito, fecha)
     aplicacion = distribuir_pago(monto, cuotas)
     return sum((cuota.total for cuota in cuotas), Decimal(0)), aplicacion
+
+
+def distribuir_cancelacion(
+    conn: Connection, liquidacion: LiquidacionFecha
+) -> tuple[CuotaAplicada, ...]:
+    """Distribuye el importe contractual sin cobrar cargos futuros."""
+    vencidas = _cuotas_exigibles(conn, liquidacion.id_credito, liquidacion.fecha_corte)
+    futuras = conn.execute(
+        text("""
+            SELECT IdCuota,Numero,Vencimiento,CapitalOriginal-CapitalAbonado AS Capital
+            FROM Credito.CreditoCuota WITH (UPDLOCK,HOLDLOCK)
+            WHERE IdCredito=:credito AND Vencimiento>:corte
+            ORDER BY Numero,IdCuota
+        """),
+        {"credito": liquidacion.id_credito, "corte": liquidacion.fecha_corte},
+    ).mappings()
+    cuotas = list(vencidas)
+    cero = Decimal(0)
+    for orden, fila in enumerate(futuras):
+        cuotas.append(
+            CuotaPendiente(
+                fila["IdCuota"],
+                fila["Numero"],
+                fila["Vencimiento"],
+                fila["Capital"],
+                liquidacion.interes_ordinario_no_vencido if orden == 0 else cero,
+                cero,
+                cero,
+            )
+        )
+    esperado = (
+        liquidacion.capital_pendiente,
+        liquidacion.interes_vencido + liquidacion.interes_ordinario_no_vencido,
+        liquidacion.seguros_vencidos,
+        liquidacion.impuestos_vencidos,
+        liquidacion.mora_pendiente,
+    )
+    calculado = (
+        sum((cuota.capital for cuota in cuotas), cero),
+        sum((cuota.interes for cuota in cuotas), cero),
+        sum((cuota.seguros for cuota in cuotas), cero),
+        sum((cuota.impuestos for cuota in cuotas), cero),
+        sum((mora.saldo for cuota in cuotas for mora in cuota.moras), cero),
+    )
+    if (
+        calculado != esperado
+        or sum(esperado, cero) != liquidacion.total_cancelacion
+        or liquidacion.total_cancelacion <= cero
+        or any(cuota.capital < cero for cuota in cuotas)
+    ):
+        raise problema(
+            409, "CANCELACION_INCONSISTENTE", "La liquidacion requiere conciliacion."
+        )
+    return distribuir_pago(liquidacion.total_cancelacion, tuple(cuotas))
 
 
 def preparar_pago(
