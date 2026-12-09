@@ -1,12 +1,16 @@
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
 from app.modules.creditos import refinanciacion as revision
+from app.modules.creditos import refinanciacion_api
+from tests.sesion import simular_sesion, usuario_con_roles
 
 FECHA = date(2026, 12, 9)
 
@@ -101,3 +105,16 @@ def test_rechaza_cuando_alcanza_maximo_configurado(monkeypatch):
     with pytest.raises(HTTPException, match="MAX_REFINANCIACIONES_ALCANZADO"):
         revision._validar_maximo(conn, 12, FECHA)
     assert conn.execute.call_args.args[1] == {"solicitud": 12}
+
+
+def test_cotizacion_exige_permiso_explicito():
+    app = FastAPI()
+    app.include_router(refinanciacion_api.router)
+    asesor = replace(usuario_con_roles("ASESOR"), id_agencia="001")
+    simular_sesion(app, asesor)
+    with TestClient(app) as cliente:
+        respuesta = cliente.post(
+            "/creditos/7/refinanciaciones/cotizacion",
+            json={"tipo": "Refinanciacion", "plazoMeses": 12},
+        )
+    assert respuesta.status_code == 403
