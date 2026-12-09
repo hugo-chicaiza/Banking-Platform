@@ -155,3 +155,27 @@ def test_restitucion_rechaza_garantia_sin_evidencia_de_liberacion():
 
     assert error.value.status_code == 409
     assert conn.execute.call_count == 1
+
+
+def test_garantia_rechaza_retencion_de_otra_solicitud(monkeypatch):
+    conn = Mock()
+    monkeypatch.setattr(
+        garantias_cancelacion.retenciones, "cuenta", lambda *_: {"IdCuenta": 8}
+    )
+    monkeypatch.setattr(
+        garantias_cancelacion.retenciones,
+        "retencion",
+        lambda *_: {
+            "Origen": "Modulo",
+            "ModuloOrigen": "Credito",
+            "TipoRetencion": "GarantiaCredito",
+            "ClaveEvento": "CRE-GARANTIA:45",
+        },
+    )
+    datos = {"IdSolicitud": 44, "IdCuentaDesembolso": 8, "IdRetencionGarantia": 12}
+
+    with pytest.raises(HTTPException) as error:
+        garantias_cancelacion.liberar(conn, 7, datos, 900, 5)
+
+    assert error.value.status_code == 409
+    conn.execute.assert_not_called()

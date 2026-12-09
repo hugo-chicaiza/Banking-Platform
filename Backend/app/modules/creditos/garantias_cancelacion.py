@@ -22,6 +22,23 @@ def _clave(transaccion: int) -> str:
     return f"CRE-GARANTIA-CANCELACION:{transaccion}"
 
 
+def _retencion_del_credito(
+    conn: Connection, datos: Any
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    cuenta = retenciones.cuenta(conn, datos["IdCuentaDesembolso"])
+    retencion = retenciones.retencion(
+        conn, datos["IdRetencionGarantia"], cuenta["IdCuenta"]
+    )
+    if (
+        retencion["Origen"] != "Modulo"
+        or retencion["ModuloOrigen"] != "Credito"
+        or retencion["TipoRetencion"] != "GarantiaCredito"
+        or retencion["ClaveEvento"] != f"CRE-GARANTIA:{datos['IdSolicitud']}"
+    ):
+        raise _inconsistente()
+    return cuenta, retencion
+
+
 @dataclass(frozen=True)
 class GarantiasLiberadas:
     solicitud: int
@@ -32,6 +49,11 @@ class GarantiasLiberadas:
 def liberar(
     conn: Connection, credito: int, datos: Any, transaccion: int, actor: int
 ) -> None:
+    deposito = (
+        _retencion_del_credito(conn, datos)
+        if datos["IdRetencionGarantia"] is not None
+        else None
+    )
     conn.execute(
         text("""
             DECLARE @liberados TABLE (IdCreditoGarante int NOT NULL);
@@ -50,14 +72,9 @@ def liberar(
             "actor": actor,
         },
     )
-    if datos["IdRetencionGarantia"] is None:
+    if deposito is None:
         return
-    cuenta = retenciones.cuenta(conn, datos["IdCuentaDesembolso"])
-    retencion = retenciones.retencion(
-        conn, datos["IdRetencionGarantia"], cuenta["IdCuenta"]
-    )
-    if retencion["Origen"] != "Modulo" or retencion["ModuloOrigen"] != "Credito":
-        raise _inconsistente()
+    cuenta, retencion = deposito
     asiento = retenciones.liberar_retencion(
         conn,
         cuenta,
@@ -106,17 +123,12 @@ def preparar_restitucion(
             depositos.append(valor)
     retencion = None
     if datos["IdRetencionGarantia"] is not None:
-        cuenta = retenciones.cuenta(conn, datos["IdCuentaDesembolso"])
-        retencion = retenciones.retencion(
-            conn, datos["IdRetencionGarantia"], cuenta["IdCuenta"]
-        )
+        _, retencion = _retencion_del_credito(conn, datos)
         asiento = retencion["IdAsientoLiberacion"]
         if (
             depositos != [f"{retencion['IdRetencion']}:{asiento or 0}"]
             or retencion["Estado"] != "Liberada"
             or retencion["ClaveLiberacion"] != _clave(transaccion)
-            or retencion["Origen"] != "Modulo"
-            or retencion["ModuloOrigen"] != "Credito"
             or (retencion["Monto"] and asiento is None)
         ):
             raise _inconsistente()
