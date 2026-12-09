@@ -1,25 +1,32 @@
 """Debit and journal commission charges on the monetary operation connection."""
 
+from datetime import date
 from decimal import Decimal
 from secrets import token_hex
 
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
+from app.core.security.operador import encolar_evento
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
     generar_asiento,
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
-from app.modules.contabilidad.repository import obtener_por_id
+from app.modules.contabilidad.repository import (
+    obtener_lineas_plantilla,
+    obtener_plantilla,
+    obtener_por_id,
+)
 from app.modules.parametros.schemas import CobroComision
-from app.modules.transacciones import repository
+from app.modules.transacciones import impuesto_comision, repository
 from app.modules.transacciones.dependencias import DatosAsiento
 from app.modules.transacciones.numeracion import numerar_transaccion
 
 TIPO_COBRO = "Cobro_Comision"
 PREFIJO_COBRO = "COM"
+_EVENTO_COMISION = {False: "TRX_COMISION_COBRADA", True: "TRX_COMISION_EXONERADA"}
 
 
 def registrar(
@@ -55,6 +62,67 @@ def registrar(
                 "regla": cobro.id_exoneracion,
                 "cobro": id_cobro,
             },
+        )
+        impuesto_comision.persistir(conn, id_principal, cobro)
+        _auditar(conn, id_principal, cobro, id_cobro)
+
+
+def _auditar(
+    conn: Connection, id_principal: int, cobro: CobroComision, id_cobro: int | None
+) -> None:
+    """E7-05: el cálculo es automático; el evento apunta a la operación que lo causó.
+
+    La sesión del operador está en el evento de esa operación, con la misma correlación.
+    """
+    agencia = conn.execute(
+        text("SELECT IdAgencia FROM Transacciones.Transaccion WHERE IdTransaccion=:id"),
+        {"id": id_principal},
+    ).scalar_one()
+    exonerada = id_cobro is None
+    encolar_evento(
+        conn,
+        codigo=_EVENTO_COMISION[exonerada],
+        sujeto="motor-comisiones",
+        organizacion=None,
+        roles=[],
+        agencia=agencia.strip() if agencia else None,
+        sesion="",
+        origen="",
+        canal="API",
+        tabla="Transacciones.Transaccion",
+        id_objetivo=str(id_principal),
+        descripcion="Comisión exonerada." if exonerada else "Comisión cobrada.",
+        cambios={
+            "idComision": cobro.id_comision,
+            "montoBase": f"{cobro.monto_base:.2f}",
+            "montoCobrado": f"{cobro.monto_cobrar:.2f}",
+            "idExoneracion": cobro.id_exoneracion,
+            "idTransaccionCobro": id_cobro,
+            **(
+                {"impuesto": cobro.impuesto.model_dump(mode="json", by_alias=True)}
+                if cobro.impuesto
+                else {}
+            ),
+        },
+    )
+
+
+def _exigir_plantilla_con_impuesto(conn: Connection, codigo: str, fecha: date) -> None:
+    """El motor ignora un importe sin línea: se debitaría un impuesto sin contabilizar."""
+    plantilla = obtener_plantilla(conn, codigo, fecha)
+    lineas = (
+        obtener_lineas_plantilla(conn, plantilla["IdPlantillaAsiento"])
+        if plantilla
+        else []
+    )
+    lados = {
+        linea["TipoMovimiento"]
+        for linea in lineas
+        if linea["ComponenteImporte"] == impuesto_comision.COMPONENTE
+    }
+    if lados != {"DEBITO", "CREDITO"}:
+        raise impuesto_comision.no_configurado(
+            "La plantilla de la comisión no contabiliza el impuesto."
         )
 
 
@@ -111,6 +179,7 @@ def _debitar(
         conn, fecha_hora, PREFIJO_COBRO, fila["CodigoProcesamiento"]
     )
     monto: Decimal = cobro.monto_cobrar
+    impuesto = cobro.impuesto.monto if cobro.impuesto else Decimal(0)
 
     def registrar_cobro() -> tuple[int, int]:
         id_cobro = repository.insertar_transaccion(
@@ -145,6 +214,8 @@ def _debitar(
         return id_cobro, id_fecha
 
     plantilla = fila["CodigoTipoAsiento"]
+    if impuesto > 0:
+        _exigir_plantilla_con_impuesto(conn, plantilla, calendario["fecha"])
 
     def contabilizar(datos: DatosAsiento) -> int:
         try:
@@ -157,7 +228,10 @@ def _debitar(
                     id_fecha,
                     fila["CreadoPor"],
                     fecha_hora,
-                    {"COMISION": monto},
+                    {
+                        "COMISION": monto - impuesto,
+                        impuesto_comision.COMPONENTE: impuesto,
+                    },
                     id_transaccion=datos.id_transaccion,
                     cuentas_por_rol={
                         ("PRODUCTO", "CAPITAL"): capital,

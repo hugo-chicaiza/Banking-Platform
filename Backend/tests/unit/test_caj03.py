@@ -1,15 +1,19 @@
 """CAJ-03 · POST /api/v1/caja/jornadas (pruebas sin BD)."""
 
+import ast
 from collections.abc import Iterator
+from datetime import date, datetime
 from decimal import Decimal
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from pydantic import ValidationError
 from sqlalchemy import Connection
 
+from app.core.api.errors import problema
 from app.core.database.db import seguridad
 from app.core.security import auth as auth_mod
 from app.modules.auth import service as auth_service
@@ -52,11 +56,19 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
     yield contexto
 
 
+DIA = date(2026, 11, 4)
+
+
 def preparar_apertura(ctx: Contexto) -> None:
     ctx.fake("obtener_caja_fisica", CAJA)
     ctx.fake("cajero_asignado", True)
     ctx.fake("jornada_abierta_de_usuario", None)
     ctx.fake("jornada_abierta_de_caja", None)
+    ctx.fake("id_fecha_contable", 20261104)
+    ctx.fake("bloquear_dia", None, caja_service.cierre_diario)
+    ctx.fake("obtener_por_id", {"fecha": DIA}, caja_service.contabilidad_repo)
+    ctx.fake("periodo_abierto", True, caja_service.contabilidad_repo)
+    ctx.fake("exigir", None, caja_service.horario)
     ctx.fake("insertar_jornada", 55)
     ctx.fake("obtener_jornada", JORNADA)
 
@@ -111,6 +123,57 @@ def test_caj03_reglas(
     )
     assert ctx.resultado_auditoria() == "Fallido"
     assert codigo in ctx.eventos[-1].descripcion
+
+
+@pytest.mark.parametrize("estado", ["EN_CIERRE", "CERRADO"])
+def test_caj03_dia_contable_cerrado(ctx: Contexto, estado: str) -> None:
+    preparar_apertura(ctx)
+    ctx.fake("bloquear_dia", estado, caja_service.cierre_diario)
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas", json={"idCajaFisica": 3, "dineroInicial": 100}
+    )
+    assert (r.status_code, code(r)) == (409, "DIA_CERRADO")
+    assert ctx.llamadas["bloquear_dia"] == [(20261104,)]
+    assert not ctx.llamadas["insertar_jornada"]
+    assert ctx.resultado_auditoria() == "Fallido"
+
+
+def test_caj03_periodo_contable_cerrado(ctx: Contexto) -> None:
+    preparar_apertura(ctx)
+    ctx.fake("periodo_abierto", False, caja_service.contabilidad_repo)
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas", json={"idCajaFisica": 3, "dineroInicial": 100}
+    )
+    assert (r.status_code, code(r)) == (409, "PERIODO_CERRADO")
+    assert not ctx.llamadas["insertar_jornada"]
+
+
+def test_caj03_fuera_de_horario(ctx: Contexto, monkeypatch: pytest.MonkeyPatch) -> None:
+    preparar_apertura(ctx)
+    ahora = datetime(2026, 11, 3, 20, 15)
+    monkeypatch.setattr(caja_service, "ahora_ecuador", lambda: ahora)
+    exigir = Mock(side_effect=problema(409, "FUERA_DE_HORARIO", "Prueba."))
+    monkeypatch.setattr(caja_service.horario, "exigir", exigir)
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas", json={"idCajaFisica": 3, "dineroInicial": 100}
+    )
+    assert (r.status_code, code(r)) == (409, "FUERA_DE_HORARIO")
+    # El horario usa la hora real; la fecha contable resuelta es la del día siguiente.
+    assert exigir.call_args.args[1:] == ("001", ahora)
+    assert ctx.llamadas["bloquear_dia"] == [(20261104,)]
+    assert not ctx.llamadas["insertar_jornada"]
+    assert ctx.resultado_auditoria() == "Fallido"
+
+
+def test_el_horario_solo_se_exige_al_abrir() -> None:
+    """Cuadre, devolución final y cierre no dependen del horario de atención."""
+    usos = [
+        f"{archivo.stem}.{f.name}"
+        for archivo in Path(caja_service.__file__).parent.glob("*.py")
+        for f in ast.walk(ast.parse(archivo.read_text(encoding="utf-8")))
+        if isinstance(f, ast.FunctionDef) and "horario.exigir" in ast.unparse(f)
+    ]
+    assert usos == ["service.abrir_jornada"]
 
 
 def test_caj03_sin_vinculo_interno_falla_cerrado(ctx: Contexto) -> None:
