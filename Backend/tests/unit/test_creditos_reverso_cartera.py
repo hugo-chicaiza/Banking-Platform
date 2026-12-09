@@ -194,9 +194,7 @@ def test_fifo_restituye_la_porcion_exacta_del_cobro_reversado() -> None:
         [(30, None, Decimal(10)), (31, None, Decimal(5)), (32, 30, Decimal(-10))],
     ) == Decimal(10)
     with pytest.raises(HTTPException, match="DEVENGO_CARTERA_NO_CONCILIADA"):
-        saldo_previo_fifo(
-            Decimal(10), [(31, None, Decimal(5)), (32, 31, Decimal(-4))]
-        )
+        saldo_previo_fifo(Decimal(10), [(31, None, Decimal(5)), (32, 31, Decimal(-4))])
 
 
 def test_reverso_otro_ejercicio_rechaza_gasto_de_suspension_previo() -> None:
