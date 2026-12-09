@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from app.modules.caja import service
+from app.modules.caja import recuento, service
 from app.modules.caja.router import router
 from tests.caja_contexto import (
     BASE,
@@ -37,6 +37,7 @@ def preparar_autorizacion(ctx: Contexto, **cambios: Any) -> None:
     ctx.fake("obtener_cuadre_de_jornada", {**contado, **cambios})
     ctx.fake("autorizar_cuadre", True)
     ctx.fake("generar_asiento", 701, service)
+    ctx.fake("buscar_asiento_evento", None, recuento.contable)
     # Sin movimientos después del conteo: los totales actuales son los del cuadre
     ctx.fake("calcular_totales", TOTALES)
     ctx.fake("obtener_cuadre", {**contado, "IdAutorizadoPor": ID_SUPERVISOR})

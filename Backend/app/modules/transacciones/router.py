@@ -4,6 +4,8 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import (
@@ -16,16 +18,20 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import Usuario, require_auth, require_permiso, require_roles
-from app.core.security.operador import IdInterno, exigir_id_interno
-from app.modules.caja.schemas import INT32_MAX, ReversoRequest
+from app.core.security.operador import IdInterno, exigir_agencia, exigir_id_interno
+from app.modules.aprobaciones.contratos import SolicitudAceptada
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.caja.schemas import INT32_MAX, Texto500
+from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.creditos import pagos as pagos_credito
+from app.modules.parametros.banderas import requiere_funcion
 from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones import comprobantes, service
-from app.modules.transacciones.dependencias import (
-    DependenciasOperacion,
-    dependencias_operacion,
+from app.modules.transacciones import comprobantes, reversos, service
+from app.modules.transacciones.schemas import (
+    PageTransaccion,
+    Transaccion,
+    TransaccionDetalle,
 )
-from app.modules.transacciones.schemas import PageTransaccion, Transaccion
 
 
 def _sin_cache(response: Response) -> None:
@@ -66,6 +72,9 @@ def listar_transacciones(
                 "tipoTransaccion",
                 "estado",
                 "idCanal",
+                "idCajero",
+                "idJornadaCaja",
+                "numeroComprobante",
                 "idAgencia",
                 "desde",
                 "hasta",
@@ -90,6 +99,21 @@ def listar_transacciones(
         str | None,
         Query(alias="idAgencia", min_length=3, max_length=3, pattern=r"^\d{3}$"),
     ] = None,
+    id_cajero: Annotated[
+        int | None, Query(alias="idCajero", gt=0, le=INT32_MAX)
+    ] = None,
+    id_jornada: Annotated[
+        int | None, Query(alias="idJornadaCaja", gt=0, le=INT32_MAX)
+    ] = None,
+    numero_comprobante: Annotated[
+        str | None,
+        Query(
+            alias="numeroComprobante",
+            min_length=1,
+            max_length=30,
+            pattern=r"^[A-Za-z0-9-]+$",
+        ),
+    ] = None,
     page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     sort: Annotated[str | None, Query(max_length=40)] = None,
@@ -107,6 +131,9 @@ def listar_transacciones(
         page,
         page_size,
         sort,
+        id_cajero=id_cajero,
+        id_jornada=id_jornada,
+        numero_comprobante=numero_comprobante,
     )
 
 
@@ -115,7 +142,7 @@ def listar_transacciones(
 
 @router.get(
     "/{idTransaccion}",
-    response_model=Transaccion,
+    response_model=TransaccionDetalle,
     operation_id="TRX02",
 )
 def obtener_transaccion(
@@ -126,7 +153,7 @@ def obtener_transaccion(
     _parametros: Annotated[None, Depends(solo_parametros())],
     id_transaccion: IdTransaccion,
     conn: Conexion,
-) -> Transaccion:
+) -> TransaccionDetalle:
     return service.obtener_transaccion(
         conn,
         usuario,
@@ -156,71 +183,151 @@ def imprimir_comprobante(
 # --- TRX-03: reverso de transacciones ----------
 
 
-# TRX-03. Roles: SUPERVISOR
+class SolicitudReverso(reversos.MotivoReverso):
+    """El pago de crédito (E9) conserva su motivo de 500 caracteres; ventanilla, 300."""
+
+    motivo: Texto500
+
+
+def _como_validacion(error: ValidationError) -> RequestValidationError:
+    """Mismo 400 DATOS_INVALIDOS que la validación del cuerpo."""
+    return RequestValidationError(
+        [{**e, "loc": ("body", *e["loc"])} for e in error.errors()]
+    )
+
+
 @router.post(
     "/{idTransaccion}/reverso",
-    response_model=Transaccion,
-    status_code=201,
+    # Dos respuestas con modelos distintos: cada una se declara en `responses`.
+    response_model=None,
+    status_code=202,
     operation_id="TRX03",
+    responses={
+        201: {
+            "model": Transaccion,
+            "description": "Pago de crédito (E9): reverso supervisado registrado.",
+        },
+        202: {
+            "model": SolicitudAceptada,
+            "description": "Ventanilla (E7-08): solicitud pendiente de aprobación E0-08.",
+        },
+        409: {
+            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, JORNADA_REQUERIDA, SOLICITUD_YA_PENDIENTE o reverso no soportado. Pago de crédito: CANAL_NO_DISPONIBLE o TRANSACCION_YA_REVERSADA."
+        },
+        503: {
+            "description": "INVENTARIO_DENOMINACIONES_PENDIENTE o configuración del circuito no disponible."
+        },
+    },
 )
 def reversar(
     request: Request,
+    response: Response,
     usuario: Annotated[
         Usuario,
-        Depends(require_roles("SUPERVISOR")),
+        Depends(require_roles("CAJERO", "SUPERVISOR")),
     ],
     id_interno: IdInterno,
     id_transaccion: IdTransaccion,
-    datos: ReversoRequest,
+    datos: SolicitudReverso,
     conn: Conexion,
-    deps: Annotated[
-        DependenciasOperacion,
-        Depends(dependencias_operacion),
-    ],
-) -> Transaccion:
-    """Registra el reverso con movimientos y asiento inverso."""
-    with funcion_pendiente("FUNCION_TRANSACCION_REVERSO", conn, usuario):
-        tipo = conn.execute(
-            text(
-                "SELECT TipoTransaccion FROM Transacciones.Transaccion "
-                "WHERE IdTransaccion=:id"
-            ),
-            {"id": id_transaccion},
-        ).scalar_one_or_none()
-        conn.rollback()
+) -> SolicitudAceptada | Transaccion:
+    """Ventanilla: solicita el reverso para aprobarlo en E0-08. Pago de crédito: E9."""
+    tipo = conn.execute(
+        text(
+            "SELECT TipoTransaccion FROM Transacciones.Transaccion "
+            "WHERE IdTransaccion=:id"
+        ),
+        {"id": id_transaccion},
+    ).scalar_one_or_none()
+    conn.rollback()
+    if tipo == pagos_credito.TIPO_PAGO:
+        response.status_code = 201
+        return _reversar_pago_credito(
+            request, usuario, id_interno, id_transaccion, datos, conn
+        )
+    return _solicitar_reverso(request, usuario, id_transaccion, datos, conn)
 
-        if tipo == pagos_credito.TIPO_PAGO:
-            with conn.begin():
-                canal_sis = conn.execute(
-                    text(
-                        "SELECT IdCanal FROM Canal.Canal "
-                        "WHERE CodigoCanal='SIS' AND Estado='A'"
-                    )
-                ).scalar_one_or_none()
-                if canal_sis is None:
-                    raise problema(
-                        409,
-                        "CANAL_NO_DISPONIBLE",
-                        "El canal SIS no está configurado para reversar pagos.",
-                    )
-                return pagos_credito.reversar_pago(
-                    conn,
-                    usuario,
-                    exigir_id_interno(id_interno),
-                    id_credito=pagos_credito.credito_de_transaccion(
-                        conn, id_transaccion
-                    ),
-                    id_transaccion=id_transaccion,
-                    motivo=datos.motivo,
-                    ip=ip_cliente(request.scope),
-                    canal=int(canal_sis),
-                )
-        return service.reversar(
+
+def _reversar_pago_credito(
+    request: Request,
+    usuario: Usuario,
+    id_interno: int | None,
+    id_transaccion: int,
+    datos: SolicitudReverso,
+    conn: Connection,
+) -> Transaccion:
+    """Reverso supervisado de E9-09, sin cambios: SUPERVISOR, canal SIS y sin desglose."""
+    require_roles("SUPERVISOR")(usuario, request)
+    if datos.desglose is not None:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "extra_forbidden",
+                    "loc": ("body", "desglose"),
+                    "msg": "Extra inputs are not permitted",
+                    "input": None,
+                }
+            ]
+        )
+    with (
+        funcion_pendiente("FUNCION_TRANSACCION_REVERSO", conn, usuario),
+        conn.begin(),
+    ):
+        canal_sis = conn.execute(
+            text(
+                "SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='SIS' AND Estado='A'"
+            )
+        ).scalar_one_or_none()
+        if canal_sis is None:
+            raise problema(
+                409,
+                "CANAL_NO_DISPONIBLE",
+                "El canal SIS no está configurado para reversar pagos.",
+            )
+        return pagos_credito.reversar_pago(
             conn,
             usuario,
-            id_interno,
-            id_transaccion,
-            datos.motivo,
-            ip_cliente(request.scope),
-            deps,
+            exigir_id_interno(id_interno),
+            id_credito=pagos_credito.credito_de_transaccion(conn, id_transaccion),
+            id_transaccion=id_transaccion,
+            motivo=datos.motivo,
+            ip=ip_cliente(request.scope),
+            canal=int(canal_sis),
         )
+
+
+def _solicitar_reverso(
+    request: Request,
+    usuario: Usuario,
+    id_transaccion: int,
+    datos: SolicitudReverso,
+    conn: Connection,
+) -> SolicitudAceptada:
+    """Solicita el reverso. Otra persona debe aprobarlo en la cola E0-08."""
+    from app.modules.aprobaciones import router as aprobaciones
+
+    try:
+        motivo = reversos.MotivoReverso.model_validate(datos.model_dump(by_alias=True))
+    except ValidationError as error:
+        raise _como_validacion(error) from None
+    requiere_funcion("FUNCION_TRANSACCION_REVERSO")(conn, usuario)
+    reversos.exigir_control_denominaciones(conn)
+    actor = aprobaciones.actual(usuario)
+    objetivo = Objetivo(reversos.OBJETIVO, str(id_transaccion), exigir_agencia(usuario))
+    propuesta = reversos.PropuestaReverso(
+        motivo=motivo.motivo,
+        desglose=motivo.desglose,
+        id_solicitante=actor.id_interno,
+        organizacion=actor.organizacion,
+        ip=ip_cliente(request.scope) or "",
+    )
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        reversos.CODIGO,
+        objetivo,
+        propuesta.model_dump(mode="json", by_alias=True),
+        ahora_ecuador().date(),
+        aprobaciones.contexto(request, usuario),
+        conexion_objetivo=conn,
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)

@@ -627,7 +627,20 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
             contabilidad = import_module("app.modules.contabilidad.service")
             monkeypatch.setattr(reversos, "ahora_ecuador", lambda: instante)
             monkeypatch.setattr(contabilidad, "ahora_ecuador", lambda: instante)
-            _reversar_integrado(monkeypatch, motor, id_transferencia, origen, destino)
+            permiso_vent = text("""
+                UPDATE Transacciones.TipoTransaccionCanal SET Permitido=:permitido
+                WHERE IdCanal=:canal
+                  AND CodigoTipo IN ('Transferencia_Enviada','Transferencia_Recibida')
+            """)
+            with motor.begin() as conn:
+                conn.execute(permiso_vent, {"permitido": 0, "canal": canal})
+            try:
+                _reversar_integrado(
+                    monkeypatch, motor, id_transferencia, origen, destino
+                )
+            finally:
+                with motor.begin() as conn:
+                    conn.execute(permiso_vent, {"permitido": 1, "canal": canal})
             if not segunda:
                 _rechazar_tarifa_compartida(
                     motor, app, ruta, cuerpo, canal, origen, destino
@@ -745,10 +758,76 @@ def _reversar_integrado(monkeypatch, motor, principal, origen, destino):
         )
         with pytest.raises(HTTPException, match="APROBADOR_ES_SOLICITANTE"):
             cola.aprobar(cajero, solicitud, None, contexto)
-        assert (
-            cola.aprobar(supervisor, solicitud, None, contexto)["estado"] == "Ejecutada"
-        )
+        foto = text("""
+            SELECT (SELECT SUM(Saldo) FROM Cuentas.Cuenta WHERE IdCuenta=:a),
+                   (SELECT SUM(Saldo) FROM Cuentas.Cuenta WHERE IdCuenta=:b),
+                   (SELECT COUNT(*) FROM Transacciones.Transaccion),
+                   (SELECT COUNT(*) FROM Contabilidad.AsientoContable),
+                   (SELECT COUNT(*) FROM Auditoria.EventoPendiente),
+                   (SELECT COUNT(*) FROM Transacciones.Transaccion WHERE Estado='Reversada')
+        """)
+        cuentas = {"a": origen, "b": destino}
         with motor.connect() as conn:
+            antes = conn.execute(foto, cuentas).one()
+        real = reversos.reversar_asientos_transaccion
+
+        def fallar_principal(conn, original, *args, **kwargs):
+            # La comisión ya se devolvió; el principal falla y todo se revierte.
+            if original == principal:
+                conn.exec_driver_sql("THROW 57751, 'Fallo contable de prueba.', 1")
+            return real(conn, original, *args, **kwargs)
+
+        with monkeypatch.context() as fallo:
+            fallo.setattr(reversos, "reversar_asientos_transaccion", fallar_principal)
+            with pytest.raises(
+                HTTPException, match="APROBACION_PENDIENTE_RECUPERACION"
+            ):
+                cola.aprobar(supervisor, solicitud, None, contexto)
+        with motor.connect() as conn:
+            assert conn.execute(foto, cuentas).one() == antes
+        # La recuperación aplica una sola vez la misma solicitud aprobada.
+        for _ in range(2):
+            assert (
+                cola.ejecutar(solicitud, org, supervisor, contexto)["estado"]
+                == "Ejecutada"
+            )
+        with pytest.raises(HTTPException, match="YA_REVERSADA"):
+            cola.solicitar(
+                cajero,
+                reversos.CODIGO,
+                objetivo,
+                datos.model_dump(),
+                ahora_ecuador().date(),
+                contexto,
+            )
+        with motor.connect() as conn:
+            # Principal y comisión de recepción: ambos con un solo espejo.
+            assert conn.execute(
+                text("""
+                SELECT o.TipoTransaccion,o.Estado,COUNT(r.IdTransaccion)
+                FROM Transacciones.Transaccion o
+                JOIN Transacciones.Transaccion r
+                  ON r.IdTransaccionRelacionada=o.IdTransaccion AND r.TipoOperacion='Reverso'
+                WHERE o.IdTransaccion=:id OR o.IdTransaccion IN (
+                    SELECT IdTransaccionCobro FROM Transacciones.TransaccionComision
+                    WHERE IdTransaccion=:id)
+                GROUP BY o.TipoTransaccion,o.Estado ORDER BY o.TipoTransaccion
+            """),
+                {"id": principal},
+            ).all() == [
+                ("Cobro_Comision", "Reversada", 1),
+                (ENVIO, "Reversada", 1),
+            ]
+            contrarios = conn.execute(
+                text("""
+                SELECT m.IdCuenta,RTRIM(m.TipoMovimiento)
+                FROM Cuentas.MovimientoTransaccion m
+                JOIN Transacciones.Transaccion r ON r.IdTransaccion=m.IdTransaccion
+                WHERE r.IdTransaccionRelacionada=:id AND r.TipoOperacion='Reverso'
+            """),
+                {"id": principal},
+            ).tuples()
+            assert dict(contrarios.all()) == {origen: "C", destino: "D"}
             assert conn.execute(
                 text("""
                 SELECT IdCuenta,Saldo FROM Cuentas.Cuenta WHERE IdCuenta IN (:a,:b) ORDER BY IdCuenta

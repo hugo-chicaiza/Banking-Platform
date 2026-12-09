@@ -38,13 +38,19 @@ from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.operador import RegistroAuditado, auditar
 from app.modules.clientes import repository as clientes_repo
+from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.contabilidad.service import resolver_id_fecha_contable
 from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
 from app.modules.parametros import limites
 from app.modules.parametros.schemas import CobroComision
 from app.modules.parametros.service import comision as calcular_comisiones
-from app.modules.transacciones import cobro_ventanilla, idempotencia, repository
+from app.modules.transacciones import (
+    cobro_ventanilla,
+    idempotencia,
+    impuesto_comision,
+    repository,
+)
 from app.modules.transacciones.dependencias import (
     DatosAsiento,
     DependenciasOperacion,
@@ -96,6 +102,7 @@ class Peticion:
     clave: str
     huella: bytes
     id_solicitud_aprobada: int | None = None
+    cambios_auditoria: dict[str, Any] | None = None
     # Se completan durante la ejecución.
     fecha_hora: datetime | None = None
     id_fecha_contable: int | None = None
@@ -361,6 +368,17 @@ def autorizar(
         if calcular_cobros
         else None
     )
+    if cobros and any(c.monto_cobrar > 0 for c in cobros):
+        dia = obtener_por_id(
+            conn, capas.id_fecha_contable if capas else fecha_contable(conn, fecha_hora)
+        )
+        if dia is None:
+            raise problema(
+                409, "FECHA_CONTABLE_NO_CONFIGURADA", "Falta la fecha contable."
+            )
+        cobros = impuesto_comision.aplicar(
+            conn, cobros, dia["fecha"], fecha_hora.date()
+        )
     total = sum((c.monto_cobrar for c in cobros or []), Decimal(0))
     autorizacion = repository.autorizar_operacion(
         conn,
@@ -588,9 +606,13 @@ def _persistir_rechazo(
         raise rechazo.error from None
 
 
-def _confirmar_auditoria(registro: RegistroAuditado, conn: Connection) -> None:
+def _confirmar_auditoria(
+    registro: RegistroAuditado,
+    conn: Connection,
+    cambios: dict[str, Any] | None = None,
+) -> None:
     try:
-        registro.confirmar(conn)
+        registro.confirmar(conn, cambios=cambios)
     except SQLAlchemyError as error:
         raise problema(
             503,
@@ -797,7 +819,7 @@ def ejecutar_operacion(
                     peticion.huella,
                     adaptador.escribir_resultado(resultado),
                 )
-                _confirmar_auditoria(registro, conn)
+                _confirmar_auditoria(registro, conn, peticion.cambios_auditoria)
                 return resultado
 
             resultado = registrar_operacion(
