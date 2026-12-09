@@ -31,6 +31,10 @@ router = APIRouter(
 class Consentimiento(CamelModel):
     model_config = ConfigDict(extra="forbid")
     autorizado: bool
+    admite_parcial: bool = Field(
+        default=False,
+        description="El supervisor verificó que el contrato firmado autoriza cobros parciales.",
+    )
     version_plan: int | None = Field(default=None, gt=0, le=32767)
 
     @model_validator(mode="after")
@@ -39,6 +43,8 @@ class Consentimiento(CamelModel):
             raise ValueError(
                 "Indique la versi?n del contrato firmado solo para autorizar."
             )
+        if self.admite_parcial and not self.autorizado:
+            raise ValueError("El cobro parcial requiere una autorización vigente.")
         return self
 
 
@@ -88,7 +94,7 @@ def registrar(
                 )
         previo = conn.execute(
             text("""
-            SELECT TOP(1) Autorizado,VersionPlan,IdCuenta
+            SELECT TOP(1) Autorizado,VersionPlan,IdCuenta,AdmiteParcial
             FROM Credito.CreditoDebitoConsentimiento WITH (HOLDLOCK)
             WHERE IdCredito=:id ORDER BY IdConsentimiento DESC
             """),
@@ -98,13 +104,19 @@ def registrar(
             previo.Autorizado,
             previo.VersionPlan,
             previo.IdCuenta,
-        ) == (datos.autorizado, datos.version_plan, credito.IdCuentaDesembolso):
+            previo.AdmiteParcial,
+        ) == (
+            datos.autorizado,
+            datos.version_plan,
+            credito.IdCuentaDesembolso,
+            datos.admite_parcial,
+        ):
             return datos
         conn.execute(
             text("""
             INSERT Credito.CreditoDebitoConsentimiento
-                (IdCredito,IdSolicitud,IdCuenta,Autorizado,VersionPlan,Tipo,RegistradoPor)
-            VALUES(:id,:solicitud,:cuenta,:autorizado,:version,:tipo,:actor);
+                (IdCredito,IdSolicitud,IdCuenta,Autorizado,VersionPlan,Tipo,RegistradoPor,AdmiteParcial)
+            VALUES(:id,:solicitud,:cuenta,:autorizado,:version,:tipo,:actor,:parcial);
             UPDATE Credito.Credito SET DebitoAutomatico=:autorizado WHERE IdCredito=:id;
             """),
             {
@@ -112,6 +124,7 @@ def registrar(
                 "solicitud": credito.IdSolicitud,
                 "cuenta": credito.IdCuentaDesembolso,
                 "autorizado": datos.autorizado,
+                "parcial": datos.admite_parcial,
                 "version": datos.version_plan,
                 "tipo": "CONTRATO" if datos.autorizado else None,
                 "actor": actor,
@@ -132,6 +145,7 @@ def registrar(
             descripcion="Se registr? la decisi?n de d?bito autom?tico.",
             cambios={
                 "autorizado": datos.autorizado,
+                "admiteParcial": datos.admite_parcial,
                 "versionPlan": datos.version_plan,
                 "idUsuarioInterno": actor,
             },
