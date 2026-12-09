@@ -810,6 +810,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/caja/jornadas/{idJornada}/cierre"): ("CAJERO",),
     # CAJ-09
     ("POST", "/api/v1/caja/jornadas/{idJornada}/depositos"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/pagos-credito"): ("CAJERO",),
     # CAJ-10
     ("POST", "/api/v1/caja/depositos/{idTransaccion}/series"): ("CAJERO",),
     # CAJ - 11

@@ -94,14 +94,17 @@ class PagoResponse(CamelModel):
     )
 
 
-class CancelacionEfectivo(CamelModel):
+class DatosPagoEfectivo(CamelModel):
     model_config = ConfigDict(extra="forbid")
-    id_jornada: int = Field(gt=0, le=9223372036854775807)
     id_cuenta_origen: int = Field(gt=0, le=2147483647)
     monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
     desglose: DesgloseLista
     depositante: DepositanteVentanilla | None = None
     declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+
+
+class CancelacionEfectivo(DatosPagoEfectivo):
+    id_jornada: int = Field(gt=0, le=9223372036854775807)
 
 
 class PagoEfectivoResponse(PagoResponse):
@@ -434,6 +437,31 @@ def cancelar_efectivo(
     ],
     deps: Annotated[DependenciasOperacion, Depends(dependencias_deposito)],
 ) -> PagoEfectivoResponse:
+    return cobrar_en_efectivo(
+        idCredito,
+        datos,
+        conn,
+        usuario,
+        request,
+        response,
+        idempotency_key,
+        deps,
+        cancelacion=True,
+    )
+
+
+def cobrar_en_efectivo(
+    id_credito: int,
+    datos: CancelacionEfectivo,
+    conn: Connection,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+    idempotency_key: str,
+    deps: DependenciasOperacion,
+    *,
+    cancelacion: bool,
+) -> PagoEfectivoResponse:
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     actor = exigir_id_interno(usuario.interno())
     if not idempotency_key.isascii():
@@ -446,8 +474,9 @@ def cancelar_efectivo(
             "DEPOSITANTE_REQUERIDO",
             "Identifique a quien declara el origen de los fondos.",
         )
+    operacion = "CRE-EFECTIVO" if cancelacion else "CRE-CUOTA-EFECTIVO"
     clave = sha256(
-        f"CRE-EFECTIVO:{idCredito}:{actor}:{idempotency_key}".encode()
+        f"{operacion}:{id_credito}:{actor}:{idempotency_key}".encode()
     ).hexdigest()[:12]
     deposito = DepositoVentanilla(
         id_cuenta=datos.id_cuenta_origen,
@@ -483,11 +512,11 @@ def cancelar_efectivo(
             raise problema(
                 409,
                 "CANCELACION_EFECTIVO_NO_CONFIRMABLE",
-                "La cancelación requiere un depósito exacto, sin comisiones ni series pendientes.",
+                "El cobro requiere un depósito exacto, sin comisiones ni series pendientes.",
             )
         resultado, repetida = pagos.ejecutar_pago(
             conn,
-            id_credito=idCredito,
+            id_credito=id_credito,
             id_cuenta_origen=datos.id_cuenta_origen,
             agencia=agencia,
             monto=datos.monto,
@@ -497,7 +526,7 @@ def cancelar_efectivo(
             usuario=usuario,
             actor=actor,
             ip=ip,
-            cancelacion=True,
+            cancelacion=cancelacion,
             id_deposito_efectivo=ingreso.id_transaccion,
         )
         if not repetida:
@@ -509,10 +538,10 @@ def cancelar_efectivo(
                 {
                     "pago": resultado.id_transaccion,
                     "deposito": ingreso.id_transaccion,
-                    "credito": idCredito,
+                    "credito": id_credito,
                 },
             )
-    pago = _respuesta_pago(conn, idCredito, resultado, repetida, response)
+    pago = _respuesta_pago(conn, id_credito, resultado, repetida, response)
     return PagoEfectivoResponse(
         **pago.model_dump(), id_deposito_efectivo=ingreso.id_transaccion
     )

@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import Field
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -72,6 +73,12 @@ from app.modules.caja.schemas import (
     SolicitudDevolucion,
     SolicitudDotacion,
     TransferenciaVentanilla,
+)
+from app.modules.creditos.pagos_api import (
+    CancelacionEfectivo,
+    DatosPagoEfectivo,
+    PagoEfectivoResponse,
+    cobrar_en_efectivo,
 )
 from app.modules.parametros.funciones import funcion_pendiente
 from app.modules.transacciones.contabilidad_ventanilla import (
@@ -894,6 +901,45 @@ def registrar_deposito(
         conn,
         deps,
         "Deposito",
+    )
+
+
+class PagoCuotaVentanilla(DatosPagoEfectivo):
+    id_credito: Annotated[int, Field(gt=0, le=9223372036854775807)]
+
+
+@router.post(
+    "/jornadas/{idJornada}/pagos-credito",
+    status_code=201,
+    operation_id="CAJPagoCuotaCredito",
+    dependencies=[
+        Depends(require_roles("CAJERO")),
+        Depends(require_permiso("cre-pago")),
+        Depends(require_permiso("caj-deposito")),
+    ],
+)
+def cobrar_cuota_credito(
+    id_jornada: IdJornada,
+    datos: PagoCuotaVentanilla,
+    conn: Conexion,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+    clave: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=30)],
+    deps: Annotated[DependenciasOperacion, Depends(dependencias_deposito)],
+) -> PagoEfectivoResponse:
+    return cobrar_en_efectivo(
+        datos.id_credito,
+        CancelacionEfectivo(
+            id_jornada=id_jornada, **datos.model_dump(exclude={"id_credito"})
+        ),
+        conn,
+        usuario,
+        request,
+        response,
+        clave,
+        deps,
+        cancelacion=False,
     )
 
 
