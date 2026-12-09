@@ -18,7 +18,7 @@ BEGIN TRY
             IdAsientoInteres int NULL REFERENCES Contabilidad.AsientoContable(IdAsientoContable),
             CONSTRAINT PK_E913_CarteraEvento PRIMARY KEY(IdCredito,IdFechaContable)
         );
-    DECLARE @tipos TABLE (Codigo varchar(30) PRIMARY KEY, Nombre nvarchar(100));
+    DECLARE @tipos TABLE (Codigo varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS PRIMARY KEY, Nombre nvarchar(100) COLLATE DATABASE_DEFAULT);
     INSERT @tipos VALUES ('CREDITO_RECLASIFICACION',N'Reclasificacion de cartera de credito'),
                          ('CREDITO_SUSPENSO',N'Suspension del interes ordinario de credito'),
                          ('CREDITO_REACTIVA_INTERES',N'Reactivacion del interes ordinario de credito');
@@ -28,7 +28,7 @@ BEGIN TRY
     INSERT Contabilidad.ConceptoContable(CodigoConcepto,ConceptoDetalle,Estado)
     SELECT t.Codigo,t.Nombre,'Activo' FROM @tipos t
     WHERE NOT EXISTS(SELECT 1 FROM Contabilidad.ConceptoContable a WITH(UPDLOCK,HOLDLOCK) WHERE a.CodigoConcepto=t.Codigo);
-    DECLARE @nuevas TABLE (Id int PRIMARY KEY,Codigo varchar(30));
+    DECLARE @nuevas TABLE (Id int PRIMARY KEY,Codigo varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS);
     INSERT Contabilidad.PlantillaAsiento(CodigoPlantilla,IdConceptoContable,Origen,IdTipoAsiento,Nombre,Estado)
         OUTPUT inserted.IdPlantillaAsiento,inserted.CodigoPlantilla INTO @nuevas
     SELECT t.Codigo,c.IdConceptoContable,'CREDITO',a.IdTipoAsiento,t.Nombre,1

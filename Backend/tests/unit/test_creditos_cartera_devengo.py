@@ -1,0 +1,219 @@
+from datetime import date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+from fastapi import HTTPException
+
+from app.modules.creditos import cartera_devengo, devengo_cierre
+from app.modules.creditos.devengo import BaseDevengo
+
+FECHA = date(2026, 12, 9)
+BASE = BaseDevengo(7, "001", 4, "ORIGINAL", Decimal(100), Decimal("0.16"))
+
+
+@pytest.mark.parametrize("suspender", [True, False])
+def test_transicion_contabiliza_capital_e_interes_y_encola_auditoria(
+    monkeypatch: pytest.MonkeyPatch, suspender: bool
+) -> None:
+    conn = Mock()
+    primera, segunda, tercera, cuarta = Mock(), Mock(), Mock(), Mock()
+    primera.one_or_none.return_value = (
+        None
+        if suspender
+        else SimpleNamespace(
+            Fecha=date(2026, 12, 8),
+            Suspendida=True,
+            InteresSuspenso=Decimal(3),
+            IdAsientoInteres=200,
+        )
+    )
+    segunda.one.return_value = SimpleNamespace(Devengado=Decimal(5), SinImputacion=0)
+    tercera.scalar_one.return_value = Decimal(2)
+    conn.execute.side_effect = (
+        [primera, segunda, tercera, cuarta] if suspender else [primera, cuarta]
+    )
+    origen, destino = ({1: Decimal(100)}, {2: Decimal(30), 3: Decimal(70)})
+    if not suspender:
+        origen, destino = destino, origen
+    monkeypatch.setattr(cartera_devengo, "_cartera_origen", lambda *_: origen)
+    monkeypatch.setattr(cartera_devengo, "_cartera_destino", lambda *_: destino)
+    codigos = {
+        i: codigo for i, codigo in enumerate(("160310", "510410", "710910", "7209"), 10)
+    }
+    roles = dict(
+        zip(
+            (
+                "INTERES_POR_COBRAR",
+                "INTERES_GANADO",
+                "INTERES_SUSPENSO",
+                "CONTRA_INTERES_SUSPENSO",
+            ),
+            codigos,
+            strict=True,
+        )
+    )
+    monkeypatch.setattr(
+        cartera_devengo,
+        "cuenta_contable",
+        lambda _conn, _producto, rol, _fecha, **_: roles[rol],
+    )
+    monkeypatch.setattr(
+        cartera_devengo.repository,
+        "cuenta_para_plantilla",
+        lambda _conn, id_: {"CodigoCuenta": codigos[id_]},
+    )
+    monkeypatch.setattr(
+        cartera_devengo.repository,
+        "movimientos_asiento",
+        lambda *_: [{"id_cuenta_contable": i} for i in codigos],
+    )
+    asentar = Mock(side_effect=[101, 102])
+    auditoria = Mock()
+    monkeypatch.setattr(cartera_devengo, "_asentar", asentar)
+    monkeypatch.setattr(cartera_devengo, "encolar_evento", auditoria)
+
+    cartera_devengo.transicion(
+        conn, BASE, FECHA, 15, 9, datetime(2026, 12, 9), suspender
+    )
+
+    capital, interes = (llamada.args[2] for llamada in asentar.call_args_list)
+    assert capital["DEBITO" if suspender else "CREDITO", 2] == Decimal(30)
+    assert capital["DEBITO" if suspender else "CREDITO", 3] == Decimal(70)
+    assert capital["CREDITO" if suspender else "DEBITO", 1] == Decimal(100)
+    assert interes["DEBITO" if suspender else "CREDITO", 12] == Decimal(3)
+    assert interes["CREDITO" if suspender else "DEBITO", 13] == Decimal(3)
+    assert interes["CREDITO" if suspender else "DEBITO", 10] == Decimal(3)
+    assert interes["DEBITO" if suspender else "CREDITO", 11] == Decimal(3)
+    assert conn.execute.call_args.args[1]["cartera"] == (
+        "NoDevenga" if suspender else "PorVencer"
+    )
+    assert auditoria.call_args.kwargs["codigo"] == "CRE_ESTADO_CARTERA"
+    assert auditoria.call_args.kwargs["cambios"]["idAsientoInteres"] == 102
+
+
+@pytest.mark.parametrize("suspendida", [True, False])
+def test_auxiliares_seleccionados_segun_estado_de_cada_cuota(
+    monkeypatch: pytest.MonkeyPatch, suspendida: bool
+) -> None:
+    conn = Mock()
+    conn.execute.return_value.all.return_value = [
+        SimpleNamespace(Vencimiento=date(2026, 12, 7), Pendiente=Decimal(30)),
+        SimpleNamespace(Vencimiento=date(2026, 12, 10), Pendiente=Decimal(70)),
+        SimpleNamespace(Vencimiento=FECHA, Pendiente=Decimal(0)),
+    ]
+    monkeypatch.setattr(
+        cartera_devengo.configuracion,
+        "vigente",
+        lambda *_args, **_kwargs: [
+            {
+                "estadoCartera": estado,
+                "diasDesde": 1,
+                "diasHasta": None,
+                "nombre": estado,
+            }
+            for estado in ("Vencida", "NoDevenga", "PorVencer")
+        ],
+    )
+    cuentas = {"VENCIDA": 1, "NO_DEVENGA": 2, "POR_VENCER": 3}
+    monkeypatch.setattr(
+        cartera_devengo, "cuenta_contable", lambda *args: cuentas[args[4]]
+    )
+    monkeypatch.setattr(
+        cartera_devengo.repository,
+        "cuenta_para_plantilla",
+        lambda *_: {"CodigoCuenta": "142605"},
+    )
+    assert cartera_devengo._cartera_destino(conn, BASE, FECHA, suspendida) == (
+        {1: Decimal(30), 2: Decimal(70)} if suspendida else {3: Decimal(100)}
+    )
+    conn.execute.return_value.all.return_value[0].Pendiente = Decimal(-1)
+    with pytest.raises(HTTPException) as error:
+        cartera_devengo._cartera_destino(conn, BASE, FECHA, suspendida)
+    assert "DEVENGO_CARTERA_NO_CONCILIADA" in str(error.value.detail)
+
+
+def test_mayor_no_acepta_auxiliar_con_saldo_invertido() -> None:
+    conn = Mock()
+    conn.execute.return_value.all.return_value = [
+        SimpleNamespace(Saldo=Decimal(80), IdCuentaContable=1),
+        SimpleNamespace(Saldo=Decimal(20), IdCuentaContable=2),
+        SimpleNamespace(Saldo=Decimal(0), IdCuentaContable=3),
+    ]
+    assert cartera_devengo._cartera_origen(conn, 7, FECHA) == {
+        1: Decimal(80),
+        2: Decimal(20),
+    }
+    conn.execute.return_value.all.return_value[0].Saldo = Decimal(-1)
+    with pytest.raises(HTTPException) as error:
+        cartera_devengo._cartera_origen(conn, 7, FECHA)
+    assert "DEVENGO_CARTERA_NO_CONCILIADA" in str(error.value.detail)
+
+
+def test_asiento_no_puede_diferir_de_las_contrapartidas_calculadas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = Mock()
+    operacion = cartera_devengo.OperacionContable(
+        "CREDITO_RECLASIFICACION",
+        "CRE-CARTERA:15:7",
+        "001",
+        15,
+        9,
+        datetime(2026, 12, 9),
+        {},
+    )
+    monkeypatch.setattr(cartera_devengo, "generar_asiento", lambda *_: 15)
+    monkeypatch.setattr(
+        cartera_devengo.repository,
+        "movimientos_asiento",
+        lambda *_: [
+            {"tipo_movimiento": "DEBITO", "id_cuenta_contable": 2, "monto": Decimal(10)}
+        ],
+    )
+    assert cartera_devengo._asentar(conn, operacion, {("DEBITO", 2): Decimal(10)}) == 15
+    with pytest.raises(HTTPException):
+        cartera_devengo._asentar(conn, operacion, {("DEBITO", 2): Decimal(11)})
+
+
+def test_ejecutor_realiza_recuperacion_hasta_ayer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seguridad, cooperativa = MagicMock(), MagicMock()
+    seguridad.configure_mock(
+        **{"connect.return_value.__enter__": Mock(return_value=seguridad)}
+    )
+    cooperativa.configure_mock(
+        **{"begin.return_value.__enter__": Mock(return_value=cooperativa)}
+    )
+    seguridad.execute.return_value.scalar_one_or_none.return_value = 9
+    engines = {"seguridad": seguridad, "cooperativa": cooperativa}
+    monkeypatch.setattr(devengo_cierre, "get_engine", engines.__getitem__)
+    monkeypatch.setattr(
+        devengo_cierre, "obtener_fecha_contable_actual", lambda _: {"fecha": FECHA}
+    )
+    leer = Mock(return_value=(7, "2026-12-04"))
+    monkeypatch.setattr(devengo_cierre, "valor_vigente", leer)
+    aplicar = Mock(return_value=3)
+    monkeypatch.setattr(devengo_cierre, "aplicar_hasta", aplicar)
+
+    assert devengo_cierre.ejecutar().modificados == 3
+    aplicar.assert_called_once_with(
+        cooperativa, date(2026, 12, 4), date(2026, 12, 8), 9
+    )
+    leer.return_value = (7, "2026-12-10")
+    with pytest.raises(HTTPException) as error:
+        devengo_cierre.ejecutar()
+    assert "DEVENGO_INICIO_INVALIDO" in str(error.value.detail)
+    dia = Mock(fecha=FECHA)
+    leer.side_effect = HTTPException(status_code=404)
+    with pytest.raises(devengo_cierre.TareaRechazada, match="fecha de activación"):
+        devengo_cierre.ejecutar()
+    assert devengo_cierre.verificar(cooperativa, dia).estado == "FALLIDO"
+    leer.side_effect = None
+    leer.return_value = (7, "2026-12-04")
+    assert devengo_cierre.verificar(cooperativa, dia).estado == "OK"
+    seguridad.execute.return_value.scalar_one_or_none.return_value = None
+    with pytest.raises(devengo_cierre.TareaRechazada):
+        devengo_cierre.ejecutar()
