@@ -339,6 +339,7 @@ def test_reverso_pago_valida_titular_agencia_y_asignaciones(monkeypatch):
     conn = Mock()
     conn.execute.side_effect = [
         _ResultadoReverso(fila=credito),
+        _ResultadoReverso(escalar=None),
         _ResultadoReverso(filas=[pago]),
         _ResultadoReverso(escalar=None),
         _ResultadoReverso(escalar=None),
@@ -355,7 +356,7 @@ def test_reverso_pago_valida_titular_agencia_y_asignaciones(monkeypatch):
     reverso.preparar(conn, original, 12)
 
     assert reverso.pagos == [pago]
-    assert conn.execute.call_count == 4
+    assert conn.execute.call_count == 5
 
 
 def test_reverso_pago_completar_registra_restauracion_idempotente(monkeypatch):
@@ -547,8 +548,10 @@ def test_reverso_recupera_el_estado_anterior_de_la_cuota(
     assert parametros["Credito.Credito"]["estado"] == "Vencido"
 
 
+@pytest.mark.parametrize("suspendido", [False, True])
 def test_pago_compara_asiento_con_el_debito_y_rubros(
     monkeypatch: pytest.MonkeyPatch,
+    suspendido: bool,
 ) -> None:
     conn = MagicMock()
     fecha = date(2026, 12, 7)
@@ -565,7 +568,7 @@ def test_pago_compara_asiento_con_el_debito_y_rubros(
         agencia="001",
         id_subproducto_credito=3,
         condicion="ORIGINAL",
-        estado_cartera="VENCIDA",
+        estado_cartera="NO_DEVENGA" if suspendido else "VENCIDA",
         id_cuenta_origen=4,
         monto=monto,
         fecha=fecha,
@@ -580,12 +583,27 @@ def test_pago_compara_asiento_con_el_debito_y_rubros(
         lambda *args, **_: {
             "CAPITAL": 10,
             "INTERES_POR_COBRAR": 20,
+            "INTERES_GANADO": 20,
             "INTERES_MORA": 30,
         }[args[2]],
     )
     monkeypatch.setattr(pagos, "_rubro_pago", lambda *_: 40)
     monkeypatch.setattr(pagos, "_distribucion_cartera", lambda *_: {50: Decimal(26)})
-    monkeypatch.setattr(pagos, "generar_asiento", lambda *_: 7)
+    registrar = Mock(return_value=7)
+    monkeypatch.setattr(pagos, "generar_asiento", registrar)
+    if suspendido:
+        from app.modules.creditos.cartera_devengo import InteresCobroSuspendido
+
+        monkeypatch.setattr(
+            pagos,
+            "interes_cobro_suspendido",
+            lambda *_: InteresCobroSuspendido(Decimal(8), 71, 72),
+        )
+        monkeypatch.setattr(
+            pagos.contabilidad_repo,
+            "cuenta_para_plantilla",
+            lambda *_: {"CodigoCuenta": "510410"},
+        )
     lineas = [
         {
             "tipo_movimiento": lado,
@@ -600,6 +618,21 @@ def test_pago_compara_asiento_con_el_debito_y_rubros(
             ("CREDITO", 50, 26),
         )
     ]
+    if suspendido:
+        lineas.extend(
+            (
+                {
+                    "tipo_movimiento": "DEBITO",
+                    "id_cuenta_contable": 72,
+                    "monto": Decimal(8),
+                },
+                {
+                    "tipo_movimiento": "CREDITO",
+                    "id_cuenta_contable": 71,
+                    "monto": Decimal(8),
+                },
+            )
+        )
     monkeypatch.setattr(
         pagos.contabilidad_repo, "movimientos_asiento", lambda *_: lineas
     )
@@ -608,6 +641,11 @@ def test_pago_compara_asiento_con_el_debito_y_rubros(
     )
     deps = pagos.DependenciasPago(8, "ECU", pago=pago, actor=3)
     assert deps.contabilizar(conn, datos) == 7
+    operacion = registrar.call_args.args[1]
+    assert operacion.codigo_plantilla == (
+        "CREDITO_PAGO_SUSPENDIDO" if suspendido else "CREDITO_PAGO"
+    )
+    assert operacion.importes["INTERES_SUSPENSO"] == (8 if suspendido else 0)
     lineas.pop()
     with pytest.raises(HTTPException) as error:
         deps.contabilizar(conn, datos)

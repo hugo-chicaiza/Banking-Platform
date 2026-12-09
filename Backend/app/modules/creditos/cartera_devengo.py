@@ -2,6 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -127,6 +128,154 @@ def _bandas_vigentes(conn: Connection, fecha: date) -> dict[str, list[Banda]]:
     return bandas
 
 
+PLANTILLA_COBRO_SUSPENDIDO = "CREDITO_PAGO_SUSPENDIDO"
+
+
+@dataclass(frozen=True)
+class InteresCobroSuspendido:
+    descarga: Decimal
+    cuenta_suspenso: int
+    cuenta_contrapartida: int
+
+
+def _cuentas_y_saldo_suspenso(
+    conn: Connection, credito: int, fecha: date, origen
+) -> InteresCobroSuspendido:
+    if not origen.InteresSuspenso:
+        return InteresCobroSuspendido(Decimal(0), 0, 0)
+    if origen.IdAsientoInteres is None:
+        raise _inconsistente()
+    movimientos = repository.movimientos_asiento(conn, origen.IdAsientoInteres)
+    cuentas: dict[str, int] = {}
+    for movimiento in movimientos:
+        id_cuenta = movimiento["id_cuenta_contable"]
+        cuenta = repository.cuenta_para_plantilla(conn, id_cuenta)
+        codigo = "" if cuenta is None else str(cuenta["CodigoCuenta"])
+        for tipo, prefijo, lado in (
+            ("suspenso", "7109", "DEBITO"),
+            ("contrapartida", "7209", "CREDITO"),
+        ):
+            if codigo.startswith(prefijo):
+                if (
+                    tipo in cuentas
+                    or movimiento["tipo_movimiento"] != lado
+                    or movimiento["monto"] != origen.InteresSuspenso
+                ):
+                    raise _inconsistente()
+                cuentas[tipo] = id_cuenta
+    if len(cuentas) != 2:
+        raise _inconsistente()
+    descargado = conn.execute(
+        text("""
+        WITH Pagos AS (
+            SELECT DISTINCT a.IdAsientoContable
+            FROM Credito.CreditoCuota q WITH (HOLDLOCK)
+            JOIN Credito.CreditoCuotaPago p WITH (HOLDLOCK) ON p.IdCuota=q.IdCuota
+            JOIN Contabilidad.AsientoContable a WITH (HOLDLOCK)
+              ON a.IdTransaccion=p.IdTransaccion
+             AND a.ClaveEventoContable=CONCAT('CRE-PAGO:',p.IdTransaccion)
+            JOIN Contabilidad.PlantillaAsiento pa ON pa.IdPlantillaAsiento=a.IdPlantillaAsiento
+            WHERE q.IdCredito=:credito AND p.FechaPago BETWEEN :inicio AND :fecha
+              AND pa.CodigoPlantilla=:plantilla
+        ), Asientos AS (
+            SELECT IdAsientoContable FROM Pagos
+            UNION
+            SELECT a.IdAsientoContable FROM Contabilidad.AsientoContable a
+            JOIN Pagos p ON a.IdAsientoReversion=p.IdAsientoContable
+        )
+        SELECT COALESCE(SUM(CASE m.TipoMovimiento WHEN 'CREDITO' THEN m.Monto
+                                 ELSE -m.Monto END),0)
+        FROM Asientos i JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=i.IdAsientoContable
+        JOIN Contabilidad.FechaContable f ON f.IdFechaContable=a.IdFechaContable
+        JOIN Contabilidad.MovimientosContables m ON m.IdAsientoContable=i.IdAsientoContable
+        WHERE f.Fecha<=:fecha AND a.Estado IN ('CONTABILIZADO','REVERSADO')
+          AND m.IdCuentaContable=:cuenta
+        """),
+        {
+            "credito": credito,
+            "fecha": fecha,
+            "inicio": origen.Fecha,
+            "cuenta": cuentas["suspenso"],
+            "plantilla": PLANTILLA_COBRO_SUSPENDIDO,
+        },
+    ).scalar_one()
+    saldo = origen.InteresSuspenso - descargado
+    if not 0 <= saldo <= origen.InteresSuspenso:
+        raise _inconsistente()
+    return InteresCobroSuspendido(saldo, cuentas["suspenso"], cuentas["contrapartida"])
+
+
+def _ultima_suspension(conn: Connection, credito: int, fecha: date):
+    existe = conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoCarteraEvento', N'U')")
+    ).scalar()
+    if existe is None:
+        return None
+    origen = conn.execute(
+        text("""
+        SELECT TOP(1) e.Suspendida,e.InteresSuspenso,e.IdAsientoInteres,f.Fecha
+        FROM Credito.CreditoCarteraEvento e WITH (UPDLOCK,HOLDLOCK)
+        JOIN Contabilidad.FechaContable f ON f.IdFechaContable=e.IdFechaContable
+        WHERE e.IdCredito=:credito AND f.Fecha<=:fecha
+        ORDER BY f.Fecha DESC
+        """),
+        {"credito": credito, "fecha": fecha},
+    ).one_or_none()
+    if origen is not None and not origen.Suspendida:
+        raise _inconsistente()
+    return origen
+
+
+def verificar_reverso_cobro_suspendido(
+    conn: Connection, credito: int, transaccion: int
+) -> None:
+    # El espejo por s? solo devuelve fondos a auxiliares que pudieron reclasificarse.
+    # Hasta conciliar el efecto posterior, no ejecutar el reverso sobre el mayor.
+    if (
+        conn.execute(
+            text("SELECT OBJECT_ID(N'Credito.CreditoCarteraEvento', N'U')")
+        ).scalar()
+        is None
+    ):
+        return
+    incompatible = conn.execute(
+        text("""
+        SELECT 1 FROM Contabilidad.AsientoContable a
+        JOIN Contabilidad.PlantillaAsiento p ON p.IdPlantillaAsiento=a.IdPlantillaAsiento
+        JOIN Contabilidad.FechaContable original ON original.IdFechaContable=a.IdFechaContable
+        JOIN Credito.CreditoCarteraEvento e WITH (UPDLOCK,HOLDLOCK) ON e.IdCredito=:credito
+        JOIN Contabilidad.FechaContable cambio ON cambio.IdFechaContable=e.IdFechaContable
+        WHERE a.IdTransaccion=:transaccion AND a.ClaveEventoContable=CONCAT('CRE-PAGO:',:transaccion)
+          AND p.CodigoPlantilla=:plantilla AND e.Suspendida=0 AND cambio.Fecha>=original.Fecha
+        """),
+        {
+            "credito": credito,
+            "transaccion": transaccion,
+            "plantilla": PLANTILLA_COBRO_SUSPENDIDO,
+        },
+    ).first()
+    if incompatible:
+        raise problema(
+            409,
+            "REVERSO_SUSPENSO_REQUIERE_CONCILIACION",
+            "La cartera se reactiv? despu?s del cobro. El reverso requiere conciliar su reclasificaci?n.",
+        )
+
+
+def interes_cobro_suspendido(
+    conn: Connection, credito: int, fecha: date, interes: Decimal
+) -> InteresCobroSuspendido | None:
+    origen = _ultima_suspension(conn, credito, fecha)
+    if origen is None:
+        return None
+    if not interes:
+        return InteresCobroSuspendido(Decimal(0), 0, 0)
+    saldo = _cuentas_y_saldo_suspenso(conn, credito, fecha, origen)
+    return InteresCobroSuspendido(
+        min(interes, saldo.descarga), saldo.cuenta_suspenso, saldo.cuenta_contrapartida
+    )
+
+
 def capital_cobro_suspendido(
     conn: Connection,
     *,
@@ -135,34 +284,11 @@ def capital_cobro_suspendido(
     condicion: str,
     fecha: date,
     cuotas: Iterable[tuple[date, Decimal]],
-    interes: Decimal,
 ) -> dict[int, Decimal] | None:
     """Imputa capital si el crédito fue suspendido por el devengo diario."""
-    existe = conn.execute(
-        text("SELECT OBJECT_ID(N'Credito.CreditoCarteraEvento', N'U')")
-    ).scalar()
-    if existe is None:
-        return None
-    origen_suspension = conn.execute(
-        text("""
-        SELECT TOP(1) e.Suspendida,f.Fecha
-        FROM Credito.CreditoCarteraEvento e WITH (UPDLOCK,HOLDLOCK)
-        JOIN Contabilidad.FechaContable f ON f.IdFechaContable=e.IdFechaContable
-        WHERE e.IdCredito=:credito AND f.Fecha<=:fecha
-        ORDER BY f.Fecha DESC
-        """),
-        {"credito": credito, "fecha": fecha},
-    ).one_or_none()
+    origen_suspension = _ultima_suspension(conn, credito, fecha)
     if origen_suspension is None:
         return None
-    if not origen_suspension.Suspendida:
-        raise _inconsistente()
-    if interes:
-        raise problema(
-            409,
-            "COBRO_INTERES_SUSPENSO_NO_CONFIGURADO",
-            "El cobro de interés suspendido exige una plantilla contable aprobada.",
-        )
     fecha_suspension = origen_suspension.Fecha
     bandas = _bandas_vigentes(conn, fecha_suspension)
     mayor = _cartera_origen(conn, credito, fecha)
@@ -256,18 +382,35 @@ def _saldo_interes_para_suspender(
         SELECT d.Devengado,d.Anterior,d.SinImputacion,COALESCE(p.Cobrado,0) AS Cobrado
         FROM Devengos d
         OUTER APPLY (
-            SELECT SUM(p.Interes) AS Cobrado FROM Credito.CreditoCuotaPago p WITH (HOLDLOCK)
-            JOIN Credito.CreditoCuota q ON q.IdCuota=p.IdCuota
-            LEFT JOIN Credito.CreditoCuotaPagoReverso r WITH (HOLDLOCK)
-              ON r.IdCreditoCuotaPago=p.IdCreditoCuotaPago AND r.FechaReverso<=:fecha
-            WHERE q.IdCredito=:credito AND p.FechaPago BETWEEN d.Desde AND :fecha
-              AND r.IdCreditoCuotaPago IS NULL
+            SELECT SUM(CASE WHEN pagos.CodigoPlantilla=:plantilla
+                       THEN COALESCE(orden.Descargado,0) ELSE pagos.Interes END) AS Cobrado
+            FROM (
+                SELECT p.IdTransaccion,a.IdAsientoContable,pa.CodigoPlantilla,SUM(p.Interes) AS Interes
+                FROM Credito.CreditoCuotaPago p WITH (HOLDLOCK)
+                JOIN Credito.CreditoCuota q ON q.IdCuota=p.IdCuota
+                LEFT JOIN Credito.CreditoCuotaPagoReverso r WITH (HOLDLOCK)
+                  ON r.IdCreditoCuotaPago=p.IdCreditoCuotaPago AND r.FechaReverso<=:fecha
+                LEFT JOIN Contabilidad.AsientoContable a ON a.IdTransaccion=p.IdTransaccion
+                  AND a.ClaveEventoContable=CONCAT('CRE-PAGO:',p.IdTransaccion)
+                LEFT JOIN Contabilidad.PlantillaAsiento pa ON pa.IdPlantillaAsiento=a.IdPlantillaAsiento
+                WHERE q.IdCredito=:credito AND p.FechaPago BETWEEN d.Desde AND :fecha
+                  AND r.IdCreditoCuotaPago IS NULL
+                GROUP BY p.IdTransaccion,a.IdAsientoContable,pa.CodigoPlantilla
+            ) pagos
+            OUTER APPLY (
+                SELECT SUM(m.Monto) AS Descargado
+                FROM Contabilidad.MovimientosContables m
+                JOIN Contabilidad.CuentasContables c ON c.IdCuentaContable=m.IdCuentaContable
+                WHERE m.IdAsientoContable=pagos.IdAsientoContable
+                  AND m.TipoMovimiento='CREDITO' AND c.CodigoCuenta LIKE '7109%'
+            ) orden
         ) p
         """),
         {
             "credito": credito,
             "fecha": fecha,
             "inicio_ejercicio": fecha.replace(month=1, day=1),
+            "plantilla": PLANTILLA_COBRO_SUSPENDIDO,
         },
     ).one()
     pendiente = Decimal(saldo.Devengado or 0) - Decimal(saldo.Cobrado)
@@ -310,7 +453,7 @@ def transicion(
     else:
         if ultimo is None or not ultimo.Suspendida:
             raise _inconsistente()
-        interes = ultimo.InteresSuspenso
+        interes = _cuentas_y_saldo_suspenso(conn, base.credito, fecha, ultimo).descarga
         if interes and ultimo.Fecha.year != fecha.year:
             raise _ejercicio_no_conciliado()
     debe = {
