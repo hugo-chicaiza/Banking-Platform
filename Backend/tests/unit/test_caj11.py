@@ -61,6 +61,12 @@ def test_caj11_retiro_completo(ctx: Contexto, monkeypatch: pytest.MonkeyPatch) -
     # E7-05: la comisión sale del catálogo y se cobra por SIS en la misma transacción.
     cobros = [Mock(monto_cobrar=Decimal("0.50"))]
     monkeypatch.setattr(nucleo, "calcular_comisiones", Mock(return_value=cobros))
+    monkeypatch.setattr(
+        nucleo, "obtener_por_id", Mock(return_value={"fecha": date(2026, 11, 4)})
+    )
+    monkeypatch.setattr(
+        nucleo.impuesto_comision, "aplicar", Mock(side_effect=lambda _c, c, *_: c)
+    )
     r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
     assert r.status_code == 201, r.text
     assert r.json()["denominaciones"] == [{"idDenominacion": 1, "cantidad": 2}]
