@@ -10,6 +10,7 @@ from app.core.security.auth import require_auth, require_roles
 from app.modules.creditos import (
     debito_automatico_api,
     firmas,
+    refinanciacion_api,
     seguimiento_api,
     service,
     situacion,
@@ -106,3 +107,4 @@ router.include_router(instrumentos_demo_router)
 router.include_router(pagos_router)
 router.include_router(seguimiento_api.router)
 router.include_router(debito_automatico_api.router)
+router.include_router(refinanciacion_api.router)
