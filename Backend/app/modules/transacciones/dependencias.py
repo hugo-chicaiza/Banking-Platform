@@ -1,20 +1,24 @@
-"""Piezas que las operaciones de dinero necesitan y que la BD/negocio aún no definen.
+"""Contrato de las piezas que una operación de dinero necesita y su respaldo cerrado.
 
-Depósito (CAJ-09), retiro (CAJ-11) y reverso (TRX-03) solo pueden ejecutarse cuando
-estén resueltas estas brechas, todas documentadas en los contratos:
+`DependenciasOperacion` describe lo que el núcleo E7-01 (`nucleo.ejecutar_operacion`)
+pide a cada canal: canal y país de origen, tipo de movimiento de caja, numeración,
+asiento en la misma transacción y comisiones. Las brechas que este módulo dejaba
+abiertas ya están resueltas en código y catálogo:
 
-- G-11: formato y generación de NumeroComprobante, Secuencial, CodigoProcesamiento,
-  STAN, RRN y NumeroAutorizacion.
-- G-06 / AC-01: qué cuentas contables mueve cada operación (asiento en la misma
-  transacción de BD).
-- Canal de ventanilla (IdCanal), código de país de origen y códigos de
-  Caja.TipoMovimientoCaja para ingreso/egreso de ventanilla.
-- Registro y devolución de comisiones (TransaccionComision necesita IdComision, que
-  usp_AutorizarOperacion no devuelve).
+- Numeración (G-11): `transacciones/numeracion.py`. Comprobante por agencia y canal
+  en `SecuenciaComprobante`; secuencial, STAN y RRN diarios bajo el applock
+  `Transacciones.Numeracion` (ver `docs/E7-01-03-04-ventanilla.md`).
+- Asiento (G-06 / AC-01): motor E4-01, con la plantilla que indica
+  `TipoTransaccionCanal.CodigoTipoAsiento`.
+- Canal, procesamiento y movimiento de caja: `TipoTransaccionCanal` y la configuración
+  `CAJA_DEPOSITO_*` / `CAJA_RETIRO_*` (`contabilidad_ventanilla.py`).
+- Comisiones: `usp_AutorizarOperacion` con `@ComisionAplicada` (E7-05).
 
-Mientras `dependencias_operacion` entregue DependenciasNoConfiguradas, esas rutas
-responden 501 OPERACION_NO_HABILITADA antes de tocar la BD. Para habilitarlas se
-implementa una clase con este Protocol y se devuelve desde `dependencias_operacion`.
+Implementaciones: `DependenciasDeposito` y `DependenciasRetiro` (ventanilla),
+`DependenciasSistema` (canal SIS) y `DependenciasATM`. `DependenciasNoConfiguradas`
+sigue siendo el valor por defecto de `dependencias_operacion`: si un ambiente no tiene
+la configuración del canal, la ruta responde 501 OPERACION_NO_HABILITADA antes de tocar
+la BD (falla cerrada). Las pruebas la reemplazan con `dependency_overrides`.
 """
 
 from dataclasses import dataclass
@@ -106,7 +110,11 @@ def contabilizar_operacion(
 
 
 class DependenciasNoConfiguradas:
-    """Falla cerrada: ninguna operación de dinero corre sin las brechas resueltas."""
+    """Falla cerrada (501) en un ambiente sin la configuración del canal.
+
+    Los adaptadores heredan de ella y sobrescriben solo lo que implementan; lo demás
+    sigue respondiendo 501.
+    """
 
     def verificar_habilitadas(self) -> None:
         raise _no_habilitada()
