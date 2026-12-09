@@ -34,6 +34,7 @@ from sqlalchemy import Connection
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema, traducir_error_bd
+from app.core.config.settings import get_settings
 from app.core.security import audit
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
@@ -136,6 +137,20 @@ def _cuadre(conn: Connection, dia: Dia) -> Resultado:
     return Resultado("FALLIDO", 1, "Los débitos y créditos del día no cuadran.")
 
 
+def _verificar_devengo_creditos(conn: Connection, dia: Dia) -> Resultado:
+    from app.modules.creditos.devengo_cierre import verificar
+
+    return verificar(conn, dia)
+
+
+def _aplicar_devengo_creditos(
+    conn: Connection, dia: Dia, contexto: ContextoCierre
+) -> None:
+    from app.modules.creditos.devengo_cierre import aplicar
+
+    aplicar(conn, dia, contexto)
+
+
 PASOS: list[Paso] = [
     Paso(
         "TRANSACCIONES_SIN_ASIENTO",
@@ -151,6 +166,15 @@ PASOS: list[Paso] = [
     Paso("RETENIDOS", "Saldo retenido (E6-05)", _retenidos),
     Paso("CUADRE_DEL_DIA", "Cuadre de débitos y créditos", _cuadre),
 ]
+if get_settings().e913_devengo_cierre:
+    PASOS.append(
+        Paso(
+            "CRE_DEVENGO",
+            "Devengo ordinario de créditos",
+            _verificar_devengo_creditos,
+            _aplicar_devengo_creditos,
+        )
+    )
 
 
 def registrar_paso(paso: Paso) -> None:

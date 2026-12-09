@@ -74,23 +74,27 @@ def contabilizar_dia(
             (base, interes_diario(base.saldo, base.tasa))
         )
     for (agencia, subproducto), grupo in sorted(grupos.items()):
-        total = redondear(sum((interes for _, interes in grupo), Decimal(0)))
+        acumulado = registrado = Decimal(0)
+        por_credito: dict[int, Decimal] = {}
+        por_condicion: dict[str, Decimal] = defaultdict(Decimal)
+        for base, interes in sorted(
+            grupo, key=lambda fila: (fila[0].condicion, fila[0].credito)
+        ):
+            acumulado += interes
+            importe = redondear(acumulado) - registrado
+            registrado += importe
+            por_credito[base.credito] = importe
+            por_condicion[base.condicion] += importe
+        total = registrado
         asiento = None
         if total:
             distribuciones: dict[tuple[str, str | None, str], dict[int, Decimal]] = {}
-            por_condicion: dict[str, Decimal] = defaultdict(Decimal)
-            for base, interes in grupo:
-                por_condicion[base.condicion] += interes
             for rol, prefijo in (
                 ("INTERES_POR_COBRAR", "1603"),
                 ("INTERES_GANADO", "5104"),
             ):
                 cuentas: dict[int, Decimal] = defaultdict(Decimal)
-                acumulado = registrado = Decimal(0)
-                for condicion, interes in sorted(por_condicion.items()):
-                    acumulado += interes
-                    importe = redondear(acumulado) - registrado
-                    registrado += importe
+                for condicion, importe in sorted(por_condicion.items()):
                     if not importe:
                         continue
                     auxiliar = cuenta_contable(
@@ -145,8 +149,8 @@ def contabilizar_dia(
                 )
         conn.execute(
             text("""
-                INSERT Credito.CreditoDevengo(IdCredito,IdFechaContable,SaldoBase,Tasa,Interes,IdAsiento)
-                VALUES(:credito,:fecha,:saldo,:tasa,:interes,:asiento)
+                INSERT Credito.CreditoDevengo(IdCredito,IdFechaContable,SaldoBase,Tasa,Interes,IdAsiento,InteresContabilizado)
+                VALUES(:credito,:fecha,:saldo,:tasa,:interes,:asiento,:contabilizado)
             """),
             [
                 {
@@ -156,6 +160,7 @@ def contabilizar_dia(
                     "tasa": base.tasa,
                     "interes": interes,
                     "asiento": asiento,
+                    "contabilizado": por_credito[base.credito],
                 }
                 for base, interes in grupo
             ],

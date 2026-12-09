@@ -8,6 +8,16 @@ IF OBJECT_ID(N'Credito.Credito',N'U') IS NULL
 
 BEGIN TRY
     BEGIN TRANSACTION;
+    INSERT Parametros.Parametro(Clave,Modulo,Descripcion,TipoDato,EsSensible)
+    SELECT 'CRE_INICIO_DEVENGO','Creditos',N'Fecha inicial aprobada para el devengo ordinario (AAAA-MM-DD)','Texto',1
+    WHERE NOT EXISTS(SELECT 1 FROM Parametros.Parametro WITH(UPDLOCK,HOLDLOCK) WHERE Clave='CRE_INICIO_DEVENGO');
+    INSERT Parametros.Parametro(Clave,Modulo,Descripcion,TipoDato,ValorMinimo,EsSensible)
+    SELECT DISTINCT CONCAT('CRE_DIAS_NO_DEVENGA_',UPPER(RTRIM(t.Segmento))),
+           'Creditos',N'Dias para suspender el devengo del segmento','Entero',0,1
+    FROM Credito.TipoCredito t
+    WHERE t.Segmento IS NOT NULL AND LEN(RTRIM(t.Segmento))>0
+      AND NOT EXISTS(SELECT 1 FROM Parametros.Parametro p WITH(UPDLOCK,HOLDLOCK)
+                     WHERE p.Clave=CONCAT('CRE_DIAS_NO_DEVENGA_',UPPER(RTRIM(t.Segmento))) COLLATE Latin1_General_100_BIN2);
     IF OBJECT_ID(N'Credito.CreditoDevengo',N'U') IS NULL
         CREATE TABLE Credito.CreditoDevengo (
             IdCredito bigint NOT NULL REFERENCES Credito.Credito(IdCredito),

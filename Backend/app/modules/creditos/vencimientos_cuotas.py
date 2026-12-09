@@ -49,13 +49,14 @@ _CREDITO = text("""
     SET DiasMora=:dias,
         Estado=CASE WHEN :dias>0 THEN 'Vencido'
                     WHEN Estado='Vencido' THEN 'Vigente' ELSE Estado END,
-        EstadoCartera=CASE WHEN :dias>0 THEN 'Vencida'
+        EstadoCartera=CASE WHEN EstadoCartera='NoDevenga' THEN 'NoDevenga'
+                           WHEN :dias>0 THEN 'Vencida'
                            WHEN EstadoCartera='Vencida' THEN 'PorVencer'
                            ELSE EstadoCartera END
     WHERE IdCredito=:credito
       AND (DiasMora<>:dias OR (:dias>0 AND Estado<>'Vencido')
            OR (:dias=0 AND Estado='Vencido')
-           OR (:dias>0 AND EstadoCartera<>'Vencida')
+           OR (:dias>0 AND EstadoCartera NOT IN ('Vencida','NoDevenga'))
            OR (:dias=0 AND EstadoCartera='Vencida'))
 """)
 _EVENTO = text("""
