@@ -88,6 +88,7 @@ def test_consentimiento_bloquea_el_registro_por_quien_cargo_el_contrato(
     datos_firma.scalar_one_or_none.return_value = 17
     conn.execute.side_effect = [datos_credito, datos_firma]
     usuario = Mock()
+    usuario.roles = ("SUPERVISOR",)
     usuario.interno.return_value = 17
     monkeypatch.setattr(api, "exigir_agencia_autorizada", lambda *_: "001")
     with pytest.raises(HTTPException, match="VALIDACION_PROPIA_DENEGADA"):
@@ -98,3 +99,57 @@ def test_consentimiento_bloquea_el_registro_por_quien_cargo_el_contrato(
             usuario,
         )
     assert conn.execute.call_count == 2
+
+
+@pytest.mark.parametrize("autorizado", [True, False])
+def test_consentimiento_vincula_cuenta_version_y_auditoria(monkeypatch, autorizado):
+    conn = MagicMock()
+    primera = Mock()
+    primera.one_or_none.return_value = SimpleNamespace(
+        IdSolicitud=2, IdCuentaDesembolso=8, Estado="Vigente"
+    )
+    segunda = Mock()
+    segunda.scalar_one_or_none.return_value = 99
+    tercero = Mock()
+    tercero.one_or_none.return_value = None
+    conn.execute.side_effect = (
+        [primera] + ([segunda] if autorizado else []) + [tercero, Mock()]
+    )
+    usuario = Mock()
+    usuario.roles = ("SUPERVISOR",)
+    usuario.interno.return_value = 17
+    monkeypatch.setattr(api, "exigir_agencia_autorizada", lambda *_: "001")
+    auditar = Mock()
+    monkeypatch.setattr(api, "encolar_evento", auditar)
+    version = 1 if autorizado else None
+    entrada = api.Consentimiento.model_validate(
+        {"autorizado": autorizado, "versionPlan": version}
+    )
+    assert api.registrar(7, entrada, conn, usuario) is entrada
+    assert conn.execute.call_args.args[1]["cuenta"] == 8
+    assert conn.execute.call_args.args[1]["version"] == version
+    assert auditar.call_args.kwargs["cambios"]["autorizado"] is autorizado
+
+
+def test_mora_ejecuta_debito_previo_solo_cuando_esta_activo(monkeypatch):
+    from app.core.database import db
+    from app.core.tareas import ejecutor, registro
+    from app.modules.creditos import mora
+
+    engine = MagicMock()
+    conexion = engine.connect.return_value.__enter__.return_value
+    lectura = conexion.execute.return_value.scalar_one_or_none
+    monkeypatch.setattr(db, "get_engine", lambda _: engine)
+    acciones = []
+    cobro = Mock(side_effect=lambda _: acciones.append("debito") or ejecutor.Conteo())
+    aplicar_mora = Mock(
+        side_effect=lambda: acciones.append("mora") or ejecutor.Conteo()
+    )
+    monkeypatch.setattr(ejecutor, "ejecutar", cobro)
+    monkeypatch.setattr(mora, "ejecutar", aplicar_mora)
+    lectura.return_value = 1
+    registro._devengar_mora_credito()
+    assert acciones == ["debito", "mora"]
+    lectura.return_value = None
+    registro._devengar_mora_credito()
+    assert acciones == ["debito", "mora", "mora"]
