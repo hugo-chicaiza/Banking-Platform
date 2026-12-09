@@ -14,6 +14,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
+from app.modules.parametros import denominaciones_serie
 from app.modules.parametros.tipos import convertir
 
 
@@ -144,7 +145,15 @@ def validar(
         raise problema(409, "PARAMETRO_INACTIVO", "El parametro esta inactivo.")
     if hasta is not None and hasta < desde:
         raise problema(422, "VIGENCIA_INVALIDA", "El fin no puede preceder al inicio.")
-    convertir(p, valor_)
+    convertido = convertir(p, valor_)
+    if clave == denominaciones_serie.CLAVE and denominaciones_serie.faltantes(
+        conn, denominaciones_serie.leer(convertido)
+    ):
+        raise problema(
+            422,
+            "DENOMINACION_NO_VALIDA",
+            "Cada valor debe ser un billete activo del catálogo de denominaciones.",
+        )
     if agencia is not None:
         if not p["AdmiteAgencia"]:
             raise problema(

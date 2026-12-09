@@ -8,7 +8,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal, NoReturn
 
 from fastapi import HTTPException
@@ -74,6 +74,7 @@ from app.modules.cuentas import service as cuentas_service
 from app.modules.cuentas.service import (
     disponible,
 )
+from app.modules.parametros import denominaciones_serie
 from app.modules.parametros.general import valor as valor_parametro
 from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import nucleo
@@ -1836,6 +1837,8 @@ def _denominaciones_con_serie(
     """Denominaciones del desglose cuyos billetes exigen registrar la serie.
 
     Sin valor vigente del parámetro la institución no exige series: no se indica nada.
+    Cada valor de la lista debe ser un billete activo de `Catalogo.Denominacion`; si no,
+    la configuración es inconsistente y se falla cerrado (mismo criterio que el SQL).
     """
     if not desglose:
         return None
@@ -1845,24 +1848,20 @@ def _denominaciones_con_serie(
         if error.status_code != 404:
             raise
         return None
-    if not isinstance(exigidos, list):
-        return None
     try:
-        faciales = {Decimal(str(v)) for v in exigidos}
-    except InvalidOperation:
+        faciales = denominaciones_serie.leer(exigidos)
+    except ValueError:
         raise problema(
             503, "CONFIGURACION_INCOMPLETA", "La lista de series es inválida."
         ) from None
-    valores = repo.valores_denominaciones(conn, [d.id_denominacion for d in desglose])
-    return (
-        sorted(
-            d.id_denominacion
-            for d in desglose
-            if d.id_denominacion in valores
-            and decimal(valores[d.id_denominacion]) in faciales
+    billetes = denominaciones_serie.billetes_activos(conn, faciales)
+    if len(billetes) != len(faciales):
+        raise problema(
+            503,
+            "CONFIGURACION_INCOMPLETA",
+            "La lista de series incluye valores que no son billetes activos.",
         )
-        or None
-    )
+    return sorted({d.id_denominacion for d in desglose} & billetes.keys()) or None
 
 
 def _error_jornada_ventanilla(
