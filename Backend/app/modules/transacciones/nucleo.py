@@ -102,6 +102,7 @@ class Peticion:
     clave: str
     huella: bytes
     id_solicitud_aprobada: int | None = None
+    cambios_auditoria: dict[str, Any] | None = None
     # Se completan durante la ejecución.
     fecha_hora: datetime | None = None
     id_fecha_contable: int | None = None
@@ -605,9 +606,13 @@ def _persistir_rechazo(
         raise rechazo.error from None
 
 
-def _confirmar_auditoria(registro: RegistroAuditado, conn: Connection) -> None:
+def _confirmar_auditoria(
+    registro: RegistroAuditado,
+    conn: Connection,
+    cambios: dict[str, Any] | None = None,
+) -> None:
     try:
-        registro.confirmar(conn)
+        registro.confirmar(conn, cambios=cambios)
     except SQLAlchemyError as error:
         raise problema(
             503,
@@ -814,7 +819,7 @@ def ejecutar_operacion(
                     peticion.huella,
                     adaptador.escribir_resultado(resultado),
                 )
-                _confirmar_auditoria(registro, conn)
+                _confirmar_auditoria(registro, conn, peticion.cambios_auditoria)
                 return resultado
 
             resultado = registrar_operacion(

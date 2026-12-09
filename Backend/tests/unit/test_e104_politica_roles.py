@@ -5,6 +5,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.core.security.auth import ROLES
+from app.modules.auth import politica_roles
 from app.modules.auth.politica_roles import PoliticaRoles
 
 
@@ -56,3 +57,15 @@ def test_rechaza_un_rol_actual_fuera_del_catalogo():
         politica().requiere_aprobacion(["ADMIN"], ["ANTERIOR"], ["CAJERO"])
     assert exc.value.status_code == 409
     assert cast(dict[str, str], exc.value.detail)["code"] == "ROLES_DESINCRONIZADOS"
+
+
+def test_nivel_auditado_usa_roles_vigentes_y_no_infiere_sin_configuracion(monkeypatch):
+    from types import SimpleNamespace
+
+    ajustes = SimpleNamespace(e104_politica_roles=politica().model_dump_json())
+    monkeypatch.setattr(politica_roles, "get_settings", lambda: ajustes)
+
+    assert politica_roles.nivel_auditado(("ASESOR", "AUDITOR")) == 4
+    assert politica_roles.nivel_auditado(("sin-nivel",)) is None
+    ajustes.e104_politica_roles = None
+    assert politica_roles.nivel_auditado(("AUDITOR",)) is None

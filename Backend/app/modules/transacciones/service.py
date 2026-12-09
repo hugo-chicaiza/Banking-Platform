@@ -17,6 +17,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.auth.politica_roles import nivel_auditado
 from app.modules.caja import repository as caja_repo
 from app.modules.caja.service import (
     decimal,
@@ -577,5 +578,10 @@ def reversar(
             if origen_aprobado is not None:
                 origen_aprobado.completar(conn, original, id_reverso, supervisor)
 
-            registro.confirmar(conn)
+            if original["TipoTransaccion"] in ("Pago_Credito", "Desembolso_Credito"):
+                registro.confirmar(
+                    conn, cambios={"nivelJerarquia": nivel_auditado(usuario.roles)}
+                )
+            else:
+                registro.confirmar(conn)
             return _transaccion(fila)

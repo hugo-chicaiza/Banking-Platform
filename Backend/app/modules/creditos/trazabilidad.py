@@ -20,6 +20,9 @@ class EvidenciaOperacion(CamelModel):
     roles_work_os: str | None
     fecha_utc: datetime
     motivo: str | None
+    nivel: int | None = None
+    principal: Decimal | None = None
+    solca: Decimal | None = None
 
 
 class OperacionCredito(CamelModel):
@@ -73,9 +76,13 @@ SELECT r.id, a.IdEvento AS id_evento, a.IdCorrelacion AS trace_id,
        a.UsuarioID AS usuario_id, a.IdAgencia AS id_agencia,
        a.RolesWorkOS AS roles_work_os,
        a.FechaHoraUTC AT TIME ZONE 'UTC' AS fecha_utc,
+       TRY_CONVERT(int,JSON_VALUE(a.Cambios,'$.nivelJerarquia')) AS nivel,
+       TRY_CONVERT(decimal(18,2),JSON_VALUE(a.Cambios,'$.principal')) AS principal,
+       TRY_CONVERT(decimal(18,2),JSON_VALUE(a.Cambios,'$.solca')) AS solca,
        CASE WHEN r.codigo='REVERSAR_TRANSACCION' AND
                  m.inicio>0
-            THEN SUBSTRING(d.descripcion,m.inicio+DATALENGTH(r.prefijo),200) END AS motivo
+            THEN SUBSTRING(d.descripcion,m.inicio+DATALENGTH(r.prefijo),200)
+            ELSE JSON_VALUE(a.Cambios,'$.motivoOperacion') END AS motivo
 FROM OPENJSON(CAST(:referencias AS nvarchar(max)))
 WITH (id varchar(100),codigo varchar(100),prefijo varchar(100)) r
 JOIN Auditoria.vw_Bitacora a ON a.IdObjetivo=r.id AND a.CodigoEvento=r.codigo
