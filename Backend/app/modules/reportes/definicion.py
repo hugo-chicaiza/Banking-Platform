@@ -61,6 +61,7 @@ class Definicion:
     filtro_hasta: str | None = None
     columna_agencia: str | None = None
     fuente: FuenteReporte | None = None
+    permiso_exportacion: str | None = None
 
 
 _REGISTRO: dict[str, Definicion] = {}
