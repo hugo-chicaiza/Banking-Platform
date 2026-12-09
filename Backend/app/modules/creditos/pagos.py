@@ -476,10 +476,10 @@ def registrar_pago(
                 INSERT Credito.CreditoCuotaPago
                     (IdCuota,IdTransaccion,Capital,Interes,TotalSeguros,TotalImpuestos,
                      RecargoMora,TotalPagado,DiasMora,EsCancelacionAnticipada,FechaPago,
-                     IdMora,RegistradoPor,CuotaTotal,EstadoCuotaAnterior,EstadoCreditoAnterior)
+                     IdMora,RegistradoPor,EstadoCuotaAnterior,EstadoCreditoAnterior)
                 OUTPUT inserted.IdCreditoCuotaPago
                 SELECT q.IdCuota,:transaccion,:capital,:interes,:seguros,:impuestos,
-                       :mora,:total,:dias,0,:fecha,NULL,:actor,:total,q.Estado,c.Estado
+                       :mora,:total,:dias,0,:fecha,NULL,:actor,q.Estado,c.Estado
                 FROM Credito.CreditoCuota q
                 JOIN Credito.Credito c ON c.IdCredito=q.IdCredito
                 WHERE q.IdCuota=:cuota AND c.IdCredito=:credito
