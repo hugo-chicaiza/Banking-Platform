@@ -372,7 +372,10 @@ def test_saldo_en_orden_conserva_los_auxiliares_del_asiento_original(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn = Mock()
-    conn.execute.return_value.scalar_one.return_value = Decimal("0.02")
+    conn.execute.return_value.all.return_value = [
+        SimpleNamespace(IdCuentaContable=71, Descarga=Decimal("0.02")),
+        SimpleNamespace(IdCuentaContable=72, Descarga=Decimal("-0.02")),
+    ]
     origen = SimpleNamespace(
         Fecha=date(2026, 12, 5), InteresSuspenso=Decimal("0.05"), IdAsientoInteres=200
     )
@@ -403,7 +406,7 @@ def test_saldo_en_orden_conserva_los_auxiliares_del_asiento_original(
     query, params = conn.execute.call_args.args
     assert "a.IdAsientoReversion=p.IdAsientoContable" in str(query)
     assert params["cuenta"] == 71
-    conn.execute.return_value.scalar_one.return_value = Decimal("0.06")
+    conn.execute.return_value.all.return_value[1].Descarga = Decimal("-0.01")
     with pytest.raises(HTTPException, match="DEVENGO_CARTERA_NO_CONCILIADA"):
         cartera_devengo._cuentas_y_saldo_suspenso(conn, 7, FECHA, origen)
 

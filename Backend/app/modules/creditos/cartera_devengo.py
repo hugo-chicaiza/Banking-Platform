@@ -165,7 +165,7 @@ def _cuentas_y_saldo_suspenso(
                 cuentas[tipo] = id_cuenta
     if len(cuentas) != 2:
         raise _inconsistente()
-    descargado = conn.execute(
+    saldos = conn.execute(
         text("""
         WITH Pagos AS (
             SELECT DISTINCT a.IdAsientoContable
@@ -183,13 +183,14 @@ def _cuentas_y_saldo_suspenso(
             SELECT a.IdAsientoContable FROM Contabilidad.AsientoContable a
             JOIN Pagos p ON a.IdAsientoReversion=p.IdAsientoContable
         )
-        SELECT COALESCE(SUM(CASE m.TipoMovimiento WHEN 'CREDITO' THEN m.Monto
-                                 ELSE -m.Monto END),0)
+        SELECT m.IdCuentaContable, SUM(CASE m.TipoMovimiento
+            WHEN 'CREDITO' THEN m.Monto ELSE -m.Monto END) AS Descarga
         FROM Asientos i JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=i.IdAsientoContable
         JOIN Contabilidad.FechaContable f ON f.IdFechaContable=a.IdFechaContable
         JOIN Contabilidad.MovimientosContables m ON m.IdAsientoContable=i.IdAsientoContable
         WHERE f.Fecha<=:fecha AND a.Estado IN ('CONTABILIZADO','REVERSADO')
-          AND m.IdCuentaContable=:cuenta
+          AND m.IdCuentaContable IN (:cuenta,:contrapartida)
+        GROUP BY m.IdCuentaContable
         """),
         {
             "credito": credito,
@@ -197,10 +198,16 @@ def _cuentas_y_saldo_suspenso(
             "inicio": origen.Fecha,
             "cuenta": cuentas["suspenso"],
             "plantilla": PLANTILLA_COBRO_SUSPENDIDO,
+            "contrapartida": cuentas["contrapartida"],
         },
-    ).scalar_one()
+    ).all()
+    descargas = {fila.IdCuentaContable: fila.Descarga for fila in saldos}
+    descargado = descargas.get(cuentas["suspenso"], Decimal(0))
     saldo = origen.InteresSuspenso - descargado
-    if not 0 <= saldo <= origen.InteresSuspenso:
+    if (
+        descargado != -descargas.get(cuentas["contrapartida"], Decimal(0))
+        or not 0 <= saldo <= origen.InteresSuspenso
+    ):
         raise _inconsistente()
     return InteresCobroSuspendido(saldo, cuentas["suspenso"], cuentas["contrapartida"])
 
