@@ -1,44 +1,47 @@
-# PDF de ventanilla
+# E7-07 · Comprobante de ventanilla
 
-`GET /api/v1/transacciones/{idTransaccion}/comprobante` entrega un PDF
-descargable con `Cache-Control: no-store`. Requiere `trx-comprobante`
-en WorkOS y una jornada del cajero en su agencia operativa. El endpoint
-oculta con HTTP 404 los comprobantes ajenos.
+`GET /api/v1/transacciones/{idTransaccion}/comprobante` entrega un PDF descargable con
+`Cache-Control: no-store`. Cubre depósitos, retiros y transferencias enviadas. Requiere
+`trx-comprobante` en WorkOS y que la operación sea de una jornada propia en la agencia operativa;
+las ajenas responden 404. El PDF se genera a pedido y no se guarda.
 
-Cada descarga confirmada registra una impresión. La segunda y las
-siguientes exponen la marca REIMPRESIÓN con la identidad de quien
-descarga y la hora. El registro de impresión y el evento en
-`Auditoria.EventoPendiente` se confirman juntos. Si la auditoría falla,
-la solicitud falla y se revierte el registro.
+## Contenido
 
-El PDF usa únicamente la terminación enmascarada de la cuenta. El
-depósito de ventanilla carece de identidad persistida y verificada del
-depositante. Por eso el comprobante omite el saldo y el nombre de
-quien entregó el efectivo. La identidad del cajero y la de quien
-genera la copia sí proceden de los registros del sistema.
+- Las cuentas, incluida la de destino, muestran solo los últimos cuatro dígitos.
+- "En ventanilla" es el nombre registrado en la operación (`Transacciones.TransaccionPersona`).
+- En una transferencia, la comisión es la que paga el origen.
+- Si la comisión tiene impuesto (E7-05), se imprime aparte y "Comisión" queda sin él.
 
-## Contrato propuesto para identidad presencial
+El **saldo posterior** se imprime solo si se cumplen las tres condiciones:
 
-La operación puede consumir una referencia opaca `idVerificacionPresencial`
-emitida por el mecanismo institucional cuando esté definido. La referencia
-se vincula a la jornada, cuenta y cajero. El servidor comprueba su vigencia
-y obtiene el sujeto verificado. La entrada del cajero por sí sola carece de
-valor como evidencia. La verificación nunca se infiere de una coincidencia
-de nombre o del identificador de la cuenta.
+1. La persona en ventanilla fue el titular o un autorizado.
+2. El cajero revisó su documento y coincide con el registrado. En un depósito, `depositante` admite
+   `tipoDocumento` y `numeroDocumento` para el titular (opcionales) y para el rol `Autorizado`
+   (obligatorios). Sin documento, `rol: Titular` es solo una declaración y no revela el saldo.
+3. Es la primera impresión. La copia puede recibirla otra persona.
 
-| Clasificación resuelta por el servidor | Referencia mínima | Acceso al saldo posterior |
+El valor es el saldo que dejó la operación con sus comisiones, no el saldo actual.
+
+## Registro de impresiones
+
+Cada descarga agrega una fila a `Transacciones.ComprobanteImpresion` y un evento de auditoría en la
+misma transacción; si la auditoría falla, la descarga también. Desde la segunda, el PDF dice
+REIMPRESIÓN, con quién la generó y cuándo.
+
+## Migraciones
+
+| Base | Migración | Contenido |
 | --- | --- | --- |
-| Titular | `IdCliente` del titular y referencia de verificación | Solo bajo la política aprobada |
-| Autorizado | `IdCliente` y `IdCuentaAutorizado` vigente para la operación | Solo si la autorización permite consultar el saldo |
-| Tercero | `IdCliente` si existe o referencia institucional opaca para una persona sin ficha | Se omite siempre |
+| CooperativaDB | `202611301900_comprobante_impresion` | Tabla de impresiones. Sin ella el endpoint no funciona |
+| SeguridadDB | `202612081500_e707_eventos_comprobante` | Módulo y severidad de los dos eventos |
 
-La transacción conserva la clasificación y referencias, junto con el actor y
-el momento ya auditados. Evitar copias de documentos, biometría o números
-completos de identificación en transacciones, eventos y PDF. Para mostrar un
-saldo posterior autorizado usar el saldo del movimiento persistido, nunca el
-saldo actual al reimprimir. Comprobar también el permiso de quien reimprime.
+## Pendiente
 
-Queda por confirmar qué evidencia acredita la presencia y quién emite y
-custodia la referencia de un tercero sin ficha, así como la regla para mostrar
-el nombre en la copia entregada. Hasta entonces el contrato HTTP actual conserva
-la omisión del saldo para depósitos y reimpresiones.
+El comprobante del reverso depende de E7-08.
+
+## Pruebas SQL locales
+
+```powershell
+$env:E7_COMPROBANTES_SQL = "1"
+python -m pytest tests/integration/test_comprobantes_sql_local.py -p no:cacheprovider
+```
