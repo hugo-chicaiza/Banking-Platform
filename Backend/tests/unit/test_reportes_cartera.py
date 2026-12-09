@@ -6,16 +6,24 @@ from unittest.mock import Mock
 import pytest
 from fastapi import HTTPException
 
+from app.core.security.auth import Usuario
 from app.modules.reportes import cartera, definicion
 
 CORTE = date(2026, 12, 31)
 
 
-def _asesor():
-    return SimpleNamespace(
+def _asesor() -> Usuario:
+    return Usuario(
+        id_usuario="qa",
+        id_sesion="",
+        id_organizacion=None,
+        nombre="Asesor QA",
+        email="",
         roles=("ASESOR",),
-        agencia=lambda: "001",
-        agencias_permitidas=lambda: ("001", "002"),
+        permisos=(),
+        id_agencia="001",
+        id_interno=8,
+        id_agencias=("001", "002"),
     )
 
 
