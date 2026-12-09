@@ -60,3 +60,38 @@ def test_cancelacion_usa_capital_futuro_sin_cobrar_rubros_futuros(
     assert futuro.interes == d(1)
     assert futuro.seguros == futuro.impuestos == 0
     assert exigible.total + futuro.total == liquidacion.total_cancelacion
+
+
+@pytest.mark.parametrize(
+    ("cotizado", "garantia", "codigo"),
+    [
+        (Decimal(109), None, "COTIZACION_DESACTUALIZADA"),
+        (Decimal(108), 1, "CANCELACION_GARANTIA_NO_HABILITADA"),
+    ],
+)
+def test_adaptador_cancelacion_falla_antes_del_debito(
+    monkeypatch, cotizado, garantia, codigo
+):
+    from datetime import datetime
+
+    conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = garantia
+    deps = Mock(pago=None)
+    peticion = Mock(fecha_hora=datetime(2026, 12, 8), id_fecha_contable=1)
+    monkeypatch.setattr(
+        pagos.contabilidad_repo,
+        "obtener_por_id",
+        lambda *_: {"fecha": date(2026, 12, 8)},
+    )
+    monkeypatch.setattr(
+        pagos,
+        "preparar_cancelacion_total",
+        lambda *_a, **_k: (None, Mock(monto=Decimal(108))),
+    )
+    adaptador = pagos.AdaptadorPago(deps, 7, 8, "001", cotizado, 4, cancelacion=True)
+
+    with pytest.raises(HTTPException) as error:
+        adaptador.validar(conn, peticion, ingreso=False)
+    assert error.value.status_code == 409
+    assert error.value.detail["code"] == codigo
+    assert deps.pago is None

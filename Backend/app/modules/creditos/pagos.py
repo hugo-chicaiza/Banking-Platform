@@ -269,6 +269,7 @@ class PagoCredito:
     monto: Decimal
     fecha: date
     cuotas: tuple[CuotaAplicada, ...]
+    cancelacion_anticipada: bool = False
 
     @property
     def capital(self) -> Decimal:
@@ -547,6 +548,7 @@ def preparar_cancelacion_total(
         monto=liquidacion.total_cancelacion,
         fecha=fecha,
         cuotas=cuotas,
+        cancelacion_anticipada=True,
     )
 
 
@@ -564,7 +566,7 @@ def registrar_pago(
                      IdMora,RegistradoPor,CuotaTotal,EstadoCuotaAnterior,EstadoCreditoAnterior)
                 OUTPUT inserted.IdCreditoCuotaPago
                 SELECT q.IdCuota,:transaccion,:capital,:interes,:seguros,:impuestos,
-                       :mora,:total,:dias,0,:fecha,NULL,:actor,:total,q.Estado,c.Estado
+                       :mora,:total,:dias,:anticipada,:fecha,NULL,:actor,:total,q.Estado,c.Estado
                 FROM Credito.CreditoCuota q
                 JOIN Credito.Credito c ON c.IdCredito=q.IdCredito
                 WHERE q.IdCuota=:cuota AND c.IdCredito=:credito
@@ -580,6 +582,7 @@ def registrar_pago(
                 "mora": fila.recargo_mora,
                 "total": fila.total,
                 "dias": max((m.dias_mora for m in fila.moras), default=0),
+                "anticipada": pago.cancelacion_anticipada,
                 "fecha": pago.fecha,
                 "actor": actor,
             },
@@ -599,7 +602,8 @@ def registrar_pago(
                     InteresPagado=InteresPagado+:interes,
                     SegurosPagados=SegurosPagados+:seguros,
                     ImpuestosPagados=ImpuestosPagados+:impuestos,
-                    Estado=CASE WHEN CapitalOriginal<=CapitalAbonado+:capital
+                    Estado=CASE WHEN :anticipada=1 THEN 'CANCELADA'
+                        WHEN CapitalOriginal<=CapitalAbonado+:capital
                         AND Interes<=InteresPagado+:interes
                         AND TotalSeguros<=SegurosPagados+:seguros
                         AND TotalImpuestos<=ImpuestosPagados+:impuestos
@@ -626,6 +630,7 @@ def registrar_pago(
                 "seguros": fila.seguros,
                 "impuestos": fila.impuestos,
                 "cuota": fila.id_cuota,
+                "anticipada": pago.cancelacion_anticipada,
             },
         )
         conn.execute(
@@ -668,6 +673,10 @@ def registrar_pago(
         """),
         {"credito": pago.id_credito},
     ).scalar_one()
+    if pago.cancelacion_anticipada and saldo_cuotas:
+        raise problema(
+            409, "CANCELACION_INCONSISTENTE", "Quedan cuotas sin cerrar al cancelar."
+        )
     if saldo_cuotas == 0:
         actualizado = conn.execute(
             text("""
@@ -986,15 +995,17 @@ class AdaptadorPago(sistema.AdaptadorSistema):
         agencia: str,
         monto: Decimal,
         actor: int,
+        cancelacion: bool = False,
     ) -> None:
         super().__init__(deps, "pago-cuota-credito", id_cuenta_origen, monto)
         self.pago_deps = deps
         self.id_credito = id_credito
         self.agencia_solicitada = agencia
         self.actor = actor
+        self.cancelacion = cancelacion
 
     def evento(self, tipo: str) -> str:
-        return "CRE_PAGO"
+        return "CRE_CANCELACION_TOTAL" if self.cancelacion else "CRE_PAGO"
 
     def validar_repeticion(self, conn: Connection, previa: nucleo.Fila) -> None:
         if (
@@ -1038,14 +1049,45 @@ class AdaptadorPago(sistema.AdaptadorSistema):
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
             )
         self.agencia = self.agencia_solicitada
-        pago = preparar_pago(
-            conn,
-            id_credito=self.id_credito,
-            id_cuenta_origen=self.id_cuenta,
-            agencia=self.agencia_solicitada,
-            monto=self.monto,
-            fecha=calendario["fecha"],
-        )
+        if self.cancelacion:
+            _, pago = preparar_cancelacion_total(
+                conn,
+                id_credito=self.id_credito,
+                id_cuenta_origen=self.id_cuenta,
+                agencia=self.agencia_solicitada,
+                fecha=calendario["fecha"],
+            )
+            if pago.monto != self.monto:
+                raise problema(
+                    409,
+                    "COTIZACION_DESACTUALIZADA",
+                    "Consulte el nuevo monto a cancelar.",
+                )
+            garantia = conn.execute(
+                text("""
+                    SELECT 1 FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
+                    WHERE c.IdCredito=:credito AND (c.IdRetencionGarantia IS NOT NULL OR EXISTS (
+                        SELECT 1 FROM Credito.CreditoGarante g WITH (UPDLOCK,HOLDLOCK)
+                        WHERE g.IdSolicitud=c.IdSolicitud AND g.Estado IN ('Activo','Liberado')
+                    ))
+                """),
+                {"credito": self.id_credito},
+            ).scalar_one_or_none()
+            if garantia:
+                raise problema(
+                    409,
+                    "CANCELACION_GARANTIA_NO_HABILITADA",
+                    "Esta operacion requiere un flujo autorizado de restitucion de garantia.",
+                )
+        else:
+            pago = preparar_pago(
+                conn,
+                id_credito=self.id_credito,
+                id_cuenta_origen=self.id_cuenta,
+                agencia=self.agencia_solicitada,
+                monto=self.monto,
+                fecha=calendario["fecha"],
+            )
         self.pago_deps.pago = pago
 
     def resultado(
@@ -1081,13 +1123,16 @@ def ejecutar_pago(
     usuario: Usuario,
     actor: int,
     ip: str,
+    cancelacion: bool = False,
 ) -> tuple[sistema.ResultadoSistema, bool]:
     if not 8 <= len(clave) <= 30 or not clave.isascii():
         raise problema(
             422, "CLAVE_IDEMPOTENCIA_INVALIDA", "La clave idempotente no es válida."
         )
     deps = DependenciasPago(canal, pais, actor=actor)
-    adaptador = AdaptadorPago(deps, id_credito, id_cuenta_origen, agencia, monto, actor)
+    adaptador = AdaptadorPago(
+        deps, id_credito, id_cuenta_origen, agencia, monto, actor, cancelacion
+    )
     clave_nucleo = f"CRE-PAGO:{id_credito}:{clave}"
     peticion = nucleo.Peticion(
         usuario=usuario,
@@ -1095,7 +1140,10 @@ def ejecutar_pago(
         ip=ip,
         clave=clave_nucleo,
         huella=sistema.huella(
-            f"credito:{id_credito}", TIPO_PAGO, id_cuenta_origen, monto
+            f"credito:{id_credito}" + (":cancelacion" if cancelacion else ""),
+            TIPO_PAGO,
+            id_cuenta_origen,
+            monto,
         ),
     )
     return nucleo.ejecutar_operacion(

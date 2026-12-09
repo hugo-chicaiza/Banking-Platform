@@ -2,7 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from pydantic import ConfigDict, Field
@@ -39,6 +39,7 @@ class PagoRequest(CamelModel):
     model_config = ConfigDict(extra="forbid")
     id_cuenta_origen: int = Field(gt=0, le=9223372036854775807)
     monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    tipo: Literal["Cuota", "Cancelacion"] = "Cuota"
 
 
 class AplicacionPago(CamelModel):
@@ -212,6 +213,7 @@ def pagar_cuota(
         usuario=usuario,
         actor=actor,
         ip=ip_cliente(request.scope),
+        cancelacion=datos.tipo == "Cancelacion",
     )
     with conn.begin():
         aplicaciones = (
