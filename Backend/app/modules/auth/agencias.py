@@ -12,7 +12,6 @@ from app.core.database.db import get_engine
 from app.core.security.auth import UsuarioActual, codigo_agencia, normalizar_roles
 from app.core.security.operador import auditar, exigir_id_interno
 from app.modules.auth import agencias_repository as repo
-from app.modules.auth import repository as usuarios
 from app.modules.auth.agencias_schemas import (
     AgenciaAsignada,
     AsignacionesEntrada,
@@ -115,7 +114,7 @@ def sincronizar_traslado(
 
 
 def _usuario(conn: Connection, id_: int, bloquear: bool = False):
-    fila = usuarios.obtener_usuario(conn, id_, bloquear=bloquear)
+    fila = repo.usuario_asignacion(conn, id_, bloquear=bloquear)
     if fila is None:
         raise problema(404, "USUARIO_NO_ENCONTRADO", "El usuario no existe.")
     return fila
