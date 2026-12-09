@@ -275,6 +275,20 @@ def test_retiro_no_acepta_banderas_de_cierre_desde_el_cuerpo(campo: str) -> None
 
 # --- CAJ_SERIES_DENOMINACIONES -------------------------------------------------------
 
+# Billetes activos del catálogo ficticio; la moneda de 1 (id 9) nunca aparece aquí.
+BILLETES = {1: Decimal("10.00"), 2: Decimal("20.00"), 3: Decimal(50), 4: Decimal(100)}
+
+
+def catalogo(monkeypatch: pytest.MonkeyPatch, parametro: object) -> None:
+    from app.modules.caja import service
+
+    monkeypatch.setattr(service, "valor_parametro", Mock(return_value=parametro))
+    monkeypatch.setattr(
+        service.denominaciones_serie,
+        "billetes_activos",
+        lambda _conn, faciales: {k: v for k, v in BILLETES.items() if v in faciales},
+    )
+
 
 @pytest.mark.parametrize(
     ("parametro", "esperado"),
@@ -290,14 +304,20 @@ def test_series_segun_parametro(
 ) -> None:
     from app.modules.caja import service
 
-    monkeypatch.setattr(service, "valor_parametro", Mock(return_value=parametro))
-    monkeypatch.setattr(
-        service.repo,
-        "valores_denominaciones",
-        Mock(return_value={1: Decimal("10.00"), 2: Decimal("20.00"), 3: Decimal(50)}),
-    )
+    catalogo(monkeypatch, parametro)
     desglose = [Desglose(id_denominacion=i, cantidad=1) for i in (3, 1, 2)]
     assert service._denominaciones_con_serie(Mock(), desglose, FECHA, "001") == esperado
+
+
+def test_series_no_alcanzan_monedas_del_mismo_valor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Solo billetes: una moneda con el valor de un billete de la lista no exige serie."""
+    from app.modules.caja import service
+
+    catalogo(monkeypatch, ["10.00"])
+    desglose = [Desglose(id_denominacion=9, cantidad=5)]
+    assert service._denominaciones_con_serie(Mock(), desglose, FECHA, "001") is None
 
 
 def test_series_sin_parametro_no_exige_nada(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -310,15 +330,26 @@ def test_series_sin_parametro_no_exige_nada(monkeypatch: pytest.MonkeyPatch) -> 
     assert service._denominaciones_con_serie(Mock(), None, FECHA, "001") is None
 
 
-def test_series_lista_invalida_falla_cerrado(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "parametro",
+    [
+        ["diez"],  # formato
+        ["10", "10.00"],  # repetido por valor
+        ["0.00"],  # no positivo
+        ["7.00"],  # no es billete activo del catálogo
+        ["10.00", "7.00"],  # uno de los valores no es billete activo
+        "10.00",  # no es lista
+    ],
+)
+def test_series_lista_invalida_falla_cerrado(
+    monkeypatch: pytest.MonkeyPatch, parametro: object
+) -> None:
     from app.modules.caja import service
 
-    monkeypatch.setattr(service, "valor_parametro", Mock(return_value=["diez"]))
-    monkeypatch.setattr(
-        service.repo, "valores_denominaciones", Mock(return_value={1: Decimal(10)})
-    )
+    catalogo(monkeypatch, parametro)
     with pytest.raises(HTTPException) as error:
         service._denominaciones_con_serie(
             Mock(), [Desglose(id_denominacion=1, cantidad=1)], FECHA, "001"
         )
     assert error.value.status_code == 503
+    assert codigo(error) == "CONFIGURACION_INCOMPLETA"
