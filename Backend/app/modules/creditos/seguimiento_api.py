@@ -5,6 +5,7 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from pydantic import computed_field
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
@@ -52,6 +53,28 @@ class CuotaSeguimiento(CamelModel):
     impuestos: Decimal
     impuestos_pagados: Decimal
     estado: str
+
+    @computed_field
+    @property
+    def importe_original(self) -> Decimal:
+        return self.capital + self.interes + self.seguros + self.impuestos
+
+    @computed_field
+    @property
+    def total_abonado(self) -> Decimal:
+        return (
+            self.capital_abonado
+            + self.interes_pagado
+            + self.seguros_pagados
+            + self.impuestos_pagados
+        )
+
+    @computed_field
+    @property
+    def importe_pendiente(self) -> Decimal:
+        if self.estado == "CANCELADA":
+            return Decimal("0.00")
+        return self.importe_original - self.total_abonado
 
 
 class PagoSeguimiento(CamelModel):

@@ -3,17 +3,34 @@
 from datetime import date
 from decimal import Decimal
 
+from fastapi import HTTPException
 from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
 from app.core.security.auth import Usuario
 from app.core.security.operador import encolar_evento
 from app.core.tareas.ejecutor import Conteo, TareaRechazada
+from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.creditos import pagos
+from app.modules.parametros.general import valor_vigente
+from app.modules.transacciones.repository import saldo_disponible
 
 CODIGO = "CRE_DEBITO_AUTOMATICO"
 SIN_FONDOS = "CRE_DEBITO_SIN_FONDOS"
+PARAMETRO_PARCIAL = "CRE_DEBITO_AUTOMATICO_PARCIAL"
+
+
+def _parcial_habilitado(conn: Connection, fecha: date) -> bool:
+    try:
+        _, valor = valor_vigente(conn, PARAMETRO_PARCIAL, fecha)
+    except HTTPException as error:
+        if error.status_code == 404:
+            return False
+        raise
+    if not isinstance(valor, bool):
+        raise TareaRechazada("El parámetro de débito parcial debe ser booleano.")
+    return valor
 
 
 def _siguiente(conn: Connection, fecha: date, cursor: int) -> int | None:
@@ -48,10 +65,11 @@ def intentar(
     """Una transacci?n guarda el intento, el eventual pago y el evento de auditor?a."""
     fila = conn.execute(
         text("""
-        SELECT c.IdCuentaDesembolso AS Cuenta,RTRIM(c.IdAgencia) AS Agencia
+        SELECT c.IdCuentaDesembolso AS Cuenta,RTRIM(c.IdAgencia) AS Agencia,c.IdCliente,
+               consentimiento.AdmiteParcial,consentimiento.IdConsentimiento
         FROM Credito.Credito c WITH (UPDLOCK,HOLDLOCK)
         CROSS APPLY (
-            SELECT TOP(1) h.Autorizado,h.IdCuenta
+            SELECT TOP(1) h.Autorizado,h.IdCuenta,h.AdmiteParcial,h.IdConsentimiento
             FROM Credito.CreditoDebitoConsentimiento h WITH (HOLDLOCK)
             WHERE h.IdCredito=c.IdCredito ORDER BY h.IdConsentimiento DESC
         ) consentimiento
@@ -66,21 +84,26 @@ def intentar(
     ).one_or_none()
     if fila is None:
         return False
+    clientes_repo.bloquear_cliente(conn, fila.IdCliente)
     pagos._datos_credito(conn, credito, agencia=fila.Agencia, cuenta=fila.Cuenta)
     cuotas = pagos._cuotas_exigibles(conn, credito, fecha)
-    if not cuotas:
+    cuota = min(
+        (cuota for cuota in cuotas if cuota.total > 0),
+        key=lambda cuota: (cuota.vencimiento, cuota.numero),
+        default=None,
+    )
+    if cuota is None:
         return False
-    cuota = min(cuotas, key=lambda q: (q.vencimiento, q.numero))
-    monto = cuota.total
-    if not monto:
-        return False
-    disponible = conn.execute(
-        text("""SELECT Saldo-SaldoRetenido FROM Cuentas.Cuenta WITH (UPDLOCK,HOLDLOCK)
-        WHERE IdCuenta=:cuenta"""),
-        {"cuenta": fila.Cuenta},
-    ).scalar_one()
+    exigible = cuota.total
+    # _datos_credito conserva el bloqueo de escritura sobre la cuenta hasta el commit.
+    disponible = max(Decimal(0), Decimal(saldo_disponible(conn, fila.Cuenta)))
+    monto = min(exigible, disponible)
+    if 0 < monto < exigible and (
+        not fila.AdmiteParcial or not _parcial_habilitado(conn, fecha)
+    ):
+        monto = Decimal(0)
     transaccion = None
-    if Decimal(disponible) >= monto:
+    if monto:
         sistema = Usuario(
             id_usuario="sys",
             id_sesion="",
@@ -118,7 +141,7 @@ def intentar(
         ).scalar_one_or_none()
         if aplicado != monto:
             raise TareaRechazada(
-                "El d?bito no qued? aplicado a la cuota ?ntegra de ese d?a."
+                "El débito no quedó aplicado por el importe previsto a la cuota de ese d?a."
             )
     conn.execute(
         text("""
@@ -129,7 +152,7 @@ def intentar(
             "credito": credito,
             "fecha": fecha,
             "cuota": cuota.id_cuota,
-            "monto": monto,
+            "monto": exigible,
             "transaccion": transaccion,
         },
     )
@@ -149,7 +172,10 @@ def intentar(
         cambios={
             "idCuota": cuota.id_cuota,
             "fechaContable": fecha.isoformat(),
-            "monto": str(monto),
+            "monto": str(exigible),
+            "montoDebitado": str(monto),
+            "montoPendiente": str(exigible - monto),
+            "idConsentimiento": fila.IdConsentimiento,
             "idTransaccion": transaccion,
         },
     )
