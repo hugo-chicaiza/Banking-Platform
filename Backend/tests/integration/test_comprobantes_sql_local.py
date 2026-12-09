@@ -9,6 +9,7 @@ from pathlib import Path
 from uuid import uuid4
 from zlib import decompress
 
+import pyodbc
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -26,6 +27,54 @@ pytestmark = pytest.mark.skipif(
 MIGRACION = Path(__file__).resolve().parents[2] / "migrations" / "cooperativa"
 
 
+def _texto(pdf: bytes) -> bytes:
+    flujos = re.findall(
+        rb"/Filter /FlateDecode.*?stream\n(.*?)\nendstream", pdf, re.DOTALL
+    )
+    return b"".join(decompress(flujo) for flujo in flujos)
+
+
+def test_eventos_de_auditoria_sql() -> None:
+    base = "E707_Test_" + uuid4().hex
+    carpeta = MIGRACION.parent / "seguridad"
+    nombre = "202612081500_e707_eventos_comprobante"
+    up, down = (
+        (carpeta / f"{nombre}.{lado}.sql").read_text(encoding="utf-8")
+        for lado in ("up", "down")
+    )
+    consulta = "SELECT CodigoEvento, Severidad FROM Auditoria.TipoEvento ORDER BY 1"
+    with closing(conectar("master")) as master:
+        master.execute(f"CREATE DATABASE [{base}]")
+        try:
+            with closing(conectar(base)) as db:
+                db.execute("CREATE SCHEMA Auditoria")
+                db.execute("""
+                    CREATE TABLE Auditoria.TipoEvento (
+                        CodigoEvento varchar(100) PRIMARY KEY, Modulo varchar(50) NOT NULL,
+                        Severidad varchar(12) NOT NULL CHECK
+                            (Severidad IN ('Informativo','Sensible','Seguridad')),
+                        EnTransaccion bit NOT NULL)
+                """)
+                with pytest.raises(pyodbc.Error, match="57961"):
+                    db.execute(up)
+                db.execute(
+                    "EXEC sys.sp_set_session_context N'migration_database', ?", base
+                )
+                db.execute(up)
+                db.execute(up)
+                assert [tuple(f) for f in db.execute(consulta).fetchall()] == [
+                    ("TRX_COMPROBANTE_IMPRESO", "Informativo"),
+                    ("TRX_COMPROBANTE_REIMPRESO", "Sensible"),
+                ]
+                db.execute(down)
+                assert db.execute(consulta).fetchall() == []
+        finally:
+            master.execute(
+                f"ALTER DATABASE [{base}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
+            )
+            master.execute(f"DROP DATABASE [{base}]")
+
+
 def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
     base = "E707_Test_" + uuid4().hex
     with closing(conectar("master")) as master:
@@ -41,6 +90,7 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                 for esquema in (
                     "Auditoria",
                     "Caja",
+                    "Clientes",
                     "Contabilidad",
                     "Cuentas",
                     "Organizacion",
@@ -54,22 +104,46 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                     CREATE TABLE Contabilidad.FechaContable (IdFechaContable int PRIMARY KEY, Fecha date);
                     CREATE TABLE Cuentas.Cuenta (IdCuenta int PRIMARY KEY, NumeroCuenta varchar(30));
                     CREATE TABLE Cuentas.MovimientoTransaccion
-                        (IdTransaccion bigint, RolCuenta varchar(20), TipoMovimiento char(1),
+                        (IdMovimiento bigint IDENTITY, IdTransaccion bigint, IdCuenta int,
+                         RolCuenta varchar(20), TipoMovimiento char(1),
                          Monto decimal(18,2), SaldoAnterior decimal(18,2), SaldoPosterior decimal(18,2));
                     CREATE TABLE Organizacion.Usuarios (UsuarioID int PRIMARY KEY, Nombres varchar(30), Apellidos varchar(30));
                     CREATE TABLE Transacciones.Transaccion
-                        (IdTransaccion bigint PRIMARY KEY, NumeroComprobante varchar(30), TipoTransaccion varchar(20),
+                        (IdTransaccion bigint PRIMARY KEY, NumeroComprobante varchar(30), TipoTransaccion varchar(30),
                          TipoOperacion varchar(10), Monto decimal(18,2), FechaHoraSistema datetime2, IdFechaContable int,
-                         IdCuenta int, IdJornadaCaja int, CreadoPor int, IdAgencia char(3), Estado varchar(15), IdTarjeta int NULL);
-                    CREATE TABLE Transacciones.TransaccionComision (IdTransaccion bigint, MontoAplicado decimal(18,2));
+                         IdCuenta int, IdJornadaCaja int, CreadoPor int, IdAgencia char(3), Estado varchar(15), IdTarjeta int NULL,
+                         IdCuentaDestino int NULL);
+                    CREATE TABLE Clientes.Cliente (IdCliente int PRIMARY KEY, RazonSocial nvarchar(100),
+                         Nombres nvarchar(50), Apellidos nvarchar(50));
+                    CREATE TABLE Transacciones.TransaccionPersona
+                        (IdTransaccion bigint PRIMARY KEY, Rol varchar(12), IdCliente int, Nombre nvarchar(150),
+                         DocumentoVerificado bit);
+                    CREATE TABLE Transacciones.TransaccionComision
+                        (IdTransaccion bigint, IdTransaccionCobro bigint, MontoAplicado decimal(18,2));
                     INSERT Caja.JornadasCaja VALUES (1,'001',7),(2,'002',7),(3,'001',8);
                     INSERT Contabilidad.FechaContable VALUES (1,'20261130');
-                    INSERT Cuentas.Cuenta VALUES (1,'987654321234');
+                    INSERT Cuentas.Cuenta VALUES (1,'987654321234'),(2,'987654329876');
                     INSERT Organizacion.Usuarios VALUES (7,'Ana','Local');
                     INSERT Transacciones.Transaccion VALUES
-                        (1,'REC-001','Deposito','Normal',100,'20261130',1,1,1,7,'001','Completada',NULL),
-                        (2,'REC-002','Deposito','Normal',100,'20261130',1,1,2,7,'002','Completada',NULL),
-                        (3,'REC-003','Deposito','Normal',100,'20261130',1,1,3,8,'001','Completada',NULL);
+                        (1,'REC-001','Deposito','Normal',100,'20261130',1,1,1,7,'001','Completada',NULL,NULL),
+                        (2,'REC-002','Deposito','Normal',100,'20261130',1,1,2,7,'002','Completada',NULL,NULL),
+                        (3,'REC-003','Deposito','Normal',100,'20261130',1,1,3,8,'001','Completada',NULL,NULL),
+                        -- Retiro del titular con comisión cobrada en la transacción 5
+                        (4,'REC-004','Retiro','Normal',100,'20261130',1,1,1,7,'001','Completada',NULL,NULL),
+                        (5,NULL,'Cobro_Comision','Normal',0.5,'20261130',1,1,1,7,'001','Completada',NULL,NULL),
+                        -- Transferencia con comisión en el origen (7) y en el destino (8)
+                        (6,'REC-006','Transferencia_Enviada','Normal',40,'20261130',1,1,1,7,'001','Completada',NULL,2),
+                        (7,NULL,'Cobro_Comision','Normal',0.25,'20261130',1,1,1,7,'001','Completada',NULL,NULL),
+                        (8,NULL,'Cobro_Comision','Normal',0.75,'20261130',1,2,1,7,'001','Completada',NULL,NULL);
+                    INSERT Transacciones.TransaccionComision VALUES (4,5,0.5),(6,7,0.25),(6,8,0.75);
+                    INSERT Cuentas.MovimientoTransaccion VALUES
+                        (4,1,'Origen','D',100,1000,900),(5,1,'Origen','D',0.5,900,899.5),
+                        (6,1,'Origen','D',40,899.5,859.5),(6,2,'Destino','C',40,5000,5040),
+                        (7,1,'Origen','D',0.25,859.5,859.25),(8,2,'Origen','D',0.75,5040,5039.25);
+                    INSERT Clientes.Cliente VALUES (50,NULL,N'Luz',N'Prueba');
+                    INSERT Transacciones.TransaccionPersona VALUES
+                        (1,'Tercero',NULL,N'Tercero Prueba',1),(4,'Titular',50,NULL,1),
+                        (6,'Autorizado',50,NULL,1);
                 """)
                 db.execute(
                     "EXEC sys.sp_set_session_context N'migration_database', ?", base
@@ -123,16 +197,41 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                             )
                             assert respuesta.headers["cache-control"] == "no-store"
                             assert respuesta.content.startswith(b"%PDF")
-                            flujos = re.findall(
-                                rb"/Filter /FlateDecode.*?stream\n(.*?)\nendstream",
-                                respuesta.content,
-                                re.DOTALL,
-                            )
-                            contenido = b"".join(decompress(flujo) for flujo in flujos)
+                            contenido = _texto(respuesta.content)
+                            assert b"Tercero Prueba" in contenido
                             assert b"****1234" in contenido
                             assert b"987654321234" not in contenido
                             assert b"Saldo" not in contenido
                             assert (b"REIMPRESI" in contenido) == reimpresion
+                        retiro = _texto(cliente.get(ruta.format(4)).content)
+                        assert b"Luz Prueba" in retiro
+                        assert b"Saldo posterior: 899.50" in retiro
+                        copia = _texto(cliente.get(ruta.format(4)).content)
+                        assert b"REIMPRESI" in copia
+                        assert b"Saldo" not in copia
+                        envio = _texto(cliente.get(ruta.format(6)).content)
+                        assert b"****9876" in envio
+                        assert b"987654329876" not in envio
+                        assert b"n: 0.25" in envio
+                        assert b"Saldo posterior: 859.25" in envio
+                        assert b"5039.25" not in envio
+                        # El cobro de comisión no tiene comprobante propio
+                        assert cliente.get(ruta.format(5)).status_code == 404
+                        # Con la migración de E7-05; la recepción la paga el destinatario
+                        db.execute(
+                            "ALTER TABLE Transacciones.TransaccionComision"
+                            " ADD MontoImpuesto decimal(18,2) NULL"
+                        )
+                        db.execute(
+                            "UPDATE Transacciones.TransaccionComision SET MontoImpuesto=0.05"
+                            " WHERE IdTransaccionCobro IN (5,8)"
+                        )
+                        gravado = _texto(cliente.get(ruta.format(4)).content)
+                        assert b"n: 0.45" in gravado
+                        assert b"n: 0.05" in gravado
+                        envio = _texto(cliente.get(ruta.format(6)).content)
+                        assert b"n: 0.25" in envio
+                        assert b"Impuesto" not in envio
                         db.execute("""
                             CREATE TRIGGER Auditoria.trg_FalloE707
                             ON Auditoria.EventoPendiente INSTEAD OF INSERT AS
@@ -142,7 +241,7 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                         simular_sesion(app, replace(actor, permisos=()))
                         assert cliente.get(ruta.format(1)).status_code == 403
                     impresiones = db.execute(
-                        "SELECT Tipo, ImpresoPor FROM Transacciones.ComprobanteImpresion ORDER BY IdImpresion"
+                        "SELECT Tipo, ImpresoPor FROM Transacciones.ComprobanteImpresion WHERE IdTransaccion=1 ORDER BY IdImpresion"
                     ).fetchall()
                     assert [tuple(fila) for fila in impresiones] == [
                         ("Original", 7),

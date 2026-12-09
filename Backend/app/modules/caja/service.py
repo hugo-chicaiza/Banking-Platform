@@ -39,6 +39,7 @@ from app.modules.caja.schemas import (
     ConteoFisico,
     CuadreCaja,
     CuadreCajaCreate,
+    DepositoVentanilla,
     Desglose,
     Devolucion,
     DevolucionRequest,
@@ -1978,6 +1979,24 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
                     "cada denominación que exige registrar series.",
                 )
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
+            quien = (
+                self.datos.depositante
+                if isinstance(self.datos, DepositoVentanilla)
+                else None
+            )
+            if (
+                quien is not None
+                and quien.rol == "Autorizado"
+                and quien.id_cliente is not None
+                and not _puede_retirar(
+                    conn, peticion.cuenta, peticion.id_titular, quien.id_cliente
+                )
+            ):
+                raise problema(
+                    422,
+                    "PERSONA_NO_AUTORIZADA",
+                    "Quien deposita no es un autorizado vigente de la cuenta.",
+                )
             self.persona = persona_ventanilla.depositante(
                 conn,
                 self.datos,
