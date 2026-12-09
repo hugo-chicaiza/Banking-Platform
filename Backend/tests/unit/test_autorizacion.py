@@ -123,6 +123,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
         "ASESOR",
     ),
+    ("GET", "/api/v1/parametros/comisiones/{idComision}/impuestos"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "ASESOR",
+    ),
+    ("POST", "/api/v1/parametros/comisiones/{idComision}/impuestos"): ("ADMIN",),
     ("POST", "/api/v1/parametros/comisiones"): ("ADMIN",),
     # E1-11 (#368): los feriados mueven el calendario contable
     ("GET", "/api/v1/parametros/feriados"): ("ADMIN", "SUPERVISOR", "CONTADOR"),
@@ -531,6 +537,26 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ): ("SUPERVISOR",),
     ("POST", "/api/v1/creditos/{idCredito}/pagos"): ("CAJERO",),
     ("GET", "/api/v1/creditos/{idCredito}/seguimiento"): (
+        "AUDITOR",
+        "CONTADOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/creditos/{idCredito}/operaciones"): (
+        "AUDITOR",
+        "CONTADOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/creditos/{idCredito}/expediente"): (
+        "AUDITOR",
+        "CONTADOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/creditos/clientes/{idCliente}/cartera"): (
+        "AUDITOR",
+        "CONTADOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/creditos/{idCredito}/planes/{version}"): (
         "AUDITOR",
         "CONTADOR",
         "ADMIN",

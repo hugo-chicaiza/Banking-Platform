@@ -334,9 +334,17 @@ def test_rechazo_no_aplica_efectivo(db_local):
     assert _efectos(db_local) == (250, 25, 0, 0, 0, 0)
 
 
+def _sin_calendario(monkeypatch):
+    """Este esquema mínimo no incluye el cierre diario ni los parámetros (E7-02)."""
+    monkeypatch.setattr(service.cierre_diario, "bloquear_dia", lambda *_: None)
+    monkeypatch.setattr(service.contabilidad_repo, "periodo_abierto", lambda *_: True)
+    monkeypatch.setattr(service.horario, "exigir", lambda *_: None)
+
+
 @pytest.mark.parametrize("actores", [(11, 11), (11, 12)])
 def test_caj03_concurrencia_de_cajero_y_caja(db_local, monkeypatch, actores):
     monkeypatch.setattr(service, "proteger_apertura_caja", lambda *_: nullcontext())
+    _sin_calendario(monkeypatch)
     monkeypatch.setattr(
         service,
         "auditar",
@@ -428,6 +436,7 @@ def test_solicitud_rechaza_autorizador_no_elegible(db_local, autorizado, codigo)
 
 def test_apertura_en_cero_y_primera_inicial(db_local, monkeypatch):
     monkeypatch.setattr(service, "proteger_apertura_caja", lambda *_: nullcontext())
+    _sin_calendario(monkeypatch)
     monkeypatch.setattr(
         service,
         "auditar",

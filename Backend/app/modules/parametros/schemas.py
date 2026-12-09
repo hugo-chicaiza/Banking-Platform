@@ -179,8 +179,20 @@ class Exoneracion(ExoneracionCreate):
     fecha_creacion: datetime
 
 
+class ImpuestoComision(CamelModel):
+    id_comision_impuesto: int
+    tratamiento: Literal["GRAVADA", "EXENTA", "NO_SUJETA"]
+    base: Money
+    porcentaje: Decimal | None
+    id_parametro_valor: int | None
+    monto: Money
+
+
 class CobroComision(CamelModel):
+    """`monto_cobrar` es el total que se debita, con el impuesto si se aplicó."""
+
     id_comision: int
     monto_base: Money
     monto_cobrar: Money
     id_exoneracion: int | None
+    impuesto: ImpuestoComision | None = None
