@@ -10,7 +10,7 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
-from app.core.database.db import cooperativa
+from app.core.database.db import cooperativa, seguridad
 from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
 from app.core.pdf import respuesta_pdf
 from app.core.security.auth import UsuarioActual, require_roles
@@ -21,6 +21,12 @@ from app.core.security.operador import (
 )
 from app.modules.creditos import plan_pdf
 from app.modules.creditos.devengo_contractual import interes_del_periodo
+from app.modules.creditos.trazabilidad import (
+    EvidenciaOperacion,
+    OperacionCredito,
+    auditoria_decisiones,
+    operaciones_credito,
+)
 
 router = APIRouter(
     prefix="/creditos",
@@ -76,6 +82,9 @@ class EventoSeguimiento(CamelModel):
     usuario_id: int | None = None
     nivel: int | None = None
     motivo: str | None = None
+    auditoria: list[EvidenciaOperacion]
+    estado_anterior: str | None = None
+    estado_nuevo: str | None = None
 
 
 class SeguimientoCredito(CamelModel):
@@ -337,6 +346,7 @@ def _credito(conn: Connection, id_credito: int, usuario: UsuarioActual):
 def obtener_seguimiento(
     idCredito: IdCredito,
     conn: Db,
+    bitacora: Annotated[Connection, Depends(seguridad)],
     usuario: UsuarioActual,
     response: Response,
 ) -> SeguimientoCredito:
@@ -383,17 +393,32 @@ def obtener_seguimiento(
                 SELECT TipoEvento AS tipo, FechaUTC, CONCAT('evento:',IdEvento) AS referencia,
                        UsuarioID AS usuario_id, CAST(NULL AS int) AS nivel,
                        CASE WHEN TipoEvento IN ('Desembolso','PagoCompleto','PagoCuota','PagoReversado')
-                            THEN Detalle END AS motivo
+                            THEN Detalle END AS motivo,
+                       CAST(NULL AS varchar(20)) AS estado_anterior,
+                       CAST(NULL AS varchar(20)) AS estado_nuevo
                 FROM Credito.CreditoEvento WITH (HOLDLOCK)
                 WHERE IdCredito=:credito
                 UNION ALL
                 SELECT Decision, FechaUTC, CONCAT('decision:',IdAprobacion),
-                       UsuarioID, NivelJerarquia, Observacion
+                       UsuarioID, NivelJerarquia, Observacion, NULL, NULL
                 FROM Credito.CreditoAprobacion WITH (HOLDLOCK)
                 WHERE IdSolicitud=:solicitud
+                UNION ALL
+                SELECT 'CONFIRMACION_CONDICIONES', ConfirmadoUTC,
+                       CONCAT('confirmacion:', LOWER(CONVERT(char(36),ReferenciaAceptacion))),
+                       ConfirmadoPor, CAST(NULL AS int), NULL, NULL, NULL
+                FROM Credito.CreditoCondicionesAprobacion WITH (HOLDLOCK)
+                WHERE IdSolicitud=:solicitud AND ReferenciaAceptacion IS NOT NULL
+                UNION ALL
+                SELECT 'CAMBIO_ESTADO_SOLICITUD',
+                       CONVERT(datetime2, FechaHora AT TIME ZONE 'SA Pacific Standard Time' AT TIME ZONE 'UTC'),
+                       CONCAT('estado-solicitud:',IdSolicitudHis),
+                       ModificadoPor, NULL, CodigoMotivo, EstadoAnterior, EstadoNuevo
+                FROM Credito.CreditoSolicitudHistorialEstado WITH (HOLDLOCK)
+                WHERE IdSolicitud=:solicitud AND EstadoAnterior<>EstadoNuevo
             )
             SELECT tipo,CONVERT(varchar(33),FechaUTC,126)+'Z' AS fecha_utc,
-                   referencia,usuario_id,nivel,motivo
+                   referencia,usuario_id,nivel,motivo,estado_anterior,estado_nuevo
             FROM Historial ORDER BY FechaUTC,referencia
         """),
             {"credito": idCredito, "solicitud": credito["IdSolicitud"]},
@@ -401,6 +426,7 @@ def obtener_seguimiento(
         .mappings()
         .all()
     )
+    evidencia = auditoria_decisiones(bitacora, credito["IdSolicitud"])
     response.headers["Cache-Control"] = "no-store"
     return SeguimientoCredito(
         id_credito=credito["IdCredito"],
@@ -419,8 +445,26 @@ def obtener_seguimiento(
         fecha_cancelacion=credito["FechaCancelacion"],
         cuotas=[CuotaSeguimiento.model_validate(dict(fila)) for fila in cuotas],
         pagos=[PagoSeguimiento.model_validate(dict(fila)) for fila in pagos],
-        historial=[EventoSeguimiento.model_validate(dict(fila)) for fila in historial],
+        historial=[
+            EventoSeguimiento.model_validate(
+                {**fila, "auditoria": evidencia.get(fila["referencia"], [])}
+            )
+            for fila in historial
+        ],
     )
+
+
+@router.get("/{idCredito}/operaciones", operation_id="CREOperacionesCredito")
+def obtener_operaciones(
+    idCredito: IdCredito,
+    conn: Db,
+    bitacora: Annotated[Connection, Depends(seguridad)],
+    usuario: UsuarioActual,
+    response: Response,
+) -> list[OperacionCredito]:
+    _credito(conn, idCredito, usuario)
+    response.headers["Cache-Control"] = "no-store"
+    return operaciones_credito(conn, bitacora, idCredito)
 
 
 @router.get(

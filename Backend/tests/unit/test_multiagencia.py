@@ -15,6 +15,7 @@ from app.core.security.operador import agencia_de_consulta, exigir_agencia_autor
 from app.main import app
 from app.modules.auth import agencias
 from app.modules.auth import agencias_repository as repo
+from app.modules.auth import repository as usuarios
 from app.modules.cuentas import service as cuentas
 from app.modules.cuentas.schemas import Cuenta
 from tests.sesion import ID_AUDITORIA, simular_sesion, usuario_con_roles
@@ -44,7 +45,12 @@ def workos(request):
 
 
 @pytest.fixture
-def client(request):
+def client(request, monkeypatch, conn):
+    monkeypatch.setattr(
+        repo,
+        "usuario_asignacion",
+        usuarios.obtener_usuario,
+    )
     return request.getfixturevalue("client_original")
 
 
