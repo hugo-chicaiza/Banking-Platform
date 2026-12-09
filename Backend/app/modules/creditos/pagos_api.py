@@ -2,16 +2,18 @@
 
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
+from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
 from app.core.pdf.documento import DocumentoPdf
 from app.core.pdf.institucion import institucion_actual
 from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
@@ -22,8 +24,20 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
-from app.modules.creditos import configuracion, pagos
+from app.modules.caja import service as caja
+from app.modules.caja.schemas import (
+    DeclaracionOrigenFondos,
+    DepositanteVentanilla,
+    DepositoVentanilla,
+    DesgloseLista,
+)
+from app.modules.creditos import abono, configuracion, pagos, plan_pdf
 from app.modules.creditos.liquidacion import LiquidacionFecha
+from app.modules.creditos.schemas import CuotaSimulada
+from app.modules.parametros.funciones import funcion_pendiente
+from app.modules.transacciones.contabilidad_ventanilla import dependencias_deposito
+from app.modules.transacciones.dependencias import DependenciasOperacion
+from app.modules.transacciones.sistema import ResultadoSistema
 
 router = APIRouter(
     prefix="/creditos",
@@ -39,7 +53,20 @@ class PagoRequest(CamelModel):
     model_config = ConfigDict(extra="forbid")
     id_cuenta_origen: int = Field(gt=0, le=9223372036854775807)
     monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
-    tipo: Literal["Cuota", "Cancelacion"] = "Cuota"
+    tipo: Literal["Cuota", "Cancelacion", "AbonoCapital"] = "Cuota"
+    modalidad: abono.ModalidadAbono | None = None
+    huella_plan: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def verificar_abono(self) -> "PagoRequest":
+        if self.tipo == "AbonoCapital":
+            if self.modalidad is None or self.huella_plan is None:
+                raise ValueError(
+                    "El abono requiere modalidad y una cotización vigente."
+                )
+        elif self.modalidad is not None or self.huella_plan is not None:
+            raise ValueError("La modalidad y cotización solo corresponden al abono.")
+        return self
 
 
 class AplicacionPago(CamelModel):
@@ -62,6 +89,44 @@ class PagoResponse(CamelModel):
     repetida: bool
     aplicaciones: list[AplicacionPago]
     credito_cancelado: bool
+    version_plan: int | None = Field(
+        default=None, exclude_if=lambda version: version is None
+    )
+
+
+class CancelacionEfectivo(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    id_jornada: int = Field(gt=0, le=9223372036854775807)
+    id_cuenta_origen: int = Field(gt=0, le=2147483647)
+    monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    desglose: DesgloseLista
+    depositante: DepositanteVentanilla | None = None
+    declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+
+
+class PagoEfectivoResponse(PagoResponse):
+    id_deposito_efectivo: int
+
+
+class AbonoHistorico(CamelModel):
+    id_transaccion: int
+    fecha: date
+    monto: Decimal
+    modalidad: abono.ModalidadAbono
+    motivo: str
+    version_plan: int
+    reversado_desde: date | None
+
+
+def _exigir_credito_en_agencia(conn: Connection, credito: int, agencia: str) -> None:
+    encontrada = conn.execute(
+        text(
+            "SELECT 1 FROM Credito.Credito WHERE IdCredito=:credito AND IdAgencia=:agencia"
+        ),
+        {"credito": credito, "agencia": agencia},
+    ).scalar_one_or_none()
+    if encontrada is None:
+        raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
 
 
 class VistaPago(CamelModel):
@@ -126,6 +191,136 @@ def previsualizar(
 
 class VistaCancelacion(LiquidacionFecha):
     aplicaciones: list[AplicacionPago]
+
+
+class VistaAbono(CamelModel):
+    fecha_corte: date
+    version_anterior: int
+    modalidad: abono.ModalidadAbono
+    monto: Decimal
+    huella_plan: str
+    anterior: list[CuotaSimulada]
+    nuevo: list[CuotaSimulada]
+
+
+@router.get(
+    "/{idCredito}/pagos/abono/previsualizacion",
+    operation_id="CREPrevisualizarAbono",
+    dependencies=_ACCESO_COBRO,
+)
+def previsualizar_abono(
+    idCredito: IdCredito,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+    id_cuenta_origen: Annotated[
+        int, Query(alias="idCuentaOrigen", gt=0, le=9223372036854775807)
+    ],
+    monto: Annotated[Decimal, Query(gt=0, max_digits=18, decimal_places=2)],
+    modalidad: abono.ModalidadAbono,
+) -> VistaAbono:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    with conn.begin():
+        revision, _ = pagos.preparar_abono(
+            conn,
+            idCredito,
+            id_cuenta_origen,
+            agencia,
+            configuracion.fecha_contable(conn),
+            monto,
+            modalidad,
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return VistaAbono(
+        fecha_corte=revision.fecha,
+        version_anterior=revision.version_anterior,
+        modalidad=modalidad,
+        monto=monto,
+        huella_plan=revision.huella,
+        anterior=revision.anterior,
+        nuevo=revision.nuevo.plan,
+    )
+
+
+@router.get(
+    "/{idCredito}/pagos/abonos",
+    operation_id="CREConsultarAbonos",
+    dependencies=_ACCESO_COBRO,
+)
+def historial_abonos(
+    idCredito: IdCredito,
+    conn: Db,
+    usuario: UsuarioActual,
+    response: Response,
+) -> list[AbonoHistorico]:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    _exigir_credito_en_agencia(conn, idCredito, agencia)
+    filas = (
+        conn.execute(
+            text("""
+        SELECT TOP (100) a.IdTransaccion AS id_transaccion,a.VigenteDesde AS fecha,
+            t.Monto AS monto,a.Modalidad AS modalidad,a.Motivo AS motivo,
+            a.VersionPlan AS version_plan,a.ReversadoDesde AS reversado_desde
+        FROM Credito.CreditoAbonoPlan a JOIN Transacciones.Transaccion t
+          ON t.IdTransaccion=a.IdTransaccion
+        WHERE a.IdCredito=:credito ORDER BY a.IdTransaccion DESC
+    """),
+            {"credito": idCredito},
+        )
+        .mappings()
+        .all()
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return [AbonoHistorico.model_validate(dict(fila)) for fila in filas]
+
+
+@router.get(
+    "/{idCredito}/pagos/abonos/{version}/plan",
+    operation_id="CREPlanAbonoPDF",
+    dependencies=_ACCESO_COBRO,
+    responses={**RESPUESTAS_ERROR, **respuestas_pdf("Plan de amortización del abono")},
+)
+def descargar_plan_abono(
+    idCredito: IdCredito,
+    version: Annotated[int, Path(gt=0, le=32767)],
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+) -> Response:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    with (
+        auditar(
+            "CRE_PLAN_DESCARGADO",
+            "Credito.Credito",
+            usuario,
+            ip_cliente(request.scope),
+            "Descarga de plan por abono a capital",
+            str(idCredito),
+        ) as evento,
+        conn.begin(),
+    ):
+        _exigir_credito_en_agencia(conn, idCredito, agencia)
+        fila = conn.execute(
+            text("""
+            SELECT d.ClaveDocumento,d.HashSha256 FROM Credito.CreditoAbonoPlan a
+            JOIN Credito.CreditoPlanDocumento d
+              ON d.IdSolicitud=a.IdSolicitud AND d.VersionPlan=a.VersionPlan
+            WHERE a.IdCredito=:credito AND a.VersionPlan=:version
+        """),
+            {"credito": idCredito, "version": version},
+        ).one_or_none()
+        if fila is None:
+            raise problema(404, "PLAN_NO_ENCONTRADO", "El plan no existe.")
+        try:
+            pdf = plan_pdf.leer_plan_pdf(
+                obtener_servicio(), fila.ClaveDocumento, bytes(fila.HashSha256)
+            )
+        except ErrorDocumento as exc:
+            raise problema(
+                503, "PLAN_NO_DISPONIBLE", "No se pudo verificar el plan."
+            ) from exc
+        evento.confirmar(conn, cambios={"version": version})
+    return respuesta_pdf(pdf.contenido, f"plan-credito-{idCredito}-v{version}.pdf")
 
 
 @router.get(
@@ -214,7 +409,122 @@ def pagar_cuota(
         actor=actor,
         ip=ip_cliente(request.scope),
         cancelacion=datos.tipo == "Cancelacion",
+        opcion_abono=(datos.modalidad, datos.huella_plan)
+        if datos.modalidad is not None and datos.huella_plan is not None
+        else None,
     )
+    return _respuesta_pago(conn, idCredito, resultado, repetida, response)
+
+
+@router.post(
+    "/{idCredito}/pagos/cancelacion/efectivo",
+    status_code=201,
+    operation_id="CRECancelarEnEfectivo",
+    dependencies=_ACCESO_COBRO,
+)
+def cancelar_efectivo(
+    idCredito: IdCredito,
+    datos: CancelacionEfectivo,
+    conn: Db,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+    idempotency_key: Annotated[
+        str, Header(alias="Idempotency-Key", min_length=8, max_length=30)
+    ],
+    deps: Annotated[DependenciasOperacion, Depends(dependencias_deposito)],
+) -> PagoEfectivoResponse:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    actor = exigir_id_interno(usuario.interno())
+    if not idempotency_key.isascii():
+        raise problema(
+            422, "CLAVE_IDEMPOTENCIA_INVALIDA", "La clave idempotente no es válida."
+        )
+    if datos.declaracion_origen_fondos and datos.depositante is None:
+        raise problema(
+            422,
+            "DEPOSITANTE_REQUERIDO",
+            "Identifique a quien declara el origen de los fondos.",
+        )
+    clave = sha256(
+        f"CRE-EFECTIVO:{idCredito}:{actor}:{idempotency_key}".encode()
+    ).hexdigest()[:12]
+    deposito = DepositoVentanilla(
+        id_cuenta=datos.id_cuenta_origen,
+        monto=datos.monto,
+        registro_unico=clave,
+        desglose=datos.desglose,
+        depositante=datos.depositante,
+        declaracion_origen_fondos=datos.declaracion_origen_fondos,
+    )
+    ip = ip_cliente(request.scope)
+    with funcion_pendiente("FUNCION_CAJA_DEPOSITO", conn, usuario), conn.begin():
+        canal = conn.execute(
+            text(
+                "SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='SIS' AND Estado='A'"
+            )
+        ).scalar_one_or_none()
+        if canal is None:
+            raise problema(
+                409, "CANAL_NO_DISPONIBLE", "El canal SIS no está configurado."
+            )
+        ingreso, _ = caja.operacion_ventanilla(
+            conn,
+            usuario,
+            actor,
+            datos.id_jornada,
+            deposito,
+            ip,
+            deps,
+            "Deposito",
+            transaccion_compartida=True,
+        )
+        if ingreso.comision or ingreso.denominaciones_con_serie:
+            raise problema(
+                409,
+                "CANCELACION_EFECTIVO_NO_CONFIRMABLE",
+                "La cancelación requiere un depósito exacto, sin comisiones ni series pendientes.",
+            )
+        resultado, repetida = pagos.ejecutar_pago(
+            conn,
+            id_credito=idCredito,
+            id_cuenta_origen=datos.id_cuenta_origen,
+            agencia=agencia,
+            monto=datos.monto,
+            clave=idempotency_key,
+            canal=int(canal),
+            pais="ECU",
+            usuario=usuario,
+            actor=actor,
+            ip=ip,
+            cancelacion=True,
+            id_deposito_efectivo=ingreso.id_transaccion,
+        )
+        if not repetida:
+            conn.execute(
+                text("""
+                INSERT Credito.CreditoCancelacionEfectivo(IdPago,IdDeposito,IdCredito)
+                VALUES(:pago,:deposito,:credito)
+            """),
+                {
+                    "pago": resultado.id_transaccion,
+                    "deposito": ingreso.id_transaccion,
+                    "credito": idCredito,
+                },
+            )
+    pago = _respuesta_pago(conn, idCredito, resultado, repetida, response)
+    return PagoEfectivoResponse(
+        **pago.model_dump(), id_deposito_efectivo=ingreso.id_transaccion
+    )
+
+
+def _respuesta_pago(
+    conn: Connection,
+    id_credito: int,
+    resultado: ResultadoSistema,
+    repetida: bool,
+    response: Response,
+) -> PagoResponse:
     with conn.begin():
         aplicaciones = (
             conn.execute(
@@ -222,14 +532,16 @@ def pagar_cuota(
             SELECT p.IdCuota AS id_cuota,q.Numero AS numero_cuota,p.Capital AS capital,
                    p.Interes AS interes,p.TotalSeguros AS seguros,
                    p.TotalImpuestos AS impuestos,p.RecargoMora AS mora,
-                   p.TotalPagado AS total,c.Estado AS estado_credito
+                   p.TotalPagado AS total,c.Estado AS estado_credito,ab.VersionPlan AS version_plan
             FROM Credito.CreditoCuotaPago p
             JOIN Credito.CreditoCuota q ON q.IdCuota=p.IdCuota
             JOIN Credito.Credito c ON c.IdCredito=q.IdCredito
+            LEFT JOIN Credito.CreditoAbonoPlan ab
+              ON ab.IdTransaccion=p.IdTransaccion AND ab.IdCredito=q.IdCredito
             WHERE p.IdTransaccion=:transaccion AND q.IdCredito=:credito
             ORDER BY q.Numero
         """),
-                {"transaccion": resultado.id_transaccion, "credito": idCredito},
+                {"transaccion": resultado.id_transaccion, "credito": id_credito},
             )
             .mappings()
             .all()
@@ -242,7 +554,7 @@ def pagar_cuota(
     if repetida:
         response.headers["Idempotent-Replay"] = "true"
     return PagoResponse(
-        id_credito=idCredito,
+        id_credito=id_credito,
         id_transaccion=resultado.id_transaccion,
         numero_comprobante=resultado.numero_comprobante,
         estado=resultado.estado,
@@ -252,6 +564,7 @@ def pagar_cuota(
             AplicacionPago.model_validate(dict(fila)) for fila in aplicaciones
         ],
         credito_cancelado=aplicaciones[0]["estado_credito"] == "Cancelado",
+        version_plan=aplicaciones[0].get("version_plan"),
     )
 
 

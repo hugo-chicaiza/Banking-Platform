@@ -2265,13 +2265,20 @@ def operacion_ventanilla(
     tipo: TipoVentanilla,
     *,
     id_solicitud_aprobada: int | None = None,
+    transaccion_compartida: bool = False,
 ) -> tuple[Comprobante, bool]:
     """Depósito o retiro sobre el núcleo E7-01. Devuelve (comprobante, es_repeticion)."""
     canal, contexto = _contexto_ventanilla(
         usuario, id_interno, id_jornada, datos, ip, deps, tipo, id_solicitud_aprobada
     )
     return nucleo.ejecutar_operacion(
-        conn, tipo, canal, datos.id_cuenta, datos.monto, contexto
+        conn,
+        tipo,
+        canal,
+        datos.id_cuenta,
+        datos.monto,
+        contexto,
+        transaccion_compartida=transaccion_compartida,
     )
 
 

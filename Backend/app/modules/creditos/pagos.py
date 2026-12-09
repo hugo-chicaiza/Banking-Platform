@@ -20,7 +20,12 @@ from app.modules.contabilidad.asientos import (
     reversar_asientos_transaccion,
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
-from app.modules.creditos import configuracion, garantias_cancelacion
+from app.modules.creditos import (
+    abono,
+    amortizacion,
+    configuracion,
+    garantias_cancelacion,
+)
 from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
@@ -272,6 +277,7 @@ class PagoCredito:
     fecha: date
     cuotas: tuple[CuotaAplicada, ...]
     cancelacion_anticipada: bool = False
+    cartera_abono: dict[int, Decimal] | None = None
 
     @property
     def capital(self) -> Decimal:
@@ -307,6 +313,7 @@ def _cuotas_exigibles(
                    q.TotalImpuestos-q.ImpuestosPagados AS Impuestos
             FROM Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
             WHERE q.IdCredito=:credito AND q.Vencimiento<=:fecha
+              AND q.ReemplazadaDesde IS NULL
               AND q.Estado NOT IN ('PAGADA','CANCELADA')
             ORDER BY q.Vencimiento,q.Numero
         """),
@@ -451,7 +458,7 @@ def distribuir_cancelacion(
         text("""
             SELECT IdCuota,Numero,Vencimiento,CapitalOriginal-CapitalAbonado AS Capital
             FROM Credito.CreditoCuota WITH (UPDLOCK,HOLDLOCK)
-            WHERE IdCredito=:credito AND Vencimiento>:corte
+            WHERE IdCredito=:credito AND Vencimiento>:corte AND ReemplazadaDesde IS NULL
             ORDER BY Numero,IdCuota
         """),
         {"credito": liquidacion.id_credito, "corte": liquidacion.fecha_corte},
@@ -551,6 +558,86 @@ def preparar_cancelacion_total(
         fecha=fecha,
         cuotas=cuotas,
         cancelacion_anticipada=True,
+    )
+
+
+def preparar_abono(
+    conn: Connection,
+    id_credito: int,
+    cuenta: int,
+    agencia: str,
+    fecha: date,
+    monto: Decimal,
+    modalidad: abono.ModalidadAbono,
+) -> tuple[abono.RevisionAbono, PagoCredito]:
+    datos = _datos_credito(conn, id_credito, agencia, cuenta)
+    liquidacion = calcular_liquidacion(
+        conn, id_credito, datos["FechaDesembolso"], datos["Estado"], fecha
+    )
+    if liquidacion.total_exigible_vencido:
+        raise problema(
+            409,
+            "ABONO_CUOTAS_EXIGIBLES",
+            "Pague las obligaciones exigibles antes del abono.",
+        )
+    cartera = _estado_cartera(datos["EstadoCartera"])
+    condicion = str(datos["Condicion"]).upper()
+    if cartera != "POR_VENCER" or condicion != "ORIGINAL":
+        raise problema(
+            409,
+            "ABONO_CARTERA_NO_CONCILIADA",
+            "Concilie la cartera reclasificada antes del abono.",
+        )
+    revision = abono.calcular(conn, id_credito, fecha, monto, modalidad)
+    capital = liquidacion.capital_pendiente
+    auxiliares = auxiliares_para_cancelacion(conn, id_credito, capital)
+    distribucion: dict[int, Decimal] = {}
+    acumulado = aplicado = Decimal(0)
+    for auxiliar, saldo in sorted(auxiliares.items()):
+        acumulado += saldo
+        corte = amortizacion.redondear(monto * acumulado / capital)
+        if corte > aplicado:
+            distribucion[auxiliar] = corte - aplicado
+        aplicado = corte
+    cuotas = []
+    restante = monto
+    cero = Decimal(0)
+    for id_cuota, cuota in zip(revision.ids_cuota, revision.anterior, strict=True):
+        if not restante:
+            break
+        parcial = min(restante, cuota.capital)
+        if parcial:
+            cuotas.append(
+                CuotaAplicada(
+                    id_cuota,
+                    cuota.numero,
+                    cuota.vencimiento,
+                    parcial,
+                    cero,
+                    cero,
+                    cero,
+                    (),
+                )
+            )
+            restante -= parcial
+    if restante or aplicado != monto:
+        raise problema(
+            409,
+            "ABONO_NO_CONCILIADO",
+            "El abono no coincide con las cuotas y auxiliares.",
+        )
+    return revision, PagoCredito(
+        id_credito,
+        datos["IdCliente"],
+        agencia,
+        datos["IdSubProducto"],
+        condicion,
+        cartera,
+        cuenta,
+        monto,
+        fecha,
+        tuple(cuotas),
+        cartera_abono=distribucion,
     )
 
 
@@ -677,6 +764,7 @@ def registrar_pago(
         text("""
             SELECT COUNT_BIG(*) FROM Credito.CreditoCuota WITH (HOLDLOCK)
             WHERE IdCredito=:credito AND Estado NOT IN ('PAGADA','CANCELADA')
+              AND ReemplazadaDesde IS NULL
         """),
         {"credito": pago.id_credito},
     ).scalar_one()
@@ -784,6 +872,8 @@ def _rubro_pago(conn: Connection, subproducto: int, codigo: str, fecha: date) ->
 def _distribucion_cartera(
     conn: Connection, pago: PagoCredito, fecha: date
 ) -> dict[int, Decimal]:
+    if pago.cartera_abono is not None:
+        return pago.cartera_abono
     if pago.cancelacion_anticipada:
         if pago.estado_cartera != "POR_VENCER" or pago.condicion != "ORIGINAL":
             raise problema(
@@ -1020,6 +1110,7 @@ class AdaptadorPago(sistema.AdaptadorSistema):
         monto: Decimal,
         actor: int,
         cancelacion: bool = False,
+        opcion_abono: tuple[abono.ModalidadAbono, str] | None = None,
     ) -> None:
         super().__init__(deps, "pago-cuota-credito", id_cuenta_origen, monto)
         self.pago_deps = deps
@@ -1027,8 +1118,12 @@ class AdaptadorPago(sistema.AdaptadorSistema):
         self.agencia_solicitada = agencia
         self.actor = actor
         self.cancelacion = cancelacion
+        self.opcion_abono = opcion_abono
+        self.revision_abono: abono.RevisionAbono | None = None
 
     def evento(self, tipo: str) -> str:
+        if self.opcion_abono is not None:
+            return "CRE_ABONO_CAPITAL"
         return "CRE_CANCELACION_TOTAL" if self.cancelacion else "CRE_PAGO"
 
     def validar_repeticion(self, conn: Connection, previa: nucleo.Fila) -> None:
@@ -1073,7 +1168,24 @@ class AdaptadorPago(sistema.AdaptadorSistema):
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
             )
         self.agencia = self.agencia_solicitada
-        if self.cancelacion:
+        if self.opcion_abono is not None:
+            modalidad, huella = self.opcion_abono
+            self.revision_abono, pago = preparar_abono(
+                conn,
+                self.id_credito,
+                self.id_cuenta,
+                self.agencia_solicitada,
+                calendario["fecha"],
+                self.monto,
+                modalidad,
+            )
+            if huella != self.revision_abono.huella:
+                raise problema(
+                    409,
+                    "COTIZACION_DESACTUALIZADA",
+                    "Consulte de nuevo el plan del abono.",
+                )
+        elif self.cancelacion:
             _, pago = preparar_cancelacion_total(
                 conn,
                 id_credito=self.id_credito,
@@ -1115,6 +1227,14 @@ class AdaptadorPago(sistema.AdaptadorSistema):
                 "No se admiten comisiones en el pago.",
             )
         registrar_pago(conn, self.pago_deps.pago, resultado.id_transaccion, self.actor)
+        if self.revision_abono is not None:
+            abono.guardar(
+                conn,
+                self.id_credito,
+                resultado.id_transaccion,
+                self.actor,
+                self.revision_abono,
+            )
         return resultado
 
 
@@ -1132,6 +1252,8 @@ def ejecutar_pago(
     actor: int,
     ip: str,
     cancelacion: bool = False,
+    opcion_abono: tuple[abono.ModalidadAbono, str] | None = None,
+    id_deposito_efectivo: int | None = None,
 ) -> tuple[sistema.ResultadoSistema, bool]:
     if not 8 <= len(clave) <= 30 or not clave.isascii():
         raise problema(
@@ -1139,9 +1261,21 @@ def ejecutar_pago(
         )
     deps = DependenciasPago(canal, pais, actor=actor)
     adaptador = AdaptadorPago(
-        deps, id_credito, id_cuenta_origen, agencia, monto, actor, cancelacion
+        deps,
+        id_credito,
+        id_cuenta_origen,
+        agencia,
+        monto,
+        actor,
+        cancelacion,
+        opcion_abono,
     )
     clave_nucleo = f"CRE-PAGO:{id_credito}:{clave}"
+    proceso = f"credito:{id_credito}" + (":cancelacion" if cancelacion else "")
+    if opcion_abono:
+        proceso += f":abono:{opcion_abono[0]}:{opcion_abono[1]}"
+    if id_deposito_efectivo is not None:
+        proceso += f":efectivo:{id_deposito_efectivo}"
     peticion = nucleo.Peticion(
         usuario=usuario,
         id_usuario=actor,
@@ -1149,10 +1283,17 @@ def ejecutar_pago(
         clave=clave_nucleo,
         cambios_auditoria={
             "nivelJerarquia": nivel_auditado(usuario.roles),
-            "motivoOperacion": "PAGO_CUOTA_CREDITO",
+            "motivoOperacion": "ABONO_CAPITAL"
+            if opcion_abono
+            else "PAGO_CUOTA_CREDITO",
+            **(
+                {"idDepositoEfectivo": id_deposito_efectivo}
+                if id_deposito_efectivo is not None
+                else {}
+            ),
         },
         huella=sistema.huella(
-            f"credito:{id_credito}" + (":cancelacion" if cancelacion else ""),
+            proceso,
             TIPO_PAGO,
             id_cuenta_origen,
             monto,
@@ -1165,6 +1306,7 @@ def ejecutar_pago(
         id_cuenta_origen,
         monto,
         nucleo.ContextoOperacion(adaptador, peticion),
+        transaccion_compartida=id_deposito_efectivo is not None,
     )
 
 
@@ -1175,6 +1317,7 @@ class ReversoPago:
         self.id_credito = id_credito
         self.pagos: list[dict[str, Any]] = []
         self.garantias: garantias_cancelacion.GarantiasLiberadas | None = None
+        self.reverso_abono = False
 
     def preparar(self, conn: Connection, original: dict[str, Any], actor: int) -> None:
         credito = (
@@ -1212,9 +1355,12 @@ class ReversoPago:
                 text("""
                 SELECT p.IdCreditoCuotaPago,p.IdCuota,p.Capital,p.Interes,p.TotalSeguros,
                        p.TotalImpuestos,p.RecargoMora,p.TotalPagado,q.IdCredito,q.Estado,
-                       p.EstadoCuotaAnterior,p.EstadoCreditoAnterior,p.EsCancelacionAnticipada
+                       p.EstadoCuotaAnterior,p.EstadoCreditoAnterior,p.EsCancelacionAnticipada,
+                       ap.VersionPlan AS VersionAbono
                 FROM Credito.CreditoCuotaPago p WITH (UPDLOCK,HOLDLOCK)
                 JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK) ON q.IdCuota=p.IdCuota
+                LEFT JOIN Credito.CreditoAbonoPlan ap WITH (HOLDLOCK)
+                  ON ap.IdTransaccion=p.IdTransaccion AND ap.IdCredito=q.IdCredito
                 WHERE p.IdTransaccion=:transaccion AND q.IdCredito=:credito
             """),
                 {"transaccion": original["IdTransaccion"], "credito": self.id_credito},
@@ -1228,6 +1374,7 @@ class ReversoPago:
                 "PAGO_CREDITO_NO_ENCONTRADO",
                 "La transacción no tiene asignación de cuotas.",
             )
+        self.reverso_abono = any(fila.get("VersionAbono") is not None for fila in filas)
         posteriores = conn.execute(
             text("""
                 SELECT TOP (1) p.IdTransaccion
@@ -1331,6 +1478,8 @@ class ReversoPago:
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha del reverso."
             )
         fecha = calendario["fecha"]
+        if self.reverso_abono:
+            abono.reversar_plan(conn, original["IdTransaccion"], self.id_credito, fecha)
         for pago in self.pagos:
             conn.execute(
                 text("""

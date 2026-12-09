@@ -346,7 +346,7 @@ def obtener_seguimiento(
                    TotalImpuestos AS impuestos,ImpuestosPagados AS impuestos_pagados,
                    Estado AS estado
             FROM Credito.CreditoCuota WITH (HOLDLOCK)
-            WHERE IdCredito=:credito ORDER BY Numero
+            WHERE IdCredito=:credito AND ReemplazadaDesde IS NULL ORDER BY Numero
         """),
             {"credito": idCredito},
         )

@@ -77,6 +77,14 @@ def calcular_liquidacion(
             Periodos AS (
                 SELECT q.*, LAG(q.Vencimiento,1,:inicio) OVER(ORDER BY q.Numero,q.IdCuota) AS Inicio
                 FROM Credito.CreditoCuota q WHERE q.IdCredito=:credito
+                  AND (q.VigenteDesde IS NULL OR q.VigenteDesde<=:corte)
+                  AND (q.ReemplazadaDesde IS NULL OR q.ReemplazadaDesde>:corte)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM Credito.CreditoAbonoCuotaAnterior h
+                    JOIN Credito.CreditoAbonoPlan a ON a.IdTransaccion=h.IdTransaccion
+                    WHERE h.IdCuota=q.IdCuota AND a.VigenteDesde<=:corte
+                      AND (a.ReversadoDesde IS NULL OR a.ReversadoDesde>:corte)
+                  )
             ),
             Resumen AS (
                 SELECT
@@ -102,10 +110,14 @@ def calcular_liquidacion(
                    periodo.Inicio AS InicioPeriodo,
                    periodo.Vencimiento AS FinPeriodo,
                    periodo.Interes AS InteresPeriodo,
-                   periodo.Pagado AS InteresPagadoPeriodo
+                   periodo.Pagado AS InteresPagadoPeriodo,
+                   periodo.InteresPrevio AS InteresPrevioPeriodo
             FROM Resumen r CROSS JOIN Mora m
             OUTER APPLY (
-                SELECT TOP(1) q.Inicio,q.Vencimiento,q.Interes,
+                SELECT TOP(1)
+                       CASE WHEN q.InteresDevengadoAlInicio IS NULL THEN q.Inicio
+                            ELSE q.VigenteDesde END AS Inicio,
+                       q.Vencimiento,q.Interes,COALESCE(q.InteresDevengadoAlInicio,0) AS InteresPrevio,
                        COALESCE((SELECT SUM(v.Interes) FROM PagosValidos v
                                  WHERE v.IdCuota=q.IdCuota),0) AS Pagado
                 FROM Periodos q WHERE q.Vencimiento>:corte
@@ -150,11 +162,13 @@ def calcular_liquidacion(
         try:
             interes_no_vencido = max(
                 Decimal(0),
-                interes_del_periodo(
+                valores.get("InteresPrevioPeriodo", Decimal(0))
+                + interes_del_periodo(
                     fila["InicioPeriodo"],
                     fila["FinPeriodo"],
                     fecha_corte,
-                    valores["InteresPeriodo"],
+                    valores["InteresPeriodo"]
+                    - valores.get("InteresPrevioPeriodo", Decimal(0)),
                 )
                 - valores["InteresPagadoPeriodo"],
             )

@@ -83,7 +83,8 @@ class ReversoCredito:
                 UPDATE Credito.CreditoDesembolso SET Estado='REVERSADO'
                 WHERE IdTransaccionDesembolso=:original AND Estado='DESEMBOLSADO';
                 IF @@ROWCOUNT<>1 THROW 57684, 'El desembolso activo no existe.', 1;
-                UPDATE Credito.CreditoCuota SET Estado='CANCELADA' WHERE IdCredito=:credito;
+                UPDATE Credito.CreditoCuota SET Estado='CANCELADA'
+                WHERE IdCredito=:credito AND ReemplazadaDesde IS NULL;
                 UPDATE Credito.CreditoPlanAmortizacion SET EsVigente=0 WHERE IdSolicitud=:solicitud AND EsVigente=1;
                 UPDATE Credito.CreditoResumen SET EsVigente=0 WHERE IdSolicitud=:solicitud AND EsVigente=1;
                 UPDATE Credito.Credito SET Estado='Anulado',CapitalPendiente=:saldo

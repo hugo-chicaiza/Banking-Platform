@@ -25,6 +25,8 @@ _CUOTAS = text("""
     JOIN Credito.Credito c WITH (HOLDLOCK) ON c.IdCredito=q.IdCredito
     JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=c.IdSolicitud
     WHERE q.IdCuota>:cursor AND q.Estado<>'CANCELADA'
+      AND (q.VigenteDesde IS NULL OR q.VigenteDesde<=:fecha)
+      AND (q.ReemplazadaDesde IS NULL OR q.ReemplazadaDesde>:fecha)
       AND q.Vencimiento<:fecha AND c.Estado<>'Anulado'
     ORDER BY q.IdCuota
 """)
