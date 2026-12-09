@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.modules.creditos import refinanciacion as revision
 from app.modules.creditos import refinanciacion_api
+from app.modules.creditos import refinanciacion_decision as decision
 from tests.sesion import simular_sesion, usuario_con_roles
 
 FECHA = date(2026, 12, 9)
@@ -288,3 +289,128 @@ def test_plan_vigente_rechaza_documento_danado(monkeypatch):
     )
     with pytest.raises(HTTPException, match="PLAN_VIGENTE_NO_DISPONIBLE"):
         revision.consultar_plan_vigente(conn, 7, "001")
+
+
+def _contexto_comite(monkeypatch, *, votos=(), version=2, saldo=Decimal(100)):
+    conn = Mock()
+    fila = {
+        "IdRevision": 41,
+        "Estado": "PENDIENTE",
+        "CreadoPor": 8,
+        "IdSolicitud": 12,
+        "Capital": Decimal(100),
+        "InteresCapitalizado": Decimal(0),
+        "VersionPlanOrigen": 2,
+        "NivelRequerido": 3,
+        "AprobacionesRequeridas": 2,
+        "IdGarante": None,
+        "Identificacion": "9000000001",
+        "CapitalPendiente": saldo,
+    }
+    conn.execute.side_effect = [
+        Mock(**{"mappings.return_value.one_or_none.return_value": fila}),
+        Mock(**{"all.return_value": votos}),
+        Mock(),
+        Mock(),
+    ]
+    monkeypatch.setattr(revision, "_bloquear_credito", Mock())
+    monkeypatch.setattr(
+        revision,
+        "_documento_vigente",
+        Mock(return_value=SimpleNamespace(VersionPlan=version)),
+    )
+    monkeypatch.setattr(revision.resolucion, "regla", Mock(return_value=(3, 2)))
+    monkeypatch.setattr(
+        revision.resolucion.expediente,
+        "documento_operador",
+        Mock(return_value="9000000002"),
+    )
+    return conn
+
+
+def _decidir(conn, *, actor=9, nivel=3, voto="APROBAR"):
+    return decision.decidir(
+        conn,
+        credito=7,
+        revision=41,
+        agencia="001",
+        fecha=FECHA,
+        actor=actor,
+        nivel=nivel,
+        datos=decision.DecisionRevision.model_validate(
+            {"decision": voto, "observacion": "Verificación QA"}
+        ),
+    )
+
+
+def test_nivel_y_segunda_aprobacion_no_aplican_el_credito(monkeypatch):
+    conn = _contexto_comite(monkeypatch)
+    excluir = Mock()
+    monkeypatch.setattr(revision.resolucion, "_excluir_participantes", excluir)
+    primero = _decidir(conn)
+    assert (primero.estado, primero.aprobaciones) == ("PENDIENTE", 1)
+    assert conn.execute.call_args.args[1]["estado"] == "PENDIENTE"
+
+    conn = _contexto_comite(
+        monkeypatch,
+        votos=[
+            SimpleNamespace(UsuarioID=10, Decision="APROBAR", NivelJerarquia=3),
+        ],
+    )
+    segundo = _decidir(conn)
+    assert (segundo.estado, segundo.aprobaciones) == ("PENDIENTE_APLICACION", 2)
+    assert conn.execute.call_args.args[1]["estado"] == "PENDIENTE_APLICACION"
+    assert all(
+        "UPDATE Credito.Credito SET" not in str(c.args[0])
+        for c in conn.execute.call_args_list
+    )
+
+
+def test_rechaza_solicitante_y_nivel_insuficiente(monkeypatch):
+    conn = _contexto_comite(monkeypatch)
+    with pytest.raises(HTTPException, match="APROBADOR_IGUAL_CREADOR"):
+        _decidir(conn, actor=8)
+    assert conn.execute.call_count == 1
+
+    conn = _contexto_comite(monkeypatch)
+    monkeypatch.setattr(revision.resolucion, "_excluir_participantes", Mock())
+    with pytest.raises(HTTPException, match="NIVEL_INSUFICIENTE"):
+        _decidir(conn, nivel=2)
+    assert conn.execute.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("votos", "version", "saldo", "codigo"),
+    [
+        ([SimpleNamespace(UsuarioID=9)], 2, Decimal(100), "DECISION_DUPLICADA"),
+        ([], 3, Decimal(100), "PLAN_REVISION_DESACTUALIZADO"),
+        ([], 2, Decimal(99), "PLAN_REVISION_DESACTUALIZADO"),
+    ],
+)
+def test_decision_rechaza_voto_duplicado_o_plan_desactualizado(
+    monkeypatch, votos, version, saldo, codigo
+):
+    conn = _contexto_comite(monkeypatch, votos=votos, version=version, saldo=saldo)
+    monkeypatch.setattr(revision.resolucion, "_excluir_participantes", Mock())
+    with pytest.raises(HTTPException, match=codigo):
+        _decidir(conn)
+    assert conn.execute.call_count == 2
+
+
+def test_decision_de_rechazo_puede_cerrar_una_propuesta_desactualizada(monkeypatch):
+    conn = _contexto_comite(monkeypatch, version=3)
+    monkeypatch.setattr(revision.resolucion, "_excluir_participantes", Mock())
+    assert _decidir(conn, voto="RECHAZAR").estado == "RECHAZADA"
+    revision._documento_vigente.assert_not_called()
+
+
+def test_decision_exige_permiso_del_aprobador():
+    app = FastAPI()
+    app.include_router(refinanciacion_api.router)
+    simular_sesion(app, usuario_con_roles("APROBADOR_CREDITO"))
+    with TestClient(app) as cliente:
+        respuesta = cliente.post(
+            "/creditos/7/refinanciaciones/41/decision",
+            json={"decision": "APROBAR", "observacion": "Verificación QA"},
+        )
+    assert respuesta.status_code == 403

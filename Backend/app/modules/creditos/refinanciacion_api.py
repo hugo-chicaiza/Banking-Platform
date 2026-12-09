@@ -4,29 +4,35 @@ from decimal import Decimal
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Path, Request
+from fastapi import APIRouter, Depends, Path, Request, Response
 from pydantic import ConfigDict, Field, StringConstraints
 from sqlalchemy import Connection
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
+from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
-from app.core.security.auth import UsuarioActual, require_permiso
+from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
     encolar_evento,
     exigir_agencia,
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
-from app.modules.creditos import configuracion, refinanciacion
+from app.modules.aprobaciones import identidad
+from app.modules.auth import politica_roles
+from app.modules.creditos import (
+    configuracion,
+    refinanciacion,
+    refinanciacion_decision,
+    resolucion,
+)
 from app.modules.creditos.schemas import Simulacion
 
 router = APIRouter(
     prefix="/creditos",
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(require_permiso("cre-refinanciar"))],
 )
 
 
@@ -47,7 +53,9 @@ class CotizacionRefinanciacion(CamelModel):
 
 
 @router.post(
-    "/{idCredito}/refinanciaciones/cotizacion", operation_id="CRECotizarRefinanciacion"
+    "/{idCredito}/refinanciaciones/cotizacion",
+    operation_id="CRECotizarRefinanciacion",
+    dependencies=[Depends(require_permiso("cre-refinanciar"))],
 )
 def cotizacion(
     idCredito: Annotated[int, Path(gt=0, le=9223372036854775807)],
@@ -90,6 +98,7 @@ class EntradaSolicitud(EntradaCotizacion):
     "/{idCredito}/refinanciaciones",
     status_code=202,
     operation_id="CRESolicitarRefinanciacion",
+    dependencies=[Depends(require_permiso("cre-refinanciar"))],
 )
 def solicitar(
     idCredito: Annotated[int, Path(gt=0, le=9223372036854775807)],
@@ -137,3 +146,71 @@ def solicitar(
                 },
             )
     return solicitud
+
+
+@router.post(
+    "/{idCredito}/refinanciaciones/{idRevision}/decision",
+    operation_id="CREDecidirRefinanciacion",
+    dependencies=[
+        Depends(require_roles("APROBADOR_CREDITO")),
+        Depends(require_permiso(resolucion.PERMISO)),
+    ],
+)
+def decidir(
+    idCredito: Annotated[int, Path(gt=0, le=9223372036854775807)],
+    idRevision: Annotated[int, Path(gt=0, le=9223372036854775807)],
+    payload: refinanciacion_decision.DecisionRevision,
+    conn: Annotated[Connection, Depends(cooperativa)],
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+) -> refinanciacion_decision.ResultadoDecision:
+    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+    if usuario.id_organizacion is None:
+        raise problema(
+            403, "ORGANIZACION_NO_AUTORIZADA", "Se requiere una organización activa."
+        )
+    vigente = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
+    vigente.alcance(agencia)
+    if (
+        "APROBADOR_CREDITO" not in vigente.roles
+        or resolucion.PERMISO not in vigente.permisos
+    ):
+        raise problema(
+            403, "SIN_PERMISO", "La identidad ya no puede decidir sobre créditos."
+        )
+    nivel = politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0)
+    with conn.begin():
+        resultado = refinanciacion_decision.decidir(
+            conn,
+            credito=idCredito,
+            revision=idRevision,
+            agencia=agencia,
+            actor=vigente.id_interno,
+            nivel=nivel,
+            fecha=configuracion.fecha_contable(conn),
+            datos=payload,
+        )
+        encolar_evento(
+            conn,
+            codigo="CRE_REFINANCIACION_DECISION",
+            sujeto=vigente.sujeto,
+            organizacion=vigente.organizacion,
+            roles=list(vigente.roles),
+            agencia=agencia,
+            sesion=usuario.id_sesion,
+            origen=ip_cliente(request.scope),
+            canal="API",
+            tabla="Credito.CreditoRevisionSolicitud",
+            id_objetivo=str(idRevision),
+            descripcion="Decisión sobre la revisión de condiciones de crédito.",
+            cambios={
+                "estado": resultado.estado,
+                "idCredito": idCredito,
+                "decision": payload.decision,
+                "nivel": nivel,
+                "idUsuarioInterno": vigente.id_interno,
+            },
+        )
+    response.headers["Cache-Control"] = "no-store"
+    return resultado

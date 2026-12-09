@@ -261,7 +261,7 @@ def solicitar(
     estado = conn.execute(
         text("""
         SELECT MAX(CASE WHEN Estado='APLICADA' THEN IdSituacion END) AS UltimaSituacion,
-               MAX(CASE WHEN Estado='PENDIENTE' THEN 1 ELSE 0 END) AS Pendiente
+               MAX(CASE WHEN Estado IN ('PENDIENTE','PENDIENTE_APLICACION') THEN 1 ELSE 0 END) AS Pendiente
         FROM Credito.CreditoRevisionSolicitud WITH (UPDLOCK,HOLDLOCK)
         WHERE IdCredito=:credito
     """),
