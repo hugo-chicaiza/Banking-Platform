@@ -17,6 +17,7 @@ from app.modules.creditos.cartera_devengo import (
     _cartera_origen,
 )
 from app.modules.creditos.devengo import BaseDevengo
+from app.modules.creditos.devengo_cierre import cartera_al_corte
 
 
 @dataclass(frozen=True)
@@ -156,3 +157,30 @@ def contabilizar(
             )
         nuevos += 1
     return nuevos
+
+
+def aplicar_mes(
+    conn: Connection, *, fecha: date, id_fecha: int, actor: int, instante: datetime
+) -> int:
+    cartera = [
+        (
+            BaseDevengo(
+                fila.IdCredito,
+                fila.Agencia,
+                fila.IdSubProducto,
+                str(fila.Condicion).upper(),
+                fila.Capital,
+                fila.TasaNominalAnual,
+            ),
+            bool(fila.Suspendida),
+        )
+        for fila in cartera_al_corte(conn, fecha)
+    ]
+    return contabilizar(
+        conn,
+        fecha=fecha,
+        id_fecha=id_fecha,
+        actor=actor,
+        instante=instante,
+        cartera=cartera,
+    )

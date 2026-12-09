@@ -41,10 +41,8 @@ def _inicio(conn: Connection, fecha: date) -> date | None:
     return inicio
 
 
-def _seleccionar(
-    conn: Connection, fecha: date, id_fecha: int, actor: int
-) -> list[BaseDevengo]:
-    filas = conn.execute(
+def cartera_al_corte(conn: Connection, fecha: date):
+    return conn.execute(
         text("""
             WITH Pagos AS (
                 SELECT p.IdCuota,SUM(p.Capital) AS Capital
@@ -93,6 +91,12 @@ def _seleccionar(
         """),
         {"fecha": fecha},
     ).all()
+
+
+def _seleccionar(
+    conn: Connection, fecha: date, id_fecha: int, actor: int
+) -> list[BaseDevengo]:
+    filas = cartera_al_corte(conn, fecha)
     bases = []
     umbrales: dict[str, int] = {}
     instante = ahora_ecuador()
