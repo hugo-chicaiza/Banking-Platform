@@ -334,6 +334,8 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"),
     ("GET", "/api/v1/parametros/comisiones"),
     ("GET", "/api/v1/parametros/comisiones/{idComision}/tarifa"),
+    ("GET", "/api/v1/parametros/comisiones/{idComision}/impuestos"),
+    ("POST", "/api/v1/parametros/comisiones/{idComision}/impuestos"),
     ("POST", "/api/v1/parametros/comisiones"),
     ("PATCH", "/api/v1/parametros/comisiones/{idComision}"),
     ("GET", "/api/v1/parametros/exoneraciones"),

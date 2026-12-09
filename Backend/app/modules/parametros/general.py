@@ -77,12 +77,27 @@ def historial(
 def valor(
     conn: Connection, clave: str, fecha: date, agencia: str | None = None
 ) -> object:
+    p, fila = _vigente(conn, clave, fecha, agencia)
+    return convertir(p, fila.Valor)
+
+
+def valor_vigente(
+    conn: Connection, clave: str, fecha: date, agencia: str | None = None
+) -> tuple[int, object]:
+    """El valor con su IdParametroValor, para quien debe dejar constancia del origen."""
+    p, fila = _vigente(conn, clave, fecha, agencia)
+    return fila.IdParametroValor, convertir(p, fila.Valor)
+
+
+def _vigente(
+    conn: Connection, clave: str, fecha: date, agencia: str | None
+) -> tuple[dict[str, Any], Any]:
     _validar_agencia(agencia)
     p = definicion(conn, clave)
     if p["Estado"] != "A":
         raise problema(404, "PARAMETRO_NO_DISPONIBLE", "El parametro esta inactivo.")
     filas = conn.execute(
-        _sql("""SELECT TOP(1) Valor FROM Parametros.ParametroValor
+        _sql("""SELECT TOP(1) IdParametroValor,Valor FROM Parametros.ParametroValor
         WHERE IdParametro=:id AND Estado='A' AND VigenciaDesde<=:fecha
         AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)
         AND (IdAgencia=:agencia OR IdAgencia IS NULL)
@@ -93,7 +108,7 @@ def valor(
         raise problema(
             404, "VALOR_NO_DISPONIBLE", "No hay valor vigente para esa fecha."
         )
-    return convertir(p, filas.Valor)
+    return p, filas
 
 
 def verificar_funcion(
