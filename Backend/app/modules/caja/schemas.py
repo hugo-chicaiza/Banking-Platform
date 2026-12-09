@@ -1,6 +1,6 @@
 """DTO de Caja (OpenAPI `CAJ01`..`CAJ18`). camelCase en el JSON, Decimal en Python."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -32,6 +32,33 @@ def a_ecuador(valor: datetime) -> datetime:
 
 
 FechaHoraEc = Annotated[datetime, AfterValidator(a_ecuador)]
+
+
+# E7-12: fin de día de la agencia
+class PendienteFinDeDia(CamelModel):
+    tipo: str
+    id: int
+    enlace: str
+
+
+class PuntoFinDeDia(CamelModel):
+    """`pendientes` lista hasta 50 elementos; `cantidad` es el total."""
+
+    codigo: str
+    nombre: str
+    estado: Literal["OK", "FALLIDO", "NO_DISPONIBLE"]
+    cantidad: int | None
+    detalle: str
+    pendientes: list[PendienteFinDeDia]
+
+
+class FinDeDia(CamelModel):
+    id_agencia: str
+    fecha: date
+    id_fecha_contable: int
+    dia_cerrado: bool
+    listo: bool
+    puntos: list[PuntoFinDeDia]
 
 
 # CAJ-01
