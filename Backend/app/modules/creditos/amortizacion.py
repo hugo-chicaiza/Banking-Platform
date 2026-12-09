@@ -69,10 +69,19 @@ def calcular_plan(
     primer_vencimiento: date,
     seguros: Sequence[dict[str, Any]],
     impuestos: Sequence[dict[str, Any]],
+    cuota_francesa_fija: Decimal | None = None,
+    interes_primer_periodo: Decimal | None = None,
 ) -> list[CuotaSimulada]:
     tasa_mensual = tasa_nominal_anual / _MESES_ANIO
+    base_cuota = monto
+    if interes_primer_periodo is not None:
+        diferencia = interes_primer_periodo - monto * tasa_mensual
+        base_cuota += diferencia / (1 + tasa_mensual)
     cuota_francesa = (
-        redondear(_cuota_francesa(monto, plazo_meses, tasa_mensual))
+        (
+            cuota_francesa_fija
+            or redondear(_cuota_francesa(base_cuota, plazo_meses, tasa_mensual))
+        )
         if sistema is SistemaAmortizacion.FRANCES
         else Decimal(0)
     )
@@ -86,7 +95,11 @@ def calcular_plan(
     impuesto_acumulado = Decimal(0)
     for numero in range(1, plazo_meses + 1):
         ultima = numero == plazo_meses
-        interes = redondear(saldo * tasa_mensual)
+        interes = (
+            interes_primer_periodo
+            if numero == 1 and interes_primer_periodo is not None
+            else redondear(saldo * tasa_mensual)
+        )
         if ultima:
             capital = saldo
         elif sistema is SistemaAmortizacion.FRANCES:
@@ -113,4 +126,72 @@ def calcular_plan(
             )
         )
         saldo = saldo_final
+    return plan
+
+
+def recalcular_capital_interes_abono(
+    *,
+    capital_pendiente: Decimal,
+    abono_capital: Decimal,
+    plazo_restante: int,
+    tasa_nominal_anual: Decimal,
+    sistema: SistemaAmortizacion,
+    primer_vencimiento: date,
+    cuota_francesa_fija: Decimal | None = None,
+    interes_primer_periodo: Decimal | None = None,
+    seguros: Sequence[dict[str, Any]] = (),
+) -> list[CuotaSimulada]:
+    """Reamortiza capital e interes; los rubros pendientes se concilian aparte."""
+    if (
+        not capital_pendiente.is_finite()
+        or not abono_capital.is_finite()
+        or not tasa_nominal_anual.is_finite()
+        or not 0 < abono_capital < capital_pendiente
+        or abono_capital != redondear(abono_capital)
+        or capital_pendiente != redondear(capital_pendiente)
+        or tasa_nominal_anual < 0
+        or not 1 <= plazo_restante <= 600
+    ):
+        raise ValueError("Condiciones del abono a capital incompatibles.")
+    saldo = capital_pendiente - abono_capital
+    plazo = plazo_restante
+    if cuota_francesa_fija is not None:
+        if (
+            sistema is not SistemaAmortizacion.FRANCES
+            or not cuota_francesa_fija.is_finite()
+            or cuota_francesa_fija <= 0
+            or cuota_francesa_fija != redondear(cuota_francesa_fija)
+        ):
+            raise ValueError(
+                "La cuota fija requiere un plan frances y un valor valido."
+            )
+        restante = saldo
+        tasa_mensual = tasa_nominal_anual / _MESES_ANIO
+        for plazo in range(1, plazo_restante):
+            interes = (
+                interes_primer_periodo
+                if plazo == 1 and interes_primer_periodo is not None
+                else redondear(restante * tasa_mensual)
+            )
+            capital = cuota_francesa_fija - interes
+            if capital <= 0:
+                raise ValueError("La cuota fija no amortiza capital.")
+            restante -= capital
+            if restante <= 0:
+                break
+        else:
+            raise ValueError("El abono no reduce el plazo con la cuota indicada.")
+    plan = calcular_plan(
+        monto=saldo,
+        plazo_meses=plazo,
+        tasa_nominal_anual=tasa_nominal_anual,
+        sistema=sistema,
+        primer_vencimiento=primer_vencimiento,
+        seguros=seguros,
+        impuestos=(),
+        cuota_francesa_fija=cuota_francesa_fija,
+        interes_primer_periodo=interes_primer_periodo,
+    )
+    if any(cuota.capital <= 0 for cuota in plan):
+        raise ValueError("El nuevo plan contiene cuotas sin amortizacion.")
     return plan

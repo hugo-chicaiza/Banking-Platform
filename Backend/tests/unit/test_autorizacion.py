@@ -123,6 +123,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
         "ASESOR",
     ),
+    ("GET", "/api/v1/parametros/comisiones/{idComision}/impuestos"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "ASESOR",
+    ),
+    ("POST", "/api/v1/parametros/comisiones/{idComision}/impuestos"): ("ADMIN",),
     ("POST", "/api/v1/parametros/comisiones"): ("ADMIN",),
     # E1-11 (#368): los feriados mueven el calendario contable
     ("GET", "/api/v1/parametros/feriados"): ("ADMIN", "SUPERVISOR", "CONTADOR"),
@@ -529,8 +535,21 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "POST",
         "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}/validacion",
     ): ("SUPERVISOR",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/cancelacion/previsualizacion"): (
+        "CAJERO",
+    ),
     ("POST", "/api/v1/creditos/{idCredito}/pagos"): ("CAJERO",),
+    ("PUT", "/api/v1/creditos/{idCredito}/debito-automatico"): ("SUPERVISOR",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/abono/previsualizacion"): ("CAJERO",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/abonos"): ("CAJERO",),
+    ("GET", "/api/v1/creditos/{idCredito}/pagos/abonos/{version}/plan"): ("CAJERO",),
+    ("POST", "/api/v1/creditos/{idCredito}/pagos/cancelacion/efectivo"): ("CAJERO",),
     ("GET", "/api/v1/creditos/{idCredito}/seguimiento"): (
+        "AUDITOR",
+        "CONTADOR",
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/creditos/{idCredito}/operaciones"): (
         "AUDITOR",
         "CONTADOR",
         "ADMIN",
@@ -700,6 +719,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CONTADOR",
         "AUDITOR",
     ),
+    # E7-12: fin de día de la agencia
+    ("GET", "/api/v1/caja/agencias/{idAgencia}/fin-de-dia"): (
+        "SUPERVISOR",
+        "CONTADOR",
+        "AUDITOR",
+    ),
     # CAJ-05:
     ("GET", "/api/v1/caja/jornadas/{idJornada}"): (
         "CAJERO",
@@ -786,6 +811,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/caja/jornadas/{idJornada}/cierre"): ("CAJERO",),
     # CAJ-09
     ("POST", "/api/v1/caja/jornadas/{idJornada}/depositos"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/pagos-credito"): ("CAJERO",),
     # CAJ-10
     ("POST", "/api/v1/caja/depositos/{idTransaccion}/series"): ("CAJERO",),
     # CAJ - 11
@@ -794,7 +820,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CAJERO",
     ),
     # TRX - 03
-    ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"): ("SUPERVISOR",),
+    ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"): ("CAJERO", "SUPERVISOR"),
     # Agencias
     ("POST", "/api/v1/agencias"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
@@ -1239,6 +1265,8 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta == ("POST", "/api/v1/caja/jornadas/{idJornada}/pagos-credito"):
+        usuario = replace(usuario, permisos=(*usuario.permisos, "caj-deposito"))
     if ruta[1] == "/api/v1/creditos/{idCredito}/certificado-cancelacion":
         usuario = replace(usuario, id_agencia="001", id_agencias=("001",), id_interno=3)
     if ruta == ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"):
@@ -1250,7 +1278,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso"),
     }:
         usuario = replace(usuario, permisos=(*usuario.permisos, "cre-desembolsar"))
-    if ruta[1].endswith("/validacion"):
+    if ruta[1].endswith(("/validacion", "/debito-automatico")):
         usuario = replace(
             usuario, permisos=(*usuario.permisos, "cre-documento:validar")
         )

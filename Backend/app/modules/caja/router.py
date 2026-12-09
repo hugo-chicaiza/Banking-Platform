@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import Field
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -33,7 +34,13 @@ from app.modules.aprobaciones import lecturas as lecturas_aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada, SolicitudDetalle
 from app.modules.aprobaciones.router import Actual, Cola, alcance_operativo
 from app.modules.aprobaciones.router import Id as IdSolicitudAprobacion
-from app.modules.caja import aprobacion_monetaria, dotaciones, service, transferencias
+from app.modules.caja import (
+    aprobacion_monetaria,
+    dotaciones,
+    fin_de_dia,
+    service,
+    transferencias,
+)
 from app.modules.caja.schemas import (
     INT32_MAX,
     AutorizacionCuadre,
@@ -51,6 +58,7 @@ from app.modules.caja.schemas import (
     DevolucionRequest,
     Dotacion,
     Entrada,
+    FinDeDia,
     Jornada,
     JornadaOpen,
     PageJornada,
@@ -65,6 +73,12 @@ from app.modules.caja.schemas import (
     SolicitudDevolucion,
     SolicitudDotacion,
     TransferenciaVentanilla,
+)
+from app.modules.creditos.pagos_api import (
+    CancelacionEfectivo,
+    DatosPagoEfectivo,
+    PagoEfectivoResponse,
+    cobrar_en_efectivo,
 )
 from app.modules.parametros.funciones import funcion_pendiente
 from app.modules.transacciones.contabilidad_ventanilla import (
@@ -221,6 +235,28 @@ def consultar_jornadas(
         page_size=page_size,
         sort=sort,
     )
+
+
+# --- E7-12: fin de día de la agencia ----------
+
+
+@router.get(
+    "/agencias/{idAgencia}/fin-de-dia",
+    response_model=FinDeDia,
+    operation_id="CAJFinDeDia",
+)
+def consultar_fin_de_dia(
+    usuario: Annotated[
+        Usuario,
+        Depends(require_roles("SUPERVISOR", "CONTADOR", "AUDITOR")),
+    ],
+    _parametros: Annotated[None, Depends(solo_parametros("fecha"))],
+    conn: Conexion,
+    id_agencia: Annotated[str, Path(alias="idAgencia", pattern=r"^\d{3}$")],
+    fecha: date | None = None,
+) -> FinDeDia:
+    """Qué falta en la agencia antes del cierre diario. Por defecto, el día vigente."""
+    return fin_de_dia.consultar(conn, usuario, id_agencia, fecha)
 
 
 # --- CAJ-04: jornada actual del cajero ----------
@@ -865,6 +901,45 @@ def registrar_deposito(
         conn,
         deps,
         "Deposito",
+    )
+
+
+class PagoCuotaVentanilla(DatosPagoEfectivo):
+    id_credito: Annotated[int, Field(gt=0, le=9223372036854775807)]
+
+
+@router.post(
+    "/jornadas/{idJornada}/pagos-credito",
+    status_code=201,
+    operation_id="CAJPagoCuotaCredito",
+    dependencies=[
+        Depends(require_roles("CAJERO")),
+        Depends(require_permiso("cre-pago")),
+        Depends(require_permiso("caj-deposito")),
+    ],
+)
+def cobrar_cuota_credito(
+    id_jornada: IdJornada,
+    datos: PagoCuotaVentanilla,
+    conn: Conexion,
+    usuario: UsuarioActual,
+    request: Request,
+    response: Response,
+    clave: Annotated[str, Header(alias="Idempotency-Key", min_length=8, max_length=30)],
+    deps: Annotated[DependenciasOperacion, Depends(dependencias_deposito)],
+) -> PagoEfectivoResponse:
+    return cobrar_en_efectivo(
+        datos.id_credito,
+        CancelacionEfectivo(
+            id_jornada=id_jornada, **datos.model_dump(exclude={"id_credito"})
+        ),
+        conn,
+        usuario,
+        request,
+        response,
+        clave,
+        deps,
+        cancelacion=False,
     )
 
 

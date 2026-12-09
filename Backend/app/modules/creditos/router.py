@@ -7,7 +7,13 @@ from sqlalchemy import Connection
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.database.db import cooperativa
 from app.core.security.auth import require_auth, require_roles
-from app.modules.creditos import firmas, seguimiento_api, service, situacion
+from app.modules.creditos import (
+    debito_automatico_api,
+    firmas,
+    seguimiento_api,
+    service,
+    situacion,
+)
 from app.modules.creditos.buro_api import router as buro_router
 from app.modules.creditos.configuracion_api import router as configuracion_router
 from app.modules.creditos.garantes_api import router as garantes_router
@@ -99,3 +105,4 @@ router.include_router(firmas.router_validacion)
 router.include_router(instrumentos_demo_router)
 router.include_router(pagos_router)
 router.include_router(seguimiento_api.router)
+router.include_router(debito_automatico_api.router)

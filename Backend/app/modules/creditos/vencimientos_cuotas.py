@@ -19,6 +19,7 @@ _CREDITOS = text("""
     FROM Credito.Credito c WITH (UPDLOCK,ROWLOCK)
     LEFT JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
       ON q.IdCredito=c.IdCredito AND q.Estado NOT IN ('PAGADA','CANCELADA')
+      AND q.ReemplazadaDesde IS NULL
     WHERE c.Estado IN ('Vigente','Vencido') AND c.IdCredito>:cursor
     GROUP BY c.IdCredito,c.IdSubProducto,c.DiasMora,c.Estado,c.EstadoCartera
     ORDER BY c.IdCredito
@@ -36,6 +37,7 @@ _CUOTAS = text("""
         ELSE Estado END
     OUTPUT inserted.IdCuota,inserted.Estado,deleted.Estado INTO @cambios
     WHERE IdCredito=:credito
+      AND ReemplazadaDesde IS NULL
       AND Estado IN ('PENDIENTE','PARCIAL','VENCIDA')
       AND ((Vencimiento<DATEADD(day,-:gracia,:fecha) AND Estado<>'VENCIDA')
            OR (Vencimiento>=DATEADD(day,-:gracia,:fecha) AND Estado='VENCIDA'));
@@ -47,13 +49,14 @@ _CREDITO = text("""
     SET DiasMora=:dias,
         Estado=CASE WHEN :dias>0 THEN 'Vencido'
                     WHEN Estado='Vencido' THEN 'Vigente' ELSE Estado END,
-        EstadoCartera=CASE WHEN :dias>0 THEN 'Vencida'
+        EstadoCartera=CASE WHEN EstadoCartera='NoDevenga' THEN 'NoDevenga'
+                           WHEN :dias>0 THEN 'Vencida'
                            WHEN EstadoCartera='Vencida' THEN 'PorVencer'
                            ELSE EstadoCartera END
     WHERE IdCredito=:credito
       AND (DiasMora<>:dias OR (:dias>0 AND Estado<>'Vencido')
            OR (:dias=0 AND Estado='Vencido')
-           OR (:dias>0 AND EstadoCartera<>'Vencida')
+           OR (:dias>0 AND EstadoCartera NOT IN ('Vencida','NoDevenga'))
            OR (:dias=0 AND EstadoCartera='Vencida'))
 """)
 _EVENTO = text("""

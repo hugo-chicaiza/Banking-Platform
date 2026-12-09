@@ -72,3 +72,13 @@ def vigente() -> PoliticaRoles:
 def para_operaciones() -> PoliticaRoles | None:
     """La configuración puede prepararse antes de la activación institucional."""
     return vigente() if get_settings().e104_politica_roles_activa else None
+
+
+def nivel_auditado(roles: Sequence[str]) -> int | None:
+    """Nivel efectivo de la politica vigente, sin inferir un valor sin politica."""
+    if not get_settings().e104_politica_roles:
+        return None
+    return max(
+        (nivel for rol, nivel in vigente().niveles.items() if rol in roles),
+        default=None,
+    )

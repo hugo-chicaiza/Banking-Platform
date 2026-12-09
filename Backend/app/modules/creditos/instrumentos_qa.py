@@ -46,11 +46,18 @@ PROPUESTAS = {
         ),
     ),
     "CONTRATO": PlantillaQA(
-        version="QA-1",
+        version="QA-2",
         clausulas=(
             "Objeto y partes. La Cooperativa y el titular identificarían el crédito y sus condiciones económicas.",
             "Desembolso. Estaría sujeto a la verificación de documentos, garantías, seguro y cuenta destino.",
             "Pago y liquidación. Los importes, fechas y distribución se remitirían al plan versionado.",
+            (
+                "Débito automático opcional. Si el titular lo autoriza en el campo de este "
+                "contrato, se podrá cobrar de la cuenta indicada hasta el menor de la cuota "
+                "exigible y el saldo disponible, sin usar fondos retenidos. El remanente podrá "
+                "cobrarse en días contables posteriores mientras siga vigente la autorización. "
+                "El titular puede revocarla."
+            ),
             "Garantías y seguro. Su alcance, aceptación y evidencia se documentarían por separado.",
             "Incumplimiento, tratamiento de datos y comunicaciones. Su redacción definitiva queda para revisión institucional.",
         ),
@@ -103,10 +110,12 @@ def renderizar_propuesta_qa(
     )
     for numero, clausula in enumerate(propuesta.clausulas, start=1):
         documento.parrafo(f"{numero}. {clausula}")
-    return _formulario_revision(documento, datos)
+    return _formulario_revision(documento, datos, tipo)
 
 
-def _formulario_revision(documento: DocumentoPdf, datos: DatosInstrumentoQA) -> bytes:
+def _formulario_revision(
+    documento: DocumentoPdf, datos: DatosInstrumentoQA, tipo: TipoInstrumento
+) -> bytes:
     pdf = documento.pdf
     pdf.add_page()
     documento.titulo("Registro de revisión del borrador")
@@ -119,11 +128,20 @@ def _formulario_revision(documento: DocumentoPdf, datos: DatosInstrumentoQA) -> 
     )
     documento.parrafo("Complete con datos ficticios. Las firmas se recogen en papel.")
     campos = {}
-    for nombre, etiqueta in (
+    campos_revision = (
         ("titular", "Nombre del titular"),
         ("garante", "Nombre del garante, cuando corresponda"),
         ("representante", "Representante de la cooperativa"),
-    ):
+    )
+    if tipo == "CONTRATO":
+        campos_revision += (
+            ("cuenta_debito", "Cuenta de débito, si se autoriza"),
+            (
+                "debito_parcial",
+                "Autorizo el débito parcial descrito en el contrato (sí/no)",
+            ),
+        )
+    for nombre, etiqueta in campos_revision:
         documento.parrafo(etiqueta)
         x, y, ancho, alto = pdf.l_margin, pdf.get_y(), pdf.epw, 10
         pdf.rect(x, y, ancho, alto)
@@ -134,8 +152,9 @@ def _formulario_revision(documento: DocumentoPdf, datos: DatosInstrumentoQA) -> 
             (pdf.h - y) * pdf.k,
         )
         pdf.ln(alto + 3)
-        documento.parrafo("Firma en papel: ______________________________________")
-        pdf.ln(4)
+        if nombre in {"titular", "garante", "representante"}:
+            documento.parrafo("Firma en papel: ______________________________________")
+            pdf.ln(4)
 
     writer = PdfWriter(clone_from=BytesIO(documento.contenido()))
     pagina = writer.pages[-1]

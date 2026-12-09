@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.modules.caja import service
 from app.modules.caja.router import router
@@ -60,6 +61,12 @@ def test_caj11_retiro_completo(ctx: Contexto, monkeypatch: pytest.MonkeyPatch) -
     # E7-05: la comisión sale del catálogo y se cobra por SIS en la misma transacción.
     cobros = [Mock(monto_cobrar=Decimal("0.50"))]
     monkeypatch.setattr(nucleo, "calcular_comisiones", Mock(return_value=cobros))
+    monkeypatch.setattr(
+        nucleo, "obtener_por_id", Mock(return_value={"fecha": date(2026, 11, 4)})
+    )
+    monkeypatch.setattr(
+        nucleo.impuesto_comision, "aplicar", Mock(side_effect=lambda _c, c, *_: c)
+    )
     r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
     assert r.status_code == 201, r.text
     assert r.json()["denominaciones"] == [{"idDenominacion": 1, "cantidad": 2}]
@@ -180,6 +187,31 @@ def test_caj11_tres_capas_en_el_autorizador(
         assert not deps.asientos
 
 
+@pytest.mark.parametrize("codigo_sp", ["00", "61"])
+def test_e706_sobre_el_maximo_se_rechaza_sin_crear_solicitud(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch, codigo_sp: str
+) -> None:
+    """E7-06 AC4: la aprobación no sube el máximo. Con 00 sí se pide, como contraste."""
+    preparar_retiro(ctx)
+    ctx.fake(
+        "autorizar_operacion",
+        {"CodigoRespuesta": codigo_sp, "Comision": 0, "RequiereAprobacion": True},
+        trx_repo,
+    )
+    solicitar = Mock(side_effect=problema(409, "SOLICITUD_DE_PRUEBA", "Prueba."))
+    monkeypatch.setattr(service.aprobacion_monetaria, "solicitar", solicitar)
+
+    r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
+
+    if codigo_sp == "00":
+        solicitar.assert_called_once()
+        return
+    assert r.status_code == 422
+    assert code(r) == "OPERACION_RECHAZADA"
+    solicitar.assert_not_called()
+    solo_rechazos(ctx)
+
+
 def test_caj11_efectivo_insuficiente_en_caja(ctx: Contexto) -> None:
     preparar_retiro(ctx)
     cuerpo = {k: v for k, v in CUERPO_RETIRO.items() if k != "desglose"}
@@ -231,6 +263,7 @@ def test_main_expone_las_operaciones_de_caja() -> None:
     assert ids == {f"CAJ{n:02d}" for n in range(1, 19)} | {
         "CAJSolicitudMonetaria",
         "CAJ09Prevalidacion",
+        "CAJPagoCuotaCredito",
         "CAJ07Autorizadores",
         "CAJ07Solicitud",
         "CAJ07Solicitudes",
@@ -242,6 +275,7 @@ def test_main_expone_las_operaciones_de_caja() -> None:
         "CAJ16ConsultarBorrador",
         "CAJ16GuardarBorrador",
         "CAJTransferenciaConsultarDestino",
+        "CAJFinDeDia",
         "CAJTransferenciaInterna",
     }
 

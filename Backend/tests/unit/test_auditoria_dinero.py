@@ -16,8 +16,18 @@ SERVICIOS_DINERO = [
     "app/modules/caja/service.py",
     "app/modules/boveda/service.py",
     "app/modules/boveda/solicitudes/service.py",
-    "app/modules/transacciones/service.py",
 ]
+
+
+def test_reverso_transacciones_se_ejecuta_y_audita_en_e008():
+    from app.modules.aprobaciones.manejadores import registro_inicial
+
+    operacion = registro_inicial().obtener("TRX-REVERSAR", "Transaccion")
+    assert operacion.base == "cooperativa"
+    assert not operacion.solicitud_directa
+    assert operacion.aplicar_diferido
+    assert operacion.evento_solicitud == "TRX_REVERSO_SOLICITADO"
+    assert operacion.evento_ejecucion == "TRX_REVERSO_APLICADO"
 
 
 def _es(item: ast.withitem, nombre: str) -> bool:
@@ -285,3 +295,57 @@ def test_confirmar_atm_escribe_el_evento_del_terminal():
     )
     with pytest.raises(RuntimeError):
         confirmar_atm(_Conn(en_transaccion=False), "retiro", sesion, terminal, 501)  # type: ignore[arg-type]
+
+
+def test_el_reverso_conserva_el_evento_de_la_regla_de_alertas(monkeypatch):
+    """E8-09 cuenta REVERSAR_TRANSACCION por operador; E7-08 no puede dejarla ciega."""
+    from pathlib import Path
+    from unittest.mock import MagicMock, Mock
+
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.transacciones import reversos
+
+    regla = (
+        Path(__file__).resolve().parents[2]
+        / "migrations/seguridad/202612041400_e809_alertas_seguridad.up.sql"
+    ).read_text(encoding="utf-8")
+    assert f"'{reversos.EVENTO_OPERADOR}', 'Exitoso'" in regla
+
+    cajero = Actor("user_cajero", "org", None, 7, ("CAJERO",), frozenset(), ("001",))
+    original = {"IdTransaccion": 55, "TipoTransaccion": reversos.TRANSFERENCIA}
+    encolar = Mock()
+    for nombre, valor in {
+        "exigir_control_denominaciones": None,
+        "_validar_reverso": (original, 8, None, []),
+        "_cuenta_activada": None,
+        "fecha_contable": 1,
+        "bloquear_numeracion": True,
+        "_insertar_espejo": 99,
+        "_invertir_partidas": 3,
+        "_confirmar_estado_original": None,
+    }.items():
+        monkeypatch.setattr(reversos, nombre, Mock(return_value=valor))
+    monkeypatch.setattr(reversos, "encolar", encolar)
+    monkeypatch.setattr(reversos.repo, "vincular_solicitud", Mock())
+    motivo = Mock()
+    monkeypatch.setattr(reversos.repo, "registrar_motivo_reverso", motivo)
+    monkeypatch.setattr(reversos.identidad, "vigente", Mock(return_value=cajero))
+    conn = MagicMock()
+    reversos.Reverso().aplicar(
+        conn,
+        Objetivo("Transaccion", "55", "001"),
+        {"motivo": "x", "id_solicitante": 7, "organizacion": "org", "ip": "127.0.0.1"},
+        "user_cajero",
+        901,
+    )
+    motivo.assert_called_once_with(conn, 99, "x")
+    encolar.assert_called_once()
+    assert encolar.call_args.args[:5] == (
+        conn,
+        "REVERSAR_TRANSACCION",
+        cajero,
+        901,
+        "001",
+    )
+    assert encolar.call_args.kwargs["objetivo"] == "55"

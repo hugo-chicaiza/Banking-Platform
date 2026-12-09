@@ -8,7 +8,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from datetime import date, datetime, time, timedelta
-from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal, NoReturn
 
 from fastapi import HTTPException
@@ -27,7 +27,14 @@ from app.core.security.operador import (
 from app.modules.auth import agencias_repository
 from app.modules.auth.service import proteger_apertura_caja
 from app.modules.boveda.repository import vincular_asiento
-from app.modules.caja import aprobacion_monetaria, persona_ventanilla, reintentos
+from app.modules.caja import (
+    aprobacion_monetaria,
+    horario,
+    inventario,
+    persona_ventanilla,
+    recuento,
+    reintentos,
+)
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
@@ -39,6 +46,7 @@ from app.modules.caja.schemas import (
     ConteoFisico,
     CuadreCaja,
     CuadreCajaCreate,
+    DepositoVentanilla,
     Desglose,
     Devolucion,
     DevolucionRequest,
@@ -54,12 +62,19 @@ from app.modules.caja.schemas import (
     SolicitudDevolucion,
 )
 from app.modules.clientes import repository as clientes_repo
-from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
+from app.modules.contabilidad import cierre_diario_repository as cierre_diario
+from app.modules.contabilidad import repository as contabilidad_repo
+from app.modules.contabilidad.asientos import (
+    OperacionContable,
+    error_dia_cerrado,
+    generar_asiento,
+)
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.cuentas import service as cuentas_service
 from app.modules.cuentas.service import (
     disponible,
 )
+from app.modules.parametros import denominaciones_serie
 from app.modules.parametros.general import valor as valor_parametro
 from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import nucleo
@@ -706,6 +721,19 @@ def abrir_jornada(
                     "La caja física no está activa.",
                 )
 
+            # El bloqueo dura hasta el commit: el cierre del día (E4-06) no puede
+            # empezar entre esta comprobación y la apertura.
+            ahora = ahora_ecuador()
+            id_fecha = fecha_contable(conn, ahora)
+            if cierre_diario.bloquear_dia(conn, id_fecha) is not None:
+                raise error_dia_cerrado()
+            dia = contabilidad_repo.obtener_por_id(conn, id_fecha)
+            if dia is None or not contabilidad_repo.periodo_abierto(conn, dia["fecha"]):
+                raise problema(
+                    409, "PERIODO_CERRADO", "El período contable no está abierto."
+                )
+            horario.exigir(conn, caja["IdAgencia"], ahora)
+
             id_jornada = repo.insertar_jornada(
                 conn,
                 id_cajero,
@@ -938,12 +966,16 @@ def borrador_conteo(
         if datos is None:
             guardado = cuadre["BorradorConteo"]
             return BorradorConteo.model_validate_json(guardado) if guardado else None
-        if jornada["Estado"] != "ABIERTA" or cuadre["SaldoFinalFisico"] is not None:
+        totales = _totales(conn, id_jornada)
+        if jornada["Estado"] != "ABIERTA" or (
+            cuadre["IdAutorizadoPor"] is not None and recuento.vigente(totales, cuadre)
+        ):
             raise problema(
                 409,
                 "BORRADOR_CONTEO_NO_EDITABLE",
-                "El conteo ya se finalizó o la jornada no está abierta.",
+                "El cuadre ya se autorizó o la jornada no está abierta.",
             )
+        recuento.exigir_sin_devolucion_final(conn, id_jornada, totales)
         monto_de_desglose(conn, datos.desglose)
         conn.execute(
             text("""
@@ -970,14 +1002,14 @@ def registrar_conteo(
         ip,
         f"jornada={id_jornada}",
     ) as registro:
-        exigir_id_interno(id_interno)
+        actor = exigir_id_interno(id_interno)
 
         with conn.begin():
             jornada = jornada_bloqueada(conn, id_jornada)
 
             verificar_alcance(
                 usuario,
-                id_interno,
+                actor,
                 jornada,
                 ("CAJERO",),
             )
@@ -1007,28 +1039,35 @@ def registrar_conteo(
 
             registro.id_registro = str(cuadre["IdCuadreCaja"])
 
-            if cuadre["IdAutorizadoPor"] is not None:
+            totales = _totales(conn, id_jornada)
+            if cuadre["IdAutorizadoPor"] is not None and recuento.vigente(
+                totales, cuadre
+            ):
                 raise problema(
                     409,
                     "CUADRE_YA_CERRADO",
                     "El cuadre ya fue cerrado.",
                 )
-
-            totales = _totales(conn, id_jornada)
-            if decimal(totales.get("TotalDevolucionFinal", 0)):
-                raise problema(
-                    409, "CUADRE_YA_DEVUELTO", "El efectivo contado ya se devolvió."
-                )
+            recuento.exigir_sin_devolucion_final(conn, id_jornada, totales)
 
             fisico = decimal(datos.saldo_final_fisico)
-            borrador = cuadre.get("BorradorConteo")
-            if (
-                borrador
-                and monto_de_desglose(
-                    conn, BorradorConteo.model_validate_json(borrador).desglose
-                )
-                != fisico
-            ):
+            trazada = inventario.existe(conn, id_jornada)
+            # El borrador exige al menos una pieza: no puede expresar un conteo en cero.
+            guardado = cuadre.get("BorradorConteo") if fisico else None
+            desglose = (
+                BorradorConteo.model_validate_json(guardado).desglose
+                if guardado
+                else None
+            )
+            if desglose and monto_de_desglose(conn, desglose) != fisico:
+                # Con inventario el desglose es obligatorio: el mismo código que sin
+                # borrador permite al cliente reemplazarlo y repetir el conteo.
+                if trazada:
+                    raise problema(
+                        422,
+                        "DESGLOSE_REQUERIDO",
+                        "El borrador no coincide con el total. Guarde el desglose actual.",
+                    )
                 raise problema(
                     422,
                     "CONTEO_NO_COINCIDE_CON_BORRADOR",
@@ -1036,6 +1075,29 @@ def registrar_conteo(
                 )
 
             diferencia = fisico - saldo_esperado(totales)
+            cambios: dict[str, Any] = {"conteo": str(fisico)}
+            if cuadre["IdAutorizadoPor"] is not None:
+                cambios["conteoInvalidado"] = recuento.invalidar(
+                    conn,
+                    id_jornada,
+                    cuadre,
+                    actor,
+                    "Movimientos posteriores al conteo autorizado",
+                )
+            elif cuadre["SaldoFinalFisico"] is not None:
+                cambios["conteoAnterior"] = {
+                    "conteo": str(cuadre["SaldoFinalFisico"]),
+                    "diferencia": str(cuadre["DiferenciaDinero"]),
+                    "piezas": inventario.conteo_confirmado(conn, id_jornada)
+                    if trazada
+                    else None,
+                }
+            if desglose:
+                cambios["piezas"] = {
+                    str(p.id_denominacion): p.cantidad for p in desglose
+                }
+            if trazada:
+                inventario.confirmar_conteo(conn, id_jornada, desglose, fisico)
 
             # CuadreCaja guarda solo el último conteo: el anterior queda en la
             # auditoría para que una reescritura no borre el rastro (A-15).
@@ -1059,7 +1121,7 @@ def registrar_conteo(
                     "El cuadre ya fue cerrado.",
                 )
 
-            registro.confirmar(conn)
+            registro.confirmar(conn, cambios=cambios)
             return _recargar_cuadre(
                 conn,
                 cuadre["IdCuadreCaja"],
@@ -1298,6 +1360,8 @@ def registrar_devolucion(
             )
             huella = None
             if parcial:
+                if inventario.existe(conn, id_jornada):
+                    inventario.validar_egreso(conn, id_jornada, datos.desglose)
                 huella = hashlib.sha256(
                     json.dumps(
                         [actor, datos.id_boveda_destino, desglose, datos.observacion],
@@ -1327,7 +1391,7 @@ def registrar_devolucion(
                         "CUADRE_NO_CORRESPONDE",
                         "El cuadre no pertenece a la jornada.",
                     )
-                exigir_conteo_vigente(conn, id_jornada, cuadre, devolucion_final=True)
+                exigir_conteo_vigente(conn, id_jornada, cuadre)
                 if (
                     cuadre["SaldoFinalFisico"] is not None
                     and decimal(cuadre["DiferenciaDinero"])
@@ -1337,6 +1401,10 @@ def registrar_devolucion(
                         409,
                         "CUADRE_NO_AUTORIZADO",
                         "La diferencia requiere autorización.",
+                    )
+                if inventario.existe(conn, id_jornada):
+                    inventario.validar_devolucion_final(
+                        conn, id_jornada, datos.desglose
                     )
                 salida = repo.registrar_devolucion(
                     conn,
@@ -1410,19 +1478,14 @@ def registrar_devolucion(
 # --- CAJ-17: autorización del cuadre ----------
 
 
-def exigir_conteo_vigente(
-    conn: Connection, id_jornada: int, cuadre: Fila, *, devolucion_final: bool = False
-) -> Decimal:
+def exigir_conteo_vigente(conn: Connection, id_jornada: int, cuadre: Fila) -> Decimal:
     """409 si los totales cambiaron después del último conteo físico.
 
-    Una devolución o una dotación posterior al conteo cambia el saldo esperado.
-    Autorizar ese conteo dejaría la jornada sin salida: CAJ-18 lo rechaza por
-    desactualizado y CAJ-16 ya no admite un conteo nuevo sobre un cuadre autorizado.
+    Devuelve lo entregado a bóveda en la devolución final, que no cuenta como cambio.
     """
     totales = _totales(conn, id_jornada)
     devuelto = decimal(totales.get("TotalDevolucionFinal", 0))
-    saldo = saldo_esperado(totales) + (devuelto if devolucion_final else Decimal(0))
-    if saldo != saldo_esperado(cuadre):
+    if not recuento.vigente(totales, cuadre):
         raise problema(
             409,
             "CUADRE_DESACTUALIZADO",
@@ -1498,7 +1561,7 @@ def autorizar_cuadre(
                     "El cuadre ya fue autorizado.",
                 )
 
-            exigir_conteo_vigente(conn, id_jornada, cuadre, devolucion_final=True)
+            exigir_conteo_vigente(conn, id_jornada, cuadre)
 
             if (
                 cuadre["EstadoCuadre"] in ("SOBRANTE", "FALTANTE")
@@ -1526,11 +1589,12 @@ def autorizar_cuadre(
             cambios = {"idAutorizadoPor": actor}
             if diferencia:
                 plantilla = "CAJA_FALTANTE" if diferencia < 0 else "CAJA_SOBRANTE"
+                clave, _ = recuento.asiento_diferencia(conn, cuadre["IdCuadreCaja"])
                 cambios["idAsientoContable"] = generar_asiento(
                     conn,
                     OperacionContable(
                         codigo_plantilla=plantilla,
-                        clave_evento=f"DIFERENCIA_CUADRE_CAJA:{cuadre['IdCuadreCaja']}",
+                        clave_evento=clave,
                         id_agencia=jornada["IdAgencia"].strip(),
                         id_fecha_contable=cuadre["IdFechaContable"],
                         id_usuario=actor,
@@ -1617,9 +1681,7 @@ def cerrar_jornada(
 
             # Comprobar que los totales no cambiaron
             # después del conteo físico.
-            devuelto = exigir_conteo_vigente(
-                conn, id_jornada, cuadre, devolucion_final=True
-            )
+            devuelto = exigir_conteo_vigente(conn, id_jornada, cuadre)
 
             # Si existe diferencia, exigir autorización.
             if (
@@ -1647,6 +1709,8 @@ def cerrar_jornada(
                 )
 
             # Registrar el cierre.
+            if inventario.existe(conn, id_jornada):
+                inventario.validar_cierre(conn, id_jornada)
             if not repo.cerrar_jornada(conn, id_jornada):
                 raise problema(
                     409,
@@ -1773,6 +1837,8 @@ def _denominaciones_con_serie(
     """Denominaciones del desglose cuyos billetes exigen registrar la serie.
 
     Sin valor vigente del parámetro la institución no exige series: no se indica nada.
+    Cada valor de la lista debe ser un billete activo de `Catalogo.Denominacion`; si no,
+    la configuración es inconsistente y se falla cerrado (mismo criterio que el SQL).
     """
     if not desglose:
         return None
@@ -1782,24 +1848,20 @@ def _denominaciones_con_serie(
         if error.status_code != 404:
             raise
         return None
-    if not isinstance(exigidos, list):
-        return None
     try:
-        faciales = {Decimal(str(v)) for v in exigidos}
-    except InvalidOperation:
+        faciales = denominaciones_serie.leer(exigidos)
+    except ValueError:
         raise problema(
             503, "CONFIGURACION_INCOMPLETA", "La lista de series es inválida."
         ) from None
-    valores = repo.valores_denominaciones(conn, [d.id_denominacion for d in desglose])
-    return (
-        sorted(
-            d.id_denominacion
-            for d in desglose
-            if d.id_denominacion in valores
-            and decimal(valores[d.id_denominacion]) in faciales
+    billetes = denominaciones_serie.billetes_activos(conn, faciales)
+    if len(billetes) != len(faciales):
+        raise problema(
+            503,
+            "CONFIGURACION_INCOMPLETA",
+            "La lista de series incluye valores que no son billetes activos.",
         )
-        or None
-    )
+    return sorted({d.id_denominacion for d in desglose} & billetes.keys()) or None
 
 
 def _error_jornada_ventanilla(
@@ -1955,13 +2017,18 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             raise error
         return error
 
+    def validar_efectivo(self, conn: Connection, ingreso: bool) -> None:
+        _validar_desglose(conn, self.datos, obligatorio=ingreso)
+        if not ingreso and inventario.existe(conn, self.id_jornada):
+            inventario.validar_egreso(conn, self.id_jornada, self.datos.desglose)
+
     def validar(
         self, conn: Connection, peticion: nucleo.Peticion, ingreso: bool
     ) -> None:
         if self.fecha_hora is None:
             raise RuntimeError("Estado interno incompleto de la operación.")
         self.ingreso = ingreso
-        _validar_desglose(conn, self.datos, obligatorio=ingreso)
+        self.validar_efectivo(conn, ingreso)
         if ingreso:
             self.denominaciones_con_serie = _denominaciones_con_serie(
                 conn, self.datos.desglose, self.fecha_hora.date(), self.agencia
@@ -1978,6 +2045,24 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
                     "cada denominación que exige registrar series.",
                 )
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
+            quien = (
+                self.datos.depositante
+                if isinstance(self.datos, DepositoVentanilla)
+                else None
+            )
+            if (
+                quien is not None
+                and quien.rol == "Autorizado"
+                and quien.id_cliente is not None
+                and not _puede_retirar(
+                    conn, peticion.cuenta, peticion.id_titular, quien.id_cliente
+                )
+            ):
+                raise problema(
+                    422,
+                    "PERSONA_NO_AUTORIZADA",
+                    "Quien deposita no es un autorizado vigente de la cuenta.",
+                )
             self.persona = persona_ventanilla.depositante(
                 conn,
                 self.datos,
@@ -2092,6 +2177,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             self.datos.observacion,
             id_asiento,
             peticion.id_fecha_contable,
+            desglose_json(self.datos.desglose) if self.datos.desglose else None,
         )
 
     def resultado(
@@ -2178,13 +2264,20 @@ def operacion_ventanilla(
     tipo: TipoVentanilla,
     *,
     id_solicitud_aprobada: int | None = None,
+    transaccion_compartida: bool = False,
 ) -> tuple[Comprobante, bool]:
     """Depósito o retiro sobre el núcleo E7-01. Devuelve (comprobante, es_repeticion)."""
     canal, contexto = _contexto_ventanilla(
         usuario, id_interno, id_jornada, datos, ip, deps, tipo, id_solicitud_aprobada
     )
     return nucleo.ejecutar_operacion(
-        conn, tipo, canal, datos.id_cuenta, datos.monto, contexto
+        conn,
+        tipo,
+        canal,
+        datos.id_cuenta,
+        datos.monto,
+        contexto,
+        transaccion_compartida=transaccion_compartida,
     )
 
 

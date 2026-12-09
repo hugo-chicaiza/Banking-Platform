@@ -14,6 +14,7 @@ from app.modules.cuentas.estado_operativo import OPERACION_DESBLOQUEO
 from app.modules.organizacion.aprobacion import OPERACION_BAJA
 from app.modules.parametros import general
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
+from app.modules.parametros.impuesto_comision import OPERACION_IMPUESTO
 from app.modules.productos.estado_aprobacion import operaciones as operaciones_estado
 from app.modules.productos.numeracion_aprobacion import (
     operacion as operacion_numeracion,
@@ -162,6 +163,7 @@ def registro_inicial() -> Registro:
     )
     from app.modules.parametros.limites import OPERACION as operacion_limites
     from app.modules.tarjetas.aprobacion import OPERACION as solicitud_tarjeta
+    from app.modules.transacciones.reversos import OPERACION as reverso_transaccion
 
     registro = Registro()
     registro.agregar(operacion_limites)
@@ -176,8 +178,10 @@ def registro_inicial() -> Registro:
         )
     )
     registro.agregar(operacion_monetaria)
+    registro.agregar(reverso_transaccion)
     registro.agregar(OPERACION_BAJA)
     registro.agregar(OPERACION_TARIFA)
+    registro.agregar(OPERACION_IMPUESTO)
     registro.agregar(OPERACION_DESBLOQUEO)
     registro.agregar(operacion_productos())
     registro.agregar(operacion_numeracion())

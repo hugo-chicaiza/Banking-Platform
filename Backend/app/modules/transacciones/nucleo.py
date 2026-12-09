@@ -38,13 +38,19 @@ from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.operador import RegistroAuditado, auditar
 from app.modules.clientes import repository as clientes_repo
+from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.contabilidad.service import resolver_id_fecha_contable
 from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
 from app.modules.parametros import limites
 from app.modules.parametros.schemas import CobroComision
 from app.modules.parametros.service import comision as calcular_comisiones
-from app.modules.transacciones import cobro_ventanilla, idempotencia, repository
+from app.modules.transacciones import (
+    cobro_ventanilla,
+    idempotencia,
+    impuesto_comision,
+    repository,
+)
 from app.modules.transacciones.dependencias import (
     DatosAsiento,
     DependenciasOperacion,
@@ -96,6 +102,7 @@ class Peticion:
     clave: str
     huella: bytes
     id_solicitud_aprobada: int | None = None
+    cambios_auditoria: dict[str, Any] | None = None
     # Se completan durante la ejecución.
     fecha_hora: datetime | None = None
     id_fecha_contable: int | None = None
@@ -361,6 +368,17 @@ def autorizar(
         if calcular_cobros
         else None
     )
+    if cobros and any(c.monto_cobrar > 0 for c in cobros):
+        dia = obtener_por_id(
+            conn, capas.id_fecha_contable if capas else fecha_contable(conn, fecha_hora)
+        )
+        if dia is None:
+            raise problema(
+                409, "FECHA_CONTABLE_NO_CONFIGURADA", "Falta la fecha contable."
+            )
+        cobros = impuesto_comision.aplicar(
+            conn, cobros, dia["fecha"], fecha_hora.date()
+        )
     total = sum((c.monto_cobrar for c in cobros or []), Decimal(0))
     autorizacion = repository.autorizar_operacion(
         conn,
@@ -539,12 +557,18 @@ def _persistir_rechazo(
     canal: int,
     cuenta: int,
     monto: Decimal,
+    *,
+    transaccion_compartida: bool = False,
 ) -> Iterator[None]:
     """Revierte la operación y registra el rechazo en un commit propio."""
     try:
         yield
     except Rechazo as rechazo:
-        if peticion.id_solicitud_aprobada is not None or peticion.fecha_hora is None:
+        if (
+            transaccion_compartida
+            or peticion.id_solicitud_aprobada is not None
+            or peticion.fecha_hora is None
+        ):
             # Dentro de la transacción de E0-08 no hay commit propio posible.
             raise rechazo.error from None
         with (
@@ -588,9 +612,13 @@ def _persistir_rechazo(
         raise rechazo.error from None
 
 
-def _confirmar_auditoria(registro: RegistroAuditado, conn: Connection) -> None:
+def _confirmar_auditoria(
+    registro: RegistroAuditado,
+    conn: Connection,
+    cambios: dict[str, Any] | None = None,
+) -> None:
     try:
-        registro.confirmar(conn)
+        registro.confirmar(conn, cambios=cambios)
     except SQLAlchemyError as error:
         raise problema(
             503,
@@ -712,6 +740,8 @@ def ejecutar_operacion(
     cuenta: int,
     monto: Decimal,
     contexto: ContextoOperacion[R],
+    *,
+    transaccion_compartida: bool = False,
 ) -> tuple[R, bool]:
     """Ejecuta la operación completa. Devuelve (resultado, es_repeticion).
 
@@ -721,7 +751,7 @@ def ejecutar_operacion(
     adaptador = contexto.adaptador
     peticion = contexto.peticion
     aprobada = peticion.id_solicitud_aprobada is not None
-    if aprobada and not conn.in_transaction():
+    if (aprobada or transaccion_compartida) and not conn.in_transaction():
         raise RuntimeError("La ejecucion aprobada requiere la transaccion de E0-08.")
 
     with auditar(
@@ -735,8 +765,17 @@ def ejecutar_operacion(
         if canal <= 0 or cuenta <= 0 or monto <= 0:
             raise ValueError("Datos monetarios inválidos.")
         with (
-            _persistir_rechazo(conn, adaptador, peticion, tipo, canal, cuenta, monto),
-            nullcontext() if aprobada else conn.begin(),
+            _persistir_rechazo(
+                conn,
+                adaptador,
+                peticion,
+                tipo,
+                canal,
+                cuenta,
+                monto,
+                transaccion_compartida=transaccion_compartida,
+            ),
+            nullcontext() if aprobada or transaccion_compartida else conn.begin(),
         ):
             peticion.fecha_hora = reloj(conn)
             verificar_canal(conn, canal, adaptador.codigo_canal)
@@ -766,6 +805,12 @@ def ejecutar_operacion(
                 prevalidacion=False,
             )
             if requiere_aprobacion and not aprobada:
+                if transaccion_compartida:
+                    raise problema(
+                        409,
+                        "OPERACION_REQUIERE_APROBACION",
+                        "La operación requiere el circuito de aprobación monetaria.",
+                    )
                 # E0-08 confirma la solicitud por su cuenta; aquí todo se revierte (202).
                 adaptador.solicitar_aprobacion(conn, peticion, tipo)
             adaptador.catalogar(conn)
@@ -797,7 +842,7 @@ def ejecutar_operacion(
                     peticion.huella,
                     adaptador.escribir_resultado(resultado),
                 )
-                _confirmar_auditoria(registro, conn)
+                _confirmar_auditoria(registro, conn, peticion.cambios_auditoria)
                 return resultado
 
             resultado = registrar_operacion(

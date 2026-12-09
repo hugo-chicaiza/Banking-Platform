@@ -59,7 +59,19 @@ def test_registra_cobro_y_exoneracion_en_la_conexion_del_principal(monkeypatch):
         monto_cobrar=Decimal(0),
         id_exoneracion=None,
     )
+    eventos = Mock()
+    monkeypatch.setattr(modulo, "encolar_evento", eventos)
+    conn.execute.return_value.scalar_one.return_value = "001"
     modulo.registrar(conn, 6, [pago, exento, sin_tarifa])
+    cobrada, exonerada = (llamada.kwargs for llamada in eventos.call_args_list)
+    assert cobrada["codigo"] == "TRX_COMISION_COBRADA"
+    assert exonerada["codigo"] == "TRX_COMISION_EXONERADA"
+    assert cobrada["id_objetivo"] == exonerada["id_objetivo"] == "6"
+    assert cobrada["agencia"] == "001"
+    assert cobrada["cambios"]["idTransaccionCobro"] == 12
+    assert cobrada["cambios"]["montoCobrado"] == "1.00"
+    assert exonerada["cambios"]["idExoneracion"] == 3
+    assert exonerada["cambios"]["idTransaccionCobro"] is None
     registro = insertar.call_args.args[1]
     assert registro["id_relacionada"] == 6 and registro["id_jornada"] is None
     debitar.assert_called_once_with(conn, 12, 4, "D", None, Decimal(1), 8)
@@ -67,8 +79,13 @@ def test_registra_cobro_y_exoneracion_en_la_conexion_del_principal(monkeypatch):
         ("PRODUCTO", "CAPITAL"): 11,
         ("COMISION", None): 10,
     }
-    assert conn.execute.call_count == 3
-    evidencia = conn.execute.call_args.args[1]
+    # Datos del cobro; por cada comisión, su registro y la agencia del evento
+    assert conn.execute.call_count == 5
+    evidencia = next(
+        llamada.args[1]
+        for llamada in reversed(conn.execute.call_args_list)
+        if "regla" in llamada.args[1]
+    )
     assert evidencia["regla"] == 3 and evidencia["cobro"] is None
     conn.commit.assert_not_called()
     conn.in_transaction.assert_called_once_with()

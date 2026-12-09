@@ -14,6 +14,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
+from app.modules.parametros import denominaciones_serie
 from app.modules.parametros.tipos import convertir
 
 
@@ -77,12 +78,27 @@ def historial(
 def valor(
     conn: Connection, clave: str, fecha: date, agencia: str | None = None
 ) -> object:
+    p, fila = _vigente(conn, clave, fecha, agencia)
+    return convertir(p, fila.Valor)
+
+
+def valor_vigente(
+    conn: Connection, clave: str, fecha: date, agencia: str | None = None
+) -> tuple[int, object]:
+    """El valor con su IdParametroValor, para quien debe dejar constancia del origen."""
+    p, fila = _vigente(conn, clave, fecha, agencia)
+    return fila.IdParametroValor, convertir(p, fila.Valor)
+
+
+def _vigente(
+    conn: Connection, clave: str, fecha: date, agencia: str | None
+) -> tuple[dict[str, Any], Any]:
     _validar_agencia(agencia)
     p = definicion(conn, clave)
     if p["Estado"] != "A":
         raise problema(404, "PARAMETRO_NO_DISPONIBLE", "El parametro esta inactivo.")
     filas = conn.execute(
-        _sql("""SELECT TOP(1) Valor FROM Parametros.ParametroValor
+        _sql("""SELECT TOP(1) IdParametroValor,Valor FROM Parametros.ParametroValor
         WHERE IdParametro=:id AND Estado='A' AND VigenciaDesde<=:fecha
         AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)
         AND (IdAgencia=:agencia OR IdAgencia IS NULL)
@@ -93,7 +109,7 @@ def valor(
         raise problema(
             404, "VALOR_NO_DISPONIBLE", "No hay valor vigente para esa fecha."
         )
-    return convertir(p, filas.Valor)
+    return p, filas
 
 
 def verificar_funcion(
@@ -129,7 +145,15 @@ def validar(
         raise problema(409, "PARAMETRO_INACTIVO", "El parametro esta inactivo.")
     if hasta is not None and hasta < desde:
         raise problema(422, "VIGENCIA_INVALIDA", "El fin no puede preceder al inicio.")
-    convertir(p, valor_)
+    convertido = convertir(p, valor_)
+    if clave == denominaciones_serie.CLAVE and denominaciones_serie.faltantes(
+        conn, denominaciones_serie.leer(convertido)
+    ):
+        raise problema(
+            422,
+            "DENOMINACION_NO_VALIDA",
+            "Cada valor debe ser un billete activo del catálogo de denominaciones.",
+        )
     if agencia is not None:
         if not p["AdmiteAgencia"]:
             raise problema(

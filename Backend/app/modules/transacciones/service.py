@@ -17,6 +17,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.auth.politica_roles import nivel_auditado
 from app.modules.caja import repository as caja_repo
 from app.modules.caja.service import (
     decimal,
@@ -26,6 +27,7 @@ from app.modules.caja.service import (
     saldo_esperado,
 )
 from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.transacciones import detalle
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones.dependencias import (
     DatosAsiento,
@@ -37,6 +39,7 @@ from app.modules.transacciones.schemas import (
     PageTransaccion,
     RechazoSinCuenta,
     Transaccion,
+    TransaccionDetalle,
 )
 
 # Roles que ven transacciones de todas las agencias. SUPERVISOR: solo la suya.
@@ -102,6 +105,10 @@ def listar_transacciones(
     page: int,
     page_size: int,
     sort: str | None,
+    *,
+    id_cajero: int | None = None,
+    id_jornada: int | None = None,
+    numero_comprobante: str | None = None,
 ) -> PageTransaccion:
     alcance = agencia_de_consulta(usuario, id_agencia)
     if not (set(usuario.roles) & ROLES_GLOBALES) and alcance != exigir_agencia(usuario):
@@ -115,6 +122,9 @@ def listar_transacciones(
             "tipo_transaccion": tipo_transaccion,
             "estado": estado,
             "id_canal": id_canal,
+            "id_cajero": id_cajero,
+            "id_jornada": id_jornada,
+            "numero_comprobante": numero_comprobante,
             "id_agencia": id_agencia,
             "desde": inicio,
             "hasta": fin,
@@ -167,7 +177,7 @@ def obtener_transaccion(
     conn: Connection,
     usuario: Usuario,
     id_transaccion: int,
-) -> Transaccion:
+) -> TransaccionDetalle:
     fila = repo.obtener_transaccion(conn, id_transaccion)
 
     if fila is None:
@@ -175,7 +185,10 @@ def obtener_transaccion(
 
     verificar_alcance(usuario, fila)
 
-    return _transaccion(fila)
+    return TransaccionDetalle(
+        **_transaccion(fila).model_dump(),
+        **detalle.consultar(conn, id_transaccion, usuario.id_organizacion),
+    )
 
 
 # --- TRX-03: reverso de transacciones ----------
@@ -216,7 +229,12 @@ def verificar_reverso_soportado(
         )
 
 
-def verificar_cuentas_del_reverso(conn: Connection, movimientos: list[Fila]) -> None:
+def verificar_cuentas_del_reverso(
+    conn: Connection,
+    movimientos: list[Fila],
+    *,
+    abonos_previos: dict[int, Decimal] | None = None,
+) -> None:
     """Bloquea cada cuenta afectada y comprueba que admita el movimiento contrario.
 
     Un crédito original se reversa con un débito: el disponible (Saldo -
@@ -243,7 +261,10 @@ def verificar_cuentas_del_reverso(conn: Connection, movimientos: list[Fila]) -> 
                 "La cuenta no está Activa.",
             )
 
-        disponible = decimal(cuenta["Saldo"]) - decimal(cuenta["SaldoRetenido"])
+        abonos = (abonos_previos or {}).get(id_cuenta, Decimal(0))
+        disponible = (
+            decimal(cuenta["Saldo"]) - decimal(cuenta["SaldoRetenido"]) + abonos
+        )
 
         if debitos[id_cuenta] > disponible:
             raise problema(
@@ -557,5 +578,10 @@ def reversar(
             if origen_aprobado is not None:
                 origen_aprobado.completar(conn, original, id_reverso, supervisor)
 
-            registro.confirmar(conn)
+            if original["TipoTransaccion"] in ("Pago_Credito", "Desembolso_Credito"):
+                registro.confirmar(
+                    conn, cambios={"nivelJerarquia": nivel_auditado(usuario.roles)}
+                )
+            else:
+                registro.confirmar(conn)
             return _transaccion(fila)

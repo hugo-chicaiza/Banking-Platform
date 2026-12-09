@@ -121,6 +121,10 @@ def listar_reportes(coop: Connection, usuario: Usuario) -> list[ReporteCatalogo]
                     fmt.strip()
                     for fmt in str(fila["Formatos"]).split(",")
                     if fmt.strip()
+                    and (
+                        defn.permiso_exportacion is None
+                        or defn.permiso_exportacion in usuario.permisos
+                    )
                 ],
                 rango_maximo_dias=int(fila["RangoMaximoDias"]),
             )
@@ -441,6 +445,10 @@ def exportar_reporte(
     inicio = time.monotonic()
     defn, fila_def = _resolver_reporte(coop, codigo, usuario)
     autorizar(usuario)  # exportar exige además org-exportar, como los demás listados
+    if defn.permiso_exportacion and defn.permiso_exportacion not in usuario.permisos:
+        raise problema(
+            403, "SIN_PERMISO", "No tiene permiso para exportar este reporte."
+        )
     filtros = _validar_filtros(defn, filtros_crudos)
     agencias = _alcance_agencias(defn, usuario)
     mascarados = enmascarar_filtros(defn, filtros)
