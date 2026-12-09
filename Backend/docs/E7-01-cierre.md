@@ -125,7 +125,8 @@ Aplicada en CooperativaDB con el paquete SSMS de cierre (10 → 11 → 12):
   exacto.
 - Verificación posterior (12): 2/2 OK. La Descripcion tiene los bytes del texto nuevo y no queda la
   palabra "socio" en el catálogo.
-- Las tres huellas SHA-256 de 10 y 12 coinciden en los prefijos visibles. Se conservan los 11 tipos del catálogo, los 8
+- Las tres huellas SHA-256 de 10 y 12 coinciden en los prefijos visibles; los valores completos
+  aún no se han comparado. Se conservan los 11 tipos del catálogo, los 8
   permisos por canal y las 0 transacciones de desembolso. `Desembolso_Credito` por SIS sigue con
   `Permitido = 0`.
 - Verificador de cierre: **CooperativaDB 26/26 OK** y **SeguridadDB 7/7 OK**.
