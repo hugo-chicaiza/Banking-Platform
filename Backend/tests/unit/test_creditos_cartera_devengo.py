@@ -537,7 +537,9 @@ def test_mayor_incluye_atribucion_del_asiento_mensual():
         SimpleNamespace(IdCuentaContable=1, Diferencia=Decimal(-40)),
         SimpleNamespace(IdCuentaContable=2, Diferencia=Decimal(40)),
     ]
-    conn.execute.side_effect = [mov, esquema, atribucion]
+    sin_revisiones = Mock()
+    sin_revisiones.scalar.return_value = None
+    conn.execute.side_effect = [mov, esquema, atribucion, sin_revisiones]
     assert cartera_devengo._cartera_origen(conn, 1, FECHA) == {
         1: Decimal(60),
         2: Decimal(20),

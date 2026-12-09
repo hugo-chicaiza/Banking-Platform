@@ -101,6 +101,30 @@ def _cartera_origen(conn: Connection, credito: int, fecha: date) -> dict[int, De
             saldos[fila.IdCuentaContable] = (
                 saldos.get(fila.IdCuentaContable, Decimal(0)) + fila.Diferencia
             )
+    if conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoRevisionAplicada',N'U')")
+    ).scalar():
+        aplicadas = conn.execute(
+            text("""
+                SELECT m.IdCuentaContable,
+                       SUM(CASE WHEN m.TipoMovimiento='DEBITO' THEN m.Monto ELSE -m.Monto END) AS Diferencia
+                FROM Credito.CreditoRevisionAplicada r
+                JOIN Credito.CreditoRevisionSolicitud j ON j.IdRevision=r.IdRevision
+                JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=r.IdAsiento
+                      OR a.IdAsientoReversion=r.IdAsiento
+                JOIN Contabilidad.FechaContable f ON f.IdFechaContable=a.IdFechaContable
+                JOIN Contabilidad.MovimientosContables m ON m.IdAsientoContable=a.IdAsientoContable
+                JOIN Contabilidad.CuentasContables c ON c.IdCuentaContable=m.IdCuentaContable
+                WHERE j.IdCredito=:credito AND f.Fecha<=:fecha
+                  AND a.Estado IN ('CONTABILIZADO','REVERSADO') AND c.CodigoCuenta LIKE '14%'
+                GROUP BY m.IdCuentaContable
+            """),
+            {"credito": credito, "fecha": fecha},
+        )
+        for fila in aplicadas:
+            saldos[fila.IdCuentaContable] = (
+                saldos.get(fila.IdCuentaContable, Decimal(0)) + fila.Diferencia
+            )
     if any(saldo < 0 for saldo in saldos.values()):
         raise _inconsistente()
     return {cuenta: saldo for cuenta, saldo in saldos.items() if saldo}
