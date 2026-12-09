@@ -27,6 +27,7 @@ from app.modules.creditos import (
     garantias_cancelacion,
 )
 from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
+from app.modules.creditos.cartera_devengo import capital_cobro_suspendido
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
 from app.modules.cuentas import retenciones
@@ -882,6 +883,20 @@ def _distribucion_cartera(
                 "Se requiere conciliar la cartera reclasificada antes de cancelarla.",
             )
         return auxiliares_para_cancelacion(conn, pago.id_credito, pago.capital)
+    if pago.estado_cartera == "NO_DEVENGA":
+        cartera_suspendida = capital_cobro_suspendido(
+            conn,
+            credito=pago.id_credito,
+            subproducto=pago.id_subproducto_credito,
+            condicion=pago.condicion,
+            fecha=fecha,
+            cuotas=((cuota.vencimiento, cuota.capital) for cuota in pago.cuotas),
+            interes=pago.interes,
+        )
+        if cartera_suspendida is not None:
+            return cartera_suspendida
+    if not pago.capital:
+        return {}
 
     filas = configuracion.vigente(conn, "bandas", 0, fecha, solo_confirmadas=True) or []
     bandas = sorted(
@@ -1015,6 +1030,11 @@ class DependenciasPago(sistema.DependenciasSistema):
             raise problema(
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
             )
+        cartera = (
+            _distribucion_cartera(conn, pago, fecha["fecha"])
+            if pago.capital or (pago.interes and pago.estado_cartera == "NO_DEVENGA")
+            else {}
+        )
         cuentas: dict[tuple[str, str | None], int] = {
             (
                 "CONTRAPRODUCTO",
@@ -1046,9 +1066,6 @@ class DependenciasPago(sistema.DependenciasSistema):
                 cuentas[("PRODUCTO", rol)] = _rubro_pago(
                     conn, pago.id_subproducto_credito, codigo, fecha["fecha"]
                 )
-        cartera = (
-            _distribucion_cartera(conn, pago, fecha["fecha"]) if pago.capital else {}
-        )
         distribuciones: DistribucionContable = (
             {("PRODUCTO", "CARTERA", "PRINCIPAL"): cartera} if cartera else {}
         )

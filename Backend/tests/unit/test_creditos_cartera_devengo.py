@@ -6,7 +6,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from fastapi import HTTPException
 
-from app.modules.creditos import cartera_devengo, devengo_cierre
+from app.modules.creditos import cartera_devengo, devengo_cierre, pagos
 from app.modules.creditos.devengo import BaseDevengo
 
 FECHA = date(2026, 12, 9)
@@ -217,3 +217,177 @@ def test_ejecutor_realiza_recuperacion_hasta_ayer(
     seguridad.execute.return_value.scalar_one_or_none.return_value = None
     with pytest.raises(devengo_cierre.TareaRechazada):
         devengo_cierre.ejecutar()
+
+
+def test_cobro_cartera_suspendida_respeta_auxiliares_del_traslado(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = Mock()
+    fecha_suspension = date(2026, 12, 5)
+    vencida_al_suspender = date(2026, 12, 4)
+    vence_despues_de_suspender = date(2026, 12, 8)
+    conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        Fecha=fecha_suspension, Suspendida=True
+    )
+    mayor = Mock(return_value={19: Decimal(80), 20: Decimal(20)})
+    bandas = Mock(
+        return_value={
+            "Vencida": [
+                cartera_devengo.Banda.model_validate(
+                    {
+                        "estadoCartera": "Vencida",
+                        "diasDesde": 1,
+                        "diasHasta": None,
+                        "nombre": "Vencida",
+                    }
+                )
+            ],
+            "NoDevenga": [
+                cartera_devengo.Banda.model_validate(
+                    {
+                        "estadoCartera": "NoDevenga",
+                        "diasDesde": 1,
+                        "diasHasta": None,
+                        "nombre": "No devenga",
+                    }
+                )
+            ],
+        }
+    )
+    monkeypatch.setattr(cartera_devengo, "_cartera_origen", mayor)
+    monkeypatch.setattr(cartera_devengo, "_bandas_vigentes", bandas)
+    cuentas = Mock(side_effect=lambda *args: {"VENCIDA": 19, "NO_DEVENGA": 20}[args[4]])
+    monkeypatch.setattr(cartera_devengo, "cuenta_contable", cuentas)
+    monkeypatch.setattr(
+        cartera_devengo.repository,
+        "cuenta_para_plantilla",
+        lambda *_: {"CodigoCuenta": "145005"},
+    )
+    pago = pagos.PagoCredito(
+        7,
+        77,
+        "001",
+        4,
+        "ORIGINAL",
+        "NO_DEVENGA",
+        19,
+        Decimal(45),
+        FECHA,
+        (
+            pagos.CuotaAplicada(
+                1,
+                1,
+                vencida_al_suspender,
+                Decimal(30),
+                Decimal(0),
+                Decimal(0),
+                Decimal(0),
+                (),
+            ),
+            pagos.CuotaAplicada(
+                2,
+                2,
+                vence_despues_de_suspender,
+                Decimal(15),
+                Decimal(0),
+                Decimal(0),
+                Decimal(0),
+                (),
+            ),
+        ),
+    )
+
+    assert pagos._distribucion_cartera(conn, pago, FECHA) == {
+        19: Decimal(30),
+        20: Decimal(15),
+    }
+    bandas.assert_called_once_with(conn, fecha_suspension)
+    mayor.assert_called_once_with(conn, 7, FECHA)
+    assert [llamada.args[4] for llamada in cuentas.call_args_list] == [
+        "VENCIDA",
+        "NO_DEVENGA",
+    ]
+
+    mayor.return_value = {19: Decimal(80), 20: Decimal(14)}
+    with pytest.raises(HTTPException) as error:
+        pagos._distribucion_cartera(conn, pago, FECHA)
+    assert error.value.status_code == 409
+    assert "DEVENGO_CARTERA_NO_CONCILIADA" in str(error.value.detail)
+
+
+def test_cobro_de_estado_legado_sin_suspension_e913_conserva_flujo_actual() -> None:
+    conn = Mock()
+    conn.execute.return_value.one_or_none.return_value = None
+    assert (
+        cartera_devengo.capital_cobro_suspendido(
+            conn,
+            credito=7,
+            subproducto=4,
+            condicion="ORIGINAL",
+            fecha=FECHA,
+            cuotas=[],
+            interes=Decimal(1),
+        )
+        is None
+    )
+
+    conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        Suspendida=False
+    )
+    with pytest.raises(HTTPException) as error:
+        cartera_devengo.capital_cobro_suspendido(
+            conn,
+            credito=7,
+            subproducto=4,
+            condicion="ORIGINAL",
+            fecha=FECHA,
+            cuotas=[],
+            interes=Decimal(1),
+        )
+    assert error.value.status_code == 409
+
+
+def test_cobro_de_solo_interes_e913_falla_antes_de_imputar_en_1603() -> None:
+    conn = Mock()
+    conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        Fecha=date(2026, 12, 5), Suspendida=True
+    )
+    pago = pagos.PagoCredito(
+        7,
+        77,
+        "001",
+        4,
+        "ORIGINAL",
+        "NO_DEVENGA",
+        19,
+        Decimal("0.26"),
+        FECHA,
+        (
+            pagos.CuotaAplicada(
+                1, 1, FECHA, Decimal(0), Decimal("0.26"), Decimal(0), Decimal(0), ()
+            ),
+        ),
+    )
+    with pytest.raises(HTTPException) as error:
+        pagos._distribucion_cartera(conn, pago, FECHA)
+    assert error.value.status_code == 409
+    assert "COBRO_INTERES_SUSPENSO_NO_CONFIGURADO" in str(error.value.detail)
+    assert conn.execute.call_count == 2
+
+
+def test_deuda_legacy_tambien_funciona_sin_objetos_e913() -> None:
+    conn = Mock()
+    conn.execute.return_value.scalar.return_value = None
+    assert (
+        cartera_devengo.capital_cobro_suspendido(
+            conn,
+            credito=7,
+            subproducto=4,
+            condicion="ORIGINAL",
+            fecha=FECHA,
+            cuotas=[],
+            interes=Decimal(1),
+        )
+        is None
+    )
+    conn.execute.assert_called_once()

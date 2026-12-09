@@ -1,6 +1,7 @@
 """Traslada la cartera por evidencia del mayor y registra su interés en suspenso."""
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -77,6 +78,115 @@ def _cartera_origen(conn: Connection, credito: int, fecha: date) -> dict[int, De
     return {f.IdCuentaContable: f.Saldo for f in filas if f.Saldo}
 
 
+def _auxiliar_cuota(
+    conn: Connection,
+    *,
+    subproducto: int,
+    condicion: str,
+    fecha: date,
+    vencimiento: date,
+    suspendida: bool,
+    bandas: dict[str, list[Banda]],
+) -> int:
+    diferencia = (vencimiento - fecha).days
+    if suspendida and diferencia < 0:
+        estado, etiqueta, dias = "VENCIDA", "Vencida", -diferencia
+    elif suspendida:
+        estado, etiqueta, dias = "NO_DEVENGA", "NoDevenga", max(1, diferencia)
+    else:
+        estado, etiqueta, dias = "POR_VENCER", "PorVencer", max(1, diferencia)
+    tramos = [
+        i
+        for i, banda in enumerate(bandas.get(etiqueta, []), 1)
+        if banda.dias_desde <= dias
+        and (banda.dias_hasta is None or dias <= banda.dias_hasta)
+    ]
+    if len(tramos) != 1:
+        raise problema(
+            409,
+            "DEVENGO_BANDA_NO_DETERMINADA",
+            "Falta una banda contable única para la cuota.",
+        )
+    auxiliar = cuenta_contable(
+        conn, subproducto, "CARTERA", fecha, estado, condicion, tramos[0]
+    )
+    cuenta = repository.cuenta_para_plantilla(conn, auxiliar)
+    if cuenta is None or not str(cuenta["CodigoCuenta"]).startswith("14"):
+        raise _inconsistente()
+    return auxiliar
+
+
+def _bandas_vigentes(conn: Connection, fecha: date) -> dict[str, list[Banda]]:
+    filas = configuracion.vigente(conn, "bandas", 0, fecha, solo_confirmadas=True) or []
+    bandas: dict[str, list[Banda]] = defaultdict(list)
+    for fila in filas:
+        banda = Banda.model_validate(fila)
+        bandas[banda.estado_cartera].append(banda)
+    for tramos in bandas.values():
+        tramos.sort(key=lambda banda: banda.dias_desde)
+    return bandas
+
+
+def capital_cobro_suspendido(
+    conn: Connection,
+    *,
+    credito: int,
+    subproducto: int,
+    condicion: str,
+    fecha: date,
+    cuotas: Iterable[tuple[date, Decimal]],
+    interes: Decimal,
+) -> dict[int, Decimal] | None:
+    """Imputa capital si el crédito fue suspendido por el devengo diario."""
+    existe = conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoCarteraEvento', N'U')")
+    ).scalar()
+    if existe is None:
+        return None
+    origen_suspension = conn.execute(
+        text("""
+        SELECT TOP(1) e.Suspendida,f.Fecha
+        FROM Credito.CreditoCarteraEvento e WITH (UPDLOCK,HOLDLOCK)
+        JOIN Contabilidad.FechaContable f ON f.IdFechaContable=e.IdFechaContable
+        WHERE e.IdCredito=:credito AND f.Fecha<=:fecha
+        ORDER BY f.Fecha DESC
+        """),
+        {"credito": credito, "fecha": fecha},
+    ).one_or_none()
+    if origen_suspension is None:
+        return None
+    if not origen_suspension.Suspendida:
+        raise _inconsistente()
+    if interes:
+        raise problema(
+            409,
+            "COBRO_INTERES_SUSPENSO_NO_CONFIGURADO",
+            "El cobro de interés suspendido exige una plantilla contable aprobada.",
+        )
+    fecha_suspension = origen_suspension.Fecha
+    bandas = _bandas_vigentes(conn, fecha_suspension)
+    mayor = _cartera_origen(conn, credito, fecha)
+    resultado: dict[int, Decimal] = defaultdict(Decimal)
+    for vencimiento, monto in cuotas:
+        if monto < 0:
+            raise _inconsistente()
+        if not monto:
+            continue
+        auxiliar = _auxiliar_cuota(
+            conn,
+            subproducto=subproducto,
+            condicion=condicion,
+            fecha=fecha_suspension,
+            vencimiento=vencimiento,
+            suspendida=True,
+            bandas=bandas,
+        )
+        resultado[auxiliar] += monto
+        if resultado[auxiliar] > mayor.get(auxiliar, Decimal(0)):
+            raise _inconsistente()
+    return dict(resultado)
+
+
 def _cartera_destino(
     conn: Connection, base: BaseDevengo, fecha: date, suspendida: bool
 ) -> dict[int, Decimal]:
@@ -101,47 +211,22 @@ def _cartera_destino(
     """),
         {"credito": base.credito, "fecha": fecha},
     ).all()
-    bandas = (
-        configuracion.vigente(conn, "bandas", 0, fecha, solo_confirmadas=True) or []
-    )
+    bandas = _bandas_vigentes(conn, fecha)
     resultado: dict[int, Decimal] = {}
     for fila in filas:
         if fila.Pendiente < 0:
             raise _inconsistente()
         if not fila.Pendiente:
             continue
-        diferencia = (fila.Vencimiento - fecha).days
-        if suspendida and diferencia < 0:
-            estado, etiqueta, dias = "VENCIDA", "Vencida", -diferencia
-        elif suspendida:
-            estado, etiqueta, dias = "NO_DEVENGA", "NoDevenga", max(1, diferencia)
-        else:
-            estado, etiqueta, dias = "POR_VENCER", "PorVencer", max(1, diferencia)
-        vigentes = sorted(
-            (
-                Banda.model_validate(b)
-                for b in bandas
-                if b.get("estadoCartera") == etiqueta
-            ),
-            key=lambda b: b.dias_desde,
+        auxiliar = _auxiliar_cuota(
+            conn,
+            subproducto=base.subproducto,
+            condicion=base.condicion,
+            fecha=fecha,
+            vencimiento=fila.Vencimiento,
+            suspendida=suspendida,
+            bandas=bandas,
         )
-        tramos = [
-            i
-            for i, b in enumerate(vigentes, 1)
-            if b.dias_desde <= dias and (b.dias_hasta is None or dias <= b.dias_hasta)
-        ]
-        if len(tramos) != 1:
-            raise problema(
-                409,
-                "DEVENGO_BANDA_NO_DETERMINADA",
-                "Falta una banda contable única para la cuota.",
-            )
-        auxiliar = cuenta_contable(
-            conn, base.subproducto, "CARTERA", fecha, estado, base.condicion, tramos[0]
-        )
-        cuenta = repository.cuenta_para_plantilla(conn, auxiliar)
-        if cuenta is None or not str(cuenta["CodigoCuenta"]).startswith("14"):
-            raise _inconsistente()
         resultado[auxiliar] = resultado.get(auxiliar, Decimal(0)) + fila.Pendiente
     return resultado
 
