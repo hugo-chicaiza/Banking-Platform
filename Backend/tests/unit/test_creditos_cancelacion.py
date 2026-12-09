@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
@@ -11,8 +12,10 @@ from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.liquidacion import LiquidacionFecha
 
 
-@pytest.mark.parametrize("capital_pendiente", [Decimal(89), Decimal(90)])
-def test_cancelacion_concilia_auxiliares_del_desembolso_y_pagos(capital_pendiente):
+@pytest.mark.parametrize(("capital_pendiente", "conciliado"), [(89, False), (90, True)])
+def test_cancelacion_concilia_auxiliares_del_desembolso_y_pagos(
+    capital_pendiente: int, conciliado: bool
+):
     conn = Mock()
     conn.execute.side_effect = [
         Mock(
@@ -30,13 +33,15 @@ def test_cancelacion_concilia_auxiliares_del_desembolso_y_pagos(capital_pendient
         ),
     ]
 
-    if capital_pendiente != 90:
+    if not conciliado:
         with pytest.raises(HTTPException) as error:
-            auxiliares_para_cancelacion(conn, 35, capital_pendiente)
-        assert error.value.detail["code"] == "CARTERA_CANCELACION_NO_CONCILIADA"
+            auxiliares_para_cancelacion(conn, 35, Decimal(capital_pendiente))
+        detalle = cast(object, error.value.detail)
+        assert isinstance(detalle, dict)
+        assert detalle["code"] == "CARTERA_CANCELACION_NO_CONCILIADA"
         return
 
-    assert auxiliares_para_cancelacion(conn, 35, capital_pendiente) == {
+    assert auxiliares_para_cancelacion(conn, 35, Decimal(capital_pendiente)) == {
         1: Decimal(15),
         2: Decimal(75),
     }
@@ -126,5 +131,7 @@ def test_adaptador_cancelacion_falla_antes_del_debito(
     with pytest.raises(HTTPException) as error:
         adaptador.validar(conn, peticion, ingreso=False)
     assert error.value.status_code == 409
-    assert error.value.detail["code"] == codigo
+    detalle = cast(object, error.value.detail)
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == codigo
     assert deps.pago is None
