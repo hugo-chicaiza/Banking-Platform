@@ -25,8 +25,14 @@ from app.modules.creditos import (
     amortizacion,
     configuracion,
     garantias_cancelacion,
+    reverso_cartera,
 )
 from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
+from app.modules.creditos.cartera_devengo import (
+    PLANTILLA_COBRO_SUSPENDIDO,
+    capital_cobro_suspendido,
+    interes_cobro_suspendido,
+)
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
 from app.modules.cuentas import retenciones
@@ -882,6 +888,19 @@ def _distribucion_cartera(
                 "Se requiere conciliar la cartera reclasificada antes de cancelarla.",
             )
         return auxiliares_para_cancelacion(conn, pago.id_credito, pago.capital)
+    if pago.estado_cartera == "NO_DEVENGA":
+        cartera_suspendida = capital_cobro_suspendido(
+            conn,
+            credito=pago.id_credito,
+            subproducto=pago.id_subproducto_credito,
+            condicion=pago.condicion,
+            fecha=fecha,
+            cuotas=((cuota.vencimiento, cuota.capital) for cuota in pago.cuotas),
+        )
+        if cartera_suspendida is not None:
+            return cartera_suspendida
+    if not pago.capital:
+        return {}
 
     filas = configuracion.vigente(conn, "bandas", 0, fecha, solo_confirmadas=True) or []
     bandas = sorted(
@@ -1015,6 +1034,17 @@ class DependenciasPago(sistema.DependenciasSistema):
             raise problema(
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
             )
+        cartera = (
+            _distribucion_cartera(conn, pago, fecha["fecha"]) if pago.capital else {}
+        )
+        interes_suspendido = (
+            interes_cobro_suspendido(
+                conn, pago.id_credito, fecha["fecha"], pago.interes
+            )
+            if pago.estado_cartera == "NO_DEVENGA"
+            else None
+        )
+        rol_interes = "INTERES_GANADO" if interes_suspendido else "INTERES_POR_COBRAR"
         cuentas: dict[tuple[str, str | None], int] = {
             (
                 "CONTRAPRODUCTO",
@@ -1024,12 +1054,30 @@ class DependenciasPago(sistema.DependenciasSistema):
             ),
         }
         if pago.interes:
-            cuentas["PRODUCTO", "INTERES_POR_COBRAR"] = cuenta_contable(
+            auxiliar_interes = cuenta_contable(
                 conn,
                 pago.id_subproducto_credito,
-                "INTERES_POR_COBRAR",
+                rol_interes,
                 fecha["fecha"],
                 condicion=pago.condicion,
+            )
+            if interes_suspendido:
+                auxiliar = contabilidad_repo.cuenta_para_plantilla(
+                    conn, auxiliar_interes
+                )
+                if auxiliar is None or not str(auxiliar["CodigoCuenta"]).startswith(
+                    "5104"
+                ):
+                    raise problema(
+                        409,
+                        "ASIENTO_PAGO_INVALIDO",
+                        "Falta el auxiliar de inter?s recuperado.",
+                    )
+            cuentas["PRODUCTO", rol_interes] = auxiliar_interes
+        if interes_suspendido and interes_suspendido.descarga:
+            cuentas["PRODUCTO", "INTERES_SUSPENSO"] = interes_suspendido.cuenta_suspenso
+            cuentas["PRODUCTO", "CONTRA_INTERES_SUSPENSO"] = (
+                interes_suspendido.cuenta_contrapartida
             )
         if pago.mora:
             cuentas["PRODUCTO", "INTERES_MORA"] = cuenta_contable(
@@ -1046,16 +1094,15 @@ class DependenciasPago(sistema.DependenciasSistema):
                 cuentas[("PRODUCTO", rol)] = _rubro_pago(
                     conn, pago.id_subproducto_credito, codigo, fecha["fecha"]
                 )
-        cartera = (
-            _distribucion_cartera(conn, pago, fecha["fecha"]) if pago.capital else {}
-        )
         distribuciones: DistribucionContable = (
             {("PRODUCTO", "CARTERA", "PRINCIPAL"): cartera} if cartera else {}
         )
         asiento = generar_asiento(
             conn,
             OperacionContable(
-                codigo_plantilla=PLANTILLA_PAGO,
+                codigo_plantilla=PLANTILLA_COBRO_SUSPENDIDO
+                if interes_suspendido
+                else PLANTILLA_PAGO,
                 clave_evento=f"CRE-PAGO:{datos.id_transaccion}",
                 id_agencia=datos.id_agencia,
                 id_fecha_contable=datos.id_fecha_contable,
@@ -1065,6 +1112,9 @@ class DependenciasPago(sistema.DependenciasSistema):
                     "TOTAL": pago.monto,
                     "PRINCIPAL": pago.capital,
                     "INTERES": pago.interes,
+                    "INTERES_SUSPENSO": interes_suspendido.descarga
+                    if interes_suspendido
+                    else Decimal(0),
                     "SEGUROS": pago.seguros,
                     "IMPUESTOS": pago.impuestos,
                     "MORA": pago.mora,
@@ -1079,7 +1129,7 @@ class DependenciasPago(sistema.DependenciasSistema):
             **{("CREDITO", auxiliar): monto for auxiliar, monto in cartera.items()},
         }
         for rol, monto in (
-            ("INTERES_POR_COBRAR", pago.interes),
+            (rol_interes, pago.interes),
             ("INTERES_MORA", pago.mora),
             ("SEGUROS_POR_PAGAR", pago.seguros),
             ("IMPUESTOS_POR_PAGAR", pago.impuestos),
@@ -1087,6 +1137,13 @@ class DependenciasPago(sistema.DependenciasSistema):
             if monto:
                 clave = ("CREDITO", cuentas["PRODUCTO", rol])
                 esperado[clave] = esperado.get(clave, Decimal(0)) + monto
+        if interes_suspendido and interes_suspendido.descarga:
+            esperado["DEBITO", interes_suspendido.cuenta_contrapartida] = (
+                interes_suspendido.descarga
+            )
+            esperado["CREDITO", interes_suspendido.cuenta_suspenso] = (
+                interes_suspendido.descarga
+            )
         registrado: dict[tuple[str, int], Decimal] = {}
         for linea in contabilidad_repo.movimientos_asiento(conn, asiento):
             clave = (linea["tipo_movimiento"], linea["id_cuenta_contable"])
@@ -1318,6 +1375,7 @@ class ReversoPago:
         self.pagos: list[dict[str, Any]] = []
         self.garantias: garantias_cancelacion.GarantiasLiberadas | None = None
         self.reverso_abono = False
+        self.reactivacion: reverso_cartera.CobroSuspendidoReactivado | None = None
 
     def preparar(self, conn: Connection, original: dict[str, Any], actor: int) -> None:
         credito = (
@@ -1350,6 +1408,9 @@ class ReversoPago:
                 "PAGO_CREDITO_INCONSISTENTE",
                 "La transacción no coincide con el titular y agencia del crédito.",
             )
+        self.reactivacion = reverso_cartera.detectar_reactivacion(
+            conn, self.id_credito, original["IdTransaccion"]
+        )
         filas = (
             conn.execute(
                 text("""
@@ -1571,6 +1632,17 @@ class ReversoPago:
                 "estado": self.pagos[0]["EstadoCreditoAnterior"],
             },
         )
+        if self.reactivacion is not None and id_fecha_contable is not None:
+            reverso_cartera.ajustar_reverso_reactivado(
+                conn,
+                self.reactivacion,
+                self.id_credito,
+                original["IdTransaccion"],
+                reverso,
+                id_fecha_contable,
+                fecha,
+                actor,
+            )
         conn.execute(
             text("""
                 INSERT Credito.CreditoEvento(IdCredito,TipoEvento,Detalle,UsuarioID)
