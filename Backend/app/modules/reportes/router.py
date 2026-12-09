@@ -14,6 +14,7 @@ from app.core.pdf import respuestas_pdf
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.modules.reportes import aprobaciones as _aprobaciones  # noqa: F401
 from app.modules.reportes import caja as _caja  # noqa: F401
+from app.modules.reportes import cartera as _cartera  # noqa: F401
 from app.modules.reportes import contables as _contables  # noqa: F401
 from app.modules.reportes import cuentas as _cuentas  # noqa: F401
 from app.modules.reportes import service

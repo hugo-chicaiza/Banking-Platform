@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
@@ -42,7 +42,11 @@ def _inicio(conn: Connection, fecha: date) -> date | None:
 
 
 def cartera_al_corte(
-    conn: Connection, fecha: date, *, incluir_sin_capital: bool = False
+    conn: Connection,
+    fecha: date,
+    *,
+    incluir_sin_capital: bool = False,
+    agencias: tuple[str, ...] | None = None,
 ):
     return conn.execute(
         text("""
@@ -55,6 +59,7 @@ def cartera_al_corte(
                 GROUP BY p.IdCuota
             )
             SELECT c.IdCredito,RTRIM(c.IdAgencia) AS Agencia,c.IdSubProducto,c.Condicion,
+                   c.NumeroCredito,s.CreadoPor AS IdAsesor,
                    c.TasaNominalAnual,SUM(q.CapitalOriginal-COALESCE(p.Capital,0)) AS Capital,
                    c.EstadoCartera,tc.Segmento,hist.Suspendida,tc.IdTipoCredito,
                    MIN(CASE WHEN q.CapitalOriginal>COALESCE(p.Capital,0)
@@ -69,7 +74,7 @@ def cartera_al_corte(
                 JOIN Contabilidad.FechaContable f ON f.IdFechaContable=e.IdFechaContable
                 WHERE e.IdCredito=c.IdCredito AND f.Fecha<=:fecha ORDER BY f.Fecha DESC
             ) hist
-            WHERE c.FechaDesembolso<=:fecha AND (
+            WHERE (:todas_agencias=1 OR c.IdAgencia IN :agencias) AND c.FechaDesembolso<=:fecha AND (
               c.Estado<>'Anulado' OR EXISTS (
                 SELECT 1 FROM Credito.CreditoDesembolso d
                 JOIN Transacciones.Transaccion rev ON rev.IdTransaccionRelacionada=d.IdTransaccionDesembolso
@@ -86,12 +91,18 @@ def cartera_al_corte(
                     AND (a.ReversadoDesde IS NULL OR a.ReversadoDesde>:fecha)
               )
             GROUP BY c.IdCredito,c.IdAgencia,c.IdSubProducto,c.Condicion,c.TasaNominalAnual,
+                     c.NumeroCredito,s.CreadoPor,
                      c.EstadoCartera,tc.Segmento,hist.Suspendida,tc.IdTipoCredito
             HAVING :incluir_sin_capital=1 OR SUM(q.CapitalOriginal-COALESCE(p.Capital,0))<>0
                OR hist.Suspendida=1 OR c.EstadoCartera='NoDevenga'
             ORDER BY c.IdCredito
-        """),
-        {"fecha": fecha, "incluir_sin_capital": int(incluir_sin_capital)},
+        """).bindparams(bindparam("agencias", expanding=True)),
+        {
+            "fecha": fecha,
+            "incluir_sin_capital": int(incluir_sin_capital),
+            "todas_agencias": int(agencias is None),
+            "agencias": agencias or (),
+        },
     ).all()
 
 
