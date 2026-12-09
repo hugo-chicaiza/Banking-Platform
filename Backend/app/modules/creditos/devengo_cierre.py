@@ -41,10 +41,10 @@ def _inicio(conn: Connection, fecha: date) -> date | None:
     return inicio
 
 
-def _seleccionar(
-    conn: Connection, fecha: date, id_fecha: int, actor: int
-) -> list[BaseDevengo]:
-    filas = conn.execute(
+def cartera_al_corte(
+    conn: Connection, fecha: date, *, incluir_sin_capital: bool = False
+):
+    return conn.execute(
         text("""
             WITH Pagos AS (
                 SELECT p.IdCuota,SUM(p.Capital) AS Capital
@@ -56,7 +56,7 @@ def _seleccionar(
             )
             SELECT c.IdCredito,RTRIM(c.IdAgencia) AS Agencia,c.IdSubProducto,c.Condicion,
                    c.TasaNominalAnual,SUM(q.CapitalOriginal-COALESCE(p.Capital,0)) AS Capital,
-                   c.EstadoCartera,tc.Segmento,hist.Suspendida,
+                   c.EstadoCartera,tc.Segmento,hist.Suspendida,tc.IdTipoCredito,
                    MIN(CASE WHEN q.CapitalOriginal>COALESCE(p.Capital,0)
                                    AND q.Vencimiento<:fecha THEN q.Vencimiento END) AS VencidaDesde
             FROM Credito.Credito c WITH (HOLDLOCK)
@@ -86,13 +86,19 @@ def _seleccionar(
                     AND (a.ReversadoDesde IS NULL OR a.ReversadoDesde>:fecha)
               )
             GROUP BY c.IdCredito,c.IdAgencia,c.IdSubProducto,c.Condicion,c.TasaNominalAnual,
-                     c.EstadoCartera,tc.Segmento,hist.Suspendida
-            HAVING SUM(q.CapitalOriginal-COALESCE(p.Capital,0))<>0
+                     c.EstadoCartera,tc.Segmento,hist.Suspendida,tc.IdTipoCredito
+            HAVING :incluir_sin_capital=1 OR SUM(q.CapitalOriginal-COALESCE(p.Capital,0))<>0
                OR hist.Suspendida=1 OR c.EstadoCartera='NoDevenga'
             ORDER BY c.IdCredito
         """),
-        {"fecha": fecha},
+        {"fecha": fecha, "incluir_sin_capital": int(incluir_sin_capital)},
     ).all()
+
+
+def _seleccionar(
+    conn: Connection, fecha: date, id_fecha: int, actor: int
+) -> list[BaseDevengo]:
+    filas = cartera_al_corte(conn, fecha)
     bases = []
     umbrales: dict[str, int] = {}
     instante = ahora_ecuador()

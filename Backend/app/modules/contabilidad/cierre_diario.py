@@ -151,6 +151,14 @@ def _aplicar_devengo_creditos(
     aplicar(conn, dia, contexto)
 
 
+def _aplicar_cartera_mensual(
+    conn: Connection, dia: Dia, contexto: ContextoCierre
+) -> None:
+    from app.modules.creditos.cartera_mensual import completar
+
+    completar(conn, dia.fecha, dia.id_fecha_contable, contexto.actor)
+
+
 PASOS: list[Paso] = [
     Paso(
         "TRANSACCIONES_SIN_ASIENTO",
@@ -173,6 +181,17 @@ if get_settings().e913_devengo_cierre:
             "Devengo ordinario de créditos",
             _verificar_devengo_creditos,
             _aplicar_devengo_creditos,
+        )
+    )
+
+
+if get_settings().e914_cierre_mensual:
+    PASOS.append(
+        Paso(
+            "CRE_CORTE_MENSUAL",
+            "Corte de cartera al fin de mes",
+            lambda *_: Resultado("OK", 0, "Validación en el corte transaccional."),
+            _aplicar_cartera_mensual,
         )
     )
 
