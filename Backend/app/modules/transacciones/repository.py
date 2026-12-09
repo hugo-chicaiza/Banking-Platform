@@ -33,6 +33,11 @@ _FILTROS = {
     "tipo_transaccion": " AND t.TipoTransaccion = :tipo_transaccion",
     "estado": " AND t.Estado = :estado",
     "id_canal": " AND t.IdCanal = :id_canal",
+    "id_cajero": " AND t.CreadoPor = :id_cajero",
+    "id_jornada": " AND t.IdJornadaCaja = :id_jornada",
+    "numero_comprobante": (
+        " AND t.NumeroComprobante = CAST(:numero_comprobante AS varchar(30))"
+    ),
     "id_agencia": " AND t.IdAgencia = :id_agencia",
     "desde": " AND t.FechaHoraSistema >= :desde",
     "hasta": " AND t.FechaHoraSistema < :hasta",

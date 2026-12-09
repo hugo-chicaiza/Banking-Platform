@@ -711,6 +711,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CONTADOR",
         "AUDITOR",
     ),
+    # E7-12: fin de día de la agencia
+    ("GET", "/api/v1/caja/agencias/{idAgencia}/fin-de-dia"): (
+        "SUPERVISOR",
+        "CONTADOR",
+        "AUDITOR",
+    ),
     # CAJ-05:
     ("GET", "/api/v1/caja/jornadas/{idJornada}"): (
         "CAJERO",

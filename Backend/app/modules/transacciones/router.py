@@ -25,7 +25,11 @@ from app.modules.transacciones.dependencias import (
     DependenciasOperacion,
     dependencias_operacion,
 )
-from app.modules.transacciones.schemas import PageTransaccion, Transaccion
+from app.modules.transacciones.schemas import (
+    PageTransaccion,
+    Transaccion,
+    TransaccionDetalle,
+)
 
 
 def _sin_cache(response: Response) -> None:
@@ -66,6 +70,9 @@ def listar_transacciones(
                 "tipoTransaccion",
                 "estado",
                 "idCanal",
+                "idCajero",
+                "idJornadaCaja",
+                "numeroComprobante",
                 "idAgencia",
                 "desde",
                 "hasta",
@@ -90,6 +97,21 @@ def listar_transacciones(
         str | None,
         Query(alias="idAgencia", min_length=3, max_length=3, pattern=r"^\d{3}$"),
     ] = None,
+    id_cajero: Annotated[
+        int | None, Query(alias="idCajero", gt=0, le=INT32_MAX)
+    ] = None,
+    id_jornada: Annotated[
+        int | None, Query(alias="idJornadaCaja", gt=0, le=INT32_MAX)
+    ] = None,
+    numero_comprobante: Annotated[
+        str | None,
+        Query(
+            alias="numeroComprobante",
+            min_length=1,
+            max_length=30,
+            pattern=r"^[A-Za-z0-9-]+$",
+        ),
+    ] = None,
     page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     sort: Annotated[str | None, Query(max_length=40)] = None,
@@ -107,6 +129,9 @@ def listar_transacciones(
         page,
         page_size,
         sort,
+        id_cajero=id_cajero,
+        id_jornada=id_jornada,
+        numero_comprobante=numero_comprobante,
     )
 
 
@@ -115,7 +140,7 @@ def listar_transacciones(
 
 @router.get(
     "/{idTransaccion}",
-    response_model=Transaccion,
+    response_model=TransaccionDetalle,
     operation_id="TRX02",
 )
 def obtener_transaccion(
@@ -126,7 +151,7 @@ def obtener_transaccion(
     _parametros: Annotated[None, Depends(solo_parametros())],
     id_transaccion: IdTransaccion,
     conn: Conexion,
-) -> Transaccion:
+) -> TransaccionDetalle:
     return service.obtener_transaccion(
         conn,
         usuario,
