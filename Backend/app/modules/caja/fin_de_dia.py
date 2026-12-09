@@ -202,7 +202,7 @@ def _conteo_pendiente(jornada: Fila) -> bool:
 def _efectivo_pendiente(jornada: Fila) -> bool:
     return (
         jornada["SaldoFinalFisico"] is None
-        or Decimal(jornada["Devuelto"]) != Decimal(jornada["SaldoFinalFisico"])
+        or Decimal(jornada["SaldoFinalFisico"]) - Decimal(jornada["Devuelto"]) != 0
         or jornada["DevolucionesPendientes"] > 0
     )
 

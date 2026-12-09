@@ -97,6 +97,9 @@ def test_jornada_abierta_en_rojo_con_enlace(ctx: Contexto) -> None:
             "OK",
         ),
         ({"Devuelto": Decimal("99.99")}, "EFECTIVO_DEVUELTO", "FALLIDO"),
+        ({"Devuelto": Decimal("100.01")}, "EFECTIVO_DEVUELTO", "FALLIDO"),
+        # Mismo importe con otra escala: se compara por valor
+        ({"Devuelto": Decimal(100)}, "EFECTIVO_DEVUELTO", "OK"),
         ({"DevolucionesPendientes": 1}, "EFECTIVO_DEVUELTO", "FALLIDO"),
     ],
 )
