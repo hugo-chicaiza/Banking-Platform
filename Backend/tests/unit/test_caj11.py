@@ -7,6 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.modules.caja import service
 from app.modules.caja.router import router
@@ -178,6 +179,31 @@ def test_caj11_tres_capas_en_el_autorizador(
         assert code(r) == codigo
         solo_rechazos(ctx)
         assert not deps.asientos
+
+
+@pytest.mark.parametrize("codigo_sp", ["00", "61"])
+def test_e706_sobre_el_maximo_se_rechaza_sin_crear_solicitud(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch, codigo_sp: str
+) -> None:
+    """E7-06 AC4: la aprobación no sube el máximo. Con 00 sí se pide, como contraste."""
+    preparar_retiro(ctx)
+    ctx.fake(
+        "autorizar_operacion",
+        {"CodigoRespuesta": codigo_sp, "Comision": 0, "RequiereAprobacion": True},
+        trx_repo,
+    )
+    solicitar = Mock(side_effect=problema(409, "SOLICITUD_DE_PRUEBA", "Prueba."))
+    monkeypatch.setattr(service.aprobacion_monetaria, "solicitar", solicitar)
+
+    r = ctx.cliente.post(f"{BASE}/jornadas/55/retiros", json=CUERPO_RETIRO)
+
+    if codigo_sp == "00":
+        solicitar.assert_called_once()
+        return
+    assert r.status_code == 422
+    assert code(r) == "OPERACION_RECHAZADA"
+    solicitar.assert_not_called()
+    solo_rechazos(ctx)
 
 
 def test_caj11_efectivo_insuficiente_en_caja(ctx: Contexto) -> None:
