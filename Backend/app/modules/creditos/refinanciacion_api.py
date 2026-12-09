@@ -42,6 +42,8 @@ class CotizacionRefinanciacion(CamelModel):
     saldo_capital: Decimal
     interes_capitalizado: Decimal
     plan: Simulacion
+    version_plan_vigente: int
+    plan_vigente: Simulacion
 
 
 @router.post(
@@ -64,11 +66,16 @@ def cotizacion(
             plazo=payload.plazo_meses,
             capitalizar_interes=payload.capitalizar_interes,
         )
+        version, anterior = refinanciacion.consultar_plan_vigente(
+            conn, idCredito, agencia
+        )
     return CotizacionRefinanciacion(
         id_situacion=propuesta.situacion,
         saldo_capital=propuesta.saldo_capital,
         interes_capitalizado=propuesta.interes_capitalizado,
         plan=propuesta.plan,
+        version_plan_vigente=version,
+        plan_vigente=anterior,
     )
 
 

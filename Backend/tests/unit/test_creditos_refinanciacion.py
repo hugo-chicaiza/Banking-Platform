@@ -145,7 +145,7 @@ def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch):
         Mock(**{"one_or_none.return_value": _fila_credito()}),
         Mock(**{"one_or_none.return_value": None}),
         Mock(**{"one.return_value": SimpleNamespace(UltimaSituacion=9, Pendiente=0)}),
-        Mock(**{"scalar_one_or_none.return_value": 2}),
+        Mock(**{"one_or_none.return_value": SimpleNamespace(VersionPlan=2)}),
         Mock(
             **{
                 "one.return_value": SimpleNamespace(
@@ -254,3 +254,37 @@ def test_solicitud_exige_permiso_explicito():
             },
         )
     assert respuesta.status_code == 403
+
+
+def test_plan_vigente_excluye_abonos_reversados_y_devuelve_documento(monkeypatch):
+    conn = Mock()
+    titular = Mock(return_value=SimpleNamespace(IdSolicitud=12))
+    monkeypatch.setattr(revision, "_bloquear_credito", titular)
+    documento = SimpleNamespace(VersionPlan=5, PlanEstructurado="{}")
+    conn.execute.return_value.one_or_none.return_value = documento
+    parsear = Mock(return_value=object())
+    monkeypatch.setattr(revision.Simulacion, "model_validate_json", parsear)
+
+    version, plan = revision.consultar_plan_vigente(conn, 7, "001")
+
+    assert version == 5 and plan is parsear.return_value
+    titular.assert_called_once_with(conn, 7, "001")
+    parsear.assert_called_once_with("{}")
+    consulta, parametros = conn.execute.call_args.args
+    assert "a.ReversadoDesde IS NOT NULL" in str(consulta)
+    assert parametros == {"solicitud": 12}
+
+
+def test_plan_vigente_rechaza_documento_danado(monkeypatch):
+    conn = Mock()
+    monkeypatch.setattr(
+        revision,
+        "_bloquear_credito",
+        Mock(return_value=SimpleNamespace(IdSolicitud=12)),
+    )
+    conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        VersionPlan=5,
+        PlanEstructurado="{}",
+    )
+    with pytest.raises(HTTPException, match="PLAN_VIGENTE_NO_DISPONIBLE"):
+        revision.consultar_plan_vigente(conn, 7, "001")

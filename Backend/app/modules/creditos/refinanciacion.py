@@ -6,6 +6,7 @@ from decimal import Decimal
 from enum import StrEnum
 from uuid import UUID
 
+from pydantic import ValidationError
 from sqlalchemy import Connection, Row, text
 
 from app.core.api.errors import problema
@@ -69,6 +70,46 @@ def _bloquear_credito(conn: Connection, credito: int, agencia: str) -> Row:
     if fila is None:
         raise problema(404, "CREDITO_NO_ENCONTRADO", "El crédito no existe.")
     return fila
+
+
+def _documento_vigente(conn: Connection, solicitud: int) -> Row:
+    documento = conn.execute(
+        text("""
+        SELECT TOP (1) p.VersionPlan,p.PlanEstructurado
+        FROM Credito.CreditoPlanDocumento p WITH (HOLDLOCK)
+        WHERE p.IdSolicitud=:solicitud
+          AND NOT EXISTS (
+            SELECT 1 FROM Credito.CreditoAbonoPlan a WITH (HOLDLOCK)
+            WHERE a.IdSolicitud=p.IdSolicitud AND a.VersionPlan=p.VersionPlan
+              AND a.ReversadoDesde IS NOT NULL
+          )
+        ORDER BY p.VersionPlan DESC
+    """),
+        {"solicitud": solicitud},
+    ).one_or_none()
+    if documento is None:
+        raise problema(
+            409,
+            "PLAN_VIGENTE_NO_DISPONIBLE",
+            "El crédito no tiene un plan verificable.",
+        )
+    return documento
+
+
+def consultar_plan_vigente(
+    conn: Connection, credito: int, agencia: str
+) -> tuple[int, Simulacion]:
+    fila = _bloquear_credito(conn, credito, agencia)
+    documento = _documento_vigente(conn, fila.IdSolicitud)
+    try:
+        plan = Simulacion.model_validate_json(documento.PlanEstructurado)
+    except ValidationError:
+        raise problema(
+            409,
+            "PLAN_VIGENTE_NO_DISPONIBLE",
+            "El plan vigente no contiene una tabla de amortización verificable.",
+        ) from None
+    return int(documento.VersionPlan), plan
 
 
 def cotizar(
@@ -241,25 +282,7 @@ def solicitar(
         capitalizar_interes=datos.capitalizar_interes,
         ultima_situacion=estado.UltimaSituacion,
     )
-    version = conn.execute(
-        text("""
-        SELECT TOP (1) p.VersionPlan FROM Credito.CreditoPlanDocumento p WITH (HOLDLOCK)
-        WHERE p.IdSolicitud=:solicitud
-          AND NOT EXISTS (
-            SELECT 1 FROM Credito.CreditoAbonoPlan a WITH (HOLDLOCK)
-            WHERE a.IdSolicitud=p.IdSolicitud AND a.VersionPlan=p.VersionPlan
-              AND a.ReversadoDesde IS NOT NULL
-          )
-        ORDER BY p.VersionPlan DESC
-    """),
-        {"solicitud": titular.IdSolicitud},
-    ).scalar_one_or_none()
-    if version is None:
-        raise problema(
-            409,
-            "PLAN_VIGENTE_NO_DISPONIBLE",
-            "El crédito no tiene un plan verificable.",
-        )
+    version = int(_documento_vigente(conn, titular.IdSolicitud).VersionPlan)
     nivel, votos = resolucion.regla(
         conn,
         propuesta.saldo_capital + propuesta.interes_capitalizado,
