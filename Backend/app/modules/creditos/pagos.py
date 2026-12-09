@@ -11,6 +11,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
+from app.modules.auth.politica_roles import nivel_auditado
 from app.modules.contabilidad import repository as contabilidad_repo
 from app.modules.contabilidad.asientos import (
     DistribucionContable,
@@ -1014,6 +1015,10 @@ def ejecutar_pago(
         id_usuario=actor,
         ip=ip,
         clave=clave_nucleo,
+        cambios_auditoria={
+            "nivelJerarquia": nivel_auditado(usuario.roles),
+            "motivoOperacion": "PAGO_CUOTA_CREDITO",
+        },
         huella=sistema.huella(
             f"credito:{id_credito}", TIPO_PAGO, id_cuenta_origen, monto
         ),

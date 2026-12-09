@@ -10,6 +10,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
+from app.modules.auth.politica_roles import nivel_auditado
 from app.modules.creditos import desembolso, plan_versionado, service
 from app.modules.creditos.amortizacion import _impuesto_total
 from app.modules.creditos.schemas import Simulacion
@@ -230,6 +231,12 @@ def ejecutar(
         ip=ip,
         clave=clave,
         huella=sistema.huella(clave, TIPO, orden.cuenta, orden.neto),
+        cambios_auditoria={
+            "nivelJerarquia": nivel_auditado(usuario.roles),
+            "motivoOperacion": "DESEMBOLSO_CREDITO",
+            "solca": str(orden.impuesto),
+            "principal": str(orden.neto + orden.impuesto),
+        },
     )
     return nucleo.ejecutar_operacion(
         conn,

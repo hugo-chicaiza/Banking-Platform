@@ -615,6 +615,13 @@ def registrar(
         id_solicitud = registro.registrar(conn, datos, agencia, actor)
         respuesta = detalle(id_solicitud, conn, usuario, response)
         evento.confirmar(conn, id_objetivo=str(id_solicitud))
+        id_historial = conn.execute(
+            text("""
+                SELECT IdSolicitudHis FROM Credito.CreditoSolicitudHistorialEstado
+                WHERE IdSolicitud=:id AND EstadoAnterior='REGISTRADA' AND EstadoNuevo=:estado
+            """),
+            {"id": id_solicitud, "estado": respuesta.estado},
+        ).scalar_one()
         encolar_evento(
             conn,
             codigo="CRE_SOLICITUD_EVALUADA",
@@ -628,7 +635,13 @@ def registrar(
             tabla=_TABLA,
             id_objetivo=str(id_solicitud),
             descripcion="evaluación de solicitud",
-            cambios={"estado": respuesta.estado},
+            cambios={
+                "estado": respuesta.estado,
+                "idHistorial": str(id_historial),
+                "nivelJerarquia": politica_roles.nivel_auditado(usuario.roles),
+                "principal": str(respuesta.monto),
+                "plazo": respuesta.plazo_meses,
+            },
         )
         if respuesta.estado == "APROBADA":
             _auditar_plan(conn, usuario, request, id_solicitud)

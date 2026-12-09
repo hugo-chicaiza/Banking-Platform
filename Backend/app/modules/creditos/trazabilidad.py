@@ -20,6 +20,9 @@ class EvidenciaOperacion(CamelModel):
     roles_work_os: str | None
     fecha_utc: datetime
     motivo: str | None
+    nivel: int | None = None
+    principal: Decimal | None = None
+    solca: Decimal | None = None
 
 
 class OperacionCredito(CamelModel):
@@ -73,9 +76,13 @@ SELECT r.id, a.IdEvento AS id_evento, a.IdCorrelacion AS trace_id,
        a.UsuarioID AS usuario_id, a.IdAgencia AS id_agencia,
        a.RolesWorkOS AS roles_work_os,
        a.FechaHoraUTC AT TIME ZONE 'UTC' AS fecha_utc,
+       TRY_CONVERT(int,JSON_VALUE(a.Cambios,'$.nivelJerarquia')) AS nivel,
+       TRY_CONVERT(decimal(18,2),JSON_VALUE(a.Cambios,'$.principal')) AS principal,
+       TRY_CONVERT(decimal(18,2),JSON_VALUE(a.Cambios,'$.solca')) AS solca,
        CASE WHEN r.codigo='REVERSAR_TRANSACCION' AND
                  m.inicio>0
-            THEN SUBSTRING(d.descripcion,m.inicio+DATALENGTH(r.prefijo),200) END AS motivo
+            THEN SUBSTRING(d.descripcion,m.inicio+DATALENGTH(r.prefijo),200)
+            ELSE JSON_VALUE(a.Cambios,'$.motivoOperacion') END AS motivo
 FROM OPENJSON(CAST(:referencias AS nvarchar(max)))
 WITH (id varchar(100),codigo varchar(100),prefijo varchar(100)) r
 JOIN Auditoria.vw_Bitacora a ON a.IdObjetivo=r.id AND a.CodigoEvento=r.codigo
@@ -129,7 +136,9 @@ def auditoria_decisiones(
                    a.UsuarioID AS usuario_id, a.IdAgencia AS id_agencia,
                    a.RolesWorkOS AS roles_work_os,
                    a.FechaHoraUTC AT TIME ZONE 'UTC' AS fecha_utc,
-                   CAST(NULL AS varchar(200)) AS motivo
+                   CAST(NULL AS varchar(200)) AS motivo,
+                   TRY_CONVERT(int,COALESCE(JSON_VALUE(a.Cambios,'$.nivelJerarquia'),JSON_VALUE(a.Cambios,'$.nivel'))) AS nivel,
+                   TRY_CONVERT(decimal(18,2),COALESCE(JSON_VALUE(a.Cambios,'$.principal'),JSON_VALUE(a.Cambios,'$.monto'))) AS principal
             FROM Auditoria.vw_Bitacora a
             CROSS APPLY (VALUES
                 ('decision', JSON_VALUE(a.Cambios,'$.idAprobacion')),
@@ -137,7 +146,7 @@ def auditoria_decisiones(
                 ('estado-solicitud', JSON_VALUE(a.Cambios,'$.idHistorial'))
             ) r(tipo,id)
             WHERE a.TipoObjetivo='Credito.CreditoSolicitud' AND a.IdObjetivo=:solicitud
-              AND a.CodigoEvento='CRE_DECISION' AND a.Resultado='Exitoso'
+              AND a.CodigoEvento IN ('CRE_DECISION','CRE_SOLICITUD_EVALUADA') AND a.Resultado='Exitoso'
               AND a.IdEvento IS NOT NULL AND a.FechaHoraUTC IS NOT NULL
               AND r.id IS NOT NULL
             ORDER BY a.FechaHoraUTC,a.IdEvento
