@@ -3294,7 +3294,7 @@
             "description": "Not Found"
           },
           "409": {
-            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, JORNADA_REQUERIDA, SOLICITUD_YA_PENDIENTE o reverso no soportado."
+            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, JORNADA_REQUERIDA, SOLICITUD_YA_PENDIENTE o reverso no soportado. Pago de crédito: CANAL_NO_DISPONIBLE o TRANSACCION_YA_REVERSADA."
           },
           "422": {
             "content": {

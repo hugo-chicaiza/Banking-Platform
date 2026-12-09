@@ -212,7 +212,7 @@ def _como_validacion(error: ValidationError) -> RequestValidationError:
             "description": "Ventanilla (E7-08): solicitud pendiente de aprobación E0-08.",
         },
         409: {
-            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, JORNADA_REQUERIDA, SOLICITUD_YA_PENDIENTE o reverso no soportado."
+            "description": "YA_REVERSADA, SALDO_INSUFICIENTE_REVERSO, JORNADA_REQUERIDA, SOLICITUD_YA_PENDIENTE o reverso no soportado. Pago de crédito: CANAL_NO_DISPONIBLE o TRANSACCION_YA_REVERSADA."
         },
         503: {
             "description": "INVENTARIO_DENOMINACIONES_PENDIENTE o configuración del circuito no disponible."

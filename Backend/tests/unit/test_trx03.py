@@ -7,7 +7,9 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from fastapi import HTTPException
 
+from app.core.api.errors import problema
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.servicio import Servicio
@@ -328,6 +330,151 @@ def test_trx03_validacion_400(ctx: Contexto, cuerpo: dict[str, Any]) -> None:
     cola = preparar_reverso(ctx)
     assert solicitar_reverso(ctx, cuerpo=cuerpo).status_code == 400
     cola.solicitar.assert_not_called()
+
+
+def _transferencia(ctx: Contexto) -> None:
+    preparar_reverso(
+        ctx,
+        crear_fila_original(
+            TipoTransaccion="Transferencia_Enviada", IdCuentaDestino=502
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    ("ajuste", "esperado"),
+    [
+        (lambda ctx: ctx.fake("existe_reverso", True), (409, "YA_REVERSADA")),
+        (
+            lambda ctx: preparar_reverso(
+                ctx, crear_fila_original(TipoOperacion="Reverso")
+            ),
+            (409, "TRANSACCION_NO_REVERSABLE"),
+        ),
+        (
+            lambda ctx: setattr(ctx.conn.scalar, "return_value", 1),
+            (409, "REVERSO_NO_SOPORTADO"),
+        ),
+        (
+            lambda ctx: ctx.fake("obtener_cuadre_de_jornada", {"Id": 1}, caja_repo),
+            (409, "JORNADA_REQUERIDA"),
+        ),
+        (
+            lambda ctx: ctx.fake("dotacion_inicial_registrada", False, caja_repo),
+            (409, "JORNADA_REQUERIDA"),
+        ),
+        (
+            lambda ctx: ctx.fake(
+                "exigir_jornada_en_dia_contable",
+                problema(409, "DIA_CERRADO", "Día cerrado."),
+                caja_repo,
+            ),
+            (409, "DIA_CERRADO"),
+        ),
+        (
+            lambda ctx: ctx.fake("movimientos_de_transaccion", []),
+            (409, "TRANSACCION_INCONSISTENTE"),
+        ),
+        (
+            lambda ctx: ctx.fake("movimiento_caja_de_transaccion", None),
+            (409, "TRANSACCION_INCONSISTENTE"),
+        ),
+        (
+            lambda ctx: ctx.fake(
+                "movimiento_caja_de_transaccion",
+                {"Monto": MONTO + 1, "Naturaleza": "E"},
+            ),
+            (409, "TRANSACCION_INCONSISTENTE"),
+        ),
+        (_transferencia, (409, "TRANSACCION_INCONSISTENTE")),
+    ],
+)
+def test_trx03_solicitud_valida_la_operacion(
+    ctx: Contexto, ajuste: Any, esperado: tuple[int, str]
+) -> None:
+    preparar_reverso(ctx)
+    ajuste(ctx)
+    r = solicitar_reverso(ctx)
+    assert (r.status_code, code(r)) == esperado, r.text
+    assert not ctx.llamadas.get("insertar_transaccion")
+
+
+def test_trx03_transferencia_no_admite_piezas(ctx: Contexto) -> None:
+    _transferencia(ctx)
+    ctx.fake("movimiento_caja_de_transaccion", None)
+    r = solicitar_reverso(
+        ctx,
+        cuerpo={"motivo": "Ok", "desglose": [{"idDenominacion": 1, "cantidad": 1}]},
+    )
+    assert (r.status_code, code(r)) == (422, "REVERSO_TRANSFERENCIA_SIN_EFECTIVO")
+
+
+COBRO = {
+    "IdTransaccion": 3001,
+    "TipoTransaccion": "Cobro_Comision",
+    "TipoOperacion": "Normal",
+    "Estado": "Completada",
+    "IdTransaccionRelacionada": ID_ORIGINAL,
+    "IdCuenta": 501,
+    "AgenciaOperacion": "001",
+    "IdJornadaCaja": None,
+    "Monto": Decimal("2.20"),
+}
+
+
+def preparar_cobros(
+    ctx: Contexto,
+    filas: list[dict[str, Any]],
+    cobro: dict[str, Any] | None,
+    movimientos: list[dict[str, Any]] | None = None,
+) -> None:
+    ctx.conn.execute.return_value.mappings.return_value.all.return_value = filas
+    ctx.fake("obtener_transaccion", cobro)
+    ctx.fake("existe_reverso", False)
+    ctx.fake(
+        "movimientos_de_transaccion",
+        [{"IdCuenta": 501, "TipoMovimiento": "D", "Monto": Decimal("2.20")}]
+        if movimientos is None
+        else movimientos,
+    )
+
+
+def test_cobros_trazables_se_devuelven_con_su_impuesto(ctx: Contexto) -> None:
+    """E7-05: el monto aplicado ya incluye el impuesto; se devuelve tal cual."""
+    preparar_cobros(
+        ctx, [{"IdTransaccionCobro": 3001, "MontoAplicado": Decimal("2.20")}], COBRO
+    )
+    assert reversos._cobros(ctx.conn, crear_fila_original()) == [COBRO]
+
+
+@pytest.mark.parametrize(
+    ("fila", "cobro", "movimientos"),
+    [
+        ({"IdTransaccionCobro": None, "MontoAplicado": Decimal(2)}, COBRO, None),
+        ({"IdTransaccionCobro": 3001, "MontoAplicado": Decimal(2)}, None, None),
+        (
+            {"IdTransaccionCobro": 3001, "MontoAplicado": Decimal("2.20")},
+            {**COBRO, "TipoTransaccion": "Retiro"},
+            None,
+        ),
+        # El monto aplicado no coincide con el cobro (p. ej. sin su impuesto)
+        ({"IdTransaccionCobro": 3001, "MontoAplicado": Decimal(2)}, COBRO, None),
+        (
+            {"IdTransaccionCobro": 3001, "MontoAplicado": Decimal("2.20")},
+            COBRO,
+            [{"IdCuenta": 501, "TipoMovimiento": "C", "Monto": Decimal("2.20")}],
+        ),
+    ],
+)
+def test_cobros_sin_trazabilidad_no_se_reversan(
+    ctx: Contexto,
+    fila: dict[str, Any],
+    cobro: dict[str, Any] | None,
+    movimientos: list[dict[str, Any]] | None,
+) -> None:
+    preparar_cobros(ctx, [fila], cobro, movimientos)
+    with pytest.raises(HTTPException, match="COMISION_SIN_TRAZABILIDAD"):
+        reversos._cobros(ctx.conn, crear_fila_original())
 
 
 def test_main_tiene_las_operaciones_de_transacciones() -> None:
