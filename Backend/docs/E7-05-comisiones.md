@@ -72,7 +72,7 @@ se cobran y, al final, la función. Entre el corte del día hábil anterior y el
 comisión se rechazan (`IMPUESTO_VIGENCIA_INCOMPATIBLE`); afecta al ATM, que opera a toda hora. Conviene
 empezar un día hábil que siga a otro hábil.
 
-Scripts en `scripts/sql/e7/`, con los valores en blanco y en modo ensayo: `configurar_e705_impuesto.sql`,
-`verificar_e705_impuesto.sql` (solo lectura) y `activar_e705_impuesto.sql`, que se niega a encender si falta
-algo. Son para la carga inicial aprobada por acta: no pasan por la cola E0-08 ni registran auditoría. Los
-cambios posteriores van por la API.
+Scripts en `scripts/sql/e7/`: `verificar_e705_impuesto.sql` (solo lectura) y `configurar_e705_impuesto.sql`, con
+los valores en blanco y en modo ensayo. Su `@Accion` carga los valores (`CARGAR`) o enciende y apaga la función
+(`ACTIVAR`, `APAGAR`); se niega a encender si falta algo. Es para la carga inicial aprobada por acta: no pasa por
+la cola E0-08 ni registra auditoría. Los cambios posteriores van por la API.
