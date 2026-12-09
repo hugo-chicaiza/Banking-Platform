@@ -1,15 +1,13 @@
 """DTO de Transacciones (OpenAPI `TRX01`..`TRX03`)."""
 
+from datetime import date
+
 from app.core.api.schemas import CamelModel, Money
 from app.modules.caja.schemas import FechaHoraEc
 
 
 class Transaccion(CamelModel):
-    """`idTerminal` sale de Transaccion.IdATM (la tabla no tiene IdTerminal).
-
-    TRX-02: el esquema vigente no define colecciones de comisiones ni movimientos;
-    se agregarán cuando el contrato las defina (pendiente de la ficha).
-    """
+    """`idTerminal` sale de Transaccion.IdATM (la tabla no tiene IdTerminal)."""
 
     id_transaccion: int
     numero_comprobante: str | None = None
@@ -33,6 +31,92 @@ class Transaccion(CamelModel):
     id_fecha_contable: int | None = None
     fecha_hora_sistema: FechaHoraEc | None = None
     creado_por: int | None = None
+
+
+class MovimientoCuentaTransaccion(CamelModel):
+    id_movimiento: int
+    id_cuenta: int
+    tipo_movimiento: str
+    rol_cuenta: str | None = None
+    monto: Money
+
+
+class MovimientoCajaTransaccion(CamelModel):
+    id_movimiento_caja: int
+    id_jornada_caja: int
+    codigo_tipo_movimiento: str
+    naturaleza: str
+    monto: Money
+
+
+class ImpuestoTransaccion(CamelModel):
+    tratamiento: str
+    base_imponible: Money
+    porcentaje: float | None = None
+    monto: Money
+
+
+class ComisionTransaccion(CamelModel):
+    """`monto_aplicado` es el total cobrado, con el impuesto si se aplicó."""
+
+    id_comision: int
+    monto_aplicado: Money
+    impuesto: ImpuestoTransaccion | None = None
+    exonerada: bool
+    motivo_exoneracion: str | None = None
+    id_transaccion_cobro: int | None = None
+
+
+class AsientoTransaccion(CamelModel):
+    id_asiento_contable: int
+    numero_asiento: str
+    fecha_asiento: date
+    estado: str
+    total: Money
+
+
+class PersonaTransaccion(CamelModel):
+    rol: str
+    nombre: str | None = None
+    tipo_documento: str | None = None
+    documento_enmascarado: str | None = None
+    documento_verificado: bool
+    declara_origen_fondos: bool
+
+
+class AprobacionTransaccion(CamelModel):
+    id_solicitud: int
+    estado: str | None = None
+    solicitante: str | None = None
+    aprobador: str | None = None
+
+
+class ReversoTransaccion(CamelModel):
+    id_transaccion: int
+    numero_comprobante: str | None = None
+    estado: str
+    fecha_hora_sistema: FechaHoraEc
+    motivo: str | None = None
+
+
+class ImpresionesTransaccion(CamelModel):
+    total: int
+    reimpresiones: int
+
+
+class TransaccionDetalle(Transaccion):
+    """TRX-02 (E7-12). `reverso` es la transacción que reversó a esta; `motivoReverso`
+    solo tiene valor si esta transacción es un reverso."""
+
+    motivo_reverso: str | None = None
+    movimientos_cuenta: list[MovimientoCuentaTransaccion]
+    movimientos_caja: list[MovimientoCajaTransaccion]
+    comisiones: list[ComisionTransaccion]
+    asientos: list[AsientoTransaccion]
+    persona: PersonaTransaccion | None = None
+    aprobacion: AprobacionTransaccion | None = None
+    reverso: ReversoTransaccion | None = None
+    impresiones: ImpresionesTransaccion | None = None
 
 
 class RechazoSinCuenta(CamelModel):

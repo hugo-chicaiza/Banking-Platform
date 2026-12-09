@@ -1,10 +1,16 @@
-"""TRX-02: pruebas del detalle de transacciones."""
+"""TRX-02 y E7-12: pruebas del detalle de transacciones."""
 
 from dataclasses import replace
+from datetime import date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 
+from app.modules.aprobaciones import router as aprobaciones
+from app.modules.transacciones import detalle
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones.router import router
 from tests.caja_contexto import (
@@ -16,6 +22,12 @@ from tests.caja_contexto import (
 )
 
 BASE = "/api/v1/transacciones"
+DETALLE_VACIO: dict[str, Any] = {
+    "movimientos_cuenta": [],
+    "movimientos_caja": [],
+    "comisiones": [],
+    "asientos": [],
+}
 
 
 @pytest.fixture
@@ -65,12 +77,136 @@ def test_trx02_detalle(
     transaccion: dict[str, Any],
 ) -> None:
     ctx.fake("obtener_transaccion", transaccion)
+    ctx.fake("consultar", DETALLE_VACIO, detalle)
 
     respuesta = ctx.cliente.get(f"{BASE}/2001")
 
     assert respuesta.status_code == 200
-    assert respuesta.json()["idTransaccion"] == 2001
-    assert "agenciaOperacion" not in respuesta.json()
+    datos = respuesta.json()
+    assert datos["idTransaccion"] == 2001
+    assert datos["monto"] == 40.0
+    assert datos["fechaHoraSistema"] == "2026-11-04T10:15:00-05:00"
+    assert datos["movimientosCuenta"] == []
+    assert datos["impresiones"] is None
+    assert "agenciaOperacion" not in datos
+
+
+def _conexion(respuestas: dict[str, list[dict[str, Any]]], tabla: bool) -> MagicMock:
+    """Responde según la primera clave contenida en el SQL."""
+
+    def ejecutar(sql: Any, _parametros: Any = None) -> MagicMock:
+        consulta = " ".join(str(sql).split())
+        filas = next((f for k, f in respuestas.items() if k in consulta), [])
+        resultado = MagicMock()
+        resultado.mappings.return_value = filas
+        if "OBJECT_ID" in consulta:
+            resultado.scalar_one.return_value = 1 if tabla else None
+        else:
+            resultado.scalar_one.return_value = 3
+        return resultado
+
+    conn = MagicMock()
+    conn.execute.side_effect = ejecutar
+    return conn
+
+
+PROPIA = "SELECT IdSolicitud, MotivoReverso"
+
+
+def test_detalle_completo_no_expone_documento_ni_saldos() -> None:
+    conn = _conexion(
+        {
+            PROPIA: [{"IdSolicitud": None, "MotivoReverso": None}],
+            "Cuentas.MovimientoTransaccion": [
+                {
+                    "IdMovimiento": 1,
+                    "IdCuenta": 501,
+                    "TipoMovimiento": "D",
+                    "RolCuenta": "Origen",
+                    "Monto": Decimal("40.00"),
+                }
+            ],
+            "Contabilidad.AsientoContable": [
+                {
+                    "IdAsientoContable": 8,
+                    "NumeroAsiento": "AS-8",
+                    "FechaAsiento": date(2026, 11, 4),
+                    "Estado": "Mayorizado",
+                    "TotalDebito": Decimal("40.00"),
+                }
+            ],
+            "Transacciones.TransaccionPersona": [
+                {
+                    "Rol": "Tercero",
+                    "CodigoTipoDocumento": "CED",
+                    "NumeroDocumento": "1712345678",
+                    "Nombre": "Persona Prueba",
+                    "DocumentoVerificado": True,
+                    "DeclaraOrigen": 1,
+                }
+            ],
+            "TipoOperacion = 'Reverso'": [
+                {
+                    "IdTransaccion": 2002,
+                    "NumeroComprobante": "COMP-002",
+                    "Estado": "Completada",
+                    "FechaHoraSistema": datetime(2026, 11, 4, 11),
+                    "MotivoReverso": "Error de digitación",
+                }
+            ],
+        },
+        tabla=True,
+    )
+
+    datos = detalle.consultar(conn, 2001, None)
+
+    persona = datos["persona"]
+    assert persona.documento_enmascarado == "****5678"
+    assert "1712345678" not in persona.model_dump_json()
+    assert "saldo" not in datos["movimientos_cuenta"][0].model_dump_json().lower()
+    assert datos["asientos"][0].numero_asiento == "AS-8"
+    assert datos["reverso"].id_transaccion == 2002
+    assert (datos["impresiones"].total, datos["impresiones"].reimpresiones) == (3, 2)
+    assert datos["aprobacion"] is None
+
+
+def test_detalle_sin_tabla_de_impresiones() -> None:
+    conn = _conexion(
+        {PROPIA: [{"IdSolicitud": None, "MotivoReverso": None}]}, tabla=False
+    )
+    datos = detalle.consultar(conn, 2001, None)
+    assert datos["impresiones"] is None
+    assert datos["persona"] is None
+    assert datos["reverso"] is None
+
+
+@pytest.mark.parametrize("encontrada", [True, False])
+def test_detalle_aprobacion(monkeypatch: pytest.MonkeyPatch, encontrada: bool) -> None:
+    seguridad = MagicMock()
+    seg = seguridad.connect.return_value.__enter__.return_value
+    seg.execute.return_value.mappings.return_value.first.return_value = (
+        {"Estado": "APROBADA", "NombreSolicitante": "Ana", "NombreResolutor": "Luz"}
+        if encontrada
+        else None
+    )
+    monkeypatch.setattr(
+        aprobaciones, "servicio", lambda: SimpleNamespace(seguridad=seguridad)
+    )
+    conn = _conexion({PROPIA: [{"IdSolicitud": 5, "MotivoReverso": None}]}, tabla=False)
+
+    aprobacion = detalle.consultar(conn, 2001, "org_1")["aprobacion"]
+
+    assert aprobacion.id_solicitud == 5
+    assert aprobacion.aprobador == ("Luz" if encontrada else None)
+    assert seg.execute.call_args.args[1] == {"id": 5, "org": "org_1"}
+
+
+@pytest.mark.parametrize(
+    ("numero", "esperado"),
+    [(None, None), (" ", None), ("1234", "****"), ("12345", "****2345")],
+)
+def test_documento_enmascarado(numero: str | None, esperado: str | None) -> None:
+    assert detalle._documento_enmascarado(numero) == esperado
 
 
 @pytest.mark.parametrize(
@@ -99,6 +235,7 @@ def test_trx02_contador_ve_otra_agencia(
     ctx.usuario = replace(usuario("CONTADOR"), id_agencias=("001", "002"))
 
     transaccion["AgenciaOperacion"] = "002"
+    ctx.fake("consultar", DETALLE_VACIO, detalle)
     ctx.fake("obtener_transaccion", transaccion)
 
     respuesta = ctx.cliente.get(f"{BASE}/2001")
@@ -117,3 +254,26 @@ def test_trx02_id_invalido_400(
     respuesta = ctx.cliente.get(f"{BASE}/{valor}")
 
     assert respuesta.status_code == 400
+
+
+@pytest.mark.parametrize("migrada", [True, False])
+def test_e712_impuesto_de_la_comision(migrada: bool) -> None:
+    conn = _conexion(
+        {
+            "ComisionImpuesto AS i": [
+                {
+                    "IdComision": 9,
+                    "Tratamiento": "GRAVADA",
+                    "BaseImponible": Decimal("2.00"),
+                    "PorcentajeImpuesto": Decimal(10),
+                    "MontoImpuesto": Decimal("0.20"),
+                }
+            ]
+        },
+        migrada,
+    )
+    impuestos = detalle._impuestos(conn, 1)
+    assert set(impuestos) == ({9} if migrada else set())
+    if migrada:
+        assert impuestos[9].monto == Decimal("0.20")
+        assert impuestos[9].porcentaje == 10

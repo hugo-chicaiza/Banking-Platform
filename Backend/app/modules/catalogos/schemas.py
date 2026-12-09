@@ -36,7 +36,9 @@ class Canal(CamelModel):
     requiere_pin: bool
     requiere_terminal: bool
     requiere_jornada_caja: bool
-    modo: Literal["Digital", "Presencial", "Ambos"]
+    # La base admite NULL (CK_Canal_ModoDigitalPresencial): SIS, el canal de los procesos
+    # internos (E7-01), no es digital ni presencial.
+    modo: Literal["Digital", "Presencial", "Ambos"] | None
 
 
 class ActividadEconomica(CamelModel):
