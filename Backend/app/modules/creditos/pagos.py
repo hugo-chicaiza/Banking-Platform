@@ -21,7 +21,7 @@ from app.modules.contabilidad.asientos import (
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.creditos import configuracion
 from app.modules.creditos.configuracion_schemas import Banda
-from app.modules.creditos.liquidacion import LiquidacionFecha
+from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
 from app.modules.cuentas import retenciones
 from app.modules.transacciones import (
     nucleo,
@@ -517,6 +517,36 @@ def preparar_pago(
         monto=monto,
         fecha=fecha,
         cuotas=distribucion,
+    )
+
+
+def preparar_cancelacion_total(
+    conn: Connection,
+    *,
+    id_credito: int,
+    id_cuenta_origen: int,
+    agencia: str,
+    fecha: date,
+) -> tuple[LiquidacionFecha, PagoCredito]:
+    """Prepara una orden conciliada con la cuenta y el cr?dito bloqueados."""
+    if not conn.in_transaction():
+        raise RuntimeError("La cancelacion exige una transaccion abierta.")
+    cabecera = _datos_credito(conn, id_credito, agencia, id_cuenta_origen)
+    liquidacion = calcular_liquidacion(
+        conn, id_credito, cabecera["FechaDesembolso"], cabecera["Estado"], fecha
+    )
+    cuotas = distribuir_cancelacion(conn, liquidacion)
+    return liquidacion, PagoCredito(
+        id_credito=id_credito,
+        id_cliente=cabecera["IdCliente"],
+        agencia=agencia,
+        id_subproducto_credito=cabecera["IdSubProducto"],
+        condicion=str(cabecera["Condicion"]).upper(),
+        estado_cartera=_estado_cartera(str(cabecera["EstadoCartera"])),
+        id_cuenta_origen=id_cuenta_origen,
+        monto=liquidacion.total_cancelacion,
+        fecha=fecha,
+        cuotas=cuotas,
     )
 
 

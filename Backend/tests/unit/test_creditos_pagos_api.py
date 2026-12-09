@@ -154,7 +154,7 @@ def test_cotizacion_cancelacion_no_calcula_si_la_cuenta_no_esta_autorizada(monke
     datos_credito = Mock(side_effect=HTTPException(status_code=409))
     monkeypatch.setattr(pagos_api.pagos, "_datos_credito", datos_credito)
     calcular = Mock()
-    monkeypatch.setattr(pagos_api, "calcular_liquidacion", calcular)
+    monkeypatch.setattr(pagos_api.pagos, "calcular_liquidacion", calcular)
 
     with pytest.raises(HTTPException) as error:
         pagos_api.previsualizar_cancelacion(9, conn, USUARIO, Response(), 10)

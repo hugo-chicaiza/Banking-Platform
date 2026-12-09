@@ -23,7 +23,7 @@ from app.core.security.operador import (
     exigir_id_interno,
 )
 from app.modules.creditos import configuracion, pagos
-from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
+from app.modules.creditos.liquidacion import LiquidacionFecha
 
 router = APIRouter(
     prefix="/creditos",
@@ -145,11 +145,13 @@ def previsualizar_cancelacion(
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     with conn.begin():
         fecha = configuracion.fecha_contable(conn)
-        credito = pagos._datos_credito(conn, idCredito, agencia, id_cuenta_origen)
-        liquidacion = calcular_liquidacion(
-            conn, idCredito, credito["FechaDesembolso"], credito["Estado"], fecha
+        liquidacion, orden = pagos.preparar_cancelacion_total(
+            conn,
+            id_credito=idCredito,
+            id_cuenta_origen=id_cuenta_origen,
+            agencia=agencia,
+            fecha=fecha,
         )
-        distribucion = pagos.distribuir_cancelacion(conn, liquidacion)
     response.headers["Cache-Control"] = "no-store"
     return VistaCancelacion(
         **liquidacion.model_dump(),
@@ -164,7 +166,7 @@ def previsualizar_cancelacion(
                 mora=fila.recargo_mora,
                 total=fila.total,
             )
-            for fila in distribucion
+            for fila in orden.cuotas
         ],
     )
 
