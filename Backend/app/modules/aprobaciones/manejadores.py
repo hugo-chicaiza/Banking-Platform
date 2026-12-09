@@ -14,6 +14,7 @@ from app.modules.cuentas.estado_operativo import OPERACION_DESBLOQUEO
 from app.modules.organizacion.aprobacion import OPERACION_BAJA
 from app.modules.parametros import general
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
+from app.modules.parametros.impuesto_comision import OPERACION_IMPUESTO
 from app.modules.productos.estado_aprobacion import operaciones as operaciones_estado
 from app.modules.productos.numeracion_aprobacion import (
     operacion as operacion_numeracion,
@@ -153,6 +154,8 @@ def registro_inicial() -> Registro:
     )
     from app.modules.contabilidad.cierre_mensual import OPERACION_CIERRE_MENSUAL
     from app.modules.contabilidad.plantillas import OPERACION_PLANTILLA
+    from app.modules.creditos.desembolso_reverso import OPERACION as reverso_desembolso
+    from app.modules.cuentas.aportes import OPERACION as liquidacion_aportes
     from app.modules.cuentas.cambio_subproducto import OPERACION as cambio_subproducto
     from app.modules.cuentas.cierre import OPERACION as cierre_cuenta
     from app.modules.cuentas.retenciones_aprobacion import (
@@ -178,6 +181,7 @@ def registro_inicial() -> Registro:
     registro.agregar(reverso_transaccion)
     registro.agregar(OPERACION_BAJA)
     registro.agregar(OPERACION_TARIFA)
+    registro.agregar(OPERACION_IMPUESTO)
     registro.agregar(OPERACION_DESBLOQUEO)
     registro.agregar(operacion_productos())
     registro.agregar(operacion_numeracion())
@@ -187,7 +191,9 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_REVERSO)
     registro.agregar(OPERACION_CIERRE_MENSUAL)
     registro.agregar(cambio_subproducto)
+    registro.agregar(reverso_desembolso)
     registro.agregar(cierre_cuenta)
+    registro.agregar(liquidacion_aportes)
     registro.agregar(operacion_mapeo())
     registro.agregar(OPERACION_EDICION)
     registro.agregar(OPERACION_DOCUMENTOS)

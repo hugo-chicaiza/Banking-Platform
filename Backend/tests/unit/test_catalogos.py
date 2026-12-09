@@ -2,11 +2,13 @@ from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from app.core.database.db import cooperativa
 from app.main import app
 from app.modules.catalogos import repository
 from app.modules.catalogos.router import listar_productos
+from app.modules.catalogos.schemas import Canal
 from app.modules.clientes import representacion_empresarial
 from app.modules.productos import service as productos_service
 from tests.sesion import simular_sesion
@@ -423,6 +425,27 @@ def test_canales_con_datos(client, monkeypatch):
             "modo": "Presencial",
         }
     ]
+
+
+def test_canales_sin_modo(client, monkeypatch):
+    # SIS no tiene modo; un modo fuera de los tres valores sigue siendo un error.
+    fila = {
+        "id_canal": 6,
+        "codigo_canal": "SIS",
+        "nombre_canal": "Procesos internos",
+        "requiere_tarjeta": False,
+        "requiere_pin": False,
+        "requiere_terminal": False,
+        "requiere_jornada_caja": False,
+        "modo": None,
+    }
+    monkeypatch.setattr(repository, "listar_canales", lambda conn: [fila])
+    r = client.get("/api/v1/catalogos/canales")
+    assert r.status_code == 200
+    assert r.json()[0]["modo"] is None
+
+    with pytest.raises(ValidationError):
+        Canal.model_validate({**fila, "modo": "Otro"})
 
 
 def test_canales_sin_datos(client, monkeypatch):

@@ -33,6 +33,26 @@ def listar(conn: Connection, inicio: date, fin: date) -> list[dict[str, Any]]:
     return [dict(f) for f in filas]
 
 
+def es_feriado_local(conn: Connection, fecha: date, id_agencia: str) -> bool:
+    """Si la fecha es feriado en la ciudad de la agencia. Los feriados locales no
+    cambian el calendario contable (E1-11), pero sí la atención al público."""
+    return (
+        conn.execute(
+            text(
+                """
+                SELECT TOP (1) 1
+                FROM Contabilidad.Feriado f
+                JOIN Organizacion.Agencia a ON a.IdCiudad = f.IdCiudad
+                WHERE a.IdAgencia = :agencia AND f.FestivaLocal = 1
+                  AND f.FechaDesde <= :fecha AND f.FechaHasta >= :fecha
+                """
+            ),
+            {"agencia": id_agencia, "fecha": fecha},
+        ).first()
+        is not None
+    )
+
+
 def bloquear(conn: Connection, id_feriado: int) -> dict[str, Any] | None:
     """El feriado, bloqueado hasta el fin de la transacción; None si no existe."""
     fila = (

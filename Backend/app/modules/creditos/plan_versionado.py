@@ -50,8 +50,8 @@ def guardar_plan(conn: Connection, id_: int, plan: Simulacion, fecha: date) -> i
         ) from exc
     conn.execute(
         text("""
-        INSERT Credito.CreditoPlanDocumento(IdSolicitud,VersionPlan,ClaveDocumento,HashSha256,Tamano,FechaPlan)
-        VALUES(:id,:version,:clave,:hash,:tamano,:fecha)
+        INSERT Credito.CreditoPlanDocumento(IdSolicitud,VersionPlan,ClaveDocumento,HashSha256,Tamano,FechaPlan,PlanEstructurado)
+        VALUES(:id,:version,:clave,:hash,:tamano,:fecha,:plan)
     """),
         {
             "id": id_,
@@ -59,6 +59,7 @@ def guardar_plan(conn: Connection, id_: int, plan: Simulacion, fecha: date) -> i
             "clave": ref.clave,
             "hash": bytes.fromhex(ref.sha256),
             "tamano": ref.tamano,
+            "plan": plan.model_dump_json(),
             "fecha": fecha,
         },
     )

@@ -1,36 +1,264 @@
 {
   "components": {
     "schemas": {
-      "MotivoReverso": {
-        "additionalProperties": false,
+      "AprobacionTransaccion": {
         "properties": {
-          "desglose": {
+          "aprobador": {
             "anyOf": [
               {
-                "items": {
-                  "$ref": "#/components/schemas/app__modules__caja__schemas__Desglose"
-                },
-                "maxItems": 30,
-                "minItems": 1,
-                "type": "array"
+                "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Desglose"
+            "title": "Aprobador"
           },
-          "motivo": {
-            "maxLength": 300,
-            "minLength": 1,
-            "title": "Motivo",
+          "estado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estado"
+          },
+          "idSolicitud": {
+            "title": "Idsolicitud",
+            "type": "integer"
+          },
+          "solicitante": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Solicitante"
+          }
+        },
+        "required": [
+          "idSolicitud"
+        ],
+        "title": "AprobacionTransaccion",
+        "type": "object"
+      },
+      "AsientoTransaccion": {
+        "properties": {
+          "estado": {
+            "title": "Estado",
+            "type": "string"
+          },
+          "fechaAsiento": {
+            "format": "date",
+            "title": "Fechaasiento",
+            "type": "string"
+          },
+          "idAsientoContable": {
+            "title": "Idasientocontable",
+            "type": "integer"
+          },
+          "numeroAsiento": {
+            "title": "Numeroasiento",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "number"
+          }
+        },
+        "required": [
+          "idAsientoContable",
+          "numeroAsiento",
+          "fechaAsiento",
+          "estado",
+          "total"
+        ],
+        "title": "AsientoTransaccion",
+        "type": "object"
+      },
+      "ComisionTransaccion": {
+        "description": "`monto_aplicado` es el total cobrado, con el impuesto si se aplicó.",
+        "properties": {
+          "exonerada": {
+            "title": "Exonerada",
+            "type": "boolean"
+          },
+          "idComision": {
+            "title": "Idcomision",
+            "type": "integer"
+          },
+          "idTransaccionCobro": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idtransaccioncobro"
+          },
+          "impuesto": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImpuestoTransaccion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "montoAplicado": {
+            "title": "Montoaplicado",
+            "type": "number"
+          },
+          "motivoExoneracion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motivoexoneracion"
+          }
+        },
+        "required": [
+          "idComision",
+          "montoAplicado",
+          "exonerada"
+        ],
+        "title": "ComisionTransaccion",
+        "type": "object"
+      },
+      "ImpresionesTransaccion": {
+        "properties": {
+          "reimpresiones": {
+            "title": "Reimpresiones",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "reimpresiones"
+        ],
+        "title": "ImpresionesTransaccion",
+        "type": "object"
+      },
+      "ImpuestoTransaccion": {
+        "properties": {
+          "baseImponible": {
+            "title": "Baseimponible",
+            "type": "number"
+          },
+          "monto": {
+            "title": "Monto",
+            "type": "number"
+          },
+          "porcentaje": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Porcentaje"
+          },
+          "tratamiento": {
+            "title": "Tratamiento",
             "type": "string"
           }
         },
         "required": [
-          "motivo"
+          "tratamiento",
+          "baseImponible",
+          "monto"
         ],
-        "title": "MotivoReverso",
+        "title": "ImpuestoTransaccion",
+        "type": "object"
+      },
+      "MovimientoCajaTransaccion": {
+        "properties": {
+          "codigoTipoMovimiento": {
+            "title": "Codigotipomovimiento",
+            "type": "string"
+          },
+          "idJornadaCaja": {
+            "title": "Idjornadacaja",
+            "type": "integer"
+          },
+          "idMovimientoCaja": {
+            "title": "Idmovimientocaja",
+            "type": "integer"
+          },
+          "monto": {
+            "title": "Monto",
+            "type": "number"
+          },
+          "naturaleza": {
+            "title": "Naturaleza",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idMovimientoCaja",
+          "idJornadaCaja",
+          "codigoTipoMovimiento",
+          "naturaleza",
+          "monto"
+        ],
+        "title": "MovimientoCajaTransaccion",
+        "type": "object"
+      },
+      "MovimientoCuentaTransaccion": {
+        "properties": {
+          "idCuenta": {
+            "title": "Idcuenta",
+            "type": "integer"
+          },
+          "idMovimiento": {
+            "title": "Idmovimiento",
+            "type": "integer"
+          },
+          "monto": {
+            "title": "Monto",
+            "type": "number"
+          },
+          "rolCuenta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rolcuenta"
+          },
+          "tipoMovimiento": {
+            "title": "Tipomovimiento",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idMovimiento",
+          "idCuenta",
+          "tipoMovimiento",
+          "monto"
+        ],
+        "title": "MovimientoCuentaTransaccion",
         "type": "object"
       },
       "PageTransaccion": {
@@ -69,6 +297,62 @@
           "total"
         ],
         "title": "PageTransaccion",
+        "type": "object"
+      },
+      "PersonaTransaccion": {
+        "properties": {
+          "declaraOrigenFondos": {
+            "title": "Declaraorigenfondos",
+            "type": "boolean"
+          },
+          "documentoEnmascarado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documentoenmascarado"
+          },
+          "documentoVerificado": {
+            "title": "Documentoverificado",
+            "type": "boolean"
+          },
+          "nombre": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombre"
+          },
+          "rol": {
+            "title": "Rol",
+            "type": "string"
+          },
+          "tipoDocumento": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tipodocumento"
+          }
+        },
+        "required": [
+          "rol",
+          "documentoVerificado",
+          "declaraOrigenFondos"
+        ],
+        "title": "PersonaTransaccion",
         "type": "object"
       },
       "RechazoSinCuenta": {
@@ -141,6 +425,52 @@
         "title": "RechazoSinCuenta",
         "type": "object"
       },
+      "ReversoTransaccion": {
+        "properties": {
+          "estado": {
+            "title": "Estado",
+            "type": "string"
+          },
+          "fechaHoraSistema": {
+            "format": "date-time",
+            "title": "Fechahorasistema",
+            "type": "string"
+          },
+          "idTransaccion": {
+            "title": "Idtransaccion",
+            "type": "integer"
+          },
+          "motivo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motivo"
+          },
+          "numeroComprobante": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numerocomprobante"
+          }
+        },
+        "required": [
+          "idTransaccion",
+          "estado",
+          "fechaHoraSistema"
+        ],
+        "title": "ReversoTransaccion",
+        "type": "object"
+      },
       "SolicitudAceptada": {
         "properties": {
           "estado": {
@@ -168,8 +498,41 @@
         "title": "SolicitudAceptada",
         "type": "object"
       },
+      "SolicitudReverso": {
+        "additionalProperties": false,
+        "description": "El pago de crédito (E9) conserva su motivo de 500 caracteres; ventanilla, 300.",
+        "properties": {
+          "desglose": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/app__modules__caja__schemas__Desglose"
+                },
+                "maxItems": 30,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Desglose"
+          },
+          "motivo": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Motivo",
+            "type": "string"
+          }
+        },
+        "required": [
+          "motivo"
+        ],
+        "title": "SolicitudReverso",
+        "type": "object"
+      },
       "Transaccion": {
-        "description": "`idTerminal` sale de Transaccion.IdATM (la tabla no tiene IdTerminal).\n\nTRX-02: el esquema vigente no define colecciones de comisiones ni movimientos;\nse agregarán cuando el contrato las defina (pendiente de la ficha).",
+        "description": "`idTerminal` sale de Transaccion.IdATM (la tabla no tiene IdTerminal).",
         "properties": {
           "codigoRespuesta": {
             "anyOf": [
@@ -414,6 +777,335 @@
         "title": "Transaccion",
         "type": "object"
       },
+      "TransaccionDetalle": {
+        "description": "TRX-02 (E7-12). `reverso` es la transacción que reversó a esta; `motivoReverso`\nsolo tiene valor si esta transacción es un reverso.",
+        "properties": {
+          "aprobacion": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AprobacionTransaccion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "asientos": {
+            "items": {
+              "$ref": "#/components/schemas/AsientoTransaccion"
+            },
+            "title": "Asientos",
+            "type": "array"
+          },
+          "codigoRespuesta": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigorespuesta"
+          },
+          "comisiones": {
+            "items": {
+              "$ref": "#/components/schemas/ComisionTransaccion"
+            },
+            "title": "Comisiones",
+            "type": "array"
+          },
+          "creadoPor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Creadopor"
+          },
+          "estado": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estado"
+          },
+          "fechaHoraSistema": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechahorasistema"
+          },
+          "idAgencia": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencia"
+          },
+          "idCanal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idcanal"
+          },
+          "idCuenta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idcuenta"
+          },
+          "idCuentaDestino": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idcuentadestino"
+          },
+          "idFechaContable": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idfechacontable"
+          },
+          "idJornadaCaja": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idjornadacaja"
+          },
+          "idTarjeta": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idtarjeta"
+          },
+          "idTerminal": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idterminal"
+          },
+          "idTransaccion": {
+            "title": "Idtransaccion",
+            "type": "integer"
+          },
+          "idTransaccionRelacionada": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idtransaccionrelacionada"
+          },
+          "impresiones": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImpresionesTransaccion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "monto": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Monto"
+          },
+          "motivoReverso": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motivoreverso"
+          },
+          "movimientosCaja": {
+            "items": {
+              "$ref": "#/components/schemas/MovimientoCajaTransaccion"
+            },
+            "title": "Movimientoscaja",
+            "type": "array"
+          },
+          "movimientosCuenta": {
+            "items": {
+              "$ref": "#/components/schemas/MovimientoCuentaTransaccion"
+            },
+            "title": "Movimientoscuenta",
+            "type": "array"
+          },
+          "mti": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mti"
+          },
+          "numeroComprobante": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numerocomprobante"
+          },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonaTransaccion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "registroUnico": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registrounico"
+          },
+          "reverso": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReversoTransaccion"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rrn": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rrn"
+          },
+          "stan": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stan"
+          },
+          "tipoOperacion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tipooperacion"
+          },
+          "tipoTransaccion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tipotransaccion"
+          }
+        },
+        "required": [
+          "idTransaccion",
+          "movimientosCuenta",
+          "movimientosCaja",
+          "comisiones",
+          "asientos"
+        ],
+        "title": "TransaccionDetalle",
+        "type": "object"
+      },
       "app__modules__caja__schemas__Desglose": {
         "additionalProperties": false,
         "description": "Entrada como el cuerpo que la contiene: campos desconocidos son 400.",
@@ -559,6 +1251,61 @@
                 }
               ],
               "title": "Idagencia"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idCajero",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "maximum": 2147483647,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idcajero"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idJornadaCaja",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "maximum": 2147483647,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idjornadacaja"
+            }
+          },
+          {
+            "in": "query",
+            "name": "numeroComprobante",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "pattern": "^[A-Za-z0-9-]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Numerocomprobante"
             }
           },
           {
@@ -1169,7 +1916,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Transaccion"
+                  "$ref": "#/components/schemas/TransaccionDetalle"
                 }
               }
             },
@@ -2268,7 +3015,7 @@
     },
     "/api/v1/transacciones/{idTransaccion}/reverso": {
       "post": {
-        "description": "Solicita el reverso. Otra persona debe aprobarlo en la cola E0-08.",
+        "description": "Ventanilla: solicita el reverso para aprobarlo en E0-08. Pago de crédito: E9.",
         "operationId": "TRX03",
         "parameters": [
           {
@@ -2287,13 +3034,23 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/MotivoReverso"
+                "$ref": "#/components/schemas/SolicitudReverso"
               }
             }
           },
           "required": true
         },
         "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transaccion"
+                }
+              }
+            },
+            "description": "Pago de crédito (E9): reverso supervisado registrado."
+          },
           "202": {
             "content": {
               "application/json": {
@@ -2302,7 +3059,7 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Ventanilla (E7-08): solicitud pendiente de aprobación E0-08."
           },
           "400": {
             "content": {

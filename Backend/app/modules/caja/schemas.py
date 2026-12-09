@@ -1,6 +1,6 @@
 """DTO de Caja (OpenAPI `CAJ01`..`CAJ18`). camelCase en el JSON, Decimal en Python."""
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -32,6 +32,33 @@ def a_ecuador(valor: datetime) -> datetime:
 
 
 FechaHoraEc = Annotated[datetime, AfterValidator(a_ecuador)]
+
+
+# E7-12: fin de día de la agencia
+class PendienteFinDeDia(CamelModel):
+    tipo: str
+    id: int
+    enlace: str
+
+
+class PuntoFinDeDia(CamelModel):
+    """`pendientes` lista hasta 50 elementos; `cantidad` es el total."""
+
+    codigo: str
+    nombre: str
+    estado: Literal["OK", "FALLIDO", "NO_DISPONIBLE"]
+    cantidad: int | None
+    detalle: str
+    pendientes: list[PendienteFinDeDia]
+
+
+class FinDeDia(CamelModel):
+    id_agencia: str
+    fecha: date
+    id_fecha_contable: int
+    dia_cerrado: bool
+    listo: bool
+    puntos: list[PuntoFinDeDia]
 
 
 # CAJ-01
@@ -371,9 +398,13 @@ CodigoTipoDocumento = Annotated[
 
 
 class DepositanteVentanilla(Entrada):
-    """Quién trae el efectivo (E7-03). El titular se identifica por su cliente."""
+    """Quién trae el efectivo (E7-03).
 
-    rol: Literal["Titular", "Tercero"]
+    El titular y el autorizado se identifican por su cliente. El documento revisado es
+    opcional para el titular; sin él, el comprobante no muestra el saldo (E7-07).
+    """
+
+    rol: Literal["Titular", "Autorizado", "Tercero"]
     id_cliente: IdInt | None = None
     tipo_documento: CodigoTipoDocumento | None = None
     numero_documento: (
@@ -398,11 +429,15 @@ class DepositanteVentanilla(Entrada):
 
     @model_validator(mode="after")
     def _segun_rol(self) -> "DepositanteVentanilla":
-        tercero = (self.tipo_documento, self.numero_documento, self.nombre)
-        if self.rol == "Titular":
-            if self.id_cliente is None or any(v is not None for v in tercero):
-                raise ValueError("El titular se identifica solo por idCliente")
-        elif self.id_cliente is not None or any(v is None for v in tercero):
+        documento = (self.tipo_documento, self.numero_documento)
+        if self.rol != "Tercero":
+            if self.id_cliente is None or self.nombre is not None:
+                raise ValueError("El titular y el autorizado se indican por idCliente")
+            if any(v is None for v in documento) and (
+                self.rol == "Autorizado" or any(v is not None for v in documento)
+            ):
+                raise ValueError("Indique el tipo y el número del documento revisado")
+        elif self.id_cliente is not None or None in (*documento, self.nombre):
             raise ValueError("El tercero requiere tipo, número de documento y nombre")
         return self
 
@@ -611,6 +646,8 @@ class Comprobante(CamelModel):
 # --- CAJ-10: series de billetes ----------
 
 
+MAX_SERIES_BILLETES = 1_000
+
 Serie = Annotated[
     str,
     StringConstraints(
@@ -627,12 +664,12 @@ class SeriesBilletesRequest(Entrada):
 
     cantidad_declarada: Annotated[
         int,
-        Field(gt=0, le=1000),
+        Field(gt=0, le=MAX_SERIES_BILLETES),
     ]
 
     series: Annotated[
         list[Serie],
-        Field(min_length=1, max_length=1000),
+        Field(min_length=1, max_length=MAX_SERIES_BILLETES),
     ]
 
     @model_validator(mode="after")

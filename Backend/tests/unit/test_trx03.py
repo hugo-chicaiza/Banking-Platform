@@ -12,9 +12,11 @@ from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.servicio import Servicio
 from app.modules.caja import repository as caja_repo
+from app.modules.creditos import pagos as pagos_credito
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones import reversos
 from app.modules.transacciones.router import router
+from app.modules.transacciones.schemas import Transaccion
 from tests.caja_contexto import (
     ID_SUPERVISOR,
     JORNADA,
@@ -170,6 +172,80 @@ def test_trx03_roles_no_autorizados(ctx: Contexto, rol: str) -> None:
     cola = preparar_reverso(ctx)
     assert solicitar_reverso(ctx).status_code == 403
     cola.solicitar.assert_not_called()
+
+
+def test_trx03_sin_configuracion_404(ctx: Contexto) -> None:
+    """Con la bandera sin configurar, ventanilla no crea la solicitud."""
+    ctx.conn.execute.return_value.mappings.return_value.first.return_value = None
+    cola = Mock()
+    ctx.monkeypatch.setattr(aprobaciones, "servicio", lambda: cola)
+    respuesta = solicitar_reverso(ctx)
+
+    assert respuesta.status_code == 404
+    assert code(respuesta) == "FUNCION_NO_DISPONIBLE"
+    cola.solicitar.assert_not_called()
+
+
+def preparar_pago_credito(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Mock, Mock]:
+    ctx.conn.execute.return_value.scalar_one_or_none.side_effect = [
+        "Pago_Credito",
+        9,
+    ]
+    resolver_credito = Mock(return_value=8001)
+    ejecutar_reverso = Mock(return_value=Transaccion(id_transaccion=ID_REVERSO))
+    monkeypatch.setattr(pagos_credito, "credito_de_transaccion", resolver_credito)
+    monkeypatch.setattr(pagos_credito, "reversar_pago", ejecutar_reverso)
+    return resolver_credito, ejecutar_reverso
+
+
+def test_trx03_de_pago_credito_reutiliza_reverso_supervisado(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolver_credito, ejecutar_reverso = preparar_pago_credito(ctx, monkeypatch)
+
+    respuesta = solicitar_reverso(ctx, motivo="Corrección supervisada")
+
+    assert respuesta.status_code == 201, respuesta.text
+    assert respuesta.json()["idTransaccion"] == ID_REVERSO
+    resolver_credito.assert_called_once_with(ctx.conn, ID_ORIGINAL)
+    ejecutar_reverso.assert_called_once()
+    argumentos = ejecutar_reverso.call_args.kwargs
+    assert argumentos["id_credito"] == 8001
+    assert argumentos["id_transaccion"] == ID_ORIGINAL
+    assert argumentos["motivo"] == "Corrección supervisada"
+    assert argumentos["canal"] == 9
+
+
+def test_trx03_pago_credito_conserva_motivo_de_500(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, ejecutar_reverso = preparar_pago_credito(ctx, monkeypatch)
+    assert solicitar_reverso(ctx, motivo="x" * 500).status_code == 201
+    assert ejecutar_reverso.call_args.kwargs["motivo"] == "x" * 500
+
+
+@pytest.mark.parametrize(
+    "cuerpo", [{"motivo": "x" * 501}, {"motivo": "Ok", "desglose": []}]
+)
+def test_trx03_pago_credito_valida_como_e9(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch, cuerpo: dict[str, Any]
+) -> None:
+    _, ejecutar_reverso = preparar_pago_credito(ctx, monkeypatch)
+    respuesta = solicitar_reverso(ctx, cuerpo=cuerpo)
+    assert (respuesta.status_code, code(respuesta)) == (400, "DATOS_INVALIDOS")
+    ejecutar_reverso.assert_not_called()
+
+
+def test_trx03_pago_credito_solo_supervisor(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """El cajero puede solicitar reversos de ventanilla, no el del pago de crédito."""
+    ctx.como("CAJERO", id_interno=ID_SUPERVISOR)
+    _, ejecutar_reverso = preparar_pago_credito(ctx, monkeypatch)
+    assert solicitar_reverso(ctx).status_code == 403
+    ejecutar_reverso.assert_not_called()
 
 
 def test_trx03_transaccion_ya_reversada(ctx: Contexto) -> None:

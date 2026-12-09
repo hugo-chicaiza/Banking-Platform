@@ -89,7 +89,7 @@ def test_requisito_distingue_evidencia_pendiente_de_faltante(monkeypatch):
         "CuentaActiva": True,
     }
     soportes.scalars.return_value = ["PAGARE", "CONTRATO"]
-    evidencias.scalars.return_value = ["SEGURO_ACEPTADO"]
+    evidencias.all.return_value = [("SEGURO_ACEPTADO", 0)]
     monkeypatch.setattr(firmas, "_vigente", lambda *_: True)
     app.dependency_overrides[cooperativa] = lambda: conn
     with TestClient(app) as cliente:

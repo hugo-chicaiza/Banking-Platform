@@ -76,6 +76,25 @@ def test_trx01_supervisor_solo_su_agencia(ctx: Contexto) -> None:
     assert (offset, limite) == (0, 20)
 
 
+def test_trx01_filtros_cajero_jornada_y_comprobante(ctx: Contexto) -> None:
+    ctx.fake("listar_transacciones", ([], 0))
+    r = ctx.cliente.get(
+        BASE,
+        params={
+            **FECHAS,
+            "idCajero": 7,
+            "idJornadaCaja": 12,
+            "numeroComprobante": "VEN-20261104-000001",
+        },
+    )
+    assert r.status_code == 200, r.text
+    filtros = ctx.llamadas["listar_transacciones"][0][0]
+    assert filtros["id_cajero"] == 7
+    assert filtros["id_jornada"] == 12
+    assert filtros["numero_comprobante"] == "VEN-20261104-000001"
+    assert filtros["alcance"] == "001"
+
+
 def test_trx01_auditor_filtra_agencia_asignada(ctx: Contexto) -> None:
     ctx.usuario = replace(usuario("AUDITOR"), id_agencias=("001", "002"))
     ctx.fake("listar_transacciones", ([], 0))
@@ -101,6 +120,9 @@ def test_trx01_supervisor_otra_agencia_403(ctx: Contexto) -> None:
         {"desde": "2026-11-05", "hasta": "2026-11-01"},
         {"tipoTransaccion": "x" * 31},
         {"cuenta": 1},
+        {"idCajero": 0},
+        {"idJornadaCaja": "x"},
+        {"numeroComprobante": "A'B"},
     ],
 )
 def test_trx01_parametros_400(ctx: Contexto, params: dict[str, Any]) -> None:

@@ -475,6 +475,15 @@ def abrir_cuenta_pendiente(
             raise problema(
                 422, "PRODUCTO_NO_ES_CUENTA", "Seleccione un subproducto de cuenta."
             )
+        if (
+            es_cuenta_certificado(producto.get("tipo_cuenta"))
+            and producto.get("codigo_subproducto") != "APO001-STD"
+        ):
+            raise problema(
+                422,
+                "SUBPRODUCTO_NO_ELEGIBLE",
+                "Seleccione el subproducto de certificados de aportación.",
+            )
         elegible, motivos = productos_service.cliente_elegible(
             conn, payload.id_cliente, payload.id_sub_producto, fecha
         )

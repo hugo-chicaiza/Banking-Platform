@@ -4,6 +4,8 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
+from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
 
@@ -16,6 +18,7 @@ from sqlalchemy.exc import OperationalError
 from app.core.documentos import ServicioDocumentos
 from app.core.documentos.almacen import AlmacenMongo
 from app.core.pdf import Institucion
+from app.modules.creditos import instrumentos_demo_api as instrumentos
 from app.modules.creditos import plan_pdf, plan_versionado, recuperar_planes, resolucion
 from app.modules.creditos.amortizacion import calcular_plan
 from app.modules.creditos.schemas import Simulacion, SistemaAmortizacion
@@ -70,7 +73,9 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
                     DeclaraLicitudFondos bit, CapacidadPago decimal(18,2),
                     TasaNominalAnual decimal(18,2), CuotaReferencial decimal(18,2), TotalIntereses decimal(18,2),
                     TotalSeguros decimal(18,2), TotalImpuestos decimal(18,2), IdAgencia char(3),
-                    TipoRevision varchar(20), FechaResolucion datetime2
+                    TipoRevision varchar(20), FechaResolucion datetime2, AprobadoPor int,
+                    CONSTRAINT CK_CreditoSolicitud_AprobadoPor
+                        CHECK (TipoRevision<>'Manual' OR AprobadoPor IS NOT NULL)
                 );
                 INSERT Credito.CreditoSolicitud (IdSolicitud,IdCliente,CreadoPor,Estado,Monto,IdAgencia)
                 VALUES (1,1,1,'REVISION_MANUAL',100,'002');
@@ -85,6 +90,7 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
                     RequiereConfirmacion bit, ConfirmadoUTC datetime2, ReferenciaAceptacion uniqueidentifier
                 );
                 CREATE TABLE Credito.CreditoSolicitudHistorialEstado (
+                    IdSolicitudHis bigint IDENTITY PRIMARY KEY,
                     IdSolicitud bigint, Observacion nvarchar(300), ModificadoPor int,
                     EstadoAnterior varchar(20), EstadoNuevo varchar(20), CodigoMotivo varchar(40), Valores nvarchar(max)
                 );
@@ -126,6 +132,10 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
             assert segundo.result(timeout=15) == 409
         with motor.connect() as conn:
             assert (
+                conn.scalar(text("SELECT AprobadoPor FROM Credito.CreditoSolicitud"))
+                == 2
+            )
+            assert (
                 conn.execute(
                     text("SELECT Estado FROM Credito.CreditoSolicitud")
                 ).scalar_one()
@@ -157,6 +167,17 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
             );
         """)
         )
+        conn.exec_driver_sql(
+            "EXEC sys.sp_set_session_context @key=N'migration_database', @value=N'tempdb'"
+        )
+        migraciones = Path(__file__).resolve().parents[2] / "migrations" / "cooperativa"
+        for archivo in (
+            "202612020920_e907_firmas.up.sql",
+            "202612031710_e908_plan_estructurado.up.sql",
+        ):
+            conn.exec_driver_sql(
+                (migraciones / archivo).read_text(encoding="utf-8-sig")
+            )
     port = int(os.environ["E906_MONGO_CI_PORT"])
     with MongoClient(
         f"mongodb://127.0.0.1:{port}", serverSelectionTimeoutMS=6000
@@ -222,7 +243,7 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
         with motor.connect() as conn:
             fila = conn.execute(
                 text(
-                    "SELECT ClaveDocumento,HashSha256 FROM Credito.CreditoPlanDocumento"
+                    "SELECT ClaveDocumento,HashSha256,PlanEstructurado FROM Credito.CreditoPlanDocumento"
                 )
             ).one()
             assert (
@@ -234,5 +255,47 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
         assert plan_pdf.leer_plan_pdf(
             documentos, fila.ClaveDocumento, bytes(fila.HashSha256)
         ).contenido.startswith(b"%PDF")
+        assert Simulacion.model_validate_json(fila.PlanEstructurado) == simulacion
         assert recuperar_planes.recuperar() == 0
         assert coleccion.count_documents({}) == 1
+        _probar_instrumentos(motor, monkeypatch, documentos, coleccion, fecha)
+
+
+def _probar_instrumentos(motor, monkeypatch, documentos, coleccion, fecha):
+    # El motor de esta prueba apunta exclusivamente a tempdb en el servicio de CI.
+    # Reutilizar el plan persistido y comprobar la coordinación real SQL/Mongo.
+    with motor.begin() as conn:
+        ddl = (
+            Path(__file__).resolve().parents[2]
+            / "scripts/sql/e907/demo/01_cooperativa.sql"
+        )
+        conn.exec_driver_sql(
+            ddl.read_text(encoding="utf-8-sig").replace(
+                "N'CooperativaDB_E7_Actual_Lab'", "N'tempdb'"
+            )
+        )
+        fila = dict(
+            conn.execute(text("SELECT * FROM Credito.CreditoPlanDocumento"))
+            .mappings()
+            .one()
+        )
+    fila.update(Estado="APROBADA", SistemaAmortizacion="FRANCES", FechaPlan=fecha)
+    monkeypatch.setattr(instrumentos, "get_engine", lambda _: motor)
+    monkeypatch.setattr(instrumentos, "obtener_servicio", lambda: documentos)
+
+    for tipo in ("PAGARE", "CONTRATO"):
+        parametros = {"id": 1, "version": 1, "tipo": tipo}
+        with motor.begin() as conn:
+            referencia = instrumentos._generar(conn, parametros, fila, tipo)
+        with motor.connect() as conn:
+            guardado = instrumentos._buscar(conn, parametros)
+            assert guardado is not None
+            digest = bytes(guardado["HashSha256"])
+            clave = guardado["ClaveDocumento"]
+            assert (
+                conn.scalar(text("SELECT COUNT(*) FROM Credito.CreditoPlanPendiente"))
+                == 0
+            )
+        pdf = plan_pdf.leer_plan_pdf(documentos, clave, digest).contenido
+        assert sha256(pdf).hexdigest() == referencia.sha256
+    assert coleccion.count_documents({}) == 3

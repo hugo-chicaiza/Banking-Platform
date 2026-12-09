@@ -29,6 +29,7 @@ from app.modules.auth.service import proteger_apertura_caja
 from app.modules.boveda.repository import vincular_asiento
 from app.modules.caja import (
     aprobacion_monetaria,
+    horario,
     inventario,
     persona_ventanilla,
     reintentos,
@@ -36,6 +37,7 @@ from app.modules.caja import (
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
+    MAX_SERIES_BILLETES,
     AutorizacionCuadre,
     BorradorConteo,
     CajaFisica,
@@ -43,6 +45,7 @@ from app.modules.caja.schemas import (
     ConteoFisico,
     CuadreCaja,
     CuadreCajaCreate,
+    DepositoVentanilla,
     Desglose,
     Devolucion,
     DevolucionRequest,
@@ -58,7 +61,13 @@ from app.modules.caja.schemas import (
     SolicitudDevolucion,
 )
 from app.modules.clientes import repository as clientes_repo
-from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
+from app.modules.contabilidad import cierre_diario_repository as cierre_diario
+from app.modules.contabilidad import repository as contabilidad_repo
+from app.modules.contabilidad.asientos import (
+    OperacionContable,
+    error_dia_cerrado,
+    generar_asiento,
+)
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.cuentas import service as cuentas_service
 from app.modules.cuentas.service import (
@@ -709,6 +718,19 @@ def abrir_jornada(
                     "CAJA_INACTIVA",
                     "La caja física no está activa.",
                 )
+
+            # El bloqueo dura hasta el commit: el cierre del día (E4-06) no puede
+            # empezar entre esta comprobación y la apertura.
+            ahora = ahora_ecuador()
+            id_fecha = fecha_contable(conn, ahora)
+            if cierre_diario.bloquear_dia(conn, id_fecha) is not None:
+                raise error_dia_cerrado()
+            dia = contabilidad_repo.obtener_por_id(conn, id_fecha)
+            if dia is None or not contabilidad_repo.periodo_abierto(conn, dia["fecha"]):
+                raise problema(
+                    409, "PERIODO_CERRADO", "El período contable no está abierto."
+                )
+            horario.exigir(conn, caja["IdAgencia"], ahora)
 
             id_jornada = repo.insertar_jornada(
                 conn,
@@ -1868,7 +1890,13 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
 
     codigo_canal = "VENT"
     codigos_rechazo = (
-        frozenset({"DESGLOSE_REQUERIDO", "DESGLOSE_NO_COINCIDE_CON_MONTO"})
+        frozenset(
+            {
+                "DESGLOSE_REQUERIDO",
+                "DESGLOSE_NO_COINCIDE_CON_MONTO",
+                "LIMITE_SERIES_SUPERADO",
+            }
+        )
         | persona_ventanilla.CODIGOS_RECHAZO
     )
 
@@ -1895,6 +1923,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.ingreso = tipo == "Deposito"
         self.persona: persona_ventanilla.PersonaVentanilla | None = None
         self.fecha_hora: datetime | None = None
+        self.denominaciones_con_serie: list[int] | None = None
 
     def detalle(self) -> str:
         return (
@@ -1982,7 +2011,39 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.ingreso = ingreso
         self.validar_efectivo(conn, ingreso)
         if ingreso:
+            self.denominaciones_con_serie = _denominaciones_con_serie(
+                conn, self.datos.desglose, self.fecha_hora.date(), self.agencia
+            )
+            if self.denominaciones_con_serie and any(
+                pieza.id_denominacion in self.denominaciones_con_serie
+                and pieza.cantidad > MAX_SERIES_BILLETES
+                for pieza in self.datos.desglose or ()
+            ):
+                raise problema(
+                    422,
+                    "LIMITE_SERIES_SUPERADO",
+                    f"El depósito admite hasta {MAX_SERIES_BILLETES} billetes por "
+                    "cada denominación que exige registrar series.",
+                )
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
+            quien = (
+                self.datos.depositante
+                if isinstance(self.datos, DepositoVentanilla)
+                else None
+            )
+            if (
+                quien is not None
+                and quien.rol == "Autorizado"
+                and quien.id_cliente is not None
+                and not _puede_retirar(
+                    conn, peticion.cuenta, peticion.id_titular, quien.id_cliente
+                )
+            ):
+                raise problema(
+                    422,
+                    "PERSONA_NO_AUTORIZADA",
+                    "Quien deposita no es un autorizado vigente de la cuenta.",
+                )
             self.persona = persona_ventanilla.depositante(
                 conn,
                 self.datos,
@@ -2106,14 +2167,10 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         comprobante = _comprobante(
             conn, fila, None if self.ingreso else self.datos.desglose, descripcion
         )
-        if self.ingreso and self.fecha_hora is not None:
-            series = _denominaciones_con_serie(
-                conn, self.datos.desglose, self.fecha_hora.date(), self.agencia
+        if self.denominaciones_con_serie:
+            comprobante = comprobante.model_copy(
+                update={"denominaciones_con_serie": self.denominaciones_con_serie}
             )
-            if series:
-                comprobante = comprobante.model_copy(
-                    update={"denominaciones_con_serie": series}
-                )
         if self.ingreso and self.jornada is not None:
             excedente = _excedente_efectivo(conn, self.jornada, self.id_jornada)
             if excedente is not None:

@@ -120,6 +120,9 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/cuentas/{idCuenta}/cierre"),
         ("POST", "/api/v1/cuentas/{idCuenta}/cierre"),
         ("GET", "/api/v1/cuentas/{idCuenta}/certificado-cierre"),
+        ("GET", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes/pago-ahorro"),
         ("PATCH", "/api/v1/cuentas/{idCuenta}/estado"),
         ("GET", "/api/v1/cuentas/catalogos/motivos-bloqueo"),
         ("GET", "/api/v1/cuentas/{idCuenta}/cupos"),
@@ -267,6 +270,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         # E4-07 (#385): cierre mensual con aprobación (E0-08)
         ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"),
         ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"),
+        ("POST", "/api/v1/contabilidad/aprobacion-estados"),
+        ("POST", "/api/v1/contabilidad/redenciones-aportes/asignacion"),
         # E4-09 (#506): cálculo del Seguro de Depósitos del mes
         ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos"),
     ),
@@ -329,6 +334,8 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes"),
     ("GET", "/api/v1/parametros/comisiones"),
     ("GET", "/api/v1/parametros/comisiones/{idComision}/tarifa"),
+    ("GET", "/api/v1/parametros/comisiones/{idComision}/impuestos"),
+    ("POST", "/api/v1/parametros/comisiones/{idComision}/impuestos"),
     ("POST", "/api/v1/parametros/comisiones"),
     ("PATCH", "/api/v1/parametros/comisiones/{idComision}"),
     ("GET", "/api/v1/parametros/exoneraciones"),

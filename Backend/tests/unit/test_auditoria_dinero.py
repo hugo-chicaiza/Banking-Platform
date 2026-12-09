@@ -32,10 +32,18 @@ def test_reverso_transacciones_se_ejecuta_y_audita_en_e008():
 
 def _es(item: ast.withitem, nombre: str) -> bool:
     expresion = item.context_expr
-    # Ventanilla usa la transaccion exterior de E0-08 durante la ejecucion aprobada.
-    expresion = expresion.body if isinstance(expresion, ast.IfExp) else expresion
-    f = getattr(expresion, "func", None)
-    return getattr(f, "id", None) == nombre or getattr(f, "attr", None) == nombre
+    # Ventanilla usa la transacción exterior si está aprobada y `begin()` en el
+    # camino habitual; inspeccionar ambas ramas de la expresión condicional.
+    opciones = (
+        (expresion.body, expresion.orelse)
+        if isinstance(expresion, ast.IfExp)
+        else (expresion,)
+    )
+    return any(
+        getattr(getattr(opcion, "func", None), "id", None) == nombre
+        or getattr(getattr(opcion, "func", None), "attr", None) == nombre
+        for opcion in opciones
+    )
 
 
 @pytest.mark.parametrize("ruta", SERVICIOS_DINERO)

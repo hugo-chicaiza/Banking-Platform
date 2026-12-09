@@ -11,9 +11,9 @@ from sqlalchemy.engine import RowMapping
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.modules.creditos import (
+    consentimiento_seguro,
     expediente,
     plan_versionado,
-    registro_solicitud,
     service,
 )
 from app.modules.creditos.schemas import Simulacion, SimulacionRequest
@@ -35,6 +35,9 @@ class Decision(CamelModel):
 class Confirmacion(CamelModel):
     model_config = ConfigDict(extra="forbid")
     referencia_aceptacion: UUID
+    consentimiento_seguro: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = (
+        None
+    )
 
 
 class Resultado(CamelModel):
@@ -46,6 +49,7 @@ class Resultado(CamelModel):
     monto: Decimal | None = None
     plazo_meses: int | None = None
     inicio_vigencia: date | None = None
+    id_historial: int | None = Field(default=None, exclude=True)
 
 
 _SOLICITUD = text("""
@@ -193,21 +197,22 @@ def _validar_capacidad(
         )
 
 
-def _historial(
-    conn: Connection, id_: int, actor: int, estado: str, codigo: str
-) -> None:
-    conn.execute(
-        registro_solicitud._HISTORIAL,
-        {
-            "id": id_,
-            "actor": actor,
-            "anterior": "REVISION_MANUAL",
-            "estado": estado,
-            "codigo": codigo,
-            "motivo": codigo,
-            "valores": None,
-        },
-    )
+def _historial(conn: Connection, id_: int, actor: int, estado: str, codigo: str) -> int:
+    return conn.execute(
+        text("""
+            DECLARE @nocount bit = CASE WHEN (512 & @@OPTIONS)=512 THEN 1 ELSE 0 END;
+            SET NOCOUNT ON;
+            DECLARE @historial TABLE (Id bigint);
+            INSERT Credito.CreditoSolicitudHistorialEstado
+                (IdSolicitud, Observacion, ModificadoPor, EstadoAnterior,
+                 EstadoNuevo, CodigoMotivo, Valores)
+            OUTPUT inserted.IdSolicitudHis INTO @historial
+            VALUES (:id, :codigo, :actor, 'REVISION_MANUAL', :estado, :codigo, NULL);
+            IF @nocount=0 SET NOCOUNT OFF;
+            SELECT Id FROM @historial;
+        """),
+        {"id": id_, "actor": actor, "estado": estado, "codigo": codigo},
+    ).scalar_one()
 
 
 def _aprobar(
@@ -217,9 +222,21 @@ def _aprobar(
     condiciones: RowMapping,
     fecha: date,
     votos: int,
+    *,
+    referencia_seguro: str | None = None,
+    actor_seguro: int | None = None,
 ) -> Resultado:
     plan = Simulacion.model_validate_json(condiciones["Simulacion"])
-    plan_versionado.guardar_plan(conn, id_, plan, fecha)
+    version = plan_versionado.guardar_plan(conn, id_, plan, fecha)
+    if plan.condiciones_seguro is not None:
+        consentimiento_seguro.vincular(
+            conn,
+            id_,
+            version,
+            plan.condiciones_seguro,
+            referencia=referencia_seguro,
+            actor=actor_seguro,
+        )
     conn.execute(
         text("""
         UPDATE Credito.CreditoSolicitud SET Estado='APROBADA', TipoRevision='Manual',
@@ -241,10 +258,11 @@ def _aprobar(
             "impuesto": plan.total_impuestos,
         },
     )
-    _historial(conn, id_, actor, "APROBADA", "CRE_DECISION")
+    id_historial = _historial(conn, id_, actor, "APROBADA", "CRE_DECISION")
     return Resultado(
         id_solicitud=id_,
         estado="APROBADA",
+        id_historial=id_historial,
         votos=votos,
         requeridos=condiciones["VotosRequeridos"],
         confirmacion_pendiente=False,
@@ -312,6 +330,12 @@ def decidir(
             cambio = (
                 monto != fila["Monto"]
                 or plazo != fila["PlazoMeses"]
+                or (
+                    plan.condiciones_seguro is not None
+                    and not consentimiento_seguro.coincide_con_solicitud(
+                        conn, id_, plan.condiciones_seguro
+                    )
+                )
                 or any(
                     calculado != fila[columna]
                     for calculado, columna in (
@@ -354,17 +378,20 @@ def decidir(
         },
     )
     if datos.decision == "RECHAZAR":
+        # El esquema histórico exige responsable para toda resolución manual.
+        # La decisión efectiva queda en CreditoAprobacion y en Estado.
         conn.execute(
             text("""
             UPDATE Credito.CreditoSolicitud SET Estado='RECHAZADA', TipoRevision='Manual',
-                FechaResolucion=SYSUTCDATETIME() WHERE IdSolicitud=:id
+                FechaResolucion=SYSUTCDATETIME(), AprobadoPor=:actor WHERE IdSolicitud=:id
         """),
-            {"id": id_},
+            {"id": id_, "actor": actor},
         )
-        _historial(conn, id_, actor, "RECHAZADA", "CRE_DECISION")
+        id_historial = _historial(conn, id_, actor, "RECHAZADA", "CRE_DECISION")
         return Resultado(
             id_solicitud=id_,
             estado="RECHAZADA",
+            id_historial=id_historial,
             votos=aprobaciones,
             requeridos=cantidad,
             confirmacion_pendiente=False,
@@ -415,6 +442,15 @@ def confirmar(
             "CONFIRMACION_NO_DISPONIBLE",
             "La propuesta no esta lista para confirmar.",
         )
+    seguro = Simulacion.model_validate_json(
+        condiciones["Simulacion"]
+    ).condiciones_seguro
+    if seguro is not None and datos.consentimiento_seguro != seguro.huella:
+        raise problema(
+            409,
+            "CONSENTIMIENTO_SEGURO_REQUERIDO",
+            "Confirme la aceptación de este seguro.",
+        )
     conn.execute(
         text("""
         UPDATE Credito.CreditoCondicionesAprobacion
@@ -424,5 +460,12 @@ def confirmar(
         {"actor": actor, "id": id_, "referencia": str(datos.referencia_aceptacion)},
     )
     return _aprobar(
-        conn, id_, int(favorables[-1]["UsuarioID"]), condiciones, fecha, len(favorables)
+        conn,
+        id_,
+        int(favorables[-1]["UsuarioID"]),
+        condiciones,
+        fecha,
+        len(favorables),
+        referencia_seguro=str(datos.referencia_aceptacion) if seguro else None,
+        actor_seguro=actor if seguro else None,
     )
