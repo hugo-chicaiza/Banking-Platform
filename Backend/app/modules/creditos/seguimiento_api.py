@@ -99,6 +99,7 @@ class SeguimientoCredito(CamelModel):
     tasa_nominal_anual: Decimal
     estado: str
     estado_cartera: str
+    debito_automatico: bool
     condicion: str
     fecha_desembolso: date
     fecha_cancelacion: date | None
@@ -300,7 +301,7 @@ def _credito(conn: Connection, id_credito: int, usuario: UsuarioActual):
             text("""
                 SELECT IdCredito,NumeroCredito,IdSolicitud,IdCliente,IdAgencia,
                        IdSubProducto,MontoOriginal,CapitalPendiente,TasaNominalAnual,
-                       Estado,EstadoCartera,Condicion,FechaDesembolso,FechaCancelacion
+                       Estado,EstadoCartera,Condicion,FechaDesembolso,FechaCancelacion,DebitoAutomatico
                 FROM Credito.Credito WITH (HOLDLOCK)
                 WHERE IdCredito=:credito
             """),
@@ -425,6 +426,7 @@ def obtener_seguimiento(
         tasa_nominal_anual=credito["TasaNominalAnual"],
         estado=credito["Estado"],
         estado_cartera=credito["EstadoCartera"],
+        debito_automatico=bool(credito.get("DebitoAutomatico", False)),
         condicion=credito["Condicion"],
         fecha_desembolso=credito["FechaDesembolso"],
         fecha_cancelacion=credito["FechaCancelacion"],
