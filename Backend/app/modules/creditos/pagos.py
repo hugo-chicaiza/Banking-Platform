@@ -1254,7 +1254,14 @@ class ReversoPago:
         total_aplicado = sum(
             (Decimal(str(fila["TotalPagado"])) for fila in filas), Decimal(0)
         )
-        cancelacion = all(fila.get("EsCancelacionAnticipada") for fila in filas)
+        tipos_pago = {bool(fila.get("EsCancelacionAnticipada")) for fila in filas}
+        cancelacion = tipos_pago == {True}
+        if len(tipos_pago) != 1 or (cancelacion and credito["Estado"] != "Cancelado"):
+            raise problema(
+                409,
+                "REVERSO_CANCELACION_INCONSISTENTE",
+                "El estado del crédito y las aplicaciones no corresponden a la cancelación.",
+            )
         validar_reverso_pago(
             titular_valido=credito["IdCliente"] == credito["Titular"],
             agencia_valida=(
