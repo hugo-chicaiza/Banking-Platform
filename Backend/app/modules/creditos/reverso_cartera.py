@@ -20,6 +20,34 @@ class CobroSuspendidoReactivado:
     fecha_suspension: date | None = None
 
 
+def validar_revision_posterior(
+    conn: Connection, credito: int, transaccion: int
+) -> None:
+    """Protege el saldo inicial del nuevo plan contra reversos de cuotas anteriores."""
+    if not conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoRevisionAplicada',N'U')")
+    ).scalar():
+        return
+    posterior = conn.execute(
+        text("""
+        SELECT TOP(1) 1
+        FROM Credito.CreditoRevisionAplicada a WITH(HOLDLOCK)
+        JOIN Credito.CreditoRevisionSolicitud r WITH(HOLDLOCK) ON r.IdRevision=a.IdRevision
+        JOIN Credito.CreditoCuota q WITH(HOLDLOCK) ON q.IdCredito=r.IdCredito
+        JOIN Credito.CreditoPlanAmortizacion pl WITH(HOLDLOCK) ON pl.IdPlanCuota=q.IdPlanCuota
+        JOIN Credito.CreditoCuotaPago p WITH(HOLDLOCK) ON p.IdCuota=q.IdCuota
+        WHERE r.IdCredito=:credito AND p.IdTransaccion=:transaccion AND pl.Version<a.VersionPlan
+        """),
+        {"credito": credito, "transaccion": transaccion},
+    ).scalar()
+    if posterior:
+        raise problema(
+            409,
+            "REVERSO_REVISION_POSTERIOR",
+            "Existe un plan posterior aplicado. Concilie la revisión antes de reversar un pago anterior.",
+        )
+
+
 def detectar_reactivacion(
     conn: Connection, credito: int, transaccion: int
 ) -> CobroSuspendidoReactivado | None:

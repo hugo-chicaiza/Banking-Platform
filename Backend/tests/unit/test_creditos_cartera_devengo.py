@@ -142,6 +142,7 @@ def test_auxiliares_seleccionados_segun_estado_de_cada_cuota(
 
 def test_mayor_no_acepta_auxiliar_con_saldo_invertido() -> None:
     conn = Mock()
+    conn.execute.return_value.scalar.return_value = None
     conn.execute.return_value.all.return_value = [
         SimpleNamespace(Saldo=Decimal(80), IdCuentaContable=1),
         SimpleNamespace(Saldo=Decimal(20), IdCuentaContable=2),
@@ -520,3 +521,26 @@ def test_reactivacion_resta_primero_recuperacion_del_ejercicio_anterior(
     assert cartera_devengo._interes_por_reactivar(
         conn, BASE.credito, FECHA, origen
     ) == (cartera_devengo.InteresPorEjercicio(Decimal(5), Decimal(2)))
+
+
+def test_mayor_incluye_atribucion_del_asiento_mensual():
+    conn = Mock()
+    mov = Mock()
+    mov.all.return_value = [
+        SimpleNamespace(IdCuentaContable=1, Saldo=Decimal(100)),
+        SimpleNamespace(IdCuentaContable=2, Saldo=Decimal(-20)),
+    ]
+    esquema = Mock()
+    esquema.scalar.return_value = 100
+    atribucion = Mock()
+    atribucion.all.return_value = [
+        SimpleNamespace(IdCuentaContable=1, Diferencia=Decimal(-40)),
+        SimpleNamespace(IdCuentaContable=2, Diferencia=Decimal(40)),
+    ]
+    sin_revisiones = Mock()
+    sin_revisiones.scalar.return_value = None
+    conn.execute.side_effect = [mov, esquema, atribucion, sin_revisiones]
+    assert cartera_devengo._cartera_origen(conn, 1, FECHA) == {
+        1: Decimal(60),
+        2: Decimal(20),
+    }

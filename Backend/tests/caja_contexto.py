@@ -15,7 +15,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError
 
@@ -25,6 +25,7 @@ from app.core.security import audit
 from app.core.security.auth import Usuario, usuario_actual
 from app.core.security.operador import RegistroAuditado, resolver_id_interno
 from app.core.security.permisos import permisos_de
+from app.modules.caja import limite_efectivo
 from app.modules.caja import repository as caja_repo
 
 BASE = "/api/v1/caja"
@@ -84,6 +85,8 @@ class Contexto:
             "registrar",
             self.eventos.append,
         )
+        # Sin mínimo de apertura salvo que la prueba lo fije con fake("minimo_vigente").
+        monkeypatch.setattr(limite_efectivo, "minimo_vigente", lambda *_: None)
 
         # E0-05 B: el éxito de las operaciones de dinero va a la bandeja dentro de la
         # transacción (confirmar). Se ejecuta el real (valida el contenido) y el evento
@@ -187,6 +190,12 @@ def crear_contexto(
     ctx.id_interno = id_interno
 
     return ctx
+
+
+def detalle(error: HTTPException) -> dict[str, Any]:
+    """El cuerpo de un error de negocio (``problema``) levantado sin pasar por HTTP."""
+    assert isinstance(error.detail, dict)
+    return error.detail
 
 
 def code(respuesta: Any) -> str:

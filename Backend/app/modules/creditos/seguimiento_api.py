@@ -5,11 +5,13 @@ from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
+from pydantic import computed_field
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
+from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, seguridad
 from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
 from app.core.pdf import respuesta_pdf
@@ -53,6 +55,28 @@ class CuotaSeguimiento(CamelModel):
     impuestos_pagados: Decimal
     estado: str
 
+    @computed_field
+    @property
+    def importe_original(self) -> Decimal:
+        return self.capital + self.interes + self.seguros + self.impuestos
+
+    @computed_field
+    @property
+    def total_abonado(self) -> Decimal:
+        return (
+            self.capital_abonado
+            + self.interes_pagado
+            + self.seguros_pagados
+            + self.impuestos_pagados
+        )
+
+    @computed_field
+    @property
+    def importe_pendiente(self) -> Decimal:
+        if self.estado == "CANCELADA":
+            return Decimal("0.00")
+        return self.importe_original - self.total_abonado
+
 
 class PagoSeguimiento(CamelModel):
     id_transaccion: int
@@ -87,6 +111,13 @@ class EventoSeguimiento(CamelModel):
     estado_nuevo: str | None = None
 
 
+class CalificacionCorte(CamelModel):
+    anio: int
+    mes: int
+    categoria: str
+    provision: Decimal
+
+
 class SeguimientoCredito(CamelModel):
     id_credito: int
     numero_credito: str
@@ -106,6 +137,7 @@ class SeguimientoCredito(CamelModel):
     cuotas: list[CuotaSeguimiento]
     pagos: list[PagoSeguimiento]
     historial: list[EventoSeguimiento]
+    calificacion_corte: CalificacionCorte | None = None
 
 
 class PlanExpediente(CamelModel):
@@ -412,6 +444,23 @@ def obtener_seguimiento(
         .mappings()
         .all()
     )
+    calificacion = None
+    if get_settings().e914_cierre_mensual:
+        fila = (
+            conn.execute(
+                text("""
+            SELECT TOP(1) Anio AS anio,Mes AS mes,Categoria AS categoria,
+                   ProvisionEjercicio + ProvisionAnteriores AS provision
+            FROM Credito.CreditoClasificacion
+            WHERE IdCredito=:credito ORDER BY Anio DESC,Mes DESC
+        """),
+                {"credito": idCredito},
+            )
+            .mappings()
+            .one_or_none()
+        )
+        if fila is not None:
+            calificacion = CalificacionCorte.model_validate(dict(fila))
     evidencia = auditoria_decisiones(bitacora, credito["IdSolicitud"])
     response.headers["Cache-Control"] = "no-store"
     return SeguimientoCredito(
@@ -430,6 +479,7 @@ def obtener_seguimiento(
         condicion=credito["Condicion"],
         fecha_desembolso=credito["FechaDesembolso"],
         fecha_cancelacion=credito["FechaCancelacion"],
+        calificacion_corte=calificacion,
         cuotas=[CuotaSeguimiento.model_validate(dict(fila)) for fila in cuotas],
         pagos=[PagoSeguimiento.model_validate(dict(fila)) for fila in pagos],
         historial=[

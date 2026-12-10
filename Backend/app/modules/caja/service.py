@@ -31,6 +31,7 @@ from app.modules.caja import (
     aprobacion_monetaria,
     horario,
     inventario,
+    limite_efectivo,
     persona_ventanilla,
     recuento,
     reintentos,
@@ -52,6 +53,7 @@ from app.modules.caja.schemas import (
     DevolucionRequest,
     Dotacion,
     Jornada,
+    JornadaActual,
     JornadaOpen,
     MovimientoCaja,
     OperacionVentanilla,
@@ -102,7 +104,7 @@ def agencia_consultable(
     return agencia_de_consulta(usuario, pedida)
 
 
-def _caja(fila: Fila) -> CajaFisica:
+def _caja(fila: Fila, minimo: Decimal | None = None) -> CajaFisica:
     """Convierte una fila SQL al modelo CajaFisica."""
 
     return CajaFisica(
@@ -112,6 +114,7 @@ def _caja(fila: Fila) -> CajaFisica:
         estado=fila["Estado"],
         descripcion_estado=fila["DescripcionEstado"],
         limite_efectivo_caja=fila["LimiteEfectivoCaja"],
+        monto_minimo_apertura=minimo,
     )
 
 
@@ -139,8 +142,13 @@ def listar_cajas_fisicas(
         agencia,
         activa,
     )
-
-    return [_caja(fila) for fila in filas]
+    hoy = ahora_ecuador().date()
+    minimos: dict[str, Decimal | None] = {}
+    for fila in filas:
+        codigo = fila["IdAgencia"].strip()
+        if codigo not in minimos:
+            minimos[codigo] = limite_efectivo.minimo_vigente(conn, hoy, codigo)
+    return [_caja(fila, minimos[fila["IdAgencia"].strip()]) for fila in filas]
 
 
 # ---------------------------------------------------------------------
@@ -758,7 +766,7 @@ def abrir_jornada(
 def jornada_actual(
     conn: Connection,
     id_interno: int | None,
-) -> Jornada:
+) -> JornadaActual:
     fila = repo.jornada_abierta_de_usuario(
         conn,
         exigir_id_interno(id_interno),
@@ -771,8 +779,13 @@ def jornada_actual(
             "SIN_JORNADA_ABIERTA",
             "No tiene una jornada abierta.",
         )
-
-    return _jornada(fila)
+    jornada = _jornada(fila)
+    return JornadaActual(
+        **jornada.model_dump(),
+        monto_minimo_apertura=limite_efectivo.minimo_vigente(
+            conn, ahora_ecuador().date(), jornada.id_agencia
+        ),
+    )
 
 
 # --- CAJ-07: dotación ----------
@@ -828,18 +841,22 @@ def validar_custodia(
         )
 
 
-def monto_de_desglose(conn: Connection, desglose: list[Desglose]) -> Decimal:
-    """Suma valor facial x cantidad; 422 si alguna denominación no existe."""
+def monto_de_desglose(
+    conn: Connection, desglose: list[Desglose], *, solo_activas: bool = False
+) -> Decimal:
+    """Suma valor facial x cantidad; 422 si alguna denominación no existe (o, con
+    `solo_activas`, no está activa en el catálogo)."""
     valores = repo.valores_denominaciones(
         conn,
         [d.id_denominacion for d in desglose],
+        solo_activas=solo_activas,
     )
 
     if len(valores) != len(desglose):
         raise problema(
             422,
             "DENOMINACION_NO_ENCONTRADA",
-            "Una denominación no existe.",
+            "Una denominación no existe o no está activa.",
         )
 
     return sum(
@@ -1744,7 +1761,9 @@ def _validar_desglose(
             )
         return
 
-    if monto_de_desglose(conn, datos.desglose) != datos.monto:
+    # Depósitos y retiros: todas las denominaciones activas del catálogo, ninguna lista
+    # propia de ventanilla.
+    if monto_de_desglose(conn, datos.desglose, solo_activas=True) != datos.monto:
         raise problema(
             422,
             "DESGLOSE_NO_COINCIDE_CON_MONTO",
@@ -1964,6 +1983,19 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             self.usuario.agencia(),
         )
 
+    def resolver_canal(self, conn: Connection, canal: int) -> int:
+        if isinstance(self.deps, DependenciasVentanilla):
+            self.deps = self.deps.con_canal(conn)
+            return self.deps.id_canal_ventanilla
+        return canal
+
+    def fijar_agencia(self, conn: Connection, jornada: Fila) -> None:
+        """Agencia de la jornada y, desde ella, el país de origen del catálogo."""
+        self.jornada = jornada
+        self.agencia = str(jornada["IdAgencia"]).strip()
+        if isinstance(self.deps, DependenciasVentanilla):
+            self.deps = self.deps.con_pais(conn, self.agencia)
+
     def validar_repeticion(self, conn: Connection, previa: Fila) -> None:
         if self._agencia_actual() != str(previa["IdAgencia"] or "").strip():
             raise problema(
@@ -2000,8 +2032,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         verificar_alcance(self.usuario, self.cajero, jornada, ("CAJERO",))
         if jornada["Estado"] == "ABIERTA":
             repo.exigir_jornada_en_dia_contable(conn, jornada, self.fecha_hora)
-        self.jornada = jornada
-        self.agencia = str(jornada["IdAgencia"]).strip()
+        self.fijar_agencia(conn, jornada)
         aprobada = peticion.id_solicitud_aprobada is not None
         if not prevalidacion and not aprobada and self.usuario.id_organizacion:
             aprobacion_monetaria.recuperar_pendiente(
@@ -2163,7 +2194,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         )
         if id_tipo is None:
             raise problema(
-                500,
+                503,
                 "CONFIGURACION_INCOMPLETA",
                 "Falta configurar el tipo de movimiento de caja.",
             )
@@ -2244,13 +2275,23 @@ def _contexto_ventanilla(
         huella=huella,
         id_solicitud_aprobada=id_solicitud_aprobada,
     )
+    return canal_inicial(deps), nucleo.ContextoOperacion(adaptador, peticion)
+
+
+def canal_inicial(deps: DependenciasOperacion) -> int:
+    """Canal con el que se invoca al núcleo.
+
+    Ventanilla lo resuelve el núcleo desde el catálogo, después de las banderas (0 aquí).
+    Unas dependencias sin configurar responden 501 auditado en el núcleo.
+    """
+    if isinstance(deps, DependenciasVentanilla):
+        return 0
     try:
-        canal = deps.id_canal_ventanilla
+        return deps.id_canal_ventanilla
     except HTTPException as error:
         if error.status_code != 501:
             raise
-        canal = 0  # El núcleo responde 501 auditado al verificar las dependencias.
-    return canal, nucleo.ContextoOperacion(adaptador, peticion)
+        return 0
 
 
 def operacion_ventanilla(

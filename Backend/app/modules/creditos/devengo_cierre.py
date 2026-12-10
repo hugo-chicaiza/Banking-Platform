@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
@@ -13,7 +13,7 @@ from app.modules.contabilidad.service import (
     ahora_ecuador,
     obtener_fecha_contable_actual,
 )
-from app.modules.creditos.cartera_devengo import transicion
+from app.modules.creditos.cartera_devengo import retener_suspension_revision, transicion
 from app.modules.creditos.devengo import BaseDevengo, contabilizar_dia
 from app.modules.parametros.general import valor_vigente
 
@@ -41,11 +41,14 @@ def _inicio(conn: Connection, fecha: date) -> date | None:
     return inicio
 
 
-def _seleccionar(
-    conn: Connection, fecha: date, id_fecha: int, actor: int
-) -> list[BaseDevengo]:
-    filas = conn.execute(
-        text("""
+def cartera_al_corte(
+    conn: Connection,
+    fecha: date,
+    *,
+    incluir_sin_capital: bool = False,
+    agencias: tuple[str, ...] | None = None,
+):
+    consulta = """
             WITH Pagos AS (
                 SELECT p.IdCuota,SUM(p.Capital) AS Capital
                 FROM Credito.CreditoCuotaPago p WITH (HOLDLOCK)
@@ -54,9 +57,10 @@ def _seleccionar(
                 WHERE p.FechaPago<=:fecha AND r.IdCreditoCuotaPago IS NULL
                 GROUP BY p.IdCuota
             )
-            SELECT c.IdCredito,RTRIM(c.IdAgencia) AS Agencia,c.IdSubProducto,c.Condicion,
+            SELECT c.IdCredito,RTRIM(c.IdAgencia) AS Agencia,c.IdSubProducto,/*CONDICION*/ AS Condicion,
+                   c.NumeroCredito,s.CreadoPor AS IdAsesor,
                    c.TasaNominalAnual,SUM(q.CapitalOriginal-COALESCE(p.Capital,0)) AS Capital,
-                   c.EstadoCartera,tc.Segmento,hist.Suspendida,
+                   c.EstadoCartera,tc.Segmento,hist.Suspendida,tc.IdTipoCredito,
                    MIN(CASE WHEN q.CapitalOriginal>COALESCE(p.Capital,0)
                                    AND q.Vencimiento<:fecha THEN q.Vencimiento END) AS VencidaDesde
             FROM Credito.Credito c WITH (HOLDLOCK)
@@ -69,7 +73,8 @@ def _seleccionar(
                 JOIN Contabilidad.FechaContable f ON f.IdFechaContable=e.IdFechaContable
                 WHERE e.IdCredito=c.IdCredito AND f.Fecha<=:fecha ORDER BY f.Fecha DESC
             ) hist
-            WHERE c.FechaDesembolso<=:fecha AND (
+            /*REVISION*/
+            WHERE (:todas_agencias=1 OR c.IdAgencia IN :agencias) AND c.FechaDesembolso<=:fecha AND (
               c.Estado<>'Anulado' OR EXISTS (
                 SELECT 1 FROM Credito.CreditoDesembolso d
                 JOIN Transacciones.Transaccion rev ON rev.IdTransaccionRelacionada=d.IdTransaccionDesembolso
@@ -85,14 +90,46 @@ def _seleccionar(
                   WHERE h.IdCuota=q.IdCuota AND a.VigenteDesde<=:fecha
                     AND (a.ReversadoDesde IS NULL OR a.ReversadoDesde>:fecha)
               )
-            GROUP BY c.IdCredito,c.IdAgencia,c.IdSubProducto,c.Condicion,c.TasaNominalAnual,
-                     c.EstadoCartera,tc.Segmento,hist.Suspendida
-            HAVING SUM(q.CapitalOriginal-COALESCE(p.Capital,0))<>0
+            GROUP BY c.IdCredito,c.IdAgencia,c.IdSubProducto,/*CONDICION*/,c.TasaNominalAnual,
+                     c.NumeroCredito,s.CreadoPor,
+                     c.EstadoCartera,tc.Segmento,hist.Suspendida,tc.IdTipoCredito
+            HAVING :incluir_sin_capital=1 OR SUM(q.CapitalOriginal-COALESCE(p.Capital,0))<>0
                OR hist.Suspendida=1 OR c.EstadoCartera='NoDevenga'
             ORDER BY c.IdCredito
-        """),
-        {"fecha": fecha},
+        """
+    condicion = "c.Condicion"
+    revision = ""
+    if conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoRevisionAplicada',N'U')")
+    ).scalar():
+        condicion = "COALESCE(revision.CondicionAnterior,c.Condicion)"
+        revision = """
+            OUTER APPLY (
+                SELECT TOP(1) a.CondicionAnterior
+                FROM Credito.CreditoRevisionAplicada a WITH (HOLDLOCK)
+                JOIN Credito.CreditoRevisionSolicitud r ON r.IdRevision=a.IdRevision
+                WHERE r.IdCredito=c.IdCredito AND a.FechaContable>:fecha
+                ORDER BY a.FechaContable,a.IdRevision
+            ) revision
+        """
+    consulta = consulta.replace("/*CONDICION*/", condicion).replace(
+        "/*REVISION*/", revision
+    )
+    return conn.execute(
+        text(consulta).bindparams(bindparam("agencias", expanding=True)),
+        {
+            "fecha": fecha,
+            "incluir_sin_capital": int(incluir_sin_capital),
+            "todas_agencias": int(agencias is None),
+            "agencias": agencias or (),
+        },
     ).all()
+
+
+def _seleccionar(
+    conn: Connection, fecha: date, id_fecha: int, actor: int
+) -> list[BaseDevengo]:
+    filas = cartera_al_corte(conn, fecha)
     bases = []
     umbrales: dict[str, int] = {}
     instante = ahora_ecuador()
@@ -140,6 +177,11 @@ def _seleccionar(
                 transicion(conn, base, fecha, id_fecha, actor, instante, True)
                 suspendida = True
         if suspendida and fila.VencidaDesde is None:
+            if base.condicion in (
+                "REFINANCIADA",
+                "REESTRUCTURADA",
+            ) and retener_suspension_revision(conn, base.credito, fecha):
+                continue
             transicion(conn, base, fecha, id_fecha, actor, instante, False)
             suspendida = False
         if fila.Capital and not suspendida:

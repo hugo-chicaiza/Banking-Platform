@@ -57,16 +57,25 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
                     VALUES ('2026-11-29','000125','VEN-001-0000125','261129000125','000125'),
                            ('2026-11-29','000999','VEN-002-0000999','261129000999','000999');
                 """)
-                # Catálogo mínimo: el prefijo del comprobante viene de TipoTransaccionCanal.
+                # Catálogo mínimo: canal VENT y la fila Deposito (prefijo y procesamiento).
+                conn.exec_driver_sql("CREATE SCHEMA Canal")
                 conn.exec_driver_sql("""
+                    CREATE TABLE Canal.Canal (
+                        IdCanal int NOT NULL PRIMARY KEY, CodigoCanal varchar(10) NOT NULL,
+                        Estado char(1) NOT NULL, RequiereJornadaCaja bit NOT NULL
+                    );
+                    INSERT Canal.Canal VALUES (4, 'VENT', 'A', 1);
                     CREATE TABLE Transacciones.TipoTransaccionCanal (
                         CodigoTipo varchar(30) NOT NULL, IdCanal int NOT NULL,
-                        PrefijoComprobante char(3) NULL,
+                        PrefijoComprobante char(3) NULL, CodigoProcesamiento char(6) NULL,
+                        CodigoTipoAsiento varchar(30) NULL,
+                        CodigoMovimientoCaja varchar(20) NULL, Permitido bit NOT NULL,
                         PRIMARY KEY (CodigoTipo, IdCanal)
                     );
-                    INSERT Transacciones.TipoTransaccionCanal VALUES ('Deposito', 4, 'VEN');
+                    INSERT Transacciones.TipoTransaccionCanal
+                    VALUES ('Deposito', 4, 'VEN', '210000', 'CAJA_DEPOSITO', 'DEPOSITO', 1);
                 """)
-            adaptador = DependenciasDeposito(4, "ECU", "DEP_I", "210000")
+                adaptador = DependenciasDeposito().con_canal(conn)
             ahora = datetime(2026, 11, 30, 11)
             entrada_simultanea = Barrier(2)
 
@@ -115,5 +124,6 @@ def test_consecutivos_paralelos_y_rollback_sql() -> None:
             assert anterior == posterior
             assert posterior.secuencial == "000003"
             assert posterior.numero_comprobante == "VEN-001-0000128"
+            assert posterior.codigo_procesamiento == "210000"
         finally:
             engine.dispose()

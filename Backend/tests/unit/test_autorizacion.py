@@ -459,6 +459,15 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/creditos/simulaciones"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/creditos/{idCredito}/refinanciaciones/cotizacion"): (),
+    ("POST", "/api/v1/creditos/{idCredito}/refinanciaciones"): (),
+    ("POST", "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/decision"): (
+        "APROBADOR_CREDITO",
+    ),
+    ("POST", "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion"): (
+        "APROBADOR_CREDITO",
+    ),
+    ("GET", "/api/v1/creditos/refinanciaciones/pendientes"): ("APROBADOR_CREDITO",),
     ("GET", "/api/v1/creditos/{idCredito}/pagos/previsualizacion"): ("CAJERO",),
     ("GET", "/api/v1/creditos/{idCredito}/certificado-cancelacion"): ("CAJERO",),
     ("GET", "/api/v1/creditos/solicitudes"): ("ASESOR", "ADMIN", "APROBADOR_CREDITO"),
@@ -713,6 +722,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
         "ADMIN",
     ),
+    # Máximo de efectivo de una caja: solicitud a la cola E1-10
+    ("PUT", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo"): ("ADMIN",),
     # CAJ-02: consulta de jornadas
     ("GET", "/api/v1/caja/jornadas"): (
         "SUPERVISOR",
@@ -1269,6 +1280,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         usuario = replace(usuario, permisos=(*usuario.permisos, "caj-deposito"))
     if ruta[1] == "/api/v1/creditos/{idCredito}/certificado-cancelacion":
         usuario = replace(usuario, id_agencia="001", id_agencias=("001",), id_interno=3)
+    if "/refinanciaciones" in ruta[1]:
+        permiso = "cre-refinanciar" if not roles else "cre-solicitar:aprobar"
+        usuario = replace(usuario, permisos=(*usuario.permisos, permiso))
     if ruta == ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion"):
         usuario = replace(
             usuario, permisos=(*usuario.permisos, "cre-solicitar:aprobar")
@@ -1311,6 +1325,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             "/api/v1/parametros/{clave}",
             "/api/v1/parametros/{clave}/valores",
             "/api/v1/parametros/{clave}/valores/{id_valor}",
+            "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo",
         }
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
@@ -1330,6 +1345,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             identidad, "get_organizacion_id", lambda: usuario.id_organizacion
         )
     if ruta[1] in {
+        "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion",
+        "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/decision",
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",

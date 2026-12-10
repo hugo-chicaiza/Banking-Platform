@@ -40,17 +40,36 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
     yield crear_contexto(monkeypatch, router)
 
 
-def test_caj09_sin_configuracion_responde_404_sin_movimiento(ctx: Contexto) -> None:
+def test_caj09_funcion_apagada_responde_404_antes_del_catalogo(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sin bandera vigente: 404 sin resolver canal ni país y sin mover nada."""
     ctx.conn.execute.return_value.mappings.return_value.first.return_value = None
     ctx.fake("buscar_por_registro_unico", None, trx_repo)
-    r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
-    assert r.status_code == 404
-    assert code(r) == "FUNCION_NO_DISPONIBLE"
+    catalogo = Mock(side_effect=AssertionError("no debe leerse el catálogo"))
+    monkeypatch.setattr(
+        contabilidad_ventanilla.catalogo_operacion, "id_canal", catalogo
+    )
+    monkeypatch.setattr(
+        contabilidad_ventanilla.catalogo_operacion, "pais_agencia", catalogo
+    )
+    for ruta, cuerpo in (
+        ("depositos", CUERPO_DEPOSITO),
+        (
+            "operaciones/prevalidacion",
+            {
+                **{k: v for k, v in CUERPO_DEPOSITO.items() if k != "registroUnico"},
+                "tipo": "Deposito",
+            },
+        ),
+    ):
+        r = ctx.cliente.post(f"{BASE}/jornadas/55/{ruta}", json=cuerpo)
+        assert r.status_code == 404, r.json()
+        assert code(r) == "FUNCION_NO_DISPONIBLE"
+    catalogo.assert_not_called()
     assert not ctx.llamadas["buscar_por_registro_unico"]
-    ctx.conn.begin.assert_not_called()
+    assert not ctx.llamadas.get("insertar_transaccion")
     assert ctx.resultado_auditoria() == "Fallido"
-
-    ctx.conn.execute.assert_called_once()
 
 
 def test_caj09_deposito_completo(ctx: Contexto) -> None:
@@ -96,7 +115,16 @@ def test_caj09_invoca_adaptador_configurado(
         {"CodigoRespuesta": respuesta, "Comision": 0, "Mensaje": "Resultado"},
         trx_repo,
     )
-    real = contabilidad_ventanilla.DependenciasDeposito(4, "ECU", "DEP_I", "210000")
+    real = contabilidad_ventanilla.DependenciasDeposito()
+    # Canal y país salen del catálogo, nunca del entorno.
+    monkeypatch.setattr(
+        contabilidad_ventanilla.catalogo_operacion, "id_canal", Mock(return_value=4)
+    )
+    monkeypatch.setattr(
+        contabilidad_ventanilla.catalogo_operacion,
+        "pais_agencia",
+        Mock(return_value="ECU"),
+    )
     ctx.app.dependency_overrides[contabilidad_ventanilla.dependencias_deposito] = (
         lambda: real
     )
@@ -124,12 +152,6 @@ def test_caj09_invoca_adaptador_configurado(
         Mock(return_value=Decimal("10000.00")),
     )
     monkeypatch.setattr(service, "_excedente_efectivo", Mock(return_value=None))
-    # Rechazos numerados antes de `con_catalogo` resuelven el prefijo en el catálogo.
-    monkeypatch.setattr(
-        contabilidad_ventanilla.DependenciasVentanilla,
-        "_prefijo_comprobante",
-        lambda self, conn: self._prefijo or "VEN",
-    )
     monkeypatch.setattr(service.reintentos, "recuperar_sin_cuenta", Mock())
     monkeypatch.setattr(service.nucleo, "calcular_comisiones", Mock(return_value=[]))
     monkeypatch.setattr(contabilidad_ventanilla, "contabilizar_deposito", motor)
@@ -386,7 +408,7 @@ def test_caj09_tipo_de_transaccion_no_configurado_falla_cerrado(ctx: Contexto) -
     preparar_ventanilla(ctx)
     ctx.fake("tipo_transaccion", None, trx_repo)
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
-    assert r.status_code == 500
+    assert r.status_code == 503
     assert code(r) == "CONFIGURACION_INCOMPLETA"
     assert not ctx.llamadas.get("aplicar_movimiento_cuenta")
 

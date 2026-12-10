@@ -69,6 +69,10 @@ class CajaFisica(CamelModel):
     estado: bool | None = None
     descripcion_estado: str | None = None
     limite_efectivo_caja: Money | None = None
+    monto_minimo_apertura: Money | None = Field(
+        default=None,
+        description="Mínimo vigente hoy para la dotación INICIAL en la agencia; null si no se exige.",
+    )
 
 
 # --- CAJ-02: Consulta de jornadas ------------------------------------
@@ -85,6 +89,13 @@ class Jornada(CamelModel):
     dinero_inicial: Money
     estado: Literal["ABIERTA", "CERRADA", "CANCELADA"]
     observacion: str | None = None
+
+
+class JornadaActual(Jornada):
+    monto_minimo_apertura: Money | None = Field(
+        default=None,
+        description="Mínimo vigente hoy para la dotación INICIAL en la agencia; null si no se exige.",
+    )
 
 
 class PageJornada(CamelModel):

@@ -420,6 +420,12 @@ DetalleConcepto = Annotated[
 ]
 
 
+_ESTADO_CONCEPTO = (
+    "Inactivo impide crear plantillas nuevas con el concepto; no afecta las existentes "
+    "ni los asientos automáticos."
+)
+
+
 def _al_menos_un_campo(modelo: CamelModel) -> None:
     # null cuenta como no enviado: no hay nada que cambiar
     if all(getattr(modelo, campo) is None for campo in type(modelo).model_fields):
@@ -441,12 +447,14 @@ class TipoAsiento(CamelModel):
         "Cuentas, Contabilidad); null mientras no esté asignado."
     )
     requiere_aprobacion: bool = Field(
-        description="Solo en tipos manuales: el asiento pasa por aprobación (E0-08) "
-        "antes de contabilizarse. En los automáticos es siempre false."
+        description="Solo en tipos manuales: el asiento debe pasar por aprobación "
+        "(E0-08) antes de contabilizarse. En los automáticos es siempre false. Por "
+        "ahora solo se guarda: los asientos manuales pasan siempre por aprobación; el "
+        "flujo sin aprobación va en otro issue."
     )
     tiene_plantilla_vigente: bool = Field(
-        description="Tiene una plantilla aprobada y vigente: si es automático, no se "
-        "puede desactivar."
+        description="Tiene una plantilla aprobada que no venció (vigente o programada) "
+        "o una plantilla de bóveda: si es automático, no se puede desactivar."
     )
     estado: EstadoCatalogo
 
@@ -461,7 +469,8 @@ class TipoAsientoEditar(CamelModel):
     descripcion: DescripcionTipoAsiento | None = None
     estado: EstadoCatalogo | None = None
     requiere_aprobacion: Annotated[bool, Field(strict=True)] | None = Field(
-        default=None, description="Solo se acepta en tipos manuales."
+        default=None,
+        description="true solo se acepta en tipos manuales; false se acepta siempre.",
     )
 
     @model_validator(mode="after")
@@ -476,7 +485,7 @@ class ConceptoContable(CamelModel):
     id_concepto_contable: int
     codigo: str
     detalle: str
-    estado: EstadoCatalogo
+    estado: EstadoCatalogo = Field(description=_ESTADO_CONCEPTO)
     tiene_asientos: bool = Field(
         description="Ya lo usa algún asiento: no se elimina, solo se desactiva."
     )
@@ -498,7 +507,7 @@ class ConceptoContableEditar(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     detalle: DetalleConcepto | None = None
-    estado: EstadoCatalogo | None = None
+    estado: EstadoCatalogo | None = Field(default=None, description=_ESTADO_CONCEPTO)
 
     @model_validator(mode="after")
     def _algun_cambio(self) -> "ConceptoContableEditar":

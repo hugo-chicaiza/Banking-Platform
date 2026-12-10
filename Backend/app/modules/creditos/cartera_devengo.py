@@ -82,9 +82,52 @@ def _cartera_origen(conn: Connection, credito: int, fecha: date) -> dict[int, De
     """),
         {"credito": credito, "fecha": fecha},
     ).all()
-    if any(f.Saldo < 0 for f in filas):
+    saldos = {f.IdCuentaContable: f.Saldo for f in filas if f.Saldo}
+    if conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoMaduracionDetalle',N'U')")
+    ).scalar():
+        movimientos = conn.execute(
+            text("""
+            SELECT d.IdCuentaContable,SUM(d.Diferencia) AS Diferencia
+            FROM Credito.CreditoMaduracionDetalle d WITH (HOLDLOCK)
+            JOIN Credito.CreditoMaduracionMes m ON m.IdMaduracion=d.IdMaduracion
+            JOIN Contabilidad.FechaContable f ON f.IdFechaContable=m.IdFechaContable
+            WHERE d.IdCredito=:credito AND f.Fecha<=:fecha
+            GROUP BY d.IdCuentaContable
+        """),
+            {"credito": credito, "fecha": fecha},
+        ).all()
+        for fila in movimientos:
+            saldos[fila.IdCuentaContable] = (
+                saldos.get(fila.IdCuentaContable, Decimal(0)) + fila.Diferencia
+            )
+    if conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoRevisionAplicada',N'U')")
+    ).scalar():
+        aplicadas = conn.execute(
+            text("""
+                SELECT m.IdCuentaContable,
+                       SUM(CASE WHEN m.TipoMovimiento='DEBITO' THEN m.Monto ELSE -m.Monto END) AS Diferencia
+                FROM Credito.CreditoRevisionAplicada r
+                JOIN Credito.CreditoRevisionSolicitud j ON j.IdRevision=r.IdRevision
+                JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=r.IdAsiento
+                      OR a.IdAsientoReversion=r.IdAsiento
+                JOIN Contabilidad.FechaContable f ON f.IdFechaContable=a.IdFechaContable
+                JOIN Contabilidad.MovimientosContables m ON m.IdAsientoContable=a.IdAsientoContable
+                JOIN Contabilidad.CuentasContables c ON c.IdCuentaContable=m.IdCuentaContable
+                WHERE j.IdCredito=:credito AND f.Fecha<=:fecha
+                  AND a.Estado IN ('CONTABILIZADO','REVERSADO') AND c.CodigoCuenta LIKE '14%'
+                GROUP BY m.IdCuentaContable
+            """),
+            {"credito": credito, "fecha": fecha},
+        )
+        for fila in aplicadas:
+            saldos[fila.IdCuentaContable] = (
+                saldos.get(fila.IdCuentaContable, Decimal(0)) + fila.Diferencia
+            )
+    if any(saldo < 0 for saldo in saldos.values()):
         raise _inconsistente()
-    return {f.IdCuentaContable: f.Saldo for f in filas if f.Saldo}
+    return {cuenta: saldo for cuenta, saldo in saldos.items() if saldo}
 
 
 def _auxiliar_cuota(
@@ -255,6 +298,44 @@ def interes_cobro_suspendido(
     )
 
 
+def interes_suspendido_pendiente(
+    conn: Connection, credito: int, fecha: date
+) -> Decimal:
+    origen = _ultima_suspension(conn, credito, fecha)
+    if origen is None:
+        raise _inconsistente()
+    return _cuentas_y_saldo_suspenso(conn, credito, fecha, origen).descarga
+
+
+def _fecha_revision_en_suspension(
+    conn: Connection, credito: int, fecha: date, suspension: date
+) -> date | None:
+    if not conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoRevisionAplicada',N'U')")
+    ).scalar():
+        return None
+    return conn.execute(
+        text("""
+        SELECT MAX(a.FechaContable)
+        FROM Credito.CreditoRevisionAplicada a WITH(HOLDLOCK)
+        JOIN Credito.CreditoRevisionSolicitud r WITH(HOLDLOCK) ON r.IdRevision=a.IdRevision
+        WHERE r.IdCredito=:credito AND a.FechaContable BETWEEN :suspension AND :fecha
+        """),
+        {"credito": credito, "fecha": fecha, "suspension": suspension},
+    ).scalar_one()
+
+
+def retener_suspension_revision(conn: Connection, credito: int, fecha: date) -> bool:
+    origen = _ultima_suspension(conn, credito, fecha)
+    if origen is None:
+        return False
+    return _fecha_revision_en_suspension(
+        conn, credito, fecha, origen.Fecha
+    ) is not None and bool(
+        _cuentas_y_saldo_suspenso(conn, credito, fecha, origen).descarga
+    )
+
+
 def capital_cobro_suspendido(
     conn: Connection,
     *,
@@ -268,7 +349,14 @@ def capital_cobro_suspendido(
     origen_suspension = _ultima_suspension(conn, credito, fecha)
     if origen_suspension is None:
         return None
-    fecha_suspension = origen_suspension.Fecha
+    fecha_suspension = (
+        (
+            _fecha_revision_en_suspension(conn, credito, fecha, origen_suspension.Fecha)
+            or origen_suspension.Fecha
+        )
+        if condicion in ("REFINANCIADA", "REESTRUCTURADA")
+        else origen_suspension.Fecha
+    )
     bandas = _bandas_vigentes(conn, fecha_suspension)
     mayor = _cartera_origen(conn, credito, fecha)
     resultado: dict[int, Decimal] = defaultdict(Decimal)

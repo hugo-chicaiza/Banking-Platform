@@ -28,10 +28,11 @@ from datetime import date
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import Connection
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema, traducir_error_bd
+from app.core.config.settings import get_settings
 from app.core.security import audit
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
@@ -132,6 +133,21 @@ def _asientos_descuadrados(conn: Connection, mes: Mes) -> Resultado:
     )
 
 
+def _cartera_completada(conn: Connection, mes: Mes) -> Resultado:
+    completo = conn.execute(
+        text("""
+        SELECT 1 FROM Credito.CreditoCorteMensual
+        WHERE Anio=:anio AND Mes=:mes
+    """),
+        {"anio": mes.anio, "mes": mes.mes},
+    ).scalar_one_or_none()
+    if not completo:
+        return Resultado(
+            "FALLIDO", 1, "Falta completar bandas y calificación de cartera."
+        )
+    return Resultado("OK", 0, "El corte de cartera está conciliado.")
+
+
 PASOS: list[PasoMes] = [
     PasoMes(_PASO_ANTERIORES, "Meses anteriores cerrados", _meses_anteriores),
     PasoMes("DIAS_SIN_CERRAR", "Días contables cerrados", _dias_sin_cerrar),
@@ -146,6 +162,14 @@ PASOS: list[PasoMes] = [
         _asientos_descuadrados,
     ),
 ]
+
+
+if get_settings().e914_cierre_mensual:
+    PASOS.append(
+        PasoMes(
+            "CRE_CORTE_MENSUAL", "Bandas y provisión de cartera", _cartera_completada
+        )
+    )
 
 
 def registrar_paso(paso: PasoMes) -> None:

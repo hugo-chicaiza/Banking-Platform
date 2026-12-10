@@ -14,40 +14,64 @@ from app.modules.creditos.pagos import CuotaPendiente
 HOY = date(2026, 12, 9)
 
 
-@pytest.mark.parametrize("disponible", [Decimal(29), Decimal(30)])
-def test_debito_intenta_la_cuota_completa_y_audita(
-    monkeypatch: pytest.MonkeyPatch, disponible: Decimal
-) -> None:
+@pytest.mark.parametrize(
+    "disponible,consentimiento,habilitado,esperado",
+    [
+        (80, True, True, 80),
+        (80, False, True, 0),
+        (80, True, False, 0),
+        (125, False, False, 125),
+        (200, True, True, 125),
+        (0, True, True, 0),
+    ],
+)
+def test_debito_respeta_saldo_consentimiento_y_parametro(
+    monkeypatch, disponible, consentimiento, habilitado, esperado
+):
     conn = Mock()
-    conn.execute.return_value.scalar_one.return_value = disponible
-    conn.execute.return_value.scalar_one_or_none.return_value = Decimal(30)
+    conn.execute.return_value.scalar_one_or_none.return_value = Decimal(esperado)
     conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
-        Cuenta=4, Agencia="001"
+        Cuenta=4,
+        Agencia="001",
+        IdCliente=5,
+        AdmiteParcial=consentimiento,
+        IdConsentimiento=19,
     )
+    bloquear = Mock()
+    monkeypatch.setattr(debito.clientes_repo, "bloquear_cliente", bloquear)
     titularidad = Mock()
     monkeypatch.setattr(debito.pagos, "_datos_credito", titularidad)
-    cuota = CuotaPendiente(8, 1, HOY, Decimal(20), Decimal(10), Decimal(0), Decimal(0))
+    monkeypatch.setattr(
+        debito, "saldo_disponible", Mock(return_value=Decimal(disponible))
+    )
+    monkeypatch.setattr(debito, "valor_vigente", Mock(return_value=(10, habilitado)))
+    cuota = CuotaPendiente(8, 1, HOY, Decimal(115), Decimal(10), Decimal(0), Decimal(0))
     monkeypatch.setattr(debito.pagos, "_cuotas_exigibles", Mock(return_value=(cuota,)))
     pago = Mock(return_value=(SimpleNamespace(id_transaccion=11), False))
     monkeypatch.setattr(debito.pagos, "ejecutar_pago", pago)
     evento = Mock()
     monkeypatch.setattr(debito, "encolar_evento", evento)
 
-    pagada = debito.intentar(conn, credito=7, fecha=HOY, canal=2, actor=17)
+    assert debito.intentar(conn, credito=7, fecha=HOY, canal=2, actor=17) is bool(
+        esperado
+    )
 
+    bloquear.assert_called_once_with(conn, 5)
     titularidad.assert_called_once_with(conn, 7, agencia="001", cuenta=4)
-    if disponible < cuota.total:
-        assert pagada is False
-        pago.assert_not_called()
-        assert evento.call_args.kwargs["codigo"] == debito.SIN_FONDOS
-        assert conn.execute.call_args.args[1]["transaccion"] is None
-    else:
-        assert pagada is True
-        assert pago.call_args.kwargs["monto"] == cuota.total
+    cambios = evento.call_args.kwargs["cambios"]
+    assert Decimal(cambios["montoDebitado"]) == esperado
+    assert Decimal(cambios["montoPendiente"]) == 125 - esperado
+    assert cambios["idConsentimiento"] == 19
+    if esperado:
+        assert pago.call_args.kwargs["monto"] == esperado
         assert pago.call_args.kwargs["debito_automatico"] is True
         assert pago.call_args.kwargs["clave"] == "E916-20261209"
         assert evento.call_args.kwargs["codigo"] == debito.CODIGO
         assert conn.execute.call_args.args[1]["transaccion"] == 11
+    else:
+        pago.assert_not_called()
+        assert evento.call_args.kwargs["codigo"] == debito.SIN_FONDOS
+        assert conn.execute.call_args.args[1]["transaccion"] is None
 
 
 def test_debito_no_repite_intento_ni_debita_sin_autorizacion(
@@ -123,12 +147,18 @@ def test_consentimiento_vincula_cuenta_version_y_auditoria(monkeypatch, autoriza
     monkeypatch.setattr(api, "encolar_evento", auditar)
     version = 1 if autorizado else None
     entrada = api.Consentimiento.model_validate(
-        {"autorizado": autorizado, "versionPlan": version}
+        {"autorizado": autorizado, "versionPlan": version, "admiteParcial": autorizado}
     )
     assert api.registrar(7, entrada, conn, usuario) is entrada
     assert conn.execute.call_args.args[1]["cuenta"] == 8
     assert conn.execute.call_args.args[1]["version"] == version
     assert auditar.call_args.kwargs["cambios"]["autorizado"] is autorizado
+    assert auditar.call_args.kwargs["cambios"]["admiteParcial"] is autorizado
+
+
+def test_revocacion_no_admite_consentimiento_parcial():
+    with pytest.raises(ValidationError):
+        api.Consentimiento.model_validate({"autorizado": False, "admiteParcial": True})
 
 
 def test_mora_ejecuta_debito_previo_solo_cuando_esta_activo(monkeypatch):

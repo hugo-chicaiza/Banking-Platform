@@ -82,6 +82,9 @@ class Simulacion(CamelModel):
     total_impuestos: Money
     costo_total: Money  # suma de todas las cuotas (total a pagar)
     plan: list[CuotaSimulada]
+    interes_previo_revision: Money | None = Field(
+        default=None, exclude_if=lambda valor: valor is None
+    )
     condiciones_seguro: CondicionesSeguro | None = Field(
         default=None, exclude_if=lambda valor: valor is None
     )

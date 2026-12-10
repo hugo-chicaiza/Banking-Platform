@@ -93,13 +93,14 @@ def test_operacion_interna_sis_sql() -> None:
         assert resultado.numero_comprobante.startswith("SIS-")
         with engine.connect() as conn:
             despues = tuple(conn.execute(CONTEO).one())
-            # Transacción, movimiento de cuenta, asiento y auditoría; sin efectivo de caja.
+            # Transacción, movimiento de cuenta, asiento y dos eventos de auditoría (la
+            # operación y su asiento, E4-01 #642); sin efectivo de caja.
             assert despues == (
                 antes[0] + 1,
                 antes[1] + 1,
                 antes[2],
                 antes[3] + 1,
-                antes[4] + 1,
+                antes[4] + 2,
             )
             fila = conn.execute(
                 text("""
@@ -109,18 +110,51 @@ def test_operacion_interna_sis_sql() -> None:
                 {"id": resultado.id_transaccion},
             ).one()
             assert tuple(fila) == (sis, None, clave, "Completada")
-            eventos = (
+            asientos = (
                 conn.execute(
                     text("""
-                SELECT CodigoEvento FROM Auditoria.EventoPendiente
-                WHERE JSON_VALUE(Contenido,'$.idObjetivo')=:objetivo
+                SELECT IdAsientoContable FROM Contabilidad.AsientoContable
+                WHERE IdTransaccion=:id
                 """),
-                    {"objetivo": str(resultado.id_transaccion)},
+                    {"id": resultado.id_transaccion},
                 )
                 .scalars()
                 .all()
             )
-            assert eventos == ["TRX_OPERACION"]
+            assert len(asientos) == 1
+            # Los dos eventos nuevos son exactamente estos y apuntan a la operación.
+            eventos = {
+                e.CodigoEvento: e
+                for e in conn.execute(
+                    text("""
+                SELECT CodigoEvento,
+                       JSON_VALUE(Contenido,'$.tipoObjetivo') AS tipo,
+                       JSON_VALUE(Contenido,'$.idObjetivo') AS objetivo,
+                       JSON_VALUE(Contenido,'$.cambios.idTransaccion') AS transaccion
+                FROM Auditoria.EventoPendiente
+                WHERE (JSON_VALUE(Contenido,'$.tipoObjetivo')='Transacciones.Transaccion'
+                       AND JSON_VALUE(Contenido,'$.idObjetivo')=:transaccion)
+                   OR (JSON_VALUE(Contenido,'$.tipoObjetivo')='Contabilidad.AsientoContable'
+                       AND JSON_VALUE(Contenido,'$.idObjetivo')=:asiento)
+                """),
+                    {
+                        "transaccion": str(resultado.id_transaccion),
+                        "asiento": str(asientos[0]),
+                    },
+                )
+            }
+            assert sorted(eventos) == ["CON_ASIENTO_AUTOMATICO", "TRX_OPERACION"]
+            operacion = eventos["TRX_OPERACION"]
+            assert (operacion.tipo, operacion.objetivo) == (
+                "Transacciones.Transaccion",
+                str(resultado.id_transaccion),
+            )
+            contable = eventos["CON_ASIENTO_AUTOMATICO"]
+            assert (contable.tipo, contable.objetivo, contable.transaccion) == (
+                "Contabilidad.AsientoContable",
+                str(asientos[0]),
+                str(resultado.id_transaccion),
+            )
 
         repetido, es_repeticion = operar(clave, "15.00")
         assert es_repeticion and repetido == resultado

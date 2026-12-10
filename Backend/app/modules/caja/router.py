@@ -32,12 +32,18 @@ from app.core.security.auth import (
 from app.core.security.operador import IdInterno, exigir_id_interno
 from app.modules.aprobaciones import lecturas as lecturas_aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada, SolicitudDetalle
-from app.modules.aprobaciones.router import Actual, Cola, alcance_operativo
+from app.modules.aprobaciones.router import (
+    Actual,
+    Cola,
+    alcance_operativo,
+    contexto,
+)
 from app.modules.aprobaciones.router import Id as IdSolicitudAprobacion
 from app.modules.caja import (
     aprobacion_monetaria,
     dotaciones,
     fin_de_dia,
+    limite_efectivo,
     service,
     transferencias,
 )
@@ -60,6 +66,7 @@ from app.modules.caja.schemas import (
     Entrada,
     FinDeDia,
     Jornada,
+    JornadaActual,
     JornadaOpen,
     PageJornada,
     PageMovimientoCaja,
@@ -81,6 +88,7 @@ from app.modules.creditos.pagos_api import (
     cobrar_en_efectivo,
 )
 from app.modules.parametros.funciones import funcion_pendiente
+from app.modules.parametros.service import hoy
 from app.modules.transacciones.contabilidad_ventanilla import (
     dependencias_deposito,
     dependencias_retiro,
@@ -172,6 +180,40 @@ def listar_cajas_fisicas(
         id_agencia,
         activa,
     )
+
+
+IdCajaFisica = Annotated[int, Path(alias="idCajaFisica", gt=0, le=INT32_MAX)]
+
+
+# Máximo de efectivo de una caja: lo solicita un ADMIN y lo aprueba otra persona (E1-10).
+@router.put(
+    "/cajas-fisicas/{idCajaFisica}/limite-efectivo",
+    status_code=202,
+    response_model=SolicitudAceptada,
+    operation_id="CAJ01LimiteEfectivo",
+    dependencies=[Depends(require_roles("ADMIN")), Depends(solo_parametros())],
+)
+def solicitar_limite_efectivo(
+    id_caja: IdCajaFisica,
+    datos: limite_efectivo.PropuestaLimiteEfectivo,
+    conn: Conexion,
+    actor: Actual,
+    cola: Cola,
+    usuario: UsuarioActual,
+    request: Request,
+) -> SolicitudAceptada:
+    objetivo = limite_efectivo.objetivo(conn, id_caja)
+    conn.rollback()
+    alcance_operativo(actor, usuario, objetivo.agencia)
+    id_solicitud = cola.solicitar(
+        actor,
+        limite_efectivo.OPERACION.codigo,
+        objetivo,
+        datos.model_dump(mode="json", by_alias=True),
+        hoy(),
+        contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
 
 
 # ---------------------------------------------------------------------
@@ -266,7 +308,7 @@ def consultar_fin_de_dia(
 # Ruta literal antes de /jornadas/{idJornada}
 @router.get(
     "/jornadas/actual",
-    response_model=Jornada,
+    response_model=JornadaActual,
     operation_id="CAJ04",
     dependencies=[Depends(require_roles("CAJERO"))],
 )
@@ -275,7 +317,7 @@ def jornada_actual(
     _parametros: Annotated[None, Depends(solo_parametros())],
     id_interno: IdInterno,
     conn: Conexion,
-) -> Jornada:
+) -> JornadaActual:
     del usuario
     return service.jornada_actual(conn, id_interno)
 
