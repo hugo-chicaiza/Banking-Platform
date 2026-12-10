@@ -135,6 +135,7 @@ def registro_inicial() -> Registro:
     from app.modules.auditoria.alertas import OPERACION_REGLA_ALERTA
     from app.modules.auth.aprobacion_roles import operacion as operacion_roles
     from app.modules.caja.aprobacion_monetaria import OPERACION as operacion_monetaria
+    from app.modules.caja.limite_efectivo import OPERACION as limite_efectivo_caja
     from app.modules.clientes.aprobacion import OPERACION_EDICION
     from app.modules.clientes.aprobacion_documentos import (
         OPERACION_CATALOGO_DOCUMENTOS,
@@ -178,6 +179,7 @@ def registro_inicial() -> Registro:
         )
     )
     registro.agregar(operacion_monetaria)
+    registro.agregar(limite_efectivo_caja)
     registro.agregar(reverso_transaccion)
     registro.agregar(OPERACION_BAJA)
     registro.agregar(OPERACION_TARIFA)

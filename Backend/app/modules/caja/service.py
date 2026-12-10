@@ -31,6 +31,7 @@ from app.modules.caja import (
     aprobacion_monetaria,
     horario,
     inventario,
+    limite_efectivo,
     persona_ventanilla,
     recuento,
     reintentos,
@@ -52,6 +53,7 @@ from app.modules.caja.schemas import (
     DevolucionRequest,
     Dotacion,
     Jornada,
+    JornadaActual,
     JornadaOpen,
     MovimientoCaja,
     OperacionVentanilla,
@@ -102,7 +104,7 @@ def agencia_consultable(
     return agencia_de_consulta(usuario, pedida)
 
 
-def _caja(fila: Fila) -> CajaFisica:
+def _caja(fila: Fila, minimo: Decimal | None = None) -> CajaFisica:
     """Convierte una fila SQL al modelo CajaFisica."""
 
     return CajaFisica(
@@ -112,6 +114,7 @@ def _caja(fila: Fila) -> CajaFisica:
         estado=fila["Estado"],
         descripcion_estado=fila["DescripcionEstado"],
         limite_efectivo_caja=fila["LimiteEfectivoCaja"],
+        monto_minimo_apertura=minimo,
     )
 
 
@@ -139,8 +142,13 @@ def listar_cajas_fisicas(
         agencia,
         activa,
     )
-
-    return [_caja(fila) for fila in filas]
+    hoy = ahora_ecuador().date()
+    minimos: dict[str, Decimal | None] = {}
+    for fila in filas:
+        codigo = fila["IdAgencia"].strip()
+        if codigo not in minimos:
+            minimos[codigo] = limite_efectivo.minimo_vigente(conn, hoy, codigo)
+    return [_caja(fila, minimos[fila["IdAgencia"].strip()]) for fila in filas]
 
 
 # ---------------------------------------------------------------------
@@ -758,7 +766,7 @@ def abrir_jornada(
 def jornada_actual(
     conn: Connection,
     id_interno: int | None,
-) -> Jornada:
+) -> JornadaActual:
     fila = repo.jornada_abierta_de_usuario(
         conn,
         exigir_id_interno(id_interno),
@@ -771,8 +779,13 @@ def jornada_actual(
             "SIN_JORNADA_ABIERTA",
             "No tiene una jornada abierta.",
         )
-
-    return _jornada(fila)
+    jornada = _jornada(fila)
+    return JornadaActual(
+        **jornada.model_dump(),
+        monto_minimo_apertura=limite_efectivo.minimo_vigente(
+            conn, ahora_ecuador().date(), jornada.id_agencia
+        ),
+    )
 
 
 # --- CAJ-07: dotación ----------

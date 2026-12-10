@@ -17,6 +17,7 @@ from sqlalchemy.exc import DBAPIError
 from app.modules.caja import dotaciones, service
 from app.modules.caja import repository as caja_repo
 from app.modules.caja.schemas import JornadaOpen, SolicitarDotacion
+from app.modules.contabilidad import asientos
 from app.modules.contabilidad import repository as contabilidad_repo
 from tests.caja_contexto import usuario
 
@@ -59,7 +60,7 @@ CREATE TABLE Contabilidad.TiposAsiento(IdTipoAsiento int PRIMARY KEY, Codigo var
 CREATE TABLE Contabilidad.PlantillaAsiento(IdPlantillaAsiento int PRIMARY KEY,
  IdConceptoContable int, Origen varchar(20), IdTipoAsiento int, Nombre varchar(100),
  Estado bit, CodigoPlantilla varchar(30), VigenciaDesde date, VigenciaHasta date, Version int);
-CREATE TABLE Contabilidad.CuentasContables(IdCuentaContable int PRIMARY KEY, Estado bit,
+CREATE TABLE Contabilidad.CuentasContables(IdCuentaContable int PRIMARY KEY, Estado bit, IdCuentaSuperior int NULL,
  EsImputable bit, CodigoCuenta varchar(20), NombreCuenta varchar(100));
 CREATE TABLE Contabilidad.PlantillaAsientoDetalle(IdPlantillaAsiento int, Orden int,
  IdCuentaContable int, TipoMovimiento varchar(10), ComponenteImporte varchar(30),
@@ -94,14 +95,21 @@ CREATE UNIQUE INDEX UX_JornadasCaja_Caja_Abierta ON Caja.JornadasCaja(IdCajaFisi
 CREATE UNIQUE INDEX UX_JornadasCaja_Usuario_Abierta ON Caja.JornadasCaja(IdUsuario) WHERE Estado='ABIERTA';
 ALTER TABLE Caja.JornadasCaja ADD UNIQUE(IdJornadaCaja,IdUsuario,DineroInicial);
 CREATE TABLE Caja.CuadreCaja(
- IdJornadaCaja int PRIMARY KEY, IdUsuario int, SaldoInicial decimal(18,2),
+ IdCuadreCaja int IDENTITY, IdJornadaCaja int PRIMARY KEY, IdUsuario int, SaldoInicial decimal(18,2),
+ FechaHoraCuadre datetime2 NULL, TotalDotaciones decimal(18,2) NULL, TotalDepositos decimal(18,2) NULL,
+ TotalRetiros decimal(18,2) NULL, TotalPagos decimal(18,2) NULL,
+ TotalDevolucionesBoveda decimal(18,2) NULL, SaldoFinalFisico decimal(18,2) NULL,
+ DiferenciaDinero decimal(18,2) NULL, EstadoCuadre varchar(20) NULL, IdAutorizadoPor int NULL,
+ IdFechaContable int NULL, Observaciones varchar(500) NULL, BorradorConteo nvarchar(max) NULL,
  FOREIGN KEY(IdJornadaCaja,IdUsuario,SaldoInicial)
  REFERENCES Caja.JornadasCaja(IdJornadaCaja,IdUsuario,DineroInicial)
 );
 CREATE TABLE Caja.TipoMovimientoCaja(IdTipoMovimientoCaja int PRIMARY KEY,Naturaleza char(1));
 CREATE TABLE Transacciones.Transaccion(IdTransaccion bigint PRIMARY KEY,TipoTransaccion varchar(20));
-CREATE TABLE Caja.MovimientosCaja(IdJornadaCaja int,IdTipoMovimiento int,IdTransaccion bigint,Monto decimal(18,2));
-CREATE TABLE Caja.DevolucionesCaja(IdJornadaCaja int,Monto decimal(18,2));
+CREATE TABLE Caja.MovimientosCaja(IdMovimientoCaja bigint IDENTITY PRIMARY KEY,IdJornadaCaja int,
+ IdTipoMovimiento int,IdTransaccion bigint,Monto decimal(18,2));
+CREATE TABLE Caja.DevolucionesCaja(IdJornadaCaja int,Monto decimal(18,2),
+ Estado varchar(20) DEFAULT 'REGISTRADA',IdCuadreCaja int NULL);
 CREATE TABLE Caja.DotacionesCaja(IdDotacionCaja int IDENTITY PRIMARY KEY,IdJornadaCaja int,
  IdBoveda int,AutorizadoPor int,Monto decimal(18,2),TipoDotacion varchar(20),
  Observacion varchar(500),IdFechaContable int,IdMovimientoBoveda bigint,Estado varchar(20) DEFAULT 'REGISTRADA');
@@ -111,7 +119,8 @@ INSERT Contabilidad.FechaContable VALUES(1,'20261126',1,0,0,'19:00');
 INSERT Contabilidad.PeriodoContable VALUES(2026,11,'ABIERTO');
 INSERT Contabilidad.TiposAsiento VALUES(1,'CAJA_DOTACION','A',0);
 INSERT Contabilidad.PlantillaAsiento VALUES(1,1,'CAJA',1,'Dotación',1,'DOT_CAJA','20261126',NULL,1);
-INSERT Contabilidad.CuentasContables VALUES(1,1,1,'11010510','Caja'),(2,1,1,'11010505','Bóveda');
+INSERT Contabilidad.CuentasContables(IdCuentaContable,Estado,EsImputable,CodigoCuenta,NombreCuenta)
+ VALUES(1,1,1,'11010510','Caja'),(2,1,1,'11010505','Bóveda');
 INSERT Contabilidad.PlantillaAsientoDetalle VALUES
     (1,1,1,'DEBITO','PRINCIPAL','FIJA',NULL),(1,2,2,'CREDITO','PRINCIPAL','FIJA',NULL);
 INSERT Catalogo.Denominacion VALUES(1,10,'A');
@@ -174,10 +183,22 @@ def db_local(monkeypatch):
                 migracion = archivo.read_text(encoding="utf-8")
                 db.execute(migracion)
                 db.execute(migracion)
+                # Migraciones reales que usa la INICIAL: parámetros E0-09 (mínimo de apertura)
+                # e inventario de la jornada (E7-08).
+                for parametros in (
+                    "202611172000_parametros_estructura.up.sql",
+                    "202612101000_caj_monto_minimo_apertura.up.sql",
+                    "202612031630_e708_movimiento_caja_denominacion.up.sql",
+                    "202612031650_e708_inventario_jornada.up.sql",
+                ):
+                    db.execute(
+                        archivo.with_name(parametros).read_text(encoding="utf-8")
+                    )
             # El entorno mínimo carece del catálogo de auditoría y del mayor E4-01 completo.
             from unittest.mock import MagicMock
 
             monkeypatch.setattr(dotaciones, "auditar", MagicMock())
+            monkeypatch.setattr(asientos, "encolar_evento", MagicMock())
 
             monkeypatch.setattr(caja_repo, "get_engine", lambda _: engine)
             yield engine
@@ -401,6 +422,39 @@ def test_dos_iniciales_distintas_y_dotacion_adicional(db_local):
     assert _efectos(db_local) == (120, 12, 2, 2, 2, 100)
 
 
+def test_inicial_exige_el_minimo_de_apertura_vigente(db_local):
+    # Una solicitud pendiente desde antes del mínimo no se confirma si no lo alcanza.
+    pendiente = _solicitar(db_local, clave="antes-del-minimo")
+    with db_local.begin() as conn:
+        conn.execute(
+            text("""
+            INSERT Parametros.ParametroValor (IdParametro, Valor, VigenciaDesde, CreadoPor)
+            SELECT IdParametro, '150', '20260101', 'user_lab'
+            FROM Parametros.Parametro WHERE Clave = 'CAJ_MONTO_MINIMO_APERTURA'
+        """)
+        )
+    antes = _efectos(db_local)
+    for accion in (
+        lambda: _confirmar(db_local, pendiente.id_solicitud),
+        lambda: _solicitar(db_local, clave="corta"),
+    ):
+        with pytest.raises(HTTPException) as error:
+            accion()
+        assert error.value.status_code == 409
+        detalle = cast(dict[str, str], error.value.detail)
+        assert (detalle["code"], detalle["montoRequerido"]) == (
+            "DOTACION_INICIAL_INSUFICIENTE",
+            "150.00",
+        )
+    assert _efectos(db_local) == antes
+    suficiente = _solicitar(db_local, clave="suficiente", cantidad=15)
+    assert _confirmar(db_local, suficiente.id_solicitud)[0].monto == 150
+    # La ADICIONAL no cuenta para el mínimo.
+    adicional = _solicitar(db_local, clave="adicional", cantidad=1, tipo="ADICIONAL")
+    assert _confirmar(db_local, adicional.id_solicitud)[0].monto == 10
+    assert _efectos(db_local)[5] == 150
+
+
 def test_selector_y_revocacion_en_seguridad(db_local):
     with db_local.connect() as conn:
         opciones = dotaciones.consultar_autorizadores(conn, usuario("CAJERO"), 7, 55)
@@ -464,23 +518,38 @@ def test_apertura_en_cero_y_primera_inicial(db_local, monkeypatch):
 def test_inicial_con_cuadre_previo_rechaza_sin_efectos(db_local):
     solicitud = _solicitar(db_local)
     with db_local.begin() as conn:
-        conn.exec_driver_sql("INSERT Caja.CuadreCaja VALUES(55,7,0)")
+        conn.exec_driver_sql(
+            "INSERT Caja.CuadreCaja(IdJornadaCaja,IdUsuario,SaldoInicial) VALUES(55,7,0)"
+        )
     with pytest.raises(HTTPException, match="DOTACION_INICIAL_CUADRE_EXISTENTE"):
         _confirmar(db_local, solicitud.id_solicitud)
     assert _efectos(db_local) == (250, 25, 0, 0, 0, 0)
 
 
 def test_inicial_limite_incluye_movimientos_previos(db_local):
+    # E7-08: la INICIAL abre el inventario y debe ser el primer movimiento de la jornada;
+    # cada movimiento posterior lleva su desglose. El límite de la caja (200) cuenta el
+    # efectivo que esos movimientos dejaron antes de la siguiente dotación.
+    inicial = _solicitar(db_local, clave="inicial", cantidad=10)
+    assert _confirmar(db_local, inicial.id_solicitud)[0].monto == 100
     with db_local.begin() as conn:
         conn.exec_driver_sql("INSERT Caja.TipoMovimientoCaja VALUES(1,'I')")
         conn.exec_driver_sql("INSERT Transacciones.Transaccion VALUES(1,'Deposito')")
-        conn.exec_driver_sql("INSERT Caja.MovimientosCaja VALUES(55,1,1,50)")
-    solicitud = _solicitar(db_local, cantidad=16)
+        movimiento = conn.exec_driver_sql("""
+            INSERT Caja.MovimientosCaja(IdJornadaCaja,IdTipoMovimiento,IdTransaccion,Monto)
+            OUTPUT inserted.IdMovimientoCaja VALUES(55,1,1,50)
+        """).scalar_one()
+        conn.exec_driver_sql(
+            "INSERT Caja.MovimientoCajaDenominacion VALUES(?,1,5)", (movimiento,)
+        )
+    antes = _efectos(db_local)
+    # 100 + 50 + 60 = 210: sin el depósito previo cabría (160).
+    excede = _solicitar(db_local, clave="excede", cantidad=6, tipo="ADICIONAL")
     with pytest.raises(HTTPException, match="LIMITE_EFECTIVO_CAJA_EXCEDIDO"):
-        _confirmar(db_local, solicitud.id_solicitud)
-    assert _efectos(db_local) == (250, 25, 0, 0, 0, 0)
-    solicitud_al_limite = _solicitar(db_local, clave="limite", cantidad=15)
-    assert _confirmar(db_local, solicitud_al_limite.id_solicitud)[0].monto == 150
+        _confirmar(db_local, excede.id_solicitud)
+    assert _efectos(db_local) == antes
+    al_limite = _solicitar(db_local, clave="limite", cantidad=5, tipo="ADICIONAL")
+    assert _confirmar(db_local, al_limite.id_solicitud)[0].monto == 50
 
 
 @pytest.mark.parametrize("misma_jornada", [True, False])

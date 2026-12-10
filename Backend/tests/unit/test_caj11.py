@@ -264,6 +264,7 @@ def test_main_expone_las_operaciones_de_caja() -> None:
         "CAJSolicitudMonetaria",
         "CAJ09Prevalidacion",
         "CAJPagoCuotaCredito",
+        "CAJ01LimiteEfectivo",
         "CAJ07Autorizadores",
         "CAJ07Solicitud",
         "CAJ07Solicitudes",

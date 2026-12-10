@@ -70,3 +70,8 @@ La suite se ejecutó en SQL Server local con la definición exacta de `Caja.usp_
 Pasaron los 23 casos. Las sesiones, la auditoría y los procedimientos auxiliares del mayor se simularon en el laboratorio. Se ejecutó el motor de asientos de la aplicación con una proyección local de sus tablas. Azure Dev se consultó solo para cotejar claves, tipos, plantilla, procedimiento y restricciones. Su OpenAPI público devolvió 403. Los bundles públicos de Dev y producción no contenían llamadas al POST legado al momento de la revisión.
 
 **Pendientes explícitos.** E1-02 para `FUERA_DE_HORARIO`, E4-06 para `DIA_CERRADO` y la prueba autenticada con el mayor contable completo en Dev.
+
+**Mínimo de apertura.** Una INICIAL debe alcanzar el mínimo vigente de la agencia
+(`CAJ_MONTO_MINIMO_APERTURA`, E0-09). Se comprueba al solicitarla y otra vez al confirmarla
+(409 `DOTACION_INICIAL_INSUFICIENTE`, con `montoRequerido`). Las ADICIONALES no cuentan. Ver
+`CAJ-limites-efectivo.md`.
