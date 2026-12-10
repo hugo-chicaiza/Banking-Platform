@@ -6,6 +6,9 @@ on:
     paths:
       - "Backend/app/modules/creditos/resolucion.py"
       - "Backend/tests/integration/test_e906_concurrencia_sql.py"
+      - "Backend/tests/integration/test_e908_reconstruccion_sql.py"
+      - "Backend/migrations/cooperativa/*e908*.up.sql"
+      - "Backend/scripts/sql/e908/**"
       - ".github/workflows/e906-concurrencia-sql.yml"
 
 permissions:
@@ -48,3 +51,4 @@ jobs:
       - run: |
           pip install --require-hashes --only-binary :all: -r Backend/requirements-dev.txt
       - run: python -m pytest -q Backend/tests/integration/test_e906_concurrencia_sql.py
+      - run: python -m pytest -q Backend/tests/integration/test_e908_reconstruccion_sql.py
