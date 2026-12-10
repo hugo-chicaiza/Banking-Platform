@@ -537,6 +537,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}",
     ): ("ASESOR",),
     ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso"): ("SUPERVISOR",),
+    ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso"): ("SUPERVISOR",),
+    ("GET", "/api/v1/creditos/solicitudes/desembolsos/pendientes"): ("SUPERVISOR",),
     ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso"): (
         "SUPERVISOR",
     ),
@@ -1289,6 +1291,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         )
     if ruta in {
         ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso"),
+        ("GET", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso"),
+        ("GET", "/api/v1/creditos/solicitudes/desembolsos/pendientes"),
         ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso"),
     }:
         usuario = replace(usuario, permisos=(*usuario.permisos, "cre-desembolsar"))
@@ -1352,6 +1356,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
         "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
         "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso",
+        "/api/v1/creditos/solicitudes/desembolsos/pendientes",
         "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso",
         "/api/v1/creditos/solicitudes/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}/validacion",
         # E4-04: el envío y el reverso resuelven la identidad de E0-08 (WorkOS)
