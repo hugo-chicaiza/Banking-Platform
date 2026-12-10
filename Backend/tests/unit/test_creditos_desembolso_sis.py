@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import cast
 from unittest.mock import Mock
@@ -220,3 +220,55 @@ def test_adaptador_revalida_actor_y_agencia_en_reintento():
     with pytest.raises(HTTPException) as error:
         adaptador.validar_repeticion(Mock(), {"CreadoPor": 11, "IdAgencia": "001"})
     assert error.value.status_code == 403
+
+
+def test_confirma_credito_y_pdf_en_la_fecha_contable_despues_del_corte(monkeypatch):
+    plan = _simulacion()
+    orden = desembolso_sis.Orden(7, "001", 10, 3, 4, 2, plan, Decimal(0), None)
+    dependencias = desembolso_sis.ContabilidadDesembolso(1, "ECU", orden, 12)
+    dependencias.plan = plan
+    instante = datetime(2026, 12, 9, 20)
+    dependencias.instante = instante
+    fecha_contable = date(2026, 12, 10)
+    resultado = desembolso_sis.sistema.ResultadoSistema(
+        id_transaccion=100,
+        numero_comprobante="D-1",
+        tipo_transaccion=desembolso_sis.TIPO,
+        estado="Completada",
+        codigo_respuesta="00",
+        monto=Decimal("10.00"),
+        comision=Decimal(0),
+    )
+    monkeypatch.setattr(
+        desembolso_sis.sistema.AdaptadorSistema,
+        "resultado",
+        Mock(return_value=resultado),
+    )
+    calendario = Mock(return_value={"fecha": fecha_contable})
+    monkeypatch.setattr(desembolso.contabilidad_repo, "obtener_por_id", calendario)
+    guardar_pdf = Mock()
+    monkeypatch.setattr(desembolso_sis.plan_versionado, "guardar_plan", guardar_pdf)
+    confirmar = Mock(return_value=42)
+    monkeypatch.setattr(desembolso, "confirmar_desembolso", confirmar)
+    garantia = Mock()
+    monkeypatch.setattr(desembolso, "constituir_deposito_garantia", garantia)
+    conn = Mock()
+    peticion = nucleo.Peticion(
+        usuario=Usuario("u", "s", None, "u", "e", (), ()),
+        id_usuario=12,
+        ip="127.0.0.1",
+        clave="CRE-DESEMBOLSO:7",
+        huella=b"h",
+        id_fecha_contable=9,
+    )
+
+    obtenido = desembolso_sis.AdaptadorDesembolso(dependencias).resultado(
+        conn, peticion, {}, "Desembolso"
+    )
+
+    assert obtenido is resultado
+    calendario.assert_called_once_with(conn, 9)
+    guardar_pdf.assert_called_once_with(conn, 7, plan, fecha_contable)
+    assert confirmar.call_args.kwargs["fecha_contable"] == fecha_contable
+    assert confirmar.call_args.kwargs["instante"] == instante
+    assert garantia.call_args.kwargs["fecha"] == fecha_contable

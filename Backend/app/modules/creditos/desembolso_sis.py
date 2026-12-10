@@ -177,18 +177,6 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
                 "DESEMBOLSO_COMISION_INCOMPATIBLE",
                 "Revise la configuración monetaria.",
             )
-        plan_versionado.guardar_plan(conn, orden.solicitud, plan, instante.date())
-        credito = desembolso.confirmar_desembolso(
-            conn,
-            id_solicitud=orden.solicitud,
-            id_transaccion=resultado.id_transaccion,
-            actor=peticion.id_usuario,
-            comprobante=resultado.numero_comprobante,
-            instante=instante,
-            neto=orden.neto,
-            impuesto=orden.impuesto,
-            plan=plan,
-        )
         if peticion.id_fecha_contable is None:
             raise RuntimeError("Falta la fecha contable del desembolso.")
         calendario = desembolso.contabilidad_repo.obtener_por_id(
@@ -198,6 +186,20 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
             raise problema(
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
             )
+        fecha_contable = calendario["fecha"]
+        plan_versionado.guardar_plan(conn, orden.solicitud, plan, fecha_contable)
+        credito = desembolso.confirmar_desembolso(
+            conn,
+            id_solicitud=orden.solicitud,
+            id_transaccion=resultado.id_transaccion,
+            actor=peticion.id_usuario,
+            comprobante=resultado.numero_comprobante,
+            instante=instante,
+            fecha_contable=fecha_contable,
+            neto=orden.neto,
+            impuesto=orden.impuesto,
+            plan=plan,
+        )
         desembolso.constituir_deposito_garantia(
             conn,
             solicitud=orden.solicitud,
@@ -206,7 +208,7 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
             cuenta=orden.cuenta,
             agencia=orden.agencia,
             actor=peticion.id_usuario,
-            fecha=calendario["fecha"],
+            fecha=fecha_contable,
             principal=orden.neto + orden.impuesto,
         )
         return resultado
