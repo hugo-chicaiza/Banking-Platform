@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 
 from fastapi import HTTPException
@@ -14,7 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
-from app.modules.parametros import denominaciones_serie
+from app.modules.parametros import denominaciones_serie, minimo_apertura
 from app.modules.parametros.tipos import convertir
 
 
@@ -171,6 +172,12 @@ def validar(
             is None
         ):
             raise problema(404, "AGENCIA_NO_DISPONIBLE", "La agencia no esta activa.")
+    if clave == minimo_apertura.CLAVE and isinstance(convertido, Decimal):
+        from app.modules.parametros.service import hoy
+
+        minimo_apertura.validar_programacion(
+            conn, agencia, convertido, desde, hasta, hoy()
+        )
     return p
 
 
