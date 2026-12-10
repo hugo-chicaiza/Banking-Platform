@@ -13,4 +13,4 @@ Certificar en QA un débito parcial y su reintento, dos cobros simultáneos, el 
 
 El reverso restaura el estado guardado al aplicar los pagos nuevos. Los pagos históricos con ambas columnas nulas conservan el cálculo de estados previo. Si ya se liberaron garantías, el reverso queda bloqueado hasta resolver el respaldo correspondiente.
 
-El cobro en efectivo requiere el tipo y movimiento de ventanilla aprobados y la plantilla contable de efectivo con sus cuentas por rubro. Queda pendiente la certificación financiera integral.
+El cobro en efectivo reutiliza el depósito de ventanilla y luego aplica el pago SIS. La prevalidación devuelve las denominaciones que requieren serie. Envía las series con `piezas` en la misma solicitud del cobro. El reverso sigue el orden pago SIS y luego depósito por E7-08. [Contrato y orden de despliegue](E7-configuracion-desde-catalogos.md#impacto-en-e9-09-cobro-de-cuotas-en-efectivo).

@@ -1,6 +1,54 @@
 {
   "components": {
     "schemas": {
+      "AplicacionPago": {
+        "properties": {
+          "capital": {
+            "title": "Capital",
+            "type": "string"
+          },
+          "idCuota": {
+            "title": "Idcuota",
+            "type": "integer"
+          },
+          "impuestos": {
+            "title": "Impuestos",
+            "type": "string"
+          },
+          "interes": {
+            "title": "Interes",
+            "type": "string"
+          },
+          "mora": {
+            "title": "Mora",
+            "type": "string"
+          },
+          "numeroCuota": {
+            "title": "Numerocuota",
+            "type": "integer"
+          },
+          "seguros": {
+            "title": "Seguros",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idCuota",
+          "numeroCuota",
+          "capital",
+          "interes",
+          "seguros",
+          "impuestos",
+          "mora",
+          "total"
+        ],
+        "title": "AplicacionPago",
+        "type": "object"
+      },
       "BienRegistrado": {
         "properties": {
           "idGaranteBien": {
@@ -140,6 +188,83 @@
           "vigenciaDesde"
         ],
         "title": "CambioPolitica",
+        "type": "object"
+      },
+      "CancelacionEfectivo": {
+        "additionalProperties": false,
+        "properties": {
+          "declaracionOrigenFondos": {
+            "anyOf": [
+              {
+                "maxLength": 250,
+                "minLength": 5,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declaracionorigenfondos"
+          },
+          "depositante": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DepositanteVentanilla"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "desglose": {
+            "items": {
+              "$ref": "#/components/schemas/app__modules__caja__schemas__Desglose"
+            },
+            "maxItems": 30,
+            "minItems": 1,
+            "title": "Desglose",
+            "type": "array"
+          },
+          "idCuentaOrigen": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Idcuentaorigen",
+            "type": "integer"
+          },
+          "idJornada": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 9.223372036854776e+18,
+            "title": "Idjornada",
+            "type": "integer"
+          },
+          "monto": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "string"
+              }
+            ],
+            "title": "Monto"
+          },
+          "piezas": {
+            "items": {
+              "$ref": "#/components/schemas/SeriesBilletesRequest"
+            },
+            "maxItems": 30,
+            "title": "Piezas",
+            "type": "array"
+          }
+        },
+        "required": [
+          "idCuentaOrigen",
+          "monto",
+          "desglose",
+          "idJornada"
+        ],
+        "title": "CancelacionEfectivo",
         "type": "object"
       },
       "CondicionesCredito": {
@@ -327,6 +452,80 @@
           "saldoFinal"
         ],
         "title": "CuotaSimulada",
+        "type": "object"
+      },
+      "DepositanteVentanilla": {
+        "additionalProperties": false,
+        "description": "Quién trae el efectivo (E7-03).\n\nEl titular y el autorizado se identifican por su cliente. El documento revisado es\nopcional para el titular; sin él, el comprobante no muestra el saldo (E7-07).",
+        "properties": {
+          "idCliente": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "maximum": 2147483647.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idcliente"
+          },
+          "nombre": {
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "minLength": 3,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombre"
+          },
+          "numeroDocumento": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 3,
+                "pattern": "^[A-Za-z0-9]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Numerodocumento"
+          },
+          "rol": {
+            "enum": [
+              "Titular",
+              "Autorizado",
+              "Tercero"
+            ],
+            "title": "Rol",
+            "type": "string"
+          },
+          "tipoDocumento": {
+            "anyOf": [
+              {
+                "maxLength": 10,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tipodocumento"
+          }
+        },
+        "required": [
+          "rol"
+        ],
+        "title": "DepositanteVentanilla",
         "type": "object"
       },
       "Desistimiento": {
@@ -717,6 +916,73 @@
         "title": "NuevaSolicitud",
         "type": "object"
       },
+      "PagoEfectivoResponse": {
+        "properties": {
+          "aplicaciones": {
+            "items": {
+              "$ref": "#/components/schemas/AplicacionPago"
+            },
+            "title": "Aplicaciones",
+            "type": "array"
+          },
+          "creditoCancelado": {
+            "title": "Creditocancelado",
+            "type": "boolean"
+          },
+          "estado": {
+            "title": "Estado",
+            "type": "string"
+          },
+          "idCredito": {
+            "title": "Idcredito",
+            "type": "integer"
+          },
+          "idDepositoEfectivo": {
+            "title": "Iddepositoefectivo",
+            "type": "integer"
+          },
+          "idTransaccion": {
+            "title": "Idtransaccion",
+            "type": "integer"
+          },
+          "monto": {
+            "title": "Monto",
+            "type": "string"
+          },
+          "numeroComprobante": {
+            "title": "Numerocomprobante",
+            "type": "string"
+          },
+          "repetida": {
+            "title": "Repetida",
+            "type": "boolean"
+          },
+          "versionPlan": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versionplan"
+          }
+        },
+        "required": [
+          "idCredito",
+          "idTransaccion",
+          "numeroComprobante",
+          "estado",
+          "monto",
+          "repetida",
+          "aplicaciones",
+          "creditoCancelado",
+          "idDepositoEfectivo"
+        ],
+        "title": "PagoEfectivoResponse",
+        "type": "object"
+      },
       "ParametroPolitica": {
         "properties": {
           "clave": {
@@ -967,6 +1233,42 @@
           "obligatorio"
         ],
         "title": "RubroCredito",
+        "type": "object"
+      },
+      "SeriesBilletesRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "cantidadDeclarada": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 1000.0,
+            "title": "Cantidaddeclarada",
+            "type": "integer"
+          },
+          "idDenominacion": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Iddenominacion",
+            "type": "integer"
+          },
+          "series": {
+            "items": {
+              "maxLength": 20,
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9]+$",
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "minItems": 1,
+            "title": "Series",
+            "type": "array"
+          }
+        },
+        "required": [
+          "idDenominacion",
+          "cantidadDeclarada",
+          "series"
+        ],
+        "title": "SeriesBilletesRequest",
         "type": "object"
       },
       "Simulacion-Output": {
@@ -1532,6 +1834,30 @@
           "idGarante"
         ],
         "title": "VincularGaranteRequest",
+        "type": "object"
+      },
+      "app__modules__caja__schemas__Desglose": {
+        "additionalProperties": false,
+        "description": "Entrada como el cuerpo que la contiene: campos desconocidos son 400.",
+        "properties": {
+          "cantidad": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 100000.0,
+            "title": "Cantidad",
+            "type": "integer"
+          },
+          "idDenominacion": {
+            "exclusiveMinimum": 0.0,
+            "maximum": 2147483647.0,
+            "title": "Iddenominacion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "idDenominacion",
+          "cantidad"
+        ],
+        "title": "Desglose",
         "type": "object"
       }
     }
@@ -12512,6 +12838,589 @@
         "x-roles": [
           "ASESOR",
           "ADMIN"
+        ]
+      }
+    },
+    "/api/v1/creditos/{idCredito}/pagos/cancelacion/efectivo": {
+      "post": {
+        "operationId": "CRECancelarEnEfectivo",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idCredito",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 9223372036854775807,
+              "title": "Idcredito",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "maxLength": 30,
+              "minLength": 8,
+              "title": "Idempotency-Key",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelacionEfectivo"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PagoEfectivoResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Cancelar Efectivo",
+        "tags": [
+          "creditos",
+          "creditos"
         ]
       }
     }

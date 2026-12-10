@@ -121,6 +121,7 @@ class Prevalidacion:
     requiere_autorizacion: bool
     activa_cuenta: bool
     disponible: Decimal | None
+    denominaciones_con_serie: list[int] | None = None
 
 
 class AdaptadorCanal(Generic[R]):
@@ -129,6 +130,7 @@ class AdaptadorCanal(Generic[R]):
     codigo_canal: str = ""
     aplica_cupos: bool = True
     tabla_auditoria: str = "Transacciones.Transaccion"
+    denominaciones_con_serie: list[int] | None = None
     # Errores HTTP de `validar` que se registran como operación Rechazada (código 05).
     codigos_rechazo: frozenset[str] = frozenset()
 
@@ -942,6 +944,7 @@ def prevalidar(
             activa_cuenta=ingreso
             and peticion.cuenta.get("Estado") == "PendienteDeposito",
             disponible=disponible,
+            denominaciones_con_serie=adaptador.denominaciones_con_serie,
         )
     finally:
         trx.rollback()

@@ -598,6 +598,11 @@ class ResultadoPrevalidacion(CamelModel):
         exclude_if=lambda valor: valor is None,
         description="Solo en retiros, para mostrar el disponible antes de enviar.",
     )
+    denominaciones_con_serie: list[int] | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description="Denominaciones del depósito cuyo desglose exige series.",
+    )
 
 
 # Campos agregados después de que existieran reintentos y solicitudes guardados: si no

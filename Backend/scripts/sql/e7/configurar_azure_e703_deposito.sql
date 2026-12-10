@@ -8,9 +8,9 @@
    - CAJ_MONTO_ORIGEN_FONDOS: obligatorio y GLOBAL (el parámetro no admite agencia).
    - FUNCION_CAJA_DEPOSITO: obligatorio; global o solo una agencia piloto.
    - CAJ_SERIES_DENOMINACIONES: opcional y GLOBAL. Lista JSON de billetes activos del
-     catálogo, p. ej. N'["100.00"]'. Requiere la migración 202612091800. Mientras E9-09 no
-     reciba las series en el cobro de cuotas en efectivo, un cobro con esos billetes se
-     rechaza (409 CANCELACION_EFECTIVO_NO_CONFIRMABLE): por eso exige @ConfirmarImpactoE909.
+     catálogo, p. ej. N'["100.00"]'. Requiere la migración 202612091800. Para activar la
+     política, verificar que el backend y frontend de E9-09 admitan las series al confirmar
+     el cobro en efectivo. La activación exige @ConfirmarImpactoE909.
 
    Cada valor sigue la regla de E0-09: cierra el vigente anterior el día previo, enlaza el
    nuevo con IdValorAnterior y se niega si ya hay un valor programado desde esa fecha o

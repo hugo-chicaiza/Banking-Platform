@@ -52,6 +52,18 @@ def test_prevalida_deposito_sin_registrar(ctx: Contexto) -> None:
     sin_efectos(ctx)
 
 
+def test_prevalida_deposito_e_indica_las_denominaciones_con_serie(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    politica = Mock(return_value=[1])
+    monkeypatch.setattr(service, "_denominaciones_con_serie", politica)
+    r = ctx.cliente.post(RUTA, json={"tipo": "Deposito", **DEPOSITO})
+    assert r.status_code == 200, r.text
+    assert r.json()["denominacionesConSerie"] == [1]
+    politica.assert_called_once()
+    sin_efectos(ctx)
+
+
 # Totales de la jornada abierta: $1.000 de saldo inicial sin movimientos.
 TOTALES_CAJA = {
     "SaldoInicial": 1000,

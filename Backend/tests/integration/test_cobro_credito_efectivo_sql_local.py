@@ -28,10 +28,15 @@ from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.security.auth import Usuario
 from app.modules.caja import service as caja_service
-from app.modules.caja.schemas import Desglose
+from app.modules.caja.schemas import Desglose, SeriesBilletesRequest
 from app.modules.creditos import pagos, pagos_api
 from app.modules.transacciones.contabilidad_ventanilla import DependenciasDeposito
 from tests.caja_contexto import usuario
+from tests.integration.test_autorizador_sql_local import aplicar
+from tests.integration.test_caj10_series_parametrizadas_sql_local import (
+    MIGRACION,
+    politica,
+)
 
 pytestmark = pytest.mark.skipif(
     os.getenv("E7_CAJ09_EXPORTACION_SQL") != "1",
@@ -51,6 +56,7 @@ ESTADO = text("""
            (SELECT COUNT(*) FROM Contabilidad.AsientoContable),
            (SELECT COUNT(*) FROM Contabilidad.MovimientosContables),
            (SELECT COUNT(*) FROM Credito.CreditoCancelacionEfectivo),
+           (SELECT COUNT(*) FROM Boveda.BilleteSerie),
            (SELECT ISNULL(SUM(CONVERT(bigint, UltimoNumero)), 0)
               FROM Transacciones.SecuenciaComprobante)
 """)
@@ -90,9 +96,12 @@ def _peticion() -> Request:
     return Request({"type": "http", "client": ("127.0.0.1", 50000), "headers": []})
 
 
+@pytest.mark.parametrize("valor", [Decimal("10.00"), Decimal("100.00")])
 def test_cobro_efectivo_revierte_deposito_y_asiento_si_falla_el_pago(
-    engine: Engine, monkeypatch: pytest.MonkeyPatch
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, valor: Decimal
 ) -> None:
+    con_series = valor == 100
+    monto = valor * 2
     for variable in VARIABLES_ELIMINADAS:
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setenv("APP_ENV", "development")
@@ -116,8 +125,9 @@ def test_cobro_efectivo_revierte_deposito_y_asiento_si_falla_el_pago(
         denominacion = conn.scalar(
             text(
                 "SELECT IdDenominacion FROM Catalogo.Denominacion "
-                "WHERE Valor=10 AND Estado='A'"
-            )
+                "WHERE Valor=:valor AND Estado='A' AND TipoPieza='Billete'"
+            ),
+            {"valor": valor},
         )
         esperado = conn.execute(
             text("""
@@ -139,10 +149,30 @@ def test_cobro_efectivo_revierte_deposito_y_asiento_si_falla_el_pago(
     assert jornada is not None and denominacion is not None
 
     observado: dict[str, Any] = {}
+    series = [f"QA{uuid4().hex[:15]}".upper() for _ in range(2)] if con_series else []
+    if con_series:
+        operacion_ventanilla = caja_service.operacion_ventanilla
+
+        def deposito_con_politica(conn: Connection, *args: Any, **kwargs: Any):
+            aplicar(conn, MIGRACION.with_suffix(".up.sql"))
+            politica(conn, '["100.00"]', "001")
+            return operacion_ventanilla(conn, *args, **kwargs)
+
+        monkeypatch.setattr(caja_service, "operacion_ventanilla", deposito_con_politica)
 
     def pago_que_falla(conn: Connection, **datos: Any):
         # Dentro de la transacción compartida: el depósito ya está registrado.
         deposito = datos["id_deposito_efectivo"]
+        observado["series"] = (
+            conn.execute(
+                text(
+                    "SELECT NumeroSerie FROM Boveda.BilleteSerie WHERE IdTransaccion=:id"
+                ),
+                {"id": deposito},
+            )
+            .scalars()
+            .all()
+        )
         observado["deposito"] = (
             conn.execute(
                 text("""
@@ -167,8 +197,19 @@ def test_cobro_efectivo_revierte_deposito_y_asiento_si_falla_el_pago(
     datos = pagos_api.CancelacionEfectivo(
         id_jornada=jornada,
         id_cuenta_origen=cuenta,
-        monto=Decimal("20.00"),
+        monto=monto,
         desglose=[Desglose(id_denominacion=denominacion, cantidad=2)],
+        piezas=[
+            SeriesBilletesRequest.model_validate(
+                {
+                    "idDenominacion": denominacion,
+                    "cantidadDeclarada": 2,
+                    "series": series,
+                }
+            )
+        ]
+        if con_series
+        else [],
     )
     with engine.connect() as conn, pytest.raises(HTTPException) as error:
         pagos_api.cobrar_en_efectivo(
@@ -193,8 +234,9 @@ def test_cobro_efectivo_revierte_deposito_y_asiento_si_falla_el_pago(
         deposito["CodigoPaisOrigen"],
     ) == tuple(esperado)
     assert deposito["Estado"] == "Completada"
-    assert deposito["TotalDebito"] == deposito["TotalCredito"] == Decimal("20.00")
+    assert deposito["TotalDebito"] == deposito["TotalCredito"] == monto
     assert deposito["Diferencia"] == 0
+    assert sorted(observado["series"]) == sorted(series)
 
     # ...y la falla del pago lo revirtió todo, incluida la numeración y el efectivo.
     with engine.connect() as conn:
