@@ -6,7 +6,9 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import Row
 
+from app.modules.creditos import refinanciacion_aplicacion as aplicacion
 from app.modules.creditos import refinanciacion_cartera as cartera
 from app.modules.creditos.devengo import BaseDevengo
 from app.modules.creditos.schemas import Simulacion
@@ -58,3 +60,33 @@ def test_reclasificacion_netea_auxiliares_y_bloquea_interes_sin_contrapartida(
         ("DEBITO", 11): Decimal(40),
         ("CREDITO", 10): Decimal(40),
     }
+
+
+@pytest.mark.parametrize(
+    "datos,codigo",
+    [
+        ({"CapitalizaInteres": True}, "CAPITALIZACION_REQUIERE_CONCILIACION"),
+        ({"FechaContable": date(2026, 12, 8)}, "REVISION_FECHA_DESACTUALIZADA"),
+        ({"Suspendida": True}, "REVISION_INTERES_SUSPENDIDO"),
+        ({"Provision": Decimal(3)}, "REVISION_PROVISION_PENDIENTE"),
+    ],
+)
+def test_aplicacion_rechaza_rubros_sin_tratamiento_y_corte_obsoleto(datos, codigo):
+    entrada = {
+        "CapitalizaInteres": False,
+        "InteresCapitalizado": Decimal(0),
+        "FechaContable": FECHA,
+        "EstadoCredito": "Vigente",
+        "EstadoCartera": "PorVencer",
+        "CapitalPendiente": Decimal(100),
+        "Capital": Decimal(100),
+        "Suspendida": False,
+        "Provision": Decimal(0),
+        **datos,
+    }
+    conexion = Mock()
+    with pytest.raises(HTTPException, match=codigo):
+        aplicacion._precondiciones(
+            conexion, cast(Row, SimpleNamespace(**entrada)), 7, FECHA
+        )
+    conexion.execute.assert_not_called()

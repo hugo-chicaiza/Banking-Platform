@@ -78,6 +78,10 @@ def _documento_vigente(conn: Connection, solicitud: int) -> Row:
         SELECT TOP (1) p.VersionPlan,p.PlanEstructurado
         FROM Credito.CreditoPlanDocumento p WITH (HOLDLOCK)
         WHERE p.IdSolicitud=:solicitud
+          AND EXISTS (
+            SELECT 1 FROM Credito.CreditoPlanAmortizacion q WITH (HOLDLOCK)
+            WHERE q.IdSolicitud=p.IdSolicitud AND q.Version=p.VersionPlan AND q.EsVigente=1
+          )
           AND NOT EXISTS (
             SELECT 1 FROM Credito.CreditoAbonoPlan a WITH (HOLDLOCK)
             WHERE a.IdSolicitud=p.IdSolicitud AND a.VersionPlan=p.VersionPlan
