@@ -6,7 +6,7 @@ from hashlib import sha256
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, field_serializer, model_validator
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
@@ -30,11 +30,13 @@ from app.modules.caja.schemas import (
     DepositanteVentanilla,
     DepositoVentanilla,
     DesgloseLista,
+    SeriesBilletesRequest,
 )
 from app.modules.creditos import abono, configuracion, pagos, plan_pdf
 from app.modules.creditos.liquidacion import LiquidacionFecha
 from app.modules.creditos.schemas import CuotaSimulada
 from app.modules.parametros.funciones import funcion_pendiente
+from app.modules.transacciones import idempotencia
 from app.modules.transacciones.contabilidad_ventanilla import dependencias_deposito
 from app.modules.transacciones.dependencias import DependenciasOperacion
 from app.modules.transacciones.sistema import ResultadoSistema
@@ -101,6 +103,25 @@ class DatosPagoEfectivo(CamelModel):
     desglose: DesgloseLista
     depositante: DepositanteVentanilla | None = None
     declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+    piezas: list[SeriesBilletesRequest] = Field(default_factory=list, max_length=30)
+
+
+class _DepositoPagoCredito(DepositoVentanilla):
+    # peticion_estable incluye las piezas en la huella de ventanilla. Los cobros
+    # sin series conservan la huella con la que se registraron antes del cambio.
+    piezas: list[SeriesBilletesRequest] = Field(
+        default_factory=list, exclude_if=lambda piezas: not piezas
+    )
+
+    @field_serializer("piezas", when_used="json")
+    def serializar_piezas(self, piezas: list[SeriesBilletesRequest]) -> list[dict]:
+        return [
+            {
+                **pieza.model_dump(mode="json"),
+                "series": sorted(serie.upper() for serie in pieza.series),
+            }
+            for pieza in sorted(piezas, key=lambda pieza: pieza.id_denominacion)
+        ]
 
 
 class CancelacionEfectivo(DatosPagoEfectivo):
@@ -450,6 +471,31 @@ def cancelar_efectivo(
     )
 
 
+def _validar_series_efectivo(
+    deposito: _DepositoPagoCredito, denominaciones: list[int] | None
+) -> None:
+    exigidas = set(denominaciones or ())
+    esperadas = {
+        pieza.id_denominacion: pieza.cantidad
+        for pieza in deposito.desglose or ()
+        if pieza.id_denominacion in exigidas
+    }
+    declaradas = {
+        pieza.id_denominacion: pieza.cantidad_declarada for pieza in deposito.piezas
+    }
+    series = [serie.upper() for pieza in deposito.piezas for serie in pieza.series]
+    if (
+        declaradas != esperadas
+        or len(deposito.piezas) != len(esperadas)
+        or len(series) != len(set(series))
+    ):
+        raise problema(
+            409,
+            "SERIES_EFECTIVO_NO_COINCIDEN",
+            "Indique una serie distinta por cada billete que la requiera en el desglose.",
+        )
+
+
 def cobrar_en_efectivo(
     id_credito: int,
     datos: CancelacionEfectivo,
@@ -478,13 +524,14 @@ def cobrar_en_efectivo(
     clave = sha256(
         f"{operacion}:{id_credito}:{actor}:{idempotency_key}".encode()
     ).hexdigest()[:12]
-    deposito = DepositoVentanilla(
+    deposito = _DepositoPagoCredito(
         id_cuenta=datos.id_cuenta_origen,
         monto=datos.monto,
         registro_unico=clave,
         desglose=datos.desglose,
         depositante=datos.depositante,
         declaracion_origen_fondos=datos.declaracion_origen_fondos,
+        piezas=datos.piezas,
     )
     ip = ip_cliente(request.scope)
     with funcion_pendiente("FUNCION_CAJA_DEPOSITO", conn, usuario), conn.begin():
@@ -497,7 +544,7 @@ def cobrar_en_efectivo(
             raise problema(
                 409, "CANAL_NO_DISPONIBLE", "El canal SIS no está configurado."
             )
-        ingreso, _ = caja.operacion_ventanilla(
+        ingreso, ingreso_repetido = caja.operacion_ventanilla(
             conn,
             usuario,
             actor,
@@ -508,12 +555,24 @@ def cobrar_en_efectivo(
             "Deposito",
             transaccion_compartida=True,
         )
-        if ingreso.comision or ingreso.denominaciones_con_serie:
+        if ingreso.comision:
             raise problema(
                 409,
                 "CANCELACION_EFECTIVO_NO_CONFIRMABLE",
-                "El cobro requiere un depósito exacto, sin comisiones ni series pendientes.",
+                "El cobro requiere un depósito exacto y sin comisiones.",
             )
+        if not ingreso_repetido:
+            _validar_series_efectivo(deposito, ingreso.denominaciones_con_serie)
+            for pieza in deposito.piezas:
+                caja.registrar_series(
+                    conn,
+                    usuario,
+                    actor,
+                    ingreso.id_transaccion,
+                    pieza,
+                    ip,
+                    transaccion_compartida=True,
+                )
         resultado, repetida = pagos.ejecutar_pago(
             conn,
             id_credito=id_credito,
@@ -529,6 +588,8 @@ def cobrar_en_efectivo(
             cancelacion=cancelacion,
             id_deposito_efectivo=ingreso.id_transaccion,
         )
+        if repetida != ingreso_repetido:
+            raise idempotencia.reutilizada()
         if not repetida:
             conn.execute(
                 text("""

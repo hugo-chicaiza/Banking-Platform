@@ -107,31 +107,27 @@ Nada de esto se carga ni se activa desde esta rama.
 
 Esta sección es para el responsable de créditos.
 
-`creditos.pagos_api.cobrar_en_efectivo` registra el ingreso con `caja.operacion_ventanilla`. Si
-el depósito devuelve `denominacionesConSerie`, rechaza el cobro con 409
-`CANCELACION_EFECTIVO_NO_CONFIRMABLE`. En cuanto `CAJ_SERIES_DENOMINACIONES = ["100.00"]` entre en
-vigencia, **todo cobro de cuotas que incluya billetes de $100 se rechazará**. Para admitirlos,
-E9-09 necesita:
+La prevalidación de ventanilla devuelve `denominacionesConSerie` para los billetes del
+desglose cuya política vigente exige serie. El cobro ordinario y la cancelación en efectivo
+envían `piezas` al confirmar. Cada grupo reutiliza el formato de CAJ-10 con
+`idDenominacion`, `cantidadDeclarada` y `series`. Se admite un grupo por denominación
+requerida y exactamente una serie distinta por billete, hasta `MAX_SERIES_BILLETES` por
+denominación. Si faltan grupos o el contenido no coincide con el desglose, el cobro devuelve
+409 `SERIES_EFECTIVO_NO_COINCIDEN`.
 
-1. **Contrato:** agregar a `DatosPagoEfectivo` las series opcionales por denominación, con la
-   misma forma que `SeriesBilletesRequest` de CAJ-10 (`idDenominacion`, `cantidadDeclarada`,
-   `series`). El límite es `MAX_SERIES_BILLETES` por denominación.
-2. **Registro en la misma transacción:** después de `operacion_ventanilla`, si hay
-   `denominaciones_con_serie`, registrar las series del depósito con
-   `repo.registrar_series(conn, id_deposito, ...)`, que invoca `usp_RegistrarSeriesBilletes`.
-   Debe hacerse antes de `pagos.ejecutar_pago` y dentro del mismo `conn.begin()`. El 409 queda
-   solo para cuando faltan series o no coinciden con el desglose: cada denominación exigida
-   debe declarar exactamente las piezas del desglose.
-3. **Idempotencia:** incluir las series en la huella de la petición. Hoy la clave se deriva
-   solo de `Idempotency-Key`. Si se repite la clave con otras series, debe responder 409, no
-   repetir el resultado.
-4. **Reverso:** confirmar con E7-08 qué pasa con las `BilleteSerie` del depósito cuando se
-   reversa el pago de crédito, porque hoy se reversa por SIS y sin desglose.
-5. **Frontend y pruebas:** capturar las series en el cobro y añadir pruebas unitarias y SQL de
-   laboratorio con billetes de $100.
+El depósito, su registro de series mediante `Boveda.usp_RegistrarSeriesBilletes`, el pago SIS
+y su vínculo se confirman en la misma transacción. La huella del depósito incluye las series
+normalizadas. Un reintento idéntico devuelve el comprobante ya registrado sin volver a grabar
+series. Con la misma clave y series distintas, devuelve 409 `REGISTRO_UNICO_REUTILIZADO`.
+Los cobros sin series conservan su huella anterior.
 
-Mientras tanto, la configuración de series no debe activarse sin la confirmación de créditos
-(`@ConfirmarImpactoE909`).
+Para revertir el cobro se revierte primero el pago por SIS. Después, el reverso del depósito
+sigue el circuito de aprobación y egreso físico de E7-08. El registro de las series permanece
+asociado al depósito original como evidencia del ingreso.
+
+Desplegar primero backend y luego frontend. El registro depende del procedimiento parametrizado
+de CAJ-10 (`202612091800`). La política por agencia se configura por E0-09 y el script conserva
+`@ConfirmarImpactoE909` para confirmar su activación.
 
 ## Fase 2 (pendiente)
 

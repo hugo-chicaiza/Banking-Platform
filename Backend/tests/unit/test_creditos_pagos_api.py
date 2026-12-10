@@ -1,11 +1,15 @@
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import cast
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException, Request, Response
 
+from app.modules.caja.reintentos import huella_peticion
+from app.modules.caja.schemas import DepositoVentanilla
 from app.modules.creditos import pagos_api
+from app.modules.transacciones import idempotencia
 from app.modules.transacciones.sistema import ResultadoSistema
 from tests.sesion import USUARIO
 
@@ -162,3 +166,154 @@ def test_cotizacion_cancelacion_no_calcula_si_la_cuenta_no_esta_autorizada(monke
     assert error.value.status_code == 409
     datos_credito.assert_called_once_with(conn, 9, "001", 10)
     calcular.assert_not_called()
+
+
+def _datos_efectivo(piezas):
+    return pagos_api.CancelacionEfectivo.model_validate(
+        {
+            "idJornada": 3,
+            "idCuentaOrigen": 10,
+            "monto": "200.00",
+            "desglose": [{"idDenominacion": 5, "cantidad": 2}],
+            "piezas": piezas,
+        }
+    )
+
+
+_PIEZAS = [{"idDenominacion": 5, "cantidadDeclarada": 2, "series": ["a2", "a1"]}]
+
+
+@pytest.fixture
+def efectivo(monkeypatch):
+    conn = MagicMock()
+    conn.execute.return_value = Resultado(valor=4)
+    monkeypatch.setattr(pagos_api, "exigir_agencia", lambda _: "001")
+    monkeypatch.setattr(
+        pagos_api, "exigir_agencia_autorizada", lambda _, agencia: agencia
+    )
+    monkeypatch.setattr(pagos_api, "exigir_id_interno", lambda _: 5)
+    ingreso = SimpleNamespace(
+        id_transaccion=29, comision=Decimal(0), denominaciones_con_serie=[5]
+    )
+    operacion = Mock(return_value=(ingreso, False))
+    registrar = Mock()
+    pagar = Mock(return_value=(SimpleNamespace(id_transaccion=30), False))
+    pasos = Mock()
+    pasos.attach_mock(registrar, "series")
+    pasos.attach_mock(pagar, "pago")
+    monkeypatch.setattr(pagos_api.caja, "operacion_ventanilla", operacion)
+    monkeypatch.setattr(pagos_api.caja, "registrar_series", registrar)
+    monkeypatch.setattr(pagos_api.pagos, "ejecutar_pago", pagar)
+    monkeypatch.setattr(
+        pagos_api,
+        "_respuesta_pago",
+        lambda _c, _id, _, repetida, _r: pagos_api.PagoResponse(
+            id_credito=9,
+            id_transaccion=30,
+            numero_comprobante="PCR-30",
+            estado="Completada",
+            monto=Decimal(200),
+            repetida=repetida,
+            aplicaciones=[],
+            credito_cancelado=False,
+        ),
+    )
+
+    def cobrar(piezas, *, cancelacion=False):
+        return pagos_api.cobrar_en_efectivo(
+            9,
+            _datos_efectivo(piezas),
+            conn,
+            USUARIO,
+            _request(),
+            Response(),
+            "idemp-efectivo",
+            Mock(),
+            cancelacion=cancelacion,
+        )
+
+    return SimpleNamespace(
+        conn=conn,
+        ingreso=ingreso,
+        operacion=operacion,
+        pasos=pasos,
+        registrar=registrar,
+        pagar=pagar,
+        cobrar=cobrar,
+    )
+
+
+@pytest.mark.parametrize("cancelacion", [False, True])
+def test_efectivo_registra_series_antes_del_pago_en_la_misma_transaccion(
+    efectivo, cancelacion
+):
+    comprobante = efectivo.cobrar(_PIEZAS, cancelacion=cancelacion)
+    assert comprobante.id_deposito_efectivo == 29
+    assert [paso[0] for paso in efectivo.pasos.mock_calls] == ["series", "pago"]
+    assert efectivo.registrar.call_args.args[3] == 29
+    assert efectivo.registrar.call_args.args[4].series == ["a2", "a1"]
+    assert efectivo.registrar.call_args.kwargs["transaccion_compartida"]
+    assert efectivo.pagar.call_args.kwargs["cancelacion"] == cancelacion
+    assert efectivo.pagar.call_args.kwargs["id_deposito_efectivo"] == 29
+    efectivo.conn.begin.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "piezas",
+    [
+        [],
+        [{"idDenominacion": 5, "cantidadDeclarada": 1, "series": ["A1"]}],
+        [{"idDenominacion": 7, "cantidadDeclarada": 2, "series": ["A1", "A2"]}],
+        [{"idDenominacion": 5, "cantidadDeclarada": 2, "series": ["a1", "A1"]}],
+        _PIEZAS * 2,
+    ],
+)
+def test_efectivo_rechaza_series_incompatibles_con_el_desglose(efectivo, piezas):
+    with pytest.raises(HTTPException) as error:
+        efectivo.cobrar(piezas)
+    assert error.value.status_code == 409
+    assert (
+        cast(dict[str, str], error.value.detail)["code"]
+        == "SERIES_EFECTIVO_NO_COINCIDEN"
+    )
+    efectivo.registrar.assert_not_called()
+    efectivo.pagar.assert_not_called()
+
+
+def test_efectivo_conserva_la_huella_de_depositos_sin_series(efectivo):
+    efectivo.ingreso.denominaciones_con_serie = None
+    efectivo.cobrar([])
+    deposito = efectivo.operacion.call_args.args[4]
+    assert "piezas" not in deposito.model_dump()
+    assert huella_peticion(deposito) == huella_peticion(
+        DepositoVentanilla.model_validate(deposito.model_dump(by_alias=True))
+    )
+    efectivo.registrar.assert_not_called()
+
+
+def test_efectivo_repite_mismas_series_y_rechaza_series_distintas(efectivo):
+    efectivo.cobrar(_PIEZAS)
+    original = efectivo.operacion.call_args.args[4]
+    almacen = Mock()
+    almacen.execute.return_value.mappings.return_value.one_or_none.return_value = {
+        "Huella": huella_peticion(original),
+        "Comprobante": "{}",
+    }
+
+    def repetir(_conn, _usuario, _actor, _jornada, deposito, *_args, **_kwargs):
+        assert deposito.registro_unico == original.registro_unico
+        idempotencia.recuperar(almacen, 29, huella_peticion(deposito))
+        return efectivo.ingreso, True
+
+    efectivo.operacion.side_effect = repetir
+    efectivo.pagar.return_value = (SimpleNamespace(id_transaccion=30), True)
+    mismos = [{"idDenominacion": 5, "cantidadDeclarada": 2, "series": ["A1", "A2"]}]
+    assert efectivo.cobrar(mismos).repetida
+    with pytest.raises(HTTPException) as error:
+        efectivo.cobrar([{**mismos[0], "series": ["A1", "A3"]}])
+    assert error.value.status_code == 409
+    assert (
+        cast(dict[str, str], error.value.detail)["code"] == "REGISTRO_UNICO_REUTILIZADO"
+    )
+    efectivo.registrar.assert_called_once()
+    assert efectivo.pagar.call_count == 2

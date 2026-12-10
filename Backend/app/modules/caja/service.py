@@ -7,6 +7,7 @@ Las operaciones de escritura deben ejecutarse en transacciones de BD.
 import hashlib
 import json
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import date, datetime, time, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Literal, NoReturn
@@ -2348,8 +2349,13 @@ def registrar_series(
     id_transaccion: int,
     datos: SeriesBilletesRequest,
     ip: str,
+    *,
+    transaccion_compartida: bool = False,
 ) -> None:
     """Registra las series de billetes de un depósito completado."""
+
+    if transaccion_compartida and not conn.in_transaction():
+        raise RuntimeError("El registro de series requiere una transacción abierta.")
 
     no_encontrada = problema(
         404,
@@ -2371,7 +2377,7 @@ def registrar_series(
     ) as registro:
         cajero = exigir_id_interno(id_interno)
 
-        with conn.begin():
+        with nullcontext() if transaccion_compartida else conn.begin():
             transaccion = trx_repo.obtener_transaccion(
                 conn,
                 id_transaccion,

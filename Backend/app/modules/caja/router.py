@@ -1049,6 +1049,7 @@ def prevalidar_operacion(
         requiere_autorizacion=previsto.requiere_autorizacion,
         activa_cuenta=previsto.activa_cuenta,
         saldo_disponible=previsto.disponible,
+        denominaciones_con_serie=previsto.denominaciones_con_serie,
     )
 
 
