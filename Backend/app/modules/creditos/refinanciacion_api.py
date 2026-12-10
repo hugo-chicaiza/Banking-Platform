@@ -321,7 +321,9 @@ def listar_pendientes(
                c.NumeroCredito AS numero_credito,r.Tipo AS tipo,r.Estado AS estado,
                r.Capital AS capital,r.PlazoMeses AS plazo_meses,r.Motivo AS motivo,
                r.InteresCapitalizado AS interes_capitalizado,
-               CAST(JSON_VALUE(r.PlanPropuesto,'$.cuota_referencial') AS decimal(18,2)) AS cuota_propuesta
+               CAST(COALESCE(JSON_VALUE(r.PlanPropuesto,'$.cuotaReferencial'),
+                             JSON_VALUE(r.PlanPropuesto,'$.cuota_referencial'))
+                    AS decimal(18,2)) AS cuota_propuesta
         FROM Credito.CreditoRevisionSolicitud r
         JOIN Credito.Credito c ON c.IdCredito=r.IdCredito
         JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=r.IdSolicitud
