@@ -17,6 +17,12 @@ from tests.sesion import simular_sesion, usuario_con_roles
 FECHA = date(2026, 12, 9)
 
 
+def _resultado(atributo: str, valor: object) -> Mock:
+    resultado = Mock()
+    resultado.configure_mock(**{atributo: valor})
+    return resultado
+
+
 def _fila_credito():
     return SimpleNamespace(
         IdCliente=4,
@@ -33,8 +39,8 @@ def _fila_credito():
 def _conexion(situacion):
     conn = Mock()
     conn.execute.side_effect = [
-        Mock(**{"one_or_none.return_value": _fila_credito()}),
-        Mock(**{"one_or_none.return_value": situacion}),
+        _resultado("one_or_none.return_value", _fila_credito()),
+        _resultado("one_or_none.return_value", situacion),
     ]
     return conn
 
@@ -143,22 +149,21 @@ def _solicitar(conn):
 def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch):
     conn = Mock()
     conn.execute.side_effect = [
-        Mock(**{"one_or_none.return_value": _fila_credito()}),
-        Mock(**{"one_or_none.return_value": None}),
-        Mock(**{"one.return_value": SimpleNamespace(UltimaSituacion=9, Pendiente=0)}),
-        Mock(**{"one_or_none.return_value": SimpleNamespace(VersionPlan=2)}),
-        Mock(
-            **{
-                "one.return_value": SimpleNamespace(
-                    IdRevision=41,
-                    Estado="PENDIENTE",
-                    NivelRequerido=3,
-                    AprobacionesRequeridas=2,
-                )
-            }
+        _resultado("one_or_none.return_value", _fila_credito()),
+        _resultado("one_or_none.return_value", None),
+        _resultado("one.return_value", SimpleNamespace(UltimaSituacion=9, Pendiente=0)),
+        _resultado("one_or_none.return_value", SimpleNamespace(VersionPlan=2)),
+        _resultado(
+            "one.return_value",
+            SimpleNamespace(
+                IdRevision=41,
+                Estado="PENDIENTE",
+                NivelRequerido=3,
+                AprobacionesRequeridas=2,
+            ),
         ),
     ]
-    plan = Mock(**{"model_dump_json.return_value": "{}"})
+    plan = _resultado("model_dump_json.return_value", "{}")
     cotizar = Mock(
         return_value=revision.PropuestaRevision(10, Decimal(100), Decimal(0), plan)
     )
@@ -208,8 +213,8 @@ def test_reintento_reutiliza_identidad_y_rechaza_cambios(
         PlazoMeses=12,
     )
     conn.execute.side_effect = [
-        Mock(**{"one_or_none.return_value": _fila_credito()}),
-        Mock(**{"one_or_none.return_value": existente}),
+        _resultado("one_or_none.return_value", _fila_credito()),
+        _resultado("one_or_none.return_value", existente),
     ]
     cotizar = Mock()
     monkeypatch.setattr(revision, "cotizar", cotizar)
@@ -227,10 +232,10 @@ def test_reintento_reutiliza_identidad_y_rechaza_cambios(
 def test_bloquea_segunda_solicitud_pendiente(monkeypatch):
     conn = Mock()
     conn.execute.side_effect = [
-        Mock(**{"one_or_none.return_value": _fila_credito()}),
-        Mock(**{"one_or_none.return_value": None}),
-        Mock(
-            **{"one.return_value": SimpleNamespace(UltimaSituacion=None, Pendiente=1)}
+        _resultado("one_or_none.return_value", _fila_credito()),
+        _resultado("one_or_none.return_value", None),
+        _resultado(
+            "one.return_value", SimpleNamespace(UltimaSituacion=None, Pendiente=1)
         ),
     ]
     cotizar = Mock()
@@ -308,8 +313,8 @@ def _contexto_comite(monkeypatch, *, votos=(), version=2, saldo=Decimal(100)):
         "CapitalPendiente": saldo,
     }
     conn.execute.side_effect = [
-        Mock(**{"mappings.return_value.one_or_none.return_value": fila}),
-        Mock(**{"all.return_value": votos}),
+        _resultado("mappings.return_value.one_or_none.return_value", fila),
+        _resultado("all.return_value", votos),
         Mock(),
         Mock(),
     ]
@@ -400,8 +405,10 @@ def test_decision_rechaza_voto_duplicado_o_plan_desactualizado(
 def test_decision_de_rechazo_puede_cerrar_una_propuesta_desactualizada(monkeypatch):
     conn = _contexto_comite(monkeypatch, version=3)
     monkeypatch.setattr(revision.resolucion, "_excluir_participantes", Mock())
+    documento = Mock()
+    monkeypatch.setattr(revision, "_documento_vigente", documento)
     assert _decidir(conn, voto="RECHAZAR").estado == "RECHAZADA"
-    revision._documento_vigente.assert_not_called()
+    documento.assert_not_called()
 
 
 def test_decision_exige_permiso_del_aprobador():
