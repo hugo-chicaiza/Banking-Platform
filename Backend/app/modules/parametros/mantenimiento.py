@@ -26,7 +26,7 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.parametros import general
+from app.modules.parametros import general, minimo_apertura
 from app.modules.parametros.service import hoy
 
 router = APIRouter(
@@ -441,6 +441,9 @@ def cancelar_futuro(
                 "hasta": objetivo["VigenciaHastaAnterior"],
             },
         )
+    if clave == minimo_apertura.CLAVE:
+        # Al cancelar un valor propio vuelve a regir el institucional, que puede ser mayor.
+        minimo_apertura.validar_estado(conn, fecha)
 
 
 @router.post(

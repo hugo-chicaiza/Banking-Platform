@@ -20,6 +20,7 @@ from app.core.security import audit
 from app.core.security.auth import Usuario, usuario_actual
 from app.core.security.operador import resolver_id_interno
 from app.core.security.permisos import permisos_de
+from app.modules.caja import limite_efectivo
 from app.modules.caja import repository as repo
 from app.modules.caja.router import router
 
@@ -126,6 +127,7 @@ def test_caj01_rol_no_permitido_403(ctx: Contexto) -> None:
 
 def test_caj01_lista_la_agencia_del_usuario(ctx: Contexto) -> None:
     ctx.fake("listar_cajas_fisicas", [CAJA])
+    ctx.fake("minimo_vigente", None, limite_efectivo)
     r = ctx.cliente.get(f"{BASE}/cajas-fisicas", params={"activa": "true"})
     assert r.status_code == 200
     assert r.json() == [
@@ -136,6 +138,7 @@ def test_caj01_lista_la_agencia_del_usuario(ctx: Contexto) -> None:
             "estado": True,
             "descripcionEstado": None,
             "limiteEfectivoCaja": 5000.0,
+            "montoMinimoApertura": None,
         }
     ]
     assert ctx.llamadas["listar_cajas_fisicas"] == [("001", True)]

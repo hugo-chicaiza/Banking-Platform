@@ -16,7 +16,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
 )
 from app.modules.boveda.repository import vincular_asiento
-from app.modules.caja import inventario, recuento, service
+from app.modules.caja import inventario, limite_efectivo, recuento, service
 from app.modules.caja import repository as repo
 from app.modules.caja.repository import Fila
 from app.modules.caja.schemas import (
@@ -199,7 +199,8 @@ def solicitar(
         service.verificar_alcance(usuario, actor, jornada, ("CAJERO",))
         agencia = jornada["IdAgencia"].strip()
         _alcance(usuario, agencia)
-        fecha = service.fecha_contable(conn, ahora_ecuador())
+        ahora = ahora_ecuador()
+        fecha = service.fecha_contable(conn, ahora)
         previa = (
             conn.execute(
                 text("""
@@ -242,6 +243,11 @@ def solicitar(
                 422,
                 "MONTO_DOTACION_INVALIDO",
                 "El monto está fuera del rango permitido.",
+            )
+        if datos.tipo_dotacion == "INICIAL":
+            # Aviso temprano: la confirmación vuelve a exigirlo con el mínimo de ese momento.
+            limite_efectivo.exigir_minimo_inicial(
+                conn, agencia, jornada["IdCajaFisica"], monto, ahora.date()
             )
         fila = (
             conn.execute(
@@ -380,6 +386,9 @@ def confirmar(
             )
         inicial = fila["TipoDotacion"] == "INICIAL"
         if inicial:
+            limite_efectivo.exigir_minimo_inicial(
+                conn, agencia, jornada["IdCajaFisica"], fila["Monto"], ahora.date()
+            )
             repo.preparar_dotacion_inicial(conn, fila["IdJornada"], fila["Monto"])
         limite = repo.limite_efectivo_caja(conn, jornada["IdCajaFisica"])
         if limite is not None:
