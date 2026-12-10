@@ -52,23 +52,24 @@ def test_prevalida_deposito_sin_registrar(ctx: Contexto) -> None:
     sin_efectos(ctx)
 
 
+# Totales de la jornada abierta: $1.000 de saldo inicial sin movimientos.
+TOTALES_CAJA = {
+    "SaldoInicial": 1000,
+    "TotalDotaciones": 0,
+    "TotalDepositos": 0,
+    "TotalPagos": 0,
+    "TotalRetiros": 0,
+    "TotalDevolucionesBoveda": 0,
+}
+
+
 def test_prevalida_retiro_con_comision_y_disponible(ctx: Contexto) -> None:
     ctx.fake(
         "autorizar_operacion",
         {"CodigoRespuesta": "00", "Mensaje": "Aprobada", "Comision": Decimal("0.45")},
         trx_repo,
     )
-    ctx.fake(
-        "calcular_totales",
-        {
-            "SaldoInicial": 1000,
-            "TotalDotaciones": 0,
-            "TotalDepositos": 0,
-            "TotalPagos": 0,
-            "TotalRetiros": 0,
-            "TotalDevolucionesBoveda": 0,
-        },
-    )
+    ctx.fake("calcular_totales", TOTALES_CAJA)
     r = ctx.cliente.post(RUTA, json={"tipo": "Retiro", **DEPOSITO, **PRESENTANTE})
     assert r.status_code == 200, r.text
     cuerpo = r.json()
@@ -236,17 +237,7 @@ def catalogo(
 def test_prevalidacion_con_catalogo_real(
     ctx: Contexto, catalogo: dict[str, Mock], tipo: str
 ) -> None:
-    ctx.fake(
-        "calcular_totales",
-        {
-            "SaldoInicial": 1000,
-            "TotalDotaciones": 0,
-            "TotalDepositos": 0,
-            "TotalPagos": 0,
-            "TotalRetiros": 0,
-            "TotalDevolucionesBoveda": 0,
-        },
-    )
+    ctx.fake("calcular_totales", TOTALES_CAJA)
     cuerpo = {"tipo": tipo, **DEPOSITO, **(PRESENTANTE if tipo == "Retiro" else {})}
     r = ctx.cliente.post(RUTA, json=cuerpo)
     assert r.status_code == 200, r.text

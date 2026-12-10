@@ -94,20 +94,5 @@ BEGIN
 END;
 COMMIT;
 
--- Resultado: lo que el backend resuelve del catálogo (sin variables del App Service).
--- Canal VENT, fila Retiro del canal y país de cada agencia activa (Agencia → Ciudad → País).
-SELECT c.IdCanal, c.CodigoCanal, c.Estado AS EstadoCanal, t.CodigoTipo, t.Permitido,
-       t.CodigoProcesamiento, t.CodigoMovimientoCaja, t.CodigoTipoAsiento, t.PrefijoComprobante,
-       CASE WHEN c.Estado = 'A' AND t.Permitido = 1 AND t.CodigoMovimientoCaja = 'RETIRO'
-             AND LEN(t.CodigoProcesamiento) = 6 THEN 'LISTO' ELSE 'REVISAR' END AS Resultado
-FROM Canal.Canal c
-LEFT JOIN Transacciones.TipoTransaccionCanal t ON t.IdCanal = c.IdCanal AND t.CodigoTipo = 'Retiro'
-WHERE c.CodigoCanal = 'VENT';
-
-SELECT a.IdAgencia, ci.Nombre AS Ciudad, p.CodigoPais, p.Estado AS EstadoPais,
-       CASE WHEN p.Estado = 'A' THEN 'LISTO' ELSE 'REVISAR' END AS Resultado
-FROM Organizacion.Agencia a
-LEFT JOIN Catalogo.Ciudad ci ON ci.IdCiudad = a.IdCiudad
-LEFT JOIN Catalogo.Paises p ON p.CodigoPais = ci.CodigoPais
-WHERE a.Estado = 'A'
-ORDER BY a.IdAgencia;
+-- Lo que el backend resuelve del catálogo (canal VENT, fila Retiro y país de cada agencia)
+-- se comprueba con la sección 10 de verificacion/e703_bloqueos_ventanilla.sql (solo lectura).

@@ -29,8 +29,10 @@ leen las crean migraciones ya existentes:
 - Agencia → Ciudad → País: el esquema base, donde `IdCiudad` y `CodigoPais` son NOT NULL y
   tienen clave foránea.
 
-Antes de retirar las variables del App Service, conviene ejecutar en SSMS las consultas de
-resultado de los scripts de configuración: deben indicar `LISTO`.
+Antes de retirar las variables del App Service, conviene ejecutar en SSMS la sección 10 del
+verificador de solo lectura `scripts/sql/verificacion/e703_bloqueos_ventanilla.sql` (canal VENT,
+filas `Deposito` y `Retiro`, país de cada agencia activa): debe indicar `LISTO`. Los scripts de
+configuración E7-03 y E7-04 remiten a ese verificador en lugar de repetir las consultas.
 
 ## Orden de las comprobaciones
 
