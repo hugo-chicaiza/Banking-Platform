@@ -52,6 +52,8 @@ F-08 (brechas de la base) **no** se aplica, por decisión.
       | CooperativaDB | E4-09 (#506): `202612031300_contabilidad_seguro_depositos` (aplicada a mano en dev el 2026-12-02) |
       | SeguridadDB | E4-09 (#506): `202612031310_contabilidad_seguro_depositos` (aplicada a mano en dev el 2026-12-02) |
       | CooperativaDB | #628: `202612031320_contabilidad_aplicar_saldos_naturaleza` (aplicada a mano en dev el 2026-12-03) |
+      | CooperativaDB | E2-04 (#373): `202612082000_contabilidad_tipos_asiento_modulo` (aplicada a mano en dev el 2026-12-08) |
+      | SeguridadDB | E2-04 (#373): `202612082010_contabilidad_tipos_conceptos_eventos` (aplicada a mano en dev el 2026-12-08) |
       Todas son repetibles (`MERGE`, `IF NOT EXISTS`), pero no deben quedar fuera de `Migracion.Bitacora`.
 - [ ] **Activar**: `MIGRACIONES_HABILITADAS=true` solo donde se ejecuten migraciones.
 
