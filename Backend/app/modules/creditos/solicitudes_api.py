@@ -739,14 +739,10 @@ def desembolsar(
     agencia, actor = operador_desembolso(usuario)
     response.headers["Cache-Control"] = "no-store"
     with conn.begin():
-        previo = desembolso_sis.comprobante(
-            conn, idSolicitud, agencia, actor
-        )
+        previo = desembolso_sis.comprobante(conn, idSolicitud, agencia, actor)
         if previo is not None:
             return previo
-        desembolso.validar_desembolso(
-            conn, idSolicitud, agencia, actor, hoy()
-        )
+        desembolso.validar_desembolso(conn, idSolicitud, agencia, actor, hoy())
         orden = desembolso_sis.preparar_orden(conn, idSolicitud, agencia)
         canal = conn.execute(
             text(
@@ -768,9 +764,7 @@ def desembolsar(
         ip_cliente(request.scope),
     )
     with conn.begin():
-        confirmado = desembolso_sis.comprobante(
-            conn, idSolicitud, agencia, actor
-        )
+        confirmado = desembolso_sis.comprobante(conn, idSolicitud, agencia, actor)
         if confirmado is None:
             raise problema(
                 503, "COMPROBANTE_NO_DISPONIBLE", "No se pudo recuperar el comprobante."

@@ -17,7 +17,9 @@ from app.modules.creditos import (
 )
 from app.modules.creditos.buro_api import router as buro_router
 from app.modules.creditos.configuracion_api import router as configuracion_router
-from app.modules.creditos.desembolso_consulta import router as desembolso_consulta_router
+from app.modules.creditos.desembolso_consulta import (
+    router as desembolso_consulta_router,
+)
 from app.modules.creditos.garantes_api import router as garantes_router
 from app.modules.creditos.instrumentos_demo_api import (
     router as instrumentos_demo_router,
