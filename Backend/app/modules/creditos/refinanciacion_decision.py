@@ -40,7 +40,7 @@ def decidir(
         conn.execute(
             text("""
         SELECT r.IdRevision,r.Estado,r.CreadoPor,r.IdSolicitud,r.Capital,r.InteresCapitalizado,
-               r.VersionPlanOrigen,r.NivelRequerido,r.AprobacionesRequeridas,
+               r.VersionPlanOrigen,r.FechaContable,r.NivelRequerido,r.AprobacionesRequeridas,
                s.IdGarante,cl.Identificacion,c.CapitalPendiente
         FROM Credito.CreditoRevisionSolicitud r WITH (UPDLOCK,HOLDLOCK)
         JOIN Credito.Credito c ON c.IdCredito=r.IdCredito
@@ -57,6 +57,13 @@ def decidir(
         raise problema(404, "REVISION_NO_ENCONTRADA", "La revisión no existe.")
     if fila["Estado"] != "PENDIENTE":
         raise problema(409, "REVISION_NO_PENDIENTE", "La revisión ya fue decidida.")
+
+    if fila["FechaContable"] != fecha:
+        raise problema(
+            409,
+            "REVISION_FECHA_DESACTUALIZADA",
+            "La propuesta corresponde a otra fecha contable. Solicite una nueva revisi?n.",
+        )
 
     resolucion._excluir_participantes(conn, fila, actor)
     minimo_vigente, votos_vigentes = resolucion.regla(

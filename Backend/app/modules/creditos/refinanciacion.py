@@ -40,11 +40,13 @@ def _validar_maximo(conn: Connection, solicitud: int, fecha: date) -> None:
         )
     aplicadas = conn.execute(
         text("""
-        SELECT COUNT_BIG(*)
-        FROM Credito.CreditoRefinanciacion r WITH (HOLDLOCK)
-        JOIN Credito.CreditoPlanAmortizacion p WITH (HOLDLOCK)
-          ON p.IdPlanCuota=r.IdPlanAmortizacionOriginal
-        WHERE p.IdSolicitud=:solicitud AND r.Estado='VIGENTE'
+        SELECT
+          (SELECT COUNT_BIG(*) FROM Credito.CreditoRefinanciacion r WITH (HOLDLOCK)
+           JOIN Credito.CreditoPlanAmortizacion p WITH (HOLDLOCK)
+             ON p.IdPlanCuota=r.IdPlanAmortizacionOriginal
+           WHERE p.IdSolicitud=:solicitud AND r.Estado='VIGENTE')
+          + (SELECT COUNT_BIG(*) FROM Credito.CreditoRevisionAplicada a WITH (HOLDLOCK)
+             WHERE a.IdSolicitud=:solicitud)
     """),
         {"solicitud": solicitud},
     ).scalar_one()
@@ -175,17 +177,42 @@ def cotizar(
         raise problema(
             409, "SIN_CAPITAL_PENDIENTE", "No existe capital pendiente para revisar."
         )
-    interes = liquidacion.interes_vencido if capitalizar_interes else Decimal("0.00")
+    if capitalizar_interes:
+        raise problema(
+            422,
+            "CAPITALIZACION_NO_PERMITIDA",
+            "El interés pendiente se conserva separado y no genera intereses adicionales.",
+        )
+    interes_previo = (
+        liquidacion.interes_vencido + liquidacion.interes_ordinario_no_vencido
+    )
     datos = SimulacionRequest.model_validate(
         {
             "idTipoCredito": fila.IdTipoCredito,
             "idSubProducto": fila.IdSubProducto,
-            "monto": liquidacion.capital_pendiente + interes,
+            "monto": liquidacion.capital_pendiente,
             "plazoMeses": plazo,
             "sistemaAmortizacion": fila.SistemaAmortizacion,
         }
     )
     plan = service.simular(conn, datos, fecha)
+    if interes_previo:
+        primera, *resto = plan.plan
+        primera = primera.model_copy(
+            update={
+                "interes": primera.interes + interes_previo,
+                "valor": primera.valor + interes_previo,
+            }
+        )
+        plan = plan.model_copy(
+            update={
+                "plan": [primera, *resto],
+                "interes_previo_revision": interes_previo,
+                "cuota_referencial": primera.valor,
+                "total_intereses": plan.total_intereses + interes_previo,
+                "costo_total": plan.costo_total + interes_previo,
+            }
+        )
     if situacion.CapacidadPago is None:
         raise problema(
             409,
@@ -196,7 +223,7 @@ def cotizar(
         conn, max(c.valor for c in plan.plan), situacion.CapacidadPago, fecha
     )
     return PropuestaRevision(
-        situacion.IdSituacion, liquidacion.capital_pendiente, interes, plan
+        situacion.IdSituacion, liquidacion.capital_pendiente, Decimal(0), plan
     )
 
 
@@ -239,12 +266,14 @@ def solicitar(
     parametros = {"credito": credito, "referencia": str(datos.referencia)}
     existente = conn.execute(
         text("""
-        SELECT IdRevision,Estado,NivelRequerido,AprobacionesRequeridas,CreadoPor,
+        SELECT IdRevision,CASE WHEN FechaContable<:fecha AND Estado IN ('PENDIENTE','PENDIENTE_APLICACION')
+                   THEN 'VENCIDA' ELSE Estado END AS Estado,
+               NivelRequerido,AprobacionesRequeridas,CreadoPor,
                Tipo,PlazoMeses,CapitalizaInteres,Motivo
         FROM Credito.CreditoRevisionSolicitud WITH (UPDLOCK,HOLDLOCK)
         WHERE IdCredito=:credito AND Referencia=CAST(:referencia AS uniqueidentifier)
     """),
-        parametros,
+        {**parametros, "fecha": fecha},
     ).one_or_none()
     if existente is not None:
         if existente.CreadoPor != actor:
@@ -265,11 +294,12 @@ def solicitar(
     estado = conn.execute(
         text("""
         SELECT MAX(CASE WHEN Estado='APLICADA' THEN IdSituacion END) AS UltimaSituacion,
-               MAX(CASE WHEN Estado IN ('PENDIENTE','PENDIENTE_APLICACION') THEN 1 ELSE 0 END) AS Pendiente
+               MAX(CASE WHEN Estado IN ('PENDIENTE','PENDIENTE_APLICACION') AND FechaContable>=:fecha THEN 1 ELSE 0 END) AS Pendiente,
+               MAX(CASE WHEN Estado IN ('PENDIENTE','PENDIENTE_APLICACION') AND FechaContable<:fecha THEN 1 ELSE 0 END) AS Vencida
         FROM Credito.CreditoRevisionSolicitud WITH (UPDLOCK,HOLDLOCK)
         WHERE IdCredito=:credito
     """),
-        {"credito": credito},
+        {"credito": credito, "fecha": fecha},
     ).one()
     if estado.Pendiente:
         raise problema(
@@ -293,6 +323,15 @@ def solicitar(
         fecha,
         agencia,
     )
+    if estado.Vencida:
+        conn.execute(
+            text("""
+            UPDATE Credito.CreditoRevisionSolicitud SET Estado='VENCIDA'
+            WHERE IdCredito=:credito AND FechaContable<:fecha
+              AND Estado IN ('PENDIENTE','PENDIENTE_APLICACION')
+            """),
+            {"credito": credito, "fecha": fecha},
+        )
     fila = conn.execute(
         text("""
         INSERT Credito.CreditoRevisionSolicitud(

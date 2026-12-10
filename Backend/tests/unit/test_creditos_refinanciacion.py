@@ -13,6 +13,7 @@ from app.modules.creditos import refinanciacion as revision
 from app.modules.creditos import refinanciacion_api
 from app.modules.creditos import refinanciacion_decision as decision
 from tests.sesion import simular_sesion, usuario_con_roles
+from tests.unit.test_creditos_refinanciacion_aplicacion import PLAN
 
 FECHA = date(2026, 12, 9)
 
@@ -68,15 +69,9 @@ def test_usa_interes_vencido_y_evalua_cuota_maxima(monkeypatch, capitalizar):
         total_exigible_vencido=Decimal(35),
         capital_pendiente=Decimal(100),
         interes_vencido=Decimal(5),
+        interes_ordinario_no_vencido=Decimal(2),
     )
-    simular = Mock(
-        return_value=SimpleNamespace(
-            plan=[
-                SimpleNamespace(valor=Decimal(10)),
-                SimpleNamespace(valor=Decimal(20)),
-            ]
-        )
-    )
+    simular = Mock(return_value=PLAN)
     validar = Mock()
     monkeypatch.setattr(revision, "_validar_maximo", Mock())
     monkeypatch.setattr(
@@ -94,19 +89,31 @@ def test_usa_interes_vencido_y_evalua_cuota_maxima(monkeypatch, capitalizar):
     )
     monkeypatch.setattr(revision.resolucion, "_validar_capacidad", validar)
     conn = _conexion(situacion)
-    propuesta = revision.cotizar(
-        conn,
-        credito=1,
-        agencia="001",
-        fecha=FECHA,
-        tipo=revision.TipoRevision.REESTRUCTURACION,
-        plazo=6,
-        capitalizar_interes=capitalizar,
-    )
-    interes = Decimal(5 if capitalizar else 0)
-    assert propuesta.interes_capitalizado == interes
-    assert simular.call_args.args[1].monto == Decimal(100) + interes
-    validar.assert_called_once_with(conn, Decimal(20), Decimal(600), FECHA)
+
+    def cotizar():
+        return revision.cotizar(
+            conn,
+            credito=1,
+            agencia="001",
+            fecha=FECHA,
+            tipo=revision.TipoRevision.REESTRUCTURACION,
+            plazo=6,
+            capitalizar_interes=capitalizar,
+        )
+
+    if capitalizar:
+        with pytest.raises(HTTPException, match="CAPITALIZACION_NO_PERMITIDA"):
+            cotizar()
+        simular.assert_not_called()
+        return
+    propuesta = cotizar()
+    assert propuesta.interes_capitalizado == 0
+    assert propuesta.plan.interes_previo_revision == 7
+    assert propuesta.plan.plan[0].capital == 100
+    assert propuesta.plan.plan[0].interes == 8
+    assert propuesta.plan.total_intereses == 8
+    assert simular.call_args.args[1].monto == Decimal(100)
+    validar.assert_called_once_with(conn, Decimal(108), Decimal(600), FECHA)
 
 
 def test_rechaza_cuando_alcanza_maximo_configurado(monkeypatch):
@@ -146,12 +153,16 @@ def _solicitar(conn):
     )
 
 
-def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch):
+@pytest.mark.parametrize("vencida", [0, 1])
+def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch, vencida):
     conn = Mock()
-    conn.execute.side_effect = [
+    respuestas = [
         _resultado("one_or_none.return_value", _fila_credito()),
         _resultado("one_or_none.return_value", None),
-        _resultado("one.return_value", SimpleNamespace(UltimaSituacion=9, Pendiente=0)),
+        _resultado(
+            "one.return_value",
+            SimpleNamespace(UltimaSituacion=9, Pendiente=0, Vencida=vencida),
+        ),
         _resultado("one_or_none.return_value", SimpleNamespace(VersionPlan=2)),
         _resultado(
             "one.return_value",
@@ -163,6 +174,9 @@ def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch):
             ),
         ),
     ]
+    if vencida:
+        respuestas.insert(-1, Mock())
+    conn.execute.side_effect = respuestas
     plan = _resultado("model_dump_json.return_value", "{}")
     cotizar = Mock(
         return_value=revision.PropuestaRevision(10, Decimal(100), Decimal(0), plan)
@@ -180,6 +194,8 @@ def test_solicitud_persiste_plan_y_regla_de_aprobacion(monkeypatch):
     )
     assert cotizar.call_args.kwargs["ultima_situacion"] == 9
     regla.assert_called_once_with(conn, Decimal(100), FECHA, "001")
+    if vencida:
+        assert "SET Estado='VENCIDA'" in str(conn.execute.call_args_list[-2].args[0])
     persistido = conn.execute.call_args.args[1]
     assert (
         persistido["solicitud"],
@@ -235,7 +251,8 @@ def test_bloquea_segunda_solicitud_pendiente(monkeypatch):
         _resultado("one_or_none.return_value", _fila_credito()),
         _resultado("one_or_none.return_value", None),
         _resultado(
-            "one.return_value", SimpleNamespace(UltimaSituacion=None, Pendiente=1)
+            "one.return_value",
+            SimpleNamespace(UltimaSituacion=None, Pendiente=1, Vencida=0),
         ),
     ]
     cotizar = Mock()
@@ -299,6 +316,7 @@ def test_plan_vigente_rechaza_documento_danado(monkeypatch):
 def _contexto_comite(monkeypatch, *, votos=(), version=2, saldo=Decimal(100)):
     conn = Mock()
     fila = {
+        "FechaContable": FECHA,
         "IdRevision": 41,
         "Estado": "PENDIENTE",
         "CreadoPor": 8,

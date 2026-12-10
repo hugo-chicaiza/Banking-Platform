@@ -328,7 +328,7 @@ def listar_pendientes(
         JOIN Credito.Credito c ON c.IdCredito=r.IdCredito
         JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=r.IdSolicitud
         JOIN Clientes.Cliente titular ON titular.IdCliente=c.IdCliente
-        WHERE c.IdAgencia=:agencia AND r.CreadoPor<>:actor AND r.NivelRequerido<=:nivel
+        WHERE r.FechaContable=:fecha AND c.IdAgencia=:agencia AND r.CreadoPor<>:actor AND r.NivelRequerido<=:nivel
           AND titular.Identificacion<>:doc
           AND NOT EXISTS(
             SELECT 1 FROM Credito.Garante g
@@ -344,7 +344,13 @@ def listar_pendientes(
              WHERE v.IdRevision=r.IdRevision AND v.UsuarioID=:actor)))
         ORDER BY r.FechaUTC,r.IdRevision
         """),
-        {"agencia": agencia, "actor": actor, "nivel": nivel, "doc": documento},
+        {
+            "agencia": agencia,
+            "actor": actor,
+            "nivel": nivel,
+            "doc": documento,
+            "fecha": configuracion.fecha_contable(conn),
+        },
     ).mappings()
     response.headers["Cache-Control"] = "no-store"
     return [RevisionPendiente.model_validate(fila) for fila in filas]

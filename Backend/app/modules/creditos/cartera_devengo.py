@@ -298,6 +298,44 @@ def interes_cobro_suspendido(
     )
 
 
+def interes_suspendido_pendiente(
+    conn: Connection, credito: int, fecha: date
+) -> Decimal:
+    origen = _ultima_suspension(conn, credito, fecha)
+    if origen is None:
+        raise _inconsistente()
+    return _cuentas_y_saldo_suspenso(conn, credito, fecha, origen).descarga
+
+
+def _fecha_revision_en_suspension(
+    conn: Connection, credito: int, fecha: date, suspension: date
+) -> date | None:
+    if not conn.execute(
+        text("SELECT OBJECT_ID(N'Credito.CreditoRevisionAplicada',N'U')")
+    ).scalar():
+        return None
+    return conn.execute(
+        text("""
+        SELECT MAX(a.FechaContable)
+        FROM Credito.CreditoRevisionAplicada a WITH(HOLDLOCK)
+        JOIN Credito.CreditoRevisionSolicitud r WITH(HOLDLOCK) ON r.IdRevision=a.IdRevision
+        WHERE r.IdCredito=:credito AND a.FechaContable BETWEEN :suspension AND :fecha
+        """),
+        {"credito": credito, "fecha": fecha, "suspension": suspension},
+    ).scalar_one()
+
+
+def retener_suspension_revision(conn: Connection, credito: int, fecha: date) -> bool:
+    origen = _ultima_suspension(conn, credito, fecha)
+    if origen is None:
+        return False
+    return _fecha_revision_en_suspension(
+        conn, credito, fecha, origen.Fecha
+    ) is not None and bool(
+        _cuentas_y_saldo_suspenso(conn, credito, fecha, origen).descarga
+    )
+
+
 def capital_cobro_suspendido(
     conn: Connection,
     *,
@@ -311,7 +349,14 @@ def capital_cobro_suspendido(
     origen_suspension = _ultima_suspension(conn, credito, fecha)
     if origen_suspension is None:
         return None
-    fecha_suspension = origen_suspension.Fecha
+    fecha_suspension = (
+        (
+            _fecha_revision_en_suspension(conn, credito, fecha, origen_suspension.Fecha)
+            or origen_suspension.Fecha
+        )
+        if condicion in ("REFINANCIADA", "REESTRUCTURADA")
+        else origen_suspension.Fecha
+    )
     bandas = _bandas_vigentes(conn, fecha_suspension)
     mayor = _cartera_origen(conn, credito, fecha)
     resultado: dict[int, Decimal] = defaultdict(Decimal)

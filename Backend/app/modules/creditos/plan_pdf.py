@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from datetime import date
+from decimal import Decimal
 from hashlib import sha256
 from hmac import compare_digest
 from uuid import UUID
@@ -28,6 +29,7 @@ def guardar_plan_pdf(
     institucion: Institucion,
     generado_por: str,
     clave_reservada: UUID | None = None,
+    interes_previo_revision: Decimal | None = None,
 ) -> Referencia:
     """Guarda una copia nueva de los importes calculados por CRE-02.
 
@@ -50,6 +52,15 @@ def guardar_plan_pdf(
             ("Moneda", "USD"),
         ]
     )
+    if interes_previo_revision:
+        doc.campos(
+            [
+                (
+                    "Interés previo incluido en la primera cuota, sin generar interés adicional",
+                    f"USD {interes_previo_revision:.2f}",
+                )
+            ]
+        )
     doc.tabla(
         (
             "N.º",

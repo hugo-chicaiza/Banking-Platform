@@ -1,4 +1,4 @@
-"""Aplica una revisión autorizada cuando el único saldo a trasladar es el capital."""
+"""Aplica el plan y la reclasificación de una revisión autorizada."""
 
 from datetime import date
 from decimal import Decimal
@@ -22,7 +22,11 @@ from app.modules.creditos import (
 )
 from app.modules.creditos.devengo import BaseDevengo
 from app.modules.creditos.liquidacion import calcular_liquidacion
-from app.modules.creditos.refinanciacion_cartera import reclasificar_capital
+from app.modules.creditos.refinanciacion_cartera import (
+    reclasificar_capital,
+    trasladar_interes,
+    trasladar_provision,
+)
 from app.modules.creditos.schemas import Simulacion
 
 
@@ -38,8 +42,8 @@ def _precondiciones(
     if fila.CapitalizaInteres or fila.InteresCapitalizado:
         raise problema(
             409,
-            "CAPITALIZACION_REQUIERE_CONCILIACION",
-            "La capitalización requiere identificar la contrapartida del interés.",
+            "CAPITALIZACION_NO_PERMITIDA",
+            "El interés pendiente debe permanecer separado del capital.",
         )
     if fila.FechaContable != fecha:
         raise problema(
@@ -54,19 +58,12 @@ def _precondiciones(
         raise problema(
             409, "PLAN_REVISION_DESACTUALIZADO", "El saldo o la vigencia cambiaron."
         )
-    if fila.EstadoCartera == "NoDevenga" or fila.Suspendida:
+    if (fila.EstadoCartera == "NoDevenga") != bool(fila.Suspendida):
         raise problema(
             409,
             "REVISION_INTERES_SUSPENDIDO",
-            "Regularice y concilie los saldos en suspenso.",
+            "La suspensión vigente no coincide con el historial contable.",
         )
-    if fila.Provision:
-        raise problema(
-            409,
-            "REVISION_PROVISION_PENDIENTE",
-            "Concilie la provisión vigente antes de cambiar el auxiliar del crédito.",
-        )
-
     actual = refinanciacion._documento_vigente(conn, fila.IdSolicitud)
     if (
         actual.VersionPlan != fila.VersionPlanOrigen
@@ -118,27 +115,45 @@ def _precondiciones(
     liquidacion = calcular_liquidacion(
         conn, credito, fila.FechaDesembolso, fila.EstadoCredito, fecha
     )
-    saldo_devengado = cartera_devengo._saldo_interes_para_suspender(
-        conn, credito, fecha
-    )
     if liquidacion.capital_pendiente != fila.Capital:
         raise problema(
             409, "REVISION_CAPITAL_NO_CONCILIADO", "El capital del plan no coincide."
         )
     if (
-        saldo_devengado.total
-        or liquidacion.interes_vencido
-        or liquidacion.mora_pendiente
+        liquidacion.mora_pendiente
         or liquidacion.seguros_vencidos
         or liquidacion.impuestos_vencidos
-        or liquidacion.interes_ordinario_no_vencido
     ):
         raise problema(
             409,
             "REVISION_RUBROS_PENDIENTES",
-            "Liquide los intereses, recargos, impuestos o seguros pendientes antes de aplicar.",
+            "Concilie los recargos, impuestos o seguros pendientes antes de aplicar.",
+        )
+    interes = liquidacion.interes_vencido + liquidacion.interes_ordinario_no_vencido
+    saldo = (
+        cartera_devengo.interes_suspendido_pendiente(conn, credito, fecha)
+        if fila.Suspendida
+        else cartera_devengo._saldo_interes_para_suspender(conn, credito, fecha).total
+    )
+    if (
+        interes != (plan.interes_previo_revision or 0)
+        or saldo != interes
+        or plan.plan[0].interes < interes
+    ):
+        raise problema(
+            409,
+            "REVISION_INTERES_NO_CONCILIADO",
+            "El interés del plan debe coincidir con el saldo contractual y el devengo contable.",
         )
     return plan
+
+
+def _condicion(tipo: str) -> str:
+    return (
+        "Refinanciada"
+        if tipo == refinanciacion.TipoRevision.REFINANCIACION
+        else "Reestructurada"
+    )
 
 
 def _versionar(
@@ -165,6 +180,7 @@ def _versionar(
         "fecha": fecha,
         "motivo": fila.Tipo,
         "actor": actor,
+        "interes_previo": plan.interes_previo_revision or Decimal(0),
     }
     anteriores = conn.execute(
         text("""
@@ -216,7 +232,7 @@ def _versionar(
         INSERT Credito.CreditoCuota(IdSolicitud,IdPlanCuota,Numero,Vencimiento,CapitalOriginal,
            Interes,TotalSeguros,TotalImpuestos,IdCredito,VigenteDesde,InteresDevengadoAlInicio)
         SELECT IdSolicitud,IdPlanCuota,Numero,Vencimiento,Capital,Interes,TotalSeguros,
-           TotalImpuestos,:credito,:fecha,CASE WHEN Numero=1 THEN 0 END
+           TotalImpuestos,:credito,:fecha,CASE WHEN Numero=1 THEN :interes_previo END
         FROM Credito.CreditoPlanAmortizacion WHERE IdSolicitud=:solicitud AND Version=:version
         """),
         params,
@@ -247,7 +263,7 @@ def aplicar(
         text("""
         SELECT r.*,c.Estado AS EstadoCredito,c.EstadoCartera,c.Condicion,c.IdSubProducto,
                c.FechaDesembolso,c.TasaNominalAnual,c.CapitalPendiente,susp.Suspendida,
-               vigente.VersionOperativa,prov.Provision,s.IdGarante,cl.Identificacion
+               vigente.VersionOperativa,s.IdGarante,cl.Identificacion
         FROM Credito.CreditoRevisionSolicitud r WITH (UPDLOCK,HOLDLOCK)
         JOIN Credito.Credito c ON c.IdCredito=r.IdCredito
         JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=r.IdSolicitud
@@ -261,11 +277,6 @@ def aplicar(
             SELECT MAX(p.Version) AS VersionOperativa FROM Credito.CreditoPlanAmortizacion p
             WHERE p.IdSolicitud=r.IdSolicitud AND p.EsVigente=1
         ) vigente
-        OUTER APPLY (
-            SELECT TOP (1) v.ProvisionEjercicio+v.ProvisionAnteriores AS Provision
-            FROM Credito.CreditoClasificacion v
-            WHERE v.IdCredito=:credito ORDER BY v.Anio DESC,v.Mes DESC
-        ) prov
         WHERE r.IdCredito=:credito AND r.IdRevision=:revision AND c.IdAgencia=:agencia
         """),
         params,
@@ -320,30 +331,29 @@ def aplicar(
             "QUORUM_REVISION_DESACTUALIZADO",
             "La revisión requiere un nuevo quórum conforme a la política vigente.",
         )
+    refinanciacion._validar_maximo(conn, fila.IdSolicitud, fecha)
     plan = _precondiciones(conn, fila, credito, fecha)
-    condicion = (
-        "Refinanciada"
-        if fila.Tipo == refinanciacion.TipoRevision.REFINANCIACION
-        else "Reestructurada"
+    condicion = _condicion(fila.Tipo)
+    base = BaseDevengo(
+        credito,
+        agencia,
+        fila.IdSubProducto,
+        fila.Condicion.upper(),
+        fila.Capital,
+        fila.TasaNominalAnual,
     )
+    instante = ahora_ecuador()
     asiento = reclasificar_capital(
         conn,
         revision=revision,
-        base=BaseDevengo(
-            credito,
-            agencia,
-            fila.IdSubProducto,
-            fila.Condicion.upper(),
-            fila.Capital,
-            fila.TasaNominalAnual,
-        ),
+        base=base,
         condicion=condicion.upper(),
         fecha=fecha,
         id_fecha=id_fecha,
         actor=actor,
-        instante=ahora_ecuador(),
+        instante=instante,
         plan=plan,
-        suspendida=False,
+        suspendida=bool(fila.Suspendida),
     )
     version = _versionar(conn, fila, credito, fecha, actor, plan)
     conn.execute(
@@ -351,7 +361,7 @@ def aplicar(
         INSERT Credito.CreditoRevisionAplicada(IdRevision,IdSolicitud,VersionPlan,FechaContable,
             IdAsiento,CondicionAnterior,CondicionNueva,AplicadoPor)
         VALUES(:revision,:solicitud,:version,:fecha,:asiento,:anterior,:nueva,:actor);
-        UPDATE Credito.Credito SET Condicion=:condicion,Estado='Vigente',EstadoCartera='PorVencer'
+        UPDATE Credito.Credito SET Condicion=:condicion,Estado='Vigente',EstadoCartera=:cartera
         WHERE IdCredito=:credito;
         UPDATE Credito.CreditoRevisionSolicitud SET Estado='APLICADA'
         WHERE IdRevision=:revision AND Estado='PENDIENTE_APLICACION';
@@ -365,7 +375,30 @@ def aplicar(
             "anterior": fila.Condicion.upper(),
             "nueva": condicion.upper(),
             "condicion": condicion,
+            "cartera": "NoDevenga" if fila.Suspendida else "PorVencer",
         },
+    )
+    if plan.interes_previo_revision and not fila.Suspendida:
+        trasladar_interes(
+            conn,
+            revision=revision,
+            base=base,
+            condicion=condicion.upper(),
+            fecha=fecha,
+            id_fecha=id_fecha,
+            actor=actor,
+            instante=instante,
+            monto=plan.interes_previo_revision,
+        )
+    trasladar_provision(
+        conn,
+        revision=revision,
+        base=base,
+        condicion=condicion.upper(),
+        fecha=fecha,
+        id_fecha=id_fecha,
+        actor=actor,
+        instante=instante,
     )
     return AplicacionRevision(
         id_revision=revision, version_plan=version, id_asiento=asiento

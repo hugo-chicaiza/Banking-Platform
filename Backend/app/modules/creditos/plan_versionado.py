@@ -50,6 +50,7 @@ def guardar_plan(
             institucion=institucion_actual(conn),
             generado_por="Cooperativa",
             clave_reservada=clave,
+            interes_previo_revision=plan.interes_previo_revision,
         )
         plan_pdf.leer_plan_pdf(documentos, ref.clave, bytes.fromhex(ref.sha256))
     except ErrorDocumento as exc:

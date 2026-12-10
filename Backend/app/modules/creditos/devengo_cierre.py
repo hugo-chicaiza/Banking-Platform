@@ -13,7 +13,7 @@ from app.modules.contabilidad.service import (
     ahora_ecuador,
     obtener_fecha_contable_actual,
 )
-from app.modules.creditos.cartera_devengo import transicion
+from app.modules.creditos.cartera_devengo import retener_suspension_revision, transicion
 from app.modules.creditos.devengo import BaseDevengo, contabilizar_dia
 from app.modules.parametros.general import valor_vigente
 
@@ -177,6 +177,11 @@ def _seleccionar(
                 transicion(conn, base, fecha, id_fecha, actor, instante, True)
                 suspendida = True
         if suspendida and fila.VencidaDesde is None:
+            if base.condicion in (
+                "REFINANCIADA",
+                "REESTRUCTURADA",
+            ) and retener_suspension_revision(conn, base.credito, fecha):
+                continue
             transicion(conn, base, fecha, id_fecha, actor, instante, False)
             suspendida = False
         if fila.Capital and not suspendida:

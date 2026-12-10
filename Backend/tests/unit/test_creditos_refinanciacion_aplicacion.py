@@ -70,6 +70,7 @@ def entorno(monkeypatch):
     monkeypatch.setattr(aplicacion.repository, "bloquear_contabilizacion", Mock())
     monkeypatch.setattr(aplicacion.repository, "dia_cerrado", Mock(return_value=False))
     monkeypatch.setattr(aplicacion.refinanciacion, "_bloquear_credito", Mock())
+    monkeypatch.setattr(aplicacion.refinanciacion, "_validar_maximo", Mock())
     monkeypatch.setattr(
         aplicacion.refinanciacion,
         "_documento_vigente",
@@ -106,6 +107,8 @@ def entorno(monkeypatch):
     asiento = Mock(return_value=19)
     monkeypatch.setattr(aplicacion.plan_versionado, "guardar_plan", documento)
     monkeypatch.setattr(aplicacion, "reclasificar_capital", asiento)
+    monkeypatch.setattr(aplicacion, "trasladar_provision", Mock())
+    monkeypatch.setattr(aplicacion, "trasladar_interes", Mock())
     conn.execute.return_value.one_or_none.return_value = _fila()
     conn.execute.return_value.scalar_one.side_effect = [2, 3]
     conn.execute.return_value.rowcount = 5
@@ -149,11 +152,10 @@ def test_reintento_no_vuelve_a_contabilizar_ni_versionar(entorno):
 @pytest.mark.parametrize(
     ("cambios", "codigo"),
     [
-        ({"CapitalizaInteres": True}, "CAPITALIZACION_REQUIERE_CONCILIACION"),
+        ({"CapitalizaInteres": True}, "CAPITALIZACION_NO_PERMITIDA"),
         ({"FechaContable": date(2026, 12, 8)}, "REVISION_FECHA_DESACTUALIZADA"),
         ({"CapitalPendiente": Decimal(99)}, "PLAN_REVISION_DESACTUALIZADO"),
         ({"Suspendida": True}, "REVISION_INTERES_SUSPENDIDO"),
-        ({"Provision": Decimal(1)}, "REVISION_PROVISION_PENDIENTE"),
         ({"VersionOperativa": 1}, "PLAN_REVISION_DESACTUALIZADO"),
         ({"PlanPropuesto": "{}"}, "PLAN_NO_DISPONIBLE"),
         ({"TasaNominalAnual": Decimal(13)}, "REVISION_PLAN_NO_CONCILIADO"),
@@ -176,3 +178,94 @@ def test_revalida_quorum_antes_de_generar_el_asiento(entorno):
         _aplicar(conn)
     documento.assert_not_called()
     asiento.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("devengo", "codigo"),
+    [(5, None), (4, "REVISION_INTERES_NO_CONCILIADO")],
+)
+def test_interes_separado_exige_saldo_conciliado(entorno, monkeypatch, devengo, codigo):
+    conn, documento, asiento = entorno
+    nuevo = PLAN.model_copy(
+        update={
+            "interes_previo_revision": Decimal(5),
+            "total_intereses": Decimal(6),
+            "plan": [
+                PLAN.plan[0].model_copy(
+                    update={"interes": Decimal(6), "valor": Decimal(106)}
+                )
+            ],
+        }
+    )
+    conn.execute.return_value.one_or_none.return_value = _fila(
+        Tipo="Reestructuracion", PlanPropuesto=nuevo.model_dump_json()
+    )
+    monkeypatch.setattr(
+        aplicacion,
+        "calcular_liquidacion",
+        Mock(
+            return_value=SimpleNamespace(
+                capital_pendiente=MONTO,
+                interes_vencido=Decimal(5),
+                interes_ordinario_no_vencido=0,
+                mora_pendiente=0,
+                seguros_vencidos=0,
+                impuestos_vencidos=0,
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        aplicacion.cartera_devengo,
+        "_saldo_interes_para_suspender",
+        Mock(return_value=SimpleNamespace(total=Decimal(devengo))),
+    )
+    if codigo:
+        with pytest.raises(HTTPException, match=codigo):
+            _aplicar(conn)
+        documento.assert_not_called()
+        asiento.assert_not_called()
+    else:
+        _aplicar(conn)
+        assert asiento.call_args.kwargs["condicion"] == "REESTRUCTURADA"
+        assert asiento.call_args.kwargs["base"].saldo == MONTO
+        instruccion, binds = next(
+            (llamada.args[0], llamada.args[1])
+            for llamada in conn.execute.call_args_list
+            if "INSERT Credito.CreditoCuota(" in str(llamada.args[0])
+        )
+        assert "InteresDevengadoAlInicio" in str(instruccion)
+        assert binds["interes_previo"] == 5
+
+
+def test_reestructura_suspension_sin_descargar_cuentas_de_orden(entorno, monkeypatch):
+    conn, documento, asiento = entorno
+    plan = PLAN.model_copy(update={"interes_previo_revision": Decimal(1)})
+    conn.execute.return_value.one_or_none.return_value = _fila(
+        Tipo="Reestructuracion",
+        EstadoCartera="NoDevenga",
+        Suspendida=True,
+        PlanPropuesto=plan.model_dump_json(),
+    )
+    monkeypatch.setattr(
+        aplicacion,
+        "calcular_liquidacion",
+        Mock(
+            return_value=SimpleNamespace(
+                capital_pendiente=MONTO,
+                interes_vencido=Decimal(1),
+                interes_ordinario_no_vencido=0,
+                mora_pendiente=0,
+                seguros_vencidos=0,
+                impuestos_vencidos=0,
+            )
+        ),
+    )
+    saldo = Mock(return_value=Decimal(1))
+    monkeypatch.setattr(
+        aplicacion.cartera_devengo, "interes_suspendido_pendiente", saldo
+    )
+    _aplicar(conn)
+    saldo.assert_called_once_with(conn, 7, FECHA)
+    assert asiento.call_args.kwargs["suspendida"] is True
+    assert conn.execute.call_args.args[1]["cartera"] == "NoDevenga"
+    documento.assert_called_once()
