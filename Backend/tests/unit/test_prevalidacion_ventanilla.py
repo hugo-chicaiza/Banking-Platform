@@ -210,3 +210,94 @@ def test_prevalidacion_sin_sesion_401(ctx: Contexto) -> None:
     r = ctx.cliente.post(RUTA, json={"tipo": "Deposito", **DEPOSITO})
     assert r.status_code == 401
     assert not ctx.llamadas.get("obtener_jornada")
+
+
+@pytest.fixture
+def catalogo(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[dict[str, Mock]]:
+    """Dependencias reales de ventanilla: canal y país desde el catálogo."""
+    from app.modules.transacciones import contabilidad_ventanilla
+    from app.modules.transacciones.dependencias import dependencias_operacion
+
+    ctx.app.dependency_overrides.pop(dependencias_operacion)
+    simulados = {
+        "id_canal": Mock(return_value=4),
+        "pais_agencia": Mock(return_value="ECU"),
+    }
+    for nombre, simulado in simulados.items():
+        monkeypatch.setattr(
+            contabilidad_ventanilla.catalogo_operacion, nombre, simulado
+        )
+    yield simulados
+
+
+@pytest.mark.parametrize("tipo", ["Deposito", "Retiro"])
+def test_prevalidacion_con_catalogo_real(
+    ctx: Contexto, catalogo: dict[str, Mock], tipo: str
+) -> None:
+    ctx.fake(
+        "calcular_totales",
+        {
+            "SaldoInicial": 1000,
+            "TotalDotaciones": 0,
+            "TotalDepositos": 0,
+            "TotalPagos": 0,
+            "TotalRetiros": 0,
+            "TotalDevolucionesBoveda": 0,
+        },
+    )
+    cuerpo = {"tipo": tipo, **DEPOSITO, **(PRESENTANTE if tipo == "Retiro" else {})}
+    r = ctx.cliente.post(RUTA, json=cuerpo)
+    assert r.status_code == 200, r.text
+    catalogo["id_canal"].assert_called_once()
+    assert catalogo["id_canal"].call_args.args[1] == "VENT"
+    # La prevalidación no numera: no lee el país ni reserva consecutivos.
+    sin_efectos(ctx)
+
+
+def test_prevalidacion_sin_canal_responde_503_no_500(
+    ctx: Contexto, catalogo: dict[str, Mock]
+) -> None:
+    catalogo["id_canal"].side_effect = service.problema(
+        503, "CONFIGURACION_INCOMPLETA", "El canal VENT no está configurado."
+    )
+    r = ctx.cliente.post(RUTA, json={"tipo": "Deposito", **DEPOSITO})
+    assert r.status_code == 503
+    assert code(r) == "CONFIGURACION_INCOMPLETA"
+    sin_efectos(ctx)
+
+
+def test_prevalidacion_funcion_apagada_no_lee_catalogo(
+    ctx: Contexto, catalogo: dict[str, Mock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        service,
+        "verificar_funcion",
+        Mock(
+            side_effect=service.problema(
+                404, "FUNCION_NO_DISPONIBLE", "La funcion no esta disponible."
+            )
+        ),
+    )
+    r = ctx.cliente.post(RUTA, json={"tipo": "Retiro", **DEPOSITO, **PRESENTANTE})
+    assert r.status_code == 404 and code(r) == "FUNCION_NO_DISPONIBLE"
+    catalogo["id_canal"].assert_not_called()
+    catalogo["pais_agencia"].assert_not_called()
+
+
+def test_prevalidacion_sin_dependencias_no_responde_500(ctx: Contexto) -> None:
+    """Antes, `canal=0` lanzaba ValueError (500) antes de verificar dependencias."""
+    from app.modules.transacciones.dependencias import (
+        DependenciasNoConfiguradas,
+        dependencias_operacion,
+    )
+
+    class SinConfigurar(DependenciasNoConfiguradas):
+        pass
+
+    ctx.app.dependency_overrides[dependencias_operacion] = lambda: SinConfigurar()
+    # Sin definición vigente de la bandera.
+    ctx.conn.execute.return_value.mappings.return_value.first.return_value = None
+    r = ctx.cliente.post(RUTA, json={"tipo": "Deposito", **DEPOSITO})
+    assert r.status_code == 404 and code(r) == "FUNCION_NO_DISPONIBLE"

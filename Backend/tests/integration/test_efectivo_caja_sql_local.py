@@ -57,10 +57,9 @@ def test_fondos_antes_que_efectivo_y_sin_consumo_de_saldo() -> None:
             sin_efectivo = jornada_nueva(conn, CAJERO_SIN_EFECTIVO, Decimal(100))
             for jornada in (con_efectivo, sin_efectivo):
                 assert dinero_inicial_consistente(conn, jornada)
-            canal = int(
-                conn.scalar(
-                    text("SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='VENT'")
-                )
+            # Canal y país los resuelve el adaptador desde el catálogo.
+            assert conn.scalar(
+                text("SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='VENT'")
             )
             denominacion = conn.scalar(
                 text("SELECT IdDenominacion FROM Catalogo.Denominacion WHERE Valor=10")
@@ -75,7 +74,7 @@ def test_fondos_antes_que_efectivo_y_sin_consumo_de_saldo() -> None:
             }
             if tipo == "Deposito":
                 datos = DepositoVentanilla.model_validate(base)
-                deps = DependenciasDeposito(canal, "ECU", "DEPOSITO", "210000")
+                deps = DependenciasDeposito()
             else:
                 datos = RetiroVentanilla.model_validate(
                     {
@@ -85,7 +84,7 @@ def test_fondos_antes_que_efectivo_y_sin_consumo_de_saldo() -> None:
                         "numeroDocumentoVerificado": str(numero_doc).strip(),
                     }
                 )
-                deps = DependenciasRetiro(canal, "ECU", "RETIRO", "010000")
+                deps = DependenciasRetiro()
             with engine.connect() as conn:
                 try:
                     comprobante, _ = service.operacion_ventanilla(

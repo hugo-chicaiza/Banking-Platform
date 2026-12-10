@@ -1,12 +1,21 @@
 # Depósito contable de ventanilla
 
-CAJ-09 requiere la bandera institucional `FUNCION_CAJA_DEPOSITO` y los
-parámetros de despliegue `CAJA_DEPOSITO_CANAL`, `CAJA_DEPOSITO_PAIS`,
-`CAJA_DEPOSITO_MOVIMIENTO` y `CAJA_DEPOSITO_PROCESAMIENTO`. Sus valores
-deben corresponder al canal activo, al país de origen, al movimiento de
-ingreso de caja y al código de procesamiento institucional de seis dígitos.
-El código institucional de ingreso para CAJ-09 es `DEPOSITO`. El
-repositorio lo resuelve por código, estado activo y naturaleza de ingreso.
+CAJ-09 requiere la bandera institucional `FUNCION_CAJA_DEPOSITO`. No usa
+variables de entorno: todo sale de los catálogos, después de comprobar la
+bandera (con la función apagada responde 404 sin leer el catálogo).
+
+| Dato | Origen |
+| --- | --- |
+| Canal | `Canal.Canal` activo con código `VENT` |
+| País de origen | Agencia de la jornada → `Catalogo.Ciudad` → `Catalogo.Paises` (activo) |
+| Procesamiento, movimiento de caja, prefijo y plantilla | `Transacciones.TipoTransaccionCanal` (VENT, `Deposito`) |
+
+Si falta alguno, la operación responde 503 `CONFIGURACION_INCOMPLETA` y no
+mueve dinero. El código institucional de ingreso para CAJ-09 es `DEPOSITO`.
+El repositorio lo resuelve por código, estado activo y naturaleza de ingreso.
+Las operaciones rechazadas se numeran con la misma fila del catálogo que las
+exitosas (sin exigir `Permitido`, porque pueden rechazarse justamente por
+eso), así que comparten prefijo y código de procesamiento.
 Instalar la migración `202612011000_e7401_secuencia_comprobante` para emitir
 comprobantes `VEN-<agencia>-<consecutivo de siete dígitos>`. El contador
 por agencia y canal se inicializa al reservar el primer número, usando el

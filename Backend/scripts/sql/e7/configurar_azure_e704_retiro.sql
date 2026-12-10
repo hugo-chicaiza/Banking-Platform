@@ -94,11 +94,20 @@ BEGIN
 END;
 COMMIT;
 
-SELECT 'CAJA_RETIRO_CANAL' AS Variable, CONVERT(varchar(20), IdCanal) AS Valor
-FROM Canal.Canal WHERE CodigoCanal = 'VENT'
-UNION ALL
-SELECT 'CAJA_RETIRO_PROCESAMIENTO', t.CodigoProcesamiento
-FROM Transacciones.TipoTransaccionCanal t JOIN Canal.Canal c ON c.IdCanal = t.IdCanal
-WHERE c.CodigoCanal = 'VENT' AND t.CodigoTipo = 'Retiro'
-UNION ALL
-SELECT 'CAJA_RETIRO_MOVIMIENTO', 'RETIRO';
+-- Resultado: lo que el backend resuelve del catálogo (sin variables del App Service).
+-- Canal VENT, fila Retiro del canal y país de cada agencia activa (Agencia → Ciudad → País).
+SELECT c.IdCanal, c.CodigoCanal, c.Estado AS EstadoCanal, t.CodigoTipo, t.Permitido,
+       t.CodigoProcesamiento, t.CodigoMovimientoCaja, t.CodigoTipoAsiento, t.PrefijoComprobante,
+       CASE WHEN c.Estado = 'A' AND t.Permitido = 1 AND t.CodigoMovimientoCaja = 'RETIRO'
+             AND LEN(t.CodigoProcesamiento) = 6 THEN 'LISTO' ELSE 'REVISAR' END AS Resultado
+FROM Canal.Canal c
+LEFT JOIN Transacciones.TipoTransaccionCanal t ON t.IdCanal = c.IdCanal AND t.CodigoTipo = 'Retiro'
+WHERE c.CodigoCanal = 'VENT';
+
+SELECT a.IdAgencia, ci.Nombre AS Ciudad, p.CodigoPais, p.Estado AS EstadoPais,
+       CASE WHEN p.Estado = 'A' THEN 'LISTO' ELSE 'REVISAR' END AS Resultado
+FROM Organizacion.Agencia a
+LEFT JOIN Catalogo.Ciudad ci ON ci.IdCiudad = a.IdCiudad
+LEFT JOIN Catalogo.Paises p ON p.CodigoPais = ci.CodigoPais
+WHERE a.Estado = 'A'
+ORDER BY a.IdAgencia;

@@ -398,3 +398,46 @@ def test_contabilizacion_usa_capital_de_cada_lado_y_protege_el_cobro(
             ("CONTRAPRODUCTO", "CAPITAL"): 102,
         }
     movimiento.assert_called_once_with(conn, 71, 4, "C", None, Decimal(80), 81)
+
+
+def test_rechazo_y_exito_se_numeran_con_la_misma_fila(monkeypatch):
+    """Un envío rechazado se numera antes de `catalogar`: antes fallaba con 500."""
+    conn = MagicMock()
+    deps = MagicMock(id_canal_ventanilla=4)
+    cajero = usuario_con_roles("CAJERO")
+    datos = TransferenciaVentanilla.model_validate(
+        CUERPO
+        | {
+            "idCuenta": 3,
+            "idClientePresentante": 19,
+            "monto": "80.00",
+            "registroUnico": "E711QA000009",
+        }
+    )
+    adaptador = transferencias.AdaptadorTransferencia(
+        deps, cajero, 1, 55, datos, b"", ""
+    )
+    adaptador.agencia = "001"
+    peticion = nucleo.Peticion(cajero, 1, "", datos.registro_unico, b"")
+    peticion.fecha_hora = datetime(2026, 12, 9, 10)
+    fila = transferencias.ConfiguracionCanal(
+        "400000", transferencias.PLANTILLA, "", "VEN"
+    )
+    catalogo = MagicMock(return_value=fila)
+    monkeypatch.setattr(transferencias, "configuracion_canal", catalogo)
+    monkeypatch.setattr(transferencias, "bloquear_numeracion", lambda conn: True)
+    monkeypatch.setattr(
+        transferencias, "reservar_comprobante_ventanilla", lambda *a: "000123"
+    )
+    numerar = MagicMock(return_value="numeracion")
+    monkeypatch.setattr(transferencias, "numerar_transaccion", numerar)
+
+    assert adaptador.numerar(conn, peticion, transferencias.ENVIO) == "numeracion"
+    assert catalogo.call_args.kwargs["reverso"] is True
+    rechazo = numerar.call_args.args
+    adaptador.catalogar(conn)
+    assert catalogo.call_args.kwargs["reverso"] is False
+    adaptador.numerar(conn, peticion, transferencias.ENVIO)
+    assert catalogo.call_count == 2
+    assert numerar.call_args.args == rechazo
+    assert rechazo[2:4] == ("VEN", "400000")

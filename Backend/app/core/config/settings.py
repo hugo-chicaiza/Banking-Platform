@@ -91,14 +91,6 @@ class Settings(BaseSettings):
     limite_peticiones_activo: bool = True
     editor_accesos_activo: bool = False
     editor_funciones_activo: bool = False
-    caja_deposito_canal: int | None = None
-    caja_deposito_pais: str | None = None
-    caja_deposito_movimiento: str | None = None
-    caja_deposito_procesamiento: str | None = None
-    caja_retiro_canal: int | None = None
-    caja_retiro_pais: str | None = None
-    caja_retiro_movimiento: str | None = None
-    caja_retiro_procesamiento: str | None = None
 
     # E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente.
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
