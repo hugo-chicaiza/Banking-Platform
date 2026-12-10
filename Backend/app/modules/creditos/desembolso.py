@@ -430,6 +430,7 @@ def confirmar_desembolso(
     actor: int,
     comprobante: str,
     instante: datetime,
+    fecha_contable: date,
     neto: Decimal,
     impuesto: Decimal,
     plan: Simulacion,
@@ -439,8 +440,9 @@ def confirmar_desembolso(
     if neto <= 0 or impuesto < 0 or neto + impuesto != principal:
         raise ValueError("El neto, el impuesto y el plan no cuadran.")
     numero_credito = str(id_solicitud)
-    dia = instante.date()
-    credito = registrar_credito(conn, id_solicitud, actor, numero_credito, dia, plan)
+    credito = registrar_credito(
+        conn, id_solicitud, actor, numero_credito, fecha_contable, plan
+    )
     conn.execute(
         text("""
             SET NOCOUNT ON;
