@@ -348,6 +348,12 @@ def comprobante(
     datos = dict(fila)
     if datos.pop("actor") != actor:
         raise problema(403, "SIN_PERMISO", "No puede recuperar esta operación.")
+    if any(datos[campo] is None for campo in ("idTransaccion", "principal", "solca", "neto")):
+        raise problema(
+            409,
+            "COMPROBANTE_HISTORICO_INCOMPLETO",
+            "El desembolso histórico no tiene un comprobante verificable.",
+        )
     for campo in ("principal", "solca", "neto"):
         datos[campo] = format(datos[campo], ".2f")
     return datos

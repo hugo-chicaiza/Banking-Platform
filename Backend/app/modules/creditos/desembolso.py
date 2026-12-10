@@ -19,7 +19,7 @@ from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.creditos import configuracion
 from app.modules.creditos.amortizacion import redondear, sumar_meses
 from app.modules.creditos.configuracion_schemas import Banda
-from app.modules.creditos.firmas import evaluar_requisitos
+from app.modules.creditos.firmas import Requisito, evaluar_requisitos
 from app.modules.creditos.schemas import Simulacion
 from app.modules.cuentas import retenciones
 from app.modules.parametros import general
@@ -38,13 +38,43 @@ _APROBADOR = text("""
     SELECT 1 FROM Credito.CreditoAprobacion WITH (HOLDLOCK)
     WHERE IdSolicitud=:id AND UsuarioID=:actor AND Decision='APROBAR'
 """)
-_CUENTA = text("""
+_CUENTA = """
     SELECT 1
-    FROM Cuentas.Cuenta c WITH (UPDLOCK,HOLDLOCK)
-    JOIN ProductosFinancieros.Producto p WITH (HOLDLOCK) ON p.IdProducto=c.IdProducto
+    FROM Cuentas.Cuenta c {bloqueo_cuenta}
+    JOIN ProductosFinancieros.Producto p {bloqueo_producto} ON p.IdProducto=c.IdProducto
     WHERE c.IdCuenta=:cuenta AND c.IdCliente=:cliente AND c.Estado='Activa'
       AND p.TipoProducto='Cuenta' AND p.TipoCuenta='Ahorro'
-""")
+"""
+
+
+def participa_en_solicitud(
+    conn: Connection, id_solicitud: int, solicitud: RowMapping, actor: int
+) -> bool:
+    return actor in (solicitud["CreadoPor"], solicitud["AprobadoPor"]) or bool(
+        conn.execute(_APROBADOR, {"id": id_solicitud, "actor": actor}).scalar()
+    )
+
+
+def requisitos_desembolso(
+    conn: Connection,
+    id_solicitud: int,
+    solicitud: RowMapping,
+    fecha: date,
+    *,
+    confirmar: bool = False,
+) -> list[Requisito]:
+    cuenta_activa = conn.execute(
+        text(
+            _CUENTA.format(
+                bloqueo_cuenta="WITH (UPDLOCK,HOLDLOCK)" if confirmar else "",
+                bloqueo_producto="WITH (HOLDLOCK)" if confirmar else "",
+            )
+        ),
+        {"cuenta": solicitud["IdCuentaDestino"], "cliente": solicitud["IdCliente"]},
+    ).scalar()
+    return evaluar_requisitos(
+        conn, id_solicitud, solicitud, fecha, cuenta_activa=bool(cuenta_activa)
+    )
 
 
 def validar_desembolso(
@@ -58,22 +88,11 @@ def validar_desembolso(
     )
     if solicitud is None:
         raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
-    if (
-        actor in (solicitud["CreadoPor"], solicitud["AprobadoPor"])
-        or conn.execute(_APROBADOR, {"id": id_solicitud, "actor": actor}).scalar()
-    ):
+    if participa_en_solicitud(conn, id_solicitud, solicitud, actor):
         raise problema(403, "SEGREGACION_DESEMBOLSO", "Otra persona debe desembolsar.")
 
-    cuenta_activa = conn.execute(
-        _CUENTA,
-        {"cuenta": solicitud["IdCuentaDestino"], "cliente": solicitud["IdCliente"]},
-    ).scalar()
-    requisitos = evaluar_requisitos(
-        conn,
-        id_solicitud,
-        solicitud,
-        fecha,
-        cuenta_activa=bool(cuenta_activa),
+    requisitos = requisitos_desembolso(
+        conn, id_solicitud, solicitud, fecha, confirmar=True
     )
     faltantes = [r.codigo for r in requisitos if r.estado != "CUMPLIDO"]
     if solicitud["EstadoCliente"] != "Activo":
