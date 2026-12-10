@@ -36,7 +36,7 @@ from app.modules.creditos import abono, configuracion, pagos, plan_pdf
 from app.modules.creditos.liquidacion import LiquidacionFecha
 from app.modules.creditos.schemas import CuotaSimulada
 from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones import idempotencia
+from app.modules.transacciones import catalogo_operacion, idempotencia
 from app.modules.transacciones.contabilidad_ventanilla import dependencias_deposito
 from app.modules.transacciones.dependencias import DependenciasOperacion
 from app.modules.transacciones.sistema import ResultadoSistema
@@ -581,7 +581,7 @@ def cobrar_en_efectivo(
             monto=datos.monto,
             clave=idempotency_key,
             canal=int(canal),
-            pais="ECU",
+            pais=catalogo_operacion.pais_agencia(conn, agencia),
             usuario=usuario,
             actor=actor,
             ip=ip,
