@@ -25,15 +25,10 @@ def _conciliar_provision(conn: Connection, fecha: date) -> None:
     params = _parametros(fecha)
     saldos = conn.execute(
         text("""
-        WITH Historial AS (
-            SELECT p.IdCuentaProvision,RTRIM(c.IdAgencia) AS Agencia,
-                   p.ProvisionEjercicio+p.ProvisionAnteriores AS Saldo,
-                   ROW_NUMBER() OVER (PARTITION BY p.IdCredito ORDER BY p.Anio DESC,p.Mes DESC) AS Orden
-            FROM Credito.CreditoClasificacion p JOIN Credito.Credito c ON c.IdCredito=p.IdCredito
-            WHERE p.Anio*12+p.Mes<=:anio*12+:mes
-        )
-        SELECT IdCuentaProvision,Agencia,SUM(Saldo) AS Saldo
-        FROM Historial WHERE Orden=1 GROUP BY IdCuentaProvision,Agencia
+        SELECT p.IdCuentaProvision,RTRIM(c.IdAgencia) AS Agencia,SUM(p.Saldo) AS Saldo
+        FROM Credito.ProvisionRevisionVigente(:fecha) p
+        JOIN Credito.Credito c ON c.IdCredito=p.IdCredito
+        GROUP BY p.IdCuentaProvision,c.IdAgencia
         """),
         params,
     ).all()
@@ -72,9 +67,10 @@ def _registrar(
 ) -> None:
     previo = conn.execute(
         text("""
-        SELECT TOP(1) Anio,Mes,ProvisionEjercicio,ProvisionAnteriores,IdCuentaProvision,Categoria
-        FROM Credito.CreditoClasificacion WITH(UPDLOCK,HOLDLOCK)
-        WHERE IdCredito=:id AND Anio*12+Mes<:anio*12+:mes ORDER BY Anio DESC,Mes DESC
+        SELECT TOP(1) p.Anio,p.Mes,p.ProvisionEjercicio,p.ProvisionAnteriores,v.IdCuentaProvision,p.Categoria
+        FROM Credito.CreditoClasificacion p WITH(UPDLOCK,HOLDLOCK)
+        JOIN Credito.ProvisionRevisionVigente(:fecha) v ON v.IdCredito=p.IdCredito
+        WHERE p.IdCredito=:id AND p.Anio*12+p.Mes<:anio*12+:mes ORDER BY p.Anio DESC,p.Mes DESC
         """),
         {"id": base.credito, **_parametros(fecha)},
     ).one_or_none()

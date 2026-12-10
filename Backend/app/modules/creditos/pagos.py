@@ -1393,7 +1393,7 @@ class ReversoPago:
         credito = (
             conn.execute(
                 text("""
-                    SELECT c.Estado,c.IdCliente,c.IdAgencia,c.IdSolicitud,
+                    SELECT c.Estado,c.Condicion,c.IdCliente,c.IdAgencia,c.IdSolicitud,
                            c.IdCuentaDesembolso,c.IdRetencionGarantia,a.IdCliente AS Titular,
                            a.IdAgencia AS AgenciaCuenta,r.Estado AS EstadoRetencion,
                            CASE WHEN EXISTS (
@@ -1419,6 +1419,13 @@ class ReversoPago:
                 409,
                 "PAGO_CREDITO_INCONSISTENTE",
                 "La transacción no coincide con el titular y agencia del crédito.",
+            )
+        if str(credito.get("Condicion", "")).upper() in (
+            "REFINANCIADA",
+            "REESTRUCTURADA",
+        ):
+            reverso_cartera.validar_revision_posterior(
+                conn, self.id_credito, original["IdTransaccion"]
             )
         self.reactivacion = reverso_cartera.detectar_reactivacion(
             conn, self.id_credito, original["IdTransaccion"]
