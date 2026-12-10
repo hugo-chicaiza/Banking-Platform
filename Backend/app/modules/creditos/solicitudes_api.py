@@ -733,27 +733,16 @@ def desembolsar(
     response: Response,
 ) -> dict[str, object]:
     from app.modules.creditos import desembolso, desembolso_sis
+    from app.modules.creditos.desembolso_consulta import operador_desembolso
     from app.modules.parametros.service import hoy
 
-    agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
-    if usuario.id_organizacion is None:
-        raise problema(
-            403, "ORGANIZACION_NO_AUTORIZADA", "Se requiere una organización activa."
-        )
-    operador = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
-    operador.alcance(agencia)
-    if "SUPERVISOR" not in operador.roles or "cre-desembolsar" not in operador.permisos:
-        raise problema(403, "SIN_PERMISO", "La identidad ya no puede desembolsar.")
+    agencia, actor = operador_desembolso(usuario)
     response.headers["Cache-Control"] = "no-store"
     with conn.begin():
-        previo = desembolso_sis.comprobante(
-            conn, idSolicitud, agencia, operador.id_interno
-        )
+        previo = desembolso_sis.comprobante(conn, idSolicitud, agencia, actor)
         if previo is not None:
             return previo
-        desembolso.validar_desembolso(
-            conn, idSolicitud, agencia, operador.id_interno, hoy()
-        )
+        desembolso.validar_desembolso(conn, idSolicitud, agencia, actor, hoy())
         orden = desembolso_sis.preparar_orden(conn, idSolicitud, agencia)
         canal = conn.execute(
             text(
@@ -771,13 +760,11 @@ def desembolsar(
         canal,
         "ECU",
         usuario,
-        operador.id_interno,
+        actor,
         ip_cliente(request.scope),
     )
     with conn.begin():
-        confirmado = desembolso_sis.comprobante(
-            conn, idSolicitud, agencia, operador.id_interno
-        )
+        confirmado = desembolso_sis.comprobante(conn, idSolicitud, agencia, actor)
         if confirmado is None:
             raise problema(
                 503, "COMPROBANTE_NO_DISPONIBLE", "No se pudo recuperar el comprobante."
