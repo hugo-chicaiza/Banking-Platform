@@ -370,10 +370,6 @@ def test_caj09_contabiliza_deposito_sql(
             )
 
         monkeypatch.setenv("APP_ENV", "development")
-        monkeypatch.setenv("CAJA_DEPOSITO_CANAL", str(canal))
-        monkeypatch.setenv("CAJA_DEPOSITO_PAIS", "ECU")
-        monkeypatch.setenv("CAJA_DEPOSITO_MOVIMIENTO", "DEPOSITO")
-        monkeypatch.setenv("CAJA_DEPOSITO_PROCESAMIENTO", "210000")
         get_settings.cache_clear()
 
         def conexion() -> Iterator[Connection]:
@@ -676,7 +672,7 @@ def test_caj09_contabiliza_deposito_sql(
             assert int(comprobantes[1][-7:]) == int(comprobantes[0][-7:]) + 1
 
             if os.getenv("E7_CAJ11_EXPORTACION_SQL") == "1":
-                adaptador = DependenciasRetiro(int(canal), "ECU", "RETIRO", "010000")
+                adaptador = DependenciasRetiro()
                 with engine.connect() as conn:
                     presentante = conn.scalar(
                         text("SELECT IdCliente FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
@@ -948,10 +944,6 @@ def test_caj09_contabiliza_deposito_sql(
                             {"codigo": "E" + uuid4().hex[:9]},
                         )
                     try:
-                        monkeypatch.setenv("CAJA_RETIRO_CANAL", str(canal))
-                        monkeypatch.setenv("CAJA_RETIRO_PAIS", "ECU")
-                        monkeypatch.setenv("CAJA_RETIRO_MOVIMIENTO", "RETIRO")
-                        monkeypatch.setenv("CAJA_RETIRO_PROCESAMIENTO", "010000")
                         get_settings.cache_clear()
                         with engine.begin() as conn:
                             # La bandera la crea 202612021300 (apagada): valor temporal
@@ -1267,10 +1259,14 @@ def test_caj09_contabiliza_deposito_sql(
                                 )
                     finally:
                         with engine.begin() as conn:
+                            # Comision y asociacion: una asociacion activa seguiria cobrando.
                             conn.execute(
-                                text(
-                                    "UPDATE Transacciones.Comisiones SET Estado='I' WHERE IdComision=:id"
-                                ),
+                                text("""
+                                UPDATE Transacciones.ComisionTipoTransaccion SET Estado='I'
+                                WHERE IdComision=:id;
+                                UPDATE Transacciones.Comisiones SET Estado='I'
+                                WHERE IdComision=:id;
+                            """),
                                 {"id": id_comision},
                             )
     finally:

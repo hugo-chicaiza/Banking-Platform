@@ -10,15 +10,16 @@ abiertas ya están resueltas en código y catálogo:
   `Transacciones.Numeracion` (ver `docs/E7-01-03-04-ventanilla.md`).
 - Asiento (G-06 / AC-01): motor E4-01, con la plantilla que indica
   `TipoTransaccionCanal.CodigoTipoAsiento`.
-- Canal, procesamiento y movimiento de caja: `TipoTransaccionCanal` y la configuración
-  `CAJA_DEPOSITO_*` / `CAJA_RETIRO_*` (`contabilidad_ventanilla.py`).
+- Canal, país, procesamiento y movimiento de caja: catálogos institucionales
+  (`catalogo_operacion.py` y `TipoTransaccionCanal`), sin variables de entorno.
 - Comisiones: `usp_AutorizarOperacion` con `@ComisionAplicada` (E7-05).
 
 Implementaciones: `DependenciasDeposito` y `DependenciasRetiro` (ventanilla),
 `DependenciasSistema` (canal SIS) y `DependenciasATM`. `DependenciasNoConfiguradas`
-sigue siendo el valor por defecto de `dependencias_operacion`: si un ambiente no tiene
-la configuración del canal, la ruta responde 501 OPERACION_NO_HABILITADA antes de tocar
-la BD (falla cerrada). Las pruebas la reemplazan con `dependency_overrides`.
+sigue siendo el valor por defecto de `dependencias_operacion` para los canales que aún
+no tienen adaptador: la ruta responde 501 OPERACION_NO_HABILITADA (falla cerrada).
+Ventanilla siempre usa su adaptador y falla cerrada (503) si el catálogo está
+incompleto. Las pruebas reemplazan las dependencias con `dependency_overrides`.
 """
 
 from dataclasses import dataclass

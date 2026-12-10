@@ -70,10 +70,6 @@ def app_ventanilla(
 ) -> FastAPI:
     """App con las rutas de Caja sobre el laboratorio, como CAJERO y depósito habilitado."""
     monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.setenv("CAJA_DEPOSITO_CANAL", str(canal))
-    monkeypatch.setenv("CAJA_DEPOSITO_PAIS", "ECU")
-    monkeypatch.setenv("CAJA_DEPOSITO_MOVIMIENTO", "DEPOSITO")
-    monkeypatch.setenv("CAJA_DEPOSITO_PROCESAMIENTO", "210000")
     get_settings.cache_clear()
 
     def conexion() -> Iterator[Connection]:
@@ -311,7 +307,7 @@ def test_persona_origen_fondos_exceso_y_documento_sql(
 
         if os.getenv("E7_CAJ11_EXPORTACION_SQL") != "1":
             return
-        adaptador = DependenciasRetiro(int(canal), "ECU", "RETIRO", "010000")
+        adaptador = DependenciasRetiro()
 
         def retirar(
             tipo_doc: str | None,
@@ -498,7 +494,7 @@ def test_persona_origen_fondos_exceso_y_documento_sql(
                 text("SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
                 {"id": cuenta},
             )
-        deposito_c = DependenciasDeposito(int(canal), "ECU", "DEPOSITO", "210000")
+        deposito_c = DependenciasDeposito()
         barrera = Barrier(2)
 
         def depositar_en_c():

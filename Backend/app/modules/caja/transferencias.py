@@ -136,8 +136,7 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
         service.verificar_alcance(self.usuario, self.cajero, jornada, ("CAJERO",))
         if jornada["Estado"] == "ABIERTA":
             caja_repo.exigir_jornada_en_dia_contable(conn, jornada, self.fecha_hora)
-        self.agencia = str(jornada["IdAgencia"]).strip()
-        self.jornada = jornada
+        self.fijar_agencia(conn, jornada)
         if (
             not prevalidacion
             and peticion.id_solicitud_aprobada is None
@@ -228,35 +227,50 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
         self.cobros_recepcion = cobros or []
         activar_si_corresponde(conn, self.destino, monto, peticion.id_usuario)
 
-    def catalogar(self, conn: Connection) -> None:
-        self.configuracion = configuracion_canal(
-            conn, ENVIO, self.deps.id_canal_ventanilla, "VENT", sin_jornada=False
+    def _catalogo(
+        self, conn: Connection, *, exigir_permitido: bool
+    ) -> ConfiguracionCanal:
+        configuracion = configuracion_canal(
+            conn,
+            ENVIO,
+            self.deps.id_canal_ventanilla,
+            "VENT",
+            sin_jornada=False,
+            reverso=not exigir_permitido,
         )
         if (
-            self.configuracion.asiento not in (PLANTILLA, "CUENTAS_TRANSFERENCIA")
-            or self.configuracion.movimiento
+            configuracion.asiento not in (PLANTILLA, "CUENTAS_TRANSFERENCIA")
+            or configuracion.movimiento
         ):
             raise problema(
                 503,
                 "CONFIGURACION_INCOMPLETA",
                 "El catálogo de transferencia VENT es inválido.",
             )
+        return configuracion
+
+    def catalogar(self, conn: Connection) -> None:
+        self.configuracion = self._catalogo(conn, exigir_permitido=True)
 
     def numerar(
         self, conn: Connection, peticion: nucleo.Peticion, tipo: str
     ) -> Numeracion:
-        if self.configuracion is None or peticion.fecha_hora is None:
-            raise RuntimeError("Falta la configuración de numeración.")
+        if peticion.fecha_hora is None:
+            raise RuntimeError("Falta la fecha de numeración.")
         if not bloquear_numeracion(conn):
             raise problema(
                 503, "NUMERACION_NO_DISPONIBLE", "No se pudo reservar el consecutivo."
             )
-        prefijo = self.configuracion.prefijo
+        # Un rechazo se numera antes de `catalogar`, con la misma fila del catálogo.
+        configuracion = self.configuracion or self._catalogo(
+            conn, exigir_permitido=False
+        )
+        prefijo = configuracion.prefijo
         numero = reservar_comprobante_ventanilla(
             conn, self.agencia, self.deps.id_canal_ventanilla, prefijo
         )
         return numerar_transaccion(
-            conn, peticion.fecha_hora, prefijo, self.configuracion.procesamiento, numero
+            conn, peticion.fecha_hora, prefijo, configuracion.procesamiento, numero
         )
 
     def campos_transaccion(self, peticion: nucleo.Peticion) -> dict[str, Any]:
@@ -441,7 +455,7 @@ def transferir(
     return nucleo.ejecutar_operacion(
         conn,
         ENVIO,
-        deps.id_canal_ventanilla,
+        service.canal_inicial(deps),
         datos.id_cuenta,
         datos.monto,
         nucleo.ContextoOperacion(adaptador, peticion),

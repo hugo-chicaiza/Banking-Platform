@@ -1235,8 +1235,14 @@ def dotacion_inicial_registrada(conn: Connection, id_jornada: int) -> bool:
     return fila is not None
 
 
-def valores_denominaciones(conn: Connection, ids: list[int]) -> dict[int, Any]:
-    """Obtiene el valor facial de las denominaciones."""
+def valores_denominaciones(
+    conn: Connection, ids: list[int], *, solo_activas: bool = False
+) -> dict[int, Any]:
+    """Obtiene el valor facial de las denominaciones.
+
+    `solo_activas` limita a las de `Estado='A'` (efectivo nuevo de ventanilla); el
+    conteo, las devoluciones y los reversos siguen aceptando piezas ya retiradas.
+    """
     if not ids:
         return {}
 
@@ -1244,13 +1250,15 @@ def valores_denominaciones(conn: Connection, ids: list[int]) -> dict[int, Any]:
         """
         SELECT IdDenominacion, Valor
         FROM Catalogo.Denominacion
-        WHERE IdDenominacion IN :ids
+        WHERE IdDenominacion IN :ids AND (:activas = 0 OR Estado = 'A')
         """
     ).bindparams(bindparam("ids", expanding=True))
 
     return {
         int(fila["IdDenominacion"]): fila["Valor"]
-        for fila in conn.execute(sentencia, {"ids": ids}).mappings()
+        for fila in conn.execute(
+            sentencia, {"ids": ids, "activas": 1 if solo_activas else 0}
+        ).mappings()
     }
 
 

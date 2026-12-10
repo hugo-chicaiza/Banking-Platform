@@ -470,7 +470,7 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
                 yield conn
 
         app.dependency_overrides[cooperativa] = conexion
-        deps = DependenciasRetiro(canal, "ECU", "RETIRO", "010000")
+        deps = DependenciasRetiro()
         app.dependency_overrides[dependencias_retiro] = lambda: deps
         if segunda and seguridad is not None:
             org = f"e711-aprobacion-{clave}"

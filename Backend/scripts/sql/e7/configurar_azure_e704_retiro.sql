@@ -94,11 +94,5 @@ BEGIN
 END;
 COMMIT;
 
-SELECT 'CAJA_RETIRO_CANAL' AS Variable, CONVERT(varchar(20), IdCanal) AS Valor
-FROM Canal.Canal WHERE CodigoCanal = 'VENT'
-UNION ALL
-SELECT 'CAJA_RETIRO_PROCESAMIENTO', t.CodigoProcesamiento
-FROM Transacciones.TipoTransaccionCanal t JOIN Canal.Canal c ON c.IdCanal = t.IdCanal
-WHERE c.CodigoCanal = 'VENT' AND t.CodigoTipo = 'Retiro'
-UNION ALL
-SELECT 'CAJA_RETIRO_MOVIMIENTO', 'RETIRO';
+-- Lo que el backend resuelve del catálogo (canal VENT, fila Retiro y país de cada agencia)
+-- se comprueba con la sección 10 de verificacion/e703_bloqueos_ventanilla.sql (solo lectura).

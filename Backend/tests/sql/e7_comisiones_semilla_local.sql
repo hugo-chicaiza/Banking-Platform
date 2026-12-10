@@ -46,6 +46,23 @@ IF NOT EXISTS (SELECT 1 FROM Transacciones.CategoriaServicio WHERE Codigo='E7LAB
     INSERT Transacciones.CategoriaServicio (Codigo,Nombre,IdCuentaContable,PermiteCobro)
     SELECT 'E7LAB','Comisiones ficticias',IdCuentaContable,1
     FROM Contabilidad.CuentasContables WHERE CodigoCuenta='54909099';
+-- Aislamiento: solo la comision ficticia de esta ejecucion aplica al retiro VENT.
+-- Desactiva las de ejecuciones anteriores (interrumpidas o sin limpieza completa).
+DECLARE @previas TABLE (IdComision int PRIMARY KEY);
+INSERT @previas (IdComision)
+SELECT DISTINCT c.IdComision
+FROM Transacciones.Comisiones c
+JOIN Transacciones.ComisionTipoTransaccion ct ON ct.IdComision = c.IdComision
+WHERE c.Categoria = 'E7LAB' AND c.Descripcion = 'Fixture E7-05'
+  AND ct.CodigoTipoTransaccion = 'Retiro' AND ct.IdCanal = @canal
+  AND (c.Estado = 'A' OR ct.Estado = 'A');
+UPDATE ct SET Estado = 'I'
+FROM Transacciones.ComisionTipoTransaccion ct JOIN @previas p ON p.IdComision = ct.IdComision
+WHERE ct.Estado = 'A';
+UPDATE c SET Estado = 'I'
+FROM Transacciones.Comisiones c JOIN @previas p ON p.IdComision = c.IdComision
+WHERE c.Estado = 'A';
+
 INSERT Transacciones.Comisiones (
     CodigoComision,TipoComision,TipoCalculo,Valor,IdCanal,Descripcion,VigenciaDesde,Estado,
     IdCuentaContableIngreso,Categoria

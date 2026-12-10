@@ -108,6 +108,8 @@ class Peticion:
     id_fecha_contable: int | None = None
     id_titular: int | None = None
     cuenta: Fila = field(default_factory=dict)
+    # Canal resuelto tras las banderas; con él se registran también los rechazos.
+    id_canal: int | None = None
 
 
 @dataclass(frozen=True)
@@ -145,6 +147,12 @@ class AdaptadorCanal(Generic[R]):
     # --- antes de bloquear ---------------------------------------------------------
     def preparar(self, conn: Connection, fecha_hora: datetime) -> None:
         """Banderas o habilitaciones del canal."""
+
+    def resolver_canal(self, conn: Connection, canal: int) -> int:
+        """Id del canal. Los canales que lo leen del catálogo lo hacen aquí, siempre
+        después de `preparar`: una función apagada responde antes que un catálogo
+        incompleto."""
+        return canal
 
     def validar_repeticion(self, conn: Connection, previa: Fila) -> None:
         """Reglas del canal para repetir (actor, jornada...). Tipo, cuenta y monto los
@@ -285,7 +293,7 @@ def tipo_configurado(conn: Connection, tipo: str) -> Fila:
     fila = repository.tipo_transaccion(conn, tipo)
     if fila is None or fila["Estado"] != "A" or fila["Naturaleza"] not in ("C", "D"):
         raise problema(
-            500, "CONFIGURACION_INCOMPLETA", "Falta configurar el tipo de transacción."
+            503, "CONFIGURACION_INCOMPLETA", "Falta configurar el tipo de transacción."
         )
     return fila
 
@@ -337,6 +345,23 @@ def validar_repeticion(previa: Fila, tipo: str, cuenta: int, monto: Decimal) -> 
             "REGISTRO_UNICO_REUTILIZADO",
             "El registroUnico ya se usó en otra operación.",
         )
+
+
+def _canal_habilitado(
+    conn: Connection, adaptador: AdaptadorCanal[Any], peticion: Peticion, canal: int
+) -> int:
+    """Banderas del canal, luego su catálogo: Id resuelto y verificado contra el código."""
+    if peticion.fecha_hora is None:
+        raise RuntimeError("Estado interno incompleto de la operación.")
+    adaptador.preparar(conn, peticion.fecha_hora)
+    canal = adaptador.resolver_canal(conn, canal)
+    if canal <= 0:
+        raise problema(
+            503, "CONFIGURACION_INCOMPLETA", "El canal de la operación no existe."
+        )
+    verificar_canal(conn, canal, adaptador.codigo_canal)
+    peticion.id_canal = canal
+    return canal
 
 
 def verificar_canal(conn: Connection, canal: int, codigo: str) -> None:
@@ -554,7 +579,6 @@ def _persistir_rechazo(
     adaptador: AdaptadorCanal[Any],
     peticion: Peticion,
     tipo: str,
-    canal: int,
     cuenta: int,
     monto: Decimal,
     *,
@@ -571,6 +595,9 @@ def _persistir_rechazo(
         ):
             # Dentro de la transacción de E0-08 no hay commit propio posible.
             raise rechazo.error from None
+        canal = peticion.id_canal
+        if canal is None:
+            raise RuntimeError("Rechazo sin canal resuelto.") from rechazo
         with (
             auditar(
                 "TRX_RECHAZADA",
@@ -762,7 +789,7 @@ def ejecutar_operacion(
         adaptador.detalle(),
     ) as registro:
         adaptador.deps.verificar_habilitadas()
-        if canal <= 0 or cuenta <= 0 or monto <= 0:
+        if cuenta <= 0 or monto <= 0:
             raise ValueError("Datos monetarios inválidos.")
         with (
             _persistir_rechazo(
@@ -770,7 +797,6 @@ def ejecutar_operacion(
                 adaptador,
                 peticion,
                 tipo,
-                canal,
                 cuenta,
                 monto,
                 transaccion_compartida=transaccion_compartida,
@@ -778,8 +804,7 @@ def ejecutar_operacion(
             nullcontext() if aprobada or transaccion_compartida else conn.begin(),
         ):
             peticion.fecha_hora = reloj(conn)
-            verificar_canal(conn, canal, adaptador.codigo_canal)
-            adaptador.preparar(conn, peticion.fecha_hora)
+            canal = _canal_habilitado(conn, adaptador, peticion, canal)
 
             previa = repository.buscar_por_clave(conn, canal, peticion.clave)
             if previa is not None:
@@ -886,14 +911,15 @@ def prevalidar(
     """
     adaptador = contexto.adaptador
     peticion = contexto.peticion
-    if canal <= 0 or cuenta <= 0 or monto <= 0:
-        raise ValueError("Datos monetarios inválidos.")
+    # Mismo orden que `ejecutar_operacion`: un ambiente sin el canal responde 501/503,
+    # nunca 500.
     adaptador.deps.verificar_habilitadas()
+    if cuenta <= 0 or monto <= 0:
+        raise ValueError("Datos monetarios inválidos.")
     trx = conn.begin()
     try:
         peticion.fecha_hora = reloj(conn)
-        verificar_canal(conn, canal, adaptador.codigo_canal)
-        adaptador.preparar(conn, peticion.fecha_hora)
+        canal = _canal_habilitado(conn, adaptador, peticion, canal)
         try:
             _, ingreso, requiere_aprobacion, autorizacion, _ = _validar(
                 conn,

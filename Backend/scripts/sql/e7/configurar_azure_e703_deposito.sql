@@ -162,7 +162,7 @@ WHERE NOT EXISTS (   -- reejecución con la misma fecha: ya registrado
 
 COMMIT;
 
--- Resultado: valores vigentes desde la fecha decidida y variables del App Service.
+-- Resultado: valores vigentes desde la fecha decidida.
 SELECT p.Clave, v.IdAgencia, v.Valor, v.VigenciaDesde, v.VigenciaHasta, v.CreadoPor
 FROM Parametros.ParametroValor v
 JOIN Parametros.Parametro p ON p.IdParametro = v.IdParametro
@@ -171,13 +171,5 @@ JOIN @valores d ON d.Clave = p.Clave
 WHERE v.Estado = 'A' AND v.VigenciaDesde <= @VigenciaDesde
   AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta >= @VigenciaDesde);
 
-SELECT 'CAJA_DEPOSITO_CANAL' AS Variable, CONVERT(varchar(20), IdCanal) AS Valor
-FROM Canal.Canal WHERE CodigoCanal = 'VENT'
-UNION ALL
-SELECT 'CAJA_DEPOSITO_PROCESAMIENTO', t.CodigoProcesamiento
-FROM Transacciones.TipoTransaccionCanal t JOIN Canal.Canal c ON c.IdCanal = t.IdCanal
-WHERE c.CodigoCanal = 'VENT' AND t.CodigoTipo = 'Deposito'
-UNION ALL
-SELECT 'CAJA_DEPOSITO_MOVIMIENTO', 'DEPOSITO'
-UNION ALL
-SELECT 'CAJA_DEPOSITO_PAIS', '(ISO alfa-3 de la institución, p. ej. ECU)';
+-- Lo que el backend resuelve del catálogo (canal VENT, fila Deposito y país de cada agencia)
+-- se comprueba con la sección 10 de verificacion/e703_bloqueos_ventanilla.sql (solo lectura).

@@ -15,7 +15,10 @@
     7. CAJ_SERIES_DENOMINACIONES contra Catalogo.Denominacion.
     8. Catálogo de denominaciones.
     9. Ventanillas: límite de efectivo por caja física.
-   10. Dependencias del depósito: VENT, código de procesamiento, comisiones y cobro por SIS.
+   10. Dependencias del depósito y del retiro: VENT, código de procesamiento, país de cada
+       agencia (Agencia → Ciudad → País), comisiones y cobro por SIS. Es la comprobación
+       de lo que el backend resuelve del catálogo tras configurar_azure_e703_deposito.sql
+       y configurar_azure_e704_retiro.sql.
    11. Series ya registradas (conteos) y depósitos de crédito que podrían verse afectados.
    12. Definición completa del procedimiento (guardarla antes de aplicar 202612091800). */
 
@@ -216,7 +219,7 @@ FROM Caja.CajaFisica c
 GROUP BY c.IdAgencia
 ORDER BY c.IdAgencia;
 
--- 10. Dependencias del depósito --------------------------------------------------------
+-- 10. Dependencias del depósito y del retiro -------------------------------------------
 SELECT c.CodigoCanal, c.IdCanal, c.Estado AS EstadoCanal, t.CodigoTipo, t.Permitido,
        t.CodigoProcesamiento, t.CodigoTipoAsiento, t.CodigoMovimientoCaja, t.PrefijoComprobante
 FROM Transacciones.TipoTransaccionCanal t
@@ -224,6 +227,26 @@ JOIN Canal.Canal c ON c.IdCanal = t.IdCanal
 WHERE (c.CodigoCanal = 'VENT' AND t.CodigoTipo IN ('Deposito', 'Retiro'))
    OR (c.CodigoCanal = 'SIS' AND t.CodigoTipo = 'Cobro_Comision')
 ORDER BY c.CodigoCanal, t.CodigoTipo;
+
+-- Lo que el backend resuelve del catálogo (sin variables del App Service): canal VENT
+-- activo y fila permitida por tipo con el movimiento de caja esperado.
+SELECT e.CodigoTipo, c.IdCanal, c.Estado AS EstadoCanal, t.Permitido, t.CodigoProcesamiento,
+       t.CodigoMovimientoCaja, t.CodigoTipoAsiento, t.PrefijoComprobante,
+       CASE WHEN c.Estado = 'A' AND t.Permitido = 1 AND t.CodigoMovimientoCaja = e.Movimiento
+             AND LEN(t.CodigoProcesamiento) = 6 THEN 'LISTO' ELSE 'REVISAR' END AS Resultado
+FROM (VALUES ('Deposito', 'DEPOSITO'), ('Retiro', 'RETIRO')) e (CodigoTipo, Movimiento)
+LEFT JOIN Canal.Canal c ON c.CodigoCanal = 'VENT'
+LEFT JOIN Transacciones.TipoTransaccionCanal t ON t.IdCanal = c.IdCanal AND t.CodigoTipo = e.CodigoTipo
+ORDER BY e.CodigoTipo;
+
+-- País de cada agencia activa (Agencia → Ciudad → País).
+SELECT a.IdAgencia, ci.Nombre AS Ciudad, p.CodigoPais, p.Estado AS EstadoPais,
+       CASE WHEN p.Estado = 'A' THEN 'LISTO' ELSE 'REVISAR' END AS Resultado
+FROM Organizacion.Agencia a
+LEFT JOIN Catalogo.Ciudad ci ON ci.IdCiudad = a.IdCiudad
+LEFT JOIN Catalogo.Paises p ON p.CodigoPais = ci.CodigoPais
+WHERE a.Estado = 'A'
+ORDER BY a.IdAgencia;
 
 -- Comisiones vigentes hoy para el depósito y el retiro en VENT. Si hay alguna para el
 -- depósito, el cobro por SIS (configurar_azure_e705_cobro_sis.sql) es requisito.

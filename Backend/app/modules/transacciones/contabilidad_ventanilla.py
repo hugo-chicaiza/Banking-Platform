@@ -1,15 +1,25 @@
-"""Adaptador contable de ventanilla. Usa la conexión del productor."""
+"""Adaptador contable de ventanilla. Usa la conexión del productor.
 
+Canal, país, código de procesamiento, movimiento de caja, prefijo y plantilla salen de
+los catálogos institucionales; ninguno depende de variables de entorno:
+
+- Canal: `Canal.Canal` con código VENT (`catalogo_operacion.id_canal`).
+- País de origen: agencia de la jornada → ciudad → país (`catalogo_operacion.pais_agencia`).
+- Procesamiento, movimiento de caja, prefijo y plantilla: `TipoTransaccionCanal`.
+
+Las operaciones exitosas y las rechazadas se numeran con la misma fila del catálogo.
+"""
+
+import copy
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Self
 
 from fastapi import Depends
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.config.settings import get_settings
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
@@ -17,6 +27,7 @@ from app.modules.contabilidad.asientos import (
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.repository import obtener_por_id
+from app.modules.transacciones import catalogo_operacion
 from app.modules.transacciones.dependencias import (
     DatosAsiento,
     DependenciasNoConfiguradas,
@@ -31,8 +42,14 @@ from app.modules.transacciones.numeracion import (
     reservar_comprobante_ventanilla,
 )
 
+CODIGO_CANAL = "VENT"
 # El catálogo VENT contiene el tipo contable. AC-01 selecciona por familia.
 _FAMILIA_RETIRO = "RET_EFECTIVO_CAJA"
+_CATALOGO = {
+    # tipo: (movimiento de caja, plantilla del catálogo)
+    "Deposito": ("DEPOSITO", "CAJA_DEPOSITO"),
+    "Retiro": ("RETIRO", "CAJA_RETIRO"),
+}
 
 
 def dependencias_deposito(
@@ -40,24 +57,7 @@ def dependencias_deposito(
 ) -> DependenciasOperacion:
     if type(base) is not DependenciasNoConfiguradas:
         return base
-    cfg = get_settings()
-    canal = cfg.caja_deposito_canal
-    pais = cfg.caja_deposito_pais
-    movimiento = cfg.caja_deposito_movimiento
-    procesamiento = cfg.caja_deposito_procesamiento
-    if (
-        canal is None
-        or canal <= 0
-        or not pais
-        or len(pais) != 3
-        or movimiento != "DEPOSITO"
-        or not procesamiento
-        or len(procesamiento) != 6
-        or not procesamiento.isascii()
-        or not procesamiento.isdecimal()
-    ):
-        return base
-    return DependenciasDeposito(canal, pais, movimiento, procesamiento)
+    return DependenciasDeposito()
 
 
 def dependencias_retiro(
@@ -65,93 +65,80 @@ def dependencias_retiro(
 ) -> DependenciasOperacion:
     if type(base) is not DependenciasNoConfiguradas:
         return base
-    cfg = get_settings()
-    canal = cfg.caja_retiro_canal
-    pais = cfg.caja_retiro_pais
-    movimiento = cfg.caja_retiro_movimiento
-    procesamiento = cfg.caja_retiro_procesamiento
-    if (
-        canal is None
-        or canal <= 0
-        or not pais
-        or len(pais) != 3
-        or movimiento != "RETIRO"
-        or not procesamiento
-        or len(procesamiento) != 6
-        or not procesamiento.isascii()
-        or not procesamiento.isdecimal()
-    ):
-        return base
-    return DependenciasRetiro(canal, pais, movimiento, procesamiento)
+    return DependenciasRetiro()
+
+
+def _sin_resolver(dato: str) -> RuntimeError:
+    return RuntimeError(f"El {dato} de ventanilla no se resolvió desde el catálogo.")
 
 
 class DependenciasVentanilla(DependenciasNoConfiguradas):
-    """Adaptador SQL de ventanilla."""
+    """Adaptador SQL de ventanilla. Cada resolución devuelve una copia: no se muta
+    una instancia que pueda compartirse entre peticiones."""
 
     tipo: str
     naturaleza: str
 
-    def __init__(self, canal: int, pais: str, movimiento: str, procesamiento: str):
-        self._canal = canal
-        self._pais = pais
-        self._movimiento = movimiento
-        self._procesamiento = procesamiento
-        self._evento: str | None = None
-        self._prefijo: str | None = None
+    def __init__(self) -> None:
+        self._canal: int | None = None
+        self._pais: str | None = None
+        self._config: ConfiguracionCanal | None = None
 
-    def con_catalogo(self, conn: Connection) -> "DependenciasVentanilla":
-        """Resuelve la configuración institucional sin mutar el adaptador compartido."""
+    def _copia(self, **cambios: object) -> Self:
+        nueva = copy.copy(self)
+        for nombre, valor in cambios.items():
+            setattr(nueva, nombre, valor)
+        return nueva
+
+    def con_canal(self, conn: Connection) -> Self:
+        """Canal VENT del catálogo. Se llama después de validar las banderas."""
+        return self._copia(_canal=catalogo_operacion.id_canal(conn, CODIGO_CANAL))
+
+    def con_pais(self, conn: Connection, agencia: str) -> Self:
+        """País de origen: el de la ciudad de la agencia que registra la operación."""
+        return self._copia(_pais=catalogo_operacion.pais_agencia(conn, agencia))
+
+    def con_catalogo(self, conn: Connection) -> Self:
+        """Configuración institucional del tipo, exigiendo que el canal lo permita."""
         config = configuracion_canal(
-            conn, self.tipo, self._canal, "VENT", sin_jornada=False
+            conn, self.tipo, self.id_canal_ventanilla, CODIGO_CANAL, sin_jornada=False
         )
-        if config.movimiento != {"Deposito": "DEPOSITO", "Retiro": "RETIRO"}.get(
-            self.tipo
-        ) or config.asiento != {
-            "Deposito": "CAJA_DEPOSITO",
-            "Retiro": "CAJA_RETIRO",
-        }.get(self.tipo):
-            raise problema(
-                503, "CONFIGURACION_INCOMPLETA", "El catálogo del canal es inválido."
-            )
-        configurado = type(self)(
-            self._canal, self._pais, config.movimiento, config.procesamiento
-        )
-        configurado._evento = (
-            _FAMILIA_RETIRO if self.tipo == "Retiro" else config.asiento
-        )
-        configurado._prefijo = config.prefijo
-        return configurado
+        _validar_catalogo(self.tipo, config)
+        return self._copia(_config=config)
 
-    def _prefijo_comprobante(self, conn: Connection) -> str:
-        """Prefijo del catálogo; también para rechazos numerados antes de `con_catalogo`."""
-        if self._prefijo is not None:
-            return self._prefijo
-        prefijo = str(
-            conn.execute(
-                text("""
-                    SELECT c.PrefijoComprobante
-                    FROM Transacciones.TipoTransaccionCanal c WITH (HOLDLOCK)
-                    WHERE c.CodigoTipo=:tipo AND c.IdCanal=:canal
-                """),
-                {"tipo": self.tipo, "canal": self._canal},
-            ).scalar_one_or_none()
-            or ""
-        ).strip()
-        if not prefijo_valido(prefijo):
-            raise problema(
-                503, "CONFIGURACION_INCOMPLETA", "Falta el prefijo del comprobante."
-            )
-        return prefijo
+    def _catalogo_numeracion(self, conn: Connection) -> "ConfiguracionCanal":
+        """Fila del catálogo con la que se numera.
+
+        Una operación rechazada se numera antes de `con_catalogo` (puede rechazarse
+        justamente porque el canal no la permite): se lee la misma fila sin exigir
+        `Permitido`, para que procesamiento y prefijo coincidan con los de las exitosas.
+        """
+        if self._config is not None:
+            return self._config
+        config = configuracion_canal(
+            conn,
+            self.tipo,
+            self.id_canal_ventanilla,
+            CODIGO_CANAL,
+            sin_jornada=False,
+            reverso=True,
+        )
+        _validar_catalogo(self.tipo, config)
+        return config
 
     def verificar_habilitadas(self) -> None:
         return None
 
     @property
     def id_canal_ventanilla(self) -> int:
+        if self._canal is None:
+            raise _sin_resolver("canal")
         return self._canal
 
     @property
     def codigo_pais_origen(self) -> str:
+        if self._pais is None:
+            raise _sin_resolver("país")
         return self._pais
 
     def codigo_tipo_movimiento_caja(
@@ -159,7 +146,9 @@ class DependenciasVentanilla(DependenciasNoConfiguradas):
     ) -> str:
         if (tipo_transaccion, naturaleza) != (self.tipo, self.naturaleza):
             return super().codigo_tipo_movimiento_caja(tipo_transaccion, naturaleza)
-        return self._movimiento
+        if self._config is None:
+            raise _sin_resolver("movimiento de caja")
+        return self._config.movimiento
 
     def numerar_ventanilla(
         self, conn: Connection, ahora: datetime, agencia: str
@@ -168,20 +157,18 @@ class DependenciasVentanilla(DependenciasNoConfiguradas):
             raise problema(
                 503, "NUMERACION_NO_DISPONIBLE", "No se pudo reservar el consecutivo."
             )
-        prefijo = self._prefijo_comprobante(conn)
+        config = self._catalogo_numeracion(conn)
         comprobante = reservar_comprobante_ventanilla(
-            conn, agencia, self._canal, prefijo
+            conn, agencia, self.id_canal_ventanilla, config.prefijo
         )
         return numerar_transaccion(
-            conn, ahora, prefijo, self._procesamiento, comprobante
+            conn, ahora, config.prefijo, config.procesamiento, comprobante
         )
 
     def contabilizar(self, conn: Connection, datos: DatosAsiento) -> int | None:
         if (datos.tipo_transaccion, datos.tipo_operacion) != (self.tipo, "Normal"):
             return super().contabilizar(conn, datos)
-        evento = self._evento or (
-            "CAJA_DEPOSITO" if self.tipo == "Deposito" else _FAMILIA_RETIRO
-        )
+        evento = _FAMILIA_RETIRO if self.tipo == "Retiro" else _CATALOGO[self.tipo][1]
         return contabilizar_por_plantilla(conn, datos, evento)
 
     def registrar_comision(
@@ -207,6 +194,13 @@ class DependenciasDeposito(DependenciasVentanilla):
 class DependenciasRetiro(DependenciasVentanilla):
     tipo = "Retiro"
     naturaleza = "E"
+
+
+def _validar_catalogo(tipo: str, config: "ConfiguracionCanal") -> None:
+    if (config.movimiento, config.asiento) != _CATALOGO[tipo]:
+        raise problema(
+            503, "CONFIGURACION_INCOMPLETA", "El catálogo del canal es inválido."
+        )
 
 
 @dataclass(frozen=True)
