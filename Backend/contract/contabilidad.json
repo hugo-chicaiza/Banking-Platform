@@ -2808,7 +2808,8 @@
               "Activo",
               "Inactivo"
             ],
-            "title": "Estado"
+            "title": "Estado",
+            "description": "Inactivo impide crear plantillas nuevas con el concepto; no afecta las existentes ni los asientos automáticos."
           },
           "tieneAsientos": {
             "type": "boolean",
@@ -2878,7 +2879,8 @@
                 "type": "null"
               }
             ],
-            "title": "Estado"
+            "title": "Estado",
+            "description": "Inactivo impide crear plantillas nuevas con el concepto; no afecta las existentes ni los asientos automáticos."
           }
         },
         "additionalProperties": false,
@@ -2923,12 +2925,12 @@
           "requiereAprobacion": {
             "type": "boolean",
             "title": "Requiereaprobacion",
-            "description": "Solo en tipos manuales: el asiento pasa por aprobación (E0-08) antes de contabilizarse. En los automáticos es siempre false."
+            "description": "Solo en tipos manuales: el asiento debe pasar por aprobación (E0-08) antes de contabilizarse. En los automáticos es siempre false. Por ahora solo se guarda: los asientos manuales pasan siempre por aprobación; el flujo sin aprobación va en otro issue."
           },
           "tienePlantillaVigente": {
             "type": "boolean",
             "title": "Tieneplantillavigente",
-            "description": "Tiene una plantilla aprobada y vigente: si es automático, no se puede desactivar."
+            "description": "Tiene una plantilla aprobada que no venció (vigente o programada) o una plantilla de bóveda: si es automático, no se puede desactivar."
           },
           "estado": {
             "type": "string",
@@ -3007,7 +3009,7 @@
               }
             ],
             "title": "Requiereaprobacion",
-            "description": "Solo se acepta en tipos manuales."
+            "description": "true solo se acepta en tipos manuales; false se acepta siempre."
           }
         },
         "additionalProperties": false,
@@ -26731,64 +26733,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "OPERACION_NO_HABILITADA: la operación aún no tiene lógica en este ambiente (contrato de E2-04).",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
           }
         },
         "security": [
@@ -27348,64 +27292,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "OPERACION_NO_HABILITADA: la operación aún no tiene lógica en este ambiente (contrato de E2-04).",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
           }
         },
         "security": [
@@ -27425,7 +27311,7 @@
           "contabilidad"
         ],
         "summary": "Crear Concepto",
-        "description": "Alta de un concepto; nace Activo. 201 con el concepto. Auditoría:\nCON_CONCEPTO_EDITADO.",
+        "description": "Alta de un concepto; nace Activo. 201 con el concepto. Auditoría:\nCON_CONCEPTO_CREADO.",
         "operationId": "E204CrearConcepto",
         "requestBody": {
           "content": {
@@ -27969,64 +27855,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "OPERACION_NO_HABILITADA: la operación aún no tiene lógica en este ambiente (contrato de E2-04).",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ]
-                }
-              }
-            }
           }
         },
         "security": [
@@ -28047,7 +27875,7 @@
           "contabilidad"
         ],
         "summary": "Editar Tipo Asiento",
-        "description": "Activa o desactiva un tipo, cambia su nombre o descripción y, si es manual,\ndecide si requiere aprobación. 200 con el tipo. Auditoría: CON_TIPO_ASIENTO_EDITADO.",
+        "description": "Activa o desactiva un tipo, cambia su nombre o descripción y, si es manual,\nguarda si requiere aprobación. 200 con el tipo; si no cambia nada, 200 sin escribir.\nAuditoría: CON_TIPO_ASIENTO_EDITADO.",
         "operationId": "E204EditarTipoAsiento",
         "security": [
           {
@@ -28321,7 +28149,7 @@
             }
           },
           "409": {
-            "description": "TIPO_ASIENTO_CON_PLANTILLA_VIGENTE: un tipo automático con plantilla vigente no se desactiva.",
+            "description": "TIPO_ASIENTO_CON_PLANTILLA_VIGENTE: un tipo automático con plantilla vigente no se desactiva. TIPO_ASIENTO_PROTEGIDO: el sistema usa el tipo (ASIENTO_MANUAL, MANUAL_RECLASIFICACION) y no se desactiva.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -28609,64 +28437,6 @@
                 }
               }
             }
-          },
-          "501": {
-            "description": "OPERACION_NO_HABILITADA: la operación aún no tiene lógica en este ambiente (contrato de E2-04).",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
           }
         },
         "x-roles": [
@@ -28682,7 +28452,7 @@
           "contabilidad"
         ],
         "summary": "Editar Concepto",
-        "description": "Cambia el detalle o el estado. Un concepto no se elimina: se desactiva con\nestado Inactivo, tenga o no asientos. 200 con el concepto. Auditoría:\nCON_CONCEPTO_EDITADO.",
+        "description": "Cambia el detalle o el estado. Un concepto no se elimina: se desactiva con\nestado Inactivo, tenga o no asientos. 200 con el concepto; si no cambia nada, 200\nsin escribir. Auditoría: CON_CONCEPTO_EDITADO.",
         "operationId": "E204EditarConcepto",
         "security": [
           {
@@ -29189,64 +28959,6 @@
           },
           "503": {
             "description": "Service Unavailable",
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "type": "object",
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "properties": {
-                    "type": {
-                      "type": "string"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "bloqueos": {
-                      "type": "array",
-                      "items": {
-                        "type": "string"
-                      }
-                    },
-                    "errors": {
-                      "type": "array",
-                      "items": {
-                        "type": "object",
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "501": {
-            "description": "OPERACION_NO_HABILITADA: la operación aún no tiene lógica en este ambiente (contrato de E2-04).",
             "content": {
               "application/problem+json": {
                 "schema": {
