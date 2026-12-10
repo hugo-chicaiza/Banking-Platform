@@ -192,6 +192,8 @@ def efectivo(monkeypatch):
         pagos_api, "exigir_agencia_autorizada", lambda _, agencia: agencia
     )
     monkeypatch.setattr(pagos_api, "exigir_id_interno", lambda _: 5)
+    pais_agencia = Mock(return_value="COL")
+    monkeypatch.setattr(pagos_api.catalogo_operacion, "pais_agencia", pais_agencia)
     ingreso = SimpleNamespace(
         id_transaccion=29, comision=Decimal(0), denominaciones_con_serie=[5]
     )
@@ -239,6 +241,7 @@ def efectivo(monkeypatch):
         pasos=pasos,
         registrar=registrar,
         pagar=pagar,
+        pais_agencia=pais_agencia,
         cobrar=cobrar,
     )
 
@@ -254,6 +257,8 @@ def test_efectivo_registra_series_antes_del_pago_en_la_misma_transaccion(
     assert efectivo.registrar.call_args.args[4].series == ["a2", "a1"]
     assert efectivo.registrar.call_args.kwargs["transaccion_compartida"]
     assert efectivo.pagar.call_args.kwargs["cancelacion"] == cancelacion
+    assert efectivo.pagar.call_args.kwargs["pais"] == "COL"
+    efectivo.pais_agencia.assert_called_once_with(efectivo.conn, "001")
     assert efectivo.pagar.call_args.kwargs["id_deposito_efectivo"] == 29
     efectivo.conn.begin.assert_called_once()
 
