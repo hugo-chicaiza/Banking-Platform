@@ -82,7 +82,9 @@ def _codigos_del_codigo(*, solo_qa: bool = False) -> set[str]:
 
 def _codigos_catalogados_sql(sql: str) -> set[str]:
     severidades = r"(?:Informativo|Sensible|Seguridad)"
-    codigos = set(re.findall(rf"\('([A-Z0-9_]+)', '[a-z]+', '{severidades}'", sql))
+    codigos = set(
+        re.findall(rf"\(\s*'([A-Z0-9_]+)'\s*,\s*'[a-z]+'\s*,\s*'{severidades}'", sql)
+    )
     # Algunas semillas comparten la severidad en el SELECT y enumeran solo
     # código, módulo y participación transaccional en las filas VALUES.
     insercion = re.compile(
