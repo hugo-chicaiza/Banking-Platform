@@ -454,6 +454,53 @@ def test_repeticion_exige_el_mismo_actor_y_agencia(actor: int, agencia: str) -> 
     assert error.value.status_code == 403
 
 
+@pytest.mark.parametrize(
+    ("cerrado", "anticipada"), [(True, False), (False, False), (True, True)]
+)
+def test_audita_cancelacion_por_ultima_cuota(
+    monkeypatch: pytest.MonkeyPatch, cerrado: bool, anticipada: bool
+) -> None:
+    conn = MagicMock()
+    usuario = MagicMock(roles=["CAJERO"])
+    peticion = MagicMock(usuario=usuario, ip="127.0.0.1")
+    dependencias = pagos.DependenciasPago(1, "ECU")
+    dependencias.pago = MagicMock()
+    adaptador = pagos.AdaptadorPago(
+        dependencias, 10, 20, "001", Decimal(50), 3, anticipada
+    )
+    resultado = MagicMock(id_transaccion=77, comision=Decimal(0))
+    monkeypatch.setattr(
+        pagos.sistema.AdaptadorSistema, "resultado", MagicMock(return_value=resultado)
+    )
+    monkeypatch.setattr(pagos, "registrar_pago", MagicMock(return_value=cerrado))
+    monkeypatch.setattr(pagos, "nivel_auditado", lambda _: 1)
+    auditoria = MagicMock()
+    monkeypatch.setattr(pagos, "auditar", auditoria)
+
+    assert adaptador.resultado(conn, peticion, {}, "Pago") is resultado
+
+    if cerrado and not anticipada:
+        auditoria.assert_called_once_with(
+            "CRE_CANCELADO",
+            "Credito.Credito",
+            usuario,
+            "127.0.0.1",
+            "Cancelación por pago de la última cuota",
+            "10",
+        )
+        auditoria.return_value.__enter__.return_value.confirmar.assert_called_once_with(
+            conn,
+            cambios={
+                "idTransaccion": 77,
+                "nivelJerarquia": 1,
+                "estado": "Cancelado",
+                "capitalPendiente": "0.00",
+            },
+        )
+    else:
+        auditoria.assert_not_called()
+
+
 @pytest.mark.parametrize("estado", ["Vigente", "Vencido", "Anulado"])
 def test_certificado_de_cancelacion_exige_credito_cancelado(
     monkeypatch: pytest.MonkeyPatch, estado: str

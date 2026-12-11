@@ -11,6 +11,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
+from app.core.security.operador import auditar
 from app.modules.auth.politica_roles import nivel_auditado
 from app.modules.contabilidad import repository as contabilidad_repo
 from app.modules.contabilidad.asientos import (
@@ -649,7 +650,7 @@ def preparar_abono(
 
 def registrar_pago(
     conn: Connection, pago: PagoCredito, id_transaccion: int, actor: int
-) -> None:
+) -> bool:
     if not conn.in_transaction():
         raise RuntimeError("El pago de cuota requiere la transacción monetaria activa.")
     for fila in pago.cuotas:
@@ -849,6 +850,7 @@ def registrar_pago(
             """),
             {"credito": pago.id_credito, "actor": actor},
         )
+    return saldo_cuotas == 0
 
 
 def _rubro_pago(conn: Connection, subproducto: int, codigo: str, fecha: date) -> int:
@@ -1291,7 +1293,27 @@ class AdaptadorPago(sistema.AdaptadorSistema):
                 "PAGO_CREDITO_COMISION_INCOMPATIBLE",
                 "No se admiten comisiones en el pago.",
             )
-        registrar_pago(conn, self.pago_deps.pago, resultado.id_transaccion, self.actor)
+        cancelado = registrar_pago(
+            conn, self.pago_deps.pago, resultado.id_transaccion, self.actor
+        )
+        if cancelado and not self.cancelacion:
+            with auditar(
+                "CRE_CANCELADO",
+                "Credito.Credito",
+                peticion.usuario,
+                peticion.ip,
+                "Cancelación por pago de la última cuota",
+                str(self.id_credito),
+            ) as evento:
+                evento.confirmar(
+                    conn,
+                    cambios={
+                        "idTransaccion": resultado.id_transaccion,
+                        "nivelJerarquia": nivel_auditado(peticion.usuario.roles),
+                        "estado": "Cancelado",
+                        "capitalPendiente": "0.00",
+                    },
+                )
         if self.revision_abono is not None:
             abono.guardar(
                 conn,
