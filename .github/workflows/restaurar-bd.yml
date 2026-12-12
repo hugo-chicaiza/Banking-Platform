@@ -19,6 +19,10 @@ on:
       archivo:
         description: "Archivo en B2 (vacío = el más reciente), p. ej. CooperativaDB_20261120T070000Z.bacpac.gz.enc"
         required: false
+      versiones:
+        description: "Solo verificar: consultar versiones del archivo exacto y su SHA-256 en B2"
+        type: boolean
+        default: false
       modo:
         description: verificar (SQL Server temporal) o azure (base nueva en enquohub1)
         type: choice
@@ -61,10 +65,16 @@ jobs:
       - name: Validar la solicitud
         env:
           MODO: ${{ inputs.modo }}
+          ARCHIVO: ${{ inputs.archivo }}
+          VERSIONES: ${{ inputs.versiones }}
           DESTINO: ${{ inputs.destino }}
           CONFIRMAR: ${{ inputs.confirmar }}
         run: |
           set -euo pipefail
+          if [ "$VERSIONES" = true ] && { [ "$MODO" != verificar ] || [ -z "$ARCHIVO" ]; }; then
+            echo "La consulta de versiones exige modo verificar y un archivo explícito."
+            exit 1
+          fi
           if [ "$MODO" = "azure" ]; then
             [ "$CONFIRMAR" = "RESTAURAR" ] || { echo "Escriba RESTAURAR en 'confirmar'"; exit 1; }
             [[ "$DESTINO" =~ ^[A-Za-z][A-Za-z0-9_]{2,60}$ ]] || { echo "Destino inválido"; exit 1; }
@@ -87,6 +97,7 @@ jobs:
           BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
           BASE: ${{ inputs.base }}
           ARCHIVO: ${{ inputs.archivo }}
+          VERSIONES: ${{ inputs.versiones }}
         run: |
           set -euo pipefail
           S3="aws s3 --endpoint-url https://${B2_ENDPOINT}"
@@ -97,8 +108,27 @@ jobs:
           echo "Respaldo: $ARCHIVO"
           echo "ARCHIVO=$ARCHIVO" >> "$GITHUB_ENV"
           mkdir -p entrada
-          $S3 cp "s3://${B2_BUCKET}/${BASE}/${ARCHIVO}" entrada/ --only-show-errors
-          $S3 cp "s3://${B2_BUCKET}/${BASE}/${ARCHIVO}.sha256" entrada/ --only-show-errors
+          if [ "$VERSIONES" = true ]; then
+            clave="$BASE/$ARCHIVO"
+            api=(aws s3api --endpoint-url "https://$B2_ENDPOINT")
+            historial=$("${api[@]}" list-object-versions --bucket "$B2_BUCKET" --prefix "$clave" --output json)
+            versiones() {
+              jq -r --arg clave "$1" '(.Versions // [])[] | select(.Key == $clave) | .VersionId' <<<"$historial"
+            }
+            mapfile -t copias < <(versiones "$clave")
+            mapfile -t sumas < <(versiones "$clave.sha256")
+            ocultaciones=$(jq --arg clave "$clave" '[ (.DeleteMarkers // [])[] | select(.Key == $clave or .Key == ($clave + ".sha256")) ] | length' <<<"$historial")
+            printf 'Versiones del respaldo: %s · versiones SHA-256: %s · marcadores de ocultación: %s\n' "${#copias[@]}" "${#sumas[@]}" "$ocultaciones"
+            if [ "${#copias[@]}" -ne 1 ] || [ "${#sumas[@]}" -ne 1 ]; then
+              echo "El respaldo y su suma deben tener una versión de datos inequívoca."
+              exit 1
+            fi
+            "${api[@]}" get-object --bucket "$B2_BUCKET" --key "$clave" --version-id "${copias[0]}" "entrada/$ARCHIVO" >/dev/null
+            "${api[@]}" get-object --bucket "$B2_BUCKET" --key "$clave.sha256" --version-id "${sumas[0]}" "entrada/$ARCHIVO.sha256" >/dev/null
+          else
+            $S3 cp "s3://${B2_BUCKET}/${BASE}/${ARCHIVO}" entrada/ --only-show-errors
+            $S3 cp "s3://${B2_BUCKET}/${BASE}/${ARCHIVO}.sha256" entrada/ --only-show-errors
+          fi
           echo "$(cat "entrada/${ARCHIVO}.sha256")  entrada/${ARCHIVO}" | sha256sum -c -
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "entrada/${ARCHIVO}" -out entrada/base.bacpac.gz -pass env:BACKUP_PASSPHRASE
           gunzip entrada/base.bacpac.gz
