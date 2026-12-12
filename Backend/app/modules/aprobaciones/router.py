@@ -395,3 +395,22 @@ def cancelar(
         datos.comentario or "Cancelada por el solicitante",
         contexto(request, usuario),
     )
+
+
+@router.post("/{idSolicitud}/cerrar-fallida")
+def cerrar_fallida(
+    id_: Id,
+    datos: Rechazo,
+    actor: Actual,
+    cola: Cola,
+    usuario: UsuarioActual,
+    request: Request,
+) -> dict[str, Any]:
+    """Resolucion administrativa: una solicitud aprobada que no pudo aplicarse.
+
+    Exige el permiso de aprobacion de la operacion, otra persona distinta del
+    solicitante, justificacion e intentos fallidos registrados. Solo cierra como
+    Fallida cuando se confirma que la operacion no se aplico.
+    """
+    comprobar_agencia(id_, actor, cola, usuario)
+    return cola.cerrar_fallida(actor, id_, datos.comentario, contexto(request, usuario))

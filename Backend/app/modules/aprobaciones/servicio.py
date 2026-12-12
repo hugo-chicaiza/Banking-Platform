@@ -1,6 +1,8 @@
 """Doble autorizacion persistida y ejecucion con comprobante transaccional."""
 
 import json
+import logging
+import re
 from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import replace
@@ -19,6 +21,39 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.aprobaciones.congelacion import congelar, verificar
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Registro
+
+logger = logging.getLogger(__name__)
+
+RECUPERACION = "APROBACION_PENDIENTE_RECUPERACION"
+FALLO_BD = "FALLO_TRANSITORIO_BD"
+# Un 4xx de estos estados es un rechazo de negocio del objetivo; los demas (401,
+# 408, 423, 429, 5xx) y los errores SQL se tratan como transitorios.
+_ESTADOS_DEFINITIVOS = frozenset({400, 403, 404, 409, 422})
+# Rechazos que no prueban que la operacion no se aplico: nunca cierran como Fallida.
+_INCIERTOS = frozenset({"CONTENIDO_ALTERADO"})
+_CODIGO = re.compile(r"[A-Z0-9_]{1,60}")
+
+
+def causa(error: HTTPException) -> tuple[str, str | None]:
+    """Codigo y mensaje fijo del rechazo; nunca texto libre ni datos de la peticion."""
+    detalle: Any = error.detail
+    if not isinstance(detalle, dict):
+        return "APLICACION_RECHAZADA", None
+    datos = cast(dict[str, Any], detalle)
+    codigo = str(datos.get("code") or "")
+    mensaje = datos.get("message")
+    if not _CODIGO.fullmatch(codigo):
+        return "APLICACION_RECHAZADA", None
+    return codigo, mensaje[:300] if isinstance(mensaje, str) and mensaje else None
+
+
+def es_definitivo(operacion: Operacion, error: HTTPException) -> bool:
+    codigo, _ = causa(error)
+    return (
+        error.status_code in _ESTADOS_DEFINITIVOS
+        and codigo not in _INCIERTOS
+        and codigo not in operacion.rechazos_transitorios
+    )
 
 
 class Servicio:
@@ -289,14 +324,8 @@ class Servicio:
                 return {"idSolicitud": id_, "estado": "Ejecutada"}
         return self.ejecutar(id_, actor.organizacion, actor, contexto)
 
-    def _aplicar(
-        self,
-        conn,
-        fila: dict[str, Any],
-        operacion: Operacion,
-        actor: Actor | None,
-        contexto: ContextoAuditoria,
-    ) -> None:
+    @staticmethod
+    def _bloquear(conn, fila: dict[str, Any]) -> None:
         lock = conn.execute(
             repo.consulta("""DECLARE @resultado int;
             EXEC @resultado=sys.sp_getapplock @Resource=:recurso,@LockMode='Exclusive',@LockOwner='Transaction',@LockTimeout=15000;
@@ -312,21 +341,51 @@ class Servicio:
             raise problema(
                 503, "APROBACION_OCUPADA", "La solicitud esta siendo recuperada."
             )
-        contenido = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
+
+    @staticmethod
+    def _comprobante(conn, fila: dict[str, Any]) -> bytes | None:
         comprobante = conn.execute(
             repo.consulta(
                 "SELECT HashContenido FROM Seguridad.AprobacionAplicada WHERE IdOrganizacion=:org AND IdSolicitud=:id"
             ),
             {"org": fila["IdOrganizacion"], "id": fila["IdSolicitud"]},
         ).scalar()
+        return None if comprobante is None else bytes(comprobante)
+
+    def _estado_vigente(self, conn, fila: dict[str, Any], operacion: Operacion) -> None:
+        """Bajo el bloqueo de aplicacion: una solicitud cerrada en paralelo no se aplica."""
+        if operacion.base == "seguridad":
+            actual = repo.obtener(conn, fila["IdSolicitud"], fila["IdOrganizacion"])
+        else:
+            with self.seguridad.connect() as seg:
+                actual = repo.obtener(seg, fila["IdSolicitud"], fila["IdOrganizacion"])
+        if actual["Estado"] != "Aprobada":
+            raise problema(
+                409,
+                "SOLICITUD_NO_PENDIENTE",
+                "La solicitud no esta pendiente de aplicacion.",
+            )
+
+    def _aplicar(
+        self,
+        conn,
+        fila: dict[str, Any],
+        operacion: Operacion,
+        actor: Actor | None,
+        contexto: ContextoAuditoria,
+    ) -> None:
+        self._bloquear(conn, fila)
+        contenido = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
+        comprobante = self._comprobante(conn, fila)
         if comprobante is not None:
-            if not compare_digest(bytes(comprobante), bytes(fila["HashContenido"])):
+            if not compare_digest(comprobante, bytes(fila["HashContenido"])):
                 raise problema(
                     409,
                     "CONTENIDO_ALTERADO",
                     "El comprobante no coincide con la solicitud.",
                 )
             return
+        self._estado_vigente(conn, fila, operacion)
         objetivo = self._objetivo(fila)
         if operacion.aplicar_diferido:
             solicitante = self.identidad_vigente(
@@ -485,74 +544,44 @@ class Servicio:
         operacion = self.registro.obtener(
             fila["CodigoTransaccion"], fila["TipoObjetivo"]
         )
-        if actor is None and operacion.tabla_auditada:
-            actor, contexto = self._evidencia_aprobacion(fila, contexto)
         try:
+            if actor is None and operacion.tabla_auditada:
+                actor, contexto = self._evidencia_aprobacion(fila, contexto)
             contexto_externo = operacion.contexto_aplicacion or nullcontext
             with contexto_externo(), self._motor(operacion).begin() as conn:
                 self._aplicar(conn, fila, operacion, actor, contexto)
         except HTTPException as error:
-            if operacion.aplicar_diferido:
-                with self.seguridad.begin() as seg:
-                    seg.execute(
-                        repo.consulta("""
-                            UPDATE Seguridad.SolicitudAprobacion
-                            SET Intentos=Intentos+1,CodigoError='APROBACION_PENDIENTE_RECUPERACION'
-                            WHERE IdSolicitud=:id AND IdOrganizacion=:org AND Estado='Aprobada'
-                        """),
-                        {"id": id_, "org": org},
-                    )
+            if not es_definitivo(operacion, error):
+                self._registrar_intento(id_, org, causa(error)[0])
+                if operacion.aplicar_diferido:
+                    raise problema(
+                        503,
+                        RECUPERACION,
+                        "La solicitud aprobada requiere conciliación antes de cerrarse.",
+                    ) from None
+                raise
+            codigo, motivo = causa(error)
+            try:
+                resultado = self._cerrar_sin_efecto(
+                    fila, operacion, codigo, motivo, actor, contexto, "Automatica"
+                )
+            except SQLAlchemyError:
+                resultado = "Incierta"
+            if resultado in ("Fallida", "Cerrada"):
+                raise
+            if resultado == "Incierta":
+                self._registrar_intento(id_, org, codigo)
                 raise problema(
                     503,
-                    "APROBACION_PENDIENTE_RECUPERACION",
-                    "La solicitud aprobada requiere conciliación antes de cerrarse.",
+                    RECUPERACION,
+                    "No se pudo confirmar que la operacion no se aplico; no la vuelva a crear.",
                 ) from None
-            if error.status_code not in (400, 401, 403, 404, 409, 422):
-                raise
-            with self.seguridad.begin() as seg:
-                actual = repo.obtener(seg, id_, org, True)
-                if actual["Estado"] == "Aprobada":
-                    detalle_error: Any = error.detail
-                    codigo = (
-                        str(
-                            cast(dict[str, Any], detalle_error).get(
-                                "code", "APLICACION_RECHAZADA"
-                            )
-                        )
-                        if isinstance(detalle_error, dict)
-                        else "APLICACION_RECHAZADA"
-                    )
-                    seg.execute(
-                        repo.consulta(
-                            "UPDATE Seguridad.SolicitudAprobacion SET Estado='Fallida',EnCurso=0,CodigoError=:error WHERE IdSolicitud=:id"
-                        ),
-                        {"id": id_, "error": codigo},
-                    )
-                    repo.evento(
-                        seg,
-                        id_,
-                        "Aprobada",
-                        "Fallida",
-                        actor.sujeto if actor else None,
-                        actor.nombre if actor else None,
-                        actor.id_interno if actor else None,
-                        codigo,
-                    )
-                    encolar(
-                        seg,
-                        "APR_SOLICITUD_RESUELTA",
-                        actor,
-                        id_,
-                        fila["IdAgencia"],
-                        contexto,
-                        {"estado": "Fallida", "codigo": codigo},
-                        "Fallido",
-                    )
-            raise
+            # Aplicada: otro proceso dejo el comprobante; solo falta cerrar la solicitud.
         except SQLAlchemyError:
+            self._registrar_intento(id_, org, FALLO_BD)
             raise problema(
                 503,
-                "APROBACION_PENDIENTE_RECUPERACION",
+                RECUPERACION,
                 "La solicitud aprobada requiere recuperacion; no la vuelva a crear.",
             ) from None
         try:
@@ -563,10 +592,210 @@ class Servicio:
         except SQLAlchemyError:
             raise problema(
                 503,
-                "APROBACION_PENDIENTE_RECUPERACION",
+                RECUPERACION,
                 "La operacion tiene comprobante; falta confirmar su cierre. No cree otra solicitud.",
             ) from None
         return {"idSolicitud": id_, "estado": "Ejecutada"}
+
+    def _registrar_intento(self, id_: int, org: str, codigo: str) -> None:
+        """Cuenta el intento fallido y conserva el codigo real de la causa."""
+        try:
+            with self.seguridad.begin() as seg:
+                seg.execute(
+                    repo.consulta("""
+                        UPDATE Seguridad.SolicitudAprobacion
+                        SET Intentos=Intentos+1,CodigoError=:error
+                        WHERE IdSolicitud=:id AND IdOrganizacion=:org AND Estado='Aprobada'
+                    """),
+                    {"id": id_, "org": org, "error": codigo},
+                )
+        except SQLAlchemyError:
+            # Sin SeguridadDB tampoco hay recuperacion: el siguiente ciclo lo reintenta.
+            logger.warning("No se pudo registrar el intento de la solicitud %s", id_)
+
+    def _cerrar_sin_efecto(
+        self,
+        fila: dict[str, Any],
+        operacion: Operacion,
+        codigo: str,
+        motivo: str | None,
+        actor: Actor | None,
+        contexto: ContextoAuditoria,
+        resolucion: str,
+    ) -> str:
+        """Fallida solo si, bajo el bloqueo de aplicacion, no hay comprobante ni efecto.
+
+        Devuelve Fallida, Cerrada (otro proceso ya la cerro), Aplicada (existe el
+        comprobante) o Incierta (no se pudo confirmar la ausencia del efecto externo).
+        """
+        objetivo = self._objetivo(fila)
+        contenido = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
+        with self._motor(operacion).begin() as conn:
+            self._bloquear(conn, fila)
+            if self._comprobante(conn, fila) is not None:
+                return "Aplicada"
+            if operacion.confirmar_sin_efecto is not None:
+                try:
+                    confirmado = operacion.confirmar_sin_efecto(
+                        conn, objetivo, contenido["cambio"]
+                    )
+                except HTTPException:
+                    confirmado = False
+                if not confirmado:
+                    return "Incierta"
+            if operacion.base == "seguridad":
+                return self._marcar_fallida(
+                    conn, fila, codigo, motivo, actor, contexto, resolucion
+                )
+            # El cierre se confirma en SeguridadDB antes de soltar el bloqueo de la
+            # base destino: ningun proceso puede aplicar una solicitud ya Fallida.
+            with self.seguridad.begin() as seg:
+                return self._marcar_fallida(
+                    seg, fila, codigo, motivo, actor, contexto, resolucion
+                )
+
+    @staticmethod
+    def _marcar_fallida(
+        seg,
+        fila: dict[str, Any],
+        codigo: str,
+        motivo: str | None,
+        actor: Actor | None,
+        contexto: ContextoAuditoria,
+        resolucion: str,
+    ) -> str:
+        id_ = fila["IdSolicitud"]
+        actual = repo.obtener(seg, id_, fila["IdOrganizacion"], True)
+        if actual["Estado"] != "Aprobada":
+            return "Cerrada"
+        seg.execute(
+            repo.consulta(
+                "UPDATE Seguridad.SolicitudAprobacion SET Estado='Fallida',EnCurso=0,CodigoError=:error WHERE IdSolicitud=:id AND Estado='Aprobada'"
+            ),
+            {"id": id_, "error": codigo},
+        )
+        repo.evento(
+            seg,
+            id_,
+            "Aprobada",
+            "Fallida",
+            actor.sujeto if actor else None,
+            actor.nombre if actor else None,
+            actor.id_interno if actor else None,
+            motivo or codigo,
+        )
+        cambios: dict[str, Any] = {
+            "estado": "Fallida",
+            "codigo": codigo,
+            "resolucion": resolucion,
+        }
+        if resolucion == "Automatica" and motivo:
+            # Mensaje fijo del rechazo; la justificacion administrativa queda solo en
+            # el historial inmutable de la solicitud.
+            cambios["motivo"] = motivo
+        encolar(
+            seg,
+            "APR_SOLICITUD_RESUELTA",
+            actor,
+            id_,
+            fila["IdAgencia"],
+            contexto,
+            cambios,
+            "Fallido",
+        )
+        return "Fallida"
+
+    def conciliar(self, id_: int, org: str, contexto: ContextoAuditoria) -> bool:
+        """Cierra como Ejecutada solo con el comprobante de la base destino; no aplica."""
+        with self.seguridad.connect() as seg:
+            fila = repo.obtener(seg, id_, org)
+        if fila["Estado"] != "Aprobada":
+            return False
+        operacion = self.registro.obtener(
+            fila["CodigoTransaccion"], fila["TipoObjetivo"]
+        )
+        with self._motor(operacion).begin() as conn:
+            self._bloquear(conn, fila)
+            comprobante = self._comprobante(conn, fila)
+        if comprobante is None or not compare_digest(
+            comprobante, bytes(fila["HashContenido"])
+        ):
+            return False
+        with self.seguridad.begin() as seg:
+            actual = repo.obtener(seg, id_, org, True)
+            if actual["Estado"] != "Aprobada":
+                return False
+            self._terminar(seg, actual, None, contexto)
+        return True
+
+    def cerrar_fallida(
+        self, actor: Actor, id_: int, comentario: str, contexto: ContextoAuditoria
+    ) -> dict[str, Any]:
+        """Resolucion administrativa de una solicitud aprobada que no pudo aplicarse.
+
+        Otra persona con el permiso de aprobacion de la operacion la cierra como
+        Fallida con justificacion. Nunca la marca como aplicada ni la cierra si existe
+        el comprobante o si no se puede confirmar que el efecto no ocurrio.
+        """
+        with self.seguridad.connect() as seg:
+            fila = repo.obtener(seg, id_, actor.organizacion)
+        actor.alcance(fila["IdAgencia"])
+        operacion = self.registro.obtener(
+            fila["CodigoTransaccion"], fila["TipoObjetivo"]
+        )
+        if (
+            actor.sujeto == fila["SolicitadoPor"]
+            or actor.id_interno == fila["IdInternoSolicitante"]
+            or not operacion.permite_aprobar(actor)
+        ):
+            raise problema(
+                403,
+                "SIN_PERMISO",
+                "Se requiere otra persona con acceso de aprobacion.",
+            )
+        justificacion = comentario.strip()
+        if not justificacion:
+            raise problema(422, "COMENTARIO_REQUERIDO", "El comentario es obligatorio.")
+        if fila["Estado"] != "Aprobada":
+            raise problema(
+                409,
+                "SOLICITUD_NO_PENDIENTE",
+                "La solicitud no esta pendiente de aplicacion.",
+            )
+        if fila["Intentos"] < 1:
+            raise problema(
+                409,
+                "APLICACION_SIN_FALLOS",
+                "La solicitud no registra intentos fallidos de aplicacion.",
+            )
+        resultado = self._cerrar_sin_efecto(
+            fila,
+            operacion,
+            fila["CodigoError"] or RECUPERACION,
+            justificacion,
+            actor,
+            contexto,
+            "Administrativa",
+        )
+        if resultado == "Aplicada":
+            raise problema(
+                409,
+                "APROBACION_APLICADA",
+                "La operacion ya se aplico; la recuperacion la cerrara como ejecutada.",
+            )
+        if resultado == "Incierta":
+            raise problema(
+                409,
+                "RESULTADO_INCIERTO",
+                "No se pudo confirmar que la operacion no se aplico.",
+            )
+        if resultado == "Cerrada":
+            raise problema(
+                409,
+                "SOLICITUD_NO_PENDIENTE",
+                "La solicitud no esta pendiente de aplicacion.",
+            )
+        return {"idSolicitud": id_, "estado": "Fallida"}
 
     def resolver(
         self,

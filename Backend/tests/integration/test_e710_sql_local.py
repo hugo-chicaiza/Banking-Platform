@@ -1075,6 +1075,13 @@ def test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes(
                 return cast(dict[str, str], error.detail)["code"]
 
         if primero == "liquidacion":
+            foto = text("""
+                SELECT (SELECT COUNT(*) FROM Transacciones.Transaccion),
+                       (SELECT COUNT(*) FROM Contabilidad.AsientoContable),
+                       (SELECT COUNT(*) FROM Seguridad.AprobacionAplicada)
+            """)
+            with e.motor.connect() as conn:
+                antes = conn.execute(foto).one()
             with ThreadPoolExecutor(max_workers=2) as pool:
                 liquidacion = pool.submit(liquidar)
                 assert tomado.wait(timeout=30)
@@ -1084,12 +1091,11 @@ def test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes(
                     reverso.result(timeout=3)
                 seguir.set()
                 liquidacion.result(timeout=30)
-                # E7-08 aplica diferido: el rechazo en ejecución deja la solicitud
-                # Aprobada para recuperación (E0-08) sin aplicar nada.
-                assert reverso.result(timeout=60) == "APROBACION_PENDIENTE_RECUPERACION"
-            # La recuperación (APR_RECUPERACION) reintenta y vuelve a encontrar la
-            # liquidación bajo bloqueo: el reverso no llega a ejecutarse.
-            with pytest.raises(HTTPException):
+                # Rechazo definitivo de negocio confirmado sin comprobante: E0-08 cierra
+                # la solicitud como Fallida con el motivo real.
+                assert reverso.result(timeout=60) == "REVERSO_NO_SOPORTADO"
+            # La recuperación ya no la reintenta: dejó de estar aprobada.
+            with pytest.raises(HTTPException, match="SOLICITUD_NO_PENDIENTE"):
                 e.cola.ejecutar(
                     id_solicitud,
                     e.cajero.organizacion,
@@ -1097,15 +1103,44 @@ def test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes(
                     ContextoAuditoria(canal="SISTEMA"),
                 )
             with e.seguridad.connect() as seg:
-                assert (
-                    seg.scalar(
+                solicitud = (
+                    seg.execute(
                         text(
-                            "SELECT Estado FROM Seguridad.SolicitudAprobacion WHERE IdSolicitud=:id"
+                            "SELECT Estado,EnCurso,CodigoError,Intentos FROM Seguridad.SolicitudAprobacion WHERE IdSolicitud=:id"
                         ),
                         {"id": id_solicitud},
                     )
-                    != "Ejecutada"
+                    .mappings()
+                    .one()
                 )
+                comentario = seg.scalar(
+                    text(
+                        "SELECT TOP(1) Comentario FROM Seguridad.SolicitudAprobacionEvento WHERE IdSolicitud=:id ORDER BY IdEvento DESC"
+                    ),
+                    {"id": id_solicitud},
+                )
+                auditada = seg.scalar(
+                    text("""
+                        SELECT COUNT(*) FROM Auditoria.EventoPendiente
+                        WHERE CodigoEvento='APR_SOLICITUD_RESUELTA'
+                          AND JSON_VALUE(Contenido,'$.idSolicitud')=:id
+                          AND JSON_VALUE(Contenido,'$.cambios.codigo')='REVERSO_NO_SOPORTADO'
+                    """),
+                    {"id": str(id_solicitud)},
+                )
+            assert dict(solicitud) == {
+                "Estado": "Fallida",
+                "EnCurso": False,
+                "CodigoError": "REVERSO_NO_SOPORTADO",
+                "Intentos": 0,
+            }
+            assert (
+                comentario == "La cuenta ya tiene una liquidación de aportes aprobada."
+            )
+            assert auditada == 1
+            with e.motor.connect() as conn:
+                # Ni transacciones, ni asientos, ni comprobantes nuevos.
+                assert conn.execute(foto).one() == antes
         else:
             pausa, continuar = Event(), Event()
             confirmar = reversos._confirmar_estado_original

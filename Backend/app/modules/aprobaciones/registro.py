@@ -66,6 +66,15 @@ class Operacion:
     aplicar_descarte: Callable[[Connection, dict[str, Any]], None] | None = None
     roles_aprobacion: frozenset[str] | None = None
     evento_solicitud: str | None = None
+    # Codigos 4xx que describen una condicion temporal del objetivo: la solicitud
+    # aprobada sigue en recuperacion (con limite) en lugar de quedar Fallida.
+    rechazos_transitorios: frozenset[str] = frozenset()
+    # Solo para operaciones con efectos fuera de la transaccion del comprobante
+    # (por ejemplo, un proveedor externo). Devuelve True cuando confirma que ese
+    # efecto no se produjo; sin esa confirmacion la solicitud nunca queda Fallida.
+    confirmar_sin_efecto: (
+        Callable[[Connection, Objetivo, dict[str, Any]], bool] | None
+    ) = None
 
     def permite_aprobar(self, actor: Actor) -> bool:
         if self.roles_aprobacion is not None:

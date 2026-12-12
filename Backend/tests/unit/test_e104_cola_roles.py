@@ -10,7 +10,7 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.congelacion import congelar
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Operacion, Registro
-from app.modules.aprobaciones.servicio import Servicio
+from app.modules.aprobaciones.servicio import Servicio, causa
 from app.modules.auth.aprobacion_roles import CODIGO, TIPO, validar_aprobador
 
 CONTEXTO = ContextoAuditoria()
@@ -51,6 +51,7 @@ def cola():
         "PermisoAprobacion": "qa:roles",
         "RolesEjecucion": '["ADMIN"]',
     }
+    datos = SimpleNamespace(comprobante=None, sin_efecto=False)
     registro = Registro()
     registro.agregar(
         Operacion(
@@ -62,11 +63,11 @@ def cola():
             manejador,
             aplicar_diferido=True,
             validar_aprobador=validar_aprobador,
+            confirmar_sin_efecto=lambda *_: datos.sin_efecto,
         )
     )
     cambios = []
     auditoria = []
-    datos = SimpleNamespace(comprobante=None)
 
     def ejecutar(sentencia, parametros):
         sql = str(sentencia)
@@ -83,6 +84,9 @@ def cola():
                 fila["Estado"] = "Aprobada"
             elif "SET Estado='Ejecutada'" in sql:
                 fila["Estado"] = "Ejecutada"
+            elif "SET Estado='Fallida'" in sql:
+                fila["Estado"] = "Fallida"
+                fila["CodigoError"] = parametros["error"]
             elif "estado" in parametros:
                 fila["Estado"] = parametros["estado"]
         elif "INSERT Auditoria.EventoPendiente" in sql:
@@ -180,8 +184,16 @@ def test_rechazo_y_cancelacion_preservan_el_objetivo(
     assert cola.datos.comprobante is None
 
 
-@pytest.mark.parametrize("fallo", ["permiso_revocado", "version", "commit"])
-def test_recuperacion_conserva_aprobada_hasta_confirmar(cola, fallo):
+@pytest.mark.parametrize(
+    ("fallo", "codigo"),
+    [
+        ("permiso_revocado", "SIN_PERMISO"),
+        ("version", "SOLICITUD_DESACTUALIZADA"),
+        ("commit", "FALLO_TRANSITORIO_BD"),
+    ],
+)
+def test_recuperacion_conserva_aprobada_hasta_confirmar(cola, fallo, codigo):
+    # WorkOS es un efecto externo: sin confirmar que no cambio, nunca queda Fallida.
     cola.fila["Estado"] = "Aprobada"
     if fallo == "permiso_revocado":
         cola.actores["checker"] = replace(cola.aprobador, permisos=frozenset())
@@ -194,9 +206,28 @@ def test_recuperacion_conserva_aprobada_hasta_confirmar(cola, fallo):
     assert error.value.status_code == 503
     assert cola.fila["Estado"] == "Aprobada"
     assert cola.datos.comprobante is None
+    intentos = [p for sql, p in cola.cambios if "Intentos=Intentos+1" in sql]
+    assert intentos and intentos[-1]["error"] == codigo
     if fallo != "commit":
-        assert any("Intentos=Intentos+1" in sql for sql, _ in cola.cambios)
         cola.manejador.aplicar.assert_not_called()
+
+
+@pytest.mark.parametrize("fallo", ["permiso_revocado", "version"])
+def test_rechazo_definitivo_confirmado_queda_fallida(cola, fallo):
+    cola.fila["Estado"] = "Aprobada"
+    cola.datos.sin_efecto = True
+    if fallo == "permiso_revocado":
+        cola.actores["checker"] = replace(cola.aprobador, permisos=frozenset())
+    else:
+        cola.manejador.version.return_value = "v2"
+    with pytest.raises(HTTPException) as error:
+        cola.servicio.ejecutar(3, cola.org, None, CONTEXTO)
+    assert error.value.status_code in (403, 409)
+    assert cola.fila["Estado"] == "Fallida"
+    assert cola.fila["CodigoError"] == causa(error.value)[0]
+    assert not any("Intentos=Intentos+1" in sql for sql, _ in cola.cambios)
+    assert "APR_SOLICITUD_RESUELTA" in cola.auditoria
+    cola.manejador.aplicar.assert_not_called()
 
 
 @pytest.mark.parametrize("comprobante_integro", [True, False])

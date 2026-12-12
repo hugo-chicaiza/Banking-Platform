@@ -430,8 +430,11 @@ def test_si_falla_a_mitad_no_queda_nada_aplicado(repo, monkeypatch):
     assert "asignar_numero" in _escrituras(repo)
     assert "contabilizar" not in _escrituras(repo)
     # ...que sale con la excepción: SQLAlchemy la revierte completa
-    salida = cooperativa.begin.return_value.__exit__.call_args.args
+    salida = cooperativa.begin.return_value.__exit__.call_args_list[0].args
     assert salida[0] is HTTPException
+    # E0-08 confirma bajo el bloqueo, en otra transacción, que no hay comprobante
+    # antes de cerrar la solicitud como Fallida.
+    assert cooperativa.begin.call_count == 2
     assert not any("INSERT Seguridad.AprobacionAplicada" in s for s in _sql(conn))
     # La solicitud queda Fallida (EnCurso = 0): el asiento vuelve a BORRADOR al
     # siguiente intento
