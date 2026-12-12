@@ -3,7 +3,7 @@
 # Exporta cada base (BACPAC con el login AdminRespaldos, solo lectura), la comprime, la
 # cifra (AES-256 con BACKUP_PASSPHRASE) y la sube a Backblaze B2. El bucket guarda 14 días
 # (regla de ciclo de vida). Para llegar a la base abre una regla temporal en el firewall de
-# `enquohub` con la IP del runner y la borra al terminar, pase lo que pase.
+# `enquohub1` con la IP del runner y la elimina al finalizar.
 # Procedimiento completo y restauración: Backend/docs/E0-02-respaldos.md
 name: Respaldo de bases de datos
 
@@ -21,7 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SQL_SERVER: enquohub
+  SQL_SERVER: enquohub1
   SQLPACKAGE_VERSION: "170.5.76"
 
 jobs:
@@ -34,13 +34,13 @@ jobs:
       - name: Iniciar sesión en Azure (OIDC)
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_5769855C78C44FA798C2BEAAC67773A8 }}
-          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_3ED80B0E825E4C2BA2CDD1A01AA83F5E }}
-          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_5DBED6A2C4A34333A97D033402FFD8F2 }}
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_D2678F9DC6BA47A3938E4EF3B245C6F4 }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_2A0974C4AB8A49269845A762FB8FC8EA }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_C0F0C8ED35284B09B3E8440B3AC5F9B8 }}
 
       - name: Identidad usada (nombre, sin exponer su ID)
         env:
-          CLIENTE: ${{ secrets.AZUREAPPSERVICE_CLIENTID_5769855C78C44FA798C2BEAAC67773A8 }}
+          CLIENTE: ${{ secrets.AZUREAPPSERVICE_CLIENTID_D2678F9DC6BA47A3938E4EF3B245C6F4 }}
         run: |
           az identity list --query "[?clientId=='${CLIENTE}'].name | [0]" -o tsv || echo "sin permiso para listar identidades"
 
