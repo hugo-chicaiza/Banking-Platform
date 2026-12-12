@@ -84,7 +84,11 @@ JOIN Canal.Canal AS c ON c.IdCanal = t.IdCanal
 WHERE c.CodigoCanal = 'VENT'
 ORDER BY t.CodigoTipo;
 
-/* 4 · Configuración contable que exigen las historias pendientes de aprobación. */
+/* 4 · Configuración contable que exigen las historias pendientes de aprobación.
+   El retiro se busca por su familia RET_EFECTIVO_CAJA (contabilidad_ventanilla.py);
+   CAJA_RETIRO es el tipo de asiento del catálogo VENT, no el código de la plantilla.
+   Los códigos TRF_* y CUENTAS_RETENCION_PAGO son los propuestos en las historias
+   E7-14 a E7-16 (aún sin implementar): su 'Falta' es el estado esperado. */
 SELECT 'Plantilla' AS Tipo, x.Codigo,
        CASE WHEN EXISTS (
            SELECT 1 FROM Contabilidad.PlantillaAsiento AS pa
@@ -92,7 +96,7 @@ SELECT 'Plantilla' AS Tipo, x.Codigo,
              AND pa.VigenciaDesde <= CAST(SYSDATETIME() AS date)
              AND (pa.VigenciaHasta IS NULL OR pa.VigenciaHasta > CAST(SYSDATETIME() AS date))
        ) THEN 'Vigente' ELSE 'Falta' END AS Estado
-FROM (VALUES ('CAJA_DEPOSITO'), ('CAJA_RETIRO'), ('APORTE_CERTIFICADO'), ('APORTE_REDENCION_CAJA'),
+FROM (VALUES ('CAJA_DEPOSITO'), ('RET_EFECTIVO_CAJA'), ('APORTE_CERTIFICADO'), ('APORTE_REDENCION_CAJA'),
              ('TRF_INTERBANCARIA_ENVIADA'), ('TRF_INTERBANCARIA_RECIBIDA'), ('CUENTAS_RETENCION_PAGO'))
      AS x (Codigo)
 UNION ALL

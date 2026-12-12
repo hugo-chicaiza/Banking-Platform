@@ -57,8 +57,9 @@ FROM (VALUES
     ('E6-09/E7-10', 'CTA-LIQUIDAR-APORTES', 'cooperativa', N'["ADMIN","ASESOR"]', 'cuentas:aprobar'),
     ('E0-09/CAJ', 'PAR-EDITAR', 'cooperativa', N'["ADMIN"]', 'parametros:aprobar'),
     ('E4-04', 'CON-ASIENTO-MANUAL', 'cooperativa', N'["CONTADOR","ADMIN","SUPERVISOR"]', 'con-plantilla-aprobar'),
-    -- E1-04: el permiso lo define la configuracion (E104_PERMISO_APROBAR_ROLES); solo se verifica la forma.
-    ('E1-04', 'SEG-USUARIO-ROLES', 'seguridad', N'["ADMIN"]', NULL)
+    -- E1-04 (fuera de E7): la cola de roles es opcional. 'Falta' significa que no se aplico
+    -- 202611240900_e104_roles_aprobacion (requiere E104_PERMISO_APROBAR_ROLES); no bloquea E7.
+    ('E1-04 opcional', 'SEG-USUARIO-ROLES', 'seguridad', N'["ADMIN"]', NULL)
 ) AS e (Historia, Codigo, Base, Roles, Permiso)
 LEFT JOIN Seguridad.TransaccionesInterfaz AS t ON t.CodigoTransaccion = e.Codigo
 ORDER BY e.Historia, e.Codigo;
