@@ -205,10 +205,16 @@ reversión borra solicitudes, eventos ni historial.
 
 **Workflows de develop.** `develop_backend-dev.yml` y `develop_backend-dev2.yml` despliegan
 el backend en `backend-dev` y `backend-dev2` en cada push a `develop` que toque
-`Backend/**`, también al integrar un pull request. No aplican migraciones ni esperan una
-aprobación. `main_backend.yml` hace lo mismo en producción con cada push a `main`.
-`ensayo-migraciones.yml` solo ensaya en una copia y está apagado por variable. Por eso las
-migraciones deben estar aplicadas y verificadas **antes** de integrar el pull request.
+`Backend/**`, también al integrar un pull request. Las dos apps reciben el mismo código a la
+vez. Los workflows no aplican migraciones ni esperan una aprobación. `main_backend.yml` hace
+lo mismo en producción con cada push a `main`. `ensayo-migraciones.yml` solo ensaya en una
+copia y está apagado por variable. Por eso las migraciones deben estar aplicadas y
+verificadas **en todas las bases que usan las dos apps antes** de integrar el pull request.
+
+**Dos entornos de base.** `backend-dev2` se configuró con un servidor SQL nuevo y bases
+restauradas desde BACPAC. Se debe suponer que no comparte bases con `backend-dev` hasta
+comprobar lo contrario. Los workflows usan credenciales de Azure distintas para cada app y
+no muestran qué bases usan. El repositorio tampoco lo registra.
 
 **Las migraciones son compatibles con el backend actual.** El backend de develop ya envía a
 `PAR-EDITAR` toda programación de una clave sensible. Las claves y la operación nuevas no
@@ -218,25 +224,50 @@ corta, y el verificador muestra cualquier cambio.
 
 **Orden seguro (sin modificar workflows):**
 
-1. Mantener el pull request de D10 en borrador hasta el paso 6.
-2. En Azure, solo lectura: `d10_banderas_sensibles.sql` (resultado 2 vacío) y
-   `d10_solicitudes_en_curso.sql`. Guardar los resultados 6 y 5.
-3. D3 en SeguridadDB; D1 y D2 en CooperativaDB (SSMS, con
-   `SESSION_CONTEXT(N'migration_database')`).
-4. Repetir los verificadores:
+1. Mantener el pull request de D10 en borrador hasta el paso 8.
+2. **Identificar las bases de cada App Service.** En el portal de Azure, en Variables de
+   entorno de `backend-dev` y de `backend-dev2`, anotar solo estos valores:
+   - `COOPERATIVA_DB_SERVER` y `COOPERATIVA_DB_NAME`;
+   - `SEGURIDAD_DB_SERVER` y `SEGURIDAD_DB_NAME`.
+
+   No copiar ni registrar usuarios, contraseñas, cadenas de conexión completas
+   (`MIGRACIONES_ODBC_*`) ni secretos. Si una variable no está definida, la app usa el
+   nombre por defecto (`CooperativaDB` o `SeguridadDB`) en el servidor configurado; anotarlo
+   así.
+3. **Verificar que cada servidor y cada base existen y son los anotados**, sin exponer
+   credenciales. En SSMS, conectado con la cuenta propia de cada servidor, ejecutar solo
+   lectura `SELECT @@SERVERNAME, DB_NAME(), SERVERPROPERTY('EngineEdition');` en cada base.
+   El registro del despliegue contiene solo servidor y base por app, nunca credenciales.
+4. **Decidir el alcance:**
+   - si las dos apps usan el mismo servidor y las mismas bases, los pasos 5 a 7 se hacen una
+     sola vez;
+   - si usan bases distintas, los pasos 5 a 7 se repiten en cada par de bases (las de
+     `backend-dev` y las de `backend-dev2`). Las bases restauradas desde BACPAC pueden diferir
+     del origen: sus verificadores se leen por separado y no se dan por equivalentes.
+5. En cada par de bases, solo lectura: `d10_banderas_sensibles.sql` (resultado 2 vacío) y
+   `d10_solicitudes_en_curso.sql`. Guardar los resultados 6 y 5 de cada par.
+6. En cada par de bases: D3 en SeguridadDB; D1 y D2 en CooperativaDB (SSMS, con
+   `SESSION_CONTEXT(N'migration_database')` igual al nombre de la base destino).
+7. En cada par, repetir los verificadores:
    - las seis banderas en `LISTO`;
    - `PAR-CANCELAR` y los eventos en `LISTO`;
    - sin solicitudes en curso;
-   - los resultados de conservación iguales a los del paso 2, salvo la fila inicial de
-     `FUNCION_CAJA_TRANSFERENCIA`.
-5. Decidir si `FUNCION_CAJA_TRANSFERENCIA` debe estar encendida en alguna agencia. Con D10,
-   las transferencias en ventanilla quedan apagadas hasta una solicitud `PAR-EDITAR`
-   aprobada.
-6. Integrar el pull request. El workflow despliega en `backend-dev` y `backend-dev2`.
-7. Después del despliegue, repetir los verificadores y probar el `DELETE` de un valor
-   sensible futuro: `202`.
-8. Para producción, aplicar y verificar D1, D2 y D3 en sus bases antes de integrar
-   `develop` en `main`.
+   - los resultados de conservación iguales a los del paso 5 de ese mismo par, salvo la fila
+     inicial de `FUNCION_CAJA_TRANSFERENCIA`.
+8. **Confirmar que todas las bases están preparadas.** Solo cuando los verificadores de
+   todas las bases identificadas en el paso 2 estén en `LISTO`, integrar D10 en `develop`.
+   Si un par falla, no se integra, aunque el otro esté listo: el despliegue alcanza a las
+   dos apps a la vez.
+9. **No habilitar ninguna bandera antes de desplegar y certificar el backend.** Las
+   migraciones no encienden ninguna bandera. `FUNCION_CAJA_TRANSFERENCIA` queda apagada
+   (las transferencias en ventanilla no están disponibles). Encender esa o cualquier otra
+   bandera en una agencia se hace solo después del paso 10, con una solicitud `PAR-EDITAR`
+   aprobada en cada entorno y con la decisión de la institución.
+10. **Después del despliegue**, en cada par de bases, repetir los verificadores y probar el
+    `DELETE` de un valor sensible futuro contra la app correspondiente: `202`. Certificar
+    las dos apps antes de cualquier cambio de bandera.
+11. Para producción, identificar sus bases, aplicar y verificar D1, D2 y D3 en ellas antes
+    de integrar `develop` en `main`, con el mismo procedimiento.
 
 Si las migraciones faltaran al desplegar, el backend no abre ninguna vía sin aprobación:
 - sin D2 rechaza toda transferencia en ventanilla (`404`);
@@ -271,5 +302,39 @@ con aprobación manual.
   compartido no lo modifica: registra la comprobación y exige que haya ocurrido.
 - **E7-11** (`E711_SQL_LOCAL=1`, `E711_HTTP_SQL_LOCAL=1`): la bandera se configura con la
   migración D2. `E711_HTTP_BASE` permite apuntar a una copia desechable.
+
+### Pruebas preexistentes que fallan y caso no ejecutado
+
+Resultados del 2026-12-12 en SQL Server local con la guardia de laboratorio, en develop
+(`cad8ca26`) y en esta rama, sobre bases desechables equivalentes:
+- `BankingE008_cooperativa_*`: base vacía con las migraciones E0-09 y E0-08;
+- `BankingE008_seguridad_*`: copia del laboratorio con las migraciones E0-08.
+
+| Suite | develop | D10 |
+|---|---|---|
+| `test_aprobaciones_sql`, `test_aprobaciones_http_sql`, `test_parametros_mantenimiento_sql` | 33 pasan, 4 fallan | 33 pasan, 4 fallan (las mismas) |
+| `test_aprobaciones_migraciones_sql`, `test_parametros_migraciones_sql` | 7 de 7 | 7 de 7 |
+| `test_caja_limites_aprobacion_sql` | 9 de 9 | 9 de 9 |
+
+Las cuatro fallas son anteriores a D10, iguales en las dos ramas, y no se corrigen aquí:
+- `test_aprobaciones_sql.py::test_trigger_no_afecta_insert_ni_update_legacy` y
+  `test_aprobaciones_sql.py::test_relevo_repetido_no_duplica`: el relevo entrega eventos sin
+  usuario y busca la agencia Matriz con la conexión configurada de la aplicación
+  (`codigo_matriz`), no con las bases del manifiesto. Sin una base local configurada la
+  guardia bloquea esa conexión.
+- `test_parametros_mantenimiento_sql.py::test_plantilla_resuelve_en_cola_con_segunda_identidad`:
+  el código exige para `CON-PLANTILLA` los roles de la migración de seguridad 202611291500;
+  la prueba aplica la 202611191500, que rechaza (57610) esos roles. Falla con cualquier
+  catálogo coherente.
+- `test_parametros_mantenimiento_sql.py::test_e112_aprobacion_sql_conserva_identidad_y_tarifa_historica`:
+  la tabla `Transacciones.Transaccion` que crea la prueba no tiene `IdCuentaDestino`, que el
+  cálculo de comisión actual consulta.
+
+**E9-09, caso de $100 no ejecutado.**
+`test_cobro_credito_efectivo_sql_local.py::test_cobro_efectivo_revierte_deposito_y_asiento_si_falla_el_pago[100.00]`
+necesita un billete de $100 activo en `Catalogo.Denominacion`. Ningún catálogo local
+existente lo tiene: los laboratorios E7 (copias del catálogo institucional) solo tienen $5 y
+$10. No se agregó una denominación inventada. El caso de $10 pasa en las dos ramas. Queda
+pendiente de un catálogo institucional con esa denominación.
 
 Guía para el frontend: [D10-guia-frontend.md](D10-guia-frontend.md).
