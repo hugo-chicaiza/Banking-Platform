@@ -1,8 +1,9 @@
 """D10 · Variante "todas las banderas apagadas" para pruebas de cuadre, devolución y cierre.
 
-Importar `banderas` en un módulo de pruebas repite cada prueba con todas las consultas de
-banderas E0-09 respondiendo 404 FUNCION_NO_DISPONIBLE. Las rutas que cuadran, devuelven
-efectivo o cierran la jornada no deben depender de ninguna bandera de operación.
+Los módulos que solicitan `banderas` con `pytest.mark.usefixtures` ejecutan cada prueba
+con las banderas encendidas y con las consultas de E0-09 simulando un 404
+FUNCION_NO_DISPONIBLE. Las rutas que cuadran, devuelven efectivo o cierran la jornada
+deben funcionar en los dos casos.
 """
 
 import sys
@@ -16,7 +17,7 @@ from app.core.api.errors import problema
 APAGADA = problema(404, "FUNCION_NO_DISPONIBLE", "La funcion no esta disponible.")
 
 
-@pytest.fixture(autouse=True, params=["encendidas", "apagadas"])
+@pytest.fixture(params=["encendidas", "apagadas"])
 def banderas(request, monkeypatch: pytest.MonkeyPatch) -> Iterator[Mock | None]:
     if request.param == "encendidas":
         yield None
