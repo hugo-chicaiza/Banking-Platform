@@ -1946,6 +1946,8 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     """
 
     codigo_canal = "VENT"
+    # D10: apagar una bandera de ventanilla no impide recuperar lo ya registrado.
+    repite_con_funcion_apagada = True
     codigos_rechazo = (
         frozenset(
             {

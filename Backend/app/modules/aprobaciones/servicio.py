@@ -133,11 +133,20 @@ class Servicio:
             self._catalogo(seg, operacion)
             if operacion.aplicar_diferido:
                 operacion.manejador.version(seg, objetivo)
+            excluyentes = sorted(operacion.codigos_excluyentes - {codigo})
+            codigos = (
+                "CodigoTransaccion IN ("
+                + ",".join(f":codigo{i}" for i in range(len(excluyentes) + 1))
+                + ")"
+                if excluyentes
+                else "CodigoTransaccion=:codigo"
+            )
             existe = seg.execute(
-                repo.consulta("""SELECT IdSolicitud FROM Seguridad.SolicitudAprobacion WITH(UPDLOCK,HOLDLOCK)
-                WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo=:tipo AND IdObjetivo=:objetivo
+                repo.consulta(f"""SELECT IdSolicitud FROM Seguridad.SolicitudAprobacion WITH(UPDLOCK,HOLDLOCK)
+                WHERE IdOrganizacion=:org AND {codigos} AND TipoObjetivo=:tipo AND IdObjetivo=:objetivo
                 AND (IdAgencia=:agencia OR (IdAgencia IS NULL AND :agencia IS NULL)) AND (EnCurso=1 OR :unica=1)"""),
                 {
+                    **{f"codigo{i}": c for i, c in enumerate((codigo, *excluyentes))},
                     "org": actor.organizacion,
                     "codigo": codigo,
                     "tipo": objetivo.tipo,

@@ -345,9 +345,10 @@ def _preparar_operacion(copia: str) -> tuple[int, int, int, int, datetime]:
             JOIN Canal.Canal c ON c.IdCanal=t.IdCanal
             WHERE c.CodigoCanal='VENT'
               AND t.CodigoTipo IN ('Aporte_Certificado','Redencion_Certificado');
+            -- D10: el reverso diferido comprueba su bandera al aplicarse.
             UPDATE v SET Valor='true' FROM Parametros.ParametroValor v
             JOIN Parametros.Parametro p ON p.IdParametro=v.IdParametro
-            WHERE p.Clave='FUNCION_CAJA_APORTE';
+            WHERE p.Clave IN ('FUNCION_CAJA_APORTE','FUNCION_TRANSACCION_REVERSO');
             """,
         )
     motor = _motor(copia)

@@ -135,6 +135,10 @@ class AdaptadorCanal(Generic[R]):
     codigos_rechazo: frozenset[str] = frozenset()
     # Motivos de `cuenta_operable` que el adaptador valida por su cuenta en `validar`.
     motivos_tolerados: frozenset[str] = frozenset()
+    # Con su función apagada (404 FUNCION_NO_DISPONIBLE en `preparar`), una clave ya
+    # registrada devuelve su resultado original: apagar la función no impide reconciliar
+    # lo que ya se ejecutó. Una operación nueva sigue respondiendo 404.
+    repite_con_funcion_apagada: bool = False
 
     def __init__(self, deps: DependenciasOperacion) -> None:
         self.deps = deps
@@ -375,6 +379,38 @@ def _canal_habilitado(
             503, "CONFIGURACION_INCOMPLETA", "El canal de la operación no existe."
         )
     verificar_canal(conn, canal, adaptador.codigo_canal)
+    peticion.id_canal = canal
+    return canal
+
+
+def _funcion_apagada(error: HTTPException) -> bool:
+    detalle = error.detail
+    return (
+        error.status_code == 404
+        and isinstance(detalle, dict)
+        and detalle.get("code") == "FUNCION_NO_DISPONIBLE"
+    )
+
+
+def _canal_para_repeticion(
+    conn: Connection,
+    adaptador: AdaptadorCanal[Any],
+    peticion: Peticion,
+    canal: int,
+    apagada: HTTPException,
+) -> int:
+    """Canal de una petición cuya función está apagada, solo para buscar su repetición.
+
+    Es de mejor esfuerzo: si el catálogo está incompleto o no se puede leer, responde el
+    404 de la función, igual que una operación nueva: una función apagada no da 503.
+    """
+    try:
+        canal = adaptador.resolver_canal(conn, canal)
+        if canal <= 0:
+            raise apagada
+        verificar_canal(conn, canal, adaptador.codigo_canal)
+    except (HTTPException, SQLAlchemyError):
+        raise apagada from None
     peticion.id_canal = canal
     return canal
 
@@ -825,7 +861,16 @@ def ejecutar_operacion(
             nullcontext() if aprobada or transaccion_compartida else conn.begin(),
         ):
             peticion.fecha_hora = reloj(conn)
-            canal = _canal_habilitado(conn, adaptador, peticion, canal)
+            apagada: HTTPException | None = None
+            try:
+                canal = _canal_habilitado(conn, adaptador, peticion, canal)
+            except HTTPException as error:
+                if not (
+                    adaptador.repite_con_funcion_apagada and _funcion_apagada(error)
+                ):
+                    raise
+                apagada = error
+                canal = _canal_para_repeticion(conn, adaptador, peticion, canal, error)
 
             previa = repository.buscar_por_clave(conn, canal, peticion.clave)
             if previa is not None:
@@ -839,6 +884,8 @@ def ejecutar_operacion(
                     return adaptador.leer_resultado(guardado), True
                 return adaptador.resultado_previo(conn, previa), True
             adaptador.recuperar_sin_fila(conn)
+            if apagada is not None:
+                raise apagada
 
             configurado, ingreso, requiere_aprobacion, autorizacion, cobros = _validar(
                 conn,

@@ -1,10 +1,11 @@
 """Mantenimiento E1-10 sobre los servicios reales de E0-09 y E0-08."""
 
 import json
-from datetime import UTC, date, timedelta
+from datetime import UTC, date
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 from pydantic import ConfigDict, Field, field_validator
 from sqlalchemy import Connection, bindparam, text
 
@@ -26,7 +27,8 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.parametros import general, minimo_apertura
+from app.modules.parametros import cancelacion, general
+from app.modules.parametros.cancelacion import cancelar_futuro
 from app.modules.parametros.service import hoy
 
 router = APIRouter(
@@ -367,85 +369,6 @@ def consultar(
     )
 
 
-def cancelar_futuro(
-    conn: Connection, clave: str, id_valor: int, agencia: str | None, fecha: date
-) -> None:
-    general.definicion(conn, clave, bloquear=True)
-    valores = [
-        v for v in general.historial(conn, clave, agencia) if v["IdAgencia"] == agencia
-    ]
-    objetivo = next((v for v in valores if v["IdParametroValor"] == id_valor), None)
-    if objetivo is None:
-        raise problema(
-            404, "VALOR_NO_ENCONTRADO", "El valor no existe en este alcance."
-        )
-    if objetivo["VigenciaDesde"] <= fecha:
-        raise problema(
-            409,
-            "VALOR_YA_VIGENTE",
-            "Un valor cuya vigencia ya inicio no se puede cancelar.",
-        )
-    if objetivo["Estado"] != "A":
-        raise problema(409, "VALOR_CANCELADO", "El valor ya esta cancelado.")
-    anterior = next(
-        (
-            v
-            for v in valores
-            if v["IdParametroValor"] == objetivo["IdValorAnterior"]
-            and v["Estado"] == "A"
-        ),
-        None,
-    )
-    siguientes = [
-        v for v in valores if v["Estado"] == "A" and v["IdValorAnterior"] == id_valor
-    ]
-    if len(siguientes) > 1:
-        raise problema(
-            409,
-            "CADENA_VIGENCIAS_INVALIDA",
-            "La cadena de programacion requiere revision.",
-        )
-    siguiente = siguientes[0] if siguientes else None
-    conn.execute(
-        text(
-            "UPDATE Parametros.ParametroValor SET Estado='C' WHERE IdParametroValor=:id AND Estado='A'"
-        ),
-        {"id": id_valor},
-    )
-    if anterior:
-        if anterior["VigenciaHasta"] != objetivo["VigenciaDesde"] - timedelta(days=1):
-            raise problema(
-                409,
-                "VIGENCIA_DESACTUALIZADA",
-                "El valor anterior cambio; vuelva a consultar.",
-            )
-        hasta = (
-            siguiente["VigenciaDesde"] - timedelta(days=1)
-            if siguiente
-            else objetivo["VigenciaHastaAnterior"]
-        )
-        conn.execute(
-            general._sql(
-                "UPDATE Parametros.ParametroValor SET VigenciaHasta=:hasta WHERE IdParametroValor=:id"
-            ),
-            {"id": anterior["IdParametroValor"], "hasta": hasta},
-        )
-    if siguiente:
-        conn.execute(
-            general._sql(
-                "UPDATE Parametros.ParametroValor SET IdValorAnterior=:anterior,VigenciaHastaAnterior=:hasta WHERE IdParametroValor=:id"
-            ),
-            {
-                "id": siguiente["IdParametroValor"],
-                "anterior": anterior["IdParametroValor"] if anterior else None,
-                "hasta": objetivo["VigenciaHastaAnterior"],
-            },
-        )
-    if clave == minimo_apertura.CLAVE:
-        # Al cancelar un valor propio vuelve a regir el institucional, que puede ser mayor.
-        minimo_apertura.validar_estado(conn, fecha)
-
-
 @router.post(
     "/{clave}/valores",
     status_code=201,
@@ -517,20 +440,36 @@ def programar(
     "/{clave}/valores/{id_valor}",
     status_code=204,
     dependencies=[Depends(solo_parametros("idAgencia"))],
+    responses={202: {"model": SolicitudAceptada}},
 )
 def cancelar(
     clave: Clave,
     id_valor: IdValor,
     conn: Coop,
     actor: Actual,
+    cola: Cola,
     usuario: UsuarioActual,
     request: Request,
     id_agencia: str | None = Query(None, alias="idAgencia", pattern=r"^[0-9]{3}$"),
 ) -> Response:
     escritura(actor)
     aprobaciones.alcance_operativo(actor, usuario, id_agencia)
+    if general.definicion(conn, clave, bloquear=True)["EsSensible"]:
+        # D10: un valor sensible se cancela con aprobacion de otra persona (PAR-CANCELAR).
+        conn.rollback()
+        id_ = cola.solicitar(
+            actor,
+            cancelacion.CODIGO,
+            Objetivo("Parametro", clave, id_agencia),
+            {"idParametroValor": id_valor},
+            hoy(),
+            aprobaciones.contexto(request, usuario),
+        )
+        return JSONResponse(
+            SolicitudAceptada(id_solicitud=id_).model_dump(by_alias=True),
+            status_code=202,
+        )
     try:
-        general.definicion(conn, clave, bloquear=True)
         antes = general.historial(conn, clave, id_agencia)
         cancelar_futuro(conn, clave, id_valor, id_agencia, hoy())
         despues = general.historial(conn, clave, id_agencia)

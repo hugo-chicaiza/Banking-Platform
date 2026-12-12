@@ -162,6 +162,7 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
+    from app.modules.parametros.cancelacion import OPERACION as cancelacion_parametro
     from app.modules.parametros.limites import OPERACION as operacion_limites
     from app.modules.tarjetas.aprobacion import OPERACION as solicitud_tarjeta
     from app.modules.transacciones.reversos import OPERACION as reverso_transaccion
@@ -176,8 +177,10 @@ def registro_inicial() -> Registro:
             frozenset({"ADMIN"}),
             "parametros:aprobar",
             Parametro(),
+            codigos_excluyentes=frozenset({"PAR-CANCELAR"}),
         )
     )
+    registro.agregar(cancelacion_parametro)
     registro.agregar(operacion_monetaria)
     registro.agregar(limite_efectivo_caja)
     registro.agregar(reverso_transaccion)

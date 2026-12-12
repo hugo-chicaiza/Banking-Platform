@@ -1,10 +1,15 @@
 ﻿/* E7-05 (D-18) · CooperativaDB · Impuesto de comisiones aprobado por acta. NO es una migración.
-   CARGAR: carga inicial; no activa la función. Los cambios posteriores van por la API (con aprobación E0-08).
+   CARGAR: carga institucional inicial por acta y con dos personas: porcentaje (TRX_IMPUESTO_COMISION_PORCENTAJE)
+   y tratamientos de comisiones que todavía no tienen ninguno. Lo ya cargado se cambia por la API con aprobación
+   E0-08 (PAR-EDITAR, PAR-CANCELAR o PAR-COMISION). No toca FUNCION_COMISION_IMPUESTO.
    La cuenta contable va en una versión de plantilla que aprueba Contabilidad (E4-03): este script no la escribe,
    solo muestra el cuerpo para POST /contabilidad/tipos-asiento/{id}/plantillas.
-   ACTIVAR: enciende FUNCION_COMISION_IMPUESTO, solo si TODA comisión cobrable en @Desde (ventanilla y ATM) tiene
-   tratamiento y, si alguna es gravada, hay porcentaje y plantilla aprobados. APAGAR: la apaga (o por E1-10).
-   Una acción por ejecución. Antes de ACTIVAR: verificar_e705_impuesto.sql. */
+   COMPROBAR: solo lectura. Revisa que TODA comisión cobrable en @Desde (ventanilla y ATM) tenga tratamiento y,
+   si alguna es gravada, que haya porcentaje y plantilla aprobados; muestra la solicitud que hay que registrar.
+   D10: FUNCION_COMISION_IMPUESTO es sensible y este script ya no la enciende ni la apaga (ACTIVAR y APAGAR se
+   rechazan). Se cambia con POST /api/v1/parametros/FUNCION_COMISION_IMPUESTO/valores (PAR-EDITAR) y otra
+   persona con parametros:aprobar la aprueba en la bandeja E0-08.
+   Una acción por ejecución. Antes: verificar_e705_impuesto.sql. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 /* ===== COMPLETAR ===== */
@@ -13,9 +18,9 @@ DECLARE @Confirmar bit = 0;              -- 0 = ensayo (revierte); 1 = guarda
 DECLARE @FechaActa date = NULL;          -- acta institucional que aprueba los valores
 DECLARE @Registra varchar(64) = NULL;    -- user_... de quien registra
 DECLARE @Aprueba varchar(64) = NULL;     -- user_... de quien aprobó (otra persona)
-DECLARE @Accion varchar(10) = '';        -- CARGAR, ACTIVAR o APAGAR
--- ACTIVAR o APAGAR:
-DECLARE @Desde date = NULL;              -- primer día con el cambio
+DECLARE @Accion varchar(10) = '';        -- CARGAR o COMPROBAR
+-- COMPROBAR:
+DECLARE @Desde date = NULL;              -- primer día en que se pedirá encender la función
 -- CARGAR:
 DECLARE @Porcentaje nvarchar(10) = NULL;  -- NULL = no cambiar
 DECLARE @PorcentajeDesde date = NULL;
@@ -32,14 +37,16 @@ DECLARE @Valores TABLE (Fila int IDENTITY, Clave varchar(60) COLLATE Latin1_Gene
 
 DECLARE @Hoy date = CONVERT(date, SYSUTCDATETIME() AT TIME ZONE 'UTC' AT TIME ZONE 'SA Pacific Standard Time');
 IF @BaseDestino <> DB_NAME() THROW 57968, N'Confirme la base destino.', 1;
-IF @FechaActa IS NULL OR @FechaActa > @Hoy OR ISNULL(@Registra, '') NOT LIKE 'user[_]_%'
-   OR ISNULL(@Aprueba, '') NOT LIKE 'user[_]_%' OR @Registra = @Aprueba
+IF @Accion IN ('ACTIVAR', 'APAGAR')
+    THROW 57968, N'D10: FUNCION_COMISION_IMPUESTO es sensible. Use COMPROBAR y solicite el cambio por E1-10 (PAR-EDITAR, aprobación E0-08).', 1;
+IF ISNULL(@Accion, '') NOT IN ('CARGAR', 'COMPROBAR') THROW 57968, N'Indique la acción.', 1;
+IF @Accion = 'CARGAR' AND (@FechaActa IS NULL OR @FechaActa > @Hoy OR ISNULL(@Registra, '') NOT LIKE 'user[_]_%'
+   OR ISNULL(@Aprueba, '') NOT LIKE 'user[_]_%' OR @Registra = @Aprueba)
     THROW 57968, N'Complete el acta y dos personas distintas.', 1;
 /* IdSolicitud negativo: aprobado por acta. Los positivos son de la cola E0-08. */
 DECLARE @Acta bigint = -100000 * CONVERT(bigint, CONVERT(char(8), @FechaActa, 112));
 
-IF ISNULL(@Accion, '') NOT IN ('CARGAR', 'ACTIVAR', 'APAGAR') THROW 57968, N'Indique la acción.', 1;
-IF @Accion = 'CARGAR' AND @Desde IS NOT NULL THROW 57968, N'@Desde solo se usa con ACTIVAR o APAGAR.', 1;
+IF @Accion = 'CARGAR' AND @Desde IS NOT NULL THROW 57968, N'@Desde solo se usa con COMPROBAR.', 1;
 IF @Accion <> 'CARGAR' AND (COALESCE(@Porcentaje, @CuentaImpuesto) IS NOT NULL OR COALESCE(@PorcentajeDesde, @PlantillaDesde) IS NOT NULL
    OR EXISTS (SELECT 1 FROM @Tratamientos))
     THROW 57968, N'Los valores del impuesto solo se usan con CARGAR.', 1;
@@ -50,8 +57,9 @@ IF @Porcentaje IS NOT NULL AND (@Porcentaje LIKE '%[^0-9.]%' OR @Porcentaje LIKE
     THROW 57968, N'El porcentaje debe ser mayor que 0 y hasta 100, con 4 decimales como máximo.', 1;
 
 BEGIN TRANSACTION;
-IF @Accion = 'ACTIVAR'
+IF @Accion = 'COMPROBAR'
 BEGIN
+    IF @Desde IS NULL OR @Desde <= @Hoy THROW 57968, N'@Desde debe ser posterior a hoy.', 1;
     IF NOT EXISTS (SELECT 1 FROM Contabilidad.FechaContable WHERE Fecha = @Desde AND EsDiaContable = 1)
         THROW 57968, N'El inicio debe ser un día contable del calendario.', 1;
     DECLARE @Cobrables TABLE (IdComision int, Tratamiento varchar(10) COLLATE DATABASE_DEFAULT);
@@ -84,10 +92,14 @@ BEGIN
     /* Después del corte del día anterior la fecha contable ya es la de inicio: esos cobros se rechazan
        con IMPUESTO_VIGENCIA_INCOMPATIBLE hasta medianoche (todo el fin de semana si lo hay). Afecta al ATM. */
     PRINT N'AVISO: entre el corte del día hábil anterior y el inicio, se rechazan las operaciones con comisión (incluido ATM).';
+    /* No escribe nada: la habilitación funcional es una solicitud E0-08 que aprueba otra persona. */
+    SELECT N'POST /api/v1/parametros/FUNCION_COMISION_IMPUESTO/valores' AS Solicitud,
+           (SELECT N'true' AS valor, CONVERT(char(10), @Desde, 23) AS vigenciaDesde
+            FOR JSON PATH, WITHOUT_ARRAY_WRAPPER) AS Cuerpo;
+    ROLLBACK;
+    PRINT N'LISTO: requisitos del impuesto completos. Registre la solicitud PAR-EDITAR; no se guardó nada.';
+    RETURN;
 END;
-IF @Accion <> 'CARGAR'
-    INSERT @Valores (Clave, Valor, Desde)
-    VALUES ('FUNCION_COMISION_IMPUESTO', CASE @Accion WHEN 'ACTIVAR' THEN N'true' ELSE N'false' END, @Desde);
 
 IF EXISTS (SELECT 1 FROM @Tratamientos t LEFT JOIN Transacciones.Comisiones c WITH (UPDLOCK, HOLDLOCK)
            ON c.IdComision = t.IdComision AND c.CodigoComision = t.CodigoComision AND c.Estado = 'A'
@@ -95,6 +107,10 @@ IF EXISTS (SELECT 1 FROM @Tratamientos t LEFT JOIN Transacciones.Comisiones c WI
               OR ISNULL(t.Tratamiento, '') NOT IN ('GRAVADA','EXENTA','NO_SUJETA')
               OR (t.Tratamiento = 'GRAVADA' AND t.TarifaIncluye IS NULL) OR (t.Tratamiento <> 'GRAVADA' AND t.TarifaIncluye IS NOT NULL))
     THROW 57968, N'Hay una comisión, un tratamiento o una vigencia no válidos (deben empezar después de hoy).', 1;
+/* D10: el acta solo sirve para la carga inicial; un tratamiento existente se cambia con PAR-COMISION. */
+IF EXISTS (SELECT 1 FROM @Tratamientos t JOIN Transacciones.ComisionImpuesto i WITH (UPDLOCK, HOLDLOCK)
+           ON i.IdComision = t.IdComision)
+    THROW 57968, N'D10: la comisión ya tiene tratamiento. Cámbielo por la API (PAR-COMISION, con aprobación E0-08).', 1;
 IF EXISTS (SELECT 1 FROM @Tratamientos t JOIN Transacciones.ComisionImpuesto i WITH (UPDLOCK, HOLDLOCK)
            ON i.IdComision = t.IdComision AND (i.VigenciaDesde >= t.Desde OR i.VigenciaHasta > t.Desde))
     THROW 57968, N'Ya hay un tratamiento con inicio igual o posterior.', 1;
@@ -145,6 +161,10 @@ BEGIN
     LEFT JOIN Parametros.ParametroValor v WITH (UPDLOCK, HOLDLOCK)
       ON v.IdParametro = p.IdParametro AND ISNULL(v.IdAgencia, '') = ISNULL(x.IdAgencia, '') AND v.Estado = 'A'
      AND v.VigenciaDesde < x.Desde AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta >= x.Desde);
+    /* D10: el acta solo sirve para la carga inicial; un porcentaje ya cargado se cambia por E0-08. */
+    IF EXISTS (SELECT 1 FROM @Plan x JOIN Parametros.ParametroValor v WITH (UPDLOCK, HOLDLOCK) ON v.IdParametro = x.IdParametro
+               AND ISNULL(v.IdAgencia, '') = ISNULL(x.IdAgencia, '') AND v.Estado = 'A')
+        THROW 57968, N'D10: ya hay un porcentaje cargado. Cámbielo por E1-10 (PAR-EDITAR o PAR-CANCELAR, con aprobación E0-08).', 1;
     IF EXISTS (SELECT 1 FROM @Plan x JOIN Parametros.ParametroValor v ON v.IdParametro = x.IdParametro
                AND ISNULL(v.IdAgencia, '') = ISNULL(x.IdAgencia, '') AND v.Estado = 'A' AND v.VigenciaDesde >= x.Desde)
         THROW 57968, N'Ya existe un valor con inicio igual o posterior; cancélelo con E1-10.', 1;

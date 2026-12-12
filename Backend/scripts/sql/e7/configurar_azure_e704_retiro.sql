@@ -4,7 +4,11 @@
    (global o una agencia piloto) con la regla de E0-09: cierra el valor vigente anterior el
    día previo, enlaza el nuevo con IdValorAnterior y se niega si ya hay un valor programado
    desde esa fecha o después. Si hay comisiones vigentes para el retiro en VENT, exige el
-   cobro por SIS configurado (configurar_azure_e705_cobro_sis.sql). */
+   cobro por SIS configurado (configurar_azure_e705_cobro_sis.sql).
+
+   D10: con la migración 202612121400 FUNCION_CAJA_RETIRO es sensible y este script se
+   niega a cambiarla (57807): se habilita por la API de parámetros, con la solicitud de un
+   ADMIN y la aprobación de otra persona (PAR-EDITAR). Solo sirve donde D10 no se aplicó. */
 SET XACT_ABORT ON;
 SET NOCOUNT ON;
 
@@ -29,6 +33,8 @@ IF @AgenciaRetiro IS NOT NULL AND NOT EXISTS (
     THROW 57795, 'La agencia no existe o no está activa.', 1;
 IF NOT EXISTS (SELECT 1 FROM Parametros.Parametro WHERE Clave = 'FUNCION_CAJA_RETIRO' AND Estado = 'A')
     THROW 57797, 'Falta la definición de FUNCION_CAJA_RETIRO (202612021300).', 1;
+IF EXISTS (SELECT 1 FROM Parametros.Parametro WHERE Clave = 'FUNCION_CAJA_RETIRO' AND EsSensible = 1)
+    THROW 57807, 'FUNCION_CAJA_RETIRO es sensible (D10): se cambia por la API de parámetros con aprobación independiente.', 1;
 IF @AgenciaRetiro IS NOT NULL AND NOT EXISTS (
     SELECT 1 FROM Parametros.Parametro WHERE Clave = 'FUNCION_CAJA_RETIRO' AND AdmiteAgencia = 1)
     THROW 57800, 'FUNCION_CAJA_RETIRO no admite alcance por agencia.', 1;
@@ -64,6 +70,10 @@ DECLARE @Valor nvarchar(500) = CASE WHEN @HabilitarRetiro = 1 THEN N'true' ELSE 
 DECLARE @IdAnterior int, @HastaAnterior date, @ValorAnterior nvarchar(500);
 
 BEGIN TRANSACTION;
+-- Misma comprobación bajo bloqueo: la migración D10 pudo aplicarse mientras tanto.
+IF EXISTS (SELECT 1 FROM Parametros.Parametro WITH (UPDLOCK, HOLDLOCK)
+           WHERE IdParametro = @IdParametro AND EsSensible = 1)
+    THROW 57807, 'FUNCION_CAJA_RETIRO es sensible (D10): se cambia por la API de parámetros con aprobación independiente.', 1;
 IF EXISTS (
     SELECT 1 FROM Parametros.ParametroValor WITH (UPDLOCK, HOLDLOCK)
     WHERE IdParametro = @IdParametro AND Estado = 'A' AND VigenciaDesde >= @VigenciaDesde

@@ -50,6 +50,8 @@ pytestmark = pytest.mark.skipif(
     os.getenv("E711_SQL_LOCAL") != "1",
     reason="Requiere la proyección ficticia local E7",
 )
+# Base de las pruebas HTTP; una copia desechable puede reemplazarla (E711_HTTP_BASE).
+BASE_HTTP = os.getenv("E711_HTTP_BASE", "CooperativaDB_E7_Cierre_Lab")
 
 
 def test_configuracion_vent_usa_prefijo_existente_y_rechaza_deriva():
@@ -362,7 +364,7 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
         "mssql+pyodbc://",
         creator=lambda: pyodbc.connect(
             "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
-            "DATABASE=CooperativaDB_E7_Cierre_Lab;Trusted_Connection=yes;"
+            f"DATABASE={BASE_HTTP};Trusted_Connection=yes;"
             "Encrypt=yes;TrustServerCertificate=yes;"
         ),
     )
@@ -374,10 +376,7 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
     supervisor: Actor | None = None
     try:
         with motor.begin() as conn:
-            assert (
-                conn.exec_driver_sql("SELECT DB_NAME()").scalar_one()
-                == "CooperativaDB_E7_Cierre_Lab"
-            )
+            assert conn.exec_driver_sql("SELECT DB_NAME()").scalar_one() == BASE_HTTP
             origen, destino = _preparar(conn, clave, False)
             canal = conn.exec_driver_sql(
                 "SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='VENT'"
@@ -398,6 +397,7 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
                     WHERE cfg.IdCanal=c.IdCanal AND cfg.CodigoTipo=t.Tipo
                 );
             """)
+            _habilitar_transferencia(conn)
             if segunda:
                 limite = conn.execute(
                     text("""
@@ -414,7 +414,7 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
             ).read_text(encoding="ascii")
             semilla = (
                 semilla.split("INSERT Transacciones.ExoneracionComision", 1)[0]
-                .replace("CooperativaDB_E7_Actual_Lab", "CooperativaDB_E7_Cierre_Lab")
+                .replace("CooperativaDB_E7_Actual_Lab", BASE_HTTP)
                 .replace(
                     "VALUES ('Retiro',@canal,@comision",
                     "VALUES ('Transferencia_Recibida',@canal,@comision",
@@ -657,6 +657,25 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
         if seguridad is not None:
             seguridad.dispose()
         motor.dispose()
+
+
+def _habilitar_transferencia(conn) -> None:
+    """D10: bandera sensible de la migración y encendida solo en la agencia 001."""
+    conn.exec_driver_sql(
+        (
+            Path(__file__).resolve().parents[2]
+            / "migrations/cooperativa/202612121410_d10_funcion_caja_transferencia.up.sql"
+        ).read_text(encoding="utf-8")
+    )
+    conn.exec_driver_sql("""
+        INSERT Parametros.ParametroValor (IdParametro, IdAgencia, Valor, VigenciaDesde, CreadoPor)
+        SELECT p.IdParametro, '001', 'true', '20260101', 'user_qa_e711'
+        FROM Parametros.Parametro p
+        WHERE p.Clave = 'FUNCION_CAJA_TRANSFERENCIA'
+          AND NOT EXISTS (SELECT 1 FROM Parametros.ParametroValor v
+                          WHERE v.IdParametro = p.IdParametro AND v.IdAgencia = '001'
+                            AND v.Estado = 'A' AND v.Valor = 'true');
+    """)
 
 
 def _seguridad_local():

@@ -316,6 +316,7 @@ def test_el_reverso_conserva_el_evento_de_la_regla_de_alertas(monkeypatch):
     original = {"IdTransaccion": 55, "TipoTransaccion": reversos.TRANSFERENCIA}
     encolar = Mock()
     for nombre, valor in {
+        "verificar_funcion": None,  # D10: bandera encendida
         "exigir_control_denominaciones": None,
         "_validar_reverso": (original, 8, None, []),
         "_cuenta_activada": None,

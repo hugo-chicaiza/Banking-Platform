@@ -18,6 +18,7 @@ from tests.caja_contexto import (
     cuadre,
     jornada,
 )
+from tests.d10_apagadas import banderas  # noqa: F401  (D10: también con banderas apagadas)
 
 
 @pytest.fixture

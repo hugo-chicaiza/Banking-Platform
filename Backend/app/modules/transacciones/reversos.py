@@ -26,6 +26,7 @@ from app.modules.caja.service import (
 from app.modules.caja.transferencias import ENVIO as TRANSFERENCIA
 from app.modules.contabilidad.asientos import reversar_asientos_transaccion
 from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones import service
 from app.modules.transacciones.cobro_ventanilla import PREFIJO_COBRO
@@ -37,6 +38,7 @@ from app.modules.transacciones.numeracion import (
 )
 
 CODIGO = "TRX-REVERSAR"
+FUNCION = "FUNCION_TRANSACCION_REVERSO"
 OBJETIVO = "Transaccion"
 EVENTO_OPERADOR = "REVERSAR_TRANSACCION"
 OPUESTO = {"C": "D", "D": "C"}
@@ -545,6 +547,11 @@ class Reverso:
         solicitante: str,
         id_solicitud: int,
     ) -> None:
+        # D10: la bandera se comprobó al solicitar y se vuelve a comprobar al ejecutar,
+        # dentro de la transacción y antes de cualquier efecto. Apagada, la solicitud
+        # queda Fallida (404 definitivo); una ya aplicada se recupera por su comprobante
+        # sin llegar aquí.
+        verificar_funcion(conn, FUNCION, ahora_ecuador().date(), objetivo.agencia)
         exigir_control_denominaciones(conn)
         datos = PropuestaReverso.model_validate(contenido)
         actor = identidad.vigente(solicitante, datos.organizacion)
