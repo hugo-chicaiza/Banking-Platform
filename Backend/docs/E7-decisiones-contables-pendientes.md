@@ -65,7 +65,10 @@ La lectura de dev del 26-11 confirmó `3103` como hoja activa e imputable, asign
 - **3103 como hoja de aportes en ese ambiente.** También si se abre el auxiliar `31030005` sugerido en #397, y el rol CAPITAL de certificados (`ClaseCuentaProducto`).
 - **Aprobación E4-03 de `APORTE_CERTIFICADO`** (debe `11010510`, haber CAPITAL del subproducto, fila P01) y de **`APORTE_REDENCION_CAJA`** (debe CAPITAL, haber `11010510`, fila P02). Ambas pertenecen al paquete AMPLIACION de `preparar_paquete_contable.sql`.
 - **Compensación de deudas en la redención.** Hoy el pago se rechaza con `409 COMPENSACION_NO_DISPONIBLE` si la liquidación tiene deudas. Las tres familias aprobables cubren el monto sin compensación.
-- **Política de negocio.** El backend no reversa un aporte cuya cuenta ya tiene una liquidación aprobada, porque E6-09 fijó `MontoAportes`. Esto debe confirmarse con Negocio.
+- **Política de negocio (resuelta el 12-12-2026).** No se reversa un aporte cuya cuenta tiene una liquidación aprobada, pendiente de pago o pagada. Es un control interno de integridad financiera alineado con los Arts. 31 y 49 de la LOEPS y 27 y 106 de su Reglamento. Ver `E7-10-control-reverso-aportes.md` en la rama `feat/e7-10-aporte-ventanilla`.
+  - Legal debe confirmar la vigencia de los artículos citados.
+  - Una regularización con asiento manual E4-04 corrige los libros, pero no necesariamente el estado operativo de los certificados (`RedencionAportes`, saldo, `PagoRedencion`).
+  - Hallazgo aparte para el responsable de E0-08: en operaciones diferidas, un rechazo definitivo deja la solicitud `Aprobada` y la reintenta sin límite. Ver `E0-08-hallazgo-rechazo-definitivo-diferido.md` en la misma rama.
 
 Sin estas aprobaciones, la configuración de E7-10 (`configurar_e710_aportes.sql`) se niega a continuar con `57911` si falta una plantilla.
 
