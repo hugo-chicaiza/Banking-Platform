@@ -466,7 +466,12 @@ def _reservar_efectivo(
     tipo = fila["tipo_movimiento"]
     if tipo != "ProvisionExterna":
         inventario = boveda._inventario_valido(conn, origen)
-        if origen["saldo_actual"] < fila["monto"] or any(
+        if origen["saldo_actual"] < fila["monto"]:
+            # E7-13 #63, criterio 3: igual que la ejecución.
+            raise problema(
+                409, "BOVEDA_SIN_EFECTIVO", "El monto supera el saldo de la bóveda."
+            )
+        if any(
             inventario.get(d["id_denominacion"], {}).get("cantidad_actual", 0)
             < d["cantidad"]
             for d in detalle

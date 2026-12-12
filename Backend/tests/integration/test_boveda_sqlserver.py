@@ -1078,7 +1078,7 @@ def test_sql_dos_egresos_concurrentes_no_sobregiran(motor):
     assert resultados.count("ok") == 1
     assert set(resultados) - {"ok"} <= {
         "AGENCIA_CON_SOLICITUD_ACTIVA",
-        "SALDO_INSUFICIENTE",
+        "BOVEDA_SIN_EFECTIVO",
     }
     with motor.connect() as conn:
         assert service.obtener_boveda(conn, OPERADOR, 1).saldo_actual == 40
