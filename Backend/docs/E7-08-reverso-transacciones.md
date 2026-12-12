@@ -24,7 +24,7 @@ El comprobante de reverso se imprime en `GET /transacciones/{id}/comprobante` us
 - **E7-11 #407.** Integrada. El reverso reutiliza el tipo del productor, sus movimientos y sus cobros. Se puede reversar una transferencia registrada aunque VENT esté deshabilitado.
 - **Aportes · E7-10 #406.** El `Aporte_Certificado` de ventanilla se reversa como un depósito: se crea el espejo, se invierte el asiento, se registra el egreso `REVERSO_DEPOSITO` y, si era el primer aporte, la cuenta vuelve a `PendienteDeposito`. Hay dos casos que no se reversan; ambos responden `409 REVERSO_NO_SOPORTADO`:
   - el `Redencion_Certificado`, que #405 excluye;
-  - el aporte de una cuenta con liquidación aprobada, porque E6-09 fijó su `MontoAportes` (resguardo pendiente de confirmar por negocio).
+  - el aporte de una cuenta con liquidación aprobada, pendiente de pago o pagada, porque E6-09 fijó su `MontoAportes`. Es un control interno confirmado por negocio; ver [E7-10-control-reverso-aportes.md](E7-10-control-reverso-aportes.md).
 
   El camino TRX-03 de `service.reversar` sigue limitado a Deposito y Retiro.
 - **E7-05.** Se requiere `IdTransaccionCobro` para devolver una comisión positiva. Una exoneración no crea un abono. Con `FUNCION_COMISION_IMPUESTO` activa, el espejo devuelve el cobro original con su impuesto e invierte también la línea de impuesto del asiento. No recalcula aunque cambie el porcentaje.

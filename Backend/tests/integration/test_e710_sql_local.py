@@ -15,12 +15,14 @@ El bloqueo del titular, la activación y el resto del flujo son SQL real.
 import os
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeout
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, time
 from decimal import Decimal
 from pathlib import Path
-from threading import Barrier
+from threading import Barrier, Event
+from typing import cast
 from uuid import uuid4
 
 import pyodbc
@@ -44,7 +46,9 @@ from app.modules.caja.router import router
 from app.modules.caja.schemas import Desglose
 from app.modules.contabilidad import service as contabilidad
 from app.modules.cuentas import aportes as certificados
+from app.modules.cuentas import aportes_repository as repo_certificados
 from app.modules.transacciones import comprobantes, nucleo, reversos
+from app.modules.transacciones import repository as repo_transacciones
 from tests.caja_contexto import usuario
 from tests.e7_jornadas import jornada_nueva
 from tests.sesion import simular_sesion
@@ -81,7 +85,17 @@ def _ejecutar(conn: pyodbc.Connection, sql: str) -> None:
 
 @pytest.fixture(scope="module")
 def copia() -> Iterator[str]:
-    base = f"CooperativaDB_E710_Lab_{uuid4().hex[:10]}"
+    yield from _copia_desechable(ORIGEN, "CooperativaDB_E710_Lab")
+
+
+@pytest.fixture(scope="module")
+def seguridad_copia() -> Iterator[str]:
+    """La cola E0-08 del reverso no deja solicitudes en el laboratorio compartido."""
+    yield from _copia_desechable("SeguridadDB_E7_Actual_Lab", "SeguridadDB_E710_Lab")
+
+
+def _copia_desechable(origen: str, prefijo: str) -> Iterator[str]:
+    base = f"{prefijo}_{uuid4().hex[:10]}"
     with closing(pyodbc.connect(ODBC + "DATABASE=master", autocommit=True)) as admin:
         assert admin.execute(
             "SELECT CONVERT(int,SERVERPROPERTY('EngineEdition'))"
@@ -95,7 +109,7 @@ def copia() -> Iterator[str]:
         respaldo = f"{ruta.rstrip(chr(92))}\\{base}.bak"
         _ejecutar(
             admin,
-            f"BACKUP DATABASE [{ORIGEN}] TO DISK=N'{respaldo}' WITH COPY_ONLY, INIT",
+            f"BACKUP DATABASE [{origen}] TO DISK=N'{respaldo}' WITH COPY_ONLY, INIT",
         )
         archivos = admin.execute(
             f"RESTORE FILELISTONLY FROM DISK=N'{respaldo}'"
@@ -721,13 +735,28 @@ def test_aporte_redencion_tope_idempotencia_asiento_y_cuadre(
         motor.dispose()
 
 
-def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
-    copia: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """E7-08 (#405): el aporte se reversa como depósito; la redención pagada no."""
+@dataclass
+class EntornoReverso:
+    motor: Engine
+    seguridad: Engine
+    cola: Servicio
+    cajero: Actor
+    supervisor: Actor
+    contexto: ContextoAuditoria
+    cuenta: int
+    titular: int
+    jornada: int
+    instante: datetime
+    denominacion: int
+
+
+def _entorno_reverso(
+    copia: str, seguridad_copia: str, monkeypatch: pytest.MonkeyPatch
+) -> EntornoReverso:
+    """Cuenta de certificados pendiente y jornada con inventario por denominación."""
     cuenta, _, titular, jornada, instante = _preparar_operacion(copia)
     motor = _motor(copia)
-    seguridad = _motor("SeguridadDB_E7_Actual_Lab")
+    seguridad = _motor(seguridad_copia)
     for modulo in (service, reversos, contabilidad):
         monkeypatch.setattr(modulo, "ahora_ecuador", lambda: instante)
     monkeypatch.setattr(nucleo, "reloj", lambda _: instante)
@@ -741,7 +770,8 @@ def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
     monkeypatch.setattr(certificados.audit, "registrar", lambda _e: None)
     cajero = Actor(
         "qa-e710",
-        "org-e710",
+        # Organización propia por entorno: la cola E0-08 deduplica por organización.
+        f"org-e710-{uuid4().hex[:8]}",
         None,
         CAJERO,
         ("CAJERO",),
@@ -762,28 +792,49 @@ def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
     operaciones = Registro()
     operaciones.agregar(reversos.OPERACION)
     cola = Servicio(seguridad, motor, operaciones, identidad.vigente)
-    contexto = ContextoAuditoria()
+    with motor.begin() as conn:
+        denominacion = conn.scalar(
+            text("SELECT MIN(IdDenominacion) FROM Catalogo.Denominacion WHERE Valor=10")
+        )
+        dotacion = conn.scalar(
+            text(
+                "SELECT IdDotacionCaja FROM Caja.DotacionesCaja WHERE IdJornadaCaja=:j"
+            ),
+            {"j": jornada},
+        )
+        conn.execute(
+            text("""
+                INSERT Caja.DotacionCajaDenominacion(IdDotacionCaja,IdDenominacion,Cantidad)
+                VALUES (:dotacion,:denominacion,50)
+            """),
+            {"dotacion": dotacion, "denominacion": denominacion},
+        )
+        inventario.iniciar(conn, jornada, dotacion)
+    return EntornoReverso(
+        motor,
+        seguridad,
+        cola,
+        cajero,
+        supervisor,
+        ContextoAuditoria(),
+        cuenta,
+        titular,
+        jornada,
+        instante,
+        int(denominacion),
+    )
+
+
+def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
+    copia: str, seguridad_copia: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E7-08 (#405): el aporte se reversa como depósito; la redención pagada no."""
+    e = _entorno_reverso(copia, seguridad_copia, monkeypatch)
+    motor, seguridad, cola = e.motor, e.seguridad, e.cola
+    cajero, supervisor, contexto = e.cajero, e.supervisor, e.contexto
+    cuenta, titular, jornada, instante = e.cuenta, e.titular, e.jornada, e.instante
+    denominacion = e.denominacion
     try:
-        with motor.begin() as conn:
-            denominacion = conn.scalar(
-                text(
-                    "SELECT MIN(IdDenominacion) FROM Catalogo.Denominacion WHERE Valor=10"
-                )
-            )
-            dotacion = conn.scalar(
-                text(
-                    "SELECT IdDotacionCaja FROM Caja.DotacionesCaja WHERE IdJornadaCaja=:j"
-                ),
-                {"j": jornada},
-            )
-            conn.execute(
-                text("""
-                    INSERT Caja.DotacionCajaDenominacion(IdDotacionCaja,IdDenominacion,Cantidad)
-                    VALUES (:dotacion,:denominacion,50)
-                """),
-                {"dotacion": dotacion, "denominacion": denominacion},
-            )
-            inventario.iniciar(conn, jornada, dotacion)
         with TestClient(_app(monkeypatch, motor)) as cliente:
             r = cliente.post(
                 f"/caja/jornadas/{jornada}/aportes",
@@ -944,3 +995,171 @@ def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
     finally:
         motor.dispose()
         seguridad.dispose()
+
+
+@pytest.mark.parametrize("primero", ["liquidacion", "reverso"])
+def test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes(
+    copia: str, seguridad_copia: str, monkeypatch: pytest.MonkeyPatch, primero: str
+) -> None:
+    """Control interno: la liquidación E6-09 y el reverso del aporte se serializan.
+
+    - Si la liquidación toma primero la cuenta, el reverso espera y luego se rechaza.
+    - Si el reverso va primero, la liquidación espera y lee el saldo ya reversado: nunca
+      fija MontoAportes con un aporte que se está deshaciendo.
+    Se usan los bloqueos reales de E6-09 (`aportes_repository.cuenta`, `redencion` y
+    `guardar_redencion`) y la aprobación E0-08 real del reverso.
+    """
+    e = _entorno_reverso(copia, seguridad_copia, monkeypatch)
+    try:
+        with TestClient(_app(monkeypatch, e.motor)) as cliente:
+            r = cliente.post(
+                f"/caja/jornadas/{e.jornada}/aportes",
+                json={
+                    "idCuenta": e.cuenta,
+                    "monto": "60.00",
+                    "registroUnico": uuid4().hex[:12].upper(),
+                    "desglose": [{"idDenominacion": e.denominacion, "cantidad": 6}],
+                    "depositante": {"rol": "Titular", "idCliente": e.titular},
+                },
+            )
+            assert r.status_code == 201, r.text
+        id_aporte = r.json()["idTransaccion"]
+        id_solicitud = e.cola.solicitar(
+            e.cajero,
+            reversos.CODIGO,
+            Objetivo("Transaccion", str(id_aporte), "001"),
+            reversos.PropuestaReverso(
+                motivo="Prueba de concurrencia (ficticia)",
+                desglose=[
+                    Desglose.model_validate(
+                        {"idDenominacion": e.denominacion, "cantidad": 6}
+                    )
+                ],
+                id_solicitante=CAJERO,
+                organizacion=e.cajero.organizacion,
+                ip="127.0.0.1",
+            ).model_dump(),
+            e.instante.date(),
+            e.contexto,
+        )
+        tomado, seguir = Event(), Event()
+        leido: list[tuple[str, Decimal]] = []
+
+        def liquidar() -> None:
+            with e.motor.connect() as conn, conn.begin():
+                fila = repo_certificados.cuenta(
+                    conn, e.cuenta, "001", bloquear_titular=True
+                )
+                leido.append((fila["Estado"], fila["Saldo"]))
+                if (
+                    fila["Saldo"] > 0
+                    and repo_certificados.redencion(conn, e.cuenta) is None
+                ):
+                    repo_certificados.guardar_redencion(
+                        conn,
+                        e.cuenta,
+                        int(uuid4().int % 10**12),
+                        "Exclusion",
+                        fila["Saldo"],
+                        Decimal(0),
+                        e.instante.date(),
+                    )
+                tomado.set()
+                assert seguir.wait(timeout=30)
+
+        def aprobar() -> str:
+            try:
+                e.cola.aprobar(e.supervisor, id_solicitud, None, e.contexto)
+                return "aplicado"
+            except HTTPException as error:
+                return cast(dict[str, str], error.detail)["code"]
+
+        if primero == "liquidacion":
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                liquidacion = pool.submit(liquidar)
+                assert tomado.wait(timeout=30)
+                reverso = pool.submit(aprobar)
+                # El reverso queda bloqueado mientras la liquidación no confirme.
+                with pytest.raises(FuturesTimeout):
+                    reverso.result(timeout=3)
+                seguir.set()
+                liquidacion.result(timeout=30)
+                # E7-08 aplica diferido: el rechazo en ejecución deja la solicitud
+                # Aprobada para recuperación (E0-08) sin aplicar nada.
+                assert reverso.result(timeout=60) == "APROBACION_PENDIENTE_RECUPERACION"
+            # La recuperación (APR_RECUPERACION) reintenta y vuelve a encontrar la
+            # liquidación bajo bloqueo: el reverso no llega a ejecutarse.
+            with pytest.raises(HTTPException):
+                e.cola.ejecutar(
+                    id_solicitud,
+                    e.cajero.organizacion,
+                    None,
+                    ContextoAuditoria(canal="SISTEMA"),
+                )
+            with e.seguridad.connect() as seg:
+                assert (
+                    seg.scalar(
+                        text(
+                            "SELECT Estado FROM Seguridad.SolicitudAprobacion WHERE IdSolicitud=:id"
+                        ),
+                        {"id": id_solicitud},
+                    )
+                    != "Ejecutada"
+                )
+        else:
+            pausa, continuar = Event(), Event()
+            confirmar = reversos._confirmar_estado_original
+
+            def confirmar_con_pausa(conn: Connection, id_original: int) -> None:
+                confirmar(conn, id_original)
+                if id_original == id_aporte:
+                    pausa.set()
+                    assert continuar.wait(timeout=30)
+
+            monkeypatch.setattr(
+                reversos, "_confirmar_estado_original", confirmar_con_pausa
+            )
+            seguir.set()
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                reverso = pool.submit(aprobar)
+                assert pausa.wait(timeout=60)
+                liquidacion = pool.submit(liquidar)
+                # La liquidación espera el bloqueo de la cuenta que tiene el reverso.
+                with pytest.raises(FuturesTimeout):
+                    liquidacion.result(timeout=3)
+                continuar.set()
+                assert reverso.result(timeout=60) == "aplicado"
+                liquidacion.result(timeout=60)
+            # Leyó el saldo posterior al reverso y no fijó ninguna liquidación.
+            assert leido == [("PendienteDeposito", Decimal(0))]
+
+        with e.motor.connect() as conn:
+            redencion = conn.execute(
+                text(
+                    "SELECT MontoAportes FROM Cuentas.RedencionAportes WHERE IdCuenta=:id"
+                ),
+                {"id": e.cuenta},
+            ).scalar_one_or_none()
+            estado, saldo = conn.execute(
+                text("SELECT Estado,Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+                {"id": e.cuenta},
+            ).one()
+            reversada = repo_transacciones.existe_reverso(conn, id_aporte)
+        if primero == "liquidacion":
+            # La liquidación quedó intacta con el aporte vigente; no hubo reverso.
+            assert (redencion, estado, saldo, reversada) == (
+                Decimal(60),
+                "Activa",
+                Decimal(60),
+                False,
+            )
+        else:
+            assert (redencion, estado, saldo, reversada) == (
+                None,
+                "PendienteDeposito",
+                Decimal(0),
+                True,
+            )
+    finally:
+        e.motor.dispose()
+        e.seguridad.dispose()

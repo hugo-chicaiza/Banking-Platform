@@ -117,7 +117,7 @@ El contrato del reverso no cambia: `POST /transacciones/{idTransaccion}/reverso`
 
 - **Tipos reversables:** ahora incluyen el `Aporte_Certificado`. Las piezas del desglose son las que se devuelven al cliente y deben sumar el monto.
 - **Reverso del primer aporte:** devuelve la cuenta a `PendienteDeposito`.
-- **Casos no reversables:** `409 REVERSO_NO_SOPORTADO` en un `Redencion_Certificado`, y también en un aporte cuya cuenta ya tiene una liquidación aprobada.
+- **Casos no reversables:** `409 REVERSO_NO_SOPORTADO` en un `Redencion_Certificado`, y también en un aporte cuya cuenta ya tiene una liquidación aprobada, esté pendiente de pago o pagada (control interno; ver `E7-10-control-reverso-aportes.md`). La pantalla debe mostrar el `detail` y no ofrecer reintento. Si la liquidación se aprueba después de solicitar el reverso, al aprobar el reverso la respuesta es `503 APROBACION_PENDIENTE_RECUPERACION`, no `409`. El reverso no se aplica, y la solicitud queda `Aprobada` hasta que E0-08 tenga una vía de cierre (ver `E0-08-hallazgo-rechazo-definitivo-diferido.md`). La pantalla debe conservar el ID, consultar la misma solicitud y no crear otra.
 - **Comprobante de reverso (nuevo).** Se descarga con `GET /transacciones/{idEspejo}/comprobante`, usando el id del **espejo**.
   - Requiere el mismo permiso `trx-comprobante`. Puede imprimirlo el cajero dueño de la jornada en la que se ejecutó el reverso.
   - El PDF se titula «Comprobante de reverso» y muestra:

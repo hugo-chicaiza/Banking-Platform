@@ -133,8 +133,10 @@ Hay dos casos que no se reversan; ambos responden `409 REVERSO_NO_SOPORTADO`:
 - **El pago de redención.** #405 excluye las redenciones, y revertirlo implicaría deshacer
   `PagoRedencion` en E6-09.
 - **El aporte de una cuenta con liquidación aprobada.** E6-09 fija `MontoAportes` con el
-  saldo de ese momento y, además, ya rechaza nuevos aportes en esa cuenta. Es un resguardo
-  de integridad que queda pendiente de confirmar por negocio.
+  saldo de ese momento y, además, ya rechaza nuevos aportes en esa cuenta. Es un control
+  interno de integridad financiera confirmado por negocio el 12-12-2026; la regla, su
+  fundamento normativo y la evidencia de concurrencia están en
+  [E7-10-control-reverso-aportes.md](E7-10-control-reverso-aportes.md).
 
 El comprobante de reverso se imprime en `GET /transacciones/{id}/comprobante` usando el id
 del espejo, con el mismo permiso y la misma auditoría que el original. Muestra el
