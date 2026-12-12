@@ -108,16 +108,34 @@ jobs:
         if: inputs.modo == 'verificar'
         env:
           SA_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+          SQL_CONTAINER: ${{ job.services.sql.id }}
           BASE: ${{ inputs.base }}
         run: |
           set -euo pipefail
+          export SQLCMDPASSWORD="$SA_PASSWORD"
+          herramienta=$(docker exec "$SQL_CONTAINER" sh -ec '
+            for ruta in /opt/mssql-tools18/bin/sqlcmd /opt/mssql-tools/bin/sqlcmd; do
+              if [ -x "$ruta" ]; then printf "%s\n" "$ruta"; exit 0; fi
+            done
+            exit 1
+          ') || { echo 'sqlcmd no está disponible en el contenedor SQL.'; exit 1; }
+          sqlcmd_temporal() {
+            docker exec -e SQLCMDPASSWORD "$SQL_CONTAINER" "$herramienta" -S localhost -U sa -C -b -l 5 "$@"
+          }
           for i in $(seq 1 30); do
-            sqlpackage /Action:Import /SourceFile:entrada/base.bacpac /Quiet:True \
-              /TargetConnectionString:"Server=localhost,1433;Database=${BASE};User ID=sa;Password=${SA_PASSWORD};Encrypt=False;TrustServerCertificate=True" \
-              && break || { echo "esperando SQL Server ($i)"; sleep 10; }
+            if sqlcmd_temporal -d master -Q 'SET NOCOUNT ON; SELECT 1;' >/dev/null 2>&1; then break; fi
+            if [ "$i" -eq 30 ]; then echo 'SQL Server temporal no está disponible.'; exit 1; fi
+            sleep 10
           done
-          # sqlcmd viene en la imagen ubuntu de GitHub
-          sqlcmd -S localhost -U sa -P "$SA_PASSWORD" -C -d "$BASE" -h -1 -W -Q \
+          sqlcmd_temporal -d master -Q "EXEC sp_configure 'contained database authentication', 1; RECONFIGURE;"
+          if ! sqlpackage /Action:Import /SourceFile:entrada/base.bacpac /Quiet:True \
+              /TargetConnectionString:"Server=localhost,1433;Database=${BASE};User ID=sa;Password=${SA_PASSWORD};Encrypt=False;TrustServerCertificate=True" \
+              > entrada/importacion.log 2>&1; then
+            echo 'SqlPackage no pudo importar el respaldo en el contenedor temporal.'
+            grep -oE 'SQL[0-9]{5}|Msg [0-9]+' entrada/importacion.log | sort -u || true
+            exit 1
+          fi
+          sqlcmd_temporal -d "$BASE" -h -1 -W -Q \
             "SET NOCOUNT ON; SELECT s.name+'.'+t.name, SUM(p.rows) FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.partitions p ON p.object_id=t.object_id AND p.index_id IN (0,1) GROUP BY s.name, t.name ORDER BY 1" \
             > conteo.txt
           echo "Tablas restauradas: $(wc -l < conteo.txt)"
@@ -126,7 +144,9 @@ jobs:
             echo "- Respaldo: \`${ARCHIVO}\`"
             echo "- Tiempo: $(( $(date -u +%s) - INICIO )) s · $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "- Tablas: $(wc -l < conteo.txt) · Filas: $(awk '{s+=$2} END {print s}' conteo.txt)"
+            awk '$1 ~ /^Credito\.(CreditoSolicitud|CreditoDesembolso|CreditoCuota|Credito)$/ { printf "- %s: %s filas\n", $1, $2 }' conteo.txt
           } >> "$GITHUB_STEP_SUMMARY"
+          awk '$1 ~ /^Credito\.(CreditoSolicitud|CreditoDesembolso|CreditoCuota|Credito)$/ { printf "%s: %s filas\n", $1, $2 }' conteo.txt
 
       - name: Iniciar sesión en Azure (OIDC)
         if: inputs.modo == 'azure'
