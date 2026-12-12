@@ -1,6 +1,6 @@
 """Conciliación de solo lectura del corte E9-08 en una copia SQL Server aislada.
 
-Desde Backend: python -m scripts.auditar_corte_e908 COPIA < manifiesto.json
+Desde Backend: python -m scripts.auditar_corte_e908 < manifiesto.json
 CooperativaDB se configura mediante Settings. Usar un principal de solo lectura.
 Usar una instantánea del corte con el esquema E9, sus vínculos y asientos aplicados.
 El manifiesto restringido identifica fuente, corte y mapa autorizado. Cada entrada
@@ -8,7 +8,6 @@ requiere la solicitud, la transacción y los asientos de origen y reclasificaci�
 El reporte identifica créditos y debe conservarse fuera del repositorio público.
 """
 
-import argparse
 import json
 import sys
 from collections import defaultdict
@@ -19,6 +18,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
 from sqlalchemy import Connection, text
 
+from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.repository import movimientos_asiento
@@ -249,17 +249,23 @@ def auditar(conn: Connection, manifiesto: Manifiesto, base_aislada: str) -> dict
     }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("base_aislada")
-    args = parser.parse_args()
+def ejecutar_auditoria() -> None:
+    if len(sys.argv) != 1:
+        raise SystemExit(
+            "Configure la copia mediante Settings y envíe el manifiesto por stdin."
+        )
     manifiesto = sys.stdin.buffer.read(65537)
     if len(manifiesto) > 65536:
-        parser.error("El manifiesto supera los 64 KiB.")
+        raise SystemExit("El manifiesto supera los 64 KiB.")
     plan = Manifiesto.model_validate_json(manifiesto)
+    base_aislada = get_settings().cooperativa_db_name
+    comprobar(
+        base_aislada.startswith("CooperativaDB_E908_"),
+        "Configure una copia SQL Server aislada.",
+    )
     with get_engine("cooperativa").connect() as conn:
-        print(json.dumps(auditar(conn, plan, args.base_aislada), default=str, indent=2))
+        print(json.dumps(auditar(conn, plan, base_aislada), default=str, indent=2))
 
 
 if __name__ == "__main__":
-    main()
+    ejecutar_auditoria()
