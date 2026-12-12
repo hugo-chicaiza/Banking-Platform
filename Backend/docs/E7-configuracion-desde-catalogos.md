@@ -88,6 +88,8 @@ Invariantes que no cambian:
 
 Los scripts `scripts/sql/e7/configurar_azure_e703_deposito.sql` y `configurar_azure_e704_retiro.sql`
 siguen siendo la vía para la carga inicial aprobada. Ya no imprimen variables para el App Service.
+Con D10 no escriben las banderas `FUNCION_CAJA_DEPOSITO` ni `FUNCION_CAJA_RETIRO`, que son sensibles y se
+cambian por la API con aprobación `PAR-EDITAR`.
 Al terminar muestran si el catálogo está listo:
 
 - el canal VENT;

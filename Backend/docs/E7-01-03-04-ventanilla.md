@@ -199,6 +199,10 @@ Configuración, un script por decisión (`scripts/sql/e7/`):
   ni exige el código de `Cobro_Comision` por SIS, salvo que haya comisiones vigentes para el
   depósito en VENT (dependencia real: su cobro se debita por SIS).
 - `configurar_azure_e704_retiro.sql`: `FUNCION_CAJA_RETIRO`.
+
+D10: las dos banderas son sensibles. Los scripts ya no las escriben (se detienen con 57807); se encienden
+y se apagan por la API de parámetros con aprobación `PAR-EDITAR` de otra persona. Ver
+`docs/D10-banderas-sensibles.md`.
 - `configurar_azure_e705_cobro_sis.sql`: `Cobro_Comision` por SIS.
 
 `configurar_azure_e7.sql` queda como índice (lo citan migraciones aplicadas) y no cambia nada.

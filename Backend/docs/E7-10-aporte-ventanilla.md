@@ -161,8 +161,11 @@ detiene si encuentra otra versión.
    `EXEC sys.sp_set_session_context N'e710_procesamiento_aporte', N'<6 dígitos>'`, y lo
    mismo con `e710_procesamiento_redencion`, cada uno cuando exista. Luego ejecutar
    `scripts/sql/e7/configurar_e710_aportes.sql`. El script exige la plantilla aprobada de
-   cada fila y crea las filas VENT con `Permitido=0`. El prefijo es el común de depósito
-   y retiro (`VEN` en Dev), salvo que se indique `e710_prefijo`.
+   cada fila y crea las filas VENT con `Permitido=0`. Con D10 aplicada (bandera de la fila
+   sensible y sin ningún `'true'` vigente ni programado), la fila queda `Permitido=1`:
+   desde entonces la bandera, que solo cambia con aprobación independiente (PAR-EDITAR),
+   es el único control (ver `docs/D10-banderas-sensibles.md`). El prefijo es el común de
+   depósito y retiro (`VEN` en Dev), salvo que se indique `e710_prefijo`.
 5. Verificar con `scripts/sql/verificacion/e710_cooperativa.sql` y `e710_seguridad.sql`.
 
 Reversión, solo fuera de producción: los `down` se niegan si hay efectivo de aportes o
@@ -180,7 +183,9 @@ redenciones en caja, o evidencia de auditoría de los eventos.
 - Aporte: período mensual cerrado con saldo en 3103 y `CTA_APORTE_TOPE_PORCENTAJE` vigente.
 - Pago: los parámetros de redención de E6-09 vigentes (tope anual y asamblea, si aplica).
 - Códigos de procesamiento aprobados.
-- Con todo lo anterior: `Permitido=1` y la bandera en `'true'` por agencia (E0-09).
+- Con todo lo anterior: `Permitido=1` y la bandera en `'true'` por agencia (E0-09). Con
+  D10 la bandera es sensible: un ADMIN solicita el valor y lo aprueba otra persona con
+  `parametros:aprobar` y alcance sobre la agencia.
 
 ## Pruebas
 
