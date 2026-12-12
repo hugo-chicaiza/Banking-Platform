@@ -262,8 +262,10 @@ def comprobar_aprobacion_real(
                 antes_revalidacion = tuple(conn.execute(ESTADO_OPERACIONES).one())
             simular_sesion(app, supervisor)
             denegada = cliente.post(f"/aprobaciones/{id_revalidar}/aprobar", json={})
-            assert denegada.status_code == 503, denegada.text
-            assert denegada.json()["code"] == "APROBACION_PENDIENTE_RECUPERACION"
+            # E0-08: un rechazo definitivo confirmado sin comprobante cierra la
+            # solicitud como Fallida con el codigo real; no queda en recuperacion.
+            assert denegada.status_code == 422, denegada.text
+            assert denegada.json()["code"] == "LIMITE_INSTITUCIONAL_EXCEDIDO"
             with engine.begin() as conn:
                 assert (
                     tuple(conn.execute(ESTADO_OPERACIONES).one()) == antes_revalidacion
@@ -275,6 +277,34 @@ def comprobar_aprobacion_real(
                 """),
                     {"id": limite},
                 )
+            id_denegada = id_revalidar
+            with seguridad.connect() as seg:
+                assert tuple(
+                    seg.execute(
+                        text(
+                            "SELECT Estado,EnCurso,CodigoError FROM Seguridad.SolicitudAprobacion WHERE IdSolicitud=:id"
+                        ),
+                        {"id": id_denegada},
+                    ).one()
+                ) == ("Fallida", False, "LIMITE_INSTITUCIONAL_EXCEDIDO")
+            with pytest.raises(HTTPException, match="SOLICITUD_NO_PENDIENTE"):
+                cola.ejecutar(
+                    id_denegada,
+                    org,
+                    actores[supervisor.id_usuario],
+                    ContextoAuditoria(),
+                )
+            # Con el limite restituido se solicita de nuevo y se aplica una sola vez.
+            simular_sesion(app, cajero)
+            otra = cliente.post(
+                ruta, json={**datos, "registroUnico": uuid4().hex[:12].upper()}
+            )
+            assert otra.status_code == 202, otra.text
+            id_revalidar = otra.json()["idSolicitud"]
+            simular_sesion(app, supervisor)
+            aplicada = cliente.post(f"/aprobaciones/{id_revalidar}/aprobar", json={})
+            assert aplicada.status_code == 200, aplicada.text
+            assert aplicada.json()["estado"] == "Ejecutada"
             barrera = Barrier(2)
 
             def recuperar():

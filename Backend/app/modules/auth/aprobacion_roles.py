@@ -46,6 +46,24 @@ def validar_aprobador(objetivo: Objetivo, id_aprobador: int) -> None:
         )
 
 
+def confirmar_sin_efecto(
+    conn: Connection, objetivo: Objetivo, contenido: dict[str, Any]
+) -> bool:
+    """True solo si SQL y WorkOS conservan los roles anteriores al cambio aprobado.
+
+    Un intento previo pudo actualizar WorkOS y fallar antes de guardar SQL; en ese caso
+    (o si WorkOS no responde) el resultado es incierto y la solicitud no se cierra.
+    """
+    fila = service._cargar(conn, int(objetivo.id), bloquear=True)
+    anteriores = set(contenido["anteriores"])
+    if set(service._roles(fila)) != anteriores or not fila["KeyUsuario"]:
+        return False
+    miembro = service._membresia(fila["KeyUsuario"])
+    return miembro is not None and service._slugs(miembro) == {
+        slug_rol(rol) for rol in anteriores
+    }
+
+
 class CambioRoles:
     def _fila(self, conn: Connection, objetivo: Objetivo) -> repository.Fila:
         service._serializar_cambios_administrativos(conn)
@@ -214,4 +232,7 @@ def operacion() -> Operacion | None:
         aplicar_diferido=True,
         validar_aprobador=validar_aprobador,
         contexto_aplicacion=corte_protegido,
+        # La sincronizacion pendiente la resuelve la conciliacion de E1-04.
+        rechazos_transitorios=frozenset({"USUARIO_EN_CONCILIACION"}),
+        confirmar_sin_efecto=confirmar_sin_efecto,
     )

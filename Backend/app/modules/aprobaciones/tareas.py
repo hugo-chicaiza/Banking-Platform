@@ -37,9 +37,30 @@ class Conteo:
     errores: int = 0
 
 
+PARAMETRO_INTENTOS = "APR_MAX_INTENTOS_RECUPERACION"
+# Tope si el parametro institucional aun no existe o no tiene valor vigente: nunca
+# se reintenta sin limite.
+INTENTOS_PREDETERMINADOS = 10
+
+
+def maximo_intentos(servicio: Servicio) -> int:
+    fecha = datetime.now(ZoneInfo("America/Guayaquil")).date()
+    try:
+        with servicio.cooperativa.connect() as coop:
+            valor = general.valor(coop, PARAMETRO_INTENTOS, fecha)
+    except (HTTPException, SQLAlchemyError):
+        # Sin el catalogo de parametros se aplica el tope interno; la recuperacion
+        # nunca queda detenida ni sin limite por falta de configuracion.
+        return INTENTOS_PREDETERMINADOS
+    if not isinstance(valor, int) or isinstance(valor, bool) or valor < 1:
+        return INTENTOS_PREDETERMINADOS
+    return valor
+
+
 def recuperar(servicio: Servicio, org: str) -> Conteo:
     resultado = Conteo()
     contexto = ContextoAuditoria(canal="SISTEMA")
+    maximo = maximo_intentos(servicio)
     with servicio.seguridad.connect() as seg:
         filas = (
             seg.execute(
@@ -58,6 +79,15 @@ def recuperar(servicio: Servicio, org: str) -> Conteo:
         resultado.procesados += 1
         try:
             if fila["Estado"] == "Aprobada":
+                if fila["Intentos"] >= maximo:
+                    # Reintentos agotados: no se vuelve a aplicar. Solo se cierra si la
+                    # base destino ya tiene el comprobante; si no, queda para la
+                    # resolucion administrativa y la ejecucion se registra Parcial.
+                    if servicio.conciliar(fila["IdSolicitud"], org, contexto):
+                        resultado.modificados += 1
+                    else:
+                        resultado.errores += 1
+                    continue
                 # Continuacion de una decision ya autorizada, no una nueva aprobacion.
                 # El comprobante en la base destino impide ejecutar dos veces.
                 servicio.ejecutar(fila["IdSolicitud"], org, None, contexto)
@@ -80,7 +110,7 @@ def recuperar(servicio: Servicio, org: str) -> Conteo:
                     fila["IdSolicitud"], org, "SOLICITANTE_SIN_PERMISO", contexto
                 )
                 resultado.modificados += 1
-        except HTTPException:
+        except (HTTPException, SQLAlchemyError):
             # Una indisponibilidad de WorkOS nunca se interpreta como revocacion.
             resultado.errores += 1
     from app.modules.tarjetas import aprobacion as aprobacion_tarjetas
