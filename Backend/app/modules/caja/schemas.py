@@ -15,6 +15,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic.alias_generators import to_camel
+from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money
 
@@ -498,6 +499,13 @@ class RetiroVentanilla(OperacionVentanilla):
             "autorizado vigente); no se guarda ni se audita."
         ),
     )
+    id_redencion: IdInt | None = Field(
+        default=None,
+        description=(
+            "E7-10: paga en efectivo la redención aprobada de esta cuenta de certificados "
+            "(E6-09). El monto debe ser el autorizado por pagar."
+        ),
+    )
 
 
 # Clave interna de la prevalidación: no se guarda ni se busca (no hay idempotencia).
@@ -572,13 +580,46 @@ class CuentaDestino(CamelModel):
     titular_enmascarado: str
 
 
+class RedencionPorPagar(CamelModel):
+    id_redencion: int
+    monto_autorizado: Money = Field(
+        description=(
+            "Importe autorizado hoy según E6-09. El pago lo recalcula bajo bloqueo y, si "
+            "cambió, responde 422 MONTO_REDENCION_DISTINTO con el monto vigente."
+        )
+    )
+
+
+class CertificadosVentanilla(CamelModel):
+    """E7-10: lo que el cajero necesita del resumen E6-09, sin la liquidación ni deudas."""
+
+    estado: str
+    minimo_primer_aporte: Money = Field(
+        description="Mínimo del primer aporte; aplica mientras la cuenta está PendienteDeposito."
+    )
+    monto_adicional_permitido: Money | None = Field(
+        description=(
+            "Tope individual menos el saldo de aportes. Nulo si el capital social al "
+            "cierre no está disponible: el aporte se rechazará con CAPITAL_SOCIAL_NO_DISPONIBLE."
+        )
+    )
+    redencion_por_pagar: RedencionPorPagar | None = Field(
+        description="Redención aprobada con importe autorizado por pagar en efectivo."
+    )
+
+
 class TransferenciaVentanilla(RetiroVentanilla, ConsultaCuentaDestino):
+    # La redención solo se paga en efectivo por el retiro: fuera del contrato de la transferencia.
+    id_redencion: SkipJsonSchema[IdInt | None] = None
+
     @model_validator(mode="after")
     def validar_transferencia(self) -> "TransferenciaVentanilla":
         if self.id_cliente_presentante is None:
             raise ValueError("La transferencia requiere identificar al presentante.")
         if self.desglose is not None:
             raise ValueError("La transferencia interna no admite desglose de efectivo.")
+        if self.id_redencion is not None:
+            raise ValueError("La transferencia no paga redenciones.")
         return self
 
 

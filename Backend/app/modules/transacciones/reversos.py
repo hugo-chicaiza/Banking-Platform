@@ -40,6 +40,11 @@ CODIGO = "TRX-REVERSAR"
 OBJETIVO = "Transaccion"
 EVENTO_OPERADOR = "REVERSAR_TRANSACCION"
 OPUESTO = {"C": "D", "D": "C"}
+# E7-10: el aporte a certificados se reversa como un depósito (#405). La
+# redención pagada en efectivo no es reversible y queda fuera de esta lista.
+APORTE = "Aporte_Certificado"
+INGRESOS = ("Deposito", APORTE)
+REVERSABLES = (*INGRESOS, "Retiro", TRANSFERENCIA)
 
 
 def exigir_control_denominaciones(conn: Connection) -> None:
@@ -88,7 +93,7 @@ def _operacion_original(
             409, "TRANSACCION_NO_REVERSABLE", "La operación no está completada."
         )
     if (
-        original["TipoTransaccion"] not in ("Deposito", "Retiro", TRANSFERENCIA)
+        original["TipoTransaccion"] not in REVERSABLES
         or original["IdJornadaCaja"] is None
         or original["IdTarjeta"] is not None
         or original["IdTerminal"] is not None
@@ -209,7 +214,7 @@ def _cobros(conn: Connection, original: repo.Fila) -> list[repo.Fila]:
 
 
 def _cuenta_activada(conn: Connection, original: repo.Fila) -> int | None:
-    if original["TipoTransaccion"] not in ("Deposito", TRANSFERENCIA):
+    if original["TipoTransaccion"] not in (*INGRESOS, TRANSFERENCIA):
         return None
     cuenta = (
         original["IdCuentaDestino"]
@@ -243,6 +248,19 @@ def _cuenta_activada(conn: Connection, original: repo.Fila) -> int | None:
             {"id": original["IdTransaccion"], "cuenta": cuenta},
         )
         else None
+    )
+
+
+def _redencion_aprobada(conn: Connection, cuenta: int) -> bool:
+    return (
+        conn.scalar(
+            text("""
+                SELECT 1 FROM Cuentas.RedencionAportes WITH (UPDLOCK,HOLDLOCK)
+                WHERE IdCuenta=:cuenta
+            """),
+            {"cuenta": cuenta},
+        )
+        == 1
     )
 
 
@@ -294,6 +312,15 @@ def _validar_reverso(
             "CANCELACION_EFECTIVO_VIGENTE",
             "Reverse primero la cancelación de crédito vinculada a este depósito.",
         )
+    if original["TipoTransaccion"] == APORTE and _redencion_aprobada(
+        conn, original["IdCuenta"]
+    ):
+        # La liquidación E6-09 fija MontoAportes con el saldo de ese momento.
+        raise problema(
+            409,
+            "REVERSO_NO_SOPORTADO",
+            "La cuenta ya tiene una liquidación de aportes aprobada.",
+        )
     movimiento_caja = repo.movimiento_caja_de_transaccion(conn, id_original)
     transferencia = original["TipoTransaccion"] == TRANSFERENCIA
     if transferencia:
@@ -319,7 +346,7 @@ def _validar_reverso(
     else:
         _validar_efectivo_fisico(conn, jornada, movimiento_caja, datos)
         service.verificar_efectivo_del_reverso(conn, jornada, movimiento_caja)
-        ingreso = original["TipoTransaccion"] == "Deposito"
+        ingreso = original["TipoTransaccion"] in INGRESOS
         if movimiento_caja["Monto"] != original["Monto"] or movimiento_caja[
             "Naturaleza"
         ] != ("I" if ingreso else "E"):
@@ -567,7 +594,7 @@ class Reverso:
         if movimiento is not None:
             cod, naturaleza = (
                 ("REVERSO_DEPOSITO", "E")
-                if original["TipoTransaccion"] == "Deposito"
+                if original["TipoTransaccion"] in INGRESOS
                 else ("REVERSO_RETIRO", "I")
             )
             id_tipo = repo.id_tipo_movimiento_caja(conn, cod, naturaleza)

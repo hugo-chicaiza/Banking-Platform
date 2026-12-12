@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from sqlalchemy import Connection, RowMapping, text
+from sqlalchemy import Connection, RowMapping, bindparam, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
@@ -26,6 +26,8 @@ _OPERACIONES = {
     "Deposito": "Depósito",
     "Retiro": "Retiro",
     "Transferencia_Enviada": "Transferencia",
+    "Aporte_Certificado": "Aporte a certificados",
+    "Redencion_Certificado": "Pago de redención de certificados",
 }
 
 
@@ -33,6 +35,10 @@ def _enmascarar(terminacion: object) -> str:
     digitos = str(terminacion or "")
     valida = len(digitos) == 4 and digitos.isascii() and digitos.isdecimal()
     return f"****{digitos}" if valida else "****"
+
+
+def _es_reverso(fila: RowMapping) -> bool:
+    return fila.get("TipoOperacion") == "Reverso"
 
 
 def _muestra_saldo(fila: RowMapping, reimpresion: bool) -> bool:
@@ -115,26 +121,43 @@ def _lineas(
     reimpresion: bool,
 ) -> list[tuple[str, object]]:
     tipo = fila["TipoTransaccion"]
+    # E7-08: el reverso devuelve en el mismo commit las comisiones de la original.
+    reverso = _es_reverso(fila)
     lineas: list[tuple[str, object]] = [
         ("Comprobante", numero),
         ("Agencia", agencia),
         ("Cajero", str(fila["Cajero"]).strip()),
-        ("Operación", _OPERACIONES[tipo]),
-        ("Cuenta", _enmascarar(fila["Terminacion"])),
+        (
+            "Operación",
+            f"Reverso de {_OPERACIONES[tipo].lower()}"
+            if reverso
+            else _OPERACIONES[tipo],
+        ),
     ]
+    if reverso:
+        lineas.append(
+            ("Comprobante reversado", str(fila["ComprobanteOriginal"] or "").strip())
+        )
+    lineas.append(("Cuenta", _enmascarar(fila["Terminacion"])))
     if tipo == "Transferencia_Enviada":
         lineas.append(("Cuenta destino", _enmascarar(fila["TerminacionDestino"])))
-    comision = _comision(conn, tipo, id_transaccion)
-    impuesto = _impuesto(conn, id_transaccion) if comision else 0
+    origen = int(fila["IdTransaccionRelacionada"]) if reverso else id_transaccion
+    comision = _comision(conn, tipo, origen)
+    impuesto = _impuesto(conn, origen) if comision else 0
     lineas += [
         ("Monto", f"{fila['Monto']:.2f}"),
-        ("Comisión", f"{comision - impuesto:.2f}"),
+        ("Comisión devuelta" if reverso else "Comisión", f"{comision - impuesto:.2f}"),
     ]
     if impuesto:
-        lineas.append(("Impuesto de la comisión", f"{impuesto:.2f}"))
-    if fila["Persona"]:
+        lineas.append(
+            (
+                "Impuesto devuelto" if reverso else "Impuesto de la comisión",
+                f"{impuesto:.2f}",
+            )
+        )
+    if fila["Persona"] and not reverso:
         lineas.append(("En ventanilla", fila["Persona"]))
-    if _muestra_saldo(fila, reimpresion):
+    if not reverso and _muestra_saldo(fila, reimpresion):
         saldo = _saldo_posterior(conn, id_transaccion)
         if saldo is not None:
             lineas.append(("Saldo posterior", f"{saldo:.2f}"))
@@ -156,6 +179,8 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
             conn.execute(
                 text("""
                 SELECT t.NumeroComprobante, t.TipoTransaccion, t.Monto,
+                       t.TipoOperacion, t.IdTransaccionRelacionada,
+                       o.NumeroComprobante AS ComprobanteOriginal,
                        t.FechaHoraSistema, f.Fecha AS FechaContable,
                        RIGHT(RTRIM(c.NumeroCuenta), 4) AS Terminacion,
                        RIGHT(RTRIM(d.NumeroCuenta), 4) AS TerminacionDestino,
@@ -179,13 +204,23 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                   ON p.IdTransaccion = t.IdTransaccion
                 LEFT JOIN Clientes.Cliente AS cl ON cl.IdCliente = p.IdCliente
                 LEFT JOIN Organizacion.Usuarios AS u ON u.UsuarioID = t.CreadoPor
+                LEFT JOIN Transacciones.Transaccion AS o
+                  ON o.IdTransaccion = t.IdTransaccionRelacionada
+                 AND t.TipoOperacion = 'Reverso'
                 WHERE t.IdTransaccion = :id AND t.IdAgencia = :agencia
                   AND j.IdAgencia = :agencia AND j.IdUsuario = :actor
-                  AND t.Estado = 'Completada' AND t.TipoOperacion = 'Normal'
+                  AND t.Estado = 'Completada'
+                  AND (t.TipoOperacion = 'Normal'
+                       OR (t.TipoOperacion = 'Reverso' AND o.Estado = 'Reversada'))
                   AND t.IdTarjeta IS NULL
-                  AND t.TipoTransaccion IN ('Deposito', 'Retiro', 'Transferencia_Enviada')
-            """),
-                {"id": id_transaccion, "agencia": agencia, "actor": actor},
+                  AND t.TipoTransaccion IN :tipos
+            """).bindparams(bindparam("tipos", expanding=True)),
+                {
+                    "id": id_transaccion,
+                    "agencia": agencia,
+                    "actor": actor,
+                    "tipos": sorted(_OPERACIONES),
+                },
             )
             .mappings()
             .one_or_none()
@@ -207,7 +242,10 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
             tipo,
         ) as registro:
             doc = DocumentoPdf(
-                "Comprobante de ventanilla", institucion=institucion_actual(conn)
+                "Comprobante de reverso"
+                if _es_reverso(fila)
+                else "Comprobante de ventanilla",
+                institucion=institucion_actual(conn),
             )
             if reimpresion:
                 doc.subtitulo("REIMPRESIÓN")

@@ -23,7 +23,13 @@ from app.modules.caja.schemas import (
 
 CODIGO = "CAJA-MONETARIA"
 TIPO_OBJETIVO = "OperacionVentanilla"
-Tipo = Literal["Deposito", "Retiro", "Transferencia_Enviada"]
+Tipo = Literal[
+    "Deposito",
+    "Retiro",
+    "Transferencia_Enviada",
+    "Aporte_Certificado",
+    "Redencion_Certificado",
+]
 
 
 class Pendiente(Exception):
@@ -254,6 +260,40 @@ class Monetaria:
                 dependencias_retiro(DependenciasNoConfiguradas()),
                 id_solicitud_aprobada=id_solicitud,
                 destino_aprobado=contenido["destino"],
+            )
+            return
+        if tipo == "Aporte_Certificado":
+            from app.modules.caja.aportes import aportar
+            from app.modules.transacciones.contabilidad_ventanilla import (
+                dependencias_aporte,
+            )
+
+            aportar(
+                conn,
+                usuario,
+                actor.id_interno,
+                jornada,
+                DepositoVentanilla.model_validate(contenido["peticion"]),
+                contenido["ip"],
+                dependencias_aporte(DependenciasNoConfiguradas()),
+                id_solicitud_aprobada=id_solicitud,
+            )
+            return
+        if tipo == "Redencion_Certificado":
+            from app.modules.caja.redenciones import pagar
+            from app.modules.transacciones.contabilidad_ventanilla import (
+                dependencias_pago_redencion,
+            )
+
+            pagar(
+                conn,
+                usuario,
+                actor.id_interno,
+                jornada,
+                RetiroVentanilla.model_validate(contenido["peticion"]),
+                contenido["ip"],
+                dependencias_pago_redencion(DependenciasNoConfiguradas()),
+                id_solicitud_aprobada=id_solicitud,
             )
             return
         modelo = RetiroVentanilla if retiro else DepositoVentanilla

@@ -1743,9 +1743,27 @@ def cerrar_jornada(
 # --- CAJ-09: depósito en ventanilla ----------
 
 # Códigos de Transacciones.TipoTransaccion que admite la ventanilla. Naturaleza, estado
-# y si afecta saldo se leen de esa tabla; el evento es REGISTRAR_<CODIGO> (catálogo
-# Auditoria.TipoEvento; la prueba del catálogo lo exige para cada valor).
-TipoVentanilla = Literal["Deposito", "Retiro"]
+# y si afecta saldo se leen de esa tabla; el evento es REGISTRAR_<CODIGO> salvo que su
+# historia defina otro en _EVENTO_VENTANILLA (catálogo Auditoria.TipoEvento; la prueba del
+# catálogo lo exige para cada valor).
+TipoVentanilla = Literal[
+    "Deposito", "Retiro", "Aporte_Certificado", "Redencion_Certificado"
+]
+# Bandera institucional de cada tipo (Parametros.Parametro, por agencia).
+FUNCION_VENTANILLA: dict[str, str] = {
+    "Deposito": "FUNCION_CAJA_DEPOSITO",
+    "Retiro": "FUNCION_CAJA_RETIRO",
+    "Aporte_Certificado": "FUNCION_CAJA_APORTE",
+    "Redencion_Certificado": "FUNCION_CAJA_PAGO_REDENCION",
+}
+# Tipos que ingresan efectivo a la caja y acreditan la cuenta: su comprobante no
+# muestra saldo (E7-07) y exigen desglose.
+INGRESOS_VENTANILLA = frozenset({"Deposito", "Aporte_Certificado"})
+# Eventos definidos por la historia (E7-10 #406).
+_EVENTO_VENTANILLA: dict[str, str] = {
+    "Aporte_Certificado": "CAJ_APORTE",
+    "Redencion_Certificado": "CAJ_PAGO_REDENCION",
+}
 
 
 def _validar_desglose(
@@ -1794,7 +1812,7 @@ def _comprobante(
         ),
         saldo_disponible=(
             None
-            if fila["TipoTransaccion"] == "Deposito"
+            if fila["TipoTransaccion"] in INGRESOS_VENTANILLA
             else disponible(conn, fila["IdCuenta"])
         ),
         denominaciones=denominaciones,
@@ -1959,10 +1977,13 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.huella = huella
         self.ip = ip
         self.jornada: Fila | None = None
-        self.ingreso = tipo == "Deposito"
+        self.ingreso = tipo in INGRESOS_VENTANILLA
         self.persona: persona_ventanilla.PersonaVentanilla | None = None
         self.fecha_hora: datetime | None = None
         self.denominaciones_con_serie: list[int] | None = None
+
+    def evento(self, tipo: str) -> str:
+        return _EVENTO_VENTANILLA.get(tipo) or super().evento(tipo)
 
     def detalle(self) -> str:
         return (
@@ -1977,9 +1998,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.fecha_hora = fecha_hora
         verificar_funcion(
             conn,
-            "FUNCION_CAJA_DEPOSITO"
-            if self.tipo == "Deposito"
-            else "FUNCION_CAJA_RETIRO",
+            FUNCION_VENTANILLA[self.tipo],
             fecha_hora.date(),
             self.usuario.agencia(),
         )
@@ -2262,10 +2281,11 @@ def _contexto_ventanilla(
     deps: DependenciasOperacion,
     tipo: TipoVentanilla,
     id_solicitud_aprobada: int | None,
+    clase: "type[AdaptadorVentanilla] | None" = None,
 ) -> tuple[int, nucleo.ContextoOperacion[Comprobante]]:
     cajero = exigir_id_interno(id_interno)
     huella = reintentos.huella_peticion(datos)
-    adaptador = AdaptadorVentanilla(
+    adaptador = (clase or AdaptadorVentanilla)(
         deps, usuario, cajero, id_jornada, datos, tipo, huella, ip
     )
     peticion = nucleo.Peticion(
@@ -2307,10 +2327,23 @@ def operacion_ventanilla(
     *,
     id_solicitud_aprobada: int | None = None,
     transaccion_compartida: bool = False,
+    clase: "type[AdaptadorVentanilla] | None" = None,
 ) -> tuple[Comprobante, bool]:
-    """Depósito o retiro sobre el núcleo E7-01. Devuelve (comprobante, es_repeticion)."""
+    """Operación de efectivo sobre el núcleo E7-01. Devuelve (comprobante, es_repeticion).
+
+    `clase` permite a un producto de ventanilla (aporte E7-10) añadir sus reglas sin
+    duplicar jornada, desglose, persona presente, efectivo ni comprobante.
+    """
     canal, contexto = _contexto_ventanilla(
-        usuario, id_interno, id_jornada, datos, ip, deps, tipo, id_solicitud_aprobada
+        usuario,
+        id_interno,
+        id_jornada,
+        datos,
+        ip,
+        deps,
+        tipo,
+        id_solicitud_aprobada,
+        clase,
     )
     return nucleo.ejecutar_operacion(
         conn,

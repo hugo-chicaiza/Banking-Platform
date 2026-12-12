@@ -40,10 +40,12 @@ from app.modules.aprobaciones.router import (
 )
 from app.modules.aprobaciones.router import Id as IdSolicitudAprobacion
 from app.modules.caja import (
+    aportes,
     aprobacion_monetaria,
     dotaciones,
     fin_de_dia,
     limite_efectivo,
+    redenciones,
     service,
     transferencias,
 )
@@ -53,6 +55,7 @@ from app.modules.caja.schemas import (
     AutorizadorDotacion,
     BorradorConteo,
     CajaFisica,
+    CertificadosVentanilla,
     Comprobante,
     ConsultaCuentaDestino,
     ConteoFisico,
@@ -90,7 +93,9 @@ from app.modules.creditos.pagos_api import (
 from app.modules.parametros.funciones import funcion_pendiente
 from app.modules.parametros.service import hoy
 from app.modules.transacciones.contabilidad_ventanilla import (
+    dependencias_aporte,
     dependencias_deposito,
+    dependencias_pago_redencion,
     dependencias_retiro,
 )
 from app.modules.transacciones.dependencias import DependenciasOperacion
@@ -880,13 +885,13 @@ def _operacion_ventanilla(
     datos: DepositoVentanilla | RetiroVentanilla,
     conn: Connection,
     deps: DependenciasOperacion,
-    tipo: Literal["Deposito", "Retiro"],
+    tipo: service.TipoVentanilla,
+    clase: type[service.AdaptadorVentanilla] | None = None,
 ) -> Comprobante | JSONResponse:
-    """Envío común de depósito y retiro: 201, 202 si queda pendiente de aprobación
-    monetaria y 200 con Idempotent-Replay si es una repetición."""
-    bandera = "FUNCION_CAJA_DEPOSITO" if tipo == "Deposito" else "FUNCION_CAJA_RETIRO"
+    """Envío común de depósito, retiro y aporte: 201, 202 si queda pendiente de
+    aprobación monetaria y 200 con Idempotent-Replay si es una repetición."""
     try:
-        with funcion_pendiente(bandera, conn, usuario):
+        with funcion_pendiente(service.FUNCION_VENTANILLA[tipo], conn, usuario):
             comprobante, repeticion = service.operacion_ventanilla(
                 conn,
                 usuario,
@@ -896,6 +901,7 @@ def _operacion_ventanilla(
                 ip_cliente(request.scope),
                 deps,
                 tipo,
+                clase=clase,
             )
     except aprobacion_monetaria.Pendiente as pendiente:
         return JSONResponse(
@@ -944,6 +950,59 @@ def registrar_deposito(
         deps,
         "Deposito",
     )
+
+
+@router.post(
+    "/jornadas/{idJornada}/aportes",
+    response_model=Comprobante,
+    status_code=201,
+    operation_id="CAJAporteCertificado",
+    responses={
+        202: {"model": SolicitudAceptada},
+        200: {"model": Comprobante, "description": "Repetición idempotente"},
+    },
+    dependencies=[Depends(require_roles("CAJERO"))],
+)
+def registrar_aporte(
+    request: Request,
+    response: Response,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+    id_jornada: IdJornada,
+    datos: DepositoVentanilla,
+    conn: Conexion,
+    deps: Annotated[DependenciasOperacion, Depends(dependencias_aporte)],
+) -> Comprobante | JSONResponse:
+    """E7-10: aporte en efectivo a la cuenta de certificados (tope y activación E6-09)."""
+    return _operacion_ventanilla(
+        request,
+        response,
+        usuario,
+        id_interno,
+        id_jornada,
+        datos,
+        conn,
+        deps,
+        aportes.TIPO,
+        aportes.AdaptadorAporte,
+    )
+
+
+@router.get(
+    "/cuentas/{idCuenta}/certificados",
+    response_model=CertificadosVentanilla,
+    operation_id="CAJCertificadosConsulta",
+    dependencies=[Depends(require_roles("CAJERO")), Depends(solo_parametros())],
+)
+def consultar_certificados(
+    response: Response,
+    usuario: UsuarioActual,
+    id_cuenta: Annotated[int, Path(alias="idCuenta", gt=0, le=INT32_MAX)],
+    conn: Conexion,
+) -> CertificadosVentanilla:
+    """E7-10: tope disponible del aporte y redención aprobada por pagar en efectivo."""
+    response.headers["Cache-Control"] = "no-store"
+    return aportes.certificados_ventanilla(conn, usuario, id_cuenta)
 
 
 class PagoCuotaVentanilla(DatosPagoEfectivo):
@@ -1134,11 +1193,30 @@ def registrar_retiro(
         DependenciasOperacion,
         Depends(dependencias_retiro),
     ],
+    deps_redencion: Annotated[
+        DependenciasOperacion,
+        Depends(dependencias_pago_redencion),
+    ],
 ) -> Comprobante | JSONResponse:
     """Autoriza el retiro y valida el efectivo de la caja.
 
+    Con `idRedencion` paga en efectivo la redención aprobada de la cuenta de
+    certificados (E7-10, bandera FUNCION_CAJA_PAGO_REDENCION).
     La operación es idempotente por registroUnico.
     """
+    if datos.id_redencion is not None:
+        return _operacion_ventanilla(
+            request,
+            response,
+            usuario,
+            id_interno,
+            id_jornada,
+            datos,
+            conn,
+            deps_redencion,
+            redenciones.TIPO,
+            redenciones.AdaptadorPagoRedencion,
+        )
     # La bandera FUNCION_CAJA_RETIRO la verifica el adaptador dentro de la transacción.
     return _operacion_ventanilla(
         request, response, usuario, id_interno, id_jornada, datos, conn, deps, "Retiro"

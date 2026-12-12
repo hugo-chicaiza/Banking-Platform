@@ -735,7 +735,11 @@ def obtener_dotacion(
 
 
 def calcular_totales(conn: Connection, id_jornada: int) -> Fila | None:
-    """Calcula los totales del cuadre a partir de movimientos reales."""
+    """Calcula los totales del cuadre a partir de movimientos reales.
+
+    Depósitos incluye el aporte a certificados y retiros el pago de su redención (E7-10):
+    son efectivo de la caja. Debe coincidir con `Caja.trg_CuadreCaja_Totales`.
+    """
     return _fila(
         conn,
         """
@@ -759,7 +763,7 @@ def calcular_totales(conn: Connection, id_jornada: int) -> Fila | None:
                 JOIN Transacciones.Transaccion t
                     ON t.IdTransaccion = mc.IdTransaccion
                 WHERE mc.IdJornadaCaja = j.IdJornadaCaja
-                  AND t.TipoTransaccion = 'Deposito'
+                  AND t.TipoTransaccion IN ('Deposito', 'Aporte_Certificado')
             ), 0) AS TotalDepositos,
             COALESCE((
                 SELECT SUM(
@@ -785,7 +789,7 @@ def calcular_totales(conn: Connection, id_jornada: int) -> Fila | None:
                 JOIN Transacciones.Transaccion t
                     ON t.IdTransaccion = mc.IdTransaccion
                 WHERE mc.IdJornadaCaja = j.IdJornadaCaja
-                  AND t.TipoTransaccion = 'Retiro'
+                  AND t.TipoTransaccion IN ('Retiro', 'Redencion_Certificado')
             ), 0) AS TotalRetiros,
             COALESCE((
                 SELECT SUM(dv.Monto)
