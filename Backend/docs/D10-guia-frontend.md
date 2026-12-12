@@ -81,7 +81,7 @@ Seis banderas de ventanilla son sensibles con D10: `FUNCION_CAJA_DEPOSITO`,
 | `403 APROBADOR_ES_SOLICITANTE` | Aprobación | Nadie aprueba lo propio | `puedeAprobar` ya lo impide; mostrar el mensaje |
 | `403 SIN_PERMISO`, `404 SOLICITUD_NO_ENCONTRADA` | Aprobación | Sin permiso o sin alcance | Mensaje genérico |
 | `409 SOLICITUD_DESACTUALIZADA` | Aprobación | El parámetro cambió después de la solicitud | La solicitud queda `Fallida`; crear otra si sigue haciendo falta |
-| `503 OPERACION_NO_CONFIGURADA` | `DELETE` sensible | Falta en SeguridadDB la migración de PAR-CANCELAR | Error de configuración; avisar a soporte |
+| `503 OPERACION_NO_CONFIGURADA` | `POST`/`DELETE` sensible y aprobación | Falta en SeguridadDB la migración de PAR-CANCELAR, o los cambios de parámetros están congelados por una ventana de mantenimiento | «Cambios de parámetros no disponibles por el momento»; no reintentar en bucle. Rechazar y cancelar siguen disponibles |
 | `404 FUNCION_NO_DISPONIBLE` | Depósito, retiro, aporte, redención, transferencia, solicitud de reverso | La bandera está apagada en esa agencia | «Operación no habilitada en esta agencia». Nada se registró: no reintentar |
 
 Una solicitud `Fallida` muestra su `codigoError`. Puede ser `VALOR_YA_VIGENTE`,

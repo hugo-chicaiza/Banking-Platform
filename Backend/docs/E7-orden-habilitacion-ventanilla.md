@@ -81,7 +81,7 @@ Los scripts se niegan a correr sin todas las decisiones y sin `@Confirmar = 1`.
 ### 2 · Horarios (E7-02)
 
 1. `DEV\e7\verificar_e702_horarios.sql` (solo lectura).
-2. `DEV\e7\configurar_e702_horarios.sql` con `@Accion='CARGAR'` (decisión D5). Solo la carga inicial por acta; no toca la función. Un horario ya cargado se cambia por la API (`PAR-EDITAR` o `PAR-CANCELAR`).
+2. `DEV\e7\configurar_e702_horarios.sql` con `@Accion='CARGAR'` (decisión D5). Solo la carga inicial por acta, para claves que nunca tuvieron valor; no toca la función. Todo cambio posterior, incluido un horario propio de agencia, va por la API (`PAR-EDITAR` o `PAR-CANCELAR`).
 3. `DEV\e7\verificar_e702_horarios.sql`: cada agencia con sus ocho horarios en `OK (acta)` u `OK (E0-08)`.
 4. El mismo script con `@Accion='COMPROBAR'` (solo lectura) para la agencia piloto. Si responde `LISTO`, pedir `FUNCION_CAJA_HORARIO` en `true` por la API con aprobación `PAR-EDITAR`. `ACTIVAR` y `APAGAR` ya no existen (D10).
 
@@ -164,7 +164,7 @@ No tienen script. Antes de abrir la ventanilla, por la administración:
 ### 7 · Impuesto de comisiones (E7-05), cuando Contabilidad decida D-18
 
 1. `DEV\e7\verificar_e705_impuesto.sql` (solo lectura).
-2. `DEV\e7\configurar_e705_impuesto.sql` con `CARGAR`: solo la carga inicial por acta (porcentaje y tratamientos sin valor previo). La plantilla la aprueba Contabilidad por la API (E4-03).
+2. `DEV\e7\configurar_e705_impuesto.sql` con `CARGAR`: solo la carga inicial por acta (porcentaje y tratamientos que nunca tuvieron valor, ni siquiera cancelado). La plantilla la aprueba Contabilidad por la API (E4-03).
 3. Volver a ejecutar el verificador.
 4. El mismo script con `COMPROBAR` (solo lectura). Si responde `LISTO`, pedir `FUNCION_COMISION_IMPUESTO` en `true` por la API con aprobación `PAR-EDITAR`. `ACTIVAR` y `APAGAR` ya no existen (D10).
 

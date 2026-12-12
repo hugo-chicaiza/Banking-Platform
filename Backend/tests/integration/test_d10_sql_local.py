@@ -8,7 +8,7 @@ dan explícitamente y no dependen de la asignación de permisos.py ni del tenant
 
 import os
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -52,6 +52,8 @@ E710 = MIGRACIONES / "202612111000_e710_aporte_ventanilla.up.sql"
 CATALOGO = (
     RAIZ / "migrations" / "seguridad" / "202611180800_aprobaciones_catalogo.up.sql"
 )
+REVERSION = RAIZ / "scripts" / "sql" / "d10" / "reversion_congelar_seguridad.sql"
+VERIFICADOR = RAIZ / "scripts" / "sql" / "verificacion" / "d10_banderas_sensibles.sql"
 
 CINCO = (
     "FUNCION_CAJA_APORTE",
@@ -128,6 +130,59 @@ def _ejecutar(base: str, script: Path | str, cambios: dict[str, str] | None = No
         sql = sql.replace(antes, despues)
     with closing(conexion_migracion(base)) as conn:
         ejecutar_lote(conn, sql)
+
+
+def reversion(seg: str, accion: str) -> str | None:
+    """Ejecuta un paso de reversion_congelar_seguridad.sql; devuelve la constancia si la hay."""
+    sql = REVERSION.read_text(encoding="utf-8")
+    for antes, despues in {
+        "DECLARE @BaseDestino sysname = N'';": "DECLARE @BaseDestino sysname = DB_NAME();",
+        "DECLARE @Accion varchar(12) = '';": f"DECLARE @Accion varchar(12) = '{accion}';",
+        "DECLARE @Confirmar bit = 0;": "DECLARE @Confirmar bit = 1;",
+    }.items():
+        assert sql.count(antes) == 1, antes
+        sql = sql.replace(antes, despues)
+    constancia = None
+    with closing(pyodbc.connect(ODBC + f"DATABASE={seg}", autocommit=True)) as c:
+        cursor = c.execute(sql)
+        while True:
+            if cursor.description and cursor.description[0][0] == "Constancia":
+                fila = cursor.fetchone()
+                assert fila is not None
+                constancia = str(fila[0])
+            if not cursor.nextset():
+                break
+    return constancia
+
+
+@contextmanager
+def congelado(seg: str) -> Iterator[str]:
+    """CONGELAR y CONSTANCIA en SeguridadDB; DESCONGELAR al salir."""
+    reversion(seg, "CONGELAR")
+    try:
+        constancia = reversion(seg, "CONSTANCIA")
+        assert constancia is not None
+        yield constancia
+    finally:
+        reversion(seg, "DESCONGELAR")
+
+
+def con_constancia(script: Path, constancia: str) -> str:
+    """El down de D1 o D2 con la constancia en SESSION_CONTEXT, como en SSMS."""
+    return (
+        f"EXEC sys.sp_set_session_context N'd10_constancia_seguridad', N'{constancia}';\n"
+        + script.read_text(encoding="utf-8")
+    )
+
+
+def verificador(coop: str) -> list[list[tuple]]:
+    """Los seis resultados del verificador de solo lectura de CooperativaDB."""
+    with closing(pyodbc.connect(ODBC + f"DATABASE={coop}", autocommit=True)) as c:
+        cursor, resultados = c.execute(VERIFICADOR.read_text(encoding="utf-8")), []
+        while True:
+            resultados.append([tuple(f) for f in cursor.fetchall()])
+            if not cursor.nextset():
+                return resultados
 
 
 def _consulta(base: str, sql: str, *params: Any) -> list[tuple]:
@@ -220,12 +275,31 @@ def test_a_solo_marca_las_cinco_banderas(bases, motores):
 
 
 def test_a_reversion_y_reaplicacion_sin_valores_aprobados(bases):
-    coop, _ = bases
+    coop, seg = bases
     antes = _definiciones(coop)
-    _ejecutar(coop, A_BAJADA)
+    historial = verificador(coop)[5]
+    assert historial and all(f[1] >= 1 for f in historial)
+    # Sin constancia de SeguridadDB, o con una vencida o mal formada, no se revierte.
+    for constancia in (None, "D10|2020-01-01T00:00:00|1", "sin formato"):
+        with pytest.raises(pyodbc.Error, match="57243"):
+            _ejecutar(
+                coop,
+                A_BAJADA
+                if constancia is None
+                else con_constancia(A_BAJADA, constancia),
+            )
+        assert _definiciones(coop) == antes
+    with congelado(seg) as constancia:
+        _ejecutar(coop, con_constancia(A_BAJADA, constancia))
     assert not any(_sensible(coop, c) for c in CINCO)
+    assert verificador(coop)[5] == historial
     _ejecutar(coop, A_SUBIDA)
     assert _definiciones(coop) == antes
+    resultados = verificador(coop)
+    assert resultados[5] == historial
+    assert {f[0]: f[-1] for f in resultados[0]} == {c: "LISTO" for c in CINCO} | {
+        TRANSFERENCIA: "LISTO" if TRANSFERENCIA in _definiciones(coop) else "FALTA"
+    }
 
 
 # --- Migración B ---------------------------------------------------------------------
@@ -257,8 +331,11 @@ def test_b_crea_la_bandera_sensible_apagada_e_idempotente(bases):
 
 
 def test_b_no_sobrescribe_una_clave_distinta_y_revierte_solo_la_original(bases):
-    coop, _ = bases
-    _ejecutar(coop, B_BAJADA)
+    coop, seg = bases
+    with pytest.raises(pyodbc.Error, match="57243"):
+        _ejecutar(coop, B_BAJADA)
+    with congelado(seg) as constancia:
+        _ejecutar(coop, con_constancia(B_BAJADA, constancia))
     assert TRANSFERENCIA not in _definiciones(coop)
     _consulta(
         coop,
@@ -280,8 +357,8 @@ def test_b_no_sobrescribe_una_clave_distinta_y_revierte_solo_la_original(bases):
         HOY + timedelta(days=90),
         TRANSFERENCIA,
     )
-    with pytest.raises(pyodbc.Error, match="57239"):
-        _ejecutar(coop, B_BAJADA)
+    with pytest.raises(pyodbc.Error, match="57239"), congelado(seg) as constancia:
+        _ejecutar(coop, con_constancia(B_BAJADA, constancia))
     _consulta(
         coop,
         """DELETE v FROM Parametros.ParametroValor v JOIN Parametros.Parametro p
@@ -518,9 +595,17 @@ def test_aprobador_autorizado_aplica_la_bandera(servicio, motores, actor, dias, 
     assert _valor(motores, dias - 1) is anterior
 
 
-def test_a_no_se_revierte_con_valores_aprobados(bases):
-    coop, _ = bases
+def test_a_no_se_revierte_con_valores_aprobados(bases, servicio):
+    coop, seg = bases
     antes = _definiciones(coop)
-    with pytest.raises(pyodbc.Error, match="5723[45]"):
-        _ejecutar(coop, A_BAJADA)
+    # Procedimiento: antes de la constancia se resuelven las solicitudes en curso.
+    for (id_,) in _consulta(
+        seg,
+        """SELECT IdSolicitud FROM Seguridad.SolicitudAprobacion
+           WHERE EnCurso = 1 AND Estado = 'Pendiente' AND IdOrganizacion = ?""",
+        ORG,
+    ):
+        servicio.resolver(SOLICITANTE, id_, "Cancelada", "QA D10: reversión", CONTEXTO)
+    with pytest.raises(pyodbc.Error, match="5723[45]"), congelado(seg) as constancia:
+        _ejecutar(coop, con_constancia(A_BAJADA, constancia))
     assert _definiciones(coop) == antes

@@ -1,7 +1,9 @@
 ﻿/* E7-02 · CooperativaDB · Horarios de caja aprobados por acta. NO es una migración.
    CARGAR: carga institucional inicial de los horarios (CAJ_HORARIO_*), por acta y con dos personas. Solo
-   para una clave y un alcance que todavía no tienen valor: los cambios posteriores van por E1-10
-   (PAR-EDITAR o PAR-CANCELAR, con aprobación E0-08). No toca FUNCION_CAJA_HORARIO.
+   para una clave que nunca tuvo valor (en ningún alcance ni estado, cancelados incluidos): todo cambio
+   posterior, incluido un horario propio de agencia, va por E1-10 (PAR-EDITAR o PAR-CANCELAR, con
+   aprobación E0-08). Deja el evento PAR_VALOR_REGISTRADO con el acta, quien registra y quien aprueba.
+   No toca FUNCION_CAJA_HORARIO.
    COMPROBAR: solo lectura. Revisa que cada agencia tenga los ocho horarios vigentes y aprobados (E0-08 o
    acta) en @Desde y muestra la solicitud que hay que registrar. Conviene empezar con una agencia.
    D10: FUNCION_CAJA_HORARIO es sensible y este script ya no la enciende ni la apaga (ACTIVAR y APAGAR se
@@ -50,8 +52,10 @@ IF @Accion = 'CARGAR' AND (@Desde IS NOT NULL OR EXISTS (SELECT 1 FROM @Agencias
 IF @Accion <> 'CARGAR' AND EXISTS (SELECT 1 FROM @Valores) THROW 57967, N'@Valores solo se usa con CARGAR.', 1;
 IF @Accion <> 'CARGAR' AND NOT EXISTS (SELECT 1 FROM @Agencias) THROW 57967, N'Indique las agencias.', 1;
 
-IF EXISTS (SELECT 1 FROM @Valores WHERE Clave NOT LIKE 'CAJ[_]HORARIO[_]%')
-    THROW 57967, N'Solo se admiten claves CAJ_HORARIO_.', 1;
+IF EXISTS (SELECT 1 FROM @Valores WHERE Clave NOT IN ('CAJ_HORARIO_LUNES', 'CAJ_HORARIO_MARTES', 'CAJ_HORARIO_MIERCOLES',
+           'CAJ_HORARIO_JUEVES', 'CAJ_HORARIO_VIERNES', 'CAJ_HORARIO_SABADO', 'CAJ_HORARIO_DOMINGO', 'CAJ_HORARIO_FERIADO',
+           'CAJ_HORARIO_EXCEPCIONES'))
+    THROW 57967, N'Solo se admiten las nueve claves CAJ_HORARIO_ del horario.', 1;
 IF EXISTS (SELECT 1 FROM @Valores WHERE Clave = 'CAJ_HORARIO_EXCEPCIONES' AND (ISJSON(Valor) = 0 OR LEFT(Valor, 1) <> '['))
     THROW 57967, N'Las excepciones deben ser una lista JSON.', 1;
 
@@ -113,7 +117,7 @@ BEGIN
     RETURN;
 END;
 
-/* Mismas reglas de E1-10: empieza en el futuro, sin valores iguales o posteriores, y cierra el anterior. */
+/* Como en E1-10, el valor empieza en el futuro. */
 IF NOT EXISTS (SELECT 1 FROM @Valores) THROW 57967, N'No hay valores que cargar.', 1;
 IF EXISTS (SELECT 1 FROM @Valores GROUP BY Clave, IdAgencia HAVING COUNT(*) > 1)
     THROW 57967, N'Hay dos valores para la misma clave y agencia.', 1;
@@ -123,32 +127,46 @@ IF EXISTS (SELECT 1 FROM @Valores x LEFT JOIN Parametros.Parametro p WITH (UPDLO
               OR (x.IdAgencia IS NOT NULL AND (p.AdmiteAgencia = 0 OR NOT EXISTS (
                   SELECT 1 FROM Organizacion.Agencia a WHERE a.IdAgencia = x.IdAgencia AND a.Estado = 'A'))))
     THROW 57967, N'Hay una clave, agencia, valor o vigencia no válidos (deben empezar después de hoy).', 1;
-DECLARE @Plan TABLE (Fila int, IdParametro int, IdAgencia char(3) COLLATE DATABASE_DEFAULT, Valor nvarchar(500) COLLATE DATABASE_DEFAULT,
-                     Desde date, IdAnterior int, HastaAnterior date);
+DECLARE @Plan TABLE (Fila int, IdParametro int, Clave varchar(60) COLLATE DATABASE_DEFAULT, IdAgencia char(3) COLLATE DATABASE_DEFAULT,
+                     Valor nvarchar(500) COLLATE DATABASE_DEFAULT, Desde date);
 INSERT @Plan
-SELECT x.Fila, p.IdParametro, x.IdAgencia, x.Valor, x.Desde, v.IdParametroValor, v.VigenciaHasta
+SELECT x.Fila, p.IdParametro, p.Clave, x.IdAgencia, x.Valor, x.Desde
 FROM @Valores x
-JOIN Parametros.Parametro p ON p.Clave COLLATE Latin1_General_100_BIN2 = x.Clave
-LEFT JOIN Parametros.ParametroValor v WITH (UPDLOCK, HOLDLOCK)
-  ON v.IdParametro = p.IdParametro AND ISNULL(v.IdAgencia, '') = ISNULL(x.IdAgencia, '') AND v.Estado = 'A'
- AND v.VigenciaDesde < x.Desde AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta >= x.Desde);
-/* D10: el acta solo sirve para la carga inicial; un horario ya cargado se cambia por E0-08. */
-IF EXISTS (SELECT 1 FROM @Plan x JOIN Parametros.ParametroValor v WITH (UPDLOCK, HOLDLOCK) ON v.IdParametro = x.IdParametro
-           AND ISNULL(v.IdAgencia, '') = ISNULL(x.IdAgencia, '') AND v.Estado = 'A')
-    THROW 57967, N'D10: ya hay un valor para esa clave y alcance. Cámbielo por E1-10 (PAR-EDITAR o PAR-CANCELAR, con aprobación E0-08).', 1;
-IF EXISTS (SELECT 1 FROM @Plan x JOIN Parametros.ParametroValor v ON v.IdParametro = x.IdParametro
-           AND ISNULL(v.IdAgencia, '') = ISNULL(x.IdAgencia, '') AND v.Estado = 'A' AND v.VigenciaDesde >= x.Desde)
-    THROW 57967, N'Ya existe un valor con inicio igual o posterior; cancélelo con E1-10.', 1;
-UPDATE v SET VigenciaHasta = DATEADD(day, -1, x.Desde)
-FROM Parametros.ParametroValor v JOIN @Plan x ON x.IdAnterior = v.IdParametroValor;
+JOIN Parametros.Parametro p ON p.Clave COLLATE Latin1_General_100_BIN2 = x.Clave;
+/* D10: el acta solo sirve para la carga inicial. Si la clave tuvo algún valor (en cualquier alcance o
+   estado, cancelado incluido), todo cambio va por E0-08: así el acta no sustituye un horario aprobado,
+   no reemplaza uno cancelado ni pone un horario de agencia encima del institucional. Los bloqueos
+   (definición arriba y rango de valores aquí) serializan la carga con otra carga y con la API. */
+IF EXISTS (SELECT 1 FROM @Plan x JOIN Parametros.ParametroValor v WITH (UPDLOCK, HOLDLOCK) ON v.IdParametro = x.IdParametro)
+    THROW 57967, N'D10: esa clave ya tuvo un valor. Cámbiela por E1-10 (PAR-EDITAR o PAR-CANCELAR, con aprobación E0-08).', 1;
 DECLARE @Usados int = (SELECT COUNT(*) FROM Parametros.ParametroValor WITH (UPDLOCK, HOLDLOCK)
                        WHERE IdSolicitud <= @Acta AND IdSolicitud > @Acta - 100000);
-INSERT Parametros.ParametroValor
-    (IdParametro, IdAgencia, Valor, VigenciaDesde, CreadoPor, IdSolicitud, IdValorAnterior, VigenciaHastaAnterior)
-SELECT IdParametro, IdAgencia, Valor, Desde, @Registra, @Acta - @Usados - ROW_NUMBER() OVER (ORDER BY Fila),
-       IdAnterior, HastaAnterior
+DECLARE @Cargados TABLE (IdParametroValor int, IdParametro int, IdAgencia char(3) COLLATE DATABASE_DEFAULT,
+                         Valor nvarchar(500) COLLATE DATABASE_DEFAULT, Desde date, IdSolicitud bigint);
+INSERT Parametros.ParametroValor (IdParametro, IdAgencia, Valor, VigenciaDesde, CreadoPor, IdSolicitud)
+OUTPUT inserted.IdParametroValor, inserted.IdParametro, inserted.IdAgencia, inserted.Valor, inserted.VigenciaDesde,
+       inserted.IdSolicitud INTO @Cargados
+SELECT IdParametro, IdAgencia, Valor, Desde, @Registra, @Acta - @Usados - ROW_NUMBER() OVER (ORDER BY Fila)
 FROM @Plan;
-SELECT p.Clave, x.IdAgencia, x.Valor, x.Desde FROM @Plan x JOIN Parametros.Parametro p ON p.IdParametro = x.IdParametro;
+/* Trazabilidad: el mismo evento que la API (PAR_VALOR_REGISTRADO), con el acta y las dos personas. */
+INSERT Auditoria.EventoPendiente (IdEvento, CodigoEvento, Contenido)
+SELECT NEWID(), 'PAR_VALOR_REGISTRADO',
+       (SELECT 'PAR_VALOR_REGISTRADO' AS codigo, @Registra AS sujeto, CAST(NULL AS int) AS idInterno,
+               CAST(NULL AS varchar(64)) AS organizacion, JSON_QUERY(N'[]') AS roles, c.IdAgencia AS agencia,
+               CAST(NULL AS varchar(64)) AS sesion, CAST(NULL AS varchar(64)) AS origen,
+               CONVERT(varchar(36), NEWID()) AS correlacion, 'SSMS_ACTA' AS canal,
+               'Parametros.Parametro' AS tipoObjetivo, 'Parametros.Parametro' AS tablaAfectada,
+               CAST(NULL AS char(3)) AS agenciaActor, c.IdSolicitud AS idSolicitud, x.Clave AS idObjetivo,
+               'Exitoso' AS resultado,
+               JSON_QUERY((SELECT CONVERT(char(10), @FechaActa, 23) AS acta, @Registra AS solicitante, @Aprueba AS aprobador,
+                                  JSON_QUERY(N'[]') AS antes,
+                                  JSON_QUERY((SELECT c.IdParametroValor, c.IdAgencia, c.Valor,
+                                                     CONVERT(char(10), c.Desde, 23) AS VigenciaDesde, c.IdSolicitud,
+                                                     @Registra AS CreadoPor FOR JSON PATH, INCLUDE_NULL_VALUES)) AS despues
+                           FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES)) AS cambios
+        FOR JSON PATH, WITHOUT_ARRAY_WRAPPER, INCLUDE_NULL_VALUES)
+FROM @Cargados c JOIN @Plan x ON x.IdParametro = c.IdParametro AND ISNULL(x.IdAgencia, '') = ISNULL(c.IdAgencia, '');
+SELECT x.Clave, x.IdAgencia, x.Valor, x.Desde FROM @Plan x;
 
 IF @Confirmar = 1 BEGIN COMMIT; PRINT N'GUARDADO.'; END
 ELSE BEGIN ROLLBACK; PRINT N'ENSAYO: no se guardó nada. Use @Confirmar = 1.'; END;

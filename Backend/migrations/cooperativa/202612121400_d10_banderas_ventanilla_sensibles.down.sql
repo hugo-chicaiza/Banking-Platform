@@ -6,12 +6,23 @@
      configuracion a una sola persona;
    - 57235: alguna tiene un valor programado para despues de hoy: quedaria vigente sin
      la aprobacion que exigio su registro.
-   Las solicitudes PAR-EDITAR abiertas sobre estas claves quedan desactualizadas (la
-   version de la definicion cambia) y no se aplican. */
+   Antes exige la constancia de SeguridadDB (57243). Si aun asi quedara una solicitud
+   abierta, no se aplicaria (la version de la definicion cambia): es una defensa, no el
+   mecanismo de reversion. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
     THROW 57233, N'Confirme la base destino de la reversion de D10 (banderas sensibles).', 1;
+/* Precondicion obligatoria: constancia de SeguridadDB sin solicitudes en curso y con PAR-EDITAR
+   y PAR-CANCELAR congeladas (scripts/sql/d10/reversion_congelar_seguridad.sql, CONSTANCIA),
+   emitida hace menos de 60 minutos. Esta base no puede consultar SeguridadDB: se comprueba la
+   forma y la antiguedad de la constancia (con 5 minutos de tolerancia entre los relojes de
+   las dos bases); el congelamiento impide solicitudes nuevas. */
+DECLARE @Constancia nvarchar(100) = CONVERT(nvarchar(100), SESSION_CONTEXT(N'd10_constancia_seguridad'));
+DECLARE @Emitida datetime2(0) = TRY_CONVERT(datetime2(0), SUBSTRING(@Constancia, 5, 19), 126);
+IF @Constancia IS NULL OR @Constancia NOT LIKE N'D10|____-__-__T__:__:__|%' OR @Emitida IS NULL
+   OR DATEDIFF(second, @Emitida, SYSUTCDATETIME()) NOT BETWEEN -300 AND 3600
+    THROW 57243, N'Falta la constancia de SeguridadDB emitida hace menos de 60 minutos: congele PAR-EDITAR y PAR-CANCELAR y resuelva las solicitudes en curso (reversion_congelar_seguridad.sql) antes de revertir.', 1;
 
 DECLARE @Hoy date = CONVERT(date, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time');
 

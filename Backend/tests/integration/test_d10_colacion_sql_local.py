@@ -4,12 +4,17 @@ El laboratorio tiene Clave y TipoDato en SQL_Latin1_General_CP1_CI_AS (predeterm
 la base); la migración de estructura los declara Latin1_General_100_BIN2. El error 468 se
 produce al compilar el lote, antes de cualquier THROW, así que basta ejecutar cada guion
 para detectarlo. También comprueba que E7-02 y E7-05 ya no escriben banderas sensibles y
-que su carga por acta solo sirve para la carga inicial. Copias desechables; nunca Azure.
+que su carga por acta solo sirve para la carga inicial: no sustituye ni reemplaza valores
+(tampoco cancelados), no programa cambios, no cancela, deja el evento con el acta y las
+dos personas, y es segura ante ejecuciones repetidas y simultáneas. Copias desechables;
+nunca Azure.
 """
 
+import json
 import os
 import re
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
@@ -18,6 +23,7 @@ from typing import Any
 import pyodbc
 import pytest
 
+from app.modules.aprobaciones.congelacion import congelar
 from tests.copias_sql import ODBC, conexion_migracion, copia_desechable, ejecutar_lote
 from tests.integration.test_d10_sql_local import (
     A_SUBIDA,
@@ -85,9 +91,11 @@ def _con(sql: str, cambios: dict[str, str]) -> str:
 
 
 @pytest.fixture(scope="module", params=["CI_AS", "BIN2"])
-def base(request) -> Iterator[str]:
+def bases(request) -> Iterator[tuple[str, str]]:
+    """La base migrada de las pruebas y un molde intacto de ella para las copias frescas."""
     generador = copia_desechable("CooperativaDB_E7_Actual_Lab", "CooperativaDB_D10I")
     nombre = next(generador)
+    molde: Iterator[str] | None = None
     try:
         for migracion in (E710, E702, A_SUBIDA, B_SUBIDA):
             _ejecutar(nombre, _leer(migracion))
@@ -102,9 +110,75 @@ def base(request) -> Iterator[str]:
             if request.param == "BIN2"
             else "SQL_Latin1_General_CP1_CI_AS"
         )
+        molde = copia_desechable(nombre, "CooperativaDB_D10M")
+        yield nombre, next(molde)
+    finally:
+        if molde is not None:
+            next(molde, None)
+        next(generador, None)
+
+
+@pytest.fixture(scope="module")
+def base(bases: tuple[str, str]) -> str:
+    return bases[0]
+
+
+@pytest.fixture
+def fresca(bases: tuple[str, str]) -> Iterator[str]:
+    """Copia propia del molde recién migrado: cada prueba de carga inicial empieza sin cargas."""
+    generador = copia_desechable(bases[1], "CooperativaDB_D10F")
+    nombre = next(generador)
+    try:
         yield nombre
     finally:
         next(generador, None)
+
+
+def _todos(base: str) -> list[tuple]:
+    """Todas las filas de valores y tratamientos, para ver que una carga no toca las que ya había."""
+    return _consulta(
+        base,
+        """SELECT 'V', IdParametroValor, IdParametro, IdAgencia, Valor, VigenciaDesde,
+                  VigenciaHasta, Estado, IdSolicitud, IdValorAnterior, VigenciaHastaAnterior
+           FROM Parametros.ParametroValor
+           UNION ALL
+           SELECT 'T', IdComisionImpuesto, IdComision, NULL, Tratamiento, VigenciaDesde,
+                  VigenciaHasta, NULL, IdSolicitud, NULL, NULL
+           FROM Transacciones.ComisionImpuesto
+           ORDER BY 1, 2""",
+    )
+
+
+def _eventos(base: str) -> list[dict[str, Any]]:
+    filas = _consulta(
+        base,
+        """SELECT Contenido FROM Auditoria.EventoPendiente
+           WHERE CodigoEvento = 'PAR_VALOR_REGISTRADO' AND Enviado = 0
+             AND JSON_VALUE(Contenido, '$.canal') = 'SSMS_ACTA'""",
+    )
+    return [json.loads(f[0]) for f in filas]
+
+
+def _simultaneas(base: str, sql: str) -> list[str]:
+    """Dos ejecuciones a la vez del mismo guion: devuelve 'ok' o el error de cada una."""
+    salida: list[str] = []
+    barrera = threading.Barrier(2)
+
+    def correr() -> None:
+        with closing(conexion_migracion(base)) as conn:
+            barrera.wait()
+            try:
+                ejecutar_lote(conn, sql)
+                salida.append("ok")
+            except pyodbc.Error as error:
+                salida.append(str(error))
+
+    hilos = [threading.Thread(target=correr) for _ in range(2)]
+    for h in hilos:
+        h.start()
+    for h in hilos:
+        h.join()
+    return salida
 
 
 def _valores(base: str, patron: str) -> list[tuple]:
@@ -205,7 +279,7 @@ def test_e702_carga_inicial_una_vez_y_comprobar_sin_escribir(base):
     assert len(cargados) == 8
     assert all(f[6] is not None and f[6] < 0 for f in cargados), "aprobados por acta"
 
-    with pytest.raises(pyodbc.Error, match="D10: ya hay un valor"):
+    with pytest.raises(pyodbc.Error, match="D10: esa clave ya tuvo un valor"):
         _ejecutar(base, _e702("CARGAR", HORARIOS))
     assert _valores(base, "CAJ[_]HORARIO[_]%") == cargados
 
@@ -228,7 +302,9 @@ def test_e702_carga_inicial_una_vez_y_comprobar_sin_escribir(base):
 
 
 def test_e702_carga_no_admite_la_bandera(base):
-    with pytest.raises(pyodbc.Error, match="Solo se admiten claves CAJ_HORARIO_"):
+    with pytest.raises(
+        pyodbc.Error, match="Solo se admiten las nueve claves CAJ_HORARIO_"
+    ):
         _ejecutar(
             base,
             _e702(
@@ -286,7 +362,7 @@ def test_e705_porcentaje_solo_carga_inicial_y_comprobar_sin_escribir(base):
     cargado = _valores(base, "TRX_IMPUESTO_COMISION_PORCENTAJE")
     assert [(f[2], f[3], f[6] < 0) for f in cargado] == [("15", DESDE, True)]
 
-    with pytest.raises(pyodbc.Error, match="D10: ya hay un porcentaje cargado"):
+    with pytest.raises(pyodbc.Error, match="D10: el porcentaje ya tuvo un valor"):
         _ejecutar(base, _e705("CARGAR", PORCENTAJE))
 
     contable = _consulta(
@@ -309,3 +385,233 @@ def test_e705_porcentaje_solo_carga_inicial_y_comprobar_sin_escribir(base):
         assert "57968" in str(error), str(error)
     assert _valores(base, "TRX_IMPUESTO_COMISION_PORCENTAJE") == cargado
     assert _valores(base, "FUNCION_COMISION_IMPUESTO") == bandera
+
+
+# --- Carga inicial por acta (D10) -------------------------------------------------------
+
+
+def _sin_cambios(antes: list[tuple], despues: list[tuple]) -> list[tuple]:
+    """Las filas que ya había siguen idénticas; devuelve las nuevas."""
+    previas = {f[:2]: f for f in antes}
+    assert [f for f in despues if f[:2] in previas] == antes
+    return [f for f in despues if f[:2] not in previas]
+
+
+def _rechaza(base: str, sql: str, mensaje: str) -> None:
+    antes = _todos(base)
+    with pytest.raises(pyodbc.Error, match=mensaje):
+        _ejecutar(base, sql)
+    assert _todos(base) == antes
+
+
+def _cancelar_todo(base: str, clave: str) -> None:
+    """Deja la clave como la deja PAR-CANCELAR: filas en C, sin borrar nada."""
+    _ejecutar(
+        base,
+        f"""UPDATE v SET Estado = 'C' FROM Parametros.ParametroValor v
+            JOIN Parametros.Parametro p ON p.IdParametro = v.IdParametro
+            WHERE p.Clave = '{clave}'""",
+    )
+
+
+def _horario(clave: str, agencia: str | None, desde: Any = DESDE) -> str:
+    alcance = "NULL" if agencia is None else f"'{agencia}'"
+    return (
+        "INSERT @Valores (Clave, IdAgencia, Valor, Desde) VALUES "
+        f"('{clave}', {alcance}, N'08:00-12:00', '{desde:%Y%m%d}');"
+    )
+
+
+def test_e702_carga_no_sustituye_un_valor_ni_reemplaza_uno_cancelado(fresca):
+    _ejecutar(fresca, _e702("CARGAR", HORARIOS))
+    # Ni en el mismo alcance ni encima del institucional (horario propio de agencia).
+    for agencia in (None, "001"):
+        _rechaza(
+            fresca,
+            _e702("CARGAR", _horario("CAJ_HORARIO_LUNES", agencia)),
+            "D10: esa clave ya tuvo un valor",
+        )
+    # Tampoco reemplaza lo que PAR-CANCELAR dejó cancelado.
+    _cancelar_todo(fresca, "CAJ_HORARIO_LUNES")
+    _rechaza(
+        fresca,
+        _e702("CARGAR", _horario("CAJ_HORARIO_LUNES", None)),
+        "D10: esa clave ya tuvo un valor",
+    )
+
+
+def test_e702_carga_solo_futura_sin_bandera_y_sin_tocar_lo_existente(fresca):
+    _rechaza(
+        fresca,
+        _e702("CARGAR", _horario("CAJ_HORARIO_LUNES", None, HOY)),
+        "deben empezar después de hoy",
+    )
+    for clave in ("FUNCION_CAJA_HORARIO", "CAJ_HORARIO_OTRA", "FUNCION_CAJA_DEPOSITO"):
+        _rechaza(
+            fresca,
+            _e702("CARGAR", _horario(clave, "001")),
+            "Solo se admiten las nueve claves CAJ_HORARIO_",
+        )
+    antes = _todos(fresca)
+    _ejecutar(fresca, _e702("CARGAR", HORARIOS))
+    nuevas = _sin_cambios(antes, _todos(fresca))
+    # Solo filas nuevas, activas, futuras, sin cadena previa y aprobadas por acta.
+    assert len(nuevas) == 8
+    assert all(
+        f[5] == DESDE and f[6] is None and f[7] == "A" and f[8] < 0 and f[9] is None
+        for f in nuevas
+    )
+
+
+def _comprobar_eventos(
+    eventos: list[dict[str, Any]], tabla: str, filas: list[tuple]
+) -> None:
+    assert sorted(e["idSolicitud"] for e in eventos) == sorted(f[8] for f in filas)
+    for evento in eventos:
+        congelar(evento)  # el relevo lo acepta
+        assert (evento["codigo"], evento["sujeto"], evento["resultado"]) == (
+            "PAR_VALOR_REGISTRADO",
+            "user_qa_registra",
+            "Exitoso",
+        )
+        assert evento["tablaAfectada"] == evento["tipoObjetivo"] == tabla
+        assert evento["correlacion"] and evento["idObjetivo"]
+        cambios = evento["cambios"]
+        assert cambios["acta"] == f"{HOY - timedelta(days=1):%Y-%m-%d}"
+        assert (cambios["solicitante"], cambios["aprobador"]) == (
+            "user_qa_registra",
+            "user_qa_aprueba",
+        )
+        assert cambios["antes"] == []
+        assert [d["IdSolicitud"] for d in cambios["despues"]] == [evento["idSolicitud"]]
+
+
+def test_e702_carga_deja_el_evento_con_el_acta_y_las_dos_personas(fresca):
+    antes = _todos(fresca)
+    _ejecutar(fresca, _e702("CARGAR", HORARIOS))
+    nuevas = _sin_cambios(antes, _todos(fresca))
+    eventos = _eventos(fresca)
+    _comprobar_eventos(eventos, "Parametros.Parametro", nuevas)
+    assert {e["idObjetivo"] for e in eventos} == {f"CAJ_HORARIO_{d}" for d in DIAS}
+
+
+def _una_gana(base: str, sql: str, mensaje: str, contar: Callable[[], int]) -> None:
+    resultados = _simultaneas(base, sql)
+    assert sorted(r == "ok" for r in resultados) == [False, True], resultados
+    assert mensaje in next(r for r in resultados if r != "ok")
+    assert contar() == 1
+
+
+def test_e702_carga_simultanea_solo_una_vez(fresca):
+    _una_gana(
+        fresca,
+        _e702("CARGAR", HORARIOS),
+        "D10: esa clave ya tuvo un valor",
+        lambda: len(_valores(fresca, "CAJ[_]HORARIO[_]LUNES")),
+    )
+    assert len(_valores(fresca, "CAJ[_]HORARIO[_]%")) == 8
+    assert len(_eventos(fresca)) == 8
+
+
+def _comision_sin_tratamiento(base: str) -> tuple[int, str]:
+    filas = _consulta(
+        base,
+        """SELECT TOP (1) c.IdComision, c.CodigoComision FROM Transacciones.Comisiones c
+           WHERE c.Estado = 'A' AND NOT EXISTS (
+               SELECT 1 FROM Transacciones.ComisionImpuesto i WHERE i.IdComision = c.IdComision)
+           ORDER BY c.IdComision""",
+    )
+    if not filas:
+        pytest.skip("El laboratorio no tiene una comisión activa sin tratamiento.")
+    return filas[0][0], filas[0][1]
+
+
+def test_e705_carga_inicial_no_sustituye_ni_reemplaza_y_deja_eventos(fresca):
+    comision, codigo = _comision_sin_tratamiento(fresca)
+    tratamiento = {
+        "/* ===== FIN ===== */": (
+            f"INSERT @Tratamientos VALUES ({comision}, '{codigo}', 'EXENTA', NULL, '{DESDE:%Y%m%d}');"
+            "\n/* ===== FIN ===== */"
+        )
+    }
+    bandera = _valores(fresca, "FUNCION_COMISION_IMPUESTO")
+    antes = _todos(fresca)
+    _ejecutar(fresca, _e705("CARGAR", PORCENTAJE | tratamiento))
+    nuevas = _sin_cambios(antes, _todos(fresca))
+    assert sorted(f[0] for f in nuevas) == ["T", "V"]
+    assert all(f[5] == DESDE and f[6] is None and f[8] < 0 for f in nuevas)
+    eventos = _eventos(fresca)
+    _comprobar_eventos(
+        [e for e in eventos if e["tablaAfectada"] == "Parametros.Parametro"],
+        "Parametros.Parametro",
+        [f for f in nuevas if f[0] == "V"],
+    )
+    _comprobar_eventos(
+        [e for e in eventos if e["tablaAfectada"] == "Transacciones.ComisionImpuesto"],
+        "Transacciones.ComisionImpuesto",
+        [f for f in nuevas if f[0] == "T"],
+    )
+    # Repetir no sustituye; un porcentaje cancelado tampoco se reemplaza por acta.
+    _rechaza(
+        fresca, _e705("CARGAR", tratamiento), "D10: la comisión ya tiene tratamiento"
+    )
+    _rechaza(fresca, _e705("CARGAR", PORCENTAJE), "D10: el porcentaje ya tuvo un valor")
+    _cancelar_todo(fresca, "TRX_IMPUESTO_COMISION_PORCENTAJE")
+    _rechaza(fresca, _e705("CARGAR", PORCENTAJE), "D10: el porcentaje ya tuvo un valor")
+    assert _valores(fresca, "FUNCION_COMISION_IMPUESTO") == bandera
+
+
+def test_e705_carga_simultanea_solo_una_vez(fresca):
+    _una_gana(
+        fresca,
+        _e705("CARGAR", PORCENTAJE),
+        "D10: el porcentaje ya tuvo un valor",
+        lambda: len(_valores(fresca, "TRX_IMPUESTO_COMISION_PORCENTAJE")),
+    )
+    assert len(_eventos(fresca)) == 1
+
+
+def test_e702_carga_espera_a_la_aplicacion_e008_y_no_duplica(fresca):
+    """Una PAR-EDITAR aprobada aplica el primer valor mientras alguien ejecuta CARGAR."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.pool import NullPool
+
+    from app.modules.parametros import general
+
+    motor = create_engine(
+        "mssql+pyodbc://",
+        creator=lambda: pyodbc.connect(ODBC + f"DATABASE={fresca}"),
+        poolclass=NullPool,
+    )
+    resultado: list[str] = []
+
+    def cargar() -> None:
+        try:
+            _ejecutar(fresca, _e702("CARGAR", HORARIOS))
+            resultado.append("ok")
+        except pyodbc.Error as error:
+            resultado.append(str(error))
+
+    hilo = threading.Thread(target=cargar)
+    with motor.connect() as conn:
+        # Como el manejador de PAR-EDITAR: bloquea la definición y programa el valor.
+        general.definicion(conn, "CAJ_HORARIO_LUNES", bloquear=True)
+        general.programar(
+            conn,
+            "CAJ_HORARIO_LUNES",
+            "08:00-12:00",
+            DESDE,
+            actor="user_qa_api",
+            solicitud=987654,
+        )
+        hilo.start()
+        hilo.join(timeout=3)
+        assert hilo.is_alive(), "CARGAR debe esperar a la transacción de E0-08"
+        conn.commit()
+    hilo.join()
+    motor.dispose()
+    assert len(resultado) == 1 and "D10: esa clave ya tuvo un valor" in resultado[0]
+    assert [(f[2], f[6]) for f in _valores(fresca, "CAJ[_]HORARIO[_]%")] == [
+        ("08:00-12:00", 987654)
+    ]
+    assert _eventos(fresca) == []

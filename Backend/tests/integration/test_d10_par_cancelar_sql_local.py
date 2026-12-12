@@ -55,6 +55,8 @@ from tests.integration.test_d10_sql_local import (
     SUPERVISOR,
     SUPERVISOR_002,
     SUPERVISOR_SIN,
+    con_constancia,
+    reversion,
 )
 from tests.sesion import USUARIO, simular_sesion
 
@@ -695,14 +697,39 @@ def test_migracion_seguridad_idempotente_y_reversible_solo_sin_uso():
         verificacion = (
             RAIZ / "scripts" / "sql" / "verificacion" / "d10_solicitudes_en_curso.sql"
         ).read_text(encoding="utf-8")
-        with closing(pyodbc.connect(ODBC + f"DATABASE={seg}", autocommit=True)) as c:
-            cursor = c.execute(verificacion)
-            assert cursor.fetchall() == []
-            assert cursor.nextset()
-            assert tuple(cursor.fetchone() or ()) == (1,)
+
+        def verificar() -> list[list[tuple]]:
+            with closing(
+                pyodbc.connect(ODBC + f"DATABASE={seg}", autocommit=True)
+            ) as c:
+                cursor, resultados = c.execute(verificacion), []
+                while True:
+                    resultados.append([tuple(f) for f in cursor.fetchall()])
+                    if not cursor.nextset():
+                        return resultados
+
+        en_curso, cancelar, operaciones, eventos, conservacion = verificar()
+        assert (en_curso, cancelar) == ([], [(1,)])
+        assert [(f[0], f[-1]) for f in operaciones] == [
+            ("PAR-CANCELAR", "LISTO"),
+            ("PAR-EDITAR", "LISTO"),
+        ]
+        assert [(f[0], f[-1]) for f in eventos] == [
+            ("PAR_VALOR_CANCELADO", "LISTO"),
+            ("PAR_VALOR_REGISTRADO", "LISTO"),
+        ]
+        # Un congelamiento olvidado se ve; la conservación no cambia al congelar.
+        reversion(seg, "CONGELAR")
+        try:
+            congelado = verificar()
+            assert [f[-1] for f in congelado[2]] == ["CONGELADA", "CONGELADA"]
+            assert congelado[4] == conservacion
+        finally:
+            reversion(seg, "DESCONGELAR")
         solicitudes = _consulta(
             seg, "SELECT COUNT(*) FROM Seguridad.SolicitudAprobacion"
         )
+        assert verificar()[4] == conservacion
         with pytest.raises(pyodbc.Error, match="57242"):
             _ejecutar(seg, bajada)
         assert fila() == esperado
@@ -717,11 +744,74 @@ def test_migracion_seguridad_idempotente_y_reversible_solo_sin_uso():
 # --- Concurrencia entre la sensibilidad (D1) y las solicitudes --------------------------
 
 
-def test_revertir_d1_con_una_solicitud_pendiente_la_deja_fallida(
+def _sensibilidad(coop: str, clave: str) -> bool:
+    return bool(
+        _consulta(
+            coop, "SELECT EsSensible FROM Parametros.Parametro WHERE Clave=?", clave
+        )[0][0]
+    )
+
+
+def test_revertir_d1_exige_congelar_y_resolver_las_solicitudes(
     bases, servicio, motores
 ):
-    """CooperativaDB no ve SeguridadDB: la guarda es la versión del objetivo. Una
-    solicitud pendiente cuando cambia la sensibilidad nunca se aplica."""
+    """Precondición obligatoria: PAR-EDITAR y PAR-CANCELAR congeladas en SeguridadDB y sin
+    solicitudes en curso sobre las banderas, acreditado con la constancia."""
+    coop, seg = bases
+    clave = "FUNCION_CAJA_APORTE"
+    objetivo = Objetivo("Parametro", clave, AGENCIA)
+    contenido = {
+        "valor": "true",
+        "vigenciaDesde": (HOY + timedelta(days=5)).isoformat(),
+    }
+    id_ = servicio.solicitar(
+        SOLICITANTE, "PAR-EDITAR", objetivo, contenido, HOY, CONTEXTO
+    )
+    with pytest.raises(pyodbc.Error, match="57243"):
+        _ejecutar(coop, A_BAJADA.read_text(encoding="utf-8"))
+    with pytest.raises(pyodbc.Error, match="Congele primero"):
+        reversion(seg, "CONSTANCIA")
+
+    reversion(seg, "CONGELAR")
+    try:
+        # Congelado: nadie crea ni aprueba cambios de parámetros.
+        for codigo, cuerpo in (
+            ("PAR-EDITAR", contenido),
+            ("PAR-CANCELAR", {"idParametroValor": 1}),
+        ):
+            assert _error(
+                servicio.solicitar, SOLICITANTE, codigo, objetivo, cuerpo, HOY, CONTEXTO
+            ) == (503, "OPERACION_NO_CONFIGURADA")
+        assert _error(servicio.aprobar, ADMIN_B, id_, "QA", CONTEXTO) == (
+            503,
+            "OPERACION_NO_CONFIGURADA",
+        )
+        assert _solicitud(motores, id_)["Estado"] == "Pendiente"
+        # Con una solicitud en curso no hay constancia; resolverla sí se puede.
+        with pytest.raises(pyodbc.Error, match="Hay solicitudes en curso"):
+            reversion(seg, "CONSTANCIA")
+        servicio.resolver(SOLICITANTE, id_, "Cancelada", "QA D10", CONTEXTO)
+        constancia = reversion(seg, "CONSTANCIA")
+        assert constancia is not None
+        _ejecutar(coop, con_constancia(A_BAJADA, constancia))
+        assert not _sensibilidad(coop, clave)
+    finally:
+        reversion(seg, "DESCONGELAR")
+        _ejecutar(coop, A_SUBIDA.read_text(encoding="utf-8"))
+    assert _sensibilidad(coop, clave)
+    # Descongelado, la cola vuelve a admitir solicitudes.
+    nuevo = servicio.solicitar(
+        SOLICITANTE, "PAR-EDITAR", objetivo, contenido, HOY, CONTEXTO
+    )
+    servicio.resolver(SOLICITANTE, nuevo, "Cancelada", "QA D10", CONTEXTO)
+
+
+def test_constancia_falsificada_no_aplica_una_solicitud_desactualizada(
+    bases, servicio, motores
+):
+    """Límite documentado: el down solo comprueba la forma y la antigüedad de la constancia.
+    Si alguien la falsifica, la versión del objetivo sigue impidiendo aplicar lo pendiente.
+    Es una defensa, no el mecanismo de reversión."""
     coop, _ = bases
     clave = "FUNCION_CAJA_APORTE"
     objetivo = Objetivo("Parametro", clave, AGENCIA)
@@ -735,8 +825,12 @@ def test_revertir_d1_con_una_solicitud_pendiente_la_deja_fallida(
         HOY,
         CONTEXTO,
     )
+    falsa = _consulta(
+        coop,
+        "SELECT N'D10|' + CONVERT(char(19), SYSUTCDATETIME(), 126) + N'|0'",
+    )[0][0]
     try:
-        _ejecutar(coop, A_BAJADA.read_text(encoding="utf-8"))
+        _ejecutar(coop, con_constancia(A_BAJADA, falsa))
         assert _error(servicio.aprobar, ADMIN_B, id_, "QA", CONTEXTO) == (
             409,
             "SOLICITUD_DESACTUALIZADA",
