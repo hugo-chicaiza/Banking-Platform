@@ -3,7 +3,7 @@
 # modo=verificar (por defecto): descarga el respaldo de B2, lo descifra, comprueba su suma
 # y lo restaura en un SQL Server temporal dentro del runner; informa filas por tabla y el
 # tiempo empleado. No toca Azure; la copia desaparece con el runner (PCI E-236).
-# modo=azure: restaura en una base NUEVA de `enquohub` (nunca encima de la real). Exige
+# modo=azure: restaura en una base NUEVA de `enquohub1` (nunca encima de la real). Exige
 # escribir RESTAURAR en `confirmar`. Ojo: una base nueva en Azure puede tener costo; bórrela
 # al terminar. Procedimiento: Backend/docs/E0-02-respaldos.md
 name: Restaurar respaldo de base de datos
@@ -20,7 +20,7 @@ on:
         description: "Archivo en B2 (vacío = el más reciente), p. ej. CooperativaDB_20261120T070000Z.bacpac.gz.enc"
         required: false
       modo:
-        description: verificar (SQL Server temporal) o azure (base nueva en enquohub)
+        description: verificar (SQL Server temporal) o azure (base nueva en enquohub1)
         type: choice
         options: [verificar, azure]
         default: verificar
@@ -40,7 +40,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SQL_SERVER: enquohub
+  SQL_SERVER: enquohub1
   SQLPACKAGE_VERSION: "170.5.76"
 
 jobs:
@@ -132,11 +132,11 @@ jobs:
         if: inputs.modo == 'azure'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_5769855C78C44FA798C2BEAAC67773A8 }}
-          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_3ED80B0E825E4C2BA2CDD1A01AA83F5E }}
-          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_5DBED6A2C4A34333A97D033402FFD8F2 }}
+          client-id: ${{ secrets.AZUREAPPSERVICE_CLIENTID_D2678F9DC6BA47A3938E4EF3B245C6F4 }}
+          tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID_2A0974C4AB8A49269845A762FB8FC8EA }}
+          subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID_C0F0C8ED35284B09B3E8440B3AC5F9B8 }}
 
-      - name: Restaurar en una base nueva de enquohub
+      - name: Restaurar en una base nueva de enquohub1
         if: inputs.modo == 'azure'
         env:
           SQL_USER: ${{ secrets.SQL_ADMIN_USER }}
