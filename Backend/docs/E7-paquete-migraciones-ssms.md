@@ -6,9 +6,16 @@ En este documento se ordenan las migraciones, la configuración y los verificado
 
 ## Evidencia de Azure (12-12-2026)
 
-Los dos verificadores se ejecutaron en Azure:
-- **Grupo A: aplicado completo.** 17 de 20 controles de CooperativaDB; los eventos de SeguridadDB del grupo A están activos.
-- **Faltan:** B1 (`CAJ_APORTE` y `CAJ_PAGO_REDENCION` no existen), B2 y C1.
+**Estado: los grupos A, B y C están aplicados.** Ninguna migración de E7 queda pendiente.
+
+| Ejecución | CooperativaDB | SeguridadDB |
+| --- | --- | --- |
+| Primera | 17 de 20 controles: grupo A completo; faltaban B2 y C1 | Faltaban `CAJ_APORTE` y `CAJ_PAGO_REDENCION` (B1) |
+| Última, después de B1, B2 y C1 | 20 de 20 controles de migraciones e índices; `APR_MAX_INTENTOS_RECUPERACION` = 10; las siete banderas en `false`; las cuatro plantillas de ventanilla y aportes vigentes | 9 de 9 objetos; 23 de 23 eventos activos; tareas de aprobaciones con ejecuciones exitosas; resultados 5 a 8 vacíos; 5 rechazos históricos `SOLICITUD_DESACTUALIZADA` |
+
+C1 se aplicó antes de desplegar el código de E0-08, lo que es compatible. Después del despliegue de E0-08 (#717), los verificadores se repitieron: `APR_MAX_INTENTOS_RECUPERACION` = 10, las siete banderas en `false`, las tres tareas de aprobaciones con ejecuciones exitosas hacia las 17:11:50 UTC, los resultados 5 a 8 vacíos y solo los cinco rechazos históricos.
+
+Pendiente fuera de las migraciones: el grupo D (configuración VENT de aportes y redenciones) y el grupo E (habilitación). Su orden está en [E7-orden-habilitacion-ventanilla.md](E7-orden-habilitacion-ventanilla.md).
 - La migración opcional de E1-04 `202611240900_e104_roles_aprobacion` (SeguridadDB) no está aplicada. No forma parte de E7 y este paquete no la incluye. Para aplicarla se necesita el permiso institucional `E104_PERMISO_APROBAR_ROLES`.
 
 ## Antes de empezar
@@ -61,9 +68,8 @@ Dentro de cada grupo, primero SeguridadDB y después CooperativaDB. Así, cuando
 
 Las migraciones anteriores a diciembre, como `e7401_*`, `e703_*` y `e706_*`, también figuran como aplicadas.
 
-### Grupo B · E7-10, rama `feat/e7-10-aporte-ventanilla` (sin integrar)
+### Grupo B · E7-10, PR #715 integrado y desplegado; **aplicadas en Azure**
 
-Se aplica cuando el PR de E7-10 esté integrado y antes de desplegar ese código.
 
 | # | Base | Archivo | SHA-256 |
 | --- | --- | --- | --- |
@@ -72,7 +78,7 @@ Se aplica cuando el PR de E7-10 esté integrado y antes de desplegar ese código
 | — | CooperativaDB | `202612111000_e710_aporte_ventanilla.down.sql` | `498819696bda4e6115b23da2cfa50c189a65792fddbc05d232f236250f619939` |
 | — | SeguridadDB | `202612111001_e710_evento_aporte.down.sql` | `e391bdd2afe91ff37914353bcd054bece5b4b4fd55c5b646b1671c8416bbfde4` |
 
-### Grupo C · E0-08, rama `fix/e0-08-rechazo-definitivo-diferido` (commit `590bacad`, sin integrar)
+### Grupo C · E0-08, PR #717 integrado y desplegado; **aplicada en Azure**
 
 | # | Base | Archivo | SHA-256 |
 | --- | --- | --- | --- |
@@ -83,9 +89,9 @@ C1 crea el parámetro `APR_MAX_INTENTOS_RECUPERACION` con el valor 10. Si C1 tod
 
 El código de E0-08 sí tiene que estar desplegado antes de encender `FUNCION_TRANSACCION_REVERSO` o `FUNCION_CAJA_APORTE`. Sin ese código, un rechazo definitivo deja la solicitud reintentándose cada 60 segundos, sin límite.
 
-Los hashes de los grupos B y C corresponden a los commits `cd564faf` y `590bacad`.
+Los hashes de los grupos B y C corresponden a los commits `cd564faf` y `590bacad`. Son el contenido LF de git; una copia de trabajo con CRLF da otro hash con el mismo contenido.
 
-### Grupo D · Configuración de E7-10, después de B2
+### Grupo D · Configuración de E7-10 (**pendiente**)
 
 | Archivo | SHA-256 |
 | --- | --- |
