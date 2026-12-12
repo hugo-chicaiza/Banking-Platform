@@ -120,6 +120,14 @@ def test_traslado_liga_ambos_movimientos_y_conserva_efectivo(ctx):
             "SALDO_INSUFICIENTE",
         ),
         (
+            # E7-13 #63, criterio 3: el excedente supera el saldo (220 > 200).
+            {
+                "tipoMovimiento": "EnvioExcedente",
+                "desglose": [{"idDenominacion": 1, "cantidad": 11}],
+            },
+            "BOVEDA_SIN_EFECTIVO",
+        ),
+        (
             {"desglose": [{"idDenominacion": 99, "cantidad": 1}]},
             "DENOMINACION_NO_ENCONTRADA",
         ),
@@ -130,6 +138,8 @@ def test_rechazos_no_mueven_efectivo(ctx, datos, code):
     r = ctx.ejecutar(f"{BASE}/bovedas/1/movimientos", json=ctx.movimiento(**datos))
     assert r.status_code in (409, 422), r.text
     assert r.json()["code"] == code
+    if code == "BOVEDA_SIN_EFECTIVO":
+        assert r.status_code == 409
     assert {
         k: v
         for k, v in ctx.state.items()

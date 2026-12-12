@@ -198,12 +198,13 @@ def _aplicar(
     saldo = boveda["saldo_actual"] + (monto if ingreso else -monto)
     if monto <= 0 or monto > _MAX_DINERO or saldo > _MAX_DINERO:
         raise problema(422, "MONTO_FUERA_RANGO", "El monto excede el rango permitido.")
-    if saldo < 0 or (
-        not ingreso
-        and any(
-            inventario.get(i, {}).get("cantidad_actual", 0) < n
-            for i, n in piezas.items()
+    if saldo < 0:
+        # E7-13 #63, criterio 3: el egreso supera el saldo de la bóveda.
+        raise problema(
+            409, "BOVEDA_SIN_EFECTIVO", "El monto supera el saldo de la bóveda."
         )
+    if not ingreso and any(
+        inventario.get(i, {}).get("cantidad_actual", 0) < n for i, n in piezas.items()
     ):
         raise problema(
             422,
@@ -336,10 +337,10 @@ def movimiento_efectivo_atm(
             contabilizar=False,
         )
     except HTTPException as error:
-        if (
-            error.status_code == 422
-            and not ingreso
-            and _codigo(error) == "SALDO_INSUFICIENTE"
+        # El contrato ATM conserva un solo código para cualquier faltante de efectivo.
+        if not ingreso and _codigo(error) in (
+            "SALDO_INSUFICIENTE",
+            "BOVEDA_SIN_EFECTIVO",
         ):
             raise problema(
                 422,

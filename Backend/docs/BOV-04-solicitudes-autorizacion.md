@@ -38,6 +38,17 @@ traslado se requiere idBovedaContraparte. Los ajustes de caja se realizan
 mediante el arqueo. Las solicitudes EJECUTADA del flujo anterior se mantienen
 en el historial. La ejecución directa de movimientos responde 410.
 
+Hay dos rechazos posibles por falta de efectivo. Ambos se aplican al crear la
+solicitud y otra vez al ejecutarla:
+
+- Si el egreso supera el saldo de la bóveda, se responde
+  `409 BOVEDA_SIN_EFECTIVO` (E7-13 #63, criterio 3).
+- Si el saldo alcanza pero faltan piezas de alguna denominación, se mantiene
+  `422 SALDO_INSUFICIENTE`.
+
+El abastecimiento de ATM (E10-03) no cambia: en ambos casos responde
+`422 BOVEDA_SIN_DENOMINACION`.
+
 Cuando el cliente envía una **Idempotency-Key** de 1 a 64 caracteres al
 crear, puede repetir la misma solicitud con el mismo usuario, clave y
 datos aunque la solicitud ya se haya cerrado. La misma clave con otra
