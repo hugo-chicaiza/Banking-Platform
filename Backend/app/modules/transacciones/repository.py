@@ -38,10 +38,9 @@ _FILTROS = {
     "numero_comprobante": (
         " AND t.NumeroComprobante = CAST(:numero_comprobante AS varchar(30))"
     ),
-    "id_agencia": " AND t.IdAgencia = :id_agencia",
     "desde": " AND t.FechaHoraSistema >= :desde",
     "hasta": " AND t.FechaHoraSistema < :hasta",
-    # SUPERVISOR: solo su agencia (de la transacción o, si no tiene, de la cuenta)
+    # Agencia efectiva de la transacción o, si falta, de la cuenta.
     "alcance": " AND t.AgenciaOperacion = :alcance",
 }
 ORDEN = {
