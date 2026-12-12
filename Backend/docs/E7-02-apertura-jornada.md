@@ -62,6 +62,11 @@ Queda pendiente que la institución defina los horarios y active la función, pr
 Con la función encendida se necesitan las ocho claves de día y feriado.
 
 Scripts en `scripts/sql/e7/`: `verificar_e702_horarios.sql` (solo lectura) y `configurar_e702_horarios.sql`, con los
-valores en blanco y en modo ensayo. Su `@Accion` carga los horarios (`CARGAR`) o enciende y apaga la función
-(`ACTIVAR`, `APAGAR`); se niega a encender si falta un horario aprobado. Es para la carga
-inicial aprobada por acta: no pasa por la cola E0-08 ni registra auditoría. Los cambios posteriores van por E1-10.
+valores en blanco y en modo ensayo. Su `@Accion` carga los horarios (`CARGAR`) o comprueba, sin escribir, que
+cada agencia tenga los ocho horarios vigentes y aprobados (`COMPROBAR`). `CARGAR` es solo para la carga inicial
+aprobada por acta: no pasa por la cola E0-08, deja el evento `PAR_VALOR_REGISTRADO` con el acta, quien registra y
+quien aprueba, y se niega si la clave tuvo algún valor en cualquier alcance o estado (cancelados incluidos). Los
+cambios posteriores, incluido un horario propio de agencia, van por E1-10 (`PAR-EDITAR` o `PAR-CANCELAR`).
+
+D10: `FUNCION_CAJA_HORARIO` es sensible. El script ya no la enciende ni la apaga (`ACTIVAR` y `APAGAR` se
+rechazan); se cambia por la API de parámetros con aprobación `PAR-EDITAR` de otra persona.

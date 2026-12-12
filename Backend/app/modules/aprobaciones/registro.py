@@ -58,6 +58,9 @@ class Operacion:
     permiso_ejecucion: str | None = None
     aplicar_con_aprobador: Callable[[Connection, Objetivo, int], None] | None = None
     solicitud_unica: bool = False
+    # Otras operaciones que no pueden estar en curso a la vez sobre el mismo objetivo
+    # (por ejemplo, programar y cancelar valores del mismo parametro y alcance).
+    codigos_excluyentes: frozenset[str] = frozenset()
     aplicar_diferido: bool = False
     validar_aprobador: Callable[[Objetivo, int], None] | None = None
     contexto_aplicacion: Callable[[], AbstractContextManager[None]] | None = None

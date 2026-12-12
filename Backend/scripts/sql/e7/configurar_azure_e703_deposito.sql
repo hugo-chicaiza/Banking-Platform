@@ -6,7 +6,11 @@
    de Cobro_Comision por SIS (ver configurar_azure_e705_cobro_sis.sql).
 
    - CAJ_MONTO_ORIGEN_FONDOS: obligatorio y GLOBAL (el parámetro no admite agencia).
-   - FUNCION_CAJA_DEPOSITO: obligatorio; global o solo una agencia piloto.
+   - FUNCION_CAJA_DEPOSITO: global o solo una agencia piloto. Obligatorio mientras la
+     bandera no sea sensible. Con D10 (migración 202612121400) es sensible: se deja
+     @HabilitarDeposito = NULL y se habilita por la API de parámetros, con la solicitud
+     de un ADMIN y la aprobación de otra persona (PAR-EDITAR).
+   - Ninguna clave sensible se escribe aquí (57807): eludiría la aprobación independiente.
    - CAJ_SERIES_DENOMINACIONES: opcional y GLOBAL. Lista JSON de billetes activos del
      catálogo, p. ej. N'["100.00"]'. Requiere la migración 202612091800. Para activar la
      política, verificar que el backend y frontend de E9-09 admitan las series al confirmar
@@ -34,8 +38,12 @@ IF @Confirmar <> 1
 IF DB_NAME() <> N'CooperativaDB'
     THROW 57791, 'Este script es para CooperativaDB.', 1;
 IF @Responsable IS NULL OR @VigenciaDesde IS NULL OR @MontoOrigenFondos IS NULL
-   OR @HabilitarDeposito IS NULL
+   OR (@HabilitarDeposito IS NULL AND (@AgenciaDeposito IS NOT NULL OR EXISTS (
+        SELECT 1 FROM Parametros.Parametro WHERE Clave = 'FUNCION_CAJA_DEPOSITO' AND EsSensible = 0)))
     THROW 57792, 'Falta una decisión institucional: no se asumen valores por defecto.', 1;
+IF @HabilitarDeposito IS NOT NULL AND EXISTS (
+    SELECT 1 FROM Parametros.Parametro WHERE Clave = 'FUNCION_CAJA_DEPOSITO' AND EsSensible = 1)
+    THROW 57807, 'FUNCION_CAJA_DEPOSITO es sensible (D10): deje @HabilitarDeposito = NULL y cámbiela por la API de parámetros con aprobación independiente.', 1;
 IF @Responsable NOT LIKE 'user[_]%' OR LEN(@Responsable) <= 5
     THROW 57806, '@Responsable debe ser el sujeto WorkOS (user_...), como exige CK_ParametroValor_Actor.', 1;
 IF @MontoOrigenFondos <= 0
@@ -110,33 +118,46 @@ BEGIN
         THROW 57804, 'Las series afectan el cobro en efectivo de E9-09: confirme con @ConfirmarImpactoE909 = 1.', 1;
 END;
 
+-- Intercalación explícita (error 468): Parametros.Parametro.Clave es Latin1_General_100_BIN2
+-- en la migración de estructura y puede diferir del predeterminado de la base, que es el que
+-- toman las columnas sin COLLATE de esta tabla variable. Cada comparación con p.Clave fija BIN2.
 DECLARE @valores TABLE (
-    Clave varchar(60) NOT NULL, IdAgencia char(3) NULL, Valor nvarchar(500) NOT NULL);
+    Clave varchar(60) COLLATE Latin1_General_100_BIN2 NOT NULL,
+    IdAgencia char(3) COLLATE DATABASE_DEFAULT NULL,
+    Valor nvarchar(500) COLLATE DATABASE_DEFAULT NOT NULL);
 INSERT @valores VALUES
-    ('CAJ_MONTO_ORIGEN_FONDOS', NULL, CONVERT(nvarchar(500), @MontoOrigenFondos)),
-    ('FUNCION_CAJA_DEPOSITO', @AgenciaDeposito,
+    ('CAJ_MONTO_ORIGEN_FONDOS', NULL, CONVERT(nvarchar(500), @MontoOrigenFondos));
+IF @HabilitarDeposito IS NOT NULL
+    INSERT @valores VALUES ('FUNCION_CAJA_DEPOSITO', @AgenciaDeposito,
         CASE WHEN @HabilitarDeposito = 1 THEN N'true' ELSE N'false' END);
 IF @SeriesDenominaciones IS NOT NULL
     INSERT @valores VALUES ('CAJ_SERIES_DENOMINACIONES', NULL, @SeriesDenominaciones);
 
 BEGIN TRANSACTION;
 
+-- Ninguna clave sensible (E0-08): bajo bloqueo, por si D10 se aplicó mientras tanto.
+IF EXISTS (
+    SELECT 1 FROM Parametros.Parametro p WITH (UPDLOCK, HOLDLOCK)
+    JOIN @valores d ON d.Clave COLLATE Latin1_General_100_BIN2 = p.Clave
+    WHERE p.EsSensible = 1)
+    THROW 57807, 'Hay una clave sensible entre los valores: se cambia por la API de parámetros con aprobación independiente.', 1;
+
 -- Valores programados desde la fecha o después: E0-09 exige cancelarlos antes.
 IF EXISTS (
     SELECT 1 FROM Parametros.ParametroValor v WITH (UPDLOCK, HOLDLOCK)
     JOIN Parametros.Parametro p ON p.IdParametro = v.IdParametro
-    JOIN @valores d ON d.Clave = p.Clave
+    JOIN @valores d ON d.Clave COLLATE Latin1_General_100_BIN2 = p.Clave
      AND (v.IdAgencia = d.IdAgencia OR (v.IdAgencia IS NULL AND d.IdAgencia IS NULL))
     WHERE v.Estado = 'A' AND v.VigenciaDesde >= @VigenciaDesde AND v.Valor <> d.Valor)
     THROW 57805, 'Hay un valor programado desde esa fecha o después: cancélelo en E0-09 antes.', 1;
 
 DECLARE @cambios TABLE (
-    Clave varchar(60) NOT NULL, IdParametro int NOT NULL, IdAgencia char(3) NULL,
-    Valor nvarchar(500) NOT NULL, IdAnterior int NULL, HastaAnterior date NULL);
+    Clave varchar(60) COLLATE Latin1_General_100_BIN2 NOT NULL, IdParametro int NOT NULL,
+    IdAgencia char(3) COLLATE DATABASE_DEFAULT NULL, Valor nvarchar(500) COLLATE DATABASE_DEFAULT NOT NULL, IdAnterior int NULL, HastaAnterior date NULL);
 INSERT @cambios (Clave, IdParametro, IdAgencia, Valor, IdAnterior, HastaAnterior)
 SELECT d.Clave, p.IdParametro, d.IdAgencia, d.Valor, a.IdParametroValor, a.VigenciaHasta
 FROM @valores d
-JOIN Parametros.Parametro p ON p.Clave = d.Clave
+JOIN Parametros.Parametro p ON p.Clave = d.Clave COLLATE Latin1_General_100_BIN2
 OUTER APPLY (
     SELECT TOP (1) v.IdParametroValor, v.VigenciaHasta, v.Valor
     FROM Parametros.ParametroValor v WITH (UPDLOCK, HOLDLOCK)
@@ -166,7 +187,7 @@ COMMIT;
 SELECT p.Clave, v.IdAgencia, v.Valor, v.VigenciaDesde, v.VigenciaHasta, v.CreadoPor
 FROM Parametros.ParametroValor v
 JOIN Parametros.Parametro p ON p.IdParametro = v.IdParametro
-JOIN @valores d ON d.Clave = p.Clave
+JOIN @valores d ON d.Clave COLLATE Latin1_General_100_BIN2 = p.Clave
  AND (v.IdAgencia = d.IdAgencia OR (v.IdAgencia IS NULL AND d.IdAgencia IS NULL))
 WHERE v.Estado = 'A' AND v.VigenciaDesde <= @VigenciaDesde
   AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta >= @VigenciaDesde);

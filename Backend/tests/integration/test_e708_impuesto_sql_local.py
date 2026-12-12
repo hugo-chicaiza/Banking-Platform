@@ -52,6 +52,7 @@ pytestmark = pytest.mark.skipif(
     or not re.fullmatch(r"SeguridadDB_\w*Limpio\w*_Lab\w*", SEGURIDAD),
     reason="Requiere copias locales limpias del laboratorio E7.",
 )
+REVERSO = "FUNCION_TRANSACCION_REVERSO"
 MONTO = Decimal(40)
 PIEZAS = 4  # billetes de 10 que salen con el retiro y vuelven con el reverso
 CAJERO = Actor(
@@ -93,9 +94,12 @@ def motores() -> Iterator[tuple[Engine, Engine]]:
         conn.exec_driver_sql(PLANTILLA_CON_IMPUESTO)
         _poner(conn, FUNCION, "true")
         _poner(conn, PORCENTAJE, "10")
+        # D10: el reverso diferido comprueba su bandera al aplicarse.
+        _poner(conn, REVERSO, "true")
     yield cooperativa, seguridad
     with cooperativa.begin() as conn:
         _poner(conn, FUNCION, "false")
+        _poner(conn, REVERSO, "false")
     cooperativa.dispose()
     seguridad.dispose()
 

@@ -27,6 +27,7 @@ from app.modules.contabilidad.asientos import (
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
+from app.modules.parametros.general import verificar_funcion
 from app.modules.parametros.schemas import CobroComision
 from app.modules.transacciones import cobro_ventanilla, nucleo, repository
 from app.modules.transacciones.contabilidad_ventanilla import (
@@ -47,6 +48,8 @@ from app.modules.transacciones.numeracion import (
 ENVIO = "Transferencia_Enviada"
 RECEPCION = "Transferencia_Recibida"
 PLANTILLA = "CUENTAS_TRANSFERENCIA_INTERNA"
+# D10: bandera sensible por agencia; se consulta en la agencia de origen.
+FUNCION = "FUNCION_CAJA_TRANSFERENCIA"
 
 
 def consultar_destino(conn: Connection, numero: str) -> CuentaDestino:
@@ -124,6 +127,9 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
 
     def preparar(self, conn: Connection, fecha_hora: datetime) -> None:
         self.fecha_hora = fecha_hora
+        # D10: solo la agencia de origen (la del cajero). La cuenta destinataria conserva
+        # sus validaciones (cuenta operable, recepción VENT permitida, autorización).
+        verificar_funcion(conn, FUNCION, fecha_hora.date(), self.usuario.agencia())
 
     def bloquear_contexto(
         self,

@@ -10,8 +10,11 @@
    - e710_procesamiento_redencion: código de procesamiento de 6 dígitos del pago de redención.
      Se configura cada fila cuyo código esté presente; al menos uno es obligatorio.
    - e710_prefijo (opcional): si falta, se usa el prefijo común de Depósito y Retiro VENT.
-   Las filas se crean con Permitido=0 y las banderas siguen apagadas: habilitarlas es una
-   decisión posterior (E0-09). Idempotente; rechaza diferencias con filas existentes. */
+   Las banderas siguen apagadas: habilitarlas es una decisión posterior (E0-09).
+   Sin D10 las filas se crean con Permitido=0. Con D10 (migración 202612121400) y la
+   bandera de la fila sensible y apagada en todo alcance, la fila queda Permitido=1 (nueva
+   o existente): la bandera, que exige aprobación independiente, es el único control.
+   Idempotente; rechaza diferencias con filas existentes. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
@@ -95,10 +98,40 @@ IF EXISTS (
         EXCEPT SELECT f.Procesamiento,f.Plantilla,f.Movimiento,@prefijo))
     THROW 57911, N'La configuración VENT existente de E7-10 difiere de los valores solicitados.', 1;
 
+-- D10: si la bandera de la fila es sensible y no tiene ningún valor 'true' vigente ni
+-- programado (en ningún alcance), la fila queda Permitido=1. Desde entonces la bandera,
+-- que solo cambia con aprobación independiente (PAR-EDITAR), es el único control para
+-- habilitar la operación. Sin D10, o con la bandera encendida, la fila sigue como estaba.
+DECLARE @hoy date = CONVERT(date, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time');
+-- COLLATE explicito en las comparaciones: las columnas reales pueden diferir del
+-- predeterminado de la base (error 468).
+DECLARE @habilitable TABLE (
+    Tipo varchar(40) PRIMARY KEY, Clave varchar(60) NOT NULL, Habilitable bit NOT NULL DEFAULT 0);
+INSERT @habilitable (Tipo, Clave)
+SELECT f.Tipo, CASE f.Tipo WHEN 'Aporte_Certificado' THEN 'FUNCION_CAJA_APORTE'
+                    ELSE 'FUNCION_CAJA_PAGO_REDENCION' END
+FROM @filas f;
+IF OBJECT_ID(N'Parametros.Parametro', N'U') IS NOT NULL
+    UPDATE h SET Habilitable = 1
+    FROM @habilitable h
+    WHERE EXISTS (
+        SELECT 1 FROM Parametros.Parametro p WITH (UPDLOCK,HOLDLOCK)
+        WHERE p.Clave = h.Clave COLLATE Latin1_General_100_BIN2 AND p.EsSensible = 1 AND p.Estado = 'A' AND p.TipoDato = 'Booleano'
+          AND NOT EXISTS (SELECT 1 FROM Parametros.ParametroValor v WITH (UPDLOCK,HOLDLOCK)
+                          WHERE v.IdParametro = p.IdParametro AND v.Estado = 'A' AND v.Valor <> 'false'
+                            AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta >= @hoy)));
+
+UPDATE c SET Permitido = 1
+FROM Transacciones.TipoTransaccionCanal c
+JOIN @habilitable h
+  ON h.Tipo COLLATE Latin1_General_100_BIN2 = c.CodigoTipo AND h.Habilitable = 1
+WHERE c.IdCanal = @vent AND c.Permitido = 0;
+
 INSERT Transacciones.TipoTransaccionCanal
     (CodigoTipo,IdCanal,Permitido,CodigoProcesamiento,CodigoTipoAsiento,CodigoMovimientoCaja,PrefijoComprobante)
-SELECT f.Tipo,@vent,0,f.Procesamiento,f.Plantilla,f.Movimiento,@prefijo
+SELECT f.Tipo,@vent,h.Habilitable,f.Procesamiento,f.Plantilla,f.Movimiento,@prefijo
 FROM @filas f
+JOIN @habilitable h ON h.Tipo = f.Tipo
 WHERE NOT EXISTS (SELECT 1 FROM Transacciones.TipoTransaccionCanal c WITH (UPDLOCK,HOLDLOCK)
     WHERE c.IdCanal=@vent AND c.CodigoTipo=f.Tipo);
 

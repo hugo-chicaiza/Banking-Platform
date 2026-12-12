@@ -11,7 +11,7 @@ from hmac import compare_digest
 from typing import Any, cast
 
 from fastapi import HTTPException
-from sqlalchemy import Connection, Engine
+from sqlalchemy import Connection, Engine, bindparam
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
@@ -133,13 +133,16 @@ class Servicio:
             self._catalogo(seg, operacion)
             if operacion.aplicar_diferido:
                 operacion.manejador.version(seg, objetivo)
+            codigos = sorted(operacion.codigos_excluyentes | {codigo})
             existe = seg.execute(
                 repo.consulta("""SELECT IdSolicitud FROM Seguridad.SolicitudAprobacion WITH(UPDLOCK,HOLDLOCK)
-                WHERE IdOrganizacion=:org AND CodigoTransaccion=:codigo AND TipoObjetivo=:tipo AND IdObjetivo=:objetivo
-                AND (IdAgencia=:agencia OR (IdAgencia IS NULL AND :agencia IS NULL)) AND (EnCurso=1 OR :unica=1)"""),
+                WHERE IdOrganizacion=:org AND CodigoTransaccion IN :codigos AND TipoObjetivo=:tipo AND IdObjetivo=:objetivo
+                AND (IdAgencia=:agencia OR (IdAgencia IS NULL AND :agencia IS NULL)) AND (EnCurso=1 OR :unica=1)""").bindparams(
+                    bindparam("codigos", expanding=True)
+                ),
                 {
                     "org": actor.organizacion,
-                    "codigo": codigo,
+                    "codigos": codigos,
                     "tipo": objetivo.tipo,
                     "objetivo": objetivo.id,
                     "agencia": objetivo.agencia,

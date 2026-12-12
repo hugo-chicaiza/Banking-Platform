@@ -73,6 +73,11 @@ comisión se rechazan (`IMPUESTO_VIGENCIA_INCOMPATIBLE`); afecta al ATM, que ope
 empezar un día hábil que siga a otro hábil.
 
 Scripts en `scripts/sql/e7/`: `verificar_e705_impuesto.sql` (solo lectura) y `configurar_e705_impuesto.sql`, con
-los valores en blanco y en modo ensayo. Su `@Accion` carga los valores (`CARGAR`) o enciende y apaga la función
-(`ACTIVAR`, `APAGAR`); se niega a encender si falta algo. Es para la carga inicial aprobada por acta: no pasa por
-la cola E0-08 ni registra auditoría. Los cambios posteriores van por la API.
+los valores en blanco y en modo ensayo. Su `@Accion` carga los valores (`CARGAR`) o comprueba, sin escribir, que
+no falte nada para encender la función (`COMPROBAR`). `CARGAR` es solo para la carga inicial aprobada por acta:
+no pasa por la cola E0-08, deja el evento `PAR_VALOR_REGISTRADO` con el acta, quien registra y quien aprueba, y se
+niega si el porcentaje tuvo algún valor (cancelados incluidos) o la comisión algún tratamiento. Los cambios
+posteriores van por la API (`PAR-EDITAR`, `PAR-CANCELAR` o `PAR-COMISION`).
+
+D10: `FUNCION_COMISION_IMPUESTO` es sensible. El script ya no la enciende ni la apaga (`ACTIVAR` y `APAGAR` se
+rechazan); se cambia por la API de parámetros con aprobación `PAR-EDITAR` de otra persona.

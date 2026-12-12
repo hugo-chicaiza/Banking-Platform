@@ -8,6 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.core.api.errors import problema
 from app.modules.caja import aprobacion_monetaria, service
 from app.modules.caja.router import router
 from app.modules.caja.schemas import OperacionVentanilla
@@ -43,10 +44,16 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
 def test_caj09_funcion_apagada_responde_404_antes_del_catalogo(
     ctx: Contexto, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Sin bandera vigente: 404 sin resolver canal ni país y sin mover nada."""
+    """Sin bandera vigente: 404 sin mover nada.
+
+    D10: el envío intenta resolver el canal solo para devolver una operación ya
+    registrada; si el catálogo falla, la respuesta sigue siendo el 404 de la función.
+    """
     ctx.conn.execute.return_value.mappings.return_value.first.return_value = None
     ctx.fake("buscar_por_registro_unico", None, trx_repo)
-    catalogo = Mock(side_effect=AssertionError("no debe leerse el catálogo"))
+    catalogo = Mock(
+        side_effect=problema(503, "CONFIGURACION_INCOMPLETA", "Catálogo incompleto.")
+    )
     monkeypatch.setattr(
         contabilidad_ventanilla.catalogo_operacion, "id_canal", catalogo
     )
@@ -66,7 +73,6 @@ def test_caj09_funcion_apagada_responde_404_antes_del_catalogo(
         r = ctx.cliente.post(f"{BASE}/jornadas/55/{ruta}", json=cuerpo)
         assert r.status_code == 404, r.json()
         assert code(r) == "FUNCION_NO_DISPONIBLE"
-    catalogo.assert_not_called()
     assert not ctx.llamadas["buscar_por_registro_unico"]
     assert not ctx.llamadas.get("insertar_transaccion")
     assert ctx.resultado_auditoria() == "Fallido"

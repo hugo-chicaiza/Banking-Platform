@@ -38,17 +38,17 @@ No se asumen valores. Cada decisión se conserva como respaldo de la aprobación
 | D7 | Códigos de procesamiento de 6 dígitos para transferencia enviada y recibida | Transacciones | E7-11 |
 | D8 | Códigos de procesamiento de 6 dígitos para aporte y pago de redención | Transacciones | E7-10 |
 | D9 | Confirmar la cuenta `3103` como hoja de CAPITAL de `CERTIFICADO_APORTACION`, y el cierre mensual con saldo | Contabilidad | Aporte (E7-10) |
-| D10 | Mecanismo para poner `Permitido=1` en las filas VENT de E7-10 y E7-11 | Responsable de la plataforma | E7-10 y E7-11 |
 | D11 | Permisos por rol: `trx-reversar`, `trx-aprobar-reverso`, `trx-comprobante` y `caja:aprobar-monetaria` | Seguridad | E7-06, E7-07 y E7-08 |
 
-**Sobre D10:**
-- `configurar_e710_aportes.sql` y `configurar_e711_vent.sql` crean sus filas con `Permitido=0`.
-- El repositorio no tiene un script ni una ruta de la API que cambie `Permitido` en esas filas.
-- Antes de habilitar E7-10 o E7-11, hay que decidir y revisar ese mecanismo. Este documento no lo inventa.
+**Mecanismo implementado en D10.** Una vez aplicadas las migraciones de D10,
+`configurar_e710_aportes.sql` y `configurar_e711_vent.sql` dejan las filas VENT de E7-10
+y E7-11 con `Permitido=1` si la bandera correspondiente es sensible y no tiene ningún
+valor `true` vigente ni programado en ningún alcance. La habilitación se solicita después
+por la API de parámetros y requiere aprobación independiente.
 
 ## Orden
 
-Cada paso empieza cuando el anterior pasó su criterio de aceptación. Las banderas se encienden de una en una, primero en una agencia piloto si la bandera admite alcance por agencia.
+Cada paso empieza cuando el anterior pasó su criterio de aceptación. Las banderas se encienden de una en una, primero en una agencia piloto si la bandera admite alcance por agencia. Con D10 todas las banderas de este orden son sensibles: se encienden y se apagan solo por la API de parámetros (`POST /api/v1/parametros/{clave}/valores`, `PAR-EDITAR`) y otra persona con `parametros:aprobar` lo aprueba en la bandeja E0-08. Ningún script de SSMS las escribe; ver `docs/D10-banderas-sensibles.md`.
 
 ### 0 · Línea base (solo lectura)
 
@@ -67,8 +67,8 @@ Estado al 12-12-2026: se cumplen los dos primeros. El semáforo todavía no se e
 Las instrucciones están en `DEV\e7\habilitacion_ventanilla\LEEME.md`; no se repiten aquí.
 
 1. Si el semáforo marca `REVISAR` en el cobro por SIS: `DEV\e7\configurar_azure_e705_cobro_sis.sql`.
-2. `DEV\e7\configurar_azure_e703_deposito.sql`. Decisiones D1 a D4. Escribe `CAJ_MONTO_ORIGEN_FONDOS`, `FUNCION_CAJA_DEPOSITO` y, de forma opcional, las series.
-3. `DEV\e7\configurar_azure_e704_retiro.sql`. Decisiones D1 y D2. Escribe `FUNCION_CAJA_RETIRO`.
+2. `DEV\e7\configurar_azure_e703_deposito.sql`. Decisiones D1 a D4. Escribe `CAJ_MONTO_ORIGEN_FONDOS` y, de forma opcional, las series. Con D10 ya no escribe `FUNCION_CAJA_DEPOSITO` (se detiene con 57807 si se le pide).
+3. `FUNCION_CAJA_DEPOSITO` y `FUNCION_CAJA_RETIRO` en `true` para la agencia piloto, por la API de parámetros con aprobación `PAR-EDITAR`. `DEV\e7\configurar_azure_e704_retiro.sql` ya no se usa: con D10 se detiene (57807).
 
 Los scripts se niegan a correr sin todas las decisiones y sin `@Confirmar = 1`.
 
@@ -82,9 +82,9 @@ Los scripts se niegan a correr sin todas las decisiones y sin `@Confirmar = 1`.
 ### 2 · Horarios (E7-02)
 
 1. `DEV\e7\verificar_e702_horarios.sql` (solo lectura).
-2. `DEV\e7\configurar_e702_horarios.sql` con `@Accion='CARGAR'` (decisión D5). No enciende la función.
+2. `DEV\e7\configurar_e702_horarios.sql` con `@Accion='CARGAR'` (decisión D5). Solo la carga inicial por acta, para claves que nunca tuvieron valor; no toca la función. Todo cambio posterior, incluido un horario propio de agencia, va por la API (`PAR-EDITAR` o `PAR-CANCELAR`).
 3. `DEV\e7\verificar_e702_horarios.sql`: cada agencia con sus ocho horarios en `OK (acta)` u `OK (E0-08)`.
-4. Ejecutar el mismo script con `@Accion='ACTIVAR'` para la agencia piloto.
+4. El mismo script con `@Accion='COMPROBAR'` (solo lectura) para la agencia piloto. Si responde `LISTO`, pedir `FUNCION_CAJA_HORARIO` en `true` por la API con aprobación `PAR-EDITAR`. `ACTIVAR` y `APAGAR` ya no existen (D10).
 
 **Aceptación:**
 - `FUNCION_CAJA_HORARIO` `ENCENDIDA` solo en el alcance decidido.
@@ -99,10 +99,10 @@ Los scripts se niegan a correr sin todas las decisiones y sin `@Confirmar = 1`.
    EXEC sp_set_session_context N'e711_procesamiento_envio', N'<D7>';
    EXEC sp_set_session_context N'e711_procesamiento_recepcion', N'<D7>';
    ```
-   Luego `DEV\e7\configurar_e711_vent.sql`, que crea las filas con `Permitido=0`.
-3. Habilitar las filas con el mecanismo que se decida en D10.
+   Luego `DEV\e7\configurar_e711_vent.sql`. Con D10 (bandera `FUNCION_CAJA_TRANSFERENCIA` sensible y sin ningún `true`) crea las filas con `Permitido=1`; sin D10, con `Permitido=0`.
+3. Encender `FUNCION_CAJA_TRANSFERENCIA` en la agencia piloto por la API con aprobación `PAR-EDITAR`. Se consulta en la agencia de origen de la transferencia.
 
-E7-11 no tiene bandera. Además, el frontend no tiene pantalla de transferencia; certificar requiere esa pantalla o pruebas por la API.
+Con D10, E7-11 tiene su bandera. El frontend no tiene pantalla de transferencia; certificar requiere esa pantalla o pruebas por la API.
 
 **Aceptación:**
 - Las filas `Transferencia_Enviada` y `Transferencia_Recibida` tienen los códigos aprobados.
@@ -142,7 +142,7 @@ No tienen script. Antes de abrir la ventanilla, por la administración:
 - Paso 1 hecho.
 - Plantillas `APORTE_CERTIFICADO` y `APORTE_REDENCION_CAJA` vigentes: ya cumplido.
 - Parámetros de aportes y redenciones: ya cumplido (5 %).
-- Decisiones D8, D9 y D10.
+- Decisiones D8 y D9, y migraciones de D10 aplicadas.
 - Subproducto `APO001-STD` activo con cupo VENT.
 
 **Pasos:**
@@ -152,9 +152,9 @@ No tienen script. Antes de abrir la ventanilla, por la administración:
    EXEC sp_set_session_context N'e710_procesamiento_aporte', N'<D8>';
    EXEC sp_set_session_context N'e710_procesamiento_redencion', N'<D8>';
    ```
-   Luego `DEV\e7\configurar_e710_aportes.sql`: filas VENT con `Permitido=0`; las banderas siguen apagadas.
+   Luego `DEV\e7\configurar_e710_aportes.sql`. Con D10 las filas VENT quedan con `Permitido=1` mientras las banderas sigan apagadas; sin D10, con `Permitido=0`.
 2. Verificar con `DEV\verificacion\e710_cooperativa.sql` y `DEV\verificacion\e710_seguridad.sql`.
-3. Habilitar las filas (D10). Luego encender `FUNCION_CAJA_APORTE` y `FUNCION_CAJA_PAGO_REDENCION` por la API de parámetros, por agencia y con aprobación `PAR-EDITAR`.
+3. Encender `FUNCION_CAJA_APORTE` y `FUNCION_CAJA_PAGO_REDENCION` por la API de parámetros, por agencia y con aprobación `PAR-EDITAR`.
 
 **Aceptación:**
 - Un aporte dentro del tope se registra con su asiento y su comprobante.
@@ -165,9 +165,9 @@ No tienen script. Antes de abrir la ventanilla, por la administración:
 ### 7 · Impuesto de comisiones (E7-05), cuando Contabilidad decida D-18
 
 1. `DEV\e7\verificar_e705_impuesto.sql` (solo lectura).
-2. `DEV\e7\configurar_e705_impuesto.sql` con `CARGAR`. La plantilla la aprueba Contabilidad por la API (E4-03).
+2. `DEV\e7\configurar_e705_impuesto.sql` con `CARGAR`: solo la carga inicial por acta (porcentaje y tratamientos que nunca tuvieron valor, ni siquiera cancelado). La plantilla la aprueba Contabilidad por la API (E4-03).
 3. Volver a ejecutar el verificador.
-4. Ejecutar el mismo script con `ACTIVAR`.
+4. El mismo script con `COMPROBAR` (solo lectura). Si responde `LISTO`, pedir `FUNCION_COMISION_IMPUESTO` en `true` por la API con aprobación `PAR-EDITAR`. `ACTIVAR` y `APAGAR` ya no existen (D10).
 
 **Aceptación:** toda comisión cobrable tiene tratamiento; si alguna es gravada, el asiento incluye el impuesto.
 

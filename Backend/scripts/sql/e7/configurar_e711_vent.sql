@@ -1,5 +1,8 @@
 /* Configuración institucional E7-11. Completar los valores aprobados en
-   SESSION_CONTEXT antes de ejecutar. El alta deja ambos tipos deshabilitados. */
+   SESSION_CONTEXT antes de ejecutar. Sin D10 el alta deja ambos tipos deshabilitados
+   (Permitido=0). Con D10 (migración 202612121410) y FUNCION_CAJA_TRANSFERENCIA sensible
+   y apagada en todo alcance, ambas filas quedan Permitido=1 (nuevas o existentes): la
+   bandera, que exige aprobación independiente (PAR-EDITAR), es el único control. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
@@ -51,10 +54,39 @@ IF EXISTS (
 )
     THROW 57902, N'La configuración existente de transferencias VENT difiere de los valores solicitados.', 1;
 
+-- D10: si la bandera de la fila es sensible y no tiene ningún valor 'true' vigente ni
+-- programado (en ningún alcance), la fila queda Permitido=1. Desde entonces la bandera,
+-- que solo cambia con aprobación independiente (PAR-EDITAR), es el único control para
+-- habilitar la operación. Sin D10, o con la bandera encendida, la fila sigue como estaba.
+DECLARE @hoy date = CONVERT(date, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time');
+-- COLLATE explicito en las comparaciones: las columnas reales pueden diferir del
+-- predeterminado de la base (error 468).
+DECLARE @habilitable TABLE (
+    Tipo varchar(40) PRIMARY KEY, Clave varchar(60) NOT NULL, Habilitable bit NOT NULL DEFAULT 0);
+INSERT @habilitable (Tipo, Clave)
+SELECT f.Tipo, 'FUNCION_CAJA_TRANSFERENCIA'
+FROM (VALUES ('Transferencia_Enviada'),('Transferencia_Recibida')) f(Tipo);
+IF OBJECT_ID(N'Parametros.Parametro', N'U') IS NOT NULL
+    UPDATE h SET Habilitable = 1
+    FROM @habilitable h
+    WHERE EXISTS (
+        SELECT 1 FROM Parametros.Parametro p WITH (UPDLOCK,HOLDLOCK)
+        WHERE p.Clave = h.Clave COLLATE Latin1_General_100_BIN2 AND p.EsSensible = 1 AND p.Estado = 'A' AND p.TipoDato = 'Booleano'
+          AND NOT EXISTS (SELECT 1 FROM Parametros.ParametroValor v WITH (UPDLOCK,HOLDLOCK)
+                          WHERE v.IdParametro = p.IdParametro AND v.Estado = 'A' AND v.Valor <> 'false'
+                            AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta >= @hoy)));
+
+UPDATE c SET Permitido = 1
+FROM Transacciones.TipoTransaccionCanal c
+JOIN @habilitable h
+  ON h.Tipo COLLATE Latin1_General_100_BIN2 = c.CodigoTipo AND h.Habilitable = 1
+WHERE c.IdCanal = @vent AND c.Permitido = 0;
+
 INSERT Transacciones.TipoTransaccionCanal
     (CodigoTipo,IdCanal,Permitido,CodigoProcesamiento,CodigoTipoAsiento,CodigoMovimientoCaja,PrefijoComprobante)
-SELECT x.Tipo,@vent,0,x.Procesamiento,'CUENTAS_TRANSFERENCIA',NULL,@prefijo
+SELECT x.Tipo,@vent,h.Habilitable,x.Procesamiento,'CUENTAS_TRANSFERENCIA',NULL,@prefijo
 FROM (VALUES ('Transferencia_Enviada',@envio),('Transferencia_Recibida',@recepcion)) x(Tipo,Procesamiento)
+JOIN @habilitable h ON h.Tipo = x.Tipo
 WHERE NOT EXISTS (SELECT 1 FROM Transacciones.TipoTransaccionCanal c WITH (UPDLOCK,HOLDLOCK)
     WHERE c.IdCanal=@vent AND c.CodigoTipo=x.Tipo);
 

@@ -118,6 +118,15 @@ def test_reverso_sql_ventanilla(
         return identidades[sujeto]
 
     monkeypatch.setattr(identidad, "vigente", vigente)
+    # D10: el reverso diferido vuelve a comprobar su bandera al aplicarse. El
+    # laboratorio compartido la tiene apagada y no se modifica: se registra la
+    # comprobación y se exige que haya ocurrido (test_d10_* cubre la bandera real).
+    comprobadas: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        reversos,
+        "verificar_funcion",
+        lambda _conn, clave, _fecha, agencia: comprobadas.append((clave, agencia)),
+    )
     operaciones = Registro()
     operaciones.agregar(reversos.OPERACION)
     cola = Servicio(seguridad, motor, operaciones, vigente)
@@ -578,6 +587,7 @@ def test_reverso_sql_ventanilla(
                     )["estado"]
                     == "Ejecutada"
                 )
+                assert ("FUNCION_TRANSACCION_REVERSO", "001") in comprobadas
                 with pytest.raises(HTTPException, match="YA_REVERSADA"):
                     cola.solicitar(
                         actor,

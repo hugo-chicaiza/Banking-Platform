@@ -19,6 +19,9 @@ from tests.caja_contexto import (
     crear_contexto,
     cuadre,
 )
+from tests.d10_apagadas import banderas  # noqa: F401  (D10: también con banderas apagadas)
+
+pytestmark = pytest.mark.usefixtures("banderas")
 
 
 @pytest.fixture
