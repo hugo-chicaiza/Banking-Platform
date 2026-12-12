@@ -878,7 +878,7 @@ def _rubro_pago(conn: Connection, subproducto: int, codigo: str, fecha: date) ->
 
 
 def _distribucion_cartera(
-    conn: Connection, pago: PagoCredito, fecha: date, *, debito_automatico: bool = False
+    conn: Connection, pago: PagoCredito, fecha: date
 ) -> dict[int, Decimal]:
     if pago.cartera_abono is not None:
         return pago.cartera_abono
@@ -934,7 +934,7 @@ def _distribucion_cartera(
             if banda.dias_desde <= dias
             and (banda.dias_hasta is None or dias <= banda.dias_hasta)
         ]
-        if not candidatas and debito_automatico and dias == 0:
+        if not candidatas and dias == 0:
             candidatas = [banda for banda in bandas if banda.dias_desde == 1]
         if len(candidatas) != 1:
             raise problema(
@@ -969,7 +969,6 @@ class DependenciasPago(sistema.DependenciasSistema):
         super().__init__(canal, pais, TIPO_PAGO)
         self.pago = pago
         self.actor = actor
-        self.debito_automatico = False
 
     def numerar(self, conn: Connection, tipo_transaccion: str, tipo_operacion: str):
         self.cargar(conn)
@@ -1039,14 +1038,9 @@ class DependenciasPago(sistema.DependenciasSistema):
             raise problema(
                 409, "FECHA_CONTABLE_NO_DISPONIBLE", "Falta la fecha contable."
             )
-        cartera = {}
-        if pago.capital:
-            if self.debito_automatico:
-                cartera = _distribucion_cartera(
-                    conn, pago, fecha["fecha"], debito_automatico=True
-                )
-            else:
-                cartera = _distribucion_cartera(conn, pago, fecha["fecha"])
+        cartera = (
+            _distribucion_cartera(conn, pago, fecha["fecha"]) if pago.capital else {}
+        )
         interes_suspendido = (
             interes_cobro_suspendido(
                 conn, pago.id_credito, fecha["fecha"], pago.interes
@@ -1348,7 +1342,6 @@ def ejecutar_pago(
             422, "CLAVE_IDEMPOTENCIA_INVALIDA", "La clave idempotente no es válida."
         )
     deps = DependenciasPago(canal, pais, actor=actor)
-    deps.debito_automatico = debito_automatico
     adaptador = AdaptadorPago(
         deps,
         id_credito,

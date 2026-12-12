@@ -238,7 +238,16 @@ def test_rubro_pago_rechaza_asignacion_duplicada() -> None:
     )
 
 
-def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("inicio_banda", "fecha_pago", "estado", "nombre_estado"),
+    [
+        (0, date(2026, 12, 1), "VENCIDA", "Vencida"),
+        (1, date(2026, 11, 30), "POR_VENCER", "PorVencer"),
+    ],
+)
+def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(
+    monkeypatch, inicio_banda: int, fecha_pago: date, estado: str, nombre_estado: str
+) -> None:
     from app.modules.creditos import configuracion, pagos
 
     monkeypatch.setattr(
@@ -246,13 +255,13 @@ def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(monkeypatch) 
         "vigente",
         lambda *_args, **_kwargs: [
             {
-                "estadoCartera": "Vencida",
-                "diasDesde": 0,
+                "estadoCartera": nombre_estado,
+                "diasDesde": inicio_banda,
                 "diasHasta": 30,
                 "nombre": "01",
             },
             {
-                "estadoCartera": "Vencida",
+                "estadoCartera": nombre_estado,
                 "diasDesde": 31,
                 "diasHasta": None,
                 "nombre": "02",
@@ -275,17 +284,17 @@ def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(monkeypatch) 
         2,
         "001",
         3,
-        "VENCIDA",
-        "VENCIDA",
+        "ORIGINAL",
+        estado,
         5,
         Decimal("25.00"),
-        date(2026, 12, 1),
+        fecha_pago,
         (fila,),
     )
 
-    assert _distribucion_cartera(
-        cast(Connection, object()), credito, date(2026, 12, 1)
-    ) == {701: Decimal("25.00")}
+    assert _distribucion_cartera(cast(Connection, object()), credito, fecha_pago) == {
+        701: Decimal("25.00")
+    }
 
 
 class _ResultadoReverso:
