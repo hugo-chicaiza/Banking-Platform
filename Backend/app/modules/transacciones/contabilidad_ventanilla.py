@@ -49,6 +49,12 @@ _CATALOGO = {
     # tipo: (movimiento de caja, plantilla del catálogo)
     "Deposito": ("DEPOSITO", "CAJA_DEPOSITO"),
     "Retiro": ("RETIRO", "CAJA_RETIRO"),
+    # E7-10: el aporte entra a la caja como un depósito y se contabiliza con su familia
+    # (paquete E4-03 AMPLIACION).
+    "Aporte_Certificado": ("DEPOSITO", "APORTE_CERTIFICADO"),
+    # E7-10: la redención pagada en caja sale como un retiro; su familia es la de E4-03
+    # (la redención abonada a ahorro usa APORTE_REDENCION_AHORRO en SIS, E6-09).
+    "Redencion_Certificado": ("RETIRO", "APORTE_REDENCION_CAJA"),
 }
 
 
@@ -66,6 +72,22 @@ def dependencias_retiro(
     if type(base) is not DependenciasNoConfiguradas:
         return base
     return DependenciasRetiro()
+
+
+def dependencias_aporte(
+    base: Annotated[DependenciasOperacion, Depends(dependencias_operacion)],
+) -> DependenciasOperacion:
+    if type(base) is not DependenciasNoConfiguradas:
+        return base
+    return DependenciasAporte()
+
+
+def dependencias_pago_redencion(
+    base: Annotated[DependenciasOperacion, Depends(dependencias_operacion)],
+) -> DependenciasOperacion:
+    if type(base) is not DependenciasNoConfiguradas:
+        return base
+    return DependenciasPagoRedencion()
 
 
 def _sin_resolver(dato: str) -> RuntimeError:
@@ -193,6 +215,16 @@ class DependenciasDeposito(DependenciasVentanilla):
 
 class DependenciasRetiro(DependenciasVentanilla):
     tipo = "Retiro"
+    naturaleza = "E"
+
+
+class DependenciasAporte(DependenciasVentanilla):
+    tipo = "Aporte_Certificado"
+    naturaleza = "I"
+
+
+class DependenciasPagoRedencion(DependenciasVentanilla):
+    tipo = "Redencion_Certificado"
     naturaleza = "E"
 
 

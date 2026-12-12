@@ -47,7 +47,22 @@ def _codigos_del_codigo(*, solo_qa: bool = False) -> set[str]:
                 and isinstance(c.value, str)
                 and c.value.isupper()
             }
-        # Ventanilla: REGISTRAR_<CODIGO> por cada tipo de TipoVentanilla (Literal)
+        # Ventanilla: REGISTRAR_<CODIGO> por cada tipo de TipoVentanilla (Literal), salvo
+        # los que su historia asigna en una tabla `_EVENTO_*` (se cuentan más abajo).
+        propios = {
+            k.value
+            for nodo in ast.walk(ast.parse(archivo.read_text(encoding="utf-8")))
+            if isinstance(nodo, (ast.Assign, ast.AnnAssign))
+            and isinstance(nodo.value, ast.Dict)
+            and any(
+                getattr(d, "id", "").startswith("_EVENTO_")
+                for d in (
+                    nodo.targets if isinstance(nodo, ast.Assign) else [nodo.target]
+                )
+            )
+            for k in nodo.value.keys
+            if isinstance(k, ast.Constant) and isinstance(k.value, str)
+        }
         for nodo in ast.walk(ast.parse(archivo.read_text(encoding="utf-8"))):
             if (
                 isinstance(nodo, ast.Assign)
@@ -61,7 +76,9 @@ def _codigos_del_codigo(*, solo_qa: bool = False) -> set[str]:
                 codigos |= {
                     f"REGISTRAR_{e.value.upper()}"
                     for e in elementos
-                    if isinstance(e, ast.Constant) and isinstance(e.value, str)
+                    if isinstance(e, ast.Constant)
+                    and isinstance(e.value, str)
+                    and e.value not in propios
                 }
         # Tablas de códigos explícitas (`_EVENTO_* = {...: "CODIGO"}`)
         for nodo in ast.walk(ast.parse(archivo.read_text(encoding="utf-8"))):

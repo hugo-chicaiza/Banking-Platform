@@ -1,10 +1,11 @@
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy import RowMapping
 
 from app.core.pdf.institucion import Institucion
 from app.modules.transacciones import comprobantes
@@ -144,3 +145,51 @@ def test_impuesto_sin_la_migracion_de_e705(
 @pytest.mark.parametrize("terminacion", [None, "", "123", "12a4"])
 def test_terminacion_invalida_no_se_muestra(terminacion: str | None) -> None:
     assert comprobantes._enmascarar(terminacion) == "****"
+
+
+def test_comprobante_de_reverso_usa_la_original(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """E7-08 (#405): reverso con su comprobante, el reversado y la comisión devuelta."""
+    origenes: list[int] = []
+    monkeypatch.setattr(
+        comprobantes,
+        "comision_de",
+        lambda _c, id_: origenes.append(id_) or Decimal("0.50"),
+    )
+    monkeypatch.setattr(comprobantes, "_impuesto", lambda *_: Decimal("0.07"))
+    fila = {
+        "TipoTransaccion": "Aporte_Certificado",
+        "TipoOperacion": "Reverso",
+        "IdTransaccionRelacionada": 40,
+        "ComprobanteOriginal": "VEN-001-0000040 ",
+        "Monto": Decimal("60.00"),
+        "FechaHoraSistema": datetime(2026, 11, 30, 12),
+        "FechaContable": date(2026, 11, 30),
+        "Terminacion": "1234",
+        "TerminacionDestino": None,
+        "RolPersona": "Titular",
+        "DocumentoVerificado": True,
+        "Persona": "Luz Prueba",
+        "Cajero": "Ana",
+        "ImpresoEn": datetime(2026, 11, 30, 12),
+    }
+    lineas = dict(
+        comprobantes._lineas(
+            MagicMock(),
+            cast(RowMapping, fila),
+            41,
+            "VEN-001-0000041",
+            "001",
+            usuario("CAJERO"),
+            False,
+        )
+    )
+    assert origenes == [40]
+    assert lineas["Operación"] == "Reverso de aporte a certificados"
+    assert lineas["Comprobante reversado"] == "VEN-001-0000040"
+    assert lineas["Comisión devuelta"] == "0.43"
+    assert lineas["Impuesto devuelto"] == "0.07"
+    assert "Comisión" not in lineas
+    assert "Saldo posterior" not in lineas
+    assert "En ventanilla" not in lineas

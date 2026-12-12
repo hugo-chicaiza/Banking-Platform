@@ -144,6 +144,8 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                     INSERT Transacciones.TransaccionPersona VALUES
                         (1,'Tercero',NULL,N'Tercero Prueba',1),(4,'Titular',50,NULL,1),
                         (6,'Autorizado',50,NULL,1);
+                    -- E7-08: el comprobante de reverso cita la transacción original.
+                    ALTER TABLE Transacciones.Transaccion ADD IdTransaccionRelacionada bigint NULL;
                 """)
                 db.execute(
                     "EXEC sys.sp_set_session_context N'migration_database', ?", base

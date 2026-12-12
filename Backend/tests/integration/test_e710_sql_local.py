@@ -1,0 +1,946 @@
+"""E7-10 · Aporte a certificados en ventanilla sobre una copia desechable del laboratorio.
+
+La copia se restaura desde `CooperativaDB_E7_Actual_Lab` y se elimina al final: la
+migración altera el disparador del cuadre y no debe quedar en el laboratorio compartido.
+
+Datos ficticios propios de la prueba: subproducto APO001-STD, cuenta contable 3103 (hoja pendiente de confirmar) y la
+plantilla APORTE_CERTIFICADO con las líneas del paquete E4-03 AMPLIACION
+(Debe 11010510 / Haber CAPITAL del subproducto). No son configuración institucional.
+
+El tope individual de E6-09 se fija en la prueba: su cálculo desde el balance al cierre
+mensual tiene su propia prueba (`test_e609_aportes.test_tope_usa_cierre_mensual_institucional`).
+El bloqueo del titular, la activación y el resto del flujo son SQL real.
+"""
+
+import os
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from dataclasses import replace
+from datetime import datetime, time
+from decimal import Decimal
+from pathlib import Path
+from threading import Barrier
+from uuid import uuid4
+
+import pyodbc
+import pytest
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
+from sqlalchemy import Connection, Engine, create_engine, text
+from sqlalchemy.pool import NullPool
+
+from app.core.config.settings import get_settings
+from app.core.database.db import cooperativa
+from app.core.security import audit
+from app.core.security.operador import resolver_id_interno
+from app.modules.aprobaciones import identidad
+from app.modules.aprobaciones.auditoria import ContextoAuditoria
+from app.modules.aprobaciones.identidad import Actor
+from app.modules.aprobaciones.registro import Objetivo, Registro
+from app.modules.aprobaciones.servicio import Servicio
+from app.modules.caja import inventario, service
+from app.modules.caja.router import router
+from app.modules.caja.schemas import Desglose
+from app.modules.contabilidad import service as contabilidad
+from app.modules.cuentas import aportes as certificados
+from app.modules.transacciones import comprobantes, nucleo, reversos
+from tests.caja_contexto import usuario
+from tests.e7_jornadas import jornada_nueva
+from tests.sesion import simular_sesion
+
+pytestmark = pytest.mark.skipif(
+    os.getenv("E710_SQL_LOCAL") != "1",
+    reason="Requiere el laboratorio local CooperativaDB_E7_Actual_Lab",
+)
+
+ORIGEN = "CooperativaDB_E7_Actual_Lab"
+ODBC = (
+    "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
+    "Trusted_Connection=yes;Encrypt=yes;TrustServerCertificate=yes;"
+)
+RAIZ = Path(__file__).resolve().parents[2]
+MIGRACION = RAIZ / "migrations/cooperativa/202612111000_e710_aporte_ventanilla"
+CONFIGURACION = RAIZ / "scripts/sql/e7/configurar_e710_aportes.sql"
+CAJERO = 7
+TOPE = Decimal("100.00")
+DOCUMENTO_LAB, IDENTIFICACION_LAB = "P", "E7FICTICIO"
+CONTEO = text("""
+    SELECT (SELECT COUNT(*) FROM Transacciones.Transaccion WHERE Estado='Completada'),
+           (SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion),
+           (SELECT COUNT(*) FROM Caja.MovimientosCaja),
+           (SELECT COUNT(*) FROM Contabilidad.AsientoContable)
+""")
+
+
+def _ejecutar(conn: pyodbc.Connection, sql: str) -> None:
+    cursor = conn.execute(sql)
+    while cursor.nextset():
+        pass
+
+
+@pytest.fixture(scope="module")
+def copia() -> Iterator[str]:
+    base = f"CooperativaDB_E710_Lab_{uuid4().hex[:10]}"
+    with closing(pyodbc.connect(ODBC + "DATABASE=master", autocommit=True)) as admin:
+        assert admin.execute(
+            "SELECT CONVERT(int,SERVERPROPERTY('EngineEdition'))"
+        ).fetchval() not in (5, 8), "Solo SQL Server local"
+        ruta = admin.execute(
+            "SELECT CONVERT(nvarchar(4000),SERVERPROPERTY('InstanceDefaultBackupPath'))"
+        ).fetchval()
+        datos = admin.execute(
+            "SELECT CONVERT(nvarchar(4000),SERVERPROPERTY('InstanceDefaultDataPath'))"
+        ).fetchval()
+        respaldo = f"{ruta.rstrip(chr(92))}\\{base}.bak"
+        _ejecutar(
+            admin,
+            f"BACKUP DATABASE [{ORIGEN}] TO DISK=N'{respaldo}' WITH COPY_ONLY, INIT",
+        )
+        archivos = admin.execute(
+            f"RESTORE FILELISTONLY FROM DISK=N'{respaldo}'"
+        ).fetchall()
+        mover = ", ".join(
+            f"MOVE N'{f.LogicalName}' TO N'{datos.rstrip(chr(92))}\\{base}_{n}"
+            f"{'.ldf' if f.Type == 'L' else '.mdf'}'"
+            for n, f in enumerate(archivos)
+        )
+        _ejecutar(
+            admin, f"RESTORE DATABASE [{base}] FROM DISK=N'{respaldo}' WITH {mover}"
+        )
+        try:
+            yield base
+        finally:
+            admin.execute(
+                f"ALTER DATABASE [{base}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
+            )
+            admin.execute(f"DROP DATABASE [{base}]")
+            admin.execute("EXEC master.dbo.xp_delete_file 0, ?", respaldo)
+
+
+def _motor(base: str) -> Engine:
+    return create_engine(
+        "mssql+pyodbc://",
+        creator=lambda: pyodbc.connect(ODBC + f"DATABASE={base}", timeout=5),
+        poolclass=NullPool,
+    )
+
+
+def _script(conn: pyodbc.Connection, ruta: Path) -> None:
+    _ejecutar(conn, ruta.read_text(encoding="utf-8"))
+
+
+def _pyodbc(base: str) -> pyodbc.Connection:
+    conn = pyodbc.connect(ODBC + f"DATABASE={base}", autocommit=True)
+    conn.execute("EXEC sys.sp_set_session_context N'migration_database', ?", base)
+    return conn
+
+
+def _disparador(conn: pyodbc.Connection) -> str:
+    return conn.execute(
+        "SELECT OBJECT_DEFINITION(OBJECT_ID(N'Caja.trg_CuadreCaja_Totales'))"
+    ).fetchval()
+
+
+def _bandera(conn: pyodbc.Connection) -> list[str]:
+    return [
+        fila.Valor
+        for fila in conn.execute("""
+            SELECT v.Valor FROM Parametros.Parametro p
+            JOIN Parametros.ParametroValor v ON v.IdParametro=p.IdParametro
+            WHERE p.Clave='FUNCION_CAJA_APORTE'
+        """)
+    ]
+
+
+def test_migracion_idempotente_reversible_y_bandera_apagada(copia: str) -> None:
+    up = Path(f"{MIGRACION}.up.sql")
+    down = Path(f"{MIGRACION}.down.sql")
+    with closing(_pyodbc(copia)) as conn:
+        original = _disparador(conn)
+        assert "t.TipoTransaccion = 'Deposito'" in original
+        for _ in range(2):
+            _script(conn, up)
+        migrado = _disparador(conn)
+        assert "IN ('Deposito', 'Aporte_Certificado')" in migrado
+        assert "IN ('Retiro', 'Redencion_Certificado')" in migrado
+        assert "'Pago_Credito'" in migrado
+        assert _bandera(conn) == ["false"]
+        for _ in range(2):
+            _script(conn, down)
+        assert _disparador(conn) == original
+        assert _bandera(conn) == []
+        _script(conn, up)
+        assert conn.execute("SELECT @@TRANCOUNT").fetchval() == 0
+
+
+def test_configuracion_vent_exige_plantilla_y_rechaza_deriva(copia: str) -> None:
+    with closing(_pyodbc(copia)) as conn:
+        _script(conn, Path(f"{MIGRACION}.up.sql"))
+        # El laboratorio ficticio tiene VENT sin jornada; en las bases institucionales la exige.
+        conn.execute(
+            "UPDATE Canal.Canal SET RequiereJornadaCaja=1 WHERE CodigoCanal='VENT'"
+        )
+        with pytest.raises(pyodbc.Error, match="57911"):
+            _script(conn, CONFIGURACION)
+        conn.execute(
+            "EXEC sys.sp_set_session_context N'e710_procesamiento_aporte', '220000'"
+        )
+        with pytest.raises(pyodbc.Error, match="APORTE_CERTIFICADO"):
+            _script(conn, CONFIGURACION)
+        _semilla_contable(conn)
+        for _ in range(2):
+            _script(conn, CONFIGURACION)
+        # La redención se configura después, con su propio código aprobado.
+        conn.execute(
+            "EXEC sys.sp_set_session_context N'e710_procesamiento_redencion', '230000'"
+        )
+        for _ in range(2):
+            _script(conn, CONFIGURACION)
+        filas = conn.execute("""
+            SELECT t.CodigoTipo,t.Permitido,t.CodigoProcesamiento,t.CodigoTipoAsiento,
+                   t.CodigoMovimientoCaja,t.PrefijoComprobante
+            FROM Transacciones.TipoTransaccionCanal t
+            JOIN Canal.Canal c ON c.IdCanal=t.IdCanal
+            WHERE c.CodigoCanal='VENT'
+              AND t.CodigoTipo IN ('Aporte_Certificado','Redencion_Certificado')
+            ORDER BY t.CodigoTipo
+        """).fetchall()
+        prefijo = conn.execute("""
+            SELECT t.PrefijoComprobante FROM Transacciones.TipoTransaccionCanal t
+            JOIN Canal.Canal c ON c.IdCanal=t.IdCanal
+            WHERE c.CodigoCanal='VENT' AND t.CodigoTipo='Deposito'
+        """).fetchval()
+        assert [tuple(f) for f in filas] == [
+            (
+                "Aporte_Certificado",
+                False,
+                "220000",
+                "APORTE_CERTIFICADO",
+                "DEPOSITO",
+                prefijo,
+            ),
+            (
+                "Redencion_Certificado",
+                False,
+                "230000",
+                "APORTE_REDENCION_CAJA",
+                "RETIRO",
+                prefijo,
+            ),
+        ]
+        conn.execute(
+            "EXEC sys.sp_set_session_context N'e710_procesamiento_aporte', '220001'"
+        )
+        with pytest.raises(pyodbc.Error, match="difiere"):
+            _script(conn, CONFIGURACION)
+        assert conn.execute("SELECT @@TRANCOUNT").fetchval() == 0
+
+
+def _semilla_contable(conn: pyodbc.Connection) -> None:
+    """Plantillas ficticias con las líneas del paquete E4-03 y 3103 como cuenta CAPITAL."""
+    _ejecutar(
+        conn,
+        """
+        SET NOCOUNT ON; SET XACT_ABORT ON;
+        IF EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla='APORTE_CERTIFICADO')
+            RETURN;
+        -- La proyección ficticia es anterior a los certificados: acorta TipoCuenta y su
+        -- CHECK solo admite Ahorro y Corriente. Se amplía solo en esta copia.
+        ALTER TABLE ProductosFinancieros.Producto DROP CONSTRAINT CK_Producto_TipoCuenta;
+        ALTER TABLE ProductosFinancieros.Producto ALTER COLUMN TipoCuenta varchar(30) NULL;
+        BEGIN TRANSACTION;
+        INSERT ProductosFinancieros.TipoProducto (IdTipoProducto,Codigo,Nombre,GeneraNumeroCuenta)
+            VALUES (2,'CERTIFICADO_APORTACION','Certificados de prueba',1);
+        INSERT ProductosFinancieros.Producto
+            (CodigoProducto,NombreProducto,TipoProducto,IdTipoProducto,TipoCuenta,
+             PermiteOperacionesPresenciales,Estado,EstadoProducto)
+            VALUES ('APO001','Certificados de prueba','Cuenta',2,'CERTIFICADO_APORTACION',1,'A','Activo');
+        INSERT ProductosFinancieros.SubProducto
+            (IdProducto,CodigoSubProducto,NombreSubProducto,Estado,EstadoSubProducto)
+            VALUES (SCOPE_IDENTITY(),'APO001-STD','Certificados de prueba','A','Activo');
+        DECLARE @sub int = SCOPE_IDENTITY();
+        INSERT ProductosFinancieros.ProductoCanalCupo
+            (IdCanal,IdSubProducto,CupoDiarioMaximo,CupoMensualMaximo,MontoMaxTransaccion,
+             MaxTransaccionesDia,VigenciaDesde)
+        SELECT IdCanal,@sub,1000,10000,500,10,'20200101' FROM Canal.Canal WHERE CodigoCanal='VENT';
+        IF NOT EXISTS (SELECT 1 FROM Contabilidad.ElementoCUC WHERE CodigoElemento='3')
+            INSERT Contabilidad.ElementoCUC (CodigoElemento,Nombre,TipoCuenta,NaturalezaHabitual)
+            VALUES ('3','Patrimonio','PATRIMONIO','ACREEDORA');
+        INSERT Contabilidad.CuentasContables (CodigoCuenta,NombreCuenta,Naturaleza)
+            VALUES ('3103','Certificados de aportación de prueba','ACREEDORA');
+        -- Como 202611201000_cuentas_producto: CAPITAL de certificados con base 3103 por tipo.
+        INSERT Contabilidad.ClaseCuentaProducto (IdTipoProducto,CodigoRol,CuentaBase,Nivel,Obligatorio,Orden)
+            VALUES (2,'CAPITAL','3103','TIPO',1,1);
+        INSERT Contabilidad.CuentaProducto (IdClase,IdCuentaContable,VigenciaDesde)
+        SELECT SCOPE_IDENTITY(),IdCuentaContable,'20200101'
+        FROM Contabilidad.CuentasContables WHERE CodigoCuenta='3103';
+        INSERT Contabilidad.ConceptoContable (CodigoConcepto,ConceptoDetalle)
+            VALUES ('APORTE_CERTIFICADO','Aporte de prueba');
+        DECLARE @concepto int = SCOPE_IDENTITY();
+        INSERT Contabilidad.TiposAsiento (Codigo,Nombre,Descripcion)
+            VALUES ('APORTE_CERTIFICADO','Aporte de prueba','Fixture E7-10');
+        INSERT Contabilidad.PlantillaAsiento
+            (CodigoPlantilla,IdConceptoContable,Origen,IdTipoAsiento,Nombre,Estado,VigenciaDesde)
+            VALUES ('APORTE_CERTIFICADO',@concepto,'CAJA',SCOPE_IDENTITY(),'Aporte de prueba',1,'20200101');
+        DECLARE @plantilla int = SCOPE_IDENTITY();
+        INSERT Contabilidad.PlantillaAsientoDetalle
+            (IdPlantillaAsiento,Orden,IdCuentaContable,TipoMovimiento,ComponenteImporte,OrigenCuenta,CodigoRol)
+        SELECT @plantilla,1,IdCuentaContable,'DEBITO','PRINCIPAL','FIJA',NULL
+        FROM Contabilidad.CuentasContables WHERE CodigoCuenta='11010510'
+        UNION ALL SELECT @plantilla,2,NULL,'CREDITO','PRINCIPAL','PRODUCTO','CAPITAL';
+        INSERT Contabilidad.ConceptoContable (CodigoConcepto,ConceptoDetalle)
+            VALUES ('APORTE_REDENCION','Redención de prueba');
+        SET @concepto = SCOPE_IDENTITY();
+        INSERT Contabilidad.TiposAsiento (Codigo,Nombre,Descripcion)
+            VALUES ('APORTE_REDENCION','Redención de prueba','Fixture E7-10');
+        INSERT Contabilidad.PlantillaAsiento
+            (CodigoPlantilla,IdConceptoContable,Origen,IdTipoAsiento,Nombre,Estado,VigenciaDesde)
+            VALUES ('APORTE_REDENCION_CAJA',@concepto,'CAJA',SCOPE_IDENTITY(),'Redención de prueba',1,'20200101');
+        SET @plantilla = SCOPE_IDENTITY();
+        INSERT Contabilidad.PlantillaAsientoDetalle
+            (IdPlantillaAsiento,Orden,IdCuentaContable,TipoMovimiento,ComponenteImporte,OrigenCuenta,CodigoRol)
+        SELECT @plantilla,1,NULL,'DEBITO','PRINCIPAL','PRODUCTO','CAPITAL'
+        UNION ALL SELECT @plantilla,2,IdCuentaContable,'CREDITO','PRINCIPAL','FIJA',NULL
+        FROM Contabilidad.CuentasContables WHERE CodigoCuenta='11010510';
+        COMMIT;
+        """,
+    )
+
+
+def _preparar_operacion(copia: str) -> tuple[int, int, int, int, datetime]:
+    """Habilita el aporte solo en la copia y crea una cuenta pendiente con mínimo 50."""
+    with closing(_pyodbc(copia)) as conn:
+        _script(conn, Path(f"{MIGRACION}.up.sql"))
+        conn.execute(
+            "UPDATE Canal.Canal SET RequiereJornadaCaja=1 WHERE CodigoCanal='VENT'"
+        )
+        _semilla_contable(conn)
+        conn.execute(
+            "EXEC sys.sp_set_session_context N'e710_procesamiento_aporte', '220000'"
+        )
+        conn.execute(
+            "EXEC sys.sp_set_session_context N'e710_procesamiento_redencion', '230000'"
+        )
+        _script(conn, CONFIGURACION)
+        # La bandera del pago de redención sigue apagada: la prueba la enciende después.
+        _ejecutar(
+            conn,
+            """
+            UPDATE t SET Permitido=1 FROM Transacciones.TipoTransaccionCanal t
+            JOIN Canal.Canal c ON c.IdCanal=t.IdCanal
+            WHERE c.CodigoCanal='VENT'
+              AND t.CodigoTipo IN ('Aporte_Certificado','Redencion_Certificado');
+            UPDATE v SET Valor='true' FROM Parametros.ParametroValor v
+            JOIN Parametros.Parametro p ON p.IdParametro=v.IdParametro
+            WHERE p.Clave='FUNCION_CAJA_APORTE';
+            """,
+        )
+    motor = _motor(copia)
+    try:
+        with motor.begin() as conn:
+            cuenta = conn.scalar(
+                text("""
+                INSERT Cuentas.Cuenta (NumeroCuenta,IdCliente,IdAgencia,IdProducto,IdSubProducto,
+                                       Estado,CreadoPor,MontoAperturaAplicado)
+                OUTPUT inserted.IdCuenta
+                SELECT :numero,c.IdCliente,c.IdAgencia,s.IdProducto,s.IdSubProducto,
+                       'PendienteDeposito',7,50
+                FROM Cuentas.Cuenta c
+                CROSS JOIN ProductosFinancieros.SubProducto s
+                WHERE c.NumeroCuenta='E7LAB-CUENTA' AND s.CodigoSubProducto='APO001-STD'
+            """),
+                {"numero": f"E710-{uuid4().hex[:10]}"},
+            )
+            ahorro, titular = conn.execute(
+                text(
+                    "SELECT IdCuenta,IdCliente FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA'"
+                )
+            ).one()
+            jornada = jornada_nueva(conn, CAJERO, Decimal(500))
+            dia = conn.scalar(
+                text("""
+                SELECT MAX(f.Fecha) FROM Contabilidad.FechaContable AS f
+                JOIN Contabilidad.PeriodoContable AS p
+                  ON p.Anio=YEAR(f.Fecha) AND p.Mes=MONTH(f.Fecha)
+                WHERE f.EsDiaContable=1 AND p.Estado='ABIERTO'
+                  AND NOT EXISTS (SELECT 1 FROM Contabilidad.CierreDiario AS c
+                                  WHERE c.IdFechaContable=f.IdFechaContable)
+            """)
+            )
+            assert dia is not None, "El laboratorio necesita un día contable abierto"
+            instante = datetime.combine(dia, time(10))
+            conn.execute(
+                text(
+                    "UPDATE Caja.JornadasCaja SET FechaHoraApertura=:inicio WHERE IdJornadaCaja=:id"
+                ),
+                {"inicio": instante, "id": jornada},
+            )
+            return int(cuenta), int(ahorro), int(titular), jornada, instante
+    finally:
+        motor.dispose()
+
+
+def _app(monkeypatch: pytest.MonkeyPatch, motor: Engine) -> FastAPI:
+    monkeypatch.setenv("APP_ENV", "development")
+    get_settings.cache_clear()
+
+    def conexion() -> Iterator[Connection]:
+        with motor.connect() as conn:
+            yield conn
+
+    app = FastAPI()
+    app.include_router(router)
+    simular_sesion(app, usuario("CAJERO"))
+    app.dependency_overrides[cooperativa] = conexion
+    app.dependency_overrides[resolver_id_interno] = lambda: CAJERO
+    return app
+
+
+def test_aporte_redencion_tope_idempotencia_asiento_y_cuadre(
+    copia: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cuenta, ahorro, titular, jornada, instante = _preparar_operacion(copia)
+    motor = _motor(copia)
+    monkeypatch.setattr(nucleo, "reloj", lambda _: instante)
+    monkeypatch.setattr(service, "ahora_ecuador", lambda: instante)
+    fecha_contable = service.fecha_contable
+    monkeypatch.setattr(
+        service,
+        "fecha_contable",
+        lambda conn, fecha_hora=None: fecha_contable(conn, fecha_hora or instante),
+    )
+    eventos: list[audit.EventoAuditoria] = []
+    monkeypatch.setattr(certificados, "_tope", lambda *_a, **_k: TOPE)
+    monkeypatch.setattr(certificados.audit, "registrar", eventos.append)
+    with motor.connect() as conn:
+        denominacion = conn.scalar(
+            text("SELECT MIN(IdDenominacion) FROM Catalogo.Denominacion WHERE Valor=10")
+        )
+    app = _app(monkeypatch, motor)
+    ruta = f"/caja/jornadas/{jornada}/aportes"
+
+    def aporte(monto: int, id_cuenta: int = cuenta) -> dict:
+        return {
+            "idCuenta": id_cuenta,
+            "monto": f"{monto}.00",
+            "registroUnico": uuid4().hex[:12].upper(),
+            "desglose": [{"idDenominacion": denominacion, "cantidad": monto // 10}],
+            "depositante": {"rol": "Titular", "idCliente": titular},
+        }
+
+    def cuenta_actual() -> tuple[str, Decimal]:
+        with motor.connect() as conn:
+            fila = conn.execute(
+                text("SELECT Estado,Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+                {"id": cuenta},
+            ).one()
+            return fila.Estado, fila.Saldo
+
+    try:
+        with TestClient(app) as cliente:
+            with motor.connect() as conn:
+                antes = tuple(conn.execute(CONTEO).one())
+            disponible = f"/caja/cuentas/{cuenta}/certificados"
+            assert cliente.get(disponible).json() == {
+                "estado": "PendienteDeposito",
+                "minimoPrimerAporte": 50.0,
+                "montoAdicionalPermitido": 100.0,
+                "redencionPorPagar": None,
+            }
+            # Una cuenta que no es de certificados no se consulta (contrato E6-09).
+            assert (
+                cliente.get(f"/caja/cuentas/{ahorro}/certificados").status_code == 404
+            )
+
+            # Primer aporte bajo el mínimo: rechazo registrado sin activar la cuenta.
+            r = cliente.post(ruta, json=aporte(30))
+            assert r.status_code == 422 and r.json()["code"] == "MONTO_BAJO_APERTURA"
+            # Sobre el tope individual: 422 con el monto permitido y auditoría E6-09.
+            r = cliente.post(ruta, json=aporte(120))
+            assert r.status_code == 422, r.text
+            assert r.json()["code"] == "TOPE_APORTES_EXCEDIDO"
+            assert "Monto permitido: USD 100.00" in r.text
+            # E6-09 audita el tope; el núcleo audita cada rechazo con el evento del aporte.
+            assert [(e.accion, e.resultado) for e in eventos] == [
+                ("CAJ_APORTE", "Fallido"),
+                ("APO_APORTE_RECHAZADO_TOPE", "Fallido"),
+                ("CAJ_APORTE", "Fallido"),
+            ]
+            # El aporte no se acepta en la cuenta de ahorro (contrato E6-09).
+            r = cliente.post(ruta, json=aporte(20, ahorro))
+            assert r.status_code == 404 and r.json()["code"] == "CUENTA_NO_ENCONTRADA"
+            # El depósito común sigue rechazado en la cuenta de certificados.
+            r = cliente.post(
+                f"/caja/jornadas/{jornada}/depositos",
+                json=aporte(60) | {"registroUnico": uuid4().hex[:12].upper()},
+            )
+            assert r.json()["code"] == "CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO"
+            with motor.connect() as conn:
+                assert tuple(conn.execute(CONTEO).one()) == antes
+                assert (
+                    conn.scalar(
+                        text("""
+                        SELECT COUNT(*) FROM Transacciones.Transaccion
+                        WHERE IdCuenta=:id AND Estado='Rechazada'
+                          AND TipoTransaccion='Aporte_Certificado'
+                    """),
+                        {"id": cuenta},
+                    )
+                    == 2
+                )
+            assert cuenta_actual() == ("PendienteDeposito", Decimal(0))
+
+            # Dos envíos simultáneos del mismo aporte: una sola operación.
+            cuerpo = aporte(60)
+            barrera = Barrier(2)
+
+            def enviar(datos: dict):
+                barrera.wait(timeout=10)
+                return TestClient(app).post(ruta, json=datos)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                respuestas = list(pool.map(enviar, (cuerpo, cuerpo)))
+            assert sorted(r.status_code for r in respuestas) == [200, 201], [
+                r.text for r in respuestas
+            ]
+            assert respuestas[0].json() == respuestas[1].json()
+            comprobante = respuestas[0].json()
+            assert comprobante.get("saldoDisponible") is None
+            assert cuenta_actual() == ("Activa", Decimal(60))
+            assert cliente.get(disponible).json()["montoAdicionalPermitido"] == 40.0
+            otro = cliente.post(ruta, json=cuerpo | {"monto": "50.00"})
+            assert otro.status_code == 409
+
+            id_tx = comprobante["idTransaccion"]
+            with motor.connect() as conn:
+                assert conn.execute(
+                    text("""
+                    SELECT cc.CodigoCuenta,m.TipoMovimiento,m.Monto
+                    FROM Contabilidad.MovimientosContables m
+                    JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=m.IdAsientoContable
+                    JOIN Contabilidad.CuentasContables cc ON cc.IdCuentaContable=m.IdCuentaContable
+                    WHERE a.IdTransaccion=:id ORDER BY cc.CodigoCuenta
+                """),
+                    {"id": id_tx},
+                ).all() == [
+                    ("11010510", "DEBITO", Decimal(60)),
+                    ("3103", "CREDITO", Decimal(60)),
+                ]
+                assert conn.execute(
+                    text("""
+                    SELECT tm.Codigo,m.Monto FROM Caja.MovimientosCaja m
+                    JOIN Caja.TipoMovimientoCaja tm ON tm.IdTipoMovimientoCaja=m.IdTipoMovimiento
+                    WHERE m.IdTransaccion=:id
+                """),
+                    {"id": id_tx},
+                ).all() == [("DEPOSITO", Decimal(60))]
+                assert (
+                    conn.scalar(
+                        text("""
+                        SELECT COUNT(*) FROM Auditoria.EventoPendiente
+                        WHERE CodigoEvento='CAJ_APORTE'
+                          AND JSON_VALUE(Contenido,'$.idObjetivo')=:id
+                    """),
+                        {"id": str(id_tx)},
+                    )
+                    == 1
+                )
+
+            # Tope bajo concurrencia: quedan 40; de dos aportes de 30 solo uno entra.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                barrera = Barrier(2)
+                respuestas = list(pool.map(enviar, (aporte(30), aporte(30))))
+            assert sorted(r.status_code for r in respuestas) == [201, 422], [
+                r.text for r in respuestas
+            ]
+            assert cuenta_actual() == ("Activa", Decimal(90))
+
+            # Sin plantilla vigente no queda nada del aporte.
+            with motor.begin() as conn:
+                conn.exec_driver_sql(
+                    "UPDATE Contabilidad.PlantillaAsiento SET VigenciaHasta=VigenciaDesde "
+                    "WHERE CodigoPlantilla='APORTE_CERTIFICADO'"
+                )
+                antes = tuple(conn.execute(CONTEO).one())
+            r = cliente.post(ruta, json=aporte(10))
+            assert r.status_code == 409, r.text
+            with motor.begin() as conn:
+                assert tuple(conn.execute(CONTEO).one()) == antes
+                conn.exec_driver_sql(
+                    "UPDATE Contabilidad.PlantillaAsiento SET VigenciaHasta=NULL "
+                    "WHERE CodigoPlantilla='APORTE_CERTIFICADO'"
+                )
+            assert cuenta_actual() == ("Activa", Decimal(90))
+
+            # --- Pago de la redención en efectivo (criterios 2 y 3) ---
+            retiros = f"/caja/jornadas/{jornada}/retiros"
+
+            def retiro(monto: int, **extra: object) -> dict:
+                return {
+                    "idCuenta": cuenta,
+                    "monto": f"{monto}.00",
+                    "registroUnico": uuid4().hex[:12].upper(),
+                    "idClientePresentante": titular,
+                    "tipoDocumentoVerificado": DOCUMENTO_LAB,
+                    "numeroDocumentoVerificado": IDENTIFICACION_LAB,
+                    **extra,
+                }
+
+            # Sin redención aprobada el retiro sigue rechazado (criterio 2).
+            r = cliente.post(retiros, json=retiro(90))
+            assert r.json()["code"] == "CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO"
+            r = cliente.post(retiros, json=retiro(90, idRedencion=1))
+            assert r.status_code == 404 and r.json()["code"] == "FUNCION_NO_DISPONIBLE"
+            with motor.begin() as conn:
+                conn.exec_driver_sql(
+                    "UPDATE v SET Valor='true' FROM Parametros.ParametroValor v "
+                    "JOIN Parametros.Parametro p ON p.IdParametro=v.IdParametro "
+                    "WHERE p.Clave='FUNCION_CAJA_PAGO_REDENCION'"
+                )
+            r = cliente.post(retiros, json=retiro(90, idRedencion=1))
+            assert r.status_code == 409 and r.json()["code"] == "REDENCION_NO_APROBADA"
+            with motor.begin() as conn:
+                redencion = conn.scalar(
+                    text("""
+                    INSERT Cuentas.RedencionAportes
+                        (IdCuenta,IdSolicitud,Causa,MontoAportes,MontoDeudas,FechaAprobacion)
+                    OUTPUT inserted.IdRedencion
+                    VALUES (:cuenta,:solicitud,'Exclusion',90,0,CONVERT(date,SYSDATETIME()))
+                """),
+                    {"cuenta": cuenta, "solicitud": int(uuid4().int % 10**12)},
+                )
+            consulta = cliente.get(disponible).json()
+            assert consulta["redencionPorPagar"] == {
+                "idRedencion": redencion,
+                "montoAutorizado": 90.0,
+            }
+            assert consulta["montoAdicionalPermitido"] == 0.0
+            # Con la redención aprobada ya no se aceptan aportes (E6-09).
+            r = cliente.post(ruta, json=aporte(10))
+            assert r.status_code == 409 and r.json()["code"] == "CUENTA_SIN_APORTES"
+            r = cliente.post(retiros, json=retiro(90, idRedencion=redencion + 1))
+            assert r.status_code == 409 and r.json()["code"] == "REDENCION_NO_COINCIDE"
+            r = cliente.post(retiros, json=retiro(50, idRedencion=redencion))
+            assert r.status_code == 422, r.text
+            assert r.json()["code"] == "MONTO_REDENCION_DISTINTO"
+            assert "Monto autorizado: USD 90.00" in r.text
+            # Otra persona no cobra la redención.
+            r = cliente.post(
+                retiros, json=retiro(90, idRedencion=redencion, idClientePresentante=9)
+            )
+            assert r.status_code == 422 and r.json()["code"] == "PERSONA_NO_AUTORIZADA"
+            assert cuenta_actual() == ("Activa", Decimal(90))
+
+            # Dos cobros simultáneos de la misma redención con claves distintas: uno solo.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                barrera = Barrier(2)
+                respuestas = list(
+                    pool.map(
+                        lambda datos: (
+                            barrera.wait(timeout=10),
+                            TestClient(app).post(retiros, json=datos),
+                        )[1],
+                        (
+                            retiro(90, idRedencion=redencion),
+                            retiro(90, idRedencion=redencion),
+                        ),
+                    )
+                )
+            assert sorted(r.status_code for r in respuestas) == [201, 409], [
+                r.text for r in respuestas
+            ]
+            pagado = next(r for r in respuestas if r.status_code == 201).json()
+            rechazado = next(r for r in respuestas if r.status_code == 409).json()
+            assert rechazado["code"] == "REDENCION_SIN_MONTO_AUTORIZADO"
+            assert pagado["tipoTransaccion"] == "Redencion_Certificado"
+            assert cuenta_actual() == ("Activa", Decimal(0))
+            with motor.connect() as conn:
+                id_pago = pagado["idTransaccion"]
+                assert conn.execute(
+                    text("""
+                    SELECT r.MontoPagado,p.IdTransaccion,p.Monto
+                    FROM Cuentas.RedencionAportes r
+                    JOIN Cuentas.PagoRedencion p ON p.IdRedencion=r.IdRedencion
+                    WHERE r.IdRedencion=:id
+                """),
+                    {"id": redencion},
+                ).all() == [(Decimal(90), id_pago, Decimal(90))]
+                assert conn.execute(
+                    text("""
+                    SELECT cc.CodigoCuenta,m.TipoMovimiento,m.Monto
+                    FROM Contabilidad.MovimientosContables m
+                    JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=m.IdAsientoContable
+                    JOIN Contabilidad.CuentasContables cc ON cc.IdCuentaContable=m.IdCuentaContable
+                    WHERE a.IdTransaccion=:id ORDER BY cc.CodigoCuenta
+                """),
+                    {"id": id_pago},
+                ).all() == [
+                    ("11010510", "CREDITO", Decimal(90)),
+                    ("3103", "DEBITO", Decimal(90)),
+                ]
+                assert conn.execute(
+                    text("""
+                    SELECT tm.Codigo,m.Monto FROM Caja.MovimientosCaja m
+                    JOIN Caja.TipoMovimientoCaja tm ON tm.IdTipoMovimientoCaja=m.IdTipoMovimiento
+                    WHERE m.IdTransaccion=:id
+                """),
+                    {"id": id_pago},
+                ).all() == [("RETIRO", Decimal(90))]
+                assert (
+                    conn.scalar(
+                        text("""
+                        SELECT COUNT(*) FROM Auditoria.EventoPendiente
+                        WHERE CodigoEvento='CAJ_PAGO_REDENCION'
+                          AND JSON_VALUE(Contenido,'$.idObjetivo')=:id
+                    """),
+                        {"id": str(id_pago)},
+                    )
+                    == 1
+                )
+
+            # El cuadre suma el aporte en depósitos y la redención en retiros (Python y disparador).
+            r = cliente.post(f"/caja/jornadas/{jornada}/cuadre", json={})
+            assert r.status_code == 201, r.text
+            assert Decimal(r.json()["totalDepositos"]) == Decimal(90)
+            assert Decimal(r.json()["totalRetiros"]) == Decimal(90)
+            r = cliente.put(
+                f"/caja/jornadas/{jornada}/cuadre/conteo",
+                json={"saldoFinalFisico": "500.00"},
+            )
+            assert r.status_code == 200, r.text
+            assert r.json()["estadoCuadre"] == "CUADRADO"
+
+        # Con efectivo de aportes en caja la reversión de la migración se niega.
+        with (
+            closing(_pyodbc(copia)) as conn,
+            pytest.raises(pyodbc.Error, match="57910"),
+        ):
+            _script(conn, Path(f"{MIGRACION}.down.sql"))
+    finally:
+        motor.dispose()
+
+
+def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
+    copia: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E7-08 (#405): el aporte se reversa como depósito; la redención pagada no."""
+    cuenta, _, titular, jornada, instante = _preparar_operacion(copia)
+    motor = _motor(copia)
+    seguridad = _motor("SeguridadDB_E7_Actual_Lab")
+    for modulo in (service, reversos, contabilidad):
+        monkeypatch.setattr(modulo, "ahora_ecuador", lambda: instante)
+    monkeypatch.setattr(nucleo, "reloj", lambda _: instante)
+    fecha_contable = service.fecha_contable
+    monkeypatch.setattr(
+        service,
+        "fecha_contable",
+        lambda conn, fecha_hora=None: fecha_contable(conn, fecha_hora or instante),
+    )
+    monkeypatch.setattr(certificados, "_tope", lambda *_a, **_k: TOPE)
+    monkeypatch.setattr(certificados.audit, "registrar", lambda _e: None)
+    cajero = Actor(
+        "qa-e710",
+        "org-e710",
+        None,
+        CAJERO,
+        ("CAJERO",),
+        frozenset({"trx-reversar"}),
+        ("001",),
+    )
+    supervisor = Actor(
+        "qa-e710-sup",
+        cajero.organizacion,
+        None,
+        9,
+        ("SUPERVISOR",),
+        frozenset({"trx-aprobar-reverso"}),
+        ("001",),
+    )
+    identidades = {a.sujeto: a for a in (cajero, supervisor)}
+    monkeypatch.setattr(identidad, "vigente", lambda sujeto, _org: identidades[sujeto])
+    operaciones = Registro()
+    operaciones.agregar(reversos.OPERACION)
+    cola = Servicio(seguridad, motor, operaciones, identidad.vigente)
+    contexto = ContextoAuditoria()
+    try:
+        with motor.begin() as conn:
+            denominacion = conn.scalar(
+                text(
+                    "SELECT MIN(IdDenominacion) FROM Catalogo.Denominacion WHERE Valor=10"
+                )
+            )
+            dotacion = conn.scalar(
+                text(
+                    "SELECT IdDotacionCaja FROM Caja.DotacionesCaja WHERE IdJornadaCaja=:j"
+                ),
+                {"j": jornada},
+            )
+            conn.execute(
+                text("""
+                    INSERT Caja.DotacionCajaDenominacion(IdDotacionCaja,IdDenominacion,Cantidad)
+                    VALUES (:dotacion,:denominacion,50)
+                """),
+                {"dotacion": dotacion, "denominacion": denominacion},
+            )
+            inventario.iniciar(conn, jornada, dotacion)
+        with TestClient(_app(monkeypatch, motor)) as cliente:
+            r = cliente.post(
+                f"/caja/jornadas/{jornada}/aportes",
+                json={
+                    "idCuenta": cuenta,
+                    "monto": "60.00",
+                    "registroUnico": uuid4().hex[:12].upper(),
+                    "desglose": [{"idDenominacion": denominacion, "cantidad": 6}],
+                    "depositante": {"rol": "Titular", "idCliente": titular},
+                },
+            )
+            assert r.status_code == 201, r.text
+            id_aporte = r.json()["idTransaccion"]
+
+            def propuesta(piezas: int) -> dict:
+                return reversos.PropuestaReverso(
+                    motivo="Aporte registrado por error (prueba ficticia)",
+                    desglose=[
+                        Desglose.model_validate(
+                            {"idDenominacion": denominacion, "cantidad": piezas}
+                        )
+                    ],
+                    id_solicitante=CAJERO,
+                    organizacion=cajero.organizacion,
+                    ip="127.0.0.1",
+                ).model_dump()
+
+            def solicitar(id_tx: int, piezas: int = 6) -> int:
+                return cola.solicitar(
+                    cajero,
+                    reversos.CODIGO,
+                    Objetivo("Transaccion", str(id_tx), "001"),
+                    propuesta(piezas),
+                    instante.date(),
+                    contexto,
+                )
+
+            with motor.connect() as conn:
+                # Aporte y pago de la redención de la prueba anterior en esta copia.
+                liquidado, pago = conn.execute(
+                    text("""
+                    SELECT MIN(CASE WHEN TipoTransaccion='Aporte_Certificado' THEN t.IdTransaccion END),
+                           MIN(CASE WHEN TipoTransaccion='Redencion_Certificado' THEN t.IdTransaccion END)
+                    FROM Transacciones.Transaccion t
+                    WHERE t.Estado='Completada' AND t.TipoOperacion='Normal'
+                      AND EXISTS (SELECT 1 FROM Cuentas.RedencionAportes r WHERE r.IdCuenta=t.IdCuenta)
+                """)
+                ).one()
+            if pago is not None:
+                # La redención pagada no es reversible (#405).
+                with pytest.raises(HTTPException, match="REVERSO_NO_SOPORTADO"):
+                    solicitar(pago, 9)
+            if liquidado is not None:
+                # La liquidación fijó MontoAportes: sus aportes ya no se reversan.
+                with pytest.raises(HTTPException, match="REVERSO_NO_SOPORTADO"):
+                    solicitar(liquidado)
+            # Las piezas deben sumar el aporte.
+            with pytest.raises(HTTPException, match="DESGLOSE_REVERSO_INVALIDO"):
+                solicitar(id_aporte, 5)
+
+            id_solicitud = solicitar(id_aporte)
+            cola.aprobar(supervisor, id_solicitud, None, contexto)
+            with pytest.raises(HTTPException, match="YA_REVERSADA"):
+                solicitar(id_aporte)
+
+            with motor.connect() as conn:
+                # El primer aporte activó la cuenta: el reverso restaura la apertura.
+                assert conn.execute(
+                    text(
+                        "SELECT Estado,Saldo,FechaActivacion FROM Cuentas.Cuenta WHERE IdCuenta=:id"
+                    ),
+                    {"id": cuenta},
+                ).one() == ("PendienteDeposito", Decimal(0), None)
+                assert (
+                    conn.scalar(
+                        text("""
+                    SELECT COUNT(*) FROM Cuentas.CuentaEvento
+                    WHERE IdCuenta=:id AND TipoEvento='ReversoActivacion'
+                """),
+                        {"id": cuenta},
+                    )
+                    == 1
+                )
+                espejo, estado = conn.execute(
+                    text("""
+                    SELECT r.IdTransaccion,o.Estado FROM Transacciones.Transaccion r
+                    JOIN Transacciones.Transaccion o ON o.IdTransaccion=r.IdTransaccionRelacionada
+                    WHERE r.IdTransaccionRelacionada=:id AND r.TipoOperacion='Reverso'
+                      AND r.TipoTransaccion='Aporte_Certificado' AND r.Estado='Completada'
+                """),
+                    {"id": id_aporte},
+                ).one()
+                assert estado == "Reversada"
+                # Asiento espejo del día: 3103 al debe y caja al haber.
+                assert conn.execute(
+                    text("""
+                    SELECT cc.CodigoCuenta,m.TipoMovimiento,m.Monto
+                    FROM Contabilidad.MovimientosContables m
+                    JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=m.IdAsientoContable
+                    JOIN Contabilidad.CuentasContables cc ON cc.IdCuentaContable=m.IdCuentaContable
+                    WHERE a.IdTransaccion=:id ORDER BY cc.CodigoCuenta
+                """),
+                    {"id": espejo},
+                ).all() == [
+                    ("11010510", "CREDITO", Decimal(60)),
+                    ("3103", "DEBITO", Decimal(60)),
+                ]
+                assert conn.execute(
+                    text("""
+                    SELECT tm.Codigo,tm.Naturaleza,m.Monto FROM Caja.MovimientosCaja m
+                    JOIN Caja.TipoMovimientoCaja tm ON tm.IdTipoMovimientoCaja=m.IdTipoMovimiento
+                    WHERE m.IdTransaccion=:id
+                """),
+                    {"id": espejo},
+                ).all() == [("REVERSO_DEPOSITO", "E", Decimal(60))]
+                assert inventario.existencias(conn, jornada) == {denominacion: 50}
+            # El cajero que pidió el reverso imprime su comprobante (#405).
+            with closing(_pyodbc(copia)) as admin:
+                # La proyección ficticia no trae usuarios; solo en esta copia.
+                _ejecutar(
+                    admin,
+                    """
+                    IF SCHEMA_ID(N'Organizacion') IS NULL EXEC(N'CREATE SCHEMA Organizacion');
+                    IF OBJECT_ID(N'Organizacion.Usuarios',N'U') IS NULL
+                        CREATE TABLE Organizacion.Usuarios
+                            (UsuarioID int PRIMARY KEY, Nombres varchar(30), Apellidos varchar(30));
+                    IF NOT EXISTS (SELECT 1 FROM Organizacion.Usuarios WHERE UsuarioID=7)
+                        INSERT Organizacion.Usuarios VALUES (7,'Cajero','Ficticio');
+                    """,
+                )
+            with motor.connect() as conn:
+                pdf = comprobantes.imprimir(
+                    conn, replace(usuario("CAJERO"), id_interno=CAJERO), espejo, "::1"
+                )
+                assert pdf.startswith(b"%PDF")
+                assert (
+                    conn.scalar(
+                        text(
+                            "SELECT Tipo FROM Transacciones.ComprobanteImpresion WHERE IdTransaccion=:id"
+                        ),
+                        {"id": espejo},
+                    )
+                    == "Original"
+                )
+
+            # El cuadre descuenta el reverso de los depósitos (Python y disparador).
+            r = cliente.post(f"/caja/jornadas/{jornada}/cuadre", json={})
+            assert r.status_code == 201, r.text
+            assert Decimal(r.json()["totalDepositos"]) == Decimal(0)
+            assert Decimal(r.json()["saldoEsperado"]) == Decimal(500)
+            with motor.connect() as conn:
+                assert conn.scalar(
+                    text(
+                        "SELECT TotalDepositos FROM Caja.CuadreCaja WHERE IdJornadaCaja=:j"
+                    ),
+                    {"j": jornada},
+                ) == Decimal(0)
+    finally:
+        motor.dispose()
+        seguridad.dispose()

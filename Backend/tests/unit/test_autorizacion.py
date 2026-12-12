@@ -52,6 +52,8 @@ ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/caja/cuentas-destino/consulta"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/transferencias"): ("CAJERO",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/aportes"): ("CAJERO",),
+    ("GET", "/api/v1/caja/cuentas/{idCuenta}/certificados"): ("CAJERO",),
     ("GET", "/api/v1/parametros/limites-operacion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),

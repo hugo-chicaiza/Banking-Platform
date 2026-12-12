@@ -133,6 +133,8 @@ class AdaptadorCanal(Generic[R]):
     denominaciones_con_serie: list[int] | None = None
     # Errores HTTP de `validar` que se registran como operación Rechazada (código 05).
     codigos_rechazo: frozenset[str] = frozenset()
+    # Motivos de `cuenta_operable` que el adaptador valida por su cuenta en `validar`.
+    motivos_tolerados: frozenset[str] = frozenset()
 
     def __init__(self, deps: DependenciasOperacion) -> None:
         self.deps = deps
@@ -301,13 +303,24 @@ def tipo_configurado(conn: Connection, tipo: str) -> Fila:
 
 
 def verificar_operable(
-    conn: Connection, id_cuenta: int, naturaleza: str, codigo_canal: str
+    conn: Connection,
+    id_cuenta: int,
+    naturaleza: str,
+    codigo_canal: str,
+    tolerados: frozenset[str] = frozenset(),
 ) -> None:
-    """Titular Activo y producto que admite el canal. Falla cerrada."""
+    """Titular Activo y producto que admite el canal. Falla cerrada.
+
+    `tolerados` solo omite motivos que el adaptador ya verificó con su propio servicio
+    (p. ej. el aporte valida la cuenta de certificados con E6-09).
+    """
     operable, motivos = cuenta_operable(conn, id_cuenta, naturaleza, codigo_canal)
     if operable:
         return
-    codigo = motivos[0]
+    pendientes = [m for m in motivos if m not in tolerados]
+    if motivos and not pendientes:
+        return
+    codigo = (pendientes or motivos)[0]
     if codigo == "CUENTA_NO_ENCONTRADA":
         codigo = "CLIENTE_NO_ACTIVO"
     detalles = {
@@ -696,7 +709,13 @@ def _validar(
         adaptador.validar(conn, peticion, ingreso)
         if fila_cuenta["Estado"] not in ESTADOS_ADMITIDOS[naturaleza]:
             raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está Activa.")
-        verificar_operable(conn, cuenta, naturaleza, adaptador.codigo_canal)
+        verificar_operable(
+            conn,
+            cuenta,
+            naturaleza,
+            adaptador.codigo_canal,
+            adaptador.motivos_tolerados,
+        )
         if ingreso and fila_cuenta["Estado"] == "PendienteDeposito":
             # Misma transacción: si algo falla después, la cuenta vuelve a Pendiente.
             if prevalidacion:

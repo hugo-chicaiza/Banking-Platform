@@ -278,6 +278,8 @@ def test_main_expone_las_operaciones_de_caja() -> None:
         "CAJTransferenciaConsultarDestino",
         "CAJFinDeDia",
         "CAJTransferenciaInterna",
+        "CAJAporteCertificado",
+        "CAJCertificadosConsulta",
     }
 
 

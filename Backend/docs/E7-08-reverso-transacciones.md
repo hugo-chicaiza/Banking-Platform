@@ -17,12 +17,16 @@ La bandera de ventanilla se crea apagada. La ruta y el ejecutor comprueban la in
 | 5 · Comisión en el mismo commit | Espejo por cada cobro enlazado. Se rechaza un cobro sin enlace | SQL de depósito y de transferencia, con rollback completo cuando falla el principal | Catálogo SIS institucional |
 | 6 · Sin jornada vigente | `409 JORNADA_REQUERIDA` | SQL y HTTP | — |
 
-El ensayo de frontend, el comprobante de reverso y el QA independiente de #405 no forman parte de esta entrega.
+El comprobante de reverso se imprime en `GET /transacciones/{id}/comprobante` usando el id del espejo. Su título es «Comprobante de reverso» y muestra el comprobante reversado y la comisión devuelta, tomada de la original. Puede imprimirlo el cajero dueño de la jornada del solicitante. El ensayo de frontend y el QA independiente de #405 quedan fuera de esta entrega.
 
 ## Dependencias y configuración
 
 - **E7-11 #407.** Integrada. El reverso reutiliza el tipo del productor, sus movimientos y sus cobros. Se puede reversar una transferencia registrada aunque VENT esté deshabilitado.
-- **Aportes · pendiente de E7-10 #406.** E6-09 #397 ya registra certificados de aportación, pero por el canal SIS y sin jornada, fuera del reverso de ventanilla. El aporte en ventanilla depende de E7-10. Hasta entonces el reverso responde `409 REVERSO_NO_SOPORTADO`. #405 incluye el aporte en su alcance, por lo que ese punto queda abierto.
+- **Aportes · E7-10 #406.** El `Aporte_Certificado` de ventanilla se reversa como un depósito: se crea el espejo, se invierte el asiento, se registra el egreso `REVERSO_DEPOSITO` y, si era el primer aporte, la cuenta vuelve a `PendienteDeposito`. Hay dos casos que no se reversan; ambos responden `409 REVERSO_NO_SOPORTADO`:
+  - el `Redencion_Certificado`, que #405 excluye;
+  - el aporte de una cuenta con liquidación aprobada, porque E6-09 fijó su `MontoAportes` (resguardo pendiente de confirmar por negocio).
+
+  El camino TRX-03 de `service.reversar` sigue limitado a Deposito y Retiro.
 - **E7-05.** Se requiere `IdTransaccionCobro` para devolver una comisión positiva. Una exoneración no crea un abono. Con `FUNCION_COMISION_IMPUESTO` activa, el espejo devuelve el cobro original con su impuesto e invierte también la línea de impuesto del asiento. No recalcula aunque cambie el porcentaje.
 - **E7-12.** El detalle de la transacción enlaza el reverso y su aprobación. Una solicitud de reverso en curso aparece como pendiente en el fin de día.
 - **E7-09.** Se usa la jornada del solicitante, sin reabrir cuadres anteriores. El saldo esperado coincide con el valor de las piezas después del reverso.

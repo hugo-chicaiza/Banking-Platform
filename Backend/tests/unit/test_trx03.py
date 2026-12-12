@@ -286,14 +286,31 @@ def test_reverso_transferencia_valida_ambos_movimientos(
         assert ctx.llamadas["obtener_cuenta"][-2:] == [(501,), (502,)]
 
 
-@pytest.mark.parametrize(
-    "tipo", ["Aporte_Certificado", "Redencion_Certificado", "Cobro_Comision"]
-)
+@pytest.mark.parametrize("tipo", ["Redencion_Certificado", "Cobro_Comision"])
 def test_trx03_tipos_sin_productor_se_rechazan(ctx: Contexto, tipo: str) -> None:
-    """El aporte espera E7-10 y E6-09; la redención queda fuera de #405."""
+    """La redención pagada queda fuera de #405."""
     preparar_reverso(ctx, crear_fila_original(TipoTransaccion=tipo))
     r = solicitar_reverso(ctx)
     assert (r.status_code, code(r)) == (409, "REVERSO_NO_SOPORTADO")
+
+
+@pytest.mark.parametrize("liquidada", [False, True])
+def test_reverso_de_aporte_sigue_el_camino_del_deposito(
+    ctx: Contexto, liquidada: bool
+) -> None:
+    """E7-10: el aporte devuelve efectivo y debita la cuenta de certificados."""
+    preparar_reverso(ctx, crear_fila_original(TipoTransaccion="Aporte_Certificado"))
+    ctx.monkeypatch.setattr(reversos, "_redencion_aprobada", lambda *_: liquidada)
+    ctx.fake("movimiento_caja_de_transaccion", {"Monto": MONTO, "Naturaleza": "I"})
+    ctx.fake(
+        "movimientos_de_transaccion",
+        [{"IdCuenta": 501, "TipoMovimiento": "C", "RolCuenta": None, "Monto": MONTO}],
+    )
+    r = solicitar_reverso(ctx)
+    if liquidada:
+        assert (r.status_code, code(r)) == (409, "REVERSO_NO_SOPORTADO")
+    else:
+        assert r.status_code == 202, r.text
 
 
 def test_trx03_otra_agencia_no_revela_la_operacion(ctx: Contexto) -> None:
