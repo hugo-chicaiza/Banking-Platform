@@ -1,6 +1,6 @@
 """Conciliación de solo lectura del corte E9-08 en una copia SQL Server aislada.
 
-Desde Backend: python -m scripts.auditar_corte_e908 manifiesto.json COPIA
+Desde Backend: python -m scripts.auditar_corte_e908 COPIA < manifiesto.json
 CooperativaDB se configura mediante Settings. Usar un principal de solo lectura.
 Usar una instantánea del corte con el esquema E9, sus vínculos y asientos aplicados.
 El manifiesto restringido identifica fuente, corte y mapa autorizado. Cada entrada
@@ -10,10 +10,10 @@ El reporte identifica créditos y debe conservarse fuera del repositorio públic
 
 import argparse
 import json
+import sys
 from collections import defaultdict
 from datetime import date
 from decimal import Decimal
-from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt
@@ -251,10 +251,12 @@ def auditar(conn: Connection, manifiesto: Manifiesto, base_aislada: str) -> dict
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifiesto", type=Path)
     parser.add_argument("base_aislada")
     args = parser.parse_args()
-    plan = Manifiesto.model_validate_json(args.manifiesto.read_bytes())
+    manifiesto = sys.stdin.buffer.read(65537)
+    if len(manifiesto) > 65536:
+        parser.error("El manifiesto supera los 64 KiB.")
+    plan = Manifiesto.model_validate_json(manifiesto)
     with get_engine("cooperativa").connect() as conn:
         print(json.dumps(auditar(conn, plan, args.base_aislada), default=str, indent=2))
 
