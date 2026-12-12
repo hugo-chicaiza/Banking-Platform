@@ -24,7 +24,7 @@ Fuente de verdad: `origin/develop` en `f02df858`. Criterios tomados de los issue
 | E7-14 #409 Interbancaria enviada | Nada | Nada | — | Matriz contable I01 a I03 «Faltante / Por definir»: tipos, conceptos y cuentas `23020505` y `11030505` sin verificar. No existe el catálogo de instituciones | Bloqueada |
 | E7-15 #410 Interbancarias recibidas | Nada | Nada | — | Depende de E7-14. En I04 a I06 la contrapartida y el lado de `11050505` están sin confirmar | Bloqueada |
 | E7-16 #411 Retención judicial | Nada | Nada | — | No existe la familia `CUENTAS_RETENCION_PAGO`. El pago interbancario depende de E7-14 | Bloqueada |
-| E7-17 #64 Arqueo | Implementado (BOV-05 y BOV-06, testigo, aprobación, novedades) | `features/boveda` | PR #552 | Plantillas `BOVEDA_SOBRANTE` y `BOVEDA_FALTANTE` (paquete ARQUEO) pendientes de aprobación | Parcial (configuración) |
+| E7-17 #64 Arqueo | **Corrección (12-12-2026): parcial.** BOV05 registra el conteo y aplica el ajuste en el mismo paso, sin testigo; BOV06 está obsoleta y solo termina arqueos históricos (409 si aprueba el arqueador; no revisa el testigo). No cumple los criterios 1 a 3 | `features/boveda` (sin testigo ni aprobación) | PR #552 | Backend: testigo, tercer aprobador y 403. Luego, el paquete ARQUEO | Parcial (backend) |
 | E7-18 #65 Asientos automáticos | Dividida en E4-01, E3-05 y E4-03 | — | Comentario en #65 | — | No aplica |
 
 ## Plan priorizado (backend)

@@ -16,7 +16,7 @@ Cuando la rama de auditoría esté integrada, ambas rutas existirán en cualquie
 
 | Concepto | Qué significa | Estado hoy |
 | --- | --- | --- |
-| Implementación | El backend cumple los criterios del issue y tiene pruebas | E7-01 a E7-13 y E7-17 |
+| Implementación | El backend cumple los criterios del issue y tiene pruebas | E7-01 a E7-13. E7-17 es parcial |
 | Despliegue | El código está en el App Service | Todo lo de `develop` `5a7a970a` |
 | Migración | El esquema y los catálogos están en Azure | 20 de 20 controles |
 | Configuración | Datos institucionales: códigos de procesamiento, parámetros, horarios, filas VENT | **Pendiente**; ver abajo |
@@ -38,13 +38,13 @@ No se asumen valores. Cada decisión se conserva como respaldo de la aprobación
 | D7 | Códigos de procesamiento de 6 dígitos para transferencia enviada y recibida | Transacciones | E7-11 |
 | D8 | Códigos de procesamiento de 6 dígitos para aporte y pago de redención | Transacciones | E7-10 |
 | D9 | Confirmar la cuenta `3103` como hoja de CAPITAL de `CERTIFICADO_APORTACION`, y el cierre mensual con saldo | Contabilidad | Aporte (E7-10) |
-| D10 | Mecanismo para poner `Permitido=1` en las filas VENT de E7-10 y E7-11 | Responsable de la plataforma | E7-10 y E7-11 |
 | D11 | Permisos por rol: `trx-reversar`, `trx-aprobar-reverso`, `trx-comprobante` y `caja:aprobar-monetaria` | Seguridad | E7-06, E7-07 y E7-08 |
 
-**Sobre D10:**
-- `configurar_e710_aportes.sql` y `configurar_e711_vent.sql` crean sus filas con `Permitido=0`.
-- El repositorio no tiene un script ni una ruta de la API que cambie `Permitido` en esas filas.
-- Antes de habilitar E7-10 o E7-11, hay que decidir y revisar ese mecanismo. Este documento no lo inventa.
+**Mecanismo implementado en D10.** Una vez aplicadas las migraciones de D10,
+`configurar_e710_aportes.sql` y `configurar_e711_vent.sql` dejan las filas VENT de E7-10
+y E7-11 con `Permitido=1` si la bandera correspondiente es sensible y no tiene ningún
+valor `true` vigente ni programado en ningún alcance. La habilitación se solicita después
+por la API de parámetros y requiere aprobación independiente.
 
 ## Orden
 
@@ -58,6 +58,7 @@ Cada paso empieza cuando el anterior pasó su criterio de aceptación. Las bande
 | `AUD\verificacion\e7_e008_verificacion_seguridad.sql` | SeguridadDB | Resultados 5 a 8 vacíos; tareas de aprobaciones con ejecución exitosa reciente |
 | `DEV\verificacion\e7_esquema_ventanilla.sql` | CooperativaDB | Todos los objetos presentes |
 | `DEV\e7\habilitacion_ventanilla\semaforo_habilitacion.sql` | CooperativaDB | Solo quedan filas `DECISION` o `INFO`; ninguna `REVISAR` |
+| `DEV\e7\habilitacion_ventanilla\verificar_agencia_piloto.sql` | CooperativaDB; la parte 2, en SeguridadDB | Todas las filas `LISTO` o `INFO`, y al menos un CAJERO asignado |
 
 Estado al 12-12-2026: se cumplen los dos primeros. El semáforo todavía no se ejecutó en Azure.
 
@@ -141,7 +142,7 @@ No tienen script. Antes de abrir la ventanilla, por la administración:
 - Paso 1 hecho.
 - Plantillas `APORTE_CERTIFICADO` y `APORTE_REDENCION_CAJA` vigentes: ya cumplido.
 - Parámetros de aportes y redenciones: ya cumplido (5 %).
-- Decisiones D8, D9 y D10.
+- Decisiones D8 y D9, y migraciones de D10 aplicadas.
 - Subproducto `APO001-STD` activo con cupo VENT.
 
 **Pasos:**
@@ -179,5 +180,5 @@ No tienen script. Antes de abrir la ventanilla, por la administración:
 ## Fuera de este orden
 
 - E7-14, E7-15 y E7-16: no implementadas; dependen de Contabilidad (I01 a I06 y `CUENTAS_RETENCION_PAGO`).
-- E7-17: arqueo implementado; falta el paquete ARQUEO de Contabilidad.
+- E7-17: implementación parcial. Falta el testigo, la aprobación de un tercero antes del ajuste y el 403 (criterios 1 a 3 de #64); después, el paquete ARQUEO de Contabilidad.
 - E1-04, la cola de roles `SEG-USUARIO-ROLES`: opcional y fuera de E7.

@@ -10,9 +10,13 @@ SET NOCOUNT ON;
 DECLARE @Hoy date = CONVERT(date, SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time');
 DECLARE @r TABLE (Orden int, Operacion varchar(10), Requisito nvarchar(120),
                   Estado varchar(10), Detalle nvarchar(400));
-DECLARE @Ops TABLE (Tipo varchar(10), Movimiento varchar(20), Bandera varchar(60));
-INSERT @Ops VALUES ('Deposito', 'DEPOSITO', 'FUNCION_CAJA_DEPOSITO'),
-                   ('Retiro', 'RETIRO', 'FUNCION_CAJA_RETIRO');
+-- Plantilla: la que usa el backend al contabilizar (contabilidad_ventanilla.py): el
+-- depósito, CAJA_DEPOSITO; el retiro, la familia RET_EFECTIVO_CAJA. No es el
+-- CodigoTipoAsiento de la fila VENT (en el retiro, CAJA_RETIRO es el tipo de asiento).
+DECLARE @Ops TABLE (Tipo varchar(10), Movimiento varchar(20), Bandera varchar(60),
+                    Plantilla varchar(50));
+INSERT @Ops VALUES ('Deposito', 'DEPOSITO', 'FUNCION_CAJA_DEPOSITO', 'CAJA_DEPOSITO'),
+                   ('Retiro', 'RETIRO', 'FUNCION_CAJA_RETIRO', 'RET_EFECTIVO_CAJA');
 
 -- Valor vigente hoy de un parámetro, institucional o por agencia.
 DECLARE @Vigentes TABLE (Clave varchar(60), IdAgencia char(3) NULL, Valor nvarchar(500));
@@ -68,10 +72,7 @@ SELECT 4, COALESCE(o.Tipo, 'Ambas'), CONCAT(N'Plantilla contable ', x.Codigo, N'
             WHERE p.CodigoPlantilla = x.Codigo AND p.Estado = 1 AND p.VigenciaDesde <= @Hoy
               AND (p.VigenciaHasta IS NULL OR p.VigenciaHasta >= @Hoy)) THEN 'LISTO' ELSE 'REVISAR' END,
        N'Plantilla aprobada, activa y de tipo automático (como obtener_plantilla)'
-FROM (SELECT o2.Tipo, t.CodigoTipoAsiento AS Codigo
-      FROM @Ops o2
-      JOIN Canal.Canal c ON c.CodigoCanal = 'VENT' AND c.Estado = 'A'
-      JOIN Transacciones.TipoTransaccionCanal t ON t.IdCanal = c.IdCanal AND t.CodigoTipo = o2.Tipo
+FROM (SELECT o2.Tipo, o2.Plantilla AS Codigo FROM @Ops o2
       UNION ALL SELECT NULL, 'DOT_CAJA') x
 LEFT JOIN @Ops o ON o.Tipo = x.Tipo;
 
