@@ -1,6 +1,6 @@
 # Hallazgo E0-08 · Rechazos definitivos en operaciones de aplicación diferida
 
-**Estado:** abierto. Corresponde a E0-08 (motor de aprobaciones) y a su responsable. Desde E7-10 no se modificó E0-08: este documento solo registra el hallazgo y su impacto.
+**Estado:** resuelto en la rama `fix/e0-08-rechazo-definitivo-diferido`. La solución está descrita en [e008.md, «Fallos de aplicacion»](e008.md). Este documento conserva el diagnóstico original.
 
 **Origen:** revisión del control de reverso de aportes con liquidación aprobada ([E7-10-control-reverso-aportes.md](E7-10-control-reverso-aportes.md)).
 
@@ -8,9 +8,9 @@
 
 En las operaciones con `aplicar_diferido=True`, E0-08 trata **cualquier** `HTTPException` del objetivo como un fallo recuperable. Esto incluye los rechazos definitivos de negocio. La solicitud queda en `Aprobada`, se reintenta cada ciclo sin límite y no hay una vía administrativa para cerrarla.
 
-## Comportamiento verificado en el código
+## Comportamiento verificado en el código (antes de la corrección)
 
-Las referencias son de `app/modules/aprobaciones/servicio.py` en `develop` a la fecha de la revisión.
+Las referencias son de `app/modules/aprobaciones/servicio.py` en `develop` `f02df858`.
 
 | Pregunta | Respuesta | Evidencia |
 | --- | --- | --- |
@@ -44,13 +44,16 @@ Las operaciones no diferidas no tienen este problema.
 
 La integridad financiera **no** se ve afectada: cada reintento vuelve a evaluar el control bajo bloqueo y nunca aplica el reverso. Esto lo cubre `test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes[liquidacion]`. El problema es operativo: la solicitud queda abierta para siempre, se reintenta cada minuto y bloquea nuevas solicitudes sobre esa transacción.
 
-## Recomendación para el responsable de E0-08 (no implementada)
+## Solución implementada
 
-Antes de cambiar nada, hay que medir el impacto en las tres operaciones diferidas, y en su caso en la recuperación entre bases del criterio 7 de `docs/e008.md`.
-1. **Separar los rechazos definitivos de los transitorios en la rama diferida.** Una opción es que, si el 4xx ocurre antes de cualquier efecto (sin comprobante), la solicitud quede `Fallida` con el código real, un evento y `APR_SOLICITUD_RESUELTA`, como en la rama no diferida. Hay que definir qué códigos son definitivos y cuáles dependen de un estado que puede cambiar (por ejemplo, permisos revocados temporalmente).
-2. **Conservar el motivo real**, por ejemplo en `CodigoError` o en el evento, aunque la solicitud siga en recuperación.
-3. **Limitar los reintentos o espaciarlos**, con una alerta al superar el umbral.
-4. **Crear una resolución administrativa** para solicitudes `Aprobada` no ejecutables: un permiso específico, un comentario obligatorio, el evento `Aprobada → Fallida`/`Cancelada` y la auditoría.
-5. **Corregir `docs/e008.md`** para que describa el comportamiento real.
+| Recomendación | Resultado |
+| --- | --- |
+| 1. Separar definitivos y transitorios | Los 400, 403, 404, 409 y 422 quedan `Fallida` solo si, bajo el bloqueo de la solicitud, no hay comprobante y la operación confirma que no tuvo efecto. `CONTENIDO_ALTERADO`, o una confirmación que falla, es un resultado incierto y nunca se cierra. Cada operación puede declarar sus códigos transitorios; E1-04 declara `USUARIO_EN_CONCILIACION` |
+| 2. Conservar el motivo real | `CodigoError` guarda el código del negocio; el evento `Aprobada → Fallida` y `APR_SOLICITUD_RESUELTA` lo conservan sin datos sensibles |
+| 3. Limitar los reintentos | Parámetro `APR_MAX_INTENTOS_RECUPERACION` (10 si falta). Al alcanzarlo, la recuperación solo concilia con un comprobante íntegro, y la ejecución de la tarea queda `Parcial` |
+| 4. Resolución administrativa | `POST /aprobaciones/{id}/cerrar-fallida`: permiso de aprobar de la operación, comentario obligatorio, sin autoaprobación y con auditoría. Nunca cierra lo aplicado ni lo incierto |
+| 5. Corregir `docs/e008.md` | Hecho |
 
-Mientras tanto, no hay un procedimiento soportado para cerrar estas solicitudes. Cualquier intervención directa en `Seguridad.SolicitudAprobacion` queda fuera del alcance de E7 y requiere autorización expresa.
+En E7-10, la carrera entre la liquidación y el reverso ahora deja el reverso `Fallida` con `REVERSO_NO_SOPORTADO`, sin efectos contables. Lo cubre `test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes[liquidacion]`.
+
+Pruebas: `tests/unit/test_e008_rechazo_definitivo.py` y `tests/integration/test_e008_rechazo_definitivo_sql_local.py` (`E008_SQL_LOCAL=1`).
