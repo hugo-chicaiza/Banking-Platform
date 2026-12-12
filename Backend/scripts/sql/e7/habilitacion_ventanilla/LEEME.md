@@ -17,7 +17,8 @@ configuración se niegan a correr mientras no se completen sus decisiones y se f
 
 | Script | Tipo | Para qué |
 |---|---|---|
-| `semaforo_habilitacion.sql` (esta carpeta) | Solo lectura | Una fila por requisito: `LISTO`, `REVISAR` (bloquea), `DECISION` (falta una decisión institucional) o `INFO`. |
+| `semaforo_habilitacion.sql` (esta carpeta) | Solo lectura | Una fila por requisito: `LISTO`, `REVISAR` (bloquea), `DECISION` (falta una decisión institucional) o `INFO`. Revisa las plantillas que usa el backend: `CAJA_DEPOSITO` y, para el retiro, la familia `RET_EFECTIVO_CAJA`. |
+| `verificar_agencia_piloto.sql` (esta carpeta) | Solo lectura | Requisitos de la agencia piloto: país, cajas, bóveda con saldo, banderas que rigen y si admiten agencia, y el día contable que recibe las operaciones (con la regla de `fn_IdFechaContable`: en fin de semana o después del corte, el siguiente día hábil). La parte 2 (SeguridadDB) lista las personas asignadas. |
 | `../../verificacion/e7_esquema_ventanilla.sql` | Solo lectura | Migraciones E7 aplicadas, objeto por objeto. |
 | `../../verificacion/e703_bloqueos_ventanilla.sql` | Solo lectura | Detalle de cada requisito: parámetros, denominaciones, límites, catálogo VENT (sección 10), comisiones y series. |
 | `../configurar_azure_e705_cobro_sis.sql` | Escribe | Cobro de comisiones por SIS. Solo hace falta si el semáforo lo marca `REVISAR`. |
@@ -29,8 +30,8 @@ corrección no tiene que hacerse dos veces.
 
 ## Orden
 
-1. **Diagnóstico** (solo lectura): ejecute `e7_esquema_ventanilla.sql` y luego
-   `semaforo_habilitacion.sql`. No continúe mientras alguna fila diga `REVISAR`:
+1. **Diagnóstico** (solo lectura): ejecute `e7_esquema_ventanilla.sql`, luego
+   `semaforo_habilitacion.sql` y, si habrá agencia piloto, `verificar_agencia_piloto.sql`. No continúe mientras alguna fila diga `REVISAR`:
    - **Migraciones, canal, fila de la operación o plantilla contable:** son migraciones o
      catálogos pendientes. Resuélvalos antes con el responsable de cada uno.
    - **País de la agencia:** corrija `Organizacion.Agencia.IdCiudad` o el catálogo de países.

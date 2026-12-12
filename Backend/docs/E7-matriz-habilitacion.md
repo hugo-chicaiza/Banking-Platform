@@ -60,7 +60,7 @@ Historial: en la primera ejecución, `CAJA_RETIRO` apareció como faltante. Era 
 | E7-14 #409 Interbancaria enviada | No | — | No | No | — | No | No | **Contabilidad I01 a I03** |
 | E7-15 #410 Interbancarias recibidas | No | — | No | No | — | No | No | E7-14; **Contabilidad I04 a I06** |
 | E7-16 #411 Retención judicial | No | — | No | No | — | No | No | **Contabilidad** `CUENTAS_RETENCION_PAGO` |
-| E7-17 #64 Arqueo | Sí | Sí | Sí | Sí | Sí | No | No | **Paquete ARQUEO** de Contabilidad (resultado 4); acuerdo con Bóveda |
+| E7-17 #64 Arqueo | **Parcial: no cumple los criterios 1 a 3** | Solo el flujo actual | Parcial | Parcial | Sí | No | No | **Corrección de backend:** testigo distinto, aprobación de un tercero antes del ajuste y 403 al contador o testigo (hoy el ajuste se aplica al registrar y BOV06 está obsoleta). Después, el paquete ARQUEO de Contabilidad y el acuerdo con Bóveda |
 | E7-18 | No aplica: no hay issue con alcance de backend | | | | | | | |
 
 Las etiquetas A, B, C y D remiten al [paquete de migraciones](E7-paquete-migraciones-ssms.md).
@@ -83,10 +83,10 @@ E7-13, E7-10 y E0-08 están integradas. La rama de auditoría es la última.
 
 | Dimensión | Horas | % |
 | --- | --- | --- |
-| Backend implementado y validado en local | 342 / 430 | 79,5 % |
-| Backend en `develop` | 342 / 430 | 79,5 % (E7-10 y E7-13 integradas) |
-| Frontend completo | 192 / 306 | 62,7 % |
-| Implementación total, BE+FE | 534 / 736 | 72,6 % |
+| Backend implementado y validado en local | 326 / 430 | 75,8 % (sin E7-17) |
+| Backend en `develop` | 326 / 430 | 75,8 % (E7-10 y E7-13 integradas; E7-17 no cuenta) |
+| Frontend completo | 178 / 306 | 58,2 % (sin E7-17: la pantalla no tiene testigo ni aprobación) |
+| Implementación total, BE+FE | 504 / 736 | 68,5 % |
 | Issues cerrados (#401, #51, #61, #404, #53, #408) | 341 / 857 | 39,8 % |
 | Migración en Azure | 20 / 20 controles | 100 %, incluida E0-08 |
 | Disponibilidad operativa (habilitada en Azure) | Banderas apagadas | 0 % |
@@ -102,7 +102,7 @@ E7-13, E7-10 y E0-08 están integradas. La rama de auditoría es la última.
 - **Pueden cerrarse tras QA en el ambiente:** E7-13, integrada y desplegada.
 - **Siguen abiertas por Contabilidad:**
   - E7-05: solo el impuesto.
-  - E7-17: ARQUEO.
+  - E7-17: ARQUEO; además, antes necesita la corrección de backend (ver la matriz).
   - E7-14, E7-15 y E7-16: además, no están implementadas.
 
 Ninguna historia se declara terminada mientras dependa de configuración, integración, aprobación institucional o certificación.
