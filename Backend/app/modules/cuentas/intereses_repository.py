@@ -131,7 +131,7 @@ def guardar_pago(
     asiento: int,
     retencion: Decimal,
     pasivos: dict[int, Decimal],
-) -> None:
+) -> int:
     id_pago = conn.execute(
         text("""
             INSERT Cuentas.InteresCapitalizacion
@@ -159,6 +159,7 @@ def guardar_pago(
             for pasivo, monto in pasivos.items()
         ],
     )
+    return id_pago
 
 
 def periodos(conn: Connection, cuenta_id: int):

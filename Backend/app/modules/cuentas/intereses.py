@@ -11,6 +11,7 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.config.settings import get_settings
+from app.core.security.operador import encolar_evento
 from app.modules.contabilidad import cierre_diario
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.asientos import OperacionContable
@@ -115,6 +116,29 @@ def _guardar_grupo(
     for fila in filas:
         fila["asiento"] = asiento
     repo.guardar_devengos(conn, filas)
+    encolar_evento(
+        conn,
+        codigo="CTA_INTERES_DEVENGADO",
+        sujeto=contexto.usuario.id_usuario,
+        organizacion=contexto.usuario.id_organizacion,
+        roles=list(contexto.usuario.roles),
+        agencia=agencia,
+        sesion=contexto.usuario.id_sesion,
+        origen=contexto.ip,
+        canal="API",
+        tabla="Cuentas.InteresDia",
+        id_objetivo=corte.isoformat(),
+        descripcion="Se devengaron intereses de ahorro.",
+        cambios={
+            "idUsuarioInterno": contexto.actor,
+            "idFechaContable": dia.id_fecha_contable,
+            "idSubProducto": subproducto,
+            "idAsiento": asiento,
+            "cuentas": len(filas),
+            "devengado": str(sum((fila["interes"] for fila in filas), CERO)),
+            "contabilizado": str(total),
+        },
+    )
 
 
 def _procesar_dia(
@@ -214,6 +238,7 @@ def _procesar_dia(
             contexto.actor,
             contexto.ip,
             pendientes[fila.IdCuenta],
+            usuario=contexto.usuario,
         )
 
 

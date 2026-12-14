@@ -67,6 +67,7 @@ def motor():
 
 def _preparar(conn):
     for esquema in (
+        "Auditoria",
         "Canal",
         "Cuentas",
         "Contabilidad",
@@ -76,6 +77,7 @@ def _preparar(conn):
     ):
         conn.exec_driver_sql(f"CREATE SCHEMA [{esquema}]")
     conn.exec_driver_sql("""
+        CREATE TABLE Auditoria.EventoPendiente (IdEvento uniqueidentifier PRIMARY KEY,CodigoEvento varchar(50),Contenido nvarchar(max));
         CREATE TABLE Canal.Canal (IdCanal int PRIMARY KEY,CodigoCanal varchar(10),Estado char(1),RequiereJornadaCaja bit);
         CREATE TABLE Contabilidad.FechaContable (IdFechaContable int PRIMARY KEY,Fecha date);
         CREATE TABLE Contabilidad.CuentasContables (IdCuentaContable int PRIMARY KEY);
@@ -154,6 +156,12 @@ def test_devengo_historico_y_saldos_en_sql(motor, monkeypatch):
             (1, 2, Decimal(1000), Decimal("0.083333")),
         ]
         assert repo.pendientes(conn, fecha, 1)[0].Contabilizado == Decimal("0.13")
+        eventos = conn.exec_driver_sql("""
+            SELECT JSON_VALUE(Contenido,'$.idObjetivo'), COUNT(*)
+            FROM Auditoria.EventoPendiente WHERE CodigoEvento='CTA_INTERES_DEVENGADO'
+            GROUP BY JSON_VALUE(Contenido,'$.idObjetivo') ORDER BY 1
+        """).all()
+        assert [tuple(f) for f in eventos] == [("2026-12-01", 1), ("2026-12-02", 1)]
     with motor.connect() as conn:
         transaccion = conn.begin()
         conn.exec_driver_sql("INSERT Transacciones.Transaccion VALUES (90)")
@@ -164,3 +172,9 @@ def test_devengo_historico_y_saldos_en_sql(motor, monkeypatch):
         transaccion.rollback()
     with motor.connect() as conn:
         assert repo.pendientes(conn, fecha, 1)[0].Contabilizado == Decimal("0.13")
+        eventos = conn.exec_driver_sql("""
+            SELECT JSON_VALUE(Contenido,'$.idObjetivo'), COUNT(*)
+            FROM Auditoria.EventoPendiente WHERE CodigoEvento='CTA_INTERES_DEVENGADO'
+            GROUP BY JSON_VALUE(Contenido,'$.idObjetivo') ORDER BY 1
+        """).all()
+        assert [tuple(f) for f in eventos] == [("2026-12-01", 1), ("2026-12-02", 1)]

@@ -8,6 +8,8 @@ from secrets import token_hex
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
+from app.core.security.auth import Usuario
+from app.core.security.operador import encolar_evento
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.asientos import (
     ErrorContable,
@@ -177,6 +179,7 @@ def capitalizar(
     pasivos: dict[int, Decimal],
     *,
     retencion_aprobada: Decimal | None = None,
+    usuario: Usuario | None = None,
 ) -> Decimal:
     if not conn.in_transaction():
         raise RuntimeError("La capitalización requiere una transacción activa.")
@@ -250,7 +253,32 @@ def capitalizar(
         )
     else:
         asiento = contabilizar()
-    repo.guardar_pago(
+    id_pago = repo.guardar_pago(
         conn, cuenta.IdCuenta, corte, id_fecha, transaccion, asiento, retencion, pasivos
+    )
+    encolar_evento(
+        conn,
+        codigo="CTA_INTERES_PAGADO",
+        sujeto=usuario.id_usuario if usuario else "motor-contable",
+        organizacion=usuario.id_organizacion if usuario else None,
+        roles=list(usuario.roles) if usuario else [],
+        agencia=cuenta.Agencia,
+        sesion=usuario.id_sesion if usuario else "",
+        origen=ip or "",
+        canal="SIS",
+        tabla="Cuentas.InteresCapitalizacion",
+        id_objetivo=str(id_pago),
+        descripcion="Se pagaron intereses de ahorro.",
+        cambios={
+            "idUsuarioInterno": actor,
+            "idCuenta": cuenta.IdCuenta,
+            "fechaCorte": corte.isoformat(),
+            "idFechaContable": id_fecha,
+            "idAsiento": asiento,
+            "idTransaccion": transaccion,
+            "bruto": str(bruto),
+            "retencion": str(retencion),
+            "neto": str(neto),
+        },
     )
     return neto
