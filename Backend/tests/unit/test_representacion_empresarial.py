@@ -172,7 +172,7 @@ def test_relevo_cierra_la_version_anterior_y_no_altera_las_constancias(
         "ConsentimientoEmpresarial" not in str(c.args[0])
         for c in conn.execute.call_args_list
     )
-    insertar.assert_called_once_with(conn, 42, cambio, 7, HOY)
+    insertar.assert_called_once_with(conn, 42, cambio, 7, HOY, permitir_archivos=True)
 
 
 def test_relevo_rechaza_version_desactualizada_sin_escribir(regla):
