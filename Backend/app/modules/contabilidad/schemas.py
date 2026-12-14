@@ -40,6 +40,7 @@ class CuentaContable(CamelModel):
 # CON-04 / CON-05 · Asientos contables
 
 INT32_MAX = 2_147_483_647
+INT64_MAX = 9_223_372_036_854_775_807  # bigint (IdTransaccion)
 
 
 # #206 · Alta, edición, estado y baja de cuentas contables (contrato)
@@ -120,10 +121,16 @@ class Asiento(CamelModel):
 
 
 class PageAsiento(CamelModel):
+    """Página de CON-04. `total` cuenta todo lo filtrado (para paginar); `cantidad` y
+    los totales del periodo (#452) cubren todas las páginas y no cuentan los ANULADO."""
+
     items: list[Asiento]
     page: int
     page_size: int
     total: int
+    cantidad: int
+    total_debito_periodo: Money
+    total_credito_periodo: Money
 
 
 # E4-04 (#383) · Asientos manuales con aprobación y reverso (contrato)

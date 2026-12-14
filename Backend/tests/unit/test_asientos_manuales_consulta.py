@@ -219,10 +219,18 @@ def test_con04_publica_los_totales_del_borrador(client, monkeypatch):
     monkeypatch.setattr(
         repository,
         "listar_asientos",
-        lambda *a: ([_asiento(), _asiento(id_asiento_contable=8, origen="CAJA")], 2),
+        lambda *a: (
+            [_asiento(), _asiento(id_asiento_contable=8, origen="CAJA")],
+            {
+                "total": 2,
+                "cantidad": 2,
+                "total_debito_periodo": Decimal("300.25"),
+                "total_credito_periodo": Decimal("250.00"),
+            },
+        ),
     )
 
-    r = client.get(_ASIENTOS)
+    r = client.get(_ASIENTOS, params={"fecha": "2026-11-04"})
 
     assert r.status_code == 200
     primero = r.json()["items"][0]
@@ -232,11 +240,11 @@ def test_con04_publica_los_totales_del_borrador(client, monkeypatch):
 
 def _consulta_del_listado(campo="fechaAsiento", direccion="desc"):
     conn = Mock(spec=Connection)
-    conn.execute.return_value.scalar_one.return_value = 0
+    conn.execute.return_value.mappings.return_value.one.return_value = {}
     conn.execute.return_value.mappings.return_value.all.return_value = []
     repository.listar_asientos(
         conn,
-        {"fecha": None, "origen": None, "id_agencia": None, "estado": "BORRADOR"},
+        {"origen": None, "id_agencia": None, "estado": "BORRADOR"},
         1,
         20,
         campo,
@@ -262,11 +270,14 @@ def test_con04_suma_las_lineas_solo_de_manuales_sin_contabilizar():
     assert "Estado = :estado" in consulta
 
 
-def test_con04_el_conteo_no_cambia():
-    conteo, _ = _consulta_del_listado()
+def test_con04_el_resumen_usa_los_totales_del_borrador():
+    # #452: los totales del periodo suman lo que muestra la lista, así que el resumen
+    # lleva el mismo OUTER APPLY que la página (antes era un COUNT sobre la cabecera)
+    resumen, _ = _consulta_del_listado()
 
-    assert conteo.startswith("SELECT COUNT(*) FROM Contabilidad.AsientoContable WHERE")
-    assert "AsientoManualLinea" not in conteo
+    assert resumen.startswith("SELECT COUNT(*) AS total,")
+    assert "FROM Contabilidad.AsientoManualLinea l" in resumen
+    assert "a.Estado = :estado" in resumen
 
 
 def test_con04_ordena_por_el_total_que_se_muestra():
