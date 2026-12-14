@@ -31,6 +31,11 @@ siguiente período y se concilia el pasivo con las capitalizaciones.
    cierre y fallo de contabilización. Comparar los auxiliares con los
    importes registrados por cuenta.
 
+El ensayo `tests/integration/test_e613_intereses_localdb.py` se ejecuta con
+`E613_LOCALDB=1` en SQL Server LocalDB. Crea su propia base sintética,
+aplica dos veces la migración y comprueba los saldos históricos, la
+repetición del devengo y el rollback del registro de capitalización.
+
 El paso usa la autorización existente del cierre diario y el bloqueo
 transaccional de contabilización. La lectura usa `cuentas.consultar`,
 comprueba la agencia activa y responde con `Cache-Control: no-store`. El

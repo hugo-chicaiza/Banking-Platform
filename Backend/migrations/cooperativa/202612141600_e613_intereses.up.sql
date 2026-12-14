@@ -35,8 +35,9 @@ IF OBJECT_ID(N'Cuentas.InteresCapitalizacion',N'U') IS NULL
         IdTransaccion bigint NULL REFERENCES Transacciones.Transaccion(IdTransaccion),
         IdAsiento int NOT NULL REFERENCES Contabilidad.AsientoContable(IdAsientoContable),
         Bruto decimal(18,2) NOT NULL CHECK (Bruto>0),
-        Retencion decimal(18,2) NOT NULL CHECK (Retencion>=0 AND Retencion<=Bruto),
-        CONSTRAINT UQ_InteresCapitalizacion_Corte UNIQUE (IdCuenta,FechaCorte)
+        Retencion decimal(18,2) NOT NULL,
+        CONSTRAINT UQ_InteresCapitalizacion_Corte UNIQUE (IdCuenta,FechaCorte),
+        CONSTRAINT CK_InteresCapitalizacion_Retencion CHECK (Retencion>=0 AND Retencion<=Bruto)
     );
 
 IF OBJECT_ID(N'Cuentas.InteresCapitalizacionDetalle',N'U') IS NULL
