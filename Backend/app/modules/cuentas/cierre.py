@@ -142,7 +142,7 @@ def _solicitudes_pendientes(
                             (TipoObjetivo IN ('Cuenta','CuentaRetencion') AND IdObjetivo=:id)
                             OR (TipoObjetivo='Retencion' AND IdObjetivo LIKE :id_prefijo)
                       )
-                      AND Estado='Pendiente'
+                      AND EnCurso=1
                       AND (:excluir IS NULL OR IdSolicitud<>:excluir)
                 """),
                 {
