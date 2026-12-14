@@ -87,6 +87,7 @@ def test_consultas_pendientes_se_parametrizan_y_pueden_excluir_cierre(
     assert cierre._solicitudes_pendientes(seguridad, 501, excluir) is esperado
 
     consulta, parametros = conn.execute.call_args.args
+    assert "AND EnCurso=1" in str(consulta)
     assert "AND (:excluir IS NULL OR IdSolicitud<>:excluir)" in str(consulta)
     assert parametros == {
         "id": "501",
