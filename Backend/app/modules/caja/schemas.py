@@ -285,6 +285,16 @@ class SolicitudDotacion(CamelModel):
     fecha_resolucion: datetime | None
     motivo: str | None
     id_dotacion_caja: int | None
+    asignada_a_mi: bool = Field(
+        default=False,
+        description=(
+            "true solo si la solicitud está PENDIENTE (vigente) y la sesión es el "
+            "supervisor asignado en autorizadoPor, distinto de quien la pidió. Lo "
+            "calcula el backend con la identidad autenticada. Orienta la bandeja: "
+            "confirmar y rechazar vuelven a validar rol, agencia, asignación y "
+            "habilitación, y pueden responder 403 aunque sea true."
+        ),
+    )
 
 
 # --- CAJ-13: generar cuadre ----------
