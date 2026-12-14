@@ -148,7 +148,9 @@ def _procesar_dia(
                 "Revise el saldo y el subproducto históricos de ahorros.",
             )
         if sub not in tasas:
-            tasas[sub] = condiciones_vigentes(conn, sub, corte, "SIS")
+            tasas[sub] = condiciones_vigentes(
+                conn, sub, corte, "SIS", incluir_reemplazadas=True
+            )
         condicion = tasas[sub]
         if condicion is None:
             if fila.Saldo or pendientes[fila.IdCuenta]:

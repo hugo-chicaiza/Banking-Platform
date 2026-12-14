@@ -106,7 +106,7 @@ def _preparar(conn):
         INSERT Contabilidad.CuentasContables VALUES (20),(21);
         INSERT ProductosFinancieros.Producto VALUES(1,'Ahorro');
         INSERT ProductosFinancieros.SubProductoCondicion VALUES
-          (1,1,0,0,1.5,'Mensual',0,NULL,NULL,1,'20261201','20261201','Vigente'),
+          (1,1,0,0,1.5,'Mensual',0,NULL,NULL,1,'20261201','20261201','Reemplazada'),
           (2,2,0,0,3,'Mensual',0,NULL,NULL,1,'20261202',NULL,'Vigente'),
           (3,3,0,0,0,'Mensual',0,NULL,NULL,1,'20261201',NULL,'Vigente');
         INSERT Cuentas.Cuenta VALUES

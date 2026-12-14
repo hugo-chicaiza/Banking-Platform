@@ -731,7 +731,12 @@ def _fecha(fecha_contable: date) -> date:
 
 
 def condiciones_vigentes(
-    conn: Connection, id_subproducto: int, fecha_contable: date, canal: str
+    conn: Connection,
+    id_subproducto: int,
+    fecha_contable: date,
+    canal: str,
+    *,
+    incluir_reemplazadas: bool = False,
 ) -> dict[str, Any] | None:
     """Devuelve condiciones aplicables o None. El canal es obligatorio aunque
     las condiciones actuales sean globales; no se presume ventanilla.
@@ -755,12 +760,17 @@ def condiciones_vigentes(
                 c.VigenciaHasta AS vigencia_hasta
             FROM ProductosFinancieros.SubProductoCondicion AS c
             WHERE c.IdSubProducto = :id
-              AND c.Estado IN ('Vigente', 'Programada')
+              AND (c.Estado IN ('Vigente', 'Programada') OR
+                   (:incluir_reemplazadas=1 AND c.Estado='Reemplazada' AND c.VigenciaHasta IS NOT NULL))
               AND c.VigenciaDesde <= :fecha
               AND (c.VigenciaHasta IS NULL OR c.VigenciaHasta >= :fecha)
             ORDER BY c.VigenciaDesde DESC, c.IdCondicion DESC
         """),
-            {"id": id_subproducto, "fecha": _fecha(fecha_contable)},
+            {
+                "id": id_subproducto,
+                "fecha": _fecha(fecha_contable),
+                "incluir_reemplazadas": incluir_reemplazadas,
+            },
         )
         .mappings()
         .first()

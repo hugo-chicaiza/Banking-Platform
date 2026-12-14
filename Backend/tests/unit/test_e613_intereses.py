@@ -63,7 +63,8 @@ def test_cero_no_genera_devengo_y_la_tasa_se_resuelve_por_fecha(monkeypatch):
         date(2026, 12, 3): Decimal(3),
     }
 
-    def condiciones(_, subproducto, fecha, canal):
+    def condiciones(_, subproducto, fecha, canal, *, incluir_reemplazadas):
+        assert incluir_reemplazadas is True
         fechas.append((subproducto, fecha, canal))
         return {
             "id_condicion": fecha.day,
