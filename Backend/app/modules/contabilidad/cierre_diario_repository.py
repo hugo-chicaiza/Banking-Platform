@@ -39,7 +39,8 @@ def dia_por_fecha(conn: Connection, fecha: date) -> dict[str, Any] | None:
         conn,
         """
         SELECT f.IdFechaContable AS id_fecha_contable, f.Fecha AS fecha,
-               f.EsDiaContable AS es_dia_contable, c.Estado AS estado_cierre
+               f.EsDiaContable AS es_dia_contable, c.Estado AS estado_cierre,
+               c.FechaCierre AS fecha_cierre
         FROM Contabilidad.FechaContable AS f
         LEFT JOIN Contabilidad.CierreDiario AS c
                ON c.IdFechaContable = f.IdFechaContable

@@ -44,6 +44,14 @@ class Manejador(Protocol):
     ) -> None: ...
 
 
+class CorrelacionSolicitud(Protocol):
+    """Vínculo opcional, escrito en la misma transacción que la solicitud."""
+
+    def recuperar(self, conn: Connection) -> int | None: ...
+
+    def vincular(self, conn: Connection, id_solicitud: int) -> None: ...
+
+
 @dataclass(frozen=True)
 class Operacion:
     codigo: str
@@ -78,6 +86,8 @@ class Operacion:
     confirmar_sin_efecto: (
         Callable[[Connection, Objetivo, dict[str, Any]], bool] | None
     ) = None
+    solicitud_correlacionada: bool = False
+    agencia_asignada: bool = False
 
     def permite_aprobar(self, actor: Actor) -> bool:
         if self.roles_aprobacion is not None:
