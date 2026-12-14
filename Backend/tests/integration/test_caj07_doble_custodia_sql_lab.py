@@ -355,6 +355,33 @@ def test_rechazo_no_aplica_efectivo(db_local):
     assert _efectos(db_local) == (250, 25, 0, 0, 0, 0)
 
 
+def test_bandeja_marca_solo_la_asignada_a_la_sesion(db_local):
+    """asignadaAMi sale de la fila real y de la sesión, con una sola lectura."""
+    propia = _solicitar(db_local)
+
+    def bandeja(roles, actor, agencia="001"):
+        with db_local.connect() as conn:
+            return {
+                s.id_solicitud: s.asignada_a_mi
+                for s in dotaciones.consultar(
+                    conn, usuario(*roles, agencia=agencia), actor, 55, None
+                )
+            }
+
+    assert bandeja(("SUPERVISOR",), 9) == {propia.id_solicitud: True}
+    assert bandeja(("SUPERVISOR",), 12) == {propia.id_solicitud: False}
+    assert bandeja(("CAJERO",), 7) == {propia.id_solicitud: False}
+    with pytest.raises(HTTPException) as otra_agencia:
+        bandeja(("SUPERVISOR",), 9, agencia="002")
+    assert otra_agencia.value.status_code == 404
+
+    with db_local.connect() as conn:
+        dotaciones.rechazar(
+            conn, usuario("SUPERVISOR"), 9, propia.id_solicitud, "Sin entrega"
+        )
+    assert bandeja(("SUPERVISOR",), 9) == {propia.id_solicitud: False}
+
+
 def _sin_calendario(monkeypatch):
     """Este esquema mínimo no incluye el cierre diario ni los parámetros (E7-02)."""
     monkeypatch.setattr(service.cierre_diario, "bloquear_dia", lambda *_: None)

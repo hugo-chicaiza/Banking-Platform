@@ -120,7 +120,30 @@ def _desglose(fila: Fila) -> list[Desglose]:
     ]
 
 
-def _respuesta(fila: Fila, fecha: int) -> SolicitudDotacion:
+def _asignada_a_mi(
+    fila: Fila, estado: str, usuario: Usuario | None, actor: int | None
+) -> bool:
+    """Indica si la sesión es el supervisor que el cajero eligió para una solicitud vigente.
+
+    Solo orienta la bandeja: no concede nada. Confirmar y rechazar repiten todas las
+    validaciones de `_supervisor`, incluida la habilitación actual en SeguridadDB.
+    """
+    return (
+        usuario is not None
+        and actor is not None
+        and estado == "PENDIENTE"
+        and "SUPERVISOR" in usuario.roles
+        and fila["AutorizadoPor"] == actor
+        and fila["SolicitadoPor"] != actor
+    )
+
+
+def _respuesta(
+    fila: Fila,
+    fecha: int,
+    usuario: Usuario | None = None,
+    actor: int | None = None,
+) -> SolicitudDotacion:
     estado = fila["Estado"]
     if estado == "PENDIENTE" and fila["IdFechaContable"] != fecha:
         estado = "CADUCADA"
@@ -143,6 +166,7 @@ def _respuesta(fila: Fila, fecha: int) -> SolicitudDotacion:
         fecha_resolucion=resuelta.replace(tzinfo=UTC) if resuelta else None,
         motivo=fila["Motivo"],
         id_dotacion_caja=fila["IdDotacionCaja"],
+        asignada_a_mi=_asignada_a_mi(fila, estado, usuario, actor),
     )
 
 
@@ -221,7 +245,7 @@ def solicitar(
                 )
             registro.id_registro = str(previa["IdSolicitud"])
             registro.detalle = "sin_cambio"
-            return _respuesta(dict(previa), fecha)
+            return _respuesta(dict(previa), fecha, usuario, actor)
         _abierta(jornada)
         repo.exigir_jornada_en_dia_contable(conn, jornada)
         if datos.autorizado_por == actor:
@@ -276,7 +300,7 @@ def solicitar(
             .mappings()
             .one()
         )
-        respuesta = _respuesta(dict(fila), fecha)
+        respuesta = _respuesta(dict(fila), fecha, usuario, actor)
         registro.id_registro = str(respuesta.id_solicitud)
         registro.confirmar(conn)
         return respuesta
@@ -303,7 +327,7 @@ def consultar(
     """),
         {"id": id_jornada, "antes": antes_de},
     ).mappings()
-    return [_respuesta(dict(fila), fecha) for fila in filas]
+    return [_respuesta(dict(fila), fecha, usuario, actor) for fila in filas]
 
 
 def _pendiente(fila: Fila) -> None:
@@ -496,7 +520,7 @@ def rechazar(
             and fila["Motivo"] == motivo
         ):
             registro.detalle = "sin_cambio"
-            return _respuesta(fila, fecha)
+            return _respuesta(fila, fecha, usuario, actor)
         _pendiente(fila)
         resuelta = (
             conn.execute(
@@ -510,6 +534,6 @@ def rechazar(
             .mappings()
             .one()
         )
-        respuesta = _respuesta(dict(resuelta), fecha)
+        respuesta = _respuesta(dict(resuelta), fecha, usuario, actor)
         registro.confirmar(conn)
         return respuesta
