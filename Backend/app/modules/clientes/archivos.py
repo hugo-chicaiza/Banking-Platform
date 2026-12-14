@@ -514,6 +514,12 @@ def iniciar_alta(
     return {"idTramite": tramite}
 
 
+@router.get("/alta-temporal/clases", response_model=CatalogoArchivos)
+def clases_temporales(conn: Db, usuario: GestionarArchivos) -> CatalogoArchivos:
+    adjuntos_alta._exigir_instalado(conn)
+    return _catalogo(conn)
+
+
 @router.post("/alta-temporal/{tramite}/archivos", status_code=201)
 def subir_temporal(
     tramite: UUID,
