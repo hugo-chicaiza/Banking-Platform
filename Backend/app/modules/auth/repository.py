@@ -6,7 +6,7 @@ Caja.CajerosAsignadosAgencia. Solo consultas fijas: los filtros opcionales van c
 """
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Connection, RowMapping, bindparam, text
@@ -569,6 +569,36 @@ def abrir_asignacion(
             "motivo": motivo,
         },
     )
+
+
+def ingreso_anterior(conn: Connection, usuario: int, sesion: str) -> datetime | None:
+    ingreso = conn.scalar(
+        text("""
+            WITH Actual AS (
+                SELECT TOP (1) AuditoriaID
+                FROM Auditoria.Auditoria
+                WHERE UsuarioID = :usuario AND NombreAccion = 'LOGIN'
+                  AND TablaAfectada = 'WorkOS.Sesiones' AND Resultado = 'Exitoso'
+                  AND IdSesion = :sesion
+                ORDER BY AuditoriaID
+            ), Ingresos AS (
+                SELECT AuditoriaID, FechaHoraUTC FROM Auditoria.Auditoria
+                WHERE UsuarioID = :usuario AND NombreAccion = 'LOGIN'
+                  AND TablaAfectada = 'WorkOS.Sesiones' AND Resultado = 'Exitoso'
+                  AND FechaHoraUTC IS NOT NULL
+                UNION ALL
+                SELECT AuditoriaID, FechaHoraUTC FROM Auditoria.AuditoriaArchivo
+                WHERE UsuarioID = :usuario AND NombreAccion = 'LOGIN'
+                  AND TablaAfectada = 'WorkOS.Sesiones' AND Resultado = 'Exitoso'
+                  AND FechaHoraUTC IS NOT NULL
+            )
+            SELECT TOP (1) i.FechaHoraUTC FROM Ingresos i
+            JOIN Actual a ON i.AuditoriaID < a.AuditoriaID
+            ORDER BY i.AuditoriaID DESC
+        """),
+        {"usuario": usuario, "sesion": sesion},
+    )
+    return ingreso.replace(tzinfo=UTC) if isinstance(ingreso, datetime) else None
 
 
 def fecha(valor: object) -> datetime | None:

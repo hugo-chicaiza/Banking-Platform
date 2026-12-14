@@ -27,6 +27,8 @@ class UsuarioSesion(CamelModel):
     roles: list[str]
     permisos: list[str]
     id_agencia: str | None
+    nombre_agencia: str | None = None
+    ultima_conexion: datetime | None = None
     accesos_secciones: AccesosEfectivos | None = Field(
         default=None, exclude_if=lambda valor: valor is None
     )
