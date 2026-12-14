@@ -464,7 +464,6 @@ OPERACION = Operacion(
     tabla_auditada="Cuentas.Cuenta",
     evento_ejecucion="CTA_CIERRE",
     solicitud_directa=False,
-    solicitud_unica=True,
     permiso_ejecucion=None,
     cancelable_por_solicitante=False,
     cancelar_por_revocacion=False,

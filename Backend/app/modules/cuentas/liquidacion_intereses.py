@@ -152,6 +152,5 @@ OPERACION = Operacion(
     LiquidacionIntereses(),
     tabla_auditada="Cuentas.InteresCapitalizacion",
     solicitud_directa=False,
-    solicitud_unica=True,
     codigos_excluyentes=frozenset({cierre.CODIGO}),
 )
