@@ -302,7 +302,7 @@ _asientos_router = APIRouter(
 # porque pueden aparecer valores nuevos.
 
 
-_ERRORES_CON04 = {
+_ERRORES_CON04: dict[int | str, dict[str, Any]] = {
     400: {
         **RESPUESTAS_ERROR[400],
         "description": (
