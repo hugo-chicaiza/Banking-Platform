@@ -4,13 +4,17 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.integrations.workos_client import get_organizacion_id
-from app.modules.aprobaciones.tareas import ejecutar
+from app.modules.aprobaciones.tareas import (
+    ejecutar,
+    recuperar_interbancarias_si_instalada,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +24,7 @@ async def ciclo() -> None:
 
     ultimo_resumen = None
     ultima_anulacion = None
+    siguiente_tib: dict[str, float] = {}
     while True:
         await asyncio.sleep(60)
         try:
@@ -39,6 +44,29 @@ async def ciclo() -> None:
             logger.warning(
                 "aprobaciones: tarea no completada tipo=%s", type(error).__name__
             )
+        for codigo, intervalo in (
+            ("TIB_RECUPERACION", 60),
+            ("TIB_RESULTADOS", 60),
+            ("TIB_RECORDATORIO_NO_ENVIADAS", 300),
+            ("TIB_CONCILIACION", 900),
+        ):
+            ahora = monotonic()
+            if ahora < siguiente_tib.get(codigo, 0):
+                continue
+            siguiente_tib[codigo] = ahora + intervalo
+            try:
+                await asyncio.to_thread(
+                    recuperar_interbancarias_si_instalada,
+                    servicio(),
+                    get_organizacion_id(),
+                    codigo,
+                )
+            except (HTTPException, SQLAlchemyError, RuntimeError, ValueError) as error:
+                logger.warning(
+                    "interbancarias: tarea %s no completada tipo=%s",
+                    codigo,
+                    type(error).__name__,
+                )
 
 
 @asynccontextmanager

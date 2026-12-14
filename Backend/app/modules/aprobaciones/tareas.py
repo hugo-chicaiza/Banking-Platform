@@ -27,7 +27,12 @@ CODIGOS = (
     "APR_RESUMEN_ANTIGUAS",
     "APR_AUD_RELEVO",
     "CTA_ANULAR_SIN_DEPOSITO",
+    "TIB_RECUPERACION",
+    "TIB_RESULTADOS",
+    "TIB_RECORDATORIO_NO_ENVIADAS",
+    "TIB_CONCILIACION",
 )
+TAREAS_TIB = frozenset(codigo for codigo in CODIGOS if codigo.startswith("TIB_"))
 
 
 @dataclass
@@ -132,6 +137,21 @@ def recuperar(servicio: Servicio, org: str) -> Conteo:
             else:
                 resultado.modificados += 1
     return resultado
+
+
+def recuperar_interbancarias_si_instalada(
+    servicio: Servicio, org: str, codigo: str = "TIB_RECUPERACION"
+) -> None:
+    if codigo not in TAREAS_TIB:
+        raise ValueError("Tarea interbancaria desconocida.")
+    with servicio.seguridad.connect() as conn:
+        existe = conn.scalar(consulta("SELECT OBJECT_ID(N'Sistema.Tarea', N'U')"))
+        activa = existe is not None and conn.scalar(
+            consulta("SELECT 1 FROM Sistema.Tarea WHERE Codigo=:codigo AND Estado='A'"),
+            {"codigo": codigo},
+        )
+    if activa:
+        ejecutar(servicio, org, codigo)
 
 
 def resumir(servicio: Servicio, org: str) -> Conteo:
@@ -245,6 +265,42 @@ def ejecutar(
             control.commit()
             if codigo == "APR_RECUPERACION":
                 resultado = recuperar(servicio, org)
+            elif codigo == "TIB_RECUPERACION":
+                from app.modules.interbancarias.ordenes import reintegrar
+                from app.modules.interbancarias.recuperacion import Recuperador
+
+                worker = Recuperador(servicio, reintegrar=reintegrar)
+                for _ in range(25):
+                    if not worker.procesar_uno(org):
+                        break
+                    resultado.procesados += 1
+                with servicio.cooperativa.connect() as coop:
+                    resultado.errores = int(
+                        coop.scalar(
+                            consulta("""
+                        SELECT COUNT(*) FROM Transacciones.InterbancariaTrabajo
+                        WHERE IdOrganizacion=:org AND Estado='Revision'
+                    """),
+                            {"org": org},
+                        )
+                        or 0
+                    )
+            elif codigo == "TIB_RESULTADOS":
+                from app.modules.interbancarias.resultados import procesar
+
+                n, errores = procesar(servicio.cooperativa, org)
+                resultado = Conteo(n + errores, n, errores)
+            elif codigo == "TIB_RECORDATORIO_NO_ENVIADAS":
+                from app.modules.interbancarias.seguimiento import recordatorios
+
+                with servicio.cooperativa.begin() as coop:
+                    n = recordatorios(coop, org)
+                resultado = Conteo(n, n)
+            elif codigo == "TIB_CONCILIACION":
+                from app.modules.interbancarias.seguimiento import nocturna
+
+                n, diferencias = nocturna(servicio.cooperativa, org)
+                resultado = Conteo(n, n, diferencias)
             elif codigo == "APR_RESUMEN_ANTIGUAS":
                 resultado = resumir(servicio, org)
             elif codigo == "CTA_ANULAR_SIN_DEPOSITO":

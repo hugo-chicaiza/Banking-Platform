@@ -44,6 +44,7 @@ _VALORES_PATH = {
     "clave": "PARAMETRO_QA",
     "fecha": "2026-11-04",
     "id_agencia": "002",
+    "idIntencion": "00000000-0000-0000-0000-000000000001",
 }
 
 # Roles de cada tarea (GitHubProject_Files)
@@ -51,6 +52,18 @@ LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
 EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
+    # La sesión común se valida primero. La agencia y los permisos efectivos
+    # interbancarios se comprueban mediante E0-08 y el servicio del módulo.
+    ("GET", "/api/v1/interbancarias/instituciones"): AUTH,
+    ("GET", "/api/v1/interbancarias/ordenes"): AUTH,
+    ("POST", "/api/v1/interbancarias/ordenes"): AUTH,
+    ("GET", "/api/v1/interbancarias/ordenes/{idOrden}"): AUTH,
+    ("GET", "/api/v1/interbancarias/intenciones/{idIntencion}"): AUTH,
+    ("POST", "/api/v1/interbancarias/ordenes/{idOrden}/cancelacion"): AUTH,
+    ("POST", "/api/v1/interbancarias/lotes"): AUTH,
+    ("GET", "/api/v1/interbancarias/lotes/{idLote}/archivo"): AUTH,
+    ("GET", "/api/v1/interbancarias/motivos-rechazo"): AUTH,
+    ("POST", "/api/v1/interbancarias/ordenes/{idOrden}/resultado"): AUTH,
     ("POST", "/api/v1/caja/cuentas-destino/consulta"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/transferencias"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/aportes"): ("CAJERO",),
@@ -1376,7 +1389,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo",
         "/api/v1/atm/terminales/{idATM}/cuadres",
         "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
-    }:
+    } or ruta[1].startswith("/api/v1/interbancarias/"):
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
 
