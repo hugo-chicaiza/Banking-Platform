@@ -159,6 +159,9 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.aportes import OPERACION as liquidacion_aportes
     from app.modules.cuentas.cambio_subproducto import OPERACION as cambio_subproducto
     from app.modules.cuentas.cierre import OPERACION as cierre_cuenta
+    from app.modules.cuentas.liquidacion_intereses import (
+        OPERACION as liquidacion_intereses,
+    )
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
@@ -207,6 +210,7 @@ def registro_inicial() -> Registro:
     registro.agregar(cambio_subproducto)
     registro.agregar(reverso_desembolso)
     registro.agregar(cierre_cuenta)
+    registro.agregar(liquidacion_intereses)
     registro.agregar(liquidacion_aportes)
     registro.agregar(operacion_mapeo())
     registro.agregar(OPERACION_EDICION)

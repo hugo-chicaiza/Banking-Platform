@@ -637,6 +637,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CUMPLIMIENTO",
     ),
     ("POST", "/api/v1/cuentas/{idCuenta}/cierre"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/cuentas/{idCuenta}/cierre/liquidacion-intereses"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     ("GET", "/api/v1/cuentas/{idCuenta}/certificado-cierre"): (
         "ASESOR",
         "SUPERVISOR",
@@ -1368,6 +1372,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre")
+        or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre/liquidacion-intereses")
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes")
         or ruta == ("POST", "/api/v1/tarjetas")
         or (ruta[0] == "PUT" and ruta[1].startswith("/api/v1/creditos/"))
@@ -1436,6 +1441,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         ("POST", "/api/v1/clientes/{idCliente}/relaciones/tutor/relevo"),
         ("PUT", "/api/v1/clientes/{idCliente}/contacto-tutor"),
         ("POST", "/api/v1/cuentas/{idCuenta}/cierre"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/cierre/liquidacion-intereses"),
     }
 
     if ruta in rutas_con_vinculacion and r.status_code == 403:

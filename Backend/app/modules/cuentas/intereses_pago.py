@@ -84,7 +84,7 @@ def _credito(
     id_fecha: int,
     actor: int,
     instante,
-    ip: str,
+    ip: str | None,
 ) -> tuple[int, int]:
     canal = conn.execute(
         text("SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='SIS' AND Estado='A'")
@@ -153,6 +153,19 @@ def _credito(
     return transaccion, canal
 
 
+def retencion_para(
+    conn: Connection, fecha: date, agencia: str, bruto: Decimal
+) -> Decimal:
+    tasa = Decimal(str(valor(conn, "CTA_INTERES_RETENCION_PORCENTAJE", fecha, agencia)))
+    if not tasa.is_finite() or not 0 <= tasa <= 100:
+        raise problema(
+            409,
+            "INTERES_RETENCION_INVALIDA",
+            "Revise la tasa de retención de intereses.",
+        )
+    return centavos(bruto * tasa / 100)
+
+
 def capitalizar(
     conn: Connection,
     cuenta,
@@ -160,8 +173,10 @@ def capitalizar(
     fecha_contable: date,
     id_fecha: int,
     actor: int,
-    ip: str,
+    ip: str | None,
     pasivos: dict[int, Decimal],
+    *,
+    retencion_aprobada: Decimal | None = None,
 ) -> Decimal:
     if not conn.in_transaction():
         raise RuntimeError("La capitalización requiere una transacción activa.")
@@ -174,20 +189,13 @@ def capitalizar(
             "INTERES_CUENTA_NO_OPERABLE",
             "La cuenta no puede recibir la capitalización.",
         )
-    tasa = Decimal(
-        str(
-            valor(
-                conn, "CTA_INTERES_RETENCION_PORCENTAJE", fecha_contable, cuenta.Agencia
-            )
-        )
-    )
-    if not tasa.is_finite() or not 0 <= tasa <= 100:
+    retencion = retencion_para(conn, fecha_contable, cuenta.Agencia, bruto)
+    if retencion_aprobada is not None and retencion != retencion_aprobada:
         raise problema(
             409,
-            "INTERES_RETENCION_INVALIDA",
-            "Revise la tasa de retención de intereses.",
+            "SOLICITUD_DESACTUALIZADA",
+            "Cambió la retención de intereses aprobada.",
         )
-    retencion = centavos(bruto * tasa / 100)
     neto = bruto - retencion
     esperado = {("DEBITO", pasivo): monto for pasivo, monto in pasivos.items()}
     cuentas = {}
