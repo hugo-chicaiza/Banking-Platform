@@ -183,6 +183,37 @@ class Recuperador:
                 demora=30,
             )
             return
+        if estado in {"Rechazada", "Cancelada", "Fallida"}:
+            from app.modules.interbancarias import recepcion, transito
+
+            if trabajo.intencion.tipo_objetivo == transito.OBJETIVO:
+                estado_trabajo = transito.observar(conn, trabajo.intencion, decision)
+                trabajos.resolver(
+                    conn,
+                    trabajo,
+                    estado=estado_trabajo,
+                    resultado=estado,
+                    solicitud=decision.id_solicitud,
+                    codigo=decision.codigo,
+                )
+                return
+
+            if trabajo.intencion.tipo_objetivo == recepcion.OBJETIVO:
+                if estado == "Fallida" or decision.codigo is not None:
+                    trabajos.resolver(
+                        conn,
+                        trabajo,
+                        estado="Revision",
+                        resultado=estado,
+                        solicitud=decision.id_solicitud,
+                        codigo=decision.codigo or "RECEPCION_PENDIENTE",
+                    )
+                    return
+                recepcion.cerrar_sin_aplicar(
+                    conn,
+                    trabajo.intencion,
+                    "Cancelado" if estado == "Cancelada" else "Rechazado",
+                )
         if trabajo.intencion.obligacion:
             if estado in {"Rechazada", "Cancelada"} and decision.codigo is None:
                 trabajos.encolar(conn, trabajo.intencion, "Reintegrar")

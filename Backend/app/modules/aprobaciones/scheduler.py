@@ -49,6 +49,7 @@ async def ciclo() -> None:
             ("TIB_RESULTADOS", 60),
             ("TIB_RECORDATORIO_NO_ENVIADAS", 300),
             ("TIB_CONCILIACION", 900),
+            ("TIB_CONCILIACION_TRANSITO", 900),
         ):
             ahora = monotonic()
             if ahora < siguiente_tib.get(codigo, 0):

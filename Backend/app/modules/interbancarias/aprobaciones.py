@@ -7,7 +7,7 @@ from app.core.api.errors import problema
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.aprobaciones.servicio import causa
-from app.modules.interbancarias import ordenes
+from app.modules.interbancarias import ordenes, recepcion, transito
 
 
 class Monetaria:
@@ -90,6 +90,48 @@ class Envio:
         )
 
 
+class Recepcion:
+    def version(self, conn, objetivo):
+        return objetivo.id
+
+    def preparar(self, conn, objetivo, contenido, hoy):
+        lote = recepcion.buscar(
+            conn, contenido["org"], objetivo.agencia, int(objetivo.id)
+        )
+        filas = recepcion.registros(conn, lote["IdLote"])
+        recepcion.verificar_lote(lote, filas, contenido)
+        admitidas = [fila for fila in filas if fila["Estado"] == "Pendiente"]
+        return Plan(
+            contenido,
+            {"estado": "Pendiente"},
+            {
+                "estado": "Aplicado",
+                "lineasAdmitidas": len(admitidas),
+                "montoAdmitido": str(sum(fila["Monto"] for fila in admitidas)),
+            },
+            self.version(conn, objetivo),
+        )
+
+    def aplicar(self, conn, objetivo, contenido, solicitante, id_solicitud):
+        lote = recepcion.buscar(
+            conn, contenido["org"], objetivo.agencia, int(objetivo.id)
+        )
+        if lote["CreadoPor"] != solicitante:
+            raise problema(
+                409,
+                "SOLICITUD_DESACTUALIZADA",
+                "El solicitante no coincide con el lote.",
+            )
+        recepcion.aplicar(
+            conn,
+            lote,
+            recepcion.registros(conn, lote["IdLote"]),
+            contenido["id_actor"],
+            id_solicitud,
+            contenido,
+        )
+
+
 OPERACIONES = (
     Operacion(
         ordenes.MONETARIA,
@@ -119,4 +161,72 @@ OPERACIONES = (
         solicitud_correlacionada=True,
         agencia_asignada=True,
     ),
+)
+
+OPERACION_RECEPCION = Operacion(
+    recepcion.OPERACION,
+    recepcion.OBJETIVO,
+    "cooperativa",
+    recepcion.ROLES,
+    recepcion.APROBAR,
+    Recepcion(),
+    permiso_ejecucion=recepcion.PREPARAR,
+    solicitud_directa=False,
+    solicitud_unica=True,
+    aplicar_diferido=True,
+    solicitud_correlacionada=True,
+    agencia_asignada=True,
+    rechazos_transitorios=frozenset(
+        {
+            "DIA_CERRADO",
+            "PERIODO_CONTABLE_NO_ABIERTO",
+            "ROL_SIN_CUENTA",
+            "PLANTILLA_NO_DEFINIDA",
+        }
+    ),
+)
+
+
+class ResolucionTransito:
+    def version(self, conn, objetivo):
+        return objetivo.id
+
+    def preparar(self, conn, objetivo, contenido, hoy):
+        recibida, res = transito.verificar(
+            conn, contenido["org"], objetivo.agencia, int(objetivo.id), contenido
+        )
+        return Plan(
+            contenido,
+            {"estado": "EnTransito", "monto": str(recibida["Monto"])},
+            {"resolucion": res["Tipo"], "idRecibida": recibida["IdRecibida"]},
+            self.version(conn, objetivo),
+        )
+
+    def aplicar(self, conn, objetivo, contenido, solicitante, id_solicitud):
+        recibida, res = transito.verificar(
+            conn, contenido["org"], objetivo.agencia, int(objetivo.id), contenido
+        )
+        if res["Actor"] != solicitante:
+            raise problema(
+                409,
+                "SOLICITUD_DESACTUALIZADA",
+                "El solicitante no coincide con la resolución.",
+            )
+        transito.aplicar(conn, recibida, res, contenido, id_solicitud)
+
+
+OPERACION_TRANSITO = Operacion(
+    transito.OPERACION,
+    transito.OBJETIVO,
+    "cooperativa",
+    recepcion.ROLES,
+    recepcion.APROBAR,
+    ResolucionTransito(),
+    permiso_ejecucion=recepcion.PREPARAR,
+    solicitud_directa=False,
+    solicitud_unica=True,
+    aplicar_diferido=True,
+    solicitud_correlacionada=True,
+    agencia_asignada=True,
+    rechazos_transitorios=OPERACION_RECEPCION.rechazos_transitorios,
 )

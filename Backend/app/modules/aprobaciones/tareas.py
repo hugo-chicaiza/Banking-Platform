@@ -31,6 +31,7 @@ CODIGOS = (
     "TIB_RESULTADOS",
     "TIB_RECORDATORIO_NO_ENVIADAS",
     "TIB_CONCILIACION",
+    "TIB_CONCILIACION_TRANSITO",
 )
 TAREAS_TIB = frozenset(codigo for codigo in CODIGOS if codigo.startswith("TIB_"))
 
@@ -298,6 +299,11 @@ def ejecutar(
                 resultado = Conteo(n, n)
             elif codigo == "TIB_CONCILIACION":
                 from app.modules.interbancarias.seguimiento import nocturna
+
+                n, diferencias = nocturna(servicio.cooperativa, org)
+                resultado = Conteo(n, n, diferencias)
+            elif codigo == "TIB_CONCILIACION_TRANSITO":
+                from app.modules.interbancarias.conciliacion_transito import nocturna
 
                 n, diferencias = nocturna(servicio.cooperativa, org)
                 resultado = Conteo(n, n, diferencias)

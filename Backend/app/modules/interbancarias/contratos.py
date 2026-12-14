@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 
@@ -124,3 +125,76 @@ class ResultadoOrden(CamelModel):
 class ResultadoAceptado(CamelModel):
     id_orden: int
     estado: Literal["Pendiente", "Revision", "Hecho"]
+
+
+class RecibidaIndividual(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    cuenta_destino: Annotated[str, Field(pattern=r"^[0-9]{5,20}$")]
+    monto: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+    ordenante: Texto
+    referencia: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:/-]{1,80}$")]
+
+
+class LoteRecibido(CamelModel):
+    id_lote: int
+    estado: str
+    cantidad: int
+    monto_total: Decimal
+    sha256: str
+    version_formato: str
+    id_solicitud: int | None = None
+    estado_aprobacion: str | None = None
+    estado_recuperacion: str | None = None
+
+
+class RecibidaResumen(CamelModel):
+    id_recibida: int
+    id_lote: int
+    numero_linea: int
+    monto: Decimal
+    estado: str
+    validacion: str
+    motivo: str | None = None
+
+
+EstadoRecibida = Literal[
+    "Pendiente", "Aplicada", "EnTransito", "Asignada", "Devuelta", "Rechazada"
+]
+
+
+class AsignarTransito(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    id_cuenta_destino: Annotated[int, Field(gt=0, le=2147483647)]
+
+
+class DevolverTransito(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    motivo: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
+    ]
+    referencia: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:/-]{1,80}$")]
+
+    @field_validator("motivo")
+    @classmethod
+    def motivo_valido(cls, valor: str) -> str:
+        if (
+            not valor.isprintable()
+            or len(valor.encode("utf-16-le", errors="surrogatepass")) > 500
+        ):
+            raise ValueError(
+                "El motivo debe ser texto imprimible de hasta 250 unidades UTF-16."
+            )
+        return valor
+
+
+class ResolucionTransitoDetalle(CamelModel):
+    id_resolucion: int
+    id_recibida: int
+    tipo: Literal["Asignacion", "Devolucion"]
+    estado: Literal[
+        "Pendiente", "Aplicada", "Rechazada", "Cancelada", "Revision", "Fallida"
+    ]
+    id_solicitud: int | None = None
+    estado_trabajo: str | None = None
+    estado_decision: str | None = None
+    codigo_error: str | None = None
