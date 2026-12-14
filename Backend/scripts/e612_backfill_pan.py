@@ -1,7 +1,7 @@
 """Backfill seguro E6-12: recalcula HMAC y copia el PAN cifrado.
 
-No elimina datos legacy ni ejecuta SQL automáticamente. Requiere --apply para
-escribir y --retirar-pruebas solamente después de una verificación aprobada.
+Requiere --apply para escribir. Conserva la custodia legada salvo que se pida
+--retirar-pruebas y se verifique la correspondencia con la copia nueva.
 Nunca imprime PAN, PIN, claves ni huellas.
 """
 
@@ -267,6 +267,8 @@ def main() -> int:
     validar_destino_local(settings)
     if args.apply and not args.confirmar_local:
         raise RuntimeError("--apply requiere --confirmar-local")
+    if args.retirar_pruebas and not args.apply:
+        raise RuntimeError("--retirar-pruebas exige --apply")
 
     try:
         hsm = obtener_hsm()
@@ -280,13 +282,13 @@ def main() -> int:
         ):
             filas = recalcular_por_tarjeta(coop, seg, hsm, args.apply)
             if args.apply:
-                coop.commit()
+                verificar_backfill(coop, seg, hsm)
+                # La búsqueda por huella requiere que la custodia nueva ya exista.
+                # Si falla el segundo commit, el siguiente intento reutiliza la copia verificada.
                 seg.commit()
+                coop.commit()
             print(f"Tarjetas procesadas: {filas}")
             if args.retirar_pruebas:
-                if not args.apply:
-                    raise RuntimeError("--retirar-pruebas exige --apply")
-                verificar_backfill(coop, seg, hsm)
                 retirar_pruebas(seg)
                 seg.commit()
                 print("Esquema legacy Pruebas retirado")

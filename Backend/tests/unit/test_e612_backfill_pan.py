@@ -219,18 +219,20 @@ def test_backfill_falla_si_legacy_y_nueva_custodia_no_coinciden():
     hsm.descifrar_pan.assert_not_called()
 
 
-def test_main_no_retira_legacy_si_verificacion_falla(monkeypatch):
+@pytest.mark.parametrize("retirar_pruebas", [False, True])
+def test_main_no_confirma_el_backfill_si_falla_la_verificacion(
+    monkeypatch, retirar_pruebas
+):
     settings = Settings.model_construct(
         app_env="development",
         cooperativa_db_server="localhost",
         seguridad_db_server="127.0.0.1",
     )
     conn_coop, conn_seg = MagicMock(), MagicMock()
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        ["e612_backfill_pan.py", "--apply", "--confirmar-local", "--retirar-pruebas"],
-    )
+    args = ["e612_backfill_pan.py", "--apply", "--confirmar-local"]
+    if retirar_pruebas:
+        args.append("--retirar-pruebas")
+    monkeypatch.setattr(sys, "argv", args)
     monkeypatch.setattr(e612_backfill_pan, "get_settings", lambda: settings)
     monkeypatch.setattr(e612_backfill_pan, "obtener_hsm", MagicMock())
     monkeypatch.setattr(
@@ -254,6 +256,43 @@ def test_main_no_retira_legacy_si_verificacion_falla(monkeypatch):
     with pytest.raises(RuntimeError, match="verificación fallida"):
         e612_backfill_pan.main()
 
-    conn_coop.commit.assert_called_once()
-    conn_seg.commit.assert_called_once()
+    conn_coop.commit.assert_not_called()
+    conn_seg.commit.assert_not_called()
     retirar.assert_not_called()
+
+
+def test_main_confirma_la_custodia_antes_de_publicar_la_huella(monkeypatch):
+    settings = Settings.model_construct(
+        app_env="development",
+        cooperativa_db_server="localhost",
+        seguridad_db_server="127.0.0.1",
+    )
+    cambios = MagicMock()
+    coop, seg = cambios.coop, cambios.seg
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["e612_backfill_pan.py", "--apply", "--confirmar-local", "--retirar-pruebas"],
+    )
+    monkeypatch.setattr(e612_backfill_pan, "get_settings", lambda: settings)
+    monkeypatch.setattr(e612_backfill_pan, "obtener_hsm", MagicMock())
+    monkeypatch.setattr(
+        e612_backfill_pan,
+        "get_engine",
+        lambda nombre: SimpleNamespace(
+            connect=lambda: nullcontext(coop if nombre == "cooperativa" else seg)
+        ),
+    )
+    monkeypatch.setattr(e612_backfill_pan, "recalcular_por_tarjeta", lambda *a: 1)
+    monkeypatch.setattr(e612_backfill_pan, "verificar_backfill", cambios.verificar)
+    monkeypatch.setattr(e612_backfill_pan, "retirar_pruebas", cambios.retirar)
+
+    assert e612_backfill_pan.main() == 0
+
+    assert [llamada[0] for llamada in cambios.mock_calls] == [
+        "verificar",
+        "seg.commit",
+        "coop.commit",
+        "retirar",
+        "seg.commit",
+    ]
