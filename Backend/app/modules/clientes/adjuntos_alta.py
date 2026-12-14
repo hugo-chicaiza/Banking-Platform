@@ -10,7 +10,32 @@ from sqlalchemy import Connection, bindparam, text
 from app.core.api.errors import problema
 
 
+def _exigir_instalado(conn: Connection) -> None:
+    if (
+        conn.exec_driver_sql("SELECT OBJECT_ID(N'Clientes.AdjuntoAlta', N'U')").scalar()
+        is None
+    ):
+        raise problema(
+            503, "ADJUNTOS_NO_DISPONIBLES", "El alta con adjuntos no está disponible."
+        )
+
+
+def exigir_vigente(conn: Connection, tramite: UUID, asesor: int, agencia: str) -> None:
+    _exigir_instalado(conn)
+    existe = conn.execute(
+        text("""
+            SELECT 1 FROM Clientes.TramiteAlta WITH (UPDLOCK,HOLDLOCK)
+            WHERE IdTramite=:tramite AND IdAsesor=:asesor AND IdAgencia=:agencia
+              AND IdCliente IS NULL AND ExpiraEn>SYSUTCDATETIME()
+        """),
+        {"tramite": str(tramite), "asesor": asesor, "agencia": agencia},
+    ).scalar_one_or_none()
+    if existe is None:
+        raise problema(404, "TRAMITE_NO_ENCONTRADO", "El trámite no está disponible.")
+
+
 def iniciar(conn: Connection, asesor: int, agencia: str) -> UUID:
+    _exigir_instalado(conn)
     tramite = uuid4()
     conn.execute(
         text("""
@@ -32,6 +57,7 @@ def confirmar(
     crear: Callable[[Callable[[int], dict[UUID, int]]], int],
 ) -> tuple[int, bool]:
     """Devuelve cliente y si ya existía. El llamador controla commit y rollback."""
+    _exigir_instalado(conn)
     parametros = {"tramite": str(tramite), "asesor": asesor, "agencia": agencia}
     fila = conn.execute(
         text("""

@@ -1038,6 +1038,8 @@ def registrar_cliente(
     id_agencia: str | None = None,
     *,
     registro: RegistroAuditado | None = None,
+    asociar_adjuntos: Callable[[int], object] | None = None,
+    confirmar_transaccion: bool = True,
 ) -> Cliente:
     """Valida reglas de negocio e inserta el cliente en la base de datos (CLI-02).
 
@@ -1106,6 +1108,8 @@ def registrar_cliente(
             direccion_ip=direccion_ip,
             id_agencia=id_agencia,
         )
+        if asociar_adjuntos is not None:
+            asociar_adjuntos(cliente_dict["id_cliente"])
         documentos_identidad.insertar(
             conn,
             cliente_dict["id_cliente"],
@@ -1143,7 +1147,8 @@ def registrar_cliente(
                     conn, cambios={"despues": {"idVersionRepresentacion": version}}
                 )
         cliente = Cliente(**cliente_dict)
-        conn.commit()
+        if confirmar_transaccion:
+            conn.commit()
     except Exception:
         conn.rollback()
         raise

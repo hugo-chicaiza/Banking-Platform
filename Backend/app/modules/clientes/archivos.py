@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 from typing import Annotated, Any, Literal
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request, Response
 from pydantic import BaseModel, field_validator
@@ -30,8 +31,9 @@ from app.core.documentos import (
 )
 from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
 from app.core.security import audit
-from app.core.security.auth import Usuario, require_permiso
+from app.core.security.auth import Usuario, UsuarioAuditoria, require_permiso
 from app.core.security.operador import agencia_de_consulta
+from app.modules.clientes import adjuntos_alta
 from app.modules.clientes.habilitacion import activar_si_cumple
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -498,6 +500,83 @@ def subir(
     conn.commit()
     _auditar("CLI_ARCHIVO_SUBIDO", idCliente, id_archivo, usuario, request)
     return archivo
+
+
+@router.post("/alta-temporal", status_code=201)
+def iniciar_alta(
+    conn: Db, usuario: GestionarArchivos, actor: UsuarioAuditoria
+) -> dict[str, UUID]:
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Selecciona una agencia operativa.")
+    tramite = adjuntos_alta.iniciar(conn, actor, agencia)
+    conn.commit()
+    return {"idTramite": tramite}
+
+
+@router.post("/alta-temporal/{tramite}/archivos", status_code=201)
+def subir_temporal(
+    tramite: UUID,
+    conn: Db,
+    usuario: GestionarArchivos,
+    actor: UsuarioAuditoria,
+    carga: Annotated[CargaArchivo, Depends(recibir_archivo)],
+) -> dict[str, UUID]:
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Selecciona una agencia operativa.")
+    if carga.reemplaza is not None:
+        raise problema(422, "ADJUNTO_INVALIDO", "El trámite no admite reemplazos.")
+    adjuntos_alta.exigir_vigente(conn, tramite, actor, agencia)
+    clase = conn.execute(
+        text(
+            "SELECT Codigo FROM Catalogo.ClaseDocumentoCliente WHERE Codigo=:clase AND Estado='A'"
+        ),
+        {"clase": carga.clase},
+    ).scalar_one_or_none()
+    if clase is None:
+        raise problema(422, "CLASE_ARCHIVO_INVALIDA", "La clase no está disponible.")
+    try:
+        if len(carga.contenido) > _limite(conn):
+            raise ArchivoMuyGrande()
+        almacenamiento = obtener_servicio()
+        ref = almacenamiento.guardar(
+            carga.contenido, origen=ORIGEN, analisis_adicional=analizar_clamav
+        )
+    except AnalisisNoDisponible:
+        raise problema(
+            503, "ANALISIS_NO_DISPONIBLE", "No se pudo analizar el archivo."
+        ) from None
+    except ErrorDocumento as exc:
+        raise problema_documento(exc) from None
+
+    adjunto = uuid4()
+    try:
+        conn.execute(
+            text("""
+                INSERT Clientes.AdjuntoAlta (IdAdjunto,IdTramite,ClaseDocumento,ClaveAlmacenamiento,
+                    NombreOriginal,TipoContenido,TamanoBytes,HashSha256)
+                VALUES (:adjunto,:tramite,:clase,:clave,:nombre,:tipo,:tamano,:hash)
+            """),
+            {
+                "adjunto": str(adjunto),
+                "tramite": str(tramite),
+                "clase": clase,
+                "clave": ref.clave,
+                "nombre": carga.nombre,
+                "tipo": ref.tipo_contenido,
+                "tamano": ref.tamano,
+                "hash": bytes.fromhex(ref.sha256),
+            },
+        )
+    except Exception:
+        try:
+            conn.rollback()
+        finally:
+            almacenamiento.eliminar(ref.clave)
+        raise
+    conn.commit()
+    return {"idAdjunto": adjunto}
 
 
 @router.get(

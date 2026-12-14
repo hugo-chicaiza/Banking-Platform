@@ -1,8 +1,11 @@
 import logging
+from collections.abc import Callable
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import Connection
 
 from app.core import csv as csv_tool
@@ -22,6 +25,7 @@ from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.clientes import (
+    adjuntos_alta,
     archivos,
     correos,
     documentos_identidad,
@@ -435,6 +439,90 @@ def registrar_cliente(
         evaluacion_riesgo=evaluacion,
     )
     return aplicar_visibilidad(registrado, usuario, permitido=visibles)
+
+
+class ConfirmacionAltaTemporal(BaseModel):
+    cliente: tutores.ClienteAlta | tutores.ClienteAltaEmpresarial
+    adjuntos: list[UUID] = Field(min_length=1, max_length=32)
+
+
+@_gestion_router.post(
+    "/alta-temporal/{tramite}/confirmacion",
+    response_model=ClienteRegistrado,
+    status_code=201,
+    dependencies=_EDITAR_CLIENTE,
+)
+def confirmar_alta_temporal(
+    tramite: UUID,
+    datos: ConfirmacionAltaTemporal,
+    request: Request,
+    creado_por: UsuarioAuditoria,
+    conn: Db,
+    usuario: archivos.GestionarArchivos,
+) -> Any:
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Selecciona una agencia operativa.")
+    ip = _ip_cliente(request)
+    payload = datos.cliente
+    adjuntos = sorted(set(datos.adjuntos))
+    if len(adjuntos) != len(datos.adjuntos):
+        raise problema(422, "ADJUNTO_INVALIDO", "Un adjunto aparece más de una vez.")
+    solicitud = datos.model_copy(update={"adjuntos": adjuntos}).model_dump_json()
+    with auditar(
+        "CLI_REGISTRADO",
+        "Clientes.Cliente",
+        usuario,
+        ip,
+        "Alta con adjuntos",
+        solo_fallos=True,
+    ) as registro:
+
+        def crear(asociar: Callable[[int], dict[UUID, int]]) -> int:
+            cliente = service.registrar_cliente(
+                conn,
+                payload,
+                creado_por,
+                ip,
+                agencia,
+                registro=registro,
+                asociar_adjuntos=asociar,
+                confirmar_transaccion=False,
+            )
+            if isinstance(payload, tutores.ClienteAlta):
+                registro.id_registro = str(cliente.id_cliente)
+                registro.confirmar(conn)
+            return cliente.id_cliente
+
+        try:
+            cliente, repeticion = adjuntos_alta.confirmar(
+                conn,
+                tramite,
+                creado_por,
+                agencia,
+                solicitud.encode(),
+                dict.fromkeys(adjuntos),
+                crear,
+            )
+            if repeticion:
+                archivos._cliente(conn, cliente, usuario)
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        registro.id_registro = str(cliente)
+    evaluacion = EvaluacionAlta(estado="NO_REGISTRADA", codigo="EVALUAR_DESDE_FICHA")
+    if isinstance(payload, tutores.ClienteAlta) and not repeticion:
+        evaluacion = _evaluar_en_alta(
+            conn, cliente, payload, creado_por, request, usuario
+        )
+    registrado = ClienteRegistrado(
+        **service.obtener_cliente(conn, cliente).model_dump(),
+        evaluacion_riesgo=evaluacion,
+    )
+    return aplicar_visibilidad(
+        registrado, usuario, permitido=puede_ver_direcciones(usuario)
+    )
 
 
 def _evaluar_en_alta(
