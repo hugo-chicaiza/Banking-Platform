@@ -13,7 +13,8 @@ from app.core.database.db import get_engine
 from app.core.pdf import DocumentoPdf, institucion_actual
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import service as clientes_service
-from app.modules.cuentas import repository
+from app.modules.contabilidad import repository as contabilidad
+from app.modules.cuentas import intereses, repository
 
 CODIGO = "CTA-CERRAR"
 TIPO = "Cuenta"
@@ -38,6 +39,7 @@ class VerificacionCierre(CamelModel):
 class ListaCierre(CamelModel):
     id_cuenta: int
     puede_cerrar: bool
+    puede_liquidar_intereses: bool = False
     verificaciones: list[VerificacionCierre]
 
 
@@ -160,7 +162,36 @@ def _version(cuenta: dict[str, Any]) -> str:
 
 
 def _impedimentos(lista: ListaCierre) -> list[str]:
-    return [f"{v.codigo}: {v.resultado} — {v.detalle}" for v in lista.verificaciones]
+    return [
+        f"{v.codigo}: {v.resultado} — {v.detalle}"
+        for v in lista.verificaciones
+        if v.resultado != "Cumple"
+    ]
+
+
+def _interes(resumen: intereses.ResumenInteresesCuenta) -> VerificacionCierre:
+    codigo = "sinInteresDevengadoImpago"
+    if resumen.estado == "NoDisponible":
+        return _verificacion(
+            codigo, None, "La fuente de intereses todavía no está disponible."
+        )
+    if resumen.estado == "Pendiente":
+        corte = resumen.procesado_hasta
+        detalle = (
+            f"El devengo está procesado hasta el {corte.isoformat()}."
+            if corte
+            else "Todavía no hay días de interés procesados."
+        )
+        return _verificacion(
+            codigo, None, f"{detalle} El cierre requiere que esté al día."
+        )
+    if resumen.pendiente > 0:
+        return _verificacion(
+            codigo,
+            False,
+            f"Hay USD {resumen.pendiente:.2f} de intereses pendientes de capitalizar.",
+        )
+    return _verificacion(codigo, True, "No hay intereses pendientes de capitalizar.")
 
 
 def lista_cierre(
@@ -180,6 +211,9 @@ def lista_cierre(
         seguridad or get_engine("seguridad"),
         id_cuenta,
         excluir_solicitud,
+    )
+    control_intereses = _interes(
+        intereses.resumen(conn, id_cuenta, agencia, incluir_periodos=False)
     )
     saldo_cero = cuenta["Saldo"] == Decimal(0) and cuenta["SaldoRetenido"] == Decimal(0)
     verificaciones = [
@@ -218,11 +252,7 @@ def lista_cierre(
             if solicitudes
             else "No hay solicitudes pendientes para esta cuenta.",
         ),
-        _verificacion(
-            "sinInteresDevengadoImpago",
-            None,
-            "No existe un origen de datos de intereses devengados pendientes en el backend.",
-        ),
+        control_intereses,
         _verificacion(
             "estadoCuenta",
             cuenta["Estado"] in {"Activa", "Inactiva"},
@@ -234,6 +264,12 @@ def lista_cierre(
     return ListaCierre(
         id_cuenta=id_cuenta,
         puede_cerrar=all(v.resultado == "Cumple" for v in verificaciones),
+        puede_liquidar_intereses=control_intereses.resultado == "Impide"
+        and all(
+            v.resultado == "Cumple"
+            for v in verificaciones
+            if v is not control_intereses
+        ),
         verificaciones=verificaciones,
     )
 
@@ -286,33 +322,38 @@ class Cierre:
             raise problema(
                 422, "CONTENIDO_INVALIDO", "Indique el motivo del cierre."
             ) from None
-        with get_engine("seguridad").connect() as seguridad:
-            aprobacion = seguridad.execute(
-                text("""
-                    SELECT IdInternoResolutor
-                    FROM Seguridad.SolicitudAprobacion
-                    WHERE IdSolicitud=:id AND CodigoTransaccion=:codigo
-                      AND TipoObjetivo=:tipo AND Estado='Aprobada'
-                      AND IdAgencia=:agencia AND IdInternoResolutor IS NOT NULL
-                """),
-                {
-                    "id": id_solicitud,
-                    "codigo": CODIGO,
-                    "tipo": TIPO,
-                    "agencia": _agencia(objetivo),
-                },
-            ).scalar_one_or_none()
-        if aprobacion is None:
-            raise problema(
-                409, "APROBACION_NO_VALIDA", "No se pudo acreditar al aprobador."
-            )
         cerrar(
             conn,
             int(objetivo.id),
             _agencia(objetivo),
-            int(aprobacion),
+            aprobador(objetivo, id_solicitud, CODIGO),
             id_solicitud,
         )
+
+
+def aprobador(objetivo: Objetivo, id_solicitud: int, codigo: str) -> int:
+    with get_engine("seguridad").connect() as seguridad:
+        actor = seguridad.execute(
+            text("""
+                SELECT IdInternoResolutor
+                FROM Seguridad.SolicitudAprobacion
+                WHERE IdSolicitud=:id AND CodigoTransaccion=:codigo AND TipoObjetivo=:tipo
+                  AND IdObjetivo=:objetivo AND Estado='Aprobada' AND IdAgencia=:agencia
+                  AND IdInternoResolutor<>IdInternoSolicitante
+            """),
+            {
+                "id": id_solicitud,
+                "codigo": codigo,
+                "tipo": TIPO,
+                "objetivo": objetivo.id,
+                "agencia": _agencia(objetivo),
+            },
+        ).scalar_one_or_none()
+    if actor is None:
+        raise problema(
+            409, "APROBACION_NO_VALIDA", "No se pudo acreditar al aprobador."
+        )
+    return int(actor)
 
 
 def _agencia(objetivo: Objetivo) -> str:
@@ -328,6 +369,7 @@ def cerrar(
     aprobador: int,
     id_solicitud: int,
 ) -> None:
+    contabilidad.bloquear_contabilizacion(conn)
     cuenta = _cuenta(conn, id_cuenta, agencia, bloquear=True)
     lista = lista_cierre(
         conn,
@@ -422,7 +464,9 @@ OPERACION = Operacion(
     tabla_auditada="Cuentas.Cuenta",
     evento_ejecucion="CTA_CIERRE",
     solicitud_directa=False,
+    solicitud_unica=True,
     permiso_ejecucion=None,
     cancelable_por_solicitante=False,
     cancelar_por_revocacion=False,
+    codigos_excluyentes=frozenset({"CTA-LIQ-INTERES"}),
 )

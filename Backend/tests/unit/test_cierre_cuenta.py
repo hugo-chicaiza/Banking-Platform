@@ -16,6 +16,17 @@ from app.modules.cuentas import cierre, cierre_api
 from tests.sesion import usuario_con_roles
 
 
+@pytest.fixture(autouse=True)
+def _intereses_aislados(monkeypatch):
+    servicio = Mock(
+        return_value=cierre.intereses.ResumenInteresesCuenta(
+            id_cuenta=501, estado="NoDisponible", periodos=[]
+        )
+    )
+    monkeypatch.setattr(cierre.intereses, "resumen", servicio)
+    return servicio
+
+
 def _cuenta(**cambios):
     return {
         "IdCuenta": 501,
@@ -143,6 +154,29 @@ def test_lista_cierre_falla_cerrado_si_interes_no_tiene_fuente(monkeypatch):
     )
     assert interes.resultado == "NoVerificable"
     assert resultado.puede_cerrar is False
+
+
+@pytest.mark.parametrize(
+    ("pendiente", "puede_cerrar", "puede_liquidar"),
+    [("0.00", True, False), ("1.38", False, True)],
+)
+def test_lista_cierre_usa_interes_conciliado(
+    monkeypatch, _intereses_aislados, pendiente, puede_cerrar, puede_liquidar
+):
+    _intereses_aislados.return_value = cierre.intereses.ResumenInteresesCuenta(
+        id_cuenta=501, estado="AlDia", pendiente=Decimal(pendiente), periodos=[]
+    )
+    monkeypatch.setattr(cierre, "_cuenta", Mock(return_value=_cuenta()))
+    for nombre in (
+        "_retenciones_activas",
+        "_tarjetas_vivas",
+        "_credito_vigente",
+        "_solicitudes_pendientes",
+    ):
+        monkeypatch.setattr(cierre, nombre, Mock(return_value=False))
+    lista = cierre.lista_cierre(Mock(spec=Connection), 501, "001", seguridad=Mock())
+    assert lista.puede_cerrar is puede_cerrar
+    assert lista.puede_liquidar_intereses is puede_liquidar
 
 
 @pytest.mark.parametrize(
@@ -327,11 +361,12 @@ def test_aplicacion_acredita_aprobacion_de_la_misma_agencia(monkeypatch):
     assert detalle["code"] == "APROBACION_NO_VALIDA"
     sql, parametros = seguridad.execute.call_args.args
     assert "AND IdAgencia=:agencia" in str(sql)
-    assert "AND IdInternoResolutor IS NOT NULL" in str(sql)
+    assert "AND IdInternoResolutor<>IdInternoSolicitante" in str(sql)
     assert parametros == {
         "id": 15,
         "codigo": "CTA-CERRAR",
         "tipo": "Cuenta",
+        "objetivo": "501",
         "agencia": "001",
     }
 
@@ -394,7 +429,8 @@ def test_cierre_revalidado_bloquea_si_aparece_un_impedimento(monkeypatch):
 
     assert error.value.status_code == 409
     assert actualizar.call_count == 0
-    assert conn.execute.call_count == 0
+    assert conn.execute.call_count == 1
+    assert "sp_getapplock" in str(conn.execute.call_args.args[0])
 
 
 def test_certificado_repetible_usa_fecha_e_identificacion_del_cierre(monkeypatch):
