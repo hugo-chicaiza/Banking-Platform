@@ -1,0 +1,68 @@
+[
+  {
+    "base": "cooperativa",
+    "id": "202612121500_interbancarias_infra",
+    "up_sha256": "b51f111927c26b05e828878fcc443d5d5ea1a48e5f75564e04ac3fa3e3ea3db9",
+    "down_sha256": "a6bce831cb85899b8e903e15804a55d32608916604d8e1a7bb3c33a635b1524a"
+  },
+  {
+    "base": "seguridad",
+    "id": "202612121510_interbancarias_correlacion",
+    "up_sha256": "0043048ac4d558e440919fcd298e7642ddc66dc64502b4b8f6d77c8a21a9faf3",
+    "down_sha256": "a40b0824b95b967e3513bf3185987506539378b7f201ae586893fd34037a0a5c"
+  },
+  {
+    "base": "cooperativa",
+    "id": "202612121520_interbancarias_banderas",
+    "up_sha256": "5ff216d3e9e46db6b724f73950d361029f4b1d618fbd98d919cb3183b69aa588",
+    "down_sha256": "0b7c92de1b879b5108ec4924f9fd1e530743e7408955190b6932f2df02aecd98"
+  },
+  {
+    "base": "cooperativa",
+    "id": "202612121530_interbancarias_intencion",
+    "up_sha256": "4ed4fa027ad963d3512d3ccd987bc4f649ef7f815f2d305b0991880d996271b2",
+    "down_sha256": "4b50582bc32747601b8ad9a2f2dcb4746d6f6ac932dcb900a517541f0ce15df4"
+  },
+  {
+    "base": "seguridad",
+    "id": "202612121540_interbancarias_aprobaciones",
+    "up_sha256": "d81afedbd2b576fd392ad719045081ee3706554c342fdc247e341c57260df286",
+    "down_sha256": "06539d20caec92aa0c532292656bf4833db86057499566da72cac3dd008c7fe9"
+  },
+  {
+    "base": "cooperativa",
+    "id": "202612121550_interbancarias_envio",
+    "up_sha256": "2ee53f1b65b4c66fbfdf38cbceb93d934a576b4fc9d341386fe8947874251e5d",
+    "down_sha256": "0cecbc965af5c23aa88b4b8107fc23688ea804aefc9f9eb27c8072607c9efcc9"
+  },
+  {
+    "base": "seguridad",
+    "id": "202612121560_interbancarias_tareas",
+    "up_sha256": "6b2f58a69f8f66bf45cc085b47a57b5d47c5377a78a22f8c7e9d8f1acebd372f",
+    "down_sha256": "f887462e972441d4056388a039bcb12eff72819e02e0ef1883a3a75481b81ed7"
+  },
+  {
+    "base": "cooperativa",
+    "id": "202612121570_interbancarias_recepcion",
+    "up_sha256": "e4493a938583de984112f742cbcebad7b883b8282360bc40f141917a54f6f386",
+    "down_sha256": "b678f2298cd8b158375c332cad49b8c8138110cfd414a2bcb32ff94feb8ad620"
+  },
+  {
+    "base": "seguridad",
+    "id": "202612121580_interbancarias_recepcion",
+    "up_sha256": "531121838c9e5a2541d10f0817e1d036d2e20ad36db50b2d6dd17a54831aa90b",
+    "down_sha256": "f8067010256804ca3136aea3274e17357073926174a790e7caede0b28d3884d4"
+  },
+  {
+    "base": "cooperativa",
+    "id": "202612121590_interbancarias_transito",
+    "up_sha256": "b8e558fc01f402ebc6a2bee175a4792d414394849fd28bbca1be20c7a82f6f5d",
+    "down_sha256": "d24ff7b46e4158a1c79bf2c0ed5b8707e77bfb3821b1aa18de2e6c20928929e2"
+  },
+  {
+    "base": "seguridad",
+    "id": "202612121600_interbancarias_resolucion",
+    "up_sha256": "a0c8d14a4d704f7ebdf851bdfee649383bbae8b2697203990ce77d9a3dc21f5e",
+    "down_sha256": "39bf8396b0aa0652673334462f9e1b5abfc6502cb71482cf6c1b2c15b510f684"
+  }
+]
