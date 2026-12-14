@@ -2377,6 +2377,43 @@ def prevalidar_ventanilla(
 # --- CAJ-10: series de billetes ----------
 
 
+def normalizar_serie(serie: str) -> str:
+    """Forma comparable de una serie: la de `Boveda.BilleteSerie` (sin mayúsculas)."""
+    return serie.strip().upper()
+
+
+def validar_series_del_desglose(
+    desglose: list[Desglose] | None,
+    denominaciones_con_serie: list[int] | None,
+    piezas: list[SeriesBilletesRequest],
+) -> None:
+    """Series entregadas en el mismo acto del depósito (cobro de crédito, E9-09).
+
+    Una serie distinta por cada billete del desglose cuya denominación exige serie
+    según `CAJ_SERIES_DENOMINACIONES` (la lista que calcula `AdaptadorVentanilla`), y
+    ninguna pieza de otra denominación. `usp_RegistrarSeriesBilletes` vuelve a
+    comprobar cada pieza al registrarla.
+    """
+    exigidas = set(denominaciones_con_serie or ())
+    esperadas = {
+        pieza.id_denominacion: pieza.cantidad
+        for pieza in desglose or ()
+        if pieza.id_denominacion in exigidas
+    }
+    declaradas = {pieza.id_denominacion: pieza.cantidad_declarada for pieza in piezas}
+    series = [normalizar_serie(serie) for pieza in piezas for serie in pieza.series]
+    if (
+        declaradas != esperadas
+        or len(piezas) != len(esperadas)
+        or len(series) != len(set(series))
+    ):
+        raise problema(
+            409,
+            "SERIES_EFECTIVO_NO_COINCIDEN",
+            "Indique una serie distinta por cada billete que la requiera en el desglose.",
+        )
+
+
 def registrar_series(
     conn: Connection,
     usuario: Usuario,
