@@ -6,12 +6,12 @@ from hashlib import sha256
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Header, Path, Query, Request, Response
-from pydantic import ConfigDict, Field, field_serializer, model_validator
+from pydantic import ConfigDict, Field, model_validator
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, Money
 from app.core.database.db import cooperativa
 from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
 from app.core.pdf.documento import DocumentoPdf
@@ -106,32 +106,20 @@ class DatosPagoEfectivo(CamelModel):
     piezas: list[SeriesBilletesRequest] = Field(default_factory=list, max_length=30)
 
 
-class _DepositoPagoCredito(DepositoVentanilla):
-    # peticion_estable incluye las piezas en la huella de ventanilla. Los cobros
-    # sin series conservan la huella con la que se registraron antes del cambio.
-    piezas: list[SeriesBilletesRequest] = Field(
-        default_factory=list, exclude_if=lambda piezas: not piezas
-    )
-
-    @field_serializer("piezas", when_used="json")
-    def serializar_piezas(self, piezas: list[SeriesBilletesRequest]) -> list[dict]:
-        return [
-            {
-                **pieza.model_dump(mode="json"),
-                "series": sorted(
-                    caja.normalizar_serie(serie) for serie in pieza.series
-                ),
-            }
-            for pieza in sorted(piezas, key=lambda pieza: pieza.id_denominacion)
-        ]
-
-
 class CancelacionEfectivo(DatosPagoEfectivo):
     id_jornada: int = Field(gt=0, le=9223372036854775807)
 
 
 class PagoEfectivoResponse(PagoResponse):
     id_deposito_efectivo: int
+    excedente_limite_efectivo: Money | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description=(
+            "El cobro dejó la ventanilla sobre su límite de efectivo: monto a "
+            "devolver a la bóveda (el mismo aviso que el depósito)."
+        ),
+    )
 
 
 class AbonoHistorico(CamelModel):
@@ -501,7 +489,7 @@ def cobrar_en_efectivo(
     clave = sha256(
         f"{operacion}:{id_credito}:{actor}:{idempotency_key}".encode()
     ).hexdigest()[:12]
-    deposito = _DepositoPagoCredito(
+    deposito = DepositoVentanilla(
         id_cuenta=datos.id_cuenta_origen,
         monto=datos.monto,
         registro_unico=clave,
@@ -538,20 +526,6 @@ def cobrar_en_efectivo(
                 "CANCELACION_EFECTIVO_NO_CONFIRMABLE",
                 "El cobro requiere un depósito exacto y sin comisiones.",
             )
-        if not ingreso_repetido:
-            caja.validar_series_del_desglose(
-                deposito.desglose, ingreso.denominaciones_con_serie, deposito.piezas
-            )
-            for pieza in deposito.piezas:
-                caja.registrar_series(
-                    conn,
-                    usuario,
-                    actor,
-                    ingreso.id_transaccion,
-                    pieza,
-                    ip,
-                    transaccion_compartida=True,
-                )
         resultado, repetida = pagos.ejecutar_pago(
             conn,
             id_credito=id_credito,
@@ -583,7 +557,9 @@ def cobrar_en_efectivo(
             )
     pago = _respuesta_pago(conn, id_credito, resultado, repetida, response)
     return PagoEfectivoResponse(
-        **pago.model_dump(), id_deposito_efectivo=ingreso.id_transaccion
+        **pago.model_dump(),
+        id_deposito_efectivo=ingreso.id_transaccion,
+        excedente_limite_efectivo=ingreso.excedente_limite_efectivo,
     )
 
 

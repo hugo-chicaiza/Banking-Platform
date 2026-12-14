@@ -19,6 +19,7 @@ from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException, Response
+from pydantic import ValidationError
 from sqlalchemy import Connection, Engine, text
 
 from app.core.api.errors import problema
@@ -108,9 +109,21 @@ def lab(engine: Engine, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(nucleo, "reloj", lambda conn: apertura + timedelta(minutes=5))
 
     pagos_llamados: list[int] = []
+    series_registradas: list[str] = []
 
     def pago_que_falla(conn: Connection, **datos: Any):
         pagos_llamados.append(datos["id_deposito_efectivo"])
+        # Caja ya registró las series en esta misma transacción (CAJ-10 en el acto).
+        series_registradas.extend(
+            conn.execute(
+                text(
+                    "SELECT NumeroSerie FROM Boveda.BilleteSerie WHERE IdTransaccion=:id"
+                ),
+                {"id": datos["id_deposito_efectivo"]},
+            )
+            .scalars()
+            .all()
+        )
         raise problema(409, "PAGO_CREDITO_FALLIDO", "Falla del pago tras el depósito.")
 
     monkeypatch.setattr(pagos, "ejecutar_pago", pago_que_falla)
@@ -174,7 +187,9 @@ def lab(engine: Engine, monkeypatch: pytest.MonkeyPatch):
                 == efectivo
             )
 
-    yield _Lab(billetes, con_politica, cobrar, sin_efectos, pagos_llamados)
+    yield _Lab(
+        billetes, con_politica, cobrar, sin_efectos, pagos_llamados, series_registradas
+    )
     get_settings.cache_clear()
 
 
@@ -186,12 +201,14 @@ class _Lab:
         cobrar: Callable[..., HTTPException],
         sin_efectos: Callable[[], None],
         pagos_llamados: list[int],
+        series_registradas: list[str],
     ) -> None:
         self.billetes = billetes
         self.con_politica = con_politica
         self.cobrar = cobrar
         self.sin_efectos = sin_efectos
         self.pagos_llamados = pagos_llamados
+        self.series_registradas = series_registradas
 
 
 def _codigo(error: HTTPException) -> str:
@@ -200,9 +217,11 @@ def _codigo(error: HTTPException) -> str:
 
 def test_series_completas_se_registran_y_el_rechazo_posterior_revierte_todo(lab):
     lab.con_politica('["10.00"]')
-    error = lab.cobrar([(10, 2), (5, 1)], [_pieza(lab.billetes[10], _series(2))])
+    series = [serie.lower() for serie in _series(2)]
+    error = lab.cobrar([(10, 2), (5, 1)], [_pieza(lab.billetes[10], series)])
     assert _codigo(error) == "PAGO_CREDITO_FALLIDO"
     assert len(lab.pagos_llamados) == 1
+    assert sorted(lab.series_registradas) == sorted(s.upper() for s in series)
     lab.sin_efectos()
 
 
@@ -221,8 +240,6 @@ def test_series_completas_se_registran_y_el_rechazo_posterior_revierte_todo(lab)
         ),
         # Sin política: no se aceptan series.
         (None, [(10, 2)], lambda b: [_pieza(b[10], _series(2))]),
-        # La misma serie en mayúsculas y minúsculas: Boveda.BilleteSerie no distingue.
-        ('["10.00"]', [(10, 2)], lambda b: [_pieza(b[10], ["QAX1", "qax1"])]),
     ],
 )
 def test_series_que_no_corresponden_no_dejan_efectos(lab, politica, desglose, piezas):
@@ -273,3 +290,9 @@ def test_denominacion_inexistente_no_deja_efectos(lab):
     assert (error.status_code, _codigo(error)) == (422, "DENOMINACION_NO_ENCONTRADA")
     assert lab.pagos_llamados == []
     lab.sin_efectos()
+
+
+def test_series_repetidas_sin_distinguir_mayusculas_se_rechazan_en_la_entrada():
+    """Igual que Boveda.BilleteSerie: «QAX1» y «qax1» son la misma serie."""
+    with pytest.raises(ValidationError):
+        _pieza(4, ["QAX1", "qax1"])

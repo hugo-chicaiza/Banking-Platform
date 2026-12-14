@@ -11,7 +11,11 @@ from fastapi import HTTPException
 
 from app.modules.caja import service as caja
 from app.modules.caja.reintentos import huella_peticion
-from app.modules.caja.schemas import Desglose, SeriesBilletesRequest
+from app.modules.caja.schemas import (
+    DepositoVentanilla,
+    Desglose,
+    SeriesBilletesRequest,
+)
 from app.modules.creditos import pagos_api
 
 _DESGLOSE = [
@@ -87,8 +91,11 @@ def test_credito_ya_no_tiene_regla_propia_de_series():
 
 
 def test_huella_del_cobro_con_series_no_cambia():
-    """La huella idempotente de los cobros ya registrados se conserva."""
-    deposito = pagos_api._DepositoPagoCredito.model_validate(
+    """La huella idempotente de los cobros ya registrados se conserva.
+
+    El cobro de crédito usa ahora el depósito de Caja, que recibe las piezas.
+    """
+    deposito = DepositoVentanilla.model_validate(
         {
             "idCuenta": 1,
             "monto": "60.00",

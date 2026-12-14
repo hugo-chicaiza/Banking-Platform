@@ -63,6 +63,7 @@ from app.modules.caja.schemas import (
     RetiroVentanilla,
     SeriesBilletesRequest,
     SolicitudDevolucion,
+    normalizar_serie,
 )
 from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad import cierre_diario_repository as cierre_diario
@@ -1983,6 +1984,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.persona: persona_ventanilla.PersonaVentanilla | None = None
         self.fecha_hora: datetime | None = None
         self.denominaciones_con_serie: list[int] | None = None
+        self.prevalidacion = False
 
     def evento(self, tipo: str) -> str:
         return _EVENTO_VENTANILLA.get(tipo) or super().evento(tipo)
@@ -1992,6 +1994,11 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             f"jornada={self.id_jornada} cuenta={self.datos.id_cuenta}"
             f" registroUnico={self.datos.registro_unico}"
         )
+
+    def _piezas(self) -> list[SeriesBilletesRequest]:
+        if isinstance(self.datos, DepositoVentanilla):
+            return self.datos.piezas
+        return []
 
     def _agencia_actual(self) -> str:
         return self.agencia or exigir_agencia(self.usuario)
@@ -2050,6 +2057,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     def bloquear_contexto(
         self, conn: Connection, peticion: nucleo.Peticion, *, prevalidacion: bool
     ) -> HTTPException | None:
+        self.prevalidacion = prevalidacion
         jornada = jornada_bloqueada(conn, self.id_jornada)
         verificar_alcance(self.usuario, self.cajero, jornada, ("CAJERO",))
         if jornada["Estado"] == "ABIERTA":
@@ -2096,6 +2104,11 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
                     "LIMITE_SERIES_SUPERADO",
                     f"El depósito admite hasta {MAX_SERIES_BILLETES} billetes por "
                     "cada denominación que exige registrar series.",
+                )
+            # La prevalidación informa qué billetes exigen serie; el envío las trae.
+            if not self.prevalidacion:
+                validar_series_del_desglose(
+                    self.datos.desglose, self.denominaciones_con_serie, self._piezas()
                 )
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
             quien = (
@@ -2232,6 +2245,19 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             peticion.id_fecha_contable,
             desglose_json(self.datos.desglose) if self.datos.desglose else None,
         )
+        # CAJ-10: las series, después del desglose de caja y antes del comprobante,
+        # en la misma transacción. Un rechazo del procedimiento lo revierte todo.
+        if ingreso:
+            for pieza in self._piezas():
+                registrar_series(
+                    conn,
+                    self.usuario,
+                    self.cajero,
+                    id_transaccion,
+                    pieza,
+                    self.ip,
+                    transaccion_compartida=True,
+                )
 
     def resultado(
         self, conn: Connection, peticion: nucleo.Peticion, fila: Fila, descripcion: str
@@ -2377,11 +2403,6 @@ def prevalidar_ventanilla(
 # --- CAJ-10: series de billetes ----------
 
 
-def normalizar_serie(serie: str) -> str:
-    """Forma comparable de una serie: la de `Boveda.BilleteSerie` (sin mayúsculas)."""
-    return serie.strip().upper()
-
-
 def validar_series_del_desglose(
     desglose: list[Desglose] | None,
     denominaciones_con_serie: list[int] | None,
@@ -2482,14 +2503,15 @@ def registrar_series(
                 raise
 
             if (
-                transaccion["TipoTransaccion"] != "Deposito"
+                transaccion["TipoTransaccion"] not in INGRESOS_VENTANILLA
                 or transaccion["TipoOperacion"] != "Normal"
                 or transaccion["Estado"] != "Completada"
             ):
                 raise problema(
                     409,
                     "TRANSACCION_NO_ES_DEPOSITO",
-                    ("La transacción no es un depósito completado de ventanilla."),
+                    "La transacción no es un ingreso de efectivo completado de "
+                    "ventanilla.",
                 )
 
             if jornada["Estado"] != "ABIERTA":
@@ -2504,6 +2526,6 @@ def registrar_series(
                 id_transaccion,
                 datos.id_denominacion,
                 datos.cantidad_declarada,
-                json.dumps(datos.series),
+                json.dumps([normalizar_serie(serie) for serie in datos.series]),
             )
             registro.confirmar(conn)

@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     SecretStr,
     StringConstraints,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -470,11 +471,80 @@ DeclaracionOrigenFondos = Annotated[
 ]
 
 
+# --- CAJ-10: series de billetes ----------
+
+
+MAX_SERIES_BILLETES = 1_000
+
+Serie = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=20,
+        pattern=r"^[A-Za-z0-9]+$",
+    ),
+]
+
+
+def normalizar_serie(serie: str) -> str:
+    """Forma comparable de una serie: la de `Boveda.BilleteSerie` (sin mayúsculas)."""
+    return serie.strip().upper()
+
+
+class SeriesBilletesRequest(Entrada):
+    id_denominacion: IdInt
+
+    cantidad_declarada: Annotated[
+        int,
+        Field(gt=0, le=MAX_SERIES_BILLETES),
+    ]
+
+    series: Annotated[
+        list[Serie],
+        Field(min_length=1, max_length=MAX_SERIES_BILLETES),
+    ]
+
+    @model_validator(mode="after")
+    def _series_coherentes(self) -> "SeriesBilletesRequest":
+        # Sin distinguir mayúsculas, como `Boveda.BilleteSerie` (intercalación CI).
+        if len({normalizar_serie(serie) for serie in self.series}) != len(self.series):
+            raise ValueError("Hay series repetidas")
+
+        if len(self.series) != self.cantidad_declarada:
+            raise ValueError("La cantidad de series no es igual a la declarada")
+
+        return self
+
+
 class DepositoVentanilla(OperacionVentanilla):
     """CAJ-09. Los campos nuevos son opcionales para no romper el contrato vigente."""
 
     depositante: DepositanteVentanilla | None = None
     declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+    # Series de los billetes que exige CAJ_SERIES_DENOMINACIONES, en el mismo acto.
+    # Sin piezas la huella idempotente no cambia (se omiten del cuerpo estable).
+    piezas: list[SeriesBilletesRequest] = Field(
+        default_factory=list,
+        max_length=30,
+        exclude_if=lambda piezas: not piezas,
+        description=(
+            "Series de los billetes cuya denominación exige registrarlas según "
+            "CAJ_SERIES_DENOMINACIONES (ver denominacionesConSerie de la "
+            "prevalidación). Se validan y registran en la misma transacción."
+        ),
+    )
+
+    @field_serializer("piezas", when_used="json")
+    def _serializar_piezas(self, piezas: list[SeriesBilletesRequest]) -> list[dict]:
+        """Forma estable para la huella: por denominación y series normalizadas."""
+        return [
+            {
+                **pieza.model_dump(mode="json"),
+                "series": sorted(normalizar_serie(serie) for serie in pieza.series),
+            }
+            for pieza in sorted(piezas, key=lambda pieza: pieza.id_denominacion)
+        ]
 
     @model_validator(mode="after")
     def _declaracion_con_depositante(self) -> "DepositoVentanilla":
@@ -708,43 +778,3 @@ class Comprobante(CamelModel):
             "monto a devolver a la bóveda."
         ),
     )
-
-
-# --- CAJ-10: series de billetes ----------
-
-
-MAX_SERIES_BILLETES = 1_000
-
-Serie = Annotated[
-    str,
-    StringConstraints(
-        strip_whitespace=True,
-        min_length=1,
-        max_length=20,
-        pattern=r"^[A-Za-z0-9]+$",
-    ),
-]
-
-
-class SeriesBilletesRequest(Entrada):
-    id_denominacion: IdInt
-
-    cantidad_declarada: Annotated[
-        int,
-        Field(gt=0, le=MAX_SERIES_BILLETES),
-    ]
-
-    series: Annotated[
-        list[Serie],
-        Field(min_length=1, max_length=MAX_SERIES_BILLETES),
-    ]
-
-    @model_validator(mode="after")
-    def _series_coherentes(self) -> "SeriesBilletesRequest":
-        if len(set(self.series)) != len(self.series):
-            raise ValueError("Hay series repetidas")
-
-        if len(self.series) != self.cantidad_declarada:
-            raise ValueError("La cantidad de series no es igual a la declarada")
-
-        return self
