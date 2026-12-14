@@ -444,6 +444,10 @@ def registrar_cliente(
 class ConfirmacionAltaTemporal(BaseModel):
     cliente: tutores.ClienteAlta | tutores.ClienteAltaEmpresarial
     adjuntos: list[UUID] = Field(min_length=1, max_length=32)
+    respaldo_tutor: UUID | None = Field(default=None, alias="respaldoTutor")
+    respaldos_representantes: dict[int, UUID] = Field(
+        default_factory=dict, alias="respaldosRepresentantes", max_length=32
+    )
 
 
 @_gestion_router.post(
@@ -465,9 +469,29 @@ def confirmar_alta_temporal(
         raise problema(403, "AGENCIA_REQUERIDA", "Selecciona una agencia operativa.")
     ip = _ip_cliente(request)
     payload = datos.cliente
+    if (
+        isinstance(payload, tutores.ClienteAlta)
+        and payload.tutor is not None
+        and payload.tutor.id_archivo_soporte_alta is not None
+    ) or (
+        isinstance(payload, tutores.ClienteAltaEmpresarial)
+        and payload.representacion is not None
+        and payload.representacion.adjuntos()
+    ):
+        raise problema(422, "ADJUNTO_INVALIDO", "Vincula solo archivos del trámite.")
     adjuntos = sorted(set(datos.adjuntos))
     if len(adjuntos) != len(datos.adjuntos):
         raise problema(422, "ADJUNTO_INVALIDO", "Un adjunto aparece más de una vez.")
+    clases: dict[UUID, str | None] = dict.fromkeys(adjuntos)
+    vinculos = list(datos.respaldos_representantes.values())
+    if datos.respaldo_tutor is not None:
+        vinculos.append(datos.respaldo_tutor)
+    if len(set(vinculos)) != len(vinculos) or not set(vinculos) <= clases.keys():
+        raise problema(422, "ADJUNTO_INVALIDO", "Revisa los respaldos vinculados.")
+    if datos.respaldo_tutor is not None:
+        clases[datos.respaldo_tutor] = "RESPALDO_TUTOR"
+    for adjunto in datos.respaldos_representantes.values():
+        clases[adjunto] = "NOMBRAMIENTO"
     solicitud = datos.model_copy(update={"adjuntos": adjuntos}).model_dump_json()
     with auditar(
         "CLI_REGISTRADO",
@@ -487,6 +511,8 @@ def confirmar_alta_temporal(
                 agencia,
                 registro=registro,
                 asociar_adjuntos=asociar,
+                respaldo_tutor=datos.respaldo_tutor,
+                respaldos_representantes=datos.respaldos_representantes,
                 confirmar_transaccion=False,
             )
             if isinstance(payload, tutores.ClienteAlta):
@@ -501,7 +527,7 @@ def confirmar_alta_temporal(
                 creado_por,
                 agencia,
                 solicitud.encode(),
-                dict.fromkeys(adjuntos),
+                clases,
                 crear,
             )
             if repeticion:
