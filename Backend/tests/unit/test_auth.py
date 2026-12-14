@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import time
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -192,6 +193,8 @@ def workos(monkeypatch) -> _UserManagement:
     monkeypatch.setattr(security, "get_workos", lambda: cliente)
     monkeypatch.setattr(service, "get_workos", lambda: cliente)
     monkeypatch.setattr(service, "_vincular", lambda *args: None)
+    monkeypatch.setattr(service, "_nombre_agencia", lambda agencia: None)
+    monkeypatch.setattr(service, "_ultima_conexion", lambda usuario: None)
 
     def agencia(id_workos: str) -> str | None:
         falso.consultas_base += 1
@@ -345,6 +348,7 @@ def test_callback_crea_la_sesion_y_vuelve_a_return_to(
     assert argumentos["code_verifier"] == cookie.split(".", 2)[1]
     assert argumentos["session"]["seal_session"] is True
     assert eventos_auditados[-1].resultado == "Exitoso"
+    assert eventos_auditados[-1].sesion == "session_1"
 
 
 def _revocadas(workos: "_UserManagement") -> list[str]:
@@ -442,6 +446,7 @@ def test_callback_usuario_no_habilitado_no_crea_sesion_y_la_revoca(
     assert COOKIE_SESION not in _cookies(r)
     assert ("revoke_session", {"session_id": "session_1"}) in workos.llamadas
     assert eventos_auditados[-1].resultado == "Fallido"
+    assert eventos_auditados[-1].sesion is None
 
 
 def test_callback_sesion_sin_organizacion_no_crea_sesion(client, workos, monkeypatch):
@@ -559,8 +564,21 @@ def test_me_usuario_con_un_rol(client, workos):
         "roles": ["CAJERO"],
         "permisos": ["caja:operar"],
         "idAgencia": "001",
+        "nombreAgencia": None,
+        "ultimaConexion": None,
     }
     assert "set-cookie" not in r.headers
+
+
+def test_me_proyecta_agencia_e_ingreso_anterior(client, workos, monkeypatch):
+    monkeypatch.setattr(service, "_nombre_agencia", {"001": "Matriz"}.__getitem__)
+    monkeypatch.setattr(
+        service, "_ultima_conexion", lambda _: datetime(2026, 12, 11, 17, tzinfo=UTC)
+    )
+    r = client.get(f"{BASE}/me", headers=_con_sesion())
+    assert r.status_code == 200
+    assert r.json()["nombreAgencia"] == "Matriz"
+    assert r.json()["ultimaConexion"] == "2026-12-11T17:00:00Z"
 
 
 def test_me_usuario_con_varios_roles(client, workos):

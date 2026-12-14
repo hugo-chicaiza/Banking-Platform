@@ -105,6 +105,8 @@ def _auditar(
     descripcion: str,
     ip: str | None,
     sujeto: str | None = None,
+    *,
+    sesion: str | None = None,
 ) -> None:
     # `sujeto` (id de WorkOS): al escribir se busca su UsuarioID y su agencia, que no
     # pueden quedar vacíos. Sin sujeto (login fallido) no hay a quién atribuirlo.
@@ -118,6 +120,7 @@ def _auditar(
             ip=ip,
             descripcion=descripcion,
             sujeto=sujeto,
+            sesion=sesion,
         )
     )
 
@@ -367,6 +370,7 @@ def completar_login(
         f"AUT-01 Inicio de sesión workos_user={resultado.user.id}",
         ip,
         resultado.user.id,
+        sesion=validada.usuario.id_sesion,
     )
     logger.info("auth: login usuario=%s", resultado.user.id)
     return f"{origen}{ruta}", resultado.sealed_session
@@ -415,11 +419,42 @@ def cerrar_sesion(sellada: str | None, ip: str | None, origen: str) -> str:
 # --- AUT-04 me ---------------------------------------------------------------------
 
 
+def _nombre_agencia(agencia: str | None) -> str | None:
+    if agencia is None or not get_settings().cooperativa_db_server:
+        return None
+    try:
+        with get_engine("cooperativa").connect() as conn:
+            return agencias_repo.nombre_agencia(conn, agencia)
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "auth: nombre de agencia no disponible tipo=%s", type(exc).__name__
+        )
+        return None
+
+
+def _ultima_conexion(usuario: Usuario) -> datetime | None:
+    sesion = usuario.id_sesion
+    if not sesion or len(sesion) > 64 or not get_settings().seguridad_db_server:
+        return None
+    interno = usuario.interno()
+    if interno is None:
+        return None
+    try:
+        with get_engine("seguridad").connect() as conn:
+            return repository.ingreso_anterior(conn, interno, sesion)
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "auth: ingreso anterior no disponible tipo=%s", type(exc).__name__
+        )
+        return None
+
+
 def perfil(usuario: Usuario) -> UsuarioSesion:
     from app.modules.seguridad import accesos, funciones
     from app.modules.tarjetas.accesos import permisos_para_frontend
 
     autorizacion = funciones.efectivos(usuario) if funciones.activa() else None
+    agencia = usuario.agencia()
     return UsuarioSesion(
         id_usuario=usuario.id_usuario,
         nombre=usuario.nombre,
@@ -431,7 +466,9 @@ def perfil(usuario: Usuario) -> UsuarioSesion:
             usuario.roles,
             autorizacion.funciones if autorizacion else None,
         ),
-        id_agencia=usuario.agencia(),
+        id_agencia=agencia,
+        nombre_agencia=_nombre_agencia(agencia),
+        ultima_conexion=_ultima_conexion(usuario),
         accesos_secciones=(
             accesos.efectivos(usuario)
             if accesos.activa() and not funciones.activa()

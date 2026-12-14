@@ -91,6 +91,15 @@ def agencias(conn: Connection) -> list[dict[str, Any]]:
     ]
 
 
+def nombre_agencia(conn: Connection, agencia: str) -> str | None:
+    return conn.scalar(
+        text(
+            "SELECT Codigo FROM Organizacion.Agencia WHERE IdAgencia = :agencia AND Estado = 'A'"
+        ),
+        {"agencia": agencia},
+    )
+
+
 def es_matriz(conn: Connection, agencia: str) -> bool:
     return (
         conn.scalar(
