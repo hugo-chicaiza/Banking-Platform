@@ -1435,7 +1435,10 @@ def validar_alta_completa(
 
 
 def insertar(conn: Connection, alta: AltaBaja, valores: dict[str, Any]) -> str:
-    assert alta.insertar is not None  # lo garantiza validar_alta_completa
+    if alta.insertar is None:  # validar_alta_completa ya lo rechaza
+        raise problema(
+            422, "ALTA_NO_PERMITIDA", "Este catálogo no admite altas desde aquí."
+        )
     nuevo = conn.execute(text(alta.insertar), valores).scalar()
     if nuevo is None:  # INSERT ... SELECT sin la fila de referencia (el canal)
         raise problema(
