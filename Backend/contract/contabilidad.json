@@ -1301,7 +1301,12 @@
         "type": "object"
       },
       "PageAsiento": {
+        "description": "Página de CON-04. `total` cuenta todo lo filtrado (para paginar); `cantidad` y\nlos totales del periodo (#452) cubren todas las páginas y no cuentan los ANULADO.",
         "properties": {
+          "cantidad": {
+            "title": "Cantidad",
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/Asiento"
@@ -1320,13 +1325,24 @@
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "totalCreditoPeriodo": {
+            "title": "Totalcreditoperiodo",
+            "type": "number"
+          },
+          "totalDebitoPeriodo": {
+            "title": "Totaldebitoperiodo",
+            "type": "number"
           }
         },
         "required": [
           "items",
           "page",
           "pageSize",
-          "total"
+          "total",
+          "cantidad",
+          "totalDebitoPeriodo",
+          "totalCreditoPeriodo"
         ],
         "title": "PageAsiento",
         "type": "object"
@@ -3072,11 +3088,49 @@
   "paths": {
     "/api/v1/contabilidad/asientos": {
       "get": {
-        "description": "CON-04 · Asientos paginados; por defecto fechaAsiento desc. Sin detalle.\n\nUn asiento manual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO)\nmuestra los totales de sus líneas de borrador, que pueden no cuadrar.",
+        "description": "CON-04 · Asientos de un rango (fechaDesde y fechaHasta, hasta 93 días) con\nfiltros opcionales; por defecto fechaAsiento desc. Sin detalle.\n\nTrae los totales del periodo (todas las páginas, sin los ANULADO). Un asiento\nmanual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO) muestra los\ntotales de sus líneas de borrador, que pueden no cuadrar.",
         "operationId": "CON04",
         "parameters": [
           {
-            "description": "Fecha del asiento, YYYY-MM-DD",
+            "description": "Desde este día, incluido (YYYY-MM-DD)",
+            "in": "query",
+            "name": "fechaDesde",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Desde este día, incluido (YYYY-MM-DD)",
+              "title": "Fechadesde"
+            }
+          },
+          {
+            "description": "Hasta este día, incluido (YYYY-MM-DD)",
+            "in": "query",
+            "name": "fechaHasta",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Hasta este día, incluido (YYYY-MM-DD)",
+              "title": "Fechahasta"
+            }
+          },
+          {
+            "description": "Un solo día, YYYY-MM-DD: atajo de fechaDesde = fechaHasta",
             "in": "query",
             "name": "fecha",
             "required": false,
@@ -3090,7 +3144,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Fecha del asiento, YYYY-MM-DD",
+              "description": "Un solo día, YYYY-MM-DD: atajo de fechaDesde = fechaHasta",
               "title": "Fecha"
             }
           },
@@ -3146,6 +3200,126 @@
                 }
               ],
               "title": "Estado"
+            }
+          },
+          {
+            "description": "Asientos con al menos una línea en esta cuenta",
+            "in": "query",
+            "name": "idCuentaContable",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Asientos con al menos una línea en esta cuenta",
+              "title": "Idcuentacontable"
+            }
+          },
+          {
+            "in": "query",
+            "name": "numeroAsiento",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Numeroasiento"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idTransaccion",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9223372036854775807,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idtransaccion"
+            }
+          },
+          {
+            "description": "Sobre totalDebito",
+            "in": "query",
+            "name": "montoMin",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sobre totalDebito",
+              "title": "Montomin"
+            }
+          },
+          {
+            "description": "Sobre totalDebito",
+            "in": "query",
+            "name": "montoMax",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sobre totalDebito",
+              "title": "Montomax"
+            }
+          },
+          {
+            "description": "Usuario que registró el asiento",
+            "in": "query",
+            "name": "idUsuario",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Usuario que registró el asiento",
+              "title": "Idusuario"
             }
           },
           {
@@ -3259,7 +3433,7 @@
                 }
               }
             },
-            "description": "Bad Request"
+            "description": "RANGO_REQUERIDO: faltan fechaDesde o fechaHasta (o fecha). RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_EXCEDIDO: más de 93 días. RANGO_MONTO_INVALIDO: montoMin mayor que montoMax. FECHA_INVALIDA, ORDEN_INVALIDO, PARAMETRO_INVALIDO o DATOS_INVALIDOS."
           },
           "401": {
             "content": {
