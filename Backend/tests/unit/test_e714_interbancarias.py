@@ -13,12 +13,13 @@ from fastapi import HTTPException
 
 from app.modules.aprobaciones.congelacion import congelar
 from app.modules.aprobaciones.identidad import Actor
+from app.modules.aprobaciones.registro import Objetivo
 from app.modules.aprobaciones.servicio import causa
-from app.modules.interbancarias import finanzas, ordenes, trabajos
+from app.modules.interbancarias import aprobaciones, finanzas, ordenes, trabajos
 from app.modules.interbancarias.aprobaciones import OPERACIONES
 from app.modules.interbancarias.configuracion import Configuracion
 from app.modules.interbancarias.contratos import AltaOrden
-from app.modules.interbancarias.correlacion import Decision
+from app.modules.interbancarias.correlacion import Correlacion, Decision
 from app.modules.interbancarias.recuperacion import Recuperador
 from app.modules.interbancarias.trabajos import Trabajo
 
@@ -442,3 +443,235 @@ def test_trabajo_financiero_sin_cuenta_operable_permanece_en_revision(recuperaci
         worker.procesar_uno("org")
     assert resolver.call_args.kwargs["estado"] == "Revision"
     assert resolver.call_args.kwargs["codigo"] == "CUENTA_NO_ACTIVA"
+
+
+@pytest.mark.parametrize(
+    ("confirmada", "codigo_esperado"),
+    [
+        (Decision(321, "Cancelada"), None),
+        (Decision(321, "Pendiente"), "DECISION_PENDIENTE"),
+    ],
+)
+def test_cancelacion_concurrente_relee_la_decision_durable(
+    recuperacion, monkeypatch, confirmada, codigo_esperado
+):
+    worker, servicio, trabajo, encolar, resolver = recuperacion
+    t = trabajo("Cancelar")
+    servicio.registro.obtener.return_value = SimpleNamespace(
+        solicitud_correlacionada=True, cancelable_por_solicitante=True
+    )
+    servicio.resolver.side_effect = HTTPException(
+        409, {"code": "SOLICITUD_YA_RESUELTA"}
+    )
+    monkeypatch.setattr(
+        Correlacion,
+        "cerrar_sin_publicar",
+        Mock(return_value=Decision(321, "Pendiente")),
+    )
+    with patch.object(worker, "_decision", side_effect=[None, confirmada]):
+        assert worker.procesar_uno("org")
+    servicio.puede_solicitar.assert_called_once_with(
+        ACTOR, servicio.registro.obtener.return_value, t.intencion.objetivo
+    )
+    assert servicio.resolver.call_args.args[:3] == (ACTOR, 321, "Cancelada")
+    if codigo_esperado:
+        assert resolver.call_args.kwargs["estado"] == "Pendiente"
+        assert resolver.call_args.kwargs["codigo"] == codigo_esperado
+        encolar.assert_not_called()
+    else:
+        assert resolver.call_args.kwargs["resultado"] == "Cancelada"
+        assert encolar.call_args.args[1:] == (t.intencion, "Observar")
+
+
+def test_cancelacion_no_autorizada_no_cierra_la_correlacion(recuperacion, monkeypatch):
+    worker, servicio, trabajo, encolar, resolver = recuperacion
+    trabajo("Cancelar")
+    servicio.registro.obtener.return_value = SimpleNamespace(
+        solicitud_correlacionada=True, cancelable_por_solicitante=False
+    )
+    cerrar = Mock()
+    monkeypatch.setattr(Correlacion, "cerrar_sin_publicar", cerrar)
+    with patch.object(worker, "_decision", return_value=None):
+        assert worker.procesar_uno("org")
+    assert resolver.call_args.kwargs["codigo"] == "SIN_PERMISO"
+    assert resolver.call_args.kwargs["estado"] == "Revision"
+    cerrar.assert_not_called()
+    servicio.resolver.assert_not_called()
+    encolar.assert_not_called()
+
+
+def test_publicacion_ya_cancelada_no_crea_solicitud_y_permite_observar(recuperacion):
+    worker, servicio, trabajo, encolar, resolver = recuperacion
+    t = trabajo("Publicar")
+    servicio.solicitar.side_effect = HTTPException(
+        409, {"code": "CORRELACION_CANCELADA"}
+    )
+    with patch.object(worker, "_decision", return_value=None):
+        assert worker.procesar_uno("org")
+    assert resolver.call_args.kwargs == {
+        "estado": "Hecho",
+        "resultado": "Cancelada",
+        "solicitud": None,
+    }
+    assert encolar.call_args.args[1:] == (t.intencion, "Observar")
+
+
+def test_reintegro_valida_decision_y_token_antes_de_pagar(recuperacion, monkeypatch):
+    worker, _, trabajo, _, resolver = recuperacion
+    t = trabajo("Reintegrar")
+    compensar = Mock()
+    vigente = Mock(side_effect=[False, True])
+    monkeypatch.setattr(trabajos, "vigente", vigente)
+    with patch.object(worker, "_decision", return_value=Decision(321, "Ejecutada")):
+        assert worker.procesar_uno("org")
+    assert resolver.call_args.kwargs["codigo"] == "REINTEGRO_SIN_DECISION"
+    vigente.assert_not_called()
+    decision = Decision(321, "Rechazada")
+    with patch.object(worker, "_decision", return_value=decision):
+        assert worker.procesar_uno("org")
+        assert resolver.call_args.kwargs["codigo"] == "REINTEGRO_NO_CONFIGURADO"
+        worker.reintegrar = compensar
+        resolver.reset_mock()
+        assert worker.procesar_uno("org")
+        compensar.assert_not_called()
+        resolver.assert_not_called()
+        assert worker.procesar_uno("org")
+    assert compensar.call_args.args[1:] == (t, decision)
+    assert resolver.call_args.kwargs == {"estado": "Hecho", "resultado": "Rechazada"}
+
+
+def test_monetaria_revalida_huella_y_banderas_al_aplicar(monkeypatch):
+    objetivo = Objetivo(ordenes.TIPO_INTENCION, "intencion", "001")
+    contenido = {"org": "org", "huella": "12"}
+    buscar = Mock(
+        return_value={"IdOrden": None, "RequiereMonetaria": True, "Huella": b"\x12"}
+    )
+    monkeypatch.setattr(ordenes, "buscar_intencion", buscar)
+    manejador = aprobaciones.Monetaria()
+    conn = Mock()
+    assert manejador.preparar(conn, objetivo, contenido, HOY).despues == {
+        "idIntencion": "intencion"
+    }
+    buscar.return_value = buscar.return_value | {"Huella": b"\x13"}
+    with pytest.raises(HTTPException) as error:
+        manejador.preparar(conn, objetivo, contenido, HOY)
+    assert causa(error.value)[0] == "SOLICITUD_DESACTUALIZADA"
+    monkeypatch.setattr(aprobaciones.identidad, "vigente", Mock(return_value=ACTOR))
+    aplicar = Mock(side_effect=HTTPException(404, {"code": "FUNCION_NO_DISPONIBLE"}))
+    monkeypatch.setattr(ordenes, "aplicar_monetaria", aplicar)
+    with pytest.raises(HTTPException) as error:
+        manejador.aplicar(conn, objetivo, contenido, ACTOR.sujeto, 321)
+    assert causa(error.value)[0] == "SOLICITUD_DESACTUALIZADA"
+    aplicar.assert_called_once_with(conn, ACTOR, "001", "intencion", "12", 321)
+    fallo = HTTPException(503, {"code": "DEPENDENCIA_NO_DISPONIBLE"})
+    aplicar.side_effect = fallo
+    with pytest.raises(HTTPException) as error:
+        manejador.aplicar(conn, objetivo, contenido, ACTOR.sujeto, 321)
+    assert error.value is fallo
+
+
+def test_aprobacion_y_cancelacion_protegen_al_autor_y_el_alcance(monkeypatch):
+    conn = MagicMock()
+    fila = {
+        "IdOrden": 22,
+        "IdOrganizacion": "org",
+        "IdAgencia": "001",
+        "Estado": "Creada",
+        "CreadoPor": ACTOR.sujeto,
+        "IdActor": ACTOR.id_interno,
+        "VersionNegocio": 1,
+        "CorrelacionOrden": uuid4(),
+        "FechaAlta": HOY,
+        "Principal": Decimal(40),
+    }
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = fila
+    conn.execute.return_value.rowcount = 1
+    encolar = Mock(return_value=50)
+    monkeypatch.setattr(trabajos, "encolar", encolar)
+    assert ordenes.cancelar(conn, ACTOR, "001", 22) == 50
+    assert encolar.call_args.args[1].correlacion == fila["CorrelacionOrden"]
+    assert encolar.call_args.args[2] == "Cancelar"
+    with pytest.raises(HTTPException) as error:
+        ordenes.cancelar(conn, replace(ACTOR, id_interno=55), "001", 22)
+    assert error.value.status_code == 404
+    with pytest.raises(HTTPException) as error:
+        ordenes.cancelar(conn, ACTOR, "002", 22)
+    assert error.value.status_code == 403
+    encolar.assert_called_once()
+    manejador = aprobaciones.Envio()
+    objetivo = Objetivo(ordenes.TIPO_ORDEN, "22", "001")
+    assert (
+        manejador.preparar(conn, objetivo, {"org": "org"}, HOY).despues["estado"]
+        == "Aprobada"
+    )
+    with pytest.raises(HTTPException) as error:
+        manejador.aplicar(conn, objetivo, {"org": "org"}, "otro", 123)
+    assert causa(error.value)[0] == "SOLICITUD_DESACTUALIZADA"
+    manejador.aplicar(conn, objetivo, {"org": "org"}, ACTOR.sujeto, 123)
+    assert conn.execute.call_args_list[-2].args[1]["nuevo"] == "Aprobada"
+    assert conn.execute.call_args.args[1]["evento"] == "TIB_ORDEN_ESTADO"
+    fila["Estado"] = "Aprobada"
+    conn.scalar.return_value = None
+    with pytest.raises(HTTPException) as error:
+        ordenes.cancelar(conn, ACTOR, "001", 22)
+    assert causa(error.value)[0] == "ORDEN_NO_CREADA"
+    conn.scalar.return_value = 50
+    assert ordenes.cancelar(conn, ACTOR, "001", 22) == 50
+    encolar.assert_called_once()
+
+
+def test_listado_y_detalle_preservan_privacidad_y_estado_de_recuperacion(monkeypatch):
+    conn = Mock()
+    fila = {
+        "IdOrden": 22,
+        "Estado": "Creada",
+        "IdAgencia": "001",
+        "IdInstitucion": 2,
+        "Principal": Decimal(40),
+        "FechaCreacion": AHORA,
+        "IdTransaccionInicial": 7,
+        "CreadoPor": "otro",
+        "IdLote": None,
+        "CorrelacionOrden": uuid4(),
+    }
+    cursor = conn.execute.return_value
+    cursor.mappings.return_value = [fila]
+    assert ordenes.listar(conn, ACTOR, "001", 20)[0].id_orden == 22
+    assert conn.execute.call_args.args[1] == {
+        "org": "org",
+        "agencia": "001",
+        "desde": 20,
+        "actor": ACTOR.sujeto,
+        "todas": False,
+    }
+    monkeypatch.setattr(ordenes, "buscar_orden", Mock(return_value=fila))
+    conn.execute.reset_mock()
+    with pytest.raises(HTTPException) as error:
+        ordenes.detalle(conn, ACTOR, "001", 22)
+    assert error.value.status_code == 404
+    conn.execute.assert_not_called()
+
+    supervisor = replace(ACTOR, permisos=frozenset({ordenes.APROBAR_ORDEN}))
+    cursor_eventos, cursor_cola = Mock(), Mock()
+    cursor_eventos.mappings.return_value.all.return_value = [
+        {"evento": "TIB_ORDEN_ESTADO", "estado_nuevo": "Creada", "fecha_utc": AHORA}
+    ]
+    cursor_cola.mappings.return_value = [
+        {"Tipo": "Publicar", "Estado": "Hecho", "IdSolicitud": 321},
+        {"Tipo": "Observar", "Estado": "Pendiente", "IdSolicitud": 321},
+        {"Tipo": "Cancelar", "Estado": "EnCurso"},
+    ]
+    conn.execute.side_effect = [cursor_eventos, cursor_cola]
+    conn.scalar.side_effect = [1, "Revision"]
+    detalle = ordenes.detalle(conn, supervisor, "001", 22)
+    assert detalle.id_solicitud == 321 and detalle.estado_recuperacion == "Pendiente"
+    assert (
+        detalle.estado_resultado == "Revision"
+        and detalle.estado_cancelacion == "EnCurso"
+    )
+    assert detalle.historial[0].evento == "TIB_ORDEN_ESTADO"
+    assert conn.execute.call_args.args[1] == {
+        "org": "org",
+        "agencia": "001",
+        "corr": str(fila["CorrelacionOrden"]),
+    }

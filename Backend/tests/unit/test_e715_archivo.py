@@ -1,12 +1,16 @@
+import asyncio
 import hashlib
-from datetime import date
-from unittest.mock import Mock
+from datetime import date, datetime
+from decimal import Decimal
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException, Request
 
+from app.modules.aprobaciones.identidad import Actor
 from app.modules.interbancarias import archivo_recibido as archivo
 from app.modules.interbancarias import recepcion
+from app.modules.interbancarias import router as api
 
 CABECERA = b"cuenta_destino,monto,ordenante,referencia\r\n"
 LINEA = b'0012345,3.20,"Nombre, QA",ref-01\r\n'
@@ -115,32 +119,108 @@ def _partes(nombre=b"carga.csv", mime=b"text/csv"):
     )
 
 
-@pytest.mark.asyncio
-async def test_multipart_valida_antes_de_leer_el_contenido_y_en_stream():
+def test_multipart_valida_antes_de_leer_el_contenido_y_en_stream():
     req, lecturas = _request([_partes() + CABECERA, LINEA, b"\r\n--QA--\r\n"])
-    assert await archivo.recibir(req, 100) == CABECERA + LINEA
+    assert asyncio.run(archivo.recibir(req, 100)) == CABECERA + LINEA
     assert len(lecturas) == 4
     for parte in (_partes(b"carga.exe"), _partes(mime=b"application/zip")):
         req, lecturas = _request([parte, CABECERA + LINEA])
         with pytest.raises(HTTPException) as error:
-            await archivo.recibir(req, 100)
+            asyncio.run(archivo.recibir(req, 100))
         assert error.value.status_code == 422
         assert lecturas == [parte]
     req, lecturas = _request([_partes(), b"0123456789", b"0123456789", b"posterior"])
     with pytest.raises(HTTPException) as error:
-        await archivo.recibir(req, 12)
+        asyncio.run(archivo.recibir(req, 12))
     assert error.value.status_code == 413
     assert b"posterior" not in lecturas
 
 
-@pytest.mark.asyncio
-async def test_exceso_declarado_y_tipo_externo_no_leen_el_cuerpo():
+def test_exceso_declarado_y_tipo_externo_no_leen_el_cuerpo():
     for tipo, longitud, codigo in [
         (b"application/zip", None, 422),
         (b"multipart/form-data; boundary=QA", b"9000000", 413),
     ]:
         req, lecturas = _request([b"contenido"], tipo, longitud)
         with pytest.raises(HTTPException) as error:
-            await archivo.recibir(req, 300)
+            asyncio.run(archivo.recibir(req, 300))
         assert error.value.status_code == codigo
         assert not lecturas
+
+
+@pytest.mark.parametrize("agencia", ["001", "002"])
+def test_endpoint_no_lee_el_archivo_sin_permiso_o_agencia(agencia):
+    usuario = Mock()
+    usuario.agencia.return_value = agencia
+    actor = Actor("revisor", "org", None, 13, ("SUPERVISOR",), frozenset(), ("001",))
+    cola = MagicMock()
+    req, lecturas = _request([b"no se debe leer"])
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.recibir_lote(req, usuario, actor, cola, "clave"))
+    assert error.value.status_code == 403
+    assert not lecturas
+    cola.cooperativa.connect.assert_not_called()
+    cola.cooperativa.begin.assert_not_called()
+
+
+def test_endpoint_aplica_limite_de_agencia_y_devuelve_el_comprobante_de_recepcion(
+    monkeypatch,
+):
+    usuario = Mock()
+    usuario.agencia.return_value = "001"
+    actor = Actor(
+        "preparador",
+        "org",
+        None,
+        13,
+        ("SUPERVISOR",),
+        frozenset({recepcion.PREPARAR}),
+        ("001",),
+    )
+    cola = MagicMock()
+    lector = cola.cooperativa.connect.return_value.__enter__.return_value
+    escritura = cola.cooperativa.begin.return_value.__enter__.return_value
+    cuerpo = CABECERA + LINEA
+    firma = hashlib.sha256(cuerpo).digest()
+    fecha = datetime(2026, 12, 12, 9)
+    monkeypatch.setattr(api.nucleo, "reloj", Mock(return_value=fecha))
+    limites = Mock(return_value=(len(cuerpo), 100))
+    presentar = Mock(return_value=44)
+    detalle = Mock(
+        return_value=(
+            {
+                "Estado": "Pendiente",
+                "Cantidad": 1,
+                "MontoTotal": Decimal("3.20"),
+                "HashArchivo": firma,
+                "VersionFormato": "TIB-SIM-1",
+                "IdSolicitudRecepcion": None,
+            },
+            [
+                {
+                    "Tipo": "Publicar",
+                    "IdSolicitud": 23,
+                    "Resultado": "Pendiente",
+                    "Estado": "Hecho",
+                }
+            ],
+        )
+    )
+    monkeypatch.setattr(archivo, "limites", limites)
+    monkeypatch.setattr(recepcion, "presentar", presentar)
+    monkeypatch.setattr(recepcion, "detalle", detalle)
+    req, _ = _request([_partes() + CABECERA, LINEA, b"\r\n--QA--\r\n"])
+
+    lote = asyncio.run(api.recibir_lote(req, usuario, actor, cola, "clave"))
+    limites.assert_called_once_with(lector, fecha.date(), "001")
+    presentar.assert_called_once_with(escritura, actor, "001", "clave", cuerpo)
+    detalle.assert_called_once_with(escritura, actor, "001", 44)
+    assert (lote.id_lote, lote.id_solicitud, lote.cantidad) == (44, 23, 1)
+    assert lote.sha256 == firma.hex() and lote.estado_recuperacion == "Hecho"
+
+    limites.return_value = (len(cuerpo) - 1, 100)
+    req, _ = _request([_partes() + CABECERA, LINEA, b"\r\n--QA--\r\n"])
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(api.recibir_lote(req, usuario, actor, cola, "otra-clave"))
+    assert error.value.status_code == 413
+    presentar.assert_called_once()

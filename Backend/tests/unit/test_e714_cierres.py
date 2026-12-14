@@ -1,5 +1,6 @@
 """Fallos y comprobantes del corte y del cierre interbancario sin dependencias externas."""
 
+import asyncio
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import cast
@@ -12,6 +13,8 @@ from fastapi import HTTPException
 from app.modules.aprobaciones import router as aprobaciones_router
 from app.modules.aprobaciones import scheduler, tareas
 from app.modules.aprobaciones.identidad import Actor
+from app.modules.aprobaciones.servicio import causa
+from app.modules.caja import interbancarias_fin_dia as fin_dia
 from app.modules.interbancarias import finanzas, lotes, resultados, seguimiento
 from app.modules.interbancarias import router as api
 from app.modules.interbancarias.contratos import (
@@ -280,8 +283,7 @@ def test_descarga_preserva_bytes_y_metadatos_de_seguridad(monkeypatch):
     assert solicitar.call_args.args[1:] == (ACTOR, "001", 7, "clave", solicitud)
 
 
-@pytest.mark.asyncio
-async def test_scheduler_dispara_tareas_tib_aunque_otra_falle(monkeypatch):
+def test_scheduler_dispara_tareas_tib_aunque_otra_falle(monkeypatch):
     reloj = iter([None, StopAsyncIteration])
     monkeypatch.setattr(scheduler.asyncio, "sleep", AsyncMock(side_effect=reloj))
     monkeypatch.setattr(scheduler, "get_organizacion_id", lambda: "org")
@@ -299,7 +301,7 @@ async def test_scheduler_dispara_tareas_tib_aunque_otra_falle(monkeypatch):
 
     monkeypatch.setattr(scheduler, "recuperar_interbancarias_si_instalada", procesar)
     with pytest.raises(StopAsyncIteration):
-        await CICLO()
+        asyncio.run(CICLO())
     assert set(ejecutadas) == tareas.TAREAS_TIB
 
 
@@ -315,3 +317,228 @@ def test_registro_de_tarea_impide_programar_un_trabajo_inactivo(monkeypatch):
     ejecutar.assert_not_called()
     tareas.recuperar_interbancarias_si_instalada(cola, "org", "TIB_RESULTADOS")
     ejecutar.assert_called_once_with(cola, "org", "TIB_RESULTADOS")
+
+
+@pytest.mark.parametrize(
+    "cierre_utc", [None, CORTE.replace(tzinfo=None).replace(hour=13)]
+)
+def test_pendientes_usan_un_corte_vencido_y_respetan_el_cierre(monkeypatch, cierre_utc):
+    conn = Mock()
+    conn.scalar.return_value = 2
+    ahora = CORTE.replace(hour=10, tzinfo=None)
+    monkeypatch.setattr(seguimiento.nucleo, "reloj", lambda _: ahora)
+    cortes = Mock(return_value={time(8), time(9)})
+    monkeypatch.setattr(lotes, "cortes", cortes)
+    dia = DIA | {"fecha_cierre": cierre_utc}
+    assert seguimiento.pendientes_envio(conn, "org", "001", dia) == 2
+    datos = conn.scalar.call_args.args[1]
+    assert datos["observado"] == (cierre_utc or seguimiento.utc(ahora))
+    assert datos["corte"] == seguimiento.utc(
+        CORTE.replace(tzinfo=None, hour=8 if cierre_utc else 9)
+    )
+    assert datos["org"] == "org" and datos["agencia"] == "001"
+    conn.scalar.reset_mock()
+    cortes.return_value = {time(11)}
+    assert seguimiento.pendientes_envio(conn, "org", "001", dia) is None
+    cortes.side_effect = HTTPException(503, {"code": "CONFIGURACION_INCOMPLETA"})
+    assert seguimiento.pendientes_envio(conn, "org", "001", dia) is None
+    conn.scalar.assert_not_called()
+    cortes.side_effect = HTTPException(403)
+    with pytest.raises(HTTPException) as error:
+        seguimiento.pendientes_envio(conn, "org", "001", dia)
+    assert error.value.status_code == 403
+
+
+def test_recordatorios_solo_registran_ordenes_del_corte_vigente(monkeypatch):
+    conn = Mock()
+    ahora = CORTE.replace(hour=10, tzinfo=None)
+    monkeypatch.setattr(seguimiento.nucleo, "reloj", lambda _: ahora)
+    dia = Mock(return_value=None)
+    monkeypatch.setattr(seguimiento.cierre, "dia_por_fecha", dia)
+    assert seguimiento.recordatorios(conn, "org") == 0
+    conn.execute.assert_not_called()
+    dia.return_value = DIA
+    agencias = Mock()
+    agencias.scalars.return_value.all.return_value = ["001", "002", "003"]
+    conn.execute.side_effect = [agencias, Mock(rowcount=2), agencias, Mock(rowcount=0)]
+    cortes = Mock(
+        side_effect=[
+            HTTPException(503),
+            {time(11)},
+            {time(8), time(9)},
+            HTTPException(503),
+            {time(11)},
+            {time(8), time(9)},
+        ]
+    )
+    monkeypatch.setattr(lotes, "cortes", cortes)
+    assert seguimiento.recordatorios(conn, "org") == 2
+    assert seguimiento.recordatorios(conn, "org") == 0
+    inserciones = conn.execute.call_args_list[1::2]
+    esperado = {
+        "org": "org",
+        "agencia": "003",
+        "dia": 3,
+        "fecha": CORTE.date(),
+        "corte": seguimiento.utc(CORTE.replace(tzinfo=None)),
+    }
+    assert all(llamada.args[1] == esperado for llamada in inserciones)
+    assert all("NOT EXISTS" in str(llamada.args[0]) for llamada in inserciones)
+
+
+def test_conciliacion_nocturna_revisa_movimientos_ajenos_aun_si_cuadra(monkeypatch):
+    engine = MagicMock()
+    lector = engine.connect.return_value.__enter__.return_value
+    escritura = engine.begin.return_value.__enter__.return_value
+    anterior = date(2026, 12, 11)
+    lector.execute.return_value = filas(
+        *(
+            {"IdAgencia": a, "IdCuentaContable": 42, "Fecha": anterior}
+            for a in ("001", "002", "003")
+        )
+    )
+    monkeypatch.setattr(
+        seguimiento.nucleo, "reloj", lambda _: CORTE.replace(tzinfo=None)
+    )
+    conciliar = Mock(side_effect=[Decimal(0), Decimal(0), Decimal(5)])
+    ajenos = Mock(side_effect=[False, True])
+    monkeypatch.setattr(seguimiento, "conciliar", conciliar)
+    monkeypatch.setattr(seguimiento.auxiliar, "tiene_movimientos_ajenos", ajenos)
+    assert seguimiento.nocturna(engine, "org") == (3, 2)
+    assert lector.execute.call_args.args[1] == {"org": "org", "hoy": CORTE.date()}
+    assert [c.args for c in ajenos.call_args_list] == [
+        (escritura, "org", "001", anterior, 42),
+        (escritura, "org", "002", anterior, 42),
+    ]
+
+
+def test_no_concilia_dia_abierto_o_auxiliar_sin_configurar(monkeypatch):
+    conn = Mock()
+    cuenta = Mock(return_value=None)
+    monkeypatch.setattr(seguimiento.auxiliar, "cuenta", cuenta)
+    conn.scalar.side_effect = [None, 3]
+    assert seguimiento.conciliar(conn, "org", "001", CORTE.date()) is None
+    cuenta.assert_not_called()
+    assert seguimiento.conciliar(conn, "org", "001", CORTE.date()) is None
+    cuenta.assert_called_once_with(conn, "org", "001", CORTE.date())
+    conn.execute.assert_not_called()
+
+
+def test_resultado_se_reserva_una_vez_y_valida_motivo_y_estado(
+    resultado_db, monkeypatch
+):
+    conn = resultado_db
+    buscar = cast(Mock, resultados.ordenes.buscar_orden)
+    conn.execute.return_value = filas()
+    datos = ResultadoOrden(resultado="Rechazada", motivo="QA")
+    buscar.return_value = ORDEN | {"Estado": "Creada"}
+    with pytest.raises(HTTPException) as error:
+        resultados.solicitar(conn, ACTOR, "001", 7, "clave", datos)
+    assert causa(error.value)[0] == "ORDEN_NO_ENVIADA"
+    buscar.return_value = ORDEN
+    conn.scalar.return_value = None
+    with pytest.raises(HTTPException) as error:
+        resultados.solicitar(conn, ACTOR, "001", 7, "clave", datos)
+    assert causa(error.value)[0] == "MOTIVO_RECHAZO_INVALIDO"
+    conn.scalar.return_value = 1
+    assert (
+        resultados.solicitar(conn, ACTOR, "001", 7, "clave", datos).estado
+        == "Pendiente"
+    )
+    reserva = conn.execute.call_args.args[1]
+    assert reserva["id"] == 7 and reserva["org"] == "org" and reserva["motivo"] == "QA"
+    assert (
+        cast(Mock, resultados.ordenes._evento).call_args.args[4]
+        == "TIB_RESULTADO_RECIBIDO"
+    )
+    conn.execute.return_value = filas(RESULTADO)
+    conn.execute.reset_mock()
+    assert (
+        resultados.solicitar(conn, ACTOR, "001", 7, "clave", datos).estado
+        == "Pendiente"
+    )
+    conn.execute.assert_called_once()
+
+
+def test_procesador_aisla_fallo_de_asiento_y_continua_con_otras_ordenes(monkeypatch):
+    engine = MagicMock()
+    lector = engine.connect.return_value.__enter__.return_value
+    conn = engine.begin.return_value.__enter__.return_value
+    candidatos = [
+        {"IdOrden": id_, "IdAgencia": "001", "Intentos": 0} for id_ in (1, 2, 3)
+    ]
+    lector.execute.return_value = filas(*candidatos)
+    fallo = resultados.ErrorContable("asiento sin cuenta imputable")
+    aplicar = Mock(side_effect=[fallo, True, False])
+    registrar = Mock()
+    monkeypatch.setattr(resultados, "aplicar", aplicar)
+    monkeypatch.setattr(resultados, "registrar_fallo", registrar)
+    assert resultados.procesar(engine, "org") == (1, 1)
+    assert [llamada.args[2] for llamada in aplicar.call_args_list] == candidatos
+    registrar.assert_called_once_with(conn, "org", candidatos[0], fallo)
+    assert engine.begin.call_count == 4
+
+
+def test_fin_de_dia_no_confunde_obligaciones_con_evidencia_de_cierre(monkeypatch):
+    conn = Mock()
+    ajenos = Mock()
+    monkeypatch.setattr(fin_dia.auxiliar, "tiene_movimientos_ajenos", ajenos)
+    conn.execute.return_value = filas({"salida": None, "entrada": None})
+    assert fin_dia.consultar(conn, "org", "001", 3, CORTE.date(), cerrado=False) == []
+    conn.execute.assert_called_once()
+
+    conn.execute.reset_mock()
+    obligaciones = Mock()
+    obligaciones.mappings.return_value = [
+        {"Hito": "I01", "Cantidad": 2, "Principal": Decimal(14)}
+    ]
+    conn.execute.side_effect = [filas({"salida": 1, "entrada": None}), obligaciones]
+    [punto] = fin_dia.consultar(conn, "org", "001", 3, CORTE.date(), cerrado=False)
+    assert punto.estado == "NO_DISPONIBLE" and punto.cantidad == 2
+    assert "14.00" in (punto.detalle or "")
+    assert conn.execute.call_count == 2
+    ajenos.assert_not_called()
+
+
+@pytest.mark.parametrize(("hay_ajenos", "esperado"), [(True, "FALLIDO"), (False, "OK")])
+def test_fin_de_dia_revalida_certificacion_al_consultar_corte_cerrado(
+    monkeypatch, hay_ajenos, esperado
+):
+    conn = Mock()
+    obligaciones = Mock()
+    obligaciones.mappings.return_value = []
+    ajenos = Mock(return_value=hay_ajenos)
+    monkeypatch.setattr(fin_dia.auxiliar, "tiene_movimientos_ajenos", ajenos)
+    conn.execute.side_effect = [
+        filas({"salida": 1, "entrada": 2}),
+        obligaciones,
+        filas(
+            {
+                "Resultado": "Cuadrada",
+                "Diferencia": Decimal(0),
+                "IdCuentaContable": 26,
+                "Cantidad": 1,
+                "Principal": Decimal(4),
+            }
+        ),
+        filas(
+            {
+                "Resultado": "Diferencia",
+                "Diferencia": Decimal(3),
+                "IdCuentaContable": 39,
+                "Cantidad": 2,
+                "Principal": Decimal(22),
+            }
+        ),
+    ]
+    salida, entrada = fin_dia.consultar(
+        conn, "org", "001", 3, CORTE.date(), cerrado=True
+    )
+    assert salida.estado == esperado
+    assert ("no puede certificarse" in (salida.detalle or "")) is hay_ajenos
+    assert entrada.estado == "FALLIDO" and "3.00" in (entrada.detalle or "")
+    ajenos.assert_called_once_with(conn, "org", "001", CORTE.date(), 26)
+    assert all(
+        c.args[1] == {"org": "org", "agencia": "001", "dia": 3, "fecha": CORTE.date()}
+        for c in conn.execute.call_args_list[1:]
+    )
