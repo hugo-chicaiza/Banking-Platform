@@ -27,7 +27,8 @@ def test_liquidacion_reutiliza_permiso_y_exige_ruta_controlada():
     assert operacion.permiso_aprobacion == cierre.PERMISO_APROBACION
     assert operacion.roles_ejecucion == cierre.ROLES
     assert not operacion.solicitud_directa
-    assert operacion.solicitud_unica
+    assert not operacion.solicitud_unica
+    assert not cierre.OPERACION.solicitud_unica
     assert cierre.CODIGO in operacion.codigos_excluyentes
     assert servicio.CODIGO in cierre.OPERACION.codigos_excluyentes
     ruta = "/api/v1/cuentas/{idCuenta}/cierre/liquidacion-intereses"
