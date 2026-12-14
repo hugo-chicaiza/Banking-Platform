@@ -118,7 +118,9 @@ class _DepositoPagoCredito(DepositoVentanilla):
         return [
             {
                 **pieza.model_dump(mode="json"),
-                "series": sorted(serie.upper() for serie in pieza.series),
+                "series": sorted(
+                    caja.normalizar_serie(serie) for serie in pieza.series
+                ),
             }
             for pieza in sorted(piezas, key=lambda pieza: pieza.id_denominacion)
         ]
@@ -471,31 +473,6 @@ def cancelar_efectivo(
     )
 
 
-def _validar_series_efectivo(
-    deposito: _DepositoPagoCredito, denominaciones: list[int] | None
-) -> None:
-    exigidas = set(denominaciones or ())
-    esperadas = {
-        pieza.id_denominacion: pieza.cantidad
-        for pieza in deposito.desglose or ()
-        if pieza.id_denominacion in exigidas
-    }
-    declaradas = {
-        pieza.id_denominacion: pieza.cantidad_declarada for pieza in deposito.piezas
-    }
-    series = [serie.upper() for pieza in deposito.piezas for serie in pieza.series]
-    if (
-        declaradas != esperadas
-        or len(deposito.piezas) != len(esperadas)
-        or len(series) != len(set(series))
-    ):
-        raise problema(
-            409,
-            "SERIES_EFECTIVO_NO_COINCIDEN",
-            "Indique una serie distinta por cada billete que la requiera en el desglose.",
-        )
-
-
 def cobrar_en_efectivo(
     id_credito: int,
     datos: CancelacionEfectivo,
@@ -562,7 +539,9 @@ def cobrar_en_efectivo(
                 "El cobro requiere un depósito exacto y sin comisiones.",
             )
         if not ingreso_repetido:
-            _validar_series_efectivo(deposito, ingreso.denominaciones_con_serie)
+            caja.validar_series_del_desglose(
+                deposito.desglose, ingreso.denominaciones_con_serie, deposito.piezas
+            )
             for pieza in deposito.piezas:
                 caja.registrar_series(
                     conn,
