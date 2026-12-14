@@ -125,7 +125,6 @@ def listar_transacciones(
             "id_cajero": id_cajero,
             "id_jornada": id_jornada,
             "numero_comprobante": numero_comprobante,
-            "id_agencia": id_agencia,
             "desde": inicio,
             "hasta": fin,
             "alcance": alcance,

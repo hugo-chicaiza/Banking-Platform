@@ -38,10 +38,9 @@ _FILTROS = {
     "numero_comprobante": (
         " AND t.NumeroComprobante = CAST(:numero_comprobante AS varchar(30))"
     ),
-    "id_agencia": " AND t.IdAgencia = :id_agencia",
     "desde": " AND t.FechaHoraSistema >= :desde",
     "hasta": " AND t.FechaHoraSistema < :hasta",
-    # SUPERVISOR: solo su agencia (de la transacción o, si no tiene, de la cuenta)
+    # Agencia efectiva de la transacción o, si falta, de la cuenta.
     "alcance": " AND t.AgenciaOperacion = :alcance",
 }
 ORDEN = {
@@ -141,19 +140,17 @@ def obtener_transaccion(
 
 def buscar_por_registro_unico(conn: Connection, registro_unico: str) -> Fila | None:
     """Transacción con ese RegistroUnico del sistema, bloqueada."""
+    sql = """
+        SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
+               t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
+               t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
+        FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
+        WHERE t.RegistroUnico = :registro_unico
+    """
+    if registro_unico.isascii() and len(registro_unico) <= 12:
+        sql = sql.replace(":registro_unico", "CONVERT(varchar(12), :registro_unico)")
     fila = (
-        conn.execute(
-            text("""
-                SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
-                       t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
-                       t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
-                FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
-                WHERE t.RegistroUnico = :registro_unico
-            """),
-            {"registro_unico": registro_unico},
-        )
-        .mappings()
-        .first()
+        conn.execute(text(sql), {"registro_unico": registro_unico}).mappings().first()
     )
     return dict(fila) if fila is not None else None
 
@@ -164,21 +161,21 @@ def buscar_por_clave(conn: Connection, id_canal: int, clave: str) -> Fila | None
     Las filas anteriores a la columna guardaban la clave del cliente en RegistroUnico.
     El bloqueo de rango (HOLDLOCK) serializa dos reintentos simultáneos de la misma clave.
     """
+    sql = """
+        SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
+               t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
+               t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
+        FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
+        WHERE t.IdCanal = :canal
+          AND (t.ClaveIdempotencia = :clave
+               OR (t.ClaveIdempotencia IS NULL AND t.RegistroUnico = :clave))
+    """
+    # pyodbc puede enviar un str como NVARCHAR aun con setinputsizes(VARCHAR).
+    # Convertir el parámetro ASCII evita convertir las dos columnas indexadas.
+    if clave.isascii() and len(clave) <= 64:
+        sql = sql.replace(":clave", "CONVERT(varchar(64), :clave)")
     fila = (
-        conn.execute(
-            text("""
-                SELECT t.IdTransaccion, t.NumeroComprobante, t.TipoTransaccion, t.Estado,
-                       t.CodigoRespuesta, t.Monto, t.IdCuenta, t.IdAgencia, t.IdJornadaCaja,
-                       t.CreadoPor, t.FechaHoraSistema, t.NumeroAutorizacion, t.IdCanal
-                FROM Transacciones.Transaccion AS t WITH (UPDLOCK, HOLDLOCK)
-                WHERE t.IdCanal = :canal
-                  AND (t.ClaveIdempotencia = :clave
-                       OR (t.ClaveIdempotencia IS NULL AND t.RegistroUnico = :clave))
-            """),
-            {"canal": id_canal, "clave": clave},
-        )
-        .mappings()
-        .first()
+        conn.execute(text(sql), {"canal": id_canal, "clave": clave}).mappings().first()
     )
     return dict(fila) if fila is not None else None
 
