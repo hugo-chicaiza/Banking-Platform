@@ -28,6 +28,7 @@ from app.modules.cuentas import (
     autorizados,
     cambio_subproducto,
     estado_operativo,
+    intereses,
     service,
 )
 from app.modules.cuentas.formulario import formulario_apertura
@@ -344,6 +345,36 @@ def obtener_cuenta(
         return service.obtener_detalle(
             conn, idCuenta, agencia=agencia_de_consulta(usuario, None)
         )
+
+
+@_consultas_router.get(
+    "/{idCuenta}/intereses",
+    operation_id="CTAIntereses",
+    response_model=intereses.ResumenInteresesCuenta,
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-roles": _ROLES_CONSULTA},
+)
+def consultar_intereses(
+    idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
+    conn: Db,
+    usuario: LectorCuenta,
+    request: Request,
+    response: Response,
+) -> intereses.ResumenInteresesCuenta:
+    """Consulta el importe pendiente y los últimos períodos de intereses de ahorro."""
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
+    response.headers["Cache-Control"] = "no-store"
+    with auditar(
+        "CTA_CONSULTA",
+        "Cuentas.Cuenta",
+        usuario,
+        ip_cliente(request.scope),
+        "Intereses",
+        str(idCuenta),
+    ):
+        return intereses.resumen(conn, idCuenta, agencia)
 
 
 @_consultas_router.get(

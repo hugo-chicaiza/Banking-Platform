@@ -151,6 +151,20 @@ def _aplicar_devengo_creditos(
     aplicar(conn, dia, contexto)
 
 
+def _verificar_intereses_ahorro(conn: Connection, dia: Dia) -> Resultado:
+    from app.modules.cuentas.intereses import verificar
+
+    return verificar(conn, dia)
+
+
+def _aplicar_intereses_ahorro(
+    conn: Connection, dia: Dia, contexto: ContextoCierre
+) -> None:
+    from app.modules.cuentas.intereses import aplicar
+
+    aplicar(conn, dia, contexto)
+
+
 def _aplicar_cartera_mensual(
     conn: Connection, dia: Dia, contexto: ContextoCierre
 ) -> None:
@@ -184,6 +198,15 @@ if get_settings().e913_devengo_cierre:
         )
     )
 
+if get_settings().e613_inicio_devengo is not None:
+    PASOS.append(
+        Paso(
+            "CTA_INTERESES_AHORRO",
+            "Devengo y capitalización de intereses de ahorro",
+            _verificar_intereses_ahorro,
+            _aplicar_intereses_ahorro,
+        )
+    )
 
 if get_settings().e914_cierre_mensual:
     PASOS.append(
