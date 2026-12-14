@@ -811,6 +811,15 @@
             ],
             "title": "Observacion"
           },
+          "piezas": {
+            "description": "Series de los billetes cuya denominación exige registrarlas según CAJ_SERIES_DENOMINACIONES (ver denominacionesConSerie de la prevalidación). Se validan y registran en la misma transacción.",
+            "items": {
+              "$ref": "#/components/schemas/SeriesBilletesRequest"
+            },
+            "maxItems": 30,
+            "title": "Piezas",
+            "type": "array"
+          },
           "registroUnico": {
             "maxLength": 12,
             "minLength": 12,
@@ -1664,6 +1673,18 @@
           "estado": {
             "title": "Estado",
             "type": "string"
+          },
+          "excedenteLimiteEfectivo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "El cobro dejó la ventanilla sobre su límite de efectivo: monto a devolver a la bóveda (el mismo aviso que el depósito).",
+            "title": "Excedentelimiteefectivo"
           },
           "idCredito": {
             "title": "Idcredito",

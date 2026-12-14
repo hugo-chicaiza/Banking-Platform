@@ -1031,6 +1031,18 @@
             "title": "Estado",
             "type": "string"
           },
+          "excedenteLimiteEfectivo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "El cobro dejó la ventanilla sobre su límite de efectivo: monto a devolver a la bóveda (el mismo aviso que el depósito).",
+            "title": "Excedentelimiteefectivo"
+          },
           "idCredito": {
             "title": "Idcredito",
             "type": "integer"

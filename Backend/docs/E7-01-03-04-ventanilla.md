@@ -165,7 +165,7 @@ implementó nada en E6 ni una excepción en E7.
 | --- | --- | --- |
 | `CAJ_MONTO_ORIGEN_FONDOS` | Issue #60: 10.000 USD "a confirmar". Normativa: la JPRF/SEPS exige debida diligencia en depósitos de cooperativas **superiores a** USD 10.000 y la UAFE recibe el RESU por operaciones **iguales o superiores** al umbral ([Primicias](https://primicias.ec/noticias/economia/cooperativas-control-lavado-activos), [Norma PLA SEPS](https://www.seps.gob.ec/wp-content/uploads/NORMA-CONTROL-EN-PLA-PARA-OEPS.pdf), [análisis RFD](https://rfd.org.ec/repo/analisis-ley-activos.pdf)). Fuentes secundarias; no se encontró el texto oficial de la declaración de licitud | Propuesta: 10.000 USD. El código exige la declaración con monto **≥** umbral; cumplimiento debe confirmar valor y si es ≥ o > |
 | Código de procesamiento de `Cobro_Comision` por SIS | Sin evidencia: Azure no tiene transacciones históricas (consulta agregada), no hay documento institucional; ISO 8583 no fija un código para cargos internos | Pendiente de decisión institucional |
-| `CAJ_SERIES_DENOMINACIONES` | Catálogo de denominaciones en Azure (0,01 a 100,00) y tabla `BilleteSerie`; sin norma ni documento que diga qué billetes exigen serie | Pendiente de decisión institucional. Desde `202612091800` la lista es la única fuente: cada valor debe ser un billete activo de `Catalogo.Denominacion` (E0-09, servicio y `usp_RegistrarSeriesBilletes`); ya no hay billetes de 50 y 100 fijos. Mientras E9-09 no reciba series, un cobro en efectivo con esos billetes se rechaza (§10) |
+| `CAJ_SERIES_DENOMINACIONES` | Catálogo de denominaciones en Azure (0,01 a 100,00) y tabla `BilleteSerie`; sin norma ni documento que diga qué billetes exigen serie | Pendiente de decisión institucional. Desde `202612091800` la lista es la única fuente: cada valor debe ser un billete activo de `Catalogo.Denominacion` (E0-09, servicio y `usp_RegistrarSeriesBilletes`); ya no hay billetes de 50 y 100 fijos. Las series se registran en el mismo acto de cada ingreso (§10) |
 | `FUNCION_CAJA_DEPOSITO` / `FUNCION_CAJA_RETIRO` | Banderas creadas apagadas | Encender es decisión institucional |
 
 ## 7. E1-11 (#368) y E6
@@ -275,11 +275,9 @@ regresión; al terminar deja la versión nueva aplicada.
 `creditos.pagos_api.cobrar_en_efectivo` registra el ingreso con el depósito de ventanilla
 (`caja.operacion_ventanilla`, misma transacción): usa `FUNCION_CAJA_DEPOSITO`,
 `CAJ_MONTO_ORIGEN_FONDOS` y el canal SIS, y rechaza el cobro (409
-`CANCELACION_EFECTIVO_NO_CONFIRMABLE`, todo se revierte) si el depósito tiene comisión o
-`denominacionesConSerie`. Por eso:
+`CANCELACION_EFECTIVO_NO_CONFIRMABLE`, todo se revierte) si el depósito tiene comisión.
+Habilitar el depósito habilita también el cobro de cuotas en efectivo.
 
-- Habilitar el depósito habilita también el cobro de cuotas en efectivo.
-- Con `CAJ_SERIES_DENOMINACIONES` sin valor (o `[]`) no hay impacto.
-- Con una lista, todo cobro de cuotas que incluya esos billetes se rechaza hasta que E9-09 acepte
-  las series en su petición y el depósito las registre en la misma transacción (fase siguiente;
-  cambia los contratos de ambos). El script del depósito exige `@ConfirmarImpactoE909 = 1`.
+Las series de billetes se validan y registran en el mismo acto en el depósito, el aporte y
+el cobro de crédito en efectivo: ver [CAJ-10-series-en-el-acto.md](CAJ-10-series-en-el-acto.md).
+El script del depósito sigue exigiendo `@ConfirmarImpactoE909 = 1` al configurar series.

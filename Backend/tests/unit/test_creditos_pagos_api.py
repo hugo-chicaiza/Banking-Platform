@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException, Request, Response
+from pydantic import ValidationError
 
 from app.modules.caja.reintentos import huella_peticion
 from app.modules.caja.schemas import DepositoVentanilla
@@ -195,7 +196,10 @@ def efectivo(monkeypatch):
     pais_agencia = Mock(return_value="COL")
     monkeypatch.setattr(pagos_api.catalogo_operacion, "pais_agencia", pais_agencia)
     ingreso = SimpleNamespace(
-        id_transaccion=29, comision=Decimal(0), denominaciones_con_serie=[5]
+        id_transaccion=29,
+        comision=Decimal(0),
+        denominaciones_con_serie=[5],
+        excedente_limite_efectivo=None,
     )
     operacion = Mock(return_value=(ingreso, False))
     registrar = Mock()
@@ -247,35 +251,32 @@ def efectivo(monkeypatch):
 
 
 @pytest.mark.parametrize("cancelacion", [False, True])
-def test_efectivo_registra_series_antes_del_pago_en_la_misma_transaccion(
+def test_efectivo_entrega_las_series_al_deposito_de_caja_en_la_misma_transaccion(
     efectivo, cancelacion
 ):
+    """Caja valida y registra las series dentro del depósito (CAJ-10); Crédito no."""
     comprobante = efectivo.cobrar(_PIEZAS, cancelacion=cancelacion)
     assert comprobante.id_deposito_efectivo == 29
-    assert [paso[0] for paso in efectivo.pasos.mock_calls] == ["series", "pago"]
-    assert efectivo.registrar.call_args.args[3] == 29
-    assert efectivo.registrar.call_args.args[4].series == ["a2", "a1"]
-    assert efectivo.registrar.call_args.kwargs["transaccion_compartida"]
+    deposito = efectivo.operacion.call_args.args[4]
+    assert [(p.id_denominacion, p.series) for p in deposito.piezas] == [
+        (5, ["a2", "a1"])
+    ]
+    assert efectivo.operacion.call_args.kwargs["transaccion_compartida"]
+    efectivo.registrar.assert_not_called()
     assert efectivo.pagar.call_args.kwargs["cancelacion"] == cancelacion
     assert efectivo.pagar.call_args.kwargs["pais"] == "COL"
     efectivo.pais_agencia.assert_called_once_with(efectivo.conn, "001")
     assert efectivo.pagar.call_args.kwargs["id_deposito_efectivo"] == 29
     efectivo.conn.begin.assert_called_once()
+    assert "excedenteLimiteEfectivo" not in comprobante.model_dump(by_alias=True)
 
 
-@pytest.mark.parametrize(
-    "piezas",
-    [
-        [],
-        [{"idDenominacion": 5, "cantidadDeclarada": 1, "series": ["A1"]}],
-        [{"idDenominacion": 7, "cantidadDeclarada": 2, "series": ["A1", "A2"]}],
-        [{"idDenominacion": 5, "cantidadDeclarada": 2, "series": ["a1", "A1"]}],
-        _PIEZAS * 2,
-    ],
-)
-def test_efectivo_rechaza_series_incompatibles_con_el_desglose(efectivo, piezas):
+def test_efectivo_rechazo_de_series_del_deposito_no_llega_al_pago(efectivo):
+    efectivo.operacion.side_effect = HTTPException(
+        409, {"code": "SERIES_EFECTIVO_NO_COINCIDEN"}
+    )
     with pytest.raises(HTTPException) as error:
-        efectivo.cobrar(piezas)
+        efectivo.cobrar([])
     assert error.value.status_code == 409
     assert (
         cast(dict[str, str], error.value.detail)["code"]
@@ -283,6 +284,24 @@ def test_efectivo_rechaza_series_incompatibles_con_el_desglose(efectivo, piezas)
     )
     efectivo.registrar.assert_not_called()
     efectivo.pagar.assert_not_called()
+
+
+def test_efectivo_rechaza_series_repetidas_sin_distinguir_mayusculas(efectivo):
+    with pytest.raises(ValidationError):
+        efectivo.cobrar(
+            [{"idDenominacion": 5, "cantidadDeclarada": 2, "series": ["a1", "A1"]}]
+        )
+    efectivo.operacion.assert_not_called()
+    efectivo.pagar.assert_not_called()
+
+
+def test_efectivo_informa_el_excedente_del_limite_de_efectivo(efectivo):
+    efectivo.ingreso.excedente_limite_efectivo = Decimal("150.00")
+    comprobante = efectivo.cobrar(_PIEZAS)
+    assert (
+        comprobante.model_dump(mode="json", by_alias=True)["excedenteLimiteEfectivo"]
+        == 150.0
+    )
 
 
 def test_efectivo_conserva_la_huella_de_depositos_sin_series(efectivo):
@@ -320,5 +339,5 @@ def test_efectivo_repite_mismas_series_y_rechaza_series_distintas(efectivo):
     assert (
         cast(dict[str, str], error.value.detail)["code"] == "REGISTRO_UNICO_REUTILIZADO"
     )
-    efectivo.registrar.assert_called_once()
+    efectivo.registrar.assert_not_called()
     assert efectivo.pagar.call_count == 2
