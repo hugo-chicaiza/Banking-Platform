@@ -56,16 +56,21 @@ def test_actividades_economicas_solo_activas_y_ordenadas(conn):
     assert [c[0] for c in claves] == sorted(c[0] for c in claves)
 
 
-def test_tipos_antecedente_solo_activos_y_categoria_valida(conn):
+def test_tipos_antecedente_solo_activos_y_ordenados_por_grupo(conn):
     filas = repository.listar_tipos_antecedente(conn)
-
-    total = _contar(
-        conn, "SELECT COUNT(*) FROM Catalogo.TipoAntecedente WHERE Estado = 'Activo'"
+    esperados = (
+        conn.exec_driver_sql(
+            """SELECT IdTipoAntecedente FROM Catalogo.TipoAntecedente
+           WHERE Estado = 'Activo' ORDER BY GrupoCOIP, Nombre"""
+        )
+        .scalars()
+        .all()
     )
-    assert len(filas) == total
-    assert {f["categoria"] for f in filas} <= {"EnRevision", "Critico"}
-    categorias = [f["categoria"] for f in filas]
-    assert categorias == sorted(categorias)
+    assert [f["id_tipo_antecedente"] for f in filas] == esperados
+    assert {f["categoria"] for f in filas} <= {"EnRevision", "Alto", "Critico"}
+    assert all(
+        f["puede_impedir_vinculacion"] == (f["categoria"] == "Critico") for f in filas
+    )
 
 
 def test_productos_sin_filtro_y_por_cada_tipo(conn):
