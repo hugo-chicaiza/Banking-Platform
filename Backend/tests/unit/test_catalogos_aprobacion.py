@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -100,3 +101,11 @@ def test_item_en_uso_no_se_puede_eliminar_ni_al_pedirlo_ni_al_aprobarlo():
     with pytest.raises(HTTPException) as error:
         _manejador().aplicar(conn, _objetivo("3"), contenido, "u1", 1)  # type: ignore[arg-type]
     assert error.value.status_code == 409 and conn.escritos == []
+
+
+def test_los_codigos_caben_en_la_columna_y_estan_en_la_migracion():
+    # Seguridad.TransaccionesInterfaz.CodigoTransaccion es varchar(20)
+    sql = Path("migrations/seguridad/202612131200_e109_catalogos_aprobacion.up.sql")
+    texto = (Path(__file__).parents[2] / sql).read_text(encoding="utf-8")
+    for codigo, _ in aprobacion.OPERACIONES.values():
+        assert len(codigo) <= 20 and f"'{codigo}'" in texto

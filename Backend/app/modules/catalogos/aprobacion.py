@@ -18,8 +18,8 @@ CREAR, EDITAR, ELIMINAR = "crear", "editar", "eliminar"
 
 # clave del catálogo -> (código de la operación, tipo de objetivo)
 OPERACIONES = {
-    "canales": ("CAT-EDITAR-CANAL", "Canal"),
-    "denominaciones": ("CAT-EDITAR-DENOMINACION", "Denominacion"),
+    "canales": ("CAT-CANAL", "Canal"),
+    "denominaciones": ("CAT-DENOMINACION", "Denominacion"),
 }
 
 _EXISTE = {

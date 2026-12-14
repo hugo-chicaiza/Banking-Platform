@@ -4,7 +4,7 @@ INSERT Seguridad.TransaccionesInterfaz
     (CodigoTransaccion, NombreTransaccion, Modulo, BaseObjetivo, RolesEjecucion, PermisoAprobacion, EsSensible, Estado)
 SELECT v.Codigo, v.Nombre, 'Catalogos', 'cooperativa', N'["ADMIN"]', 'parametros:aprobar', 1, 'A'
 FROM (VALUES
-    ('CAT-EDITAR-CANAL', N'Configurar canal'),
-    ('CAT-EDITAR-DENOMINACION', N'Configurar denominación')
+    ('CAT-CANAL', N'Configurar canal'),
+    ('CAT-DENOMINACION', N'Configurar denominación')
 ) AS v (Codigo, Nombre)
 WHERE NOT EXISTS (SELECT 1 FROM Seguridad.TransaccionesInterfaz AS t WHERE t.CodigoTransaccion = v.Codigo);
