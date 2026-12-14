@@ -1043,6 +1043,7 @@ def registrar_cliente(
     respaldo_tutor: UUID | None = None,
     respaldos_representantes: Mapping[int, UUID] | None = None,
     confirmar_transaccion: bool = True,
+    capturar_relacion_tutor: Callable[[int], None] | None = None,
 ) -> Cliente:
     """Valida reglas de negocio e inserta el cliente en la base de datos (CLI-02).
 
@@ -1188,9 +1189,12 @@ def registrar_cliente(
         raise
 
     if relacion is not None:
-        tutores.auditar_tutor(
-            "CLI_RELACION_INICIADA", relacion, creado_por, direccion_ip
-        )
+        if confirmar_transaccion:
+            tutores.auditar_tutor(
+                "CLI_RELACION_INICIADA", relacion, creado_por, direccion_ip
+            )
+        elif capturar_relacion_tutor is not None:
+            capturar_relacion_tutor(relacion)
     return cliente
 
 

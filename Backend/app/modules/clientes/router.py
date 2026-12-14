@@ -493,6 +493,12 @@ def confirmar_alta_temporal(
     for adjunto in datos.respaldos_representantes.values():
         clases[adjunto] = "NOMBRAMIENTO"
     solicitud = datos.model_copy(update={"adjuntos": adjuntos}).model_dump_json()
+    relacion_tutor: int | None = None
+
+    def capturar_relacion_tutor(relacion: int) -> None:
+        nonlocal relacion_tutor
+        relacion_tutor = relacion
+
     with auditar(
         "CLI_REGISTRADO",
         "Clientes.Cliente",
@@ -514,6 +520,7 @@ def confirmar_alta_temporal(
                 respaldo_tutor=datos.respaldo_tutor,
                 respaldos_representantes=datos.respaldos_representantes,
                 confirmar_transaccion=False,
+                capturar_relacion_tutor=capturar_relacion_tutor,
             )
             if isinstance(payload, tutores.ClienteAlta):
                 registro.id_registro = str(cliente.id_cliente)
@@ -537,6 +544,8 @@ def confirmar_alta_temporal(
             conn.rollback()
             raise
         registro.id_registro = str(cliente)
+    if relacion_tutor is not None:
+        tutores.auditar_tutor("CLI_RELACION_INICIADA", relacion_tutor, creado_por, ip)
     evaluacion = EvaluacionAlta(estado="NO_REGISTRADA", codigo="EVALUAR_DESDE_FICHA")
     if isinstance(payload, tutores.ClienteAlta) and not repeticion:
         evaluacion = _evaluar_en_alta(
