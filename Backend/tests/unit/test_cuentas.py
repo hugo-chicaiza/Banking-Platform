@@ -599,6 +599,7 @@ def test_consultas_contrato_openapi_sin_sockets():
         "/busqueda",
         "/{idCuenta}",
         "/{idCuenta}/saldo",
+        "/{idCuenta}/intereses",
         "/{idCuenta}/movimientos",
         "/{idCuenta}/autorizados",
         "/{idCuenta}/eventos",

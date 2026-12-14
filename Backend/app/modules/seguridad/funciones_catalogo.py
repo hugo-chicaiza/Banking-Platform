@@ -294,6 +294,7 @@ FUNCIONES = (
             ("GET", Q + "/{idCuenta}"),
             ("GET", Q + "/{idCuenta}/autorizados"),
             ("GET", Q + "/{idCuenta}/eventos"),
+            ("GET", Q + "/{idCuenta}/intereses"),
         ),
         "/cuentas",
     ),
