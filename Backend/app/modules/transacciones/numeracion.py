@@ -82,9 +82,18 @@ def identificadores_ocupados(conn: Connection, datos: dict[str, Any]) -> bool:
     return (
         conn.execute(
             text("""
-        SELECT TOP (1) 1 FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
-        WHERE NumeroComprobante = :comprobante OR RRN = :rrn
-           OR (FechaSistema = :fecha AND (STAN = :stan OR Secuencial = :secuencial))
+        SELECT CASE WHEN EXISTS (
+            SELECT 1 FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
+            WHERE NumeroComprobante = CONVERT(varchar(30), :comprobante)
+        ) OR EXISTS (
+            SELECT 1 FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
+            WHERE RRN = CONVERT(char(12), :rrn) AND RRN IS NOT NULL
+        ) OR EXISTS (
+            SELECT 1 FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
+            WHERE FechaSistema = :fecha AND (
+                STAN = CONVERT(char(6), :stan) OR Secuencial = CONVERT(char(6), :secuencial)
+            )
+        ) THEN 1 END
     """),
             datos,
         ).scalar_one_or_none()
@@ -183,7 +192,7 @@ def reservar_comprobante_ventanilla(
                 (IdAgencia, IdCanal, UltimoNumero)
             SELECT :agencia, :canal, COALESCE(MAX(TRY_CONVERT(bigint, RIGHT(NumeroComprobante, 7))), 0)
             FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
-            WHERE NumeroComprobante LIKE :patron AND LEN(NumeroComprobante) = 15
+            WHERE NumeroComprobante LIKE CONVERT(varchar(30), :patron) AND LEN(NumeroComprobante) = 15
               AND RIGHT(NumeroComprobante, 7) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^0-9]%';
         END;
         UPDATE Transacciones.SecuenciaComprobante

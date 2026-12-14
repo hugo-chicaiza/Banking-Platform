@@ -89,9 +89,11 @@ def test_colisiones_globales_y_diarias_tienen_ambito_distinto():
     }
     assert numeracion.identificadores_ocupados(conn, datos) is False
     sql, parametros = conn.execute.call_args.args
-    assert "NumeroComprobante = :comprobante OR RRN = :rrn" in str(sql)
+    assert "WHERE NumeroComprobante = CONVERT(varchar(30), :comprobante)" in str(sql)
+    assert "WHERE RRN = CONVERT(char(12), :rrn) AND RRN IS NOT NULL" in str(sql)
+    assert "WHERE FechaSistema = :fecha" in str(sql)
     assert (
-        "OR (FechaSistema = :fecha AND (STAN = :stan OR Secuencial = :secuencial))"
+        "STAN = CONVERT(char(6), :stan) OR Secuencial = CONVERT(char(6), :secuencial)"
         in str(sql)
     )
     assert parametros == datos
