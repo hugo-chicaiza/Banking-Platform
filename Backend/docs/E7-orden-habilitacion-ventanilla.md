@@ -179,6 +179,6 @@ No tienen script. Antes de abrir la ventanilla, por la administración:
 
 ## Fuera de este orden
 
-- E7-14, E7-15 y E7-16: no implementadas; dependen de Contabilidad (I01 a I06 y `CUENTAS_RETENCION_PAGO`).
+- E7-14 y E7-15: implementadas en el worktree local, con migraciones, configuración y certificación pendientes en el ambiente. E7-16: falta la ejecución judicial y la definición de `CUENTAS_RETENCION_PAGO`. [Revisión de backend y base de datos](E7-interbancarias-revision-final.md).
 - E7-17: implementación parcial. Falta el testigo, la aprobación de un tercero antes del ajuste y el 403 (criterios 1 a 3 de #64); después, el paquete ARQUEO de Contabilidad.
 - E1-04, la cola de roles `SEG-USUARIO-ROLES`: opcional y fuera de E7.

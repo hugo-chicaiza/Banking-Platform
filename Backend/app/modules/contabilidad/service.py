@@ -13,7 +13,7 @@ from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import RegistroAuditado, auditar
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
-from app.modules.contabilidad import asientos_manuales, repository
+from app.modules.contabilidad import asientos_manuales, libros, repository
 from app.modules.contabilidad.schemas import (
     AsientoManual,
     CuentaContableCrear,
@@ -511,7 +511,8 @@ def eliminar_cuenta_contable(
 
 def _texto_filtro(valor: str | None) -> str | None:
     """Origen y estado son texto libre (pueden aparecer valores nuevos): se
-    normalizan a mayúsculas sin espacios alrededor, como se guardan en la DB."""
+    normalizan a mayúsculas sin espacios alrededor, como se guardan en la DB.
+    numeroAsiento (dígitos y guiones) pasa por la misma limpieza."""
     if valor is None:
         return None
     normalizado = valor.strip().upper()
@@ -534,35 +535,69 @@ def _concepto_publico(fila: dict[str, Any]) -> dict[str, Any]:
     return {**fila, "concepto": concepto}
 
 
+# #452 (E4-02): tope de días de la consulta de asientos, el mismo del libro mayor
+MAX_DIAS_ASIENTOS = libros.MAX_DIAS_MAYOR
+
+
+def _dia(fecha: str) -> date:
+    """`fecha` de CON-04 (texto YYYY-MM-DD) o 400 FECHA_INVALIDA."""
+    try:
+        if not _FECHA_RE.match(fecha):
+            raise ValueError(fecha)
+        return date.fromisoformat(fecha)
+    except ValueError:
+        raise problema(
+            400, "FECHA_INVALIDA", "La fecha debe tener el formato YYYY-MM-DD."
+        ) from None
+
+
 def listar_asientos(
     conn: Connection,
     *,
     fecha: str | None,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
     origen: str | None,
     id_agencia: str | None,
     estado: str | None,
+    id_cuenta_contable: int | None = None,
+    numero_asiento: str | None = None,
+    id_transaccion: int | None = None,
+    monto_min: Decimal | None = None,
+    monto_max: Decimal | None = None,
+    id_usuario: int | None = None,
     page: int,
     page_size: int,
     sort: str | None,
 ) -> dict[str, Any]:
-    """CON-04: asientos paginados, con filtros opcionales y sort de lista blanca.
+    """CON-04: asientos de un rango de fechas, paginados, con filtros opcionales y sort
+    de lista blanca, más los totales del periodo (#452).
 
+    El rango es obligatorio (hasta 93 días, ambos días incluidos). `fecha` sigue
+    aceptándose como atajo de un solo día, pero no junto con fechaDesde/fechaHasta.
     Sin `sort`, el orden es fechaAsiento desc, idAsientoContable desc. En la lista
-    `detalle` va vacío: el detalle completo está en CON-05.
+    `detalle` va vacío: el detalle completo está en CON-05. Los totales del periodo
+    y `cantidad` no cuentan los ANULADO; `total` (paginación) sí.
 
     Raises:
-        HTTPException 400 FECHA_INVALIDA, ORDEN_INVALIDO, PARAMETRO_INVALIDO
+        HTTPException 400 FECHA_INVALIDA, RANGO_REQUERIDO, RANGO_INVALIDO,
+        RANGO_EXCEDIDO, RANGO_MONTO_INVALIDO, ORDEN_INVALIDO, PARAMETRO_INVALIDO
     """
-    dia: date | None = None
     if fecha is not None:
-        try:
-            if not _FECHA_RE.match(fecha):
-                raise ValueError(fecha)
-            dia = date.fromisoformat(fecha)
-        except ValueError:
+        if fecha_desde is not None or fecha_hasta is not None:
             raise problema(
-                400, "FECHA_INVALIDA", "La fecha debe tener el formato YYYY-MM-DD."
-            ) from None
+                400,
+                "PARAMETRO_INVALIDO",
+                "Use fecha o fechaDesde y fechaHasta, no los dos.",
+            )
+        fecha_desde = fecha_hasta = _dia(fecha)
+    desde, hasta = libros.validar_rango(fecha_desde, fecha_hasta, MAX_DIAS_ASIENTOS)
+    if monto_min is not None and monto_max is not None and monto_min > monto_max:
+        raise problema(
+            400,
+            "RANGO_MONTO_INVALIDO",
+            "El monto mínimo no puede ser mayor que el máximo.",
+        )
 
     campo, direccion = "fechaAsiento", "desc"
     if sort is not None:
@@ -576,19 +611,29 @@ def listar_asientos(
         campo, direccion = partes
 
     filtros = {
-        "fecha": dia,
+        "fecha_desde": desde,
+        "fecha_hasta": hasta,
         "origen": _texto_filtro(origen),
         "id_agencia": id_agencia,
         "estado": _texto_filtro(estado),
+        "id_cuenta_contable": id_cuenta_contable,
+        "numero_asiento": _texto_filtro(numero_asiento),
+        "id_transaccion": id_transaccion,
+        "monto_min": monto_min,
+        "monto_max": monto_max,
+        "id_usuario": id_usuario,
     }
-    filas, total = repository.listar_asientos(
+    filas, resumen = repository.listar_asientos(
         conn, filtros, page, page_size, campo, direccion
     )
     return {
         "items": [{**_concepto_publico(fila), "detalle": []} for fila in filas],
         "page": page,
         "page_size": page_size,
-        "total": total,
+        "total": resumen["total"],
+        "cantidad": resumen["cantidad"],
+        "total_debito_periodo": resumen["total_debito_periodo"],
+        "total_credito_periodo": resumen["total_credito_periodo"],
     }
 
 

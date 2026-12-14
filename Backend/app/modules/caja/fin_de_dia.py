@@ -16,10 +16,12 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.operador import exigir_agencia_autorizada
+from app.modules.caja import interbancarias_fin_dia
 from app.modules.caja.schemas import FinDeDia, PendienteFinDeDia, PuntoFinDeDia
 from app.modules.contabilidad import cierre_diario_repository as cierre
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
+from app.modules.interbancarias import auxiliar, seguimiento
 
 Fila = dict[str, Any]
 Estado = Literal["OK", "FALLIDO", "NO_DISPONIBLE"]
@@ -278,6 +280,28 @@ def _dia(conn: Connection, fecha: date | None) -> Fila:
     return dia
 
 
+def _punto_interbancarias(
+    conn: Connection, usuario: Usuario, agencia: str, dia: Fila
+) -> PuntoFinDeDia:
+    codigo = "INTERBANCARIAS_ENVIADAS"
+    nombre = "Órdenes interbancarias procesadas"
+    org = usuario.id_organizacion
+    if org and auxiliar.instalada(conn):
+        pendientes = seguimiento.pendientes_envio(conn, org, agencia, dia)
+        if pendientes is not None:
+            return PuntoFinDeDia(
+                codigo=codigo,
+                nombre=nombre,
+                estado="FALLIDO" if pendientes else "OK",
+                cantidad=pendientes,
+                detalle=f"{pendientes} orden(es) aprobadas pendientes de envío al corte.",
+                pendientes=[],
+            )
+    return _no_disponible(
+        codigo, nombre, "El corte interbancario todavía no está disponible."
+    )
+
+
 def consultar(
     conn: Connection, usuario: Usuario, agencia: str, fecha: date | None
 ) -> FinDeDia:
@@ -293,12 +317,19 @@ def consultar(
             "bóveda(s) con saldo distinto de sus denominaciones.",
         ),
         _punto_solicitudes(conn, usuario, agencia, dia["fecha"]),
-        _no_disponible(
-            "INTERBANCARIAS_ENVIADAS",
-            "Órdenes interbancarias procesadas",
-            "Disponible cuando existan las transferencias interbancarias (E7-14).",
-        ),
+        _punto_interbancarias(conn, usuario, agencia, dia),
     ]
+    if usuario.id_organizacion:
+        puntos.extend(
+            interbancarias_fin_dia.consultar(
+                conn,
+                usuario.id_organizacion,
+                agencia,
+                dia["id_fecha_contable"],
+                dia["fecha"],
+                dia["estado_cierre"] == "CERRADO",
+            )
+        )
     return FinDeDia(
         id_agencia=agencia,
         fecha=dia["fecha"],

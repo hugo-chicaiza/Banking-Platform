@@ -427,7 +427,7 @@ ORDEN_ASIENTOS = {
 # PENDIENTE_APROBACION o ANULADO) tiene la cabecera en 0/0 y sus líneas en
 # AsientoManualLinea; sus totales salen de esas líneas. El resto, de la cabecera.
 # Misma regla que service.lineas_de_borrador para el detalle de CON-05.
-_ASIENTO = """
+_ASIENTO_COLUMNAS = """
     SELECT IdAsientoContable  AS id_asiento_contable,
            NumeroAsiento      AS numero_asiento,
            FechaAsiento       AS fecha_asiento,
@@ -439,6 +439,10 @@ _ASIENTO = """
            Estado             AS estado,
            IdAsientoReversion AS id_asiento_reversion,
            IdAgencia          AS id_agencia
+"""
+# FROM común de la página y del resumen (#452): el resumen y el filtro de montos usan
+# el mismo total que se muestra, el del borrador incluido.
+_ASIENTO_DESDE = """
     FROM Contabilidad.AsientoContable a
     OUTER APPLY (
         SELECT SUM(CASE WHEN l.TipoMovimiento = 'DEBITO' THEN l.Monto ELSE 0 END)
@@ -451,14 +455,54 @@ _ASIENTO = """
           AND a.Estado NOT IN ('CONTABILIZADO', 'REVERSADO')
     ) b
 """
+_ASIENTO = _ASIENTO_COLUMNAS + _ASIENTO_DESDE
 
-# Filtros de CON-04: parámetro -> condición (todas por igualdad).
+# Las líneas de un asiento están en MovimientosContables; las de un manual sin
+# contabilizar, en AsientoManualLinea (misma regla que el OUTER APPLY de arriba).
+_TOCA_CUENTA = """(
+    EXISTS (SELECT 1 FROM Contabilidad.MovimientosContables m
+            WHERE m.IdAsientoContable = a.IdAsientoContable
+              AND m.IdCuentaContable = :id_cuenta_contable)
+    OR (a.Origen = 'MANUAL' AND a.Estado NOT IN ('CONTABILIZADO', 'REVERSADO')
+        AND EXISTS (SELECT 1 FROM Contabilidad.AsientoManualLinea l
+                    WHERE l.IdAsientoContable = a.IdAsientoContable
+                      AND l.IdCuentaContable = :id_cuenta_contable))
+)"""
+
+# Filtros de CON-04: parámetro -> condición. Todos se combinan con AND.
 _FILTROS_ASIENTOS = {
-    "fecha": "FechaAsiento = :fecha",
-    "origen": "Origen = :origen",
-    "id_agencia": "IdAgencia = :id_agencia",
-    "estado": "Estado = :estado",
+    "fecha_desde": "a.FechaAsiento >= :fecha_desde",
+    "fecha_hasta": "a.FechaAsiento <= :fecha_hasta",
+    "origen": "a.Origen = :origen",
+    "id_agencia": "a.IdAgencia = :id_agencia",
+    "estado": "a.Estado = :estado",
+    "numero_asiento": "a.NumeroAsiento = :numero_asiento",
+    "id_usuario": "a.IdUsuarioCreacion = :id_usuario",
+    # Asientos con al menos una línea en la cuenta
+    "id_cuenta_contable": _TOCA_CUENTA,
+    # La transacción está en cada línea (es la que muestra CON-05)
+    "id_transaccion": (
+        "EXISTS (SELECT 1 FROM Contabilidad.MovimientosContables m"
+        " WHERE m.IdAsientoContable = a.IdAsientoContable"
+        " AND m.IdTransaccion = :id_transaccion)"
+    ),
+    # Sobre el totalDebito que se muestra
+    "monto_min": "COALESCE(b.BorradorDebito, a.TotalDebito) >= :monto_min",
+    "monto_max": "COALESCE(b.BorradorDebito, a.TotalDebito) <= :monto_max",
 }
+
+# Resumen de CON-04 (#452): `total` cuenta todo lo filtrado (paginación); `cantidad`
+# y los totales del periodo dejan fuera los ANULADO.
+_RESUMEN_ASIENTOS = """
+    SELECT COUNT(*) AS total,
+           COUNT(CASE WHEN a.Estado <> 'ANULADO' THEN 1 END) AS cantidad,
+           ISNULL(SUM(CASE WHEN a.Estado <> 'ANULADO'
+                           THEN COALESCE(b.BorradorDebito, a.TotalDebito) END), 0)
+               AS total_debito_periodo,
+           ISNULL(SUM(CASE WHEN a.Estado <> 'ANULADO'
+                           THEN COALESCE(b.BorradorCredito, a.TotalCredito) END), 0)
+               AS total_credito_periodo
+"""
 
 
 def listar_asientos(
@@ -468,11 +512,12 @@ def listar_asientos(
     page_size: int,
     campo: str,
     direccion: str,
-) -> tuple[list[dict[str, Any]], int]:
-    """Página de asientos (CON-04) y el total que cumple los filtros.
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Página de asientos (CON-04) y el resumen de todo lo que cumple los filtros.
 
-    `filtros` trae fecha, origen, id_agencia y estado (None = sin filtro). `campo`
-    debe estar en ORDEN_ASIENTOS; el desempate es IdAsientoContable DESC.
+    `filtros` trae las claves de _FILTROS_ASIENTOS (None = sin filtro). `campo` debe
+    estar en ORDEN_ASIENTOS; el desempate es IdAsientoContable DESC. El resumen trae
+    total, cantidad, total_debito_periodo y total_credito_periodo.
     """
     params = {k: v for k, v in filtros.items() if v is not None}
     where = "".join(f" AND {_FILTROS_ASIENTOS[k]}" for k in params)
@@ -480,8 +525,8 @@ def listar_asientos(
     # SQL dinámico seguro: `where` solo se arma con fragmentos fijos de
     # _FILTROS_ASIENTOS (las claves vienen del servicio, no del cliente) y los
     # valores de los filtros van como parámetros enlazados, nunca en el texto.
-    sql_total = "SELECT COUNT(*) FROM Contabilidad.AsientoContable" + where  # nosec B608  # NOSONAR
-    total = int(conn.execute(text(sql_total), params).scalar_one())
+    sql_resumen = _RESUMEN_ASIENTOS + _ASIENTO_DESDE + where  # nosec B608  # NOSONAR
+    resumen = dict(conn.execute(text(sql_resumen), params).mappings().one())
     columna = ORDEN_ASIENTOS[campo]
     orden = "ASC" if direccion == "asc" else "DESC"
     desempate = "" if campo == "idAsientoContable" else ", IdAsientoContable DESC"
@@ -498,7 +543,7 @@ def listar_asientos(
         text(sql),
         {**params, "offset": (page - 1) * page_size, "page_size": page_size},
     ).mappings()
-    return [dict(f) for f in filas.all()], total
+    return [dict(f) for f in filas.all()], resumen
 
 
 def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None:

@@ -294,6 +294,7 @@ FUNCIONES = (
             ("GET", Q + "/{idCuenta}"),
             ("GET", Q + "/{idCuenta}/autorizados"),
             ("GET", Q + "/{idCuenta}/eventos"),
+            ("GET", Q + "/{idCuenta}/intereses"),
         ),
         "/cuentas",
     ),
@@ -317,6 +318,7 @@ FUNCIONES = (
         ("ASESOR", "ADMIN"),
         (
             ("POST", Q + "/{idCuenta}/cierre"),
+            ("POST", Q + "/{idCuenta}/cierre/liquidacion-intereses"),
             ("POST", Q + "/{idCuenta}/liquidacion-aportes"),
             ("POST", Q + "/{idCuenta}/liquidacion-aportes/pago-ahorro"),
         ),

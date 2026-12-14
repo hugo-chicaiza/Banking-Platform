@@ -37,6 +37,33 @@ Solicitud con la cabecera `Idempotency-Key: caja-55-inicial-01`. Al reintentar, 
 
 El servidor responde con `idSolicitud`, `autorizadoPor`, `monto` y `estado: "PENDIENTE"` entre otros campos. El supervisor asignado confirma con cuerpo vacío o `{}`. El rechazo recibe `{"motivo":"Entrega cancelada"}`. La solicitud de otra fecha contable se muestra como `CADUCADA`.
 
+### Bandeja del supervisor: `asignadaAMi`
+
+`/auth/me` devuelve el identificador de WorkOS y `autorizadoPor` contiene el identificador interno. El frontend no debe compararlos. Cada `SolicitudDotacion` incluye `asignadaAMi`, que calcula el backend con el identificador interno de la sesión autenticada. No hay migraciones ni consultas adicionales: se evalúa en memoria sobre la misma lectura de la lista.
+
+`asignadaAMi` es `true` solo si se cumplen todas estas condiciones:
+
+- el `estado` devuelto es `PENDIENTE` (una solicitud de otra fecha contable sale como `CADUCADA` y no cuenta);
+- la sesión tiene el rol `SUPERVISOR`;
+- `autorizadoPor` es el usuario de la sesión;
+- `solicitadoPor` no es el usuario de la sesión (doble custodia).
+
+En cualquier otro caso es `false`. Siempre está presente en la respuesta, también en las de solicitud y rechazo. El campo no amplía permisos ni sustituye validaciones. La lista sigue limitada por la jornada y la agencia: una jornada de otra agencia responde `404`. Confirmar y rechazar repiten la validación de doble custodia, rol, agencia, asignación y habilitación vigente en SeguridadDB. Por eso pueden responder `403 AUTORIZADOR_NO_VALIDO` aunque la lista mostrara `true`, por ejemplo si se revocó el acceso entre la consulta y la acción.
+
+Consumo en el frontend:
+
+- Declarar el campo como opcional y **sin valor por defecto**: `asignadaAMi: z.boolean().optional()`. Durante la transición entre versiones, el frontend debe distinguir los tres casos. Convertir la ausencia del campo en `false` bloquearía acciones legítimas cuando el backend anterior siga desplegado.
+
+  | Valor recibido | Significado | Bandeja de pendientes |
+  | --- | --- | --- |
+  | `true` | Solicitud vigente asignada a la sesión | Mostrar confirmar y rechazar |
+  | `false` | El backend nuevo indica que la sesión no puede resolverla (otro supervisor, solicitante, no pendiente o caducada) | Mostrarla como información o filtrarla, sin acciones |
+  | Ausente (`undefined`) | El backend anterior no informa la asignación | Conservar el comportamiento previo: mostrar las acciones de las `PENDIENTE` y dejar que el backend decida |
+
+- La condición de acción queda `estado === 'PENDIENTE' && asignadaAMi !== false`. Cuando todos los ambientes expongan el campo, se puede pasar a `asignadaAMi === true` y hacerlo obligatorio en el esquema.
+- No ocultar errores ni reintentar automáticamente un `403`. Tras un `403 AUTORIZADOR_NO_ASIGNADO`, `AUTORIZADOR_NO_VALIDO` o `DOBLE_CUSTODIA`, actualizar la lista.
+- No usar `asignadaAMi` como control de seguridad ni guardarlo entre sesiones: depende de la identidad que hace la consulta.
+
 El POST directo anterior responde `410 SOLICITUD_DOTACION_REQUERIDA`. El frontend debe enviar la solicitud y actualizar los saldos y CAJ-08 cuando la confirmación se aplique. El GET de CAJ-08 sigue disponible en `/jornadas/{idJornada}/dotaciones`. En la referencia local del frontend `origin/feat/frontend-51-jornada-caja`, `AperturaJornada` ya envía `dineroInicial: 0` y el cliente consume CAJ-08. El esquema actual admite la respuesta de CAJ-08 y omite el campo nuevo `idAsientoContable` hasta incorporarlo. Esa referencia aún requiere conectar el selector y las acciones de solicitud y confirmación.
 
 ## Orden de publicación

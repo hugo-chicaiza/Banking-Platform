@@ -430,7 +430,15 @@ def test_usuario_opera_en_tres_agencias_y_se_cambia_su_principal(
 
     def listar(_conn, **params):
         recibidas.append(params["id_agencia"])
-        return {"items": [], "total": 0, "page": 1, "page_size": 20}
+        return {
+            "items": [],
+            "total": 0,
+            "page": 1,
+            "page_size": 20,
+            "cantidad": 0,
+            "total_debito_periodo": 0,
+            "total_credito_periodo": 0,
+        }
 
     monkeypatch.setattr(contabilidad, "listar_asientos", listar)
     base.agencias.add("003")
@@ -494,7 +502,15 @@ def test_asientos_parametro_no_cambia_agencia_operativa(client, base, monkeypatc
 
     def listado(_conn, **params):
         recibidos.append(params["id_agencia"])
-        return {"items": [], "total": 0, "page": 1, "page_size": 20}
+        return {
+            "items": [],
+            "total": 0,
+            "page": 1,
+            "page_size": 20,
+            "cantidad": 0,
+            "total_debito_periodo": 0,
+            "total_credito_periodo": 0,
+        }
 
     monkeypatch.setattr(contabilidad, "listar_asientos", listado)
     base.agencias.add("003")
