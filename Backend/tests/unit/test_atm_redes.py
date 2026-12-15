@@ -107,7 +107,7 @@ class _Conexion:
         if "Organizacion.Agencia" in texto:
             return "001"
         if "SELECT Saldo" in texto or "AS Saldo" in texto:
-            return self.saldos["saldo"][params["cuenta"]]
+            return self.saldos["saldo"][params["cuenta"]]  # type: ignore[index]
         raise AssertionError(texto)
 
 
