@@ -95,6 +95,12 @@ def mundo(monkeypatch):
         lambda *a, **k: (50, m.monto_boveda),
     )
     monkeypatch.setattr(ef.boveda, "vincular_asiento_movimiento", lambda *a: None)
+    m.enlaces = []
+    monkeypatch.setattr(
+        ef.repo,
+        "vincular_asiento_gavetas",
+        lambda c, mov, a: m.enlaces.append((mov, a)),
+    )
 
     def asiento(conn, op):
         if m.asiento_falla:
@@ -195,3 +201,20 @@ def test_modelo_acepta_el_detalle_guardado_en_la_base():
     modelo = _modelo(_fila())
     assert modelo.gavetas[0].numero_gaveta == 1
     assert modelo.gavetas[0].cantidad == 10
+
+
+def test_el_asiento_se_liga_a_los_movimientos_de_gaveta(mundo):
+    ef.confirmar(_Conn(), mundo.usuario, 2, 5, "")
+    assert mundo.enlaces == [(50, 88)]
+
+
+def test_terminal_retirado_no_confirma_efectivo(mundo, monkeypatch):
+    monkeypatch.setattr(
+        ef.terminales,
+        "obtener",
+        lambda c, i, bloquear=False: {"id_agencia": "001", "estado": "R"},
+    )
+    with pytest.raises(HTTPException) as e:
+        ef.confirmar(_Conn(), mundo.usuario, 2, 5, "")
+    assert e.value.status_code == 409 and e.value.detail["code"] == "TERMINAL_RETIRADO"
+    assert mundo.movs == [] and mundo.resueltas == []
