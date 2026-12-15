@@ -1344,8 +1344,6 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
-    if ruta == ("POST", "/api/v1/caja/jornadas/{idJornada}/pagos-credito"):
-        usuario = replace(usuario, permisos=(*usuario.permisos, "caj-deposito"))
     if ruta[1] == "/api/v1/creditos/{idCredito}/certificado-cancelacion":
         usuario = replace(usuario, id_agencia="001", id_agencias=("001",), id_interno=3)
     if "/refinanciaciones" in ruta[1]:
@@ -1579,3 +1577,14 @@ def test_smoke_test_sigue_siendo_publico(client, eventos_auditados, monkeypatch)
 
     assert r.status_code == 200
     assert eventos_auditados == []
+
+
+def test_b26_el_cajero_cobra_creditos_en_efectivo_con_cre_pago_y_caj_deposito():
+    """B26: la asignación de caj-deposito a CAJERO hace usable CAJPagoCuotaCredito sin
+    retirar cre-pago; ningún otro rol lo recibe."""
+    from app.core.security.permisos import PERMISOS, permisos_de
+
+    assert PERMISOS["caj-deposito"] == ("CAJERO",)
+    assert {"caj-deposito", "cre-pago"} <= set(permisos_de(("CAJERO",)))
+    for rol in ("ADMIN", "SUPERVISOR", "ASESOR", "CONTADOR", "AUDITOR"):
+        assert "caj-deposito" not in permisos_de((rol,))
