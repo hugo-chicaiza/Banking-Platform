@@ -109,3 +109,16 @@ def resolver(
             "asiento": id_asiento,
         },
     )
+
+
+def vincular_asiento_gavetas(
+    conn: Connection, id_movimiento: int, id_asiento: int
+) -> None:
+    """Liga al asiento los movimientos de gaveta de una misma salida/entrada de bóveda."""
+    conn.execute(
+        text(
+            "UPDATE ATM.GavetaMovimiento SET IdAsientoContable = :asiento "
+            "WHERE IdMovimientoBoveda = :mov"
+        ),
+        {"asiento": id_asiento, "mov": id_movimiento},
+    )

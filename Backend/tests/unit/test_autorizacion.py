@@ -1030,6 +1030,12 @@ ROLES_POR_RUTA.update(
         ("PATCH", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-administrar"],
         ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): PERMISOS["atm-operar"],
         ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): PERMISOS["atm-consultar"],
+        ("GET", "/api/v1/atm/terminales/{idATM}/historial-estados"): PERMISOS[
+            "atm-consultar"
+        ],
+        ("GET", "/api/v1/atm/terminales/{idATM}/transacciones"): PERMISOS[
+            "atm-consultar"
+        ],
         ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): PERMISOS[
             "atm-administrar"
         ],
