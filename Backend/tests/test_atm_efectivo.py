@@ -187,3 +187,11 @@ def test_gaveta_inactiva(mundo):
             _Conn(), 10, mundo.fila["gavetas"], "Abastecimiento"
         )
     assert e.value.detail["code"] == "GAVETA_NO_DISPONIBLE"
+
+
+def test_modelo_acepta_el_detalle_guardado_en_la_base():
+    from app.modules.atm.efectivo_service import _modelo
+
+    modelo = _modelo(_fila())
+    assert modelo.gavetas[0].numero_gaveta == 1
+    assert modelo.gavetas[0].cantidad == 10
