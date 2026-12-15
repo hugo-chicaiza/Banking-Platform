@@ -9,6 +9,7 @@ bloqueo por codigo.
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 
@@ -53,7 +54,7 @@ def ejecutar_codigo(codigo: str) -> None:
 
 
 def pendientes(
-    en_bd: dict[str, datetime | None],
+    en_bd: Mapping[str, datetime | None],
     intentos: dict[str, datetime],
     ahora: datetime,
 ) -> list[str]:
