@@ -21,9 +21,9 @@ def documento_vigente(conn: Connection, id_cliente: int) -> tuple[str, str]:
         ),
         {"id": id_cliente},
     ).one()
-    tipo = CODIGOS.get(letra, letra)
+    tipo = CODIGOS.get(str(letra), str(letra))
     if tipo != "PAS":
-        return tipo, numero  # E7T u otro tipo sin vencimiento ni país
+        return tipo, str(numero)  # E7T u otro tipo sin vencimiento ni país
     conn.execute(
         text("""
         MERGE Catalogo.TipoDocumentoIdentidad AS t
