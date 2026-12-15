@@ -115,14 +115,14 @@ def _confirmar_sin_efecto(
 
 
 class AltaUsuario:
-    def version(self, conn: Connection, destino: Objetivo) -> str:
+    def version(self, conn: Connection, objetivo: Objetivo) -> str:
         return VERSION
 
     def preparar(
-        self, conn: Connection, destino: Objetivo, contenido: dict[str, Any], hoy: date
+        self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         datos = UsuarioCreate.model_validate(contenido)
-        _validar_alta(conn, datos, destino)
+        _validar_alta(conn, datos, objetivo)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
             {},
@@ -133,7 +133,7 @@ class AltaUsuario:
     def aplicar(
         self,
         conn: Connection,
-        destino: Objetivo,
+        objetivo: Objetivo,
         contenido: dict[str, Any],
         solicitante: str,
         id_solicitud: int,
@@ -144,7 +144,7 @@ class AltaUsuario:
         if not actor.global_admin or not requiere_aprobacion(datos, actor.roles):
             raise problema(403, "SIN_PERMISO", "El alta ya no está autorizada.")
         service._serializar_cambios_administrativos(conn)
-        _validar_alta(conn, datos, destino)
+        _validar_alta(conn, datos, objetivo)
         if service._invitaciones_pendientes(datos.email):
             raise problema(
                 503,

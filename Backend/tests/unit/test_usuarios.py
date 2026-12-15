@@ -732,7 +732,7 @@ def test_alta_privilegiada_falla_cerrada_sin_cola(client, base, monkeypatch):
     assert len(base.usuarios) == cantidad
 
 
-def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch):
+def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch, conn):
     from app.modules.aprobaciones.identidad import Actor
     from app.modules.auth import aprobacion_alta
     from app.modules.auth.schemas import UsuarioCreate
@@ -758,7 +758,7 @@ def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch):
     token = aprobacion_alta._invitacion.set(None)
     try:
         aprobacion_alta.AltaUsuario().aplicar(
-            None, aprobacion_alta.objetivo(datos), NUEVO, actor.sujeto, 17
+            conn, aprobacion_alta.objetivo(datos), NUEVO, actor.sujeto, 17
         )
         assert aprobacion_alta._invitacion.get() == aprobacion_alta.InvitacionAplicada(
             17, "org_1", "inv_1"
