@@ -567,6 +567,8 @@ def _renovar(
 
 
 def _no_revocada(valida: SesionValida) -> SesionValida | None:
+    from app.modules.auth.sesiones import comprobar_actividad
+
     sid = valida.usuario.id_sesion
     motivo = motivo_revocacion(sid)
     if motivo is None and sesion_invalidada(sid):
@@ -575,6 +577,16 @@ def _no_revocada(valida: SesionValida) -> SesionValida | None:
     if motivo is not None:
         logger.info(
             "auth: sesión revocada rechazada usuario=%s", valida.usuario.id_usuario
+        )
+        return None
+    try:
+        limite = comprobar_actividad(sid)
+    except SQLAlchemyError:
+        logger.warning("auth: no se pudo comprobar la actividad de la sesión")
+        raise _no_disponible() from None
+    if limite:
+        revocar_sesion_local(
+            sid, "SESION_INACTIVA" if limite == "Inactividad" else "SESION_EXPIRADA"
         )
         return None
     return valida

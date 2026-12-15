@@ -198,6 +198,9 @@ def workos(monkeypatch) -> _UserManagement:
     monkeypatch.setattr(service, "_nombre_agencia", lambda agencia: None)
     monkeypatch.setattr(service, "_ultima_conexion", lambda usuario: None)
     monkeypatch.setattr(security, "sesion_invalidada", lambda sid: False)
+    monkeypatch.setattr(
+        "app.modules.auth.sesiones.comprobar_actividad", lambda sid: None
+    )
     monkeypatch.setattr(service, "sesion_invalidada", lambda sid, **_: False)
     from contextlib import nullcontext
 
@@ -1185,6 +1188,33 @@ def test_frontend_url_con_ruta_es_invalida(monkeypatch):
 
     with pytest.raises(ValueError, match="FRONTEND_URL"):
         get_settings()
+
+
+@pytest.mark.parametrize(
+    ("minutos", "horas", "esperado"),
+    [
+        (14, 7, None),
+        (15, 7, "Inactividad"),
+        (1, 8, "Maximo"),
+        (15, 8, "Maximo"),
+    ],
+)
+def test_limites_locales_de_sesion(minutos, horas, esperado):
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.auth.sesiones import motivo_limite
+
+    ahora = datetime(2026, 12, 15, tzinfo=UTC)
+    assert (
+        motivo_limite(
+            ahora - timedelta(hours=horas),
+            ahora - timedelta(minutes=minutos),
+            ahora,
+            15,
+            8,
+        )
+        == esperado
+    )
 
 
 def test_cookie_password_invalida(monkeypatch):

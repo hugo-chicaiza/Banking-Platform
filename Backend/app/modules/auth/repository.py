@@ -31,7 +31,7 @@ def bloquear_ingreso(conn: Connection, usuario: int) -> bool:
 def invalidar_sesion(
     conn: Connection,
     huella: bytes,
-    motivo: Literal["Reemplazada", "Logout", "Administrador"],
+    motivo: Literal["Reemplazada", "Logout", "Administrador", "Inactividad", "Maximo"],
 ) -> None:
     conn.execute(
         text(
