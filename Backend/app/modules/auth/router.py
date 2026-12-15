@@ -473,6 +473,19 @@ def obtener_usuario(
     return service.obtener_usuario(conn, id_usuario)
 
 
+@router_usuarios.delete("/{idUsuario}/sesiones", status_code=204)
+def cerrar_sesiones_usuario(
+    request: Request,
+    admin: Admin,
+    actor: UsuarioAuditoria,
+    id_usuario: IdUsuario,
+) -> Response:
+    if "seg-sesion-cerrar" not in admin.permisos:
+        raise problema(403, "SIN_PERMISO", "No tiene permiso para cerrar sesiones.")
+    service.cerrar_sesiones_usuario(id_usuario, admin, actor, ip_cliente(request.scope))
+    return Response(status_code=204)
+
+
 @router_usuarios.patch(
     "/{idUsuario}", response_model=UsuarioDetalle, operation_id="AUT08"
 )

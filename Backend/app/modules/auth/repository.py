@@ -29,11 +29,17 @@ def bloquear_ingreso(conn: Connection, usuario: int) -> bool:
 
 
 def invalidar_sesion(
-    conn: Connection, huella: bytes, motivo: Literal["Reemplazada", "Logout"]
+    conn: Connection,
+    huella: bytes,
+    motivo: Literal["Reemplazada", "Logout", "Administrador"],
 ) -> None:
     conn.execute(
+        text(
+            "DELETE TOP (100) FROM Seguridad.SesionInvalidada WHERE ExpiraUTC <= SYSUTCDATETIME()"
+        )
+    )
+    conn.execute(
         text("""
-            DELETE TOP (100) FROM Seguridad.SesionInvalidada WHERE ExpiraUTC <= SYSUTCDATETIME();
             INSERT Seguridad.SesionInvalidada (HuellaSesion, Motivo, ExpiraUTC)
             SELECT :huella, :motivo, DATEADD(day, 1, SYSUTCDATETIME())
             WHERE NOT EXISTS (

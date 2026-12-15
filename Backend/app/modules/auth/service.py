@@ -874,6 +874,50 @@ def _revocar_sesiones(id_workos: str) -> None:
                 revocar_sesion_local(sesion.id)
 
 
+def cerrar_sesiones_usuario(
+    id_usuario: int, admin: Usuario, actor: int, ip: str
+) -> None:
+    """Invalida solo sesiones de la organización autenticada, con auditoría durable."""
+    if not admin.id_organizacion:
+        raise problema(403, "SIN_ORGANIZACION", "No hay una organización activa.")
+    with _workos("cerrar_sesiones_usuario"):
+        gestion = get_workos().user_management
+        with get_engine("seguridad").begin() as conn:
+            if not repository.bloquear_ingreso(conn, id_usuario):
+                raise problema(409, "USUARIO_OCUPADO", "Hay un ingreso en curso.")
+            sujeto = _cargar(conn, id_usuario)["KeyUsuario"]
+            if not sujeto:
+                return
+            sesiones = [
+                sesion.id
+                for sesion in gestion.list_sessions(user_id=sujeto)
+                if sesion.organization_id == admin.id_organizacion
+                and _abierta(sesion)
+                and not sesion_invalidada(sesion.id, conexion=conn)
+            ]
+            for sid in sesiones:
+                repository.invalidar_sesion(
+                    conn, hashlib.sha256(sid.encode()).digest(), "Administrador"
+                )
+                audit.registrar_en_transaccion(
+                    conn,
+                    audit.EventoAuditoria(
+                        accion="SEG_SESION_CERRADA",
+                        tabla=_TABLA_USUARIOS,
+                        id_registro=str(id_usuario),
+                        resultado="Exitoso",
+                        usuario=actor,
+                        ip=ip,
+                        descripcion="Sesión cerrada por Administrador.",
+                        sujeto=admin.id_usuario,
+                        sesion=admin.id_sesion,
+                    ),
+                )
+        for sid in sesiones:
+            revocar_sesion_local(sid)
+            _descartar(sid)
+
+
 def _serializar_cambios_administrativos(conn: Connection) -> None:
     if not repository.bloquear_cambios_administrativos(conn):
         raise problema(

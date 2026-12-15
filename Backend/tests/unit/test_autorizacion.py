@@ -1099,6 +1099,7 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/auth/agencias"): (),
         ("POST", "/api/v1/auth/agencia-activa"): (),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
+        ("DELETE", "/api/v1/usuarios/{idUsuario}/sesiones"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias/historial"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencia"): ("ADMIN",),
