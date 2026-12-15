@@ -16,8 +16,11 @@ def _archivos_huerfanos() -> Conteo:
 
 def _atm06_recuperacion() -> Conteo:
     """Recuperación de cambios de PIN ATM-06 pendientes (antes, solo un web job suelto)."""
+    from app.core.config.settings import get_settings
     from app.modules.atm.cambio_pin_worker import ejecutar_configurado
 
+    if not get_settings().atm_pin_recovery_enabled:
+        return Conteo()  # apagada por configuración: no cuenta como trabajo hecho
     if ejecutar_configurado() != 0:
         raise TareaRechazada("ATM06_RECUPERACION terminó con error")
     return Conteo(procesados=1)

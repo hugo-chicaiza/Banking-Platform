@@ -135,7 +135,18 @@ def test_listar_verificaciones_queda_registrado(http, monkeypatch, eventos_audit
 # --- Verificación y alerta (AC2) --------------------------------------------------------
 
 
+_ALERTAS: list[int] = []
+
+
 def _verificar_con(monkeypatch, rota: int | None) -> Verificacion | None:
+    # El evento va en la transacción del resultado y la alerta se evalúa al momento
+    from app.core.security import audit
+    from app.modules.auditoria import alertas
+
+    monkeypatch.setattr(
+        audit, "registrar_en_transaccion", lambda conn, e: audit._persistir(e)
+    )
+    monkeypatch.setattr(alertas, "evaluar_alertas", lambda conn: _ALERTAS.append(1))
     conn = MagicMock()
     conn.execute.return_value.one.return_value = (
         5,
@@ -153,6 +164,7 @@ def _verificar_con(monkeypatch, rota: int | None) -> Verificacion | None:
 
 
 def test_ruptura_crea_alerta_y_evento(monkeypatch, eventos_auditados, caplog):
+    _ALERTAS.clear()
     caplog.set_level(logging.ERROR)
     resultado = _verificar_con(monkeypatch, 7)
     assert resultado is not None and resultado.primera_rota == 7
@@ -163,12 +175,16 @@ def test_ruptura_crea_alerta_y_evento(monkeypatch, eventos_auditados, caplog):
         "Fallido",
         "SISTEMA",
     )
+    assert _ALERTAS == [1]
+    assert "primera secuencia rota=7" in evento.descripcion
 
 
 def test_cadena_integra_no_alerta(monkeypatch, eventos_auditados, caplog):
+    _ALERTAS.clear()
     caplog.set_level(logging.ERROR)
     assert _verificar_con(monkeypatch, None) is not None
-    assert not eventos_auditados and "AUD_INTEGRIDAD_ROTA" not in caplog.text
+    assert not eventos_auditados and not _ALERTAS
+    assert "AUD_INTEGRIDAD_ROTA" not in caplog.text
 
 
 def test_tarea_nocturna_verifica_el_dia_anterior_de_ecuador(monkeypatch):
