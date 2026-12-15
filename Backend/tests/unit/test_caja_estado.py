@@ -31,11 +31,11 @@ def _conn(caja_estado: bool, *hallazgos: object, agencia: str = "A") -> MagicMoc
     return conn
 
 
-def _cambiar(conn, activa, motivo="Mantenimiento"):
+def _cambiar(conn, activa, motivo: str | None = "Mantenimiento"):
     return ec.cambiar(
         conn,
         4,
-        ec.CajaEstadoEntrada(activa=activa, motivo=motivo),
+        ec.CajaEstadoEntrada(activa=activa, motivo=motivo),  # type: ignore[arg-type]
         MagicMock(),
         CTX,
         lambda _a: None,
@@ -54,7 +54,7 @@ def test_desactivar_sin_motivo_422() -> None:
 def test_desactivar_bloqueada(hallazgos, codigo) -> None:
     with pytest.raises(HTTPException) as e:
         _cambiar(_conn(True, *hallazgos), False)
-    assert e.value.status_code == 409 and e.value.detail["code"] == codigo
+    assert e.value.status_code == 409 and e.value.detail["code"]  # type: ignore[index] == codigo
 
 
 def test_desactivar_audita(monkeypatch) -> None:
@@ -69,7 +69,7 @@ def test_desactivar_audita(monkeypatch) -> None:
 def test_reactivar_requiere_agencia_activa() -> None:
     with pytest.raises(HTTPException) as e:
         _cambiar(_conn(False, 1, agencia="I"), True, None)
-    assert e.value.detail["code"] == "AGENCIA_INACTIVA"
+    assert e.value.detail["code"]  # type: ignore[index] == "AGENCIA_INACTIVA"
 
 
 def test_idempotente_no_audita(monkeypatch) -> None:
