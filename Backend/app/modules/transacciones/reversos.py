@@ -522,6 +522,36 @@ def _confirmar_estado_original(conn: Connection, id_original: int) -> None:
         )
 
 
+def _detalle_aprobador(
+    conn: Connection, original: repo.Fila, datos: PropuestaReverso
+) -> dict[str, Any]:
+    """Lo que el aprobador revisa en la ficha E0-08 (`despues`), además del estado.
+
+    Motivo, operación original y piezas de Caja: ninguno identifica al cliente (sin
+    cuenta, nombres ni documento). Los montos van como texto: el JSON de la solicitud
+    no admite Decimal y así se conservan los dos decimales."""
+    piezas = None
+    if datos.desglose is not None:
+        valores = caja.valores_denominaciones(
+            conn, [d.id_denominacion for d in datos.desglose]
+        )
+        piezas = [
+            {
+                "idDenominacion": d.id_denominacion,
+                "valor": f"{decimal(valores[d.id_denominacion]):.2f}",
+                "cantidad": d.cantidad,
+            }
+            for d in datos.desglose
+        ]
+    return {
+        "motivo": datos.motivo,
+        "tipoTransaccion": original["TipoTransaccion"],
+        "numeroComprobante": str(original["NumeroComprobante"] or "").strip() or None,
+        "monto": f"{decimal(original['Monto']):.2f}",
+        "desglose": piezas,
+    }
+
+
 class Reverso:
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
         # E0-08 verifica la huella. La disponibilidad se revalida bajo bloqueo.
@@ -531,11 +561,15 @@ class Reverso:
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         datos = PropuestaReverso.model_validate(contenido)
-        _, jornada, _, _ = _validar_reverso(conn, objetivo, datos)
+        original, jornada, _, _ = _validar_reverso(conn, objetivo, datos)
         return Plan(
             contenido,
             {"estado": "Completada"},
-            {"estado": "Reversada", "jornadaSolicitante": jornada},
+            {
+                "estado": "Reversada",
+                "jornadaSolicitante": jornada,
+                **_detalle_aprobador(conn, original, datos),
+            },
             objetivo.id,
         )
 
