@@ -46,6 +46,18 @@ def consultar_limites(
     return limites.listar(conn, agencia_de_consulta(usuario, id_agencia))
 
 
+@router.get(
+    "/limites-operacion/grupos",
+    dependencies=[*_LECTURA, Depends(solo_parametros())],
+)
+def consultar_grupos_limite() -> list[limites.GrupoLimite]:
+    """Grupos que acepta `grupoId` en el alta y la edición de límites (E111_GRUPOS_WORKOS).
+
+    Lista vacía: la institución todavía no vinculó grupos; los límites solo pueden ser
+    por agencia o globales."""
+    return limites.grupos_configurados()
+
+
 def _solicitar(
     usuario: UsuarioActual, request: Request, datos: limites.Propuesta
 ) -> SolicitudAceptada:
