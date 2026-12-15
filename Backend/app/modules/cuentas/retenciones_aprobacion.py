@@ -5,6 +5,7 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.cuentas import pago_retencion
 from app.modules.cuentas import retenciones as r
 
 ALTA = "CTA-RETENCION"
@@ -103,7 +104,7 @@ class LiberarRetencion:
         )
 
 
-def operaciones() -> tuple[Operacion, Operacion]:
+def operaciones() -> tuple[Operacion, ...]:
     return (
         Operacion(
             ALTA,
@@ -128,5 +129,7 @@ def operaciones() -> tuple[Operacion, Operacion]:
             evento_ejecucion="CTA_LIBERACION",
             solicitud_directa=False,
             permiso_ejecucion=PERMISO,
+            codigos_excluyentes=frozenset({pago_retencion.CODIGO}),
         ),
+        pago_retencion.OPERACION,
     )
