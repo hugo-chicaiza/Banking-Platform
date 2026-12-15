@@ -22,7 +22,7 @@ _EXONERACION = """
         TipoCliente AS tipo_cliente, OperacionesGratisMes AS operaciones_gratis_mes,
         PorcentajeExonerado AS porcentaje_exonerado, VigenciaDesde AS vigencia_desde,
         VigenciaHasta AS vigencia_hasta, Estado AS estado, CreadoPor AS creado_por,
-        FechaCreacion AS fecha_creacion
+        FechaCreacion AS fecha_creacion, Codigo AS codigo, Prioridad AS prioridad
     FROM Transacciones.ExoneracionComision
 """
 
@@ -243,10 +243,10 @@ def insertar_exoneracion(conn: Connection, datos: Fila, actor: int) -> int:
         conn.execute(
             text("""
         INSERT Transacciones.ExoneracionComision (IdComision,IdProducto,IdSubProducto,TipoCliente,
-            OperacionesGratisMes,PorcentajeExonerado,VigenciaDesde,VigenciaHasta,Estado,CreadoPor)
+            OperacionesGratisMes,PorcentajeExonerado,VigenciaDesde,VigenciaHasta,Estado,CreadoPor,Codigo,Prioridad)
         OUTPUT inserted.IdExoneracion
         VALUES (:id_comision,:id_producto,:id_sub_producto,:tipo_cliente,:operaciones_gratis_mes,
-            :porcentaje_exonerado,:vigencia_desde,:vigencia_hasta,:estado,:actor)
+            :porcentaje_exonerado,:vigencia_desde,:vigencia_hasta,:estado,:actor,:codigo,:prioridad)
     """),
             {**datos, "actor": actor},
         ).scalar_one()
@@ -267,6 +267,7 @@ _COLUMNAS_EXONERACION = {
     "vigencia_desde": "VigenciaDesde",
     "vigencia_hasta": "VigenciaHasta",
     "estado": "Estado",
+    "prioridad": "Prioridad",
 }
 
 
@@ -303,7 +304,8 @@ def actualizar_exoneracion(conn: Connection, id_: int, cambios: Fila) -> None:
             PorcentajeExonerado=CASE WHEN :c_porcentaje_exonerado=1 THEN :porcentaje_exonerado ELSE PorcentajeExonerado END,
             VigenciaDesde=CASE WHEN :c_vigencia_desde=1 THEN :vigencia_desde ELSE VigenciaDesde END,
             VigenciaHasta=CASE WHEN :c_vigencia_hasta=1 THEN :vigencia_hasta ELSE VigenciaHasta END,
-            Estado=CASE WHEN :c_estado=1 THEN :estado ELSE Estado END
+            Estado=CASE WHEN :c_estado=1 THEN :estado ELSE Estado END,
+            Prioridad=CASE WHEN :c_prioridad=1 THEN :prioridad ELSE Prioridad END
         WHERE IdExoneracion=:id
     """),
         datos,
