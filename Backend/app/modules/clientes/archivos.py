@@ -31,7 +31,12 @@ from app.core.documentos import (
 )
 from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
 from app.core.security import audit
-from app.core.security.auth import Usuario, UsuarioAuditoria, require_permiso
+from app.core.security.auth import (
+    Usuario,
+    UsuarioAuditoria,
+    require_permiso,
+    require_roles,
+)
 from app.core.security.operador import agencia_de_consulta
 from app.modules.clientes import adjuntos_alta
 from app.modules.clientes.habilitacion import activar_si_cumple
@@ -47,6 +52,7 @@ IdCliente = Annotated[int, Path(gt=0, le=2**31 - 1)]
 IdArchivo = Annotated[int, Path(gt=0, le=2**53 - 1)]
 VerArchivos = Annotated[Usuario, Depends(require_permiso("cli-archivo-ver"))]
 GestionarArchivos = Annotated[Usuario, Depends(require_permiso("cli-archivo"))]
+_REGISTRAR_CLIENTE = [Depends(require_roles("ASESOR", "ADMIN"))]
 
 
 def sin_cache(response: Response) -> None:
@@ -502,7 +508,7 @@ def subir(
     return archivo
 
 
-@router.post("/alta-temporal", status_code=201)
+@router.post("/alta-temporal", status_code=201, dependencies=_REGISTRAR_CLIENTE)
 def iniciar_alta(
     conn: Db, usuario: GestionarArchivos, actor: UsuarioAuditoria
 ) -> dict[str, UUID]:
@@ -514,13 +520,21 @@ def iniciar_alta(
     return {"idTramite": tramite}
 
 
-@router.get("/alta-temporal/clases", response_model=CatalogoArchivos)
+@router.get(
+    "/alta-temporal/clases",
+    response_model=CatalogoArchivos,
+    dependencies=_REGISTRAR_CLIENTE,
+)
 def clases_temporales(conn: Db, usuario: GestionarArchivos) -> CatalogoArchivos:
     adjuntos_alta._exigir_instalado(conn)
     return _catalogo(conn)
 
 
-@router.post("/alta-temporal/{tramite}/archivos", status_code=201)
+@router.post(
+    "/alta-temporal/{tramite}/archivos",
+    status_code=201,
+    dependencies=_REGISTRAR_CLIENTE,
+)
 def subir_temporal(
     tramite: UUID,
     conn: Db,

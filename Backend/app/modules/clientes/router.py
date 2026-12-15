@@ -492,7 +492,14 @@ def confirmar_alta_temporal(
         clases[datos.respaldo_tutor] = "RESPALDO_TUTOR"
     for adjunto in datos.respaldos_representantes.values():
         clases[adjunto] = "NOMBRAMIENTO"
-    solicitud = datos.model_copy(update={"adjuntos": adjuntos}).model_dump_json()
+    solicitud = datos.model_copy(
+        update={
+            "adjuntos": adjuntos,
+            "respaldos_representantes": dict(
+                sorted(datos.respaldos_representantes.items())
+            ),
+        }
+    ).model_dump_json()
     relacion_tutor: int | None = None
 
     def capturar_relacion_tutor(relacion: int) -> None:
