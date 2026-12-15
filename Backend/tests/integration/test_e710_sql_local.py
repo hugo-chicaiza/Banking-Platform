@@ -952,20 +952,9 @@ def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
                     {"id": espejo},
                 ).all() == [("REVERSO_DEPOSITO", "E", Decimal(60))]
                 assert inventario.existencias(conn, jornada) == {denominacion: 50}
-            # El cajero que pidió el reverso imprime su comprobante (#405).
-            with closing(_pyodbc(copia)) as admin:
-                # La proyección ficticia no trae usuarios; solo en esta copia.
-                _ejecutar(
-                    admin,
-                    """
-                    IF SCHEMA_ID(N'Organizacion') IS NULL EXEC(N'CREATE SCHEMA Organizacion');
-                    IF OBJECT_ID(N'Organizacion.Usuarios',N'U') IS NULL
-                        CREATE TABLE Organizacion.Usuarios
-                            (UsuarioID int PRIMARY KEY, Nombres varchar(30), Apellidos varchar(30));
-                    IF NOT EXISTS (SELECT 1 FROM Organizacion.Usuarios WHERE UsuarioID=7)
-                        INSERT Organizacion.Usuarios VALUES (7,'Cajero','Ficticio');
-                    """,
-                )
+            # El cajero que pidió el reverso imprime su comprobante (#405). Sin crear
+            # Organizacion.Usuarios en Cooperativa: vive en SeguridadDB (traceId deec20fc).
+            monkeypatch.setattr(comprobantes, "get_engine", lambda _base: seguridad)
             with motor.connect() as conn:
                 pdf = comprobantes.imprimir(
                     conn, replace(usuario("CAJERO"), id_interno=CAJERO), espejo, "::1"

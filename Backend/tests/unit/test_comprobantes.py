@@ -1,11 +1,13 @@
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, cast
+from typing import Any, Self, cast
 from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import RowMapping
+from sqlalchemy.exc import OperationalError
 
 from app.core.pdf.institucion import Institucion
 from app.modules.transacciones import comprobantes
@@ -30,7 +32,7 @@ def test_pdf_registra_impresion_y_auditoria(
         "RolPersona": None,
         "DocumentoVerificado": None,
         "Persona": None,
-        "Cajero": "Ana",
+        "CreadoPor": 7,
         "Reimpresion": reimpresion,
         "ImpresoEn": instante,
     }
@@ -40,8 +42,16 @@ def test_pdf_registra_impresion_y_auditoria(
         comprobantes, "institucion_actual", lambda _: Institucion("Lab")
     )
     monkeypatch.setattr(comprobantes, "comision_de", lambda *_: Decimal("0.00"))
+    nombres: list[object] = []
+    monkeypatch.setattr(
+        comprobantes,
+        "_nombre_cajero",
+        lambda creado_por, *_: nombres.append(creado_por) or "Ana",
+    )
 
     contenido = comprobantes.imprimir(conn, actor, 1, "127.0.0.1")
+
+    assert nombres == [7]
 
     assert contenido.startswith(b"%PDF")
     assert conn.execute.call_args.args[1] == {
@@ -193,3 +203,76 @@ def test_comprobante_de_reverso_usa_la_original(
     assert "Comisión" not in lineas
     assert "Saldo posterior" not in lineas
     assert "En ventanilla" not in lineas
+
+
+def test_la_consulta_de_cooperativa_no_une_tablas_de_seguridad(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA Azure traceId deec20fc (500): Organizacion.Usuarios está en SeguridadDB.
+
+    Unirla en la consulta de CooperativaDB fallaba con «Invalid object name»; las
+    pruebas SQL lo ocultaban creando una tabla ficticia en la copia de Cooperativa."""
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.one_or_none.return_value = None
+    with pytest.raises(HTTPException):
+        comprobantes.imprimir(
+            conn, replace(usuario("CAJERO"), id_interno=7), 1, "127.0.0.1"
+        )
+    consulta = str(conn.execute.call_args_list[0].args[0])
+    assert "Transacciones.Transaccion" in consulta
+    assert "Organizacion.Usuarios" not in consulta
+    assert "t.CreadoPor" in consulta
+
+
+class _Seguridad:
+    def __init__(self, nombre: str | None = None, error: bool = False) -> None:
+        self.nombre, self.error, self.parametros = nombre, error, None
+
+    def connect(self) -> "_Seguridad":
+        return self
+
+    def __enter__(self) -> Self:
+        if self.error:
+            raise OperationalError("SELECT", {}, Exception("sin red"))
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        return None
+
+    def execute(self, _sql: object, parametros: dict[str, object]) -> MagicMock:
+        self.parametros = parametros  # type: ignore[assignment]
+        resultado = MagicMock()
+        resultado.scalar_one_or_none.return_value = self.nombre
+        return resultado
+
+
+def test_nombre_del_cajero_sale_de_seguridad(monkeypatch: pytest.MonkeyPatch) -> None:
+    seguridad = _Seguridad("Ana Cajera")
+    bases: list[str] = []
+    monkeypatch.setattr(
+        comprobantes, "get_engine", lambda base: bases.append(base) or seguridad
+    )
+    actor = replace(usuario("CAJERO"), id_interno=9)
+    assert comprobantes._nombre_cajero(7, actor, 9) == "Ana Cajera"
+    assert bases == ["seguridad"]
+    assert seguridad.parametros == {"id": 7}
+
+
+@pytest.mark.parametrize(
+    ("seguridad", "creado_por", "esperado"),
+    [
+        (_Seguridad(error=True), 7, "Cajero Sesion"),  # imprime quien registró
+        (_Seguridad(None), 7, "Cajero Sesion"),
+        (_Seguridad(error=True), 8, "No disponible"),  # otro registró
+        (_Seguridad("Ana"), None, "No disponible"),  # sin CreadoPor
+    ],
+)
+def test_sin_nombre_en_seguridad_el_comprobante_igual_sale(
+    monkeypatch: pytest.MonkeyPatch,
+    seguridad: _Seguridad,
+    creado_por: int | None,
+    esperado: str,
+) -> None:
+    monkeypatch.setattr(comprobantes, "get_engine", lambda _base: seguridad)
+    actor = replace(usuario("CAJERO"), id_interno=7, nombre="Cajero Sesion")
+    assert comprobantes._nombre_cajero(creado_por, actor, 7) == esperado
