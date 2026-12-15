@@ -236,3 +236,32 @@ def test_factory_traduce_configuracion_invalida(configuracion, campo, valor):
     setattr(configuracion, campo, valor)
     with pytest.raises(HsmNoDisponible):
         modulo.obtener_hsm()
+
+
+def test_factory_remoto_dev_solo_con_lista_blanca(configuracion):
+    configuracion.cooperativa_db_server = "dev.database.windows.net"
+    configuracion.seguridad_db_server = "dev.database.windows.net"
+    with pytest.raises(HsmNoDisponible):
+        modulo.obtener_hsm()
+    configuracion.hsm_sim_servidores_dev_permitidos = "otro.database.windows.net"
+    with pytest.raises(HsmNoDisponible):
+        modulo.obtener_hsm()
+    configuracion.hsm_sim_servidores_dev_permitidos = "DEV.database.windows.net"
+    assert modulo.obtener_hsm()
+    configuracion.app_env = "staging"
+    with pytest.raises(HsmNoDisponible):
+        modulo.obtener_hsm()
+
+
+def test_factory_remoto_dev_exige_ambos_servidores_y_no_aplica_en_produccion(
+    configuracion,
+):
+    configuracion.cooperativa_db_server = "dev.database.windows.net"
+    configuracion.seguridad_db_server = "otro.database.windows.net"
+    configuracion.hsm_sim_servidores_dev_permitidos = "dev.database.windows.net"
+    with pytest.raises(HsmNoDisponible):
+        modulo.obtener_hsm()
+    configuracion.seguridad_db_server = "dev.database.windows.net"
+    configuracion.app_env = "production"
+    with pytest.raises(HsmNoDisponible):
+        modulo.obtener_hsm()
