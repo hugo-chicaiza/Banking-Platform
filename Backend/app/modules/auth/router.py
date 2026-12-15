@@ -10,8 +10,7 @@
    cambio de rol).
 5. Logout: POST /auth/logout y el FE navega a la logoutUrl que recibe.
 
-Una sola sesión abierta por usuario: con otra abierta en otro dispositivo, el login
-vuelve a /login?error=SESION_ABIERTA y la abierta sigue.
+Un ingreso autenticado reemplaza la sesión anterior de la misma organización.
 
 AUT-05..09 · Usuarios internos (router_usuarios, /usuarios): solo ADMIN.
 """
@@ -163,11 +162,8 @@ def callback(
     cookie_state: Annotated[
         str | None, Cookie(alias=COOKIE_STATE, max_length=1024)
     ] = None,
-    cookie_sesion: CookieSesion = None,
 ) -> RedirectResponse:
-    """Crea la cookie de sesión y vuelve al FE, o a /login?error=CODIGO si falla.
-    SESION_ABIERTA: el usuario ya tiene una sesión abierta en otro dispositivo.
-    """
+    """Crea la cookie de sesión y vuelve al FE o a /login?error=CODIGO."""
     destino, sellada = service.completar_login(
         code,
         state,
@@ -176,7 +172,6 @@ def callback(
         _ip(request),
         _user_agent(request),
         resolver_origen_front(request),
-        cookie_sesion,
     )
     respuesta = _redireccion(destino)
     respuesta.delete_cookie(

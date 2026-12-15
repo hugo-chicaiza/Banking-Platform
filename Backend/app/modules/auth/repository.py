@@ -15,6 +15,34 @@ from sqlalchemy import Connection, RowMapping, bindparam, text
 Fila = RowMapping
 
 
+def bloquear_ingreso(conn: Connection, usuario: int) -> bool:
+    resultado = conn.scalar(
+        text("""
+        DECLARE @resultado int;
+        EXEC @resultado = sys.sp_getapplock @Resource = :recurso,
+            @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 10000;
+        SELECT @resultado;
+        """),
+        {"recurso": f"E107_INGRESO:{usuario}"},
+    )
+    return resultado is not None and resultado >= 0
+
+
+def guardar_sesion_reemplazada(conn: Connection, huella: bytes) -> None:
+    conn.execute(
+        text("""
+            DELETE TOP (100) FROM Seguridad.SesionReemplazada WHERE ExpiraUTC <= SYSUTCDATETIME();
+            INSERT Seguridad.SesionReemplazada (HuellaSesion, ExpiraUTC)
+            SELECT :huella, DATEADD(day, 1, SYSUTCDATETIME())
+            WHERE NOT EXISTS (
+                SELECT 1 FROM Seguridad.SesionReemplazada WITH (UPDLOCK, HOLDLOCK)
+                WHERE HuellaSesion = :huella
+            );
+        """),
+        {"huella": huella},
+    )
+
+
 def sincronizacion_pendiente(
     conn: Connection, usuario: int, operacion: str | None = None
 ) -> bool:

@@ -569,12 +569,34 @@ def _renovar(
 
 
 def _no_revocada(valida: SesionValida) -> SesionValida | None:
-    if motivo_revocacion(valida.usuario.id_sesion) is not None:
+    sid = valida.usuario.id_sesion
+    if motivo_revocacion(sid) is not None or sesion_reemplazada(sid):
         logger.info(
             "auth: sesión revocada rechazada usuario=%s", valida.usuario.id_usuario
         )
         return None
     return valida
+
+
+def sesion_reemplazada(sid: str) -> bool:
+    """Verifica revocaciones emitidas por otra instancia del backend."""
+    try:
+        with get_engine("seguridad").connect() as conn:
+            return (
+                conn.scalar(
+                    text("""
+                    SELECT 1 FROM Seguridad.SesionReemplazada
+                    WHERE HuellaSesion=:huella AND ExpiraUTC>SYSUTCDATETIME()
+                """),
+                    {"huella": hashlib.sha256(sid.encode()).digest()},
+                )
+                == 1
+            )
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "auth: no se pudo verificar el reemplazo tipo=%s", type(exc).__name__
+        )
+        raise _no_disponible() from None
 
 
 def renovar_sesion(sellada: str) -> SesionValida | None:

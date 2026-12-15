@@ -39,6 +39,7 @@ from app.core.security.auth import (
     normalizar_roles,
     renovar_sesion,
     revocar_sesion_local,
+    sesion_reemplazada,
     sid_de_cookie,
     slug_rol,
     validar_sesion,
@@ -185,43 +186,61 @@ def _abierta(sesion: Any) -> bool:
     return vence > datetime.now(UTC)
 
 
-def _sesion_unica(usuario: Usuario, sid_navegador: str | None) -> str | None:
-    """Una sola sesión abierta por usuario: si ya tiene otra, el login se rechaza
-    (SESION_ABIERTA) y la abierta sigue; así un tercero con la contraseña no expulsa al
-    dueño. Excepción: la sesión anterior de este mismo navegador (su cookie) se cierra
-    y se reemplaza. Si WorkOS no responde, el login falla.
-    """
+def _sesion_unica(usuario: Usuario, interno: int, ip: str | None) -> str | None:
+    """Serializa los reemplazos por usuario y conserva evidencia del cierre."""
     try:
-        with _workos("list_sessions"):
-            gestion = get_workos().user_management
-            abiertas = [
-                s.id
-                for s in gestion.list_sessions(user_id=usuario.id_usuario)
-                if s.id != usuario.id_sesion and _abierta(s)
-            ]
-            if any(sid != sid_navegador for sid in abiertas):
-                logger.warning(
-                    "auth: login rechazado por sesión abierta usuario=%s",
-                    usuario.id_usuario,
-                )
-                return "SESION_ABIERTA"
-            for sid in abiertas:
-                gestion.revoke_session(session_id=sid)
+        with _workos("reemplazar_sesion"):
+            with get_engine("seguridad").begin() as conn:
+                if not repository.bloquear_ingreso(conn, interno) or sesion_reemplazada(
+                    usuario.id_sesion
+                ):
+                    return "AUTENTICACION_NO_DISPONIBLE"
+                gestion = get_workos().user_management
+                abiertas = [
+                    s.id
+                    for s in gestion.list_sessions(user_id=usuario.id_usuario)
+                    if s.organization_id == usuario.id_organizacion and _abierta(s)
+                ]
+                if usuario.id_sesion not in abiertas:
+                    return "AUTENTICACION_NO_DISPONIBLE"
+                anteriores = [sid for sid in abiertas if sid != usuario.id_sesion]
+                for sid in anteriores:
+                    if sesion_reemplazada(sid):
+                        continue
+                    repository.guardar_sesion_reemplazada(
+                        conn, hashlib.sha256(sid.encode()).digest()
+                    )
+                    audit.registrar_en_transaccion(
+                        conn,
+                        audit.EventoAuditoria(
+                            accion="SEG_SESION_CERRADA",
+                            tabla=_TABLA_AUDITORIA,
+                            id_registro=None,
+                            resultado="Exitoso",
+                            usuario=interno,
+                            ip=ip,
+                            descripcion="Sesión Reemplazada al iniciar otra sesión.",
+                            sujeto=usuario.id_usuario,
+                            sesion=sid,
+                        ),
+                    )
+            # La invalidación local compartida debe sobrevivir un fallo del proveedor.
+            for sid in anteriores:
                 revocar_sesion_local(sid)
-    except HTTPException:
+                gestion.revoke_session(session_id=sid)
+    except (HTTPException, SQLAlchemyError):
         return "AUTENTICACION_NO_DISPONIBLE"
     return None
 
 
 def _no_habilitado(
-    sellada: str, sid_navegador: str | None, *, validada: SesionValida | None = None
+    sellada: str, ip: str | None, *, validada: SesionValida | None = None
 ) -> str | None:
     """Código de error si la sesión recién creada no puede entrar; None si puede.
 
     Solo entra un usuario interno vinculado y Activo (Bloqueado o Inactivo no), con
     sesión de EnquoCoop: WorkOS no tiene bloqueo de usuario y con la membresía inactiva
-    igual entrega una sesión, sin organización. Tampoco si ya tiene otra sesión
-    abierta (`_sesion_unica`). Si no puede entrar, la sesión nueva se revoca en WorkOS
+    igual entrega una sesión, sin organización. Si no puede entrar, la sesión nueva se revoca en WorkOS
     para que no quede viva.
     """
     try:
@@ -235,12 +254,11 @@ def _no_habilitado(
         return "CREDENCIALES_INVALIDAS"
     usuario = sesion.usuario
     organizacion = get_settings().workos_organization_id
-    if (
-        organizacion and usuario.id_organizacion != organizacion
-    ) or usuario.interno() is None:
+    interno = usuario.interno()
+    if (organizacion and usuario.id_organizacion != organizacion) or interno is None:
         _descartar(usuario.id_sesion)
         return "USUARIO_NO_HABILITADO"
-    codigo = _sesion_unica(usuario, sid_navegador)
+    codigo = _sesion_unica(usuario, interno, ip)
     if codigo is not None:
         _descartar(usuario.id_sesion)
     return codigo
@@ -297,10 +315,9 @@ def completar_login(
     ip: str | None,
     user_agent: str | None,
     origen: str,
-    cookie_sesion: str | None = None,
 ) -> tuple[str, str | None]:
     """Canjea el code. Devuelve a dónde redirigir (en `origen`, el del FE) y la sesión
-    sellada (None si falló). `cookie_sesion`: la que ya tenía este navegador, si tenía.
+    sellada (None si falló).
     """
     guardado = _leer_cookie_state(cookie_state)
 
@@ -358,9 +375,7 @@ def completar_login(
     _vincular(
         resultado.user.id, resultado.user.email, resultado.user.email_verified, ip
     )
-    codigo = _no_habilitado(
-        resultado.sealed_session, sid_de_cookie(cookie_sesion), validada=validada
-    )
+    codigo = _no_habilitado(resultado.sealed_session, ip, validada=validada)
     if codigo is not None:
         logger.info("auth: login rechazado usuario=%s", resultado.user.id)
         return fallo(codigo, "no_habilitado")

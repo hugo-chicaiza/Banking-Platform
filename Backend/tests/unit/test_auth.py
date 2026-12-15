@@ -130,7 +130,9 @@ class _UserManagement:
         self.roles_registrados: dict[str, str | None] = {}
         self.llamadas: list[tuple[str, dict[str, Any]]] = []
         # Sesiones del usuario en WorkOS (list_sessions); session_1 es la del login
-        self.sesiones_usuario = [SimpleNamespace(id="session_1", status="active")]
+        self.sesiones_usuario = [
+            SimpleNamespace(id="session_1", status="active", organization_id="org_1")
+        ]
         self.error_sesiones: Exception | None = None
         # Cookie que entrega authenticate_with_code (una real con _sellar si el test
         # necesita leer su sid)
@@ -195,6 +197,24 @@ def workos(monkeypatch) -> _UserManagement:
     monkeypatch.setattr(service, "_vincular", lambda *args: None)
     monkeypatch.setattr(service, "_nombre_agencia", lambda agencia: None)
     monkeypatch.setattr(service, "_ultima_conexion", lambda usuario: None)
+    monkeypatch.setattr(security, "sesion_reemplazada", lambda sid: False)
+    monkeypatch.setattr(service, "sesion_reemplazada", lambda sid: False)
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        service,
+        "get_engine",
+        lambda _base: SimpleNamespace(begin=lambda: nullcontext()),
+    )
+    monkeypatch.setattr(service.repository, "bloquear_ingreso", lambda *_: True)
+    monkeypatch.setattr(
+        service.repository, "guardar_sesion_reemplazada", lambda *_: None
+    )
+
+    def registrar(_conn, evento):
+        service.audit.registrar(evento)
+
+    monkeypatch.setattr(service.audit, "registrar_en_transaccion", registrar)
 
     def agencia(id_workos: str) -> str | None:
         falso.consultas_base += 1
@@ -355,29 +375,34 @@ def _revocadas(workos: "_UserManagement") -> list[str]:
     return [d["session_id"] for n, d in workos.llamadas if n == "revoke_session"]
 
 
-def test_callback_con_otra_sesion_abierta_no_entra_y_la_abierta_sigue(
+def test_callback_reemplaza_otra_sesion_y_audita_ambas(
     client, workos, eventos_auditados
 ):
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_celular", status="active"),
+        SimpleNamespace(id="session_celular", status="active", organization_id="org_1"),
     ]
     state, cookie = _iniciar(client)
 
     r = _callback(client, cookie, code="code-1", state=state)
 
-    assert r.headers["location"] == f"{FRONT}/login?error=SESION_ABIERTA"
-    assert COOKIE_SESION not in _cookies(r)
-    # Solo se descarta la sesión nueva; la del otro dispositivo no se toca
-    assert _revocadas(workos) == ["session_1"]
-    assert security.motivo_revocacion("session_celular") is None
-    assert eventos_auditados[-1].resultado == "Fallido"
+    assert r.headers["location"] == f"{FRONT}/clientes"
+    assert COOKIE_SESION in _cookies(r)
+    assert _revocadas(workos) == ["session_celular"]
+    assert security.motivo_revocacion("session_celular") == "SESION_REVOCADA"
+    cierre, ingreso = eventos_auditados[-2:]
+    assert cierre.accion == "SEG_SESION_CERRADA" and "Reemplazada" in cierre.descripcion
+    assert cierre.sesion == "session_celular"
+    assert ingreso.accion == "LOGIN" and ingreso.resultado == "Exitoso"
 
 
 def test_callback_ignora_sesiones_cerradas_o_vencidas(client, workos):
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_vieja", status="revoked"),
+        SimpleNamespace(id="session_vieja", status="revoked", organization_id="org_1"),
         SimpleNamespace(
-            id="session_vencida", status="active", expires_at="2026-01-01T00:00:00Z"
+            id="session_vencida",
+            status="active",
+            expires_at="2026-01-01T00:00:00Z",
+            organization_id="org_1",
         ),
     ]
     state, cookie = _iniciar(client)
@@ -389,11 +414,33 @@ def test_callback_ignora_sesiones_cerradas_o_vencidas(client, workos):
     assert _revocadas(workos) == []
 
 
+def test_callback_no_entrega_cookie_si_otro_ingreso_ya_reemplazo_al_candidato(
+    client, workos, monkeypatch
+):
+    monkeypatch.setattr(service, "sesion_reemplazada", lambda sid: sid == "session_1")
+    state, cookie = _iniciar(client)
+
+    r = _callback(client, cookie, code="code-1", state=state)
+
+    assert r.headers["location"] == f"{FRONT}/login?error=AUTENTICACION_NO_DISPONIBLE"
+    assert COOKIE_SESION not in _cookies(r)
+    assert _revocadas(workos) == ["session_1"]
+
+
+def test_me_rechaza_cookie_reemplazada_en_otra_instancia(client, workos, monkeypatch):
+    monkeypatch.setattr(security, "sesion_reemplazada", lambda sid: sid == "session_1")
+    assert security.motivo_revocacion("session_1") is None
+    respuesta = client.get(
+        "/api/v1/auth/me", headers={"Cookie": f"{COOKIE_SESION}=sellada-vigente"}
+    )
+    assert respuesta.status_code == 401
+
+
 def test_callback_desde_el_mismo_navegador_reemplaza_su_sesion(client, workos):
     # Volvió a iniciar sesión en el navegador donde ya tenía la sesión "session_previa"
     previa = _sellar(workos, "usada", sid="session_previa")
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_previa", status="active"),
+        SimpleNamespace(id="session_previa", status="active", organization_id="org_1"),
     ]
     state, cookie = _iniciar(client)
 
@@ -404,18 +451,18 @@ def test_callback_desde_el_mismo_navegador_reemplaza_su_sesion(client, workos):
     assert _revocadas(workos) == ["session_previa"]
 
 
-def test_callback_cookie_de_otra_sesion_no_salta_la_regla(client, workos):
+def test_callback_no_revoca_sesion_de_otra_organizacion(client, workos):
     # La cookie del navegador es de una sesión distinta a la que está abierta
     previa = _sellar(workos, "usada", sid="session_otra")
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_celular", status="active"),
+        SimpleNamespace(id="session_celular", status="active", organization_id="org_2"),
     ]
     state, cookie = _iniciar(client)
 
     r = _callback(client, cookie, sesion=previa, code="code-1", state=state)
 
-    assert r.headers["location"] == f"{FRONT}/login?error=SESION_ABIERTA"
-    assert _revocadas(workos) == ["session_1"]
+    assert r.headers["location"] == f"{FRONT}/clientes"
+    assert _revocadas(workos) == []
 
 
 def test_callback_sin_poder_cerrar_otras_sesiones_no_entra(client, workos):
