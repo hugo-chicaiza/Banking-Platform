@@ -679,6 +679,95 @@ NUEVO = {
 }
 
 
+def test_alta_privilegiada_solo_crea_solicitud(client, base, workos, monkeypatch):
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.auth import aprobacion_alta
+
+    actor = SimpleNamespace(global_admin=True)
+    llamadas = []
+    cantidad = len(base.usuarios)
+    invitaciones = list(workos.invitaciones)
+    monkeypatch.setattr(aprobacion_alta, "requiere_aprobacion", lambda *_: True)
+    monkeypatch.setattr(aprobacion_alta, "operacion", lambda: object())
+    monkeypatch.setattr(aprobaciones, "actual", lambda _: actor)
+
+    def solicitar(*args):
+        llamadas.append(args)
+        return 123
+
+    monkeypatch.setattr(
+        aprobaciones, "servicio", lambda: SimpleNamespace(solicitar=solicitar)
+    )
+    respuesta = client.post(BASE, json=NUEVO)
+
+    assert respuesta.status_code == 202, respuesta.text
+    assert respuesta.json() == {
+        "idSolicitud": 123,
+        "estado": "Pendiente",
+        "requiereAprobacion": True,
+    }
+    assert len(base.usuarios) == cantidad
+    assert workos.invitaciones == invitaciones
+    assert llamadas[0][0] is actor
+    assert llamadas[0][1] == "SEG-USUARIO-ALTA"
+    assert len(llamadas[0][2].id) <= 60
+    assert "@" not in llamadas[0][2].id
+
+
+def test_alta_privilegiada_falla_cerrada_sin_cola(client, base, monkeypatch):
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.auth import aprobacion_alta
+
+    cantidad = len(base.usuarios)
+    monkeypatch.setattr(aprobacion_alta, "requiere_aprobacion", lambda *_: True)
+    monkeypatch.setattr(aprobacion_alta, "operacion", lambda: None)
+    monkeypatch.setattr(
+        aprobaciones, "actual", lambda _: SimpleNamespace(global_admin=True)
+    )
+
+    respuesta = client.post(BASE, json=NUEVO)
+
+    assert respuesta.status_code == 503
+    assert respuesta.json()["code"] == "OPERACION_NO_CONFIGURADA"
+    assert len(base.usuarios) == cantidad
+
+
+def test_alta_aprobada_revalida_politica_e_invita_una_vez(monkeypatch):
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.auth import aprobacion_alta
+    from app.modules.auth.schemas import UsuarioCreate
+
+    datos = UsuarioCreate.model_validate(NUEVO)
+    actor = Actor("user_1", "org_1", "QA", 1, ("ADMIN",), frozenset(), ())
+    llamadas = []
+    monkeypatch.setattr(aprobacion_alta, "get_organizacion_id", lambda: "org_1")
+    monkeypatch.setattr(aprobacion_alta.identidad, "vigente", lambda *_: actor)
+    monkeypatch.setattr(aprobacion_alta, "requiere_aprobacion", lambda *_: True)
+    monkeypatch.setattr(aprobacion_alta, "_validar_alta", lambda *_: None)
+    monkeypatch.setattr(service, "_serializar_cambios_administrativos", lambda *_: None)
+    monkeypatch.setattr(service, "_invitaciones_pendientes", lambda _: [])
+    monkeypatch.setattr(
+        service, "insertar_alta", lambda *_: llamadas.append("insertar")
+    )
+
+    def invitar(*_):
+        llamadas.append("invitar")
+        return SimpleNamespace(id="inv_1")
+
+    monkeypatch.setattr(service, "_invitar", invitar)
+    token = aprobacion_alta._invitacion.set(None)
+    try:
+        aprobacion_alta.AltaUsuario().aplicar(
+            None, aprobacion_alta.objetivo(datos), NUEVO, actor.sujeto, 17
+        )
+        assert aprobacion_alta._invitacion.get() == aprobacion_alta.InvitacionAplicada(
+            17, "org_1", "inv_1"
+        )
+    finally:
+        aprobacion_alta._invitacion.reset(token)
+    assert llamadas == ["insertar", "invitar"]
+
+
 # --- AUT-05 ------------------------------------------------------------------------
 
 

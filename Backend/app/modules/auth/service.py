@@ -972,26 +972,8 @@ def crear_usuario(
         invitacion: Invitation | None = None
         try:
             with conn.begin():
-                if repository.existe_duplicado(
-                    conn,
-                    username=datos.username,
-                    email=datos.email,
-                    cedula=datos.cedula,
-                ):
-                    raise _duplicado()
-                id_nuevo = repository.insertar_usuario(
-                    conn,
-                    username=datos.username,
-                    nombres=datos.nombres,
-                    apellidos=datos.apellidos,
-                    email=datos.email,
-                    cedula=datos.cedula,
-                    agencia_id=int(datos.id_agencia),
-                    rol=datos.rol,
-                )
-                multiagencia.inicializar(
-                    conn, id_nuevo, asignadas, datos.id_agencia, usuario
-                )
+                comprobar_alta_disponible(conn, datos)
+                id_nuevo = insertar_alta(conn, datos, usuario)
                 registro.id_registro = str(id_nuevo)
                 invitacion = _invitar(datos.email, datos.rol, usuario)
         except SQLAlchemyError as exc:
@@ -1002,6 +984,31 @@ def crear_usuario(
                 raise _duplicado() from None
             raise
         return _detalle(conn, _cargar(conn, id_nuevo), estado_invitacion="pending")
+
+
+def comprobar_alta_disponible(conn: Connection, datos: UsuarioCreate) -> None:
+    if repository.existe_duplicado(
+        conn, username=datos.username, email=datos.email, cedula=datos.cedula
+    ):
+        raise _duplicado()
+
+
+def insertar_alta(conn: Connection, datos: UsuarioCreate, actor: Usuario) -> int:
+    id_nuevo = repository.insertar_usuario(
+        conn,
+        username=datos.username,
+        nombres=datos.nombres,
+        apellidos=datos.apellidos,
+        email=datos.email,
+        cedula=datos.cedula,
+        agencia_id=int(datos.id_agencia),
+        rol=datos.rol,
+    )
+    asignadas = (
+        datos.id_agencias if datos.id_agencias is not None else [datos.id_agencia]
+    )
+    multiagencia.inicializar(conn, id_nuevo, asignadas, datos.id_agencia, actor)
+    return id_nuevo
 
 
 # --- AUT-07 ------------------------------------------------------------------------
