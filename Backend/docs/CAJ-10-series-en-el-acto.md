@@ -58,7 +58,15 @@ El procedimiento está en el esquema `Boveda`; el cambio es mínimo y se hace de
 - `usp_RegistrarSeriesBilletes` (versión CAJ-10 `202612091800`, huella `F8E9BDF2…`) solo acepta `Deposito` (51204).
 - La migración cambia únicamente esa condición: acepta `Deposito` y `Aporte_Certificado`. Huella resultante: `81F3BA72…`.
 - La firma, la tabla y las demás reglas no cambian.
-- Solo reemplaza la versión `F8E9BDF2…`: si ya está aplicada no hace nada, y ante cualquier otra versión se detiene (57712). Comprueba la huella instalada (57707). `.down.sql` restaura exactamente `F8E9BDF2…`.
+- Solo reemplaza la versión `202612091800`: si ya está aplicada no hace nada, y ante cualquier otra versión se detiene (57712). Comprueba la huella instalada (57707). `.down.sql` restaura exactamente `F8E9BDF2…`, la versión del repositorio.
+- **Importación BACPAC.** La base de Azure se importó por BACPAC, que vuelve a escribir los módulos sin el salto de línea final después de `END;`. El resto del texto queda idéntico byte a byte, así que cada versión tiene una segunda huella equivalente, y la migración admite las dos:
+
+  | Versión | Tal como se crea | Importada por BACPAC |
+  | --- | --- | --- |
+  | `202612091800` | `F8E9BDF2…` | `401CFD69…` |
+  | `202612141900` | `81F3BA72…` | `20E0E36E…` |
+
+  Cualquier otra definición, incluida una con un cambio real en el cuerpo, sigue deteniéndose con 57712.
 
 Mientras no se aplique:
 
@@ -68,9 +76,9 @@ Mientras no se aplique:
 
 Orden en Azure, lo aplica la persona responsable en SSMS:
 
-1. Verificar que la huella instalada sea `F8E9BDF2…` (la aplicada el 2026-12-09).
+1. Verificar que la huella instalada sea `F8E9BDF2…` o `401CFD69…` (la aplicada el 2026-12-09, importada por BACPAC).
 2. Aplicar `.up.sql` con `migration_database`.
-3. Verificar `81F3BA72…`.
+3. Verificar `81F3BA72…`: la migración crea la definición del repositorio, con su salto de línea final.
 
 ## Reverso y ciclo de vida de las series
 

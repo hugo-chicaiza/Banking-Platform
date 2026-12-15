@@ -1,5 +1,8 @@
 /* Reversión de 202612141900_caj10_series_ingresos: restaura exactamente la versión
-   202612091800 de Boveda.usp_RegistrarSeriesBilletes (solo depósitos). */
+   202612091800 de Boveda.usp_RegistrarSeriesBilletes (solo depósitos), tal como está en
+   el repositorio (F8E9BDF2…).
+   Huellas admitidas (SHA-256 sin CR; BACPAC quita el salto de línea final después de END;):
+     origen 202612141900: 81F3BA72… o 20E0E36E…; ya revertida: F8E9BDF2… o 401CFD69…. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
@@ -9,9 +12,11 @@ IF OBJECT_ID(N'Boveda.usp_RegistrarSeriesBilletes', N'P') IS NULL
 
 DECLARE @Huella char(64) = CONVERT(char(64), HASHBYTES('SHA2_256', CONVERT(varbinary(max),
     REPLACE(OBJECT_DEFINITION(OBJECT_ID(N'Boveda.usp_RegistrarSeriesBilletes')), NCHAR(13), N''))), 2);
-IF @Huella = 'F8E9BDF229A370E7C84CE06584FE3AF5F5CFB7503F30EEF9758677E4E2DBE32C'
+IF @Huella IN ('F8E9BDF229A370E7C84CE06584FE3AF5F5CFB7503F30EEF9758677E4E2DBE32C',
+               '401CFD69A16302595B035BF7943B6E2FE9B8B1201D97451EC541AB7D18C320CA')
     RETURN;
-IF @Huella IS NULL OR @Huella <> '81F3BA72A43E06F3633BA9D350D5868B80F97F292F03B541AC6647380A7DD4C5'
+IF @Huella IS NULL OR @Huella NOT IN ('81F3BA72A43E06F3633BA9D350D5868B80F97F292F03B541AC6647380A7DD4C5',
+                                      '20E0E36E9787151F3C3868AC0F252A8CB46063940C6A872C3BDE8AEE556B645D')
     THROW 57712, N'usp_RegistrarSeriesBilletes no es la versión 202612141900: revise su definición antes de reemplazarla.', 1;
 
 BEGIN TRANSACTION;

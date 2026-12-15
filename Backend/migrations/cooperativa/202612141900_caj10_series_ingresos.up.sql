@@ -8,9 +8,15 @@
    con billetes que exigen serie se rechaza entero. Único cambio: la condición 51204
    acepta Deposito y Aporte_Certificado. No cambia la firma, la tabla Boveda.BilleteSerie
    ni ninguna otra validación.
-   Solo reemplaza la versión 202612091800 (F8E9BDF2…); si ya está esta versión no hace
-   nada; ante cualquier otra se detiene (57712). Comprueba la huella instalada (57707).
-   Idempotente. Reversión: .down.sql. */
+   Solo reemplaza la versión 202612091800; si ya está esta versión no hace nada; ante
+   cualquier otra se detiene (57712). Comprueba la huella instalada (57707).
+   Idempotente. Reversión: .down.sql.
+
+   Huellas admitidas (SHA-256 de la definición sin CR). Una importación BACPAC vuelve a
+   escribir los módulos sin el salto de línea final (después de END;): el texto restante
+   es idéntico byte a byte, así que cada versión tiene dos huellas equivalentes.
+     202612091800: F8E9BDF2… (tal como se crea) o 401CFD69… (importada por BACPAC).
+     202612141900: 81F3BA72… (tal como se crea) o 20E0E36E… (importada por BACPAC). */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(sysname, SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
@@ -20,9 +26,11 @@ IF OBJECT_ID(N'Boveda.usp_RegistrarSeriesBilletes', N'P') IS NULL
 
 DECLARE @Huella char(64) = CONVERT(char(64), HASHBYTES('SHA2_256', CONVERT(varbinary(max),
     REPLACE(OBJECT_DEFINITION(OBJECT_ID(N'Boveda.usp_RegistrarSeriesBilletes')), NCHAR(13), N''))), 2);
-IF @Huella = '81F3BA72A43E06F3633BA9D350D5868B80F97F292F03B541AC6647380A7DD4C5'
+IF @Huella IN ('81F3BA72A43E06F3633BA9D350D5868B80F97F292F03B541AC6647380A7DD4C5',
+               '20E0E36E9787151F3C3868AC0F252A8CB46063940C6A872C3BDE8AEE556B645D')
     RETURN;
-IF @Huella IS NULL OR @Huella <> 'F8E9BDF229A370E7C84CE06584FE3AF5F5CFB7503F30EEF9758677E4E2DBE32C'
+IF @Huella IS NULL OR @Huella NOT IN ('F8E9BDF229A370E7C84CE06584FE3AF5F5CFB7503F30EEF9758677E4E2DBE32C',
+                                      '401CFD69A16302595B035BF7943B6E2FE9B8B1201D97451EC541AB7D18C320CA')
     THROW 57712, N'usp_RegistrarSeriesBilletes no es la versión 202612091800: revise su definición antes de reemplazarla.', 1;
 
 BEGIN TRANSACTION;
