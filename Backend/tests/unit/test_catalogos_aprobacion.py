@@ -89,7 +89,8 @@ def test_edicion_congela_antes_y_despues():
     conn = Conexion()
     contenido = {"accion": "editar", "cuerpo": {"estado": "I"}}
     plan = _manejador().preparar(conn, _objetivo("3"), contenido, HOY)  # type: ignore[arg-type]
-    assert plan.antes == {"estado": "A"} and plan.despues == {"estado": "I"}
+    assert plan.antes == {**FILA, "valor": str(FILA["valor"])}
+    assert plan.despues == {**plan.antes, "estado": "I"}
     assert plan.version == _manejador().version(conn, _objetivo("3"))  # type: ignore[arg-type]
     _manejador().aplicar(conn, _objetivo("3"), plan.contenido, "u1", 1)  # type: ignore[arg-type]
     assert conn.escritos[0][0] == "UPDATE"

@@ -23,10 +23,16 @@ OPERACIONES = {
 }
 
 _EXISTE = {
-    "canales": "SELECT 1 FROM Canal.Canal WHERE CodigoCanal = :codigo",
+    "canales": "SELECT 1 FROM Canal.Canal WITH (UPDLOCK, HOLDLOCK) WHERE CodigoCanal = :codigo",
     "denominaciones": (
-        "SELECT 1 FROM Catalogo.Denominacion WHERE TipoPieza = :tipoPieza AND Valor = :valor"
+        "SELECT 1 FROM Catalogo.Denominacion WITH (UPDLOCK, HOLDLOCK) "
+        "WHERE TipoPieza = :tipoPieza AND Valor = :valor"
     ),
+}
+_BLOQUEAR = {
+    "canales": "SELECT 1 FROM Canal.Canal WITH (UPDLOCK, HOLDLOCK) WHERE IdCanal = TRY_CAST(:id AS int)",
+    "denominaciones": "SELECT 1 FROM Catalogo.Denominacion WITH (UPDLOCK, HOLDLOCK) "
+    "WHERE IdDenominacion = TRY_CAST(:id AS int)",
 }
 
 
@@ -48,6 +54,7 @@ class CatalogoConAprobacion:
 
     def _actual(self, conn: Connection, objetivo: Objetivo) -> dict[str, Any]:
         catalogo = administracion.CATALOGOS[self.clave]
+        conn.execute(text(_BLOQUEAR[self.clave]), {"id": objetivo.id}).first()
         fila = administracion._fila(conn, catalogo, objetivo.id)
         if fila is None:
             raise problema(404, "REGISTRO_NO_ENCONTRADO", "El registro no existe.")
@@ -81,14 +88,14 @@ class CatalogoConAprobacion:
             limpio = _plano(valores)
             return Plan({"accion": accion, "cuerpo": limpio}, {}, limpio, "nuevo")
         actual = self._actual(conn, objetivo)
-        antes = administracion._salida(actual)
+        antes = _plano(actual)
         if accion == EDITAR:
             catalogo = administracion.CATALOGOS[self.clave]
             cambios = _plano(administracion._cambios(catalogo, cuerpo))
             return Plan(
                 {"accion": accion, "cuerpo": cambios},
-                {k: antes.get(k) for k in sorted(cambios)},
-                {k: cambios[k] for k in sorted(cambios)},
+                antes,
+                {**antes, **cambios},
                 self._huella(actual),
             )
         if accion == ELIMINAR:

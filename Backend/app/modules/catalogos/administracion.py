@@ -912,7 +912,10 @@ def actualizar(
             ip,
             f"CAT-EDITAR {clave} antes={_json(antes)} despues={_json(despues)}",
             id_,
-            cambios={"antes": _salida(antes), "despues": _salida(despues)},
+            cambios={
+                "antes": _salida(actual),
+                "despues": _salida({**actual, **cambios}),
+            },
         ),
     ):
         try:
