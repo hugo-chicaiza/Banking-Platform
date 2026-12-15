@@ -14,10 +14,16 @@ from app.core.tareas import ejecutor, registro
 from app.core.tareas.ejecutor import Conteo, TareaEnCurso, TareaRechazada
 from app.modules.sistema import repository as repo
 from app.modules.sistema.schemas import (
+    CambioEstadoResultado,
     EjecucionManualResultado,
     EjecucionTarea,
     PageEjecucionesTarea,
     TareaEstado,
+)
+
+# Tareas cuyo apagado deja ciega la plataforma (integridad de bitácora, alertas, vigilancia).
+TAREAS_CRITICAS = frozenset(
+    {"AUD_VERIFICAR_INTEGRIDAD", "AUD_EVALUAR_ALERTAS", "SIS_VIGILANTE"}
 )
 
 
@@ -254,4 +260,64 @@ def ejecutar_manual(
         modificados=conteo.modificados,
         errores=conteo.errores,
         ejecucion=ejecucion,
+    )
+
+
+def cambiar_estado(
+    conn: Connection,
+    codigo: str,
+    estado: Literal["A", "I"],
+    motivo: str,
+    confirmar_critica: bool,
+    usuario: Usuario,
+    ip: str,
+) -> CambioEstadoResultado:
+    """Activa (A) o desactiva (I) una tarea; solo cambia Sistema.Tarea.Estado."""
+    tarea = repo.obtener_tarea(conn, codigo)
+    if tarea is None:
+        raise problema(404, "TAREA_NO_EXISTE", "La tarea programada no existe.")
+    anterior = str(tarea.get("Estado"))
+    if anterior not in ("A", "I") or anterior == estado:
+        raise problema(
+            409,
+            "TAREA_ESTADO_SIN_CAMBIO",
+            "La tarea ya se encuentra en el estado solicitado.",
+        )
+    critica = codigo in TAREAS_CRITICAS
+    if estado == "I" and critica and not confirmar_critica:
+        raise problema(
+            409,
+            "CONFIRMACION_REQUERIDA",
+            "Es una tarea crítica de seguridad: confirme explícitamente su desactivación.",
+        )
+    if not repo.cambiar_estado(conn, codigo, anterior, estado):
+        conn.rollback()
+        raise problema(
+            409, "TAREA_ESTADO_CONCURRENTE", "El estado de la tarea cambió; reintente."
+        )
+    conn.commit()
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="SIS_TAREA_ESTADO",
+            tabla="Sistema.Tarea",
+            id_registro=codigo,
+            resultado="Exitoso",
+            usuario=usuario.interno(),
+            ip=ip,
+            descripcion=f"tarea={codigo} estado={anterior}->{estado} critica={critica}",
+            roles=usuario.roles_texto(),
+            agencia=usuario.agencia(),
+            sesion=usuario.id_sesion,
+            cambios={
+                "codigo": codigo,
+                "motivo": motivo.strip(),
+                "estadoAnterior": anterior,
+                "estadoNuevo": estado,
+                "critica": critica,
+                "confirmada": confirmar_critica,
+            },
+        )
+    )
+    return CambioEstadoResultado(
+        codigo=codigo, estado=estado, estado_anterior=anterior, critica=critica
     )
