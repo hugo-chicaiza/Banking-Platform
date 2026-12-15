@@ -1,12 +1,11 @@
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Any, Self, cast
+from typing import Any, Self
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import RowMapping
 from sqlalchemy.exc import OperationalError
 
 from app.core.pdf.institucion import Institucion
@@ -187,7 +186,7 @@ def test_comprobante_de_reverso_usa_la_original(
     lineas = dict(
         comprobantes._lineas(
             MagicMock(),
-            cast(RowMapping, fila),
+            fila,
             41,
             "VEN-001-0000041",
             "001",
