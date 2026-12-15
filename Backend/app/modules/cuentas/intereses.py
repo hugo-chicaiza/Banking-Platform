@@ -129,6 +129,7 @@ def _guardar_grupo(
         tabla="Cuentas.InteresDia",
         id_objetivo=corte.isoformat(),
         descripcion="Se devengaron intereses de ahorro.",
+        id_interno=contexto.actor,
         cambios={
             "idUsuarioInterno": contexto.actor,
             "idFechaContable": dia.id_fecha_contable,

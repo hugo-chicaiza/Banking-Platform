@@ -269,6 +269,7 @@ def capitalizar(
         tabla="Cuentas.InteresCapitalizacion",
         id_objetivo=str(id_pago),
         descripcion="Se pagaron intereses de ahorro.",
+        id_interno=actor,
         cambios={
             "idUsuarioInterno": actor,
             "idCuenta": cuenta.IdCuenta,

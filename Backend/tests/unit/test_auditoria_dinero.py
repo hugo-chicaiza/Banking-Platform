@@ -141,6 +141,26 @@ def test_confirmar_escribe_en_la_bandeja_y_no_duplica(monkeypatch):
     assert registrados == []  # el éxito ya quedó en la bandeja: no se escribe dos veces
 
 
+def test_evento_de_intereses_conserva_el_actor_interno():
+    conn = _Conn()
+    operador.encolar_evento(
+        conn,  # type: ignore[arg-type]
+        codigo="CTA_INTERES_PAGADO",
+        sujeto="motor-contable",
+        organizacion=None,
+        roles=[],
+        agencia="001",
+        sesion="",
+        origen="",
+        canal="SIS",
+        tabla="Cuentas.InteresCapitalizacion",
+        id_objetivo="55",
+        descripcion="Se pagaron intereses de ahorro.",
+        id_interno=7,
+    )
+    assert json.loads(conn.params["contenido"])["idInterno"] == 7
+
+
 def test_confirmar_apunta_a_la_tabla_de_movimiento():
     conn = _Conn()
     with operador.auditar(
