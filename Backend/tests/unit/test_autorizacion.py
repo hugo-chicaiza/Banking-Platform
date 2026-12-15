@@ -1013,30 +1013,30 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
 ROLES_POR_RUTA.update(
     {
         # E10: terminales, gavetas y solicitudes de efectivo del cajero
-        ("GET", "/api/v1/atm/terminales"): ("SUPERVISOR", "ADMIN"),
-        ("POST", "/api/v1/atm/terminales"): ("ADMIN",),
-        ("GET", "/api/v1/atm/terminales/{idATM}"): ("SUPERVISOR", "ADMIN"),
-        ("PATCH", "/api/v1/atm/terminales/{idATM}"): ("ADMIN",),
-        ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): ("SUPERVISOR", "ADMIN"),
-        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): ("SUPERVISOR", "ADMIN"),
-        ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): ("ADMIN",),
-        ("POST", "/api/v1/atm/terminales/{idATM}/abastecimientos"): (
-            "SUPERVISOR",
-            "ADMIN",
-        ),
-        ("POST", "/api/v1/atm/terminales/{idATM}/descargas"): ("SUPERVISOR", "ADMIN"),
-        ("GET", "/api/v1/atm/solicitudes-efectivo"): ("SUPERVISOR", "ADMIN"),
-        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion"): (
-            "SUPERVISOR",
-            "ADMIN",
-        ),
-        ("POST", "/api/v1/atm/terminales/{idATM}/cuadres"): ("SUPERVISOR", "ADMIN"),
-        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/arqueo"): ("SUPERVISOR", "ADMIN"),
-        ("GET", "/api/v1/atm/cuadres"): ("SUPERVISOR", "CONTADOR", "AUDITOR", "ADMIN"),
-        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): (
-            "SUPERVISOR",
-            "ADMIN",
-        ),
+        ("GET", "/api/v1/atm/terminales"): PERMISOS["atm-consultar"],
+        ("POST", "/api/v1/atm/terminales"): PERMISOS["atm-administrar"],
+        ("GET", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-consultar"],
+        ("PATCH", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-administrar"],
+        ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): PERMISOS["atm-consultar"],
+        ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): PERMISOS[
+            "atm-administrar"
+        ],
+        ("POST", "/api/v1/atm/terminales/{idATM}/abastecimientos"): PERMISOS[
+            "atm-operar"
+        ],
+        ("POST", "/api/v1/atm/terminales/{idATM}/descargas"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/solicitudes-efectivo"): PERMISOS["atm-consultar"],
+        (
+            "POST",
+            "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion",
+        ): PERMISOS["atm-operar"],
+        ("POST", "/api/v1/atm/terminales/{idATM}/cuadres"): PERMISOS["atm-operar"],
+        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/arqueo"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/cuadres"): PERMISOS["atm-consultar"],
+        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): PERMISOS[
+            "atm-operar"
+        ],
         # E8-01: bitácora de auditoría
         ("POST", "/api/v1/auditoria/eventos/busqueda"): (
             "ADMIN",
