@@ -31,9 +31,6 @@ TIPO = "UsuarioRoles"
 
 @contextmanager
 def corte_protegido() -> Iterator[None]:
-    if not get_settings().e104_corte_asignacion_caja:
-        yield
-        return
     with get_engine("cooperativa").connect() as coop:
         service.bloquear_corte_caja(coop)
         yield
@@ -112,16 +109,6 @@ class CambioRoles:
             raise problema(
                 409, "ROLES_DESINCRONIZADOS", "La membresía no coincide con SQL."
             )
-        if (
-            "CAJERO" in anteriores
-            and "CAJERO" not in nuevos
-            and not get_settings().e104_corte_asignacion_caja
-        ):
-            raise problema(
-                409,
-                "CORTE_CAJA_PENDIENTE",
-                "El cambio requiere el corte de asignaciones de Caja.",
-            )
         antes = {"roles": list(anteriores)}
         despues = {"roles": list(nuevos)}
         return Plan(
@@ -154,16 +141,6 @@ class CambioRoles:
             )
         anteriores = tuple(contenido["anteriores"])
         nuevos = normalizar_roles(contenido["roles"], None)
-        if (
-            "CAJERO" in anteriores
-            and "CAJERO" not in nuevos
-            and not get_settings().e104_corte_asignacion_caja
-        ):
-            raise problema(
-                409,
-                "CORTE_CAJA_PENDIENTE",
-                "El cambio requiere el corte de asignaciones de Caja.",
-            )
         if not politica_roles.vigente().requiere_aprobacion(
             actor.roles, anteriores, nuevos
         ):

@@ -110,6 +110,10 @@ SELECT 8, 'Ambas', N'Series obligatorias solo para billetes de $100 (política p
               CASE WHEN CHARINDEX(N'CAJ10_SERIES_PARAMETRIZADAS',
                         OBJECT_DEFINITION(OBJECT_ID(N'Boveda.usp_RegistrarSeriesBilletes'))) > 0
                    THEN N'; procedimiento 202612091800 aplicado'
+                        + CASE WHEN CHARINDEX(N'CAJ10_SERIES_INGRESOS',
+                                    OBJECT_DEFINITION(OBJECT_ID(N'Boveda.usp_RegistrarSeriesBilletes'))) > 0
+                               THEN N'; series en aportes (202612141900) aplicada'
+                               ELSE N'; falta 202612141900 (series en aportes)' END
                    ELSE N'; falta la migración 202612091800' END)
 FROM @Vigentes v WHERE v.Clave = 'CAJ_SERIES_DENOMINACIONES' AND v.IdAgencia IS NULL;
 

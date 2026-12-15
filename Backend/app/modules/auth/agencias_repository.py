@@ -18,50 +18,58 @@ def usuario_asignacion(conn: Connection, usuario: int, *, bloquear: bool):
     return conn.execute(consulta, {"id": usuario}).mappings().first()
 
 
-def principal_asignada(conn: Connection, usuario: int) -> str | None:
-    """Agencia principal explícita y activa, sin recurrir a datos anteriores."""
-    return conn.scalar(
-        text("""
-            SELECT RTRIM(a.IdAgencia)
-            FROM Organizacion.UsuarioAgencia a
-            JOIN Organizacion.Usuarios u ON u.UsuarioID = a.UsuarioID
-            WHERE a.UsuarioID = :id AND a.Activo = 1
-              AND TRY_CONVERT(int, a.IdAgencia) = u.AgenciaID
-        """),
-        {"id": usuario},
-    )
+# Regla institucional única (E1-04) sobre `Organizacion.Usuarios u`, la misma de
+# `asignaciones` y del alcance de sesión: valen las filas activas de UsuarioAgencia; solo
+# un usuario que nunca tuvo filas E1-04 conserva su `AgenciaID` anterior. Una asignación
+# desactivada o revocada deja su fila (Activo = 0), así que el respaldo no la elude.
+SIN_FILAS_E104 = (
+    "NOT EXISTS (SELECT 1 FROM Organizacion.UsuarioAgencia x"
+    " WHERE x.UsuarioID = u.UsuarioID)"
+)
+ASIGNADO_A_AGENCIA = (
+    "(EXISTS (SELECT 1 FROM Organizacion.UsuarioAgencia a"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
+    " WHERE a.UsuarioID = u.UsuarioID AND a.Activo = 1 AND a.IdAgencia = :agencia)"
+    f" OR (u.AgenciaID = TRY_CONVERT(int, :agencia) AND {SIN_FILAS_E104}))"
+)
+PRINCIPAL_VIGENTE = (
+    "(u.AgenciaID IS NOT NULL AND ("  # nosec B608 - fragmentos SQL constantes; valores parametrizados
+    " EXISTS (SELECT 1 FROM Organizacion.UsuarioAgencia a"
+    " WHERE a.UsuarioID = u.UsuarioID AND a.Activo = 1"
+    " AND TRY_CONVERT(int, a.IdAgencia) = u.AgenciaID)"
+    f" OR {SIN_FILAS_E104}))"
+)
+_PRINCIPAL_INSTITUCIONAL = text(
+    "SELECT RIGHT('000' + CONVERT(varchar(3), u.AgenciaID), 3)"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
+    " FROM Organizacion.Usuarios u"
+    f" WHERE u.UsuarioID = :id AND {PRINCIPAL_VIGENTE}"
+)
+_CAJEROS_VIGENTES = text(
+    "SELECT TOP (1) 1 FROM Organizacion.Usuarios u"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
+    " WHERE u.Estado = 'Activo' AND u.AgenciaID = TRY_CONVERT(int, :agencia)"
+    f" AND {PRINCIPAL_VIGENTE}"
+    " AND ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,CAJERO,%'"
+)
+_ASIGNACIONES = text(
+    "SELECT RTRIM(IdAgencia) AS IdAgencia FROM Organizacion.UsuarioAgencia"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
+    " WHERE UsuarioID=:id AND Activo=1"
+    " UNION ALL SELECT RIGHT('000'+CONVERT(varchar(3),u.AgenciaID),3) AS IdAgencia"
+    " FROM Organizacion.Usuarios u WHERE u.UsuarioID=:id AND u.AgenciaID IS NOT NULL"
+    f" AND {SIN_FILAS_E104} ORDER BY IdAgencia"
+)
+
+
+def principal_institucional(conn: Connection, usuario: int) -> str | None:
+    """Agencia principal vigente según E1-04 (con el respaldo de `AgenciaID`)."""
+    return conn.scalar(_PRINCIPAL_INSTITUCIONAL, {"id": usuario})
 
 
 def tiene_cajeros_vigentes(conn: Connection, agencia: str) -> bool:
-    return (
-        conn.scalar(
-            text("""
-            SELECT TOP (1) 1
-            FROM Organizacion.UsuarioAgencia a
-            JOIN Organizacion.Usuarios u ON u.UsuarioID = a.UsuarioID
-            WHERE a.IdAgencia = :agencia AND a.Activo = 1 AND u.Estado = 'Activo'
-              AND TRY_CONVERT(int, a.IdAgencia) = u.AgenciaID
-              AND ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,CAJERO,%'
-        """),
-            {"agencia": agencia},
-        )
-        == 1
-    )
+    """Cajeros activos cuya agencia principal vigente es `agencia`."""
+    return conn.scalar(_CAJEROS_VIGENTES, {"agencia": agencia}) == 1
 
 
 def asignaciones(conn: Connection, usuario: int) -> list[str]:
-    return list(
-        conn.scalars(
-            text(
-                """SELECT RTRIM(IdAgencia) AS IdAgencia FROM Organizacion.UsuarioAgencia WHERE UsuarioID=:id AND Activo=1
-                UNION ALL SELECT RIGHT('000'+CONVERT(varchar(3),u.AgenciaID),3) AS IdAgencia
-                FROM Organizacion.Usuarios u WHERE u.UsuarioID=:id AND u.AgenciaID IS NOT NULL
-                AND NOT EXISTS (SELECT 1 FROM Organizacion.UsuarioAgencia a WHERE a.UsuarioID=u.UsuarioID)
-                ORDER BY IdAgencia"""
-            ),
-            {"id": usuario},
-        )
-    )
+    return list(conn.scalars(_ASIGNACIONES, {"id": usuario}))
 
 
 def usuario_por_llave(conn: Connection, llave: str) -> dict[str, Any] | None:
@@ -89,6 +97,15 @@ def agencias(conn: Connection) -> list[dict[str, Any]]:
             )
         ).mappings()
     ]
+
+
+def nombre_agencia(conn: Connection, agencia: str) -> str | None:
+    return conn.scalar(
+        text(
+            "SELECT Codigo FROM Organizacion.Agencia WHERE IdAgencia = :agencia AND Estado = 'A'"
+        ),
+        {"agencia": agencia},
+    )
 
 
 def es_matriz(conn: Connection, agencia: str) -> bool:

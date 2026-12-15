@@ -11,6 +11,7 @@ from pydantic import (
     Field,
     SecretStr,
     StringConstraints,
+    field_serializer,
     field_validator,
     model_validator,
 )
@@ -285,6 +286,16 @@ class SolicitudDotacion(CamelModel):
     fecha_resolucion: datetime | None
     motivo: str | None
     id_dotacion_caja: int | None
+    asignada_a_mi: bool = Field(
+        default=False,
+        description=(
+            "true solo si la solicitud está PENDIENTE (vigente) y la sesión es el "
+            "supervisor asignado en autorizadoPor, distinto de quien la pidió. Lo "
+            "calcula el backend con la identidad autenticada. Orienta la bandeja: "
+            "confirmar y rechazar vuelven a validar rol, agencia, asignación y "
+            "habilitación, y pueden responder 403 aunque sea true."
+        ),
+    )
 
 
 # --- CAJ-13: generar cuadre ----------
@@ -460,11 +471,80 @@ DeclaracionOrigenFondos = Annotated[
 ]
 
 
+# --- CAJ-10: series de billetes ----------
+
+
+MAX_SERIES_BILLETES = 1_000
+
+Serie = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=20,
+        pattern=r"^[A-Za-z0-9]+$",
+    ),
+]
+
+
+def normalizar_serie(serie: str) -> str:
+    """Forma comparable de una serie: la de `Boveda.BilleteSerie` (sin mayúsculas)."""
+    return serie.strip().upper()
+
+
+class SeriesBilletesRequest(Entrada):
+    id_denominacion: IdInt
+
+    cantidad_declarada: Annotated[
+        int,
+        Field(gt=0, le=MAX_SERIES_BILLETES),
+    ]
+
+    series: Annotated[
+        list[Serie],
+        Field(min_length=1, max_length=MAX_SERIES_BILLETES),
+    ]
+
+    @model_validator(mode="after")
+    def _series_coherentes(self) -> "SeriesBilletesRequest":
+        # Sin distinguir mayúsculas, como `Boveda.BilleteSerie` (intercalación CI).
+        if len({normalizar_serie(serie) for serie in self.series}) != len(self.series):
+            raise ValueError("Hay series repetidas")
+
+        if len(self.series) != self.cantidad_declarada:
+            raise ValueError("La cantidad de series no es igual a la declarada")
+
+        return self
+
+
 class DepositoVentanilla(OperacionVentanilla):
     """CAJ-09. Los campos nuevos son opcionales para no romper el contrato vigente."""
 
     depositante: DepositanteVentanilla | None = None
     declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
+    # Series de los billetes que exige CAJ_SERIES_DENOMINACIONES, en el mismo acto.
+    # Sin piezas la huella idempotente no cambia (se omiten del cuerpo estable).
+    piezas: list[SeriesBilletesRequest] = Field(
+        default_factory=list,
+        max_length=30,
+        exclude_if=lambda piezas: not piezas,
+        description=(
+            "Series de los billetes cuya denominación exige registrarlas según "
+            "CAJ_SERIES_DENOMINACIONES (ver denominacionesConSerie de la "
+            "prevalidación). Se validan y registran en la misma transacción."
+        ),
+    )
+
+    @field_serializer("piezas", when_used="json")
+    def _serializar_piezas(self, piezas: list[SeriesBilletesRequest]) -> list[dict]:
+        """Forma estable para la huella: por denominación y series normalizadas."""
+        return [
+            {
+                **pieza.model_dump(mode="json"),
+                "series": sorted(normalizar_serie(serie) for serie in pieza.series),
+            }
+            for pieza in sorted(piezas, key=lambda pieza: pieza.id_denominacion)
+        ]
 
     @model_validator(mode="after")
     def _declaracion_con_depositante(self) -> "DepositoVentanilla":
@@ -513,9 +593,10 @@ CLAVE_PREVALIDACION = "PREVALIDACIO"
 
 
 class PrevalidacionVentanilla(Entrada):
-    """E7-03: los datos del depósito o retiro que se van a enviar, sin registroUnico."""
+    """E7-03/E7-10: los datos del depósito, retiro o aporte que se van a enviar, sin
+    registroUnico. El aporte lleva los mismos campos que el depósito."""
 
-    tipo: Literal["Deposito", "Retiro"]
+    tipo: Literal["Deposito", "Retiro", "Aporte_Certificado"]
     id_cuenta: IdInt
     monto: MontoPositivo
     desglose: DesgloseLista | None = None
@@ -545,7 +626,7 @@ class PrevalidacionVentanilla(Entrada):
             self.tipo_documento_verificado,
             self.numero_documento_verificado,
         )
-        ajenos = de_retiro if self.tipo == "Deposito" else de_deposito
+        ajenos = de_deposito if self.tipo == "Retiro" else de_retiro
         if any(valor is not None for valor in ajenos):
             raise ValueError("Hay campos que no corresponden al tipo de operación")
         return self
@@ -554,7 +635,7 @@ class PrevalidacionVentanilla(Entrada):
         """La petición que se validaría, con una clave interna que nunca se persiste."""
         datos = self.model_dump(exclude={"tipo"}, exclude_none=True)
         datos["registro_unico"] = CLAVE_PREVALIDACION
-        modelo = DepositoVentanilla if self.tipo == "Deposito" else RetiroVentanilla
+        modelo = RetiroVentanilla if self.tipo == "Retiro" else DepositoVentanilla
         return modelo.model_validate(datos)
 
 
@@ -624,7 +705,7 @@ class TransferenciaVentanilla(RetiroVentanilla, ConsultaCuentaDestino):
 
 
 class ResultadoPrevalidacion(CamelModel):
-    tipo: Literal["Deposito", "Retiro"]
+    tipo: Literal["Deposito", "Retiro", "Aporte_Certificado"]
     monto: Money
     comision: Money
     total: Money = Field(
@@ -633,7 +714,9 @@ class ResultadoPrevalidacion(CamelModel):
     requiere_autorizacion: bool = Field(
         description="Supera el umbral de segunda persona: el envío responderá 202."
     )
-    activa_cuenta: bool = Field(description="El depósito activará la cuenta pendiente.")
+    activa_cuenta: bool = Field(
+        description="El depósito o aporte activará la cuenta pendiente."
+    )
     saldo_disponible: Money | None = Field(
         default=None,
         exclude_if=lambda valor: valor is None,
@@ -642,7 +725,11 @@ class ResultadoPrevalidacion(CamelModel):
     denominaciones_con_serie: list[int] | None = Field(
         default=None,
         exclude_if=lambda valor: valor is None,
-        description="Denominaciones del depósito cuyo desglose exige series.",
+        description=(
+            "Depósito o aporte: denominaciones del desglose que exigen serie según "
+            "CAJ_SERIES_DENOMINACIONES vigente en la agencia. El envío debe traer una "
+            "pieza por cada una."
+        ),
     )
 
 
@@ -663,6 +750,11 @@ def peticion_estable(datos: OperacionVentanilla) -> dict:
             del contenido[campo]
     contenido["monto"] = f"{datos.monto:.2f}"
     return contenido
+
+
+class SeriesRegistradas(CamelModel):
+    id_denominacion: int
+    cantidad: int = Field(description="Series registradas de esa denominación.")
 
 
 class Comprobante(CamelModel):
@@ -686,8 +778,26 @@ class Comprobante(CamelModel):
         default=None,
         exclude_if=lambda valor: valor is None,
         description=(
-            "Depósito: denominaciones del desglose cuyas series deben registrarse "
+            "Depósito o aporte: denominaciones del desglose que exigían serie "
             "(CAJ-10), según CAJ_SERIES_DENOMINACIONES."
+        ),
+    )
+    series_registradas: list[SeriesRegistradas] | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description=(
+            "Series registradas en el mismo acto, por denominación. Presente junto con "
+            "denominacionesConSerie."
+        ),
+    )
+    series_pendientes: list[int] | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description=(
+            "Denominaciones de denominacionesConSerie sin series registradas. Vacía en "
+            "toda operación registrada en el acto. Si falta y hay denominacionesConSerie, "
+            "es un comprobante anterior al registro en el acto: sus series se registran "
+            "con POST /caja/depositos/{idTransaccion}/series."
         ),
     )
     excedente_limite_efectivo: Money | None = Field(
@@ -698,43 +808,3 @@ class Comprobante(CamelModel):
             "monto a devolver a la bóveda."
         ),
     )
-
-
-# --- CAJ-10: series de billetes ----------
-
-
-MAX_SERIES_BILLETES = 1_000
-
-Serie = Annotated[
-    str,
-    StringConstraints(
-        strip_whitespace=True,
-        min_length=1,
-        max_length=20,
-        pattern=r"^[A-Za-z0-9]+$",
-    ),
-]
-
-
-class SeriesBilletesRequest(Entrada):
-    id_denominacion: IdInt
-
-    cantidad_declarada: Annotated[
-        int,
-        Field(gt=0, le=MAX_SERIES_BILLETES),
-    ]
-
-    series: Annotated[
-        list[Serie],
-        Field(min_length=1, max_length=MAX_SERIES_BILLETES),
-    ]
-
-    @model_validator(mode="after")
-    def _series_coherentes(self) -> "SeriesBilletesRequest":
-        if len(set(self.series)) != len(self.series):
-            raise ValueError("Hay series repetidas")
-
-        if len(self.series) != self.cantidad_declarada:
-            raise ValueError("La cantidad de series no es igual a la declarada")
-
-        return self

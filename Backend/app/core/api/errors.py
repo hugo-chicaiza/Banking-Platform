@@ -121,6 +121,36 @@ _DB_ERRORES: dict[int, tuple[int, str, str]] = {
         "La jornada superó su corte. Debe cerrarla.",
     ),
     # CAJ-10: Boveda.usp_RegistrarSeriesBilletes según CAJ_SERIES_DENOMINACIONES.
+    51204: (
+        422,
+        "SERIES_NO_ADMITIDAS_EN_OPERACION",
+        "El tipo de operación no admite el registro de series de billetes.",
+    ),
+    51207: (
+        422,
+        "SERIE_INVALIDA",
+        "Cada serie debe tener entre 1 y 20 caracteres.",
+    ),
+    51208: (
+        422,
+        "SERIES_REPETIDAS",
+        "Hay series repetidas; no se distinguen mayúsculas de minúsculas.",
+    ),
+    51209: (
+        422,
+        "SERIES_NO_COINCIDEN_CON_CANTIDAD",
+        "La cantidad de series no es igual a la cantidad de billetes declarada.",
+    ),
+    51210: (
+        422,
+        "SERIES_SUPERAN_MONTO",
+        "El valor de los billetes con serie supera el monto de la operación.",
+    ),
+    51211: (
+        422,
+        "SERIE_YA_REGISTRADA",
+        "Alguna de las series ya está registrada en esta operación.",
+    ),
     51206: (
         422,
         "DENOMINACION_NO_VALIDA",

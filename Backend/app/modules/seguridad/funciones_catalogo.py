@@ -196,6 +196,20 @@ FUNCIONES = (
         ("clientes.consultar",),
     ),
     _f(
+        "clientes.archivos.alta",
+        "Adjuntar documentos al alta de clientes",
+        "Clientes",
+        REGISTRO,
+        (
+            ("POST", C + "/alta-temporal"),
+            ("GET", C + "/alta-temporal/clases"),
+            ("POST", C + "/alta-temporal/{tramite}/archivos"),
+            ("POST", C + "/alta-temporal/{tramite}/confirmacion"),
+        ),
+        "/registrar-cliente",
+        ("clientes.registrar", "clientes.archivos.gestionar"),
+    ),
+    _f(
         "clientes.direcciones.consultar",
         "Consultar direcciones",
         "Clientes",
@@ -294,6 +308,7 @@ FUNCIONES = (
             ("GET", Q + "/{idCuenta}"),
             ("GET", Q + "/{idCuenta}/autorizados"),
             ("GET", Q + "/{idCuenta}/eventos"),
+            ("GET", Q + "/{idCuenta}/intereses"),
         ),
         "/cuentas",
     ),
@@ -317,6 +332,7 @@ FUNCIONES = (
         ("ASESOR", "ADMIN"),
         (
             ("POST", Q + "/{idCuenta}/cierre"),
+            ("POST", Q + "/{idCuenta}/cierre/liquidacion-intereses"),
             ("POST", Q + "/{idCuenta}/liquidacion-aportes"),
             ("POST", Q + "/{idCuenta}/liquidacion-aportes/pago-ahorro"),
         ),

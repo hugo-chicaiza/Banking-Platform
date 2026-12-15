@@ -35,11 +35,20 @@ class RepresentanteAcreditado(CamelModel):
     fecha_nombramiento: date
     fin_periodo: date | None = None
     respaldo_continuidad: RespaldoRepresentacion | None = None
+    id_archivo_soporte: int | None = Field(default=None, gt=0, le=2**53 - 1)
+    id_archivo_continuidad: int | None = Field(default=None, gt=0, le=2**53 - 1)
 
     @model_validator(mode="after")
     def validar_periodo(self) -> "RepresentanteAcreditado":
         if self.fin_periodo is not None and self.fin_periodo < self.fecha_nombramiento:
             raise ValueError("El período termina antes del nombramiento.")
+        if (
+            self.id_archivo_continuidad is not None
+            and self.respaldo_continuidad is None
+        ):
+            raise ValueError(
+                "El archivo de continuidad requiere su referencia documental."
+            )
         return self
 
 
@@ -50,6 +59,14 @@ class ReglaRepresentacion(CamelModel):
     representantes: list[RepresentanteAcreditado]
     minimo_firmantes: Annotated[int, Field(strict=True, gt=0)]
     obligatorios: list[Identificador] = Field(default_factory=list)
+
+    def adjuntos(self) -> set[int]:
+        return {
+            archivo
+            for persona in self.representantes
+            for archivo in (persona.id_archivo_soporte, persona.id_archivo_continuidad)
+            if archivo is not None
+        }
 
     @model_validator(mode="after")
     def validar_combinacion(self) -> "ReglaRepresentacion":
@@ -97,6 +114,7 @@ class VersionRepresentacion(CamelModel):
     nombres: dict[int, str] = Field(default_factory=dict)
     obligatorios: list[Identificador] = Field(default_factory=list)
     consentimiento: ConsentimientoEmpresarial | None = None
+    admite_archivos: bool = False
 
 
 class CambioRepresentacion(ReglaRepresentacion):
@@ -147,6 +165,9 @@ def listar_versiones(
         version = versiones.get(miembro["IdVersion"])
         if version is None:
             continue
+        version.admite_archivos = (
+            "IdArchivoSoporte" in miembro and "IdArchivoContinuidad" in miembro
+        )
         persona = miembro["IdRepresentante"]
         version.nombres[persona] = " ".join(
             filter(None, (miembro["Nombres"], miembro["Apellidos"]))
@@ -168,6 +189,8 @@ def listar_versiones(
                 )
                 if miembro["RespaldoContinuidad"]
                 else None,
+                id_archivo_soporte=miembro.get("IdArchivoSoporte"),
+                id_archivo_continuidad=miembro.get("IdArchivoContinuidad"),
             )
         )
     firmas = conn.execute(
@@ -259,10 +282,13 @@ def guardar_representacion_inicial(
     consentimiento: ConsentimientoEmpresarial,
     actor: int,
     fecha: date,
+    permitir_archivos: bool = False,
 ) -> int:
     """Guarda la regla y las constancias en la transacción del alta."""
     validar_firmas(regla, consentimiento, fecha)
-    version = insertar_version(conn, id_cliente, regla, actor, fecha)
+    version = insertar_version(
+        conn, id_cliente, regla, actor, fecha, permitir_archivos=permitir_archivos
+    )
     conn.execute(
         text("""
             INSERT Clientes.ConsentimientoEmpresarial
@@ -291,7 +317,18 @@ def insertar_version(
     regla: ReglaRepresentacion,
     actor: int,
     fecha: date,
+    *,
+    permitir_archivos: bool = False,
 ) -> int:
+    adjuntos = regla.adjuntos()
+    if adjuntos:
+        if not permitir_archivos:
+            raise problema(
+                422,
+                "RESPALDO_INVALIDO",
+                "Los archivos de una ficha existente no se pueden reutilizar para el alta.",
+            )
+        _validar_archivos(conn, id_cliente, adjuntos)
     for persona in sorted(
         regla.representantes, key=lambda representante: representante.id_cliente
     ):
@@ -337,7 +374,56 @@ def insertar_version(
             for continuidad in (persona.respaldo_continuidad,)
         ],
     )
+    if adjuntos:
+        conn.execute(
+            text("""
+                UPDATE Clientes.RepresentanteEmpresarial
+                SET IdArchivoSoporte=:soporte, IdArchivoContinuidad=:continuidad
+                WHERE IdVersion=:version AND IdRepresentante=:persona
+            """),
+            [
+                {
+                    "soporte": persona.id_archivo_soporte,
+                    "continuidad": persona.id_archivo_continuidad,
+                    "version": version,
+                    "persona": persona.id_cliente,
+                }
+                for persona in regla.representantes
+                if persona.id_archivo_soporte is not None
+                or persona.id_archivo_continuidad is not None
+            ],
+        )
     return int(version)
+
+
+def _validar_archivos(conn: Connection, id_cliente: int, archivos: set[int]) -> None:
+    if not conn.execute(
+        text("""
+            SELECT CASE WHEN COL_LENGTH('Clientes.RepresentanteEmpresarial','IdArchivoSoporte') IS NOT NULL
+              AND COL_LENGTH('Clientes.RepresentanteEmpresarial','IdArchivoContinuidad') IS NOT NULL
+              THEN 1 ELSE 0 END
+        """)
+    ).scalar_one():
+        raise problema(
+            503,
+            "EVIDENCIA_NO_DISPONIBLE",
+            "El respaldo digital de representantes requiere la migración de archivos.",
+        )
+    for archivo in sorted(archivos):
+        existe = conn.execute(
+            text("""
+                SELECT 1 FROM Clientes.ClienteArchivo WITH (HOLDLOCK)
+                WHERE IdCliente=:cliente AND IdArchivo=:archivo
+                  AND EstadoAnalisis='Limpio' AND ClaseDocumento='NOMBRAMIENTO'
+            """),
+            {"cliente": id_cliente, "archivo": archivo},
+        ).scalar_one_or_none()
+        if existe is None:
+            raise problema(
+                422,
+                "RESPALDO_INVALIDO",
+                "Selecciona un nombramiento limpio de esta ficha.",
+            )
 
 
 def cambiar_version(
@@ -399,7 +485,9 @@ def cambiar_version(
     """),
         {"fin": cambio.fecha_efectiva - timedelta(days=1), "version": actual.IdVersion},
     )
-    return insertar_version(conn, id_cliente, cambio, actor, fecha)
+    return insertar_version(
+        conn, id_cliente, cambio, actor, fecha, permitir_archivos=True
+    )
 
 
 def regla_empresarial_vigente(

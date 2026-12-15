@@ -58,6 +58,8 @@ def ctx(monkeypatch):
         "dependencias_activas",
         Mock(return_value=[]),
     )
+    monkeypatch.setattr(repository, "bloquear_corte_asignaciones", Mock())
+    monkeypatch.setattr(service, "_cajeros_vigentes", Mock(return_value=False))
     monkeypatch.setattr(repository, "actualizar_estado", escribir)
     monkeypatch.setattr(service, "encolar", auditoria)
     with TestClient(app) as cliente:

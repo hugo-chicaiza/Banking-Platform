@@ -25,7 +25,7 @@ from app.core.security.auth import Usuario
 from app.modules.aprobaciones.congelacion import congelar
 from app.modules.atm import repository, retiros_service, saldo_repository, service
 from app.modules.atm import retiros_repository as repo_gavetas
-from app.modules.atm.schemas import AtmRetiroRequest
+from app.modules.atm.schemas import AtmRetiroRequest, AtmTransferenciaRequest
 from app.modules.atm.session import SesionATM
 from app.modules.atm.terminal_auth import TerminalAutenticado, revalidar_terminal
 from app.modules.parametros.general import verificar_funcion
@@ -101,9 +101,20 @@ def huella(sesion: SesionATM, entrada: AtmRetiroRequest) -> bytes:
 class DependenciasATM(DependenciasNoConfiguradas):
     """Catálogo del retiro en el canal ATM y su contabilización por plantilla."""
 
-    def __init__(self, id_canal: int) -> None:
+    def __init__(
+        self,
+        id_canal: int,
+        tipo: str = "Retiro",
+        asiento: str = TIPO_ASIENTO_RETIRO,
+    ) -> None:
         self._canal = id_canal
+        self._tipo = tipo
+        self._asiento = asiento
         self.config: ConfiguracionCanal | None = None
+
+    @property
+    def id_canal(self) -> int:
+        return self._canal
 
     def verificar_habilitadas(self) -> None:
         return None
@@ -114,9 +125,9 @@ class DependenciasATM(DependenciasNoConfiguradas):
 
     def cargar(self, conn: Connection) -> ConfiguracionCanal:
         config = configuracion_canal(
-            conn, "Retiro", self._canal, CODIGO_CANAL, sin_jornada=False
+            conn, self._tipo, self._canal, CODIGO_CANAL, sin_jornada=False
         )
-        if config.asiento != TIPO_ASIENTO_RETIRO:
+        if config.asiento != self._asiento:
             raise problema(
                 503, "CONFIGURACION_INCOMPLETA", "El catálogo del canal es inválido."
             )
@@ -171,13 +182,15 @@ class AdaptadorATM(nucleo.AdaptadorCanal[ComprobanteRetiro]):
         deps: DependenciasATM,
         sesion: SesionATM,
         terminal: TerminalAutenticado,
-        entrada: AtmRetiroRequest,
+        entrada: AtmRetiroRequest | AtmTransferenciaRequest,
+        id_cuenta: int,
     ) -> None:
         super().__init__(deps)
         self.atm_deps = deps
         self.sesion = sesion
         self.terminal = terminal
         self.entrada = entrada
+        self.id_cuenta = id_cuenta
         self.gavetas: list[dict[str, Any]] = []
         self.billetes: tuple[retiros_service.BilletesPreparados, ...] = ()
 
@@ -189,7 +202,7 @@ class AdaptadorATM(nucleo.AdaptadorCanal[ComprobanteRetiro]):
         # Solo ids; nunca el PAN, el PIN ni la sesión.
         return (
             f"atm={self.sesion.id_atm} tarjeta={self.sesion.id_tarjeta}"
-            f" cuenta={self.entrada.id_cuenta}"
+            f" cuenta={self.id_cuenta}"
         )
 
     # --- fases del núcleo ------------------------------------------------------------
@@ -201,7 +214,7 @@ class AdaptadorATM(nucleo.AdaptadorCanal[ComprobanteRetiro]):
 
     def validar_repeticion(self, conn: Connection, previa: nucleo.Fila) -> None:
         # Solo el mismo terminal y la misma cuenta pueden repetir (la huella cubre tarjeta).
-        if previa["IdCuenta"] != self.entrada.id_cuenta:
+        if previa["IdCuenta"] != self.id_cuenta:
             raise problema(
                 409,
                 "REGISTRO_UNICO_REUTILIZADO",
@@ -244,7 +257,7 @@ class AdaptadorATM(nucleo.AdaptadorCanal[ComprobanteRetiro]):
             )
         self.agencia = str(agencia)
         tarjeta = repository.obtener_tarjeta(conn, self.sesion.id_tarjeta)
-        if tarjeta is None or tarjeta["id_cuenta"] != self.entrada.id_cuenta:
+        if tarjeta is None or tarjeta["id_cuenta"] != self.id_cuenta:
             raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no está disponible.")
         vencimiento = tarjeta.get("fecha_expiracion")
         if isinstance(vencimiento, datetime):
@@ -392,7 +405,7 @@ def ejecutar_retiro(
     if atm["id_atm"] != sesion.id_atm:
         raise problema(403, "TERMINAL_NO_AUTORIZADO", "El terminal no permite operar.")
     adaptador = AdaptadorATM(
-        DependenciasATM(atm["id_canal"]), sesion, terminal, entrada
+        DependenciasATM(atm["id_canal"]), sesion, terminal, entrada, entrada.id_cuenta
     )
     peticion = nucleo.Peticion(
         usuario=usuario_terminal(terminal, sesion),

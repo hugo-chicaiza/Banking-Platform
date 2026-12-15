@@ -38,7 +38,7 @@ CREATE SCHEMA Catalogo;
 GO
 CREATE SCHEMA Transacciones;
 GO
-CREATE TABLE Organizacion.Agencia(IdAgencia char(3) PRIMARY KEY);
+CREATE TABLE Organizacion.Agencia(IdAgencia char(3) PRIMARY KEY, Estado char(1) DEFAULT 'A');
 CREATE TABLE Organizacion.Usuarios(UsuarioID int PRIMARY KEY, Nombres varchar(40),
  Apellidos varchar(40), Estado varchar(20), KeyUsuario varchar(50), RolesWorkOS varchar(80), AgenciaID int);
 CREATE TABLE Organizacion.UsuarioAgencia(UsuarioID int, IdAgencia char(3), Activo bit,
@@ -114,7 +114,7 @@ CREATE TABLE Caja.DotacionesCaja(IdDotacionCaja int IDENTITY PRIMARY KEY,IdJorna
  IdBoveda int,AutorizadoPor int,Monto decimal(18,2),TipoDotacion varchar(20),
  Observacion varchar(500),IdFechaContable int,IdMovimientoBoveda bigint,Estado varchar(20) DEFAULT 'REGISTRADA');
 CREATE TABLE Caja.DotacionCajaDenominacion(IdDotacionCaja int,IdDenominacion int,Cantidad int);
-INSERT Organizacion.Agencia VALUES ('001'),('002');
+INSERT Organizacion.Agencia(IdAgencia) VALUES ('001'),('002');
 INSERT Contabilidad.FechaContable VALUES(1,'20261126',1,0,0,'19:00');
 INSERT Contabilidad.PeriodoContable VALUES(2026,11,'ABIERTO');
 INSERT Contabilidad.TiposAsiento VALUES(1,'CAJA_DOTACION','A',0);
@@ -355,6 +355,33 @@ def test_rechazo_no_aplica_efectivo(db_local):
     assert _efectos(db_local) == (250, 25, 0, 0, 0, 0)
 
 
+def test_bandeja_marca_solo_la_asignada_a_la_sesion(db_local):
+    """asignadaAMi sale de la fila real y de la sesión, con una sola lectura."""
+    propia = _solicitar(db_local)
+
+    def bandeja(roles, actor, agencia="001"):
+        with db_local.connect() as conn:
+            return {
+                s.id_solicitud: s.asignada_a_mi
+                for s in dotaciones.consultar(
+                    conn, usuario(*roles, agencia=agencia), actor, 55, None
+                )
+            }
+
+    assert bandeja(("SUPERVISOR",), 9) == {propia.id_solicitud: True}
+    assert bandeja(("SUPERVISOR",), 12) == {propia.id_solicitud: False}
+    assert bandeja(("CAJERO",), 7) == {propia.id_solicitud: False}
+    with pytest.raises(HTTPException) as otra_agencia:
+        bandeja(("SUPERVISOR",), 9, agencia="002")
+    assert otra_agencia.value.status_code == 404
+
+    with db_local.connect() as conn:
+        dotaciones.rechazar(
+            conn, usuario("SUPERVISOR"), 9, propia.id_solicitud, "Sin entrega"
+        )
+    assert bandeja(("SUPERVISOR",), 9) == {propia.id_solicitud: False}
+
+
 def _sin_calendario(monkeypatch):
     """Este esquema mínimo no incluye el cierre diario ni los parámetros (E7-02)."""
     monkeypatch.setattr(service.cierre_diario, "bloquear_dia", lambda *_: None)
@@ -376,7 +403,9 @@ def test_caj03_concurrencia_de_cajero_y_caja(db_local, monkeypatch, actores):
         "obtener_caja_fisica",
         lambda *_: {"IdAgencia": "001", "Estado": True},
     )
-    monkeypatch.setattr(caja_repo, "cajero_asignado", lambda *_: True)
+    monkeypatch.setattr(
+        service.agencias_repository, "principal_institucional", lambda *_: "001"
+    )
     datos = JornadaOpen.model_validate({"idCajaFisica": 2, "dineroInicial": 0})
 
     def abrir(actor):
@@ -496,7 +525,9 @@ def test_apertura_en_cero_y_primera_inicial(db_local, monkeypatch):
         "auditar",
         lambda *_: nullcontext(type("Registro", (), {"confirmar": lambda *_: None})()),
     )
-    monkeypatch.setattr(caja_repo, "cajero_asignado", lambda *_: True)
+    monkeypatch.setattr(
+        service.agencias_repository, "principal_institucional", lambda *_: "001"
+    )
     with db_local.connect() as conn:
         jornada = service.abrir_jornada(
             conn,
@@ -513,6 +544,105 @@ def test_apertura_en_cero_y_primera_inicial(db_local, monkeypatch):
     with db_local.connect() as conn:
         fila = caja_repo.obtener_jornada(conn, jornada.id_jornada_caja)
         assert fila is not None and fila["DineroInicial"] == 100
+
+
+def _abrir_con_e104(engine, monkeypatch, actor):
+    """Apertura con la regla institucional real (Organizacion.* en esta base)."""
+    monkeypatch.setattr(service, "proteger_apertura_caja", lambda *_: nullcontext())
+    _sin_calendario(monkeypatch)
+    monkeypatch.setattr(
+        service,
+        "auditar",
+        lambda *_: nullcontext(type("Registro", (), {"confirmar": lambda *_: None})()),
+    )
+    with engine.connect() as conn:
+        return service.abrir_jornada(
+            conn,
+            conn,
+            usuario("CAJERO"),
+            actor,
+            JornadaOpen.model_validate({"idCajaFisica": 2, "dineroInicial": 0}),
+            "127.0.0.1",
+        )
+
+
+def _usuario_37(engine):
+    # Caso de Azure dev (contador.dev): CAJERO y CONTADOR, AgenciaID 1, sin filas E1-04
+    # ni fila en Caja.CajerosAsignadosAgencia.
+    with engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT Organizacion.Usuarios VALUES "
+            "(37,'Maria','Mendoza','Activo','contador-dev','CAJERO,CONTADOR',1)"
+        )
+
+
+def test_usuario_sin_filas_e104_abre_con_su_principal_y_recibe_dotacion(
+    db_local, monkeypatch
+):
+    _usuario_37(db_local)
+    jornada = _abrir_con_e104(db_local, monkeypatch, 37)
+    assert jornada.dinero_inicial == 0
+    with db_local.connect() as conn:
+        opciones = dotaciones.consultar_autorizadores(
+            conn, usuario("CAJERO"), 37, jornada.id_jornada_caja
+        )
+    # 9 por E1-04; 7 por su AgenciaID (nunca tuvo filas); 13 revocado, 14 sin vínculo,
+    # 11 inactivo y 10 de otra agencia quedan fuera.
+    assert [opcion.id_usuario for opcion in opciones] == [9, 7]
+    solicitud = _solicitar(db_local, actor=37, jornada=jornada.id_jornada_caja)
+    dotacion, repetida = _confirmar(db_local, solicitud.id_solicitud)
+    assert not repetida and dotacion.monto == 100
+    with db_local.connect() as conn:
+        fila = caja_repo.obtener_jornada(conn, jornada.id_jornada_caja)
+        assert fila is not None and fila["DineroInicial"] == 100
+
+
+@pytest.mark.parametrize(
+    ("filas", "principal", "detalle"),
+    [
+        # Revocada: la fila inactiva impide el respaldo por AgenciaID
+        ("(37,'001',0)", 1, "No tiene una agencia principal vigente asignada."),
+        # Trasladada a 002 por AUT-08: la caja de 001 ya no es suya
+        ("(37,'001',0),(37,'002',1)", 2, "La caja no pertenece a su agencia"),
+        # Filas E1-04 activas que no incluyen su principal
+        ("(37,'002',1)", 1, "No tiene una agencia principal vigente asignada."),
+    ],
+)
+def test_apertura_respeta_revocaciones_y_traslados_de_e104(
+    db_local, monkeypatch, filas, principal, detalle
+):
+    _usuario_37(db_local)
+    with db_local.begin() as conn:
+        conn.exec_driver_sql(f"INSERT Organizacion.UsuarioAgencia VALUES {filas}")
+        conn.exec_driver_sql(
+            f"UPDATE Organizacion.Usuarios SET AgenciaID={principal} WHERE UsuarioID=37"
+        )
+    with pytest.raises(HTTPException) as error:
+        _abrir_con_e104(db_local, monkeypatch, 37)
+    assert error.value.status_code == 409
+    assert "CAJERO_NO_ASIGNADO_A_AGENCIA" in str(error.value.detail)
+    assert detalle in str(error.value.detail)
+    with db_local.connect() as conn:
+        assert (
+            conn.scalar(
+                text("SELECT COUNT(*) FROM Caja.JornadasCaja WHERE IdUsuario=37")
+            )
+            == 0
+        )
+
+
+def test_agencia_inactiva_no_abre_aunque_la_asignacion_siga_vigente(
+    db_local, monkeypatch
+):
+    _usuario_37(db_local)
+    with db_local.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE Organizacion.Agencia SET Estado='I' WHERE IdAgencia='001'"
+        )
+    with pytest.raises(HTTPException) as error:
+        _abrir_con_e104(db_local, monkeypatch, 37)
+    assert error.value.status_code == 409
+    assert "AGENCIA_NO_ACTIVA" in str(error.value.detail)
 
 
 def test_inicial_con_cuadre_previo_rechaza_sin_efectos(db_local):

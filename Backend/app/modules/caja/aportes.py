@@ -59,6 +59,13 @@ class AdaptadorAporte(service.AdaptadorVentanilla):
             raise problema(
                 409, "FECHA_CONTABLE_NO_CONFIGURADA", "Falta la fecha contable."
             )
+        if self.prevalidacion:
+            # Misma validación de E6-09, sin auditar un rechazo ni activar la cuenta:
+            # la prevalidación no deja rastro (la transacción se revierte de todos modos).
+            certificados.validar_aporte(
+                conn, self.datos.id_cuenta, self.agencia, self.datos.monto, dia["fecha"]
+            )
+            return
         certificados.preparar_aporte(
             conn,
             self.datos.id_cuenta,

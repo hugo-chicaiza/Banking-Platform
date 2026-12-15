@@ -160,9 +160,17 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.aportes import OPERACION as liquidacion_aportes
     from app.modules.cuentas.cambio_subproducto import OPERACION as cambio_subproducto
     from app.modules.cuentas.cierre import OPERACION as cierre_cuenta
+    from app.modules.cuentas.liquidacion_intereses import (
+        OPERACION as liquidacion_intereses,
+    )
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
+    from app.modules.interbancarias.aprobaciones import (
+        OPERACION_RECEPCION,
+        OPERACION_TRANSITO,
+    )
+    from app.modules.interbancarias.aprobaciones import OPERACIONES as interbancarias
     from app.modules.parametros.cancelacion import OPERACION as cancelacion_parametro
     from app.modules.parametros.limites import OPERACION as operacion_limites
     from app.modules.tarjetas.aprobacion import OPERACION as solicitud_tarjeta
@@ -183,6 +191,10 @@ def registro_inicial() -> Registro:
     )
     registro.agregar(cancelacion_parametro)
     registro.agregar(operacion_monetaria)
+    for operacion in interbancarias:
+        registro.agregar(operacion)
+    registro.agregar(OPERACION_RECEPCION)
+    registro.agregar(OPERACION_TRANSITO)
     registro.agregar(limite_efectivo_caja)
     registro.agregar(reverso_transaccion)
     registro.agregar(OPERACION_BAJA)
@@ -199,6 +211,7 @@ def registro_inicial() -> Registro:
     registro.agregar(cambio_subproducto)
     registro.agregar(reverso_desembolso)
     registro.agregar(cierre_cuenta)
+    registro.agregar(liquidacion_intereses)
     registro.agregar(liquidacion_aportes)
     registro.agregar(operacion_mapeo())
     registro.agregar(OPERACION_EDICION)

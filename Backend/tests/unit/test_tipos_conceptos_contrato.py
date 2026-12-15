@@ -43,6 +43,7 @@ _TIPO_RESPUESTA = {
     "nombre": "Depósito en ventanilla",
     "descripcion": "Depósito",
     "es_manual": False,
+    "origen": "AUTOMATICO",
     "modulo": "Caja",
     "requiere_aprobacion": False,
     "tiene_plantilla_vigente": True,

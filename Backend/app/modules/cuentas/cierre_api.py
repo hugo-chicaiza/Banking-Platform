@@ -5,14 +5,19 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request, Response
 from sqlalchemy import Connection
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    problema,
+    solo_parametros,
+)
 from app.core.database.db import cooperativa
 from app.core.pdf import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.cuentas import cierre
+from app.modules.cuentas import cierre, liquidacion_intereses
 from app.modules.parametros.service import hoy
 
 router = APIRouter(
@@ -79,6 +84,34 @@ def solicitar_cierre(
         aprobaciones.contexto(request, usuario),
     )
     return SolicitudAceptada(id_solicitud=solicitud)
+
+
+@router.post(
+    "/cuentas/{idCuenta}/cierre/liquidacion-intereses",
+    operation_id="CTACierreLiquidacionIntereses",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-roles": list(_ROLES_SOLICITAR)},
+)
+def solicitar_liquidacion_intereses(
+    idCuenta: IdCuenta,
+    datos: cierre.SolicitarCierre,
+    usuario: Solicitante,
+    request: Request,
+    actor: aprobaciones.Actual,
+    cola: aprobaciones.Cola,
+) -> SolicitudAceptada:
+    """Solicita el pago de los intereses conciliados antes de cerrar una cuenta."""
+    id_solicitud = cola.solicitar(
+        actor,
+        liquidacion_intereses.CODIGO,
+        Objetivo(cierre.TIPO, str(idCuenta), _agencia(usuario)),
+        datos.model_dump(mode="json", by_alias=True),
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
 
 
 @router.get(

@@ -81,7 +81,8 @@ membresías ni invitaciones.
 La revisión de `Backend/app`, scripts y rutas no encontró un escritor de alta de
 usuarios, invitaciones ni asignación de cajeros. Auth solo implementa AUT-01..04;
 `_resolver_usuario` sincroniza `RolesWorkOS` del vínculo existente, no crea ni
-asigna usuarios. El lector de `Caja.CajerosAsignadosAgencia` tampoco es un alta.
+asigna usuarios. La asignación de cajeros es la de E1-04 (`Organizacion.UsuarioAgencia`);
+`Caja.CajerosAsignadosAgencia` solo se conserva como historia.
 
 Los flujos están documentados en:
 

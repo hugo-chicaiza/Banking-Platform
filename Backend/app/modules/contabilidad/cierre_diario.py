@@ -151,6 +151,20 @@ def _aplicar_devengo_creditos(
     aplicar(conn, dia, contexto)
 
 
+def _verificar_intereses_ahorro(conn: Connection, dia: Dia) -> Resultado:
+    from app.modules.cuentas.intereses import verificar
+
+    return verificar(conn, dia)
+
+
+def _aplicar_intereses_ahorro(
+    conn: Connection, dia: Dia, contexto: ContextoCierre
+) -> None:
+    from app.modules.cuentas.intereses import aplicar
+
+    aplicar(conn, dia, contexto)
+
+
 def _aplicar_cartera_mensual(
     conn: Connection, dia: Dia, contexto: ContextoCierre
 ) -> None:
@@ -184,6 +198,15 @@ if get_settings().e913_devengo_cierre:
         )
     )
 
+if get_settings().e613_inicio_devengo is not None:
+    PASOS.append(
+        Paso(
+            "CTA_INTERESES_AHORRO",
+            "Devengo y capitalización de intereses de ahorro",
+            _verificar_intereses_ahorro,
+            _aplicar_intereses_ahorro,
+        )
+    )
 
 if get_settings().e914_cierre_mensual:
     PASOS.append(
@@ -285,8 +308,10 @@ def pendiente(conn: Connection) -> dict[str, Any]:
     """El día que toca cerrar y el resultado de sus verificaciones (solo lectura).
 
     Con cierres previos: el primer día contable posterior al último cerrado. En el
-    primer cierre: el último día contable anterior al vigente. Ninguno si ese día no
-    es anterior al vigente.
+    primer cierre: el primer día contable del mes ABIERTO más antiguo, porque los días
+    anteriores al primer cierre ya no se cierran y el cierre mensual exige todos los
+    del mes. Sin meses abiertos: el último día contable anterior al vigente. Ninguno si
+    ese día no es anterior al vigente.
     """
     with conn.begin():
         vigente = _fecha_vigente(conn)
@@ -294,7 +319,8 @@ def pendiente(conn: Connection) -> dict[str, Any]:
         candidato = (
             repo.siguiente_dia_contable(conn, ultimo["fecha"])
             if ultimo is not None
-            else repo.ultimo_dia_contable_antes(conn, vigente)
+            else repo.primer_dia_contable_abierto(conn, vigente)
+            or repo.ultimo_dia_contable_antes(conn, vigente)
         )
         base = {
             "primer_cierre": ultimo is None,

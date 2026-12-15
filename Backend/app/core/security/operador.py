@@ -144,6 +144,7 @@ def encolar_evento(
     id_objetivo: str,
     descripcion: str,
     cambios: dict[str, Any] | None = None,
+    id_interno: int | None = None,
 ) -> None:
     """E0-05 B: escribe un evento de éxito en `Auditoria.EventoPendiente` **dentro de la
     transacción abierta de la operación** (los dos o ninguno); el relevo lo pasa a la
@@ -159,7 +160,7 @@ def encolar_evento(
             "codigo": codigo,
             "sujeto": sujeto,
             # El relevo busca el UsuarioID por `sujeto` al pasar el evento a la bitácora
-            "idInterno": None,
+            "idInterno": id_interno,
             "organizacion": organizacion,
             "roles": roles,
             "agencia": agencia,

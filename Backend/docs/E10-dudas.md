@@ -52,3 +52,23 @@ COMYF, resoluciones JPRF, SEPS segmento 3, LOPDP, PCI DSS 4.0 / PCI PIN, ASVS. E
   comisión según catálogo. Falta fila `Transferencia` en `Transacciones.TipoTransaccionCanal` (IdCanal 2).
 - Cuadre: el asiento de faltante/sobrante sale al cerrar el arqueo. Tabla real `CuadreATM` usa
   IdFechaContable, IdUsuarioResponsable, FechaHoraCuadre, ConteoMaquina y CHECK de doble custodia/fórmula.
+
+
+## Cierre de la segunda ronda (decisiones del usuario)
+
+- Migración aplicada sin bitácora (`202612061600`, `202612070900` en CooperativaDB y `202612061610` en SeguridadDB),
+  con el login de la aplicación y tras un ensayo con rollback.
+- ATM-05: solo entre cuentas del mismo propietario (mismo `IdCliente`), cuenta activa. Destino inexistente,
+  ajeno o no operable responden el mismo 404 `CUENTA_DESTINO_NO_ENCONTRADA`; origen = destino es 422.
+  Tope parametrizable en `Parametros.LimiteOperacion` (`Transferencia_Enviada`, canal ATM): 500 por operación y
+  1000 diario. NO es un dato de mercado: es un valor inicial conservador; el cupo del canal
+  (`ProductoCanalCupo`: 300 por operación / 500 diario en el subproducto más bajo) sigue aplicando y manda el más
+  estricto. Se ajusta por la cola de límites E1-11.
+- Una sola transacción `Transferencia_Enviada` (igual que ventanilla) con crédito al destino como movimiento; el
+  texto del issue habla de dos transacciones, el código existente usa una.
+- Cuadre (ATM-15): `TotalDepositos` = abastecimientos del día; `TotalRetiros` = retiros completados y no reversados
+  + descargas. Saldo inicial: se acepta el enviado pero debe coincidir con el físico del cuadre anterior.
+  El arqueo exige una persona distinta de quien abrió el cuadre (CHECK real de la tabla). El asiento
+  ATM_FALTANTE/ATM_SOBRANTE sale al cerrar el arqueo.
+- Pendientes de decidir: habilitar `FUNCION_ATM_RETIRO/REVERSO/TRANSFERENCIA` en el ambiente; si el conteo físico
+  incluye la bandeja de rechazo (RETRACT); regularización de piezas de un reverso (AJUSTE_* aún sin endpoint).

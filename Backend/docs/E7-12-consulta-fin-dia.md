@@ -41,7 +41,11 @@ mismo criterio del cierre diario (E4-06). Esta consulta no cierra ni bloquea nad
 | `EFECTIVO_DEVUELTO` | Lo devuelto no es igual a lo contado, o hay una devolución sin resolver |
 | `BOVEDA_CUADRADA` | El saldo no es igual a la suma de denominaciones |
 | `SOLICITUDES_RESUELTAS` | Hay aprobaciones, dotaciones o movimientos de bóveda pendientes |
-| `INTERBANCARIAS_ENVIADAS` | Siempre `NO_DISPONIBLE` hasta E7-14 |
+| `INTERBANCARIAS_ENVIADAS` | Órdenes de la agencia aprobadas y elegibles para el último corte vencido que todavía no se habían enviado al momento de observación. `NO_DISPONIBLE` antes del corte o sin configuración de E7-14. |
+| `INTERBANCARIAS_CONCILIACION_SALIDA` | Obligaciones salientes abiertas al corte, importe y diferencia del cierre contable. Un movimiento ajeno o un auxiliar no válido impide certificar el corte. |
+| `INTERBANCARIAS_CONCILIACION_TRANSITO` | Obligaciones de tránsito abiertas al corte y resultado del auxiliar del mismo día contable. `FALLIDO` si hay diferencias o evidencia no certificable. |
+
+Si falta el cálculo nocturno o el día sigue abierto, los puntos de conciliación informan `NO_DISPONIBLE` y muestran las obligaciones que ya tienen efecto. Cada punto mantiene el contrato `PuntoFinDeDia`. La conciliación se consulta con el alcance por organización y agencia de E7-12. Las diferencias registradas se muestran en `detalle` y el estado `FALLIDO` afecta la evaluación `listo`.
 
 - Una jornada abierta aparece también en los puntos de conteo y efectivo.
 - `pendientes` muestra hasta 50 elementos con su enlace; `cantidad` es el total.

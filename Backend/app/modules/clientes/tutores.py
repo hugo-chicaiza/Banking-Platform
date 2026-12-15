@@ -58,6 +58,23 @@ edicion = [Depends(require_roles("ADMIN", "ASESOR"))]
 Db = Annotated[Connection, Depends(cooperativa)]
 
 
+def _exigir_acceso_respaldos(
+    conn: Connection, titular: int, usuario: Usuario | None
+) -> None:
+    from app.modules.clientes.archivos import _cliente
+
+    if usuario is None:
+        raise problema(403, "SIN_PERMISO", "Se requiere acceso a los respaldos.")
+    autorizado = (
+        "clientes.archivos.consultar" in funciones.efectivos(usuario).funciones
+        if funciones.activa()
+        else "cli-archivo-ver" in usuario.permisos
+    )
+    if not autorizado:
+        raise problema(403, "SIN_PERMISO", "Se requiere acceso a los respaldos.")
+    _cliente(conn, titular, usuario, escribir=True)
+
+
 class AltaTutor(CamelModel):
     id_cliente_relacionado: int = Field(gt=0)
     fecha_efectiva: date
@@ -136,6 +153,9 @@ def registrar_cambio_de_representacion(
         "Cambio de representación",
     ) as registro:
         try:
+            adjuntos = cambio.adjuntos()
+            if adjuntos:
+                _exigir_acceso_respaldos(conn, idCliente, usuario)
             version = cambiar_version(
                 conn,
                 idCliente,
@@ -149,7 +169,7 @@ def registrar_cambio_de_representacion(
                 conn,
                 cambios={
                     "antes": {"idVersion": cambio.id_version_anterior},
-                    "despues": {"idVersion": version},
+                    "despues": {"idVersion": version, "archivos": sorted(adjuntos)},
                 },
             )
             conn.commit()
@@ -354,22 +374,7 @@ def _guardar(
         if datos.id_archivo_soporte_alta is not None or (
             isinstance(datos, RelevoTutor) and datos.id_archivo_soporte_fin is not None
         ):
-            from app.modules.clientes.archivos import _cliente
-
-            if usuario is None:
-                raise problema(
-                    403, "SIN_PERMISO", "Se requiere acceso a los respaldos."
-                )
-            autorizado = (
-                "clientes.archivos.consultar" in funciones.efectivos(usuario).funciones
-                if funciones.activa()
-                else "cli-archivo-ver" in usuario.permisos
-            )
-            if not autorizado:
-                raise problema(
-                    403, "SIN_PERMISO", "Se requiere acceso a los respaldos."
-                )
-            _cliente(conn, titular, usuario, escribir=True)
+            _exigir_acceso_respaldos(conn, titular, usuario)
         # El bloqueo de la ficha serializa el alta y el relevo para este menor.
         if not _titular(conn, titular, fecha, datos.fecha_efectiva):
             raise problema(

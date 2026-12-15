@@ -1,3 +1,5 @@
+from datetime import date
+from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
@@ -10,10 +12,17 @@ from app.core.security.auth import Usuario, UsuarioActual, require_auth, require
 from app.core.security.operador import IdInterno, auditar, exigir_id_interno
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth.agencias import agencia_consulta_asientos, exigir_matriz
-from app.modules.contabilidad import corte_workos, importaciones, service
+from app.modules.contabilidad import (
+    corte_workos,
+    importaciones,
+    service,
+    trazabilidad,
+)
 from app.modules.contabilidad.schemas import (
     INT32_MAX,
+    INT64_MAX,
     Asiento,
+    AsientoDetalle,
     AsientoManual,
     AsientoManualCreado,
     CuentaContable,
@@ -299,6 +308,20 @@ _asientos_router = APIRouter(
 # porque pueden aparecer valores nuevos.
 
 
+_ERRORES_CON04: dict[int | str, dict[str, Any]] = {
+    400: {
+        **RESPUESTAS_ERROR[400],
+        "description": (
+            "RANGO_REQUERIDO: faltan fechaDesde o fechaHasta (o fecha). RANGO_INVALIDO: "
+            "fechaHasta anterior a fechaDesde. RANGO_EXCEDIDO: más de "
+            f"{service.MAX_DIAS_ASIENTOS} días. RANGO_MONTO_INVALIDO: montoMin mayor "
+            "que montoMax. FECHA_INVALIDA, ORDEN_INVALIDO, PARAMETRO_INVALIDO o "
+            "DATOS_INVALIDOS."
+        ),
+    }
+}
+
+
 @_asientos_router.get(
     "/asientos",
     operation_id="CON04",
@@ -306,40 +329,121 @@ _asientos_router = APIRouter(
     dependencies=[
         Depends(
             solo_parametros(
-                "fecha", "origen", "idAgencia", "estado", "page", "pageSize", "sort"
+                "fecha",
+                "fechaDesde",
+                "fechaHasta",
+                "origen",
+                "idAgencia",
+                "estado",
+                "idCuentaContable",
+                "numeroAsiento",
+                "idTransaccion",
+                "montoMin",
+                "montoMax",
+                "idUsuario",
+                "page",
+                "pageSize",
+                "sort",
             )
         )
     ],
+    responses=_ERRORES_CON04,
     openapi_extra={"x-roles": _ROLES_ASIENTOS},
 )
 def listar_asientos(
     conn: Db,
     usuario: Annotated[Usuario, Depends(require_auth)],
+    fecha_desde: Annotated[
+        date | None,
+        Query(alias="fechaDesde", description="Desde este día, incluido (YYYY-MM-DD)"),
+    ] = None,
+    fecha_hasta: Annotated[
+        date | None,
+        Query(alias="fechaHasta", description="Hasta este día, incluido (YYYY-MM-DD)"),
+    ] = None,
     fecha: Annotated[
-        str | None, Query(max_length=10, description="Fecha del asiento, YYYY-MM-DD")
+        str | None,
+        Query(
+            max_length=10,
+            description="Un solo día, YYYY-MM-DD: atajo de fechaDesde = fechaHasta",
+        ),
     ] = None,
     origen: Annotated[str | None, Query(min_length=1, max_length=20)] = None,
     id_agencia: Annotated[
         str | None, Query(alias="idAgencia", min_length=3, max_length=3)
     ] = None,
     estado: Annotated[str | None, Query(min_length=1, max_length=20)] = None,
+    id_cuenta_contable: Annotated[
+        int | None,
+        Query(
+            alias="idCuentaContable",
+            ge=1,
+            le=INT32_MAX,
+            description="Asientos con al menos una línea en esta cuenta",
+        ),
+    ] = None,
+    numero_asiento: Annotated[
+        str | None, Query(alias="numeroAsiento", min_length=1, max_length=30)
+    ] = None,
+    id_transaccion: Annotated[
+        int | None, Query(alias="idTransaccion", ge=1, le=INT64_MAX)
+    ] = None,
+    monto_min: Annotated[
+        Decimal | None,
+        Query(
+            alias="montoMin",
+            ge=0,
+            max_digits=18,
+            decimal_places=2,
+            description="Sobre totalDebito",
+        ),
+    ] = None,
+    monto_max: Annotated[
+        Decimal | None,
+        Query(
+            alias="montoMax",
+            ge=0,
+            max_digits=18,
+            decimal_places=2,
+            description="Sobre totalDebito",
+        ),
+    ] = None,
+    id_usuario: Annotated[
+        int | None,
+        Query(
+            alias="idUsuario",
+            ge=1,
+            le=INT32_MAX,
+            description="Usuario que registró el asiento",
+        ),
+    ] = None,
     page: Annotated[int, Query(ge=1, le=INT32_MAX)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     sort: Annotated[
         str | None, Query(max_length=40, description="campo,asc|desc")
     ] = None,
 ) -> Any:
-    """CON-04 · Asientos paginados; por defecto fechaAsiento desc. Sin detalle.
+    """CON-04 · Asientos de un rango (fechaDesde y fechaHasta, hasta 93 días) con
+    filtros opcionales; por defecto fechaAsiento desc. Sin detalle.
 
-    Un asiento manual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO)
-    muestra los totales de sus líneas de borrador, que pueden no cuadrar.
+    Trae los totales del periodo (todas las páginas, sin los ANULADO). Un asiento
+    manual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO) muestra los
+    totales de sus líneas de borrador, que pueden no cuadrar.
     """
     return service.listar_asientos(
         conn,
         fecha=fecha,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
         origen=origen,
         id_agencia=agencia_consulta_asientos(usuario, id_agencia),
         estado=estado,
+        id_cuenta_contable=id_cuenta_contable,
+        numero_asiento=numero_asiento,
+        id_transaccion=id_transaccion,
+        monto_min=monto_min,
+        monto_max=monto_max,
+        id_usuario=id_usuario,
         page=page,
         page_size=page_size,
         sort=sort,
@@ -349,7 +453,7 @@ def listar_asientos(
 @_asientos_router.get(
     "/asientos/{idAsiento}",
     operation_id="CON05",
-    response_model=Asiento,
+    response_model=AsientoDetalle,
     dependencies=[Depends(solo_parametros())],
     openapi_extra={"x-roles": _ROLES_ASIENTOS},
 )
@@ -364,10 +468,13 @@ def obtener_asiento(
     IdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,
     PENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de
     la línea del borrador en idMovimientoContable e idTransaccion en null.
+
+    Incluye quién registró el asiento y, si es manual y está contabilizado, quién lo
+    aprobó.
     """
     resultado = service.obtener_asiento(conn, id_asiento)
     agencia_consulta_asientos(usuario, resultado["id_agencia"])
-    return resultado
+    return {**resultado, **trazabilidad.consultar(conn, resultado)}
 
 
 router.include_router(_asientos_router)
@@ -399,8 +506,9 @@ _NO_EDITABLE = (
 _SIN_PERMISO_Y_AUTOAPROBACION = _error(
     403,
     "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en "
-    "POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 "
-    "APROBADOR_ES_SOLICITANTE si intenta aprobarlo.",
+    "POST /aprobaciones/{idSolicitud}/aprobar: quien envió la solicitud recibe "
+    "403 APROBADOR_ES_SOLICITANTE si intenta aprobarla; en el envío de un asiento, "
+    "también quien lo registró.",
 )
 _PENDIENTE_APROBACION = {
     "model": SolicitudAceptada,

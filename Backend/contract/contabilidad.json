@@ -514,7 +514,7 @@
         "type": "object"
       },
       "CierrePendiente": {
-        "description": "GET /cierres-diarios/pendiente: el día que toca cerrar y sus verificaciones.\n\n`fecha` es None si no hay día por cerrar (todos los días contables anteriores al\nvigente ya están cerrados). En el primer cierre (`primerCierre`) se propone el\núltimo día contable anterior al vigente; se puede cerrar cualquier día pasado.",
+        "description": "GET /cierres-diarios/pendiente: el día que toca cerrar y sus verificaciones.\n\n`fecha` es None si no hay día por cerrar (todos los días contables anteriores al\nvigente ya están cerrados). En el primer cierre (`primerCierre`) se propone el\nprimer día contable del mes ABIERTO más antiguo (sin meses abiertos, el último\nanterior al vigente); se puede cerrar cualquier día pasado, pero los anteriores al\nprimer cierre ya no se cierran y su mes no podrá cerrarse.",
         "properties": {
           "fecha": {
             "anyOf": [
@@ -1301,7 +1301,12 @@
         "type": "object"
       },
       "PageAsiento": {
+        "description": "Página de CON-04. `total` cuenta todo lo filtrado (para paginar); `cantidad` y\nlos totales del periodo (#452) cubren todas las páginas y no cuentan los ANULADO.",
         "properties": {
+          "cantidad": {
+            "title": "Cantidad",
+            "type": "integer"
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/Asiento"
@@ -1320,13 +1325,24 @@
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "totalCreditoPeriodo": {
+            "title": "Totalcreditoperiodo",
+            "type": "number"
+          },
+          "totalDebitoPeriodo": {
+            "title": "Totaldebitoperiodo",
+            "type": "number"
           }
         },
         "required": [
           "items",
           "page",
           "pageSize",
-          "total"
+          "total",
+          "cantidad",
+          "totalDebitoPeriodo",
+          "totalCreditoPeriodo"
         ],
         "title": "PageAsiento",
         "type": "object"
@@ -2910,6 +2926,15 @@
             "type": "boolean",
             "title": "Esmanual"
           },
+          "origen": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "AUTOMATICO"
+            ],
+            "title": "Origen",
+            "description": "MANUAL si lo registra una persona (esManual); AUTOMATICO si lo genera una operación."
+          },
           "modulo": {
             "anyOf": [
               {
@@ -2948,6 +2973,7 @@
           "nombre",
           "descripcion",
           "esManual",
+          "origen",
           "modulo",
           "requiereAprobacion",
           "tienePlantillaVigente",
@@ -3061,6 +3087,146 @@
           "asignado"
         ],
         "title": "AsignacionAnual"
+      },
+      "AsientoDetalle": {
+        "properties": {
+          "idAsientoContable": {
+            "type": "integer",
+            "title": "Idasientocontable"
+          },
+          "numeroAsiento": {
+            "type": "string",
+            "title": "Numeroasiento"
+          },
+          "fechaAsiento": {
+            "type": "string",
+            "format": "date",
+            "title": "Fechaasiento"
+          },
+          "idTipoAsiento": {
+            "type": "integer",
+            "title": "Idtipoasiento"
+          },
+          "origen": {
+            "type": "string",
+            "title": "Origen"
+          },
+          "concepto": {
+            "type": "string",
+            "title": "Concepto"
+          },
+          "totalDebito": {
+            "type": "number",
+            "title": "Totaldebito"
+          },
+          "totalCredito": {
+            "type": "number",
+            "title": "Totalcredito"
+          },
+          "estado": {
+            "type": "string",
+            "title": "Estado"
+          },
+          "idAsientoReversion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idasientoreversion"
+          },
+          "idAgencia": {
+            "type": "string",
+            "title": "Idagencia"
+          },
+          "detalle": {
+            "items": {
+              "$ref": "#/components/schemas/MovimientoAsiento"
+            },
+            "type": "array",
+            "title": "Detalle"
+          },
+          "idUsuarioRegistro": {
+            "type": "integer",
+            "title": "Idusuarioregistro"
+          },
+          "nombreUsuarioRegistro": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombreusuarioregistro"
+          },
+          "fechaHoraRegistro": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Fechahoraregistro"
+          },
+          "idUsuarioAprobacion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idusuarioaprobacion"
+          },
+          "nombreUsuarioAprobacion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombreusuarioaprobacion"
+          },
+          "fechaHoraAprobacion": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechahoraaprobacion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "idAsientoContable",
+          "numeroAsiento",
+          "fechaAsiento",
+          "idTipoAsiento",
+          "origen",
+          "concepto",
+          "totalDebito",
+          "totalCredito",
+          "estado",
+          "idAsientoReversion",
+          "idAgencia",
+          "detalle",
+          "idUsuarioRegistro",
+          "nombreUsuarioRegistro",
+          "fechaHoraRegistro",
+          "idUsuarioAprobacion",
+          "nombreUsuarioAprobacion",
+          "fechaHoraAprobacion"
+        ],
+        "title": "AsientoDetalle",
+        "description": "CON-05: el asiento con su detalle y su trazabilidad (#456).\n\nLas fechas van en hora de Ecuador, sin zona. Los campos de aprobación van en null\nen los asientos automáticos y en los manuales sin contabilizar."
       }
     }
   },
@@ -3072,11 +3238,49 @@
   "paths": {
     "/api/v1/contabilidad/asientos": {
       "get": {
-        "description": "CON-04 · Asientos paginados; por defecto fechaAsiento desc. Sin detalle.\n\nUn asiento manual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO)\nmuestra los totales de sus líneas de borrador, que pueden no cuadrar.",
+        "description": "CON-04 · Asientos de un rango (fechaDesde y fechaHasta, hasta 93 días) con\nfiltros opcionales; por defecto fechaAsiento desc. Sin detalle.\n\nTrae los totales del periodo (todas las páginas, sin los ANULADO). Un asiento\nmanual sin contabilizar (BORRADOR, PENDIENTE_APROBACION o ANULADO) muestra los\ntotales de sus líneas de borrador, que pueden no cuadrar.",
         "operationId": "CON04",
         "parameters": [
           {
-            "description": "Fecha del asiento, YYYY-MM-DD",
+            "description": "Desde este día, incluido (YYYY-MM-DD)",
+            "in": "query",
+            "name": "fechaDesde",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Desde este día, incluido (YYYY-MM-DD)",
+              "title": "Fechadesde"
+            }
+          },
+          {
+            "description": "Hasta este día, incluido (YYYY-MM-DD)",
+            "in": "query",
+            "name": "fechaHasta",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Hasta este día, incluido (YYYY-MM-DD)",
+              "title": "Fechahasta"
+            }
+          },
+          {
+            "description": "Un solo día, YYYY-MM-DD: atajo de fechaDesde = fechaHasta",
             "in": "query",
             "name": "fecha",
             "required": false,
@@ -3090,7 +3294,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Fecha del asiento, YYYY-MM-DD",
+              "description": "Un solo día, YYYY-MM-DD: atajo de fechaDesde = fechaHasta",
               "title": "Fecha"
             }
           },
@@ -3146,6 +3350,126 @@
                 }
               ],
               "title": "Estado"
+            }
+          },
+          {
+            "description": "Asientos con al menos una línea en esta cuenta",
+            "in": "query",
+            "name": "idCuentaContable",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Asientos con al menos una línea en esta cuenta",
+              "title": "Idcuentacontable"
+            }
+          },
+          {
+            "in": "query",
+            "name": "numeroAsiento",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 30,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Numeroasiento"
+            }
+          },
+          {
+            "in": "query",
+            "name": "idTransaccion",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9223372036854775807,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idtransaccion"
+            }
+          },
+          {
+            "description": "Sobre totalDebito",
+            "in": "query",
+            "name": "montoMin",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sobre totalDebito",
+              "title": "Montomin"
+            }
+          },
+          {
+            "description": "Sobre totalDebito",
+            "in": "query",
+            "name": "montoMax",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0.0,
+                  "type": "number"
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Sobre totalDebito",
+              "title": "Montomax"
+            }
+          },
+          {
+            "description": "Usuario que registró el asiento",
+            "in": "query",
+            "name": "idUsuario",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 2147483647,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Usuario que registró el asiento",
+              "title": "Idusuario"
             }
           },
           {
@@ -3259,7 +3583,7 @@
                 }
               }
             },
-            "description": "Bad Request"
+            "description": "RANGO_REQUERIDO: faltan fechaDesde o fechaHasta (o fecha). RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_EXCEDIDO: más de 93 días. RANGO_MONTO_INVALIDO: montoMin mayor que montoMax. FECHA_INVALIDA, ORDEN_INVALIDO, PARAMETRO_INVALIDO o DATOS_INVALIDOS."
           },
           "401": {
             "content": {
@@ -4307,7 +4631,7 @@
     },
     "/api/v1/contabilidad/asientos/{idAsiento}": {
       "get": {
-        "description": "CON-05 · Asiento con su detalle.\n\nContabilizado o reversado: líneas de MovimientosContables ordenadas por\nIdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,\nPENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de\nla línea del borrador en idMovimientoContable e idTransaccion en null.",
+        "description": "CON-05 · Asiento con su detalle.\n\nContabilizado o reversado: líneas de MovimientosContables ordenadas por\nIdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,\nPENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de\nla línea del borrador en idMovimientoContable e idTransaccion en null.\n\nIncluye quién registró el asiento y, si es manual y está contabilizado, quién lo\naprobó.",
         "operationId": "CON05",
         "parameters": [
           {
@@ -4327,7 +4651,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Asiento"
+                  "$ref": "#/components/schemas/AsientoDetalle"
                 }
               }
             },
@@ -6225,7 +6549,7 @@
                 }
               }
             },
-            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarlo. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
+            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió la solicitud recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarla; en el envío de un asiento, también quien lo registró. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
           },
           "404": {
             "content": {
@@ -6802,7 +7126,7 @@
                 }
               }
             },
-            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarlo. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
+            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió la solicitud recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarla; en el envío de un asiento, también quien lo registró. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
           },
           "404": {
             "content": {

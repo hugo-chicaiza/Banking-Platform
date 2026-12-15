@@ -20,7 +20,12 @@ from app.modules.aprobaciones import repositorio as repo
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.aprobaciones.congelacion import congelar, verificar
 from app.modules.aprobaciones.identidad import Actor
-from app.modules.aprobaciones.registro import Objetivo, Operacion, Registro
+from app.modules.aprobaciones.registro import (
+    CorrelacionSolicitud,
+    Objetivo,
+    Operacion,
+    Registro,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +75,16 @@ class Servicio:
         self.identidad_vigente = resolver
 
     @staticmethod
+    def alcance(actor: Actor, operacion: Operacion, agencia: str | None) -> None:
+        actor.alcance(agencia)
+        if operacion.agencia_asignada and agencia not in actor.agencias:
+            raise problema(
+                403, "SIN_PERMISO", "La operación exige una agencia asignada."
+            )
+
+    @staticmethod
     def puede_solicitar(actor: Actor, operacion: Operacion, objetivo: Objetivo) -> None:
-        actor.alcance(objetivo.agencia)
+        Servicio.alcance(actor, operacion, objetivo.agencia)
         if (
             operacion.permiso_ejecucion
             and operacion.permiso_ejecucion not in actor.permisos
@@ -126,10 +139,21 @@ class Servicio:
         contexto: ContextoAuditoria,
         *,
         conexion_objetivo: Connection | None = None,
+        correlacion: CorrelacionSolicitud | None = None,
     ) -> int:
         operacion = self.registro.obtener(codigo, objetivo.tipo)
         self.puede_solicitar(actor, operacion, objetivo)
+        if operacion.solicitud_correlacionada != (correlacion is not None):
+            raise problema(
+                409,
+                "CORRELACION_INVALIDA",
+                "La operación requiere su circuito de solicitud.",
+            )
         with self.seguridad.begin() as seg:
+            if correlacion is not None:
+                existente = correlacion.recuperar(seg)
+                if existente is not None:
+                    return existente
             self._catalogo(seg, operacion)
             if operacion.aplicar_diferido:
                 operacion.manejador.version(seg, objetivo)
@@ -194,6 +218,8 @@ class Servicio:
                     },
                 ).scalar_one()
             )
+            if correlacion is not None:
+                correlacion.vincular(seg, id_)
             repo.evento(
                 seg,
                 id_,
@@ -253,6 +279,7 @@ class Servicio:
         operacion = self.registro.obtener(
             fila["CodigoTransaccion"], fila["TipoObjetivo"]
         )
+        self.alcance(actor, operacion, fila["IdAgencia"])
         if not operacion.permite_aprobar(actor):
             raise problema(
                 403, "SIN_PERMISO", "Falta el permiso efectivo de aprobacion."
@@ -398,7 +425,7 @@ class Servicio:
                 fila["ResueltoPor"], fila["IdOrganizacion"]
             )
             self.puede_solicitar(solicitante, operacion, objetivo)
-            resolutor.alcance(objetivo.agencia)
+            self.alcance(resolutor, operacion, objetivo.agencia)
             if (
                 resolutor.sujeto == solicitante.sujeto
                 or resolutor.id_interno == solicitante.id_interno
@@ -746,6 +773,7 @@ class Servicio:
         operacion = self.registro.obtener(
             fila["CodigoTransaccion"], fila["TipoObjetivo"]
         )
+        self.alcance(actor, operacion, fila["IdAgencia"])
         if (
             actor.sujeto == fila["SolicitadoPor"]
             or actor.id_interno == fila["IdInternoSolicitante"]
@@ -822,6 +850,8 @@ class Servicio:
                     raise problema(
                         403, "SIN_PERMISO", "La solicitud debe resolverla otra persona."
                     )
+                if operacion is not None and operacion.agencia_asignada:
+                    self.puede_solicitar(actor, operacion, self._objetivo(fila))
                 if actor.sujeto != fila["SolicitadoPor"]:
                     raise problema(
                         403, "SIN_PERMISO", "Solo el solicitante puede cancelar."
@@ -831,6 +861,7 @@ class Servicio:
                 operacion = self.registro.obtener(
                     fila["CodigoTransaccion"], fila["TipoObjetivo"]
                 )
+                self.alcance(actor, operacion, fila["IdAgencia"])
                 if (
                     actor.sujeto == fila["SolicitadoPor"]
                     or actor.id_interno == fila["IdInternoSolicitante"]

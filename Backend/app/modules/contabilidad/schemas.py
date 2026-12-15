@@ -40,6 +40,7 @@ class CuentaContable(CamelModel):
 # CON-04 / CON-05 · Asientos contables
 
 INT32_MAX = 2_147_483_647
+INT64_MAX = 9_223_372_036_854_775_807  # bigint (IdTransaccion)
 
 
 # #206 · Alta, edición, estado y baja de cuentas contables (contrato)
@@ -119,11 +120,32 @@ class Asiento(CamelModel):
     detalle: list[MovimientoAsiento]
 
 
+class AsientoDetalle(Asiento):
+    """CON-05: el asiento con su detalle y su trazabilidad (#456).
+
+    Las fechas van en hora de Ecuador, sin zona. Los campos de aprobación van en null
+    en los asientos automáticos y en los manuales sin contabilizar.
+    """
+
+    id_usuario_registro: int
+    nombre_usuario_registro: str | None
+    fecha_hora_registro: datetime
+    id_usuario_aprobacion: int | None
+    nombre_usuario_aprobacion: str | None
+    fecha_hora_aprobacion: datetime | None
+
+
 class PageAsiento(CamelModel):
+    """Página de CON-04. `total` cuenta todo lo filtrado (para paginar); `cantidad` y
+    los totales del periodo (#452) cubren todas las páginas y no cuentan los ANULADO."""
+
     items: list[Asiento]
     page: int
     page_size: int
     total: int
+    cantidad: int
+    total_debito_periodo: Money
+    total_credito_periodo: Money
 
 
 # E4-04 (#383) · Asientos manuales con aprobación y reverso (contrato)
@@ -215,7 +237,9 @@ class CierrePendiente(CamelModel):
 
     `fecha` es None si no hay día por cerrar (todos los días contables anteriores al
     vigente ya están cerrados). En el primer cierre (`primerCierre`) se propone el
-    último día contable anterior al vigente; se puede cerrar cualquier día pasado.
+    primer día contable del mes ABIERTO más antiguo (sin meses abiertos, el último
+    anterior al vigente); se puede cerrar cualquier día pasado, pero los anteriores al
+    primer cierre ya no se cierran y su mes no podrá cerrarse.
     """
 
     fecha: date | None
@@ -442,6 +466,10 @@ class TipoAsiento(CamelModel):
     nombre: str
     descripcion: str
     es_manual: bool
+    origen: Literal["MANUAL", "AUTOMATICO"] = Field(
+        description="MANUAL si lo registra una persona (esManual); AUTOMATICO si lo "
+        "genera una operación."
+    )
     modulo: str | None = Field(
         description="Módulo cuya operación genera el tipo (Caja, ATM, Creditos, "
         "Cuentas, Contabilidad); null mientras no esté asignado."

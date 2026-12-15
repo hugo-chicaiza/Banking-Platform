@@ -13,7 +13,7 @@ from sqlalchemy import Connection
 
 from app.core.database.db import cooperativa
 from app.main import app
-from app.modules.contabilidad import repository, service
+from app.modules.contabilidad import repository, service, trazabilidad
 from tests.sesion import simular_sesion
 
 
@@ -32,6 +32,7 @@ def client(monkeypatch):
             acceso_todas_agencias=False,
         ),
     )
+    monkeypatch.setattr(trazabilidad, "consultar", lambda conn, asiento: _TRAZABILIDAD)
     app.dependency_overrides[cooperativa] = lambda: None
     simular_sesion(app)
     yield TestClient(app)
@@ -472,10 +473,53 @@ _ASIENTO_JSON = {
     "idAgencia": "001",
 }
 
+# #456: CON-05 agrega quién registró y quién aprobó (test_trazabilidad_asiento.py)
+_TRAZABILIDAD = {
+    "id_usuario_registro": 12,
+    "nombre_usuario_registro": "Ana Mora",
+    "fecha_hora_registro": datetime(2026, 11, 4, 9, 30),
+    "id_usuario_aprobacion": None,
+    "nombre_usuario_aprobacion": None,
+    "fecha_hora_aprobacion": None,
+}
+_TRAZABILIDAD_JSON = {
+    "idUsuarioRegistro": 12,
+    "nombreUsuarioRegistro": "Ana Mora",
+    "fechaHoraRegistro": "2026-11-04T09:30:00",
+    "idUsuarioAprobacion": None,
+    "nombreUsuarioAprobacion": None,
+    "fechaHoraAprobacion": None,
+}
+
 _NO_LLEGA = Mock(side_effect=AssertionError("no debe llegar al repositorio"))
 
+# #452: el rango es obligatorio en CON-04 (criterio 1 del issue: 1 al 14 de octubre)
+_RANGO = {"fechaDesde": "2026-10-01", "fechaHasta": "2026-10-14"}
+_FILTROS_VACIOS = {
+    "fecha_desde": date(2026, 10, 1),
+    "fecha_hasta": date(2026, 10, 14),
+    "origen": None,
+    "id_agencia": "001",
+    "estado": None,
+    "id_cuenta_contable": None,
+    "numero_asiento": None,
+    "id_transaccion": None,
+    "monto_min": None,
+    "monto_max": None,
+    "id_usuario": None,
+}
 
-def _capturar_listado(monkeypatch, filas=None, total=None):
+
+def _resumen(total, cantidad=None, debito="150.00", credito="150.00"):
+    return {
+        "total": total,
+        "cantidad": total if cantidad is None else cantidad,
+        "total_debito_periodo": Decimal(debito),
+        "total_credito_periodo": Decimal(credito),
+    }
+
+
+def _capturar_listado(monkeypatch, filas=None, total=None, resumen=None):
     recibido = {}
 
     def _fn(conn, filtros, page, page_size, campo, direccion):
@@ -487,7 +531,9 @@ def _capturar_listado(monkeypatch, filas=None, total=None):
             direccion=direccion,
         )
         resultado = [_asiento()] if filas is None else filas
-        return resultado, len(resultado) if total is None else total
+        if resumen is not None:
+            return resultado, resumen
+        return resultado, _resumen(len(resultado) if total is None else total)
 
     monkeypatch.setattr(repository, "listar_asientos", _fn)
     return recibido
@@ -502,9 +548,17 @@ def test_con04_contrato_en_openapi():
     parametros = {p["name"] for p in operacion["parameters"]}
     assert parametros == {
         "fecha",
+        "fechaDesde",
+        "fechaHasta",
         "origen",
         "idAgencia",
         "estado",
+        "idCuentaContable",
+        "numeroAsiento",
+        "idTransaccion",
+        "montoMin",
+        "montoMax",
+        "idUsuario",
         "page",
         "pageSize",
         "sort",
@@ -512,7 +566,15 @@ def test_con04_contrato_en_openapi():
     esquema = operacion["responses"]["200"]["content"]["application/json"]["schema"]
     assert esquema["$ref"].endswith("/PageAsiento")
     pagina = spec["components"]["schemas"]["PageAsiento"]["properties"]
-    assert set(pagina) == {"items", "page", "pageSize", "total"}
+    assert set(pagina) == {
+        "items",
+        "page",
+        "pageSize",
+        "total",
+        "cantidad",
+        "totalDebitoPeriodo",
+        "totalCreditoPeriodo",
+    }
     asiento = spec["components"]["schemas"]["Asiento"]["properties"]
     assert set(asiento) == {*_ASIENTO_JSON, "detalle"}
     linea = spec["components"]["schemas"]["MovimientoAsiento"]["properties"]
@@ -534,7 +596,7 @@ def test_con05_contrato_en_openapi():
     assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     assert [p["name"] for p in operacion["parameters"]] == ["idAsiento"]
     esquema = operacion["responses"]["200"]["content"]["application/json"]["schema"]
-    assert esquema["$ref"].endswith("/Asiento")
+    assert esquema["$ref"].endswith("/AsientoDetalle")
     assert "404" in operacion["responses"]
 
 
@@ -545,7 +607,7 @@ def test_con04_roles_permitidos_reciben_la_pagina(client, monkeypatch, rol):
     simular_sesion(app, usuario_con_roles(rol))
     _capturar_listado(monkeypatch, total=877)
 
-    r = client.get(_ASIENTOS)
+    r = client.get(_ASIENTOS, params=_RANGO)
 
     assert r.status_code == 200
     assert r.json() == {
@@ -553,17 +615,20 @@ def test_con04_roles_permitidos_reciben_la_pagina(client, monkeypatch, rol):
         "page": 1,
         "pageSize": 20,
         "total": 877,
+        "cantidad": 877,
+        "totalDebitoPeriodo": 150.0,
+        "totalCreditoPeriodo": 150.0,
     }
 
 
-def test_con04_sin_parametros_usa_orden_y_pagina_por_defecto(client, monkeypatch):
+def test_con04_solo_rango_usa_orden_y_pagina_por_defecto(client, monkeypatch):
     recibido = _capturar_listado(monkeypatch)
 
-    r = client.get(_ASIENTOS)
+    r = client.get(_ASIENTOS, params=_RANGO)
 
     assert r.status_code == 200
     assert recibido == {
-        "filtros": {"fecha": None, "origen": None, "id_agencia": "001", "estado": None},
+        "filtros": _FILTROS_VACIOS,
         "page": 1,
         "page_size": 20,
         "campo": "fechaAsiento",
@@ -585,10 +650,12 @@ def test_con04_filtros_normalizados_llegan_al_repositorio(client, monkeypatch):
     )
 
     assert r.status_code == 200
+    # `fecha` sigue valiendo como atajo de un solo día
     assert recibido["filtros"] == {
-        "fecha": date(2026, 11, 4),
+        **_FILTROS_VACIOS,
+        "fecha_desde": date(2026, 11, 4),
+        "fecha_hasta": date(2026, 11, 4),
         "origen": "CAJA",
-        "id_agencia": "001",
         "estado": "CONTABILIZADO",
     }
 
@@ -597,7 +664,7 @@ def test_con04_origen_nuevo_no_es_rechazado(client, monkeypatch):
     # Texto libre, no enum: un origen que aún no existe en la DB se acepta.
     recibido = _capturar_listado(monkeypatch, filas=[])
 
-    r = client.get(_ASIENTOS, params={"origen": "transferencia"})
+    r = client.get(_ASIENTOS, params={**_RANGO, "origen": "transferencia"})
 
     assert r.status_code == 200
     assert recibido["filtros"]["origen"] == "TRANSFERENCIA"
@@ -609,7 +676,8 @@ def test_con04_paginacion_y_sort_llegan_al_repositorio(client, monkeypatch):
     recibido = _capturar_listado(monkeypatch, total=877)
 
     r = client.get(
-        _ASIENTOS, params={"page": "3", "pageSize": "100", "sort": "totalDebito,asc"}
+        _ASIENTOS,
+        params={**_RANGO, "page": "3", "pageSize": "100", "sort": "totalDebito,asc"},
     )
 
     assert r.status_code == 200
@@ -633,7 +701,7 @@ def test_con04_paginacion_y_sort_llegan_al_repositorio(client, monkeypatch):
 def test_con04_sort_invalido_es_400(client, monkeypatch, sort):
     monkeypatch.setattr(repository, "listar_asientos", _NO_LLEGA)
 
-    r = client.get(_ASIENTOS, params={"sort": sort})
+    r = client.get(_ASIENTOS, params={**_RANGO, "sort": sort})
 
     assert r.status_code == 400
     assert r.json()["code"] == "ORDEN_INVALIDO"
@@ -678,7 +746,7 @@ def test_con04_parametros_invalidos_son_400(client, consulta):
 def test_con04_filtro_solo_espacios_es_400(client, monkeypatch):
     monkeypatch.setattr(repository, "listar_asientos", _NO_LLEGA)
 
-    r = client.get(_ASIENTOS, params={"estado": "   "})
+    r = client.get(_ASIENTOS, params={**_RANGO, "estado": "   "})
 
     assert r.status_code == 400
     assert r.json()["code"] == "PARAMETRO_INVALIDO"
@@ -706,19 +774,24 @@ def test_con04_rol_fuera_de_la_tarea_recibe_403(client):
 
 def test_con04_repositorio_arma_sql_parametrizado_y_paginado():
     conn = Mock(spec=Connection)
-    conn.execute.return_value.scalar_one.return_value = 877
+    conn.execute.return_value.mappings.return_value.one.return_value = _resumen(877)
     conn.execute.return_value.mappings.return_value.all.return_value = []
 
-    filas, total = repository.listar_asientos(
+    filas, resumen = repository.listar_asientos(
         conn,
-        {"fecha": None, "origen": "CAJA", "id_agencia": "001", "estado": None},
+        {
+            **_FILTROS_VACIOS,
+            "fecha_desde": None,
+            "fecha_hasta": None,
+            "origen": "CAJA",
+        },
         3,
         50,
         "numeroAsiento",
         "asc",
     )
 
-    assert (filas, total) == ([], 877)
+    assert (filas, resumen) == ([], _resumen(877))
     (conteo, p_conteo), (consulta, p_consulta) = (
         (str(c.args[0]), c.args[1]) for c in conn.execute.call_args_list
     )
@@ -726,7 +799,7 @@ def test_con04_repositorio_arma_sql_parametrizado_y_paginado():
     assert p_conteo == {"origen": "CAJA", "id_agencia": "001"}
     assert "Origen = :origen" in consulta
     assert "IdAgencia = :id_agencia" in consulta
-    assert "FechaAsiento = :fecha" not in consulta
+    assert "FechaAsiento >= :fecha_desde" not in consulta
     assert "ORDER BY NumeroAsiento ASC, IdAsientoContable DESC" in consulta
     assert "OFFSET :offset ROWS FETCH NEXT :page_size ROWS ONLY" in consulta
     assert p_consulta == {
@@ -739,17 +812,12 @@ def test_con04_repositorio_arma_sql_parametrizado_y_paginado():
 
 def test_con04_repositorio_sin_desempate_doble_al_ordenar_por_id():
     conn = Mock(spec=Connection)
-    conn.execute.return_value.scalar_one.return_value = 0
+    conn.execute.return_value.mappings.return_value.one.return_value = _resumen(0)
     conn.execute.return_value.mappings.return_value.all.return_value = []
 
     repository.listar_asientos(
         conn,
-        {
-            "fecha": date(2026, 11, 4),
-            "origen": None,
-            "id_agencia": None,
-            "estado": None,
-        },
+        {**_FILTROS_VACIOS, "id_agencia": None},
         1,
         20,
         "idAsientoContable",
@@ -757,8 +825,198 @@ def test_con04_repositorio_sin_desempate_doble_al_ordenar_por_id():
     )
 
     consulta = str(conn.execute.call_args_list[1].args[0])
-    assert "FechaAsiento = :fecha" in consulta
+    assert "a.FechaAsiento >= :fecha_desde" in consulta
+    assert "a.FechaAsiento <= :fecha_hasta" in consulta
     assert "ORDER BY IdAsientoContable DESC OFFSET" in consulta
+
+
+# #452 · Rango de fechas, filtros y totales del periodo en CON-04
+
+
+def test_con04_rango_del_criterio_1_llega_y_devuelve_totales(client, monkeypatch):
+    recibido = _capturar_listado(
+        monkeypatch,
+        filas=[_asiento(), _asiento(id_asiento_contable=8)],
+        resumen=_resumen(45, cantidad=44, debito="9876.50", credito="9876.50"),
+    )
+
+    r = client.get(_ASIENTOS, params={**_RANGO, "pageSize": "2"})
+
+    assert r.status_code == 200
+    assert recibido["filtros"]["fecha_desde"] == date(2026, 10, 1)
+    assert recibido["filtros"]["fecha_hasta"] == date(2026, 10, 14)
+    cuerpo = r.json()
+    assert len(cuerpo["items"]) == 2
+    # Totales de todas las páginas, no de esta
+    assert (cuerpo["total"], cuerpo["cantidad"]) == (45, 44)
+    assert cuerpo["totalDebitoPeriodo"] == 9876.5
+    assert cuerpo["totalCreditoPeriodo"] == 9876.5
+
+
+@pytest.mark.parametrize(
+    "params",
+    [{}, {"fechaDesde": "2026-10-01"}, {"fechaHasta": "2026-10-14"}],
+)
+def test_con04_sin_rango_es_400_rango_requerido(client, monkeypatch, params):
+    monkeypatch.setattr(repository, "listar_asientos", _NO_LLEGA)
+
+    r = client.get(_ASIENTOS, params=params)
+
+    assert r.status_code == 400
+    assert r.json()["code"] == "RANGO_REQUERIDO"
+
+
+def test_con04_93_dias_pasa_y_94_es_400_rango_excedido(client, monkeypatch):
+    _capturar_listado(monkeypatch)
+    # 1-ene al 3-abr de 2026 son 93 días con ambos extremos incluidos
+    dentro = client.get(
+        _ASIENTOS, params={"fechaDesde": "2026-01-01", "fechaHasta": "2026-04-03"}
+    )
+    fuera = client.get(
+        _ASIENTOS, params={"fechaDesde": "2026-01-01", "fechaHasta": "2026-04-04"}
+    )
+
+    assert dentro.status_code == 200
+    assert fuera.status_code == 400
+    assert fuera.json()["code"] == "RANGO_EXCEDIDO"
+
+
+def test_con04_hasta_antes_de_desde_es_400_rango_invalido(client, monkeypatch):
+    monkeypatch.setattr(repository, "listar_asientos", _NO_LLEGA)
+
+    r = client.get(
+        _ASIENTOS, params={"fechaDesde": "2026-10-14", "fechaHasta": "2026-10-01"}
+    )
+
+    assert r.status_code == 400
+    assert r.json()["code"] == "RANGO_INVALIDO"
+
+
+def test_con04_fecha_junto_con_rango_es_400(client, monkeypatch):
+    monkeypatch.setattr(repository, "listar_asientos", _NO_LLEGA)
+
+    r = client.get(_ASIENTOS, params={**_RANGO, "fecha": "2026-10-05"})
+
+    assert r.status_code == 400
+    assert r.json()["code"] == "PARAMETRO_INVALIDO"
+
+
+def test_con04_filtros_nuevos_llegan_al_repositorio(client, monkeypatch):
+    recibido = _capturar_listado(monkeypatch)
+
+    r = client.get(
+        _ASIENTOS,
+        params={
+            **_RANGO,
+            "idCuentaContable": "3",
+            "numeroAsiento": " 001-2026-000007 ",
+            "idTransaccion": "9000000001",
+            "montoMin": "10.50",
+            "montoMax": "500",
+            "idUsuario": "42",
+        },
+    )
+
+    assert r.status_code == 200
+    assert recibido["filtros"] == {
+        **_FILTROS_VACIOS,
+        "id_cuenta_contable": 3,
+        "numero_asiento": "001-2026-000007",
+        "id_transaccion": 9_000_000_001,
+        "monto_min": Decimal("10.50"),
+        "monto_max": Decimal(500),
+        "id_usuario": 42,
+    }
+
+
+def test_con04_monto_minimo_mayor_que_maximo_es_400(client, monkeypatch):
+    monkeypatch.setattr(repository, "listar_asientos", _NO_LLEGA)
+
+    r = client.get(_ASIENTOS, params={**_RANGO, "montoMin": "500", "montoMax": "10"})
+
+    assert r.status_code == 400
+    assert r.json()["code"] == "RANGO_MONTO_INVALIDO"
+
+
+@pytest.mark.parametrize(
+    "consulta",
+    [
+        "fechaDesde=01/10/2026",
+        "fechaHasta=2026-02-30",
+        "idCuentaContable=0",
+        "idCuentaContable=abc",
+        "idTransaccion=0",
+        "idTransaccion=9223372036854775808",
+        "idUsuario=0",
+        "montoMin=-1",
+        "montoMax=1.234",
+        "montoMin=abc",
+        "numeroAsiento=",
+        f"numeroAsiento={'9' * 31}",
+    ],
+)
+def test_con04_filtros_nuevos_invalidos_son_400(client, monkeypatch, consulta):
+    monkeypatch.setattr(repository, "listar_asientos", _NO_LLEGA)
+
+    r = client.get(
+        f"{_ASIENTOS}?fechaDesde=2026-10-01&fechaHasta=2026-10-14&{consulta}"
+    )
+
+    assert r.status_code == 400
+    assert r.json()["code"] in {"DATOS_INVALIDOS", "PARAMETRO_INVALIDO"}
+
+
+def test_con04_repositorio_filtra_por_cuenta_en_lineas_y_borradores():
+    conn = Mock(spec=Connection)
+    conn.execute.return_value.mappings.return_value.one.return_value = _resumen(0)
+    conn.execute.return_value.mappings.return_value.all.return_value = []
+
+    repository.listar_asientos(
+        conn,
+        {**_FILTROS_VACIOS, "id_cuenta_contable": 3, "id_transaccion": 77},
+        1,
+        20,
+        "fechaAsiento",
+        "desc",
+    )
+
+    (resumen, p_resumen), (consulta, p_consulta) = (
+        (" ".join(str(c.args[0]).split()), c.args[1])
+        for c in conn.execute.call_args_list
+    )
+    for sql in (resumen, consulta):
+        assert "FROM Contabilidad.MovimientosContables m" in sql
+        assert "m.IdCuentaContable = :id_cuenta_contable" in sql
+        assert "l.IdCuentaContable = :id_cuenta_contable" in sql
+        assert "m.IdTransaccion = :id_transaccion" in sql
+    assert p_resumen["id_cuenta_contable"] == 3
+    assert p_consulta["id_transaccion"] == 77
+
+
+def test_con04_resumen_excluye_anulados_y_usa_el_total_mostrado():
+    conn = Mock(spec=Connection)
+    conn.execute.return_value.mappings.return_value.one.return_value = _resumen(0)
+    conn.execute.return_value.mappings.return_value.all.return_value = []
+
+    repository.listar_asientos(
+        conn,
+        {**_FILTROS_VACIOS, "monto_min": Decimal(10), "monto_max": Decimal(99)},
+        1,
+        20,
+        "fechaAsiento",
+        "desc",
+    )
+
+    resumen = " ".join(str(conn.execute.call_args_list[0].args[0]).split())
+    assert "COUNT(*) AS total" in resumen
+    assert "COUNT(CASE WHEN a.Estado <> 'ANULADO' THEN 1 END) AS cantidad" in resumen
+    assert (
+        "THEN COALESCE(b.BorradorDebito, a.TotalDebito) END), 0) AS total_debito_periodo"
+        in resumen
+    )
+    assert "COALESCE(b.BorradorDebito, a.TotalDebito) >= :monto_min" in resumen
+    assert "COALESCE(b.BorradorDebito, a.TotalDebito) <= :monto_max" in resumen
+    assert "ORDER BY" not in resumen
 
 
 @pytest.mark.parametrize("rol", ["CONTADOR", "AUDITOR", "ADMIN"])
@@ -795,6 +1053,7 @@ def test_con05_devuelve_asiento_con_detalle(client, monkeypatch, rol):
     assert pedido == {"cabecera": 7, "lineas": 7}
     assert r.json() == {
         **_ASIENTO_JSON,
+        **_TRAZABILIDAD_JSON,
         "detalle": [
             {
                 "idMovimientoContable": 10,

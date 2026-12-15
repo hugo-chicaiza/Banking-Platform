@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -17,14 +17,17 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa, get_engine
 from app.modules.atm import (
+    auditoria,
     cambio_pin_service,
+    movimientos,
     retiros_nucleo,
     reversos_nucleo,
     saldo_service,
     service,
     session,
-    transferencias_service,
+    transferencias_nucleo,
 )
+from app.modules.atm.movimientos import AtmMovimiento
 from app.modules.atm.retiros_nucleo import ComprobanteRetiro
 from app.modules.atm.reversos_nucleo import ComprobanteReverso
 from app.modules.atm.schemas import (
@@ -41,11 +44,6 @@ from app.modules.atm.terminal_auth import (
     TerminalAutenticado,
     require_terminal,
     revalidar_terminal,
-)
-from app.modules.parametros.funciones import funcion_pendiente
-from app.modules.transacciones.dependencias import (
-    DependenciasOperacion,
-    dependencias_operacion,
 )
 
 _MAX_BODY_AUTH = 2048
@@ -165,15 +163,20 @@ def autenticar_atm(
     # crea y usa en ese mismo hilo; no se bloquea el bucle ASGI con SQL/HSM/RSA.
     emisor = session.preparar_emisor_atm()
     revalidar_terminal(solicitud.terminal)
+    ip = ip_cliente(request.scope)
     with get_engine("cooperativa").connect() as conn:
-        acceso = asyncio.run(
-            service.validar_acceso_atm(
-                conn,
-                solicitud.entrada,
-                usuario_bloqueo=solicitud.terminal.audit_user_id,
-                ip=ip_cliente(request.scope),
+        try:
+            acceso = asyncio.run(
+                service.validar_acceso_atm(
+                    conn,
+                    solicitud.entrada,
+                    usuario_bloqueo=solicitud.terminal.audit_user_id,
+                    ip=ip,
+                )
             )
-        )
+        except HTTPException as exc:
+            auditoria.auth_fallida(solicitud.terminal, exc, ip)
+            raise
     revalidar_terminal(solicitud.terminal)
     return emisor.emitir(acceso)
 
@@ -249,6 +252,32 @@ def consultar_saldo_atm(
         raise saldo_service._no_disponible() from None
 
 
+@router.get(
+    "/movimientos",
+    response_model=list[AtmMovimiento],
+    response_model_by_alias=True,
+    operation_id="ATM07",
+    openapi_extra={"security": ({"SesionATM": [], "APIKeyHeader": []},)},
+    description="ATM-07: últimos movimientos (máx. 10) de una cuenta de la sesión.",
+)
+def movimientos_atm(
+    request: Request,
+    sesion: Annotated[session.SesionATM, Depends(session.require_sesion_operativa)],
+    terminal: Annotated[TerminalAutenticado, Depends(require_terminal)],
+    conn: Annotated[Connection, Depends(cooperativa)],
+    id_cuenta: Annotated[int, Query(alias="idCuenta", gt=0, le=2147483647)],
+    limite: Annotated[int, Query(ge=1, le=10)] = 10,
+) -> list[AtmMovimiento]:
+    if set(request.query_params) - {"idCuenta", "limite"}:
+        raise problema(
+            400, "DATOS_INVALIDOS", "La solicitud tiene parámetros no admitidos."
+        )
+    revalidar_terminal(terminal)
+    with conn.begin():
+        service.validar_terminal(conn, terminal.codigo_atm)
+        return movimientos.ultimos(conn, sesion, id_cuenta, limite)
+
+
 @dataclass(frozen=True, repr=False)
 class CambioPinAutenticado:
     sesion: session.SesionATM
@@ -315,12 +344,15 @@ def cambiar_pin_atm(
     request: Request,
     solicitud: Annotated[CambioPinAutenticado, Depends(leer_cambio_pin_atm)],
 ) -> Response:
-    cambio_pin_service.cambiar_pin(
-        solicitud.sesion,
-        solicitud.terminal,
-        solicitud.entrada,
-        ip_cliente(request.scope),
-    )
+    ip = ip_cliente(request.scope)
+    try:
+        cambio_pin_service.cambiar_pin(
+            solicitud.sesion, solicitud.terminal, solicitud.entrada, ip
+        )
+    except HTTPException as exc:
+        auditoria.cambio_pin(solicitud.terminal, ip, exc)
+        raise
+    auditoria.cambio_pin(solicitud.terminal, ip)
     return Response(status_code=204)
 
 
@@ -353,10 +385,16 @@ async def leer_transferencia_atm(
 
 @router.post(
     "/transferencias",
-    status_code=404,
-    response_class=Response,
+    status_code=201,
+    response_model=ComprobanteRetiro,
+    response_model_by_alias=False,
     operation_id="ATM05",
-    description="Implementación parcial. Operación financiera deshabilitada hasta integrar G-06/AC-01 y resolver sus contratos pendientes.",
+    description=(
+        "ATM-05: transferencia entre cuentas del mismo propietario por el núcleo de "
+        "operaciones. Un reintento con el mismo registroUnico devuelve el comprobante "
+        "original con 200 e Idempotent-Replay: true. Cerrada (404) mientras "
+        "FUNCION_ATM_TRANSFERENCIA no esté habilitada."
+    ),
     openapi_extra={
         "security": ({"SesionATM": [], "APIKeyHeader": []},),
         "requestBody": {
@@ -369,21 +407,28 @@ async def leer_transferencia_atm(
         },
     },
     responses={
-        404: {
-            "description": "Operación financiera no habilitada.",
-            "content": RESPUESTAS_ERROR[500]["content"],
-        }
+        200: {"description": "Reintento: comprobante original."},
+        409: RESPUESTAS_ERROR[409],
+        422: RESPUESTAS_ERROR[422],
     },
 )
 def transferir_atm(
+    request: Request,
     solicitud: Annotated[TransferenciaAutenticada, Depends(leer_transferencia_atm)],
-    dependencias: Annotated[DependenciasOperacion, Depends(dependencias_operacion)],
+    conn: Annotated[Connection, Depends(cooperativa)],
 ) -> Response:
-    with funcion_pendiente("FUNCION_ATM_TRANSFERENCIA"):
-        # No numerar, calcular comisiones ni invocar escritores.
-        transferencias_service.solicitar_transferencia(
-            solicitud.sesion, solicitud.terminal, solicitud.entrada, dependencias
-        )
+    comprobante, repeticion = transferencias_nucleo.ejecutar_transferencia(
+        conn,
+        solicitud.sesion,
+        solicitud.terminal,
+        solicitud.entrada,
+        ip_cliente(request.scope),
+    )
+    return JSONResponse(
+        content=jsonable_encoder(comprobante, by_alias=True),
+        status_code=200 if repeticion else 201,
+        headers={"Idempotent-Replay": "true"} if repeticion else None,
+    )
 
 
 @dataclass(frozen=True, repr=False)

@@ -1,12 +1,13 @@
 """SQL de AUT-01 (vínculo) y AUT-05..09 (usuarios internos).
 
-SeguridadDB: Organizacion.Usuarios y Seguridad.Bloqueos. CooperativaDB: agencias y
-Caja.CajerosAsignadosAgencia. Solo consultas fijas: los filtros opcionales van como
-`(:x IS NULL OR ...)` y el orden con CASE, nunca texto concatenado.
+SeguridadDB: Organizacion.Usuarios y Seguridad.Bloqueos. CooperativaDB: agencias. La
+asignación de cajeros es la de E1-04; Caja.CajerosAsignadosAgencia queda como historia.
+Solo consultas fijas: los filtros opcionales van como `(:x IS NULL OR ...)` y el orden
+con CASE, nunca texto concatenado.
 """
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Connection, RowMapping, bindparam, text
@@ -497,78 +498,34 @@ def agencia_activa(conn: Connection, id_agencia: str) -> bool:
     return fila is not None
 
 
-def asignacion_vigente(conn: Connection, id_usuario: int) -> Fila | None:
-    return (
-        conn.execute(
-            text(
-                """
-                SELECT TOP (1) IdHistorialUsuarioAgencia, RTRIM(IdAgencia) AS IdAgencia
-                FROM Caja.CajerosAsignadosAgencia
-                WHERE IdUsuario = :id AND Estado = 1 AND FechaFin IS NULL
-                ORDER BY FechaInicio DESC
-                """
-            ),
-            {"id": id_usuario},
-        )
-        .mappings()
-        .first()
-    )
-
-
-def cerrar_asignacion(conn: Connection, id_usuario: int) -> None:
-    """FechaFin y Estado = 0 a la vez: lo exige CK_CajerosAsignadosAgencia_Vigente.
-    Hora de Ecuador, igual que Caja (datetime2 sin zona).
-    """
-    conn.execute(
-        text(
-            """
-            UPDATE Caja.CajerosAsignadosAgencia
-            SET FechaFin = CAST(
-                    SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'
-                    AS datetime2
-                ),
-                Estado = 0
-            WHERE IdUsuario = :id AND Estado = 1 AND FechaFin IS NULL
-            """
-        ),
-        {"id": id_usuario},
-    )
-
-
-def abrir_asignacion(
-    conn: Connection,
-    id_usuario: int,
-    id_agencia: str,
-    *,
-    asignado_por: int,
-    motivo: str,
-) -> None:
-    conn.execute(
-        text(
-            """
-            INSERT INTO Caja.CajerosAsignadosAgencia (
-                IdUsuario, IdAgencia, FechaInicio, AsignadoPor, Motivo, Estado
+def ingreso_anterior(conn: Connection, usuario: int, sesion: str) -> datetime | None:
+    ingreso = conn.scalar(
+        text("""
+            WITH Actual AS (
+                SELECT TOP (1) AuditoriaID
+                FROM Auditoria.Auditoria
+                WHERE UsuarioID = :usuario AND NombreAccion = 'LOGIN'
+                  AND TablaAfectada = 'WorkOS.Sesiones' AND Resultado = 'Exitoso'
+                  AND IdSesion = :sesion
+                ORDER BY AuditoriaID
+            ), Ingresos AS (
+                SELECT AuditoriaID, FechaHoraUTC FROM Auditoria.Auditoria
+                WHERE UsuarioID = :usuario AND NombreAccion = 'LOGIN'
+                  AND TablaAfectada = 'WorkOS.Sesiones' AND Resultado = 'Exitoso'
+                  AND FechaHoraUTC IS NOT NULL
+                UNION ALL
+                SELECT AuditoriaID, FechaHoraUTC FROM Auditoria.AuditoriaArchivo
+                WHERE UsuarioID = :usuario AND NombreAccion = 'LOGIN'
+                  AND TablaAfectada = 'WorkOS.Sesiones' AND Resultado = 'Exitoso'
+                  AND FechaHoraUTC IS NOT NULL
             )
-            VALUES (
-                :id,
-                :agencia,
-                CAST(
-                    SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'
-                    AS datetime2
-                ),
-                :por,
-                :motivo,
-                1
-            )
-            """
-        ),
-        {
-            "id": id_usuario,
-            "agencia": id_agencia,
-            "por": asignado_por,
-            "motivo": motivo,
-        },
+            SELECT TOP (1) i.FechaHoraUTC FROM Ingresos i
+            JOIN Actual a ON i.AuditoriaID < a.AuditoriaID
+            ORDER BY i.AuditoriaID DESC
+        """),
+        {"usuario": usuario, "sesion": sesion},
     )
+    return ingreso.replace(tzinfo=UTC) if isinstance(ingreso, datetime) else None
 
 
 def fecha(valor: object) -> datetime | None:

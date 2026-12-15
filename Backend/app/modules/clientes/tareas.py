@@ -50,7 +50,9 @@ def _registrar(
             "cliente": id_cliente,
         },
     ).scalar_one_or_none()
-    if nuevo is None:
+    # El hito puede existir desde que la ficha estaba pendiente. Si la ficha
+    # se activó después con el mismo documento vencido, aún debe suspenderse.
+    if nuevo is None and not suspender:
         return False
     if suspender:
         repository.actualizar_estado_cliente(conn, id_cliente, "Suspendido", motivo)

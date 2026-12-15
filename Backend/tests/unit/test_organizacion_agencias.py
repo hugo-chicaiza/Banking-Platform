@@ -63,6 +63,8 @@ class BdFalsa:
     actualizaciones: list[dict[str, Any]] = field(default_factory=list)
     error_en_escritura: Exception | None = None
     siguiente_id: int = 5
+    con_cajeros: set[str] = field(default_factory=set)
+    cortes: int = 0
 
     def leer(self, _conn: Any, id_agencia: str, *, bloquear: bool = False) -> Any:
         fila = self.agencias.get(id_agencia)
@@ -117,7 +119,13 @@ class BdFalsa:
         return 1
 
     def dependencias(self, _conn: Any, id_agencia: str) -> list[str]:
-        return self.activas.get(id_agencia, [])
+        return list(self.activas.get(id_agencia, []))
+
+    def corte(self, _conn: Any) -> None:
+        self.cortes += 1
+
+    def cajeros(self, id_agencia: str) -> bool:
+        return id_agencia in self.con_cajeros
 
 
 @pytest.fixture
@@ -136,6 +144,8 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
     monkeypatch.setattr(repo, "insertar_agencia", falsa.insertar)
     monkeypatch.setattr(repo, "actualizar_agencia", falsa.actualizar)
     monkeypatch.setattr(repo, "dependencias_activas", falsa.dependencias)
+    monkeypatch.setattr(repo, "bloquear_corte_asignaciones", falsa.corte)
+    monkeypatch.setattr(service, "_cajeros_vigentes", falsa.cajeros)
     monkeypatch.setattr(repo, "bovedas_para_activar", lambda *_: (True, True))
     return falsa
 
@@ -636,6 +646,8 @@ def test_sucursal_sin_bloqueos_encola(cliente, bd, conn, eventos, monkeypatch, p
     assert (objetivo.tipo, objetivo.id, objetivo.agencia) == ("Agencia", "002", "002")
     assert bd.agencias["002"]["Estado"] == "A"
     assert bd.actualizaciones == []
+    # La verificación previa ya serializa con las asignaciones de E1-04
+    assert bd.cortes == 1
     conn.commit.assert_not_called()
     assert eventos == []
 
@@ -652,6 +664,36 @@ def test_desactivar_bloqueado_por_actividad_real(cliente, bd, conn, eventos) -> 
     conn.commit.assert_not_called()
     assert eventos[-1].resultado == "Fallido"
     assert "motivo=Cierre" in eventos[-1].descripcion
+
+
+def test_desactivar_bloqueado_por_cajeros_institucionales(cliente, bd, conn) -> None:
+    # Cajeros E1-04 (incluidos los de solo AgenciaID) bloquean la baja bajo el corte
+    bd.con_cajeros.add("002")
+    bd.activas["002"] = ["cajas físicas activas"]
+
+    r = _patch(cliente, "002", DESACTIVAR)
+
+    assert r.status_code == 409
+    assert r.json()["bloqueos"] == [
+        "cajas físicas activas",
+        "cajeros asignados vigentes",
+    ]
+    assert bd.cortes == 1
+    assert bd.actualizaciones == []
+    conn.commit.assert_not_called()
+
+
+def test_cajeros_vigentes_consulta_seguridad(monkeypatch) -> None:
+    motor = MagicMock()
+    seg = motor.connect.return_value.__enter__.return_value
+    consulta = Mock(return_value=True)
+    monkeypatch.setattr(
+        service, "get_engine", lambda nombre: {"seguridad": motor}[nombre]
+    )
+    monkeypatch.setattr(service.agencias_repository, "tiene_cajeros_vigentes", consulta)
+
+    assert service._cajeros_vigentes("002")
+    consulta.assert_called_once_with(seg, "002")
 
 
 def test_no_desactiva_la_matriz(cliente, bd) -> None:
@@ -819,7 +861,9 @@ def test_dependencias_solo_recursos_activos() -> None:
     sql = repo.DEPENDENCIAS_ACTIVAS
     assert "Estado = 'ABIERTA'" in sql["jornadas abiertas"]
     assert "Estado = 1" in sql["cajas físicas activas"]
-    assert "FechaFin IS NULL" in sql["cajeros asignados vigentes"]
+    # Los cajeros vigentes salen de E1-04 (SeguridadDB), no de la historia de Caja
+    assert "cajeros asignados vigentes" not in sql
+    assert "CajerosAsignadosAgencia" not in " ".join(sql.values())
     assert "Estado = 'Activa'" in sql["cuentas activas"]
     assert "Estado = 'PENDIENTE'" in sql["desembolsos de crédito pendientes"]
     assert all("HOLDLOCK" in consulta for consulta in sql.values())
@@ -832,7 +876,7 @@ def test_dependencias_solo_recursos_activos() -> None:
 
 def test_dependencias_devuelve_las_que_tienen_filas() -> None:
     conexion = MagicMock()
-    resultados = iter([(1,), None, None, None, (1,), None, None])
+    resultados = iter([(1,), None, None, (1,), None, None])
     conexion.execute.return_value.first.side_effect = lambda: next(resultados)
 
     assert repo.dependencias_activas(conexion, "002") == [

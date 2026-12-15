@@ -102,7 +102,7 @@ def test_trx01_auditor_filtra_agencia_asignada(ctx: Contexto) -> None:
     assert r.status_code == 200
     filtros = ctx.llamadas["listar_transacciones"][0][0]
     assert filtros["alcance"] == "002"
-    assert filtros["id_agencia"] == "002"
+    assert "id_agencia" not in filtros
 
 
 def test_trx01_supervisor_otra_agencia_403(ctx: Contexto) -> None:

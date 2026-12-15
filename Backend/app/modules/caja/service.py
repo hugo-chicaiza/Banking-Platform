@@ -16,7 +16,6 @@ from fastapi import HTTPException
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.config.settings import get_settings
 from app.core.security.auth import Usuario
 from app.core.security.operador import (
     agencia_de_consulta,
@@ -62,7 +61,9 @@ from app.modules.caja.schemas import (
     PageMovimientoCaja,
     RetiroVentanilla,
     SeriesBilletesRequest,
+    SeriesRegistradas,
     SolicitudDevolucion,
+    normalizar_serie,
 )
 from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad import cierre_diario_repository as cierre_diario
@@ -672,29 +673,23 @@ def abrir_jornada(
                     "La caja física no existe.",
                 )
 
-            settings = get_settings()
-            if (
-                settings.e104_verificar_asignacion_caja
-                or settings.e104_corte_asignacion_caja
-            ) and (
-                agencias_repository.principal_asignada(conn_seguridad, id_cajero)
-                != caja["IdAgencia"].strip()
-            ):
+            if not repo.agencia_activa(conn, caja["IdAgencia"].strip()):
                 raise problema(
-                    409,
-                    "CAJERO_NO_ASIGNADO_A_AGENCIA",
-                    "La agencia de la caja no coincide con la asignación institucional.",
+                    409, "AGENCIA_NO_ACTIVA", "La agencia de la caja no está activa."
                 )
 
-            if not settings.e104_corte_asignacion_caja and not repo.cajero_asignado(
-                conn,
-                id_cajero,
-                caja["IdAgencia"],
-            ):
+            # E1-04 es la única fuente de la asignación: la agencia principal vigente
+            # del cajero debe ser la de la caja (Caja.CajerosAsignadosAgencia es historia).
+            principal = agencias_repository.principal_institucional(
+                conn_seguridad, id_cajero
+            )
+            if principal != caja["IdAgencia"].strip():
                 raise problema(
                     409,
                     "CAJERO_NO_ASIGNADO_A_AGENCIA",
-                    "No tiene asignación vigente en la agencia de la caja.",
+                    "La caja no pertenece a su agencia principal vigente."
+                    if principal
+                    else "No tiene una agencia principal vigente asignada.",
                 )
 
             if (
@@ -1983,6 +1978,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         self.persona: persona_ventanilla.PersonaVentanilla | None = None
         self.fecha_hora: datetime | None = None
         self.denominaciones_con_serie: list[int] | None = None
+        self.prevalidacion = False
 
     def evento(self, tipo: str) -> str:
         return _EVENTO_VENTANILLA.get(tipo) or super().evento(tipo)
@@ -1992,6 +1988,11 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             f"jornada={self.id_jornada} cuenta={self.datos.id_cuenta}"
             f" registroUnico={self.datos.registro_unico}"
         )
+
+    def _piezas(self) -> list[SeriesBilletesRequest]:
+        if isinstance(self.datos, DepositoVentanilla):
+            return self.datos.piezas
+        return []
 
     def _agencia_actual(self) -> str:
         return self.agencia or exigir_agencia(self.usuario)
@@ -2050,6 +2051,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     def bloquear_contexto(
         self, conn: Connection, peticion: nucleo.Peticion, *, prevalidacion: bool
     ) -> HTTPException | None:
+        self.prevalidacion = prevalidacion
         jornada = jornada_bloqueada(conn, self.id_jornada)
         verificar_alcance(self.usuario, self.cajero, jornada, ("CAJERO",))
         if jornada["Estado"] == "ABIERTA":
@@ -2096,6 +2098,11 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
                     "LIMITE_SERIES_SUPERADO",
                     f"El depósito admite hasta {MAX_SERIES_BILLETES} billetes por "
                     "cada denominación que exige registrar series.",
+                )
+            # La prevalidación informa qué billetes exigen serie; el envío las trae.
+            if not self.prevalidacion:
+                validar_series_del_desglose(
+                    self.datos.desglose, self.denominaciones_con_serie, self._piezas()
                 )
             # Antes de activar: un rechazo no debe dejar la cuenta Activa.
             quien = (
@@ -2232,6 +2239,19 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             peticion.id_fecha_contable,
             desglose_json(self.datos.desglose) if self.datos.desglose else None,
         )
+        # CAJ-10: las series, después del desglose de caja y antes del comprobante,
+        # en la misma transacción. Un rechazo del procedimiento lo revierte todo.
+        if ingreso:
+            for pieza in self._piezas():
+                registrar_series(
+                    conn,
+                    self.usuario,
+                    self.cajero,
+                    id_transaccion,
+                    pieza,
+                    self.ip,
+                    transaccion_compartida=True,
+                )
 
     def resultado(
         self, conn: Connection, peticion: nucleo.Peticion, fila: Fila, descripcion: str
@@ -2240,8 +2260,19 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             conn, fila, None if self.ingreso else self.datos.desglose, descripcion
         )
         if self.denominaciones_con_serie:
+            # Explícito para el frontend: qué quedó registrado en el acto y qué falta.
+            registradas = {p.id_denominacion: len(p.series) for p in self._piezas()}
             comprobante = comprobante.model_copy(
-                update={"denominaciones_con_serie": self.denominaciones_con_serie}
+                update={
+                    "denominaciones_con_serie": self.denominaciones_con_serie,
+                    "series_registradas": [
+                        SeriesRegistradas(id_denominacion=d, cantidad=n)
+                        for d, n in sorted(registradas.items())
+                    ],
+                    "series_pendientes": [
+                        d for d in self.denominaciones_con_serie if d not in registradas
+                    ],
+                }
             )
         if self.ingreso and self.jornada is not None:
             excedente = _excedente_efectivo(conn, self.jornada, self.id_jornada)
@@ -2366,15 +2397,48 @@ def prevalidar_ventanilla(
     datos: OperacionVentanilla,
     deps: DependenciasOperacion,
     tipo: TipoVentanilla,
+    clase: "type[AdaptadorVentanilla] | None" = None,
 ) -> nucleo.Prevalidacion:
-    """E7-03: las validaciones del depósito o retiro sin registrar nada."""
+    """E7-03/E7-10: las validaciones del depósito, retiro o aporte sin registrar nada."""
     canal, contexto = _contexto_ventanilla(
-        usuario, id_interno, id_jornada, datos, "", deps, tipo, None
+        usuario, id_interno, id_jornada, datos, "", deps, tipo, None, clase
     )
     return nucleo.prevalidar(conn, tipo, canal, datos.id_cuenta, datos.monto, contexto)
 
 
 # --- CAJ-10: series de billetes ----------
+
+
+def validar_series_del_desglose(
+    desglose: list[Desglose] | None,
+    denominaciones_con_serie: list[int] | None,
+    piezas: list[SeriesBilletesRequest],
+) -> None:
+    """Series entregadas en el mismo acto del depósito (cobro de crédito, E9-09).
+
+    Una serie distinta por cada billete del desglose cuya denominación exige serie
+    según `CAJ_SERIES_DENOMINACIONES` (la lista que calcula `AdaptadorVentanilla`), y
+    ninguna pieza de otra denominación. `usp_RegistrarSeriesBilletes` vuelve a
+    comprobar cada pieza al registrarla.
+    """
+    exigidas = set(denominaciones_con_serie or ())
+    esperadas = {
+        pieza.id_denominacion: pieza.cantidad
+        for pieza in desglose or ()
+        if pieza.id_denominacion in exigidas
+    }
+    declaradas = {pieza.id_denominacion: pieza.cantidad_declarada for pieza in piezas}
+    series = [normalizar_serie(serie) for pieza in piezas for serie in pieza.series]
+    if (
+        declaradas != esperadas
+        or len(piezas) != len(esperadas)
+        or len(series) != len(set(series))
+    ):
+        raise problema(
+            409,
+            "SERIES_EFECTIVO_NO_COINCIDEN",
+            "Indique una serie distinta por cada billete que la requiera en el desglose.",
+        )
 
 
 def registrar_series(
@@ -2445,14 +2509,15 @@ def registrar_series(
                 raise
 
             if (
-                transaccion["TipoTransaccion"] != "Deposito"
+                transaccion["TipoTransaccion"] not in INGRESOS_VENTANILLA
                 or transaccion["TipoOperacion"] != "Normal"
                 or transaccion["Estado"] != "Completada"
             ):
                 raise problema(
                     409,
                     "TRANSACCION_NO_ES_DEPOSITO",
-                    ("La transacción no es un depósito completado de ventanilla."),
+                    "La transacción no es un ingreso de efectivo completado de "
+                    "ventanilla.",
                 )
 
             if jornada["Estado"] != "ABIERTA":
@@ -2467,6 +2532,6 @@ def registrar_series(
                 id_transaccion,
                 datos.id_denominacion,
                 datos.cantidad_declarada,
-                json.dumps(datos.series),
+                json.dumps([normalizar_serie(serie) for serie in datos.series]),
             )
             registro.confirmar(conn)

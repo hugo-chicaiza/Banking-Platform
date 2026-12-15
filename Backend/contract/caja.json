@@ -288,7 +288,7 @@
                 "type": "null"
               }
             ],
-            "description": "Depósito: denominaciones del desglose cuyas series deben registrarse (CAJ-10), según CAJ_SERIES_DENOMINACIONES.",
+            "description": "Depósito o aporte: denominaciones del desglose que exigían serie (CAJ-10), según CAJ_SERIES_DENOMINACIONES.",
             "title": "Denominacionesconserie"
           },
           "descripcionRespuesta": {
@@ -371,6 +371,36 @@
             ],
             "description": "Saldo omitido en comprobantes de depósito.",
             "title": "Saldodisponible"
+          },
+          "seriesPendientes": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Denominaciones de denominacionesConSerie sin series registradas. Vacía en toda operación registrada en el acto. Si falta y hay denominacionesConSerie, es un comprobante anterior al registro en el acto: sus series se registran con POST /caja/depositos/{idTransaccion}/series.",
+            "title": "Seriespendientes"
+          },
+          "seriesRegistradas": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SeriesRegistradas"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Series registradas en el mismo acto, por denominación. Presente junto con denominacionesConSerie.",
+            "title": "Seriesregistradas"
           },
           "tipoTransaccion": {
             "anyOf": [
@@ -810,6 +840,15 @@
               }
             ],
             "title": "Observacion"
+          },
+          "piezas": {
+            "description": "Series de los billetes cuya denominación exige registrarlas según CAJ_SERIES_DENOMINACIONES (ver denominacionesConSerie de la prevalidación). Se validan y registran en la misma transacción.",
+            "items": {
+              "$ref": "#/components/schemas/SeriesBilletesRequest"
+            },
+            "maxItems": 30,
+            "title": "Piezas",
+            "type": "array"
           },
           "registroUnico": {
             "maxLength": 12,
@@ -1665,6 +1704,18 @@
             "title": "Estado",
             "type": "string"
           },
+          "excedenteLimiteEfectivo": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "El cobro dejó la ventanilla sobre su límite de efectivo: monto a devolver a la bóveda (el mismo aviso que el depósito).",
+            "title": "Excedentelimiteefectivo"
+          },
           "idCredito": {
             "title": "Idcredito",
             "type": "integer"
@@ -1740,7 +1791,7 @@
       },
       "PrevalidacionVentanilla": {
         "additionalProperties": false,
-        "description": "E7-03: los datos del depósito o retiro que se van a enviar, sin registroUnico.",
+        "description": "E7-03/E7-10: los datos del depósito, retiro o aporte que se van a enviar, sin\nregistroUnico. El aporte lleva los mismos campos que el depósito.",
         "properties": {
           "declaracionOrigenFondos": {
             "anyOf": [
@@ -1829,7 +1880,8 @@
           "tipo": {
             "enum": [
               "Deposito",
-              "Retiro"
+              "Retiro",
+              "Aporte_Certificado"
             ],
             "title": "Tipo",
             "type": "string"
@@ -2006,7 +2058,7 @@
       "ResultadoPrevalidacion": {
         "properties": {
           "activaCuenta": {
-            "description": "El depósito activará la cuenta pendiente.",
+            "description": "El depósito o aporte activará la cuenta pendiente.",
             "title": "Activacuenta",
             "type": "boolean"
           },
@@ -2026,7 +2078,7 @@
                 "type": "null"
               }
             ],
-            "description": "Denominaciones del depósito cuyo desglose exige series.",
+            "description": "Depósito o aporte: denominaciones del desglose que exigen serie según CAJ_SERIES_DENOMINACIONES vigente en la agencia. El envío debe traer una pieza por cada una.",
             "title": "Denominacionesconserie"
           },
           "monto": {
@@ -2053,7 +2105,8 @@
           "tipo": {
             "enum": [
               "Deposito",
-              "Retiro"
+              "Retiro",
+              "Aporte_Certificado"
             ],
             "title": "Tipo",
             "type": "string"
@@ -2249,6 +2302,25 @@
           "series"
         ],
         "title": "SeriesBilletesRequest",
+        "type": "object"
+      },
+      "SeriesRegistradas": {
+        "properties": {
+          "cantidad": {
+            "description": "Series registradas de esa denominación.",
+            "title": "Cantidad",
+            "type": "integer"
+          },
+          "idDenominacion": {
+            "title": "Iddenominacion",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "idDenominacion",
+          "cantidad"
+        ],
+        "title": "SeriesRegistradas",
         "type": "object"
       },
       "SolicitarDotacion": {
@@ -2517,6 +2589,12 @@
       },
       "SolicitudDotacion": {
         "properties": {
+          "asignadaAMi": {
+            "default": false,
+            "description": "true solo si la solicitud está PENDIENTE (vigente) y la sesión es el supervisor asignado en autorizadoPor, distinto de quien la pidió. Lo calcula el backend con la identidad autenticada. Orienta la bandeja: confirmar y rechazar vuelven a validar rol, agencia, asignación y habilitación, y pueden responder 403 aunque sea true.",
+            "title": "Asignadaami",
+            "type": "boolean"
+          },
           "autorizadoPor": {
             "title": "Autorizadopor",
             "type": "integer"
@@ -17301,7 +17379,7 @@
     },
     "/api/v1/caja/jornadas/{idJornada}/operaciones/prevalidacion": {
       "post": {
-        "description": "Comisión, exoneración, autorización y activación previstas, sin registrar nada.\n\nAplica las mismas validaciones que el envío: no numera, no mueve saldo ni efectivo,\nno activa la cuenta, no registra rechazos y no crea solicitudes de aprobación.",
+        "description": "Comisión, exoneración, autorización, activación y series previstas, sin\nregistrar nada.\n\nAplica las mismas validaciones que el envío (depósito, retiro o aporte E7-10): no\nnumera, no mueve saldo ni efectivo, no activa la cuenta, no registra rechazos y no\ncrea solicitudes de aprobación.",
         "operationId": "CAJ09Prevalidacion",
         "parameters": [
           {

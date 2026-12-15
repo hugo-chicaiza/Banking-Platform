@@ -71,6 +71,7 @@ def cal(monkeypatch):
     """Calendario y cierres en memoria; los conteos de los pasos se cambian aquí."""
     estado = {
         "cerrados": set(),  # IdFechaContable con fila CERRADO
+        "meses_abiertos": {(2026, 11), (2026, 12)},  # PeriodoContable ABIERTO
         "conteos": {
             "transacciones": 0,
             "jornadas": 0,
@@ -115,6 +116,14 @@ def cal(monkeypatch):
         fechas = sorted(f for f, (_, c) in _CALENDARIO.items() if c and f < antes_de)
         return _fila(fechas[-1]) if fechas else None
 
+    def _primero_abierto(conn, antes_de):
+        fechas = sorted(
+            f
+            for f, (_, c) in _CALENDARIO.items()
+            if c and f < antes_de and (f.year, f.month) in estado["meses_abiertos"]
+        )
+        return _fila(fechas[0]) if fechas else None
+
     def _abierto_entre(conn, desde, hasta):
         return any(
             c and desde < f < hasta and i not in estado["cerrados"]
@@ -144,6 +153,7 @@ def cal(monkeypatch):
     monkeypatch.setattr(repo, "ultimo_cerrado", _ultimo_cerrado)
     monkeypatch.setattr(repo, "siguiente_dia_contable", _siguiente)
     monkeypatch.setattr(repo, "ultimo_dia_contable_antes", _anterior)
+    monkeypatch.setattr(repo, "primer_dia_contable_abierto", _primero_abierto)
     monkeypatch.setattr(repo, "hay_dia_abierto_entre", _abierto_entre)
     monkeypatch.setattr(repo, "bloquear_dia", _bloquear_dia)
     monkeypatch.setattr(
@@ -431,18 +441,49 @@ def test_paso_no_disponible_no_bloquea(client, cal, conteo):
 # ---------------------------------------------------------------------------
 
 
-def test_pendiente_del_primer_cierre_propone_el_ultimo_dia_contable(client, cal):
+def test_pendiente_del_primer_cierre_propone_el_primer_dia_abierto(client, cal):
     r = client.get(_PENDIENTE)
 
     assert r.status_code == 200
     cuerpo = r.json()
-    assert cuerpo["fecha"] == "2026-11-30"
-    assert cuerpo["idFechaContable"] == 330
+    assert cuerpo["fecha"] == "2026-11-26"
+    assert cuerpo["idFechaContable"] == 326
     assert cuerpo["primerCierre"] is True
     assert cuerpo["ultimoCerrado"] is None
     assert cuerpo["puedeCerrar"] is True
     assert [p["codigo"] for p in cuerpo["pasos"]] == _CODIGOS_PASOS
     assert cal["insertados"] == []
+
+
+def test_desde_el_primer_dia_propuesto_se_cierra_el_mes_completo(client, cal):
+    """Ningún día contable del mes queda fuera: es lo que exige el cierre mensual."""
+    cerrados = []
+    while (fecha := client.get(_PENDIENTE).json()["fecha"]) is not None:
+        assert _cerrar(client, fecha).status_code == 201
+        cerrados.append(fecha)
+
+    assert cerrados == ["2026-11-26", "2026-11-27", "2026-11-30"]
+
+
+def test_primer_cierre_sin_meses_abiertos_propone_el_ultimo_dia(client, cal):
+    cal["meses_abiertos"].clear()
+
+    cuerpo = client.get(_PENDIENTE).json()
+
+    assert (cuerpo["fecha"], cuerpo["primerCierre"]) == ("2026-11-30", True)
+
+
+def test_primer_dia_abierto_busca_en_los_meses_abiertos():
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value.first.return_value = None
+
+    assert repo.primer_dia_contable_abierto(conn, _VIGENTE) is None
+
+    sql, params = conn.execute.call_args.args
+    assert "p.Estado = 'ABIERTO'" in str(sql)
+    assert "f.EsDiaContable = 1 AND f.Fecha < :fecha" in str(sql)
+    assert "ORDER BY f.Fecha\n" in str(sql)
+    assert params == {"fecha": _VIGENTE}
 
 
 def test_pendiente_es_el_dia_contable_siguiente_al_ultimo_cerrado(client, cal):

@@ -131,21 +131,26 @@ def test_persistencia_de_roles_y_vinculo_conserva_identidad_de_workos():
     assert conn.execute.call_args.args[1] == {"ids": ["user_otro"], "excluir": 2}
 
 
-def test_traslado_de_cajero_cierra_asignacion_y_conserva_autor():
+def test_principal_y_cajeros_vigentes_usan_la_regla_unica_de_e104():
     conn = MagicMock(spec=Connection)
-    resultado = conn.execute.return_value
-    vigente = {"IdAgencia": "001"}
-    resultado.mappings.return_value.first.return_value = vigente
-    assert usuarios.asignacion_vigente(conn, 2) == vigente
-    usuarios.cerrar_asignacion(conn, 2)
-    assert conn.execute.call_args.args[1] == {"id": 2}
-    usuarios.abrir_asignacion(conn, 2, "002", asignado_por=4, motivo="traslado")
-    assert conn.execute.call_args.args[1] == {
-        "id": 2,
-        "agencia": "002",
-        "por": 4,
-        "motivo": "traslado",
-    }
+    conn.scalar.return_value = "001"
+    assert agencias.principal_institucional(conn, 2) == "001"
+    consulta, parametros = conn.scalar.call_args.args
+    assert parametros == {"id": 2}
+    assert agencias.PRINCIPAL_VIGENTE in str(consulta)
+    conn.scalar.return_value = 1
+    assert agencias.tiene_cajeros_vigentes(conn, "001")
+    consulta, parametros = conn.scalar.call_args.args
+    assert parametros == {"agencia": "001"}
+    assert agencias.PRINCIPAL_VIGENTE in str(consulta)
+    assert "u.Estado = 'Activo'" in str(consulta)
+    conn.scalar.return_value = None
+    assert not agencias.tiene_cajeros_vigentes(conn, "001")
+    # El respaldo por AgenciaID solo aplica a quien nunca tuvo filas E1-04
+    assert "a.Activo = 1" in agencias.PRINCIPAL_VIGENTE
+    assert agencias.SIN_FILAS_E104 in agencias.PRINCIPAL_VIGENTE
+    assert "Activo" not in agencias.SIN_FILAS_E104
+    assert agencias.SIN_FILAS_E104 in agencias.ASIGNADO_A_AGENCIA
 
 
 def test_asignaciones_sesion_y_principal_usen_el_mismo_usuario():
@@ -209,3 +214,38 @@ def test_repositorio_de_edicion_mantiene_bloqueo_y_excluye_al_usuario_actual():
     }
     assert not usuarios.agencia_activa(conn, "002")
     assert conn.execute.call_args.args[1] == {"id": "002"}
+
+
+def test_fragmentos_sql_e104_son_constantes_y_solo_usan_parametros():
+    # Las anotaciones nosec B608 dependen de esto: ningún fragmento admite entrada externa
+    import ast
+    import inspect
+
+    from app.modules.caja import repository as caja
+
+    fuente = inspect.getsource(agencias)
+    constantes = {
+        t.id: s.value
+        for s in ast.parse(fuente).body
+        if isinstance(s, ast.Assign)
+        for t in s.targets
+        if isinstance(t, ast.Name)
+        and t.id in {"SIN_FILAS_E104", "ASIGNADO_A_AGENCIA", "PRINCIPAL_VIGENTE"}
+    }
+    assert set(constantes) == {
+        "SIN_FILAS_E104",
+        "ASIGNADO_A_AGENCIA",
+        "PRINCIPAL_VIGENTE",
+    }
+    for valor in constantes.values():
+        for nodo in ast.walk(valor):
+            if isinstance(nodo, ast.FormattedValue):
+                assert isinstance(nodo.value, ast.Name)
+                assert nodo.value.id in constantes
+    assert set(agencias._PRINCIPAL_INSTITUCIONAL._bindparams) == {"id"}
+    assert set(agencias._CAJEROS_VIGENTES._bindparams) == {"agencia"}
+    assert set(agencias._ASIGNACIONES._bindparams) == {"id"}
+    assert caja.ASIGNADO_A_AGENCIA is agencias.ASIGNADO_A_AGENCIA
+    for fragmento in constantes:
+        texto = getattr(agencias, fragmento)
+        assert "{" not in texto and "'" not in texto.replace("'Activo'", "")

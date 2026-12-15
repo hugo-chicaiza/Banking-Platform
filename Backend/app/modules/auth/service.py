@@ -105,6 +105,8 @@ def _auditar(
     descripcion: str,
     ip: str | None,
     sujeto: str | None = None,
+    *,
+    sesion: str | None = None,
 ) -> None:
     # `sujeto` (id de WorkOS): al escribir se busca su UsuarioID y su agencia, que no
     # pueden quedar vacíos. Sin sujeto (login fallido) no hay a quién atribuirlo.
@@ -118,6 +120,7 @@ def _auditar(
             ip=ip,
             descripcion=descripcion,
             sujeto=sujeto,
+            sesion=sesion,
         )
     )
 
@@ -367,6 +370,7 @@ def completar_login(
         f"AUT-01 Inicio de sesión workos_user={resultado.user.id}",
         ip,
         resultado.user.id,
+        sesion=validada.usuario.id_sesion,
     )
     logger.info("auth: login usuario=%s", resultado.user.id)
     return f"{origen}{ruta}", resultado.sealed_session
@@ -415,11 +419,42 @@ def cerrar_sesion(sellada: str | None, ip: str | None, origen: str) -> str:
 # --- AUT-04 me ---------------------------------------------------------------------
 
 
+def _nombre_agencia(agencia: str | None) -> str | None:
+    if agencia is None or not get_settings().cooperativa_db_server:
+        return None
+    try:
+        with get_engine("cooperativa").connect() as conn:
+            return agencias_repo.nombre_agencia(conn, agencia)
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "auth: nombre de agencia no disponible tipo=%s", type(exc).__name__
+        )
+        return None
+
+
+def _ultima_conexion(usuario: Usuario) -> datetime | None:
+    sesion = usuario.id_sesion
+    if not sesion or len(sesion) > 64 or not get_settings().seguridad_db_server:
+        return None
+    interno = usuario.interno()
+    if interno is None:
+        return None
+    try:
+        with get_engine("seguridad").connect() as conn:
+            return repository.ingreso_anterior(conn, interno, sesion)
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "auth: ingreso anterior no disponible tipo=%s", type(exc).__name__
+        )
+        return None
+
+
 def perfil(usuario: Usuario) -> UsuarioSesion:
     from app.modules.seguridad import accesos, funciones
     from app.modules.tarjetas.accesos import permisos_para_frontend
 
     autorizacion = funciones.efectivos(usuario) if funciones.activa() else None
+    agencia = usuario.agencia()
     return UsuarioSesion(
         id_usuario=usuario.id_usuario,
         nombre=usuario.nombre,
@@ -431,7 +466,9 @@ def perfil(usuario: Usuario) -> UsuarioSesion:
             usuario.roles,
             autorizacion.funciones if autorizacion else None,
         ),
-        id_agencia=usuario.agencia(),
+        id_agencia=agencia,
+        nombre_agencia=_nombre_agencia(agencia),
+        ultima_conexion=_ultima_conexion(usuario),
         accesos_secciones=(
             accesos.efectivos(usuario)
             if accesos.activa() and not funciones.activa()
@@ -638,10 +675,10 @@ def _validar_agencia(conn_coop: Connection, id_agencia: str) -> None:
 
 
 def bloquear_corte_caja(conn_coop: Connection) -> None:
-    if get_settings().e104_corte_asignacion_caja:
-        from app.modules.organizacion.repository import bloquear_corte_asignaciones
+    """Serializa altas, traslados y cambios de rol con la baja de agencias (E1-04)."""
+    from app.modules.organizacion.repository import bloquear_corte_asignaciones
 
-        bloquear_corte_asignaciones(conn_coop)
+    bloquear_corte_asignaciones(conn_coop)
 
 
 # --- WorkOS ------------------------------------------------------------------------
@@ -1047,24 +1084,6 @@ def _sincronizar_pendiente(
         deshacer.append(lambda: _revocar_invitacion(id_nueva))
 
 
-def _mover_cajero(
-    conn_coop: Connection, id_usuario: int, id_agencia: str, id_admin: int
-) -> None:
-    try:
-        repository.cerrar_asignacion(conn_coop, id_usuario)
-        repository.abrir_asignacion(
-            conn_coop,
-            id_usuario,
-            id_agencia,
-            asignado_por=id_admin,
-            motivo="AUT-08 cambio de agencia",
-        )
-        conn_coop.commit()
-    except Exception:
-        conn_coop.rollback()
-        raise
-
-
 def actualizar_usuario(
     conn: Connection,
     conn_coop: Connection,
@@ -1230,13 +1249,6 @@ def actualizar_usuario(
                     )
                     if diario is not None:
                         recuperacion_correo.completar(conn, diario)
-                # Otra base: va al final para no dejarla cambiada si algo antes falla
-                if (
-                    agencia
-                    and "CAJERO" in _roles(fila)
-                    and not get_settings().e104_corte_asignacion_caja
-                ):
-                    _mover_cajero(conn_coop, id_usuario, agencia, id_admin)
         except IntegrityError:
             _deshacer(deshacer)
             raise _duplicado() from None
@@ -1408,16 +1420,6 @@ def cambiar_rol(
                                 "USUARIO_PENDIENTE_DE_VINCULO",
                                 "Confirme primero la membresía.",
                             )
-                        if (
-                            "CAJERO" in actuales
-                            and "CAJERO" not in nuevos
-                            and not get_settings().e104_corte_asignacion_caja
-                        ):
-                            raise problema(
-                                409,
-                                "CORTE_CAJA_PENDIENTE",
-                                "El cambio requiere el corte de asignaciones de Caja.",
-                            )
                         diario = recuperacion_correo.registrar(
                             conn.engine, id_usuario, key, "Roles"
                         )
@@ -1448,18 +1450,6 @@ def cambiar_rol(
                             recuperacion_correo.completar(conn, diario)
                     elif diario is not None:
                         recuperacion_correo.completar(conn, diario)
-                    # Deja de ser cajero: se cierra su asignación vigente (otra base)
-                    if (
-                        "CAJERO" in actuales
-                        and "CAJERO" not in nuevos
-                        and not get_settings().e104_corte_asignacion_caja
-                    ):
-                        try:
-                            repository.cerrar_asignacion(conn_coop, id_usuario)
-                            conn_coop.commit()
-                        except Exception:
-                            conn_coop.rollback()
-                            raise
         except Exception:
             _deshacer(deshacer)
             raise
