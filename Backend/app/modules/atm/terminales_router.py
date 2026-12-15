@@ -1,14 +1,14 @@
 """Rutas de personal para terminales y gavetas (ATM-10 a ATM-13, E10-02)."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Connection
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.api.middleware import ip_cliente
-from app.core.database.db import cooperativa
+from app.core.database.db import cooperativa, seguridad
 from app.core.security.auth import Usuario, require_auth, require_permiso
 from app.modules.aprobaciones.router import Actual
 from app.modules.atm import auditoria, cuadres
@@ -36,8 +36,10 @@ from app.modules.atm.terminales_schemas import (
     EstadoTerminal,
     Gaveta,
     GavetaConfig,
+    HistorialEstado,
     PageATMTerminal,
 )
+from app.modules.atm.transacciones_personal import PageTransaccionTerminal
 
 
 def _sin_cache(response: Response) -> None:
@@ -52,7 +54,11 @@ router = APIRouter(
     responses=RESPUESTAS_ERROR,
     dependencies=[Depends(require_auth), Depends(_sin_cache)],
 )
+TipoMovimientoATM = Literal[
+    "Retiro", "Deposito", "Transferencia_Enviada", "Transferencia_Recibida", "Reverso"
+]
 Conexion = Annotated[Connection, Depends(cooperativa)]
+ConexionSeg = Annotated[Connection, Depends(seguridad)]
 IdATM = Annotated[int, Path(alias="idATM", gt=0, le=INT32_MAX)]
 NumeroGaveta = Annotated[int, Path(alias="numeroGaveta", ge=1, le=16)]
 
@@ -155,6 +161,54 @@ def listar_gavetas(
 ) -> list[Gaveta]:
     resultado = service.listar_gavetas(conn, usuario, id_atm)
     auditoria.consulta(usuario, ip_cliente(request.scope), "gavetas")
+    return resultado
+
+
+@router.get(
+    "/terminales/{idATM}/historial-estados",
+    response_model=list[HistorialEstado],
+    operation_id="ATM12Historial",
+)
+def historial_estados(
+    request: Request,
+    id_atm: IdATM,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
+    conn: Conexion,
+    seg: ConexionSeg,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> list[HistorialEstado]:
+    resultado = service.historial_estados(conn, seg, usuario, id_atm)
+    auditoria.consulta(usuario, ip_cliente(request.scope), "historial-estados")
+    return resultado
+
+
+@router.get(
+    "/terminales/{idATM}/transacciones",
+    response_model=PageTransaccionTerminal,
+    operation_id="ATM07Personal",
+)
+def listar_transacciones(
+    request: Request,
+    id_atm: IdATM,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
+    conn: Conexion,
+    _: Annotated[
+        None,
+        Depends(
+            solo_parametros("desde", "hasta", "tipo", "estado", "page", "pageSize")
+        ),
+    ],
+    desde: date | None = None,
+    hasta: date | None = None,
+    tipo: TipoMovimientoATM | None = None,
+    estado: Annotated[str | None, Query(pattern=r"^[A-Za-z_]{1,30}$")] = None,
+    page: Annotated[int, Query(ge=1, le=INT32_MAX)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+) -> PageTransaccionTerminal:
+    resultado = service.transacciones(
+        conn, usuario, id_atm, desde, hasta, tipo, estado, page, page_size
+    )
+    auditoria.consulta(usuario, ip_cliente(request.scope), "transacciones")
     return resultado
 
 

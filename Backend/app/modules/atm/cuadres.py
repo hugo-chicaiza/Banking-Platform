@@ -352,6 +352,14 @@ def arquear(
                         "CONTABILIZACION_RECHAZADA",
                         "No se pudo contabilizar la diferencia del cuadre.",
                     ) from error
+            if "idAsientoContable" in cambios:
+                conn.execute(
+                    text(
+                        "UPDATE ATM.CuadreATM SET IdAsientoContable = :asiento "
+                        "WHERE IdCuadreATM = :id"
+                    ),
+                    {"asiento": cambios["idAsientoContable"], "id": id_cuadre},
+                )
             aud.id_registro = str(id_cuadre)
             aud.detalle = f"estado={estado} diferencia={diferencia}"
             aud.confirmar(conn, cambios=cambios)
