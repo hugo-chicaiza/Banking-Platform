@@ -232,6 +232,7 @@ def test_listar_tipos_traduce_la_fila_y_usa_la_fecha_de_hoy(repo, conn):
             "nombre": "Depósito en ventanilla",
             "descripcion": "Depósito de efectivo",
             "es_manual": False,
+            "origen": "AUTOMATICO",
             "modulo": "Caja",
             "requiere_aprobacion": False,
             "tiene_plantilla_vigente": True,
@@ -240,6 +241,14 @@ def test_listar_tipos_traduce_la_fila_y_usa_la_fecha_de_hoy(repo, conn):
     ]
     # Fecha de hoy en Ecuador, no la fecha contable (a las 20:30 ya sería mañana)
     assert repo.fechas == [_HOY]
+
+
+def test_listar_tipos_manual_tiene_origen_manual(repo, conn):
+    repo.tipo = _manual(TIPO_ASIENTO_MANUAL)
+
+    (tipo,) = tipos_conceptos.listar_tipos(cast(Connection, conn))
+
+    assert (tipo["es_manual"], tipo["origen"]) == (True, "MANUAL")
 
 
 def test_listar_tipos_inactivo(repo, conn):

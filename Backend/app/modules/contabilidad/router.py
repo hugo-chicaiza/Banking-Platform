@@ -12,11 +12,17 @@ from app.core.security.auth import Usuario, UsuarioActual, require_auth, require
 from app.core.security.operador import IdInterno, auditar, exigir_id_interno
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth.agencias import agencia_consulta_asientos, exigir_matriz
-from app.modules.contabilidad import corte_workos, importaciones, service
+from app.modules.contabilidad import (
+    corte_workos,
+    importaciones,
+    service,
+    trazabilidad,
+)
 from app.modules.contabilidad.schemas import (
     INT32_MAX,
     INT64_MAX,
     Asiento,
+    AsientoDetalle,
     AsientoManual,
     AsientoManualCreado,
     CuentaContable,
@@ -447,7 +453,7 @@ def listar_asientos(
 @_asientos_router.get(
     "/asientos/{idAsiento}",
     operation_id="CON05",
-    response_model=Asiento,
+    response_model=AsientoDetalle,
     dependencies=[Depends(solo_parametros())],
     openapi_extra={"x-roles": _ROLES_ASIENTOS},
 )
@@ -462,10 +468,13 @@ def obtener_asiento(
     IdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,
     PENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de
     la línea del borrador en idMovimientoContable e idTransaccion en null.
+
+    Incluye quién registró el asiento y, si es manual y está contabilizado, quién lo
+    aprobó.
     """
     resultado = service.obtener_asiento(conn, id_asiento)
     agencia_consulta_asientos(usuario, resultado["id_agencia"])
-    return resultado
+    return {**resultado, **trazabilidad.consultar(conn, resultado)}
 
 
 router.include_router(_asientos_router)
@@ -497,8 +506,9 @@ _NO_EDITABLE = (
 _SIN_PERMISO_Y_AUTOAPROBACION = _error(
     403,
     "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en "
-    "POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 "
-    "APROBADOR_ES_SOLICITANTE si intenta aprobarlo.",
+    "POST /aprobaciones/{idSolicitud}/aprobar: quien envió la solicitud recibe "
+    "403 APROBADOR_ES_SOLICITANTE si intenta aprobarla; en el envío de un asiento, "
+    "también quien lo registró.",
 )
 _PENDIENTE_APROBACION = {
     "model": SolicitudAceptada,

@@ -120,6 +120,21 @@ class Asiento(CamelModel):
     detalle: list[MovimientoAsiento]
 
 
+class AsientoDetalle(Asiento):
+    """CON-05: el asiento con su detalle y su trazabilidad (#456).
+
+    Las fechas van en hora de Ecuador, sin zona. Los campos de aprobación van en null
+    en los asientos automáticos y en los manuales sin contabilizar.
+    """
+
+    id_usuario_registro: int
+    nombre_usuario_registro: str | None
+    fecha_hora_registro: datetime
+    id_usuario_aprobacion: int | None
+    nombre_usuario_aprobacion: str | None
+    fecha_hora_aprobacion: datetime | None
+
+
 class PageAsiento(CamelModel):
     """Página de CON-04. `total` cuenta todo lo filtrado (para paginar); `cantidad` y
     los totales del periodo (#452) cubren todas las páginas y no cuentan los ANULADO."""
@@ -451,6 +466,10 @@ class TipoAsiento(CamelModel):
     nombre: str
     descripcion: str
     es_manual: bool
+    origen: Literal["MANUAL", "AUTOMATICO"] = Field(
+        description="MANUAL si lo registra una persona (esManual); AUTOMATICO si lo "
+        "genera una operación."
+    )
     modulo: str | None = Field(
         description="Módulo cuya operación genera el tipo (Caja, ATM, Creditos, "
         "Cuentas, Contabilidad); null mientras no esté asignado."
