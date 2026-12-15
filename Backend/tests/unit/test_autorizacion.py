@@ -1013,6 +1013,17 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
 ROLES_POR_RUTA.update(
     {
         # E10: terminales, gavetas y solicitudes de efectivo del cajero
+        # E10-04 (#507): redes de pago. Importar y aplicar: contabilidad; consultar: + AUDITOR
+        ("POST", "/api/v1/atm/redes/{idRed}/liquidaciones"): ESCRITURA_CONTABLE,
+        (
+            "POST",
+            "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
+        ): ESCRITURA_CONTABLE,
+        (
+            "GET",
+            "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}",
+        ): LECTURA_CONTABLE,
+        ("GET", "/api/v1/atm/redes/partidas"): LECTURA_CONTABLE,
         ("GET", "/api/v1/atm/terminales"): PERMISOS["atm-consultar"],
         ("POST", "/api/v1/atm/terminales"): PERMISOS["atm-administrar"],
         ("GET", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-consultar"],
@@ -1420,6 +1431,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo",
         "/api/v1/atm/terminales/{idATM}/cuadres",
         "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
+        # E10-04: aplicar una liquidación de red solicita aprobación (identidad WorkOS)
+        "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
     } or ruta[1].startswith("/api/v1/interbancarias/"):

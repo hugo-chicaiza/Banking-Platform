@@ -20,6 +20,7 @@ from app.core.api.errors import problema
 from app.core.database.db import cooperativa
 from app.core.security.operador import resolver_id_interno
 from app.main import app
+from app.modules.atm import redes
 from app.modules.contabilidad import cierre_diario, repository
 from app.modules.contabilidad import cierre_diario_repository as repo
 from app.modules.contabilidad import seguro_depositos_repository as repo_seguro
@@ -46,6 +47,7 @@ _CODIGOS_PASOS = [
     "ASIENTOS_SIN_CONTABILIZAR",
     "RETENIDOS",
     "CUADRE_DEL_DIA",
+    "RED_PARTIDAS",  # E10-04: saldos de redes contra partidas abiertas
     "SEGURO_DEPOSITOS",  # E4-09: solo actúa el último día contable del mes
 ]
 
@@ -179,6 +181,8 @@ def cal(monkeypatch):
     monkeypatch.setattr(repo, "insertar_cierre", _insertar)
     # E4-09: ningún día de estas pruebas es el último día contable de su mes
     monkeypatch.setattr(repo_seguro, "ultimo_dia_contable", lambda conn, d, h: None)
+    # E10-04: sin diferencias en redes (se prueba en test_atm_redes)
+    monkeypatch.setattr(redes, "verificar_cuentas", lambda conn, fecha: [])
     return estado
 
 
