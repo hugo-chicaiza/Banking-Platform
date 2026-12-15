@@ -15,6 +15,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.caja.schemas import DepositoVentanilla, OperacionVentanilla
+from app.modules.clientes.documentos_identidad import CODIGOS
 from app.modules.parametros.general import valor
 
 PARAMETRO_ORIGEN_FONDOS = "CAJ_MONTO_ORIGEN_FONDOS"
@@ -159,8 +160,10 @@ def presentante_retiro(
     """Documento de QUIEN retira, ya validado como titular o autorizado vigente (E6-01).
 
     El tipo y el número deben ser los registrados para el presentante, no para el titular:
-    un autorizado se identifica con su propio documento. El número se compara y se
-    descarta: no se guarda en la operación ni en la auditoría.
+    un autorizado se identifica con su propio documento. El tipo llega con el código del
+    catálogo (CED, RUC, PAS); Clientes.Cliente guarda la letra histórica (C, R, P), por
+    eso se comparan ya traducidos. El número se compara y se descarta: no se guarda en
+    la operación ni en la auditoría.
     """
     if tipo_documento is None or numero_documento is None:
         raise problema(
@@ -168,39 +171,105 @@ def presentante_retiro(
             "DOCUMENTO_NO_VERIFICADO",
             "Registre el tipo y el número del documento que revisó.",
         )
-    registrado = (
-        conn.execute(
-            text("""
-            SELECT TipoDocumento, Identificacion FROM Clientes.Cliente
-            WHERE IdCliente=:id
-            """),
-            {"id": id_presentante},
-        )
-        .mappings()
-        .one_or_none()
-    )
-    if (
-        registrado is None
-        or str(registrado["TipoDocumento"]).strip().upper() != tipo_documento.upper()
-        or not compare_digest(
-            str(registrado["Identificacion"]).strip().upper().encode(),
-            numero_documento.upper().encode(),
-        )
+    tipo = _codigo_catalogo(tipo_documento)
+    numero = numero_documento.strip().upper().encode()
+    # Todos los documentos se recorren con comparación de tiempo constante: la
+    # respuesta no revela cuál de ellos estuvo cerca.
+    coincide = vigente = False
+    for registrado_tipo, registrado_numero, es_vigente in _documentos_registrados(
+        conn, id_presentante
     ):
+        mismo = (
+            compare_digest(registrado_numero.encode(), numero)
+            and registrado_tipo == tipo
+        )
+        coincide |= mismo
+        vigente |= mismo and es_vigente
+    if not coincide:
         raise problema(
             422,
             "DOCUMENTO_NO_COINCIDE",
             "El documento revisado no corresponde a la persona indicada.",
         )
+    if not vigente:
+        # Es de la persona, pero Clientes no lo da por VIGENTE: vencido, sin la fecha o
+        # el país que su tipo exige, o un tipo que el catálogo ya no admite.
+        raise problema(
+            422,
+            "DOCUMENTO_NO_VIGENTE",
+            "El documento presentado no está vigente. Actualícelo en Clientes.",
+        )
     return PersonaVentanilla(
         "Titular" if id_presentante == id_titular else "Autorizado",
         id_presentante,
-        str(registrado["TipoDocumento"]).strip(),
+        tipo,
         None,
         None,
         True,
         None,
     )
+
+
+def _codigo_catalogo(codigo: str) -> str:
+    """Código de Catalogo.TipoDocumentoIdentidad; acepta la letra histórica (C, R, P)."""
+    normalizado = codigo.strip().upper()
+    return CODIGOS.get(normalizado, normalizado)
+
+
+def _documentos_registrados(
+    conn: Connection, id_cliente: int
+) -> list[tuple[str, str, bool]]:
+    """(tipo, número, vigente) de los documentos con que Clientes identifica a la persona.
+
+    Mismas reglas que documentos_identidad.buscar (CLI documentos):
+    - Solo ClienteDocumento en REGISTRADO: POR_CORREGIR y ANULADO no identifican.
+    - Una ficha anterior sin documento principal se identifica por Cliente.Identificacion
+      con su letra histórica (C, R, P) traducida al catálogo.
+    - Vigente = no vencido a la fecha de Ecuador, con la fecha de vencimiento y el país
+      emisor que su tipo exige, y tipo activo en Catalogo.TipoDocumentoIdentidad. Es lo
+      que Clientes muestra como VIGENTE (y no VENCIDO ni POR_COMPLETAR).
+    Vale cualquier documento registrado de la persona, no solo el principal (decisión
+    del 15/12/2026).
+    """
+    filas = conn.execute(
+        text("""
+            WITH Hoy AS (
+                SELECT CONVERT(date, SYSDATETIMEOFFSET()
+                    AT TIME ZONE 'SA Pacific Standard Time') AS Fecha
+            ), Documentos AS (
+                SELECT d.TipoDocumento AS Tipo, d.Numero,
+                       d.FechaVencimiento AS Vence, d.CodigoPaisEmision AS Emisor
+                FROM Clientes.ClienteDocumento d
+                WHERE d.IdCliente = :id AND d.Estado = 'REGISTRADO'
+                UNION ALL
+                SELECT CASE c.TipoDocumento WHEN 'C' THEN 'CED' WHEN 'R' THEN 'RUC'
+                            WHEN 'P' THEN 'PAS' ELSE c.TipoDocumento END,
+                       c.Identificacion, NULL, NULL
+                FROM Clientes.Cliente c
+                WHERE c.IdCliente = :id
+                  AND NOT EXISTS (
+                      SELECT 1 FROM Clientes.ClienteDocumento d
+                      WHERE d.IdCliente = c.IdCliente AND d.Principal = 1
+                  )
+            )
+            SELECT x.Tipo, x.Numero,
+                   CASE WHEN t.Activo = 1
+                         AND (x.Vence IS NULL OR x.Vence >= h.Fecha)
+                         AND NOT (t.RequiereVencimiento = 1 AND x.Vence IS NULL)
+                         AND NOT ((t.RequierePais = 1 OR x.Tipo = 'PAS')
+                                  AND x.Emisor IS NULL)
+                        THEN 1 ELSE 0 END AS Vigente
+            FROM Documentos x
+            CROSS JOIN Hoy h
+            LEFT JOIN Catalogo.TipoDocumentoIdentidad t ON t.Codigo = x.Tipo
+        """),
+        {"id": id_cliente},
+    ).all()
+    return [
+        (_codigo_catalogo(str(tipo)), str(numero).strip().upper(), bool(vigente))
+        for tipo, numero, vigente in filas
+        if tipo is not None and numero is not None
+    ]
 
 
 def registrar(
