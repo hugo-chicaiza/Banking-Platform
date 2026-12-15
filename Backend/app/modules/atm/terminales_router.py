@@ -17,6 +17,7 @@ from app.modules.atm import terminales_service as service
 from app.modules.atm.cuadres import (
     CuadreATM,
     CuadreATMArqueo,
+    CuadreATMCierre,
     CuadreATMCreate,
     EstadoCuadre,
     PageCuadreATM,
@@ -319,6 +320,43 @@ def registrar_arqueo(
     _: Annotated[None, Depends(solo_parametros())],
 ) -> CuadreATM:
     return cuadres.arquear(
+        conn, usuario, actor.id_interno, id_cuadre, datos, ip_cliente(request.scope)
+    )
+
+
+@router.patch(
+    "/cuadres/{idCuadreATM}/revision",
+    response_model=CuadreATM,
+    operation_id="ATM18",
+)
+def iniciar_revision_cuadre(
+    id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> CuadreATM:
+    return cuadres.iniciar_revision(
+        conn, usuario, actor.id_interno, id_cuadre, ip_cliente(request.scope)
+    )
+
+
+@router.patch(
+    "/cuadres/{idCuadreATM}/cierre",
+    response_model=CuadreATM,
+    operation_id="ATM19",
+)
+def cerrar_cuadre(
+    id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
+    datos: CuadreATMCierre,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> CuadreATM:
+    return cuadres.cerrar(
         conn, usuario, actor.id_interno, id_cuadre, datos, ip_cliente(request.scope)
     )
 
