@@ -482,11 +482,18 @@ def test_callback_sin_poder_cerrar_otras_sesiones_no_entra(client, workos):
     assert ("revoke_session", {"session_id": "session_1"}) in workos.llamadas
 
 
+@pytest.mark.parametrize("faltante", ["usuario", "rol", "agencia"])
 def test_callback_usuario_no_habilitado_no_crea_sesion_y_la_revoca(
-    client, workos, eventos_auditados
+    client, workos, eventos_auditados, faltante
 ):
     # Bloqueado, Inactivo o sin vínculo: no hay fila Activa con su KeyUsuario
-    workos.internos.clear()
+    if faltante == "usuario":
+        workos.internos.clear()
+    elif faltante == "rol":
+        workos.roles = []
+        workos.role = None
+    else:
+        workos.agencias.clear()
     state, cookie = _iniciar(client)
 
     r = _callback(client, cookie, code="code-1", state=state)

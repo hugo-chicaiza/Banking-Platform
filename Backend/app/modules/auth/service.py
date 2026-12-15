@@ -255,9 +255,25 @@ def _no_habilitado(
     usuario = sesion.usuario
     organizacion = get_settings().workos_organization_id
     interno = usuario.interno()
-    if (organizacion and usuario.id_organizacion != organizacion) or interno is None:
+    if (
+        (organizacion and usuario.id_organizacion != organizacion)
+        or interno is None
+        or not usuario.roles
+    ):
         _descartar(usuario.id_sesion)
         return "USUARIO_NO_HABILITADO"
+    alcance_global = "ADMIN" in usuario.roles and not multiagencia.UNICA.intersection(
+        usuario.roles
+    )
+    if not alcance_global:
+        try:
+            tiene_agencia = bool(usuario.agencias_permitidas())
+        except HTTPException:
+            _descartar(usuario.id_sesion)
+            return "AUTENTICACION_NO_DISPONIBLE"
+        if not tiene_agencia:
+            _descartar(usuario.id_sesion)
+            return "USUARIO_NO_HABILITADO"
     codigo = _sesion_unica(usuario, interno, ip)
     if codigo is not None:
         _descartar(usuario.id_sesion)
