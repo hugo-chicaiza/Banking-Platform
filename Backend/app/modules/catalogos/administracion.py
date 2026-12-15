@@ -667,6 +667,11 @@ _OPCIONES_DINAMICAS = {
         " ORDER BY Orden, Codigo"
     ),
     "redes": "SELECT CodigoRed FROM ProductosFinancieros.Red WHERE Estado = 'A' ORDER BY CodigoRed",
+    # Fuente única de la categoría (FK de Comisiones.Categoria). BASICO se ofrece: un
+    # servicio básico se registra con valor 0 y los disparadores 57283 lo exigen.
+    "categorias-servicio": (
+        "SELECT Codigo FROM Transacciones.CategoriaServicio ORDER BY PermiteCobro, Codigo"
+    ),
     "paises": "SELECT CodigoPais FROM Catalogo.Paises WHERE Estado = 'A' ORDER BY CodigoPais",
     "secciones-ciiu": (
         "SELECT CodigoCIIU FROM Catalogo.ActividadEconomica"
@@ -1002,7 +1007,7 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
                 "categoria",
                 "Categoría del servicio",
                 "opcion",
-                opciones=("BASICO", "CARGO_MAXIMO", "DIFERENCIADO", "ENTRE_ENTIDADES"),
+                opciones_de="categorias-servicio",
             ),
             Campo(
                 "valorMaximo", "Cargo máximo autorizado", "numero", nulo=True, minimo=0
@@ -1031,6 +1036,13 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
             FROM Canal.Canal AS c
             JOIN ProductosFinancieros.GrupoProducto AS g ON g.Codigo = :grupo AND g.Estado = 'A'
             WHERE c.CodigoCanal = :codigoCanal AND c.Estado = 'A';
+            -- La presentación y el cálculo leen ComisionValor, que llena el disparador
+            -- trg_Comisiones_ValorInicial (E1-12). Sin él, el alta quedaría invisible:
+            -- se revierte en vez de confirmar y responder 500.
+            IF EXISTS (SELECT 1 FROM @Ids AS i WHERE NOT EXISTS (
+                SELECT 1 FROM Transacciones.ComisionValor AS v
+                WHERE v.IdComision = TRY_CAST(i.IdComision AS int)))
+                THROW 57291, N'Falta la versión inicial de la tarifa (E1-12).', 1;
             SELECT IdComision FROM @Ids;
         """,
         en_uso="""
