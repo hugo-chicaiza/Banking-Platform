@@ -21,6 +21,7 @@ from app.core.security.audit import AccesoDenegadoMiddleware
 from app.modules.aprobaciones.router import router as aprobaciones_router
 from app.modules.atm.redes_router import router as atm_redes_router
 from app.modules.atm.router import router as atm_router
+from app.modules.atm.simulador_router import router as atm_simulador_router
 from app.modules.atm.terminales_router import router as atm_terminales_router
 from app.modules.auditoria.router import router as auditoria_router
 from app.modules.auth.router import directorio_router, router_usuarios
@@ -128,6 +129,7 @@ app.include_router(transacciones_router, prefix=API_V1)
 app.include_router(interbancarias_router, prefix=API_V1)
 app.include_router(atm_router, prefix=API_V1)
 app.include_router(atm_terminales_router, prefix=API_V1)
+app.include_router(atm_simulador_router, prefix=API_V1)
 app.include_router(atm_redes_router, prefix=API_V1)
 app.include_router(auditoria_router, prefix=API_V1)
 app.include_router(reportes_router, prefix=API_V1)
