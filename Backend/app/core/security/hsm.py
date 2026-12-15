@@ -349,7 +349,7 @@ def obtener_hsm() -> HsmClient:
     s = get_settings()
     permitidos = {
         h.strip().casefold()
-        for h in s.hsm_sim_servidores_dev_permitidos.split(",")
+        for h in getattr(s, "hsm_sim_servidores_dev_permitidos", "").split(",")
         if h.strip()
     }
     if s.app_env != "development" or not all(
