@@ -9,13 +9,16 @@ cajero lee `ATM.ATM.Estado` (`service.validar_terminal`); no hace falta revocar 
 from datetime import date
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import Connection
 from sqlalchemy.exc import IntegrityError
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar, exigir_agencia_autorizada
+from app.modules.atm import historial_estados as historial
 from app.modules.atm import terminales_repository as repo
+from app.modules.atm import transacciones_personal
 from app.modules.atm.terminales_schemas import (
     ATMTerminal,
     ATMTerminalCreate,
@@ -23,9 +26,12 @@ from app.modules.atm.terminales_schemas import (
     ATMTerminalUpdate,
     Gaveta,
     GavetaConfig,
+    HistorialEstado,
     PageATMTerminal,
 )
+from app.modules.atm.transacciones_personal import PageTransaccionTerminal
 from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.parametros import general as parametros
 
 EVENTO = "ATM_TERMINAL_EDITADO"
 TABLA = "ATM.ATM"
@@ -33,8 +39,10 @@ _NOMBRES = {
     "A": "activo",
     "I": "fuera de servicio",
     "M": "mantenimiento",
+    "R": "retirado",
 }
-_MOTIVO_OBLIGATORIO = frozenset({"I", "M"})
+CLAVE_MINIMO_GAVETA = "ATM_MINIMO_GAVETA_PCT"
+_MOTIVO_OBLIGATORIO = frozenset({"I", "M", "R"})
 
 
 def _global(usuario: Usuario) -> bool:
@@ -177,11 +185,23 @@ def cambiar_estado(
     ):
         fila = _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
         actual = fila["estado"]
+        if actual == "R":
+            raise problema(
+                409, "TERMINAL_RETIRADO", "Un terminal retirado no cambia de estado."
+            )
         if actual == datos.estado:
             raise problema(
                 409,
                 "ESTADO_SIN_CAMBIO",
                 f"El terminal ya está {_NOMBRES[actual]}.",
+            )
+        if datos.estado == "R" and any(
+            g["cantidad_actual"] > 0 for g in repo.gavetas(conn, id_atm, bloquear=True)
+        ):
+            raise problema(
+                409,
+                "TERMINAL_CON_EFECTIVO",
+                "Descargue las gavetas antes de retirar el terminal.",
             )
         mantenimiento = (hoy or ahora_ecuador().date()) if datos.estado == "M" else None
         repo.cambiar_estado(
@@ -202,13 +222,52 @@ def cambiar_estado(
         return _terminal(repo.obtener(conn, id_atm) or {})
 
 
-def listar_gavetas(conn: Connection, usuario: Usuario, id_atm: int) -> list[Gaveta]:
+def historial_estados(
+    conn: Connection, seguridad: Connection, usuario: Usuario, id_atm: int
+) -> list[HistorialEstado]:
     _con_alcance(usuario, repo.obtener(conn, id_atm))
-    return [_gaveta(f) for f in repo.gavetas(conn, id_atm)]
+    return historial.listar(seguridad, id_atm)
 
 
-def _gaveta(fila: dict[str, Any]) -> Gaveta:
+def transacciones(
+    conn: Connection,
+    usuario: Usuario,
+    id_atm: int,
+    desde: date | None,
+    hasta: date | None,
+    tipo: str | None,
+    estado: str | None,
+    page: int,
+    page_size: int,
+) -> PageTransaccionTerminal:
+    _con_alcance(usuario, repo.obtener(conn, id_atm))
+    return transacciones_personal.listar(
+        conn, id_atm, desde, hasta, tipo, estado, page, page_size
+    )
+
+
+def listar_gavetas(conn: Connection, usuario: Usuario, id_atm: int) -> list[Gaveta]:
+    terminal = _con_alcance(usuario, repo.obtener(conn, id_atm))
+    umbral = _umbral_pct(conn, terminal["id_agencia"])
+    return [_gaveta(f, umbral) for f in repo.gavetas(conn, id_atm)]
+
+
+def _umbral_pct(conn: Connection, agencia: str | None) -> int | None:
+    """Porcentaje mínimo vigente; sin parámetro (migración pendiente) no hay alerta."""
+    try:
+        valor = parametros.valor(
+            conn, CLAVE_MINIMO_GAVETA, ahora_ecuador().date(), agencia
+        )
+    except HTTPException as error:
+        if error.status_code not in (404, 422):
+            raise
+        return None
+    return valor if isinstance(valor, int) and not isinstance(valor, bool) else None
+
+
+def _gaveta(fila: dict[str, Any], umbral: int | None = None) -> Gaveta:
     valor = fila.get("valor")
+    minimo = None if umbral is None else -(-fila["capacidad"] * umbral // 100)
     return Gaveta(
         id_gaveta=fila["id_gaveta"],
         numero_gaveta=fila["numero_gaveta"],
@@ -218,6 +277,10 @@ def _gaveta(fila: dict[str, Any]) -> Gaveta:
         cantidad_actual=fila["cantidad_actual"],
         monto=float(valor) * fila["cantidad_actual"] if valor is not None else None,
         estado=fila["estado"],
+        minimo_piezas=minimo,
+        efectivo_bajo=minimo is not None
+        and fila["estado"] == "A"
+        and fila["cantidad_actual"] <= minimo,
     )
 
 
