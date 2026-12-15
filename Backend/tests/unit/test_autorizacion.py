@@ -1019,6 +1019,12 @@ ROLES_POR_RUTA.update(
         ("PATCH", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-administrar"],
         ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): PERMISOS["atm-operar"],
         ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): PERMISOS["atm-consultar"],
+        ("GET", "/api/v1/atm/terminales/{idATM}/historial-estados"): PERMISOS[
+            "atm-consultar"
+        ],
+        ("GET", "/api/v1/atm/terminales/{idATM}/transacciones"): PERMISOS[
+            "atm-consultar"
+        ],
         ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): PERMISOS[
             "atm-administrar"
         ],
@@ -1033,6 +1039,8 @@ ROLES_POR_RUTA.update(
         ): PERMISOS["atm-operar"],
         ("POST", "/api/v1/atm/terminales/{idATM}/cuadres"): PERMISOS["atm-operar"],
         ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/arqueo"): PERMISOS["atm-operar"],
+        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/revision"): PERMISOS["atm-operar"],
+        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/cierre"): PERMISOS["atm-operar"],
         ("GET", "/api/v1/atm/cuadres"): PERMISOS["atm-consultar"],
         ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): PERMISOS[
             "atm-operar"
@@ -1412,6 +1420,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo",
         "/api/v1/atm/terminales/{idATM}/cuadres",
         "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
+        "/api/v1/atm/cuadres/{idCuadreATM}/revision",
+        "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
     } or ruta[1].startswith("/api/v1/interbancarias/"):
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
