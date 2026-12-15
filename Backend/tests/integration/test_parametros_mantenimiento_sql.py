@@ -246,6 +246,12 @@ def test_e112_aprobacion_sql_conserva_identidad_y_tarifa_historica(
         conn.exec_driver_sql(
             (scripts / "001_exoneraciones.up.sql").read_text(encoding="utf-8")
         )
+        conn.exec_driver_sql(
+            (
+                scripts.parents[2]
+                / "migrations/cooperativa/202612161000_e705_exoneracion_codigo_prioridad.up.sql"
+            ).read_text(encoding="utf-8")
+        )
         aplicar_migracion = (scripts / "004_versiones_tarifa.sql").read_text(
             encoding="utf-8"
         )

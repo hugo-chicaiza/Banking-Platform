@@ -112,6 +112,8 @@ class ExoneracionCreate(Vigencia):
     ) = None
     porcentaje_exonerado: Porcentaje
     estado: Estado = "A"
+    codigo: Annotated[str, Field(pattern=r"^[A-Z0-9_-]{1,20}$")] | None = None
+    prioridad: Annotated[int, Field(strict=True, ge=1, le=32767)] = 100
 
 
 class TarifaVigente(CamelModel):
@@ -132,6 +134,7 @@ class ExoneracionUpdate(Entrada):
     vigencia_desde: date | None = None
     vigencia_hasta: date | None = None
     estado: Estado | None = None
+    prioridad: Annotated[int, Field(strict=True, ge=1, le=32767)] | None = None
 
     @model_validator(mode="after")
     def campos(self) -> Self:
@@ -141,6 +144,7 @@ class ExoneracionUpdate(Entrada):
             "porcentaje_exonerado",
             "vigencia_desde",
             "estado",
+            "prioridad",
         }:
             if getattr(self, k) is None:
                 raise ValueError("El campo enviado no admite null")
@@ -195,4 +199,5 @@ class CobroComision(CamelModel):
     monto_base: Money
     monto_cobrar: Money
     id_exoneracion: int | None
+    codigo_exoneracion: str | None = None
     impuesto: ImpuestoComision | None = None
