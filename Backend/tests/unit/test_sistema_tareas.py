@@ -23,7 +23,13 @@ BACKEND = Path(__file__).resolve().parents[2]
 
 
 class _FakeResult:
-    def __init__(self, rows: list[dict[str, Any]] | None = None, scalar: Any = None):
+    def __init__(
+        self,
+        rows: list[dict[str, Any]] | None = None,
+        scalar: Any = None,
+        rowcount: int = 0,
+    ):
+        self.rowcount = rowcount
         self._rows = rows or []
         self._scalar = scalar
 
@@ -49,6 +55,12 @@ class _FakeSegConn:
         self.tareas = tareas
         self.ejecuciones = ejecuciones
 
+    def commit(self) -> None:
+        self.commits = getattr(self, "commits", 0) + 1
+
+    def rollback(self) -> None:
+        pass
+
     def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _FakeResult:
         sql = str(stmt)
         p = params or {}
@@ -66,6 +78,12 @@ class _FakeSegConn:
                 and (p.get("resultado") is None or e["Resultado"] == p["resultado"])
             ]
             return _FakeResult(filtradas)
+        if sql.lstrip().startswith("UPDATE Sistema.Tarea SET Estado"):
+            for t in self.tareas:
+                if t["Codigo"] == p["codigo"] and t["Estado"] == p["anterior"]:
+                    t["Estado"] = p["estado"]
+                    return _FakeResult(rowcount=1)
+            return _FakeResult(rowcount=0)
         if "WITH ultimas AS" in sql:
             por_codigo: dict[str, dict[str, Any]] = {}
             for ej in sorted(self.ejecuciones, key=lambda x: x["IdEjecucion"]):
@@ -411,3 +429,70 @@ def test_migraciones_e808_incluyen_tipo_evento_y_reporte():
     assert (
         "SIS-01" in coop_up and "ADMIN,AUDITOR" in coop_up and "THROW 57940" in coop_up
     )
+
+
+def test_cambiar_estado_solo_admin_valida_y_audita(cliente, eventos_auditados):
+    http, conn = cliente
+    url = f"{BASE}/CTA_INACTIVIDAD/estado"
+    cuerpo = {"estado": "I", "motivo": "Mantenimiento programado"}
+
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
+    assert http.patch(url, json=cuerpo).status_code == 403
+
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    assert http.patch(url, json={**cuerpo, "motivo": "abc"}).status_code == 400
+    assert http.patch(url, json={**cuerpo, "estado": "X"}).status_code == 400
+    assert http.patch(url, json={**cuerpo, "extra": 1}).status_code == 400
+    assert http.patch(f"{BASE}/mala-ruta/estado", json=cuerpo).status_code in (400, 404)
+    assert http.patch(f"{BASE}/NO_EXISTE/estado", json=cuerpo).json()["code"] == (
+        "TAREA_NO_EXISTE"
+    )
+
+    eventos_auditados.clear()
+    r = http.patch(url, json=cuerpo)
+    assert r.status_code == 200
+    assert r.headers["cache-control"] == "no-store"
+    assert r.json() == {
+        "codigo": "CTA_INACTIVIDAD",
+        "estado": "I",
+        "estadoAnterior": "A",
+        "critica": False,
+    }
+    assert conn.tareas[1]["Estado"] == "I"
+    assert conn.commits == 1
+    assert [e.accion for e in eventos_auditados] == ["SIS_TAREA_ESTADO"]
+    assert eventos_auditados[0].cambios["motivo"] == "Mantenimiento programado"
+
+    repetido = http.patch(url, json=cuerpo)
+    assert repetido.status_code == 409
+    assert repetido.json()["code"] == "TAREA_ESTADO_SIN_CAMBIO"
+
+    activar = http.patch(url, json={"estado": "A", "motivo": "Fin del mantenimiento"})
+    assert activar.status_code == 200 and conn.tareas[1]["Estado"] == "A"
+
+
+@pytest.mark.parametrize("codigo", ["AUD_VERIFICAR_INTEGRIDAD", "SIS_VIGILANTE"])
+def test_desactivar_tarea_critica_exige_confirmacion(
+    cliente, eventos_auditados, codigo
+):
+    http, _conn = cliente
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    url = f"{BASE}/{codigo}/estado"
+    cuerpo = {"estado": "I", "motivo": "Apagado planificado"}
+
+    sin = http.patch(url, json=cuerpo)
+    assert sin.status_code == 409
+    assert sin.json()["code"] == "CONFIRMACION_REQUERIDA"
+    assert eventos_auditados == []
+
+    con = http.patch(url, json={**cuerpo, "confirmarCritica": True})
+    assert con.status_code == 200 and con.json()["critica"] is True
+    assert eventos_auditados[0].cambios["critica"] is True
+    assert eventos_auditados[0].cambios["confirmada"] is True
+
+
+def test_migracion_estado_tarea_idempotente():
+    up = (
+        BACKEND / "migrations/seguridad/202612151100_sistema_tarea_estado.up.sql"
+    ).read_text(encoding="utf-8")
+    assert "SIS_TAREA_ESTADO" in up and "NOT EXISTS" in up and "THROW 57940" in up
