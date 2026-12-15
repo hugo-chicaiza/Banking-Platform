@@ -80,6 +80,12 @@ def _desactualizada() -> Exception:
 
 
 def _huella(cabecera: dict[str, Any], lineas: list[dict[str, Any]]) -> str:
+    # Sin glosa, la huella es la de antes de #456: las solicitudes que estaban en curso
+    # al publicar el cambio no quedan desactualizadas.
+    lineas = [
+        {k: v for k, v in linea.items() if k != "glosa" or v is not None}
+        for linea in lineas
+    ]
     return hashlib.sha256(
         json.dumps(
             {"cabecera": cabecera, "lineas": lineas}, default=str, sort_keys=True
@@ -228,7 +234,7 @@ def contabilizar(conn: Connection, objetivo: Objetivo, aprobador: int) -> None:
             conn, actual["fecha_asiento"], actual["id_agencia"]
         )
         repository.asignar_numero_asiento_manual(conn, id_asiento, numero)
-        repository.insertar_lineas_asiento(
+        repository.insertar_lineas_manuales(
             conn,
             [
                 {
@@ -239,6 +245,7 @@ def contabilizar(conn: Connection, objetivo: Objetivo, aprobador: int) -> None:
                     "monto": linea["monto"],
                     "fecha_hora": ahora,
                     "asiento": id_asiento,
+                    "glosa": linea.get("glosa"),
                 }
                 for linea in lineas
             ],

@@ -1,4 +1,5 @@
-"""#456 · Trazabilidad del asiento: quién lo registró y quién lo aprobó (CON-05).
+"""#456 · Trazabilidad del asiento: quién lo registró, quién lo aprobó y el documento
+que lo respalda (CON-05).
 
 - Registro: IdUsuarioCreacion y FechaSistema de AsientoContable (CooperativaDB).
 - Aprobación: la solicitud de E0-08 (SeguridadDB), que ya guarda a quien la resolvió. No
@@ -88,10 +89,15 @@ def _nombres(seg: Connection, ids: set[int]) -> dict[int, str]:
 
 
 def consultar(conn: Connection, asiento: dict[str, Any]) -> dict[str, Any]:
-    """Los campos de registro y aprobación que CON-05 agrega al asiento."""
+    """Los campos de registro, aprobación y soporte que CON-05 agrega al asiento."""
     registro = repository.registro_asiento(conn, asiento["id_asiento_contable"])
     if registro is None:  # el asiento se acaba de leer y no se borra
         raise RuntimeError("El asiento dejó de existir durante la consulta.")
+    documento = (
+        repository.documento_soporte(conn, asiento["id_asiento_contable"])
+        if asiento["origen"] == "MANUAL"
+        else None
+    )
     solicitud = _solicitud_de(asiento)
     with get_engine("seguridad").connect() as seg:
         aprobacion: dict[str, Any] = (
@@ -108,4 +114,5 @@ def consultar(conn: Connection, asiento: dict[str, Any]) -> dict[str, Any]:
         "id_usuario_aprobacion": aprobacion["id_usuario"],
         "nombre_usuario_aprobacion": nombres.get(aprobacion["id_usuario"]),
         "fecha_hora_aprobacion": aprobacion["fecha_hora"],
+        "documento_soporte": documento,
     }

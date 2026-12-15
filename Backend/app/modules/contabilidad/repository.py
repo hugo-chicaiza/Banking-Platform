@@ -584,6 +584,60 @@ def movimientos_asiento(conn: Connection, id_asiento: int) -> list[dict[str, Any
     return [dict(f) for f in filas]
 
 
+def glosas_asiento(conn: Connection, id_asiento: int) -> dict[int, str]:
+    """Glosa por IdMovimientoContable de un asiento manual contabilizado (#456). Va
+    aparte de movimientos_asiento, que usan todos los módulos y no necesitan la glosa."""
+    filas = conn.execute(
+        text(
+            """
+            SELECT IdMovimientoContable AS id, Glosa AS glosa
+            FROM Contabilidad.MovimientosContables
+            WHERE IdAsientoContable = :id AND Glosa IS NOT NULL
+            """
+        ),
+        {"id": id_asiento},
+    ).mappings()
+    return {fila["id"]: fila["glosa"] for fila in filas}
+
+
+def documento_soporte(conn: Connection, id_asiento: int) -> dict[str, Any] | None:
+    """Tipo y número del documento que respalda el asiento (#456), o None."""
+    return _one(
+        conn,
+        """
+        SELECT TipoDocumento AS tipo, NumeroDocumento AS numero
+        FROM Contabilidad.AsientoDocumentoSoporte
+        WHERE IdAsientoContable = :id
+        """,
+        {"id": id_asiento},
+    )
+
+
+def reemplazar_documento_soporte(
+    conn: Connection, id_asiento: int, documento: dict[str, str] | None
+) -> None:
+    """Deja el documento pedido, o ninguno, en el borrador."""
+    conn.execute(
+        text(
+            "DELETE FROM Contabilidad.AsientoDocumentoSoporte WHERE IdAsientoContable = :id"
+        ),
+        {"id": id_asiento},
+    )
+    if documento is None:
+        return
+    conn.execute(
+        text(
+            """
+            INSERT INTO Contabilidad.AsientoDocumentoSoporte (
+                IdAsientoContable, TipoDocumento, NumeroDocumento
+            )
+            VALUES (:id, :tipo, :numero)
+            """
+        ),
+        {"id": id_asiento, **documento},
+    )
+
+
 def lineas_borrador_manual(conn: Connection, id_asiento: int) -> list[dict[str, Any]]:
     """Líneas de un asiento manual sin contabilizar (CON-05), con la forma de
     movimientos_asiento: el id es el de AsientoManualLinea, sin transacción y con la
@@ -595,7 +649,8 @@ def lineas_borrador_manual(conn: Connection, id_asiento: int) -> list[dict[str, 
                l.TipoMovimiento       AS tipo_movimiento,
                l.Monto                AS monto,
                CAST(NULL AS bigint)   AS id_transaccion,
-               a.IdAgencia            AS id_agencia
+               a.IdAgencia            AS id_agencia,
+               l.Glosa                AS glosa
         FROM Contabilidad.AsientoManualLinea l
         JOIN Contabilidad.CuentasContables c
           ON c.IdCuentaContable = l.IdCuentaContable
@@ -921,6 +976,23 @@ def insertar_lineas_asiento(conn: Connection, lineas: list[dict[str, Any]]) -> N
     )
 
 
+def insertar_lineas_manuales(conn: Connection, lineas: list[dict[str, Any]]) -> None:
+    """Como insertar_lineas_asiento, con la glosa de cada línea (#456)."""
+    conn.execute(
+        text(
+            """
+            INSERT INTO Contabilidad.MovimientosContables (
+                IdCuentaContable, IdTransaccion, IdAgencia, TipoMovimiento,
+                Monto, FechaHora, IdAsientoContable, Glosa
+            )
+            VALUES (:cuenta, :transaccion, :agencia, :lado, :monto, :fecha_hora,
+                    :asiento, :glosa)
+            """
+        ),
+        lineas,
+    )
+
+
 def bloquear_contabilizacion(conn: Connection) -> None:
     # Bóveda y el motor automático deben entrar antes de bloquear numeración,
     # asientos o cuentas. La transacción conserva el bloqueo entre ambos tramos.
@@ -1145,7 +1217,8 @@ def actualizar_borrador_manual(
 def reemplazar_lineas_manuales(
     conn: Connection, id_asiento: int, lineas: list[dict[str, Any]]
 ) -> None:
-    """Reemplaza todas las líneas del borrador (`orden`, `cuenta`, `lado`, `monto`)."""
+    """Reemplaza todas las líneas del borrador (`orden`, `cuenta`, `lado`, `monto`,
+    `glosa`)."""
     conn.execute(
         text(
             "DELETE FROM Contabilidad.AsientoManualLinea WHERE IdAsientoContable = :id"
@@ -1158,9 +1231,9 @@ def reemplazar_lineas_manuales(
         text(
             """
             INSERT INTO Contabilidad.AsientoManualLinea (
-                IdAsientoContable, Orden, IdCuentaContable, TipoMovimiento, Monto
+                IdAsientoContable, Orden, IdCuentaContable, TipoMovimiento, Monto, Glosa
             )
-            VALUES (:asiento, :orden, :cuenta, :lado, :monto)
+            VALUES (:asiento, :orden, :cuenta, :lado, :monto, :glosa)
             """
         ),
         [{**linea, "asiento": id_asiento} for linea in lineas],

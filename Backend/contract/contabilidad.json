@@ -82,36 +82,46 @@
         "type": "object"
       },
       "AsientoManual": {
-        "additionalProperties": false,
-        "description": "Cuerpo de POST /asientos y PUT /asientos/{idAsiento}: el borrador completo.",
         "properties": {
           "concepto": {
+            "type": "string",
             "maxLength": 200,
             "minLength": 1,
-            "title": "Concepto",
-            "type": "string"
+            "title": "Concepto"
           },
           "idAgencia": {
+            "type": "string",
             "pattern": "^[0-9]{3}$",
-            "title": "Idagencia",
-            "type": "string"
+            "title": "Idagencia"
           },
           "lineas": {
             "items": {
               "$ref": "#/components/schemas/LineaAsientoManual"
             },
+            "type": "array",
             "maxItems": 100,
-            "title": "Lineas",
-            "type": "array"
+            "title": "Lineas"
+          },
+          "documentoSoporte": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentoSoporte"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
+        "additionalProperties": false,
+        "type": "object",
         "required": [
           "concepto",
           "idAgencia",
           "lineas"
         ],
         "title": "AsientoManual",
-        "type": "object"
+        "description": "Cuerpo de POST /asientos y PUT /asientos/{idAsiento}: el borrador completo.\n\nPUT reemplaza todo: si no trae `documentoSoporte` o la `glosa` de una línea, se quitan."
       },
       "AsientoManualCreado": {
         "description": "201 de POST /asientos: el asiento queda en BORRADOR.",
@@ -1023,44 +1033,57 @@
         "type": "object"
       },
       "LineaAsientoManual": {
-        "additionalProperties": false,
-        "description": "Una línea del borrador; la cuenta se valida (activa, imputable, no solo\nautomática) al guardar y al enviar el asiento.",
         "properties": {
           "idCuentaContable": {
+            "type": "integer",
             "maximum": 2147483647.0,
             "minimum": 1.0,
-            "title": "Idcuentacontable",
-            "type": "integer"
+            "title": "Idcuentacontable"
+          },
+          "tipoMovimiento": {
+            "type": "string",
+            "enum": [
+              "DEBITO",
+              "CREDITO"
+            ],
+            "title": "Tipomovimiento"
           },
           "monto": {
             "anyOf": [
               {
-                "exclusiveMinimum": 0.0,
-                "type": "number"
+                "type": "number",
+                "exclusiveMinimum": 0.0
               },
               {
                 "type": "string"
               }
             ],
-            "description": "Mayor que 0, con hasta 2 decimales (decimal(18,2)).",
-            "title": "Monto"
+            "title": "Monto",
+            "description": "Mayor que 0, con hasta 2 decimales (decimal(18,2))."
           },
-          "tipoMovimiento": {
-            "enum": [
-              "DEBITO",
-              "CREDITO"
+          "glosa": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
             ],
-            "title": "Tipomovimiento",
-            "type": "string"
+            "title": "Glosa"
           }
         },
+        "additionalProperties": false,
+        "type": "object",
         "required": [
           "idCuentaContable",
           "tipoMovimiento",
           "monto"
         ],
         "title": "LineaAsientoManual",
-        "type": "object"
+        "description": "Una línea del borrador; la cuenta se valida (activa, imputable, no solo\nautomática) al guardar y al enviar el asiento."
       },
       "MayorCuenta": {
         "description": "Mayor de una cuenta (o de un grupo con todas sus descendientes) en un rango.\nsaldoInicial + débitos − créditos (deudora) = saldoFinal.",
@@ -1181,30 +1204,26 @@
         "type": "object"
       },
       "MovimientoAsiento": {
-        "description": "Una línea del asiento (Contabilidad.MovimientosContables).\n\nEn un asiento manual sin contabilizar es una línea del borrador\n(Contabilidad.AsientoManualLinea): `idMovimientoContable` es el id de esa línea e\n`idTransaccion` va en null.",
         "properties": {
-          "codigoCuenta": {
-            "title": "Codigocuenta",
-            "type": "string"
-          },
-          "idAgencia": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idagencia"
+          "idMovimientoContable": {
+            "type": "integer",
+            "title": "Idmovimientocontable"
           },
           "idCuentaContable": {
-            "title": "Idcuentacontable",
-            "type": "integer"
+            "type": "integer",
+            "title": "Idcuentacontable"
           },
-          "idMovimientoContable": {
-            "title": "Idmovimientocontable",
-            "type": "integer"
+          "codigoCuenta": {
+            "type": "string",
+            "title": "Codigocuenta"
+          },
+          "tipoMovimiento": {
+            "type": "string",
+            "title": "Tipomovimiento"
+          },
+          "monto": {
+            "type": "number",
+            "title": "Monto"
           },
           "idTransaccion": {
             "anyOf": [
@@ -1217,15 +1236,31 @@
             ],
             "title": "Idtransaccion"
           },
-          "monto": {
-            "title": "Monto",
-            "type": "number"
+          "idAgencia": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idagencia"
           },
-          "tipoMovimiento": {
-            "title": "Tipomovimiento",
-            "type": "string"
+          "glosa": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Glosa",
+            "description": "Descripción de la línea en un asiento manual (#456); null si no se escribió o si el asiento es automático o un reverso."
           }
         },
+        "type": "object",
         "required": [
           "idMovimientoContable",
           "idCuentaContable",
@@ -1236,7 +1271,7 @@
           "idAgencia"
         ],
         "title": "MovimientoAsiento",
-        "type": "object"
+        "description": "Una línea del asiento (Contabilidad.MovimientosContables).\n\nEn un asiento manual sin contabilizar es una línea del borrador\n(Contabilidad.AsientoManualLinea): `idMovimientoContable` es el id de esa línea e\n`idTransaccion` va en null."
       },
       "MovimientoMayor": {
         "description": "Una línea del mayor con el saldo acumulado tras ella (signo de la cuenta).",
@@ -3202,6 +3237,16 @@
               }
             ],
             "title": "Fechahoraaprobacion"
+          },
+          "documentoSoporte": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentoSoporte"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -3223,10 +3268,35 @@
           "fechaHoraRegistro",
           "idUsuarioAprobacion",
           "nombreUsuarioAprobacion",
-          "fechaHoraAprobacion"
+          "fechaHoraAprobacion",
+          "documentoSoporte"
         ],
         "title": "AsientoDetalle",
         "description": "CON-05: el asiento con su detalle y su trazabilidad (#456).\n\nLas fechas van en hora de Ecuador, sin zona. Los campos de aprobación van en null\nen los asientos automáticos y en los manuales sin contabilizar."
+      },
+      "DocumentoSoporte": {
+        "properties": {
+          "tipo": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "title": "Tipo"
+          },
+          "numero": {
+            "type": "string",
+            "maxLength": 60,
+            "minLength": 1,
+            "title": "Numero"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tipo",
+          "numero"
+        ],
+        "title": "DocumentoSoporte",
+        "description": "Documento que respalda el asiento manual (#456), por ejemplo Factura\n001-001-000012345. El tipo es texto libre: no hay un catálogo definido."
       }
     }
   },

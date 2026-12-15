@@ -28,6 +28,7 @@ from tests.sesion import simular_sesion, usuario_con_roles
 _REGISTRO = {"id_usuario": 12, "fecha_hora": datetime(2026, 11, 30, 9, 30)}
 # UTC: en Ecuador (UTC-5) todavía es 30 de noviembre
 _RESOLUCION = {"id_usuario": 20, "fecha_hora": datetime(2026, 12, 1, 1, 15)}
+_DOCUMENTO = {"tipo": "Factura", "numero": "001-001-000012345"}
 _NOMBRES = {12: "Ana Mora", 20: "Luis Vera"}
 
 
@@ -65,6 +66,7 @@ def seg(monkeypatch):
     motor.connect.return_value.__enter__.return_value = conexion
     monkeypatch.setattr(trazabilidad, "get_engine", lambda base: motor)
     monkeypatch.setattr(repository, "registro_asiento", lambda conn, i: _REGISTRO)
+    monkeypatch.setattr(repository, "documento_soporte", lambda conn, i: _DOCUMENTO)
     estado.motor = motor
     return estado
 
@@ -79,6 +81,7 @@ def test_manual_muestra_quien_registro_y_quien_aprobo(seg):
         "id_usuario_aprobacion": 20,
         "nombre_usuario_aprobacion": "Luis Vera",
         "fecha_hora_aprobacion": datetime(2026, 11, 30, 20, 15),
+        "documento_soporte": _DOCUMENTO,
     }
     ((sql, params),) = seg.solicitudes
     assert params == {
@@ -116,6 +119,12 @@ def test_sin_aprobacion_los_campos_van_en_null(seg, asiento):
     assert datos["id_usuario_aprobacion"] is None
     assert datos["nombre_usuario_aprobacion"] is None
     assert datos["fecha_hora_aprobacion"] is None
+
+
+def test_el_automatico_no_tiene_documento_de_soporte(seg):
+    datos = trazabilidad.consultar(MagicMock(), _asiento(origen="CAJA"))
+
+    assert datos["documento_soporte"] is None
 
 
 def test_usuario_sin_nombre_conserva_su_id(seg):
