@@ -342,6 +342,12 @@ def _auditar(
         audit.registrar(datos)
 
 
+def auditar_subida(
+    cliente: int, archivo: int, usuario: Usuario, request: Request
+) -> None:
+    _auditar("CLI_ARCHIVO_SUBIDO", cliente, archivo, usuario, request)
+
+
 @router.get("/{idCliente}/archivos", operation_id="CLIArchivosListar")
 def listar(
     idCliente: IdCliente, conn: Db, usuario: VerArchivos, request: Request
@@ -504,7 +510,7 @@ def subir(
             almacenamiento.eliminar(ref.clave)
         raise
     conn.commit()
-    _auditar("CLI_ARCHIVO_SUBIDO", idCliente, id_archivo, usuario, request)
+    auditar_subida(idCliente, id_archivo, usuario, request)
     return archivo
 
 

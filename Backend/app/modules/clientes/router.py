@@ -501,6 +501,7 @@ def confirmar_alta_temporal(
         }
     ).model_dump_json()
     relacion_tutor: int | None = None
+    promovidos: dict[UUID, int] = {}
 
     def capturar_relacion_tutor(relacion: int) -> None:
         nonlocal relacion_tutor
@@ -516,6 +517,10 @@ def confirmar_alta_temporal(
     ) as registro:
 
         def crear(asociar: Callable[[int], dict[UUID, int]]) -> int:
+            def promover(id_cliente: int) -> dict[UUID, int]:
+                promovidos.update(asociar(id_cliente))
+                return promovidos
+
             cliente = service.registrar_cliente(
                 conn,
                 payload,
@@ -523,7 +528,7 @@ def confirmar_alta_temporal(
                 ip,
                 agencia,
                 registro=registro,
-                asociar_adjuntos=asociar,
+                asociar_adjuntos=promover,
                 respaldo_tutor=datos.respaldo_tutor,
                 respaldos_representantes=datos.respaldos_representantes,
                 confirmar_transaccion=False,
@@ -551,6 +556,8 @@ def confirmar_alta_temporal(
             conn.rollback()
             raise
         registro.id_registro = str(cliente)
+    for id_archivo in promovidos.values():
+        archivos.auditar_subida(cliente, id_archivo, usuario, request)
     if relacion_tutor is not None:
         tutores.auditar_tutor("CLI_RELACION_INICIADA", relacion_tutor, creado_por, ip)
     evaluacion = EvaluacionAlta(estado="NO_REGISTRADA", codigo="EVALUAR_DESDE_FICHA")
