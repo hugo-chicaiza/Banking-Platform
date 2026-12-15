@@ -383,6 +383,15 @@ FUNCIONES = (
         ("cuentas.consultar",),
     ),
     _f(
+        "cuentas.ejecutarRetencionJudicial",
+        "Solicitar pago de retención judicial",
+        "Cuentas",
+        ("CUMPLIMIENTO",),
+        (("POST", Q + "/{idCuenta}/retenciones/{idRet}/ejecucion"),),
+        "/cuentas",
+        ("cuentas.consultar",),
+    ),
+    _f(
         "cuentas.cupos.consultar",
         "Consultar cupos",
         "Cuentas",

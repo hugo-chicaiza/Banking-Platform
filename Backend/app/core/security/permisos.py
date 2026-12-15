@@ -60,6 +60,8 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "cre-pago": ("CAJERO",),
     "cre-refinanciar": (),
     "cta-retencion": ("SUPERVISOR", "CUMPLIMIENTO"),
+    "ret-ejecutar": (),
+    "ret-ejecutar:aprobar": (),
     "trx-comprobante": ("CAJERO",),
     "caj-transferir": ("CAJERO",),
     # B26 (15/12/2026): el cobro de crédito en efectivo (CAJPagoCuotaCredito) exige
