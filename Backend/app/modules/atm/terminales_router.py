@@ -142,9 +142,7 @@ def cambiar_estado(
 )
 def listar_gavetas(
     id_atm: IdATM,
-    usuario: Annotated[
-        Usuario, Depends(require_roles("SUPERVISOR", "CAJERO", "ADMIN"))
-    ],
+    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
 ) -> list[Gaveta]:

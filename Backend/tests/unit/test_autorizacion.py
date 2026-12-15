@@ -1018,11 +1018,7 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/atm/terminales/{idATM}"): ("SUPERVISOR", "ADMIN"),
         ("PATCH", "/api/v1/atm/terminales/{idATM}"): ("ADMIN",),
         ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): ("SUPERVISOR", "ADMIN"),
-        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): (
-            "SUPERVISOR",
-            "CAJERO",
-            "ADMIN",
-        ),
+        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): ("SUPERVISOR", "ADMIN"),
         ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): ("ADMIN",),
         ("POST", "/api/v1/atm/terminales/{idATM}/abastecimientos"): (
             "SUPERVISOR",
