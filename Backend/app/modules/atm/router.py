@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import ValidationError
@@ -17,6 +17,7 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa, get_engine
 from app.modules.atm import (
+    auditoria,
     cambio_pin_service,
     movimientos,
     retiros_nucleo,
@@ -162,15 +163,20 @@ def autenticar_atm(
     # crea y usa en ese mismo hilo; no se bloquea el bucle ASGI con SQL/HSM/RSA.
     emisor = session.preparar_emisor_atm()
     revalidar_terminal(solicitud.terminal)
+    ip = ip_cliente(request.scope)
     with get_engine("cooperativa").connect() as conn:
-        acceso = asyncio.run(
-            service.validar_acceso_atm(
-                conn,
-                solicitud.entrada,
-                usuario_bloqueo=solicitud.terminal.audit_user_id,
-                ip=ip_cliente(request.scope),
+        try:
+            acceso = asyncio.run(
+                service.validar_acceso_atm(
+                    conn,
+                    solicitud.entrada,
+                    usuario_bloqueo=solicitud.terminal.audit_user_id,
+                    ip=ip,
+                )
             )
-        )
+        except HTTPException as exc:
+            auditoria.auth_fallida(solicitud.terminal, exc, ip)
+            raise
     revalidar_terminal(solicitud.terminal)
     return emisor.emitir(acceso)
 
@@ -338,12 +344,15 @@ def cambiar_pin_atm(
     request: Request,
     solicitud: Annotated[CambioPinAutenticado, Depends(leer_cambio_pin_atm)],
 ) -> Response:
-    cambio_pin_service.cambiar_pin(
-        solicitud.sesion,
-        solicitud.terminal,
-        solicitud.entrada,
-        ip_cliente(request.scope),
-    )
+    ip = ip_cliente(request.scope)
+    try:
+        cambio_pin_service.cambiar_pin(
+            solicitud.sesion, solicitud.terminal, solicitud.entrada, ip
+        )
+    except HTTPException as exc:
+        auditoria.cambio_pin(solicitud.terminal, ip, exc)
+        raise
+    auditoria.cambio_pin(solicitud.terminal, ip)
     return Response(status_code=204)
 
 
