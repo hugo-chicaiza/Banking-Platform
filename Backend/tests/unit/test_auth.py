@@ -198,7 +198,7 @@ def workos(monkeypatch) -> _UserManagement:
     monkeypatch.setattr(service, "_nombre_agencia", lambda agencia: None)
     monkeypatch.setattr(service, "_ultima_conexion", lambda usuario: None)
     monkeypatch.setattr(security, "sesion_reemplazada", lambda sid: False)
-    monkeypatch.setattr(service, "sesion_reemplazada", lambda sid: False)
+    monkeypatch.setattr(service, "sesion_reemplazada", lambda sid, **_: False)
     from contextlib import nullcontext
 
     monkeypatch.setattr(
@@ -417,7 +417,9 @@ def test_callback_ignora_sesiones_cerradas_o_vencidas(client, workos):
 def test_callback_no_entrega_cookie_si_otro_ingreso_ya_reemplazo_al_candidato(
     client, workos, monkeypatch
 ):
-    monkeypatch.setattr(service, "sesion_reemplazada", lambda sid: sid == "session_1")
+    monkeypatch.setattr(
+        service, "sesion_reemplazada", lambda sid, **_: sid == "session_1"
+    )
     state, cookie = _iniciar(client)
 
     r = _callback(client, cookie, code="code-1", state=state)
@@ -430,10 +432,12 @@ def test_callback_no_entrega_cookie_si_otro_ingreso_ya_reemplazo_al_candidato(
 def test_me_rechaza_cookie_reemplazada_en_otra_instancia(client, workos, monkeypatch):
     monkeypatch.setattr(security, "sesion_reemplazada", lambda sid: sid == "session_1")
     assert security.motivo_revocacion("session_1") is None
+    sellada = _sellar(workos, "vigente", sid="session_1")
     respuesta = client.get(
-        "/api/v1/auth/me", headers={"Cookie": f"{COOKIE_SESION}=sellada-vigente"}
+        "/api/v1/auth/me", headers={"Cookie": f"{COOKIE_SESION}={sellada}"}
     )
     assert respuesta.status_code == 401
+    assert respuesta.json()["code"] == "SESION_REVOCADA"
 
 
 def test_callback_desde_el_mismo_navegador_reemplaza_su_sesion(client, workos):

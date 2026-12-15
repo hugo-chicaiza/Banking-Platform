@@ -35,7 +35,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyCookie
 from jwt.exceptions import PyJWKClientConnectionError, PyJWKClientError
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 from workos.types.user_management.session import (
     AuthenticateWithSessionCookieErrorResponse,
@@ -570,7 +570,11 @@ def _renovar(
 
 def _no_revocada(valida: SesionValida) -> SesionValida | None:
     sid = valida.usuario.id_sesion
-    if motivo_revocacion(sid) is not None or sesion_reemplazada(sid):
+    motivo = motivo_revocacion(sid)
+    if motivo is None and sesion_reemplazada(sid):
+        revocar_sesion_local(sid)
+        motivo = "SESION_REVOCADA"
+    if motivo is not None:
         logger.info(
             "auth: sesión revocada rechazada usuario=%s", valida.usuario.id_usuario
         )
@@ -578,20 +582,18 @@ def _no_revocada(valida: SesionValida) -> SesionValida | None:
     return valida
 
 
-def sesion_reemplazada(sid: str) -> bool:
+def sesion_reemplazada(sid: str, *, conexion: Connection | None = None) -> bool:
     """Verifica revocaciones emitidas por otra instancia del backend."""
+    consulta = text("""
+        SELECT 1 FROM Seguridad.SesionReemplazada
+        WHERE HuellaSesion=:huella AND ExpiraUTC>SYSUTCDATETIME()
+    """)
+    params = {"huella": hashlib.sha256(sid.encode()).digest()}
+    if conexion is not None:
+        return conexion.scalar(consulta, params) == 1
     try:
         with get_engine("seguridad").connect() as conn:
-            return (
-                conn.scalar(
-                    text("""
-                    SELECT 1 FROM Seguridad.SesionReemplazada
-                    WHERE HuellaSesion=:huella AND ExpiraUTC>SYSUTCDATETIME()
-                """),
-                    {"huella": hashlib.sha256(sid.encode()).digest()},
-                )
-                == 1
-            )
+            return conn.scalar(consulta, params) == 1
     except SQLAlchemyError as exc:
         logger.warning(
             "auth: no se pudo verificar el reemplazo tipo=%s", type(exc).__name__

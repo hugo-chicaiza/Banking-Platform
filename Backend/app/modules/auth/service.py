@@ -192,7 +192,7 @@ def _sesion_unica(usuario: Usuario, interno: int, ip: str | None) -> str | None:
         with _workos("reemplazar_sesion"):
             with get_engine("seguridad").begin() as conn:
                 if not repository.bloquear_ingreso(conn, interno) or sesion_reemplazada(
-                    usuario.id_sesion
+                    usuario.id_sesion, conexion=conn
                 ):
                     return "AUTENTICACION_NO_DISPONIBLE"
                 gestion = get_workos().user_management
@@ -205,7 +205,7 @@ def _sesion_unica(usuario: Usuario, interno: int, ip: str | None) -> str | None:
                     return "AUTENTICACION_NO_DISPONIBLE"
                 anteriores = [sid for sid in abiertas if sid != usuario.id_sesion]
                 for sid in anteriores:
-                    if sesion_reemplazada(sid):
+                    if sesion_reemplazada(sid, conexion=conn):
                         continue
                     repository.guardar_sesion_reemplazada(
                         conn, hashlib.sha256(sid.encode()).digest()
@@ -227,7 +227,7 @@ def _sesion_unica(usuario: Usuario, interno: int, ip: str | None) -> str | None:
             # La invalidación local compartida debe sobrevivir un fallo del proveedor.
             for sid in anteriores:
                 revocar_sesion_local(sid)
-                gestion.revoke_session(session_id=sid)
+                _descartar(sid)
     except (HTTPException, SQLAlchemyError):
         return "AUTENTICACION_NO_DISPONIBLE"
     return None
