@@ -338,10 +338,13 @@ def reversar_retiro(
 
 def _validar_recibida(conn: Connection, enviada: trx.Fila, recibida: trx.Fila) -> None:
     """La pata recibida debe estar íntegra y el destino debe poder devolver el monto."""
-    estado_ok = recibida["Estado"] == "Completada"
-    cuenta_ok = recibida["IdCuenta"] == enviada["IdCuentaDestino"]
-    monto_ok = Decimal(str(recibida["Monto"])) == Decimal(str(enviada["Monto"]))
-    if not (estado_ok and cuenta_ok and monto_ok):
+    esperada = (
+        "Completada",
+        enviada["IdCuentaDestino"],
+        Decimal(str(enviada["Monto"])),
+    )
+    real = (recibida["Estado"], recibida["IdCuenta"], Decimal(str(recibida["Monto"])))
+    if real != esperada:
         raise _no_reversable()
     if Decimal(str(trx.saldo_disponible(conn, recibida["IdCuenta"]))) < Decimal(
         str(recibida["Monto"])
