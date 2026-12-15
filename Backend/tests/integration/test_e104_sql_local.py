@@ -237,6 +237,8 @@ def test_diario_correo_sobrevive_rollback_y_reintento_es_idempotente(
         "get_workos",
         lambda: SimpleNamespace(user_management=gestion),
     )
+    # La reconciliación siempre toma el corte de Caja (aquí en la misma base local)
+    monkeypatch.setattr(aprobacion_roles, "get_engine", lambda _: laboratorio)
     with laboratorio.begin() as conn:
         conn.exec_driver_sql(
             "IF SCHEMA_ID('Seguridad') IS NULL EXEC('CREATE SCHEMA Seguridad')"
@@ -317,14 +319,7 @@ def test_diario_correo_sobrevive_rollback_y_reintento_es_idempotente(
 
 
 @pytest.mark.parametrize("primero", ["asignacion", "baja"])
-def test_corte_no_deja_entrar_asignacion_y_baja_simultaneas(
-    laboratorio, primero, monkeypatch
-):
-    monkeypatch.setattr(
-        service,
-        "get_settings",
-        lambda: SimpleNamespace(e104_corte_asignacion_caja=True),
-    )
+def test_corte_no_deja_entrar_asignacion_y_baja_simultaneas(laboratorio, primero):
     asignacion, baja = service.bloquear_corte_caja, bloquear_corte_asignaciones
     ganador, perdedor = (
         (asignacion, baja) if primero == "asignacion" else (baja, asignacion)
@@ -406,7 +401,6 @@ def test_roles_e008_resoluciones_y_recuperacion(laboratorio, monkeypatch):
     opciones = SimpleNamespace(
         e104_permiso_aprobar_roles="qa:roles",
         e104_politica_roles_activa=True,
-        e104_corte_asignacion_caja=False,
         e104_recuperar_correo=False,
     )
     monkeypatch.setattr(aprobacion_roles, "get_settings", lambda: opciones)

@@ -1,8 +1,9 @@
 """SQL de AUT-01 (vínculo) y AUT-05..09 (usuarios internos).
 
-SeguridadDB: Organizacion.Usuarios y Seguridad.Bloqueos. CooperativaDB: agencias y
-Caja.CajerosAsignadosAgencia. Solo consultas fijas: los filtros opcionales van como
-`(:x IS NULL OR ...)` y el orden con CASE, nunca texto concatenado.
+SeguridadDB: Organizacion.Usuarios y Seguridad.Bloqueos. CooperativaDB: agencias. La
+asignación de cajeros es la de E1-04; Caja.CajerosAsignadosAgencia queda como historia.
+Solo consultas fijas: los filtros opcionales van como `(:x IS NULL OR ...)` y el orden
+con CASE, nunca texto concatenado.
 """
 
 from collections.abc import Sequence
@@ -495,80 +496,6 @@ def agencia_activa(conn: Connection, id_agencia: str) -> bool:
         {"id": id_agencia},
     ).first()
     return fila is not None
-
-
-def asignacion_vigente(conn: Connection, id_usuario: int) -> Fila | None:
-    return (
-        conn.execute(
-            text(
-                """
-                SELECT TOP (1) IdHistorialUsuarioAgencia, RTRIM(IdAgencia) AS IdAgencia
-                FROM Caja.CajerosAsignadosAgencia
-                WHERE IdUsuario = :id AND Estado = 1 AND FechaFin IS NULL
-                ORDER BY FechaInicio DESC
-                """
-            ),
-            {"id": id_usuario},
-        )
-        .mappings()
-        .first()
-    )
-
-
-def cerrar_asignacion(conn: Connection, id_usuario: int) -> None:
-    """FechaFin y Estado = 0 a la vez: lo exige CK_CajerosAsignadosAgencia_Vigente.
-    Hora de Ecuador, igual que Caja (datetime2 sin zona).
-    """
-    conn.execute(
-        text(
-            """
-            UPDATE Caja.CajerosAsignadosAgencia
-            SET FechaFin = CAST(
-                    SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'
-                    AS datetime2
-                ),
-                Estado = 0
-            WHERE IdUsuario = :id AND Estado = 1 AND FechaFin IS NULL
-            """
-        ),
-        {"id": id_usuario},
-    )
-
-
-def abrir_asignacion(
-    conn: Connection,
-    id_usuario: int,
-    id_agencia: str,
-    *,
-    asignado_por: int,
-    motivo: str,
-) -> None:
-    conn.execute(
-        text(
-            """
-            INSERT INTO Caja.CajerosAsignadosAgencia (
-                IdUsuario, IdAgencia, FechaInicio, AsignadoPor, Motivo, Estado
-            )
-            VALUES (
-                :id,
-                :agencia,
-                CAST(
-                    SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time'
-                    AS datetime2
-                ),
-                :por,
-                :motivo,
-                1
-            )
-            """
-        ),
-        {
-            "id": id_usuario,
-            "agencia": id_agencia,
-            "por": asignado_por,
-            "motivo": motivo,
-        },
-    )
 
 
 def ingreso_anterior(conn: Connection, usuario: int, sesion: str) -> datetime | None:

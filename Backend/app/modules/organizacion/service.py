@@ -19,6 +19,7 @@ from app.core.security.auth import Usuario
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.identidad import Actor
+from app.modules.auth import agencias_repository
 from app.modules.organizacion import repository as repo
 from app.modules.organizacion.schemas import (
     Agencia,
@@ -377,6 +378,11 @@ def bloqueos_activacion(conn: Connection, id_agencia: str) -> list[str]:
     return bloqueos
 
 
+def _cajeros_vigentes(id_agencia: str) -> bool:
+    with get_engine("seguridad").connect() as seg:
+        return agencias_repository.tiene_cajeros_vigentes(seg, id_agencia)
+
+
 def _verificar_sin_operacion(
     conn: Connection, id_agencia: str, actual: dict[str, Any]
 ) -> None:
@@ -384,18 +390,12 @@ def _verificar_sin_operacion(
         raise problema(
             409, "MATRIZ_NO_DESACTIVABLE", "La agencia Matriz no se puede desactivar."
         )
-    if get_settings().e104_corte_asignacion_caja:
-        from app.modules.auth.agencias_repository import tiene_cajeros_vigentes
-
-        repo.bloquear_corte_asignaciones(conn)
-        activas = repo.dependencias_activas(
-            conn, id_agencia, incluir_cajeros_anteriores=False
-        )
-        with get_engine("seguridad").connect() as seg:
-            if tiene_cajeros_vigentes(seg, id_agencia):
-                activas.append("cajeros asignados vigentes")
-    else:
-        activas = repo.dependencias_activas(conn, id_agencia)
+    # Mismo bloqueo que las altas y traslados de E1-04; los cajeros vigentes son los de
+    # la asignación institucional, no los de Caja.CajerosAsignadosAgencia (historia).
+    repo.bloquear_corte_asignaciones(conn)
+    activas = repo.dependencias_activas(conn, id_agencia)
+    if _cajeros_vigentes(id_agencia):
+        activas.append("cajeros asignados vigentes")
     if activas:
         raise problema(
             409,

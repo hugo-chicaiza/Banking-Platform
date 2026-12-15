@@ -16,7 +16,6 @@ from fastapi import HTTPException
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.config.settings import get_settings
 from app.core.security.auth import Usuario
 from app.core.security.operador import (
     agencia_de_consulta,
@@ -673,29 +672,23 @@ def abrir_jornada(
                     "La caja física no existe.",
                 )
 
-            settings = get_settings()
-            if (
-                settings.e104_verificar_asignacion_caja
-                or settings.e104_corte_asignacion_caja
-            ) and (
-                agencias_repository.principal_asignada(conn_seguridad, id_cajero)
-                != caja["IdAgencia"].strip()
-            ):
+            if not repo.agencia_activa(conn, caja["IdAgencia"].strip()):
                 raise problema(
-                    409,
-                    "CAJERO_NO_ASIGNADO_A_AGENCIA",
-                    "La agencia de la caja no coincide con la asignación institucional.",
+                    409, "AGENCIA_NO_ACTIVA", "La agencia de la caja no está activa."
                 )
 
-            if not settings.e104_corte_asignacion_caja and not repo.cajero_asignado(
-                conn,
-                id_cajero,
-                caja["IdAgencia"],
-            ):
+            # E1-04 es la única fuente de la asignación: la agencia principal vigente
+            # del cajero debe ser la de la caja (Caja.CajerosAsignadosAgencia es historia).
+            principal = agencias_repository.principal_institucional(
+                conn_seguridad, id_cajero
+            )
+            if principal != caja["IdAgencia"].strip():
                 raise problema(
                     409,
                     "CAJERO_NO_ASIGNADO_A_AGENCIA",
-                    "No tiene asignación vigente en la agencia de la caja.",
+                    "La caja no pertenece a su agencia principal vigente."
+                    if principal
+                    else "No tiene una agencia principal vigente asignada.",
                 )
 
             if (

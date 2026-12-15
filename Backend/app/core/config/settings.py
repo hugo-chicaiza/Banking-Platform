@@ -101,8 +101,6 @@ class Settings(BaseSettings):
     e104_politica_roles: str | None = None
     e104_permiso_aprobar_roles: str = ""
     e104_recuperar_correo: bool = False
-    e104_verificar_asignacion_caja: bool = False
-    e104_corte_asignacion_caja: bool = False
     e907_instrumentos_demo: bool = False
     e913_devengo_cierre: bool = False
     e613_inicio_devengo: date | None = None

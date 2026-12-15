@@ -20,7 +20,7 @@ Envíe `PATCH /usuarios/{idUsuario}` con solo `{"email":"nuevo@example.test"}` c
 | 409 | `USUARIO_CON_JORNADA_ABIERTA`, `CAJERO_CON_JORNADA_ABIERTA`, `ULTIMO_ADMIN` | Muestre el motivo. |
 | 409 | `USUARIO_EN_CONCILIACION` | Espere a que concluya la conciliación antes de enviar otro cambio. |
 | 409 | `ASIGNACIONES_CAJA_OCUPADAS` | Recargue el recurso y permita reintentar tras el cambio concurrente. |
-| 409 | `APROBACION_REQUERIDA`, `CORTE_CAJA_PENDIENTE`, `USUARIO_PENDIENTE_DE_VINCULO` | Explique qué precondición falta. |
+| 409 | `APROBACION_REQUERIDA`, `USUARIO_PENDIENTE_DE_VINCULO` | Explique qué precondición falta. |
 | 422 | `NIVEL_INSUFICIENTE`, `ROLES_INCOMPATIBLES` | Mantenga el borrador y muestre la restricción. |
 | 422 | `CORREO_REQUIERE_CAMBIO_SEPARADO` | Envíe el cambio de correo por separado. |
 | 503 | `POLITICA_ROLES_NO_CONFIGURADA`, `OPERACION_NO_CONFIGURADA` | Con la política activada, muestre la indisponibilidad de configuración. Una aprobación institucional suspendida también devuelve indisponibilidad. |

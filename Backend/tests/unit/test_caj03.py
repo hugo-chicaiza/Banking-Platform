@@ -1,6 +1,7 @@
 """CAJ-03 · POST /api/v1/caja/jornadas (pruebas sin BD)."""
 
 import ast
+import re
 from collections.abc import Iterator
 from datetime import date, datetime
 from decimal import Decimal
@@ -61,7 +62,8 @@ DIA = date(2026, 11, 4)
 
 def preparar_apertura(ctx: Contexto) -> None:
     ctx.fake("obtener_caja_fisica", CAJA)
-    ctx.fake("cajero_asignado", True)
+    ctx.fake("agencia_activa", True)
+    ctx.fake("principal_institucional", "001", caja_service.agencias_repository)
     ctx.fake("jornada_abierta_de_usuario", None)
     ctx.fake("jornada_abierta_de_caja", None)
     ctx.fake("id_fecha_contable", 20261104)
@@ -98,7 +100,7 @@ def test_caj03_abre_jornada(ctx: Contexto) -> None:
     ("cambio", "status", "codigo"),
     [
         (("obtener_caja_fisica", None), 422, "CAJA_FISICA_NO_ENCONTRADA"),
-        (("cajero_asignado", False), 409, "CAJERO_NO_ASIGNADO_A_AGENCIA"),
+        (("agencia_activa", False), 409, "AGENCIA_NO_ACTIVA"),
         (
             ("jornada_abierta_de_usuario", JORNADA),
             409,
@@ -207,50 +209,53 @@ def test_caj03_revalida_rol_despues_de_bloquear_usuario(
 
 
 @pytest.mark.parametrize(
-    ("principal", "status"), [("001", 201), ("002", 409), (None, 409)]
+    ("principal", "status", "detalle"),
+    [
+        ("001", 201, None),
+        ("002", 409, "La caja no pertenece a su agencia principal vigente."),
+        (None, 409, "No tiene una agencia principal vigente asignada."),
+    ],
 )
-def test_caj03_verifica_asignacion_institucional_durante_transicion(
-    ctx: Contexto, monkeypatch: pytest.MonkeyPatch, principal: str | None, status: int
+def test_caj03_exige_la_agencia_principal_institucional(
+    ctx: Contexto, principal: str | None, status: int, detalle: str | None
 ) -> None:
     preparar_apertura(ctx)
-    monkeypatch.setattr(
-        caja_service,
-        "get_settings",
-        lambda: SimpleNamespace(
-            e104_verificar_asignacion_caja=True, e104_corte_asignacion_caja=False
-        ),
-    )
-    monkeypatch.setattr(
-        caja_service.agencias_repository, "principal_asignada", lambda *_: principal
-    )
+    ctx.fake("principal_institucional", principal, caja_service.agencias_repository)
     r = ctx.cliente.post(
         f"{BASE}/jornadas", json={"idCajaFisica": 3, "dineroInicial": 100}
     )
-    assert r.status_code == status
-    if status == 409:
+    assert r.status_code == status, r.text
+    # La consulta es por el cajero del vínculo interno, nunca por un dato del cliente
+    assert ctx.llamadas["principal_institucional"] == [(ID_CAJERO,)]
+    if detalle:
         assert code(r) == "CAJERO_NO_ASIGNADO_A_AGENCIA"
+        assert r.json()["detail"] == detalle
         assert not ctx.llamadas["insertar_jornada"]
+        assert ctx.resultado_auditoria() == "Fallido"
 
 
-def test_caj03_corte_usa_asignacion_institucional_sin_leer_legado(
-    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_caj03_compara_la_agencia_de_la_caja_sin_espacios(ctx: Contexto) -> None:
     preparar_apertura(ctx)
-    monkeypatch.setattr(
-        caja_service,
-        "get_settings",
-        lambda: SimpleNamespace(
-            e104_verificar_asignacion_caja=False, e104_corte_asignacion_caja=True
-        ),
-    )
-    monkeypatch.setattr(
-        caja_service.agencias_repository, "principal_asignada", lambda *_: "001"
-    )
+    ctx.fake("obtener_caja_fisica", {**CAJA, "IdAgencia": "001 "})
     r = ctx.cliente.post(
         f"{BASE}/jornadas", json={"idCajaFisica": 3, "dineroInicial": 100}
     )
     assert r.status_code == 201, r.text
-    assert not ctx.llamadas["cajero_asignado"]
+
+
+def test_ningun_modulo_lee_ni_escribe_la_tabla_historica_de_asignaciones() -> None:
+    # Caja.CajerosAsignadosAgencia se conserva como historia; E1-04 es la única fuente
+    sql = re.compile(
+        r"(FROM|JOIN|INTO|UPDATE|DELETE)\s+(\w+\.)?CajerosAsignadosAgencia",
+        re.IGNORECASE,
+    )
+    app_dir = Path(caja_service.__file__).parents[2]
+    usos = [
+        str(ruta.relative_to(app_dir))
+        for ruta in app_dir.rglob("*.py")
+        if sql.search(ruta.read_text(encoding="utf-8"))
+    ]
+    assert usos == []
 
 
 @pytest.mark.parametrize(
