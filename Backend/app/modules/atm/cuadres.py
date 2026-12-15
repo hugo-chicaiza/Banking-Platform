@@ -353,6 +353,7 @@ def arquear(
                         "No se pudo contabilizar la diferencia del cuadre.",
                     ) from error
             aud.id_registro = str(id_cuadre)
+            aud.detalle = f"estado={estado} diferencia={diferencia}"
             aud.confirmar(conn, cambios=cambios)
             return _modelo(_leer(conn, id_cuadre))
 
