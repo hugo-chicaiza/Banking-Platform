@@ -530,9 +530,13 @@ _IDENTIFICADOR_EN_CONCEPTO = re.compile(
 )
 
 
+def concepto_publico(concepto: str) -> str:
+    """El concepto sin los números de cuenta, cédula o tarjeta que pueda traer."""
+    return _IDENTIFICADOR_EN_CONCEPTO.sub(r"\g<etiqueta>[oculto]", concepto)
+
+
 def _concepto_publico(fila: dict[str, Any]) -> dict[str, Any]:
-    concepto = _IDENTIFICADOR_EN_CONCEPTO.sub(r"\g<etiqueta>[oculto]", fila["concepto"])
-    return {**fila, "concepto": concepto}
+    return {**fila, "concepto": concepto_publico(fila["concepto"])}
 
 
 # #452 (E4-02): tope de días de la consulta de asientos, el mismo del libro mayor
@@ -549,6 +553,58 @@ def _dia(fecha: str) -> date:
         raise problema(
             400, "FECHA_INVALIDA", "La fecha debe tener el formato YYYY-MM-DD."
         ) from None
+
+
+def filtros_de_asientos(
+    *,
+    fecha: str | None,
+    fecha_desde: date | None = None,
+    fecha_hasta: date | None = None,
+    origen: str | None,
+    id_agencia: str | None,
+    estado: str | None,
+    id_cuenta_contable: int | None = None,
+    numero_asiento: str | None = None,
+    id_transaccion: int | None = None,
+    monto_min: Decimal | None = None,
+    monto_max: Decimal | None = None,
+    id_usuario: int | None = None,
+) -> dict[str, Any]:
+    """Valida los filtros de CON-04 y los devuelve como los espera el repositorio. Los
+    usan la consulta y la exportación del libro diario (#455).
+
+    Raises:
+        HTTPException 400 FECHA_INVALIDA, RANGO_REQUERIDO, RANGO_INVALIDO,
+        RANGO_EXCEDIDO, RANGO_MONTO_INVALIDO, PARAMETRO_INVALIDO
+    """
+    if fecha is not None:
+        if fecha_desde is not None or fecha_hasta is not None:
+            raise problema(
+                400,
+                "PARAMETRO_INVALIDO",
+                "Use fecha o fechaDesde y fechaHasta, no los dos.",
+            )
+        fecha_desde = fecha_hasta = _dia(fecha)
+    desde, hasta = libros.validar_rango(fecha_desde, fecha_hasta, MAX_DIAS_ASIENTOS)
+    if monto_min is not None and monto_max is not None and monto_min > monto_max:
+        raise problema(
+            400,
+            "RANGO_MONTO_INVALIDO",
+            "El monto mínimo no puede ser mayor que el máximo.",
+        )
+    return {
+        "fecha_desde": desde,
+        "fecha_hasta": hasta,
+        "origen": _texto_filtro(origen),
+        "id_agencia": id_agencia,
+        "estado": _texto_filtro(estado),
+        "id_cuenta_contable": id_cuenta_contable,
+        "numero_asiento": _texto_filtro(numero_asiento),
+        "id_transaccion": id_transaccion,
+        "monto_min": monto_min,
+        "monto_max": monto_max,
+        "id_usuario": id_usuario,
+    }
 
 
 def listar_asientos(
@@ -583,22 +639,20 @@ def listar_asientos(
         HTTPException 400 FECHA_INVALIDA, RANGO_REQUERIDO, RANGO_INVALIDO,
         RANGO_EXCEDIDO, RANGO_MONTO_INVALIDO, ORDEN_INVALIDO, PARAMETRO_INVALIDO
     """
-    if fecha is not None:
-        if fecha_desde is not None or fecha_hasta is not None:
-            raise problema(
-                400,
-                "PARAMETRO_INVALIDO",
-                "Use fecha o fechaDesde y fechaHasta, no los dos.",
-            )
-        fecha_desde = fecha_hasta = _dia(fecha)
-    desde, hasta = libros.validar_rango(fecha_desde, fecha_hasta, MAX_DIAS_ASIENTOS)
-    if monto_min is not None and monto_max is not None and monto_min > monto_max:
-        raise problema(
-            400,
-            "RANGO_MONTO_INVALIDO",
-            "El monto mínimo no puede ser mayor que el máximo.",
-        )
-
+    filtros = filtros_de_asientos(
+        fecha=fecha,
+        fecha_desde=fecha_desde,
+        fecha_hasta=fecha_hasta,
+        origen=origen,
+        id_agencia=id_agencia,
+        estado=estado,
+        id_cuenta_contable=id_cuenta_contable,
+        numero_asiento=numero_asiento,
+        id_transaccion=id_transaccion,
+        monto_min=monto_min,
+        monto_max=monto_max,
+        id_usuario=id_usuario,
+    )
     campo, direccion = "fechaAsiento", "desc"
     if sort is not None:
         partes = sort.split(",")
@@ -610,19 +664,6 @@ def listar_asientos(
             raise problema(400, "ORDEN_INVALIDO", "El ordenamiento no es válido.")
         campo, direccion = partes
 
-    filtros = {
-        "fecha_desde": desde,
-        "fecha_hasta": hasta,
-        "origen": _texto_filtro(origen),
-        "id_agencia": id_agencia,
-        "estado": _texto_filtro(estado),
-        "id_cuenta_contable": id_cuenta_contable,
-        "numero_asiento": _texto_filtro(numero_asiento),
-        "id_transaccion": id_transaccion,
-        "monto_min": monto_min,
-        "monto_max": monto_max,
-        "id_usuario": id_usuario,
-    }
     filas, resumen = repository.listar_asientos(
         conn, filtros, page, page_size, campo, direccion
     )

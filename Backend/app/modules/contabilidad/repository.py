@@ -546,6 +546,47 @@ def listar_asientos(
     return [dict(f) for f in filas.all()], resumen
 
 
+def lineas_libro_diario(
+    conn: Connection, filtros: dict[str, Any], limite: int
+) -> list[dict[str, Any]]:
+    """Libro diario (#455): las líneas de los asientos que cumplen los filtros de
+    CON-04, en orden cronológico y hasta `limite` filas. Solo asientos CONTABILIZADO y
+    REVERSADO, como el mayor: un borrador todavía no es un registro contable."""
+    params = {k: v for k, v in filtros.items() if v is not None}
+    where = "".join(f" AND {_FILTROS_ASIENTOS[k]}" for k in params)
+    # SQL dinámico seguro: igual que listar_asientos, `where` solo tiene fragmentos
+    # fijos de _FILTROS_ASIENTOS y los valores van como parámetros enlazados.
+    sql = (
+        """
+        SELECT a.FechaAsiento        AS fecha_asiento,
+               a.NumeroAsiento       AS numero_asiento,
+               a.Origen              AS origen,
+               a.Estado              AS estado,
+               a.Concepto            AS concepto,
+               cta.CodigoCuenta      AS codigo_cuenta,
+               cta.NombreCuenta      AS nombre_cuenta,
+               lin.TipoMovimiento    AS tipo_movimiento,
+               lin.Monto             AS monto,
+               lin.IdAgencia         AS id_agencia
+        """
+        + _ASIENTO_DESDE
+        + """
+        JOIN Contabilidad.MovimientosContables lin
+          ON lin.IdAsientoContable = a.IdAsientoContable
+        JOIN Contabilidad.CuentasContables cta
+          ON cta.IdCuentaContable = lin.IdCuentaContable
+        WHERE a.Estado IN ('CONTABILIZADO', 'REVERSADO')
+        """
+        + where  # nosec B608  # NOSONAR
+        + """
+        ORDER BY a.FechaAsiento, a.NumeroAsiento, lin.IdMovimientoContable
+        OFFSET 0 ROWS FETCH NEXT :limite ROWS ONLY
+        """
+    )
+    filas = conn.execute(text(sql), {**params, "limite": limite}).mappings()
+    return [dict(f) for f in filas]
+
+
 def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None:
     """Cabecera de un asiento (CON-05), o None si no existe."""
     return _one(conn, _ASIENTO + " WHERE IdAsientoContable = :id", {"id": id_asiento})
