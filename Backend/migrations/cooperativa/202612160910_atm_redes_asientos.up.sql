@@ -18,7 +18,7 @@ IF COL_LENGTH(N'Contabilidad.TiposAsiento', N'Modulo') IS NULL
 BEGIN TRY
     BEGIN TRANSACTION;
 
-    DECLARE @Cuentas table (Codigo varchar(10) PRIMARY KEY, Id int NOT NULL);
+    DECLARE @Cuentas table (Codigo varchar(10) COLLATE SQL_Latin1_General_CP1_CI_AS PRIMARY KEY, Id int NOT NULL);
     INSERT @Cuentas
     SELECT CodigoCuenta, IdCuentaContable FROM Contabilidad.CuentasContables
     WHERE CodigoCuenta IN ('16909005', '25909010', '11010515', '549005')
@@ -26,7 +26,7 @@ BEGIN TRY
     IF (SELECT COUNT(*) FROM @Cuentas) <> 4
         THROW 58413, 'Faltan cuentas contables de redes o estan inactivas/no imputables.', 1;
 
-    DECLARE @Tipos table (Codigo varchar(30) PRIMARY KEY, Nombre nvarchar(100));
+    DECLARE @Tipos table (Codigo varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS PRIMARY KEY, Nombre nvarchar(100) COLLATE SQL_Latin1_General_CP1_CI_AS);
     INSERT @Tipos VALUES
         ('RED_CONSUMO_PROPIO', N'Consumo de tarjeta propia en otra entidad'),
         ('RED_CONSUMO_AJENO', N'Consumo de tarjeta ajena en cajero propio'),
@@ -57,8 +57,8 @@ BEGIN TRY
 
     /* Detalle: (plantilla, orden, lado, origen, cuenta fija | rol, componente) */
     DECLARE @Detalle table (
-        Plantilla varchar(30), Orden smallint, Lado varchar(30), Origen varchar(15),
-        CodigoCuenta varchar(10) NULL, Rol varchar(30) NULL, Componente varchar(30)
+        Plantilla varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS, Orden smallint, Lado varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS, Origen varchar(15) COLLATE SQL_Latin1_General_CP1_CI_AS,
+        CodigoCuenta varchar(10) COLLATE SQL_Latin1_General_CP1_CI_AS NULL, Rol varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS NULL, Componente varchar(30) COLLATE SQL_Latin1_General_CP1_CI_AS
     );
     INSERT @Detalle VALUES
         ('RED_CONSUMO_PROPIO', 1, 'DEBITO', 'PRODUCTO', NULL, 'CAPITAL', 'PRINCIPAL'),
