@@ -593,9 +593,10 @@ CLAVE_PREVALIDACION = "PREVALIDACIO"
 
 
 class PrevalidacionVentanilla(Entrada):
-    """E7-03: los datos del depósito o retiro que se van a enviar, sin registroUnico."""
+    """E7-03/E7-10: los datos del depósito, retiro o aporte que se van a enviar, sin
+    registroUnico. El aporte lleva los mismos campos que el depósito."""
 
-    tipo: Literal["Deposito", "Retiro"]
+    tipo: Literal["Deposito", "Retiro", "Aporte_Certificado"]
     id_cuenta: IdInt
     monto: MontoPositivo
     desglose: DesgloseLista | None = None
@@ -625,7 +626,7 @@ class PrevalidacionVentanilla(Entrada):
             self.tipo_documento_verificado,
             self.numero_documento_verificado,
         )
-        ajenos = de_retiro if self.tipo == "Deposito" else de_deposito
+        ajenos = de_deposito if self.tipo == "Retiro" else de_retiro
         if any(valor is not None for valor in ajenos):
             raise ValueError("Hay campos que no corresponden al tipo de operación")
         return self
@@ -634,7 +635,7 @@ class PrevalidacionVentanilla(Entrada):
         """La petición que se validaría, con una clave interna que nunca se persiste."""
         datos = self.model_dump(exclude={"tipo"}, exclude_none=True)
         datos["registro_unico"] = CLAVE_PREVALIDACION
-        modelo = DepositoVentanilla if self.tipo == "Deposito" else RetiroVentanilla
+        modelo = RetiroVentanilla if self.tipo == "Retiro" else DepositoVentanilla
         return modelo.model_validate(datos)
 
 
@@ -704,7 +705,7 @@ class TransferenciaVentanilla(RetiroVentanilla, ConsultaCuentaDestino):
 
 
 class ResultadoPrevalidacion(CamelModel):
-    tipo: Literal["Deposito", "Retiro"]
+    tipo: Literal["Deposito", "Retiro", "Aporte_Certificado"]
     monto: Money
     comision: Money
     total: Money = Field(
@@ -713,7 +714,9 @@ class ResultadoPrevalidacion(CamelModel):
     requiere_autorizacion: bool = Field(
         description="Supera el umbral de segunda persona: el envío responderá 202."
     )
-    activa_cuenta: bool = Field(description="El depósito activará la cuenta pendiente.")
+    activa_cuenta: bool = Field(
+        description="El depósito o aporte activará la cuenta pendiente."
+    )
     saldo_disponible: Money | None = Field(
         default=None,
         exclude_if=lambda valor: valor is None,
@@ -722,7 +725,11 @@ class ResultadoPrevalidacion(CamelModel):
     denominaciones_con_serie: list[int] | None = Field(
         default=None,
         exclude_if=lambda valor: valor is None,
-        description="Denominaciones del depósito cuyo desglose exige series.",
+        description=(
+            "Depósito o aporte: denominaciones del desglose que exigen serie según "
+            "CAJ_SERIES_DENOMINACIONES vigente en la agencia. El envío debe traer una "
+            "pieza por cada una."
+        ),
     )
 
 
@@ -743,6 +750,11 @@ def peticion_estable(datos: OperacionVentanilla) -> dict:
             del contenido[campo]
     contenido["monto"] = f"{datos.monto:.2f}"
     return contenido
+
+
+class SeriesRegistradas(CamelModel):
+    id_denominacion: int
+    cantidad: int = Field(description="Series registradas de esa denominación.")
 
 
 class Comprobante(CamelModel):
@@ -766,8 +778,26 @@ class Comprobante(CamelModel):
         default=None,
         exclude_if=lambda valor: valor is None,
         description=(
-            "Depósito: denominaciones del desglose cuyas series deben registrarse "
+            "Depósito o aporte: denominaciones del desglose que exigían serie "
             "(CAJ-10), según CAJ_SERIES_DENOMINACIONES."
+        ),
+    )
+    series_registradas: list[SeriesRegistradas] | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description=(
+            "Series registradas en el mismo acto, por denominación. Presente junto con "
+            "denominacionesConSerie."
+        ),
+    )
+    series_pendientes: list[int] | None = Field(
+        default=None,
+        exclude_if=lambda valor: valor is None,
+        description=(
+            "Denominaciones de denominacionesConSerie sin series registradas. Vacía en "
+            "toda operación registrada en el acto. Si falta y hay denominacionesConSerie, "
+            "es un comprobante anterior al registro en el acto: sus series se registran "
+            "con POST /caja/depositos/{idTransaccion}/series."
         ),
     )
     excedente_limite_efectivo: Money | None = Field(

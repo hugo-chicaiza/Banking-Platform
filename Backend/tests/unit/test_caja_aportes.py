@@ -315,3 +315,167 @@ def test_certificados_muestra_la_redencion_por_pagar(monkeypatch, autorizado, es
     serializado = datos.model_dump_json(by_alias=True)
     for campo in ("montoDeudas", "saldoAportes", "causa", "montoNeto"):
         assert campo not in serializado
+
+
+def test_prevalidacion_valida_e609_sin_auditar_ni_activar(monkeypatch):
+    monkeypatch.setattr(service.AdaptadorVentanilla, "validar", MagicMock())
+    monkeypatch.setattr(
+        aportes, "obtener_por_id", MagicMock(return_value={"fecha": date(2026, 12, 11)})
+    )
+    preparar = MagicMock()
+    validar = MagicMock()
+    monkeypatch.setattr(aportes.certificados, "preparar_aporte", preparar)
+    monkeypatch.setattr(aportes.certificados, "validar_aporte", validar)
+    adaptador = _adaptador()
+    adaptador.agencia = "001"
+    adaptador.prevalidacion = True
+    conn = MagicMock()
+    peticion = nucleo.Peticion(
+        usuario_con_roles("CAJERO"), 7, "10.0.0.1", "E710QA000001", b""
+    )
+    peticion.id_fecha_contable = 20261211
+
+    adaptador.validar(conn, peticion, True)
+
+    # El mismo tope y la misma cuenta de E6-09, sin el rastro del envío.
+    validar.assert_called_once_with(
+        conn, 3, "001", Decimal("60.00"), date(2026, 12, 11)
+    )
+    preparar.assert_not_called()
+
+
+@pytest.fixture
+def prevalidacion(monkeypatch):
+    conn = MagicMock()
+    monkeypatch.setitem(app.dependency_overrides, cooperativa, lambda: conn)
+    monkeypatch.setitem(app.dependency_overrides, id_usuario_auditoria, lambda: 1)
+    monkeypatch.setitem(
+        app.dependency_overrides, usuario_actual, lambda: usuario_con_roles("CAJERO")
+    )
+    banderas: list[str] = []
+
+    class Bandera:
+        def __init__(self, nombre, *_):
+            banderas.append(nombre)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+    from app.modules.caja import router as rutas
+
+    monkeypatch.setattr(rutas, "funcion_pendiente", Bandera)
+    previsto = MagicMock(
+        return_value=nucleo.Prevalidacion(
+            comision=Decimal(0),
+            total=Decimal(60),
+            requiere_autorizacion=False,
+            activa_cuenta=True,
+            disponible=None,
+            denominaciones_con_serie=[1],
+        )
+    )
+    monkeypatch.setattr(service, "prevalidar_ventanilla", previsto)
+    return TestClient(app), previsto, banderas
+
+
+RUTA_PREVALIDACION = "/api/v1/caja/jornadas/55/operaciones/prevalidacion"
+PREVIO = {k: v for k, v in CUERPO.items() if k != "registroUnico"}
+
+
+def test_prevalidacion_del_aporte_usa_su_adaptador_bandera_y_politica(prevalidacion):
+    client, previsto, banderas = prevalidacion
+    r = client.post(RUTA_PREVALIDACION, json={"tipo": aportes.TIPO, **PREVIO})
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "tipo": aportes.TIPO,
+        "monto": 60.0,
+        "comision": 0.0,
+        "total": 60.0,
+        "requiereAutorizacion": False,
+        "activaCuenta": True,
+        "denominacionesConSerie": [1],
+    }
+    assert banderas == ["FUNCION_CAJA_APORTE"]
+    args = previsto.call_args.args
+    assert isinstance(args[4], DepositoVentanilla)
+    assert args[4].id_cuenta == 3
+    assert args[6] == aportes.TIPO
+    assert args[7] is aportes.AdaptadorAporte
+    # Depósito y retiro siguen con su adaptador común y su bandera.
+    for tipo, bandera in (
+        ("Deposito", "FUNCION_CAJA_DEPOSITO"),
+        ("Retiro", "FUNCION_CAJA_RETIRO"),
+    ):
+        cuerpo = {"tipo": tipo, "idCuenta": 3, "monto": "60.00"}
+        assert client.post(RUTA_PREVALIDACION, json=cuerpo).status_code == 200
+        assert banderas[-1] == bandera
+        assert previsto.call_args.args[7] is None
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"tipoDocumentoVerificado": "CED"},
+        {"piezas": []},
+        {"registroUnico": "E710QA000001"},
+    ],
+)
+def test_prevalidacion_del_aporte_rechaza_campos_ajenos(prevalidacion, extra):
+    client, previsto, _ = prevalidacion
+    r = client.post(RUTA_PREVALIDACION, json={"tipo": aportes.TIPO, **PREVIO, **extra})
+    assert r.status_code == 400, r.text
+    previsto.assert_not_called()
+
+
+def test_comprobante_distingue_series_registradas_y_pendientes(monkeypatch):
+    base = Comprobante(
+        id_transaccion=88,
+        numero_comprobante="VEN-88",
+        estado="Completada",
+        codigo_respuesta="00",
+    )
+    monkeypatch.setattr(service, "_comprobante", MagicMock(return_value=base))
+    adaptador = aportes.AdaptadorAporte(
+        MagicMock(),
+        usuario_con_roles("CAJERO"),
+        7,
+        55,
+        DepositoVentanilla.model_validate(
+            {
+                **CUERPO,
+                "desglose": [
+                    {"idDenominacion": 1, "cantidad": 2},
+                    {"idDenominacion": 2, "cantidad": 1},
+                ],
+                "piezas": [
+                    {
+                        "idDenominacion": 1,
+                        "cantidadDeclarada": 2,
+                        "series": ["A1", "A2"],
+                    }
+                ],
+            }
+        ),
+        aportes.TIPO,
+        b"",
+        "10.0.0.1",
+    )
+    peticion = nucleo.Peticion(usuario_con_roles("CAJERO"), 7, "", "E710QA000001", b"")
+    # Sin política: el comprobante no informa series.
+    sin = adaptador.resultado(MagicMock(), peticion, {}, "")
+    assert "seriesRegistradas" not in sin.model_dump(by_alias=True, exclude_none=True)
+
+    adaptador.denominaciones_con_serie = [1, 2]
+    hecho = adaptador.resultado(MagicMock(), peticion, {}, "")
+    assert hecho.model_dump(
+        mode="json",
+        by_alias=True,
+        include={"denominaciones_con_serie", "series_registradas", "series_pendientes"},
+    ) == {
+        "denominacionesConSerie": [1, 2],
+        "seriesRegistradas": [{"idDenominacion": 1, "cantidad": 2}],
+        "seriesPendientes": [2],
+    }

@@ -11,10 +11,15 @@ listan al final.
 |---|---|---|
 | `POST /api/v1/caja/jornadas/{idJornada}/aportes` (`CAJAporteCertificado`) | CAJERO | `201` comprobante · `202` segunda aprobación E0-08 · `200` repetición (`Idempotent-Replay`) |
 | `POST /api/v1/caja/jornadas/{idJornada}/retiros` con `idRedencion` (`CAJ11`) | CAJERO | Igual que el retiro: `201` · `202` · `200` |
+| `POST /api/v1/caja/jornadas/{idJornada}/operaciones/prevalidacion` con `tipo: "Aporte_Certificado"` (`CAJ09Prevalidacion`) | CAJERO | `200` comisión, autorización, activación y `denominacionesConSerie`, sin registrar nada |
 | `GET /api/v1/caja/cuentas/{idCuenta}/certificados` (`CAJCertificadosConsulta`) | CAJERO | `200` `{estado, minimoPrimerAporte, montoAdicionalPermitido, redencionPorPagar: {idRedencion, montoAutorizado} \| null}`, `Cache-Control: no-store` |
 
 - **Aporte:** el cuerpo es el del depósito (`DepositoVentanilla`): `idCuenta`, `monto`,
-  `registroUnico`, `desglose`, `depositante` y `declaracionOrigenFondos`.
+  `registroUnico`, `desglose`, `depositante`, `declaracionOrigenFondos` y `piezas` (series
+  de CAJ-10).
+- **Prevalidación del aporte:** el mismo cuerpo sin `registroUnico` ni `piezas`, con
+  `tipo: "Aporte_Certificado"`. Aplica las validaciones del envío (incluidos el mínimo del
+  primer aporte y el tope de E6-09) e informa `denominacionesConSerie`.
 - **Pago de redención:** es el retiro con `idRedencion`, con el presentante y el documento
   verificado igual que cualquier retiro. El monto debe ser el autorizado. Sin `idRedencion`
   el retiro funciona igual que antes. La transferencia no acepta `idRedencion`, y el campo

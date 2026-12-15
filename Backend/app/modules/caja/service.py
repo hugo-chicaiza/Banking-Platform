@@ -62,6 +62,7 @@ from app.modules.caja.schemas import (
     PageMovimientoCaja,
     RetiroVentanilla,
     SeriesBilletesRequest,
+    SeriesRegistradas,
     SolicitudDevolucion,
     normalizar_serie,
 )
@@ -2266,8 +2267,19 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
             conn, fila, None if self.ingreso else self.datos.desglose, descripcion
         )
         if self.denominaciones_con_serie:
+            # Explícito para el frontend: qué quedó registrado en el acto y qué falta.
+            registradas = {p.id_denominacion: len(p.series) for p in self._piezas()}
             comprobante = comprobante.model_copy(
-                update={"denominaciones_con_serie": self.denominaciones_con_serie}
+                update={
+                    "denominaciones_con_serie": self.denominaciones_con_serie,
+                    "series_registradas": [
+                        SeriesRegistradas(id_denominacion=d, cantidad=n)
+                        for d, n in sorted(registradas.items())
+                    ],
+                    "series_pendientes": [
+                        d for d in self.denominaciones_con_serie if d not in registradas
+                    ],
+                }
             )
         if self.ingreso and self.jornada is not None:
             excedente = _excedente_efectivo(conn, self.jornada, self.id_jornada)
@@ -2392,10 +2404,11 @@ def prevalidar_ventanilla(
     datos: OperacionVentanilla,
     deps: DependenciasOperacion,
     tipo: TipoVentanilla,
+    clase: "type[AdaptadorVentanilla] | None" = None,
 ) -> nucleo.Prevalidacion:
-    """E7-03: las validaciones del depósito o retiro sin registrar nada."""
+    """E7-03/E7-10: las validaciones del depósito, retiro o aporte sin registrar nada."""
     canal, contexto = _contexto_ventanilla(
-        usuario, id_interno, id_jornada, datos, "", deps, tipo, None
+        usuario, id_interno, id_jornada, datos, "", deps, tipo, None, clase
     )
     return nucleo.prevalidar(conn, tipo, canal, datos.id_cuenta, datos.monto, contexto)
 

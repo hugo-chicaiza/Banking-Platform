@@ -1081,24 +1081,30 @@ def prevalidar_operacion(
     conn: Conexion,
     deposito: Annotated[DependenciasOperacion, Depends(dependencias_deposito)],
     retiro: Annotated[DependenciasOperacion, Depends(dependencias_retiro)],
+    aporte: Annotated[DependenciasOperacion, Depends(dependencias_aporte)],
 ) -> ResultadoPrevalidacion:
-    """Comisión, exoneración, autorización y activación previstas, sin registrar nada.
+    """Comisión, exoneración, autorización, activación y series previstas, sin
+    registrar nada.
 
-    Aplica las mismas validaciones que el envío: no numera, no mueve saldo ni efectivo,
-    no activa la cuenta, no registra rechazos y no crea solicitudes de aprobación.
+    Aplica las mismas validaciones que el envío (depósito, retiro o aporte E7-10): no
+    numera, no mueve saldo ni efectivo, no activa la cuenta, no registra rechazos y no
+    crea solicitudes de aprobación.
     """
-    deposito_ = datos.tipo == "Deposito"
-    with funcion_pendiente(
-        "FUNCION_CAJA_DEPOSITO" if deposito_ else "FUNCION_CAJA_RETIRO", conn, usuario
-    ):
+    deps, clase = {
+        "Deposito": (deposito, None),
+        "Retiro": (retiro, None),
+        "Aporte_Certificado": (aporte, aportes.AdaptadorAporte),
+    }[datos.tipo]
+    with funcion_pendiente(service.FUNCION_VENTANILLA[datos.tipo], conn, usuario):
         previsto = service.prevalidar_ventanilla(
             conn,
             usuario,
             id_interno,
             id_jornada,
             datos.como_operacion(),
-            deposito if deposito_ else retiro,
+            deps,
             datos.tipo,
+            clase,
         )
     return ResultadoPrevalidacion(
         tipo=datos.tipo,
