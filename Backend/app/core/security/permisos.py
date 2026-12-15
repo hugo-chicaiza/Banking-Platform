@@ -62,7 +62,10 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "cta-retencion": ("SUPERVISOR", "CUMPLIMIENTO"),
     "trx-comprobante": ("CAJERO",),
     "caj-transferir": ("CAJERO",),
-    "caj-deposito": (),
+    # B26 (15/12/2026): el cobro de crédito en efectivo (CAJPagoCuotaCredito) exige
+    # caj-deposito además de cre-pago; sin rol asignado nadie podía usarlo. Solo CAJERO,
+    # igual que el resto de ingresos de efectivo de ventanilla.
+    "caj-deposito": ("CAJERO",),
 }
 
 
