@@ -64,8 +64,7 @@ COMYF, resoluciones JPRF, SEPS segmento 3, LOPDP, PCI DSS 4.0 / PCI PIN, ASVS. E
   1000 diario. NO es un dato de mercado: es un valor inicial conservador; el cupo del canal
   (`ProductoCanalCupo`: 300 por operación / 500 diario en el subproducto más bajo) sigue aplicando y manda el más
   estricto. Se ajusta por la cola de límites E1-11.
-- Una sola transacción `Transferencia_Enviada` (igual que ventanilla) con crédito al destino como movimiento; el
-  texto del issue habla de dos transacciones, el código existente usa una.
+- Dos transacciones en un solo commit (decisión del usuario, 2026-12-16): `Transferencia_Enviada` (débito del origen y asiento `CUENTAS_TRANSFERENCIA_INTERNA`) y `Transferencia_Recibida` (crédito del destino, enlazada por `IdTransaccionRelacionada`, clave `<registroUnico>-R`, sin asiento propio). Un solo comprobante para el cliente. El reverso ATM espeja el par. Sin comisión de transferencia en el catálogo ATM (0).
 - Cuadre (ATM-15): `TotalDepositos` = abastecimientos del día; `TotalRetiros` = retiros completados y no reversados
   + descargas. Saldo inicial: se acepta el enviado pero debe coincidir con el físico del cuadre anterior.
   El arqueo exige una persona distinta de quien abrió el cuadre (CHECK real de la tabla). El asiento

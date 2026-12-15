@@ -25,7 +25,7 @@ COMPROBANTE = reversos_nucleo.ComprobanteReverso(
     estado="Completada",
     codigo_respuesta="00",
     monto=Decimal("40.00"),
-    comision=Decimal("0.45"),
+    comision=Decimal("0.00"),
     saldo_disponible=Decimal("1000.00"),
     fecha_hora_sistema=datetime(2026, 12, 6, 10, 31),
 )
@@ -55,7 +55,7 @@ def test_reverso_devuelve_201_y_el_reintento_200(cliente, caplog):
     assert r.headers["cache-control"] == "no-store"
     cuerpo = r.json()
     assert cuerpo["tipoTransaccion"] == "Reverso" and cuerpo["idTransaccion"] == 2002
-    assert cuerpo["comision"] == 0.45 and cuerpo["saldoDisponible"] == 1000.0
+    assert cuerpo["comision"] == 0 and cuerpo["saldoDisponible"] == 1000.0
     assert cliente.token not in caplog.text + r.text
     cliente.resultado = (COMPROBANTE, True)
     r = cliente.client.post(URL, json=BODY, headers=cliente.headers)

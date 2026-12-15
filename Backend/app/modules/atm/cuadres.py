@@ -63,6 +63,12 @@ class CuadreATMArqueo(_Entrada):
     ) = None
 
 
+class CuadreATMCierre(_Entrada):
+    resolucion: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=10, max_length=500)
+    ]
+
+
 class CuadreATM(CamelModel):
     id_cuadre_atm: int = Field(alias="idCuadreATM")
     id_atm: int = Field(alias="idATM")
@@ -79,6 +85,9 @@ class CuadreATM(CamelModel):
     id_usuario_responsable: int
     id_autorizado_por: int | None = None
     fecha_hora_cuadre: datetime
+    resolucion_cierre: str | None = None
+    id_cerrado_por: int | None = None
+    fecha_hora_cierre: datetime | None = None
 
 
 class PageCuadreATM(CamelModel):
@@ -93,6 +102,7 @@ _SELECT = (
     "c.TotalDepositos, c.TotalRetiros, c.SaldoFinalTeorico, c.SaldoFinalFisico, "
     "c.Diferencia, c.ConteoMaquina, c.EstadoCuadre, c.Observaciones, "
     "c.IdUsuarioResponsable, c.IdAutorizadoPor, c.FechaHoraCuadre, "
+    "c.ResolucionCierre, c.IdCerradoPor, c.FechaHoraCierre, "
     "RTRIM(a.IdAgencia) AS IdAgencia, c.IdFechaContable "
     "FROM ATM.CuadreATM c JOIN ATM.ATM a ON a.IdATM = c.IdATM "
     "LEFT JOIN Contabilidad.FechaContable f ON f.IdFechaContable = c.IdFechaContable "
@@ -120,6 +130,9 @@ def _modelo(f: Any) -> CuadreATM:
             "id_usuario_responsable": f["IdUsuarioResponsable"],
             "id_autorizado_por": f["IdAutorizadoPor"],
             "fecha_hora_cuadre": f["FechaHoraCuadre"],
+            "resolucion_cierre": f["ResolucionCierre"],
+            "id_cerrado_por": f["IdCerradoPor"],
+            "fecha_hora_cierre": f["FechaHoraCierre"],
         }
     )
 
@@ -364,6 +377,87 @@ def arquear(
             aud.detalle = f"estado={estado} diferencia={diferencia}"
             aud.confirmar(conn, cambios=cambios)
             return _modelo(_leer(conn, id_cuadre))
+
+
+def _transicion(
+    conn: Connection,
+    usuario: Usuario,
+    actor: int,
+    id_cuadre: int,
+    desde: str,
+    hasta: str,
+    asignaciones: str,
+    params: dict[str, Any],
+    ip: str,
+    cambios: dict[str, Any],
+) -> CuadreATM:
+    """Cambia el estado solo si sigue en `desde` (concurrencia optimista). Sin contabilidad."""
+    with auditar(  # noqa: SIM117
+        EVENTO, TABLA, usuario, ip, f"{hasta.lower()} cuadre={id_cuadre}"
+    ) as aud:
+        with conn.begin():
+            fila = _leer(conn, id_cuadre, bloquear=True)
+            if fila is None:
+                raise problema(404, "CUADRE_NO_ENCONTRADO", "El cuadre no existe.")
+            _alcance(usuario, fila["IdAgencia"])
+            if fila["EstadoCuadre"] != desde:
+                raise problema(
+                    409,
+                    "TRANSICION_INVALIDA",
+                    f"El cuadre debe estar en {desde} para pasar a {hasta}.",
+                )
+            if hasta == "CERRADO" and fila["IdAutorizadoPor"] == actor:
+                raise problema(
+                    409,
+                    "DOBLE_CUSTODIA_REQUERIDA",
+                    "El cierre debe hacerlo una persona distinta de quien hizo el arqueo.",
+                )
+            actualizadas = conn.execute(
+                text(
+                    "UPDATE ATM.CuadreATM SET EstadoCuadre = :hasta"  # nosec B608
+                    + asignaciones
+                    + " WHERE IdCuadreATM = :id AND EstadoCuadre = :desde"
+                ),
+                {**params, "hasta": hasta, "desde": desde, "id": id_cuadre},
+            ).rowcount
+            if actualizadas != 1:
+                raise problema(
+                    409, "TRANSICION_INVALIDA", "El cuadre cambió de estado; recargue."
+                )
+            aud.id_registro = str(id_cuadre)
+            aud.detalle = f"estado {desde}->{hasta}"
+            aud.confirmar(conn, cambios={"estado": hasta, "anterior": desde, **cambios})
+            return _modelo(_leer(conn, id_cuadre))
+
+
+def iniciar_revision(
+    conn: Connection, usuario: Usuario, actor: int, id_cuadre: int, ip: str
+) -> CuadreATM:
+    return _transicion(
+        conn, usuario, actor, id_cuadre, "CON_DIFERENCIA", "EN_REVISION", "", {}, ip, {}
+    )
+
+
+def cerrar(
+    conn: Connection,
+    usuario: Usuario,
+    actor: int,
+    id_cuadre: int,
+    datos: CuadreATMCierre,
+    ip: str,
+) -> CuadreATM:
+    return _transicion(
+        conn,
+        usuario,
+        actor,
+        id_cuadre,
+        "EN_REVISION",
+        "CERRADO",
+        ", ResolucionCierre = :res, IdCerradoPor = :actor, FechaHoraCierre = :ahora",
+        {"res": datos.resolucion, "actor": actor, "ahora": nucleo.reloj(conn)},
+        ip,
+        {"resolucion": datos.resolucion},
+    )
 
 
 _ORDEN = {

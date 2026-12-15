@@ -205,3 +205,84 @@ def test_terminal_retirado_no_opera_pero_fuera_de_servicio_si_puede_reversar(mun
     with pytest.raises(HTTPException) as e:
         _pedir()
     assert e.value.status_code == 403
+
+
+# --- reverso del par de la transferencia ATM -----------------------------------------
+
+
+@pytest.fixture
+def transferencia(mundo, monkeypatch):
+    mundo.original = _original(
+        TipoTransaccion="Transferencia_Enviada", IdCuentaDestino=88
+    )
+    mundo.recibida = _original(
+        IdTransaccion=2002,
+        TipoTransaccion="Transferencia_Recibida",
+        IdCuenta=88,
+        IdCuentaDestino=None,
+    )
+    mundo.detalles = []
+    monkeypatch.setattr(rv.repo, "recibida_de", lambda c, i: mundo.recibida)
+    monkeypatch.setattr(rv.trx, "saldo_disponible", lambda c, i: Decimal(500))
+
+    def espejo(conn, original, **kw):
+        mundo.espejos.append((original["IdTransaccion"], kw["motivo"]))
+        mundo.detalles.append(kw.get("con_asiento", True))
+        return 3000 + len(mundo.espejos), 8000 + len(mundo.espejos)
+
+    monkeypatch.setattr(rv, "_espejo", espejo)
+    return mundo
+
+
+def test_reversa_el_par_como_una_unidad_y_solo_la_enviada_lleva_asiento(transferencia):
+    _, repeticion = _pedir("TIMEOUT")
+    assert repeticion is False
+    assert [e[0] for e in transferencia.espejos] == [2002, 2001]
+    assert transferencia.detalles == [False, True]
+
+
+def test_comision_de_cada_pata_se_reversa_y_solo_la_del_origen_se_informa(
+    transferencia, monkeypatch
+):
+    monkeypatch.setattr(
+        rv.repo,
+        "cobros_de",
+        lambda c, i: {2001: [2010], 2002: [2020]}.get(i, []),
+    )
+    comprobante, _ = _pedir()
+    assert [e[0] for e in transferencia.espejos] == [2010, 2020, 2002, 2001]
+    assert comprobante.comision == Decimal("0.45")
+
+
+def test_destino_sin_saldo_para_devolver_no_reversa_nada(transferencia, monkeypatch):
+    monkeypatch.setattr(rv.trx, "saldo_disponible", lambda c, i: Decimal(10))
+    with pytest.raises(HTTPException) as e:
+        _pedir()
+    assert e.value.detail["code"] == "REVERSO_SALDO_DESTINO_INSUFICIENTE"
+    assert transferencia.espejos == []
+
+
+@pytest.mark.parametrize(
+    "cambio", [{"Estado": "Reversada"}, {"IdCuenta": 99}, {"Monto": Decimal(1)}]
+)
+def test_recibida_inconsistente_no_se_reversa(transferencia, cambio):
+    transferencia.recibida = {**transferencia.recibida, **cambio}
+    with pytest.raises(HTTPException) as e:
+        _pedir()
+    assert e.value.detail["code"] == "TRANSACCION_NO_REVERSABLE"
+    assert transferencia.espejos == []
+
+
+def test_transferencia_de_una_sola_transaccion_se_reversa_sola(
+    transferencia, monkeypatch
+):
+    monkeypatch.setattr(rv.repo, "recibida_de", lambda c, i: None)
+    _pedir()
+    assert [e[0] for e in transferencia.espejos] == [2001]
+
+
+def test_no_se_puede_reversar_la_recibida_directamente(mundo):
+    mundo.original = _original(TipoTransaccion="Transferencia_Recibida")
+    with pytest.raises(HTTPException) as e:
+        _pedir()
+    assert e.value.detail["code"] == "TRANSACCION_NO_REVERSABLE"

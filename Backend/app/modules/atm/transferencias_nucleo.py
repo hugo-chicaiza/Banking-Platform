@@ -8,14 +8,19 @@ Reglas (ver docs/E10-dudas.md):
 - El destino debe existir, ser una cuenta operable del mismo cliente que la cuenta de la
   tarjeta. Los tres fallos (no existe, otro propietario, no operable) responden el mismo 404
   para que el cajero no sirva de oráculo de cuentas ajenas. Origen = destino es 422.
-- Una sola transacción `Transferencia_Enviada` (como ventanilla) con el crédito destino como
-  movimiento; la comisión y los cupos salen del catálogo del canal ATM.
+- Dos transacciones en un solo commit: `Transferencia_Enviada` (débito del origen, con el
+  asiento `CUENTAS_TRANSFERENCIA_INTERNA`) y `Transferencia_Recibida` (crédito del destino,
+  enlazada a la enviada por `IdTransaccionRelacionada` y sin asiento propio). El cliente ve
+  una sola operación: el comprobante y la referencia son los de la enviada. La clave de la
+  recibida es la de la enviada con el sufijo `-R` (el cliente solo envía 12 alfanuméricos).
+  La comisión y los cupos salen del catálogo del canal ATM; sin tarifa configurada es 0.
 - El tope por operación y diario vive en `Parametros.LimiteOperacion` (no en código).
 - Un umbral de segunda persona rechaza con 409: el cajero no tiene a quién pedirla.
 """
 
 from datetime import datetime
 from decimal import Decimal
+from secrets import token_hex
 from typing import Any
 
 from sqlalchemy import Connection, text
@@ -39,12 +44,14 @@ from app.modules.parametros.general import verificar_funcion
 from app.modules.parametros.schemas import CobroComision
 from app.modules.transacciones import cobro_ventanilla, nucleo, repository
 from app.modules.transacciones.dependencias import DatosAsiento
+from app.modules.transacciones.numeracion import numerar_transaccion
 
 ENVIO = "Transferencia_Enviada"
 RECEPCION = "Transferencia_Recibida"
 PLANTILLA = "CUENTAS_TRANSFERENCIA_INTERNA"
 FUNCION = "FUNCION_ATM_TRANSFERENCIA"
 EVENTO = "ATM_TRANSFERENCIA"
+SUFIJO_RECIBIDA = "-R"
 
 
 def _destino_no_encontrado():
@@ -109,6 +116,7 @@ class AdaptadorTransferenciaATM(base.AdaptadorATM):
         self.destino: int | None = None
         self.fecha_hora: datetime | None = None
         self.cobros_recepcion: list[CobroComision] = []
+        self.peticion: nucleo.Peticion | None = None
 
     def evento(self, tipo: str) -> str:
         return EVENTO
@@ -199,6 +207,7 @@ class AdaptadorTransferenciaATM(base.AdaptadorATM):
         activar_si_corresponde(conn, self.destino, monto, peticion.id_usuario)
 
     def campos_transaccion(self, peticion: nucleo.Peticion) -> dict[str, Any]:
+        self.peticion = peticion
         return super().campos_transaccion(peticion) | {
             "id_cuenta_destino": self.destino
         }
@@ -213,6 +222,64 @@ class AdaptadorTransferenciaATM(base.AdaptadorATM):
         id_asiento: int,
     ) -> None:
         """Una transferencia interna no mueve efectivo ni gavetas."""
+
+    def _registrar_recibida(self, conn: Connection, datos: DatosAsiento) -> int:
+        """Inserta la pata recibida, enlazada a la enviada, con su clave derivada."""
+        peticion = self.peticion
+        config = self.atm_deps.config
+        if (
+            peticion is None
+            or config is None
+            or self.destino is None
+            or self.fecha_hora is None
+        ):
+            raise RuntimeError("Falta el contexto de la transferencia recibida.")
+        numeracion = numerar_transaccion(
+            conn, self.fecha_hora, config.prefijo, config.procesamiento
+        )
+        for _ in range(5):
+            registro_unico = token_hex(6).upper()
+            if repository.buscar_por_registro_unico(conn, registro_unico) is None:
+                break
+        else:
+            raise problema(
+                503,
+                "NUMERACION_NO_DISPONIBLE",
+                "No se pudo emitir el registro institucional.",
+            )
+        id_recibida = repository.insertar_transaccion(
+            conn,
+            {
+                "numero_comprobante": numeracion.numero_comprobante,
+                "secuencial": numeracion.secuencial,
+                "registro_unico": registro_unico,
+                "numero_autorizacion": numeracion.numero_autorizacion,
+                "mti": "0200",
+                "codigo_procesamiento": numeracion.codigo_procesamiento,
+                "stan": numeracion.stan,
+                "rrn": numeracion.rrn,
+                "tipo_operacion": "Normal",
+                "tipo_transaccion": RECEPCION,
+                "id_cuenta": self.destino,
+                "id_cuenta_destino": None,
+                "id_canal": self.atm_deps.id_canal,
+                "id_agencia": self.agencia,
+                "id_relacionada": datos.id_transaccion,
+                "monto": datos.monto,
+                "codigo_respuesta": "00",
+                "estado": "Completada",
+                "creado_por": peticion.id_usuario,
+                "id_fecha_contable": datos.id_fecha_contable,
+                "fecha_hora": self.fecha_hora,
+                **super().campos_transaccion(peticion),
+            },
+        )
+        repository.vincular_clave(conn, id_recibida, peticion.clave + SUFIJO_RECIBIDA)
+        peticion.cambios_auditoria = {
+            "idTransaccionEnviada": datos.id_transaccion,
+            "idTransaccionRecibida": id_recibida,
+        }
+        return id_recibida
 
     def contabilizar(self, conn: Connection, datos: DatosAsiento) -> int:
         if self.destino is None or self.fecha_hora is None:
@@ -238,9 +305,10 @@ class AdaptadorTransferenciaATM(base.AdaptadorATM):
                 ("CONTRAPRODUCTO", destino_sub),
             )
         }
+        id_recibida = self._registrar_recibida(conn, datos)
         repository.aplicar_movimiento_cuenta(
             conn,
-            datos.id_transaccion,
+            id_recibida,
             self.destino,
             "C",
             None,
@@ -264,7 +332,7 @@ class AdaptadorTransferenciaATM(base.AdaptadorATM):
                     "Configure una tarifa distinta para cada lado de la transferencia.",
                 )
         cobro_ventanilla.registrar(
-            conn, datos.id_transaccion, self.cobros_recepcion, destino=True
+            conn, id_recibida, self.cobros_recepcion, destino=True
         )
         try:
             return generar_asiento(
