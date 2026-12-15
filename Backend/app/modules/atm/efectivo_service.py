@@ -43,7 +43,15 @@ _TIPO_BOVEDA: dict[str, Literal["AbastecimientoATM", "RemanenteATM"]] = {
 
 def _modelo(f: dict) -> SolicitudEfectivo:
     return SolicitudEfectivo.model_validate(
-        {**f, "gavetas": [PiezasGaveta.model_validate(g) for g in f["gavetas"]]}
+        {
+            **f,
+            "gavetas": [
+                PiezasGaveta.model_validate(
+                    {"numeroGaveta": g["numero_gaveta"], "cantidad": g["cantidad"]}
+                )
+                for g in f["gavetas"]
+            ],
+        }
     )
 
 

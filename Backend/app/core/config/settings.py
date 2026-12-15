@@ -183,7 +183,8 @@ class Settings(BaseSettings):
     # True = se rechaza (403) toda petición que no venga del Worker con el secreto
     proxy_exigido: bool = False
 
-    # Adaptador simulado solo para development con bases locales y datos sintéticos.
+    # Adaptador simulado solo para development con bases locales (o servidores de desarrollo
+    # listados en hsm_sim_servidores_dev_permitidos) y datos sintéticos.
     # No configurar en staging/Azure/producción; no sustituye un HSM o almacén gestionado.
     hsm_sim_clave_pan: SecretStr = SecretStr("")  # AES-256: 64 hex
     hsm_sim_clave_hmac_pan: SecretStr = SecretStr(
@@ -194,6 +195,9 @@ class Settings(BaseSettings):
     hsm_sim_claves_pin_block: dict[str, SecretStr] = {}
     # La que usa el endpoint de pruebas que simula el PIN pad
     hsm_sim_referencia_pin_block: str = "TEST-KEY-01"
+    # Opt-in (apagado): servidores remotos de DESARROLLO, separados por coma, donde se
+    # tolera el simulador. Solo cuenta con app_env=development y si ambas bases coinciden.
+    hsm_sim_servidores_dev_permitidos: str = ""
 
     # Sobre de PIN de débito (TAR-07): PDF con el PIN temporal, cifrado en reposo y
     # entregado una sola vez. Sin clave no se generan sobres.
