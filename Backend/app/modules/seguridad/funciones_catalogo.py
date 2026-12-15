@@ -905,6 +905,9 @@ FUNCIONES = (
         (
             ("GET", B + "/cuentas-contables/{idCuentaContable}/mayor"),
             ("GET", B + "/balance-comprobacion"),
+            # #455: la descarga exige además el permiso org-exportar
+            ("GET", B + "/asientos/export"),
+            ("GET", B + "/cuentas-contables/{idCuentaContable}/mayor/export"),
         ),
         "/contabilidad/asientos",
         ("contabilidad.asientos.consultar",),
