@@ -166,11 +166,11 @@ def par(monkeypatch):
     a = _adaptador()
     a.destino = 88
     a.agencia = "001"
-    a.fecha_hora = object()
-    a.atm_deps = SimpleNamespace(
+    a.fecha_hora = object()  # type: ignore[attr-defined]
+    a.atm_deps = SimpleNamespace(  # type: ignore[attr-defined]
         id_canal=2, config=SimpleNamespace(prefijo="ATM", procesamiento="400000")
     )
-    a.peticion = SimpleNamespace(
+    a.peticion = SimpleNamespace(  # type: ignore[attr-defined]
         clave="A1B2C3D4E5F6", ip="10.0.0.1", id_usuario=9, id_fecha_contable=9
     )
     m.adaptador = a
