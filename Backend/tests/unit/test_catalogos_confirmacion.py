@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
 from app.core.security import audit
+from app.modules.aprobaciones import router as aprobaciones
 from app.modules.catalogos import administracion, confirmacion
 from app.modules.catalogos.router import router
 from app.modules.creditos import repository as creditos_repo
@@ -107,7 +108,12 @@ CANAL = {
 }
 
 
-def test_canal_nuevo_exige_el_codigo_de_confirmacion(bd):
+def test_canal_nuevo_exige_el_codigo_de_confirmacion(bd, monkeypatch):
+    cola = MagicMock()
+    cola.solicitar.return_value = 77
+    monkeypatch.setattr(aprobaciones, "servicio", lambda: cola)
+    monkeypatch.setattr(aprobaciones, "actual", lambda _u: "actor")
+    monkeypatch.setattr(aprobaciones, "contexto", lambda _r, _u: "ctx")
     admin = _cliente(bd, "ADMIN")
     r = admin.post(f"{BASE}/canales", json=CANAL)
     assert r.status_code == 428 and r.json()["code"] == "CONFIRMACION_REQUERIDA"
@@ -122,8 +128,10 @@ def test_canal_nuevo_exige_el_codigo_de_confirmacion(bd):
     )
     cabeceras["X-Confirmacion-Codigo"] = emitido["codigo"]
     r = admin.post(f"{BASE}/canales", json=CANAL, headers=cabeceras)
-    assert r.status_code == 201, r.text
-    assert bd.inserts[-1]["codigo"] == "KIOSCO"
+    # E1-09 AC 3: queda pendiente de otra persona; no se escribe el canal todavía
+    assert r.status_code == 202 and r.json()["idSolicitud"] == 77, r.text
+    assert bd.inserts == []
+    assert cola.solicitar.call_args.args[2].id == "nuevo-KIOSCO"
     sin_tarjeta = {**CANAL, "requiereTarjeta": False}
     assert (
         admin.post(f"{BASE}/canales", json=sin_tarjeta, headers=cabeceras).status_code

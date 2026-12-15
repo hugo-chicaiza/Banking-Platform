@@ -1,6 +1,7 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -18,6 +19,7 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.catalogos import (
     administracion,
+    aprobacion,
     confirmacion,
     repository,
     service,
@@ -238,10 +240,37 @@ def listar_registros(
     return administracion.listar(conn, clave)
 
 
+_CON_SOLICITUD: dict[int | str, dict[str, Any]] = {202: {"model": SolicitudAceptada}}
+
+
+def _solicitar_cambio(
+    clave: str,
+    id_objetivo: str,
+    accion: str,
+    cuerpo: dict[str, Any],
+    request: Request,
+    usuario: Usuario,
+) -> JSONResponse:
+    """Canales y denominaciones: 202 con la solicitud; rige cuando otra persona aprueba."""
+    codigo, tipo = aprobacion.OPERACIONES[clave]
+    id_solicitud = aprobaciones.servicio().solicitar(
+        aprobaciones.actual(usuario),
+        codigo,
+        Objetivo(tipo, id_objetivo, None),
+        {"accion": accion, "cuerpo": cuerpo},
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    aceptada = SolicitudAceptada(id_solicitud=id_solicitud)
+    return JSONResponse(aceptada.model_dump(mode="json", by_alias=True), 202)
+
+
 @router.post(
     "/administracion/{clave}",
     status_code=201,
     openapi_extra={"x-roles": ["ADMIN"]},
+    responses=_CON_SOLICITUD,
+    response_model=dict[str, Any],
 )
 def crear_registro(
     clave: Clave,
@@ -249,14 +278,25 @@ def crear_registro(
     request: Request,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
     conn: Db,
-) -> dict[str, Any]:
-    """Alta con los campos de `camposAlta`; código repetido: 409 CODIGO_DUPLICADO."""
+) -> Any:
+    """Alta con los campos de `camposAlta`; código repetido: 409 CODIGO_DUPLICADO.
+    En canales y denominaciones responde 202 y rige tras la aprobación."""
     confirmacion.exigir(
         usuario.id_usuario,
         clave,
         request.headers.get("x-confirmacion-token"),
         request.headers.get("x-confirmacion-codigo"),
     )
+    if clave in aprobacion.OPERACIONES:
+        _, valores = administracion.validar_alta_completa(clave, payload)
+        return _solicitar_cambio(
+            clave,
+            aprobacion.id_alta(clave, valores),
+            aprobacion.CREAR,
+            payload,
+            request,
+            usuario,
+        )
     return administracion.crear(
         conn, clave, payload, usuario, ip_cliente(request.scope)
     )
@@ -266,6 +306,7 @@ def crear_registro(
     "/administracion/{clave}/{id_registro}",
     status_code=204,
     openapi_extra={"x-roles": ["ADMIN"]},
+    responses=_CON_SOLICITUD,
 )
 def eliminar_registro(
     clave: Clave,
@@ -274,13 +315,19 @@ def eliminar_registro(
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
     conn: Db,
 ) -> Response:
-    """Solo lo que nadie usa; si se usa, 409 ITEM_EN_USO y se desactiva en su lugar."""
+    """Solo lo que nadie usa; si se usa, 409 ITEM_EN_USO y se desactiva en su lugar.
+    En denominaciones responde 202 y rige tras la aprobación."""
     confirmacion.exigir(
         usuario.id_usuario,
         clave,
         request.headers.get("x-confirmacion-token"),
         request.headers.get("x-confirmacion-codigo"),
     )
+    # canales no admite baja: administracion.eliminar responde BAJA_NO_PERMITIDA
+    if clave == "denominaciones":
+        return _solicitar_cambio(
+            clave, id_registro, aprobacion.ELIMINAR, {}, request, usuario
+        )
     administracion.eliminar(
         conn, clave, id_registro, usuario, ip_cliente(request.scope)
     )
@@ -290,6 +337,8 @@ def eliminar_registro(
 @router.patch(
     "/administracion/{clave}/{id_registro}",
     openapi_extra={"x-roles": ["ADMIN"]},
+    responses=_CON_SOLICITUD,
+    response_model=dict[str, Any],
 )
 def actualizar_registro(
     clave: Clave,
@@ -298,8 +347,13 @@ def actualizar_registro(
     request: Request,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
     conn: Db,
-) -> dict[str, Any]:
-    """Edita los campos editables o el estado (A/I). Nada se borra."""
+) -> Any:
+    """Edita los campos editables o el estado (A/I). Nada se borra. En canales y
+    denominaciones responde 202 y rige tras la aprobación."""
+    if clave in aprobacion.OPERACIONES:
+        return _solicitar_cambio(
+            clave, id_registro, aprobacion.EDITAR, payload, request, usuario
+        )
     return administracion.actualizar(
         conn, clave, id_registro, payload, usuario, ip_cliente(request.scope)
     )
