@@ -80,6 +80,18 @@ def test_catalogo_completo_y_sin_ambiguedades():
     funciones._validar_dependencias({}, set(ROLES))
 
 
+@pytest.mark.parametrize(
+    "revocada", ["clientes.registrar", "clientes.archivos.gestionar"]
+)
+def test_adjuntos_alta_requiere_registrar_y_gestionar_archivos(revocada):
+    asesor = usuario_con_roles("ASESOR")
+    assert "clientes.archivos.alta" in funciones.resolver({}, asesor).funciones
+    assert (
+        "clientes.archivos.alta"
+        not in funciones.resolver({(revocada, "ASESOR"): False}, asesor).funciones
+    )
+
+
 @pytest.mark.parametrize("modelo_activo", [False, True])
 def test_perfil_tarjetas_independiente_de_permisos_workos(
     entorno, monkeypatch, modelo_activo
