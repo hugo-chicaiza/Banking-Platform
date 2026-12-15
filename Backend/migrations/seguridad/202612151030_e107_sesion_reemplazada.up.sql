@@ -7,14 +7,15 @@ IF OBJECT_ID(N'Auditoria.TipoEvento', N'U') IS NULL
 
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
-IF OBJECT_ID(N'Seguridad.SesionReemplazada', N'U') IS NULL
+IF OBJECT_ID(N'Seguridad.SesionInvalidada', N'U') IS NULL
 BEGIN
-    CREATE TABLE Seguridad.SesionReemplazada (
+    CREATE TABLE Seguridad.SesionInvalidada (
         HuellaSesion binary(32) NOT NULL PRIMARY KEY,
+        Motivo varchar(12) NOT NULL CHECK (Motivo IN ('Reemplazada', 'Logout')),
         ExpiraUTC datetime2(7) NOT NULL
     );
-    CREATE INDEX IX_SesionReemplazada_ExpiraUTC
-        ON Seguridad.SesionReemplazada (ExpiraUTC);
+    CREATE INDEX IX_SesionInvalidada_ExpiraUTC
+        ON Seguridad.SesionInvalidada (ExpiraUTC);
 END;
 IF NOT EXISTS (
     SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK, HOLDLOCK)

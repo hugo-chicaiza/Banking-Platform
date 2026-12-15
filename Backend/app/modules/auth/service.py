@@ -39,7 +39,7 @@ from app.core.security.auth import (
     normalizar_roles,
     renovar_sesion,
     revocar_sesion_local,
-    sesion_reemplazada,
+    sesion_invalidada,
     sid_de_cookie,
     slug_rol,
     validar_sesion,
@@ -191,7 +191,7 @@ def _sesion_unica(usuario: Usuario, interno: int, ip: str | None) -> str | None:
     try:
         with _workos("reemplazar_sesion"):
             with get_engine("seguridad").begin() as conn:
-                if not repository.bloquear_ingreso(conn, interno) or sesion_reemplazada(
+                if not repository.bloquear_ingreso(conn, interno) or sesion_invalidada(
                     usuario.id_sesion, conexion=conn
                 ):
                     return "AUTENTICACION_NO_DISPONIBLE"
@@ -205,10 +205,10 @@ def _sesion_unica(usuario: Usuario, interno: int, ip: str | None) -> str | None:
                     return "AUTENTICACION_NO_DISPONIBLE"
                 anteriores = [sid for sid in abiertas if sid != usuario.id_sesion]
                 for sid in anteriores:
-                    if sesion_reemplazada(sid, conexion=conn):
+                    if sesion_invalidada(sid, conexion=conn):
                         continue
-                    repository.guardar_sesion_reemplazada(
-                        conn, hashlib.sha256(sid.encode()).digest()
+                    repository.invalidar_sesion(
+                        conn, hashlib.sha256(sid.encode()).digest(), "Reemplazada"
                     )
                     audit.registrar_en_transaccion(
                         conn,
@@ -418,9 +418,22 @@ def cerrar_sesion(sellada: str | None, ip: str | None, origen: str) -> str:
     if sesion is None:
         _auditar("LOGOUT", "Fallido", "AUT-03 Cierre de sesión sin sesión válida", ip)
         return login
-    url = get_workos().user_management.get_logout_url(
-        session_id=sesion.usuario.id_sesion, return_to=login
-    )
+    sid = sesion.usuario.id_sesion
+    try:
+        with get_engine("seguridad").begin() as conn:
+            repository.invalidar_sesion(
+                conn, hashlib.sha256(sid.encode()).digest(), "Logout"
+            )
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "auth: no se pudo persistir el cierre tipo=%s", type(exc).__name__
+        )
+        raise problema(
+            503, "AUTENTICACION_NO_DISPONIBLE", "No se pudo cerrar la sesión."
+        ) from None
+    revocar_sesion_local(sid)
+    _descartar(sid)
+    url = get_workos().user_management.get_logout_url(session_id=sid, return_to=login)
     _auditar(
         "LOGOUT",
         "Exitoso",

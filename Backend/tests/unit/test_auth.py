@@ -197,8 +197,8 @@ def workos(monkeypatch) -> _UserManagement:
     monkeypatch.setattr(service, "_vincular", lambda *args: None)
     monkeypatch.setattr(service, "_nombre_agencia", lambda agencia: None)
     monkeypatch.setattr(service, "_ultima_conexion", lambda usuario: None)
-    monkeypatch.setattr(security, "sesion_reemplazada", lambda sid: False)
-    monkeypatch.setattr(service, "sesion_reemplazada", lambda sid, **_: False)
+    monkeypatch.setattr(security, "sesion_invalidada", lambda sid: False)
+    monkeypatch.setattr(service, "sesion_invalidada", lambda sid, **_: False)
     from contextlib import nullcontext
 
     monkeypatch.setattr(
@@ -207,9 +207,7 @@ def workos(monkeypatch) -> _UserManagement:
         lambda _base: SimpleNamespace(begin=lambda: nullcontext()),
     )
     monkeypatch.setattr(service.repository, "bloquear_ingreso", lambda *_: True)
-    monkeypatch.setattr(
-        service.repository, "guardar_sesion_reemplazada", lambda *_: None
-    )
+    monkeypatch.setattr(service.repository, "invalidar_sesion", lambda *_: None)
 
     def registrar(_conn, evento):
         service.audit.registrar(evento)
@@ -418,7 +416,7 @@ def test_callback_no_entrega_cookie_si_otro_ingreso_ya_reemplazo_al_candidato(
     client, workos, monkeypatch
 ):
     monkeypatch.setattr(
-        service, "sesion_reemplazada", lambda sid, **_: sid == "session_1"
+        service, "sesion_invalidada", lambda sid, **_: sid == "session_1"
     )
     state, cookie = _iniciar(client)
 
@@ -430,7 +428,7 @@ def test_callback_no_entrega_cookie_si_otro_ingreso_ya_reemplazo_al_candidato(
 
 
 def test_me_rechaza_cookie_reemplazada_en_otra_instancia(client, workos, monkeypatch):
-    monkeypatch.setattr(security, "sesion_reemplazada", lambda sid: sid == "session_1")
+    monkeypatch.setattr(security, "sesion_invalidada", lambda sid: sid == "session_1")
     assert security.motivo_revocacion("session_1") is None
     sellada = _sellar(workos, "vigente", sid="session_1")
     respuesta = client.get(
@@ -936,6 +934,33 @@ def test_logout_con_token_vencido_igual_cierra_en_workos(client, workos):
     r = client.post(f"{BASE}/logout", headers=_con_sesion("sellada-vencida"))
 
     assert "session_id=session_1" in r.json()["logoutUrl"]
+
+
+def test_logout_invalida_la_cookie_aunque_la_peticion_llegue_a_otro_worker(
+    client, workos, monkeypatch
+):
+    import hashlib
+
+    revocadas = {}
+    monkeypatch.setattr(
+        service.repository,
+        "invalidar_sesion",
+        lambda _conn, huella, motivo: revocadas.update({huella: motivo}),
+    )
+    monkeypatch.setattr(
+        security,
+        "sesion_invalidada",
+        lambda sid: hashlib.sha256(sid.encode()).digest() in revocadas,
+    )
+    sellada = _sellar(workos, "vigente", sid="session_1")
+    headers = _con_sesion(sellada, origin=FRONT)
+    assert client.post(f"{BASE}/logout", headers=headers).status_code == 200
+    assert revocadas == {hashlib.sha256(b"session_1").digest(): "Logout"}
+    assert _revocadas(workos) == ["session_1"]
+    security._revocadas.clear()
+    siguiente = client.get(f"{BASE}/me", headers=headers)
+    assert siguiente.status_code == 401
+    assert siguiente.json()["code"] == "SESION_REVOCADA"
 
 
 def test_logout_sin_sesion_es_idempotente(client, workos):

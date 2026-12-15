@@ -98,9 +98,7 @@ _MENSAJES_SESION: dict[MotivoSesion, str] = {
     "NO_AUTENTICADO": "Inicie sesión para continuar.",
     "SESION_EXPIRADA": "Su sesión alcanzó la duración máxima. Inicie sesión de nuevo.",
     "SESION_INACTIVA": "Su sesión se cerró por inactividad. Inicie sesión de nuevo.",
-    "SESION_REVOCADA": (
-        "Su sesión fue cerrada por un administrador. Inicie sesión de nuevo."
-    ),
+    "SESION_REVOCADA": ("Su sesión fue cerrada. Inicie sesión de nuevo."),
 }
 
 _METODOS_SEGUROS = {"GET", "HEAD", "OPTIONS"}
@@ -571,7 +569,7 @@ def _renovar(
 def _no_revocada(valida: SesionValida) -> SesionValida | None:
     sid = valida.usuario.id_sesion
     motivo = motivo_revocacion(sid)
-    if motivo is None and sesion_reemplazada(sid):
+    if motivo is None and sesion_invalidada(sid):
         revocar_sesion_local(sid)
         motivo = "SESION_REVOCADA"
     if motivo is not None:
@@ -582,10 +580,10 @@ def _no_revocada(valida: SesionValida) -> SesionValida | None:
     return valida
 
 
-def sesion_reemplazada(sid: str, *, conexion: Connection | None = None) -> bool:
+def sesion_invalidada(sid: str, *, conexion: Connection | None = None) -> bool:
     """Verifica revocaciones emitidas por otra instancia del backend."""
     consulta = text("""
-        SELECT 1 FROM Seguridad.SesionReemplazada
+        SELECT 1 FROM Seguridad.SesionInvalidada
         WHERE HuellaSesion=:huella AND ExpiraUTC>SYSUTCDATETIME()
     """)
     params = {"huella": hashlib.sha256(sid.encode()).digest()}

@@ -8,7 +8,7 @@ con CASE, nunca texto concatenado.
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import Connection, RowMapping, bindparam, text
 
@@ -28,18 +28,20 @@ def bloquear_ingreso(conn: Connection, usuario: int) -> bool:
     return resultado is not None and resultado >= 0
 
 
-def guardar_sesion_reemplazada(conn: Connection, huella: bytes) -> None:
+def invalidar_sesion(
+    conn: Connection, huella: bytes, motivo: Literal["Reemplazada", "Logout"]
+) -> None:
     conn.execute(
         text("""
-            DELETE TOP (100) FROM Seguridad.SesionReemplazada WHERE ExpiraUTC <= SYSUTCDATETIME();
-            INSERT Seguridad.SesionReemplazada (HuellaSesion, ExpiraUTC)
-            SELECT :huella, DATEADD(day, 1, SYSUTCDATETIME())
+            DELETE TOP (100) FROM Seguridad.SesionInvalidada WHERE ExpiraUTC <= SYSUTCDATETIME();
+            INSERT Seguridad.SesionInvalidada (HuellaSesion, Motivo, ExpiraUTC)
+            SELECT :huella, :motivo, DATEADD(day, 1, SYSUTCDATETIME())
             WHERE NOT EXISTS (
-                SELECT 1 FROM Seguridad.SesionReemplazada WITH (UPDLOCK, HOLDLOCK)
+                SELECT 1 FROM Seguridad.SesionInvalidada WITH (UPDLOCK, HOLDLOCK)
                 WHERE HuellaSesion = :huella
             );
         """),
-        {"huella": huella},
+        {"huella": huella, "motivo": motivo},
     )
 
 
