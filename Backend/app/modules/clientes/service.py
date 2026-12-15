@@ -1,9 +1,10 @@
 import json
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import UUID
 
 from fastapi import HTTPException
 from sqlalchemy import Connection
@@ -1038,6 +1039,11 @@ def registrar_cliente(
     id_agencia: str | None = None,
     *,
     registro: RegistroAuditado | None = None,
+    asociar_adjuntos: Callable[[int], dict[UUID, int]] | None = None,
+    respaldo_tutor: UUID | None = None,
+    respaldos_representantes: Mapping[int, UUID] | None = None,
+    confirmar_transaccion: bool = True,
+    capturar_relacion_tutor: Callable[[int], None] | None = None,
 ) -> Cliente:
     """Valida reglas de negocio e inserta el cliente en la base de datos (CLI-02).
 
@@ -1094,6 +1100,14 @@ def registrar_cliente(
     relacion = None
     empresa = payload if isinstance(payload, tutores.ClienteAltaEmpresarial) else None
     representacion = empresa.representacion if empresa is not None else None
+    if respaldo_tutor is not None and tutor is None:
+        raise _problema(422, "ADJUNTO_INVALIDO", "Registra un tutor para el respaldo.")
+    if respaldos_representantes and (
+        representacion is None
+        or not respaldos_representantes.keys()
+        <= {r.id_cliente for r in representacion.representantes}
+    ):
+        raise _problema(422, "ADJUNTO_INVALIDO", "El representante no está acreditado.")
     try:
         if empresa is not None and representacion is None:
             raise _problema(
@@ -1106,6 +1120,30 @@ def registrar_cliente(
             direccion_ip=direccion_ip,
             id_agencia=id_agencia,
         )
+        promovidos = (
+            asociar_adjuntos(cliente_dict["id_cliente"]) if asociar_adjuntos else {}
+        )
+        if tutor is not None and respaldo_tutor is not None:
+            tutor = tutor.model_copy(
+                update={"id_archivo_soporte_alta": promovidos[respaldo_tutor]}
+            )
+        if representacion is not None and respaldos_representantes:
+            representacion = representacion.model_copy(
+                update={
+                    "representantes": [
+                        r.model_copy(
+                            update={
+                                "id_archivo_soporte": promovidos[
+                                    respaldos_representantes[r.id_cliente]
+                                ]
+                            }
+                        )
+                        if r.id_cliente in respaldos_representantes
+                        else r
+                        for r in representacion.representantes
+                    ]
+                }
+            )
         documentos_identidad.insertar(
             conn,
             cliente_dict["id_cliente"],
@@ -1136,6 +1174,7 @@ def registrar_cliente(
                 consentimiento=empresa.consentimiento_empresarial,
                 actor=creado_por,
                 fecha=fecha,
+                permitir_archivos=bool(respaldos_representantes),
             )
             if registro is not None:
                 registro.id_registro = str(cliente_dict["id_cliente"])
@@ -1143,15 +1182,19 @@ def registrar_cliente(
                     conn, cambios={"despues": {"idVersionRepresentacion": version}}
                 )
         cliente = Cliente(**cliente_dict)
-        conn.commit()
+        if confirmar_transaccion:
+            conn.commit()
     except Exception:
         conn.rollback()
         raise
 
     if relacion is not None:
-        tutores.auditar_tutor(
-            "CLI_RELACION_INICIADA", relacion, creado_por, direccion_ip
-        )
+        if confirmar_transaccion:
+            tutores.auditar_tutor(
+                "CLI_RELACION_INICIADA", relacion, creado_por, direccion_ip
+            )
+        elif capturar_relacion_tutor is not None:
+            capturar_relacion_tutor(relacion)
     return cliente
 
 

@@ -196,6 +196,20 @@ FUNCIONES = (
         ("clientes.consultar",),
     ),
     _f(
+        "clientes.archivos.alta",
+        "Adjuntar documentos al alta de clientes",
+        "Clientes",
+        REGISTRO,
+        (
+            ("POST", C + "/alta-temporal"),
+            ("GET", C + "/alta-temporal/clases"),
+            ("POST", C + "/alta-temporal/{tramite}/archivos"),
+            ("POST", C + "/alta-temporal/{tramite}/confirmacion"),
+        ),
+        "/registrar-cliente",
+        ("clientes.registrar", "clientes.archivos.gestionar"),
+    ),
+    _f(
         "clientes.direcciones.consultar",
         "Consultar direcciones",
         "Clientes",

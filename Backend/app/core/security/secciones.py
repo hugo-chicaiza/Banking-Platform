@@ -49,6 +49,10 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/clientes/registro/tutores/{idTutor}/correo"),
         ("POST", "/api/v1/clientes/validaciones/documento"),
         ("POST", "/api/v1/clientes"),
+        ("POST", "/api/v1/clientes/alta-temporal"),
+        ("GET", "/api/v1/clientes/alta-temporal/clases"),
+        ("POST", "/api/v1/clientes/alta-temporal/{tramite}/archivos"),
+        ("POST", "/api/v1/clientes/alta-temporal/{tramite}/confirmacion"),
         ("POST", "/api/v1/clientes/reincorporaciones"),
     ),
     "clientes.consultar": (

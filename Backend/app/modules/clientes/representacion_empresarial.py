@@ -282,10 +282,13 @@ def guardar_representacion_inicial(
     consentimiento: ConsentimientoEmpresarial,
     actor: int,
     fecha: date,
+    permitir_archivos: bool = False,
 ) -> int:
     """Guarda la regla y las constancias en la transacción del alta."""
     validar_firmas(regla, consentimiento, fecha)
-    version = insertar_version(conn, id_cliente, regla, actor, fecha)
+    version = insertar_version(
+        conn, id_cliente, regla, actor, fecha, permitir_archivos=permitir_archivos
+    )
     conn.execute(
         text("""
             INSERT Clientes.ConsentimientoEmpresarial
