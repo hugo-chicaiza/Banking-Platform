@@ -308,8 +308,10 @@ def pendiente(conn: Connection) -> dict[str, Any]:
     """El día que toca cerrar y el resultado de sus verificaciones (solo lectura).
 
     Con cierres previos: el primer día contable posterior al último cerrado. En el
-    primer cierre: el último día contable anterior al vigente. Ninguno si ese día no
-    es anterior al vigente.
+    primer cierre: el primer día contable del mes ABIERTO más antiguo, porque los días
+    anteriores al primer cierre ya no se cierran y el cierre mensual exige todos los
+    del mes. Sin meses abiertos: el último día contable anterior al vigente. Ninguno si
+    ese día no es anterior al vigente.
     """
     with conn.begin():
         vigente = _fecha_vigente(conn)
@@ -317,7 +319,8 @@ def pendiente(conn: Connection) -> dict[str, Any]:
         candidato = (
             repo.siguiente_dia_contable(conn, ultimo["fecha"])
             if ultimo is not None
-            else repo.ultimo_dia_contable_antes(conn, vigente)
+            else repo.primer_dia_contable_abierto(conn, vigente)
+            or repo.ultimo_dia_contable_antes(conn, vigente)
         )
         base = {
             "primer_cierre": ultimo is None,

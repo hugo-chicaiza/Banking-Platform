@@ -514,7 +514,7 @@
         "type": "object"
       },
       "CierrePendiente": {
-        "description": "GET /cierres-diarios/pendiente: el día que toca cerrar y sus verificaciones.\n\n`fecha` es None si no hay día por cerrar (todos los días contables anteriores al\nvigente ya están cerrados). En el primer cierre (`primerCierre`) se propone el\núltimo día contable anterior al vigente; se puede cerrar cualquier día pasado.",
+        "description": "GET /cierres-diarios/pendiente: el día que toca cerrar y sus verificaciones.\n\n`fecha` es None si no hay día por cerrar (todos los días contables anteriores al\nvigente ya están cerrados). En el primer cierre (`primerCierre`) se propone el\nprimer día contable del mes ABIERTO más antiguo (sin meses abiertos, el último\nanterior al vigente); se puede cerrar cualquier día pasado, pero los anteriores al\nprimer cierre ya no se cierran y su mes no podrá cerrarse.",
         "properties": {
           "fecha": {
             "anyOf": [

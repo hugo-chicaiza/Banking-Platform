@@ -222,7 +222,9 @@ class CierrePendiente(CamelModel):
 
     `fecha` es None si no hay día por cerrar (todos los días contables anteriores al
     vigente ya están cerrados). En el primer cierre (`primerCierre`) se propone el
-    último día contable anterior al vigente; se puede cerrar cualquier día pasado.
+    primer día contable del mes ABIERTO más antiguo (sin meses abiertos, el último
+    anterior al vigente); se puede cerrar cualquier día pasado, pero los anteriores al
+    primer cierre ya no se cierran y su mes no podrá cerrarse.
     """
 
     fecha: date | None
