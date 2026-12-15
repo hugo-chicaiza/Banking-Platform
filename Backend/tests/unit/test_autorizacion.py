@@ -776,6 +776,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     # Máximo de efectivo de una caja: solicitud a la cola E1-10
     ("PUT", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo"): ("ADMIN",),
+    ("PATCH", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado"): ("ADMIN",),
     # CAJ-02: consulta de jornadas
     ("GET", "/api/v1/caja/jornadas"): (
         "SUPERVISOR",
@@ -1399,6 +1400,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             "/api/v1/parametros/{clave}/valores",
             "/api/v1/parametros/{clave}/valores/{id_valor}",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo",
+            "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado",
         }
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
