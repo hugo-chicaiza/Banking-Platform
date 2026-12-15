@@ -153,26 +153,32 @@ def verificar(
                 },
             ).one()
         )
+        if rota is not None:
+            # El evento va en la misma transacción que el resultado: no queda una ruptura
+            # sin evento. La alerta se evalúa de inmediato, sin esperar a AUD_EVALUAR_ALERTAS.
+            audit.registrar_en_transaccion(
+                conn,
+                audit.EventoAuditoria(
+                    accion="AUD_INTEGRIDAD_ROTA",
+                    tabla="Auditoria.VerificacionIntegridad",
+                    id_registro=str(resultado.id_verificacion),
+                    resultado="Fallido",
+                    usuario=ejecutada_por,
+                    ip=None,
+                    descripcion=f"primera secuencia rota={rota} rango={rango[0]}-{rango[1]}",
+                    canal="SISTEMA" if ejecutada_por is None else "API",
+                    sujeto=SUJETO_SISTEMA if ejecutada_por is None else None,
+                ),
+            )
+            from app.modules.auditoria.alertas import evaluar_alertas
+
+            evaluar_alertas(conn)
     if rota is not None:
-        # La alerta: línea de error para el monitoreo y evento en la propia bitácora
         logger.error(
             "AUD_INTEGRIDAD_ROTA verificacion=%d primera_rota=%d rango=%d-%d",
             resultado.id_verificacion,
             rota,
             *rango,
-        )
-        audit.registrar(
-            audit.EventoAuditoria(
-                accion="AUD_INTEGRIDAD_ROTA",
-                tabla="Auditoria.VerificacionIntegridad",
-                id_registro=str(resultado.id_verificacion),
-                resultado="Fallido",
-                usuario=ejecutada_por,
-                ip=None,
-                descripcion=f"primera secuencia rota={rota} rango={rango[0]}-{rango[1]}",
-                canal="SISTEMA" if ejecutada_por is None else "API",
-                sujeto=SUJETO_SISTEMA if ejecutada_por is None else None,
-            )
         )
     return resultado
 

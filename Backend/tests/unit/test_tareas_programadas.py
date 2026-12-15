@@ -198,3 +198,14 @@ def test_web_jobs_usan_el_ejecutor(job, codigo, programa):
     script = (base / "run.sh").read_bytes()
     assert script.startswith(b"#!/bin/bash\n") and b"\r\n" not in script
     assert f"-m app.core.tareas ejecutar {codigo}".encode() in script
+
+
+def test_tareas_de_auditoria_corren_por_el_ejecutor_y_quedan_registradas(
+    conexion, monkeypatch
+):
+    from app.modules.auditoria import integridad
+
+    monkeypatch.setattr(integridad, "verificar", lambda d, h, por: None)
+    ejecutor.ejecutar(registro.TAREAS["AUD_VERIFICAR_INTEGRIDAD"])
+    assert conexion.terminada()["resultado"] == "Exitoso"
+    assert conexion.solto()
