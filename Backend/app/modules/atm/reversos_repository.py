@@ -82,3 +82,22 @@ def cobros_de(conn: Connection, id_transaccion: int) -> list[int]:
             {"id": id_transaccion},
         ).scalars()
     ]
+
+
+def recibida_de(conn: Connection, id_enviada: int) -> trx.Fila | None:
+    """Pata recibida de una transferencia ATM (enlazada a la enviada), bloqueada.
+
+    Las transferencias de una sola transacción no la tienen: devuelve None.
+    """
+    id_recibida = conn.scalar(
+        text("""
+            SELECT IdTransaccion
+            FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
+            WHERE IdTransaccionRelacionada = :id AND TipoOperacion = 'Normal'
+              AND TipoTransaccion = 'Transferencia_Recibida'
+        """),
+        {"id": id_enviada},
+    )
+    if id_recibida is None:
+        return None
+    return trx.obtener_transaccion(conn, int(id_recibida), bloquear=True)
