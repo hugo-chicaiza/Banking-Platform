@@ -348,3 +348,16 @@ def test_configuracion_rechaza_otro_codigo_o_un_prefijo_ajeno(motores):
     with pytest.raises(pyodbc.Error, match="prefijo"):
         _configurar(base, "CONFIGURAR", prefijo=ajeno)
     assert _configurar(base, "CONFIGURAR")[1] == 1  # no deshabilita lo habilitado
+
+
+def test_verificador_seguridad_evalua_cada_operacion_con_su_configuracion(motores):
+    sql = (
+        RAIZ / "scripts/sql/e7/verificar_e716_pago_judicial_seguridad.sql"
+    ).read_text(encoding="utf-8-sig")
+    with motores[1].connect() as c:
+        cursor = c.connection.cursor()
+        cursor.execute(sql)
+        while cursor.description is None and cursor.nextset():
+            pass
+        resultado = {fila[0]: fila[-1] for fila in cursor.fetchall()}
+    assert resultado == {"RET-EJECUTAR": "OK", "CTA-LIBERACION": "OK"}
