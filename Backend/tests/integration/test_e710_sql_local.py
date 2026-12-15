@@ -50,6 +50,7 @@ from app.modules.cuentas import aportes_repository as repo_certificados
 from app.modules.transacciones import comprobantes, nucleo, reversos
 from app.modules.transacciones import repository as repo_transacciones
 from tests.caja_contexto import usuario
+from tests.documentos_lab import documento_vigente
 from tests.e7_jornadas import jornada_nueva
 from tests.sesion import simular_sesion
 
@@ -68,7 +69,7 @@ MIGRACION = RAIZ / "migrations/cooperativa/202612111000_e710_aporte_ventanilla"
 CONFIGURACION = RAIZ / "scripts/sql/e7/configurar_e710_aportes.sql"
 CAJERO = 7
 TOPE = Decimal("100.00")
-DOCUMENTO_LAB, IDENTIFICACION_LAB = "P", "E7FICTICIO"
+DOCUMENTO_LAB, IDENTIFICACION_LAB = "PAS", "E7FICTICIO"
 CONTEO = text("""
     SELECT (SELECT COUNT(*) FROM Transacciones.Transaccion WHERE Estado='Completada'),
            (SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion),
@@ -372,6 +373,8 @@ def _preparar_operacion(copia: str) -> tuple[int, int, int, int, datetime]:
                     "SELECT IdCuenta,IdCliente FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA'"
                 )
             ).one()
+            # El pago de la redención exige un documento vigente, como en Clientes.
+            assert documento_vigente(conn, titular) == ("PAS", IDENTIFICACION_LAB)
             jornada = jornada_nueva(conn, CAJERO, Decimal(500))
             dia = conn.scalar(
                 text("""
