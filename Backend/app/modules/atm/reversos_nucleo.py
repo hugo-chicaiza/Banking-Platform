@@ -5,6 +5,8 @@ dispensador, tiempo de espera, efectivo no retirado). En una sola transacción:
 transacción espejo enlazada a la original, movimiento contrario de la cuenta, comisión
 devuelta con su propio espejo y asiento espejo (`reversar_asientos_transaccion`, E4-01).
 La original queda `Reversada`.
+- Una transferencia ATM son dos transacciones (enviada y recibida): el reverso espeja el
+  par como una unidad, con el asiento de la enviada y un solo comprobante.
 
 Reglas por defecto (ver docs/E10-dudas.md; todas ajustables):
 - La clave de idempotencia es la transacción original: repetir el reverso devuelve el mismo
@@ -49,6 +51,8 @@ EVENTO = "ATM_REVERSO"
 VENTANA_MINUTOS = 30
 _OPUESTO = {"C": "D", "D": "C"}
 _PREFIJO_REVERSO = "REV"
+ENVIO = "Transferencia_Enviada"
+_REVERSABLES = ("Retiro", ENVIO)
 
 
 class ComprobanteReverso(CamelModel):
@@ -84,7 +88,10 @@ def _validar_original(
         or original["IdCuenta"] not in sesion.cuentas
     ):
         raise _no_encontrada()
-    if original["TipoOperacion"] != "Normal" or original["TipoTransaccion"] != "Retiro":
+    if (
+        original["TipoOperacion"] != "Normal"
+        or original["TipoTransaccion"] not in _REVERSABLES
+    ):
         raise _no_reversable()
     if original["Estado"] != "Completada":
         raise _no_reversable()
@@ -109,8 +116,13 @@ def _espejo(
     ip: str,
     actor: int,
     motivo: str,
+    con_asiento: bool = True,
 ) -> tuple[int, int]:
-    """Registra el reverso de una transacción. Devuelve (id_reverso, id_asiento)."""
+    """Registra el reverso de una transacción. Devuelve (id_reverso, id_asiento).
+
+    `con_asiento=False` es la pata recibida de una transferencia: su asiento es el de la
+    enviada, que se reversa una sola vez; devuelve id_asiento 0.
+    """
     heredado = repo.datos_numeracion(conn, original["IdTransaccion"])
     if heredado is None:
         raise _no_reversable()
@@ -174,21 +186,24 @@ def _espejo(
             Decimal(str(m["Monto"])),
             id_fecha,
         )
-    try:
-        asientos = reversar_asientos_transaccion(
-            conn, original["IdTransaccion"], id_reverso, motivo, actor=actor
-        )
-    except ErrorContable as error:
-        raise problema(
-            409,
-            "CONTABILIZACION_REVERSO_RECHAZADA",
-            "No se pudo contabilizar el reverso.",
-        ) from error
+    id_asiento = 0
+    if con_asiento:
+        try:
+            asientos = reversar_asientos_transaccion(
+                conn, original["IdTransaccion"], id_reverso, motivo, actor=actor
+            )
+        except ErrorContable as error:
+            raise problema(
+                409,
+                "CONTABILIZACION_REVERSO_RECHAZADA",
+                "No se pudo contabilizar el reverso.",
+            ) from error
+        id_asiento = asientos[0]
     if not trx.marcar_reversada(conn, original["IdTransaccion"]):
         raise problema(
             409, "TRANSACCION_YA_REVERSADA", "La transacción ya tiene reverso."
         )
-    return id_reverso, asientos[0]
+    return id_reverso, id_asiento
 
 
 def _comprobante(
@@ -255,22 +270,46 @@ def reversar_retiro(
                 ), True
             original = _validar_original(original, sesion, ahora)
             id_fecha = nucleo.fecha_contable(conn, ahora)
+            motivo = f"Reverso ATM {entrada.motivo}"
+            recibida = (
+                repo.recibida_de(conn, original["IdTransaccion"])
+                if original["TipoTransaccion"] == ENVIO
+                else None
+            )
+            if recibida is not None:
+                _validar_recibida(conn, original, recibida)
             # Cobros primero (orden fijo): cada uno con su propio espejo y asiento.
             comision = Decimal(0)
-            for id_cobro in repo.cobros_de(conn, original["IdTransaccion"]):
-                cobro = trx.obtener_transaccion(conn, id_cobro, bloquear=True)
-                if cobro is None or cobro["Estado"] != "Completada":
-                    raise _no_reversable()
-                _espejo(
+            for pata, propia in ((original, True), (recibida, False)):
+                if pata is None:
+                    continue
+                for id_cobro in repo.cobros_de(conn, pata["IdTransaccion"]):
+                    cobro = trx.obtener_transaccion(conn, id_cobro, bloquear=True)
+                    if cobro is None or cobro["Estado"] != "Completada":
+                        raise _no_reversable()
+                    _espejo(
+                        conn,
+                        cobro,
+                        ahora=ahora,
+                        id_fecha=id_fecha,
+                        ip=ip,
+                        actor=actor,
+                        motivo=motivo,
+                    )
+                    if propia:
+                        comision += Decimal(str(cobro["Monto"]))
+            id_reverso_recibida: int | None = None
+            if recibida is not None:
+                id_reverso_recibida, _ = _espejo(
                     conn,
-                    cobro,
+                    recibida,
                     ahora=ahora,
                     id_fecha=id_fecha,
                     ip=ip,
                     actor=actor,
-                    motivo=f"Reverso ATM {entrada.motivo}",
+                    motivo=motivo,
+                    con_asiento=False,
                 )
-                comision += Decimal(str(cobro["Monto"]))
             id_reverso, id_asiento = _espejo(
                 conn,
                 original,
@@ -278,7 +317,7 @@ def reversar_retiro(
                 id_fecha=id_fecha,
                 ip=ip,
                 actor=actor,
-                motivo=f"Reverso ATM {entrada.motivo}",
+                motivo=motivo,
             )
             registro.id_registro = str(id_reverso)
             registro.confirmar(
@@ -287,9 +326,34 @@ def reversar_retiro(
                     "original": entrada.id_transaccion,
                     "motivo": entrada.motivo,
                     "idAsientoContable": id_asiento,
+                    **(
+                        {"idReversoRecibida": id_reverso_recibida}
+                        if id_reverso_recibida is not None
+                        else {}
+                    ),
                 },
             )
             return _comprobante(conn, id_reverso, comision), False
+
+
+def _validar_recibida(conn: Connection, enviada: trx.Fila, recibida: trx.Fila) -> None:
+    """La pata recibida debe estar íntegra y el destino debe poder devolver el monto."""
+    esperada = (
+        "Completada",
+        enviada["IdCuentaDestino"],
+        Decimal(str(enviada["Monto"])),
+    )
+    real = (recibida["Estado"], recibida["IdCuenta"], Decimal(str(recibida["Monto"])))
+    if real != esperada:
+        raise _no_reversable()
+    if Decimal(str(trx.saldo_disponible(conn, recibida["IdCuenta"]))) < Decimal(
+        str(recibida["Monto"])
+    ):
+        raise problema(
+            409,
+            "REVERSO_SALDO_DESTINO_INSUFICIENTE",
+            "La cuenta destino ya no tiene el monto para devolverlo.",
+        )
 
 
 def _validar_misma_sesion(original: trx.Fila | None, sesion: SesionATM) -> None:
