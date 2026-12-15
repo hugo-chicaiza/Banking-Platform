@@ -67,6 +67,47 @@ _FECHA = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _PAN = re.compile(r"(?<![0-9])[0-9]{13,19}(?![0-9])")
 _CENTAVO = Decimal("0.01")
 
+# SQL fijo (sin f-strings): lo variable viaja siempre como parámetro.
+_CLAVES = text(
+    """
+    SELECT p.IdPartidaRed, p.Sentido, p.Referencia, p.Monto, p.Estado
+    FROM ATM.PartidaRed AS p
+    JOIN OPENJSON(:claves) WITH (s char(1) '$.s', r varchar(40) '$.r') AS k
+      ON k.s = p.Sentido AND k.r = p.Referencia
+    WHERE p.IdRed = :red
+    """
+)
+_CLAVES_BLOQUEO = text(
+    """
+    SELECT p.IdPartidaRed, p.Sentido, p.Referencia, p.Monto, p.Estado
+    FROM ATM.PartidaRed AS p WITH (UPDLOCK, HOLDLOCK)
+    JOIN OPENJSON(:claves) WITH (s char(1) '$.s', r varchar(40) '$.r') AS k
+      ON k.s = p.Sentido AND k.r = p.Referencia
+    WHERE p.IdRed = :red
+    """
+)
+_CONTAR_PARTIDAS = text(
+    """
+    SELECT COUNT(*) FROM ATM.PartidaRed AS p
+    WHERE (:estado IS NULL OR p.Estado = :estado)
+      AND (:red IS NULL OR p.IdRed = :red)
+      AND (:sentido IS NULL OR p.Sentido = :sentido)
+    """
+)
+_LISTAR_PARTIDAS = text(
+    """
+    SELECT p.IdPartidaRed, p.IdRed, r.CodigoRed, p.Sentido, p.Referencia,
+           p.Monto, p.Fecha, p.Estado, p.IdTransaccion, p.IdLiquidacionRed
+    FROM ATM.PartidaRed AS p
+    JOIN ProductosFinancieros.Red AS r ON r.IdRed = p.IdRed
+    WHERE (:estado IS NULL OR p.Estado = :estado)
+      AND (:red IS NULL OR p.IdRed = :red)
+      AND (:sentido IS NULL OR p.Sentido = :sentido)
+    ORDER BY p.Fecha DESC, p.IdPartidaRed DESC
+    OFFSET :desde ROWS FETCH NEXT :limite ROWS ONLY
+    """
+)
+
 
 def archivo_invalido(errores: list[str] | None = None) -> Exception:
     return problema(
@@ -130,7 +171,10 @@ def leer_csv(nombre: str, contenido: bytes) -> list[dict[str, Any]]:
             errores.append(f"Fila {numero}: {', '.join(problemas)}.")
             continue
         vistas.add((sentido, referencia))
-        assert importe is not None and valida is not None
+        if (
+            importe is None or valida is None
+        ):  # pragma: no cover - ya descartado por problemas
+            continue
         lineas.append(
             {
                 "numeroFila": numero,
@@ -179,17 +223,8 @@ def emparejar(
     """Resultado de cada línea contra las partidas de la red: Emparejada (partida abierta
     del mismo monto), MontoDistinto (abierta con otro monto), YaLiquidada o SinPartida."""
     claves = json.dumps([{"s": f["sentido"], "r": f["referencia"]} for f in lineas])
-    candado = "WITH (UPDLOCK, HOLDLOCK)" if bloquear else ""
     filas = conn.execute(
-        text(
-            f"""
-            SELECT p.IdPartidaRed, p.Sentido, p.Referencia, p.Monto, p.Estado
-            FROM ATM.PartidaRed AS p {candado}
-            JOIN OPENJSON(:claves) WITH (s char(1) '$.s', r varchar(40) '$.r') AS k
-              ON k.s = p.Sentido AND k.r = p.Referencia
-            WHERE p.IdRed = :red
-            """
-        ),
+        _CLAVES_BLOQUEO if bloquear else _CLAVES,
         {"claves": claves, "red": id_red},
     ).mappings()
     partidas = {(f["Sentido"], f["Referencia"]): f for f in filas}
@@ -598,27 +633,10 @@ def listar_partidas(
     page_size: int,
 ) -> dict[str, Any]:
     filtros = {"estado": estado, "red": id_red, "sentido": sentido}
-    where = """
-        WHERE (:estado IS NULL OR p.Estado = :estado)
-          AND (:red IS NULL OR p.IdRed = :red)
-          AND (:sentido IS NULL OR p.Sentido = :sentido)
-    """
     with conn.begin():
-        total = conn.scalar(
-            text(f"SELECT COUNT(*) FROM ATM.PartidaRed AS p {where}"), filtros
-        )
+        total = conn.scalar(_CONTAR_PARTIDAS, filtros)
         filas = conn.execute(
-            text(
-                f"""
-                SELECT p.IdPartidaRed, p.IdRed, r.CodigoRed, p.Sentido, p.Referencia,
-                       p.Monto, p.Fecha, p.Estado, p.IdTransaccion, p.IdLiquidacionRed
-                FROM ATM.PartidaRed AS p
-                JOIN ProductosFinancieros.Red AS r ON r.IdRed = p.IdRed
-                {where}
-                ORDER BY p.Fecha DESC, p.IdPartidaRed DESC
-                OFFSET :desde ROWS FETCH NEXT :limite ROWS ONLY
-                """
-            ),
+            _LISTAR_PARTIDAS,
             {**filtros, "desde": (page - 1) * page_size, "limite": page_size},
         ).mappings()
         items = [
