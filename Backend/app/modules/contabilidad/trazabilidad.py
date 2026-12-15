@@ -94,7 +94,7 @@ def consultar(conn: Connection, asiento: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("El asiento dejó de existir durante la consulta.")
     solicitud = _solicitud_de(asiento)
     with get_engine("seguridad").connect() as seg:
-        aprobacion = (
+        aprobacion: dict[str, Any] = (
             _aprobacion(seg, *solicitud)
             if solicitud is not None
             else {"id_usuario": None, "fecha_hora": None}
