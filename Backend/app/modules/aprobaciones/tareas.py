@@ -33,7 +33,6 @@ CODIGOS = (
     "TIB_CONCILIACION",
     "TIB_CONCILIACION_TRANSITO",
 )
-TAREAS_TIB = frozenset(codigo for codigo in CODIGOS if codigo.startswith("TIB_"))
 
 
 @dataclass
@@ -138,21 +137,6 @@ def recuperar(servicio: Servicio, org: str) -> Conteo:
             else:
                 resultado.modificados += 1
     return resultado
-
-
-def recuperar_interbancarias_si_instalada(
-    servicio: Servicio, org: str, codigo: str = "TIB_RECUPERACION"
-) -> None:
-    if codigo not in TAREAS_TIB:
-        raise ValueError("Tarea interbancaria desconocida.")
-    with servicio.seguridad.connect() as conn:
-        existe = conn.scalar(consulta("SELECT OBJECT_ID(N'Sistema.Tarea', N'U')"))
-        activa = existe is not None and conn.scalar(
-            consulta("SELECT 1 FROM Sistema.Tarea WHERE Codigo=:codigo AND Estado='A'"),
-            {"codigo": codigo},
-        )
-    if activa:
-        ejecutar(servicio, org, codigo)
 
 
 def resumir(servicio: Servicio, org: str) -> Conteo:
