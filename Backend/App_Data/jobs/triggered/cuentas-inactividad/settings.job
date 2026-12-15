@@ -1,4 +1,0 @@
-{
-  "schedule": "0 5 0 * * *",
-  "is_singleton": true
-}

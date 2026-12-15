@@ -14,6 +14,7 @@ from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.api.schemas import CamelModel
 from app.core.security import audit
 from app.core.security.auth import UsuarioActual, require_auth, require_roles
+from app.core.tareas.planificador import lifespan
 from app.modules.aprobaciones import identidad, lecturas
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.contratos import (
@@ -31,7 +32,6 @@ from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.aprobaciones.scheduler import lifespan
 from app.modules.aprobaciones.servicio import Servicio
 
 router = APIRouter(
