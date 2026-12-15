@@ -9,6 +9,7 @@ from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.security.auth import normalizar_roles
+from app.modules.auth.agencias_repository import ASIGNADO_A_AGENCIA
 from app.modules.contabilidad import service as contabilidad
 
 logger = logging.getLogger(__name__)
@@ -413,40 +414,18 @@ def obtener_caja_fisica(
     )
 
 
-def cajero_asignado(
-    conn: Connection,
-    id_usuario: int,
-    id_agencia: str,
-) -> bool:
-    fila = _fila(
-        conn,
-        """
-        SELECT TOP (1) 1 AS Asignado
-        FROM Caja.CajerosAsignadosAgencia
-        WHERE IdUsuario = :id_usuario
-          AND IdAgencia = :id_agencia
-          AND Estado = 1
-          AND FechaInicio <= CAST(
-              SYSDATETIMEOFFSET()
-              AT TIME ZONE 'SA Pacific Standard Time'
-              AS datetime2
-          )
-          AND (
-              FechaFin IS NULL
-              OR FechaFin >= CAST(
-                  SYSDATETIMEOFFSET()
-                  AT TIME ZONE 'SA Pacific Standard Time'
-                  AS datetime2
-              )
-          )
-        """,
-        {
-            "id_usuario": id_usuario,
-            "id_agencia": id_agencia,
-        },
+def agencia_activa(conn: Connection, id_agencia: str) -> bool:
+    """Bloqueo compartido hasta el fin de la apertura: la baja de la agencia espera."""
+    return (
+        conn.scalar(
+            text(
+                "SELECT 1 FROM Organizacion.Agencia WITH (HOLDLOCK) "
+                "WHERE IdAgencia = :id AND Estado = 'A'"
+            ),
+            {"id": id_agencia},
+        )
+        == 1
     )
-
-    return fila is not None
 
 
 def jornada_abierta_de_usuario(
@@ -580,27 +559,14 @@ def autorizadores_dotacion(
     with get_engine("seguridad").connect() as conn:
         filas = _filas(
             conn,
-            """
-            SELECT u.UsuarioID, u.RolesWorkOS,
-                   LTRIM(RTRIM(CONCAT(u.Nombres, ' ', u.Apellidos))) AS NombreCompleto
-            FROM Organizacion.Usuarios u
-            WHERE u.Estado = 'Activo' AND u.KeyUsuario IS NOT NULL
-              AND u.UsuarioID <> :solicitante
-              AND (:autorizado IS NULL OR u.UsuarioID = :autorizado)
-              AND (
-                  EXISTS (
-                      SELECT 1 FROM Organizacion.UsuarioAgencia a
-                      WHERE a.UsuarioID = u.UsuarioID AND a.Activo = 1 AND a.IdAgencia = :agencia
-                  )
-                  OR (
-                      u.AgenciaID = TRY_CONVERT(int, :agencia)
-                      AND NOT EXISTS (
-                          SELECT 1 FROM Organizacion.UsuarioAgencia a WHERE a.UsuarioID = u.UsuarioID
-                      )
-                  )
-              )
-            ORDER BY NombreCompleto, u.UsuarioID
-            """,
+            "SELECT u.UsuarioID, u.RolesWorkOS,"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
+            " LTRIM(RTRIM(CONCAT(u.Nombres, ' ', u.Apellidos))) AS NombreCompleto"
+            " FROM Organizacion.Usuarios u"
+            " WHERE u.Estado = 'Activo' AND u.KeyUsuario IS NOT NULL"
+            " AND u.UsuarioID <> :solicitante"
+            " AND (:autorizado IS NULL OR u.UsuarioID = :autorizado)"
+            f" AND {ASIGNADO_A_AGENCIA}"
+            " ORDER BY NombreCompleto, u.UsuarioID",
             {"agencia": agencia, "solicitante": solicitante, "autorizado": autorizado},
         )
     return [

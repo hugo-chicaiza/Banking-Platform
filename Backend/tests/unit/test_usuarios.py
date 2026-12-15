@@ -28,6 +28,7 @@ from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
 from app.modules.auth import repository, service
 from app.modules.caja import repository as caja_repo
+from app.modules.organizacion import repository as org_repo
 from tests.sesion import ID_AUDITORIA, simular_sesion, usuario_con_roles
 
 ORG = "org_enquocoop"
@@ -75,9 +76,7 @@ class _Base:
             3: _fila(3, KeyUsuario=None, RolesWorkOS="ASESOR"),  # invitación pendiente
         }
         self.bloqueos: list[dict[str, Any]] = []
-        self.asignaciones: list[dict[str, Any]] = [
-            {"IdUsuario": 2, "IdAgencia": "001", "Estado": 1, "AsignadoPor": 1}
-        ]
+        self.cortes = 0
         self.agencias = {"001", "002"}
         self.listados: list[dict[str, Any]] = []
         self.multi = {id_: ["001"] for id_ in self.usuarios}
@@ -89,7 +88,6 @@ class _Base:
         return (
             self.usuarios,
             self.bloqueos,
-            self.asignaciones,
             self.multi,
             self.historial_multi,
             self.contextos,
@@ -99,7 +97,6 @@ class _Base:
         (
             self.usuarios,
             self.bloqueos,
-            self.asignaciones,
             self.multi,
             self.historial_multi,
             self.contextos,
@@ -371,20 +368,10 @@ def base(monkeypatch) -> _Base:
                 bloqueo["FechaDesbloqueo"] = FECHA
                 bloqueo["DesbloqueadoPor"] = desbloqueado_por
 
-    def cerrar_asignacion(_conn, id_usuario):
-        for asignacion in datos.asignaciones:
-            if asignacion["IdUsuario"] == id_usuario and asignacion["Estado"] == 1:
-                asignacion["Estado"] = 0
+    def bloquear_corte(_conn):
+        datos.cortes += 1
 
-    def abrir_asignacion(_conn, id_usuario, id_agencia, *, asignado_por, motivo):
-        datos.asignaciones.append(
-            {
-                "IdUsuario": id_usuario,
-                "IdAgencia": id_agencia,
-                "Estado": 1,
-                "AsignadoPor": asignado_por,
-            }
-        )
+    monkeypatch.setattr(org_repo, "bloquear_corte_asignaciones", bloquear_corte)
 
     for nombre, funcion in {
         "listar_usuarios": listar_usuarios,
@@ -401,8 +388,6 @@ def base(monkeypatch) -> _Base:
         "abrir_bloqueo": abrir_bloqueo,
         "cerrar_bloqueos": cerrar_bloqueos,
         "agencia_activa": lambda _conn, id_agencia: id_agencia in datos.agencias,
-        "cerrar_asignacion": cerrar_asignacion,
-        "abrir_asignacion": abrir_asignacion,
     }.items():
         monkeypatch.setattr(repository, nombre, funcion)
 
@@ -1335,11 +1320,9 @@ def test_cambiar_agencia_de_cajero_mueve_su_asignacion(client, base, metodo, suf
 
     assert r.status_code == 200
     assert r.json()["idAgencia"] == "002"
-    assert [(a["IdAgencia"], a["Estado"]) for a in base.asignaciones] == [
-        ("001", 0),
-        ("002", 1),
-    ]
-    assert base.asignaciones[-1]["AsignadoPor"] == ID_AUDITORIA
+    # E1-04 es la única fuente: la agencia principal cambia bajo el corte de Caja
+    assert base.usuarios[2]["AgenciaID"] == 2
+    assert base.cortes == 1
 
 
 def test_cambiar_agencia_inactiva(client, base):
@@ -1386,8 +1369,8 @@ def test_cambiar_rol_de_vinculado(client, base, workos):
     assert r.json()["rol"] == "SUPERVISOR"
     assert base.usuarios[2]["RolesWorkOS"] == "SUPERVISOR"
     assert ("update_membership", ("om_2", "org-supervisor")) in workos.llamadas
-    # Dejó de ser cajero: su asignación vigente se cierra
-    assert base.asignaciones[0]["Estado"] == 0
+    # Dejó de ser cajero: el corte de Caja serializa el cambio con la baja de agencias
+    assert base.cortes == 1
     # Sus sesiones se cierran y se rechazan al instante: entra de nuevo con el rol nuevo
     assert ("list_sessions", "user_2") in workos.llamadas
     assert ("revoke_session", "session_a") in workos.llamadas
@@ -1491,7 +1474,6 @@ def test_usuario_vinculado_puede_tener_varios_roles(client, base, workos):
     assert set(r.json()["roles"]) == {"CAJERO", "AUDITOR"}
     assert set(base.usuarios[2]["RolesWorkOS"].split(",")) == {"CAJERO", "AUDITOR"}
     assert service._slugs(workos.membresias["user_2"]) == {"org-cajero", "org-auditor"}
-    assert base.asignaciones[0]["Estado"] == 1
 
 
 def test_multirrol_pendiente_exige_vinculo(client, base, workos):

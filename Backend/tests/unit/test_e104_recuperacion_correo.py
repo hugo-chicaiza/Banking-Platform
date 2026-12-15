@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -5,6 +6,7 @@ import httpx
 import pytest
 from fastapi import HTTPException
 
+from app.modules.auth import aprobacion_roles
 from app.modules.auth import recuperacion_correo as rec
 
 
@@ -39,7 +41,10 @@ def escenario(monkeypatch):
         ultimo_admin=MagicMock(),
         sesiones=MagicMock(),
         invitaciones=MagicMock(),
+        corte=MagicMock(side_effect=nullcontext),
     )
+    # La reconciliación siempre se serializa con el corte de Caja (E1-04)
+    monkeypatch.setattr(aprobacion_roles, "corte_protegido", mocks.corte)
     monkeypatch.setattr(
         rec, "get_workos", lambda: SimpleNamespace(user_management=gestion)
     )
@@ -201,3 +206,8 @@ def test_invitacion_solo_cierra_con_evidencia_inequivoca(escenario, caso):
         assert error.value.status_code == 409
         assert escrituras(escenario, "Estado='Completada'") == []
     assert escenario.gestion.mock_calls == []
+
+
+def test_reconciliar_toma_el_corte_de_caja(escenario):
+    rec.reconciliar(escenario.motor, 13, 7)
+    escenario.mocks.corte.assert_called_once_with()

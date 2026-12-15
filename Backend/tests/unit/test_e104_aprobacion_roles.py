@@ -25,7 +25,6 @@ def escenario(monkeypatch):
     motor.connect.return_value.__enter__.return_value = coop
     opciones = SimpleNamespace(
         e104_politica_roles_activa=True,
-        e104_corte_asignacion_caja=False,
         e104_recuperar_correo=True,
         e104_permiso_aprobar_roles=" qa:roles ",
     )
@@ -75,14 +74,12 @@ def escenario(monkeypatch):
     )
 
 
-def test_registro_y_bloqueo_solo_con_configuracion(escenario):
+def test_registro_y_bloqueo_siempre_serializa_con_el_corte(escenario):
     operacion = roles.operacion()
     assert operacion is not None
     assert operacion.permiso_aprobacion == "qa:roles"
     assert operacion.aplicar_diferido and not operacion.solicitud_directa
-    with roles.corte_protegido():
-        escenario.motor.connect.assert_not_called()
-    escenario.opciones.e104_corte_asignacion_caja = True
+    assert operacion.contexto_aplicacion is roles.corte_protegido
     with roles.corte_protegido():
         cast(MagicMock, roles.service.bloquear_corte_caja).assert_called_once_with(
             escenario.coop
@@ -124,7 +121,7 @@ def test_preparar_congela_cambio_y_version_de_agencia(escenario):
 
 
 @pytest.mark.parametrize(
-    "caso", ["diario", "inactivo", "sin_vinculo", "membresia", "desfase", "corte"]
+    "caso", ["diario", "inactivo", "sin_vinculo", "membresia", "desfase"]
 )
 def test_preparar_rechaza_objetivo_inconsistente(escenario, caso):
     propuesta = CAMBIO["roles"]
@@ -138,8 +135,6 @@ def test_preparar_rechaza_objetivo_inconsistente(escenario, caso):
         escenario.miembro.status = "inactive"
     elif caso == "desfase":
         escenario.miembro.roles = [{"slug": "org-admin"}]
-    else:
-        propuesta = ["AUDITOR"]
     with pytest.raises(HTTPException) as error:
         roles.CambioRoles().preparar(
             escenario.conn, OBJETIVO, {"roles": propuesta}, date.today()
@@ -169,7 +164,15 @@ def test_aplicar_revalida_antes_de_confirmar_sql(escenario, caso, estado):
             global_admin=caso == "propio", id_interno=7, roles=("ADMIN",)
         )
     elif caso == "corte":
+        cast(MagicMock, roles.service.bloquear_corte_caja).side_effect = HTTPException(
+            409, "ASIGNACIONES_CAJA_OCUPADAS"
+        )
         cambio = {**CAMBIO, "roles": ["AUDITOR"]}
+        with pytest.raises(HTTPException) as error, roles.corte_protegido():
+            roles.CambioRoles().aplicar(escenario.conn, OBJETIVO, cambio, "x", 11)
+        assert error.value.status_code == estado
+        cast(MagicMock, roles.repository.actualizar_rol).assert_not_called()
+        return
     elif caso == "politica":
         escenario.politica.privilegiados.clear()
     elif caso == "jornada":
@@ -209,3 +212,12 @@ def test_respuesta_ambigua_se_recupera_sin_repetir_escritura(escenario):
     cast(MagicMock, roles.repository.actualizar_rol).assert_called_once_with(
         escenario.conn, 7, "CAJERO,AUDITOR"
     )
+
+
+def test_quitar_cajero_se_prepara_sin_corte_pendiente(escenario):
+    # E1-04 es la única fuente de la asignación: no queda historia de Caja por cerrar
+    plan = roles.CambioRoles().preparar(
+        escenario.conn, OBJETIVO, {"roles": ["AUDITOR"]}, date.today()
+    )
+    assert plan.antes == {"roles": ["CAJERO"]}
+    assert plan.despues == {"roles": ["AUDITOR"]}

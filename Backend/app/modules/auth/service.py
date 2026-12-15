@@ -675,10 +675,10 @@ def _validar_agencia(conn_coop: Connection, id_agencia: str) -> None:
 
 
 def bloquear_corte_caja(conn_coop: Connection) -> None:
-    if get_settings().e104_corte_asignacion_caja:
-        from app.modules.organizacion.repository import bloquear_corte_asignaciones
+    """Serializa altas, traslados y cambios de rol con la baja de agencias (E1-04)."""
+    from app.modules.organizacion.repository import bloquear_corte_asignaciones
 
-        bloquear_corte_asignaciones(conn_coop)
+    bloquear_corte_asignaciones(conn_coop)
 
 
 # --- WorkOS ------------------------------------------------------------------------
@@ -1084,24 +1084,6 @@ def _sincronizar_pendiente(
         deshacer.append(lambda: _revocar_invitacion(id_nueva))
 
 
-def _mover_cajero(
-    conn_coop: Connection, id_usuario: int, id_agencia: str, id_admin: int
-) -> None:
-    try:
-        repository.cerrar_asignacion(conn_coop, id_usuario)
-        repository.abrir_asignacion(
-            conn_coop,
-            id_usuario,
-            id_agencia,
-            asignado_por=id_admin,
-            motivo="AUT-08 cambio de agencia",
-        )
-        conn_coop.commit()
-    except Exception:
-        conn_coop.rollback()
-        raise
-
-
 def actualizar_usuario(
     conn: Connection,
     conn_coop: Connection,
@@ -1267,13 +1249,6 @@ def actualizar_usuario(
                     )
                     if diario is not None:
                         recuperacion_correo.completar(conn, diario)
-                # Otra base: va al final para no dejarla cambiada si algo antes falla
-                if (
-                    agencia
-                    and "CAJERO" in _roles(fila)
-                    and not get_settings().e104_corte_asignacion_caja
-                ):
-                    _mover_cajero(conn_coop, id_usuario, agencia, id_admin)
         except IntegrityError:
             _deshacer(deshacer)
             raise _duplicado() from None
@@ -1445,16 +1420,6 @@ def cambiar_rol(
                                 "USUARIO_PENDIENTE_DE_VINCULO",
                                 "Confirme primero la membresía.",
                             )
-                        if (
-                            "CAJERO" in actuales
-                            and "CAJERO" not in nuevos
-                            and not get_settings().e104_corte_asignacion_caja
-                        ):
-                            raise problema(
-                                409,
-                                "CORTE_CAJA_PENDIENTE",
-                                "El cambio requiere el corte de asignaciones de Caja.",
-                            )
                         diario = recuperacion_correo.registrar(
                             conn.engine, id_usuario, key, "Roles"
                         )
@@ -1485,18 +1450,6 @@ def cambiar_rol(
                             recuperacion_correo.completar(conn, diario)
                     elif diario is not None:
                         recuperacion_correo.completar(conn, diario)
-                    # Deja de ser cajero: se cierra su asignación vigente (otra base)
-                    if (
-                        "CAJERO" in actuales
-                        and "CAJERO" not in nuevos
-                        and not get_settings().e104_corte_asignacion_caja
-                    ):
-                        try:
-                            repository.cerrar_asignacion(conn_coop, id_usuario)
-                            conn_coop.commit()
-                        except Exception:
-                            conn_coop.rollback()
-                            raise
         except Exception:
             _deshacer(deshacer)
             raise

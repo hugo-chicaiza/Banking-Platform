@@ -270,11 +270,6 @@ DEPENDENCIAS_ACTIVAS: dict[str, str] = {
         "SELECT TOP (1) 1 FROM Caja.CajaFisica WITH (HOLDLOCK) "
         "WHERE IdAgencia = :id AND Estado = 1"
     ),
-    "cajeros asignados vigentes": (
-        "SELECT TOP (1) 1 FROM Caja.CajerosAsignadosAgencia WITH (HOLDLOCK) "
-        "WHERE IdAgencia = :id AND Estado = 1 AND (FechaFin IS NULL OR FechaFin > "
-        "CAST(SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time' AS datetime2))"
-    ),
     "bóvedas activas": (
         "SELECT TOP (1) 1 FROM Boveda.Boveda WITH (HOLDLOCK) "
         "WHERE IdAgencia = :id AND Estado = 'A'"
@@ -294,15 +289,13 @@ DEPENDENCIAS_ACTIVAS: dict[str, str] = {
 }
 
 
-def dependencias_activas(
-    conn: Connection, id_agencia: str, *, incluir_cajeros_anteriores: bool = True
-) -> list[str]:
-    """Nombres (en el orden de DEPENDENCIAS_ACTIVAS) de lo que sigue activo."""
+def dependencias_activas(conn: Connection, id_agencia: str) -> list[str]:
+    """Nombres (en el orden de DEPENDENCIAS_ACTIVAS) de lo que sigue activo en
+    CooperativaDB. Los cajeros vigentes se comprueban en SeguridadDB (E1-04)."""
     return [
         nombre
         for nombre, sql in DEPENDENCIAS_ACTIVAS.items()
-        if (incluir_cajeros_anteriores or nombre != "cajeros asignados vigentes")
-        and conn.execute(text(sql), {"id": id_agencia}).first() is not None
+        if conn.execute(text(sql), {"id": id_agencia}).first() is not None
     ]
 
 

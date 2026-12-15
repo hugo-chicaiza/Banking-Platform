@@ -22,7 +22,6 @@ def conn() -> Iterator[Connection]:
 
 
 def test_caj03_consultas_de_apertura(conn: Connection) -> None:
-    repo.cajero_asignado(conn, -1, "000")
     assert repo.jornada_abierta_de_usuario(conn, -1) is None
     assert repo.jornada_abierta_de_caja(conn, -1) is None
 
