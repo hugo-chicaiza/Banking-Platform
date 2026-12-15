@@ -112,6 +112,15 @@ no tiene ruta HTTP; el SP exige el tipo en el catálogo SIS.
 | — | Autorizados por el servicio de E6-01 | Cumplido | `cuentas.service.listar_autorizados` (sin consulta propia) |
 | — | Retiro final de cierre sin saldo mínimo | **Bloqueado** (E6-07) | §5 |
 
+**Documento de quien retira o deposita identificado (corrección del 15/12/2026, QA Azure traceId 3f18a42a).** El tipo llega con el código del catálogo (`CED`, `RUC`, `PAS`). Clientes guarda la letra histórica en `Cliente.TipoDocumento` (`C`, `R`, `P`) y los documentos en `ClienteDocumento`, y Caja comparaba `C` con `CED`. Ahora se aplican las reglas de Clientes (`documentos_identidad.buscar`):
+
+- Vale **cualquier** documento `REGISTRADO` de la persona, no solo el principal. Una ficha anterior sin documento principal se identifica por `Cliente.Identificacion`, con la letra traducida al catálogo.
+- `ANULADO`, `POR_CORREGIR`, el documento de otra persona, otro tipo u otro número → 422 `DOCUMENTO_NO_COINCIDE`.
+- Si es de la persona pero no está vigente, → 422 `DOCUMENTO_NO_VIGENTE` («Actualícelo en Clientes»). No vigente significa: vencido a la fecha de Ecuador, sin la fecha de vencimiento o el país emisor que exige su tipo, o con el tipo inactivo en `Catalogo.TipoDocumentoIdentidad`. Es lo que Clientes muestra como `VENCIDO` o `POR_COMPLETAR`.
+- La comparación es en tiempo constante. El número no se guarda en la operación ni en la auditoría.
+- Aplica a retiros, pago de redención, depósitos y aportes identificados por titular o autorizado. Los terceros se validan solo contra el catálogo.
+- Pruebas: `test_persona_ventanilla.py` y `test_caja_documento_presentante_sql_local.py` (`E7_DOCUMENTO_SQL=1`, copia desechable).
+
 ## 4. Idempotencia multicanal (sin `ClaveIdempotencia uniqueidentifier` ni `HashContenido`)
 
 `Transaccion.ClaveIdempotencia varchar(64)` única por (IdCanal, clave) admite el `registroUnico` de
