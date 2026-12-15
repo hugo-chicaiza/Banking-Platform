@@ -82,6 +82,7 @@ def _tipo_respuesta(fila: dict[str, Any]) -> dict[str, Any]:
         "nombre": fila["Nombre"],
         "descripcion": fila["Descripcion"],
         "es_manual": bool(fila["EsManual"]),
+        "origen": "MANUAL" if fila["EsManual"] else "AUTOMATICO",
         "modulo": fila["Modulo"],
         "requiere_aprobacion": bool(fila["RequiereAprobacion"]),
         "tiene_plantilla_vigente": bool(fila["TienePlantillaVigente"]),

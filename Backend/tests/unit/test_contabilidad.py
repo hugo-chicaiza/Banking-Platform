@@ -13,7 +13,7 @@ from sqlalchemy import Connection
 
 from app.core.database.db import cooperativa
 from app.main import app
-from app.modules.contabilidad import repository, service
+from app.modules.contabilidad import repository, service, trazabilidad
 from tests.sesion import simular_sesion
 
 
@@ -32,6 +32,7 @@ def client(monkeypatch):
             acceso_todas_agencias=False,
         ),
     )
+    monkeypatch.setattr(trazabilidad, "consultar", lambda conn, asiento: _TRAZABILIDAD)
     app.dependency_overrides[cooperativa] = lambda: None
     simular_sesion(app)
     yield TestClient(app)
@@ -472,6 +473,24 @@ _ASIENTO_JSON = {
     "idAgencia": "001",
 }
 
+# #456: CON-05 agrega quién registró y quién aprobó (test_trazabilidad_asiento.py)
+_TRAZABILIDAD = {
+    "id_usuario_registro": 12,
+    "nombre_usuario_registro": "Ana Mora",
+    "fecha_hora_registro": datetime(2026, 11, 4, 9, 30),
+    "id_usuario_aprobacion": None,
+    "nombre_usuario_aprobacion": None,
+    "fecha_hora_aprobacion": None,
+}
+_TRAZABILIDAD_JSON = {
+    "idUsuarioRegistro": 12,
+    "nombreUsuarioRegistro": "Ana Mora",
+    "fechaHoraRegistro": "2026-11-04T09:30:00",
+    "idUsuarioAprobacion": None,
+    "nombreUsuarioAprobacion": None,
+    "fechaHoraAprobacion": None,
+}
+
 _NO_LLEGA = Mock(side_effect=AssertionError("no debe llegar al repositorio"))
 
 # #452: el rango es obligatorio en CON-04 (criterio 1 del issue: 1 al 14 de octubre)
@@ -577,7 +596,7 @@ def test_con05_contrato_en_openapi():
     assert operacion["x-roles"] == ["CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR"]
     assert [p["name"] for p in operacion["parameters"]] == ["idAsiento"]
     esquema = operacion["responses"]["200"]["content"]["application/json"]["schema"]
-    assert esquema["$ref"].endswith("/Asiento")
+    assert esquema["$ref"].endswith("/AsientoDetalle")
     assert "404" in operacion["responses"]
 
 
@@ -1034,6 +1053,7 @@ def test_con05_devuelve_asiento_con_detalle(client, monkeypatch, rol):
     assert pedido == {"cabecera": 7, "lineas": 7}
     assert r.json() == {
         **_ASIENTO_JSON,
+        **_TRAZABILIDAD_JSON,
         "detalle": [
             {
                 "idMovimientoContable": 10,

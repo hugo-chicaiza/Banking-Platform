@@ -255,6 +255,19 @@ def descartar(conn: Connection, fila: dict[str, Any]) -> None:
     repository.volver_a_borrador_manual(conn, id_objetivo(objetivo))
 
 
+def validar_aprobador(objetivo: Objetivo, id_aprobador: int) -> None:
+    """Quien registró el asiento no lo aprueba, aunque lo haya enviado otra persona
+    (#456, criterio 1). E0-08 solo impide que apruebe quien envió la solicitud."""
+    with get_engine("cooperativa").connect() as conn:
+        registro = repository.registro_asiento(conn, id_objetivo(objetivo))
+    if registro is not None and registro["id_usuario"] == id_aprobador:
+        raise problema(
+            403,
+            "APROBADOR_ES_SOLICITANTE",
+            "Quien registró el asiento no puede aprobarlo.",
+        )
+
+
 OPERACION_ASIENTO_MANUAL = Operacion(
     CODIGO_ASIENTO,
     TIPO_OBJETIVO,
@@ -266,6 +279,7 @@ OPERACION_ASIENTO_MANUAL = Operacion(
     evento_ejecucion="CON_ASIENTO_MANUAL_CONTABILIZADO",
     solicitud_directa=False,
     aplicar_con_aprobador=contabilizar,
+    validar_aprobador=validar_aprobador,
     # Si quien envió pierde el acceso, la solicitud la resuelve otra persona con un
     # motivo; no se cancela sola (el asiento quedaría esperando sin explicación).
     cancelar_por_revocacion=False,

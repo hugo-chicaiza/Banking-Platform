@@ -2926,6 +2926,15 @@
             "type": "boolean",
             "title": "Esmanual"
           },
+          "origen": {
+            "type": "string",
+            "enum": [
+              "MANUAL",
+              "AUTOMATICO"
+            ],
+            "title": "Origen",
+            "description": "MANUAL si lo registra una persona (esManual); AUTOMATICO si lo genera una operación."
+          },
           "modulo": {
             "anyOf": [
               {
@@ -2964,6 +2973,7 @@
           "nombre",
           "descripcion",
           "esManual",
+          "origen",
           "modulo",
           "requiereAprobacion",
           "tienePlantillaVigente",
@@ -3077,6 +3087,146 @@
           "asignado"
         ],
         "title": "AsignacionAnual"
+      },
+      "AsientoDetalle": {
+        "properties": {
+          "idAsientoContable": {
+            "type": "integer",
+            "title": "Idasientocontable"
+          },
+          "numeroAsiento": {
+            "type": "string",
+            "title": "Numeroasiento"
+          },
+          "fechaAsiento": {
+            "type": "string",
+            "format": "date",
+            "title": "Fechaasiento"
+          },
+          "idTipoAsiento": {
+            "type": "integer",
+            "title": "Idtipoasiento"
+          },
+          "origen": {
+            "type": "string",
+            "title": "Origen"
+          },
+          "concepto": {
+            "type": "string",
+            "title": "Concepto"
+          },
+          "totalDebito": {
+            "type": "number",
+            "title": "Totaldebito"
+          },
+          "totalCredito": {
+            "type": "number",
+            "title": "Totalcredito"
+          },
+          "estado": {
+            "type": "string",
+            "title": "Estado"
+          },
+          "idAsientoReversion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idasientoreversion"
+          },
+          "idAgencia": {
+            "type": "string",
+            "title": "Idagencia"
+          },
+          "detalle": {
+            "items": {
+              "$ref": "#/components/schemas/MovimientoAsiento"
+            },
+            "type": "array",
+            "title": "Detalle"
+          },
+          "idUsuarioRegistro": {
+            "type": "integer",
+            "title": "Idusuarioregistro"
+          },
+          "nombreUsuarioRegistro": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombreusuarioregistro"
+          },
+          "fechaHoraRegistro": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Fechahoraregistro"
+          },
+          "idUsuarioAprobacion": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idusuarioaprobacion"
+          },
+          "nombreUsuarioAprobacion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nombreusuarioaprobacion"
+          },
+          "fechaHoraAprobacion": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechahoraaprobacion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "idAsientoContable",
+          "numeroAsiento",
+          "fechaAsiento",
+          "idTipoAsiento",
+          "origen",
+          "concepto",
+          "totalDebito",
+          "totalCredito",
+          "estado",
+          "idAsientoReversion",
+          "idAgencia",
+          "detalle",
+          "idUsuarioRegistro",
+          "nombreUsuarioRegistro",
+          "fechaHoraRegistro",
+          "idUsuarioAprobacion",
+          "nombreUsuarioAprobacion",
+          "fechaHoraAprobacion"
+        ],
+        "title": "AsientoDetalle",
+        "description": "CON-05: el asiento con su detalle y su trazabilidad (#456).\n\nLas fechas van en hora de Ecuador, sin zona. Los campos de aprobación van en null\nen los asientos automáticos y en los manuales sin contabilizar."
       }
     }
   },
@@ -4481,7 +4631,7 @@
     },
     "/api/v1/contabilidad/asientos/{idAsiento}": {
       "get": {
-        "description": "CON-05 · Asiento con su detalle.\n\nContabilizado o reversado: líneas de MovimientosContables ordenadas por\nIdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,\nPENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de\nla línea del borrador en idMovimientoContable e idTransaccion en null.",
+        "description": "CON-05 · Asiento con su detalle.\n\nContabilizado o reversado: líneas de MovimientosContables ordenadas por\nIdMovimientoContable. Asiento manual sin contabilizar (BORRADOR,\nPENDIENTE_APROBACION o ANULADO): líneas del borrador en su orden, con el id de\nla línea del borrador en idMovimientoContable e idTransaccion en null.\n\nIncluye quién registró el asiento y, si es manual y está contabilizado, quién lo\naprobó.",
         "operationId": "CON05",
         "parameters": [
           {
@@ -4501,7 +4651,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Asiento"
+                  "$ref": "#/components/schemas/AsientoDetalle"
                 }
               }
             },
@@ -6399,7 +6549,7 @@
                 }
               }
             },
-            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarlo. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
+            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió la solicitud recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarla; en el envío de un asiento, también quien lo registró. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
           },
           "404": {
             "content": {
@@ -6976,7 +7126,7 @@
                 }
               }
             },
-            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió el asiento recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarlo. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
+            "description": "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. La aprobación la resuelve otra persona en POST /aprobaciones/{idSolicitud}/aprobar: quien envió la solicitud recibe 403 APROBADOR_ES_SOLICITANTE si intenta aprobarla; en el envío de un asiento, también quien lo registró. AGENCIA_OPERATIVA_REQUERIDA: con alcance parcial, solo la agencia operativa."
           },
           "404": {
             "content": {

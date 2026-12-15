@@ -327,6 +327,7 @@ def test_operacion_aplica_con_aprobador_y_descarta():
     operacion = registro_inicial().obtener("CON-ASIENTO-MANUAL", "AsientoContable")
 
     assert operacion.aplicar_con_aprobador is asientos_manuales.contabilizar
+    assert operacion.validar_aprobador is asientos_manuales.validar_aprobador
     assert operacion.aplicar_descarte is asientos_manuales.descartar
     assert operacion.cancelar_por_revocacion is False
     assert operacion.evento_ejecucion == "CON_ASIENTO_MANUAL_CONTABILIZADO"

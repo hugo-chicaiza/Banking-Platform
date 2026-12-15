@@ -551,6 +551,19 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None:
     return _one(conn, _ASIENTO + " WHERE IdAsientoContable = :id", {"id": id_asiento})
 
 
+def registro_asiento(conn: Connection, id_asiento: int) -> dict[str, Any] | None:
+    """Quién registró el asiento y cuándo (hora de Ecuador), o None si no existe."""
+    return _one(
+        conn,
+        """
+        SELECT IdUsuarioCreacion AS id_usuario, FechaSistema AS fecha_hora
+        FROM Contabilidad.AsientoContable
+        WHERE IdAsientoContable = :id
+        """,
+        {"id": id_asiento},
+    )
+
+
 def movimientos_asiento(conn: Connection, id_asiento: int) -> list[dict[str, Any]]:
     """Líneas de un asiento (CON-05) con el código de la cuenta, en orden de registro."""
     sql = """

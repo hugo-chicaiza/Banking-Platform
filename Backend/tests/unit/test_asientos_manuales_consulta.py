@@ -5,7 +5,7 @@ aprueba: CON-05 las devuelve en el detalle y CON-04 muestra sus totales. Sin BD:
 monkeypatchea el repositorio o se revisa el SQL armado.
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -17,10 +17,19 @@ from sqlalchemy import Connection
 from app.core.database.db import cooperativa
 from app.main import app
 from app.modules.auth import agencias
-from app.modules.contabilidad import repository, service
+from app.modules.contabilidad import repository, service, trazabilidad
 from tests.sesion import simular_sesion, usuario_con_roles
 
 _ASIENTOS = "/api/v1/contabilidad/asientos"
+# #456: se prueba en test_trazabilidad_asiento.py
+_TRAZABILIDAD = {
+    "id_usuario_registro": 12,
+    "nombre_usuario_registro": "Ana Mora",
+    "fecha_hora_registro": datetime(2026, 11, 30, 9, 30),
+    "id_usuario_aprobacion": None,
+    "nombre_usuario_aprobacion": None,
+    "fecha_hora_aprobacion": None,
+}
 
 
 def _asiento(**cambios):
@@ -66,6 +75,7 @@ def client(monkeypatch):
             alcance_global="ADMIN" in usuario.roles, acceso_todas_agencias=False
         ),
     )
+    monkeypatch.setattr(trazabilidad, "consultar", lambda conn, asiento: _TRAZABILIDAD)
     app.dependency_overrides[cooperativa] = lambda: MagicMock()
     simular_sesion(app, usuario_con_roles("CONTADOR"))
     yield TestClient(app)
