@@ -15,6 +15,9 @@
 2. **Validación antes de confirmar.** En el envío, `validar_series_del_desglose` exige una serie distinta por cada billete exigido y ninguna pieza de otra denominación (409 `SERIES_EFECTIVO_NO_COINCIDEN`).
    - Se comprueba antes de escribir nada. No deja transacción, movimiento, asiento, inventario, series ni número de comprobante.
    - La prevalidación (`POST /caja/jornadas/{id}/operaciones/prevalidacion`) **no** exige las series: solo informa `denominacionesConSerie`.
+     - Admite `tipo` `Deposito`, `Retiro` y `Aporte_Certificado`. El aporte usa su adaptador (`AdaptadorAporte`), su bandera (`FUNCION_CAJA_APORTE`) y sus dependencias, igual que el envío. En la prevalidación valida E6-09 con `validar_aporte`, sin auditar el rechazo por tope ni activar la cuenta.
+     - El cobro de crédito en efectivo deposita en `idCuentaOrigen`: se prevalida con `tipo: "Deposito"` y esa cuenta.
+     - La política se lee en cada consulta y en cada envío. El envío vuelve a validar: si cambió entre la prevalidación y el envío, responde 409 `SERIES_EFECTIVO_NO_COINCIDEN` sin efectos.
 3. **Tope.** Hasta 1000 billetes por cada denominación que exige serie (422 `LIMITE_SERIES_SUPERADO`).
    - Como los demás códigos de `codigos_rechazo` del núcleo E7-01, se registra como operación `Rechazada` (05), con su número de comprobante, sin efectos de dinero.
 4. **Registro atómico.** `AdaptadorVentanilla.registrar_efectivo` inserta el movimiento de caja con su desglose y, en la misma transacción, ejecuta `Boveda.usp_RegistrarSeriesBilletes` por cada pieza, con la auditoría `REGISTRAR_SERIES`.
@@ -35,7 +38,8 @@
    - una serie ya registrada en esa operación → 422 `SERIE_YA_REGISTRADA`;
    - más series que billetes del desglose → 422 `SERIES_SUPERAN_DESGLOSE`;
    - una denominación que la política no exige → 422 `DENOMINACION_SIN_SERIE`.
-10. **Crédito (E9-09).** El cobro entrega las piezas al depósito de Caja y ya no valida ni registra series por su cuenta. Su código de error y su huella no cambian.
+10. **Comprobante.** Con `denominacionesConSerie`, el comprobante del depósito o aporte trae `seriesRegistradas` (`[{idDenominacion, cantidad}]`) y `seriesPendientes` (denominaciones sin series; vacía en toda operación registrada en el acto). Si `seriesPendientes` no viene y sí `denominacionesConSerie`, es un comprobante anterior a este cambio: sus series se registran con el registro posterior.
+11. **Crédito (E9-09).** El cobro entrega las piezas al depósito de Caja y ya no valida ni registra series por su cuenta. Su código de error y su huella no cambian.
    - La respuesta incluye `excedenteLimiteEfectivo` (P1), igual que el comprobante del depósito.
 
 ## Errores del procedimiento con código explícito
@@ -104,6 +108,7 @@ Orden en Azure, lo aplica la persona responsable en SSMS:
 - **SQL Server local, copias desechables del laboratorio E7** (`E710_SQL_LOCAL=1`): `tests/integration/test_series_en_el_acto_sql_local.py`.
   - Política de 100, sin política y política de 10.
   - Prevalidación; rechazos sin efectos.
+  - Prevalidación del aporte con la política vigente (sin, 100, 10, ambas), validaciones E6-09 sin auditar ni registrar, y comprobante con `seriesRegistradas` y `seriesPendientes`.
   - Tope; mayúsculas; idempotencia.
   - Concurrencia con la misma clave.
   - Rollback si el registro falla después del movimiento.

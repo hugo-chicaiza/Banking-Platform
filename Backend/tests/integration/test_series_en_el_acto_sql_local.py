@@ -498,8 +498,10 @@ def test_reverso_conserva_las_series_y_el_billete_puede_volver_a_circular(
     ]
 
 
-def _con_aprobacion(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any, Any]:
-    """Circuito E7-06 sobre las copias: depósitos de más de 50 requieren aprobación."""
+def _con_aprobacion(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, tipo: str
+) -> tuple[Any, Any, Any]:
+    """Circuito E7-06 sobre las copias para la operación bajo prueba."""
     org = f"org-ser-{uuid4().hex[:8]}"
     cajero = replace(usuario("CAJERO"), id_organizacion=org, id_usuario="user_ser_caj")
     supervisor = replace(
@@ -534,9 +536,10 @@ def _con_aprobacion(lab: Lab, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, Any
             INSERT Parametros.LimiteOperacion (
                 CodigoTipoTransaccion, IdCanal, IdAgencia, GrupoID,
                 MontoRequiereAprobacion, MontoMaximoOperacion, VigenciaDesde)
-            SELECT 'Deposito', IdCanal, '001', 71, 50, 100000, '20200101'
+            SELECT :tipo, IdCanal, '001', 71, 50, 100000, '20200101'
             FROM Canal.Canal WHERE CodigoCanal='VENT'
-        """)
+        """),
+            {"tipo": tipo},
         )
     simular_sesion(app, cajero)
     return app, cajero, supervisor
@@ -555,17 +558,31 @@ def _solicitud(lab: Lab, id_solicitud: int) -> tuple:
         )
 
 
+@pytest.mark.parametrize("tipo", ["Deposito", "Aporte_Certificado"])
 def test_cambio_de_politica_con_aprobacion_pendiente_y_reintentos(
-    lab: Lab, monkeypatch: pytest.MonkeyPatch
+    lab: Lab, monkeypatch: pytest.MonkeyPatch, tipo: str
 ) -> None:
-    app, cajero, supervisor = _con_aprobacion(lab, monkeypatch)
-    desglose = [(lab.b100, 2)]
+    app, cajero, supervisor = _con_aprobacion(lab, monkeypatch, tipo)
+    es_aporte = tipo == "Aporte_Certificado"
+    cantidad = 1 if es_aporte else 2
+    desglose = [(lab.b100, cantidad)]
+    enviar = lab.aportar if es_aporte else lab.depositar
+    if es_aporte:
+        lab.migrar_ingresos()
+
+    def cuerpo(series: list[str] | None = None) -> dict:
+        return lab.cuerpo(
+            desglose,
+            [(lab.b100, series)] if series else None,
+            cuenta=lab.e.cuenta if es_aporte else lab.ahorro,
+            depositante=es_aporte,
+        )
 
     # 1. Pedida sin política y sin series; la política se activa antes de aprobar:
     #    al aplicarse se revalida y se rechaza sin efectos (la solicitud queda Fallida).
     lab.politica(None)
-    sin_series = lab.cuerpo(desglose)
-    pendiente = lab.depositar(sin_series)
+    sin_series = cuerpo()
+    pendiente = enviar(sin_series)
     assert pendiente.status_code == 202, pendiente.text
     id_1 = pendiente.json()["idSolicitud"]
     lab.politica('["100.00"]')
@@ -580,8 +597,8 @@ def test_cambio_de_politica_con_aprobacion_pendiente_y_reintentos(
     # 2. Pedida con series y la política se retira antes de aprobar: tampoco se aplica
     #    (sin política no se aceptan series); se revalida contra la política vigente.
     simular_sesion(app, cajero)
-    con_series = lab.cuerpo(desglose, [(lab.b100, [_serie(), _serie()])])
-    pendiente = lab.depositar(con_series)
+    con_series = cuerpo([_serie() for _ in range(cantidad)])
+    pendiente = enviar(con_series)
     assert pendiente.status_code == 202, pendiente.text
     id_2 = pendiente.json()["idSolicitud"]
     lab.politica(None)
@@ -595,9 +612,9 @@ def test_cambio_de_politica_con_aprobacion_pendiente_y_reintentos(
     # 3. Con la política estable se aplica una vez y registra las series de la solicitud.
     lab.politica('["100.00"]')
     simular_sesion(app, cajero)
-    series = [_serie(), _serie()]
-    aprobable = lab.cuerpo(desglose, [(lab.b100, series)])
-    pendiente = lab.depositar(aprobable)
+    series = [_serie() for _ in range(cantidad)]
+    aprobable = cuerpo(series)
+    pendiente = enviar(aprobable)
     assert pendiente.status_code == 202, pendiente.text
     id_3 = pendiente.json()["idSolicitud"]
     simular_sesion(app, supervisor)
@@ -622,10 +639,14 @@ def test_cambio_de_politica_con_aprobacion_pendiente_y_reintentos(
     despues = lab.estado()
     for valor in (None, '["10.00"]'):
         lab.politica(valor)
-        repetido = lab.depositar(aprobable)
+        repetido = enviar(aprobable)
         assert repetido.status_code == 200, repetido.text
         assert repetido.headers["Idempotent-Replay"] == "true"
         assert repetido.json()["idTransaccion"] == id_tx
+        assert repetido.json()["seriesRegistradas"] == [
+            {"idDenominacion": lab.b100, "cantidad": cantidad}
+        ]
+        assert repetido.json()["seriesPendientes"] == []
         assert lab.estado() == despues
 
 
@@ -730,3 +751,89 @@ def test_migracion_sigue_rechazando_versiones_desconocidas(
     with pytest.raises(pyodbc.Error, match="57712"):
         lab.migrar_ingresos(direccion)
     assert lab.huella_proc() == alterada
+
+
+def test_prevalidacion_del_aporte_informa_la_politica_vigente_sin_efectos(
+    lab: Lab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.core.security import audit
+
+    eventos: list[str] = []
+    monkeypatch.setattr(audit, "registrar", lambda e: eventos.append(e.accion))
+    lab.migrar_ingresos()
+    ruta = f"/caja/jornadas/{lab.e.jornada}/operaciones/prevalidacion"
+    # El certificado del laboratorio admite de 50 (primer aporte) a 100 (tope E6-09).
+    desglose = [(lab.b100, 1)]
+
+    def prevalidar(tipo: str, cuenta: int, billetes=desglose):
+        cuerpo = lab.cuerpo(billetes, cuenta=cuenta, depositante=True)
+        del cuerpo["registroUnico"]
+        return lab.cliente.post(ruta, json={**cuerpo, "tipo": tipo})
+
+    antes = lab.estado()
+    # La política se resuelve en cada consulta, por agencia y vigencia.
+    for valor, billetes, esperado in (
+        (None, desglose, None),
+        ('["100.00"]', desglose, [lab.b100]),
+        ('["10.00"]', desglose, None),
+        ('["10.00"]', [(lab.b10, 5)], [lab.b10]),
+        ('["10.00", "100.00"]', desglose, [lab.b100]),
+    ):
+        lab.politica(valor)
+        previa = prevalidar("Aporte_Certificado", lab.e.cuenta, billetes)
+        assert previa.status_code == 200, previa.text
+        assert previa.json()["tipo"] == "Aporte_Certificado"
+        assert previa.json().get("denominacionesConSerie") == esperado
+    assert lab.estado() == antes
+
+    # Las validaciones de E6-09 son las del envío, sin auditar ni registrar rechazos.
+    assert prevalidar("Aporte_Certificado", lab.ahorro).json()["code"] == (
+        "CUENTA_NO_ENCONTRADA"
+    )
+    disponible = lab.cliente.get(f"/caja/cuentas/{lab.e.cuenta}/certificados").json()
+    permitido = disponible["montoAdicionalPermitido"]
+    if permitido is not None:
+        lab.politica(None)
+        cuerpo = lab.cuerpo(
+            [(lab.b10, int(permitido) // 10 + 1)], cuenta=lab.e.cuenta, depositante=True
+        )
+        del cuerpo["registroUnico"]
+        tope = lab.cliente.post(ruta, json={**cuerpo, "tipo": "Aporte_Certificado"})
+        assert tope.status_code == 422, tope.text
+        assert tope.json()["code"] == "TOPE_APORTES_EXCEDIDO"
+    # El depósito común sigue sin aceptar la cuenta de certificados.
+    assert prevalidar("Deposito", lab.e.cuenta).json()["code"] == (
+        "CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO"
+    )
+    assert "APO_APORTE_RECHAZADO_TOPE" not in eventos
+    assert lab.estado() == antes
+
+    # El envío confirma la política vigente y el comprobante dice qué quedó registrado.
+    lab.politica('["100.00"]')
+    serie = _serie()
+    aporte = lab.cuerpo(
+        desglose, [(lab.b100, [serie])], cuenta=lab.e.cuenta, depositante=True
+    )
+    hecho = lab.aportar(aporte)
+    assert hecho.status_code == 201, hecho.text
+    assert hecho.json()["denominacionesConSerie"] == [lab.b100]
+    assert hecho.json()["seriesRegistradas"] == [
+        {"idDenominacion": lab.b100, "cantidad": 1}
+    ]
+    assert hecho.json()["seriesPendientes"] == []
+    assert lab.series(hecho.json()["idTransaccion"]) == [
+        (lab.b100, serie.upper(), "REGISTRADO")
+    ]
+    # La repetición devuelve el mismo comprobante aunque la política cambie.
+    lab.politica(None)
+    repetido = lab.aportar(aporte)
+    assert repetido.status_code == 200, repetido.text
+    assert repetido.json() == hecho.json()
+
+
+def test_comprobante_del_deposito_sin_politica_no_informa_series(lab: Lab) -> None:
+    lab.politica(None)
+    hecho = lab.depositar(lab.cuerpo([(lab.b100, 1)]))
+    assert hecho.status_code == 201, hecho.text
+    for campo in ("denominacionesConSerie", "seriesRegistradas", "seriesPendientes"):
+        assert campo not in hecho.json()
