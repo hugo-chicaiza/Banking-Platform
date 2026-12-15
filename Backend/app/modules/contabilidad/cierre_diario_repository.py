@@ -81,10 +81,33 @@ def siguiente_dia_contable(conn: Connection, despues_de: date) -> dict[str, Any]
     )
 
 
+def primer_dia_contable_abierto(
+    conn: Connection, antes_de: date
+) -> dict[str, Any] | None:
+    """El primer día contable, anterior a `antes_de`, de un mes ABIERTO en
+    PeriodoContable (propuesta del primer cierre). None si no hay ninguno."""
+    return _one(
+        conn,
+        """
+        SELECT TOP (1) f.IdFechaContable AS id_fecha_contable, f.Fecha AS fecha,
+               f.EsDiaContable AS es_dia_contable, c.Estado AS estado_cierre
+        FROM Contabilidad.FechaContable AS f
+        JOIN Contabilidad.PeriodoContable AS p
+          ON p.Anio = f.Anio AND p.Mes = f.Mes AND p.Estado = 'ABIERTO'
+        LEFT JOIN Contabilidad.CierreDiario AS c
+               ON c.IdFechaContable = f.IdFechaContable
+        WHERE f.EsDiaContable = 1 AND f.Fecha < :fecha
+        ORDER BY f.Fecha
+        """,
+        {"fecha": antes_de},
+    )
+
+
 def ultimo_dia_contable_antes(
     conn: Connection, antes_de: date
 ) -> dict[str, Any] | None:
-    """El último día contable anterior a `antes_de` (propuesta del primer cierre)."""
+    """El último día contable anterior a `antes_de` (propuesta del primer cierre si
+    no hay meses ABIERTOS con días por cerrar)."""
     return _one(
         conn,
         """
