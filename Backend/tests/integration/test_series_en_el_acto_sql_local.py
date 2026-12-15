@@ -12,7 +12,7 @@ Sobre una copia desechable del laboratorio E7 (la de E7-10), con transacciones r
 La denominación de 100 se crea solo en la copia; ningún dato del laboratorio cambia.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
@@ -21,6 +21,7 @@ from threading import Barrier
 from typing import Any, cast
 from uuid import uuid4
 
+import pyodbc
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -55,6 +56,12 @@ CAJ10 = RAIZ / "migrations/cooperativa/202612091800_caj10_series_parametrizadas"
 INGRESOS = RAIZ / "migrations/cooperativa/202612141900_caj10_series_ingresos"
 HUELLA_CAJ10 = "F8E9BDF229A370E7C84CE06584FE3AF5F5CFB7503F30EEF9758677E4E2DBE32C"
 HUELLA_INGRESOS = "81F3BA72A43E06F3633BA9D350D5868B80F97F292F03B541AC6647380A7DD4C5"
+# Las mismas versiones tras una importación BACPAC: el módulo pierde el salto de línea
+# final (después de END;); el resto del texto es idéntico.
+HUELLA_CAJ10_BACPAC = "401CFD69A16302595B035BF7943B6E2FE9B8B1201D97451EC541AB7D18C320CA"
+HUELLA_INGRESOS_BACPAC = (
+    "20E0E36E9787151F3C3868AC0F252A8CB46063940C6A872C3BDE8AEE556B645D"
+)
 ESTADO = text("""
     SELECT (SELECT COUNT(*) FROM Transacciones.Transaccion),
            (SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion),
@@ -135,6 +142,24 @@ class Lab:
     def migrar_ingresos(self, direccion: str = "up") -> None:
         with closing(_pyodbc(self.copia)) as conn:
             _script(conn, Path(f"{INGRESOS}.{direccion}.sql"))
+
+    def reescribir_proc(self, transformar: Callable[[str], str]) -> None:
+        """Vuelve a crear el procedimiento con su propia definición transformada."""
+        with closing(_pyodbc(self.copia)) as conn:
+            cursor = conn.cursor()
+            actual = cursor.execute(
+                "SELECT OBJECT_DEFINITION(OBJECT_ID(N'Boveda.usp_RegistrarSeriesBilletes'))"
+            ).fetchval()
+            # SQL Server guarda CREATE OR ALTER como «CREATE   PROCEDURE».
+            assert actual.startswith("CREATE   PROCEDURE ")
+            nuevo = transformar(actual).replace(
+                "CREATE   PROCEDURE", "CREATE OR ALTER PROCEDURE", 1
+            )
+            cursor.execute(nuevo)
+            conn.commit()
+
+    def importar_como_bacpac(self) -> None:
+        self.reescribir_proc(str.rstrip)
 
     def huella_proc(self) -> str:
         with self.motor.connect() as conn:
@@ -654,3 +679,54 @@ def test_registro_posterior_no_elude_ni_duplica_las_series_del_acto(lab: Lab) ->
     assert otra.status_code == 422, otra.text
     assert otra.json()["code"] == "DENOMINACION_SIN_SERIE"
     assert lab.series(id_tx) == registradas
+
+
+def test_migracion_admite_las_huellas_equivalentes_de_una_importacion_bacpac(
+    lab: Lab,
+) -> None:
+    """Azure se importó por BACPAC: 202612091800 está instalada como 401CFD69…"""
+    lab.politica('["100.00"]')
+    lab.importar_como_bacpac()
+    assert lab.huella_proc() == HUELLA_CAJ10_BACPAC
+    # Equivalente: el depósito con series funciona igual que con F8E9BDF2….
+    hecho = lab.depositar(lab.cuerpo([(lab.b100, 1)], [(lab.b100, [_serie()])]))
+    assert hecho.status_code == 201, hecho.text
+    lab.migrar_ingresos("down")  # ya revertida: no hace nada
+    assert lab.huella_proc() == HUELLA_CAJ10_BACPAC
+
+    lab.migrar_ingresos()
+    assert lab.huella_proc() == HUELLA_INGRESOS
+    aporte = lab.cuerpo(
+        [(lab.b100, 1)], [(lab.b100, [_serie()])], cuenta=lab.e.cuenta, depositante=True
+    )
+    hecho = lab.aportar(aporte)
+    assert hecho.status_code == 201, hecho.text
+
+    # 202612141900 importada después por BACPAC: up no hace nada y down la revierte
+    # a la versión exacta del repositorio.
+    lab.importar_como_bacpac()
+    assert lab.huella_proc() == HUELLA_INGRESOS_BACPAC
+    lab.migrar_ingresos()
+    assert lab.huella_proc() == HUELLA_INGRESOS_BACPAC
+    lab.migrar_ingresos("down")
+    assert lab.huella_proc() == HUELLA_CAJ10
+
+
+@pytest.mark.parametrize("direccion", ["up", "down"])
+def test_migracion_sigue_rechazando_versiones_desconocidas(
+    lab: Lab, direccion: str
+) -> None:
+    if direccion == "down":
+        lab.migrar_ingresos()
+    # Un cambio real del cuerpo (no solo el final) no es una huella admitida.
+    lab.reescribir_proc(lambda d: d.replace("END;", "END; -- alterado", 1))
+    alterada = lab.huella_proc()
+    assert alterada not in {
+        HUELLA_CAJ10,
+        HUELLA_CAJ10_BACPAC,
+        HUELLA_INGRESOS,
+        HUELLA_INGRESOS_BACPAC,
+    }
+    with pytest.raises(pyodbc.Error, match="57712"):
+        lab.migrar_ingresos(direccion)
+    assert lab.huella_proc() == alterada
