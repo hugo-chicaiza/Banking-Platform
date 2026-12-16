@@ -1196,6 +1196,17 @@
             "title": "Codigoproducto",
             "type": "string"
           },
+          "codigoTipoProducto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigotipoproducto"
+          },
           "descripcion": {
             "anyOf": [
               {

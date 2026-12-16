@@ -36,6 +36,7 @@ class Cuenta(CamelModel):
     id_producto: int
     id_agencia: str
     tipo_cuenta: TipoCuenta
+    codigo_tipo_producto: str | None = None
     id_moneda: MonedaUsd
     saldo: Money
     saldo_retenido: Money
@@ -107,6 +108,7 @@ class CuentaResumen(CamelModel):
     id_producto: int
     id_agencia: str
     tipo_cuenta: TipoCuenta
+    codigo_tipo_producto: str | None = None
     estado: EstadoCuenta
 
 

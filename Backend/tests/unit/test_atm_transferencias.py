@@ -92,6 +92,23 @@ def preparar(p):
     return svc.prevalidar_transferencia(p.conn, p.sesion, p.terminal, p.entrada)
 
 
+@pytest.mark.parametrize(
+    "lado,codigo",
+    [
+        ("origen", "TIPO_CUENTA_NO_PERMITIDO"),
+        ("destino", "CUENTA_DESTINO_NO_ENCONTRADA"),
+    ],
+)
+def test_prevalidacion_atm_rechaza_certificados_antes_de_autorizar(
+    preparacion, lado, codigo
+):
+    getattr(preparacion, lado)["CodigoTipoProducto"] = "CERTIFICADO_APORTACION"
+    with pytest.raises(HTTPException) as rechazo:
+        preparar(preparacion)
+    assert code(rechazo.value) == codigo
+    preparacion.autorizar.assert_not_called()
+
+
 def code(error):
     return cast(dict[str, str], error.detail)["code"]
 

@@ -126,8 +126,14 @@ class ProductoCreate(_Entrada):
             raise ValueError(
                 f"Campos que no aplican a un producto {self.tipo_producto}: {', '.join(sorted(enviados))}."
             )
-        if self.tipo_producto == "Cuenta" and self.tipo_cuenta is None:
-            raise ValueError("tipoCuenta es obligatorio en un producto Cuenta.")
+        if (
+            self.tipo_producto == "Cuenta"
+            and self.tipo_cuenta is None
+            and self.id_tipo_producto is None
+        ):
+            raise ValueError(
+                "Indique idTipoProducto o tipoCuenta para un producto Cuenta."
+            )
         if self.tipo_producto == "Credito" and self.segmento_credito is None:
             raise ValueError("segmentoCredito es obligatorio en un producto Credito.")
         if self.tipo_producto == "Tarjeta" and (
@@ -260,6 +266,7 @@ class Producto(CamelModel):
     descripcion: str | None = None
     tipo_producto: TipoProducto
     id_tipo_producto: int | None = None
+    codigo_tipo_producto: str | None = None
     id_grupo_producto: int | None = None
     codigo_grupo: str | None = None
     nombre_grupo: str | None = None

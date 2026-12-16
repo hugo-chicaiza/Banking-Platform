@@ -86,7 +86,7 @@ def obtener_cuenta(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
         """
         SELECT c.IdCuenta AS id_cuenta, c.IdCliente AS id_cliente,
                RTRIM(c.IdAgencia) AS id_agencia, c.Estado AS estado,
-               tp.Codigo AS tipo_cuenta,
+               tp.Codigo AS codigo_tipo_producto,
                cl.Nombres AS nombres, cl.Apellidos AS apellidos
         FROM Cuentas.Cuenta AS c WITH (UPDLOCK, HOLDLOCK)
         JOIN Clientes.Cliente AS cl ON cl.IdCliente = c.IdCliente

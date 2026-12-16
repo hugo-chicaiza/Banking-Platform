@@ -200,7 +200,7 @@ def test_productos_sin_filtro_devuelve_nulos_y_monto_numerico(client, monkeypatc
     def listar(_conn, tipo, tipo_tarjeta, _edad=None):
         llamada["tipo"] = tipo
         llamada["tipo_tarjeta"] = tipo_tarjeta
-        return [_PRODUCTO_CUENTA]
+        return [{**_PRODUCTO_CUENTA, "codigo_tipo_producto": "CUENTA_AHORRO"}]
 
     monkeypatch.setattr(repository, "listar_productos", listar)
 
@@ -220,6 +220,7 @@ def test_productos_sin_filtro_devuelve_nulos_y_monto_numerico(client, monkeypatc
             "idTipoCredito": None,
             "idRed": None,
             "tipoCuenta": "Ahorro",
+            "codigoTipoProducto": "CUENTA_AHORRO",
             "permiteOperacionesPresenciales": True,
             "subproductos": [
                 {

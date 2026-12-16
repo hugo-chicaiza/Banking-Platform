@@ -27,6 +27,7 @@ from app.core.security.hsm import (
 from app.core.security.pin_version import PinVersionNoDisponible
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
+from app.modules.cuentas.certificados import es_cuenta_certificado
 from app.modules.productos.service import cliente_elegible
 from app.modules.seguridad.funciones_catalogo import (
     APROBAR_DESBLOQUEO_TARJETA,
@@ -360,7 +361,7 @@ def _emitir(
             raise problema(422, "CUENTA_NO_ENCONTRADA", "La cuenta no existe.")
         if cuenta["estado"] != "Activa":
             raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está Activa.")
-        if cuenta.get("tipo_cuenta") == "CERTIFICADO_APORTACION":
+        if es_cuenta_certificado(cuenta.get("codigo_tipo_producto")):
             raise problema(
                 422, "CUENTA_NO_ADMITE_TARJETA", "Los certificados no admiten tarjetas."
             )

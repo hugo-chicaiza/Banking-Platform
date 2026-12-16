@@ -89,6 +89,7 @@ class Producto(CamelModel):
     id_tipo_credito: int | None = None
     id_red: int | None = None
     tipo_cuenta: str | None = None
+    codigo_tipo_producto: str | None = None
     permite_operaciones_presenciales: bool
     subproductos: list[SubProducto] = Field(default_factory=list)
 

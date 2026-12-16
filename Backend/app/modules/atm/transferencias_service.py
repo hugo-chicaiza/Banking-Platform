@@ -18,6 +18,7 @@ from app.modules.atm import transferencias_repository as repo
 from app.modules.atm.schemas import AtmTransferenciaRequest
 from app.modules.atm.session import SesionATM
 from app.modules.atm.terminal_auth import TerminalAutenticado, revalidar_terminal
+from app.modules.cuentas.certificados import es_cuenta_certificado
 from app.modules.cuentas.schemas import ID_MONEDA_USD
 from app.modules.transacciones.dependencias import DependenciasOperacion
 from app.modules.transacciones.repository import autorizar_operacion
@@ -182,12 +183,20 @@ def _prevalidar(
     receptora = saldo_repository.leer_cuenta(conn, destino)
     if origen is None:
         raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no está disponible.")
-    if receptora is None or receptora["Estado"] != "Activa":
+    if (
+        receptora is None
+        or receptora["Estado"] != "Activa"
+        or es_cuenta_certificado(receptora.get("CodigoTipoProducto"))
+    ):
         raise problema(
             404, "CUENTA_DESTINO_NO_ENCONTRADA", "La cuenta destino no está disponible."
         )
     if origen["Estado"] != "Activa":
         raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está activa.")
+    if es_cuenta_certificado(origen.get("CodigoTipoProducto")):
+        raise problema(
+            403, "TIPO_CUENTA_NO_PERMITIDO", "La cuenta no permite transferencias ATM."
+        )
     ahora = origen["Ahora"]
     if not isinstance(ahora, datetime):
         raise _no_disponible()

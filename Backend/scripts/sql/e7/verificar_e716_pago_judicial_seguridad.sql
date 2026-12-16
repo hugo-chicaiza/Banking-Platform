@@ -9,10 +9,14 @@ SELECT e.Codigo AS CodigoTransaccion, t.BaseObjetivo, t.RolesEjecucion, t.Permis
                  AND t.PermisoAprobacion=e.Permiso AND t.EsSensible=1 AND t.Estado='A'
             THEN 'OK' ELSE 'REVISAR' END AS Resultado
 FROM (VALUES ('RET-EJECUTAR',N'["CUMPLIMIENTO"]','ret-ejecutar:aprobar'),
+             ('CTA-RETENCION',N'["ADMIN","SUPERVISOR","CUMPLIMIENTO"]','cta-retencion'),
              ('CTA-LIBERACION',N'["ADMIN","SUPERVISOR","CUMPLIMIENTO"]','cta-retencion'))
      e(Codigo,Roles,Permiso)
 LEFT JOIN Seguridad.TransaccionesInterfaz t ON t.CodigoTransaccion=e.Codigo;
 SELECT CodigoEvento, Modulo, Severidad, EnTransaccion
 FROM Auditoria.TipoEvento WHERE CodigoEvento='CTA_RETENCION_EJECUTADA';
-SELECT TOP (20) * FROM Seguridad.SolicitudAprobacion
-WHERE CodigoTransaccion='RET-EJECUTAR' ORDER BY 1 DESC;
+SELECT IdSolicitud,CodigoTransaccion,IdAgencia,Estado,EnCurso,FechaSolicitud
+FROM Seguridad.SolicitudAprobacion
+WHERE CodigoTransaccion IN ('CTA-RETENCION','CTA-LIBERACION','RET-EJECUTAR')
+  AND (EnCurso=1 OR Estado IN ('Pendiente','Aprobada'))
+ORDER BY FechaSolicitud,IdSolicitud;

@@ -1966,6 +1966,17 @@
             "title": "Codigoproducto",
             "type": "string"
           },
+          "codigoTipoProducto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigotipoproducto"
+          },
           "descripcion": {
             "anyOf": [
               {
@@ -2821,7 +2832,7 @@
         ]
       },
       "post": {
-        "description": "Crea el producto Inactivo; se activa cuando tiene al menos un subproducto.",
+        "description": "Crea un producto inactivo. Para certificados indique el idTipoProducto de CERTIFICADO_APORTACION.",
         "operationId": "PRDCrear",
         "requestBody": {
           "content": {

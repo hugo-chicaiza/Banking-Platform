@@ -56,18 +56,28 @@ RAIZ = Path(__file__).resolve().parents[2]
 MIGRACION = "202612161600_e716_pago_judicial"
 PREVIA = "202612082000_contabilidad_tipos_asiento_modulo"
 CONFIGURAR = RAIZ / "scripts/sql/e7/configurar_e716_pago_judicial.sql"
+CLASES = RAIZ / "scripts/sql/e7/habilitar_e716_clases_documentales.sql"
 # Valores sintéticos solo para copias desechables: los reales son decisiones institucionales.
 PROCESAMIENTO, PREFIJO = "902016", "QJD"
 
 
 def _configurar(
-    base: str, accion: str, procesamiento: str = PROCESAMIENTO, prefijo: str = PREFIJO
+    base: str,
+    accion: str,
+    procesamiento: str = PROCESAMIENTO,
+    prefijo: str = PREFIJO,
+    *,
+    certificada: bool = True,
 ):
     with closing(conexion_migracion(base)) as c:
         for clave, valor in (
             ("e716_procesamiento", procesamiento),
             ("e716_prefijo", prefijo),
             ("e716_accion", accion),
+            (
+                "e716_certificacion_operativa",
+                "CONFIRMADA" if certificada else "PENDIENTE",
+            ),
         ):
             c.execute("EXEC sys.sp_set_session_context ?, ?", clave, valor)
         cursor = c.execute(CONFIGURAR.read_text(encoding="utf-8-sig"))
@@ -134,6 +144,22 @@ def motores():
                 ejecutar_lote(c, ruta.read_text(encoding="utf-8-sig"))
         coop_base = bases["cooperativa"]
         assert _configurar(coop_base, "CONFIGURAR")[1] == 0
+        with pytest.raises(pyodbc.Error, match="certificación operativa"):
+            _configurar(coop_base, "HABILITAR", certificada=False)
+        with pytest.raises(
+            pyodbc.Error, match="clases documentales judiciales activas"
+        ):
+            _configurar(coop_base, "HABILITAR")
+        with closing(conexion_migracion(coop_base)) as c:
+            for _ in range(2):
+                ejecutar_lote(c, CLASES.read_text(encoding="utf-8-sig"))
+            assert (
+                c.execute("""
+                SELECT COUNT(*) FROM Catalogo.ClaseDocumentoCliente
+                WHERE Codigo IN ('ORDEN_PAGO_JUDICIAL','LEVANTAMIENTO_JUDICIAL') AND Estado='A'
+            """).fetchval()
+                == 2
+            )
         with pytest.raises(pyodbc.Error, match="CUENTAS_RETENCION_PAGO aprobada"):
             _configurar(coop_base, "HABILITAR")
         _plantilla_pago(coop_base)
@@ -398,7 +424,11 @@ def test_verificador_seguridad_evalua_cada_operacion_con_su_configuracion(motore
         while cursor.description is None and cursor.nextset():
             pass
         resultado = {fila[0]: fila[-1] for fila in cursor.fetchall()}
-    assert resultado == {"RET-EJECUTAR": "OK", "CTA-LIBERACION": "OK"}
+    assert resultado == {
+        "RET-EJECUTAR": "OK",
+        "CTA-RETENCION": "OK",
+        "CTA-LIBERACION": "OK",
+    }
 
 
 @pytest.mark.parametrize("caso", ["20.00"], indirect=True)

@@ -239,12 +239,14 @@ def restricciones_cuenta(
                     cl.TipoCliente,
                     cl.FechaNacimiento,
                     p.PermiteOperacionesPresenciales,
-                    p.TipoCuenta
+                    tp.Codigo AS CodigoTipoProducto
                 FROM Cuentas.Cuenta AS c WITH (UPDLOCK, HOLDLOCK)
                 LEFT JOIN Clientes.Cliente AS cl WITH (HOLDLOCK)
                     ON cl.IdCliente = c.IdCliente
                 LEFT JOIN ProductosFinancieros.Producto AS p
                     ON p.IdProducto = c.IdProducto
+                LEFT JOIN ProductosFinancieros.TipoProducto AS tp
+                    ON tp.IdTipoProducto = p.IdTipoProducto
                 WHERE c.IdCuenta = :id
                 """
             ),

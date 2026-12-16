@@ -1778,7 +1778,10 @@ def test_cli08_perfil_integral_con_y_sin_productos(con_productos):
         assert ":id_cliente" in sql
     assert "RTRIM(NumeroEnmascarado)" in db.consultas[4][0]
     assert "HashNumeroTarjeta" not in db.consultas[4][0]
-    assert "p.TipoCuenta AS tipo_cuenta" in db.consultas[3][0]
+    cuenta_sql = db.consultas[3][0]
+    assert "tp.IdTipoProducto=p.IdTipoProducto" in cuenta_sql
+    assert "WHEN tp.Codigo='CERTIFICADO_APORTACION' THEN tp.Codigo" in cuenta_sql
+    assert "ELSE p.TipoCuenta END AS tipo_cuenta" in cuenta_sql
     assert "IdMoneda" not in db.consultas[3][0]
     assert "LEFT JOIN Credito.CreditoResumen" in db.consultas[5][0]
     serializado = perfil.model_dump(mode="json", by_alias=True)
