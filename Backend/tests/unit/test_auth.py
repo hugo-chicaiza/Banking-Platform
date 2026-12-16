@@ -1104,6 +1104,34 @@ def test_frontend_url_con_ruta_es_invalida(monkeypatch):
         get_settings()
 
 
+@pytest.mark.parametrize("autorizado", [False, True])
+def test_invitado_solo_se_activa_despues_de_autorizar(monkeypatch, autorizado):
+    from contextlib import nullcontext
+
+    conn = object()
+    activaciones = []
+    monkeypatch.setattr(
+        service,
+        "get_engine",
+        lambda _: SimpleNamespace(begin=lambda: nullcontext(conn)),
+    )
+    monkeypatch.setattr(service.repository, "invitado_para_ingreso", lambda *_: True)
+    monkeypatch.setattr(
+        service.repository,
+        "activar_invitado",
+        lambda *args: not activaciones.append(args),
+    )
+    monkeypatch.setattr(service.repository, "registrar_acceso", lambda *_: None)
+    monkeypatch.setattr(service, "_auditar", lambda *_: None)
+    resultado = service._vincular(
+        "user_qa", "Invitado@Example.com", True, None, lambda: autorizado
+    )
+    assert resultado is autorizado
+    assert activaciones == (
+        [(conn, "user_qa", "invitado@example.com")] if autorizado else []
+    )
+
+
 def test_cookie_password_invalida(monkeypatch):
     monkeypatch.setenv("WORKOS_COOKIE_PASSWORD", "no-es-fernet")
     get_settings.cache_clear()

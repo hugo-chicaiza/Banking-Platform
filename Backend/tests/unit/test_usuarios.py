@@ -1786,7 +1786,8 @@ def test_vinculo_solo_con_email_verificado(
         lambda _conn, id_workos: llamadas.append(f"acceso {id_workos}"),
     )
 
-    service._vincular("user_7", "Ana@Correo.ec", verificado, "10.0.0.1")
+    monkeypatch.setattr(repository, "invitado_para_ingreso", lambda *_: False)
+    service._vincular("user_7", "Ana@Correo.ec", verificado, "10.0.0.1", lambda: True)
 
     esperado = ["vincular user_7 ana@correo.ec"] if vincula else []
     assert llamadas == [*esperado, "acceso user_7"]
@@ -1799,7 +1800,7 @@ def test_vinculo_no_rompe_el_login_si_la_base_falla(monkeypatch, eventos_auditad
 
     monkeypatch.setattr(service, "get_engine", caida)
 
-    service._vincular("user_7", "ana@correo.ec", True, None)
+    service._vincular("user_7", "ana@correo.ec", True, None, lambda: True)
 
     assert eventos_auditados == []
 
