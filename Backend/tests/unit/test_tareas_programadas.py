@@ -100,10 +100,9 @@ def test_errores_parciales_y_fallos_quedan_registrados(conexion):
     conexion.sql.clear()
     with pytest.raises(ValueError):
         ejecutor.ejecutar(Tarea("X", falla))
-    assert (
-        conexion.terminada()["resultado"] == "Fallido"
-        and conexion.terminada()["error"].startswith("TAREA_ERROR")
-    )
+    assert conexion.terminada()["resultado"] == "Fallido" and conexion.terminada()[
+        "error"
+    ].startswith("TAREA_ERROR")
     assert conexion.solto()
 
 
