@@ -36,6 +36,7 @@ RUTAS_SECCION = {
 RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "parametros.consultar": (
         ("GET", "/api/v1/parametros/limites-operacion"),
+        ("GET", "/api/v1/parametros/limites-operacion/grupos"),
         ("POST", "/api/v1/parametros/limites-operacion"),
         ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"),
         ("GET", "/api/v1/parametros"),
@@ -137,6 +138,7 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/cuentas/{idCuenta}/retenciones"),
         ("POST", "/api/v1/cuentas/{idCuenta}/retenciones"),
         ("POST", "/api/v1/cuentas/{idCuenta}/retenciones/{idRet}/liberacion"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion"),
         ("GET", "/api/v1/cuentas/{idCuenta}/subproductos-destino"),
         ("POST", "/api/v1/cuentas/{idCuenta}/subproducto"),
     ),
@@ -287,6 +289,10 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", "/api/v1/usuarios"),
         ("GET", "/api/v1/usuarios/{idUsuario}"),
         ("PATCH", "/api/v1/usuarios/{idUsuario}"),
+        ("DELETE", "/api/v1/usuarios/{idUsuario}/sesiones"),
+        ("GET", "/api/v1/seguridad/sesiones"),
+        ("DELETE", "/api/v1/seguridad/sesiones/{huella}"),
+        ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
         ("PUT", "/api/v1/usuarios/{idUsuario}/roles"),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencias"),

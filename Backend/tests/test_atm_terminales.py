@@ -107,9 +107,117 @@ def _codigo(exc: pytest.ExceptionInfo[HTTPException]) -> str:
     return exc.value.detail["code"]
 
 
-def test_estado_retirado_ya_no_existe():
+def test_estado_desconocido_se_rechaza():
     with pytest.raises(ValueError):
-        ATMTerminalEstadoUpdate.model_validate({"estado": "R", "motivo": "baja"})
+        ATMTerminalEstadoUpdate.model_validate({"estado": "X", "motivo": "baja"})
+
+
+def _retirar():
+    return ATMTerminalEstadoUpdate(estado="R", motivo="baja del terminal")
+
+
+def test_no_se_retira_un_terminal_con_efectivo(mundo, monkeypatch):
+    monkeypatch.setattr(
+        svc.repo,
+        "gavetas",
+        lambda c, a, bloquear=False: [
+            {"cantidad_actual": 0},
+            {"cantidad_actual": 3},
+        ],
+    )
+    with pytest.raises(HTTPException) as e:
+        svc.cambiar_estado(_Conn(), _usuario(), 1, _retirar(), "")
+    assert e.value.status_code == 409 and _codigo(e) == "TERMINAL_CON_EFECTIVO"
+    assert mundo.cambios == []
+
+
+def test_se_retira_un_terminal_sin_efectivo_y_es_final(mundo, monkeypatch):
+    monkeypatch.setattr(
+        svc.repo, "gavetas", lambda c, a, bloquear=False: [{"cantidad_actual": 0}]
+    )
+    svc.cambiar_estado(_Conn(), _usuario(), 1, _retirar(), "")
+    assert mundo.cambios == [("R", None)]
+    with pytest.raises(HTTPException) as e:
+        svc.cambiar_estado(
+            _Conn(), _usuario(), 1, ATMTerminalEstadoUpdate(estado="A", motivo="x"), ""
+        )
+    assert _codigo(e) == "TERMINAL_RETIRADO"
+
+
+def test_retirar_exige_motivo(mundo):
+    with pytest.raises(HTTPException) as e:
+        svc.cambiar_estado(
+            _Conn(), _usuario(), 1, ATMTerminalEstadoUpdate(estado="R"), ""
+        )
+    assert _codigo(e) == "MOTIVO_REQUERIDO"
+
+
+def test_fuera_de_servicio_con_efectivo_si_se_permite(mundo, monkeypatch):
+    monkeypatch.setattr(
+        svc.repo, "gavetas", lambda c, a, bloquear=False: [{"cantidad_actual": 9}]
+    )
+    svc.cambiar_estado(
+        _Conn(), _usuario(), 1, ATMTerminalEstadoUpdate(estado="I", motivo="falla"), ""
+    )
+    assert mundo.cambios == [("I", None)]
+
+
+def _gavetas_bajas(monkeypatch, umbral):
+    monkeypatch.setattr(
+        svc.repo,
+        "gavetas",
+        lambda c, a, bloquear=False: [
+            {
+                "id_gaveta": 1,
+                "numero_gaveta": 1,
+                "id_denominacion": 3,
+                "valor": 20,
+                "capacidad": 100,
+                "cantidad_actual": 20,
+                "estado": "A",
+            },
+            {
+                "id_gaveta": 2,
+                "numero_gaveta": 2,
+                "id_denominacion": 3,
+                "valor": 20,
+                "capacidad": 100,
+                "cantidad_actual": 21,
+                "estado": "A",
+            },
+            {
+                "id_gaveta": 3,
+                "numero_gaveta": 3,
+                "id_denominacion": 3,
+                "valor": 20,
+                "capacidad": 100,
+                "cantidad_actual": 0,
+                "estado": "I",
+            },
+        ],
+    )
+    monkeypatch.setattr(svc.parametros, "valor", lambda c, k, f, a=None: umbral)
+
+
+def test_alerta_de_efectivo_bajo_por_gaveta(mundo, monkeypatch):
+    _gavetas_bajas(monkeypatch, 20)
+    g = svc.listar_gavetas(_Conn(), _usuario(), 1)
+    assert [(x.minimo_piezas, x.efectivo_bajo) for x in g] == [
+        (20, True),
+        (20, False),
+        (20, False),
+    ]
+
+
+def test_sin_parametro_no_hay_alerta(mundo, monkeypatch):
+    _gavetas_bajas(monkeypatch, 20)
+
+    def falta(c, k, f, a=None):
+        raise HTTPException(404, "PARAMETRO_NO_ENCONTRADO")
+
+    monkeypatch.setattr(svc.parametros, "valor", falta)
+    g = svc.listar_gavetas(_Conn(), _usuario(), 1)
+    assert all(x.minimo_piezas is None and not x.efectivo_bajo for x in g)
 
 
 def test_mantenimiento_exige_motivo_y_fecha(mundo):

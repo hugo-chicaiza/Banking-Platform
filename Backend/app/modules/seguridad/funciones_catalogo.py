@@ -383,6 +383,15 @@ FUNCIONES = (
         ("cuentas.consultar",),
     ),
     _f(
+        "cuentas.ejecutarRetencionJudicial",
+        "Solicitar pago de retención judicial",
+        "Cuentas",
+        ("CUMPLIMIENTO",),
+        (("POST", Q + "/{idCuenta}/retenciones/{idRet}/ejecucion"),),
+        "/cuentas",
+        ("cuentas.consultar",),
+    ),
+    _f(
         "cuentas.cupos.consultar",
         "Consultar cupos",
         "Cuentas",
@@ -1011,6 +1020,10 @@ FUNCIONES = (
         (
             ("POST", U),
             ("PATCH", U + "/{idUsuario}"),
+            ("DELETE", U + "/{idUsuario}/sesiones"),
+            ("GET", "/api/v1/seguridad/sesiones"),
+            ("DELETE", "/api/v1/seguridad/sesiones/{huella}"),
+            ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
             ("PUT", U + "/{idUsuario}/roles"),
             ("PUT", U + "/{idUsuario}/agencias"),
             ("PUT", U + "/{idUsuario}/agencia"),

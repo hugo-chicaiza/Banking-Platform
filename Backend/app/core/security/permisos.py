@@ -2,7 +2,7 @@
 
 Regla: el rol decide qué se ve y, mientras no exista un permiso general para una
 escritura, también quién la hace (require_roles). Solo las escrituras que tienen un
-permiso en WorkOS lo exigen (require_permiso): productos (prd-) y contabilidad (con-).
+permiso en WorkOS lo exigen (require_permiso): productos (prd-), contabilidad (con-) y terminales ATM (atm-).
 Los permisos son generales, no uno por módulo ni por rol; uno nuevo se acuerda antes de
 crearlo en WorkOS y agregarlo aquí.
 
@@ -22,6 +22,7 @@ _TODOS = (
 )
 
 PERMISOS: dict[str, tuple[str, ...]] = {
+    "seg-sesion-cerrar": ("ADMIN",),
     # E0-08: permisos de aprobacion acordados; nunca se conceden por ser ADMIN.
     "parametros:aprobar": ("SUPERVISOR",),
     "agencias:aprobar": ("SUPERVISOR",),
@@ -37,6 +38,10 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "prd-estado": ("ADMIN",),
     "productos:aprobar": ("SUPERVISOR",),
     "prd-exportar": _TODOS,
+    # E10: terminales ATM. Operar y administrar son escrituras; consultar es solo lectura.
+    "atm-consultar": ("ADMIN", "SUPERVISOR", "CONTADOR", "AUDITOR"),
+    "atm-operar": ("ADMIN", "SUPERVISOR"),
+    "atm-administrar": ("ADMIN",),
     # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR.
     # Es la aprobación contable general: también CON-MAPEO y los asientos manuales
     # y su reverso (E4-04).
@@ -56,9 +61,14 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "cre-pago": ("CAJERO",),
     "cre-refinanciar": (),
     "cta-retencion": ("SUPERVISOR", "CUMPLIMIENTO"),
+    "ret-ejecutar": (),
+    "ret-ejecutar:aprobar": (),
     "trx-comprobante": ("CAJERO",),
     "caj-transferir": ("CAJERO",),
-    "caj-deposito": (),
+    # B26 (15/12/2026): el cobro de crédito en efectivo (CAJPagoCuotaCredito) exige
+    # caj-deposito además de cre-pago; sin rol asignado nadie podía usarlo. Solo CAJERO,
+    # igual que el resto de ingresos de efectivo de ventanilla.
+    "caj-deposito": ("CAJERO",),
 }
 
 

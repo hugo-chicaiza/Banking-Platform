@@ -26,8 +26,8 @@ COMPROBANTE = retiros_nucleo.ComprobanteRetiro(
     estado="Completada",
     codigo_respuesta="00",
     monto=Decimal("40.00"),
-    comision=Decimal("0.45"),
-    saldo_disponible=Decimal("959.55"),
+    comision=Decimal("0.00"),
+    saldo_disponible=Decimal("960.00"),
     denominaciones=[
         retiros_nucleo.DenominacionEntregada(id_denominacion=3, cantidad=2)
     ],
@@ -61,8 +61,8 @@ def test_retiro_devuelve_201_con_comprobante_sin_pan(cliente, caplog):
     cuerpo = r.json()
     assert cuerpo["idTransaccion"] == 2001
     assert cuerpo["numeroComprobante"] == "ATM-20261206-000001"
-    assert cuerpo["monto"] == 40.0 and cuerpo["comision"] == 0.45
-    assert cuerpo["saldoDisponible"] == 959.55
+    assert cuerpo["monto"] == 40.0 and cuerpo["comision"] == 0
+    assert cuerpo["saldoDisponible"] == 960.0
     assert cuerpo["denominaciones"] == [{"idDenominacion": 3, "cantidad": 2}]
     assert not {"numeroTarjeta", "pan", "pin"} & {k.lower() for k in cuerpo}
     assert cliente.token not in caplog.text + r.text

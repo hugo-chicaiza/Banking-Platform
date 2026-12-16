@@ -13,7 +13,7 @@ BEGIN TRANSACTION;
 MERGE Sistema.Tarea AS d USING (VALUES
   ('APR_RECUPERACION',     N'Recupera aprobadas y cancela pendientes sin acceso', 'Aprobaciones', 'cada minuto', 1, 10),
   ('APR_RESUMEN_ANTIGUAS', N'Resumen diario sin vencimiento de solicitudes',      'Aprobaciones', 'diaria',      1, 1500),
-  ('APR_AUD_RELEVO',       N'Relevo idempotente de auditoria E0-08',              'Aprobaciones', 'cada minuto', 1, 10),
+  ('APR_AUD_RELEVO',       N'Relevo idempotente de auditoría E0-08',              'Aprobaciones', 'cada minuto', 1, 10),
   ('ATM06_RECUPERACION',   N'Recupera cambios de PIN ATM-06 pendientes',          'ATM',          'cada minuto', 1, 10),
   ('SIS_VIGILANTE',        N'Alerta si una tarea no corre dentro de su ventana',  'Sistema',      'cada 5 minutos', 1, NULL)
 ) AS o(Codigo, Descripcion, Modulo, Programacion, PermiteManual, Ventana) ON d.Codigo = o.Codigo

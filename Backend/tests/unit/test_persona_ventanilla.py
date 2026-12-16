@@ -2,7 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
 from unittest.mock import Mock
 
 import pytest
@@ -167,10 +167,7 @@ def test_documento_revisado_del_depositante(
 ) -> None:
     """E7-07: solo un documento que coincide habilita el saldo en el comprobante."""
     conn = Mock()
-    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
-        "TipoDocumento": "C",
-        "Identificacion": "1712345678",
-    }
+    conn.execute.return_value.all.return_value = [("C", "1712345678", 1)]
     persona = {
         "rol": rol,
         "idCliente": cliente,
@@ -214,12 +211,14 @@ def test_umbral_sin_parametro_es_503(monkeypatch: pytest.MonkeyPatch) -> None:
     assert codigo(error) == "CONFIGURACION_INCOMPLETA"
 
 
-def persona(tipo: str, identificacion: str) -> Mock:
+def persona(tipo: str, identificacion: str, *otros: tuple[Any, ...]) -> Mock:
+    """Documentos registrados del presentante (tipo, número, vigente), como los devuelve
+    la consulta; sin el tercer valor se toman como vigentes."""
     conn = Mock()
-    conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
-        "TipoDocumento": tipo,
-        "Identificacion": identificacion,
-    }
+    filas = [(tipo, identificacion), *otros]
+    conn.execute.return_value.all.return_value = [
+        fila if len(fila) == 3 else (*fila, 1) for fila in filas
+    ]
     return conn
 
 
@@ -243,7 +242,7 @@ def test_retiro_distingue_titular_y_autorizado() -> None:
     )
     assert (titular.rol, titular.tipo_documento, titular.numero_documento) == (
         "Titular",
-        "C",
+        "CED",
         None,
     )
     assert (autorizado.rol, autorizado.id_cliente, autorizado.numero_documento) == (
@@ -252,6 +251,76 @@ def test_retiro_distingue_titular_y_autorizado() -> None:
         None,
     )
     assert titular.documento_verificado and autorizado.documento_verificado
+
+
+@pytest.mark.parametrize(
+    ("registrados", "tipo", "numero"),
+    [
+        # QA Azure (traceId 3f18a42a): Cliente.TipoDocumento 'C', ventanilla envía 'CED'.
+        ([("C", "1712345678")], "CED", "1712345678"),
+        ([("CED", "1712345678")], "CED", " 1712345678 "),
+        ([("CED", "1712345678"), ("PAS", "AB12345")], "pas", "ab12345"),
+        ([("R", "1712345678001")], "RUC", "1712345678001"),
+    ],
+)
+def test_documento_del_catalogo_coincide_con_el_registrado(
+    registrados: list[tuple[str, str]], tipo: str, numero: str
+) -> None:
+    conn = persona(*registrados[0], *registrados[1:])
+    resultado = modulo.presentante_retiro(conn, 7, 7, tipo, numero)
+    assert resultado.documento_verificado
+    assert resultado.tipo_documento == tipo.upper()
+    assert resultado.numero_documento is None
+
+
+@pytest.mark.parametrize(
+    ("tipo", "numero"),
+    [("RUC", "1712345678"), ("PAS", "1712345678"), ("CED", "1712345679")],
+)
+def test_otro_tipo_u_otro_numero_no_coincide(tipo: str, numero: str) -> None:
+    """La traducción del tipo no relaja la comparación: tipo y número deben coincidir."""
+    with pytest.raises(HTTPException) as error:
+        modulo.presentante_retiro(persona("C", "1712345678"), 7, 7, tipo, numero)
+    assert codigo(error) == "DOCUMENTO_NO_COINCIDE"
+
+
+def test_sin_documentos_vigentes_no_coincide() -> None:
+    """ANULADO y POR_CORREGIR no vuelven de la consulta: sin filas no hay identidad."""
+    conn = Mock()
+    conn.execute.return_value.all.return_value = []
+    with pytest.raises(HTTPException) as error:
+        modulo.presentante_retiro(conn, 7, 7, "CED", "1712345678")
+    assert codigo(error) == "DOCUMENTO_NO_COINCIDE"
+    sql = str(conn.execute.call_args.args[0])
+    assert "Estado = 'REGISTRADO'" in sql and "Principal = 1" in sql
+    # Vigencia con las reglas de Clientes: catálogo activo, vencimiento y país emisor
+    assert "t.Activo = 1" in sql and "x.Vence >= h.Fecha" in sql
+    assert "RequiereVencimiento" in sql and "RequierePais" in sql
+
+
+@pytest.mark.parametrize(
+    "registrados",
+    [
+        [("CED", "1712345678", 0)],  # vencido, tipo inactivo o sin datos exigidos
+        # Otro documento vigente de la persona no habilita el que no lo está
+        [("CED", "1712345678", 0), ("PAS", "AB12345", 1)],
+    ],
+)
+def test_documento_de_la_persona_no_vigente(
+    registrados: list[tuple[str, str, int]],
+) -> None:
+    conn = Mock()
+    conn.execute.return_value.all.return_value = registrados
+    with pytest.raises(HTTPException) as error:
+        modulo.presentante_retiro(conn, 7, 7, "CED", "1712345678")
+    assert codigo(error) == "DOCUMENTO_NO_VIGENTE"
+
+
+def test_cualquier_documento_registrado_y_vigente_de_la_persona() -> None:
+    """Decisión 15/12: no solo el principal; vale otro documento vigente de la persona."""
+    conn = persona("CED", "1712345678", ("PAS", "AB12345", 1))
+    resultado = modulo.presentante_retiro(conn, 7, 7, "PAS", "AB12345")
+    assert (resultado.tipo_documento, resultado.documento_verificado) == ("PAS", True)
 
 
 def test_autorizado_no_retira_con_el_documento_del_titular() -> None:

@@ -111,6 +111,27 @@ def _bloquear(conn: Connection, recurso: str) -> None:
         raise problema(409, "PARAMETRO_OCUPADO", "Intente nuevamente el cambio.")
 
 
+class GrupoLimite(CamelModel):
+    """Grupo que acepta `grupoId`: los roles de WorkOS que lo tienen en E111_GRUPOS_WORKOS."""
+
+    grupo_id: int
+    roles: list[str]
+
+
+def grupos_configurados() -> list[GrupoLimite]:
+    """Los grupos válidos para `grupoId`, con sus roles; vacío si el ajuste no tiene ninguno.
+
+    Es el mismo mapeo con el que se valida la propuesta (GRUPO_NO_CONFIGURADO) y con el
+    que Caja traduce los roles efectivos; no expone usuarios ni datos personales."""
+    por_grupo: dict[int, list[str]] = {}
+    for rol, grupo in get_settings().e111_grupos_workos.items():
+        por_grupo.setdefault(grupo, []).append(rol)
+    return [
+        GrupoLimite(grupo_id=grupo, roles=sorted(roles))
+        for grupo, roles in sorted(por_grupo.items())
+    ]
+
+
 def grupos_autorizados(roles: tuple[str, ...]) -> tuple[int, ...]:
     asignaciones = get_settings().e111_grupos_workos
     return tuple(sorted({asignaciones[rol] for rol in roles if rol in asignaciones}))

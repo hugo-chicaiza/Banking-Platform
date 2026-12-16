@@ -1,7 +1,7 @@
 """Esquemas Pydantic del monitor de tareas programadas (E8-08)."""
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import ConfigDict, StringConstraints
 from pydantic.alias_generators import to_camel
@@ -75,3 +75,32 @@ class EjecucionManualResultado(CamelModel):
     modificados: int
     errores: int
     ejecucion: EjecucionTarea | None = None
+
+
+class CambioEstadoEntrada(CamelModel):
+    """Cambio de estado (A/I) de una tarea: motivo obligatorio y confirmación crítica."""
+
+    model_config = ConfigDict(
+        extra="forbid", alias_generator=to_camel, validate_by_name=True
+    )
+
+    estado: Literal["A", "I"]
+    motivo: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=5,
+            max_length=300,
+            pattern=r"^[^\x00-\x1f\x7f]+$",
+        ),
+    ]
+    confirmar_critica: bool = False
+
+
+class CambioEstadoResultado(CamelModel):
+    """Estado resultante de la tarea tras el cambio."""
+
+    codigo: str
+    estado: Literal["A", "I"]
+    estado_anterior: Literal["A", "I"]
+    critica: bool

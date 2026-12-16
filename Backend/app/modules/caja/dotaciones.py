@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
-from app.core.security.auth import Usuario
+from app.core.security.auth import Usuario, normalizar_roles
 from app.core.security.operador import (
     auditar,
     exigir_agencia,
@@ -46,6 +46,8 @@ def _fila(conn: Connection, id_solicitud: int, bloquear: bool = False) -> Fila:
 
 def _alcance(usuario: Usuario, agencia: str) -> None:
     exigir_agencia_autorizada(usuario, agencia)
+    if "ADMIN" in usuario.roles and "SUPERVISOR" not in usuario.roles:
+        return
     if exigir_agencia(usuario) != agencia:
         raise problema(403, "SIN_ACCESO_AGENCIA", "La agencia operativa no coincide.")
 
@@ -53,8 +55,10 @@ def _alcance(usuario: Usuario, agencia: str) -> None:
 def _supervisor(usuario: Usuario, actor: int, fila: Fila) -> None:
     if actor == fila["SolicitadoPor"]:
         raise problema(403, "DOBLE_CUSTODIA", "Debe confirmar otra persona.")
-    if "SUPERVISOR" not in usuario.roles:
-        raise problema(403, "SIN_PERMISO", "Se requiere un supervisor autorizado.")
+    if not {"SUPERVISOR", "ADMIN"} & set(usuario.roles):
+        raise problema(
+            403, "SIN_PERMISO", "Se requiere un supervisor o administrador autorizado."
+        )
     agencia = fila["IdAgencia"].strip()
     _alcance(usuario, agencia)
     if actor != fila["AutorizadoPor"]:
@@ -132,7 +136,7 @@ def _asignada_a_mi(
         usuario is not None
         and actor is not None
         and estado == "PENDIENTE"
-        and "SUPERVISOR" in usuario.roles
+        and bool({"SUPERVISOR", "ADMIN"} & set(usuario.roles))
         and fila["AutorizadoPor"] == actor
         and fila["SolicitadoPor"] != actor
     )
@@ -170,6 +174,11 @@ def _respuesta(
     )
 
 
+def _rol_visible(roles: str | None) -> str | None:
+    normalizados = set(normalizar_roles((roles or "").split(","), None))
+    return next((rol for rol in ("ADMIN", "SUPERVISOR") if rol in normalizados), None)
+
+
 def consultar_autorizadores(
     conn: Connection, usuario: Usuario, actor: int, id_jornada: int
 ) -> list[AutorizadorDotacion]:
@@ -181,7 +190,9 @@ def consultar_autorizadores(
     _alcance(usuario, agencia)
     return [
         AutorizadorDotacion(
-            id_usuario=fila["UsuarioID"], nombre_completo=fila["NombreCompleto"]
+            id_usuario=fila["UsuarioID"],
+            nombre_completo=fila["NombreCompleto"],
+            rol=_rol_visible(fila["RolesWorkOS"]),
         )
         for fila in repo.autorizadores_dotacion(agencia, actor)
     ]
@@ -316,7 +327,9 @@ def consultar(
     jornada = repo.obtener_jornada(conn, id_jornada)
     if jornada is None:
         raise service.jornada_no_encontrada()
-    service.verificar_alcance(usuario, actor, jornada, ("CAJERO", "SUPERVISOR"))
+    service.verificar_alcance(
+        usuario, actor, jornada, ("CAJERO", "SUPERVISOR", "ADMIN")
+    )
     _alcance(usuario, jornada["IdAgencia"].strip())
     fecha = service.fecha_contable(conn, ahora_ecuador())
     filas = conn.execute(

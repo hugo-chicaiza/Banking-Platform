@@ -24,8 +24,10 @@ from app.modules.auditoria.schemas import (
     OpcionCatalogo,
     OpcionesFiltros,
     PageEventos,
+    PageUsuarios,
     Persona,
     TipoEvento,
+    UsuarioOpcion,
 )
 from app.modules.parametros import general
 
@@ -119,6 +121,24 @@ def validar_filtros(
         )
 
 
+_ID_PROVEEDOR = re.compile(r"\buser_[0-9A-Za-z]{6,}\b")
+_CLAVE_VALOR = re.compile(r"\b([a-z_]+)=")
+
+
+def _legible(texto: str | None) -> str | None:
+    """Solo al leer: oculta ids del proveedor de identidad y vuelve legibles los pares
+    clave=valor. La cadena de hash conserva el texto original."""
+    if not texto:
+        return texto
+    texto = _ID_PROVEEDOR.sub(lambda m: "…" + m.group()[-4:], texto)
+    texto = re.sub(
+        r"\bconsulta=([\w-]+)",
+        lambda m: "consulta: " + m.group(1).replace("-", " "),
+        texto,
+    )
+    return _CLAVE_VALOR.sub(lambda m: m.group(1).replace("_", " ") + ": ", texto)
+
+
 def _item(fila: dict[str, Any]) -> EventoItem:
     utc = fila["FechaHoraUTC"]
     if utc is None and fila["FechaHora"] is not None:
@@ -141,7 +161,7 @@ def _item(fila: dict[str, Any]) -> EventoItem:
         tipo_objetivo=tipos_objetivo.etiqueta(fila["TipoObjetivo"]),
         id_objetivo=fila["IdObjetivo"],
         correlacion=fila["IdCorrelacion"],
-        descripcion=fila["Descripcion"],
+        descripcion=_legible(fila["Descripcion"]),
         formato_anterior=bool(fila["FormatoAnterior"]),
     )
 
@@ -252,3 +272,26 @@ def eventos_objetivo(
     return PageEventos(
         items=[_item(f) for f in filas], total=total, page=page, page_size=page_size
     )
+
+
+_ROLES_ORDEN = ("ADMIN", "AUDITOR", "SUPERVISOR", "CAJERO", "ASESOR")
+
+
+def buscar_usuarios(
+    conn: Connection, q: str, page: int, page_size: int, usuario: Usuario
+) -> PageUsuarios:
+    """Selector del filtro de usuario: id interno + nombre + rol, sin datos sensibles."""
+    filas, total = repo.buscar_usuarios(conn, q, alcance(usuario), page, page_size)
+    items = []
+    for f in filas:
+        roles = [r.strip() for r in str(f["RolesWorkOS"] or "").split(",") if r.strip()]
+        roles.sort(key=lambda r: _ROLES_ORDEN.index(r) if r in _ROLES_ORDEN else 99)
+        items.append(
+            UsuarioOpcion(
+                id=f["UsuarioID"],
+                nombre=str(f["Nombre"]).strip(),
+                rol=roles[0] if roles else "",
+                agencia=f["Agencia"],
+            )
+        )
+    return PageUsuarios(items=items, page=page, page_size=page_size, total=total)

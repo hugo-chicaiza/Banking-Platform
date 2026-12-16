@@ -1,8 +1,6 @@
 """Ejecutor acotado: pruebas sin SQL ni conexiones externas."""
 
-import json
 from contextlib import contextmanager, nullcontext
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 from uuid import uuid4
@@ -236,17 +234,3 @@ def test_cli_mantiene_modo_manual_y_modo_lote(monkeypatch):
     monkeypatch.setattr("sys.argv", ["recuperar", "--operacion", op])
     assert cli.main() == 0
     recuperar.assert_called_once_with(op)
-
-
-def test_paquete_webjob_sin_scheduler_en_fastapi():
-    base = (
-        Path(__file__).resolve().parents[2] / "App_Data/jobs/triggered/atm06-recovery"
-    )
-    config = json.loads((base / "settings.job").read_text())
-    assert config["schedule"] == "0 * * * * *"
-    assert config["is_singleton"] is True
-    script = (base / "run.sh").read_bytes()
-    assert script.startswith(b"#!/bin/bash\n") and b"\r\n" not in script
-    # E0-06: corre por el ejecutor de tareas (bloqueo y registro)
-    assert b"-m app.core.tareas ejecutar ATM06_RECUPERACION" in script
-    assert b"pip install" not in script

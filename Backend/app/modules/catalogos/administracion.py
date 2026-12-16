@@ -25,7 +25,10 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
-from app.modules.catalogos.confirmacion import CATALOGOS_CON_CONFIRMACION
+from app.modules.catalogos.confirmacion import (
+    CATALOGOS_CON_APROBACION,
+    CATALOGOS_CON_CONFIRMACION,
+)
 from app.modules.parametros.funciones import funcion_pendiente
 
 # numero: >= 0 con hasta 6 decimales (valor de comisión o seguro; en % si es Porcentaje)
@@ -664,6 +667,11 @@ _OPCIONES_DINAMICAS = {
         " ORDER BY Orden, Codigo"
     ),
     "redes": "SELECT CodigoRed FROM ProductosFinancieros.Red WHERE Estado = 'A' ORDER BY CodigoRed",
+    # Fuente única de la categoría (FK de Comisiones.Categoria). BASICO se ofrece: un
+    # servicio básico se registra con valor 0 y los disparadores 57283 lo exigen.
+    "categorias-servicio": (
+        "SELECT Codigo FROM Transacciones.CategoriaServicio ORDER BY PermiteCobro, Codigo"
+    ),
     "paises": "SELECT CodigoPais FROM Catalogo.Paises WHERE Estado = 'A' ORDER BY CodigoPais",
     "secciones-ciiu": (
         "SELECT CodigoCIIU FROM Catalogo.ActividadEconomica"
@@ -702,6 +710,8 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
                 "permiteEliminar": bool(alta_baja.eliminar),
                 # Crear o eliminar pide el código de confirmación (confirmacion.py)
                 "requiereConfirmacion": c.clave in CATALOGOS_CON_CONFIRMACION,
+                # Alta, edición y baja quedan pendientes de otra persona (aprobacion.py)
+                "requiereAprobacion": c.clave in CATALOGOS_CON_APROBACION,
                 "ambito": c.ambito,
             }
         )
@@ -872,6 +882,16 @@ def _validar_tasa(
         raise _invalido("Plazo máximo (meses)", "es obligatorio en tasas de crédito.")
 
 
+def aplicar_cambios(
+    conn: Connection, catalogo: Catalogo, id_: str, cambios: dict[str, Any]
+) -> None:
+    parametros: dict[str, Any] = {"id": id_}
+    for nombre in (*catalogo.editables, "estado"):
+        parametros[f"c_{nombre}"] = nombre in cambios
+        parametros[nombre] = cambios.get(nombre)
+    conn.execute(text(catalogo.actualizar), parametros)
+
+
 def actualizar(
     conn: Connection,
     clave: str,
@@ -897,6 +917,10 @@ def actualizar(
             ip,
             f"CAT-EDITAR {clave} antes={_json(antes)} despues={_json(despues)}",
             id_,
+            cambios={
+                "antes": _salida(actual),
+                "despues": _salida({**actual, **cambios}),
+            },
         ),
     ):
         try:
@@ -912,11 +936,7 @@ def actualizar(
             _validar_fila({**actual, **cambios})
             if clave == "tasas-interes":
                 _validar_tasa(conn, actual, cambios)
-            parametros: dict[str, Any] = {"id": id_}
-            for nombre in (*catalogo.editables, "estado"):
-                parametros[f"c_{nombre}"] = nombre in cambios
-                parametros[nombre] = cambios.get(nombre)
-            conn.execute(text(catalogo.actualizar), parametros)
+            aplicar_cambios(conn, catalogo, id_, cambios)
             conn.commit()
         except DBAPIError as exc:
             conn.rollback()
@@ -987,7 +1007,7 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
                 "categoria",
                 "Categoría del servicio",
                 "opcion",
-                opciones=("BASICO", "CARGO_MAXIMO", "DIFERENCIADO", "ENTRE_ENTIDADES"),
+                opciones_de="categorias-servicio",
             ),
             Campo(
                 "valorMaximo", "Cargo máximo autorizado", "numero", nulo=True, minimo=0
@@ -1016,6 +1036,13 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
             FROM Canal.Canal AS c
             JOIN ProductosFinancieros.GrupoProducto AS g ON g.Codigo = :grupo AND g.Estado = 'A'
             WHERE c.CodigoCanal = :codigoCanal AND c.Estado = 'A';
+            -- La presentación y el cálculo leen ComisionValor, que llena el disparador
+            -- trg_Comisiones_ValorInicial (E1-12). Sin él, el alta quedaría invisible:
+            -- se revierte en vez de confirmar y responder 500.
+            IF EXISTS (SELECT 1 FROM @Ids AS i WHERE NOT EXISTS (
+                SELECT 1 FROM Transacciones.ComisionValor AS v
+                WHERE v.IdComision = TRY_CAST(i.IdComision AS int)))
+                THROW 57291, N'Falta la versión inicial de la tarifa (E1-12).', 1;
             SELECT IdComision FROM @Ids;
         """,
         en_uso="""
@@ -1397,10 +1424,10 @@ def _validar_alta(clave: str, valores: dict[str, Any]) -> None:
         raise _invalido("Requiere PIN", "un canal que pide PIN también pide tarjeta.")
 
 
-def crear(
-    conn: Connection, clave: str, cuerpo: dict[str, Any], usuario: Usuario, ip: str
-) -> dict[str, Any]:
-    catalogo = _catalogo(clave)
+def validar_alta_completa(
+    clave: str, cuerpo: dict[str, Any]
+) -> tuple[AltaBaja, dict[str, Any]]:
+    """Campos del alta ya validados y listos para la base."""
     alta = _ALTA_BAJA.get(clave)
     if alta is None or not alta.campos or alta.insertar is None:
         raise problema(
@@ -1419,22 +1446,39 @@ def crear(
         if c.patron and isinstance(valores[c.nombre], str):
             valores[c.nombre] = valores[c.nombre].upper()
     _validar_alta(clave, valores)
+    return alta, valores
+
+
+def insertar(conn: Connection, alta: AltaBaja, valores: dict[str, Any]) -> str:
+    if alta.insertar is None:  # validar_alta_completa ya lo rechaza
+        raise problema(
+            422, "ALTA_NO_PERMITIDA", "Este catálogo no admite altas desde aquí."
+        )
+    nuevo = conn.execute(text(alta.insertar), valores).scalar()
+    if nuevo is None:  # INSERT ... SELECT sin la fila de referencia (el canal)
+        raise problema(
+            422,
+            "REFERENCIA_INVALIDA",
+            "Hay un dato que apunta a un registro que no existe o está inactivo.",
+        )
+    return str(nuevo)
+
+
+def crear(
+    conn: Connection, clave: str, cuerpo: dict[str, Any], usuario: Usuario, ip: str
+) -> dict[str, Any]:
+    catalogo = _catalogo(clave)
+    alta, valores = validar_alta_completa(clave, cuerpo)
     with auditar(
         "CREAR",
         catalogo.tabla,
         usuario,
         ip,
         f"CAT-CREAR {clave} despues={_json(valores)}",
+        cambios={"despues": _salida(valores)},
     ) as registro:
         try:
-            nuevo = conn.execute(text(alta.insertar), valores).scalar()
-            if nuevo is None:  # INSERT ... SELECT sin la fila de referencia (el canal)
-                raise problema(
-                    422,
-                    "REFERENCIA_INVALIDA",
-                    "Hay un dato que apunta a un registro que no existe o está inactivo.",
-                )
-            id_ = str(nuevo)
+            id_ = insertar(conn, alta, valores)
             registro.id_registro = id_
             conn.commit()
         except DBAPIError as exc:
@@ -1449,8 +1493,7 @@ def crear(
     return _salida(fila)
 
 
-def eliminar(conn: Connection, clave: str, id_: str, usuario: Usuario, ip: str) -> None:
-    catalogo = _catalogo(clave)
+def _baja(clave: str) -> AltaBaja:
     baja = _ALTA_BAJA.get(clave)
     if baja is None or not baja.eliminar:
         raise problema(
@@ -1458,6 +1501,24 @@ def eliminar(conn: Connection, clave: str, id_: str, usuario: Usuario, ip: str) 
             "BAJA_NO_PERMITIDA",
             "Este catálogo no admite eliminar: desactive el registro.",
         )
+    return baja
+
+
+def exigir_sin_uso(conn: Connection, clave: str, id_: str) -> None:
+    if conn.execute(text(_baja(clave).en_uso), {"id": id_}).scalar_one():
+        raise problema(
+            409, "ITEM_EN_USO", "El registro se usa en otros datos: desactívelo."
+        )
+
+
+def borrar(conn: Connection, clave: str, id_: str) -> None:
+    exigir_sin_uso(conn, clave, id_)
+    conn.execute(text(_baja(clave).eliminar), {"id": id_})
+
+
+def eliminar(conn: Connection, clave: str, id_: str, usuario: Usuario, ip: str) -> None:
+    catalogo = _catalogo(clave)
+    _baja(clave)
     actual = _fila(conn, catalogo, id_)
     if actual is None:
         raise problema(404, "REGISTRO_NO_ENCONTRADO", "El registro no existe.")
@@ -1474,15 +1535,10 @@ def eliminar(conn: Connection, clave: str, id_: str, usuario: Usuario, ip: str) 
         ip,
         f"CAT-ELIMINAR {clave} antes={_json(actual)}",
         id_,
+        cambios={"antes": _salida(actual)},
     ):
         try:
-            if conn.execute(text(baja.en_uso), {"id": id_}).scalar_one():
-                raise problema(
-                    409,
-                    "ITEM_EN_USO",
-                    "El registro se usa en otros datos: desactívelo.",
-                )
-            conn.execute(text(baja.eliminar), {"id": id_})
+            borrar(conn, clave, id_)
             conn.commit()
         except DBAPIError as exc:
             conn.rollback()

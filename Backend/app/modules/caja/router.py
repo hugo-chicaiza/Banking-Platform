@@ -43,6 +43,7 @@ from app.modules.caja import (
     aportes,
     aprobacion_monetaria,
     dotaciones,
+    estado_caja,
     fin_de_dia,
     limite_efectivo,
     redenciones,
@@ -221,9 +222,34 @@ def solicitar_limite_efectivo(
     return SolicitudAceptada(id_solicitud=id_solicitud)
 
 
+# Activar o desactivar una ventanilla: solo ADMIN, con motivo al desactivar.
+@router.patch(
+    "/cajas-fisicas/{idCajaFisica}/estado",
+    response_model=estado_caja.CajaEstadoResultado,
+    operation_id="CAJ01Estado",
+    dependencies=[Depends(require_roles("ADMIN")), Depends(solo_parametros())],
+)
+def cambiar_estado_caja(
+    id_caja: IdCajaFisica,
+    datos: estado_caja.CajaEstadoEntrada,
+    conn: Conexion,
+    actor: Actual,
+    usuario: UsuarioActual,
+    request: Request,
+) -> estado_caja.CajaEstadoResultado:
+    return estado_caja.cambiar(
+        conn,
+        id_caja,
+        datos,
+        actor,
+        contexto(request, usuario),
+        lambda agencia: alcance_operativo(actor, usuario, agencia),
+    )
+
+
 # ---------------------------------------------------------------------
 # CAJ-02: GET /api/v1/caja/jornadas
-# Roles: SUPERVISOR, CONTADOR, AUDITOR
+# Roles: SUPERVISOR, CONTADOR, AUDITOR, ADMIN
 # ---------------------------------------------------------------------
 
 
@@ -235,7 +261,7 @@ def solicitar_limite_efectivo(
 def consultar_jornadas(
     usuario: Annotated[
         Usuario,
-        Depends(require_roles("SUPERVISOR", "CONTADOR", "AUDITOR")),
+        Depends(require_roles("SUPERVISOR", "CONTADOR", "AUDITOR", "ADMIN")),
     ],
     _parametros: Annotated[
         None,
@@ -565,7 +591,7 @@ def solicitar_dotacion(
     "/jornadas/{idJornada}/solicitudes-dotacion",
     response_model=list[SolicitudDotacion],
     operation_id="CAJ07Solicitudes",
-    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR"))],
+    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR", "ADMIN"))],
 )
 def consultar_solicitudes_dotacion(
     usuario: UsuarioActual,
@@ -587,7 +613,7 @@ def consultar_solicitudes_dotacion(
     response_model=Dotacion,
     responses={200: {"model": Dotacion, "description": "Confirmación ya aplicada"}},
     operation_id="CAJ07Confirmacion",
-    dependencies=[Depends(require_roles("SUPERVISOR"))],
+    dependencies=[Depends(require_roles("SUPERVISOR", "ADMIN"))],
 )
 def confirmar_dotacion(
     request: Request,
@@ -614,7 +640,7 @@ def confirmar_dotacion(
     "/solicitudes-dotacion/{idSolicitud}/rechazo",
     response_model=SolicitudDotacion,
     operation_id="CAJ07Rechazo",
-    dependencies=[Depends(require_roles("SUPERVISOR"))],
+    dependencies=[Depends(require_roles("SUPERVISOR", "ADMIN"))],
 )
 def rechazar_dotacion(
     request: Request,
@@ -753,7 +779,7 @@ def solicitar_devolucion(
     "/jornadas/{idJornada}/solicitudes-devolucion",
     operation_id="CAJ15Solicitudes",
     response_model=list[SolicitudDevolucion],
-    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR"))],
+    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR", "ADMIN"))],
 )
 def consultar_solicitudes_devolucion(
     usuario: UsuarioActual,
@@ -761,7 +787,7 @@ def consultar_solicitudes_devolucion(
     id_jornada: IdJornada,
     conn: Conexion,
 ) -> list[SolicitudDevolucion]:
-    """Solicitudes pendientes del cajero o custodio autenticado."""
+    """Solicitudes pendientes del cajero o del custodio (supervisor o administrador) autenticado."""
     return service.consultar_solicitudes_devolucion(
         conn, usuario, id_interno, id_jornada
     )
@@ -792,7 +818,7 @@ def cancelar_solicitud_devolucion(
     response_model=Devolucion,
     status_code=201,
     operation_id="CAJ15",
-    dependencies=[Depends(require_roles("SUPERVISOR"))],
+    dependencies=[Depends(require_roles("SUPERVISOR", "ADMIN"))],
 )
 def registrar_devolucion(
     request: Request,

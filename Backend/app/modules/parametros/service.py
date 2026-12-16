@@ -265,6 +265,11 @@ def _validar_regla(
                 "SUBPRODUCTO_INCOMPATIBLE",
                 "El subproducto no pertenece al producto indicado.",
             )
+    if regla.codigo is not None and any(
+        o["codigo"] == regla.codigo and o["id_exoneracion"] != id_
+        for o in repo.listar_exoneraciones(conn, None)
+    ):
+        raise problema(409, "EXONERACION_CODIGO_DUPLICADO", "El código ya existe.")
     # Una sola regla activa por alcance exacto. Los alcances más específicos
     # prevalecen al calcular; jamás se acumulan porcentajes.
     for otra in repo.listar_exoneraciones(conn, regla.id_comision):
@@ -390,8 +395,10 @@ def comision(
             )
         ]
 
-        def prioridad(r: dict[str, Any]) -> tuple[int, int]:
+        def prioridad(r: dict[str, Any]) -> tuple[int, int, int]:
+            # Menor `prioridad` primero; la especificidad solo desempata.
             return (
+                -r["prioridad"],
                 2
                 if r["id_sub_producto"] is not None
                 else 1
@@ -425,6 +432,7 @@ def comision(
                 monto_base=base,
                 monto_cobrar=monto,
                 id_exoneracion=id_regla,
+                codigo_exoneracion=regla["codigo"] if regla and id_regla else None,
             )
         )
     return cobros

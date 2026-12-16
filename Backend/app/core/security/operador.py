@@ -265,6 +265,7 @@ def auditar(
     id_registro: str | None = None,
     *,
     solo_fallos: bool = False,
+    cambios: dict[str, Any] | None = None,
 ) -> Iterator[RegistroAuditado]:
     """Audita el éxito o el fallo de una operación, en SeguridadDB.
 
@@ -318,6 +319,7 @@ def auditar(
             usuario=None,
             ip=ip,
             descripcion=_descripcion(usuario, detalle, registro),
+            cambios=cambios,
             roles=usuario.roles_texto(),
             agencia=_agencia_leida(usuario),
             sesion=getattr(usuario, "id_sesion", None),

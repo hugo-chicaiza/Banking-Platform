@@ -67,7 +67,8 @@ def cierre_pendiente(conn: Db) -> Any:
             409,
             "CIERRE_BLOQUEADO: alguna verificación falló; `bloqueos` trae una línea "
             "por paso fallido (TRANSACCIONES_SIN_ASIENTO, JORNADAS_ABIERTAS, "
-            "ASIENTOS_SIN_CONTABILIZAR, RETENIDOS, CUADRE_DEL_DIA, SEGURO_DEPOSITOS). "
+            "ASIENTOS_SIN_CONTABILIZAR, RETENIDOS, CUADRE_DEL_DIA, RED_PARTIDAS, SEGURO_DEPOSITOS). "
+            "RED_PARTIDAS: el saldo de 16909005 y 25909010 debe igualar sus partidas abiertas (E10-04). "
             "SEGURO_DEPOSITOS solo actúa el último día contable del mes: falla si "
             "faltan los parámetros, las cuentas o las plantillas del Seguro de "
             "Depósitos (E4-09). SEGURO_DEPOSITOS_RECHAZADO, AGENCIA_MATRIZ_REQUERIDA: "

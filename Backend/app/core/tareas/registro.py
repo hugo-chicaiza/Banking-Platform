@@ -1,6 +1,9 @@
 """Registro de tareas programadas en código (E0-06). Cada código existe también en
 `Sistema.Tarea` (descripción, programación, si admite ejecución manual y su ventana)."""
 
+from collections.abc import Callable
+
+from app.core.tareas.cadencia import Cadencia, anual, cada, diaria
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.clientes.tareas import TAREAS_CLIENTES
 
@@ -107,7 +110,7 @@ def _devengar_mora_credito() -> Conteo:
         ).scalar_one_or_none()
     if activo and ejecutar_tarea(TAREAS["CRE_DEBITO_AUTOMATICO"]).errores:
         raise TareaRechazada(
-            "El d?bito autom?tico debe concluir antes de calcular la mora."
+            "El débito automático debe concluir antes de calcular la mora."
         )
     return ejecutar()
 
@@ -118,7 +121,14 @@ def _devengar_interes_credito() -> Conteo:
     return ejecutar()
 
 
+def _cerrar_sesiones_vencidas() -> Conteo:
+    from app.modules.auth.sesiones_tarea import ejecutar
+
+    return ejecutar()
+
+
 TAREAS: dict[str, Tarea] = {
+    "SES_CIERRE_VENCIDAS": Tarea("SES_CIERRE_VENCIDAS", _cerrar_sesiones_vencidas),
     **TAREAS_CLIENTES,
     "CRE_VENCER_APROBACIONES": Tarea(
         "CRE_VENCER_APROBACIONES", _vencer_aprobaciones_credito
@@ -146,3 +156,47 @@ TAREAS: dict[str, Tarea] = {
 
 def codigos() -> list[str]:
     return sorted([*TAREAS, *APROBACIONES])
+
+
+# Cadencia de cada tarea (unica fuente del planificador). Hora de Ecuador. Las diarias
+# de credito van en orden: vencimientos, debito, mora, devengo.
+CADENCIAS: dict[str, Cadencia] = {
+    "SES_CIERRE_VENCIDAS": cada(60),
+    "APR_RECUPERACION": cada(60),
+    "APR_AUD_RELEVO": cada(60),
+    "APR_RESUMEN_ANTIGUAS": diaria("00:01"),
+    "CTA_ANULAR_SIN_DEPOSITO": diaria("00:02"),
+    "CTA_INACTIVIDAD": diaria("00:05"),
+    "CTA_LIBERAR_RETENCIONES": diaria("00:05"),
+    "TIB_RECUPERACION": cada(60),
+    "TIB_RESULTADOS": cada(60),
+    "TIB_RECORDATORIO_NO_ENVIADAS": cada(300),
+    "TIB_CONCILIACION": cada(900),
+    "TIB_CONCILIACION_TRANSITO": cada(900),
+    "ATM06_RECUPERACION": cada(60),
+    "SIS_VIGILANTE": cada(300),
+    "AUD_EVALUAR_ALERTAS": cada(300),
+    "AUD_VERIFICAR_INTEGRIDAD": diaria("01:00"),
+    "AUD_ARCHIVAR": anual(1, 1, "02:00"),
+    "TAR_VENCER": diaria("00:10"),
+    "TAR_ANULAR_NO_RETIRADAS": diaria("00:15"),
+    "CLI_VENCER_DOCUMENTOS": diaria("00:20"),
+    "CLI_RIESGO_POR_VENCER": diaria("00:25"),
+    "CLI_MAYORIA_EDAD": diaria("00:30"),
+    "CLI_ARCHIVOS_HUERFANOS": diaria("03:00"),
+    "CRE_VENCER_APROBACIONES": diaria("00:35"),
+    "CRE_CUOTAS_VENCIDAS": diaria("00:40"),
+    "CRE_DEBITO_AUTOMATICO": diaria("00:45"),
+    "CRE_MORA": diaria("00:50"),
+    "CRE_DEVENGO": diaria("00:55"),
+}
+
+
+def _atm06_encendida() -> bool:
+    from app.core.config.settings import get_settings
+
+    return get_settings().atm_pin_recovery_enabled
+
+
+# Tareas que solo se planifican si esta condicion se cumple (apagadas por configuracion).
+CONDICIONES: dict[str, Callable[[], bool]] = {"ATM06_RECUPERACION": _atm06_encendida}
