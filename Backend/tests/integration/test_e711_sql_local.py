@@ -2,7 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import replace
 from datetime import datetime, time
 from decimal import Decimal
@@ -15,7 +15,7 @@ import pyodbc
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 
 from app.core.database.db import cooperativa
 from app.modules.aprobaciones import identidad
@@ -31,6 +31,7 @@ from app.modules.caja.service import fecha_contable
 from app.modules.caja.transferencias import ENVIO, AdaptadorTransferencia
 from app.modules.contabilidad.asientos import ErrorContable
 from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.cuentas.router import router as cuentas_router
 from app.modules.parametros.repository import operaciones_previas
 from app.modules.transacciones import contabilidad_ventanilla, nucleo, repository
 from app.modules.transacciones.contabilidad_ventanilla import (
@@ -43,6 +44,8 @@ from app.modules.transacciones.numeracion import (
     numerar_transaccion,
     reservar_comprobante_ventanilla,
 )
+from tests.copias_sql import conexion_migracion, copia_desechable, ejecutar_lote
+from tests.copias_sql import motor as motor_local
 from tests.e7_jornadas import jornada_nueva
 from tests.sesion import simular_sesion, usuario_con_roles
 
@@ -50,8 +53,6 @@ pytestmark = pytest.mark.skipif(
     os.getenv("E711_SQL_LOCAL") != "1",
     reason="Requiere la proyección ficticia local E7",
 )
-# Base de las pruebas HTTP; una copia desechable puede reemplazarla (E711_HTTP_BASE).
-BASE_HTTP = os.getenv("E711_HTTP_BASE", "CooperativaDB_E7_Cierre_Lab")
 
 
 def test_configuracion_vent_usa_prefijo_existente_y_rechaza_deriva():
@@ -353,31 +354,55 @@ def test_transferencia_con_dos_movimientos_y_ac01(monkeypatch, fallo_contable):
         motor.dispose()
 
 
+@pytest.fixture
+def cooperativa_http():
+    origen = os.getenv("E711_HTTP_BASE", "CooperativaDB_E7_Actual_Lab")
+    with contextmanager(copia_desechable)(origen, "CooperativaDB_E711_Lab") as base:
+        migracion = (
+            Path(__file__).resolve().parents[2]
+            / "migrations/cooperativa"
+            / "202612161000_e705_exoneracion_codigo_prioridad.up.sql"
+        )
+        with closing(conexion_migracion(base)) as conn:
+            ejecutar_lote(conn, migracion.read_text(encoding="utf-8"))
+            reversos = migracion.with_name(
+                "202612031610_e708_reverso_ventanilla.up.sql"
+            )
+            ejecutar_lote(conn, reversos.read_text(encoding="utf-8"))
+        yield base
+
+
+@pytest.fixture
+def seguridad_http():
+    yield from copia_desechable("SeguridadDB_E7_Actual_Lab", "SeguridadDB_E711_Lab")
+
+
 @pytest.mark.skipif(
     os.getenv("E711_HTTP_SQL_LOCAL") != "1", reason="Requiere la copia local desechable"
 )
 @pytest.mark.parametrize("segunda", [False, True], ids=["directa", "dos_personas"])
 def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
-    monkeypatch, segunda
+    monkeypatch, segunda, cooperativa_http, seguridad_http
 ):
-    motor = create_engine(
-        "mssql+pyodbc://",
-        creator=lambda: pyodbc.connect(
-            "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
-            f"DATABASE={BASE_HTTP};Trusted_Connection=yes;"
-            "Encrypt=yes;TrustServerCertificate=yes;"
-        ),
+    motor = motor_local(cooperativa_http)
+    fallos = []
+    event.listen(
+        motor, "handle_error", lambda ctx: fallos.append(str(ctx.original_exception))
     )
     clave = uuid4().hex[:12].upper()
     limite = None
-    seguridad = _seguridad_local() if segunda else None
+    seguridad = motor_local(seguridad_http) if segunda else None
     cola: Servicio | None = None
     cajero: Actor | None = None
     supervisor: Actor | None = None
     try:
         with motor.begin() as conn:
-            assert conn.exec_driver_sql("SELECT DB_NAME()").scalar_one() == BASE_HTTP
+            assert (
+                conn.exec_driver_sql("SELECT DB_NAME()").scalar_one()
+                == cooperativa_http
+            )
             origen, destino = _preparar(conn, clave, False)
+            _cuenta_en_sucursal(conn, origen)
             canal = conn.exec_driver_sql(
                 "SELECT IdCanal FROM Canal.Canal WHERE CodigoCanal='VENT'"
             ).scalar_one()
@@ -414,7 +439,11 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
             ).read_text(encoding="ascii")
             semilla = (
                 semilla.split("INSERT Transacciones.ExoneracionComision", 1)[0]
-                .replace("CooperativaDB_E7_Actual_Lab", BASE_HTTP)
+                .replace("CooperativaDB_E7_Actual_Lab", cooperativa_http)
+                .replace(
+                    "CONVERT(date,SYSDATETIMEOFFSET() AT TIME ZONE 'SA Pacific Standard Time')",
+                    "(SELECT MIN(Fecha) FROM Contabilidad.FechaContable WHERE EsDiaContable=1)",
+                )
                 .replace(
                     "VALUES ('Retiro',@canal,@comision",
                     "VALUES ('Transferencia_Recibida',@canal,@comision",
@@ -437,11 +466,10 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
                     SELECT MIN(f.Fecha) FROM Contabilidad.FechaContable AS f
                     JOIN Contabilidad.PeriodoContable AS p
                       ON p.Anio=YEAR(f.Fecha) AND p.Mes=MONTH(f.Fecha)
-                    WHERE f.Fecha>=:hoy AND f.EsDiaContable=1 AND p.Estado='ABIERTO'
+                    WHERE f.EsDiaContable=1 AND p.Estado='ABIERTO'
                       AND NOT EXISTS (SELECT 1 FROM Contabilidad.CierreDiario AS c
                                       WHERE c.IdFechaContable=f.IdFechaContable)
                 """),
-                {"hoy": ahora_ecuador().date()},
             ).scalar_one()
             assert dia is not None, "El laboratorio necesita un día contable abierto"
             instante = datetime.combine(dia, time(10))
@@ -528,9 +556,10 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             respuestas = list(pool.map(enviar, (1, 2)))
+        assert not fallos, "\n".join(fallos)
         assert sorted(r.status_code for r in respuestas) == (
             [202, 202] if segunda else [200, 201]
-        ), [r.text for r in respuestas]
+        ), ([r.text for r in respuestas], fallos)
         assert respuestas[0].json() == respuestas[1].json()
         if segunda:
             assert cola is not None and cajero is not None and supervisor is not None
@@ -576,15 +605,31 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
             )
             assert (
                 operaciones_previas(
-                    conn, destino, transferencias.RECEPCION, canal, ahora_ecuador()
+                    conn, destino, transferencias.RECEPCION, canal, instante
                 )
                 == 1
             )
             assert (
                 operaciones_previas(
-                    conn, origen, transferencias.RECEPCION, canal, ahora_ecuador()
+                    conn, origen, transferencias.RECEPCION, canal, instante
                 )
                 == 0
+            )
+            assert conn.execute(
+                text("""
+                SELECT IdAgencia FROM Cuentas.Cuenta WHERE IdCuenta IN (:a,:b)
+                ORDER BY IdCuenta
+            """),
+                {"a": origen, "b": destino},
+            ).scalars().all() == ["002", "001"]
+            assert (
+                conn.scalar(
+                    text("""
+                SELECT IdAgencia FROM Transacciones.Transaccion WHERE IdTransaccion=:id
+            """),
+                    {"id": id_transferencia},
+                )
+                == "001"
             )
             assert conn.execute(
                 text("""
@@ -634,9 +679,20 @@ def test_dos_solicitudes_http_concurrentes_comparten_una_transferencia(
             """)
             with motor.begin() as conn:
                 conn.execute(permiso_vent, {"permitido": 0, "canal": canal})
+                conn.exec_driver_sql("""
+                    INSERT Parametros.ParametroValor
+                        (IdParametro,IdAgencia,Valor,VigenciaDesde,CreadoPor)
+                    SELECT IdParametro,'001','true','20261201','user_e711_qa'
+                    FROM Parametros.Parametro WHERE Clave='FUNCION_TRANSACCION_REVERSO';
+                """)
             try:
                 _reversar_integrado(
-                    monkeypatch, motor, id_transferencia, origen, destino
+                    monkeypatch,
+                    motor,
+                    seguridad_http,
+                    id_transferencia,
+                    origen,
+                    destino,
                 )
             finally:
                 with motor.begin() as conn:
@@ -676,17 +732,6 @@ def _habilitar_transferencia(conn) -> None:
                           WHERE v.IdParametro = p.IdParametro AND v.IdAgencia = '001'
                             AND v.Estado = 'A' AND v.Valor = 'true');
     """)
-
-
-def _seguridad_local():
-    return create_engine(
-        "mssql+pyodbc://",
-        creator=lambda: pyodbc.connect(
-            "DRIVER={ODBC Driver 18 for SQL Server};SERVER=localhost;"
-            "DATABASE=SeguridadDB_E7_Actual_Lab;Trusted_Connection=yes;"
-            "Encrypt=yes;TrustServerCertificate=yes;"
-        ),
-    )
 
 
 def _rechazar_tarifa_compartida(motor, app, ruta, cuerpo, canal, origen, destino):
@@ -732,9 +777,9 @@ def _rechazar_tarifa_compartida(motor, app, ruta, cuerpo, canal, origen, destino
             )
 
 
-def _reversar_integrado(monkeypatch, motor, principal, origen, destino):
+def _reversar_integrado(monkeypatch, motor, seguridad_http, principal, origen, destino):
     reversos = import_module("app.modules.transacciones.reversos")
-    seguridad = _seguridad_local()
+    seguridad = motor_local(seguridad_http)
     org = "e711-qa"
     cajero = Actor(
         "user_e711_qa", org, None, 7, ("CAJERO",), frozenset({"trx-reversar"}), ("001",)
@@ -886,3 +931,127 @@ def _reversar_integrado(monkeypatch, motor, principal, origen, destino):
             )
     finally:
         seguridad.dispose()
+
+
+def _cuenta_en_sucursal(conn, cuenta):
+    conn.execute(
+        text("""
+        IF NOT EXISTS (SELECT 1 FROM Organizacion.Agencia WHERE IdAgencia='002')
+            INSERT Organizacion.Agencia (IdAgencia, Codigo, TipoAgencia, IdCiudad)
+            SELECT '002','E711-QA','Sucursal',IdCiudad
+            FROM Organizacion.Agencia WHERE IdAgencia='001';
+        UPDATE Cuentas.Cuenta SET IdAgencia='002' WHERE IdCuenta=:cuenta;
+    """),
+        {"cuenta": cuenta},
+    )
+
+
+@pytest.mark.skipif(
+    os.getenv("E711_HTTP_SQL_LOCAL") != "1", reason="Copia local desechable"
+)
+def test_deposito_y_retiro_de_otra_agencia(monkeypatch, cooperativa_http):
+    motor = motor_local(cooperativa_http)
+    clave = uuid4().hex[:11].upper()
+    with motor.begin() as conn:
+        cuenta, _ = _preparar(conn, clave, False)
+        _cuenta_en_sucursal(conn, cuenta)
+        dia = conn.scalar(
+            text("""
+            SELECT MIN(f.Fecha) FROM Contabilidad.FechaContable f
+            WHERE f.EsDiaContable=1 AND NOT EXISTS (
+                SELECT 1 FROM Contabilidad.CierreDiario c WHERE c.IdFechaContable=f.IdFechaContable
+            )
+        """)
+        )
+        instante = datetime.combine(dia, time(10))
+        jornada = jornada_nueva(conn, 7, Decimal(500))
+        conn.execute(
+            text("""
+            UPDATE Caja.JornadasCaja SET FechaHoraApertura=:inicio WHERE IdJornadaCaja=:id;
+            INSERT Parametros.ParametroValor (IdParametro,IdAgencia,Valor,VigenciaDesde,CreadoPor)
+            SELECT IdParametro,'001','true','20261201','user_lab_e7' FROM Parametros.Parametro
+            WHERE Clave IN ('FUNCION_CAJA_DEPOSITO','FUNCION_CAJA_RETIRO');
+        """),
+            {"inicio": instante, "id": jornada},
+        )
+        titular, tipo, documento = conn.execute(
+            text("""
+            SELECT cli.IdCliente,cli.TipoDocumento,cli.Identificacion
+            FROM Clientes.Cliente cli JOIN Cuentas.Cuenta c ON c.IdCliente=cli.IdCliente
+            WHERE c.IdCuenta=:cuenta
+        """),
+            {"cuenta": cuenta},
+        ).one()
+        denominacion = conn.scalar(
+            text("""
+            SELECT IdDenominacion FROM Catalogo.Denominacion WHERE Valor=10 AND Estado='A';
+        """)
+        )
+    monkeypatch.setattr(nucleo, "reloj", lambda _: instante)
+    app = FastAPI()
+    app.include_router(router)
+    app.include_router(cuentas_router)
+
+    def conexion():
+        with motor.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    persona = replace(usuario_con_roles("CAJERO"), id_interno=7)
+    simular_sesion(app, persona)
+    cliente = TestClient(app)
+    encontrado = cliente.post("/cuentas/busqueda", json={"numeroCuenta": clave + "1"})
+    assert encontrado.status_code == 200, encontrado.text
+    assert [(f["idCuenta"], f["idAgencia"]) for f in encontrado.json()["items"]] == [
+        (cuenta, "002")
+    ]
+    limitado = cliente.post(
+        "/cuentas/busqueda", json={"numeroCuenta": clave + "1", "idAgencia": "001"}
+    )
+    assert limitado.status_code == 200 and limitado.json()["items"] == []
+    ruta = f"/caja/jornadas/{jornada}"
+    deposito = {
+        "idCuenta": cuenta,
+        "monto": "10.00",
+        "registroUnico": clave + "D",
+        "desglose": [{"idDenominacion": denominacion, "cantidad": 1}],
+    }
+    ingreso = cliente.post(ruta + "/depositos", json=deposito)
+    assert ingreso.status_code == 201, ingreso.text
+    retiro = {
+        "idCuenta": cuenta,
+        "monto": "10.00",
+        "registroUnico": clave + "R",
+        "idClientePresentante": titular,
+        "tipoDocumentoVerificado": tipo.strip(),
+        "numeroDocumentoVerificado": documento.strip(),
+        "desglose": deposito["desglose"],
+    }
+    egreso = cliente.post(ruta + "/retiros", json=retiro)
+    assert egreso.status_code == 201, egreso.text
+
+    with motor.connect() as conn:
+        operaciones = conn.execute(
+            text("""
+            SELECT t.TipoTransaccion,t.IdAgencia,m.IdAgencia,c.IdAgencia,a.IdAgencia
+            FROM Transacciones.Transaccion t
+            JOIN Cuentas.Cuenta c ON c.IdCuenta=t.IdCuenta
+            JOIN Caja.MovimientosCaja m ON m.IdTransaccion=t.IdTransaccion
+            JOIN Contabilidad.AsientoContable a ON a.IdTransaccion=t.IdTransaccion
+            WHERE t.IdTransaccion IN (:deposito,:retiro) ORDER BY t.IdTransaccion;
+        """),
+            {
+                "deposito": ingreso.json()["idTransaccion"],
+                "retiro": egreso.json()["idTransaccion"],
+            },
+        ).all()
+        assert operaciones == [
+            ("Deposito", "001", "001", "002", "001"),
+            ("Retiro", "001", "001", "002", "001"),
+        ], repr(operaciones)
+    simular_sesion(app, replace(persona, id_agencia="002"))
+    denegado = TestClient(app).post(
+        ruta + "/retiros", json=retiro | {"registroUnico": clave + "X"}
+    )
+    assert denegado.status_code in (403, 404), denegado.text
+    motor.dispose()

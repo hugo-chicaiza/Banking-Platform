@@ -3877,7 +3877,7 @@
     },
     "/api/v1/cuentas/busqueda": {
       "post": {
-        "description": "Busca cuentas por filtros exactos enviados en el cuerpo.",
+        "description": "Busca cuentas por filtros exactos enviados en el cuerpo.\n\nEn ventanilla, la b?squeda por n?mero exacto y sin filtro de agencia abarca\nla cooperativa. La respuesta identifica la agencia de origen de la cuenta.",
         "operationId": "CTA02",
         "requestBody": {
           "content": {

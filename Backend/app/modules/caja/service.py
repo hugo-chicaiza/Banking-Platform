@@ -2016,6 +2016,10 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
         """Agencia de la jornada y, desde ella, el país de origen del catálogo."""
         self.jornada = jornada
         self.agencia = str(jornada["IdAgencia"]).strip()
+        if self.tipo in ("Deposito", "Retiro") and self.agencia != exigir_agencia(
+            self.usuario
+        ):
+            raise jornada_no_encontrada()
         if isinstance(self.deps, DependenciasVentanilla):
             self.deps = self.deps.con_pais(conn, self.agencia)
 
