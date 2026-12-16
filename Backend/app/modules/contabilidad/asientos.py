@@ -15,6 +15,7 @@ from app.core.api.errors import problema
 from app.core.security import audit
 from app.core.security.operador import encolar_evento
 from app.modules.contabilidad import repository
+from app.modules.contabilidad.apertura import exigir_apertura
 
 DistribucionContable = Mapping[tuple[str, str | None, str], Mapping[int, Decimal]]
 
@@ -248,6 +249,7 @@ def generar_asiento(conn: Connection, operacion: OperacionContable) -> int:
             raise ErrorContable("La clave del evento ya corresponde a otro asiento.")
         return int(existente["IdAsientoContable"])
 
+    exigir_apertura(conn)
     calendario = repository.obtener_por_id(conn, operacion.id_fecha_contable)
     if (
         calendario is None

@@ -303,6 +303,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/envio"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/anulacion"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/asientos/{idAsiento}/reverso"): ESCRITURA_CONTABLE,
+    ("POST", "/api/v1/contabilidad/apertura/confirmacion"): ESCRITURA_CONTABLE,
     ("PATCH", "/api/v1/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/entidad"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/organizacion/entidad"): ("ADMIN",),

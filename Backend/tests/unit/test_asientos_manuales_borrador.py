@@ -139,7 +139,13 @@ def repo(monkeypatch):
         }
 
     monkeypatch.setattr(service, "ahora_ecuador", lambda: _AHORA)
-    monkeypatch.setattr(repository, "id_tipo_asiento_manual", lambda c: estado["tipo"])
+    monkeypatch.setattr(
+        repository,
+        "id_tipo_asiento_manual",
+        lambda c, codigo: (
+            9 if codigo == repository.TIPO_ASIENTO_APERTURA else estado["tipo"]
+        ),
+    )
     monkeypatch.setattr(
         repository, "agencia_activa", lambda c, a: a in estado["agencias"]
     )
@@ -171,8 +177,8 @@ def repo(monkeypatch):
     monkeypatch.setattr(
         repository,
         "actualizar_borrador_manual",
-        lambda c, i, concepto, agencia: estado["actualizados"].append(
-            (i, concepto, agencia)
+        lambda c, i, concepto, agencia, tipo: estado["actualizados"].append(
+            (i, concepto, agencia, tipo)
         ),
     )
     monkeypatch.setattr(
@@ -303,6 +309,23 @@ def test_alta_admite_borrador_incompleto_o_sin_cuadrar(client, repo, lineas):
 
     assert r.status_code == 201
     assert len(repo["lineas"][0][1]) == len(lineas)
+
+
+def test_asiento_de_apertura_usa_su_tipo_al_crear_y_al_editar(client, repo):
+    apertura = {**_BORRADOR, "tipo": "APERTURA"}
+
+    assert client.post(_BASE, json=apertura).status_code == 201
+    assert client.put(f"{_BASE}/7", json=apertura).status_code == 200
+
+    assert repo["insertados"][0]["tipo"] == 9
+    assert repo["actualizados"][0][3] == 9
+
+
+def test_alta_rechaza_un_tipo_desconocido(client, repo):
+    r = client.post(_BASE, json={**_BORRADOR, "tipo": "MANUAL_RECLASIFICACION"})
+
+    assert r.status_code == 400
+    assert repo["insertados"] == []
 
 
 def test_alta_repite_cuenta_en_varias_lineas(client, repo):
@@ -454,7 +477,7 @@ def test_edicion_reemplaza_cabecera_y_lineas(client, conn, repo, rol):
     assert r.status_code == 200
     assert r.json()["idAsientoContable"] == 7
     assert r.json()["estado"] == "BORRADOR"
-    assert repo["actualizados"] == [(7, "Provisión corregida", "001")]
+    assert repo["actualizados"] == [(7, "Provisión corregida", "001", 41)]
     assert repo["lineas"] == [(7, [])]
     # La fecha del borrador no cambia: se valida su propio día contable
     assert repo["periodos"] == [date(2026, 11, 30)]
@@ -563,7 +586,7 @@ def test_edicion_hacia_otra_agencia_es_403(client, repo):
 
 @pytest.mark.parametrize("numero", [56006, 56007])
 def test_edicion_rechazada_por_el_trigger_es_409(client, repo, monkeypatch, numero):
-    def falla(conn, i, concepto, agencia):
+    def falla(conn, i, concepto, agencia, tipo):
         raise _error_bd(numero)
 
     monkeypatch.setattr(repository, "actualizar_borrador_manual", falla)
@@ -575,7 +598,7 @@ def test_edicion_rechazada_por_el_trigger_es_409(client, repo, monkeypatch, nume
 
 
 def test_edicion_en_un_dia_cerrado_es_409_dia_cerrado(client, repo, monkeypatch):
-    def falla(conn, i, concepto, agencia):
+    def falla(conn, i, concepto, agencia, tipo):
         raise _error_bd(56110)
 
     monkeypatch.setattr(repository, "actualizar_borrador_manual", falla)
@@ -787,7 +810,7 @@ def test_repositorio_detecta_cambio_de_estado_concurrente(funcion):
         if funcion == "anular":
             repository.anular_borrador_manual(conexion, 7, "motivo", 3)
         else:
-            repository.actualizar_borrador_manual(conexion, 7, "c", "001")
+            repository.actualizar_borrador_manual(conexion, 7, "c", "001", 41)
 
 
 def test_repositorio_cuentas_sin_ids_no_consulta():

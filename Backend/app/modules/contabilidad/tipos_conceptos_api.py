@@ -83,7 +83,8 @@ def listar_tipos_asiento(conn: Db) -> Any:
             409,
             "TIPO_ASIENTO_CON_PLANTILLA_VIGENTE: un tipo automático con plantilla "
             "vigente no se desactiva. TIPO_ASIENTO_PROTEGIDO: el sistema usa el tipo "
-            "(ASIENTO_MANUAL, MANUAL_RECLASIFICACION) y no se desactiva.",
+            "(ASIENTO_MANUAL, MANUAL_APERTURA, MANUAL_RECLASIFICACION) y no se "
+            "desactiva.",
         ),
         422: _error(
             422,

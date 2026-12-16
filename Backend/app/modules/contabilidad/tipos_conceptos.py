@@ -10,7 +10,8 @@ Reglas:
 - 422 APROBACION_SOLO_MANUAL: requiereAprobacion=true en un tipo automático.
   false se acepta siempre.
 - 409 TIPO_ASIENTO_PROTEGIDO: desactivar un tipo que el sistema usa por código
-  (ASIENTO_MANUAL para E4-04, MANUAL_RECLASIFICACION para la reclasificación E201).
+  (ASIENTO_MANUAL para E4-04, MANUAL_APERTURA para E4-08, MANUAL_RECLASIFICACION para
+  la reclasificación E201).
 - 409 TIPO_ASIENTO_CON_PLANTILLA_VIGENTE: desactivar un tipo automático con plantilla
   vigente (PlantillaAsiento aprobada y no vencida, o PlantillaBoveda).
 - 409 CONCEPTO_DUPLICADO: alta con un código que ya existe.
@@ -40,7 +41,10 @@ from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
 from app.modules.contabilidad import tipos_conceptos_repository as repo
-from app.modules.contabilidad.repository import TIPO_ASIENTO_MANUAL
+from app.modules.contabilidad.repository import (
+    TIPO_ASIENTO_APERTURA,
+    TIPO_ASIENTO_MANUAL,
+)
 from app.modules.contabilidad.schemas import (
     ConceptoContableCrear,
     ConceptoContableEditar,
@@ -53,7 +57,9 @@ _TABLA_CONCEPTOS = "Contabilidad.ConceptoContable"
 
 # Tipos que el sistema busca por código y exige activos: no se desactivan.
 TIPO_RECLASIFICACION = "MANUAL_RECLASIFICACION"
-TIPOS_PROTEGIDOS = frozenset({TIPO_ASIENTO_MANUAL, TIPO_RECLASIFICACION})
+TIPOS_PROTEGIDOS = frozenset(
+    {TIPO_ASIENTO_MANUAL, TIPO_ASIENTO_APERTURA, TIPO_RECLASIFICACION}
+)
 
 _DUPLICADO_RE = re.compile(r"\((2627|2601)\)")
 _UQ_CONCEPTO = "UQ_ConceptoContable_Codigo"

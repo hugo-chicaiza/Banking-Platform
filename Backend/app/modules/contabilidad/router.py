@@ -11,6 +11,7 @@ from app.core.security.operador import IdInterno, auditar, exigir_id_interno
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth.agencias import agencia_consulta_asientos, exigir_matriz
 from app.modules.contabilidad import (
+    apertura,
     corte_workos,
     filtros_asientos,
     importaciones,
@@ -673,6 +674,36 @@ def reversar_asiento_manual(
         ip_cliente(request.scope),
         aprobaciones.contexto(request, usuario),
     )
+
+
+@_asientos_manuales_router.post(
+    "/apertura/confirmacion",
+    operation_id="E408ConfirmarInicio",
+    status_code=204,
+    responses={
+        403: _error(
+            403,
+            "SIN_PERMISO: el rol no es CONTADOR, ADMIN ni SUPERVISOR. "
+            "USUARIO_INTERNO_NO_VINCULADO: el usuario no está vinculado (KeyUsuario).",
+        ),
+        409: _error(
+            409,
+            "APERTURA_YA_REGISTRADA: hay un asiento de apertura contabilizado. "
+            "APERTURA_YA_CONFIRMADA: el inicio desde cero ya está confirmado.",
+        ),
+    },
+    openapi_extra={"x-roles": _ROLES_ASIENTOS_MANUALES},
+)
+def confirmar_inicio_sin_apertura(
+    conn: Db, usuario: UsuarioActual, id_interno: IdInterno, request: Request
+) -> None:
+    """E4-08 · Confirma que la cooperativa empieza desde cero, sin asiento de apertura.
+
+    Mientras no haya confirmación ni asiento de apertura contabilizado, las operaciones
+    de dinero responden 409 APERTURA_REQUERIDA.
+    """
+    exigir_id_interno(id_interno)
+    apertura.confirmar_inicio_sin_apertura(conn, usuario, ip_cliente(request.scope))
 
 
 router.include_router(_asientos_manuales_router)

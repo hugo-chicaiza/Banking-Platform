@@ -223,7 +223,8 @@ class LineaAsientoManual(CamelModel):
 class AsientoManual(CamelModel):
     """Cuerpo de POST /asientos y PUT /asientos/{idAsiento}: el borrador completo.
 
-    PUT reemplaza todo: si no trae `documentoSoporte` o la `glosa` de una línea, se quitan.
+    PUT reemplaza todo: si no trae `documentoSoporte` o la `glosa` de una línea, se quitan,
+    y si no trae `tipo`, queda MANUAL. APERTURA registra los saldos iniciales (#386).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -232,6 +233,7 @@ class AsientoManual(CamelModel):
     id_agencia: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}$")]
     lineas: Annotated[list[LineaAsientoManual], Field(max_length=MAX_LINEAS_ASIENTO)]
     documento_soporte: DocumentoSoporte | None = None
+    tipo: Literal["MANUAL", "APERTURA"] = "MANUAL"
 
 
 class AsientoManualCreado(CamelModel):

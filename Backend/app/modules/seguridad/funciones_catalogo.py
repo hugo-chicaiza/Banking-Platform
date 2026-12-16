@@ -923,6 +923,7 @@ FUNCIONES = (
             ("PUT", B + "/asientos/{idAsiento}"),
             ("POST", B + "/asientos/{idAsiento}/envio"),
             ("POST", B + "/asientos/{idAsiento}/anulacion"),
+            ("POST", B + "/apertura/confirmacion"),
         ),
         "/contabilidad/asientos",
         ("contabilidad.asientos.consultar",),
