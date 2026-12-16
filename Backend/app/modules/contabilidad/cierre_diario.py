@@ -26,7 +26,7 @@ NULL).
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -271,6 +271,11 @@ def _fecha_vigente(conn: Connection) -> date:
     return vigente["fecha"]
 
 
+def _inicio_mes_anterior(fecha: date) -> date:
+    """El día 1 del mes anterior al de `fecha`."""
+    return (fecha.replace(day=1) - timedelta(days=1)).replace(day=1)
+
+
 def _validar_dia(conn: Connection, fecha: date) -> Dia:
     """Reglas del día pedido y del orden. Raises 404/409 con códigos fijos."""
     fila = repo.dia_por_fecha(conn, fecha)
@@ -308,9 +313,11 @@ def pendiente(conn: Connection) -> dict[str, Any]:
     """El día que toca cerrar y el resultado de sus verificaciones (solo lectura).
 
     Con cierres previos: el primer día contable posterior al último cerrado. En el
-    primer cierre: el primer día contable del mes ABIERTO más antiguo, porque los días
-    anteriores al primer cierre ya no se cierran y el cierre mensual exige todos los
-    del mes. Sin meses abiertos: el último día contable anterior al vigente. Ninguno si
+    primer cierre: el primer día contable del mes anterior al vigente (o del vigente, si
+    el anterior no está ABIERTO), porque los días anteriores al primer cierre ya no se
+    cierran y el cierre mensual exige todos los del mes. No se parte del mes ABIERTO más
+    antiguo: los meses previos al sistema pueden seguir abiertos y no bloquean el cierre
+    mensual. Sin meses abiertos: el último día contable anterior al vigente. Ninguno si
     ese día no es anterior al vigente.
     """
     with conn.begin():
@@ -319,7 +326,9 @@ def pendiente(conn: Connection) -> dict[str, Any]:
         candidato = (
             repo.siguiente_dia_contable(conn, ultimo["fecha"])
             if ultimo is not None
-            else repo.primer_dia_contable_abierto(conn, vigente)
+            else repo.primer_dia_contable_abierto(
+                conn, _inicio_mes_anterior(vigente), vigente
+            )
             or repo.ultimo_dia_contable_antes(conn, vigente)
         )
         base = {

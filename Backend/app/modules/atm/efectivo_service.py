@@ -43,7 +43,15 @@ _TIPO_BOVEDA: dict[str, Literal["AbastecimientoATM", "RemanenteATM"]] = {
 
 def _modelo(f: dict) -> SolicitudEfectivo:
     return SolicitudEfectivo.model_validate(
-        {**f, "gavetas": [PiezasGaveta.model_validate(g) for g in f["gavetas"]]}
+        {
+            **f,
+            "gavetas": [
+                PiezasGaveta.model_validate(
+                    {"numeroGaveta": g["numero_gaveta"], "cantidad": g["cantidad"]}
+                )
+                for g in f["gavetas"]
+            ],
+        }
     )
 
 
@@ -56,6 +64,13 @@ def _con_alcance(usuario: Usuario, fila: dict | None) -> dict:
     else:
         exigir_agencia_autorizada(usuario, fila["id_agencia"])
     return fila
+
+
+def _no_retirado(terminal: dict) -> None:
+    if terminal["estado"] == "R":
+        raise problema(
+            409, "TERMINAL_RETIRADO", "El terminal está retirado y no admite efectivo."
+        )
 
 
 def _piezas_por_denominacion(
@@ -103,6 +118,7 @@ def crear(
             terminal = terminales.obtener(conn, id_atm, bloquear=True)
             if terminal is None:
                 raise problema(404, "ATM_NO_ENCONTRADO", "El terminal no existe.")
+            _no_retirado(terminal)
             if terminal["id_agencia"] is None:
                 raise problema(
                     409, "ATM_SIN_AGENCIA", "El terminal no tiene agencia asignada."
@@ -161,6 +177,7 @@ def confirmar(
         terminal = terminales.obtener(conn, fila["id_atm"], bloquear=True)
         if terminal is None:
             raise problema(404, "ATM_NO_ENCONTRADO", "El terminal no existe.")
+        _no_retirado(terminal)
         ahora = nucleo.reloj(conn)
         id_fecha = nucleo.fecha_contable(conn, ahora)
         piezas, por_gaveta = _piezas_por_denominacion(
@@ -218,6 +235,7 @@ def confirmar(
                 autorizado_por=actor,
                 es_remanente=False if tipo == "Descarga" else None,
             )
+        repo.vincular_asiento_gavetas(conn, id_mov, id_asiento)
         repo.resolver(
             conn,
             id_solicitud,

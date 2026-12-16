@@ -132,10 +132,12 @@ class Parametro:
 
 
 def registro_inicial() -> Registro:
+    from app.modules.atm.redes import OPERACION_LIQUIDACION as OPERACION_LIQUIDACION_RED
     from app.modules.auditoria.alertas import OPERACION_REGLA_ALERTA
     from app.modules.auth.aprobacion_roles import operacion as operacion_roles
     from app.modules.caja.aprobacion_monetaria import OPERACION as operacion_monetaria
     from app.modules.caja.limite_efectivo import OPERACION as limite_efectivo_caja
+    from app.modules.catalogos.aprobacion import operaciones as operaciones_catalogo
     from app.modules.clientes.aprobacion import OPERACION_EDICION
     from app.modules.clientes.aprobacion_documentos import (
         OPERACION_CATALOGO_DOCUMENTOS,
@@ -222,7 +224,10 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_REINCORPORACION)
     registro.agregar(solicitud_tarjeta)
     registro.agregar(OPERACION_REGLA_ALERTA)
+    registro.agregar(OPERACION_LIQUIDACION_RED)
     for operacion in operaciones_estado():
+        registro.agregar(operacion)
+    for operacion in operaciones_catalogo():
         registro.agregar(operacion)
     for operacion in operaciones_retencion():
         registro.agregar(operacion)

@@ -20,6 +20,7 @@ from app.core.api.errors import problema
 from app.core.database.db import cooperativa
 from app.core.security.operador import resolver_id_interno
 from app.main import app
+from app.modules.atm import redes
 from app.modules.contabilidad import cierre_diario, repository
 from app.modules.contabilidad import cierre_diario_repository as repo
 from app.modules.contabilidad import seguro_depositos_repository as repo_seguro
@@ -46,6 +47,7 @@ _CODIGOS_PASOS = [
     "ASIENTOS_SIN_CONTABILIZAR",
     "RETENIDOS",
     "CUADRE_DEL_DIA",
+    "RED_PARTIDAS",  # E10-04: saldos de redes contra partidas abiertas
     "SEGURO_DEPOSITOS",  # E4-09: solo actúa el último día contable del mes
 ]
 
@@ -116,11 +118,13 @@ def cal(monkeypatch):
         fechas = sorted(f for f, (_, c) in _CALENDARIO.items() if c and f < antes_de)
         return _fila(fechas[-1]) if fechas else None
 
-    def _primero_abierto(conn, antes_de):
+    def _primero_abierto(conn, desde, antes_de):
         fechas = sorted(
             f
             for f, (_, c) in _CALENDARIO.items()
-            if c and f < antes_de and (f.year, f.month) in estado["meses_abiertos"]
+            if c
+            and desde <= f < antes_de
+            and (f.year, f.month) in estado["meses_abiertos"]
         )
         return _fila(fechas[0]) if fechas else None
 
@@ -177,6 +181,8 @@ def cal(monkeypatch):
     monkeypatch.setattr(repo, "insertar_cierre", _insertar)
     # E4-09: ningún día de estas pruebas es el último día contable de su mes
     monkeypatch.setattr(repo_seguro, "ultimo_dia_contable", lambda conn, d, h: None)
+    # E10-04: sin diferencias en redes (se prueba en test_atm_redes)
+    monkeypatch.setattr(redes, "verificar_cuentas", lambda conn, fecha: [])
     return estado
 
 
@@ -465,6 +471,37 @@ def test_desde_el_primer_dia_propuesto_se_cierra_el_mes_completo(client, cal):
     assert cerrados == ["2026-11-26", "2026-11-27", "2026-11-30"]
 
 
+def test_primer_cierre_no_propone_meses_previos_aunque_sigan_abiertos(
+    client, cal, monkeypatch
+):
+    """Los meses anteriores al sistema siguen ABIERTOS y no se cierran."""
+    monkeypatch.setitem(_CALENDARIO, date(2026, 10, 30), (303, True))
+    cal["meses_abiertos"].add((2026, 10))
+
+    assert client.get(_PENDIENTE).json()["fecha"] == "2026-11-26"
+
+
+def test_primer_cierre_con_el_mes_anterior_cerrado_propone_el_mes_vigente(
+    client, cal, monkeypatch
+):
+    monkeypatch.setattr(cierre_diario, "_fecha_vigente", lambda conn: date(2026, 12, 2))
+    cal["meses_abiertos"].discard((2026, 11))
+
+    assert client.get(_PENDIENTE).json()["fecha"] == "2026-12-01"
+
+
+@pytest.mark.parametrize(
+    ("fecha", "inicio"),
+    [
+        (date(2026, 12, 15), date(2026, 11, 1)),
+        (date(2026, 12, 1), date(2026, 11, 1)),
+        (date(2027, 1, 31), date(2026, 12, 1)),
+    ],
+)
+def test_inicio_del_mes_anterior(fecha, inicio):
+    assert cierre_diario._inicio_mes_anterior(fecha) == inicio
+
+
 def test_primer_cierre_sin_meses_abiertos_propone_el_ultimo_dia(client, cal):
     cal["meses_abiertos"].clear()
 
@@ -477,13 +514,14 @@ def test_primer_dia_abierto_busca_en_los_meses_abiertos():
     conn = MagicMock()
     conn.execute.return_value.mappings.return_value.first.return_value = None
 
-    assert repo.primer_dia_contable_abierto(conn, _VIGENTE) is None
+    desde = date(2026, 11, 1)
+    assert repo.primer_dia_contable_abierto(conn, desde, _VIGENTE) is None
 
     sql, params = conn.execute.call_args.args
     assert "p.Estado = 'ABIERTO'" in str(sql)
-    assert "f.EsDiaContable = 1 AND f.Fecha < :fecha" in str(sql)
+    assert "f.Fecha >= :desde AND f.Fecha < :fecha" in str(sql)
     assert "ORDER BY f.Fecha\n" in str(sql)
-    assert params == {"fecha": _VIGENTE}
+    assert params == {"desde": desde, "fecha": _VIGENTE}
 
 
 def test_pendiente_es_el_dia_contable_siguiente_al_ultimo_cerrado(client, cal):

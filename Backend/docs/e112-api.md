@@ -239,3 +239,14 @@ otra fecha, envíe una nueva solicitud.
 El catálogo devuelve `409 COMISION_CON_HISTORIAL` al intentar borrar una comisión.
 Use `PATCH /api/v1/parametros/comisiones/{idComision}` con `{"estado":"I"}`
 para desactivarla y conservar sus asociaciones e historial.
+
+## Alta y consulta: categoría y grupo (15/12/2026)
+
+Pendiente de contrato que detectó el frontend.
+
+- **Alta** (`POST /api/v1/catalogos/administracion/comisiones`): las opciones de `categoria` salen de `Transacciones.CategoriaServicio` (descriptor `camposAlta`, origen `categorias-servicio`), que es la FK de `Comisiones.Categoria`. Antes estaban fijas en el código. Las de `grupo` salen de `ProductosFinancieros.GrupoProducto` activo.
+- **Servicio básico gratuito:** `BASICO` se ofrece porque se puede registrar un servicio básico con valor 0. Lo que lo impide cobrar son los disparadores de `202611201000_cuentas_producto` (H-17, D-14, D-15), que no se duplican en Python. Su `THROW 57283` ahora responde 422 `COMISION_FUERA_DE_NORMA` en lugar de `DB_57283`.
+- **Versión inicial de tarifa:** la presentación y el cálculo leen `Transacciones.ComisionValor`, que llena `trg_Comisiones_ValorInicial` (`scripts/sql/e112/004`). Sin ese disparador, el alta se revierte con 503 `CONFIGURACION_INCOMPLETA` (`THROW 57291`), en vez de confirmarse y responder 500 al releerla.
+- **Consulta** (`GET /api/v1/catalogos/comisiones`): agrega `categoria` y `grupo` (código del grupo, o `null` en el catálogo anterior), además de `idGrupoProducto`. Los campos son nuevos y opcionales para el frontend.
+
+Pruebas: `tests/unit/test_comisiones_categoria_grupo.py` y `tests/integration/test_comisiones_alta_sql_local.py` (`E112_COMISIONES_SQL=1`, copia desechable).

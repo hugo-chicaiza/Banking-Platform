@@ -565,15 +565,16 @@ def autorizadores_dotacion(
             " WHERE u.Estado = 'Activo' AND u.KeyUsuario IS NOT NULL"
             " AND u.UsuarioID <> :solicitante"
             " AND (:autorizado IS NULL OR u.UsuarioID = :autorizado)"
-            f" AND {ASIGNADO_A_AGENCIA}"
+            f" AND ({ASIGNADO_A_AGENCIA}"
+            " OR ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,ADMIN,%')"
             " ORDER BY NombreCompleto, u.UsuarioID",
             {"agencia": agencia, "solicitante": solicitante, "autorizado": autorizado},
         )
     return [
         fila
         for fila in filas
-        if "SUPERVISOR"
-        in normalizar_roles((fila["RolesWorkOS"] or "").split(","), None)
+        if {"SUPERVISOR", "ADMIN"}
+        & set(normalizar_roles((fila["RolesWorkOS"] or "").split(","), None))
     ]
 
 

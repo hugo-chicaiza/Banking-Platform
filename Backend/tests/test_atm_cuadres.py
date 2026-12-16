@@ -58,7 +58,9 @@ def _fila(**kw):
 
 @pytest.fixture
 def mundo(monkeypatch):
-    m = SimpleNamespace(fila=_fila(), asientos=[], falla=False, filas_actualizadas=1)
+    m = SimpleNamespace(
+        fila=_fila(), asientos=[], sqls=[], falla=False, filas_actualizadas=1
+    )
     m.usuario = SimpleNamespace(
         roles=("SUPERVISOR",), agencias_permitidas=lambda: ["001"]
     )
@@ -70,7 +72,11 @@ def mundo(monkeypatch):
     class _Exec:
         rowcount = 1
 
-    conn = SimpleNamespace(execute=lambda *a, **k: _Exec(), begin=_Conn().begin)
+    def ejecutar(stmt, params=None, **k):
+        m.sqls.append((str(stmt), params))
+        return _Exec()
+
+    conn = SimpleNamespace(execute=ejecutar, begin=_Conn().begin)
     m.conn = conn
 
     def asiento(c, op):
@@ -153,3 +159,14 @@ def test_formula_de_totales(monkeypatch):
     depositos, retiros = cu.calcular_totales(conn, 1, 9)
     assert depositos == Decimal(200)
     assert retiros == Decimal(100)  # retiros netos 80 + descargas 20
+
+
+def test_el_asiento_queda_ligado_al_cuadre(mundo):
+    cu.arquear(mundo.conn, mundo.usuario, 2, 5, _arqueo("115", "retenido"), "")
+    enlaces = [p for s, p in mundo.sqls if "SET IdAsientoContable" in s]
+    assert enlaces == [{"asiento": 77, "id": 5}]
+
+
+def test_cuadrado_no_toca_el_enlace(mundo):
+    cu.arquear(mundo.conn, mundo.usuario, 2, 5, _arqueo("120"), "")
+    assert not [s for s, _ in mundo.sqls if "IdAsientoContable" in s]

@@ -17,6 +17,8 @@ La bandera de ventanilla se crea apagada. La ruta y el ejecutor comprueban la in
 | 5 · Comisión en el mismo commit | Espejo por cada cobro enlazado. Se rechaza un cobro sin enlace | SQL de depósito y de transferencia, con rollback completo cuando falla el principal | Catálogo SIS institucional |
 | 6 · Sin jornada vigente | `409 JORNADA_REQUERIDA` | SQL y HTTP | — |
 
+La ficha de la solicitud (`GET /api/v1/aprobaciones/{idSolicitud}`) muestra al aprobador, en `despues`: `estado`, `jornadaSolicitante`, `motivo`, `tipoTransaccion`, `numeroComprobante` y `monto` de la original (texto con dos decimales), y `desglose` (`idDenominacion`, `valor`, `cantidad`) o `null` si no hay piezas, como en una transferencia. No incluye cuenta, nombres ni documento del cliente. Las solicitudes creadas antes de este cambio conservan solo `estado` y `jornadaSolicitante`.
+
 El comprobante de reverso se imprime en `GET /transacciones/{id}/comprobante` usando el id del espejo. Su título es «Comprobante de reverso» y muestra el comprobante reversado y la comisión devuelta, tomada de la original. Puede imprimirlo el cajero dueño de la jornada del solicitante. El ensayo de frontend y el QA independiente de #405 quedan fuera de esta entrega.
 
 ## Dependencias y configuración

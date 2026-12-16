@@ -46,6 +46,8 @@ def _fila(conn: Connection, id_solicitud: int, bloquear: bool = False) -> Fila:
 
 def _alcance(usuario: Usuario, agencia: str) -> None:
     exigir_agencia_autorizada(usuario, agencia)
+    if "ADMIN" in usuario.roles and "SUPERVISOR" not in usuario.roles:
+        return
     if exigir_agencia(usuario) != agencia:
         raise problema(403, "SIN_ACCESO_AGENCIA", "La agencia operativa no coincide.")
 
@@ -53,8 +55,10 @@ def _alcance(usuario: Usuario, agencia: str) -> None:
 def _supervisor(usuario: Usuario, actor: int, fila: Fila) -> None:
     if actor == fila["SolicitadoPor"]:
         raise problema(403, "DOBLE_CUSTODIA", "Debe confirmar otra persona.")
-    if "SUPERVISOR" not in usuario.roles:
-        raise problema(403, "SIN_PERMISO", "Se requiere un supervisor autorizado.")
+    if not {"SUPERVISOR", "ADMIN"} & set(usuario.roles):
+        raise problema(
+            403, "SIN_PERMISO", "Se requiere un supervisor o administrador autorizado."
+        )
     agencia = fila["IdAgencia"].strip()
     _alcance(usuario, agencia)
     if actor != fila["AutorizadoPor"]:
@@ -132,7 +136,7 @@ def _asignada_a_mi(
         usuario is not None
         and actor is not None
         and estado == "PENDIENTE"
-        and "SUPERVISOR" in usuario.roles
+        and bool({"SUPERVISOR", "ADMIN"} & set(usuario.roles))
         and fila["AutorizadoPor"] == actor
         and fila["SolicitadoPor"] != actor
     )
@@ -316,7 +320,9 @@ def consultar(
     jornada = repo.obtener_jornada(conn, id_jornada)
     if jornada is None:
         raise service.jornada_no_encontrada()
-    service.verificar_alcance(usuario, actor, jornada, ("CAJERO", "SUPERVISOR"))
+    service.verificar_alcance(
+        usuario, actor, jornada, ("CAJERO", "SUPERVISOR", "ADMIN")
+    )
     _alcance(usuario, jornada["IdAgencia"].strip())
     fecha = service.fecha_contable(conn, ahora_ecuador())
     filas = conn.execute(

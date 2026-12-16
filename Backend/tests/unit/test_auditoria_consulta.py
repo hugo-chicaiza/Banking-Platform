@@ -487,3 +487,41 @@ def test_agencias_del_supervisor_se_limitan_y_las_del_administrador_son_todas():
     repository.listar_agencias(conn, ("002", "003"))  # pyright: ignore[reportArgumentType]
     assert consultas[0]["todas"] == 1
     assert consultas[1] == {"todas": 0, "agencias": ["002", "003"]}
+
+
+# ---------------------------------------------------------------------------
+# Selector de usuario del filtro: id + nombre + rol, sin datos sensibles
+# ---------------------------------------------------------------------------
+
+
+def test_busqueda_usuarios_devuelve_nombre_rol_sin_datos_sensibles(http, monkeypatch):
+    _sesion("AUDITOR")
+    visto: dict[str, Any] = {}
+
+    def falso(conn, q, agencias, page, page_size):
+        visto.update(q=q, agencias=agencias)
+        return [
+            {
+                "UsuarioID": 7,
+                "Nombre": "Ana Pérez",
+                "RolesWorkOS": "ASESOR,CAJERO",
+                "Agencia": "001",
+                "Email": "a@x.ec",
+            }
+        ], 1
+
+    monkeypatch.setattr(repository, "buscar_usuarios", falso)
+    r = http.post(f"{BASE}/usuarios/busqueda", json={"q": "ana"})
+    assert r.status_code == 200
+    assert r.json()["items"] == [
+        {"id": 7, "nombre": "Ana Pérez", "rol": "CAJERO", "agencia": "001"}
+    ]
+    assert r.headers["cache-control"] == "no-store"
+    assert visto == {"q": "ana", "agencias": None}
+
+
+def test_busqueda_usuarios_exige_dos_caracteres_y_rol_de_lectura(http):
+    _sesion("ADMIN")
+    assert http.post(f"{BASE}/usuarios/busqueda", json={"q": "a"}).status_code == 400
+    _sesion("CAJERO")
+    assert http.post(f"{BASE}/usuarios/busqueda", json={"q": "ana"}).status_code == 403

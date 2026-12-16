@@ -1,11 +1,14 @@
 """PDF de ventanilla construido solo con los campos autorizados del comprobante."""
 
+import logging
+from collections.abc import Mapping
 from typing import Any
 
-from sqlalchemy import Connection, RowMapping, bindparam, text
+from sqlalchemy import Connection, bindparam, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
+from app.core.database.db import get_engine
 from app.core.pdf.documento import DocumentoPdf
 from app.core.pdf.institucion import institucion_actual
 from app.core.security.auth import Usuario
@@ -17,6 +20,8 @@ from app.core.security.operador import (
 )
 from app.modules.transacciones.repository import comision_de
 from app.modules.transacciones.service import transaccion_no_encontrada
+
+logger = logging.getLogger(__name__)
 
 _EVENTO_IMPRESION = {
     False: "TRX_COMPROBANTE_IMPRESO",
@@ -31,17 +36,46 @@ _OPERACIONES = {
 }
 
 
+def _nombre_cajero(creado_por: object, usuario: Usuario, actor: int) -> str:
+    """Nombre del cajero que registró la operación.
+
+    Organizacion.Usuarios vive en SeguridadDB, no en CooperativaDB: unirla en la consulta
+    del comprobante fallaba con «Invalid object name» (500, QA Azure traceId deec20fc).
+    Se lee aparte, como Créditos (expediente.documento_operador) y Contabilidad
+    (trazabilidad._nombres). Si SeguridadDB no responde, el comprobante igual sale: con
+    el nombre de la sesión si quien imprime es quien registró, si no «No disponible».
+    """
+    if not isinstance(creado_por, int):
+        return "No disponible"
+    id_cajero = creado_por
+    try:
+        with get_engine("seguridad").connect() as seguridad:
+            nombre = seguridad.execute(
+                text("""
+                    SELECT NULLIF(LTRIM(RTRIM(CONCAT(Nombres, ' ', Apellidos))), '')
+                    FROM Organizacion.Usuarios WHERE UsuarioID = :id
+                """),
+                {"id": id_cajero},
+            ).scalar_one_or_none()
+    except SQLAlchemyError as exc:
+        logger.warning("comprobante: sin nombre del cajero tipo=%s", type(exc).__name__)
+        nombre = None
+    if nombre:
+        return str(nombre)
+    return usuario.nombre if id_cajero == actor and usuario.nombre else "No disponible"
+
+
 def _enmascarar(terminacion: object) -> str:
     digitos = str(terminacion or "")
     valida = len(digitos) == 4 and digitos.isascii() and digitos.isdecimal()
     return f"****{digitos}" if valida else "****"
 
 
-def _es_reverso(fila: RowMapping) -> bool:
+def _es_reverso(fila: Mapping[str, Any]) -> bool:
     return fila.get("TipoOperacion") == "Reverso"
 
 
-def _muestra_saldo(fila: RowMapping, reimpresion: bool) -> bool:
+def _muestra_saldo(fila: Mapping[str, Any], reimpresion: bool) -> bool:
     """Solo si el titular o un autorizado estuvo en ventanilla con su documento revisado.
 
     Una reimpresión lo omite: quien la recibe puede ser otra persona.
@@ -113,7 +147,7 @@ def _impuesto(conn: Connection, id_transaccion: int) -> Any:
 
 def _lineas(
     conn: Connection,
-    fila: RowMapping,
+    fila: Mapping[str, Any],
     id_transaccion: int,
     numero: str,
     agencia: str,
@@ -184,7 +218,7 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                        t.FechaHoraSistema, f.Fecha AS FechaContable,
                        RIGHT(RTRIM(c.NumeroCuenta), 4) AS Terminacion,
                        RIGHT(RTRIM(d.NumeroCuenta), 4) AS TerminacionDestino,
-                       CONCAT(u.Nombres, ' ', u.Apellidos) AS Cajero,
+                       t.CreadoPor,
                        p.Rol AS RolPersona, p.DocumentoVerificado,
                        COALESCE(p.Nombre, NULLIF(TRIM(cl.RazonSocial), ''),
                            NULLIF(TRIM(CONCAT_WS(' ', cl.Nombres, cl.Apellidos)), ''))
@@ -203,7 +237,6 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                 LEFT JOIN Transacciones.TransaccionPersona AS p
                   ON p.IdTransaccion = t.IdTransaccion
                 LEFT JOIN Clientes.Cliente AS cl ON cl.IdCliente = p.IdCliente
-                LEFT JOIN Organizacion.Usuarios AS u ON u.UsuarioID = t.CreadoPor
                 LEFT JOIN Transacciones.Transaccion AS o
                   ON o.IdTransaccion = t.IdTransaccionRelacionada
                  AND t.TipoOperacion = 'Reverso'
@@ -232,6 +265,7 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
             raise problema(
                 409, "COMPROBANTE_NO_DISPONIBLE", "La operación no tiene comprobante."
             )
+        fila = {**fila, "Cajero": _nombre_cajero(fila["CreadoPor"], usuario, actor)}
         reimpresion = bool(fila["Reimpresion"])
         tipo = "Reimpresion" if reimpresion else "Original"
         with auditar(

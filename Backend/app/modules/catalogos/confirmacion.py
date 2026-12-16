@@ -23,6 +23,8 @@ from app.core.config.settings import get_settings
 CATALOGOS_CON_CONFIRMACION = frozenset(
     {"sistemas-amortizacion", "canales", "denominaciones", "tipos-movimiento-caja"}
 )
+# E1-09 AC 3: además, el cambio espera la aprobación de otra persona (aprobacion.py)
+CATALOGOS_CON_APROBACION = frozenset({"canales", "denominaciones"})
 ADVERTENCIA = (
     "Este cambio puede alterar la lógica de negocio de la plataforma. "
     "Para continuar, ingrese el código de confirmación."
