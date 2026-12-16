@@ -132,5 +132,6 @@ def test_admin_aprueba_toda_la_cola_sin_permisos_workos():
 def test_tarjeta_admite_admin_como_aprobador():
     from app.modules.tarjetas.aprobacion import OPERACION
 
+    assert OPERACION.roles_aprobacion is not None
     assert "ADMIN" in OPERACION.roles_aprobacion
     assert OPERACION.permite_aprobar(_actor(["SUPERVISOR"]))
