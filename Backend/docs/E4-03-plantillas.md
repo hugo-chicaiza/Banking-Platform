@@ -4,8 +4,7 @@ Esta rama depende del código y de las migraciones E4-01.
 
 - `GET /contabilidad/tipos-asiento/{id}/plantillas` lista versiones.
 - `GET /contabilidad/plantillas/{id}` incluye el detalle.
-- `POST /contabilidad/tipos-asiento/{id}/plantillas` guarda una nueva versión
-  pendiente y devuelve 202. Requiere una plantilla base única para el tipo.
+- `POST /contabilidad/tipos-asiento/{id}/plantillas` guarda una versión pendiente y devuelve 202. Acepta el alta inicial de familias soportadas y nuevas versiones de familias existentes.
 - `POST /contabilidad/plantillas/simulaciones` recibe líneas, montos de
   ejemplo y un mapa de cuentas para los roles en prueba. Devuelve las líneas
   y el total de débitos usando el mismo resolvedor del motor.
@@ -17,8 +16,7 @@ versión anterior. Los disparadores de E4-01 protegen el detalle registrado.
 
 La creacion devuelve 202 con `idPlantillaAsiento` e `idSolicitud`.
 La cola E0-08 resuelve `CON-PLANTILLA` con sus endpoints de aprobar y rechazar.
-El solicitante requiere CONTADOR y `con-plantilla-editar`. El aprobador requiere
-el permiso efectivo `con-plantilla-aprobar` en WorkOS y debe ser otra persona.
+El solicitante puede ser CONTADOR, ADMIN o SUPERVISOR y requiere `con-plantilla-editar` efectivo para E0-08. Con el editor activo, necesita también el acceso a la función de edición de plantillas. El aprobador requiere `con-plantilla-aprobar` efectivo en WorkOS, incluso si tiene rol ADMIN, y debe ser otra persona.
 Al ejecutar se registra `CON_PLANTILLA_PROGRAMADA`. Una solicitud rechazada
 conserva la version inactiva y el resultado historico en E0-08. Cree una nueva
 version para presentar una propuesta distinta.
@@ -57,11 +55,17 @@ los permisos efectivos del solicitante y aprobador al ejecutar acciones.
 | `GET /contabilidad/plantillas/catalogos` | Objeto con `tiposAsiento` y `conceptosContables`. Los tipos incluyen `IdTipoAsiento`, `Codigo`, `Nombre`, `Descripcion`, `EsManual` y `Estado`. Los conceptos incluyen `IdConceptoContable`, `CodigoConcepto`, `ConceptoDetalle` y `Estado` |
 | `GET /contabilidad/cuentas-contables?imputable=true&q=texto` | CON-03 existente, con su permiso de lectura. Para elegir una cuenta fija, mostrar únicamente auxiliares de 8 dígitos con `estado: "Activo"` y usar `idCuentaContable` como valor |
 | `GET /contabilidad/plantillas/{id_plantilla}` | Cabecera, tipo, concepto y `lineas` ordenadas. Cada línea incluye `Orden`, `IdCuentaContable`, `CodigoCuenta`, `NombreCuenta`, `TipoMovimiento`, `ComponenteImporte`, `OrigenCuenta` y `CodigoRol`. Las cuentas dinámicas se resuelven con el contexto y pueden devolver campos de cuenta nulos |
-| `POST /contabilidad/tipos-asiento/{id_tipo}/plantillas` | Crea y envía una nueva versión de una familia existente. Recibe `codigoPlantilla`, `nombre`, `vigenciaDesde` (fecha ISO) y `lineas`. Cada línea recibe `lado`, `origen`, `base` y, según su origen, `cuenta` o `rol`. Devuelve 202 con `idPlantillaAsiento` e `idSolicitud` |
+| `POST /contabilidad/tipos-asiento/{id_tipo}/plantillas` | Recibe `codigoPlantilla`, `nombre`, `vigenciaDesde` (fecha ISO) y `lineas`. Para la primera versión, añadir `idConceptoContable` y `soloPrimeraVersion:true`. Cada línea recibe `lado`, `origen`, `base` y, según su origen, `cuenta` o `rol`. Devuelve 202 con `idPlantillaAsiento` e `idSolicitud` |
 | `POST /contabilidad/plantillas/simulaciones` | Valida y simula `lineas` con `montos` por componente y, cuando correspondan, mapas `producto` y `contraproducto` por rol y la cuenta `comision`. Devuelve `lineas` y `total` |
 | `GET /contabilidad/plantillas/{id_plantilla}/solicitudes` | Devuelve el resumen E0-08 visible para el usuario, con `idSolicitud`, `estado`, `puedeAprobar`, `puedeRechazar` y `puedeCancelar`. Devuelve `null` cuando no hay una solicitud visible |
 | `POST /contabilidad/plantillas/{id_plantilla}/solicitudes` | Reintenta el envío de la versión existente si la versión se guardó y la solicitud no llegó a crearse. Se mantienen las validaciones de E0-08 |
 | `GET /aprobaciones/{idSolicitud}` y `POST /aprobaciones/{idSolicitud}/{acción}` | Ficha con eventos y resolución en la cola existente. Acciones `aprobar`, `rechazar` y `cancelar`. Para rechazar, enviar `comentario` obligatorio |
+
+### Alta inicial del pago judicial
+
+1. En **Plantillas contables**, abrir **Crear plantilla**. Seleccionar el tipo de asiento automático y el concepto activos, ambos con código `CUENTAS_RETENCION_PAGO`. Los IDs se obtienen de `GET /api/v1/contabilidad/plantillas/catalogos`.
+2. Preparar una fecha posterior al día contable actual. En el alta, la interfaz precarga débito `PRODUCTO/RESTRINGIDO` y crédito `CONTRAPRODUCTO/CAPITAL`. Ambas líneas usan `PRINCIPAL` y `cuenta:null`. Si ya existe la familia, usar **Preparar nueva versión** en su detalle o recuperar el envío del borrador existente.
+3. Confirmar el envío. Abrir la solicitud `CON-PLANTILLA` devuelta y aprobarla en E0-08 con una segunda persona. Comprobar `CON_PLANTILLA_CREADA`, el historial de la solicitud, `CON_PLANTILLA_PROGRAMADA` y la vigencia resultante. La plantilla solo se usa desde la fecha aprobada.
 
 El resumen de versión contiene `IdPlantillaAsiento`, `CodigoPlantilla`, `Nombre`,
 `Version`, `Estado`, `Origen`, `VigenciaDesde`, `VigenciaHasta`,

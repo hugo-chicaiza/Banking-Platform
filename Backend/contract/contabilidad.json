@@ -25742,6 +25742,7 @@
         ]
       },
       "post": {
+        "description": "Crea y envía una versión pendiente a E0-08. Para el alta inicial envíe codigoPlantilla, idConceptoContable y soloPrimeraVersion=true. El tipo automático y el concepto deben estar activos. CUENTAS_RETENCION_PAGO exige dos líneas sobre PRINCIPAL, ambas sin cuenta fija. Se requiere un aprobador distinto con con-plantilla-aprobar.",
         "operationId": "crear_api_v1_contabilidad_tipos_asiento__id_tipo__plantillas_post",
         "parameters": [
           {

@@ -127,6 +127,7 @@ def test_admin_respeta_permisos_sensibles():
         "CTA-RETENCION",
         "CTA-LIBERACION",
         "RET-EJECUTAR",
+        "CON-PLANTILLA",
         "SEG-USUARIO-ROLES",
         "SEG-USUARIO-ALTA",
         "PAR-EDITAR",

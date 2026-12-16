@@ -19,6 +19,7 @@ APROBACION_EXPLICITA = frozenset(
         "CTA-RETENCION",
         "CTA-LIBERACION",
         "RET-EJECUTAR",
+        "CON-PLANTILLA",
         "SEG-USUARIO-ROLES",
         "SEG-USUARIO-ALTA",
         "PAR-EDITAR",
