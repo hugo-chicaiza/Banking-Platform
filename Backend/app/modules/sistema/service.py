@@ -10,11 +10,13 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.core.security import audit
 from app.core.security.auth import Usuario
-from app.core.tareas import ejecutor, registro
+from app.core.tareas import cadencia, ejecutor, registro
 from app.core.tareas.ejecutor import Conteo, TareaEnCurso, TareaRechazada
 from app.modules.sistema import repository as repo
 from app.modules.sistema.schemas import (
     CambioEstadoResultado,
+    CambioHorarioEntrada,
+    CambioHorarioResultado,
     EjecucionManualResultado,
     EjecucionTarea,
     PageEjecucionesTarea,
@@ -85,6 +87,14 @@ def listar_tareas(conn: Connection) -> list[TareaEstado]:
         en_curso = (
             ultima is not None and ultima.fin_utc is None and ultima.resultado is None
         )
+        base = registro.CADENCIAS.get(codigo)
+        vigente = (
+            None
+            if base is None
+            else cadencia.con_horario(
+                base, fila.get("HorarioIntervaloSeg"), fila.get("HorarioHora")
+            )
+        )
         resultado.append(
             TareaEstado(
                 codigo=codigo,
@@ -100,6 +110,17 @@ def listar_tareas(conn: Connection) -> list[TareaEstado]:
                 ),
                 en_curso=en_curso,
                 ultima_ejecucion=ultima,
+                tipo_horario=(
+                    None
+                    if vigente is None
+                    else "intervalo"
+                    if vigente.segundos is not None
+                    else "anual"
+                    if vigente.mes is not None
+                    else "diaria"
+                ),
+                hora=None if vigente is None else vigente.hora,
+                intervalo_segundos=None if vigente is None else vigente.segundos,
             )
         )
     resultado.sort(key=_prioridad_estado)
@@ -320,4 +341,84 @@ def cambiar_estado(
     )
     return CambioEstadoResultado(
         codigo=codigo, estado=estado, estado_anterior=anterior, critica=critica
+    )
+
+
+def cambiar_horario(
+    conn: Connection,
+    codigo: str,
+    entrada: CambioHorarioEntrada,
+    usuario: Usuario,
+    ip: str,
+) -> CambioHorarioResultado:
+    """Guarda la hora o el intervalo de una tarea; el planificador lo toma en su ciclo."""
+    tarea = repo.obtener_tarea(conn, codigo)
+    if tarea is None:
+        raise problema(404, "TAREA_NO_EXISTE", "La tarea programada no existe.")
+    base = registro.CADENCIAS.get(codigo)
+    if base is None:
+        raise problema(
+            409, "TAREA_SIN_HORARIO", "La tarea no la planifica esta aplicación."
+        )
+    if (base.segundos is not None) != (entrada.intervalo_segundos is not None):
+        raise problema(
+            400,
+            "HORARIO_INVALIDO",
+            "La tarea es periódica: indique intervaloSegundos."
+            if base.segundos is not None
+            else "La tarea es diaria o anual: indique hora.",
+        )
+    ventana = tarea.get("VentanaEsperadaMin")
+    if (
+        entrada.intervalo_segundos is not None
+        and ventana is not None
+        and entrada.intervalo_segundos > int(ventana) * 60
+    ):
+        raise problema(
+            400,
+            "HORARIO_INVALIDO",
+            f"El intervalo no puede superar la ventana esperada ({int(ventana)} min).",
+        )
+    critica = codigo in TAREAS_CRITICAS
+    if critica and not entrada.confirmar_critica:
+        raise problema(
+            409,
+            "CONFIRMACION_REQUERIDA",
+            "Es una tarea crítica de seguridad: confirme explícitamente el cambio.",
+        )
+    nueva = cadencia.con_horario(base, entrada.intervalo_segundos, entrada.hora)
+    anterior = str(tarea.get("Programacion") or "")
+    programacion = cadencia.descripcion(nueva)
+    repo.cambiar_horario(
+        conn, codigo, entrada.hora, entrada.intervalo_segundos, programacion
+    )
+    conn.commit()
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="SIS_TAREA_HORARIO",
+            tabla="Sistema.Tarea",
+            id_registro=codigo,
+            resultado="Exitoso",
+            usuario=usuario.interno(),
+            ip=ip,
+            descripcion=f"tarea={codigo} horario={programacion} critica={critica}",
+            roles=usuario.roles_texto(),
+            agencia=usuario.agencia(),
+            sesion=usuario.id_sesion,
+            cambios={
+                "codigo": codigo,
+                "motivo": entrada.motivo,
+                "programacionAnterior": anterior,
+                "programacionNueva": programacion,
+                "critica": critica,
+                "confirmada": entrada.confirmar_critica,
+            },
+        )
+    )
+    return CambioHorarioResultado(
+        codigo=codigo,
+        programacion=programacion,
+        hora=entrada.hora,
+        intervalo_segundos=entrada.intervalo_segundos,
+        critica=critica,
     )

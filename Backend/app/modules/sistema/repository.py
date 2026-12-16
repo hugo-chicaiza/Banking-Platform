@@ -7,7 +7,7 @@ from sqlalchemy import Connection, text
 _LISTAR_TAREAS = text(
     """
     SELECT Codigo, Descripcion, Modulo, Programacion, Estado, PermiteManual,
-           VentanaEsperadaMin
+           VentanaEsperadaMin, HorarioHora, HorarioIntervaloSeg
     FROM Sistema.Tarea
     ORDER BY Modulo ASC, Codigo ASC
     """
@@ -31,7 +31,7 @@ _ULTIMAS_EJECUCIONES = text(
 _OBTENER_TAREA = text(
     """
     SELECT Codigo, Descripcion, Modulo, Programacion, Estado, PermiteManual,
-           VentanaEsperadaMin
+           VentanaEsperadaMin, HorarioHora, HorarioIntervaloSeg
     FROM Sistema.Tarea
     WHERE Codigo = :codigo
     """
@@ -115,3 +115,24 @@ def listar_ejecuciones(
 def ultima_ejecucion(conn: Connection, codigo: str) -> dict[str, Any] | None:
     fila = conn.execute(_ULTIMA_EJECUCION, {"codigo": codigo}).mappings().first()
     return dict(fila) if fila is not None else None
+
+
+def cambiar_horario(
+    conn: Connection,
+    codigo: str,
+    hora: str | None,
+    intervalo: int | None,
+    programacion: str,
+) -> None:
+    conn.execute(
+        text(
+            "UPDATE Sistema.Tarea SET HorarioHora=:hora, HorarioIntervaloSeg=:intervalo,"
+            " Programacion=:programacion WHERE Codigo=:codigo"
+        ),
+        {
+            "codigo": codigo,
+            "hora": hora,
+            "intervalo": intervalo,
+            "programacion": programacion,
+        },
+    )
