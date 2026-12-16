@@ -121,6 +121,12 @@ def _devengar_interes_credito() -> Conteo:
     return ejecutar()
 
 
+def _verificar_saldos_contables() -> Conteo:
+    from app.modules.contabilidad.verificacion_saldos import ejecutar
+
+    return ejecutar()
+
+
 def _cerrar_sesiones_vencidas() -> Conteo:
     from app.modules.auth.sesiones_tarea import ejecutar
 
@@ -137,6 +143,7 @@ TAREAS: dict[str, Tarea] = {
     "CRE_DEBITO_AUTOMATICO": Tarea("CRE_DEBITO_AUTOMATICO", _debitar_cuota_credito),
     "CRE_MORA": Tarea("CRE_MORA", _devengar_mora_credito),
     "CRE_DEVENGO": Tarea("CRE_DEVENGO", _devengar_interes_credito),
+    "CON_VERIFICAR_SALDOS": Tarea("CON_VERIFICAR_SALDOS", _verificar_saldos_contables),
     "CLI_ARCHIVOS_HUERFANOS": Tarea("CLI_ARCHIVOS_HUERFANOS", _archivos_huerfanos),
     "ATM06_RECUPERACION": Tarea("ATM06_RECUPERACION", _atm06_recuperacion),
     "SIS_VIGILANTE": Tarea("SIS_VIGILANTE", _vigilante),
@@ -189,6 +196,8 @@ CADENCIAS: dict[str, Cadencia] = {
     "CRE_DEBITO_AUTOMATICO": diaria("00:45"),
     "CRE_MORA": diaria("00:50"),
     "CRE_DEVENGO": diaria("00:55"),
+    # Despues de las de credito, que tambien contabilizan
+    "CON_VERIFICAR_SALDOS": diaria("01:15"),
 }
 
 

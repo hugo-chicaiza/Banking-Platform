@@ -21,6 +21,7 @@ import pyodbc
 import pytest
 
 from app.core.migraciones.archivos import lotes
+from app.modules.contabilidad.verificacion_saldos import _COMPARAR
 
 _EN_CI = os.getenv("GITHUB_ACTIONS") == "true" and bool(os.getenv("E6_SQL_CI_PORT"))
 pytestmark = pytest.mark.skipif(
@@ -122,6 +123,12 @@ def base() -> Iterator[str]:
                         REFERENCES Contabilidad.CuentasContables (IdCuentaContable),
                     Saldo decimal(18,2) NOT NULL DEFAULT 0,
                     FechaModificacion datetime2 NULL
+                );
+                ALTER TABLE Contabilidad.CuentasContables
+                    ADD Estado bit NOT NULL DEFAULT 1;
+                CREATE TABLE Contabilidad.AsientoContable (
+                    IdAsientoContable int PRIMARY KEY,
+                    Estado varchar(20) NOT NULL
                 );
                 CREATE TABLE Contabilidad.MovimientosContables (
                     IdMovimientoContable int IDENTITY PRIMARY KEY,
@@ -350,3 +357,48 @@ def test_reversion_y_reaplicacion(base, conn):
     _aplicar_migracion(conn, _UP)  # idempotente
 
     assert "7" not in _contabilizar(conn, asiento)
+
+
+def test_la_verificacion_nocturna_usa_la_misma_regla(conn):
+    """#386: lo que guarda el procedimiento coincide con lo que recalcula la tarea, y un
+    saldo alterado o un asiento sin contabilizar se distinguen."""
+
+    def distintas() -> dict[str, tuple[Decimal, Decimal]]:
+        return {
+            codigo: (guardado, lineas)
+            for _, codigo, _, guardado, lineas in conn.execute(_COMPARAR.text)
+            if guardado != lineas
+        }
+
+    asientos = {
+        1: ("CONTABILIZADO", [("5401", "DEBITO"), ("149905", "CREDITO")]),
+        2: ("REVERSADO", [("360201", "DEBITO"), ("110105", "CREDITO")]),
+        3: ("PENDIENTE", [("7304", "DEBITO"), ("740405", "CREDITO")]),
+    }
+    conn.execute("BEGIN TRANSACTION")
+    try:
+        for id_asiento, (estado, lineas) in asientos.items():
+            conn.execute(
+                "INSERT Contabilidad.AsientoContable VALUES (?, ?)", id_asiento, estado
+            )
+            for cuenta, tipo in lineas:
+                conn.execute(
+                    "INSERT Contabilidad.MovimientosContables "
+                    "(IdAsientoContable, IdCuentaContable, TipoMovimiento, Monto) "
+                    "SELECT ?, IdCuentaContable, ?, 100 "
+                    "FROM Contabilidad.CuentasContables WHERE CodigoCuenta = ?",
+                    id_asiento,
+                    tipo,
+                    cuenta,
+                )
+            if estado != "PENDIENTE":
+                conn.execute(_NUEVO, id_asiento)
+        assert distintas() == {}
+
+        conn.execute(
+            "UPDATE Contabilidad.CuentasContables SET Saldo = Saldo + 7 "
+            "WHERE CodigoCuenta = '14'"
+        )
+        assert distintas() == {"14": (Decimal("-93.00"), Decimal("-100.00"))}
+    finally:
+        conn.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
