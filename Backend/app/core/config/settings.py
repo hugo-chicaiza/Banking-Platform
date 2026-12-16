@@ -97,10 +97,31 @@ class Settings(BaseSettings):
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
     revelacion_exige_mfa: bool = True
 
-    e104_politica_roles_activa: bool = False
-    e104_politica_roles: str | None = None
-    e104_permiso_aprobar_roles: str = ""
-    e104_recuperar_correo: bool = False
+    @property
+    def e104_politica_roles_activa(self) -> bool:
+        from app.modules.auth.politica_roles import institucional
+
+        return institucional().activa
+
+    @property
+    def e104_politica_roles(self) -> str | None:
+        from app.modules.auth.politica_roles import institucional
+
+        politica = institucional().politica
+        return politica.model_dump_json() if politica else None
+
+    @property
+    def e104_permiso_aprobar_roles(self) -> str:
+        from app.modules.auth.politica_roles import institucional
+
+        return institucional().permiso
+
+    @property
+    def e104_recuperar_correo(self) -> bool:
+        from app.modules.auth.politica_roles import institucional
+
+        return institucional().recuperar_correo
+
     e907_instrumentos_demo: bool = False
     e913_devengo_cierre: bool = False
     e613_inicio_devengo: date | None = None
@@ -216,6 +237,10 @@ class Settings(BaseSettings):
     # Documentos (E5-08, P4-10): contenido cifrado (AES-256-GCM) en la colección
     # `documentos` de MongoDB; sin clave o sin MONGO_URI responde 503.
     documentos_clave: SecretStr = SecretStr("")  # AES-256-GCM: 64 hex
+    creditos_omitir_mongo_plan_pdf: bool = Field(
+        default=False,
+        description="Genera el PDF del plan de crédito y omite su almacenamiento y lectura en MongoDB",
+    )
     documentos_clamav_host: str = ""
     documentos_clamav_port: Annotated[int, Field(ge=1, le=65535)] = 3310
     documentos_max_bytes: Annotated[int, Field(ge=1024, le=15 * 1024 * 1024)] = (

@@ -1,7 +1,6 @@
 """API de aprobaciones con identidad efectiva y contexto multiagencia existentes."""
 
 from datetime import datetime
-from functools import lru_cache
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -9,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Res
 from pydantic import ConfigDict, Field, field_validator
 
 from app.core import csv as exportacion
-from app.core.api.errors import ProblemDetailsRoute, problema
+from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.api.schemas import CamelModel
 from app.core.security import audit
@@ -20,8 +19,10 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.contratos import (
     Aprobacion,
     Bandeja,
+    EstadoSolicitud,
     FiltrosHistorial,
     HistorialAprobaciones,
+    IdSolicitud,
     IndicadoresAprobacion,
     IndicadoresEntrada,
     Rechazo,
@@ -34,10 +35,17 @@ from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.aprobaciones.servicio import Servicio
 
+
+class ResolucionSolicitud(CamelModel):
+    id_solicitud: IdSolicitud
+    estado: EstadoSolicitud
+
+
 router = APIRouter(
     prefix="/aprobaciones",
     tags=["Aprobaciones"],
     route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
     dependencies=[Depends(require_auth)],
     lifespan=lifespan,
 )
@@ -62,7 +70,6 @@ class Solicitar(CamelModel):
         return valor
 
 
-@lru_cache
 def servicio() -> Servicio:
     return Servicio(motor("seguridad"), motor("cooperativa"), registro_inicial())
 
@@ -350,7 +357,7 @@ def comprobar_agencia(id_: int, actor: Actor, cola: Servicio, usuario) -> None:
     alcance_operativo(actor, usuario, datos.id_agencia)
 
 
-@router.post("/{idSolicitud}/aprobar")
+@router.post("/{idSolicitud}/aprobar", responses={200: {"model": ResolucionSolicitud}})
 def aprobar(
     id_: Id,
     datos: Aprobacion,
@@ -363,7 +370,7 @@ def aprobar(
     return cola.aprobar(actor, id_, datos.comentario, contexto(request, usuario))
 
 
-@router.post("/{idSolicitud}/rechazar")
+@router.post("/{idSolicitud}/rechazar", responses={200: {"model": ResolucionSolicitud}})
 def rechazar(
     id_: Id,
     datos: Rechazo,
@@ -378,7 +385,7 @@ def rechazar(
     )
 
 
-@router.post("/{idSolicitud}/cancelar")
+@router.post("/{idSolicitud}/cancelar", responses={200: {"model": ResolucionSolicitud}})
 def cancelar(
     id_: Id,
     datos: Aprobacion,
@@ -397,7 +404,9 @@ def cancelar(
     )
 
 
-@router.post("/{idSolicitud}/cerrar-fallida")
+@router.post(
+    "/{idSolicitud}/cerrar-fallida", responses={200: {"model": ResolucionSolicitud}}
+)
 def cerrar_fallida(
     id_: Id,
     datos: Rechazo,

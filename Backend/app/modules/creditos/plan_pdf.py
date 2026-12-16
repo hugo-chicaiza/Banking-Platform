@@ -19,8 +19,7 @@ from app.modules.creditos.schemas import CuotaSimulada
 _PDF = "application/pdf"
 
 
-def guardar_plan_pdf(
-    documentos: ServicioDocumentos,
+def generar_plan_pdf(
     *,
     id_solicitud: int,
     version: int,
@@ -28,14 +27,9 @@ def guardar_plan_pdf(
     cuotas: Sequence[CuotaSimulada],
     institucion: Institucion,
     generado_por: str,
-    clave_reservada: UUID | None = None,
     interes_previo_revision: Decimal | None = None,
-) -> Referencia:
-    """Guarda una copia nueva de los importes calculados por CRE-02.
-
-    El llamador autoriza y bloquea la solicitud. La referencia se vincula al plan
-    en la transacción de negocio y se compensa si la transacción revierte.
-    """
+) -> bytes:
+    """Renderiza los importes calculados por CRE-02 para una versión del plan."""
     if id_solicitud <= 0 or not 1 <= version <= 32767 or not 1 <= len(cuotas) <= 600:
         raise ValueError("Identificador, versión o cantidad de cuotas no válidos.")
     doc = DocumentoPdf(
@@ -89,8 +83,16 @@ def guardar_plan_pdf(
         ],
         anchos=(1, 2.3, 2.2, 2, 2, 2, 2, 2, 2.2),
     )
+    return doc.contenido()
+
+
+def guardar_plan_pdf(
+    documentos: ServicioDocumentos,
+    contenido: bytes,
+    clave_reservada: UUID | None = None,
+) -> Referencia:
     return documentos.guardar(
-        doc.contenido(),
+        contenido,
         origen="creditos",
         generado_por_sistema=True,
         tipos=(_PDF,),

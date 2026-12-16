@@ -69,3 +69,27 @@ def test_nivel_auditado_usa_roles_vigentes_y_no_infiere_sin_configuracion(monkey
     assert politica_roles.nivel_auditado(("sin-nivel",)) is None
     ajustes.e104_politica_roles = None
     assert politica_roles.nivel_auditado(("AUDITOR",)) is None
+
+
+def test_configuracion_global(monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+
+    from app.core.config.settings import get_settings
+    from app.core.database import db
+    from app.modules.parametros import general
+
+    cfg = get_settings().model_copy(update={"cooperativa_db_server": "lab"})
+    monkeypatch.setattr(politica_roles, "get_settings", lambda: cfg)
+    monkeypatch.setattr(db, "get_engine", lambda _: MagicMock())
+    datos = {
+        "activa": True,
+        "permiso": "qa:roles",
+        "politica": politica().model_dump(mode="json"),
+        "recuperar_correo": False,
+    }
+    monkeypatch.setattr(general, "valor", lambda *_: json.dumps(datos))
+    assert cfg.e104_politica_roles_activa
+    datos["permiso"] = ""
+    with pytest.raises(HTTPException):
+        politica_roles.institucional()

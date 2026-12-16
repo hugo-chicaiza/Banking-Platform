@@ -48,23 +48,42 @@ class Aprobacion(BaseModel):
 def motor_corte() -> Engine:
     cfg = get_settings()
     user = cfg.e201_servicio_sql_user.strip()
-    if (
-        not user
-        or not cfg.e201_servicio_sql_password.get_secret_value()
-        or user.casefold() in {cfg.cooperativa_db_user.casefold(), "devcat"}
-    ):
-        raise problema(
-            503,
-            "CORTE_NO_CONFIGURADO",
-            "Falta el principal privado del servicio de corte.",
+    password = cfg.e201_servicio_sql_password
+    if user.startswith("msi:"):
+        try:
+            cliente = str(UUID(user[4:]))
+        except ValueError:
+            cliente = ""
+        if (
+            not cliente
+            or password.get_secret_value()
+            or cliente == cfg.azure_client_id.strip().lower()
+        ):
+            raise problema(
+                503, "CORTE_NO_CONFIGURADO", "Identidad de corte inválida o compartida."
+            )
+        privada = cfg.model_copy(
+            update={"db_auth_mode": "managed_identity", "azure_client_id": cliente}
         )
-    privada = cfg.model_copy(
-        update={
-            "db_auth_mode": "sql",
-            "cooperativa_db_user": user,
-            "cooperativa_db_password": cfg.e201_servicio_sql_password,
-        }
-    )
+    else:
+        if (
+            not user
+            or not password.get_secret_value()
+            or ";" in user
+            or user.casefold() in {cfg.cooperativa_db_user.strip().casefold(), "devcat"}
+        ):
+            raise problema(
+                503,
+                "CORTE_NO_CONFIGURADO",
+                "Falta el principal privado del servicio de corte.",
+            )
+        privada = cfg.model_copy(
+            update={
+                "db_auth_mode": "sql",
+                "cooperativa_db_user": user,
+                "cooperativa_db_password": password,
+            }
+        )
     url = URL.create(
         "mssql+pyodbc",
         query={"odbc_connect": privada.odbc_connection_string("cooperativa")},

@@ -95,15 +95,31 @@ def _porcentaje(conn: Connection, clave: str, fecha: date) -> Decimal:
 
 def _tope(conn: Connection, fecha: date, *, anual: bool) -> Decimal | None:
     cierre = repo.cierre_anterior(conn, fecha, anual=anual)
-    if cierre is None:
+    if anual and cierre is None:
         return None
-    anio, mes = cierre
-    inicio = date(anio, mes, 1)
-    fin = date(anio, mes, monthrange(anio, mes)[1])
+    if cierre is None:
+        inicio = fecha.replace(day=1)
+        fin = fecha
+    else:
+        anio, mes = cierre
+        inicio = date(anio, mes, 1)
+        fin = date(anio, mes, monthrange(anio, mes)[1])
+    vigente = repo.grupo_capital(conn, fecha, validar_imputacion=True)
+    if vigente is None:
+        return None
+    grupo = (
+        repo.grupo_capital(conn, fin, validar_imputacion=False) if cierre else vigente
+    )
+    if grupo is None:
+        return None
     balance = libros.balance_comprobacion(conn, inicio, fin, None, 4)
     capital = next(
-        (f["saldo_final"] for f in balance["cuentas"] if f["codigo_cuenta"] == "3103"),
-        None,
+        (
+            f["saldo_final"]
+            for f in balance["cuentas"]
+            if f["id_cuenta_contable"] == grupo
+        ),
+        CERO if cierre is None else None,
     )
     if capital is None or capital < CERO:
         return None
