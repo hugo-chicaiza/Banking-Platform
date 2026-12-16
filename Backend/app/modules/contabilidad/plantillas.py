@@ -61,6 +61,7 @@ router = APIRouter(
 Db = Annotated[Connection, Depends(cooperativa)]
 IdContable = Annotated[int, Path(ge=1, le=INT32_MAX)]
 IdCuenta = Annotated[int, Field(gt=0, le=INT32_MAX)]
+_PAGO_JUDICIAL = "CUENTAS_RETENCION_PAGO"
 _ORIGEN_NUEVA_FAMILIA = {
     "RET_EFECTIVO_CAJA": "CAJA",
     "RET_EFECTIVO_ATM": "ATM",
@@ -80,7 +81,7 @@ _ORIGEN_NUEVA_FAMILIA = {
     "APORTE_CERTIFICADO": "CAJA",
     "APORTE_REDENCION_CAJA": "CAJA",
     "APORTE_REDENCION_AHORRO": "CUENTAS",
-    "CUENTAS_RETENCION_PAGO": "CUENTAS",
+    _PAGO_JUDICIAL: "CUENTAS",
     "RED_COMISION_CAUSADA": "TARJETA",
     "RED_INTERCHANGE_GANADO": "TARJETA",
     "CON_PRIMA_SEGURO_DEPOSITOS": "CIERRE",
@@ -231,6 +232,29 @@ def _validar_lineas_boveda(
             422,
             "MATRIZ_BOVEDA_INVALIDA",
             "Revise efectivo, contrapartida y base de la operación.",
+        )
+
+
+def _validar_lineas_pago_judicial(lineas: list[dict[str, Any]]) -> None:
+    esperadas = {
+        ("DEBITO", "PRODUCTO", "RESTRINGIDO", "PRINCIPAL", None),
+        ("CREDITO", "CONTRAPRODUCTO", "CAPITAL", "PRINCIPAL", None),
+    }
+    recibidas = {
+        (
+            linea["TipoMovimiento"],
+            linea["OrigenCuenta"],
+            linea["CodigoRol"],
+            linea["ComponenteImporte"],
+            linea["IdCuentaContable"],
+        )
+        for linea in lineas
+    }
+    if len(lineas) != 2 or recibidas != esperadas:
+        raise problema(
+            422,
+            "MATRIZ_PAGO_JUDICIAL_INVALIDA",
+            "Use débito PRODUCTO/RESTRINGIDO y crédito CONTRAPRODUCTO/CAPITAL, ambos sobre PRINCIPAL y sin cuenta fija.",
         )
 
 
@@ -474,12 +498,15 @@ def crear(
                 CROSS JOIN Contabilidad.ConceptoContable c
                 WHERE t.IdTipoAsiento=:tipo AND t.Estado='A' AND t.EsManual=0
                   AND c.IdConceptoContable=:concepto AND c.Estado='Activo'
+                  AND (:codigo<>:judicial OR
+                       (t.Codigo=:judicial AND c.CodigoConcepto=:judicial))
                   AND NOT EXISTS (
                       SELECT 1 FROM Contabilidad.PlantillaAsiento p WITH (UPDLOCK,HOLDLOCK)
                       WHERE p.CodigoPlantilla=:codigo)
                 """),
                     {
                         "codigo": datos.codigoPlantilla,
+                        "judicial": _PAGO_JUDICIAL,
                         "origen": origen,
                         "tipo": id_tipo,
                         "concepto": datos.idConceptoContable,
@@ -508,6 +535,8 @@ def crear(
             raise problema(
                 404, "PLANTILLA_NO_DEFINIDA", "Falta la plantilla base del tipo."
             )
+        if tipo["CodigoPlantilla"] == _PAGO_JUDICIAL:
+            _validar_lineas_pago_judicial(lineas)
         familias = conn.execute(
             text("""
             SELECT COUNT(DISTINCT CodigoPlantilla) FROM Contabilidad.PlantillaAsiento
@@ -644,6 +673,8 @@ def confirmar_aprobacion(
     ambito = ambito_boveda(fila["CodigoPlantilla"])
     if ambito:
         _validar_lineas_boveda(ambito, validadas)
+    if fila["CodigoPlantilla"] == _PAGO_JUDICIAL:
+        _validar_lineas_pago_judicial(validadas)
     conn.execute(
         text("""
         UPDATE Contabilidad.PlantillaAsiento SET VigenciaHasta=DATEADD(day,-1,:desde)
@@ -777,6 +808,13 @@ OPERACION_PLANTILLA = Operacion(
     status_code=202,
     response_model=VersionSolicitada,
     operation_id="crear_api_v1_contabilidad_tipos_asiento__id_tipo__plantillas_post",
+    description=(
+        "Crea y envía una versión pendiente a E0-08. Para el alta inicial envíe "
+        "codigoPlantilla, idConceptoContable y soloPrimeraVersion=true. El tipo "
+        "automático y el concepto deben estar activos. CUENTAS_RETENCION_PAGO exige "
+        "dos líneas sobre PRINCIPAL, ambas sin cuenta fija. Se requiere un aprobador "
+        "distinto con con-plantilla-aprobar."
+    ),
 )
 def crear_y_solicitar(
     conn: Db,

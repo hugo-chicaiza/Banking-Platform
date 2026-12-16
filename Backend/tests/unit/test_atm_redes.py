@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import create_engine, text
 
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.atm import redes
@@ -387,6 +388,47 @@ def test_verificacion_desglosa_por_red():
         {"idRed": 1, "codigoRed": "VISA", "monto": Decimal("5.50")}
     ]
     assert cobrar["diferencia"] == 0
+
+
+def test_el_saldo_sale_de_las_lineas_y_no_del_codigo_de_la_cuenta():
+    """Con la consulta real: `scalar` lee la primera columna, que debe ser el saldo."""
+    with create_engine("sqlite://").connect() as conn:
+        conn.execute(text("ATTACH DATABASE ':memory:' AS Contabilidad"))
+        for sql in (
+            "CREATE TABLE Contabilidad.CuentasContables (IdCuentaContable, CodigoCuenta)",
+            (
+                "CREATE TABLE Contabilidad.AsientoContable"
+                " (IdAsientoContable, Estado, FechaAsiento)"
+            ),
+            (
+                "CREATE TABLE Contabilidad.MovimientosContables"
+                " (IdAsientoContable, IdCuentaContable, TipoMovimiento, Monto)"
+            ),
+            (
+                "INSERT INTO Contabilidad.CuentasContables"
+                " VALUES (1, '16909005'), (2, '25909010')"
+            ),
+            (
+                "INSERT INTO Contabilidad.AsientoContable VALUES"
+                " (10, 'CONTABILIZADO', '2026-12-15'), (11, 'BORRADOR', '2026-12-15'),"
+                " (12, 'CONTABILIZADO', '2026-12-16')"
+            ),
+            (
+                "INSERT INTO Contabilidad.MovimientosContables VALUES"
+                " (10, 1, 'DEBITO', 8), (10, 1, 'CREDITO', 3),"
+                " (11, 1, 'DEBITO', 100), (12, 1, 'DEBITO', 100)"
+            ),
+        ):
+            conn.execute(text(sql))
+
+        def saldo(cuenta: str, lado: str) -> Any:
+            return conn.scalar(
+                text(redes._SALDO_Y_PARTIDAS),
+                {"cuenta": cuenta, "lado": lado, "fecha": "2026-12-15"},
+            )
+
+        assert saldo("16909005", "DEBITO") == 5
+        assert saldo("25909010", "CREDITO") == 0
 
 
 def test_paso_registrado_en_el_cierre_diario():

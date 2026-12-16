@@ -17,7 +17,7 @@ from sqlalchemy import text
 
 from app.core.database.db import get_engine
 from app.core.tareas import registro
-from app.core.tareas.cadencia import vencida
+from app.core.tareas.cadencia import con_horario, vencida
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +29,11 @@ SELECT t.Codigo, (SELECT MAX(e.InicioUTC) FROM Sistema.TareaEjecucion e WHERE e.
 FROM Sistema.Tarea t WHERE t.Estado='A'
 """
 
+_HORARIOS = """
+SELECT Codigo, HorarioHora, HorarioIntervaloSeg FROM Sistema.Tarea
+WHERE HorarioHora IS NOT NULL OR HorarioIntervaloSeg IS NOT NULL
+"""
+
 
 def ahora_utc() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
@@ -37,6 +42,12 @@ def ahora_utc() -> datetime:
 def activas() -> dict[str, datetime | None]:
     with get_engine("seguridad").connect() as conn:
         return {str(c): u for c, u in conn.execute(text(_ACTIVAS)).all()}
+
+
+def horarios() -> dict[str, tuple[str | None, int | None]]:
+    """Horario editado por un ADMIN (hora, intervalo) de las tareas que lo tienen."""
+    with get_engine("seguridad").connect() as conn:
+        return {str(c): (h, i) for c, h, i in conn.execute(text(_HORARIOS)).all()}
 
 
 def ejecutar_codigo(codigo: str) -> None:
@@ -57,6 +68,7 @@ def pendientes(
     en_bd: Mapping[str, datetime | None],
     intentos: dict[str, datetime],
     ahora: datetime,
+    editados: Mapping[str, tuple[str | None, int | None]] | None = None,
 ) -> list[str]:
     """Codigos activos del registro cuya ventana esta vencida. `intentos` evita repetir
     en el mismo proceso una tarea que no llego a dejar fila (bloqueada o rechazada)."""
@@ -68,7 +80,8 @@ def pendientes(
         if condicion is not None and not condicion():
             continue
         ultima = max(filter(None, (en_bd[codigo], intentos.get(codigo))), default=None)
-        if vencida(cadencia, ahora, ultima):
+        hora, segundos = (editados or {}).get(codigo, (None, None))
+        if vencida(con_horario(cadencia, segundos, hora), ahora, ultima):
             resultado.append(codigo)
     return resultado
 
@@ -87,13 +100,14 @@ async def _correr(codigo: str, cupo: asyncio.Semaphore) -> None:
 async def ciclo_unico(intentos: dict[str, datetime]) -> None:
     try:
         en_bd = await asyncio.to_thread(activas)
+        editados = await asyncio.to_thread(horarios)
     except Exception as error:  # noqa: BLE001
         logger.warning(
             "planificador: sin leer Sistema.Tarea tipo=%s", type(error).__name__
         )
         return
     ahora = ahora_utc()
-    codigos = pendientes(en_bd, intentos, ahora)
+    codigos = pendientes(en_bd, intentos, ahora, editados)
     for codigo in codigos:
         intentos[codigo] = ahora
     cupo = asyncio.Semaphore(SIMULTANEAS)
