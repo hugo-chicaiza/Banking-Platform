@@ -127,3 +127,30 @@ def test_locks_serializan_preparacion_sin_reversar(engine, por_registro):
         original = repo.leer_original(c, 71)
         assert original is not None and original["Estado"] == "Completada"
         assert c.scalar(text("SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion")) == 1
+
+
+def test_traza_iso_del_rechazo_sin_movimientos(engine):
+    with engine.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT Transacciones.Transaccion (
+                    IdTransaccion, NumeroComprobante, RegistroUnico, TipoOperacion,
+                    TipoTransaccion, IdCuenta, IdATM, IdTarjeta, Estado,
+                    MTI, STAN, RRN, CodigoRespuesta, Monto
+                )
+                VALUES (73, 'LAB073', 'RECHAZO00073', 'Normal', 'Retiro', 77, 10,
+                        301, 'Rechazada', '0200', '000073', '000000000073', '51', 40)
+            """)
+        )
+        rechazo = repo.leer_original(conn, 73)
+        assert rechazo is not None
+        assert (
+            rechazo["RegistroUnico"],
+            rechazo["MTI"],
+            rechazo["STAN"],
+            rechazo["RRN"],
+            rechazo["CodigoRespuesta"],
+            rechazo["Estado"],
+        ) == ("RECHAZO00073", "0200", "000073", "000000000073", "51", "Rechazada")
+        assert trx.movimientos_de_transaccion(conn, 73) == []
+        assert not repo.tiene_reverso(conn, 73)
