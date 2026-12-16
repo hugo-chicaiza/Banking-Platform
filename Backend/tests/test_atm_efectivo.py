@@ -75,7 +75,7 @@ def mundo(monkeypatch):
     )
     usuario = SimpleNamespace(roles=["SUPERVISOR"], agencias_permitidas=lambda: ["001"])
     m.usuario = usuario
-    monkeypatch.setattr(ef, "auditar", _auditar)
+    monkeypatch.setattr(ef, "auditar_atm", _auditar)
     monkeypatch.setattr(ef, "exigir_agencia_autorizada", lambda u, a: a)
     monkeypatch.setattr(ef.repo, "obtener", lambda c, i, bloquear=False: m.fila)
     monkeypatch.setattr(ef.repo, "resolver", lambda *a: m.resueltas.append(a[2]))

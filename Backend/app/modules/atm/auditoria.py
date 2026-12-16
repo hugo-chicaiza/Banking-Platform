@@ -8,6 +8,7 @@ prueba `test_auditoria_dinero.py` exige esa llamada en cuanto un servicio deje d
 responder «no habilitada».
 """
 
+from functools import partial
 from typing import Any, Literal
 
 from fastapi import HTTPException
@@ -15,9 +16,13 @@ from sqlalchemy import Connection
 
 from app.core.security import audit
 from app.core.security.auth import Usuario
-from app.core.security.operador import encolar_evento
+from app.core.security.operador import auditar, encolar_evento
 from app.modules.atm.session import SesionATM
 from app.modules.atm.terminal_auth import TerminalAutenticado
+
+# Auditoría de operaciones ATM: una excepción inesperada se registra como ERROR_INTERNO,
+# nunca con el nombre de su clase.
+auditar_atm = partial(auditar, codigo_generico=True)
 
 OperacionATM = Literal["retiro", "transferencia", "reverso", "deposito"]
 

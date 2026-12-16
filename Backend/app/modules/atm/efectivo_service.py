@@ -13,10 +13,11 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
-from app.core.security.operador import auditar, exigir_agencia_autorizada
+from app.core.security.operador import exigir_agencia_autorizada
 from app.modules.atm import efectivo_repository as repo
 from app.modules.atm import retiros_repository as gavetas_repo
 from app.modules.atm import terminales_repository as terminales
+from app.modules.atm.auditoria import auditar_atm
 from app.modules.atm.efectivo_schemas import (
     PiezasGaveta,
     RechazoSolicitud,
@@ -113,51 +114,55 @@ def crear(
     datos: SolicitudEfectivoCreate,
     ip: str,
 ) -> SolicitudEfectivo:
-    with auditar(EVENTO, TABLA, usuario, ip, f"solicitud {tipo} atm={id_atm}") as aud:  # noqa: SIM117
-        with conn.begin():
-            terminal = terminales.obtener(conn, id_atm, bloquear=True)
-            if terminal is None:
-                raise problema(404, "ATM_NO_ENCONTRADO", "El terminal no existe.")
-            _no_retirado(terminal)
-            if terminal["id_agencia"] is None:
-                raise problema(
-                    409, "ATM_SIN_AGENCIA", "El terminal no tiene agencia asignada."
-                )
-            exigir_agencia_autorizada(usuario, terminal["id_agencia"])
-            detalle = [g.model_dump() for g in datos.gavetas]
-            piezas, _ = _piezas_por_denominacion(conn, id_atm, detalle, tipo)
-            valores: dict[int, Decimal] = {}
-            for i in piezas:
-                billete = terminales.denominacion(conn, i)
-                if billete is None:
-                    raise problema(
-                        422, "DENOMINACION_NO_VALIDA", "La denominación no existe."
-                    )
-                valores[i] = Decimal(str(billete["valor"]))
-            monto = sum((valores[i] * n for i, n in piezas.items()), Decimal(0))
-            id_solicitud = repo.insertar(
-                conn,
-                {
-                    "atm": id_atm,
-                    "boveda": datos.id_boveda,
-                    "tipo": tipo,
-                    "detalle": json.dumps(detalle),
-                    "monto": monto,
-                    "obs": datos.observaciones,
-                    "actor": actor,
-                    "ahora": nucleo.reloj(conn),
-                },
+    with (
+        auditar_atm(
+            EVENTO, TABLA, usuario, ip, f"solicitud {tipo} atm={id_atm}"
+        ) as aud,
+        conn.begin(),
+    ):
+        terminal = terminales.obtener(conn, id_atm, bloquear=True)
+        if terminal is None:
+            raise problema(404, "ATM_NO_ENCONTRADO", "El terminal no existe.")
+        _no_retirado(terminal)
+        if terminal["id_agencia"] is None:
+            raise problema(
+                409, "ATM_SIN_AGENCIA", "El terminal no tiene agencia asignada."
             )
-            aud.id_registro = str(id_solicitud)
-            aud.confirmar(conn, cambios={"tipo": tipo, "monto": str(monto)})
-            return _modelo(repo.obtener(conn, id_solicitud) or {})
+        exigir_agencia_autorizada(usuario, terminal["id_agencia"])
+        detalle = [g.model_dump() for g in datos.gavetas]
+        piezas, _ = _piezas_por_denominacion(conn, id_atm, detalle, tipo)
+        valores: dict[int, Decimal] = {}
+        for i in piezas:
+            billete = terminales.denominacion(conn, i)
+            if billete is None:
+                raise problema(
+                    422, "DENOMINACION_NO_VALIDA", "La denominación no existe."
+                )
+            valores[i] = Decimal(str(billete["valor"]))
+        monto = sum((valores[i] * n for i, n in piezas.items()), Decimal(0))
+        id_solicitud = repo.insertar(
+            conn,
+            {
+                "atm": id_atm,
+                "boveda": datos.id_boveda,
+                "tipo": tipo,
+                "detalle": json.dumps(detalle),
+                "monto": monto,
+                "obs": datos.observaciones,
+                "actor": actor,
+                "ahora": nucleo.reloj(conn),
+            },
+        )
+        aud.id_registro = str(id_solicitud)
+        aud.confirmar(conn, cambios={"tipo": tipo, "monto": str(monto)})
+        return _modelo(repo.obtener(conn, id_solicitud) or {})
 
 
 def confirmar(
     conn: Connection, usuario: Usuario, actor: int, id_solicitud: int, ip: str
 ) -> SolicitudEfectivo:
     with (
-        auditar(
+        auditar_atm(
             EVENTO, TABLA, usuario, ip, f"confirmacion solicitud={id_solicitud}"
         ) as aud,
         conn.begin(),
@@ -260,7 +265,9 @@ def rechazar(
     ip: str,
 ) -> SolicitudEfectivo:
     with (
-        auditar(EVENTO, TABLA, usuario, ip, f"rechazo solicitud={id_solicitud}") as aud,
+        auditar_atm(
+            EVENTO, TABLA, usuario, ip, f"rechazo solicitud={id_solicitud}"
+        ) as aud,
         conn.begin(),
     ):
         fila = _con_alcance(usuario, repo.obtener(conn, id_solicitud, bloquear=True))

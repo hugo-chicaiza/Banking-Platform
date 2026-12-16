@@ -69,7 +69,7 @@ def mundo(monkeypatch):
         gavetas=[],
         atm={"id_atm": 10, "estado": "A"},
     )
-    monkeypatch.setattr(rv, "auditar", _auditar)
+    monkeypatch.setattr(rv, "auditar_atm", _auditar)
     monkeypatch.setattr(rv, "revalidar_terminal", lambda t: None)
     monkeypatch.setattr(rv.nucleo, "reloj", lambda c: AHORA)
     monkeypatch.setattr(rv.nucleo, "fecha_contable", lambda c, a: 99)

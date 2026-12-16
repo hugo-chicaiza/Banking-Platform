@@ -15,10 +15,11 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
-from app.core.security.operador import auditar, exigir_agencia_autorizada
+from app.core.security.operador import exigir_agencia_autorizada
 from app.modules.atm import historial_estados as historial
 from app.modules.atm import terminales_repository as repo
 from app.modules.atm import transacciones_personal
+from app.modules.atm.auditoria import auditar_atm
 from app.modules.atm.terminales_schemas import (
     ATMTerminal,
     ATMTerminalCreate,
@@ -101,46 +102,50 @@ def crear_terminal(
 ) -> ATMTerminal:
     if datos.id_agencia is not None:
         exigir_agencia_autorizada(usuario, datos.id_agencia)
-    with auditar(EVENTO, TABLA, usuario, ip, f"alta codigo={datos.codigo_atm}") as aud:  # noqa: SIM117
-        with conn.begin():
-            canal = repo.canal(conn, datos.id_canal)
-            if canal is None or str(canal["estado"]).strip() != "A":
-                raise problema(
-                    422, "CANAL_NO_VALIDO", "El canal no existe o no está activo."
-                )
-            if not canal["requiere_terminal"]:
-                raise problema(
-                    422, "CANAL_NO_REQUIERE_TERMINAL", "El canal no exige un terminal."
-                )
-            if datos.id_agencia is not None and not repo.agencia_activa(
-                conn, datos.id_agencia
-            ):
-                raise problema(422, "AGENCIA_NO_ACTIVA", "La agencia no está activa.")
-            if repo.codigo_existe(conn, datos.codigo_atm):
-                raise problema(
-                    409, "CODIGO_ATM_DUPLICADO", "Ya existe un terminal con ese código."
-                )
-            try:
-                id_atm = repo.insertar(
-                    conn,
-                    {
-                        "codigo_atm": datos.codigo_atm,
-                        "codigo_adquirente": datos.codigo_adquirente,
-                        "tipo_terminal": datos.tipo_terminal,
-                        "id_canal": datos.id_canal,
-                        "id_agencia": datos.id_agencia,
-                        "ubicacion": datos.ubicacion,
-                        "numero_serie_atm": datos.numero_serie_atm,
-                        "fecha_instalacion": datos.fecha_instalacion,
-                    },
-                )
-            except IntegrityError:
-                raise problema(
-                    409, "CODIGO_ATM_DUPLICADO", "Ya existe un terminal con ese código."
-                ) from None
-            aud.id_registro = str(id_atm)
-            aud.confirmar(conn, cambios={"estado": "A", "idAgencia": datos.id_agencia})
-            fila = repo.obtener(conn, id_atm)
+    with (
+        auditar_atm(
+            EVENTO, TABLA, usuario, ip, f"alta codigo={datos.codigo_atm}"
+        ) as aud,
+        conn.begin(),
+    ):
+        canal = repo.canal(conn, datos.id_canal)
+        if canal is None or str(canal["estado"]).strip() != "A":
+            raise problema(
+                422, "CANAL_NO_VALIDO", "El canal no existe o no está activo."
+            )
+        if not canal["requiere_terminal"]:
+            raise problema(
+                422, "CANAL_NO_REQUIERE_TERMINAL", "El canal no exige un terminal."
+            )
+        if datos.id_agencia is not None and not repo.agencia_activa(
+            conn, datos.id_agencia
+        ):
+            raise problema(422, "AGENCIA_NO_ACTIVA", "La agencia no está activa.")
+        if repo.codigo_existe(conn, datos.codigo_atm):
+            raise problema(
+                409, "CODIGO_ATM_DUPLICADO", "Ya existe un terminal con ese código."
+            )
+        try:
+            id_atm = repo.insertar(
+                conn,
+                {
+                    "codigo_atm": datos.codigo_atm,
+                    "codigo_adquirente": datos.codigo_adquirente,
+                    "tipo_terminal": datos.tipo_terminal,
+                    "id_canal": datos.id_canal,
+                    "id_agencia": datos.id_agencia,
+                    "ubicacion": datos.ubicacion,
+                    "numero_serie_atm": datos.numero_serie_atm,
+                    "fecha_instalacion": datos.fecha_instalacion,
+                },
+            )
+        except IntegrityError:
+            raise problema(
+                409, "CODIGO_ATM_DUPLICADO", "Ya existe un terminal con ese código."
+            ) from None
+        aud.id_registro = str(id_atm)
+        aud.confirmar(conn, cambios={"estado": "A", "idAgencia": datos.id_agencia})
+        fila = repo.obtener(conn, id_atm)
     return _terminal(fila or {})
 
 
@@ -154,7 +159,7 @@ def editar_terminal(
     campos = datos.model_dump(exclude_unset=True)
     if not campos:
         raise problema(422, "SIN_CAMBIOS", "No se indicó ningún dato para cambiar.")
-    with auditar(EVENTO, TABLA, usuario, ip, f"edicion atm={id_atm}") as aud:  # noqa: SIM117
+    with auditar_atm(EVENTO, TABLA, usuario, ip, f"edicion atm={id_atm}") as aud:  # noqa: SIM117
         with conn.begin():
             _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
             repo.actualizar_datos(conn, id_atm, campos)
@@ -178,7 +183,7 @@ def cambiar_estado(
             "Indique el motivo para dejar el terminal en este estado.",
         )
     with (
-        auditar(
+        auditar_atm(
             EVENTO, TABLA, usuario, ip, f"estado atm={id_atm} nuevo={datos.estado}"
         ) as aud,
         conn.begin(),
@@ -292,44 +297,48 @@ def configurar_gaveta(
     datos: GavetaConfig,
     ip: str,
 ) -> list[Gaveta]:
-    with auditar(EVENTO, TABLA, usuario, ip, f"gaveta atm={id_atm} n={numero}") as aud:  # noqa: SIM117
-        with conn.begin():
-            _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
-            billete = repo.denominacion(conn, datos.id_denominacion)
-            if (
-                billete is None
-                or billete["estado"] != "A"
-                or billete["tipo_pieza"] != "Billete"
+    with (
+        auditar_atm(
+            EVENTO, TABLA, usuario, ip, f"gaveta atm={id_atm} n={numero}"
+        ) as aud,
+        conn.begin(),
+    ):
+        _con_alcance(usuario, repo.obtener(conn, id_atm, bloquear=True))
+        billete = repo.denominacion(conn, datos.id_denominacion)
+        if (
+            billete is None
+            or billete["estado"] != "A"
+            or billete["tipo_pieza"] != "Billete"
+        ):
+            raise problema(
+                422,
+                "DENOMINACION_NO_VALIDA",
+                "La denominación no existe, no está activa o no es un billete.",
+            )
+        existente = repo.gaveta(conn, id_atm, numero)
+        config = {
+            "denominacion": datos.id_denominacion,
+            "capacidad": datos.capacidad,
+            "estado": datos.estado,
+        }
+        if existente is None:
+            repo.insertar_gaveta(conn, id_atm, numero, config)
+        else:
+            if existente["cantidad_actual"] > 0 and (
+                existente["id_denominacion"] != datos.id_denominacion
             ):
                 raise problema(
-                    422,
-                    "DENOMINACION_NO_VALIDA",
-                    "La denominación no existe, no está activa o no es un billete.",
+                    409,
+                    "GAVETA_CON_EFECTIVO",
+                    "Descargue la gaveta antes de cambiar su denominación.",
                 )
-            existente = repo.gaveta(conn, id_atm, numero)
-            config = {
-                "denominacion": datos.id_denominacion,
-                "capacidad": datos.capacidad,
-                "estado": datos.estado,
-            }
-            if existente is None:
-                repo.insertar_gaveta(conn, id_atm, numero, config)
-            else:
-                if existente["cantidad_actual"] > 0 and (
-                    existente["id_denominacion"] != datos.id_denominacion
-                ):
-                    raise problema(
-                        409,
-                        "GAVETA_CON_EFECTIVO",
-                        "Descargue la gaveta antes de cambiar su denominación.",
-                    )
-                if datos.capacidad < existente["cantidad_actual"]:
-                    raise problema(
-                        422,
-                        "CAPACIDAD_MENOR_AL_EFECTIVO",
-                        "La capacidad no puede ser menor que las piezas actuales.",
-                    )
-                repo.actualizar_gaveta(conn, existente["id_gaveta"], config)
-            aud.id_registro = str(id_atm)
-            aud.confirmar(conn, cambios={"gaveta": numero, "estado": datos.estado})
-            return [_gaveta(f) for f in repo.gavetas(conn, id_atm)]
+            if datos.capacidad < existente["cantidad_actual"]:
+                raise problema(
+                    422,
+                    "CAPACIDAD_MENOR_AL_EFECTIVO",
+                    "La capacidad no puede ser menor que las piezas actuales.",
+                )
+            repo.actualizar_gaveta(conn, existente["id_gaveta"], config)
+        aud.id_registro = str(id_atm)
+        aud.confirmar(conn, cambios={"gaveta": numero, "estado": datos.estado})
+        return [_gaveta(f) for f in repo.gavetas(conn, id_atm)]

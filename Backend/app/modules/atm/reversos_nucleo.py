@@ -27,9 +27,9 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, Money
-from app.core.security.operador import auditar
 from app.modules.atm import repository, saldo_repository
 from app.modules.atm import reversos_repository as repo
+from app.modules.atm.auditoria import auditar_atm
 from app.modules.atm.retiros_nucleo import usuario_terminal
 from app.modules.atm.schemas import AtmReversoRequest
 from app.modules.atm.session import SesionATM
@@ -245,7 +245,7 @@ def reversar_retiro(
     revalidar_terminal(terminal)
     usuario = usuario_terminal(terminal, sesion)
     actor = terminal.audit_user_id
-    with auditar(  # noqa: SIM117 -- la auditoría envuelve a la transacción
+    with auditar_atm(  # noqa: SIM117 -- la auditoría envuelve a la transacción
         EVENTO,
         "Transacciones.Transaccion",
         usuario,

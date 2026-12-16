@@ -22,8 +22,9 @@ from sqlalchemy.exc import IntegrityError
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, Money
 from app.core.security.auth import Usuario
-from app.core.security.operador import auditar, exigir_agencia_autorizada
+from app.core.security.operador import exigir_agencia_autorizada
 from app.modules.atm import terminales_repository as terminales
+from app.modules.atm.auditoria import auditar_atm
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
@@ -203,7 +204,9 @@ def crear(
     datos: CuadreATMCreate,
     ip: str,
 ) -> CuadreATM:
-    with auditar(EVENTO, TABLA, usuario, ip, f"apertura cuadre atm={id_atm}") as aud:  # noqa: SIM117
+    with auditar_atm(  # noqa: SIM117
+        EVENTO, TABLA, usuario, ip, f"apertura cuadre atm={id_atm}"
+    ) as aud:
         with conn.begin():
             terminal = terminales.obtener(conn, id_atm, bloquear=True)
             if terminal is None:
@@ -297,7 +300,7 @@ def arquear(
     datos: CuadreATMArqueo,
     ip: str,
 ) -> CuadreATM:
-    with auditar(EVENTO, TABLA, usuario, ip, f"arqueo cuadre={id_cuadre}") as aud:  # noqa: SIM117
+    with auditar_atm(EVENTO, TABLA, usuario, ip, f"arqueo cuadre={id_cuadre}") as aud:  # noqa: SIM117
         with conn.begin():
             fila = _leer(conn, id_cuadre, bloquear=True)
             if fila is None:
@@ -392,7 +395,7 @@ def _transicion(
     cambios: dict[str, Any],
 ) -> CuadreATM:
     """Cambia el estado solo si sigue en `desde` (concurrencia optimista). Sin contabilidad."""
-    with auditar(  # noqa: SIM117
+    with auditar_atm(  # noqa: SIM117
         EVENTO, TABLA, usuario, ip, f"{hasta.lower()} cuadre={id_cuadre}"
     ) as aud:
         with conn.begin():
