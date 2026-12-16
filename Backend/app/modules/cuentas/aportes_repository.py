@@ -8,6 +8,9 @@ from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.modules.clientes import repository as clientes_repo
+from app.modules.contabilidad import cuentas_producto
+from app.modules.contabilidad.asientos import cuenta_imputable_ordinaria
+from app.modules.organizacion.repository import obtener_entidad
 
 
 def cuenta(
@@ -74,6 +77,72 @@ def cierre_anterior(
         {"fecha": fecha, "anual": anual, "anio": fecha.year - 1},
     ).first()
     return (int(fila.Anio), int(fila.Mes)) if fila else None
+
+
+def grupo_capital(
+    conn: Connection, fecha: date, *, validar_imputacion: bool
+) -> int | None:
+    """Resuelve CAPITAL en el cat?logo institucional del segmento configurado."""
+    entidad = obtener_entidad(conn)
+    if entidad is None or entidad["segmento"] not in (1, 2, 3, 4, 5):
+        return None
+    subproducto = conn.scalar(
+        text("""
+        SELECT s.IdSubProducto
+        FROM ProductosFinancieros.SubProducto s
+        JOIN ProductosFinancieros.Producto p ON p.IdProducto=s.IdProducto
+        WHERE s.CodigoSubProducto='APO001-STD' AND p.TipoCuenta='CERTIFICADO_APORTACION'
+    """)
+    )
+    if subproducto is None:
+        return None
+    _, mapeos = cuentas_producto.resolver(conn, subproducto, fecha)
+    capital = next((m for m in mapeos if m["CodigoRol"] == "CAPITAL"), None)
+    if capital is None or capital["Cuenta"] is None:
+        return None
+    base = capital["CuentaBase"]
+    asignada = capital["Cuenta"]
+    if not base or not asignada["CodigoCuenta"].startswith(base):
+        return None
+    cuenta_id = asignada["IdCuentaContable"]
+
+    filas = (
+        conn.execute(
+            text("""
+        WITH arbol AS (
+            SELECT IdCuentaContable, IdCuentaSuperior, CodigoCuenta, Estado, EsImputable,
+                   Naturaleza, 0 AS Distancia
+            FROM Contabilidad.CuentasContables WHERE IdCuentaContable=:cuenta
+            UNION ALL
+            SELECT p.IdCuentaContable, p.IdCuentaSuperior, p.CodigoCuenta, p.Estado,
+                   p.EsImputable, p.Naturaleza, h.Distancia+1
+            FROM Contabilidad.CuentasContables p JOIN arbol h ON h.IdCuentaSuperior=p.IdCuentaContable
+            WHERE h.Distancia<9
+        )
+        SELECT a.*, CASE WHEN EXISTS (
+            SELECT 1 FROM Contabilidad.CuentasContables h WHERE h.IdCuentaSuperior=a.IdCuentaContable
+        ) THEN 1 ELSE 0 END AS TieneHijas
+        FROM arbol a ORDER BY Distancia
+    """),
+            {"cuenta": cuenta_id},
+        )
+        .mappings()
+        .all()
+    )
+    if not filas or (
+        validar_imputacion and not cuenta_imputable_ordinaria(dict(filas[0]))
+    ):
+        return None
+    for fila in filas:
+        codigo = fila["CodigoCuenta"]
+        if (
+            codigo == base[:4]
+            and len(codigo) == 4
+            and codigo.startswith("3")
+            and fila["Naturaleza"] == "ACREEDORA"
+        ):
+            return int(fila["IdCuentaContable"])
+    return None
 
 
 def producto_vinculado(conn: Connection, id_cliente: int, codigos: list[str]) -> bool:

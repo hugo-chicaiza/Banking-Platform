@@ -249,10 +249,13 @@ def _descripcion(usuario: Usuario, detalle: str, registro: RegistroAuditado) -> 
     return f"usuario={usuario.id_usuario} {detalle}{extra}"
 
 
-def _codigo_fallo(exc: BaseException) -> str:
+ERROR_INTERNO = "ERROR_INTERNO"
+
+
+def _codigo_fallo(exc: BaseException, *, generico: bool = False) -> str:
     if isinstance(exc, StarletteHTTPException) and isinstance(exc.detail, dict):
         return str(exc.detail.get("code", exc.status_code))
-    return type(exc).__name__
+    return ERROR_INTERNO if generico else type(exc).__name__
 
 
 @contextmanager
@@ -266,6 +269,7 @@ def auditar(
     *,
     solo_fallos: bool = False,
     cambios: dict[str, Any] | None = None,
+    codigo_generico: bool = False,
 ) -> Iterator[RegistroAuditado]:
     """Audita el éxito o el fallo de una operación, en SeguridadDB.
 
@@ -299,7 +303,7 @@ def auditar(
                 ip=ip,
                 descripcion=(
                     f"{_descripcion(usuario, detalle, registro)}"
-                    f" motivo={_codigo_fallo(exc)}"
+                    f" motivo={_codigo_fallo(exc, generico=codigo_generico)}"
                 ),
                 roles=usuario.roles_texto(),
                 agencia=_agencia_leida(usuario),

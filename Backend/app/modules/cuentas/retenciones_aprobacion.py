@@ -66,12 +66,14 @@ class LiberarRetencion:
 
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
         _, ret = self._obtener(conn, objetivo)
-        return str(ret["Estado"])
+        return str(ret["Estado"]) + (
+            f":{ret['MontoPagado']}" if ret.get("MontoPagado") else ""
+        )
 
     def preparar(
         self, conn: Connection, objetivo: Objetivo, contenido: dict, hoy: date
     ) -> Plan:
-        _, ret = self._obtener(conn, objetivo)
+        fila, ret = self._obtener(conn, objetivo)
         if ret["Origen"] == "Modulo":
             raise problema(
                 409,
@@ -82,7 +84,25 @@ class LiberarRetencion:
             raise problema(
                 409, "SOLICITUD_DESACTUALIZADA", "La retención ya no está vigente."
             )
-        return Plan(contenido, {"estado": "Activa"}, {"estado": "Liberada"}, "Activa")
+        r.verificar_levantamiento(conn, fila, ret, contenido.get("evidenciaSha256"))
+        return Plan(
+            contenido,
+            {
+                "estado": "Activa",
+                "remanente": str(ret["Monto"] - ret["MontoPagado"]),
+                "montoPagado": str(ret["MontoPagado"]),
+            },
+            {
+                "estado": "Liberada",
+                "remanente": "0.00",
+                "pendienteOrden": "0.00",
+                "montoPagado": str(ret["MontoPagado"]),
+                "montoLiberado": str(ret["Monto"] - ret["MontoPagado"]),
+                "motivo": contenido["motivo"],
+                "evidenciaSha256": contenido.get("evidenciaSha256"),
+            },
+            self.version(conn, objetivo),
+        )
 
     def aplicar(
         self,
@@ -99,6 +119,7 @@ class LiberarRetencion:
             ret,
             contenido["actor"],
             contenido["motivo"],
+            evidencia=contenido.get("evidenciaSha256"),
             clave=f"CTA-LIBERACION:{id_solicitud}",
             solicitud=id_solicitud,
         )

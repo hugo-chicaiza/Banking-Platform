@@ -455,3 +455,60 @@ def test_pago_judicial_exige_permisos_independientes_y_encola_por_api():
     with pytest.raises(HTTPException) as denegado:
         require_permiso("ret-ejecutar")(usuario_con_roles("CUMPLIMIENTO", "ADMIN"))
     assert denegado.value.status_code == 403
+
+
+def test_liberacion_solo_por_lo_que_queda(monkeypatch):
+    conn = Mock(spec=Connection)
+    contabilizar = Mock(return_value=42)
+    monkeypatch.setattr(r, "_contabilizar", contabilizar)
+    monkeypatch.setattr(r, "fecha_contable", lambda *_: (1, date.today()))
+    ret = {
+        "Origen": "Manual",
+        "ClaveLiberacion": None,
+        "Estado": "Activa",
+        "IdAsiento": 1,
+        "IdSubProductoOrigen": 1,
+        "IdRetencion": 2,
+        "Monto": Decimal(60),
+        "MontoPagado": Decimal(20),
+    }
+    r.liberar_retencion(
+        conn,
+        {"IdCuenta": 1, "SaldoRetenido": Decimal(40)},
+        ret,
+        7,
+        "Orden",
+        clave="CTA-LIBERACION:5",
+        solicitud=5,
+    )
+    assert contabilizar.call_args.args[4] == 40
+    assert conn.execute.call_args.args[1]["monto"] == 40
+
+
+def test_vencimiento_revalida_tipo_judicial(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from app.modules.cuentas import retenciones_tarea as tarea
+
+    engine = MagicMock()
+    conn = engine.connect.return_value.__enter__.return_value
+    conn.execute.return_value.all.return_value = [(1, 2)]
+    conn.execute.return_value.scalar.return_value = None
+    monkeypatch.setattr(tarea, "get_engine", lambda _: engine)
+    monkeypatch.setattr(tarea, "resolver_id_fecha_contable", lambda *_: 1)
+    monkeypatch.setattr(tarea, "obtener_por_id", lambda *_: {"fecha": date.today()})
+    monkeypatch.setattr(r, "cuenta", lambda *_: {})
+    monkeypatch.setattr(
+        r,
+        "retencion",
+        lambda *_: {"Estado": "Activa", "TipoRetencion": "OrdenJudicial"},
+    )
+    liberar = Mock()
+    monkeypatch.setattr(r, "liberar_retencion", liberar)
+    tarea.liberar_vencidas()
+    liberar.assert_not_called()
+
+
+def test_orden_judicial_sin_levantamiento_no_se_libera():
+    with pytest.raises(HTTPException, match="LEVANTAMIENTO_REQUERIDO"):
+        r.verificar_levantamiento(Mock(), {}, {"TipoRetencion": "OrdenJudicial"}, None)

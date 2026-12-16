@@ -81,6 +81,23 @@ def listar(
     return [_fila(f) for f in filas]
 
 
+def piezas_por_descargar(conn: Connection, id_atm: int) -> dict[int, int]:
+    """Piezas por número de gaveta ya comprometidas en descargas pendientes del ATM."""
+    filas = conn.execute(
+        text(
+            "SELECT DetalleJSON FROM ATM.SolicitudEfectivoATM "
+            "WHERE IdATM = :atm AND Tipo = 'Descarga' AND Estado = 'Pendiente'"
+        ),
+        {"atm": id_atm},
+    ).scalars()
+    comprometidas: dict[int, int] = {}
+    for detalle in filas:
+        for g in json.loads(detalle):
+            n = g["numero_gaveta"]
+            comprometidas[n] = comprometidas.get(n, 0) + g["cantidad"]
+    return comprometidas
+
+
 def resolver(
     conn: Connection,
     id_solicitud: int,

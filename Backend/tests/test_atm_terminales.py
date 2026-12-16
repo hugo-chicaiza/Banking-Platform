@@ -68,7 +68,7 @@ def mundo(monkeypatch):
         },
     )
     r = svc.repo
-    monkeypatch.setattr(svc, "auditar", lambda *a, **k: _ctx())
+    monkeypatch.setattr(svc, "auditar_atm", lambda *a, **k: _ctx())
     monkeypatch.setattr(
         r, "obtener", lambda c, i, bloquear=False: estado.terminal if i == 1 else None
     )

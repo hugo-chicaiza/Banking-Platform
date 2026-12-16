@@ -515,7 +515,7 @@ def test_trx01_rechazada_sin_diferencia_y_asiento_en_lineas_contado_una_vez():
                 "IdTransaccion INTEGER PRIMARY KEY, IdFechaContable INTEGER, "
                 "FechaHoraSistema TEXT, IdAgencia TEXT, IdCuenta INTEGER, IdCanal INTEGER, "
                 "CreadoPor INTEGER, TipoTransaccion TEXT, TipoOperacion TEXT, Estado TEXT, "
-                "NumeroComprobante TEXT, CodigoRespuesta TEXT, Monto NUMERIC)"
+                "NumeroComprobante TEXT, CodigoRespuesta TEXT, Monto NUMERIC, IdTransaccionRelacionada INTEGER)"
             )
         )
         conn.execute(
@@ -553,13 +553,15 @@ def test_trx01_rechazada_sin_diferencia_y_asiento_en_lineas_contado_una_vez():
         conn.execute(
             text(
                 "INSERT INTO Transacciones.Transaccion VALUES "
-                "(1, 1, '2026-12-03 09:00:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Completada', 'COMP-001', '00', 150.00), "
-                "(2, 1, '2026-12-03 09:30:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Rechazada', NULL, '51', 50.00)"
+                "(1, 1, '2026-12-03 09:00:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Completada', 'COMP-001', '00', 150.00, NULL), "
+                "(2, 1, '2026-12-03 09:30:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Rechazada', NULL, '51', 50.00, NULL), "
+                "(3, 1, '2026-12-03 10:00:00', '001', 1, 1, 11, 'Transferencia_Enviada', 'Normal', 'Completada', 'COMP-003', '00', 20.00, NULL), "
+                "(4, 1, '2026-12-03 10:00:00', '001', 1, 1, 11, 'Transferencia_Recibida', 'Normal', 'Completada', 'COMP-004', '00', 20.00, 3)"
             )
         )
         conn.execute(
             text(
-                "INSERT INTO Contabilidad.AsientoContable VALUES (10, 1, NULL, 150.00, 'CONTABILIZADO')"
+                "INSERT INTO Contabilidad.AsientoContable VALUES (10, 1, NULL, 150.00, 'CONTABILIZADO'), (11, 1, 3, 20.00, 'CONTABILIZADO')"
             )
         )
         conn.execute(
@@ -575,7 +577,14 @@ def test_trx01_rechazada_sin_diferencia_y_asiento_en_lineas_contado_una_vez():
         )
 
     resumen = [f for f in filas if f["seccion"] == "Resumen por tipo"]
-    assert len(resumen) == 1
+    assert [r["tipo"] for r in resumen] == [
+        "Deposito",
+        "Transferencia_Enviada",
+        "Transferencia_Recibida",
+    ]
+    for transf in resumen[1:]:
+        assert transf["totalTipo"] == transf["totalContable"] == Decimal("20.00")
+        assert transf["diferenciaContable"] == Decimal("0.00")
     dep = resumen[0]
     assert dep["tipo"] == "Deposito"
     assert dep["cantidad"] == 2

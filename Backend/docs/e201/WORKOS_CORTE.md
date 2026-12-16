@@ -18,8 +18,7 @@ distintas cuando se usa ese canal.
    db_owner, db_datawriter y de roles de corte SSMS. Si devcat tiene
    privilegios de administración, sigue siendo parte de la frontera de
    confianza administrativa de toda la base.
-3. Configurar WORKOS_ORGANIZATION_ID y las variables privadas
-   E201_SERVICIO_SQL_USER y E201_SERVICIO_SQL_PASSWORD. Publicar en WorkOS
+3. Configurar WORKOS_ORGANIZATION_ID y la identidad dedicada descrita en Conexión del corte. Publicar en WorkOS
    con-reclasificacion-preparar y con-reclasificacion-aprobar y asignarlos
    a los usuarios aprobados. Registrar el vínculo local según el procedimiento
    de dos bases descrito abajo. El backend revalida al actor contra SeguridadDB
@@ -87,3 +86,14 @@ No se crean objetos en SeguridadDB.
    El procedimiento de CooperativaDB valida el recibo y estos permisos
    locales dentro de la transacción. La ejecución desde SSMS no consulta
    SeguridadDB en vivo ni existe sincronización automática de revocaciones.
+
+## Conexión del corte
+
+La API prepara, consulta y aprueba mediante E201.usp_PlanWorkOSAuditado. La instalación 006 establece E201_ServicioWorkOS y VIEW DEFINITION sobre el validador. La 007 concede EXECUTE sobre el procedimiento auditado y deniega la invocación directa de E201.usp_PlanWorkOS. Conservar 008 para la evidencia de ejecución y el relevo de auditoría. El motor ordinario de SeguridadDB comprueba la identidad local. Conceder ese rol al motor general extendería a todas sus conexiones la facultad de invocar el procedimiento.
+
+### Azure con identidad administrada
+
+1. Adjuntar al servicio una identidad asignada por el usuario y dedicada al corte E2-01.
+2. En CooperativaDB, el administrador de Microsoft Entra crea el usuario externo para esa identidad y lo agrega a `E201_ServicioWorkOS` despu?s de verificar los scripts 006, 007 y 008. La identidad general queda fuera de ese rol. [Microsoft Learn: usuarios de Microsoft Entra para Azure SQL](https://learn.microsoft.com/en-us/azure/azure-sql/database/authentication-aad-service-principal)
+3. En las variables existentes del servicio, establecer `E201_SERVICIO_SQL_USER=msi:<UUID>` y dejar `E201_SERVICIO_SQL_PASSWORD` vac?o. Usar el ID de cliente en App Service y Azure Container Instances. En los dem?s hosts compatibles, usar el ID de objeto. [Microsoft Learn: identidad administrada en ODBC](https://learn.microsoft.com/sql/connect/odbc/using-azure-active-directory)
+4. Desde el servicio comprobar que la identidad dedicada ejecuta `E201.usp_PlanWorkOSAuditado`, que la ejecuci?n directa de `E201.usp_PlanWorkOS` se deniega y que la identidad general carece de acceso al procedimiento auditado.

@@ -69,7 +69,7 @@ def mundo(monkeypatch):
         gavetas=[],
         atm={"id_atm": 10, "estado": "A"},
     )
-    monkeypatch.setattr(rv, "auditar", _auditar)
+    monkeypatch.setattr(rv, "auditar_atm", _auditar)
     monkeypatch.setattr(rv, "revalidar_terminal", lambda t: None)
     monkeypatch.setattr(rv.nucleo, "reloj", lambda c: AHORA)
     monkeypatch.setattr(rv.nucleo, "fecha_contable", lambda c, a: 99)
@@ -286,3 +286,26 @@ def test_no_se_puede_reversar_la_recibida_directamente(mundo):
     with pytest.raises(HTTPException) as e:
         _pedir()
     assert e.value.detail["code"] == "TRANSACCION_NO_REVERSABLE"
+
+
+@pytest.mark.parametrize(
+    ("marcada", "estado", "falla"),
+    [
+        (True, None, False),
+        (False, "Reversada", False),
+        (False, "Completada", True),
+    ],
+)
+def test_confirmar_reversada_acepta_la_marca_del_trigger(
+    monkeypatch, marcada, estado, falla
+):
+    monkeypatch.setattr(rv.trx, "marcar_reversada", lambda c, i: marcada)
+    monkeypatch.setattr(
+        rv.trx, "obtener_transaccion", lambda c, i, bloquear=False: {"Estado": estado}
+    )
+    if falla:
+        with pytest.raises(HTTPException) as e:
+            rv._confirmar_reversada(None, 1)
+        assert e.value.detail["code"] == "TRANSACCION_YA_REVERSADA"
+    else:
+        rv._confirmar_reversada(None, 1)

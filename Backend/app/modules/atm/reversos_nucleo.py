@@ -27,9 +27,9 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, Money
-from app.core.security.operador import auditar
 from app.modules.atm import repository, saldo_repository
 from app.modules.atm import reversos_repository as repo
+from app.modules.atm.auditoria import auditar_atm
 from app.modules.atm.retiros_nucleo import usuario_terminal
 from app.modules.atm.schemas import AtmReversoRequest
 from app.modules.atm.session import SesionATM
@@ -199,11 +199,21 @@ def _espejo(
                 "No se pudo contabilizar el reverso.",
             ) from error
         id_asiento = asientos[0]
-    if not trx.marcar_reversada(conn, original["IdTransaccion"]):
+    _confirmar_reversada(conn, original["IdTransaccion"])
+    return id_reverso, id_asiento
+
+
+def _confirmar_reversada(conn: Connection, id_original: int) -> None:
+    """El trigger trg_Transaccion_Reglas ya marca la original como Reversada al insertar
+    el reverso: marcar_reversada no encuentra nada que cambiar y no es un doble reverso.
+    """
+    if trx.marcar_reversada(conn, id_original):
+        return
+    actual = trx.obtener_transaccion(conn, id_original, bloquear=True)
+    if actual is None or actual["Estado"] != "Reversada":
         raise problema(
             409, "TRANSACCION_YA_REVERSADA", "La transacción ya tiene reverso."
         )
-    return id_reverso, id_asiento
 
 
 def _comprobante(
@@ -235,7 +245,7 @@ def reversar_retiro(
     revalidar_terminal(terminal)
     usuario = usuario_terminal(terminal, sesion)
     actor = terminal.audit_user_id
-    with auditar(  # noqa: SIM117 -- la auditoría envuelve a la transacción
+    with auditar_atm(  # noqa: SIM117 -- la auditoría envuelve a la transacción
         EVENTO,
         "Transacciones.Transaccion",
         usuario,

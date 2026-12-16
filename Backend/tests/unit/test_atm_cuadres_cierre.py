@@ -43,7 +43,7 @@ def ctx(monkeypatch):
     def auditar(*a, **k):
         yield aud
 
-    monkeypatch.setattr(cuadres, "auditar", auditar)
+    monkeypatch.setattr(cuadres, "auditar_atm", auditar)
     monkeypatch.setattr(cuadres, "_alcance", lambda *a: None)
     monkeypatch.setattr(cuadres.nucleo, "reloj", lambda c: datetime(2026, 12, 2))
     conn = MagicMock()

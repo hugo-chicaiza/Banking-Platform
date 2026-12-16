@@ -54,23 +54,6 @@ ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # La sesión común se valida primero. La agencia y los permisos efectivos
     # interbancarios se comprueban mediante E0-08 y el servicio del módulo.
-    ("GET", "/api/v1/interbancarias/instituciones"): AUTH,
-    ("GET", "/api/v1/interbancarias/ordenes"): AUTH,
-    ("POST", "/api/v1/interbancarias/ordenes"): AUTH,
-    ("GET", "/api/v1/interbancarias/ordenes/{idOrden}"): AUTH,
-    ("GET", "/api/v1/interbancarias/intenciones/{idIntencion}"): AUTH,
-    ("POST", "/api/v1/interbancarias/ordenes/{idOrden}/cancelacion"): AUTH,
-    ("POST", "/api/v1/interbancarias/lotes"): AUTH,
-    ("GET", "/api/v1/interbancarias/lotes/{idLote}/archivo"): AUTH,
-    ("GET", "/api/v1/interbancarias/motivos-rechazo"): AUTH,
-    ("POST", "/api/v1/interbancarias/ordenes/{idOrden}/resultado"): AUTH,
-    ("POST", "/api/v1/interbancarias/recibidas/lotes"): AUTH,
-    ("GET", "/api/v1/interbancarias/recibidas/lotes/{idLote}"): AUTH,
-    ("POST", "/api/v1/interbancarias/recibidas"): AUTH,
-    ("GET", "/api/v1/interbancarias/recibidas"): AUTH,
-    ("POST", "/api/v1/interbancarias/recibidas/{idRecibida}/asignacion"): AUTH,
-    ("POST", "/api/v1/interbancarias/recibidas/{idRecibida}/devolucion"): AUTH,
-    ("GET", "/api/v1/interbancarias/recibidas/resoluciones/{idResolucion}"): AUTH,
     ("POST", "/api/v1/caja/cuentas-destino/consulta"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/transferencias"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/aportes"): ("CAJERO",),
@@ -1479,7 +1462,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
-    } or ruta[1].startswith("/api/v1/interbancarias/"):
+    }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
 

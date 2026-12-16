@@ -201,12 +201,26 @@ def test_corte_outbox_sql_mutacion_y_relevo_recuperable():
         plan = str(uuid4())
         with connect(fuente) as db:
             preparar_fuente(db, fuente)
+            db.execute("CREATE USER E201_LabGeneral WITHOUT LOGIN")
+            db.execute("EXECUTE AS USER='E201_LabGeneral'")
+            try:
+                with pytest.raises(pyodbc.Error, match="229"):
+                    db.execute(
+                        "EXEC E201.usp_PlanWorkOSAuditado 'VER',902,'local-approve','org-lab',?",
+                        plan,
+                    )
+            finally:
+                db.execute("REVERT")
             db.execute("EXECUTE AS USER='E201_LabServicio'")
             try:
                 with pytest.raises(pyodbc.Error, match="229"):
                     db.execute(
                         "EXEC E201.usp_PlanWorkOS 'VER',902,'local-approve','org-lab',?",
                         plan,
+                    )
+                with pytest.raises(pyodbc.Error, match="229"):
+                    db.execute(
+                        "UPDATE E201.PermisoWorkOS SET Aprobar=1 WHERE UsuarioID=901"
                     )
             finally:
                 db.execute("REVERT")

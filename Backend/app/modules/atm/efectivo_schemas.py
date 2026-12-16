@@ -54,8 +54,10 @@ class SolicitudEfectivo(CamelModel):
     gavetas: list[PiezasGaveta]
     observaciones: str | None = None
     solicitado_por: int
+    solicitado_por_nombre: str | None = None
     fecha_solicitud: datetime
     resuelto_por: int | None = None
+    resuelto_por_nombre: str | None = None
     fecha_resolucion: datetime | None = None
     motivo_rechazo: str | None = None
     id_asiento_contable: int | None = None

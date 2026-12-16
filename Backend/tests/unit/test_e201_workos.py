@@ -86,3 +86,34 @@ def test_aprobacion_revalida_ambos_vinculos(monkeypatch):
     monkeypatch.setattr(corte_workos, "ejecutar_con_salidas", sql)
     assert corte_workos.operar("APROBAR", usuario, uuid4()) == {"IdSolicitud": -2}
     assert consultas == [usuario.id_usuario, "user_preparador"]
+
+
+def test_motor_privado_msi(monkeypatch):
+    from pydantic import SecretStr
+
+    from app.core.config.settings import get_settings
+
+    cliente = str(uuid4())
+    cfg = get_settings().model_copy(
+        update={
+            "e201_servicio_sql_user": "msi:" + cliente,
+            "e201_servicio_sql_password": SecretStr(""),
+            "azure_client_id": "",
+        }
+    )
+    monkeypatch.setattr(corte_workos, "get_settings", lambda: cfg)
+    monkeypatch.setattr(corte_workos, "create_engine", lambda url, **kw: url)
+    corte_workos.motor_corte.cache_clear()
+    url = corte_workos.motor_corte()
+    corte_workos.motor_corte.cache_clear()
+    from typing import Any, cast
+
+    cadena = str(cast(Any, url).query["odbc_connect"])
+    assert cliente in cadena and "ActiveDirectoryMsi" in cadena and "PWD=" not in cadena
+    monkeypatch.setattr(
+        corte_workos,
+        "get_settings",
+        lambda: cfg.model_copy(update={"azure_client_id": cliente}),
+    )
+    with pytest.raises(HTTPException):
+        corte_workos.motor_corte()
