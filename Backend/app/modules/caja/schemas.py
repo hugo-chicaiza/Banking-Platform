@@ -247,6 +247,8 @@ def sin_denominaciones_repetidas(
 class AutorizadorDotacion(CamelModel):
     id_usuario: int
     nombre_completo: str
+    # Distingue homónimos en la lista: el rol más alto (ADMIN o SUPERVISOR).
+    rol: str | None = None
 
 
 class SolicitarDotacion(Entrada):

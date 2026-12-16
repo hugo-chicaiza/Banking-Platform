@@ -124,6 +124,36 @@ def vincular(conn: Connection, id_workos: str, email: str) -> bool:
     return resultado.rowcount == 1
 
 
+def invitado_para_ingreso(conn: Connection, id_workos: str, email: str) -> int | None:
+    return conn.scalar(
+        text("""
+            SELECT UsuarioID FROM Organizacion.Usuarios WITH (UPDLOCK,HOLDLOCK)
+            WHERE Email=:email AND Estado='Invitado' AND AgenciaID BETWEEN 1 AND 999
+              AND (KeyUsuario IS NULL OR KeyUsuario=:id_workos)
+        """),
+        {"id_workos": id_workos, "email": email},
+    )
+
+
+def activar_invitado(conn: Connection, id_workos: str, email: str) -> bool:
+    resultado = conn.execute(
+        text("""
+            UPDATE usuario
+            SET KeyUsuario=:id_workos, Estado='Activo'
+            FROM Organizacion.Usuarios usuario
+            WHERE usuario.Email=:email AND usuario.Estado='Invitado'
+              AND usuario.AgenciaID BETWEEN 1 AND 999
+              AND (usuario.KeyUsuario IS NULL OR usuario.KeyUsuario=:id_workos)
+              AND NOT EXISTS (
+                  SELECT 1 FROM Organizacion.Usuarios
+                  WHERE KeyUsuario=:id_workos AND UsuarioID<>usuario.UsuarioID
+              )
+        """),
+        {"id_workos": id_workos, "email": email},
+    )
+    return resultado.rowcount == 1
+
+
 def invitacion_en_conciliacion(conn: Connection, email: str) -> bool:
     return (
         conn.scalar(
@@ -374,7 +404,7 @@ def insertar_usuario(
                 )
                 OUTPUT INSERTED.UsuarioID
                 VALUES (
-                    :username, :nombres, :apellidos, :email, 'Activo',
+                    :username, :nombres, :apellidos, :email, 'Invitado',
                     0, :cedula, :agencia, :rol
                 )
                 """

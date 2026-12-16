@@ -80,6 +80,7 @@ from app.modules.auth.schemas import (
     LogoutResponse,
     PageUsuario,
     RolUpdate,
+    SesionAdministrativa,
     UsuarioCreate,
     UsuarioDetalle,
     UsuarioSesion,
@@ -206,6 +207,7 @@ def logout(request: Request, response: Response, sellada: CookieSesion = None) -
 # AUT-04. Roles: AUTH. require_auth: una sesión viva de un usuario que luego se
 # bloquea o desactiva responde 403 USUARIO_NO_REGISTRADO
 @router.get("/me", response_model=UsuarioSesion)
+@router.get("/sesion", response_model=UsuarioSesion)
 def me(usuario: Annotated[Usuario, Depends(require_auth)]) -> Any:
     """Usuario de la sesión, sus roles, permisos y agencia vigente. 403 si no está
     registrado o no está Activo.
@@ -443,7 +445,11 @@ def _resultado_usuarios(
 
 
 @router_usuarios.post(
-    "", response_model=UsuarioDetalle, status_code=201, operation_id="AUT06"
+    "",
+    response_model=UsuarioDetalle,
+    status_code=201,
+    operation_id="AUT06",
+    responses={202: {"model": SolicitudAceptada}},
 )
 def crear_usuario(
     request: Request,
@@ -451,10 +457,35 @@ def crear_usuario(
     datos: UsuarioCreate,
     conn: ConexionSeguridad,
     conn_coop: ConexionCooperativa,
-) -> UsuarioDetalle:
-    """Crea el usuario y lo invita a EnquoCoop con su rol. La contraseña la define el
-    usuario al aceptar la invitación; queda vinculado en su primer login.
-    """
+) -> UsuarioDetalle | JSONResponse:
+    """Invita al usuario ordinario o solicita el alta privilegiada."""
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.auth import aprobacion_alta
+
+    if aprobacion_alta.requiere_aprobacion(datos, admin.roles):
+        actor = aprobaciones.actual(admin)
+        if not actor.global_admin:
+            raise problema(
+                403, "SIN_PERMISO", "El alta requiere administración institucional."
+            )
+        if aprobacion_alta.operacion() is None:
+            raise problema(
+                503,
+                "OPERACION_NO_CONFIGURADA",
+                "Falta configurar la aprobación del alta.",
+            )
+        solicitud = aprobaciones.servicio().solicitar(
+            actor,
+            aprobacion_alta.CODIGO,
+            aprobacion_alta.objetivo(datos),
+            datos.model_dump(mode="json", by_alias=True),
+            datetime.now(ZoneInfo("America/Guayaquil")).date(),
+            aprobaciones.contexto(request, admin),
+        )
+        return JSONResponse(
+            status_code=202,
+            content=SolicitudAceptada(id_solicitud=solicitud).model_dump(by_alias=True),
+        )
     return service.crear_usuario(
         conn, conn_coop, datos, admin, ip_cliente(request.scope)
     )
@@ -473,15 +504,48 @@ def obtener_usuario(
     return service.obtener_usuario(conn, id_usuario)
 
 
+def autorizacion_cierre_sesion(admin: Admin) -> Usuario:
+    if "seg-sesion-cerrar" not in admin.permisos:
+        raise problema(
+            403, "SIN_PERMISO", "No tiene permiso para administrar sesiones."
+        )
+    return admin
+
+
+AdminSesiones = Annotated[Usuario, Depends(autorizacion_cierre_sesion)]
+UsuarioSesiones = Annotated[int, Query(alias="idUsuario", ge=1)]
+
+
+@directorio_router.get("/sesiones", response_model=list[SesionAdministrativa])
+def listar_sesiones_usuario(
+    admin: AdminSesiones,
+    id_usuario: UsuarioSesiones,
+) -> list[SesionAdministrativa]:
+    return service.listar_sesiones_usuario(id_usuario, admin)
+
+
+@directorio_router.delete("/sesiones/{huella}", status_code=204)
+def cerrar_sesion_administrativa(
+    request: Request,
+    admin: AdminSesiones,
+    actor: UsuarioAuditoria,
+    id_usuario: UsuarioSesiones,
+    huella: Annotated[str, Path(pattern=r"^[a-f0-9]{64}$")],
+) -> Response:
+    service.cerrar_sesiones_usuario(
+        id_usuario, admin, actor, ip_cliente(request.scope), huella=huella
+    )
+    return Response(status_code=204)
+
+
 @router_usuarios.delete("/{idUsuario}/sesiones", status_code=204)
+@directorio_router.delete("/usuarios/{idUsuario}/sesiones", status_code=204)
 def cerrar_sesiones_usuario(
     request: Request,
-    admin: Admin,
+    admin: AdminSesiones,
     actor: UsuarioAuditoria,
     id_usuario: IdUsuario,
 ) -> Response:
-    if "seg-sesion-cerrar" not in admin.permisos:
-        raise problema(403, "SIN_PERMISO", "No tiene permiso para cerrar sesiones.")
     service.cerrar_sesiones_usuario(id_usuario, admin, actor, ip_cliente(request.scope))
     return Response(status_code=204)
 
