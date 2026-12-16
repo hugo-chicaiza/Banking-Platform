@@ -682,7 +682,7 @@ class CertificadosVentanilla(CamelModel):
     )
     monto_adicional_permitido: Money | None = Field(
         description=(
-            "Tope individual menos el saldo de aportes. Nulo si el capital social al "
+            "Tope individual menos el saldo de aportes. Nulo si el capital social contable "
             "cierre no está disponible: el aporte se rechazará con CAPITAL_SOCIAL_NO_DISPONIBLE."
         )
     )

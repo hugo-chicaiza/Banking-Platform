@@ -18,7 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import datetime, time
+from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from threading import Barrier, Event
@@ -44,7 +44,9 @@ from app.modules.aprobaciones.servicio import Servicio
 from app.modules.caja import inventario, service
 from app.modules.caja.router import router
 from app.modules.caja.schemas import Desglose
+from app.modules.contabilidad import libros
 from app.modules.contabilidad import service as contabilidad
+from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
 from app.modules.cuentas import aportes as certificados
 from app.modules.cuentas import aportes_repository as repo_certificados
 from app.modules.transacciones import comprobantes, nucleo, reversos
@@ -1191,3 +1193,86 @@ def test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes(
     finally:
         e.motor.dispose()
         e.seguridad.dispose()
+
+
+def test_d9_concilia_apertura_y_cambia_al_primer_cierre(copia, monkeypatch):
+    with closing(pyodbc.connect(ODBC + f"DATABASE={copia};", autocommit=True)) as sql:
+        _semilla_contable(sql)
+    engine = create_engine(
+        "mssql+pyodbc://",
+        creator=lambda: pyodbc.connect(ODBC + f"DATABASE={copia};"),
+        poolclass=NullPool,
+    )
+    monkeypatch.setattr(certificados.general, "valor", lambda *_: Decimal(5))
+    with engine.connect() as conn, conn.begin() as tx:
+        conn.exec_driver_sql("""
+            IF EXISTS (SELECT 1 FROM Organizacion.Entidad WHERE IdEntidad=1)
+                UPDATE Organizacion.Entidad SET Segmento=3 WHERE IdEntidad=1;
+            ELSE
+                INSERT Organizacion.Entidad
+                    (IdEntidad,RUC,RazonSocial,FechaConstitucion,RepresentanteLegal,
+                     IdentificacionRepresentante,ModificadoPor,Segmento)
+                VALUES (1,'1790000000001','Laboratorio D9','20200101','Fixture','1790000000',7,3);
+            INSERT Contabilidad.CuentasContables (CodigoCuenta,NombreCuenta,Naturaleza)
+                VALUES ('3198','Capital ficticio D9','ACREEDORA');
+            UPDATE Contabilidad.ClaseCuentaProducto SET CuentaBase='3198'
+            WHERE IdTipoProducto=2 AND CodigoRol='CAPITAL';
+            INSERT Contabilidad.CuentasContables (CodigoCuenta,NombreCuenta,Naturaleza)
+                VALUES ('11010599','Activo ficticio D9','DEUDORA');
+            UPDATE d SET IdCuentaContable=c.IdCuentaContable
+            FROM Contabilidad.PlantillaAsientoDetalle d
+            JOIN Contabilidad.PlantillaAsiento p ON p.IdPlantillaAsiento=d.IdPlantillaAsiento
+            CROSS JOIN Contabilidad.CuentasContables c
+            WHERE p.CodigoPlantilla='APORTE_CERTIFICADO' AND d.Orden=1
+              AND c.CodigoCuenta='11010599';
+            UPDATE v SET IdCuentaContable=c.IdCuentaContable
+            FROM Contabilidad.CuentaProducto v
+            JOIN Contabilidad.ClaseCuentaProducto k ON k.IdClase=v.IdClase
+            CROSS JOIN Contabilidad.CuentasContables c
+            WHERE k.IdTipoProducto=2 AND k.CodigoRol='CAPITAL' AND c.CodigoCuenta='3198';
+        """)
+        apertura = date(2026, 12, 1)
+        segundo = date(2026, 12, 2)
+        assert certificados._tope(conn, apertura, anual=False) == Decimal(0)
+        assert certificados._tope(conn, apertura, anual=True) is None
+        cuenta = repo_certificados.grupo_capital(
+            conn, apertura, validar_imputacion=True
+        )
+        assert cuenta is not None
+        for fecha, monto in ((apertura, Decimal(1000)), (segundo, Decimal(500))):
+            fecha_contable = conn.scalar(
+                text(
+                    "SELECT IdFechaContable FROM Contabilidad.FechaContable WHERE Fecha=:fecha"
+                ),
+                {"fecha": fecha},
+            )
+            generar_asiento(
+                conn,
+                OperacionContable(
+                    "APORTE_CERTIFICADO",
+                    f"D9-{fecha}",
+                    "001",
+                    fecha_contable,
+                    7,
+                    datetime.combine(fecha, time(10)),
+                    {"PRINCIPAL": monto},
+                    cuentas_por_rol={("PRODUCTO", "CAPITAL"): cuenta},
+                ),
+            )
+        assert certificados._tope(conn, apertura, anual=False) == Decimal(50)
+        assert certificados._tope(conn, segundo, anual=False) == Decimal(75)
+        balance = libros.balance_comprobacion(conn, apertura, segundo, None, 4)
+        assert next(f for f in balance["cuentas"] if f["id_cuenta_contable"] == cuenta)[
+            "saldo_final"
+        ] == Decimal(1500)
+        assert libros.mayor(conn, cuenta, apertura, segundo, None, 1, 10)[
+            "saldo_final"
+        ] == Decimal(1500)
+        conn.exec_driver_sql("""
+            UPDATE Contabilidad.PeriodoContable SET Estado='CERRADO', FechaCierre=SYSUTCDATETIME(), CerradoPor=7
+            WHERE Anio=2026 AND Mes=12;
+        """)
+        assert certificados._tope(conn, date(2027, 1, 1), anual=False) == Decimal(75)
+        assert certificados._tope(conn, date(2027, 1, 1), anual=True) == Decimal(75)
+        tx.rollback()
+    engine.dispose()

@@ -301,7 +301,7 @@ con aprobación manual.
   `FUNCION_TRANSACCION_REVERSO` en su copia desechable. La de E7-08 sobre el laboratorio
   compartido no lo modifica: registra la comprobación y exige que haya ocurrido.
 - **E7-11** (`E711_SQL_LOCAL=1`, `E711_HTTP_SQL_LOCAL=1`): la bandera se configura con la
-  migración D2. `E711_HTTP_BASE` permite apuntar a una copia desechable.
+  migración D2. `E711_HTTP_BASE` permite elegir el laboratorio local del que se restaura una copia desechable.
 
 ### Pruebas preexistentes que fallan y caso no ejecutado
 

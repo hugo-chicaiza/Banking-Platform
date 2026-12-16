@@ -1,6 +1,6 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import Json
@@ -9,8 +9,9 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
+from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa
-from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
+from app.core.documentos.servicio import ErrorDocumento
 from app.core.pdf.respuesta import respuesta_pdf
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
@@ -23,7 +24,7 @@ from app.core.security.operador import (
 )
 from app.modules.aprobaciones import identidad
 from app.modules.auth import politica_roles
-from app.modules.creditos import expediente, plan_pdf, resolucion, situacion
+from app.modules.creditos import expediente, plan_versionado, resolucion, situacion
 from app.modules.creditos import registro_solicitud as registro
 from app.modules.creditos.schemas import CondicionesSeguro, Simulacion
 
@@ -355,6 +356,7 @@ def _auditar_plan(
         tabla=_TABLA,
         id_objetivo=str(id_),
         descripcion="plan asociado a la aprobacion",
+        cambios={"pdfAlmacenado": not get_settings().creditos_omitir_mongo_plan_pdf},
     )
 
 
@@ -480,14 +482,28 @@ def consultar_resolucion(
     )
 
 
+ModoDescargaPlan = Literal["ARCHIVADO", "GENERADO", "NO_DISPONIBLE"]
+
+
 class VersionPlan(CamelModel):
     version_plan: int
     fecha_plan: date
     tamano: int
+    modo_descarga: ModoDescargaPlan
+
+
+def _modo_descarga_plan(
+    estado: str, almacenado: bool, tiene_plan: bool, omitir_mongo: bool
+) -> ModoDescargaPlan:
+    if almacenado and not omitir_mongo:
+        return "ARCHIVADO"
+    if estado == "APROBADA" and tiene_plan:
+        return "GENERADO"
+    return "NO_DISPONIBLE"
 
 
 _ACCESO_PLAN = text("""
-    SELECT 1 FROM Credito.CreditoSolicitud s
+    SELECT s.Estado FROM Credito.CreditoSolicitud s WITH (HOLDLOCK)
     WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia AND (
         s.CreadoPor=:actor OR (:revisor=1 AND EXISTS (
             SELECT 1 FROM Credito.CreditoAprobacion a
@@ -497,10 +513,10 @@ _ACCESO_PLAN = text("""
 """)
 
 
-def _autorizar_plan(id_: int, conn: Connection, usuario: UsuarioActual) -> None:
+def _autorizar_plan(id_: int, conn: Connection, usuario: UsuarioActual) -> str:
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     actor = exigir_id_interno(usuario.interno())
-    permitido = conn.execute(
+    estado = conn.execute(
         _ACCESO_PLAN,
         {
             "id": id_,
@@ -512,8 +528,9 @@ def _autorizar_plan(id_: int, conn: Connection, usuario: UsuarioActual) -> None:
             ),
         },
     ).scalar()
-    if not permitido:
+    if estado is None:
         raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
+    return estado
 
 
 @router.get(
@@ -527,16 +544,29 @@ def listar_planes(
     usuario: UsuarioActual,
     response: Response,
 ) -> list[VersionPlan]:
-    _autorizar_plan(idSolicitud, conn, usuario)
+    estado = _autorizar_plan(idSolicitud, conn, usuario)
+    omitir_mongo = get_settings().creditos_omitir_mongo_plan_pdf
     filas = conn.execute(
         text("""
-        SELECT VersionPlan AS version_plan, FechaPlan AS fecha_plan, Tamano AS tamano
+        SELECT VersionPlan AS version_plan, FechaPlan AS fecha_plan, Tamano AS tamano,
+            PdfAlmacenado AS almacenado,
+            CAST(CASE WHEN PlanEstructurado IS NULL THEN 0 ELSE 1 END AS bit) AS tiene_plan
         FROM Credito.CreditoPlanDocumento WHERE IdSolicitud=:id ORDER BY VersionPlan DESC
     """),
         {"id": idSolicitud},
     ).mappings()
     response.headers["Cache-Control"] = "no-store"
-    return [VersionPlan.model_validate(dict(fila)) for fila in filas]
+    return [
+        VersionPlan(
+            version_plan=fila["version_plan"],
+            fecha_plan=fila["fecha_plan"],
+            tamano=fila["tamano"],
+            modo_descarga=_modo_descarga_plan(
+                estado, fila["almacenado"], fila["tiene_plan"], omitir_mongo
+            ),
+        )
+        for fila in filas
+    ]
 
 
 @router.get(
@@ -562,30 +592,54 @@ def descargar_plan(
         ) as evento,
         conn.begin(),
     ):
-        _autorizar_plan(idSolicitud, conn, usuario)
+        estado = _autorizar_plan(idSolicitud, conn, usuario)
+        omitir_mongo = get_settings().creditos_omitir_mongo_plan_pdf
         fila = (
             conn.execute(
                 text("""
-            SELECT ClaveDocumento, HashSha256 FROM Credito.CreditoPlanDocumento
+            SELECT ClaveDocumento, HashSha256, PdfAlmacenado, FechaPlan,
+                CASE WHEN PdfAlmacenado=0 OR :omitir_mongo=1 THEN PlanEstructurado END AS PlanEstructurado
+            FROM Credito.CreditoPlanDocumento
             WHERE IdSolicitud=:id AND VersionPlan=:version
         """),
-                {"id": idSolicitud, "version": version},
+                {"id": idSolicitud, "version": version, "omitir_mongo": omitir_mongo},
             )
             .mappings()
             .one_or_none()
         )
         if fila is None:
             raise problema(404, "PLAN_NO_ENCONTRADO", "El plan no existe.")
-        try:
-            pdf = plan_pdf.leer_plan_pdf(
-                obtener_servicio(), fila["ClaveDocumento"], bytes(fila["HashSha256"])
-            )
-        except ErrorDocumento as exc:
+        modo = _modo_descarga_plan(
+            estado,
+            fila["PdfAlmacenado"],
+            bool(fila["PlanEstructurado"]),
+            omitir_mongo,
+        )
+        if modo == "NO_DISPONIBLE":
             raise problema(
-                503, "PLAN_NO_DISPONIBLE", "No se pudo verificar el plan."
+                503, "PLAN_NO_DISPONIBLE", "El PDF de esta versión no está disponible."
+            )
+        try:
+            if modo == "GENERADO":
+                plan = Simulacion.model_validate_json(fila["PlanEstructurado"])
+                contenido = plan_versionado.generar_pdf(
+                    conn, idSolicitud, version, fila["FechaPlan"], plan
+                )
+            else:
+                contenido = plan_versionado.leer_pdf(
+                    fila["ClaveDocumento"],
+                    bytes(fila["HashSha256"]),
+                    fila["PdfAlmacenado"],
+                ).contenido
+        except (ErrorDocumento, ValueError) as exc:
+            raise problema(
+                503, "PLAN_NO_DISPONIBLE", "No se pudo preparar el PDF del plan."
             ) from exc
-        evento.confirmar(conn, cambios={"version": version})
-    return respuesta_pdf(pdf.contenido, f"plan-{idSolicitud}-v{version}.pdf")
+        evento.confirmar(
+            conn,
+            cambios={"version": version, "generadoAlDescargar": modo == "GENERADO"},
+        )
+    return respuesta_pdf(contenido, f"plan-{idSolicitud}-v{version}.pdf")
 
 
 @router.post(

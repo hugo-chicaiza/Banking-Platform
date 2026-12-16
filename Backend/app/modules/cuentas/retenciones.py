@@ -34,6 +34,12 @@ class Alta(CamelModel):
 
 
 class Liberacion(CamelModel):
+    evidencia_sha256: str | None = Field(
+        default=None,
+        pattern=r"^[a-f0-9]{64}$",
+        description="Obligatoria para OrdenJudicial. Huella del levantamiento vigente E5-08 del titular.",
+        json_schema_extra={"x-required-when": {"tipoRetencion": "OrdenJudicial"}},
+    )
     model_config = ConfigDict(extra="forbid")
     motivo: Motivo
 
@@ -41,13 +47,25 @@ class Liberacion(CamelModel):
 class Retencion(CamelModel):
     id_retencion: int
     tipo_retencion: Tipo
-    monto: Decimal
+    monto: Decimal = Field(
+        description="Importe originalmente inmovilizado. No cambia al pagar."
+    )
+    monto_solicitado: Decimal = Field(description="Importe original de la orden.")
+    monto_pagado: Decimal = Field(description="Acumulado de pagos ejecutados.")
+    remanente: Decimal = Field(
+        description="Fondos aún inmovilizados. Cero al liberar o ejecutar."
+    )
+    pendiente_orden: Decimal = Field(
+        description="Importe solicitado menos pagos mientras esté activa, incluida la parte sin cobertura."
+    )
     motivo: str
     documento_referencia: str
     origen: Literal["Manual", "Modulo"]
     fecha_inicio: date
     fecha_fin: date | None
-    estado: str
+    estado: Literal[
+        "Pendiente", "Activa", "Liberada", "Ejecutada", "Rechazada", "Cancelada"
+    ]
     id_solicitud: int | None
     id_asiento: int | None
     id_asiento_liberacion: int | None
@@ -97,7 +115,9 @@ def listar(conn: Connection, id_cuenta: int, agencia: str) -> list[Retencion]:
     cuenta(conn, id_cuenta, agencia)
     filas = conn.execute(
         text("""
-        SELECT IdRetencion id_retencion, TipoRetencion tipo_retencion, Monto monto, Motivo motivo,
+        SELECT IdRetencion id_retencion, TipoRetencion tipo_retencion, Monto monto, MontoSolicitado monto_solicitado, MontoPagado monto_pagado,
+          CASE WHEN Estado='Activa' THEN Monto-MontoPagado ELSE 0 END remanente,
+          CASE WHEN Estado='Activa' THEN MontoSolicitado-MontoPagado ELSE 0 END pendiente_orden, Motivo motivo,
           DocumentoReferencia documento_referencia, Origen origen, FechaInicio fecha_inicio,
           FechaFin fecha_fin, Estado estado, IdSolicitud id_solicitud, IdAsiento id_asiento,
           IdAsientoLiberacion id_asiento_liberacion, MotivoLiberacion motivo_liberacion
@@ -277,16 +297,21 @@ def crear_retencion(
         if monto
         else None
     )
+    evento = None
     if bloquea:
         conn.execute(
+            text("UPDATE Cuentas.Cuenta SET Estado='Bloqueada' WHERE IdCuenta=:id"),
+            {"id": fila["IdCuenta"]},
+        )
+        evento = conn.execute(
             text("""
-           UPDATE Cuentas.Cuenta SET Estado='Bloqueada' WHERE IdCuenta=:id;
            INSERT Cuentas.CuentaEvento
              (IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,Detalle,RealizadoPor,IdAgencia)
+           OUTPUT inserted.IdCuentaEvento
            VALUES (:id,'Bloqueo','Activa','Bloqueada',N'Orden judicial superior al saldo disponible',:actor,:agencia);
         """),
             {"id": fila["IdCuenta"], "actor": actor, "agencia": fila["IdAgencia"]},
-        )
+        ).scalar_one()
     if monto:
         conn.execute(
             text(
@@ -298,15 +323,16 @@ def crear_retencion(
         conn.execute(
             text("""
         INSERT Cuentas.Retencion (IdCuenta,IdSubProductoOrigen,TipoRetencion,Monto,MontoSolicitado,ClaveEvento,Motivo,DocumentoReferencia,Origen,ModuloOrigen,
-            FechaInicio,FechaFin,Estado,IdSolicitud,IdAsiento,CreadoPor)
+            FechaInicio,FechaFin,Estado,IdSolicitud,IdAsiento,CreadoPor,IdEventoBloqueo)
         OUTPUT inserted.IdRetencion
-        VALUES (:cuenta,:subproducto,:tipo,:monto,:monto_solicitado,:clave,:motivo,:documento,:origen,:modulo,:fecha,:fin,'Activa',:solicitud,:asiento,:actor)
+        VALUES (:cuenta,:subproducto,:tipo,:monto,:monto_solicitado,:clave,:motivo,:documento,:origen,:modulo,:fecha,:fin,'Activa',:solicitud,:asiento,:actor,:evento)
     """),
             {
                 "cuenta": fila["IdCuenta"],
                 "subproducto": fila["IdSubProducto"],
                 "tipo": datos.tipo_retencion,
                 "monto": monto,
+                "evento": evento,
                 "monto_solicitado": datos.monto,
                 "clave": clave,
                 "motivo": datos.motivo,
@@ -323,6 +349,31 @@ def crear_retencion(
     )
 
 
+def verificar_levantamiento(
+    conn: Connection, fila: dict, ret: dict, evidencia: str | None
+) -> None:
+    if ret.get("TipoRetencion") != "OrdenJudicial":
+        return
+    if (
+        not evidencia
+        or not conn.execute(
+            text("""
+        SELECT TOP(1) 1 FROM Clientes.ClienteArchivo a WITH (HOLDLOCK)
+        JOIN Catalogo.ClaseDocumentoCliente d WITH (HOLDLOCK) ON d.Codigo=a.ClaseDocumento
+        WHERE a.IdCliente=:cliente AND a.HashSha256=CONVERT(binary(32),:hash,2)
+        AND a.EstadoAnalisis='Limpio' AND a.Reemplazado=0
+        AND d.Codigo='LEVANTAMIENTO_JUDICIAL' AND d.Estado='A'
+    """),
+            {"cliente": fila["IdCliente"], "hash": evidencia},
+        ).scalar_one_or_none()
+    ):
+        raise problema(
+            409,
+            "LEVANTAMIENTO_REQUERIDO",
+            "Se requiere evidencia vigente del levantamiento judicial.",
+        )
+
+
 def liberar_retencion(
     conn: Connection,
     fila: dict,
@@ -334,6 +385,7 @@ def liberar_retencion(
     solicitud: int | None = None,
     modulo: str | None = None,
     ejecutada: bool = False,
+    evidencia: str | None = None,
 ) -> int | None:
     if r["Origen"] == "Modulo" and (modulo is None or r["ModuloOrigen"] != modulo):
         raise problema(
@@ -349,7 +401,9 @@ def liberar_retencion(
         and r["MotivoLiberacion"] == motivo
     ):
         return r["IdAsientoLiberacion"]
-    if r["Estado"] != "Activa" or fila["SaldoRetenido"] < r["Monto"]:
+    verificar_levantamiento(conn, fila, r, evidencia)
+    restante = r["Monto"] - r.get("MontoPagado", 0)
+    if r["Estado"] != "Activa" or fila["SaldoRetenido"] < restante:
         raise problema(
             409,
             "SOLICITUD_DESACTUALIZADA",
@@ -362,14 +416,14 @@ def liberar_retencion(
             "Falta el asiento original de la retención.",
         )
     asiento = None
-    if r["Monto"]:
+    if restante:
         ahora = ahora_ecuador()
         asiento = _contabilizar(
             conn,
             fila,
             actor,
             clave,
-            r["Monto"],
+            restante,
             ahora,
             fecha_contable(conn, ahora),
             alta=False,
@@ -389,7 +443,7 @@ def liberar_retencion(
             "asiento": asiento,
             "motivo": motivo,
             "id": r["IdRetencion"],
-            "monto": r["Monto"],
+            "monto": restante,
             "cuenta": fila["IdCuenta"],
         },
     )
