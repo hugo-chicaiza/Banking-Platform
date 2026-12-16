@@ -5,7 +5,7 @@ IF COALESCE(CONVERT(nvarchar(128),SESSION_CONTEXT(N'migration_database')),N'')<>
 IF DB_NAME()<>N'SeguridadDB' THROW 57950,'La migracion requiere SeguridadDB.',1;
 IF OBJECT_ID('Sistema.Tarea','U') IS NULL THROW 57950,'Falta Sistema.Tarea.',1;
 IF COL_LENGTH('Sistema.Tarea','HorarioHora') IS NULL
- ALTER TABLE Sistema.Tarea ADD HorarioHora char(5) NULL
+ ALTER TABLE Sistema.Tarea ADD HorarioHora varchar(5) NULL
   CONSTRAINT CK_Tarea_HorarioHora CHECK (HorarioHora IS NULL OR HorarioHora LIKE '[01][0-9]:[0-5][0-9]' OR HorarioHora LIKE '2[0-3]:[0-5][0-9]');
 IF COL_LENGTH('Sistema.Tarea','HorarioIntervaloSeg') IS NULL
  ALTER TABLE Sistema.Tarea ADD HorarioIntervaloSeg int NULL
