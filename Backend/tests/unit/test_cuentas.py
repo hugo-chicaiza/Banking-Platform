@@ -84,6 +84,7 @@ def _cuenta_row(**overrides: Any) -> dict[str, Any]:
         "id_producto": 2,
         "id_agencia": "001",
         "tipo_cuenta": "Ahorro",
+        "codigo_tipo_producto": "CUENTA_AHORRO",
         "id_moneda": ID_MONEDA_USD,
         "saldo": Decimal("0.00"),
         "saldo_retenido": Decimal("0.00"),
@@ -145,7 +146,8 @@ def _assert_solo_lectura(db: _FakeConn) -> None:
     assert all(
         "INNER JOIN ProductosFinancieros.Producto AS p" in sql
         and "ON p.IdProducto = c.IdProducto" in sql
-        and "p.TipoCuenta AS tipo_cuenta" in sql
+        and "ELSE p.TipoCuenta END AS tipo_cuenta" in sql
+        and "tp.Codigo AS codigo_tipo_producto" in sql
         and "c.TipoCuenta" not in sql
         and "IdMoneda" not in sql
         for sql, _ in db.consultas
@@ -193,6 +195,7 @@ def test_cta02_sin_filtros_resumen_y_orden_predeterminado():
         "idProducto",
         "idAgencia",
         "tipoCuenta",
+        "codigoTipoProducto",
         "estado",
     }
     assert "Saldo" not in sql
@@ -291,9 +294,9 @@ def test_cta02_orden_valido_paginacion_y_desempate(campo, direccion):
     assert (params["campo"], params["direccion"]) == (columna, direccion)
     assert (params["offset"], params["limite"]) == (3, 6)
     orden = " ".join(sql.split())
-    alias = "p" if campo == "tipoCuenta" else "c"
+    expresion = "clase.tipo_cuenta" if campo == "tipoCuenta" else f"c.{columna}"
     assert (
-        f":campo = '{columna}' AND :direccion = '{direccion}' THEN {alias}.{columna} END {direccion.upper()}"
+        f":campo = '{columna}' AND :direccion = '{direccion}' THEN {expresion} END {direccion.upper()}"
         in orden
     )
     assert "c.IdCuenta ASC ) AS numero_fila" in orden
@@ -1239,7 +1242,11 @@ def test_e609_cuenta_expone_tipo_certificado_aportacion():
 
 def test_e609_certificado_no_configura_cupos_fuera_de_ventanilla():
     db = _fake_conn(
-        [_cuenta_bd_row(tipo_cuenta="CERTIFICADO_APORTACION")],
+        [
+            _cuenta_bd_row(
+                tipo_cuenta=None, codigo_tipo_producto="CERTIFICADO_APORTACION"
+            )
+        ],
         [{"id_canal": 2, "codigo_canal": "MOBI"}],
     )
 

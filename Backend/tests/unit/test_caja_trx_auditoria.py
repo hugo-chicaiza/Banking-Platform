@@ -255,7 +255,8 @@ def test_e609_certificado_no_usa_movimientos_genericos_de_caja(
             "TipoCliente": "Juridico",
             "FechaNacimiento": None,
             "PermiteOperacionesPresenciales": True,
-            "TipoCuenta": "CERTIFICADO_APORTACION",
+            "TipoCuenta": None,
+            "CodigoTipoProducto": "CERTIFICADO_APORTACION",
         },
         trx_repo,
     )

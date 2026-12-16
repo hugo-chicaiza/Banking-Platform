@@ -116,7 +116,8 @@ def depositos_por_cuenta(conn: Connection, corte: date) -> list[dict[str, Any]]:
                 SELECT c.IdCuenta, c.IdCliente, c.IdSubProducto, c.Saldo
                 FROM Cuentas.Cuenta AS c
                 JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = c.IdProducto
-                WHERE EXISTS (
+                JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
+                WHERE tp.Codigo<>'CERTIFICADO_APORTACION' AND EXISTS (
                     SELECT 1 FROM Contabilidad.ClaseCuentaProducto AS k
                     WHERE k.IdTipoProducto = p.IdTipoProducto
                       AND k.CodigoRol = :rol AND k.Estado = 'A')
@@ -166,7 +167,8 @@ def subproductos_sujetos(conn: Connection) -> list[int]:
                 SELECT s.IdSubProducto
                 FROM ProductosFinancieros.SubProducto AS s
                 JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = s.IdProducto
-                WHERE EXISTS (
+                JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
+                WHERE tp.Codigo<>'CERTIFICADO_APORTACION' AND EXISTS (
                     SELECT 1 FROM Contabilidad.ClaseCuentaProducto AS k
                     WHERE k.IdTipoProducto = p.IdTipoProducto
                       AND k.CodigoRol = :rol AND k.Estado = 'A')

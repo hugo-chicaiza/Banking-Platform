@@ -1060,7 +1060,9 @@ def listar_cuentas_perfil(conn: Connection, id_cliente: int) -> list[dict[str, A
         """
         SELECT c.IdCuenta AS id_cuenta, c.NumeroCuenta AS numero_cuenta,
                c.IdCliente AS id_cliente, c.IdAgencia AS id_agencia,
-               c.IdProducto AS id_producto, p.TipoCuenta AS tipo_cuenta,
+               c.IdProducto AS id_producto,
+               CASE WHEN tp.Codigo='CERTIFICADO_APORTACION' THEN tp.Codigo
+                    ELSE p.TipoCuenta END AS tipo_cuenta,
                c.Saldo AS saldo, c.SaldoRetenido AS saldo_retenido,
                c.Saldo - c.SaldoRetenido AS saldo_disponible,
                c.Estado AS estado, c.FechaApertura AS fecha_apertura,
@@ -1069,6 +1071,7 @@ def listar_cuentas_perfil(conn: Connection, id_cliente: int) -> list[dict[str, A
         FROM Cuentas.Cuenta AS c
         INNER JOIN ProductosFinancieros.Producto AS p
           ON p.IdProducto = c.IdProducto
+        LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
         WHERE c.IdCliente = :id_cliente
         ORDER BY c.IdCuenta
         """,

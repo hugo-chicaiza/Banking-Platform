@@ -217,7 +217,7 @@ def cuenta_operable(
         motivos.append("CUENTA_NO_ACTIVA")
     if datos["EstadoCliente"] != "Activo":
         motivos.append("CLIENTE_NO_ACTIVO")
-    if es_cuenta_certificado(datos.get("TipoCuenta")):
+    if es_cuenta_certificado(datos.get("CodigoTipoProducto")):
         motivos.append("CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO")
     if canal == "VENT" and not datos["PermiteOperacionesPresenciales"]:
         motivos.append("PRODUCTO_SIN_OPERACION_PRESENCIAL")
@@ -476,7 +476,7 @@ def abrir_cuenta_pendiente(
                 422, "PRODUCTO_NO_ES_CUENTA", "Seleccione un subproducto de cuenta."
             )
         if (
-            es_cuenta_certificado(producto.get("tipo_cuenta"))
+            es_cuenta_certificado(producto.get("codigo_tipo_producto"))
             and producto.get("codigo_subproducto") != "APO001-STD"
         ):
             raise problema(
@@ -852,7 +852,7 @@ def actualizar_cupo(
             raise problema(404, "CUENTA_NO_ENCONTRADA", "La cuenta no existe.")
         canal = _validar_canal(conn, id_canal)
         if (
-            es_cuenta_certificado(cuenta.get("tipo_cuenta"))
+            es_cuenta_certificado(cuenta.get("codigo_tipo_producto"))
             and canal.get("codigo_canal") != "VENT"
         ):
             raise problema(

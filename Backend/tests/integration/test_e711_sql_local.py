@@ -369,6 +369,10 @@ def cooperativa_http():
                 "202612031610_e708_reverso_ventanilla.up.sql"
             )
             ejecutar_lote(conn, reversos.read_text(encoding="utf-8"))
+            clasificacion_d9 = migracion.with_name(
+                "202612171300_d9_tipo_cuenta_aportacion.up.sql"
+            )
+            ejecutar_lote(conn, clasificacion_d9.read_text(encoding="utf-8"))
         yield base
 
 

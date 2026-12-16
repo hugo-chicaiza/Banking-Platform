@@ -98,7 +98,8 @@ def consultar_cuentas(
         WITH Filtrados AS (
             SELECT c.IdCuenta AS id_cuenta, c.NumeroCuenta AS numero_cuenta,
                    c.IdCliente AS id_cliente, c.IdProducto AS id_producto,
-                   c.IdAgencia AS id_agencia, p.TipoCuenta AS tipo_cuenta,
+                   c.IdAgencia AS id_agencia, clase.tipo_cuenta,
+                   tp.Codigo AS codigo_tipo_producto,
                    c.Estado AS estado,
                    ROW_NUMBER() OVER (ORDER BY
                        CASE WHEN :campo = 'IdCuenta' AND :direccion = 'asc'
@@ -122,9 +123,9 @@ def consultar_cuentas(
                        CASE WHEN :campo = 'IdAgencia' AND :direccion = 'desc'
                             THEN c.IdAgencia END DESC,
                        CASE WHEN :campo = 'TipoCuenta' AND :direccion = 'asc'
-                            THEN p.TipoCuenta END ASC,
+                            THEN clase.tipo_cuenta END ASC,
                        CASE WHEN :campo = 'TipoCuenta' AND :direccion = 'desc'
-                            THEN p.TipoCuenta END DESC,
+                            THEN clase.tipo_cuenta END DESC,
                        CASE WHEN :campo = 'Estado' AND :direccion = 'asc'
                             THEN c.Estado END ASC,
                        CASE WHEN :campo = 'Estado' AND :direccion = 'desc'
@@ -134,6 +135,9 @@ def consultar_cuentas(
             FROM Cuentas.Cuenta AS c
             INNER JOIN ProductosFinancieros.Producto AS p
               ON p.IdProducto = c.IdProducto
+            LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
+            CROSS APPLY (SELECT CASE WHEN tp.Codigo='CERTIFICADO_APORTACION' THEN tp.Codigo
+                                     ELSE p.TipoCuenta END AS tipo_cuenta) AS clase
             WHERE (:id_cliente IS NULL OR c.IdCliente = :id_cliente)
               AND (:numero_cuenta IS NULL OR c.NumeroCuenta = :numero_cuenta)
               AND (:estado IS NULL OR c.Estado = :estado)
@@ -173,12 +177,15 @@ def obtener_cuenta_por_id(
         """
         SELECT c.IdCuenta AS id_cuenta, c.NumeroCuenta AS numero_cuenta,
                c.IdCliente AS id_cliente, c.IdProducto AS id_producto,
-               c.IdAgencia AS id_agencia, p.TipoCuenta AS tipo_cuenta,
+               c.IdAgencia AS id_agencia, tp.Codigo AS codigo_tipo_producto,
+               CASE WHEN tp.Codigo='CERTIFICADO_APORTACION' THEN tp.Codigo
+                    ELSE p.TipoCuenta END AS tipo_cuenta,
                c.Saldo AS saldo, c.SaldoRetenido AS saldo_retenido,
                c.Estado AS estado
         FROM Cuentas.Cuenta AS c
         INNER JOIN ProductosFinancieros.Producto AS p
           ON p.IdProducto = c.IdProducto
+        LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
         WHERE c.IdCuenta = :id_cuenta
           AND (CAST(:agencia AS char(3)) IS NULL OR c.IdAgencia = :agencia)
         """,
@@ -288,13 +295,15 @@ def obtener_subproducto(conn: Connection, id_subproducto: int) -> dict[str, Any]
                CASE WHEN s.Estado = 'A' AND s.EstadoSubProducto = 'Activo'
                     THEN 'A' ELSE 'I' END AS estado_subproducto,
                p.TipoProducto AS tipo_producto,
-               p.TipoCuenta AS tipo_cuenta,
+               tp.Codigo AS codigo_tipo_producto,
                CASE WHEN p.Estado = 'A' AND p.EstadoProducto = 'Activo'
                     THEN 'A' ELSE 'I' END AS estado_producto,
                p.MontoAperturaMinimo AS monto_apertura_minimo
         FROM ProductosFinancieros.SubProducto AS s WITH (HOLDLOCK)
         INNER JOIN ProductosFinancieros.Producto AS p WITH (HOLDLOCK)
           ON p.IdProducto = s.IdProducto
+        LEFT JOIN ProductosFinancieros.TipoProducto AS tp WITH (HOLDLOCK)
+          ON tp.IdTipoProducto=p.IdTipoProducto
         WHERE s.IdSubProducto = :id_subproducto
         """,
         {"id_subproducto": id_subproducto},
@@ -365,10 +374,11 @@ def bloquear_cuenta(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
         """
         SELECT c.IdCuenta AS id_cuenta, c.Estado AS estado,
                RTRIM(c.IdAgencia) AS id_agencia, c.Saldo AS saldo,
-               c.SaldoRetenido AS saldo_retenido, p.TipoCuenta AS tipo_cuenta
+               c.SaldoRetenido AS saldo_retenido, tp.Codigo AS codigo_tipo_producto
         FROM Cuentas.Cuenta AS c WITH (XLOCK, HOLDLOCK)
         INNER JOIN ProductosFinancieros.Producto AS p
           ON p.IdProducto = c.IdProducto
+        LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
         WHERE c.IdCuenta = :id_cuenta
         """,
         {"id_cuenta": id_cuenta},

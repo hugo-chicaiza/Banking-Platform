@@ -15,6 +15,7 @@ from app.modules.atm import retiros_repository as repo
 from app.modules.atm.schemas import AtmRetiroRequest
 from app.modules.atm.session import SesionATM
 from app.modules.atm.terminal_auth import TerminalAutenticado, revalidar_terminal
+from app.modules.cuentas.certificados import es_cuenta_certificado
 from app.modules.cuentas.schemas import ID_MONEDA_USD
 from app.modules.transacciones import nucleo
 from app.modules.transacciones.dependencias import DependenciasOperacion
@@ -222,6 +223,10 @@ def _prevalidar(conn, sesion, terminal, entrada) -> PreparacionRetiro:
     )
     if cuenta["Estado"] != "Activa":
         raise problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está activa.")
+    if es_cuenta_certificado(cuenta.get("CodigoTipoProducto")):
+        raise problema(
+            403, "TIPO_CUENTA_NO_PERMITIDO", "La cuenta no permite retiros ATM."
+        )
     candidato = validar_reutilizacion(anterior, sesion, entrada, atm["id_canal"])
     autorizacion, _ = nucleo.autorizar(
         conn,

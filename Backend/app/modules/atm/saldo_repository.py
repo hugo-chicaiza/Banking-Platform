@@ -45,11 +45,12 @@ def leer_cuenta(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
         conn.execute(
             text("""
         SELECT c.IdCuenta, c.IdAgencia, c.Estado, c.Saldo, c.SaldoRetenido,
-               p.TipoCuenta,
+               p.TipoCuenta, tp.Codigo AS CodigoTipoProducto,
                CONVERT(datetime2, SYSDATETIMEOFFSET() AT TIME ZONE
                    'SA Pacific Standard Time') AS Ahora
         FROM Cuentas.Cuenta c WITH (UPDLOCK, HOLDLOCK)
         JOIN ProductosFinancieros.Producto p ON p.IdProducto = c.IdProducto
+        LEFT JOIN ProductosFinancieros.TipoProducto tp ON tp.IdTipoProducto=p.IdTipoProducto
         WHERE c.IdCuenta = :id
     """),
             {"id": id_cuenta},
