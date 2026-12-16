@@ -13,7 +13,7 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel, Money
 from app.core.database.db import cooperativa
-from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
+from app.core.documentos.servicio import ErrorDocumento
 from app.core.pdf.documento import DocumentoPdf
 from app.core.pdf.institucion import institucion_actual
 from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
@@ -32,7 +32,7 @@ from app.modules.caja.schemas import (
     DesgloseLista,
     SeriesBilletesRequest,
 )
-from app.modules.creditos import abono, configuracion, pagos, plan_pdf
+from app.modules.creditos import abono, configuracion, pagos, plan_versionado
 from app.modules.creditos.liquidacion import LiquidacionFecha
 from app.modules.creditos.schemas import CuotaSimulada
 from app.modules.parametros.funciones import funcion_pendiente
@@ -316,7 +316,7 @@ def descargar_plan_abono(
         _exigir_credito_en_agencia(conn, idCredito, agencia)
         fila = conn.execute(
             text("""
-            SELECT d.ClaveDocumento,d.HashSha256 FROM Credito.CreditoAbonoPlan a
+            SELECT d.ClaveDocumento,d.HashSha256,d.PdfAlmacenado FROM Credito.CreditoAbonoPlan a
             JOIN Credito.CreditoPlanDocumento d
               ON d.IdSolicitud=a.IdSolicitud AND d.VersionPlan=a.VersionPlan
             WHERE a.IdCredito=:credito AND a.VersionPlan=:version
@@ -326,8 +326,8 @@ def descargar_plan_abono(
         if fila is None:
             raise problema(404, "PLAN_NO_ENCONTRADO", "El plan no existe.")
         try:
-            pdf = plan_pdf.leer_plan_pdf(
-                obtener_servicio(), fila.ClaveDocumento, bytes(fila.HashSha256)
+            pdf = plan_versionado.leer_pdf(
+                fila.ClaveDocumento, bytes(fila.HashSha256), fila.PdfAlmacenado
             )
         except ErrorDocumento as exc:
             raise problema(

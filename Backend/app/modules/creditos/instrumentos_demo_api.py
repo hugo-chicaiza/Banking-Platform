@@ -21,6 +21,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.creditos import plan_versionado
 from app.modules.creditos.instrumentos_qa import (
     PROPUESTAS,
     DatosInstrumentoQA,
@@ -82,7 +83,7 @@ def _plan(conn: Connection, id_: int, version: int, usuario: UsuarioActual):
         conn.execute(
             text("""
         SELECT s.Estado,s.SistemaAmortizacion,p.PlanEstructurado,p.FechaPlan,
-               p.ClaveDocumento,p.HashSha256
+               p.ClaveDocumento,p.HashSha256,p.PdfAlmacenado
         FROM Credito.CreditoSolicitud s WITH (UPDLOCK,HOLDLOCK)
         JOIN Credito.CreditoPlanDocumento p ON p.IdSolicitud=s.IdSolicitud
         WHERE DB_NAME()=:base AND s.IdSolicitud=:id AND p.VersionPlan=:version
@@ -136,8 +137,10 @@ def _generar(conn, parametros, fila, tipo):
         version_plan=parametros["version"],
         plan=plan,
     )
+    plan_versionado.leer_pdf(
+        fila["ClaveDocumento"], bytes(fila["HashSha256"]), fila["PdfAlmacenado"]
+    )
     servicio = obtener_servicio()
-    leer_plan_pdf(servicio, fila["ClaveDocumento"], bytes(fila["HashSha256"]))
     contenido = renderizar_propuesta_qa(
         tipo, datos, Institucion(nombre="Cooperativa de prueba")
     )
