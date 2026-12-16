@@ -293,11 +293,12 @@ def listar_solicitudes(
     request: Request,
     usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
     conn: Conexion,
+    seg: ConexionSeg,
     _: Annotated[None, Depends(solo_parametros("idATM", "estado"))],
     id_atm: Annotated[int | None, Query(alias="idATM", gt=0, le=INT32_MAX)] = None,
     estado: EstadoSolicitud | None = None,
 ) -> list[SolicitudEfectivo]:
-    resultado = efectivo.listar(conn, usuario, id_atm, estado)
+    resultado = efectivo.listar(conn, seg, usuario, id_atm, estado)
     auditoria.consulta(usuario, ip_cliente(request.scope), "solicitudes-efectivo")
     return resultado
 
