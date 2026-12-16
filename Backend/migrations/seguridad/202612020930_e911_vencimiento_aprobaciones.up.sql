@@ -7,7 +7,7 @@ IF OBJECT_ID(N'Sistema.Tarea',N'U') IS NULL OR OBJECT_ID(N'Auditoria.TipoEvento'
 BEGIN TRANSACTION;
 IF NOT EXISTS (SELECT 1 FROM Sistema.Tarea WITH(UPDLOCK,HOLDLOCK) WHERE Codigo='CRE_VENCER_APROBACIONES')
     INSERT Sistema.Tarea(Codigo,Descripcion,Modulo,Programacion,PermiteManual,VentanaEsperadaMin,Estado)
-    VALUES('CRE_VENCER_APROBACIONES',N'Vence aprobaciones de credito no desembolsadas',
+    VALUES('CRE_VENCER_APROBACIONES',N'Vence aprobaciones de crédito no desembolsadas',
            'Creditos',N'Diaria con fecha de Ecuador',1,1440,'I');
 INSERT Auditoria.TipoEvento(CodigoEvento,Modulo,Severidad,EnTransaccion)
 SELECT v.Codigo,v.Modulo,v.Severidad,1
