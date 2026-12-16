@@ -73,6 +73,7 @@ def test_ciclo_corre_vencidas_una_vez_y_un_error_no_lo_tumba(monkeypatch, caplog
     monkeypatch.setattr(
         planificador, "activas", lambda: {"SIS_VIGILANTE": None, "CRE_MORA": None}
     )
+    monkeypatch.setattr(planificador, "horarios", dict)
     monkeypatch.setattr(planificador, "ahora_utc", lambda: AHORA)
     llamadas = []
 
@@ -110,3 +111,26 @@ def test_aprobaciones_usa_su_ejecutor(monkeypatch):
     )
     planificador.ejecutar_codigo(codigo)
     llamada.assert_called_once_with("cola", "org", codigo)
+
+
+def test_horario_editado_sustituye_al_del_codigo():
+    ayer = datetime(2026, 12, 14, 23, 0)
+    # TAR_VENCER es diaria 00:10; con 23:50 editada hoy a las 12:00 aun no toca
+    en_bd = {"TAR_VENCER": datetime(2026, 12, 15, 5, 11)}
+    assert planificador.pendientes(en_bd, {}, AHORA) == []
+    antes = {"TAR_VENCER": ayer}
+    assert planificador.pendientes(antes, {}, AHORA) == ["TAR_VENCER"]
+    assert (
+        planificador.pendientes(antes, {}, AHORA, {"TAR_VENCER": ("23:50", None)}) == []
+    )
+    # intervalo editado: SIS_VIGILANTE (300 s) pasa a 1 hora
+    reciente = {"SIS_VIGILANTE": datetime(2026, 12, 15, 16, 30)}
+    assert planificador.pendientes(reciente, {}, AHORA) == ["SIS_VIGILANTE"]
+    assert (
+        planificador.pendientes(reciente, {}, AHORA, {"SIS_VIGILANTE": (None, 3600)})
+        == []
+    )
+    # un valor invalido o de otro tipo se ignora (queda el del codigo)
+    assert planificador.pendientes(
+        reciente, {}, AHORA, {"SIS_VIGILANTE": ("99:99", 10)}
+    ) == ["SIS_VIGILANTE"]

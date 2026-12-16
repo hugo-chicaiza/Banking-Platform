@@ -1,6 +1,6 @@
 """Cadencia de una tarea programada y regla para decidir si toca ejecutarla."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -35,6 +35,34 @@ def diaria(hora: str) -> Cadencia:
 
 def anual(mes: int, dia: int, hora: str) -> Cadencia:
     return Cadencia(hora=hora, mes=mes, dia=dia)
+
+
+def con_horario(base: Cadencia, segundos: int | None, hora: str | None) -> Cadencia:
+    """Cadencia vigente: el horario editado (Sistema.Tarea) sustituye al del codigo, sin
+    cambiar el tipo (intervalo o hora). Un valor invalido o de otro tipo se ignora."""
+    try:
+        if base.segundos is not None and segundos is not None and segundos >= 60:
+            return cada(segundos)
+        if base.hora is not None and hora is not None:
+            time.fromisoformat(hora)
+            return replace(base, hora=hora)
+    except ValueError:
+        pass
+    return base
+
+
+def descripcion(c: Cadencia) -> str:
+    """Texto para `Sistema.Tarea.Programacion` (hora de Ecuador)."""
+    if c.segundos is not None:
+        n, unidad = (
+            (c.segundos // 60, "minutos")
+            if c.segundos % 60 == 0
+            else (c.segundos, "segundos")
+        )
+        return f"cada {n} {unidad}"
+    if c.mes is not None:
+        return f"anual {c.dia:02d}/{c.mes:02d} a las {c.hora} (Ecuador)"
+    return f"diaria a las {c.hora} (Ecuador)"
 
 
 def _utc(local: datetime) -> datetime:

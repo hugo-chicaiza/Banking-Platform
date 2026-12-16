@@ -84,6 +84,13 @@ class _FakeSegConn:
                     t["Estado"] = p["estado"]
                     return _FakeResult(rowcount=1)
             return _FakeResult(rowcount=0)
+        if sql.lstrip().startswith("UPDATE Sistema.Tarea SET HorarioHora"):
+            for t in self.tareas:
+                if t["Codigo"] == p["codigo"]:
+                    t["HorarioHora"] = p["hora"]
+                    t["HorarioIntervaloSeg"] = p["intervalo"]
+                    t["Programacion"] = p["programacion"]
+            return _FakeResult(rowcount=1)
         if "WITH ultimas AS" in sql:
             por_codigo: dict[str, dict[str, Any]] = {}
             for ej in sorted(self.ejecuciones, key=lambda x: x["IdEjecucion"]):
@@ -496,3 +503,75 @@ def test_migracion_estado_tarea_idempotente():
         BACKEND / "migrations/seguridad/202612151100_sistema_tarea_estado.up.sql"
     ).read_text(encoding="utf-8")
     assert "SIS_TAREA_ESTADO" in up and "NOT EXISTS" in up and "THROW 57940" in up
+
+
+def test_cambiar_horario_solo_admin_valida_audita_y_se_refleja(
+    cliente, eventos_auditados
+):
+    http, conn = cliente
+    url = f"{BASE}/CTA_INACTIVIDAD/horario"  # diaria 00:05
+    cuerpo = {"hora": "03:30", "motivo": "Mover fuera del horario pico"}
+
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
+    assert http.patch(url, json=cuerpo).status_code == 403
+
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    for malo in (
+        {**cuerpo, "hora": "24:00"},
+        {**cuerpo, "hora": "7:5"},
+        {**cuerpo, "motivo": "abc"},
+        {**cuerpo, "extra": 1},
+        {"motivo": cuerpo["motivo"]},
+        {**cuerpo, "intervaloSegundos": 120},
+        {"intervaloSegundos": 59, "motivo": cuerpo["motivo"]},
+        {"intervaloSegundos": 86401, "motivo": cuerpo["motivo"]},
+    ):
+        assert http.patch(url, json=malo).status_code == 400, malo
+    # tipo equivocado: una tarea diaria no admite intervalo
+    r = http.patch(url, json={"intervaloSegundos": 120, "motivo": cuerpo["motivo"]})
+    assert r.status_code == 400 and r.json()["code"] == "HORARIO_INVALIDO"
+    assert http.patch(f"{BASE}/NO_EXISTE/horario", json=cuerpo).json()["code"] == (
+        "TAREA_NO_EXISTE"
+    )
+
+    eventos_auditados.clear()
+    r = http.patch(url, json=cuerpo)
+    assert r.status_code == 200
+    assert r.json()["hora"] == "03:30" and r.json()["critica"] is False
+    assert conn.tareas[1]["HorarioHora"] == "03:30"
+    assert conn.tareas[1]["Programacion"] == "diaria a las 03:30 (Ecuador)"
+    assert [e.accion for e in eventos_auditados] == ["SIS_TAREA_HORARIO"]
+    assert eventos_auditados[0].cambios["programacionAnterior"] == "diaria"
+
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
+    item = next(i for i in http.get(BASE).json() if i["codigo"] == "CTA_INACTIVIDAD")
+    assert (item["tipoHorario"], item["hora"]) == ("diaria", "03:30")
+
+
+def test_cambiar_intervalo_respeta_la_ventana_y_las_criticas(
+    cliente, eventos_auditados
+):
+    http, _conn = cliente
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    url = f"{BASE}/SIS_VIGILANTE/horario"  # cada 300 s, ventana 15 min
+    motivo = "Ajuste de vigilancia"
+    sin = http.patch(url, json={"intervaloSegundos": 120, "motivo": motivo})
+    assert sin.status_code == 409 and sin.json()["code"] == "CONFIRMACION_REQUERIDA"
+    largo = http.patch(
+        url,
+        json={"intervaloSegundos": 901, "motivo": motivo, "confirmarCritica": True},
+    )
+    assert largo.status_code == 400 and largo.json()["code"] == "HORARIO_INVALIDO"
+    ok = http.patch(
+        url,
+        json={"intervaloSegundos": 120, "motivo": motivo, "confirmarCritica": True},
+    )
+    assert ok.status_code == 200 and ok.json()["programacion"] == "cada 2 minutos"
+
+
+def test_migracion_horario_tarea_idempotente():
+    up = (
+        BACKEND / "migrations/seguridad/202612162110_tareas_horario_editable.up.sql"
+    ).read_text(encoding="utf-8")
+    assert "SIS_TAREA_HORARIO" in up and "NOT EXISTS" in up and "THROW 57950" in up
+    assert up.count("COL_LENGTH") == 2

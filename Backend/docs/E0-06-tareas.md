@@ -49,6 +49,13 @@ cambiaria y con `--aplicar` lo guarda, con el antes y el despues en la bitacora 
 `Sistema.Tarea.Estado`: `'A'` corre, `'I'` no corre. Aplica en el siguiente ciclo (maximo 60 s). La ejecucion manual
 (`python -m app.core.tareas ejecutar <CODIGO> --por <usuario> --motivo "<por que>"`) sigue disponible y tambien exige `Estado = 'A'`.
 
+## Editar horario
+`PATCH /api/v1/sistema/tareas/{codigo}/horario` (solo ADMIN; Auditoria > Monitor de tareas > Editar horario): `hora` (HH:MM, Ecuador)
+en las diarias y la anual, o `intervaloSegundos` (60 a 86400, sin superar la ventana esperada) en las periodicas. Se guarda en
+`Sistema.Tarea.HorarioHora` / `HorarioIntervaloSeg` (NULL = el horario del codigo), actualiza `Programacion`, queda auditado
+(`SIS_TAREA_HORARIO`, con motivo) y rige en el siguiente ciclo. Las tareas criticas exigen `confirmarCritica`.
+Migracion `202612162110_tareas_horario_editable` (aplicada en Azure dev).
+
 ## Alerta de tarea atrasada
 Si la última ejecución correcta de una tarea es más antigua que su ventana (o nunca corrió), el vigilante escribe `TAREA_SIN_EJECUTAR` en el registro (nivel ERROR) y el evento `SIS_TAREA_SIN_EJECUTAR` en la bitácora, como máximo una vez por tarea y hora.
 
