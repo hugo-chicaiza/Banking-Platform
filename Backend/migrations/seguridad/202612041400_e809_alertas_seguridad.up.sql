@@ -139,22 +139,22 @@ BEGIN TRANSACTION;
         r.CantidadMinima, r.VentanaMinutos, r.AgruparPor, r.Estado
  FROM (VALUES
      ('ACCESOS_DENEGADOS_USUARIO', N'Accesos denegados repetidos por usuario',
-      N'Detecta multiples respuestas 401/403 asociadas al mismo usuario en una ventana corta.',
+      N'Detecta múltiples respuestas 401/403 asociadas al mismo usuario en una ventana corta.',
       'ACCESO_DENEGADO', 'Fallido', NULL, 5, 15, 'Usuario', 'A'),
-     ('AUTOAPROBACION_INTENTO', N'Intento de autoaprobacion',
+     ('AUTOAPROBACION_INTENTO', N'Intento de autoaprobación',
       N'Detecta cualquier intento de aprobar una solicitud creada por el mismo usuario.',
       'APR_AUTOAPROBACION_INTENTO', 'Fallido', NULL, 1, 60, 'Usuario', 'A'),
-     ('LOGIN_FALLIDO_ORIGEN', N'Inicios de sesion fallidos desde un origen',
-      N'Detecta intentos repetidos de inicio de sesion fallidos desde la misma direccion IP.',
+     ('LOGIN_FALLIDO_ORIGEN', N'Inicios de sesión fallidos desde un origen',
+      N'Detecta intentos repetidos de inicio de sesión fallidos desde la misma dirección IP.',
       'LOGIN', 'Fallido', NULL, 5, 15, 'IP', 'A'),
      ('REVERSOS_CAJERO_DIA', N'Reversos acumulados en el dia por operador',
-      N'Detecta multiples reversos de transacciones registrados en una jornada diaria por usuario.',
+      N'Detecta múltiples reversos de transacciones registrados en una jornada diaria por usuario.',
       'REVERSAR_TRANSACCION', 'Exitoso', NULL, 3, 1440, 'Usuario', 'A'),
-     ('RAFAGA_RECHAZOS_LIMITE', N'Rafaga de operaciones rechazadas por limite',
-      N'Detecta rafagas de transacciones rechazadas por exceder limites institucionales (codigo 61).',
+     ('RAFAGA_RECHAZOS_LIMITE', N'Ráfaga de operaciones rechazadas por límite',
+      N'Detecta ráfagas de transacciones rechazadas por exceder límites institucionales (código 61).',
       'TRX_RECHAZADA', NULL, N'codigo=61', 5, 10, 'Agencia', 'A'),
-     ('INTEGRIDAD_BITACORA_ROTA', N'Fallo de verificacion de integridad',
-      N'Alerta inmediata ante cualquier ruptura detectada en la cadena de hash de la bitacora.',
+     ('INTEGRIDAD_BITACORA_ROTA', N'Fallo de verificación de integridad',
+      N'Alerta inmediata ante cualquier ruptura detectada en la cadena de hash de la bitácora.',
       'AUD_INTEGRIDAD_ROTA', 'Fallido', NULL, 1, 60, 'Ninguno', 'A'),
      ('TAREA_O_RELEVO_ATRASADO', N'Tarea programada o relevo atrasado',
       N'Alerta cuando el vigilante reporta una tarea activa fuera de su ventana esperada.',
@@ -170,7 +170,7 @@ BEGIN TRANSACTION;
  INSERT Sistema.Tarea (Codigo, Descripcion, Modulo, Programacion, Estado, PermiteManual, VentanaEsperadaMin)
  SELECT t.Codigo, t.Descripcion, t.Modulo, t.Programacion, t.Estado, t.PermiteManual, t.VentanaEsperadaMin
  FROM (VALUES
-     ('AUD_EVALUAR_ALERTAS', 'Evalua reglas de alertas de seguridad sobre la bitacora de auditoria.', 'auditoria', '0 */5 * * * *', 'A', 1, 15)
+     ('AUD_EVALUAR_ALERTAS', 'Evalúa reglas de alertas de seguridad sobre la bitácora de auditoría.', 'auditoria', '0 */5 * * * *', 'A', 1, 15)
  ) AS t(Codigo, Descripcion, Modulo, Programacion, Estado, PermiteManual, VentanaEsperadaMin)
  WHERE NOT EXISTS (
      SELECT 1 FROM Sistema.Tarea WITH (UPDLOCK, HOLDLOCK)

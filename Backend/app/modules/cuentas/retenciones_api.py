@@ -9,6 +9,7 @@ from app.core.security.auth import Usuario, require_auth, require_permiso
 from app.modules.aprobaciones import router as apr
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
+from app.modules.cuentas import pago_retencion
 from app.modules.cuentas import retenciones as r
 from app.modules.cuentas import retenciones_aprobacion as a
 from app.modules.parametros.service import hoy
@@ -79,6 +80,34 @@ def liberar(
         a.LIBERACION,
         Objetivo("Retencion", f"{idCuenta}:{idRet}", alcance(usuario)),
         {"motivo": datos.motivo, "actor": actor.id_interno},
+        hoy(),
+        apr.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_)
+
+
+@router.post(
+    "/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion",
+    operation_id="CTASolicitarEjecucionRetencion",
+    status_code=202,
+)
+def ejecutar_pago_judicial(
+    idCuenta: IdCuenta,
+    idRet: IdRetencion,
+    datos: pago_retencion.PagoJudicialInterno,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso(pago_retencion.PERMISO))],
+    actor: apr.Actual,
+    cola: apr.Cola,
+) -> SolicitudAceptada:
+    id_ = cola.solicitar(
+        actor,
+        pago_retencion.CODIGO,
+        Objetivo("Retencion", f"{idCuenta}:{idRet}", alcance(usuario)),
+        {
+            "datos": datos.model_dump(mode="json", by_alias=True),
+            "actor": actor.id_interno,
+        },
         hoy(),
         apr.contexto(request, usuario),
     )

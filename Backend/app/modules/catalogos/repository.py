@@ -418,10 +418,13 @@ def listar_comisiones(conn: Connection) -> list[dict[str, Any]]:
         SELECT c.IdComision AS id_comision, c.CodigoComision AS codigo_comision,
                c.TipoComision AS tipo_comision, c.TipoCalculo AS tipo_calculo,
                v.Valor AS valor, ca.NombreCanal AS nombre_canal, c.Descripcion AS descripcion,
-               c.Naturaleza AS naturaleza, c.IdGrupoProducto AS id_grupo_producto
+               c.Naturaleza AS naturaleza, c.IdGrupoProducto AS id_grupo_producto,
+               c.Categoria AS categoria, g.Codigo AS grupo
         FROM Transacciones.Comisiones AS c
         JOIN Transacciones.vw_ComisionValorPresentacion AS v ON v.IdComision = c.IdComision
         JOIN Canal.Canal AS ca ON ca.IdCanal = c.IdCanal
+        LEFT JOIN ProductosFinancieros.GrupoProducto AS g
+          ON g.IdGrupoProducto = c.IdGrupoProducto
         WHERE c.Estado = 'A'
         ORDER BY c.TipoComision, c.CodigoComision
         """,

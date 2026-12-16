@@ -34,8 +34,12 @@ GROUP BY t.Codigo, t.VentanaEsperadaMin
 
 
 def tareas_atrasadas() -> list[tuple[str, int, int | None]]:
+    from app.core.tareas.registro import CONDICIONES
+
     with get_engine("seguridad").connect() as conn:
         filas = conn.execute(text(_ATRASADAS)).all()
+    # Una tarea apagada por configuración (p. ej. ATM06) no se planifica: no es un atraso.
+    filas = [f for f in filas if CONDICIONES.get(str(f[0]), lambda: True)()]
     return [
         (str(codigo), int(ventana), None if minutos is None else int(minutos))
         for codigo, ventana, minutos in filas

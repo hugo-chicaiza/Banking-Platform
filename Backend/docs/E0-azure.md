@@ -54,7 +54,7 @@ Después, en GitHub:
   [E0-02-respaldos.md](E0-02-respaldos.md).
 
 ## 3. «Always On» (E0-06) · Obligatorio
-Los web jobs programados (`atm06-recovery` cada minuto, `sis-vigilante` cada 5 minutos) **solo corren con Always On**.
+El planificador de tareas (E0-06) corre dentro de la app y **solo funciona con Always On**.
 Sin él, Azure descarga la aplicación cuando no tiene tráfico y las tareas dejan de ejecutarse.
 
 1. **App Service → Configuración → Configuración general → Always On: Activado → Guardar.**
@@ -83,12 +83,9 @@ de registros personalizada*.
 Grupo de acciones: correo a los responsables (Matthew, Eli). La misma alerta queda también como evento en la
 bitácora (`AUD_RELEVO_ALERTA`, `SIS_TAREA_SIN_EJECUTAR`).
 
-## 6. Comprobar los web jobs tras el despliegue (E0-06) · Obligatorio
-1. **App Service → Configuración → WebJobs**: deben aparecer `atm06-recovery` y `sis-vigilante`, tipo
-   *Triggered*, con su programación.
-2. En la base, `Sistema.TareaEjecucion` debe tener filas nuevas de `ATM06_RECUPERACION` (cada minuto) y
-   `SIS_VIGILANTE` (cada 5 minutos).
-3. Si un web job falla, su registro está en **WebJobs → Logs**.
+## 6. Comprobar el planificador tras el despliegue (E0-06) · Obligatorio
+1. En la base, `Sistema.TareaEjecucion` debe tener filas nuevas de `SIS_VIGILANTE` (cada 5 minutos) y de las demas tareas activas.
+2. Si una tarea falla, el registro de la app dice `tarea <codigo> no completada tipo=...`.
 
 ## 7. Variables del App Service · ninguna nueva obligatoria
 Los E0 no agregaron variables obligatorias: todas tienen un valor por defecto seguro. Las que el App Service ya

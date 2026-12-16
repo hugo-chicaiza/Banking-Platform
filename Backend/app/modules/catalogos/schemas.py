@@ -182,6 +182,10 @@ class Comision(CamelModel):
     # En crédito solo se vinculan recargos; null = catálogo anterior, sirve a todos
     naturaleza: Literal["COMISION", "RECARGO"] = "COMISION"
     id_grupo_producto: int | None = None
+    # Categoría del servicio (Transacciones.CategoriaServicio) y código del grupo
+    # de producto; null en el grupo = catálogo anterior, sirve a todos
+    categoria: str | None = None
+    grupo: str | None = None
 
 
 class Seguro(CamelModel):

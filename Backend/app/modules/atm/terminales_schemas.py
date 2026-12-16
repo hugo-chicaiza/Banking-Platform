@@ -1,6 +1,6 @@
 """E10-02: terminales de cajero automático y sus gavetas (ATM-10 a ATM-13)."""
 
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints
@@ -9,8 +9,8 @@ from app.core.api.schemas import CamelModel
 
 INT32_MAX = 2147483647
 
-# A activo · I fuera de servicio · M mantenimiento (el CHECK real de ATM.ATM no admite más).
-EstadoTerminal = Literal["A", "I", "M"]
+# A activo · I fuera de servicio · M mantenimiento · R retirado (final; sin efectivo en gavetas).
+EstadoTerminal = Literal["A", "I", "M", "R"]
 TipoTerminal = Literal["ATM", "Kiosco", "POS"]
 Texto200 = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
 
@@ -84,6 +84,17 @@ class Gaveta(CamelModel):
     cantidad_actual: int
     monto: Annotated[float, Field(ge=0)] | None = None
     estado: Literal["A", "I"]
+    minimo_piezas: int | None = None
+    efectivo_bajo: bool = False
+
+
+class HistorialEstado(CamelModel):
+    fecha_hora_utc: datetime | None = None
+    usuario_id: int | None = None
+    nombre_usuario: str | None = None
+    anterior: EstadoTerminal | None = None
+    nuevo: EstadoTerminal
+    motivo: str | None = None
 
 
 class GavetaConfig(_Entrada):

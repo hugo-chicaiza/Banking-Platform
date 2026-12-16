@@ -76,6 +76,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/caja/jornadas/{idJornada}/aportes"): ("CAJERO",),
     ("GET", "/api/v1/caja/cuentas/{idCuenta}/certificados"): ("CAJERO",),
     ("GET", "/api/v1/parametros/limites-operacion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("GET", "/api/v1/parametros/limites-operacion/grupos"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "ASESOR",
+    ),
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
     ("GET", "/api/v1/parametros"): AUTH,
@@ -660,6 +665,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
         "CUMPLIMIENTO",
     ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion"): (
+        "CUMPLIMIENTO",
+    ),
     ("GET", "/api/v1/cuentas/{idCuenta}/subproductos-destino"): ("ASESOR",),
     ("POST", "/api/v1/cuentas/{idCuenta}/subproducto"): ("ASESOR",),
     ("GET", "/api/v1/cuentas/{idCuenta}/formulario-apertura"): ("ASESOR", "ADMIN"),
@@ -768,6 +776,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     # Máximo de efectivo de una caja: solicitud a la cola E1-10
     ("PUT", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo"): ("ADMIN",),
+    ("PATCH", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado"): ("ADMIN",),
     # CAJ-02: consulta de jornadas
     ("GET", "/api/v1/caja/jornadas"): (
         "SUPERVISOR",
@@ -1013,30 +1022,50 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
 ROLES_POR_RUTA.update(
     {
         # E10: terminales, gavetas y solicitudes de efectivo del cajero
-        ("GET", "/api/v1/atm/terminales"): ("SUPERVISOR", "ADMIN"),
-        ("POST", "/api/v1/atm/terminales"): ("ADMIN",),
-        ("GET", "/api/v1/atm/terminales/{idATM}"): ("SUPERVISOR", "ADMIN"),
-        ("PATCH", "/api/v1/atm/terminales/{idATM}"): ("ADMIN",),
-        ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): ("SUPERVISOR", "ADMIN"),
-        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): ("SUPERVISOR", "ADMIN"),
-        ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): ("ADMIN",),
-        ("POST", "/api/v1/atm/terminales/{idATM}/abastecimientos"): (
-            "SUPERVISOR",
-            "ADMIN",
-        ),
-        ("POST", "/api/v1/atm/terminales/{idATM}/descargas"): ("SUPERVISOR", "ADMIN"),
-        ("GET", "/api/v1/atm/solicitudes-efectivo"): ("SUPERVISOR", "ADMIN"),
-        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion"): (
-            "SUPERVISOR",
-            "ADMIN",
-        ),
-        ("POST", "/api/v1/atm/terminales/{idATM}/cuadres"): ("SUPERVISOR", "ADMIN"),
-        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/arqueo"): ("SUPERVISOR", "ADMIN"),
-        ("GET", "/api/v1/atm/cuadres"): ("SUPERVISOR", "CONTADOR", "AUDITOR", "ADMIN"),
-        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): (
-            "SUPERVISOR",
-            "ADMIN",
-        ),
+        # E10-04 (#507): redes de pago. Importar y aplicar: contabilidad; consultar: + AUDITOR
+        ("POST", "/api/v1/atm/redes/{idRed}/liquidaciones"): ESCRITURA_CONTABLE,
+        (
+            "POST",
+            "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
+        ): ESCRITURA_CONTABLE,
+        (
+            "GET",
+            "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}",
+        ): LECTURA_CONTABLE,
+        ("GET", "/api/v1/atm/redes/partidas"): LECTURA_CONTABLE,
+        ("POST", "/api/v1/atm/simulador/pin-block"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/terminales"): PERMISOS["atm-consultar"],
+        ("POST", "/api/v1/atm/terminales"): PERMISOS["atm-administrar"],
+        ("GET", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-consultar"],
+        ("PATCH", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-administrar"],
+        ("PATCH", "/api/v1/atm/terminales/{idATM}/estado"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/terminales/{idATM}/gavetas"): PERMISOS["atm-consultar"],
+        ("GET", "/api/v1/atm/terminales/{idATM}/historial-estados"): PERMISOS[
+            "atm-consultar"
+        ],
+        ("GET", "/api/v1/atm/terminales/{idATM}/transacciones"): PERMISOS[
+            "atm-consultar"
+        ],
+        ("PUT", "/api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}"): PERMISOS[
+            "atm-administrar"
+        ],
+        ("POST", "/api/v1/atm/terminales/{idATM}/abastecimientos"): PERMISOS[
+            "atm-operar"
+        ],
+        ("POST", "/api/v1/atm/terminales/{idATM}/descargas"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/solicitudes-efectivo"): PERMISOS["atm-consultar"],
+        (
+            "POST",
+            "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/confirmacion",
+        ): PERMISOS["atm-operar"],
+        ("POST", "/api/v1/atm/terminales/{idATM}/cuadres"): PERMISOS["atm-operar"],
+        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/arqueo"): PERMISOS["atm-operar"],
+        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/revision"): PERMISOS["atm-operar"],
+        ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/cierre"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/cuadres"): PERMISOS["atm-consultar"],
+        ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): PERMISOS[
+            "atm-operar"
+        ],
         # E8-01: bitácora de auditoría
         ("POST", "/api/v1/auditoria/eventos/busqueda"): (
             "ADMIN",
@@ -1044,6 +1073,11 @@ ROLES_POR_RUTA.update(
             "AUDITOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/opciones"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
+        ("POST", "/api/v1/auditoria/usuarios/busqueda"): (
             "ADMIN",
             "SUPERVISOR",
             "AUDITOR",
@@ -1081,6 +1115,7 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/sistema/tareas"): ("ADMIN", "AUDITOR"),
         ("GET", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN", "AUDITOR"),
         ("POST", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN",),
+        ("PATCH", "/api/v1/sistema/tareas/{codigo}/estado"): ("ADMIN",),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
@@ -1319,8 +1354,8 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
-    if ruta == ("POST", "/api/v1/caja/jornadas/{idJornada}/pagos-credito"):
-        usuario = replace(usuario, permisos=(*usuario.permisos, "caj-deposito"))
+    if ruta == ("POST", "/api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion"):
+        usuario = replace(usuario, permisos=(*usuario.permisos, "ret-ejecutar"))
     if ruta[1] == "/api/v1/creditos/{idCredito}/certificado-cancelacion":
         usuario = replace(usuario, id_agencia="001", id_agencias=("001",), id_interno=3)
     if "/refinanciaciones" in ruta[1]:
@@ -1371,6 +1406,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             "/api/v1/parametros/{clave}/valores",
             "/api/v1/parametros/{clave}/valores/{id_valor}",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo",
+            "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado",
         }
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
@@ -1411,6 +1447,10 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo",
         "/api/v1/atm/terminales/{idATM}/cuadres",
         "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
+        # E10-04: aplicar una liquidación de red solicita aprobación (identidad WorkOS)
+        "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
+        "/api/v1/atm/cuadres/{idCuadreATM}/revision",
+        "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
     } or ruta[1].startswith("/api/v1/interbancarias/"):
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad
@@ -1550,3 +1590,14 @@ def test_smoke_test_sigue_siendo_publico(client, eventos_auditados, monkeypatch)
 
     assert r.status_code == 200
     assert eventos_auditados == []
+
+
+def test_b26_el_cajero_cobra_creditos_en_efectivo_con_cre_pago_y_caj_deposito():
+    """B26: la asignación de caj-deposito a CAJERO hace usable CAJPagoCuotaCredito sin
+    retirar cre-pago; ningún otro rol lo recibe."""
+    from app.core.security.permisos import PERMISOS, permisos_de
+
+    assert PERMISOS["caj-deposito"] == ("CAJERO",)
+    assert {"caj-deposito", "cre-pago"} <= set(permisos_de(("CAJERO",)))
+    for rol in ("ADMIN", "SUPERVISOR", "ASESOR", "CONTADOR", "AUDITOR"):
+        assert "caj-deposito" not in permisos_de((rol,))

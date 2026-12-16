@@ -14,3 +14,7 @@ Certificar en QA un débito parcial y su reintento, dos cobros simultáneos, el 
 El reverso restaura el estado guardado al aplicar los pagos nuevos. Los pagos históricos con ambas columnas nulas conservan el cálculo de estados previo. Si ya se liberaron garantías, el reverso queda bloqueado hasta resolver el respaldo correspondiente.
 
 El cobro en efectivo reutiliza el depósito de ventanilla y luego aplica el pago SIS. La prevalidación devuelve las denominaciones que requieren serie. Envía las series con `piezas` en la misma solicitud del cobro. El reverso sigue el orden pago SIS y luego depósito por E7-08. [Contrato y orden de despliegue](E7-configuracion-desde-catalogos.md#impacto-en-e9-09-cobro-de-cuotas-en-efectivo).
+
+**Permisos del cobro en efectivo (B26, 15/12/2026).** `POST /caja/jornadas/{idJornada}/pagos-credito` exige el rol CAJERO, `cre-pago` y `caj-deposito`. Hasta este cambio, `caj-deposito` no estaba asignado a ningún rol en `permisos.py` y la ruta no la podía usar nadie. Ahora se asigna solo a CAJERO, igual que los demás ingresos de efectivo de ventanilla (depósito, aporte), que solo exigen el rol. `cre-pago` se mantiene.
+
+Asignación institucional en WorkOS, la hace el administrador del tenant: agregar el permiso `caj-deposito` al rol CAJERO, que ya debe tener `cre-pago`. Ningún otro rol lo recibe. Cambiar `permisos.py` no modifica el tenant. Además, la operación sigue sujeta a `FUNCION_CAJA_DEPOSITO`, a la configuración SIS del pago y a la agencia operativa.

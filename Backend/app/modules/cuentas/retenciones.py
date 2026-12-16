@@ -58,7 +58,7 @@ def cuenta(conn: Connection, id_cuenta: int, agencia: str | None = None) -> dict
     row = (
         conn.execute(
             text("""
-        SELECT IdCuenta, RTRIM(IdAgencia) AS IdAgencia, IdSubProducto, Estado, Saldo, SaldoRetenido
+        SELECT IdCuenta, IdCliente, RTRIM(IdAgencia) AS IdAgencia, IdSubProducto, Estado, Saldo, SaldoRetenido
         FROM Cuentas.Cuenta WITH (UPDLOCK,HOLDLOCK)
         WHERE IdCuenta=:id AND IdAgencia=COALESCE(CAST(:agencia AS char(3)), IdAgencia)
     """),

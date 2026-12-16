@@ -24,6 +24,7 @@ from app.modules.transacciones.contabilidad_ventanilla import (
     DependenciasRetiro,
 )
 from tests.caja_contexto import usuario
+from tests.documentos_lab import documento_vigente
 from tests.e7_jornadas import dinero_inicial_consistente, jornada_nueva
 from tests.integration.test_persona_ventanilla_sql_local import motor, nueva_cuenta
 
@@ -53,6 +54,8 @@ def test_fondos_antes_que_efectivo_y_sin_consumo_de_saldo() -> None:
                 """),
                 {"id": cuenta},
             ).one()
+            # Pasaporte completo, como lo exige Clientes (no POR_COMPLETAR)
+            tipo_doc, numero_doc = documento_vigente(conn, titular)
             con_efectivo = jornada_nueva(conn, CAJERO_CON_EFECTIVO, Decimal(1000))
             sin_efectivo = jornada_nueva(conn, CAJERO_SIN_EFECTIVO, Decimal(100))
             for jornada in (con_efectivo, sin_efectivo):

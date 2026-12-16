@@ -56,7 +56,8 @@ def _sin_integraciones_reales_en_aprobaciones(monkeypatch):
     import httpx
     from sqlalchemy.exc import SQLAlchemyError
 
-    from app.modules.aprobaciones import identidad, scheduler
+    from app.core.tareas import planificador
+    from app.modules.aprobaciones import identidad
     from app.modules.parametros import funciones
 
     def caido():
@@ -71,5 +72,5 @@ def _sin_integraciones_reales_en_aprobaciones(monkeypatch):
         return
 
     monkeypatch.setattr(identidad, "get_workos", caido)
-    monkeypatch.setattr(scheduler, "ciclo", sin_tareas)
+    monkeypatch.setattr(planificador, "ciclo", sin_tareas)
     monkeypatch.setattr(funciones, "cooperativa", sin_conexion_implicita)

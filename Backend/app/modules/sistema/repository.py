@@ -64,6 +64,21 @@ _ULTIMA_EJECUCION = text(
     """
 )
 
+_CAMBIAR_ESTADO = text(
+    """
+    UPDATE Sistema.Tarea SET Estado = :estado
+    WHERE Codigo = :codigo AND Estado = :anterior
+    """
+)
+
+
+def cambiar_estado(conn: Connection, codigo: str, anterior: str, estado: str) -> bool:
+    """Solo modifica Estado; falla (False) si otro cambio ocurrió entre lectura y escritura."""
+    res = conn.execute(
+        _CAMBIAR_ESTADO, {"codigo": codigo, "anterior": anterior, "estado": estado}
+    )
+    return res.rowcount == 1
+
 
 def listar_tareas(conn: Connection) -> list[dict[str, Any]]:
     return [dict(f) for f in conn.execute(_LISTAR_TAREAS).mappings().all()]
