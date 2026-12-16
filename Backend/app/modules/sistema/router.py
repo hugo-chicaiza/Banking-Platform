@@ -14,6 +14,8 @@ from app.modules.sistema import service
 from app.modules.sistema.schemas import (
     CambioEstadoEntrada,
     CambioEstadoResultado,
+    CambioHorarioEntrada,
+    CambioHorarioResultado,
     EjecucionManualEntrada,
     EjecucionManualResultado,
     PageEjecucionesTarea,
@@ -126,4 +128,28 @@ def cambiar_estado(
         entrada.confirmar_critica,
         usuario,
         ip_cliente(request.scope),
+    )
+
+
+@router.patch(
+    "/tareas/{codigo}/horario",
+    operation_id="SISTareaCambiarHorario",
+    response_model=CambioHorarioResultado,
+    dependencies=[Depends(require_roles(*_EJECUCION))],
+    openapi_extra={"x-roles": list(_EJECUCION)},
+)
+def cambiar_horario(
+    codigo: _CODIGO_PATH,
+    entrada: CambioHorarioEntrada,
+    request: Request,
+    conn: Seg,
+    usuario: Actual,
+) -> CambioHorarioResultado:
+    """Cambia la hora (diarias y anual) o el intervalo (periodicas) de una tarea (ADMIN).
+
+    Aplica en el siguiente ciclo del planificador (maximo 60 s), hora de Ecuador.
+    Cambiar una tarea critica exige confirmarCritica.
+    """
+    return service.cambiar_horario(
+        conn, codigo, entrada, usuario, ip_cliente(request.scope)
     )
