@@ -37,7 +37,7 @@ CREADOR = Actor(
     "Solicitante",
     7,
     ("CUMPLIMIENTO",),
-    frozenset({pago.PERMISO, pago.PERMISO_APROBAR}),
+    frozenset({pago.PERMISO, pago.PERMISO_APROBAR, "cta-retencion"}),
     ("001",),
 )
 APROBADOR = Actor(
@@ -46,7 +46,7 @@ APROBADOR = Actor(
     "Aprobador",
     9,
     ("SUPERVISOR",),
-    frozenset({pago.PERMISO_APROBAR}),
+    frozenset({pago.PERMISO_APROBAR, "cta-retencion"}),
     ("001",),
 )
 CTX = ContextoAuditoria("fixture", "127.0.0.1", "e716", "SQL_LOCAL")
@@ -115,10 +115,18 @@ def motores():
             ),
         }
         # Las copias E7 de laboratorio no traen E2-04, ya aplicada en el ambiente.
-        pasos = [("cooperativa", PREVIA)] + [
+        pasos = [
+            ("cooperativa", PREVIA),
+            ("seguridad", "202611241400_cuentas_retenciones"),
+        ] + [
             (destino, MIGRACION)
             for destino in bases
             for _ in range(2)  # repetible
+        ]
+        pasos += [
+            ("cooperativa", nombre)
+            for nombre in ("202612171000_e605_remanente", "202612171100_e716_pagos")
+            for _ in range(2)
         ]
         for destino, nombre in pasos:
             ruta = RAIZ / "migrations" / destino / f"{nombre}.up.sql"
@@ -172,7 +180,7 @@ def _plantilla(c, codigo, origen, destino):
 
 
 @pytest.fixture
-def caso(motores, monkeypatch):
+def caso(motores, monkeypatch, request):
     coop, seg, _ = motores
     monkeypatch.setattr(pago.nucleo, "reloj", lambda _: AHORA)
     actores = {a.sujeto: a for a in (CREADOR, APROBADOR)}
@@ -242,6 +250,31 @@ def caso(motores, monkeypatch):
                 "asiento": original,
             },
         ).scalar_one()
+    evidencia = uuid4().hex * 2
+    with coop.begin() as c:
+        cliente = c.execute(
+            text("SELECT IdCliente FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+            {"id": destino},
+        ).scalar_one()
+        c.execute(
+            text("""
+            UPDATE Catalogo.ClaseDocumentoCliente SET Estado='A' WHERE Codigo='ORDEN_PAGO_JUDICIAL';
+            INSERT Clientes.ClienteArchivo(IdCliente,ClaseDocumento,ClaveAlmacenamiento,NombreOriginal,TipoContenido,TamanoBytes,HashSha256,EstadoAnalisis,SubidoPor)
+            VALUES(:cliente,'ORDEN_PAGO_JUDICIAL',:hash,'lab.pdf','application/pdf',100,CONVERT(binary(32),:hash,2),'Limpio',7)
+        """),
+            {"cliente": cliente, "hash": evidencia},
+        )
+    if getattr(request, "param", None) == "bloqueada":
+        with coop.begin() as c:
+            c.execute(
+                text("""
+        UPDATE Cuentas.Cuenta SET Estado='Bloqueada' WHERE IdCuenta=:id;
+        INSERT Cuentas.CuentaEvento(IdCuenta,TipoEvento,EstadoAnterior,EstadoActual,Detalle,RealizadoPor,IdAgencia)
+        VALUES(:id,'Bloqueo','Activa','Bloqueada','Orden judicial superior al saldo disponible',7,'001');
+        UPDATE Cuentas.Retencion SET MontoSolicitado=120,IdEventoBloqueo=SCOPE_IDENTITY() WHERE IdRetencion=:ret
+        """),
+                {"id": origen, "ret": retencion},
+            )
     cola = servicio()
     id_ = cola.solicitar(
         CREADOR,
@@ -253,6 +286,11 @@ def caso(motores, monkeypatch):
                 "medio": "Interna",
                 "idCuentaDestino": destino,
                 "referenciaJudicial": "J-016",
+                "idClienteBeneficiario": cliente,
+                "monto": "20.00"
+                if getattr(request, "param", None) == "20.00"
+                else "60.00",
+                "evidenciaSha256": evidencia,
             },
         },
         AHORA.date(),
@@ -361,3 +399,163 @@ def test_verificador_seguridad_evalua_cada_operacion_con_su_configuracion(motore
             pass
         resultado = {fila[0]: fila[-1] for fila in cursor.fetchall()}
     assert resultado == {"RET-EJECUTAR": "OK", "CTA-LIBERACION": "OK"}
+
+
+@pytest.mark.parametrize("caso", ["20.00"], indirect=True)
+def test_parcial(motores, caso):
+    cola, _, id_, _, _, ret = caso
+    cola.aprobar(APROBADOR, id_, "", CTX)
+    assert _efectos(motores, caso) == ([(80, 40), (120, 0)], "Activa", (1, 1, 2))
+    with motores[0].connect() as c:
+        assert tuple(
+            c.execute(
+                text(
+                    "SELECT Monto,MontoPagado FROM Cuentas.Retencion WHERE IdRetencion=:id"
+                ),
+                {"id": ret},
+            ).one()
+        ) == (60, 20)
+
+
+def test_evidencia_reemplazada(motores, caso):
+    cola, _, id_, *_ = caso
+    with motores[0].begin() as c:
+        c.exec_driver_sql(
+            "UPDATE Clientes.ClienteArchivo SET Reemplazado=1 WHERE ClaseDocumento='ORDEN_PAGO_JUDICIAL'"
+        )
+    with pytest.raises(HTTPException):
+        cola.aprobar(APROBADOR, id_, "", CTX)
+    assert _efectos(motores, caso) == ([(100, 60), (100, 0)], "Activa", (0, 0, 0))
+
+
+@pytest.mark.parametrize("caso", ["bloqueada"], indirect=True)
+def test_bloqueo_judicial_conservado(motores, caso):
+    cola, _, id_, origen, _, _ret = caso
+    cola.aprobar(APROBADOR, id_, "", CTX)
+    assert _efectos(motores, caso) == ([(40, 0), (160, 0)], "Activa", (1, 1, 2))
+    with motores[0].connect() as c:
+        assert (
+            c.execute(
+                text("SELECT Estado FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+                {"id": origen},
+            ).scalar_one()
+            == "Bloqueada"
+        )
+
+
+@pytest.mark.parametrize("caso", ["20.00"], indirect=True)
+def test_segundo_pago_completa_orden(motores, caso):
+    cola, _, id_, origen, destino, ret = caso
+    cola.aprobar(APROBADOR, id_, "", CTX)
+    evidencia = uuid4().hex * 2
+    with motores[0].begin() as c:
+        cliente = c.execute(
+            text("SELECT IdCliente FROM Cuentas.Cuenta WHERE IdCuenta=:id"),
+            {"id": destino},
+        ).scalar_one()
+        c.execute(
+            text("""
+        INSERT Clientes.ClienteArchivo(IdCliente,ClaseDocumento,ClaveAlmacenamiento,NombreOriginal,TipoContenido,TamanoBytes,HashSha256,EstadoAnalisis,SubidoPor)
+        VALUES(:cliente,'ORDEN_PAGO_JUDICIAL',:hash,'lab2.pdf','application/pdf',100,CONVERT(binary(32),:hash,2),'Limpio',7)
+        """),
+            {"cliente": cliente, "hash": evidencia},
+        )
+    solicitud = cola.solicitar(
+        CREADOR,
+        pago.CODIGO,
+        Objetivo("Retencion", f"{origen}:{ret}", "001"),
+        {
+            "actor": 7,
+            "datos": {
+                "medio": "Interna",
+                "idCuentaDestino": destino,
+                "referenciaJudicial": "J-016",
+                "idClienteBeneficiario": cliente,
+                "monto": "40.00",
+                "evidenciaSha256": evidencia,
+            },
+        },
+        AHORA.date(),
+        CTX,
+    )
+    cola.aprobar(APROBADOR, solicitud, "", CTX)
+    assert _efectos(motores, caso) == ([(40, 0), (160, 0)], "Ejecutada", (1, 1, 2))
+    with motores[0].connect() as c:
+        assert tuple(
+            c.execute(
+                text(
+                    "SELECT Monto,MontoPagado FROM Cuentas.Retencion WHERE IdRetencion=:id"
+                ),
+                {"id": ret},
+            ).one()
+        ) == (60, 60)
+
+
+@pytest.mark.parametrize("caso", ["20.00"], indirect=True)
+def test_abono_y_levantamiento_documental(motores, caso, monkeypatch):
+    from app.modules.cuentas import retenciones as r
+
+    cola, _, id_, origen, _, ret = caso
+    coop = motores[0]
+    monkeypatch.setattr(r, "ahora_ecuador", lambda: AHORA)
+    cola.aprobar(APROBADOR, id_, "", CTX)
+    objetivo = Objetivo("Retencion", f"{origen}:{ret}", "001")
+    evidencia = uuid4().hex * 2
+    with coop.begin() as c:
+        fila = next(x for x in r.listar(c, origen, "001") if x.id_retencion == ret)
+        assert (
+            fila.monto,
+            fila.monto_solicitado,
+            fila.monto_pagado,
+            fila.remanente,
+            fila.pendiente_orden,
+        ) == (60, 60, 20, 40, 40)
+        assert fila.id_asiento is not None
+        capital, restringido = r._roles_originales(c, fila.id_asiento, Decimal(60))
+        if not c.exec_driver_sql(
+            "SELECT 1 FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla='CUENTAS_LIBERACION' AND Estado=1"
+        ).first():
+            _plantilla(c, "CUENTAS_LIBERACION", restringido, capital)
+        c.execute(
+            text("""
+        UPDATE Catalogo.ClaseDocumentoCliente SET Estado='A' WHERE Codigo='LEVANTAMIENTO_JUDICIAL';
+        INSERT Clientes.ClienteArchivo(IdCliente,ClaseDocumento,ClaveAlmacenamiento,NombreOriginal,TipoContenido,TamanoBytes,HashSha256,EstadoAnalisis,SubidoPor)
+        SELECT IdCliente,'LEVANTAMIENTO_JUDICIAL',:hash,'levantar.pdf','application/pdf',100,CONVERT(binary(32),:hash,2),'Limpio',7
+        FROM Cuentas.Cuenta WHERE IdCuenta=:origen
+        """),
+            {"hash": evidencia, "origen": origen},
+        )
+    datos = {"actor": 7, "motivo": "Levantamiento del remanente"}
+    with pytest.raises(HTTPException, match="LEVANTAMIENTO_REQUERIDO"):
+        cola.solicitar(CREADOR, "CTA-LIBERACION", objetivo, datos, AHORA.date(), CTX)
+    solicitud = cola.solicitar(
+        CREADOR,
+        "CTA-LIBERACION",
+        objetivo,
+        datos | {"evidenciaSha256": evidencia},
+        AHORA.date(),
+        CTX,
+    )
+    with pytest.raises(HTTPException) as propia:
+        cola.aprobar(CREADOR, solicitud, "", CTX)
+    assert propia.value.status_code == 403
+    assert _efectos(motores, caso) == ([(80, 40), (120, 0)], "Activa", (1, 1, 2))
+    cola.aprobar(APROBADOR, solicitud, "", CTX)
+    assert _efectos(motores, caso) == ([(80, 0), (120, 0)], "Liberada", (1, 1, 2))
+    with coop.connect() as c:
+        final = next(x for x in r.listar(c, origen, "001") if x.id_retencion == ret)
+        assert (
+            final.monto,
+            final.monto_pagado,
+            final.remanente,
+            final.pendiente_orden,
+        ) == (60, 20, 0, 0)
+        assert final.id_asiento_liberacion is not None
+        assert r._roles_originales(c, final.id_asiento_liberacion, Decimal(40)) == (
+            restringido,
+            capital,
+        )
+        assert not c.execute(
+            text("SELECT 1 FROM Cuentas.vw_RetenidoDescuadrado WHERE IdCuenta=:id"),
+            {"id": origen},
+        ).first()
