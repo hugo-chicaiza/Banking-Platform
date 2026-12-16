@@ -24,8 +24,10 @@ from app.modules.auditoria.schemas import (
     OpcionCatalogo,
     OpcionesFiltros,
     PageEventos,
+    PageUsuarios,
     Persona,
     TipoEvento,
+    UsuarioOpcion,
 )
 from app.modules.parametros import general
 
@@ -252,3 +254,26 @@ def eventos_objetivo(
     return PageEventos(
         items=[_item(f) for f in filas], total=total, page=page, page_size=page_size
     )
+
+
+_ROLES_ORDEN = ("ADMIN", "AUDITOR", "SUPERVISOR", "CAJERO", "ASESOR")
+
+
+def buscar_usuarios(
+    conn: Connection, q: str, page: int, page_size: int, usuario: Usuario
+) -> PageUsuarios:
+    """Selector del filtro de usuario: id interno + nombre + rol, sin datos sensibles."""
+    filas, total = repo.buscar_usuarios(conn, q, alcance(usuario), page, page_size)
+    items = []
+    for f in filas:
+        roles = [r.strip() for r in str(f["RolesWorkOS"] or "").split(",") if r.strip()]
+        roles.sort(key=lambda r: _ROLES_ORDEN.index(r) if r in _ROLES_ORDEN else 99)
+        items.append(
+            UsuarioOpcion(
+                id=f["UsuarioID"],
+                nombre=str(f["Nombre"]).strip(),
+                rol=roles[0] if roles else "",
+                agencia=f["Agencia"],
+            )
+        )
+    return PageUsuarios(items=items, page=page, page_size=page_size, total=total)
