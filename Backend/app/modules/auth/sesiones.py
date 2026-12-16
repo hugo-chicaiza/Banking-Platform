@@ -25,7 +25,7 @@ def motivo_limite(
     return None
 
 
-def comprobar_actividad(sid: str) -> MotivoLimite | None:
+def limites_sesion() -> tuple[int, int]:
     fecha = datetime.now(ZoneInfo("America/Guayaquil")).date()
     with get_engine("cooperativa").connect() as coop:
         minutos = valor(coop, "SES_INACTIVIDAD_MIN", fecha)
@@ -34,12 +34,18 @@ def comprobar_actividad(sid: str) -> MotivoLimite | None:
         raise problema(
             503, "PARAMETRO_INVALIDO", "No se pudo comprobar el límite de sesión."
         )
+    return minutos, horas
+
+
+def comprobar_actividad(sid: str) -> MotivoLimite | None:
+    minutos, horas = limites_sesion()
     huella = sha256(sid.encode()).digest()
     params = {"huella": huella}
     with get_engine("seguridad").begin() as conn:
         actividad = conn.execute(
             text("""
-                SELECT InicioUTC, UltimaActividadUTC FROM Seguridad.SesionActividad
+                SELECT InicioUTC, UltimaActividadUTC, MotivoVencimiento
+                FROM Seguridad.SesionActividad
                 WITH (UPDLOCK, HOLDLOCK) WHERE HuellaSesion=:huella
             """),
             params,
@@ -54,10 +60,19 @@ def comprobar_actividad(sid: str) -> MotivoLimite | None:
                 {**params, "ahora": ahora},
             )
             return None
+        if actividad.MotivoVencimiento is not None:
+            return actividad.MotivoVencimiento
         limite = motivo_limite(
             actividad.InicioUTC, actividad.UltimaActividadUTC, ahora, minutos, horas
         )
         if limite is not None:
+            conn.execute(
+                text("""
+                    UPDATE Seguridad.SesionActividad SET MotivoVencimiento=:motivo
+                    WHERE HuellaSesion=:huella
+                """),
+                {**params, "motivo": limite},
+            )
             repository.invalidar_sesion(conn, huella, limite)
             return limite
         conn.execute(
