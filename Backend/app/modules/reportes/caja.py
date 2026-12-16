@@ -195,6 +195,8 @@ _SQL_ASIENTOS_POR_TIPO = text(
         JOIN Transacciones.Transaccion AS t
           ON t.IdTransaccion = a.IdTransaccion
           OR t.IdTransaccion = m.IdTransaccion
+          OR (t.TipoTransaccion = 'Transferencia_Recibida'
+              AND t.IdTransaccionRelacionada IN (a.IdTransaccion, m.IdTransaccion))
         LEFT JOIN Cuentas.Cuenta AS c
           ON c.IdCuenta = t.IdCuenta
         LEFT JOIN Canal.Canal AS ca
