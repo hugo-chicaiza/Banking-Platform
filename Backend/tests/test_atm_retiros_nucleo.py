@@ -121,6 +121,13 @@ def test_traduce_codigos_del_autorizador():
         t("65", {}, Decimal(40), False).detail["code"] == "LIMITE_FRECUENCIA_EXCEDIDO"
     )
     assert t("05", {}, Decimal(40), False).status_code == 409
+    sin_cupo = t(
+        "05", {"Mensaje": "Canal sin cupo vigente del producto."}, Decimal(40), False
+    )
+    assert (sin_cupo.status_code, sin_cupo.detail["code"]) == (
+        422,
+        "CUPO_CANAL_NO_CONFIGURADO",
+    )
 
 
 def test_los_cupos_no_usan_grupos_de_personal():

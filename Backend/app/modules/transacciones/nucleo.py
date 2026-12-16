@@ -226,6 +226,14 @@ class AdaptadorCanal(Generic[R]):
                 "LIMITE_INSTITUCIONAL_EXCEDIDO",
                 str(autorizacion.get("Mensaje") or "Supera el límite institucional."),
             )
+        if codigo == "05" and str(autorizacion.get("Mensaje") or "").startswith(
+            "Canal sin cupo"
+        ):
+            return problema(
+                422,
+                "CUPO_CANAL_NO_CONFIGURADO",
+                "El producto de la cuenta no tiene cupo para este canal.",
+            )
         if codigo == "05" and not ingreso:
             return problema(409, "CUENTA_NO_ACTIVA", "La cuenta no está Activa.")
         return problema(422, "OPERACION_RECHAZADA", "La operación fue rechazada.")
