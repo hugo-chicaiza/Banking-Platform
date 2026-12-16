@@ -60,6 +60,7 @@ from app.modules.auth.schemas import (
     EstadoInvitacion,
     PageUsuario,
     RolUpdate,
+    SesionAdministrativa,
     UsuarioCreate,
     UsuarioDetalle,
     UsuarioResumen,
@@ -874,27 +875,60 @@ def _revocar_sesiones(id_workos: str) -> None:
                 revocar_sesion_local(sesion.id)
 
 
+def _sesiones_abiertas_usuario(
+    conn: Connection, id_usuario: int, organizacion: str
+) -> Iterator[Any]:
+    sujeto = _cargar(conn, id_usuario)["KeyUsuario"]
+    if sujeto:
+        for sesion in get_workos().user_management.list_sessions(user_id=sujeto):
+            if (
+                sesion.organization_id == organizacion
+                and _abierta(sesion)
+                and not sesion_invalidada(sesion.id, conexion=conn)
+            ):
+                yield sesion
+
+
+def listar_sesiones_usuario(
+    id_usuario: int, admin: Usuario
+) -> list[SesionAdministrativa]:
+    if not admin.id_organizacion:
+        raise problema(403, "SIN_ORGANIZACION", "No hay una organización activa.")
+    with _workos("listar_sesiones_usuario"), get_engine("seguridad").connect() as conn:
+        return [
+            SesionAdministrativa(
+                huella=hashlib.sha256(sesion.id.encode()).hexdigest(),
+                inicio_utc=sesion.created_at,
+                expira_utc=sesion.expires_at,
+            )
+            for sesion in _sesiones_abiertas_usuario(
+                conn, id_usuario, admin.id_organizacion
+            )
+        ]
+
+
 def cerrar_sesiones_usuario(
-    id_usuario: int, admin: Usuario, actor: int, ip: str
+    id_usuario: int, admin: Usuario, actor: int, ip: str, *, huella: str | None = None
 ) -> None:
     """Invalida solo sesiones de la organización autenticada, con auditoría durable."""
     if not admin.id_organizacion:
         raise problema(403, "SIN_ORGANIZACION", "No hay una organización activa.")
     with _workos("cerrar_sesiones_usuario"):
-        gestion = get_workos().user_management
         with get_engine("seguridad").begin() as conn:
             if not repository.bloquear_ingreso(conn, id_usuario):
                 raise problema(409, "USUARIO_OCUPADO", "Hay un ingreso en curso.")
-            sujeto = _cargar(conn, id_usuario)["KeyUsuario"]
-            if not sujeto:
-                return
             sesiones = [
                 sesion.id
-                for sesion in gestion.list_sessions(user_id=sujeto)
-                if sesion.organization_id == admin.id_organizacion
-                and _abierta(sesion)
-                and not sesion_invalidada(sesion.id, conexion=conn)
+                for sesion in _sesiones_abiertas_usuario(
+                    conn, id_usuario, admin.id_organizacion
+                )
+                if huella is None
+                or hashlib.sha256(sesion.id.encode()).hexdigest() == huella
             ]
+            if huella is not None and not sesiones:
+                raise problema(
+                    404, "SESION_NO_ENCONTRADA", "La sesión ya no está abierta."
+                )
             for sid in sesiones:
                 repository.invalidar_sesion(
                     conn, hashlib.sha256(sid.encode()).digest(), "Administrador"
