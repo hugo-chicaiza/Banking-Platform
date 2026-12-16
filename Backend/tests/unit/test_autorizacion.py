@@ -862,7 +862,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # CAJ - 16
     ("PUT", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo"): ("CAJERO",),
     # CAJ - 15
-    ("POST", "/api/v1/caja/jornadas/{idJornada}/devoluciones"): ("SUPERVISOR",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/devoluciones"): (
+        "SUPERVISOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion/cancelacion"): (
         "CAJERO",
@@ -870,6 +873,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion"): (
         "CAJERO",
         "SUPERVISOR",
+        "ADMIN",
     ),
     ("GET", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
     ("PUT", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
