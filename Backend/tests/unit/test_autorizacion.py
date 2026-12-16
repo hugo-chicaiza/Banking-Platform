@@ -274,6 +274,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         LECTURA_CONTABLE
     ),
     ("GET", "/api/v1/contabilidad/balance-comprobacion"): LECTURA_CONTABLE,
+    # #455: exportación del libro diario y del mayor
+    ("GET", "/api/v1/contabilidad/asientos/export"): LECTURA_CONTABLE,
+    (
+        "GET",
+        "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor/export",
+    ): LECTURA_CONTABLE,
     # E4-04 (#383): asientos manuales, mismos roles que la escritura de cuentas
     # E4-06 (#384): cierre diario
     ("GET", "/api/v1/contabilidad/cierres-diarios/pendiente"): ESCRITURA_CONTABLE,
