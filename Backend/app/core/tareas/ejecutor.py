@@ -136,6 +136,13 @@ def ejecutar(
                 resultado = "Parcial" if conteo.errores else "Exitoso"
                 error = "TAREA_PARCIAL" if conteo.errores else None
                 return conteo
+            except Exception as falla:
+                # Solo el tipo (nunca mensaje, SQL ni URI): deja ver la causa en el monitor.
+                error = f"TAREA_ERROR:{type(falla).__name__}"[:60]
+                logger.warning(
+                    "tarea %s fallida tipo=%s", tarea.codigo, type(falla).__name__
+                )
+                raise
             finally:
                 if conn.in_transaction():
                     conn.rollback()

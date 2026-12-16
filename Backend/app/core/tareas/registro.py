@@ -110,7 +110,7 @@ def _devengar_mora_credito() -> Conteo:
         ).scalar_one_or_none()
     if activo and ejecutar_tarea(TAREAS["CRE_DEBITO_AUTOMATICO"]).errores:
         raise TareaRechazada(
-            "El d?bito autom?tico debe concluir antes de calcular la mora."
+            "El débito automático debe concluir antes de calcular la mora."
         )
     return ejecutar()
 
