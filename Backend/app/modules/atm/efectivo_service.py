@@ -30,6 +30,7 @@ from app.modules.contabilidad.asientos import (
     OperacionContable,
     generar_asiento,
 )
+from app.modules.contabilidad.trazabilidad import _nombres
 from app.modules.transacciones import nucleo
 
 EVENTO = "ATM_EFECTIVO"
@@ -74,7 +75,11 @@ def _no_retirado(terminal: dict) -> None:
 
 
 def _piezas_por_denominacion(
-    conn: Connection, id_atm: int, detalle: list[dict], tipo: TipoEfectivo
+    conn: Connection,
+    id_atm: int,
+    detalle: list[dict],
+    tipo: TipoEfectivo,
+    comprometidas: dict[int, int] | None = None,
 ) -> tuple[dict[int, int], list[tuple[int, int]]]:
     """Valida cada gaveta (activa, capacidad, piezas) y agrupa por denominación."""
     por_numero = {
@@ -95,9 +100,12 @@ def _piezas_por_denominacion(
                 "GAVETA_SIN_CAPACIDAD",
                 "La cantidad supera la capacidad de la gaveta.",
             )
-        if tipo == "Descarga" and g["cantidad_actual"] < n:
+        libres = g["cantidad_actual"] - (comprometidas or {}).get(g["numero_gaveta"], 0)
+        if tipo == "Descarga" and libres < n:
             raise problema(
-                422, "GAVETA_SIN_PIEZAS", "La gaveta no tiene tantas piezas."
+                422,
+                "GAVETA_SIN_PIEZAS",
+                "La gaveta no tiene tantas piezas sin comprometer en descargas pendientes.",
             )
         piezas[g["id_denominacion"]] = piezas.get(g["id_denominacion"], 0) + n
         por_gaveta.append((g["id_gaveta"], n))
@@ -125,7 +133,12 @@ def crear(
                 )
             exigir_agencia_autorizada(usuario, terminal["id_agencia"])
             detalle = [g.model_dump() for g in datos.gavetas]
-            piezas, _ = _piezas_por_denominacion(conn, id_atm, detalle, tipo)
+            comprometidas = (
+                repo.piezas_por_descargar(conn, id_atm) if tipo == "Descarga" else None
+            )
+            piezas, _ = _piezas_por_denominacion(
+                conn, id_atm, detalle, tipo, comprometidas
+            )
             valores: dict[int, Decimal] = {}
             for i in piezas:
                 billete = terminales.denominacion(conn, i)
@@ -284,10 +297,26 @@ def rechazar(
 
 
 def listar(
-    conn: Connection, usuario: Usuario, id_atm: int | None, estado: str | None
+    conn: Connection,
+    seg: Connection,
+    usuario: Usuario,
+    id_atm: int | None,
+    estado: str | None,
 ) -> list[SolicitudEfectivo]:
     global_ = "ADMIN" in usuario.roles and not (
         {"CAJERO", "ASESOR"} & set(usuario.roles)
     )
     agencias = None if global_ else list(usuario.agencias_permitidas())
-    return [_modelo(f) for f in repo.listar(conn, agencias, id_atm, estado)]
+    filas = repo.listar(conn, agencias, id_atm, estado)
+    ids = {f[k] for f in filas for k in ("solicitado_por", "resuelto_por") if f[k]}
+    nombres = _nombres(seg, ids)
+    return [
+        _modelo(
+            {
+                **f,
+                "solicitado_por_nombre": nombres.get(f["solicitado_por"]),
+                "resuelto_por_nombre": nombres.get(f["resuelto_por"]),
+            }
+        )
+        for f in filas
+    ]

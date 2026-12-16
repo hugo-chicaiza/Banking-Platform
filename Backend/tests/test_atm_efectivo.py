@@ -218,3 +218,39 @@ def test_terminal_retirado_no_confirma_efectivo(mundo, monkeypatch):
         ef.confirmar(_Conn(), mundo.usuario, 2, 5, "")
     assert e.value.status_code == 409 and e.value.detail["code"] == "TERMINAL_RETIRADO"
     assert mundo.movs == [] and mundo.resueltas == []
+
+
+def test_descarga_no_excede_lo_no_comprometido(mundo):
+    mundo.gavetas[0]["cantidad_actual"] = 50
+    detalle = [{"numero_gaveta": 1, "cantidad": 20}]
+    ef._piezas_por_denominacion(_Conn(), 10, detalle, "Descarga", {1: 30})
+    with pytest.raises(HTTPException) as e:
+        ef._piezas_por_denominacion(
+            _Conn(), 10, [{"numero_gaveta": 1, "cantidad": 21}], "Descarga", {1: 30}
+        )
+    assert e.value.status_code == 422 and e.value.detail["code"] == "GAVETA_SIN_PIEZAS"
+
+
+def test_crear_descarga_consulta_lo_comprometido(mundo, monkeypatch):
+    monkeypatch.setattr(ef.repo, "piezas_por_descargar", lambda c, a: {1: 45})
+    monkeypatch.setattr(ef.nucleo, "reloj", lambda c: AHORA)
+    datos = SimpleNamespace(
+        gavetas=[
+            SimpleNamespace(model_dump=lambda: {"numero_gaveta": 1, "cantidad": 6})
+        ],
+        id_boveda=3,
+        observaciones=None,
+    )
+    with pytest.raises(HTTPException) as e:
+        ef.crear(_Conn(), mundo.usuario, 1, 10, "Descarga", datos, "")
+    assert e.value.detail["code"] == "GAVETA_SIN_PIEZAS"
+
+
+def test_listar_agrega_nombres_sin_datos_sensibles(mundo, monkeypatch):
+    mundo.fila = _fila(resuelto_por=2, estado="Confirmada")
+    monkeypatch.setattr(ef.repo, "listar", lambda c, ag, a, e: [mundo.fila])
+    monkeypatch.setattr(ef, "_nombres", lambda s, ids: {1: "Ana Pérez", 2: "Luis Mora"})
+    monkeypatch.setattr(ef, "_modelo", lambda f: f)
+    [s] = ef.listar(_Conn(), _Conn(), mundo.usuario, None, None)
+    assert s["solicitado_por_nombre"] == "Ana Pérez"
+    assert s["resuelto_por_nombre"] == "Luis Mora"
