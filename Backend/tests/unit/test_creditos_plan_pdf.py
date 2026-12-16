@@ -5,12 +5,13 @@ import zlib
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
+from types import SimpleNamespace
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 
-from app.core.config.settings import Settings
 from app.core.documentos import (
     ArchivoMuyGrande,
     DocumentoNoDisponible,
@@ -98,7 +99,7 @@ def test_plan_invalido_o_demasiado_grande_no_persiste():
 
 
 def test_plan_versionado_genera_pdf_sin_almacenarlo(monkeypatch):
-    settings = Settings(_env_file=None, creditos_omitir_mongo_plan_pdf=True)
+    settings = SimpleNamespace(creditos_omitir_mongo_plan_pdf=True)
     mongo = MagicMock(side_effect=AssertionError("No se debe usar MongoDB"))
     reserva = MagicMock(side_effect=AssertionError("No se debe abrir otra transacción"))
     generados = []
@@ -145,6 +146,6 @@ def test_plan_versionado_genera_pdf_sin_almacenarlo(monkeypatch):
     settings.creditos_omitir_mongo_plan_pdf = False
     with pytest.raises(HTTPException) as omitido:
         plan_versionado.leer_pdf(registro["clave"], registro["hash"], False)
-    assert omitido.value.detail["code"] == "PLAN_NO_DISPONIBLE"
+    assert cast(dict[str, str], omitido.value.detail)["code"] == "PLAN_NO_DISPONIBLE"
     mongo.assert_not_called()
     reserva.assert_not_called()
