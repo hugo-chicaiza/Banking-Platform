@@ -80,6 +80,7 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `MONGO_URI` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | MongoDB (Azure Cosmos DB for MongoDB o Atlas). Vacío = sin MongoDB |
 | `MONGO_DB` | `<class 'str'>` | `'banking_platform'` | Parámetro mongo db |
 | `DOCUMENTOS_CLAVE` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Documentos (E5-08, P4-10): contenido cifrado (AES-256-GCM) en la colección `documentos` de MongoDB; sin clave o sin MONGO_URI responde 503. |
+| `CREDITOS_OMITIR_MONGO_PLAN_PDF` | `<class 'bool'>` | `False` | Genera el PDF del plan de crédito y omite su almacenamiento y lectura en MongoDB |
 | `DOCUMENTOS_MAX_BYTES` | `<class 'int'>` | `5242880` | Parámetro documentos max bytes |
 | `VIRUSTOTAL_API_KEY` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Reputación opcional por hash (core/documentos/analisis.py). Vacía = solo reglas locales. Solo se envía el SHA-256, nunca el archivo (LOPDP). |
 | `WORKOS_AUDIT_USER_IDS` | `dict[str, Annotated[int, FieldInfo(annotation=NoneType, required=True, metadata=[Strict(strict=True), Ge(ge=1), Le(le=2147483647)])]]` | `Factoría dict` | Vínculos administrados por despliegue, nunca por el navegador ni por email. |
