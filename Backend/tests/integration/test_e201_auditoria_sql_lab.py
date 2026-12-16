@@ -219,7 +219,9 @@ def test_corte_outbox_sql_mutacion_y_relevo_recuperable():
                         plan,
                     )
                 with pytest.raises(pyodbc.Error, match="229"):
-                    db.execute("UPDATE E201.PermisoWorkOS SET Aprobar=1 WHERE UsuarioID=901")
+                    db.execute(
+                        "UPDATE E201.PermisoWorkOS SET Aprobar=1 WHERE UsuarioID=901"
+                    )
             finally:
                 db.execute("REVERT")
             corte = str(uuid4())
