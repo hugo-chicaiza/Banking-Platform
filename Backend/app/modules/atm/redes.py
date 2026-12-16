@@ -690,8 +690,7 @@ def listar_partidas(
 # ---------------------------------------------------------------------------
 
 _SALDO_Y_PARTIDAS = """
-SELECT c.CodigoCuenta,
-       COALESCE((SELECT SUM(CASE WHEN m.TipoMovimiento = :lado THEN m.Monto ELSE -m.Monto END)
+SELECT COALESCE((SELECT SUM(CASE WHEN m.TipoMovimiento = :lado THEN m.Monto ELSE -m.Monto END)
                  FROM Contabilidad.MovimientosContables AS m
                  JOIN Contabilidad.AsientoContable AS a
                    ON a.IdAsientoContable = m.IdAsientoContable
