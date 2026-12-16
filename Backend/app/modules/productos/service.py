@@ -191,7 +191,7 @@ def obtener_producto(conn: Connection, id_producto: int) -> Producto:
     return _producto(fila, repo.listar_subproductos(conn, id_producto))
 
 
-def _con_grupo(conn: Connection, datos: ProductoCreate) -> ProductoCreate:
+def _con_grupo(conn: Connection, datos: ProductoCreate) -> tuple[ProductoCreate, bool]:
     """El grupo fija la naturaleza del subproducto (Cuenta, Tarjeta, Crédito, Inversión)."""
     grupo = repo.obtener_grupo(conn, datos.id_grupo_producto)
     if grupo is None or str(grupo["estado"]).strip() != "A":
@@ -204,14 +204,20 @@ def _con_grupo(conn: Connection, datos: ProductoCreate) -> ProductoCreate:
             "TIPO_PRODUCTO_INVALIDO",
             "El tipo no corresponde al producto elegido.",
         )
+    aportaciones = grupo["codigo"] == "APO"
+    if aportaciones and grupo["naturaleza"] != "Cuenta":
+        raise problema(
+            422, "GRUPO_INVALIDO", "Aportaciones requiere naturaleza Cuenta."
+        )
     try:
-        return ProductoCreate.model_validate(
+        datos = ProductoCreate.model_validate(
             {**datos.model_dump(by_alias=True), "tipoProducto": grupo["naturaleza"]}
         )
     except ValidationError as exc:
         raise problema(
             422, "DATOS_INVALIDOS", str(exc.errors()[0].get("msg", "Datos inválidos."))
         ) from None
+    return datos, aportaciones
 
 
 def _verificar_referencias(conn: Connection, datos: ProductoCreate) -> None:
@@ -232,7 +238,7 @@ def crear_producto(
         f"PRD_PRODUCTO_CREADO codigo={datos.codigo_producto} tipo={datos.tipo_producto}",
     ) as registro:
         try:
-            datos = _con_grupo(conn, datos)
+            datos, aportaciones = _con_grupo(conn, datos)
             _verificar_referencias(conn, datos)
             valores = datos.model_dump()
             segmento = valores.pop("segmento_credito")
@@ -252,6 +258,7 @@ def crear_producto(
                 t
                 for t in tipos
                 if t["tipo_producto"] == datos.tipo_producto
+                and es_cuenta_certificado(t["codigo"]) == aportaciones
                 and (
                     datos.tipo_producto != "Cuenta"
                     or (
@@ -674,8 +681,21 @@ def guardar_restricciones(
 # ---------- Tipos, eliminación en borrador y ficha (E3-02) ----------
 
 
-def listar_tipos(conn: Connection) -> list[TipoProductoInfo]:
-    return [TipoProductoInfo.model_validate(t) for t in repo.listar_tipos(conn)]
+def listar_tipos(
+    conn: Connection, id_grupo: int | None = None
+) -> list[TipoProductoInfo]:
+    tipos = repo.listar_tipos(conn)
+    if id_grupo is not None:
+        grupo = repo.obtener_grupo(conn, id_grupo)
+        if grupo is None or str(grupo["estado"]).strip() != "A":
+            raise problema(422, "GRUPO_NO_EXISTE", "Grupo inexistente o inactivo.")
+        tipos = [
+            t
+            for t in tipos
+            if t["tipo_producto"] == grupo["naturaleza"]
+            and es_cuenta_certificado(t["codigo"]) == (grupo["codigo"] == "APO")
+        ]
+    return [TipoProductoInfo.model_validate(t) for t in tipos]
 
 
 def _reglas_de_estado(
