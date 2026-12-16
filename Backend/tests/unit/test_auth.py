@@ -1190,6 +1190,49 @@ def test_frontend_url_con_ruta_es_invalida(monkeypatch):
         get_settings()
 
 
+@pytest.mark.parametrize("autorizado", [False, True])
+def test_invitado_solo_se_activa_despues_de_autorizar(monkeypatch, autorizado):
+    from contextlib import contextmanager
+
+    conn = object()
+    activaciones = []
+
+    @contextmanager
+    def transaccion():
+        try:
+            yield conn
+        except service._InvitadoNoAutorizado:
+            activaciones.clear()
+            raise
+
+    monkeypatch.setattr(
+        service,
+        "get_engine",
+        lambda _: SimpleNamespace(begin=transaccion),
+    )
+    monkeypatch.setattr(service.repository, "invitado_para_ingreso", lambda *_: 123)
+    monkeypatch.setattr(
+        service.repository,
+        "activar_invitado",
+        lambda *args: not activaciones.append(args),
+    )
+    monkeypatch.setattr(service.repository, "registrar_acceso", lambda *_: None)
+    monkeypatch.setattr(service, "_auditar", lambda *_: None)
+    resultado = service._vincular(
+        "user_qa",
+        "Invitado@Example.com",
+        True,
+        None,
+        lambda conexion, id_usuario: (
+            autorizado and conexion is conn and id_usuario == 123
+        ),
+    )
+    assert resultado is autorizado
+    assert activaciones == (
+        [(conn, "user_qa", "invitado@example.com")] if autorizado else []
+    )
+
+
 @pytest.mark.parametrize(
     ("minutos", "horas", "esperado"),
     [
