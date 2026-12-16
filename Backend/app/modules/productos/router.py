@@ -8,7 +8,7 @@ Solo se elimina un Borrador sin uso.
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import (
@@ -54,6 +54,14 @@ from app.modules.productos.schemas import (
 _CONSULTA = {"x-permissions": ["prd-consultar"]}
 _ESCRITURA = ["ADMIN"]
 
+
+def _validar_consulta(request: Request) -> None:
+    if request.scope["endpoint"] is listar_tipos:
+        solo_parametros("idGrupoProducto")(request)
+    else:
+        solo_parametros()(request)
+
+
 router = APIRouter(
     prefix="/productos",
     tags=["productos"],
@@ -61,7 +69,7 @@ router = APIRouter(
     responses=RESPUESTAS_ERROR,
     dependencies=[
         Depends(require_auth),
-        Depends(solo_parametros()),
+        Depends(_validar_consulta),
         trazar("PRD", "ProductosFinancieros.Producto"),
     ],
 )
@@ -228,9 +236,15 @@ def listar_segmentos(_: Lector, conn: Db) -> list[SegmentoCreditoInfo]:
     response_model=list[TipoProductoInfo],
     openapi_extra=_CONSULTA,
 )
-def listar_tipos(_: Lector, conn: Db) -> list[TipoProductoInfo]:
+def listar_tipos(
+    _: Lector,
+    conn: Db,
+    id_grupo: Annotated[
+        int | None, Query(alias="idGrupoProducto", ge=1, le=2147483647)
+    ] = None,
+) -> list[TipoProductoInfo]:
     """Tipos de producto que trae el software (no se crean desde la API)."""
-    return service.listar_tipos(conn)
+    return service.listar_tipos(conn, id_grupo)
 
 
 @router.get(

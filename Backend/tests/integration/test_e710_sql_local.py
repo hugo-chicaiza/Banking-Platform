@@ -75,6 +75,7 @@ RAIZ = Path(__file__).resolve().parents[2]
 MIGRACION = RAIZ / "migrations/cooperativa/202612111000_e710_aporte_ventanilla"
 MIGRACION_D9 = RAIZ / "migrations/cooperativa/202612171300_d9_tipo_cuenta_aportacion"
 CONFIGURACION = RAIZ / "scripts/sql/e7/configurar_e710_aportes.sql"
+GRUPO_APORTACIONES = RAIZ / "scripts/sql/configurar_grupo_aportaciones.sql"
 CAJERO = 7
 TOPE = Decimal("100.00")
 DOCUMENTO_LAB, IDENTIFICACION_LAB = "PAS", "E7FICTICIO"
@@ -260,8 +261,23 @@ def test_tipo_cuenta_aportacion_preserva_catalogo_y_protege_reversion(
         tipo = conn.execute(
             "SELECT IdTipoProducto FROM ProductosFinancieros.TipoProducto WHERE Codigo='CERTIFICADO_APORTACION'"
         ).fetchval()
+        original = GRUPO_APORTACIONES.read_text(encoding="utf-8")
+        configuracion_grupo = original.replace("N'CooperativaDB'", f"N'{base}'")
+        contexto = "EXEC sys.sp_set_session_context N'migration_database', ?"
+        # El original debe rechazar incluso un contexto igual al nombre del laboratorio.
+        for valor in (base, "CooperativaDB"):
+            conn.execute(contexto, valor)
+            with pytest.raises(pyodbc.Error, match="Confirme CooperativaDB"):
+                _ejecutar(conn, original)
+        # Solo la copia en memoria admite la base temporal.
+        for valor_invalido in (None, "OtraBase"):
+            conn.execute(contexto, valor_invalido)
+            with pytest.raises(pyodbc.Error, match="Confirme CooperativaDB"):
+                _ejecutar(conn, configuracion_grupo)
+        conn.execute(contexto, base)
+        _ejecutar(conn, configuracion_grupo)
         grupo = conn.execute(
-            "SELECT IdGrupoProducto FROM ProductosFinancieros.GrupoProducto WHERE Codigo='CTA'"
+            "SELECT IdGrupoProducto FROM ProductosFinancieros.GrupoProducto WHERE Codigo='APO'"
         ).fetchval()
         monkeypatch.setattr(audit, "registrar", lambda _evento: None)
         engine = _motor(base)
@@ -325,6 +341,24 @@ def test_tipo_cuenta_aportacion_preserva_catalogo_y_protege_reversion(
         id_cuenta = conn.execute(
             "SELECT IdCuenta FROM Cuentas.Cuenta WHERE NumeroCuenta='D9LAB-CUENTA'"
         ).fetchval()
+        conn.execute(
+            """UPDATE ProductosFinancieros.Producto SET IdGrupoProducto=
+               (SELECT IdGrupoProducto FROM ProductosFinancieros.GrupoProducto WHERE Codigo='CTA')
+               WHERE IdProducto=?""",
+            creado.id_producto,
+        )
+        _ejecutar(conn, configuracion_grupo)
+        _ejecutar(conn, configuracion_grupo)
+        fila_reagrupada = conn.execute(
+            """SELECT p.IdGrupoProducto, p.IdTipoProducto, p.TipoCuenta, c.Saldo
+               FROM Cuentas.Cuenta c JOIN ProductosFinancieros.Producto p ON p.IdProducto=c.IdProducto
+               WHERE c.IdCuenta=? AND c.IdProducto=? AND c.IdSubProducto=?""",
+            id_cuenta,
+            creado.id_producto,
+            id_sub,
+        ).fetchone()
+        assert fila_reagrupada is not None
+        assert tuple(fila_reagrupada) == (grupo, tipo, None, Decimal(50))
         with pytest.raises(pyodbc.Error, match="Una cuenta emitida no puede cambiar"):
             conn.execute(
                 """
