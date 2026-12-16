@@ -1,4 +1,4 @@
-"""Revalidacion WorkOS sin cache entre aprobaciones ni privilegios implicitos ADMIN."""
+"""Revalidacion WorkOS sin cache entre aprobaciones; ADMIN aprueba por rol (Operacion.permite_aprobar)."""
 
 from dataclasses import dataclass
 

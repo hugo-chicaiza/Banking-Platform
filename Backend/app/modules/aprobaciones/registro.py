@@ -11,6 +11,8 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.modules.aprobaciones.identidad import Actor
 
+ROL_ADMIN = "ADMIN"
+
 
 @dataclass(frozen=True)
 class Objetivo:
@@ -90,6 +92,11 @@ class Operacion:
     agencia_asignada: bool = False
 
     def permite_aprobar(self, actor: Actor) -> bool:
+        # El administrador es superior al supervisor y aprueba toda operacion de la cola.
+        # La separacion de funciones (solicitante distinto), el alcance de agencia, la
+        # version del objetivo y validar_aprobador siguen aplicandose en el servicio.
+        if ROL_ADMIN in actor.roles:
+            return True
         if self.roles_aprobacion is not None:
             return not self.roles_aprobacion.isdisjoint(actor.roles)
         return self.permiso_aprobacion in actor.permisos
