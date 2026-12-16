@@ -27,11 +27,6 @@ CODIGOS = (
     "APR_RESUMEN_ANTIGUAS",
     "APR_AUD_RELEVO",
     "CTA_ANULAR_SIN_DEPOSITO",
-    "TIB_RECUPERACION",
-    "TIB_RESULTADOS",
-    "TIB_RECORDATORIO_NO_ENVIADAS",
-    "TIB_CONCILIACION",
-    "TIB_CONCILIACION_TRANSITO",
 )
 
 
@@ -250,47 +245,6 @@ def ejecutar(
             control.commit()
             if codigo == "APR_RECUPERACION":
                 resultado = recuperar(servicio, org)
-            elif codigo == "TIB_RECUPERACION":
-                from app.modules.interbancarias.ordenes import reintegrar
-                from app.modules.interbancarias.recuperacion import Recuperador
-
-                worker = Recuperador(servicio, reintegrar=reintegrar)
-                for _ in range(25):
-                    if not worker.procesar_uno(org):
-                        break
-                    resultado.procesados += 1
-                with servicio.cooperativa.connect() as coop:
-                    resultado.errores = int(
-                        coop.scalar(
-                            consulta("""
-                        SELECT COUNT(*) FROM Transacciones.InterbancariaTrabajo
-                        WHERE IdOrganizacion=:org AND Estado='Revision'
-                    """),
-                            {"org": org},
-                        )
-                        or 0
-                    )
-            elif codigo == "TIB_RESULTADOS":
-                from app.modules.interbancarias.resultados import procesar
-
-                n, errores = procesar(servicio.cooperativa, org)
-                resultado = Conteo(n + errores, n, errores)
-            elif codigo == "TIB_RECORDATORIO_NO_ENVIADAS":
-                from app.modules.interbancarias.seguimiento import recordatorios
-
-                with servicio.cooperativa.begin() as coop:
-                    n = recordatorios(coop, org)
-                resultado = Conteo(n, n)
-            elif codigo == "TIB_CONCILIACION":
-                from app.modules.interbancarias.seguimiento import nocturna
-
-                n, diferencias = nocturna(servicio.cooperativa, org)
-                resultado = Conteo(n, n, diferencias)
-            elif codigo == "TIB_CONCILIACION_TRANSITO":
-                from app.modules.interbancarias.conciliacion_transito import nocturna
-
-                n, diferencias = nocturna(servicio.cooperativa, org)
-                resultado = Conteo(n, n, diferencias)
             elif codigo == "APR_RESUMEN_ANTIGUAS":
                 resultado = resumir(servicio, org)
             elif codigo == "CTA_ANULAR_SIN_DEPOSITO":

@@ -4,8 +4,6 @@ import asyncio
 from datetime import datetime
 from unittest.mock import Mock
 
-import pytest
-
 from app.core.tareas import planificador, registro
 from app.core.tareas.cadencia import anual, cada, diaria, vencida
 from app.modules.aprobaciones import tareas as apr
@@ -102,8 +100,8 @@ def test_lectura_de_estado_fallida_no_tumba_el_ciclo(monkeypatch):
     ejecutar.assert_not_called()
 
 
-@pytest.mark.parametrize("codigo", ["APR_RECUPERACION", "TIB_RESULTADOS"])
-def test_aprobaciones_y_tib_usan_su_ejecutor(monkeypatch, codigo):
+def test_aprobaciones_usa_su_ejecutor(monkeypatch):
+    codigo = "APR_RECUPERACION"
     llamada = Mock()
     monkeypatch.setattr(apr, "ejecutar", llamada)
     monkeypatch.setattr("app.modules.aprobaciones.router.servicio", lambda: "cola")

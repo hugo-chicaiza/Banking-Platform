@@ -37,8 +37,6 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Contexto:
     c = crear_contexto(monkeypatch, router, fin_de_dia, roles=("SUPERVISOR",))
     c.usuario = replace(c.usuario, id_organizacion="org_1")
     monkeypatch.setattr(fin_de_dia, "resolver_id_fecha_contable", lambda *_: 1)
-    monkeypatch.setattr(fin_de_dia.auxiliar, "instalada", lambda *_: False)
-    monkeypatch.setattr(fin_de_dia.interbancarias_fin_dia, "consultar", lambda *_: [])
     monkeypatch.setattr(
         fin_de_dia.contabilidad, "obtener_por_id", lambda *_: {"fecha": HOY}
     )
@@ -70,25 +68,8 @@ def test_agencia_lista(ctx: Contexto) -> None:
     assert datos["listo"] is True
     assert datos["diaCerrado"] is False
     assert datos["fecha"] == "2026-12-08"
-    assert [p["estado"] for p in datos["puntos"]] == ["OK"] * 5 + ["NO_DISPONIBLE"]
+    assert [p["estado"] for p in datos["puntos"]] == ["OK"] * 5
     assert ctx.llamadas["jornadas"] == [("001", HOY)]
-
-
-@pytest.mark.parametrize(
-    ("cantidad", "estado"), [(0, "OK"), (2, "FALLIDO"), (None, "NO_DISPONIBLE")]
-)
-def test_punto_interbancario(ctx: Contexto, monkeypatch, cantidad, estado) -> None:
-    monkeypatch.setattr(fin_de_dia.auxiliar, "instalada", lambda *_: True)
-
-    def pendientes(_conn, org, agencia, dia):
-        assert (org, agencia, dia["fecha"]) == ("org_1", "001", HOY)
-        return cantidad
-
-    monkeypatch.setattr(fin_de_dia.seguimiento, "pendientes_envio", pendientes)
-    datos = consultar(ctx)
-    punto_tib = punto(datos, "INTERBANCARIAS_ENVIADAS")
-    assert (punto_tib["estado"], punto_tib["cantidad"]) == (estado, cantidad)
-    assert datos["listo"] is (estado != "FALLIDO")
 
 
 def test_jornada_abierta_en_rojo_con_enlace(ctx: Contexto) -> None:
@@ -234,3 +215,28 @@ def test_fecha_fuera_del_calendario_404(
 )
 def test_parametros_400(ctx: Contexto, ruta: str) -> None:
     assert ctx.cliente.get(ruta).status_code == 400
+
+
+def test_retirada_interbancaria_conserva_liquidacion_atm():
+    from app.core.tareas.registro import codigos
+    from app.main import app
+    from app.modules.aprobaciones.manejadores import registro_inicial
+    from app.modules.atm.redes import OPERACION_LIQUIDACION
+    from app.modules.interbancarias.aprobaciones import (
+        OPERACION_RECEPCION,
+        OPERACION_TRANSITO,
+        OPERACIONES,
+    )
+
+    rutas = app.openapi()["paths"]
+    assert not any(ruta.startswith("/api/v1/interbancarias") for ruta in rutas)
+    assert any(
+        ruta.startswith("/api/v1/atm") and "liquidacion" in ruta for ruta in rutas
+    )
+    assert not any(codigo.startswith("TIB_") for codigo in codigos())
+    registro = registro_inicial()
+    for operacion in (*OPERACIONES, OPERACION_RECEPCION, OPERACION_TRANSITO):
+        assert registro.buscar(operacion.codigo, operacion.tipo_objetivo) is None
+    assert registro.buscar(
+        OPERACION_LIQUIDACION.codigo, OPERACION_LIQUIDACION.tipo_objetivo
+    )
