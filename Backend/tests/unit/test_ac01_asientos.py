@@ -35,6 +35,7 @@ def operacion():
 def contabilidad(monkeypatch):
     monkeypatch.setattr(repository, "bloquear_contabilizacion", Mock())
     monkeypatch.setattr(repository, "buscar_asiento_evento", Mock(return_value=None))
+    monkeypatch.setattr(repository, "estado_apertura", Mock(return_value=(True, False)))
     monkeypatch.setattr(
         repository,
         "obtener_plantilla",

@@ -400,13 +400,13 @@ def test_desactivar_tipo_protegido_es_409(repo, conn, eventos_auditados, codigo)
 def test_tipos_protegidos_son_los_que_el_sistema_busca_por_codigo():
     assert tipos_conceptos.TIPOS_PROTEGIDOS == {
         "ASIENTO_MANUAL",
+        "MANUAL_APERTURA",  # E4-08 (#386): asiento de apertura
         "MANUAL_RECLASIFICACION",
     }
 
 
-@pytest.mark.parametrize("codigo", ["MANUAL_GENERAL", "MANUAL_APERTURA"])
-def test_desactivar_otro_manual(repo, conn, codigo):
-    repo.tipo = _manual(codigo)
+def test_desactivar_otro_manual(repo, conn):
+    repo.tipo = _manual("MANUAL_GENERAL")
 
     assert _editar_tipo(conn, estado="Inactivo")["estado"] == "Inactivo"
 

@@ -831,6 +831,19 @@ def _documento(datos: AsientoManual) -> dict[str, str] | None:
     return datos.documento_soporte.model_dump() if datos.documento_soporte else None
 
 
+def _id_tipo(conn: Connection, datos: AsientoManual) -> int:
+    codigo = (
+        repository.TIPO_ASIENTO_APERTURA
+        if datos.tipo == "APERTURA"
+        else repository.TIPO_ASIENTO_MANUAL
+    )
+    tipo = repository.id_tipo_asiento_manual(conn, codigo)
+    if tipo is None:
+        log.error("Falta el tipo de asiento %s activo", codigo)
+        raise problema(500, "ERROR_INTERNO", "Error interno del servidor.")
+    return tipo
+
+
 def _cuentas(datos: AsientoManual) -> list[int]:
     return [linea.id_cuenta_contable for linea in datos.lineas]
 
@@ -911,10 +924,7 @@ def crear_asiento_manual(
         try:
             with conn.begin():
                 _validar_agencia(conn, datos.id_agencia)
-                tipo = repository.id_tipo_asiento_manual(conn)
-                if tipo is None:
-                    log.error("Falta el tipo de asiento ASIENTO_MANUAL activo (E4-04)")
-                    raise problema(500, "ERROR_INTERNO", "Error interno del servidor.")
+                tipo = _id_tipo(conn, datos)
                 ahora = ahora_ecuador()
                 id_fecha = resolver_id_fecha_contable(conn, ahora)
                 fecha = _validar_dia_abierto(conn, id_fecha)
@@ -980,7 +990,11 @@ def editar_asiento_manual(
                 _validar_dia_abierto(conn, actual["id_fecha_contable"])
                 validar_cuentas_asiento_manual(conn, _cuentas(datos))
                 repository.actualizar_borrador_manual(
-                    conn, id_asiento, datos.concepto, datos.id_agencia
+                    conn,
+                    id_asiento,
+                    datos.concepto,
+                    datos.id_agencia,
+                    _id_tipo(conn, datos),
                 )
                 repository.reemplazar_lineas_manuales(
                     conn, id_asiento, _lineas_borrador(datos)
@@ -1204,6 +1218,7 @@ def contabilizar_boveda(
         f"novedad {novedad}" if novedad is not None else f"movimiento {movimiento}"
     )
     repository.bloquear_contabilizacion(conn)
+    from .apertura import exigir_apertura
     from .asientos import OperacionContable, error_dia_cerrado, generar_asiento
     from .boveda_versionada import codigo_boveda
 
@@ -1233,6 +1248,7 @@ def contabilizar_boveda(
                 importes={base: monto},
             ),
         )
+    exigir_apertura(conn)
     plantilla = repository.plantilla_boveda(conn, agencia, tipo, naturaleza)
     if plantilla is None or plantilla["estado_tipo"] != "A":
         raise problema(

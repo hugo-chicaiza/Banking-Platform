@@ -316,7 +316,7 @@ def test_pendiente_sin_solicitud_en_curso_se_puede_editar(
 ):
     repo["asientos"][7] = _cabecera(estado="PENDIENTE_APROBACION")
     repo["en_curso"] = False
-    monkeypatch.setattr(repository, "id_tipo_asiento_manual", lambda c: 41)
+    monkeypatch.setattr(repository, "id_tipo_asiento_manual", lambda *a: 41)
     monkeypatch.setattr(repository, "actualizar_borrador_manual", lambda *a: None)
     monkeypatch.setattr(repository, "reemplazar_lineas_manuales", lambda *a: None)
     monkeypatch.setattr(

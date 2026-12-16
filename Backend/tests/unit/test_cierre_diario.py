@@ -133,6 +133,7 @@ def motor(monkeypatch):
         repository, "bloquear_contabilizacion", lambda c: llamadas.append("applock")
     )
     monkeypatch.setattr(repository, "buscar_asiento_evento", Mock(return_value=None))
+    monkeypatch.setattr(repository, "estado_apertura", lambda c, p: (True, False))
     monkeypatch.setattr(
         repository,
         "obtener_por_id",

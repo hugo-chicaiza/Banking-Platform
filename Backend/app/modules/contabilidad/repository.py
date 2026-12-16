@@ -1065,12 +1065,16 @@ def contabilizar_asiento(conn: Connection, id_asiento: int) -> None:
 # E4-04 (#383) · Asientos manuales: borrador
 # La cabecera vive en AsientoContable desde el borrador (BORRADOR, totales 0/0 y número
 # provisional 'B' + Contabilidad.SeqBorradorAsiento); sus líneas, en AsientoManualLinea
-# hasta que se aprueba. Origen 'MANUAL' y tipo ASIENTO_MANUAL (EsManual = 1).
+# hasta que se aprueba. Origen 'MANUAL' y tipo ASIENTO_MANUAL o, para los saldos
+# iniciales (E4-08, #386), MANUAL_APERTURA (los dos con EsManual = 1).
 
 TIPO_ASIENTO_MANUAL = "ASIENTO_MANUAL"
+TIPO_ASIENTO_APERTURA = "MANUAL_APERTURA"
 
 
-def id_tipo_asiento_manual(conn: Connection) -> int | None:
+def id_tipo_asiento_manual(
+    conn: Connection, codigo: str = TIPO_ASIENTO_MANUAL
+) -> int | None:
     """IdTipoAsiento del tipo manual activo, o None si falta o está desactivado."""
     fila = _one(
         conn,
@@ -1079,9 +1083,39 @@ def id_tipo_asiento_manual(conn: Connection) -> int | None:
         FROM Contabilidad.TiposAsiento
         WHERE Codigo = :codigo AND EsManual = 1 AND Estado = 'A'
         """,
-        {"codigo": TIPO_ASIENTO_MANUAL},
+        {"codigo": codigo},
     )
     return int(fila["IdTipoAsiento"]) if fila else None
+
+
+def estado_apertura(conn: Connection, parametro: str) -> tuple[bool, bool]:
+    """E4-08 (#386): (hay un asiento de apertura contabilizado, hay una confirmación
+    vigente de inicio desde cero). Uno REVERSADO ya no cuenta."""
+    fila = conn.execute(
+        text(
+            """
+            SELECT
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM Contabilidad.AsientoContable AS a
+                    JOIN Contabilidad.TiposAsiento AS t
+                      ON t.IdTipoAsiento = a.IdTipoAsiento
+                    WHERE t.Codigo = :tipo AND a.Estado = 'CONTABILIZADO'
+                      AND a.IdAsientoReversion IS NULL
+                ) THEN 1 ELSE 0 END,
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM Parametros.ParametroValor AS v
+                    JOIN Parametros.Parametro AS p ON p.IdParametro = v.IdParametro
+                    CROSS JOIN (SELECT CAST(SYSDATETIMEOFFSET()
+                        AT TIME ZONE 'SA Pacific Standard Time' AS date) AS Fecha) AS h
+                    WHERE p.Clave = :parametro AND v.Estado = 'A' AND v.Valor = 'true'
+                      AND v.VigenciaDesde <= h.Fecha
+                      AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta >= h.Fecha)
+                ) THEN 1 ELSE 0 END
+            """
+        ),
+        {"tipo": TIPO_ASIENTO_APERTURA, "parametro": parametro},
+    ).one()
+    return bool(fila[0]), bool(fila[1])
 
 
 def agencia_activa(conn: Connection, id_agencia: str) -> bool:
@@ -1238,18 +1272,18 @@ def volver_a_borrador_manual(conn: Connection, id_asiento: int) -> int:
 
 
 def actualizar_borrador_manual(
-    conn: Connection, id_asiento: int, concepto: str, agencia: str
+    conn: Connection, id_asiento: int, concepto: str, agencia: str, tipo: int
 ) -> None:
-    """Concepto y agencia del borrador; la fecha contable no cambia."""
+    """Concepto, agencia y tipo del borrador; la fecha contable no cambia."""
     resultado = conn.execute(
         text(
             """
             UPDATE Contabilidad.AsientoContable
-            SET Concepto = :concepto, IdAgencia = :agencia
+            SET Concepto = :concepto, IdAgencia = :agencia, IdTipoAsiento = :tipo
             WHERE IdAsientoContable = :id AND Estado = 'BORRADOR' AND Origen = 'MANUAL'
             """
         ),
-        {"id": id_asiento, "concepto": concepto, "agencia": agencia},
+        {"id": id_asiento, "concepto": concepto, "agencia": agencia, "tipo": tipo},
     )
     if resultado.rowcount != 1:
         raise RuntimeError("El borrador cambió de estado durante la edición.")
