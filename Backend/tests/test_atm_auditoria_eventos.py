@@ -78,3 +78,26 @@ def test_migracion_cubre_eventos_y_reglas_emitidos():
     ):
         assert f"'{codigo}'" in sql
     assert (base / "202612151000_atm_auditoria_eventos_reglas.down.sql").exists()
+
+
+def _auditar_con(excepcion, eventos):
+    from app.modules.atm.auditoria import auditar_atm
+    from tests.caja_contexto import usuario
+
+    with (
+        pytest.raises(type(excepcion)),
+        auditar_atm("X", "T", usuario("CAJERO"), "127.0.0.1", "atm=1"),
+    ):
+        raise excepcion
+    return eventos[-1].descripcion
+
+
+def test_auditar_atm_excepcion_inesperada_es_error_interno(eventos) -> None:
+    desc = _auditar_con(RuntimeError("secreto interno"), eventos)
+    assert desc.endswith("motivo=ERROR_INTERNO")
+    assert "RuntimeError" not in desc and "secreto" not in desc
+
+
+def test_auditar_atm_http_exception_conserva_su_codigo(eventos) -> None:
+    desc = _auditar_con(_fallo("SALDO_INSUFICIENTE"), eventos)
+    assert desc.endswith("motivo=SALDO_INSUFICIENTE")

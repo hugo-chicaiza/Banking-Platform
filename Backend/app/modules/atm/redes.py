@@ -34,8 +34,8 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.core.documentos.analisis import analizar
 from app.core.security.auth import Usuario
-from app.core.security.operador import auditar
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.atm.auditoria import auditar_atm
 from app.modules.contabilidad import cierre_diario
 from app.modules.contabilidad.asientos import (
     ErrorContable,
@@ -292,7 +292,7 @@ def importar(
     """Valida, guarda y empareja el archivo. Todo o nada; sin asientos."""
     lineas = leer_csv(nombre, contenido)
     with (
-        auditar(
+        auditar_atm(
             "RED_LIQUIDACION_IMPORTADA",
             "ATM.LiquidacionRed",
             usuario,
@@ -357,7 +357,7 @@ def _auditar_diferencias(
     id_liquidacion: int,
     datos: dict[str, Any],
 ) -> None:
-    with auditar(
+    with auditar_atm(
         "RED_DIFERENCIA",
         "ATM.LiquidacionRed",
         usuario,
