@@ -109,3 +109,28 @@ def test_estado_del_historial_no_modifica_el_conteo_de_pendientes(monkeypatch):
     assert pendientes.args[1]["bandeja"] == "pendientes"
     assert pendientes.args[1]["estado"] is None
     assert (historial.total, historial.pendientes_para_mi) == (5, 2)
+
+
+def _actor(roles, permisos=()):
+    return identidad.Actor(
+        "u", "o", None, 1, tuple(roles), frozenset(permisos), ("001",)
+    )
+
+
+def test_admin_aprueba_toda_la_cola_sin_permisos_workos():
+    from app.modules.aprobaciones.manejadores import registro_inicial
+
+    operaciones = registro_inicial().operaciones()
+    assert operaciones
+    admin = _actor(["ADMIN"])
+    assert all(op.permite_aprobar(admin) for op in operaciones)
+    # Quien no es ADMIN sigue sujeto a su rol o permiso.
+    cajero = _actor(["CAJERO"])
+    assert not any(op.permite_aprobar(cajero) for op in operaciones)
+
+
+def test_tarjeta_admite_admin_como_aprobador():
+    from app.modules.tarjetas.aprobacion import OPERACION
+
+    assert "ADMIN" in OPERACION.roles_aprobacion
+    assert OPERACION.permite_aprobar(_actor(["SUPERVISOR"]))
