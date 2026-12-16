@@ -558,14 +558,42 @@ def test_producto_admite_tipo_cuenta_certificado_aportacion():
     "clasificacion", [{"idTipoProducto": 2}, {"tipoCuenta": "CERTIFICADO_APORTACION"}]
 )
 def test_alta_certificado_persiste_solo_el_tipo_tecnico(admin, bd, clasificacion):
+    bd.grupos[5] = {
+        **bd.grupos[1],
+        "id_grupo_producto": 5,
+        "codigo": "APO",
+        "nombre": "Aportaciones",
+    }
     respuesta = admin.post(
         BASE,
-        json={**AHORRO, "codigoProducto": "APO01", "tipoCuenta": None, **clasificacion},
+        json={
+            **AHORRO,
+            "idGrupoProducto": 5,
+            "codigoProducto": "APO01",
+            "tipoCuenta": None,
+            **clasificacion,
+        },
     )
     assert respuesta.status_code == 201
     guardado = bd.productos[respuesta.json()["idProducto"]]
     assert guardado["id_tipo_producto"] == 2
     assert guardado["tipo_cuenta"] is None
+
+
+def test_los_certificados_y_las_cuentas_ordinarias_tienen_grupos_separados(admin, bd):
+    bd.grupos[5] = {
+        **bd.grupos[1],
+        "id_grupo_producto": 5,
+        "codigo": "APO",
+        "nombre": "Aportaciones",
+    }
+    certificado_en_cuentas = admin.post(
+        BASE, json={**AHORRO, "tipoCuenta": None, "idTipoProducto": 2}
+    )
+    ahorro_en_aportaciones = admin.post(BASE, json={**AHORRO, "idGrupoProducto": 5})
+    for respuesta in (certificado_en_cuentas, ahorro_en_aportaciones):
+        assert respuesta.status_code == 422
+        assert respuesta.json()["code"] == "TIPO_PRODUCTO_INVALIDO"
 
 
 def test_alta_rechaza_certificado_con_tipo_cuenta_de_ahorro(admin, bd):
@@ -1109,3 +1137,11 @@ def test_codigo_del_subproducto_se_edita_solo_en_borrador(bd, admin):
         json={"codigoSubProducto": "CDA-02"},
     )
     assert r.status_code == 409 and r.json()["code"] == "PRODUCTO_NO_EDITABLE"
+
+
+def test_selector_por_grupo_comercial(admin, bd):
+    bd.grupos[5] = {**bd.grupos[1], "id_grupo_producto": 5, "codigo": "APO"}
+    for grupo, codigo in [(1, "CUENTA_AHORRO"), (5, "CERTIFICADO_APORTACION")]:
+        respuesta = admin.get(f"{BASE}/tipos?idGrupoProducto={grupo}")
+        assert [t["codigo"] for t in respuesta.json()] == [codigo]
+    assert admin.get(f"{BASE}/tipos?idGrupoProducto=999").status_code == 422
