@@ -19,6 +19,15 @@ class FechaContable(CamelModel):
     hora_corte: time  # se serializa como HH:mm:ss
 
 
+class EstadoApertura(CamelModel):
+    """Inicio de la contabilidad (E4-08). `requerida`: las operaciones de dinero
+    responden 409 APERTURA_REQUERIDA."""
+
+    asiento_registrado: bool
+    inicio_confirmado: bool
+    requerida: bool
+
+
 # CON-03 · Plan de cuentas (CUC)
 
 

@@ -28,6 +28,7 @@ from app.modules.contabilidad.schemas import (
     CuentaContableCrear,
     CuentaContableEditar,
     CuentaContableEstado,
+    EstadoApertura,
     FechaContable,
     MotivoAsientoManual,
     PageAsiento,
@@ -426,6 +427,18 @@ router.include_router(_asientos_router)
 # AUDITOR consulta con CON-04/05.
 # La aprobación se resuelve en /aprobaciones (E0-08) y la hace otra persona:
 # CON-ASIENTO-MANUAL y CON-ASIENTO-REVERSO (contabilidad/asientos_manuales.py).
+@_asientos_router.get(
+    "/apertura",
+    operation_id="E408EstadoApertura",
+    response_model=EstadoApertura,
+    dependencies=[Depends(solo_parametros())],
+    openapi_extra={"x-roles": _ROLES_ASIENTOS},
+)
+def consultar_apertura(conn: Db) -> Any:
+    """E4-08 · Si falta el asiento de apertura o la confirmación de inicio desde cero."""
+    return apertura.consultar(conn)
+
+
 _ROLES_ASIENTOS_MANUALES = ["CONTADOR", "ADMIN", "SUPERVISOR"]
 _asientos_manuales_router = APIRouter(
     route_class=ProblemDetailsRoute,

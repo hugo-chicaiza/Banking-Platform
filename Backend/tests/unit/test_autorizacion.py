@@ -257,6 +257,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         LECTURA_CONTABLE
     ),
     ("GET", "/api/v1/contabilidad/balance-comprobacion"): LECTURA_CONTABLE,
+    ("GET", "/api/v1/contabilidad/apertura"): LECTURA_CONTABLE,
     # #455: exportación del libro diario y del mayor
     ("GET", "/api/v1/contabilidad/asientos/export"): LECTURA_CONTABLE,
     (

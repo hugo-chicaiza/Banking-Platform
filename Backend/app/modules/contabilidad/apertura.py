@@ -5,6 +5,8 @@ Una instalación nueva no mueve dinero hasta que exista un asiento de apertura c
 sin saldos iniciales. La confirmación es el parámetro booleano CON_INICIO_SIN_APERTURA.
 """
 
+from typing import Any
+
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
@@ -24,6 +26,15 @@ def exigir_apertura(conn: Connection) -> None:
             "Registre el asiento de apertura o confirme el inicio desde cero antes "
             "de operar.",
         )
+
+
+def consultar(conn: Connection) -> dict[str, Any]:
+    registrada, confirmada = repository.estado_apertura(conn, PARAMETRO)
+    return {
+        "asiento_registrado": registrada,
+        "inicio_confirmado": confirmada,
+        "requerida": not (registrada or confirmada),
+    }
 
 
 def confirmar_inicio_sin_apertura(conn: Connection, usuario: Usuario, ip: str) -> None:

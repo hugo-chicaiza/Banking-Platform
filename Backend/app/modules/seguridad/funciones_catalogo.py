@@ -893,7 +893,11 @@ FUNCIONES = (
         "Consultar asientos",
         "Contabilidad",
         ASIENTOS,
-        (("GET", B + "/asientos"), ("GET", B + "/asientos/{idAsiento}")),
+        (
+            ("GET", B + "/asientos"),
+            ("GET", B + "/asientos/{idAsiento}"),
+            ("GET", B + "/apertura"),
+        ),
         "/contabilidad/asientos",
     ),
     # E4-02 (#453, #454): libro mayor y balance de comprobación, misma lectura contable
