@@ -47,6 +47,12 @@ class LogoutResponse(CamelModel):
     logout_url: str
 
 
+class SesionAdministrativa(CamelModel):
+    huella: str
+    inicio_utc: datetime
+    expira_utc: datetime
+
+
 # --- AUT-05..09: usuarios internos (C-05) --------------------------------------------
 
 EstadoAdministrable = Literal["Activo", "Inactivo", "Bloqueado"]
