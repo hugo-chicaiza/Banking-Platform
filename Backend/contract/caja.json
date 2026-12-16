@@ -221,7 +221,7 @@
                 "type": "null"
               }
             ],
-            "description": "Tope individual menos el saldo de aportes. Nulo si el capital social al cierre no está disponible: el aporte se rechazará con CAPITAL_SOCIAL_NO_DISPONIBLE.",
+            "description": "Tope individual menos el saldo de aportes. Nulo si el capital social contable cierre no está disponible: el aporte se rechazará con CAPITAL_SOCIAL_NO_DISPONIBLE.",
             "title": "Montoadicionalpermitido"
           },
           "redencionPorPagar": {

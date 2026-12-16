@@ -115,7 +115,7 @@ en las cuatro operaciones a la vez, junto con su asignación institucional.
 |---|---|---|
 | La cuenta debe ser de la agencia de la jornada | `aportes_repository.cuenta` filtra por agencia | 404 `CUENTA_NO_ENCONTRADA` en otra agencia |
 | El aporte solo admite cuentas Activa o PendienteDeposito, con cliente Activo y sin redención | `validar_aporte` | Inactiva o Bloqueada: 409 `CUENTA_SIN_APORTES` (el depósito sí admite esos estados) |
-| Sin un cierre mensual con saldo 3103 no hay tope | `_tope` devuelve `None` | 409 `CAPITAL_SOCIAL_NO_DISPONIBLE`; la consulta devuelve `montoAdicionalPermitido: null` |
+| Capital social sin configuraci?n contable v?lida | `_tope` devuelve `None` | 409 `CAPITAL_SOCIAL_NO_DISPONIBLE`; la consulta devuelve `montoAdicionalPermitido: null` |
 | Una cuenta que no es de certificados devuelve 404 | `repo.cuenta` | 404 `CUENTA_NO_ENCONTRADA` |
 | E6-09 paga cuentas Activa o Inactiva; el núcleo solo debita Activa | `ESTADOS_ADMITIDOS["D"]` | Una cuenta Inactiva con redención no se paga en caja (409 `CUENTA_NO_ACTIVA`); se paga a ahorro (E6-09) o se reactiva antes |
 | El cobro en caja exige titular o autorizado vigente | E7-04 `_puede_retirar` | Por fallecimiento, los herederos no cobran en caja; usar el abono a ahorro de E6-09 o la decisión institucional sobre herederos |
@@ -211,3 +211,9 @@ redenciones en caja, o evidencia de auditoría de los eventos.
     datos ficticios de la prueba.
   - El tope se fija en la prueba, porque su cálculo desde el balance tiene su propia prueba
     en E6-09.
+
+## Capital social antes del primer cierre mensual
+
+El tope individual se calcula con el saldo institucional contabilizado hasta la fecha contable de la operaci?n. En una cooperativa reci?n constituida, el saldo es cero hasta contabilizar el capital de apertura. En una migraci?n, el mayor incluye el asiento de apertura y los asientos de reclasificaci?n de E2-01 que ya est?n contabilizados. El c?lculo lee movimientos del mismo mayor que utiliza el balance de comprobaci?n. Si el legado carece del asiento de apertura, Contabilidad debe conciliarlo y registrarlo por el procedimiento institucional antes de habilitar aportes.
+
+La ficha institucional debe indicar el segmento. Contabilidad configura la clase CAPITAL de certificados conforme al CUC instalado para ese segmento y la asignaci?n vigente de APO001-STD. Se verifica que la asignaci?n sea un auxiliar imputable dentro de la cuenta base y que su grupo de cuatro d?gitos sea patrimonial y acreedor. La lectura al ?ltimo cierre sigue la asignaci?n vigente en ese cierre, de modo que una reclasificaci?n posterior dentro del mismo grupo no vuelve a sumar el capital. Despu?s del primer cierre mensual, el tope individual usa el ?ltimo mes cerrado anterior a la operaci?n. Para el tope anual de redenci?n se exige diciembre cerrado del ejercicio anterior.
