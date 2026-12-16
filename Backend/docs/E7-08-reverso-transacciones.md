@@ -104,7 +104,7 @@ Fuentes: [E7-08 #405](https://github.com/hugo-chicaiza/Banking-Platform/issues/4
 Sobre `CooperativaDB_E7_Actual_Lab` y `SeguridadDB_E7_Actual_Lab`, con las cuatro migraciones aplicadas y días contables abiertos en el calendario:
 
 - `E708_SQL_LOCAL=1` ejecuta `test_e708_sql_local.py` y `test_e708_denominaciones_sql_local.py`.
-- `E711_SQL_LOCAL=1`, `E711_HTTP_SQL_LOCAL=1` y `E711_REVERSO_SQL_LOCAL=1` ejecutan `test_e711_sql_local.py` con el reverso de transferencias, sobre `CooperativaDB_E7_Cierre_Lab`.
+- `E711_SQL_LOCAL=1`, `E711_HTTP_SQL_LOCAL=1` y `E711_REVERSO_SQL_LOCAL=1` ejecutan `test_e711_sql_local.py` con el reverso de transferencias, sobre una copia desechable restaurada desde `CooperativaDB_E7_Actual_Lab` o el laboratorio local indicado en `E711_HTTP_BASE`.
 - `E708_IMPUESTO_SQL_LOCAL=1` ejecuta `test_e708_impuesto_sql_local.py`: retiro con comisión gravada, reverso aprobado y consulta E7-12. Requiere copias desechables `CooperativaDB_*Limpio*_Lab` y `SeguridadDB_*Limpio*_Lab` con las migraciones de E7-05 y E7-08, indicadas en `E708_IMPUESTO_COOPERATIVA_LOCAL` y `E708_IMPUESTO_SEGURIDAD_LOCAL`.
 
 ## Borrador y recuento del cuadre

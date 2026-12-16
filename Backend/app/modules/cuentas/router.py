@@ -20,7 +20,13 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
-from app.core.security.operador import agencia_de_consulta, auditar
+from app.core.security.operador import (
+    agencia_de_consulta,
+    auditar,
+    exigir_agencia,
+    exigir_agencia_autorizada,
+    exigir_id_interno,
+)
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
@@ -297,17 +303,31 @@ def buscar_cuentas(
     request: Request,
     response: Response,
 ) -> PageCuenta:
-    """Busca cuentas por filtros exactos enviados en el cuerpo."""
+    """Busca cuentas por filtros exactos enviados en el cuerpo.
+
+    En ventanilla, la b?squeda por n?mero exacto y sin filtro de agencia abarca
+    la cooperativa. La respuesta identifica la agencia de origen de la cuenta.
+    """
     response.headers["Cache-Control"] = "no-store"
     with auditar(
         "CTA_CONSULTA", "Cuentas.Cuenta", usuario, ip_cliente(request.scope), "Busqueda"
     ) as evento:
+        if (
+            "CAJERO" in usuario.roles
+            and datos.numero_cuenta is not None
+            and datos.id_agencia is None
+        ):
+            exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
+            exigir_id_interno(usuario.interno())
+            agencia = None
+        else:
+            agencia = agencia_de_consulta(usuario, datos.id_agencia)
         resultado = service.listar_cuentas(
             conn,
             id_cliente=datos.id_cliente,
             numero_cuenta=datos.numero_cuenta,
             estado=datos.estado,
-            id_agencia=agencia_de_consulta(usuario, datos.id_agencia),
+            id_agencia=agencia,
             page=datos.page,
             page_size=datos.page_size,
             sort=datos.sort,
