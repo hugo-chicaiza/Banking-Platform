@@ -199,11 +199,21 @@ def _espejo(
                 "No se pudo contabilizar el reverso.",
             ) from error
         id_asiento = asientos[0]
-    if not trx.marcar_reversada(conn, original["IdTransaccion"]):
+    _confirmar_reversada(conn, original["IdTransaccion"])
+    return id_reverso, id_asiento
+
+
+def _confirmar_reversada(conn: Connection, id_original: int) -> None:
+    """El trigger trg_Transaccion_Reglas ya marca la original como Reversada al insertar
+    el reverso: marcar_reversada no encuentra nada que cambiar y no es un doble reverso.
+    """
+    if trx.marcar_reversada(conn, id_original):
+        return
+    actual = trx.obtener_transaccion(conn, id_original, bloquear=True)
+    if actual is None or actual["Estado"] != "Reversada":
         raise problema(
             409, "TRANSACCION_YA_REVERSADA", "La transacción ya tiene reverso."
         )
-    return id_reverso, id_asiento
 
 
 def _comprobante(
