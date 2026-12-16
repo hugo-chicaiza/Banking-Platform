@@ -779,7 +779,7 @@ def solicitar_devolucion(
     "/jornadas/{idJornada}/solicitudes-devolucion",
     operation_id="CAJ15Solicitudes",
     response_model=list[SolicitudDevolucion],
-    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR"))],
+    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR", "ADMIN"))],
 )
 def consultar_solicitudes_devolucion(
     usuario: UsuarioActual,
@@ -787,7 +787,7 @@ def consultar_solicitudes_devolucion(
     id_jornada: IdJornada,
     conn: Conexion,
 ) -> list[SolicitudDevolucion]:
-    """Solicitudes pendientes del cajero o custodio autenticado."""
+    """Solicitudes pendientes del cajero o del custodio (supervisor o administrador) autenticado."""
     return service.consultar_solicitudes_devolucion(
         conn, usuario, id_interno, id_jornada
     )
@@ -818,7 +818,7 @@ def cancelar_solicitud_devolucion(
     response_model=Devolucion,
     status_code=201,
     operation_id="CAJ15",
-    dependencies=[Depends(require_roles("SUPERVISOR"))],
+    dependencies=[Depends(require_roles("SUPERVISOR", "ADMIN"))],
 )
 def registrar_devolucion(
     request: Request,

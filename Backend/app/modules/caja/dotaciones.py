@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
-from app.core.security.auth import Usuario
+from app.core.security.auth import Usuario, normalizar_roles
 from app.core.security.operador import (
     auditar,
     exigir_agencia,
@@ -174,6 +174,11 @@ def _respuesta(
     )
 
 
+def _rol_visible(roles: str | None) -> str | None:
+    normalizados = set(normalizar_roles((roles or "").split(","), None))
+    return next((rol for rol in ("ADMIN", "SUPERVISOR") if rol in normalizados), None)
+
+
 def consultar_autorizadores(
     conn: Connection, usuario: Usuario, actor: int, id_jornada: int
 ) -> list[AutorizadorDotacion]:
@@ -185,7 +190,9 @@ def consultar_autorizadores(
     _alcance(usuario, agencia)
     return [
         AutorizadorDotacion(
-            id_usuario=fila["UsuarioID"], nombre_completo=fila["NombreCompleto"]
+            id_usuario=fila["UsuarioID"],
+            nombre_completo=fila["NombreCompleto"],
+            rol=_rol_visible(fila["RolesWorkOS"]),
         )
         for fila in repo.autorizadores_dotacion(agencia, actor)
     ]
