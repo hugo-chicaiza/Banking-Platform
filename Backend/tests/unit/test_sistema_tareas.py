@@ -571,7 +571,7 @@ def test_cambiar_intervalo_respeta_la_ventana_y_las_criticas(
 
 def test_migracion_horario_tarea_idempotente():
     up = (
-        BACKEND / "migrations/seguridad/202612162100_tareas_horario_editable.up.sql"
+        BACKEND / "migrations/seguridad/202612162110_tareas_horario_editable.up.sql"
     ).read_text(encoding="utf-8")
     assert "SIS_TAREA_HORARIO" in up and "NOT EXISTS" in up and "THROW 57950" in up
     assert up.count("COL_LENGTH") == 2
