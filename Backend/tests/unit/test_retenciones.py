@@ -437,3 +437,21 @@ def test_cambio_subproducto_rechaza_agencia_ajena_antes_de_bloquear(
         assert parametros == {"id_cuenta": 8, "agencia": agencia}
     proteger_cliente.assert_not_called()
     proteger_cuenta.assert_not_called()
+
+
+def test_pago_judicial_exige_permisos_independientes_y_encola_por_api():
+    contrato = app.openapi()["paths"]
+    ruta = "/api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion"
+    assert "202" in contrato[ruta]["post"]["responses"]
+    op = registro_inicial().obtener("RET-EJECUTAR", "Retencion")
+    assert op.permiso_ejecucion == "ret-ejecutar"
+    assert op.permiso_aprobacion == "ret-ejecutar:aprobar"
+    assert not op.solicitud_directa
+    assert op.codigos_excluyentes == {"CTA-LIBERACION"}
+    assert (
+        "RET-EJECUTAR"
+        in registro_inicial().obtener("CTA-LIBERACION", "Retencion").codigos_excluyentes
+    )
+    with pytest.raises(HTTPException) as denegado:
+        require_permiso("ret-ejecutar")(usuario_con_roles("CUMPLIMIENTO", "ADMIN"))
+    assert denegado.value.status_code == 403

@@ -1103,6 +1103,17 @@
       "app__modules__catalogos__schemas__Comision": {
         "description": "Comisión o recargo (Transacciones.Comisiones). Porcentaje: Valor en % (0 a 100).",
         "properties": {
+          "categoria": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Categoria"
+          },
           "codigoComision": {
             "title": "Codigocomision",
             "type": "string"
@@ -1110,6 +1121,17 @@
           "descripcion": {
             "title": "Descripcion",
             "type": "string"
+          },
+          "grupo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grupo"
           },
           "idComision": {
             "title": "Idcomision",

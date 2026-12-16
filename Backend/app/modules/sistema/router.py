@@ -12,6 +12,8 @@ from app.core.database.db import seguridad
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.modules.sistema import service
 from app.modules.sistema.schemas import (
+    CambioEstadoEntrada,
+    CambioEstadoResultado,
     EjecucionManualEntrada,
     EjecucionManualResultado,
     PageEjecucionesTarea,
@@ -95,4 +97,33 @@ def ejecutar_manual(
     """
     return service.ejecutar_manual(
         conn, codigo, entrada.motivo, usuario, ip_cliente(request.scope)
+    )
+
+
+@router.patch(
+    "/tareas/{codigo}/estado",
+    operation_id="SISTareaCambiarEstado",
+    response_model=CambioEstadoResultado,
+    dependencies=[Depends(require_roles(*_EJECUCION))],
+    openapi_extra={"x-roles": list(_EJECUCION)},
+)
+def cambiar_estado(
+    codigo: _CODIGO_PATH,
+    entrada: CambioEstadoEntrada,
+    request: Request,
+    conn: Seg,
+    usuario: Actual,
+) -> CambioEstadoResultado:
+    """Activa o desactiva una tarea (ADMIN, igual que la ejecución manual).
+
+    Solo modifica Estado. Desactivar una tarea crítica exige confirmarCritica.
+    """
+    return service.cambiar_estado(
+        conn,
+        codigo,
+        entrada.estado,
+        entrada.motivo,
+        entrada.confirmar_critica,
+        usuario,
+        ip_cliente(request.scope),
     )

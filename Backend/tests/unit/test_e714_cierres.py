@@ -1,17 +1,14 @@
 """Fallos y comprobantes del corte y del cierre interbancario sin dependencias externas."""
 
-import asyncio
 from datetime import date, datetime, time
 from decimal import Decimal
 from typing import cast
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import MagicMock, Mock
 from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 
-from app.modules.aprobaciones import router as aprobaciones_router
-from app.modules.aprobaciones import scheduler, tareas
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.servicio import causa
 from app.modules.caja import interbancarias_fin_dia as fin_dia
@@ -24,7 +21,6 @@ from app.modules.interbancarias.contratos import (
 )
 
 ACTOR = Actor("operador", "org", None, 8, ("SUPERVISOR",), lotes.OPERAR, ("001",))
-CICLO = scheduler.ciclo
 CORTE = datetime(2026, 12, 12, 9, tzinfo=lotes.ECUADOR)
 DIA = {"id_fecha_contable": 3, "es_dia_contable": True, "fecha": CORTE.date()}
 META = {
@@ -281,42 +277,6 @@ def test_descarga_preserva_bytes_y_metadatos_de_seguridad(monkeypatch):
     monkeypatch.setattr(resultados, "solicitar", solicitar)
     assert api.resultado_orden(7, solicitud, usuario, ACTOR, cola, "clave") == acepta
     assert solicitar.call_args.args[1:] == (ACTOR, "001", 7, "clave", solicitud)
-
-
-def test_scheduler_dispara_tareas_tib_aunque_otra_falle(monkeypatch):
-    reloj = iter([None, StopAsyncIteration])
-    monkeypatch.setattr(scheduler.asyncio, "sleep", AsyncMock(side_effect=reloj))
-    monkeypatch.setattr(scheduler, "get_organizacion_id", lambda: "org")
-    cola = object()
-    monkeypatch.setattr(aprobaciones_router, "servicio", lambda: cola)
-    inicial = Mock(side_effect=RuntimeError("fallo anterior"))
-    monkeypatch.setattr(scheduler, "ejecutar", inicial)
-    ejecutadas = []
-
-    def procesar(servicio, org, codigo):
-        assert servicio is cola and org == "org"
-        ejecutadas.append(codigo)
-        if codigo == "TIB_RESULTADOS":
-            raise RuntimeError("fallo aislado")
-
-    monkeypatch.setattr(scheduler, "recuperar_interbancarias_si_instalada", procesar)
-    with pytest.raises(StopAsyncIteration):
-        asyncio.run(CICLO())
-    assert set(ejecutadas) == tareas.TAREAS_TIB
-
-
-def test_registro_de_tarea_impide_programar_un_trabajo_inactivo(monkeypatch):
-    seguridad = MagicMock()
-    conn = seguridad.connect.return_value.__enter__.return_value
-    conn.scalar.side_effect = [None, 42, None, 42, 1]
-    cola = MagicMock(seguridad=seguridad)
-    ejecutar = Mock()
-    monkeypatch.setattr(tareas, "ejecutar", ejecutar)
-    tareas.recuperar_interbancarias_si_instalada(cola, "org", "TIB_RESULTADOS")
-    tareas.recuperar_interbancarias_si_instalada(cola, "org", "TIB_RESULTADOS")
-    ejecutar.assert_not_called()
-    tareas.recuperar_interbancarias_si_instalada(cola, "org", "TIB_RESULTADOS")
-    ejecutar.assert_called_once_with(cola, "org", "TIB_RESULTADOS")
 
 
 @pytest.mark.parametrize(

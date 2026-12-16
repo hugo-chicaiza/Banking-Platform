@@ -33,6 +33,14 @@ BASE = "/api/v1/parametros"
 def api_sql(sql):
     raw, base = sql
     ejecutar(raw, "001_exoneraciones.up.sql")
+    cursor = raw.execute(
+        (
+            Path(__file__).resolve().parents[2]
+            / "migrations/cooperativa/202612161000_e705_exoneracion_codigo_prioridad.up.sql"
+        ).read_text(encoding="utf-8")
+    )
+    while cursor.nextset():
+        pass
     raw.execute("""
         ALTER TABLE Transacciones.Comisiones ADD TipoComision varchar(30) NOT NULL DEFAULT 'Otro',
             Descripcion varchar(250) NOT NULL DEFAULT 'Laboratorio';

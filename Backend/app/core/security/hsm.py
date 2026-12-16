@@ -330,11 +330,15 @@ def _clave(valor: str, largos: tuple[int, ...]) -> bytes:
     return datos
 
 
-def _servidor_local(valor: str) -> bool:
+def _host(valor: str) -> str:
     servidor = valor.strip().casefold()
     if servidor.startswith(("tcp:", "lpc:")):
         servidor = servidor.split(":", 1)[1]
-    host = servidor.split(",", 1)[0].split("\\", 1)[0].strip("[]")
+    return servidor.split(",", 1)[0].split("\\", 1)[0].strip("[]")
+
+
+def _servidor_local(valor: str) -> bool:
+    host = _host(valor)
     return host in {"localhost", "127.0.0.1", "::1", ".", "(local)", "(localdb)"} or (
         host == socket.gethostname().casefold()
     )
@@ -343,8 +347,13 @@ def _servidor_local(valor: str) -> bool:
 def obtener_hsm() -> HsmClient:
     """El simulador fuera de producción y con todas sus claves configuradas."""
     s = get_settings()
+    permitidos = {
+        h.strip().casefold()
+        for h in getattr(s, "hsm_sim_servidores_dev_permitidos", "").split(",")
+        if h.strip()
+    }
     if s.app_env != "development" or not all(
-        _servidor_local(servidor)
+        _servidor_local(servidor) or _host(servidor) in permitidos
         for servidor in (s.cooperativa_db_server, s.seguridad_db_server)
     ):
         raise HsmNoDisponible(

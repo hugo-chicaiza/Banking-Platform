@@ -7,6 +7,7 @@ Las rutas de límites y sus ejemplos están en el [OpenAPI versionado](../contra
 ## Configuración y dependencias
 
 - E1-11 es propietario de `E111_GRUPOS_WORKOS`: un objeto JSON de roles canónicos verificados de WorkOS a GrupoID institucional positivo. La API acepta grupos presentes en ese mapeo. `limites.grupos_autorizados` traduce los roles autenticados a grupos; Caja (E7) la consume y no redefine el ajuste. Los valores corresponden a la institución y requieren confirmación previa al uso de reglas específicas por grupo.
+- `GET /api/v1/parametros/limites-operacion/grupos` (ADMIN, SUPERVISOR, ASESOR) devuelve los grupos que acepta `grupoId`, cada uno con sus roles de WorkOS, leídos del mismo `E111_GRUPOS_WORKOS` con que se valida la propuesta (`GRUPO_NO_CONFIGURADO`). Sin grupos vinculados devuelve `[]`: los límites solo pueden ser por agencia o globales. No incluye usuarios ni datos personales.
 - Los controles institucionales se aplican a depósitos y retiros de ventanilla mediante `usp_AutorizarOperacion` (E7, `202612021400`) y `cuentas.repository.limite_institucional`, con la misma vigencia y precedencia (agencia > grupo > global). Caja conserva el bloqueo de la cuenta durante la lectura de acumulados y el registro. La cuantía que exige segunda persona se resuelve con la aprobación monetaria de Caja; la aprobación de una regla de límites es una acción diferente.
 
 ## Migraciones

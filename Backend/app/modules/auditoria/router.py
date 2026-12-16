@@ -6,6 +6,7 @@ exportar. El 403 queda registrado por AccesoDenegadoMiddleware (ASVS 16.3.2) y c
 lectura exitosa como AUD_LECTURA. Los filtros van en el cuerpo, nunca en la URL.
 """
 
+import time
 from dataclasses import asdict
 from datetime import datetime
 from typing import Annotated, Any
@@ -31,6 +32,7 @@ from app.modules.auditoria.schemas import (
     AlertaDetalle,
     AlertaItem,
     ConsultaOpciones,
+    ConsultaUsuarios,
     EstadoAlerta,
     EventoDetalle,
     FiltrosBusqueda,
@@ -38,6 +40,7 @@ from app.modules.auditoria.schemas import (
     OpcionesFiltros,
     PageAlertas,
     PageEventos,
+    PageUsuarios,
     PageVerificaciones,
     RangoVerificacion,
     ReglaAlertaEntrada,
@@ -75,6 +78,7 @@ router = APIRouter(
                 {
                     "/auditoria/eventos/busqueda",
                     "/auditoria/eventos/opciones",
+                    "/auditoria/usuarios/busqueda",
                     "/auditoria/eventos/exportacion",
                 }
             ),
@@ -92,6 +96,23 @@ _ROL_LECTURA = [Depends(require_roles(*_LECTURA))]
 _X_LECTURA = {"x-roles": list(_LECTURA)}
 _ROL_ADMIN = [Depends(require_roles("ADMIN"))]
 _X_ADMIN = {"x-roles": ["ADMIN"]}
+
+
+_LECTURA_LISTADO_S = 600
+_ultima_lectura: dict[tuple[str, str], float] = {}
+
+
+def _lectura_listado_nueva(usuario: Usuario, recurso: str) -> bool:
+    """El listado de alertas se consulta de forma periódica: se deja una constancia por
+    usuario y recurso cada 10 minutos. El detalle de una alerta se registra siempre."""
+    ahora = time.monotonic()
+    clave = (str(usuario.interno()), recurso)
+    if ahora - _ultima_lectura.get(clave, -_LECTURA_LISTADO_S) < _LECTURA_LISTADO_S:
+        return False
+    if len(_ultima_lectura) > 5000:
+        _ultima_lectura.clear()
+    _ultima_lectura[clave] = ahora
+    return True
 
 
 def _evento(
@@ -161,6 +182,29 @@ def opciones_filtros(
     opciones = service.opciones_filtros(conn, coop, datos, usuario)
     audit.registrar(_evento(usuario, request, "AUD_LECTURA", "opciones", datos))
     return opciones
+
+
+@router.post(
+    "/usuarios/busqueda",
+    operation_id="AUDBuscarUsuarios",
+    response_model=PageUsuarios,
+    dependencies=_ROL_LECTURA,
+    openapi_extra=_X_LECTURA,
+)
+def buscar_usuarios(
+    consulta: ConsultaUsuarios, request: Request, conn: Seg, usuario: Lector
+) -> PageUsuarios:
+    """Selector del filtro de usuario. El texto va en el cuerpo (puede ser un documento
+    o un correo) y no se registra: la lectura queda solo con su longitud."""
+    pagina = service.buscar_usuarios(
+        conn, consulta.q, consulta.page, consulta.page_size, usuario
+    )
+    audit.registrar(
+        _evento(
+            usuario, request, "AUD_LECTURA", "usuarios", {"longitud": len(consulta.q)}
+        )
+    )
+    return pagina
 
 
 @router.get(
@@ -447,15 +491,16 @@ def listar_alertas(
 ) -> PageAlertas:
     """Lista alertas de seguridad (nuevas primero, luego mas recientes) con total de nuevas."""
     pagina = alertas.listar_alertas(conn, estado, page, page_size)
-    audit.registrar(
-        _evento(
-            usuario,
-            request,
-            "AUD_ALERTA_LECTURA",
-            f"alertas filas={pagina.total} nuevas={pagina.nuevas}",
-            {"estado": estado, "page": page},
+    if _lectura_listado_nueva(usuario, "alertas"):
+        audit.registrar(
+            _evento(
+                usuario,
+                request,
+                "AUD_ALERTA_LECTURA",
+                f"alertas filas={pagina.total} nuevas={pagina.nuevas}",
+                {"estado": estado, "page": page},
+            )
         )
-    )
     return pagina
 
 
@@ -541,15 +586,16 @@ def listar_reglas_alerta(
 ) -> list[ReglaAlertaItem]:
     """Lista las reglas configurables de alertas de seguridad."""
     reglas = alertas.listar_reglas(conn)
-    audit.registrar(
-        _evento(
-            usuario,
-            request,
-            "AUD_ALERTA_LECTURA",
-            f"reglas total={len(reglas)}",
-            {},
+    if _lectura_listado_nueva(usuario, "reglas"):
+        audit.registrar(
+            _evento(
+                usuario,
+                request,
+                "AUD_ALERTA_LECTURA",
+                f"reglas total={len(reglas)}",
+                {},
+            )
         )
-    )
     return reglas
 
 

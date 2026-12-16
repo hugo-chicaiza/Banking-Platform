@@ -312,3 +312,48 @@ def obtener_relacionados(
 
 def listar_tipos_evento(conn: Connection) -> list[dict[str, Any]]:
     return [dict(f) for f in conn.execute(_TIPOS).mappings().all()]
+
+
+_USUARIOS_DONDE = """
+    FROM Organizacion.Usuarios AS u
+    WHERE (:todas = 1 OR u.AgenciaID IN :agencias)
+      AND (u.Nombres + ' ' + u.Apellidos LIKE :patron ESCAPE '\\'
+           OR u.Email LIKE :patron ESCAPE '\\'
+           OR u.Cedula LIKE :prefijo ESCAPE '\\')"""
+_CONTAR_USUARIOS = text("SELECT COUNT(*)" + _USUARIOS_DONDE).bindparams(_AGENCIAS)
+_PAGINA_USUARIOS = text(
+    "SELECT u.UsuarioID, u.Nombres + ' ' + u.Apellidos AS Nombre, u.RolesWorkOS,"
+    " RIGHT('000' + CONVERT(varchar(3), u.AgenciaID), 3) AS Agencia"
+    + _USUARIOS_DONDE
+    + " ORDER BY u.Nombres, u.Apellidos, u.UsuarioID"
+    " OFFSET :offset ROWS FETCH NEXT :page_size ROWS ONLY"
+).bindparams(_AGENCIAS)
+
+
+def _escapar_like(texto: str) -> str:
+    for c in ("\\", "%", "_", "["):
+        texto = texto.replace(c, "\\" + c)
+    return texto
+
+
+def buscar_usuarios(
+    conn: Connection,
+    q: str,
+    agencias: tuple[str, ...] | None,
+    page: int,
+    page_size: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """Usuarios cuyo nombre, correo o documento coincide; limitados a las agencias del
+    consultante cuando no tiene alcance global."""
+    seguro = _escapar_like(q.strip())
+    ids = [int(a) for a in agencias or () if a.isdigit()]
+    params: dict[str, Any] = {
+        "todas": 1 if agencias is None else 0,
+        "agencias": ids or [0],
+        "patron": f"%{seguro}%",
+        "prefijo": f"{seguro}%",
+    }
+    total = conn.execute(_CONTAR_USUARIOS, params).scalar_one()
+    params |= {"offset": (page - 1) * page_size, "page_size": page_size}
+    filas = conn.execute(_PAGINA_USUARIOS, params).mappings().all()
+    return [dict(f) for f in filas], int(total)

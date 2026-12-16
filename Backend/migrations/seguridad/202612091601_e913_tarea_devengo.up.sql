@@ -6,7 +6,7 @@ IF OBJECT_ID(N'Sistema.Tarea',N'U') IS NULL OR OBJECT_ID(N'Auditoria.TipoEvento'
 BEGIN TRANSACTION;
 INSERT Sistema.Tarea(Codigo,Descripcion,Modulo,Programacion,PermiteManual,VentanaEsperadaMin,Estado)
 SELECT v.Codigo,v.Descripcion,'Creditos',N'En el cierre diario o por el ejecutor de recuperacion',0,1440,'I'
-FROM (VALUES ('CRE_DEVENGO',N'Recupera el devengo ordinario de creditos por fecha contable'))
+FROM (VALUES ('CRE_DEVENGO',N'Recupera el devengo ordinario de créditos por fecha contable'))
      v(Codigo,Descripcion)
 WHERE NOT EXISTS(SELECT 1 FROM Sistema.Tarea WITH(UPDLOCK,HOLDLOCK) WHERE Codigo='CRE_DEVENGO');
 INSERT Auditoria.TipoEvento(CodigoEvento,Modulo,Severidad,EnTransaccion)

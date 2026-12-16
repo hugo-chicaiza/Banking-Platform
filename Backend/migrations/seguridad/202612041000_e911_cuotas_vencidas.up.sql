@@ -20,7 +20,7 @@ INSERT Sistema.Tarea(
 SELECT v.Codigo,v.Descripcion,v.Modulo,v.Programacion,
        v.PermiteManual,v.VentanaEsperadaMin,v.Estado
 FROM (VALUES
-    ('CRE_CUOTAS_VENCIDAS',N'Marca cuotas vencidas y actualiza dias de mora','Creditos',N'Diaria con fecha contable de Ecuador',0,1440,'I'),
+    ('CRE_CUOTAS_VENCIDAS',N'Marca cuotas vencidas y actualiza días de mora','Creditos',N'Diaria con fecha contable de Ecuador',0,1440,'I'),
     ('CRE_MORA',N'Devenga mora diaria sobre capital vencido por cuota','Creditos',N'Diaria despues de CRE_CUOTAS_VENCIDAS',0,1440,'I')
 ) v(Codigo,Descripcion,Modulo,Programacion,PermiteManual,VentanaEsperadaMin,Estado)
 WHERE NOT EXISTS (

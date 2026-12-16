@@ -32,6 +32,22 @@ _DB_NUMERO_RE = re.compile(r"\((\d+)\) \(SQL\w+\)")
 _DB_DUPLICADO = frozenset({2627, 2601})
 # Tabla de F-04. 52004 no aparece allí, pero lo necesita TAR-01
 _DB_ERRORES: dict[int, tuple[int, str, str]] = {
+    # Disparadores de 202611201000_cuentas_producto (H-17, D-14, D-15) y de la
+    # versión de tarifa de scripts/sql/e112/004 (porcentaje sobre 100)
+    57283: (
+        422,
+        "COMISION_FUERA_DE_NORMA",
+        (
+            "La comisión está fuera de norma: un servicio básico no se cobra, un cargo "
+            "no supera su máximo autorizado y una tarifa porcentual no supera el 100 %."
+        ),
+    ),
+    # Alta de comisiones sin la versión inicial de tarifa (scripts/sql/e112/004)
+    57291: (
+        503,
+        "CONFIGURACION_INCOMPLETA",
+        "Falta la versión inicial de la tarifa de comisiones (E1-12).",
+    ),
     56327: (
         422,
         "CUENTA_RESERVADA_CIERRE",

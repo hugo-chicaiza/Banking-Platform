@@ -1,15 +1,15 @@
 """Rutas de personal para terminales y gavetas (ATM-10 a ATM-13, E10-02)."""
 
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Connection
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.api.middleware import ip_cliente
-from app.core.database.db import cooperativa
-from app.core.security.auth import Usuario, require_auth, require_roles
+from app.core.database.db import cooperativa, seguridad
+from app.core.security.auth import Usuario, require_auth, require_permiso
 from app.modules.aprobaciones.router import Actual
 from app.modules.atm import auditoria, cuadres
 from app.modules.atm import efectivo_service as efectivo
@@ -17,6 +17,7 @@ from app.modules.atm import terminales_service as service
 from app.modules.atm.cuadres import (
     CuadreATM,
     CuadreATMArqueo,
+    CuadreATMCierre,
     CuadreATMCreate,
     EstadoCuadre,
     PageCuadreATM,
@@ -36,8 +37,10 @@ from app.modules.atm.terminales_schemas import (
     EstadoTerminal,
     Gaveta,
     GavetaConfig,
+    HistorialEstado,
     PageATMTerminal,
 )
+from app.modules.atm.transacciones_personal import PageTransaccionTerminal
 
 
 def _sin_cache(response: Response) -> None:
@@ -52,7 +55,11 @@ router = APIRouter(
     responses=RESPUESTAS_ERROR,
     dependencies=[Depends(require_auth), Depends(_sin_cache)],
 )
+TipoMovimientoATM = Literal[
+    "Retiro", "Deposito", "Transferencia_Enviada", "Transferencia_Recibida", "Reverso"
+]
 Conexion = Annotated[Connection, Depends(cooperativa)]
+ConexionSeg = Annotated[Connection, Depends(seguridad)]
 IdATM = Annotated[int, Path(alias="idATM", gt=0, le=INT32_MAX)]
 NumeroGaveta = Annotated[int, Path(alias="numeroGaveta", ge=1, le=16)]
 
@@ -60,7 +67,7 @@ NumeroGaveta = Annotated[int, Path(alias="numeroGaveta", ge=1, le=16)]
 @router.get("/terminales", response_model=PageATMTerminal, operation_id="ATM10")
 def listar_terminales(
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
     conn: Conexion,
     _: Annotated[
         None,
@@ -89,7 +96,7 @@ def listar_terminales(
 def crear_terminal(
     datos: ATMTerminalCreate,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-administrar"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
 ) -> ATMTerminal:
@@ -102,7 +109,7 @@ def crear_terminal(
 def obtener_terminal(
     request: Request,
     id_atm: IdATM,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
 ) -> ATMTerminal:
@@ -118,7 +125,7 @@ def editar_terminal(
     id_atm: IdATM,
     datos: ATMTerminalUpdate,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-administrar"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
 ) -> ATMTerminal:
@@ -134,7 +141,7 @@ def cambiar_estado(
     id_atm: IdATM,
     datos: ATMTerminalEstadoUpdate,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
 ) -> ATMTerminal:
@@ -149,12 +156,60 @@ def cambiar_estado(
 def listar_gavetas(
     request: Request,
     id_atm: IdATM,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
 ) -> list[Gaveta]:
     resultado = service.listar_gavetas(conn, usuario, id_atm)
     auditoria.consulta(usuario, ip_cliente(request.scope), "gavetas")
+    return resultado
+
+
+@router.get(
+    "/terminales/{idATM}/historial-estados",
+    response_model=list[HistorialEstado],
+    operation_id="ATM12Historial",
+)
+def historial_estados(
+    request: Request,
+    id_atm: IdATM,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
+    conn: Conexion,
+    seg: ConexionSeg,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> list[HistorialEstado]:
+    resultado = service.historial_estados(conn, seg, usuario, id_atm)
+    auditoria.consulta(usuario, ip_cliente(request.scope), "historial-estados")
+    return resultado
+
+
+@router.get(
+    "/terminales/{idATM}/transacciones",
+    response_model=PageTransaccionTerminal,
+    operation_id="ATM07Personal",
+)
+def listar_transacciones(
+    request: Request,
+    id_atm: IdATM,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
+    conn: Conexion,
+    _: Annotated[
+        None,
+        Depends(
+            solo_parametros("desde", "hasta", "tipo", "estado", "page", "pageSize")
+        ),
+    ],
+    desde: date | None = None,
+    hasta: date | None = None,
+    tipo: TipoMovimientoATM | None = None,
+    estado: Annotated[str | None, Query(pattern=r"^[A-Za-z_]{1,30}$")] = None,
+    page: Annotated[int, Query(ge=1, le=INT32_MAX)] = 1,
+    page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
+) -> PageTransaccionTerminal:
+    resultado = service.transacciones(
+        conn, usuario, id_atm, desde, hasta, tipo, estado, page, page_size
+    )
+    auditoria.consulta(usuario, ip_cliente(request.scope), "transacciones")
     return resultado
 
 
@@ -168,7 +223,7 @@ def configurar_gaveta(
     numero: NumeroGaveta,
     datos: GavetaConfig,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-administrar"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
 ) -> list[Gaveta]:
@@ -187,7 +242,7 @@ def solicitar_abastecimiento(
     id_atm: IdATM,
     datos: SolicitudEfectivoCreate,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
     actor: Actual,
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
@@ -213,7 +268,7 @@ def solicitar_descarga(
     id_atm: IdATM,
     datos: SolicitudEfectivoCreate,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
     actor: Actual,
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
@@ -236,7 +291,7 @@ def solicitar_descarga(
 )
 def listar_solicitudes(
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros("idATM", "estado"))],
     id_atm: Annotated[int | None, Query(alias="idATM", gt=0, le=INT32_MAX)] = None,
@@ -255,7 +310,7 @@ def listar_solicitudes(
 def confirmar_solicitud(
     id_solicitud: Annotated[int, Path(alias="idSolicitud", gt=0, le=INT32_MAX)],
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
     actor: Actual,
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
@@ -274,7 +329,7 @@ def rechazar_solicitud(
     id_solicitud: Annotated[int, Path(alias="idSolicitud", gt=0, le=INT32_MAX)],
     datos: RechazoSolicitud,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
     actor: Actual,
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
@@ -294,7 +349,7 @@ def abrir_cuadre(
     id_atm: IdATM,
     datos: CuadreATMCreate,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
     actor: Actual,
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
@@ -313,7 +368,7 @@ def registrar_arqueo(
     id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
     datos: CuadreATMArqueo,
     request: Request,
-    usuario: Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
     actor: Actual,
     conn: Conexion,
     _: Annotated[None, Depends(solo_parametros())],
@@ -323,12 +378,47 @@ def registrar_arqueo(
     )
 
 
+@router.patch(
+    "/cuadres/{idCuadreATM}/revision",
+    response_model=CuadreATM,
+    operation_id="ATM18",
+)
+def iniciar_revision_cuadre(
+    id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> CuadreATM:
+    return cuadres.iniciar_revision(
+        conn, usuario, actor.id_interno, id_cuadre, ip_cliente(request.scope)
+    )
+
+
+@router.patch(
+    "/cuadres/{idCuadreATM}/cierre",
+    response_model=CuadreATM,
+    operation_id="ATM19",
+)
+def cerrar_cuadre(
+    id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
+    datos: CuadreATMCierre,
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
+    actor: Actual,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> CuadreATM:
+    return cuadres.cerrar(
+        conn, usuario, actor.id_interno, id_cuadre, datos, ip_cliente(request.scope)
+    )
+
+
 @router.get("/cuadres", response_model=PageCuadreATM, operation_id="ATM17")
 def listar_cuadres(
     request: Request,
-    usuario: Annotated[
-        Usuario, Depends(require_roles("SUPERVISOR", "CONTADOR", "AUDITOR", "ADMIN"))
-    ],
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-consultar"))],
     conn: Conexion,
     _: Annotated[
         None,

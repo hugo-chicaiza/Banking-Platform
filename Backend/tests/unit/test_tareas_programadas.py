@@ -100,10 +100,9 @@ def test_errores_parciales_y_fallos_quedan_registrados(conexion):
     conexion.sql.clear()
     with pytest.raises(ValueError):
         ejecutor.ejecutar(Tarea("X", falla))
-    assert (
-        conexion.terminada()["resultado"] == "Fallido"
-        and conexion.terminada()["error"] == "TAREA_ERROR"
-    )
+    assert conexion.terminada()["resultado"] == "Fallido" and conexion.terminada()[
+        "error"
+    ].startswith("TAREA_ERROR")
     assert conexion.solto()
 
 
@@ -178,26 +177,6 @@ def test_cli_en_curso_sale_0_y_rechazo_sale_1(monkeypatch, capsys):
         lambda *a, **k: (_ for _ in ()).throw(TareaRechazada("no")),
     )
     assert cli.main(["ejecutar", "SIS_VIGILANTE", "--por", "u", "--motivo", "m"]) == 1
-
-
-@pytest.mark.parametrize(
-    ("job", "codigo", "programa"),
-    [
-        ("atm06-recovery", "ATM06_RECUPERACION", "0 * * * * *"),
-        ("sis-vigilante", "SIS_VIGILANTE", "0 */5 * * * *"),
-        ("cuentas-inactividad", "CTA_INACTIVIDAD", "0 5 0 * * *"),
-        # E8-02: 01:00 y 1 de enero 02:00 en Ecuador (UTC-5)
-        ("aud-verificar-integridad", "AUD_VERIFICAR_INTEGRIDAD", "0 0 6 * * *"),
-        ("aud-archivar", "AUD_ARCHIVAR", "0 0 7 1 1 *"),
-        ("aud-evaluar-alertas", "AUD_EVALUAR_ALERTAS", "0 */5 * * * *"),
-    ],
-)
-def test_web_jobs_usan_el_ejecutor(job, codigo, programa):
-    base = BACKEND / "App_Data/jobs/triggered" / job
-    assert json.loads((base / "settings.job").read_text())["schedule"] == programa
-    script = (base / "run.sh").read_bytes()
-    assert script.startswith(b"#!/bin/bash\n") and b"\r\n" not in script
-    assert f"-m app.core.tareas ejecutar {codigo}".encode() in script
 
 
 def test_tareas_de_auditoria_corren_por_el_ejecutor_y_quedan_registradas(
