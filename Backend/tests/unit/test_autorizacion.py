@@ -205,6 +205,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("GET", "/api/v1/auth/me"): AUTH,
+    ("GET", "/api/v1/auth/sesion"): AUTH,
     # AUT-05..09 (C-05): usuarios internos
     ("GET", "/api/v1/usuarios"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/busqueda"): ("ADMIN",),
@@ -273,6 +274,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         LECTURA_CONTABLE
     ),
     ("GET", "/api/v1/contabilidad/balance-comprobacion"): LECTURA_CONTABLE,
+    # #455: exportación del libro diario y del mayor
+    ("GET", "/api/v1/contabilidad/asientos/export"): LECTURA_CONTABLE,
+    (
+        "GET",
+        "/api/v1/contabilidad/cuentas-contables/{idCuentaContable}/mayor/export",
+    ): LECTURA_CONTABLE,
     # E4-04 (#383): asientos manuales, mismos roles que la escritura de cuentas
     # E4-06 (#384): cierre diario
     ("GET", "/api/v1/contabilidad/cierres-diarios/pendiente"): ESCRITURA_CONTABLE,
@@ -862,7 +869,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # CAJ - 16
     ("PUT", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo"): ("CAJERO",),
     # CAJ - 15
-    ("POST", "/api/v1/caja/jornadas/{idJornada}/devoluciones"): ("SUPERVISOR",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/devoluciones"): (
+        "SUPERVISOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion/cancelacion"): (
         "CAJERO",
@@ -870,6 +880,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion"): (
         "CAJERO",
         "SUPERVISOR",
+        "ADMIN",
     ),
     ("GET", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
     ("PUT", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
@@ -1139,6 +1150,9 @@ ROLES_POR_RUTA.update(
         ("POST", "/api/v1/auth/agencia-activa"): (),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
         ("DELETE", "/api/v1/usuarios/{idUsuario}/sesiones"): ("ADMIN",),
+        ("GET", "/api/v1/seguridad/sesiones"): ("ADMIN",),
+        ("DELETE", "/api/v1/seguridad/sesiones/{huella}"): ("ADMIN",),
+        ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias/historial"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencia"): ("ADMIN",),
@@ -1210,6 +1224,9 @@ def client():
 
 
 def _llamar(client: TestClient, metodo: str, ruta: str):
+    if ruta.startswith("/api/v1/seguridad/sesiones"):
+        url = _concreta(ruta.replace("{huella}", "a" * 64))
+        return client.request(metodo, url, params={"idUsuario": 1})
     if metodo == "POST" and ruta in {
         "/api/v1/usuarios/busqueda",
         "/api/v1/seguridad/directorio-usuarios/busqueda",
@@ -1359,7 +1376,7 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
-    if ruta == ("DELETE", "/api/v1/usuarios/{idUsuario}/sesiones"):
+    if "/sesiones" in ruta[1]:
         usuario = replace(
             usuario,
             id_organizacion="org_fixture_autorizacion",

@@ -406,6 +406,10 @@ def _transicion(
                     "TRANSICION_INVALIDA",
                     f"El cuadre debe estar en {desde} para pasar a {hasta}.",
                 )
+            if hasta == "CERRADO":
+                # Dentro de begin(): leer el reloj antes autoiniciaría la transacción
+                # y begin() fallaría con InvalidRequestError (500).
+                params = {**params, "ahora": nucleo.reloj(conn)}
             if hasta == "CERRADO" and fila["IdAutorizadoPor"] == actor:
                 raise problema(
                     409,
@@ -454,7 +458,7 @@ def cerrar(
         "EN_REVISION",
         "CERRADO",
         ", ResolucionCierre = :res, IdCerradoPor = :actor, FechaHoraCierre = :ahora",
-        {"res": datos.resolucion, "actor": actor, "ahora": nucleo.reloj(conn)},
+        {"res": datos.resolucion, "actor": actor},
         ip,
         {"resolucion": datos.resolucion},
     )

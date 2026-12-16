@@ -1,5 +1,3 @@
-from datetime import date
-from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
@@ -14,13 +12,13 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth.agencias import agencia_consulta_asientos, exigir_matriz
 from app.modules.contabilidad import (
     corte_workos,
+    filtros_asientos,
     importaciones,
     service,
     trazabilidad,
 )
 from app.modules.contabilidad.schemas import (
     INT32_MAX,
-    INT64_MAX,
     Asiento,
     AsientoDetalle,
     AsientoManual,
@@ -38,6 +36,7 @@ from app.modules.cuentas.aportes_api import router_contabilidad as aportes_route
 from .cierre_diario_api import router as cierre_diario_router
 from .cierre_mensual_api import router as cierre_mensual_router
 from .cuentas_producto_api import router as cuentas_producto_router
+from .exportacion_libros_api import router as exportacion_libros_router
 from .libros_api import router as libros_router
 from .plantillas import router as plantillas_router
 from .seguro_depositos_api import router as seguro_depositos_router
@@ -60,6 +59,8 @@ router.include_router(cierre_mensual_router)
 router.include_router(aportes_router)
 router.include_router(seguro_depositos_router)
 router.include_router(libros_router)
+# Antes de /asientos/{idAsiento}: si no, «export» se leería como un id
+router.include_router(exportacion_libros_router)
 router.include_router(tipos_conceptos_router)
 
 # ---------------------------------------------------------------------------
@@ -329,18 +330,7 @@ _ERRORES_CON04: dict[int | str, dict[str, Any]] = {
     dependencies=[
         Depends(
             solo_parametros(
-                "fecha",
-                "fechaDesde",
-                "fechaHasta",
-                "origen",
-                "idAgencia",
-                "estado",
-                "idCuentaContable",
-                "numeroAsiento",
-                "idTransaccion",
-                "montoMin",
-                "montoMax",
-                "idUsuario",
+                *filtros_asientos.NOMBRES,
                 "page",
                 "pageSize",
                 "sort",
@@ -353,70 +343,18 @@ _ERRORES_CON04: dict[int | str, dict[str, Any]] = {
 def listar_asientos(
     conn: Db,
     usuario: Annotated[Usuario, Depends(require_auth)],
-    fecha_desde: Annotated[
-        date | None,
-        Query(alias="fechaDesde", description="Desde este día, incluido (YYYY-MM-DD)"),
-    ] = None,
-    fecha_hasta: Annotated[
-        date | None,
-        Query(alias="fechaHasta", description="Hasta este día, incluido (YYYY-MM-DD)"),
-    ] = None,
-    fecha: Annotated[
-        str | None,
-        Query(
-            max_length=10,
-            description="Un solo día, YYYY-MM-DD: atajo de fechaDesde = fechaHasta",
-        ),
-    ] = None,
-    origen: Annotated[str | None, Query(min_length=1, max_length=20)] = None,
-    id_agencia: Annotated[
-        str | None, Query(alias="idAgencia", min_length=3, max_length=3)
-    ] = None,
-    estado: Annotated[str | None, Query(min_length=1, max_length=20)] = None,
-    id_cuenta_contable: Annotated[
-        int | None,
-        Query(
-            alias="idCuentaContable",
-            ge=1,
-            le=INT32_MAX,
-            description="Asientos con al menos una línea en esta cuenta",
-        ),
-    ] = None,
-    numero_asiento: Annotated[
-        str | None, Query(alias="numeroAsiento", min_length=1, max_length=30)
-    ] = None,
-    id_transaccion: Annotated[
-        int | None, Query(alias="idTransaccion", ge=1, le=INT64_MAX)
-    ] = None,
-    monto_min: Annotated[
-        Decimal | None,
-        Query(
-            alias="montoMin",
-            ge=0,
-            max_digits=18,
-            decimal_places=2,
-            description="Sobre totalDebito",
-        ),
-    ] = None,
-    monto_max: Annotated[
-        Decimal | None,
-        Query(
-            alias="montoMax",
-            ge=0,
-            max_digits=18,
-            decimal_places=2,
-            description="Sobre totalDebito",
-        ),
-    ] = None,
-    id_usuario: Annotated[
-        int | None,
-        Query(
-            alias="idUsuario",
-            ge=1,
-            le=INT32_MAX,
-            description="Usuario que registró el asiento",
-        ),
-    ] = None,
+    fecha_desde: filtros_asientos.FechaDesde = None,
+    fecha_hasta: filtros_asientos.FechaHasta = None,
+    fecha: filtros_asientos.Fecha = None,
+    origen: filtros_asientos.Origen = None,
+    id_agencia: filtros_asientos.IdAgencia = None,
+    estado: filtros_asientos.Estado = None,
+    id_cuenta_contable: filtros_asientos.IdCuentaContable = None,
+    numero_asiento: filtros_asientos.NumeroAsiento = None,
+    id_transaccion: filtros_asientos.IdTransaccion = None,
+    monto_min: filtros_asientos.MontoMin = None,
+    monto_max: filtros_asientos.MontoMax = None,
+    id_usuario: filtros_asientos.IdUsuario = None,
     page: Annotated[int, Query(ge=1, le=INT32_MAX)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     sort: Annotated[

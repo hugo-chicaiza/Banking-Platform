@@ -78,7 +78,7 @@ def repo(monkeypatch):
     estado = {
         "cabecera": _cabecera(),
         "lineas": [
-            _linea(501, 931, "DEBITO", "150.25"),
+            {**_linea(501, 931, "DEBITO", "150.25"), "glosa": "Vacaciones"},
             _linea(502, 1213, "CREDITO", "150.25"),
         ],
         "agencia_activa": True,
@@ -145,7 +145,7 @@ def repo(monkeypatch):
             raise estado["error"]["insertar_lineas"]
         estado["movimientos"].extend(lineas)
 
-    monkeypatch.setattr(repository, "insertar_lineas_asiento", insertar)
+    monkeypatch.setattr(repository, "insertar_lineas_manuales", insertar)
     monkeypatch.setattr(repository, "contabilizar_asiento", registrar("contabilizar"))
     monkeypatch.setattr(
         repository, "volver_a_borrador_manual", registrar("volver_a_borrador", 1)
@@ -192,6 +192,7 @@ def test_aprobar_contabiliza_con_numero_real_y_saldos(repo):
             "monto": Decimal("150.25"),
             "fecha_hora": _AHORA,
             "asiento": 7,
+            "glosa": "Vacaciones",
         },
         {
             "cuenta": 1213,
@@ -201,8 +202,17 @@ def test_aprobar_contabiliza_con_numero_real_y_saldos(repo):
             "monto": Decimal("150.25"),
             "fecha_hora": _AHORA,
             "asiento": 7,
+            "glosa": None,
         },
     ]
+
+
+def test_la_huella_cambia_con_la_glosa_y_sin_ella_es_la_de_antes():
+    linea = _linea(501, 931, "DEBITO", "150.25")
+    antes = asientos_manuales._huella(_cabecera(), [linea])
+
+    assert asientos_manuales._huella(_cabecera(), [{**linea, "glosa": None}]) == antes
+    assert asientos_manuales._huella(_cabecera(), [{**linea, "glosa": "x"}]) != antes
 
 
 def _codigo(error: pytest.ExceptionInfo) -> str:

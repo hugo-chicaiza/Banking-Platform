@@ -170,3 +170,28 @@ def test_el_asiento_queda_ligado_al_cuadre(mundo):
 def test_cuadrado_no_toca_el_enlace(mundo):
     cu.arquear(mundo.conn, mundo.usuario, 2, 5, _arqueo("120"), "")
     assert not [s for s, _ in mundo.sqls if "IdAsientoContable" in s]
+
+
+def test_cierre_no_lee_el_reloj_antes_de_begin(mundo, monkeypatch):
+    """Regresión: reloj() antes de begin() autoinicia la transacción (InvalidRequestError)."""
+    from sqlalchemy.exc import InvalidRequestError
+
+    estado = {"tx": False}
+
+    @contextmanager
+    def begin():
+        if estado["tx"]:
+            raise InvalidRequestError("A transaction is already begun")
+        estado["tx"] = True
+        yield
+
+    def reloj(c):
+        estado["tx"] = True  # autobegin, como SQLAlchemy al ejecutar una consulta
+        return AHORA
+
+    mundo.conn.begin = begin
+    monkeypatch.setattr(cu.nucleo, "reloj", reloj)
+    mundo.fila = _fila(EstadoCuadre="EN_REVISION", IdAutorizadoPor=1)
+    datos = cu.CuadreATMCierre.model_validate({"resolucion": "Conciliado por prueba"})
+    cu.cerrar(mundo.conn, mundo.usuario, 2, 5, datos, "1.1.1.1")
+    assert mundo.sqls[-1][1]["ahora"] == AHORA

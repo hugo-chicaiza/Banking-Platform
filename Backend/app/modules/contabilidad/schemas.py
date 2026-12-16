@@ -96,6 +96,25 @@ class MovimientoAsiento(CamelModel):
     monto: Money
     id_transaccion: int | None
     id_agencia: str | None
+    glosa: str | None = Field(
+        default=None,
+        description="Descripción de la línea en un asiento manual (#456); null si no se "
+        "escribió o si el asiento es automático o un reverso.",
+    )
+
+
+class DocumentoSoporte(CamelModel):
+    """Documento que respalda el asiento manual (#456), por ejemplo Factura
+    001-001-000012345. El tipo es texto libre: no hay un catálogo definido."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    tipo: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)
+    ]
+    numero: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)
+    ]
 
 
 class Asiento(CamelModel):
@@ -133,6 +152,7 @@ class AsientoDetalle(Asiento):
     id_usuario_aprobacion: int | None
     nombre_usuario_aprobacion: str | None
     fecha_hora_aprobacion: datetime | None
+    documento_soporte: DocumentoSoporte | None
 
 
 class PageAsiento(CamelModel):
@@ -158,6 +178,7 @@ class PageAsiento(CamelModel):
 
 MAX_CONCEPTO_ASIENTO = 200
 MAX_MOTIVO_ASIENTO = 300
+MAX_GLOSA_LINEA = 200
 MAX_LINEAS_ASIENTO = 100  # provisional: tope del cuerpo, no regla contable
 
 ConceptoAsiento = Annotated[
@@ -171,6 +192,10 @@ MotivoAsiento = Annotated[
     StringConstraints(
         strip_whitespace=True, min_length=1, max_length=MAX_MOTIVO_ASIENTO
     ),
+]
+GlosaLinea = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_GLOSA_LINEA),
 ]
 MontoLinea = Annotated[
     Money,
@@ -192,16 +217,21 @@ class LineaAsientoManual(CamelModel):
     id_cuenta_contable: Annotated[int, Field(strict=True, ge=1, le=INT32_MAX)]
     tipo_movimiento: Literal["DEBITO", "CREDITO"]
     monto: MontoLinea
+    glosa: GlosaLinea | None = None
 
 
 class AsientoManual(CamelModel):
-    """Cuerpo de POST /asientos y PUT /asientos/{idAsiento}: el borrador completo."""
+    """Cuerpo de POST /asientos y PUT /asientos/{idAsiento}: el borrador completo.
+
+    PUT reemplaza todo: si no trae `documentoSoporte` o la `glosa` de una línea, se quitan.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     concepto: ConceptoAsiento
     id_agencia: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}$")]
     lineas: Annotated[list[LineaAsientoManual], Field(max_length=MAX_LINEAS_ASIENTO)]
+    documento_soporte: DocumentoSoporte | None = None
 
 
 class AsientoManualCreado(CamelModel):
