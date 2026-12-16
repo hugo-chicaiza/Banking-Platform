@@ -227,12 +227,11 @@ def test_tipo_cuenta_aportacion_preserva_catalogo_y_protege_reversion(
         _script(conn, up)
         _script(conn, up)
         # La semilla E7 ya protege el par con una FK compuesta, y se conserva al revertir.
-        assert (
-            conn.execute(
-                "SELECT OBJECT_ID('Cuentas.FK_D9_Cuenta_SubProducto_Producto','F')"
-            ).fetchone()[0]
-            is None
-        )
+        fila_fk = conn.execute(
+            "SELECT OBJECT_ID('Cuentas.FK_D9_Cuenta_SubProducto_Producto','F')"
+        ).fetchone()
+        assert fila_fk is not None
+        assert fila_fk[0] is None
         _script(conn, down)
         assert (
             conn.execute(
@@ -290,13 +289,12 @@ def test_tipo_cuenta_aportacion_preserva_catalogo_y_protege_reversion(
             == creado.tipo_cuenta
             == "CERTIFICADO_APORTACION"
         )
-        assert (
-            conn.execute(
-                "SELECT TipoCuenta FROM ProductosFinancieros.Producto WHERE IdProducto=?",
-                creado.id_producto,
-            ).fetchone()[0]
-            is None
-        )
+        fila_producto = conn.execute(
+            "SELECT TipoCuenta FROM ProductosFinancieros.Producto WHERE IdProducto=?",
+            creado.id_producto,
+        ).fetchone()
+        assert fila_producto is not None
+        assert fila_producto[0] is None
         conn.execute(
             """
             INSERT ProductosFinancieros.SubProducto (IdProducto,CodigoSubProducto,NombreSubProducto)
@@ -367,7 +365,9 @@ def test_tipo_cuenta_aportacion_preserva_catalogo_y_protege_reversion(
                     )
                 with pytest.raises(HTTPException) as destino:
                     consultar_destino(c, "D9LAB-CUENTA")
-                assert destino.value.detail["code"] == "CUENTA_DESTINO_INVALIDA"
+                detalle_destino = cast(object, destino.value.detail)
+                assert isinstance(detalle_destino, dict)
+                assert detalle_destino["code"] == "CUENTA_DESTINO_INVALIDA"
                 assert id_sub not in seguro_depositos_repository.subproductos_sujetos(c)
                 assert all(
                     fila["id_cuenta"] != id_cuenta
