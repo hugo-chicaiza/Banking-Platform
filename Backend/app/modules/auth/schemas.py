@@ -49,7 +49,8 @@ class LogoutResponse(CamelModel):
 
 # --- AUT-05..09: usuarios internos (C-05) --------------------------------------------
 
-EstadoUsuario = Literal["Activo", "Inactivo", "Bloqueado"]
+EstadoAdministrable = Literal["Activo", "Inactivo", "Bloqueado"]
+EstadoUsuario = Literal["Activo", "Inactivo", "Bloqueado", "Invitado"]
 EstadoInvitacion = Literal["pending", "accepted", "expired", "revoked"]
 
 _Texto = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -167,7 +168,7 @@ class UsuarioUpdate(CamelModel):
     nombres: Nombre | SkipJsonSchema[None] = None
     apellidos: Nombre | SkipJsonSchema[None] = None
     email: Email | SkipJsonSchema[None] = None
-    estado: EstadoUsuario | SkipJsonSchema[None] = None
+    estado: EstadoAdministrable | SkipJsonSchema[None] = None
     # Seguridad.Bloqueos.MotivoBloqueo varchar(30): obligatorio al bloquear
     motivo: Annotated[_Texto, StringConstraints(max_length=30)] | None = None
     observaciones: Annotated[_Texto, StringConstraints(max_length=300)] | None = None

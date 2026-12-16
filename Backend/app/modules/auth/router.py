@@ -10,8 +10,7 @@
    cambio de rol).
 5. Logout: POST /auth/logout y el FE navega a la logoutUrl que recibe.
 
-Una sola sesión abierta por usuario: con otra abierta en otro dispositivo, el login
-vuelve a /login?error=SESION_ABIERTA y la abierta sigue.
+Un ingreso autenticado reemplaza la sesión anterior de la misma organización.
 
 AUT-05..09 · Usuarios internos (router_usuarios, /usuarios): solo ADMIN.
 """
@@ -163,11 +162,8 @@ def callback(
     cookie_state: Annotated[
         str | None, Cookie(alias=COOKIE_STATE, max_length=1024)
     ] = None,
-    cookie_sesion: CookieSesion = None,
 ) -> RedirectResponse:
-    """Crea la cookie de sesión y vuelve al FE, o a /login?error=CODIGO si falla.
-    SESION_ABIERTA: el usuario ya tiene una sesión abierta en otro dispositivo.
-    """
+    """Crea la cookie de sesión y vuelve al FE o a /login?error=CODIGO."""
     destino, sellada = service.completar_login(
         code,
         state,
@@ -176,7 +172,6 @@ def callback(
         _ip(request),
         _user_agent(request),
         resolver_origen_front(request),
-        cookie_sesion,
     )
     respuesta = _redireccion(destino)
     respuesta.delete_cookie(
@@ -448,7 +443,11 @@ def _resultado_usuarios(
 
 
 @router_usuarios.post(
-    "", response_model=UsuarioDetalle, status_code=201, operation_id="AUT06"
+    "",
+    response_model=UsuarioDetalle,
+    status_code=201,
+    operation_id="AUT06",
+    responses={202: {"model": SolicitudAceptada}},
 )
 def crear_usuario(
     request: Request,
@@ -456,10 +455,35 @@ def crear_usuario(
     datos: UsuarioCreate,
     conn: ConexionSeguridad,
     conn_coop: ConexionCooperativa,
-) -> UsuarioDetalle:
-    """Crea el usuario y lo invita a EnquoCoop con su rol. La contraseña la define el
-    usuario al aceptar la invitación; queda vinculado en su primer login.
-    """
+) -> UsuarioDetalle | JSONResponse:
+    """Invita al usuario ordinario o solicita el alta privilegiada."""
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.auth import aprobacion_alta
+
+    if aprobacion_alta.requiere_aprobacion(datos, admin.roles):
+        actor = aprobaciones.actual(admin)
+        if not actor.global_admin:
+            raise problema(
+                403, "SIN_PERMISO", "El alta requiere administración institucional."
+            )
+        if aprobacion_alta.operacion() is None:
+            raise problema(
+                503,
+                "OPERACION_NO_CONFIGURADA",
+                "Falta configurar la aprobación del alta.",
+            )
+        solicitud = aprobaciones.servicio().solicitar(
+            actor,
+            aprobacion_alta.CODIGO,
+            aprobacion_alta.objetivo(datos),
+            datos.model_dump(mode="json", by_alias=True),
+            datetime.now(ZoneInfo("America/Guayaquil")).date(),
+            aprobaciones.contexto(request, admin),
+        )
+        return JSONResponse(
+            status_code=202,
+            content=SolicitudAceptada(id_solicitud=solicitud).model_dump(by_alias=True),
+        )
     return service.crear_usuario(
         conn, conn_coop, datos, admin, ip_cliente(request.scope)
     )
@@ -476,6 +500,19 @@ def obtener_usuario(
 ) -> UsuarioDetalle:
     """Detalle para precargar la edición. estadoInvitacion solo si no está vinculado."""
     return service.obtener_usuario(conn, id_usuario)
+
+
+@router_usuarios.delete("/{idUsuario}/sesiones", status_code=204)
+def cerrar_sesiones_usuario(
+    request: Request,
+    admin: Admin,
+    actor: UsuarioAuditoria,
+    id_usuario: IdUsuario,
+) -> Response:
+    if "seg-sesion-cerrar" not in admin.permisos:
+        raise problema(403, "SIN_PERMISO", "No tiene permiso para cerrar sesiones.")
+    service.cerrar_sesiones_usuario(id_usuario, admin, actor, ip_cliente(request.scope))
+    return Response(status_code=204)
 
 
 @router_usuarios.patch(

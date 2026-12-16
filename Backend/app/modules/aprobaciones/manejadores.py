@@ -134,6 +134,7 @@ class Parametro:
 def registro_inicial() -> Registro:
     from app.modules.atm.redes import OPERACION_LIQUIDACION as OPERACION_LIQUIDACION_RED
     from app.modules.auditoria.alertas import OPERACION_REGLA_ALERTA
+    from app.modules.auth.aprobacion_alta import operacion as operacion_alta
     from app.modules.auth.aprobacion_roles import operacion as operacion_roles
     from app.modules.caja.aprobacion_monetaria import OPERACION as operacion_monetaria
     from app.modules.caja.limite_efectivo import OPERACION as limite_efectivo_caja
@@ -233,4 +234,6 @@ def registro_inicial() -> Registro:
         registro.agregar(operacion)
     if roles := operacion_roles():
         registro.agregar(roles)
+    if alta := operacion_alta():
+        registro.agregar(alta)
     return registro

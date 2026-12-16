@@ -8,11 +8,47 @@ con CASE, nunca texto concatenado.
 
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import Connection, RowMapping, bindparam, text
 
 Fila = RowMapping
+
+
+def bloquear_ingreso(conn: Connection, usuario: int) -> bool:
+    resultado = conn.scalar(
+        text("""
+        DECLARE @resultado int;
+        EXEC @resultado = sys.sp_getapplock @Resource = :recurso,
+            @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 10000;
+        SELECT @resultado;
+        """),
+        {"recurso": f"E107_INGRESO:{usuario}"},
+    )
+    return resultado is not None and resultado >= 0
+
+
+def invalidar_sesion(
+    conn: Connection,
+    huella: bytes,
+    motivo: Literal["Reemplazada", "Logout", "Administrador", "Inactividad", "Maximo"],
+) -> None:
+    conn.execute(
+        text(
+            "DELETE TOP (100) FROM Seguridad.SesionInvalidada WHERE ExpiraUTC <= SYSUTCDATETIME()"
+        )
+    )
+    conn.execute(
+        text("""
+            INSERT Seguridad.SesionInvalidada (HuellaSesion, Motivo, ExpiraUTC)
+            SELECT :huella, :motivo, DATEADD(day, 1, SYSUTCDATETIME())
+            WHERE NOT EXISTS (
+                SELECT 1 FROM Seguridad.SesionInvalidada WITH (UPDLOCK, HOLDLOCK)
+                WHERE HuellaSesion = :huella
+            );
+        """),
+        {"huella": huella, "motivo": motivo},
+    )
 
 
 def sincronizacion_pendiente(
@@ -83,6 +119,36 @@ def vincular(conn: Connection, id_workos: str, email: str) -> bool:
               )
             """
         ),
+        {"id_workos": id_workos, "email": email},
+    )
+    return resultado.rowcount == 1
+
+
+def invitado_para_ingreso(conn: Connection, id_workos: str, email: str) -> int | None:
+    return conn.scalar(
+        text("""
+            SELECT UsuarioID FROM Organizacion.Usuarios WITH (UPDLOCK,HOLDLOCK)
+            WHERE Email=:email AND Estado='Invitado' AND AgenciaID BETWEEN 1 AND 999
+              AND (KeyUsuario IS NULL OR KeyUsuario=:id_workos)
+        """),
+        {"id_workos": id_workos, "email": email},
+    )
+
+
+def activar_invitado(conn: Connection, id_workos: str, email: str) -> bool:
+    resultado = conn.execute(
+        text("""
+            UPDATE usuario
+            SET KeyUsuario=:id_workos, Estado='Activo'
+            FROM Organizacion.Usuarios usuario
+            WHERE usuario.Email=:email AND usuario.Estado='Invitado'
+              AND usuario.AgenciaID BETWEEN 1 AND 999
+              AND (usuario.KeyUsuario IS NULL OR usuario.KeyUsuario=:id_workos)
+              AND NOT EXISTS (
+                  SELECT 1 FROM Organizacion.Usuarios
+                  WHERE KeyUsuario=:id_workos AND UsuarioID<>usuario.UsuarioID
+              )
+        """),
         {"id_workos": id_workos, "email": email},
     )
     return resultado.rowcount == 1
@@ -338,7 +404,7 @@ def insertar_usuario(
                 )
                 OUTPUT INSERTED.UsuarioID
                 VALUES (
-                    :username, :nombres, :apellidos, :email, 'Activo',
+                    :username, :nombres, :apellidos, :email, 'Invitado',
                     0, :cedula, :agencia, :rol
                 )
                 """

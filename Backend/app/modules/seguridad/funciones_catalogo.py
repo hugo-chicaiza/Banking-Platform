@@ -1020,6 +1020,7 @@ FUNCIONES = (
         (
             ("POST", U),
             ("PATCH", U + "/{idUsuario}"),
+            ("DELETE", U + "/{idUsuario}/sesiones"),
             ("PUT", U + "/{idUsuario}/roles"),
             ("PUT", U + "/{idUsuario}/agencias"),
             ("PUT", U + "/{idUsuario}/agencia"),

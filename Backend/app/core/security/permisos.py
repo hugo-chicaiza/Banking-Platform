@@ -22,6 +22,7 @@ _TODOS = (
 )
 
 PERMISOS: dict[str, tuple[str, ...]] = {
+    "seg-sesion-cerrar": ("ADMIN",),
     # E0-08: permisos de aprobacion acordados; nunca se conceden por ser ADMIN.
     "parametros:aprobar": ("SUPERVISOR",),
     "agencias:aprobar": ("SUPERVISOR",),
