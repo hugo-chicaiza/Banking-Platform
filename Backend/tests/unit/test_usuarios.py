@@ -528,13 +528,15 @@ def conn(base) -> _Conn:
 @pytest.fixture()
 def client(monkeypatch, conn, workos) -> Iterator[TestClient]:
     monkeypatch.setenv("WORKOS_ORGANIZATION_ID", ORG)
-    monkeypatch.setenv("E104_POLITICA_ROLES_ACTIVA", "false")
-    monkeypatch.setenv(
-        "E104_POLITICA_ROLES",
+    politica = service.politica_roles.PoliticaRoles.model_validate_json(
         '{"niveles":{"ADMIN":1,"ASESOR":1,"CAJERO":1,"SUPERVISOR":1,'
         '"APROBADOR_CREDITO":1,"CONTADOR":1,"AUDITOR":1},'
-        '"privilegiados":[],"incompatibles":[]}',
+        '"privilegiados":[],"incompatibles":[]}'
     )
+    cfg = service.politica_roles.Configuracion(
+        activa=False, permiso="", recuperar_correo=False, politica=politica
+    )
+    monkeypatch.setattr(service.politica_roles, "institucional", lambda: cfg)
     get_settings.cache_clear()
     simular_sesion(app, ADMIN)
     app.dependency_overrides[seguridad] = lambda: conn
@@ -549,7 +551,7 @@ def test_cambio_de_roles_con_politica_suspendida(
     client, monkeypatch, base, workos, configuracion
 ):
     if configuracion is None:
-        monkeypatch.delenv("E104_POLITICA_ROLES")
+        service.politica_roles.institucional().politica = None
     else:
         monkeypatch.setenv("E104_POLITICA_ROLES", configuracion)
     get_settings.cache_clear()
@@ -562,7 +564,7 @@ def test_cambio_de_roles_con_politica_suspendida(
 def test_sin_politica_sigue_disponible_la_edicion_de_perfil(
     client, monkeypatch, workos
 ):
-    monkeypatch.delenv("E104_POLITICA_ROLES")
+    service.politica_roles.institucional().politica = None
     get_settings.cache_clear()
     assert client.get(f"{BASE}/2").status_code == 200
     assert client.patch(f"{BASE}/2", json={"nombres": "Ana"}).status_code == 200
@@ -572,7 +574,7 @@ def test_sin_politica_sigue_disponible_la_edicion_de_perfil(
 
 
 def test_politica_preparada_sin_activar_no_interviene(client, monkeypatch, workos):
-    monkeypatch.setenv("E104_PERMISO_APROBAR_ROLES", "qa:aprobar")
+    service.politica_roles.institucional().permiso = "qa:aprobar"
     monkeypatch.setattr(
         service.repository, "cambio_roles_en_recuperacion", lambda *_: False
     )
@@ -582,7 +584,7 @@ def test_politica_preparada_sin_activar_no_interviene(client, monkeypatch, worko
             "incompatibles": [("CAJERO", "AUDITOR")],
         }
     )
-    monkeypatch.setenv("E104_POLITICA_ROLES", politica.model_dump_json())
+    service.politica_roles.institucional().politica = politica
     get_settings.cache_clear()
     alta = client.post(BASE, json=NUEVO)
     assert alta.status_code == 201, alta.text
@@ -595,8 +597,10 @@ def test_politica_preparada_sin_activar_no_interviene(client, monkeypatch, worko
 def test_politica_activada_sin_configuracion_falla_cerrada(
     client, monkeypatch, workos, configuracion
 ):
-    monkeypatch.setenv("E104_POLITICA_ROLES_ACTIVA", "true")
-    monkeypatch.setenv("E104_POLITICA_ROLES", configuracion)
+    service.politica_roles.institucional().activa = True
+    monkeypatch.setattr(
+        type(get_settings()), "e104_politica_roles", property(lambda _: configuracion)
+    )
     get_settings.cache_clear()
     for r in (
         client.post(BASE, json=NUEVO),
@@ -611,7 +615,7 @@ def test_politica_activada_sin_configuracion_falla_cerrada(
 def test_rol_privilegiado_ausente_en_workos_no_se_restaura_directamente(
     client, base, workos, monkeypatch
 ):
-    monkeypatch.setenv("E104_POLITICA_ROLES_ACTIVA", "true")
+    service.politica_roles.institucional().activa = True
     get_settings.cache_clear()
     base.usuarios[2]["RolesWorkOS"] = "CAJERO,AUDITOR"
     politica = service.politica_roles.vigente().model_copy(
@@ -631,8 +635,8 @@ def test_cambio_privilegiado_configurado_devuelve_solicitud_202(
 ):
     from app.modules.aprobaciones import router as aprobaciones
 
-    monkeypatch.setenv("E104_PERMISO_APROBAR_ROLES", "qa:aprobar")
-    monkeypatch.setenv("E104_POLITICA_ROLES_ACTIVA", "true")
+    service.politica_roles.institucional().permiso = "qa:aprobar"
+    service.politica_roles.institucional().activa = True
     get_settings.cache_clear()
     politica = service.politica_roles.vigente().model_copy(
         update={"privilegiados": {"AUDITOR"}}
@@ -1278,7 +1282,7 @@ def diario_e104(monkeypatch, client, conn):
 
     from app.modules.auth import recuperacion_correo
 
-    monkeypatch.setenv("E104_RECUPERAR_CORREO", "true")
+    service.politica_roles.institucional().recuperar_correo = True
     get_settings.cache_clear()
     monkeypatch.setattr(conn, "engine", object(), raising=False)
     monkeypatch.setattr(

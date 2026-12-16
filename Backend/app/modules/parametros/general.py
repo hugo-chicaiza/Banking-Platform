@@ -146,6 +146,21 @@ def validar(
         raise problema(409, "PARAMETRO_INACTIVO", "El parametro esta inactivo.")
     if hasta is not None and hasta < desde:
         raise problema(422, "VIGENCIA_INVALIDA", "El fin no puede preceder al inicio.")
+    if clave == "SEG_POLITICA_ROLES":
+        from app.modules.auth.politica_roles import Configuracion
+
+        if agencia is not None or hasta is not None or not p["EsSensible"]:
+            raise problema(
+                422,
+                "POLITICA_INVALIDA",
+                "Se requiere política sensible global sin caducidad.",
+            )
+        try:
+            Configuracion.model_validate_json(valor_)
+        except ValueError:
+            raise problema(
+                422, "POLITICA_INVALIDA", "Revise la política institucional."
+            ) from None
     convertido = convertir(p, valor_)
     if clave == denominaciones_serie.CLAVE and denominaciones_serie.faltantes(
         conn, denominaciones_serie.leer(convertido)
@@ -192,6 +207,8 @@ def registrar(
     actor: str,
     solicitud: int | None = None,
 ) -> int:
+    if clave == "SEG_POLITICA_ROLES" and solicitud is None:
+        raise problema(403, "APROBACION_REQUERIDA", "Se requiere aprobación.")
     p = validar(conn, clave, valor_, desde, hasta, agencia)
     if not re.fullmatch(r"user_[A-Za-z0-9_-]{1,59}", actor):
         raise problema(
@@ -298,6 +315,8 @@ def programar(
             "ACTOR_INVALIDO",
             "Se requiere el sujeto WorkOS validado por el servidor.",
         )
+    if clave == "SEG_POLITICA_ROLES" and solicitud is None:
+        raise problema(403, "APROBACION_REQUERIDA", "Se requiere aprobación.")
     p = validar(conn, clave, valor_, desde, None, agencia)
     if solicitud is not None:
         existente = (
