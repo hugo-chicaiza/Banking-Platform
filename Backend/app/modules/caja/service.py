@@ -1245,7 +1245,7 @@ def consultar_solicitudes_devolucion(
     jornada = repo.obtener_jornada(conn, id_jornada)
     if jornada is None:
         raise jornada_no_encontrada()
-    verificar_alcance(usuario, actor, jornada, ("CAJERO", "SUPERVISOR"))
+    verificar_alcance(usuario, actor, jornada, ("CAJERO", "SUPERVISOR", "ADMIN"))
     return [
         _solicitud_devolucion(fila)
         for fila in repo.solicitudes_devolucion(conn, id_jornada, actor)
@@ -1317,7 +1317,7 @@ def registrar_devolucion(
         with conn.begin():
             jornada = jornada_bloqueada(conn, id_jornada)
 
-            verificar_alcance(usuario, actor, jornada, ("SUPERVISOR",))
+            verificar_alcance(usuario, actor, jornada, ("SUPERVISOR", "ADMIN"))
             if clave is None:
                 raise problema(
                     422,

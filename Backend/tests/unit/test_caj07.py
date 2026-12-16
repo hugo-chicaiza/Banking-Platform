@@ -371,7 +371,7 @@ def test_selector_solo_expone_nombre_e_id(ctx: Contexto) -> None:
     respuesta = ctx.cliente.get(f"{BASE}/jornadas/55/autorizadores-dotacion")
     assert respuesta.status_code == 200
     assert respuesta.json() == [
-        {"idUsuario": ID_SUPERVISOR, "nombreCompleto": "Ana Perez"}
+        {"idUsuario": ID_SUPERVISOR, "nombreCompleto": "Ana Perez", "rol": "SUPERVISOR"}
     ]
 
 

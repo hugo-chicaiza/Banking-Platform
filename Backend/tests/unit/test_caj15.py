@@ -200,6 +200,23 @@ def test_caj15_rechaza_confirmacion_sin_custodio_valido(
     assert not ctx.llamadas["registrar_devolucion"]
 
 
+def test_caj15_admin_asignado_confirma_y_lista(ctx, monkeypatch):
+    """El autorizador elegido puede ser ADMIN: lista y confirma la devolución asignada."""
+    monkeypatch.setattr(service, "generar_asiento", lambda conn, operacion: 701)
+    preparar_devolucion(ctx)
+    ctx.fake("vincular_asiento", None, service)
+    ctx.como("ADMIN", id_interno=ID_SUPERVISOR)
+    ctx.fake("solicitudes_devolucion", [])
+    assert (
+        ctx.cliente.get(f"{BASE}/jornadas/55/solicitudes-devolucion").status_code == 200
+    )
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas/55/devoluciones", json=CUERPO_DEVOLUCION, headers=CAB
+    )
+    assert r.status_code == 201, r.text
+    assert ctx.llamadas["registrar_devolucion"]
+
+
 def test_caj15_rechaza_cuerpo_distinto_y_solicitud_inexistente(ctx):
     preparar_devolucion(ctx)
     url = f"{BASE}/jornadas/55/devoluciones"
