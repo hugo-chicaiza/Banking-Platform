@@ -169,6 +169,33 @@ def test_no_se_confirma_si_ya_esta_resuelto(confirmar, monkeypatch, estado, codi
     evento.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("estado", "requerida"),
+    [((False, False), True), ((True, False), False), ((False, True), False)],
+)
+def test_consulta_del_estado(confirmar, monkeypatch, estado, requerida):
+    cliente, programar, _ = confirmar
+    _estado(monkeypatch, *estado)
+    simular_sesion(app, usuario_con_roles("AUDITOR"))
+
+    r = cliente.get(_RUTA.removesuffix("/confirmacion"))
+
+    assert r.status_code == 200
+    assert r.json() == {
+        "asientoRegistrado": estado[0],
+        "inicioConfirmado": estado[1],
+        "requerida": requerida,
+    }
+    programar.assert_not_called()
+
+
+def test_un_cajero_no_consulta_el_estado(confirmar, monkeypatch):
+    _estado(monkeypatch, True, False)
+    simular_sesion(app, usuario_con_roles("CAJERO"))
+
+    assert confirmar[0].get(_RUTA.removesuffix("/confirmacion")).status_code == 403
+
+
 def test_un_auditor_no_confirma(confirmar, monkeypatch):
     cliente, programar, _ = confirmar
     _estado(monkeypatch, False, False)
