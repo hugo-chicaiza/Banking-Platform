@@ -96,6 +96,7 @@ def repo(monkeypatch):
         "asientos": {7: _cabecera()},
         "insertados": [],
         "lineas": [],
+        "documentos": [],
         "actualizados": [],
         "anulados": [],
         "periodos": [],
@@ -173,6 +174,11 @@ def repo(monkeypatch):
         lambda c, i, concepto, agencia: estado["actualizados"].append(
             (i, concepto, agencia)
         ),
+    )
+    monkeypatch.setattr(
+        repository,
+        "reemplazar_documento_soporte",
+        lambda c, i, documento: estado["documentos"].append((i, documento)),
     )
     monkeypatch.setattr(repository, "anular_borrador_manual", anular)
     monkeypatch.setattr(repository, "obtener_asiento", obtener_asiento)
@@ -255,12 +261,14 @@ def test_alta_guarda_cabecera_borrador_y_lineas(client, conn, repo, rol):
                     "cuenta": 931,
                     "lado": "DEBITO",
                     "monto": Decimal("150.25"),
+                    "glosa": None,
                 },
                 {
                     "orden": 2,
                     "cuenta": 1213,
                     "lado": "CREDITO",
                     "monto": Decimal("150.25"),
+                    "glosa": None,
                 },
             ],
         )
@@ -689,6 +697,63 @@ def test_repositorio_reemplaza_lineas_del_borrador():
     assert borrar.args[1] == {"id": 7}
     assert "INSERT INTO Contabilidad.AsientoManualLinea" in _sql(insertar)
     assert insertar.args[1] == [{**lineas[0], "asiento": 7}]
+
+
+_DOCUMENTO = {"tipo": "Factura", "numero": "001-001-000012345"}
+
+
+@pytest.mark.parametrize("metodo", ["post", "put"])
+def test_guarda_la_glosa_y_el_documento_de_soporte(client, repo, metodo):
+    primera, *resto = _BORRADOR["lineas"]
+    cuerpo = {
+        **_BORRADOR,
+        "lineas": [{**primera, "glosa": "  Vacaciones de caja "}, *resto],
+        "documentoSoporte": _DOCUMENTO,
+    }
+    url, id_, estado = (_BASE, 50, 201) if metodo == "post" else (f"{_BASE}/7", 7, 200)
+
+    r = client.request(metodo, url, json=cuerpo)
+
+    assert r.status_code == estado
+    ((_, lineas),) = repo["lineas"]
+    assert [linea["glosa"] for linea in lineas] == ["Vacaciones de caja", None]
+    assert repo["documentos"] == [(id_, _DOCUMENTO)]
+
+
+def test_editar_sin_documento_lo_quita(client, repo):
+    assert client.put(f"{_BASE}/7", json=_BORRADOR).status_code == 200
+    assert repo["documentos"] == [(7, None)]
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        {"documentoSoporte": {"tipo": "Factura"}},
+        {"documentoSoporte": {"tipo": " ", "numero": "1"}},
+        {"documentoSoporte": {"tipo": "Factura", "numero": "9" * 61}},
+        {"lineas": [{**_BORRADOR["lineas"][0], "glosa": "x" * 201}]},
+        {"lineas": [{**_BORRADOR["lineas"][0], "glosa": "   "}]},
+    ],
+    ids=["sin-numero", "tipo-vacio", "numero-largo", "glosa-larga", "glosa-vacia"],
+)
+def test_glosa_o_documento_invalidos_no_guardan_nada(client, repo, cambio):
+    r = client.post(_BASE, json={**_BORRADOR, **cambio})
+
+    assert r.status_code == 400
+    assert r.json()["code"] == "DATOS_INVALIDOS"
+    _sin_escrituras(repo)
+    assert repo["documentos"] == []
+
+
+def test_repositorio_reemplaza_el_documento():
+    conexion = MagicMock()
+
+    repository.reemplazar_documento_soporte(conexion, 7, _DOCUMENTO)
+
+    borrar, insertar = conexion.execute.call_args_list
+    assert "DELETE FROM Contabilidad.AsientoDocumentoSoporte" in _sql(borrar)
+    assert "INSERT INTO Contabilidad.AsientoDocumentoSoporte" in _sql(insertar)
+    assert insertar.args[1] == {"id": 7, **_DOCUMENTO}
 
 
 def test_repositorio_sin_lineas_solo_borra():

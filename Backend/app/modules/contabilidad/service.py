@@ -707,6 +707,12 @@ def obtener_asiento(conn: Connection, id_asiento: int) -> dict[str, Any]:
         if lineas_de_borrador(asiento)
         else repository.movimientos_asiento(conn, id_asiento)
     )
+    if asiento["origen"] == "MANUAL" and not lineas_de_borrador(asiento):
+        glosas = repository.glosas_asiento(conn, id_asiento)
+        detalle = [
+            {**linea, "glosa": glosas.get(linea["id_movimiento_contable"])}
+            for linea in detalle
+        ]
     return {**_concepto_publico(asiento), "detalle": detalle}
 
 
@@ -815,9 +821,14 @@ def _lineas_borrador(datos: AsientoManual) -> list[dict[str, Any]]:
             "cuenta": linea.id_cuenta_contable,
             "lado": linea.tipo_movimiento,
             "monto": linea.monto,
+            "glosa": linea.glosa,
         }
         for orden, linea in enumerate(datos.lineas, start=1)
     ]
+
+
+def _documento(datos: AsientoManual) -> dict[str, str] | None:
+    return datos.documento_soporte.model_dump() if datos.documento_soporte else None
 
 
 def _cuentas(datos: AsientoManual) -> list[int]:
@@ -923,6 +934,9 @@ def crear_asiento_manual(
                 repository.reemplazar_lineas_manuales(
                     conn, id_asiento, _lineas_borrador(datos)
                 )
+                repository.reemplazar_documento_soporte(
+                    conn, id_asiento, _documento(datos)
+                )
                 auditado.id_registro = str(id_asiento)
                 auditado.confirmar(conn)
         except DBAPIError as exc:
@@ -970,6 +984,9 @@ def editar_asiento_manual(
                 )
                 repository.reemplazar_lineas_manuales(
                     conn, id_asiento, _lineas_borrador(datos)
+                )
+                repository.reemplazar_documento_soporte(
+                    conn, id_asiento, _documento(datos)
                 )
                 auditado.confirmar(conn)
                 respuesta = obtener_asiento(conn, id_asiento)
