@@ -34,7 +34,7 @@ BEGIN TRY
  SELECT s.* FROM (VALUES
   ('APR_RECUPERACION',N'Recupera aprobadas y cancela pendientes sin acceso','Aprobaciones','cada minuto',1),
   ('APR_RESUMEN_ANTIGUAS',N'Resumen diario sin vencimiento de solicitudes','Aprobaciones','diaria',1),
-  ('APR_AUD_RELEVO',N'Relevo idempotente de auditoria E0-08','Aprobaciones','cada minuto',1)
+  ('APR_AUD_RELEVO',N'Relevo idempotente de auditoría E0-08','Aprobaciones','cada minuto',1)
  )s(Codigo,Descripcion,Modulo,Programacion,PermiteManual)
  WHERE NOT EXISTS(SELECT 1 FROM Sistema.Tarea t WITH(UPDLOCK,HOLDLOCK) WHERE t.Codigo=s.Codigo);
  COMMIT TRANSACTION;

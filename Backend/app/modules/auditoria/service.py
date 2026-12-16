@@ -119,6 +119,24 @@ def validar_filtros(
         )
 
 
+_ID_PROVEEDOR = re.compile(r"\buser_[0-9A-Za-z]{6,}\b")
+_CLAVE_VALOR = re.compile(r"\b([a-z_]+)=")
+
+
+def _legible(texto: str | None) -> str | None:
+    """Solo al leer: oculta ids del proveedor de identidad y vuelve legibles los pares
+    clave=valor. La cadena de hash conserva el texto original."""
+    if not texto:
+        return texto
+    texto = _ID_PROVEEDOR.sub(lambda m: "…" + m.group()[-4:], texto)
+    texto = re.sub(
+        r"\bconsulta=([\w-]+)",
+        lambda m: "consulta: " + m.group(1).replace("-", " "),
+        texto,
+    )
+    return _CLAVE_VALOR.sub(lambda m: m.group(1).replace("_", " ") + ": ", texto)
+
+
 def _item(fila: dict[str, Any]) -> EventoItem:
     utc = fila["FechaHoraUTC"]
     if utc is None and fila["FechaHora"] is not None:
@@ -141,7 +159,7 @@ def _item(fila: dict[str, Any]) -> EventoItem:
         tipo_objetivo=tipos_objetivo.etiqueta(fila["TipoObjetivo"]),
         id_objetivo=fila["IdObjetivo"],
         correlacion=fila["IdCorrelacion"],
-        descripcion=fila["Descripcion"],
+        descripcion=_legible(fila["Descripcion"]),
         formato_anterior=bool(fila["FormatoAnterior"]),
     )
 

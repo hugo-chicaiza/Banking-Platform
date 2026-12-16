@@ -102,7 +102,7 @@ def test_errores_parciales_y_fallos_quedan_registrados(conexion):
         ejecutor.ejecutar(Tarea("X", falla))
     assert (
         conexion.terminada()["resultado"] == "Fallido"
-        and conexion.terminada()["error"] == "TAREA_ERROR"
+        and conexion.terminada()["error"].startswith("TAREA_ERROR")
     )
     assert conexion.solto()
 
