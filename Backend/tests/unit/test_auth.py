@@ -130,7 +130,9 @@ class _UserManagement:
         self.roles_registrados: dict[str, str | None] = {}
         self.llamadas: list[tuple[str, dict[str, Any]]] = []
         # Sesiones del usuario en WorkOS (list_sessions); session_1 es la del login
-        self.sesiones_usuario = [SimpleNamespace(id="session_1", status="active")]
+        self.sesiones_usuario = [
+            SimpleNamespace(id="session_1", status="active", organization_id="org_1")
+        ]
         self.error_sesiones: Exception | None = None
         # Cookie que entrega authenticate_with_code (una real con _sellar si el test
         # necesita leer su sid)
@@ -195,6 +197,25 @@ def workos(monkeypatch) -> _UserManagement:
     monkeypatch.setattr(service, "_vincular", lambda *args: None)
     monkeypatch.setattr(service, "_nombre_agencia", lambda agencia: None)
     monkeypatch.setattr(service, "_ultima_conexion", lambda usuario: None)
+    monkeypatch.setattr(security, "sesion_invalidada", lambda sid: False)
+    monkeypatch.setattr(
+        "app.modules.auth.sesiones.comprobar_actividad", lambda sid: None
+    )
+    monkeypatch.setattr(service, "sesion_invalidada", lambda sid, **_: False)
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(
+        service,
+        "get_engine",
+        lambda _base: SimpleNamespace(begin=lambda: nullcontext()),
+    )
+    monkeypatch.setattr(service.repository, "bloquear_ingreso", lambda *_: True)
+    monkeypatch.setattr(service.repository, "invalidar_sesion", lambda *_: None)
+
+    def registrar(_conn, evento):
+        service.audit.registrar(evento)
+
+    monkeypatch.setattr(service.audit, "registrar_en_transaccion", registrar)
 
     def agencia(id_workos: str) -> str | None:
         falso.consultas_base += 1
@@ -355,29 +376,34 @@ def _revocadas(workos: "_UserManagement") -> list[str]:
     return [d["session_id"] for n, d in workos.llamadas if n == "revoke_session"]
 
 
-def test_callback_con_otra_sesion_abierta_no_entra_y_la_abierta_sigue(
+def test_callback_reemplaza_otra_sesion_y_audita_ambas(
     client, workos, eventos_auditados
 ):
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_celular", status="active"),
+        SimpleNamespace(id="session_celular", status="active", organization_id="org_1"),
     ]
     state, cookie = _iniciar(client)
 
     r = _callback(client, cookie, code="code-1", state=state)
 
-    assert r.headers["location"] == f"{FRONT}/login?error=SESION_ABIERTA"
-    assert COOKIE_SESION not in _cookies(r)
-    # Solo se descarta la sesión nueva; la del otro dispositivo no se toca
-    assert _revocadas(workos) == ["session_1"]
-    assert security.motivo_revocacion("session_celular") is None
-    assert eventos_auditados[-1].resultado == "Fallido"
+    assert r.headers["location"] == f"{FRONT}/clientes"
+    assert COOKIE_SESION in _cookies(r)
+    assert _revocadas(workos) == ["session_celular"]
+    assert security.motivo_revocacion("session_celular") == "SESION_REVOCADA"
+    cierre, ingreso = eventos_auditados[-2:]
+    assert cierre.accion == "SEG_SESION_CERRADA" and "Reemplazada" in cierre.descripcion
+    assert cierre.sesion == "session_celular"
+    assert ingreso.accion == "LOGIN" and ingreso.resultado == "Exitoso"
 
 
 def test_callback_ignora_sesiones_cerradas_o_vencidas(client, workos):
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_vieja", status="revoked"),
+        SimpleNamespace(id="session_vieja", status="revoked", organization_id="org_1"),
         SimpleNamespace(
-            id="session_vencida", status="active", expires_at="2026-01-01T00:00:00Z"
+            id="session_vencida",
+            status="active",
+            expires_at="2026-01-01T00:00:00Z",
+            organization_id="org_1",
         ),
     ]
     state, cookie = _iniciar(client)
@@ -389,11 +415,37 @@ def test_callback_ignora_sesiones_cerradas_o_vencidas(client, workos):
     assert _revocadas(workos) == []
 
 
+def test_callback_no_entrega_cookie_si_otro_ingreso_ya_reemplazo_al_candidato(
+    client, workos, monkeypatch
+):
+    monkeypatch.setattr(
+        service, "sesion_invalidada", lambda sid, **_: sid == "session_1"
+    )
+    state, cookie = _iniciar(client)
+
+    r = _callback(client, cookie, code="code-1", state=state)
+
+    assert r.headers["location"] == f"{FRONT}/login?error=AUTENTICACION_NO_DISPONIBLE"
+    assert COOKIE_SESION not in _cookies(r)
+    assert _revocadas(workos) == ["session_1"]
+
+
+def test_me_rechaza_cookie_reemplazada_en_otra_instancia(client, workos, monkeypatch):
+    monkeypatch.setattr(security, "sesion_invalidada", lambda sid: sid == "session_1")
+    assert security.motivo_revocacion("session_1") is None
+    sellada = _sellar(workos, "vigente", sid="session_1")
+    respuesta = client.get(
+        "/api/v1/auth/me", headers={"Cookie": f"{COOKIE_SESION}={sellada}"}
+    )
+    assert respuesta.status_code == 401
+    assert respuesta.json()["code"] == "SESION_REVOCADA"
+
+
 def test_callback_desde_el_mismo_navegador_reemplaza_su_sesion(client, workos):
     # Volvió a iniciar sesión en el navegador donde ya tenía la sesión "session_previa"
     previa = _sellar(workos, "usada", sid="session_previa")
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_previa", status="active"),
+        SimpleNamespace(id="session_previa", status="active", organization_id="org_1"),
     ]
     state, cookie = _iniciar(client)
 
@@ -404,18 +456,18 @@ def test_callback_desde_el_mismo_navegador_reemplaza_su_sesion(client, workos):
     assert _revocadas(workos) == ["session_previa"]
 
 
-def test_callback_cookie_de_otra_sesion_no_salta_la_regla(client, workos):
+def test_callback_no_revoca_sesion_de_otra_organizacion(client, workos):
     # La cookie del navegador es de una sesión distinta a la que está abierta
     previa = _sellar(workos, "usada", sid="session_otra")
     workos.sesiones_usuario += [
-        SimpleNamespace(id="session_celular", status="active"),
+        SimpleNamespace(id="session_celular", status="active", organization_id="org_2"),
     ]
     state, cookie = _iniciar(client)
 
     r = _callback(client, cookie, sesion=previa, code="code-1", state=state)
 
-    assert r.headers["location"] == f"{FRONT}/login?error=SESION_ABIERTA"
-    assert _revocadas(workos) == ["session_1"]
+    assert r.headers["location"] == f"{FRONT}/clientes"
+    assert _revocadas(workos) == []
 
 
 def test_callback_sin_poder_cerrar_otras_sesiones_no_entra(client, workos):
@@ -433,11 +485,18 @@ def test_callback_sin_poder_cerrar_otras_sesiones_no_entra(client, workos):
     assert ("revoke_session", {"session_id": "session_1"}) in workos.llamadas
 
 
+@pytest.mark.parametrize("faltante", ["usuario", "rol", "agencia"])
 def test_callback_usuario_no_habilitado_no_crea_sesion_y_la_revoca(
-    client, workos, eventos_auditados
+    client, workos, eventos_auditados, faltante
 ):
     # Bloqueado, Inactivo o sin vínculo: no hay fila Activa con su KeyUsuario
-    workos.internos.clear()
+    if faltante == "usuario":
+        workos.internos.clear()
+    elif faltante == "rol":
+        workos.roles = []
+        workos.role = None
+    else:
+        workos.agencias.clear()
     state, cookie = _iniciar(client)
 
     r = _callback(client, cookie, code="code-1", state=state)
@@ -887,6 +946,33 @@ def test_logout_con_token_vencido_igual_cierra_en_workos(client, workos):
     assert "session_id=session_1" in r.json()["logoutUrl"]
 
 
+def test_logout_invalida_la_cookie_aunque_la_peticion_llegue_a_otro_worker(
+    client, workos, monkeypatch
+):
+    import hashlib
+
+    revocadas = {}
+    monkeypatch.setattr(
+        service.repository,
+        "invalidar_sesion",
+        lambda _conn, huella, motivo: revocadas.update({huella: motivo}),
+    )
+    monkeypatch.setattr(
+        security,
+        "sesion_invalidada",
+        lambda sid: hashlib.sha256(sid.encode()).digest() in revocadas,
+    )
+    sellada = _sellar(workos, "vigente", sid="session_1")
+    headers = _con_sesion(sellada, origin=FRONT)
+    assert client.post(f"{BASE}/logout", headers=headers).status_code == 200
+    assert revocadas == {hashlib.sha256(b"session_1").digest(): "Logout"}
+    assert _revocadas(workos) == ["session_1"]
+    security._revocadas.clear()
+    siguiente = client.get(f"{BASE}/me", headers=headers)
+    assert siguiente.status_code == 401
+    assert siguiente.json()["code"] == "SESION_REVOCADA"
+
+
 def test_logout_sin_sesion_es_idempotente(client, workos):
     r = client.post(f"{BASE}/logout")
 
@@ -1102,6 +1188,33 @@ def test_frontend_url_con_ruta_es_invalida(monkeypatch):
 
     with pytest.raises(ValueError, match="FRONTEND_URL"):
         get_settings()
+
+
+@pytest.mark.parametrize(
+    ("minutos", "horas", "esperado"),
+    [
+        (14, 7, None),
+        (15, 7, "Inactividad"),
+        (1, 8, "Maximo"),
+        (15, 8, "Maximo"),
+    ],
+)
+def test_limites_locales_de_sesion(minutos, horas, esperado):
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.auth.sesiones import motivo_limite
+
+    ahora = datetime(2026, 12, 15, tzinfo=UTC)
+    assert (
+        motivo_limite(
+            ahora - timedelta(hours=horas),
+            ahora - timedelta(minutes=minutos),
+            ahora,
+            15,
+            8,
+        )
+        == esperado
+    )
 
 
 def test_cookie_password_invalida(monkeypatch):

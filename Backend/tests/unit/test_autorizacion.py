@@ -1138,6 +1138,7 @@ ROLES_POR_RUTA.update(
         ("GET", "/api/v1/auth/agencias"): (),
         ("POST", "/api/v1/auth/agencia-activa"): (),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
+        ("DELETE", "/api/v1/usuarios/{idUsuario}/sesiones"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias/historial"): ("ADMIN",),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencia"): ("ADMIN",),
@@ -1358,6 +1359,12 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta == ("DELETE", "/api/v1/usuarios/{idUsuario}/sesiones"):
+        usuario = replace(
+            usuario,
+            id_organizacion="org_fixture_autorizacion",
+            permisos=(*usuario.permisos, "seg-sesion-cerrar"),
+        )
     if ruta == ("POST", "/api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion"):
         usuario = replace(usuario, permisos=(*usuario.permisos, "ret-ejecutar"))
     if ruta[1] == "/api/v1/creditos/{idCredito}/certificado-cancelacion":

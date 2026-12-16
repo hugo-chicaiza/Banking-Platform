@@ -35,7 +35,7 @@ from cryptography.fernet import Fernet, InvalidToken
 from fastapi import Depends, HTTPException, Request, Response
 from fastapi.security import APIKeyCookie
 from jwt.exceptions import PyJWKClientConnectionError, PyJWKClientError
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 from workos.types.user_management.session import (
     AuthenticateWithSessionCookieErrorResponse,
@@ -98,9 +98,7 @@ _MENSAJES_SESION: dict[MotivoSesion, str] = {
     "NO_AUTENTICADO": "Inicie sesión para continuar.",
     "SESION_EXPIRADA": "Su sesión alcanzó la duración máxima. Inicie sesión de nuevo.",
     "SESION_INACTIVA": "Su sesión se cerró por inactividad. Inicie sesión de nuevo.",
-    "SESION_REVOCADA": (
-        "Su sesión fue cerrada por un administrador. Inicie sesión de nuevo."
-    ),
+    "SESION_REVOCADA": ("Su sesión fue cerrada. Inicie sesión de nuevo."),
 }
 
 _METODOS_SEGUROS = {"GET", "HEAD", "OPTIONS"}
@@ -569,12 +567,48 @@ def _renovar(
 
 
 def _no_revocada(valida: SesionValida) -> SesionValida | None:
-    if motivo_revocacion(valida.usuario.id_sesion) is not None:
+    from app.modules.auth.sesiones import comprobar_actividad
+
+    sid = valida.usuario.id_sesion
+    motivo = motivo_revocacion(sid)
+    if motivo is None and sesion_invalidada(sid):
+        revocar_sesion_local(sid)
+        motivo = "SESION_REVOCADA"
+    if motivo is not None:
         logger.info(
             "auth: sesión revocada rechazada usuario=%s", valida.usuario.id_usuario
         )
         return None
+    try:
+        limite = comprobar_actividad(sid)
+    except SQLAlchemyError:
+        logger.warning("auth: no se pudo comprobar la actividad de la sesión")
+        raise _no_disponible() from None
+    if limite:
+        revocar_sesion_local(
+            sid, "SESION_INACTIVA" if limite == "Inactividad" else "SESION_EXPIRADA"
+        )
+        return None
     return valida
+
+
+def sesion_invalidada(sid: str, *, conexion: Connection | None = None) -> bool:
+    """Verifica revocaciones emitidas por otra instancia del backend."""
+    consulta = text("""
+        SELECT 1 FROM Seguridad.SesionInvalidada
+        WHERE HuellaSesion=:huella AND ExpiraUTC>SYSUTCDATETIME()
+    """)
+    params = {"huella": hashlib.sha256(sid.encode()).digest()}
+    if conexion is not None:
+        return conexion.scalar(consulta, params) == 1
+    try:
+        with get_engine("seguridad").connect() as conn:
+            return conn.scalar(consulta, params) == 1
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "auth: no se pudo verificar el reemplazo tipo=%s", type(exc).__name__
+        )
+        raise _no_disponible() from None
 
 
 def renovar_sesion(sellada: str) -> SesionValida | None:
