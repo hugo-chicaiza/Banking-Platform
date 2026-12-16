@@ -12,6 +12,19 @@ from app.core.api.errors import problema
 from app.modules.aprobaciones.identidad import Actor
 
 ROL_ADMIN = "ADMIN"
+# Los cambios de privilegios, parámetros sensibles y fondos judiciales
+# conservan su permiso explícito también durante una recuperación.
+APROBACION_EXPLICITA = frozenset(
+    {
+        "CTA-RETENCION",
+        "CTA-LIBERACION",
+        "RET-EJECUTAR",
+        "SEG-USUARIO-ROLES",
+        "SEG-USUARIO-ALTA",
+        "PAR-EDITAR",
+        "PAR-CANCELAR",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -92,7 +105,9 @@ class Operacion:
     agencia_asignada: bool = False
 
     def permite_aprobar(self, actor: Actor) -> bool:
-        # El administrador es superior al supervisor y aprueba toda operacion de la cola.
+        if self.codigo in APROBACION_EXPLICITA:
+            return self.permiso_aprobacion in actor.permisos
+        # Para las demás operaciones se conserva la aprobación general de ADMIN.
         # La separacion de funciones (solicitante distinto), el alcance de agencia, la
         # version del objetivo y validar_aprobador siguen aplicandose en el servicio.
         if ROL_ADMIN in actor.roles:

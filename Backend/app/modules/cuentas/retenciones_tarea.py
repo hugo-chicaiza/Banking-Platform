@@ -19,7 +19,7 @@ def liberar_vencidas() -> Conteo:
         candidatos = conn.execute(
             text("""
             SELECT IdRetencion, IdCuenta FROM Cuentas.Retencion
-            WHERE Estado='Activa' AND Origen='Manual' AND FechaFin<=:fecha
+            WHERE Estado='Activa' AND Origen='Manual' AND TipoRetencion<>'OrdenJudicial' AND FechaFin<=:fecha
             ORDER BY IdCuenta, IdRetencion
         """),
             {"fecha": calendario["fecha"]},
@@ -30,7 +30,13 @@ def liberar_vencidas() -> Conteo:
             fila = r.cuenta(conn, id_cuenta)
             ret = r.retencion(conn, id_retencion, id_cuenta)
             conteo.procesados += 1
-            if ret["Estado"] != "Activa":
+            if (
+                ret["Estado"] != "Activa"
+                or ret["TipoRetencion"] == "OrdenJudicial"
+                or ret["Origen"] != "Manual"
+                or ret["FechaFin"] is None
+                or ret["FechaFin"] > calendario["fecha"]
+            ):
                 continue
             r.liberar_retencion(
                 conn,
