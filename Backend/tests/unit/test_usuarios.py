@@ -1815,7 +1815,7 @@ def test_vinculo_no_rompe_el_login_si_la_base_falla(monkeypatch, eventos_auditad
 
     monkeypatch.setattr(service, "get_engine", caida)
 
-    service._vincular("user_7", "ana@correo.ec", True, None, lambda: True)
+    service._vincular("user_7", "ana@correo.ec", True, None, lambda *_: True)
 
     assert eventos_auditados == []
 
