@@ -1562,7 +1562,7 @@
         ]
       },
       "post": {
-        "description": "Crea el usuario y lo invita a EnquoCoop con su rol. La contraseña la define el\nusuario al aceptar la invitación; queda vinculado en su primer login.",
+        "description": "Invita al usuario ordinario o solicita el alta privilegiada.",
         "operationId": "AUT06",
         "requestBody": {
           "content": {
@@ -1584,6 +1584,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SolicitudAceptada"
+                }
+              }
+            },
+            "description": "Accepted"
           },
           "400": {
             "content": {
