@@ -130,29 +130,52 @@ def _auditar(
 # --- AUT-01 login + callback -------------------------------------------------------
 
 
+class _InvitadoNoAutorizado(Exception):
+    pass
+
+
 def _vincular(
-    id_workos: str, email: str, email_verificado: bool, ip: str | None
-) -> None:
+    id_workos: str,
+    email: str,
+    email_verificado: bool,
+    ip: str | None,
+    autorizar_invitado: Callable[[Connection, int], bool],
+) -> bool:
     """Primer login de un usuario creado con AUT-06: guarda su KeyUsuario (mismo
     email, verificado por WorkOS al aceptar la invitación) y su último acceso.
 
     Si la base falla el login sigue: las rutas protegidas responderán 403 hasta que
     el vínculo exista (fallan cerradas).
     """
+    correo = email.lower()
+    activado = False
     try:
         with get_engine("seguridad").begin() as conn:
             if get_settings().e104_recuperar_correo and (
                 not repository.bloquear_cambios_administrativos(conn)
                 or repository.invitacion_en_conciliacion(conn, email.lower())
             ):
-                return
-            vinculado = email_verificado and repository.vincular(
-                conn, id_workos, email.lower()
+                return False
+            invitado = (
+                repository.invitado_para_ingreso(conn, id_workos, correo)
+                if email_verificado
+                else None
             )
+            if invitado is not None:
+                activado = repository.activar_invitado(conn, id_workos, correo)
+                if not activado or not autorizar_invitado(conn, invitado):
+                    raise _InvitadoNoAutorizado
+                vinculado = True
+            else:
+                vinculado = email_verificado and repository.vincular(
+                    conn, id_workos, correo
+                )
             repository.registrar_acceso(conn, id_workos)
+    except _InvitadoNoAutorizado:
+        return False
     except SQLAlchemyError as exc:
         logger.warning("auth: no se pudo vincular error=%s", type(exc).__name__)
-        return
+        return False
     if vinculado:
         _auditar(
             "VINCULAR",
@@ -161,6 +184,7 @@ def _vincular(
             ip,
             id_workos,
         )
+    return activado
 
 
 def _descartar(id_sesion: str | None) -> None:
@@ -187,55 +211,71 @@ def _abierta(sesion: Any) -> bool:
     return vence > datetime.now(UTC)
 
 
+def _reemplazar_en_transaccion(
+    conn: Connection, usuario: Usuario, interno: int, ip: str | None
+) -> list[str] | None:
+    if not repository.bloquear_ingreso(conn, interno) or sesion_invalidada(
+        usuario.id_sesion, conexion=conn
+    ):
+        return None
+    gestion = get_workos().user_management
+    abiertas = [
+        s.id
+        for s in gestion.list_sessions(user_id=usuario.id_usuario)
+        if s.organization_id == usuario.id_organizacion and _abierta(s)
+    ]
+    if usuario.id_sesion not in abiertas:
+        return None
+    anteriores = [sid for sid in abiertas if sid != usuario.id_sesion]
+    for sid in anteriores:
+        if sesion_invalidada(sid, conexion=conn):
+            continue
+        repository.invalidar_sesion(
+            conn, hashlib.sha256(sid.encode()).digest(), "Reemplazada"
+        )
+        audit.registrar_en_transaccion(
+            conn,
+            audit.EventoAuditoria(
+                accion="SEG_SESION_CERRADA",
+                tabla=_TABLA_AUDITORIA,
+                id_registro=None,
+                resultado="Exitoso",
+                usuario=interno,
+                ip=ip,
+                descripcion="Sesión Reemplazada al iniciar otra sesión.",
+                sujeto=usuario.id_usuario,
+                sesion=sid,
+            ),
+        )
+    return anteriores
+
+
+def _revocar_anteriores(anteriores: list[str]) -> None:
+    for sid in anteriores:
+        revocar_sesion_local(sid)
+        _descartar(sid)
+
+
 def _sesion_unica(usuario: Usuario, interno: int, ip: str | None) -> str | None:
     """Serializa los reemplazos por usuario y conserva evidencia del cierre."""
     try:
         with _workos("reemplazar_sesion"):
             with get_engine("seguridad").begin() as conn:
-                if not repository.bloquear_ingreso(conn, interno) or sesion_invalidada(
-                    usuario.id_sesion, conexion=conn
-                ):
+                anteriores = _reemplazar_en_transaccion(conn, usuario, interno, ip)
+                if anteriores is None:
                     return "AUTENTICACION_NO_DISPONIBLE"
-                gestion = get_workos().user_management
-                abiertas = [
-                    s.id
-                    for s in gestion.list_sessions(user_id=usuario.id_usuario)
-                    if s.organization_id == usuario.id_organizacion and _abierta(s)
-                ]
-                if usuario.id_sesion not in abiertas:
-                    return "AUTENTICACION_NO_DISPONIBLE"
-                anteriores = [sid for sid in abiertas if sid != usuario.id_sesion]
-                for sid in anteriores:
-                    if sesion_invalidada(sid, conexion=conn):
-                        continue
-                    repository.invalidar_sesion(
-                        conn, hashlib.sha256(sid.encode()).digest(), "Reemplazada"
-                    )
-                    audit.registrar_en_transaccion(
-                        conn,
-                        audit.EventoAuditoria(
-                            accion="SEG_SESION_CERRADA",
-                            tabla=_TABLA_AUDITORIA,
-                            id_registro=None,
-                            resultado="Exitoso",
-                            usuario=interno,
-                            ip=ip,
-                            descripcion="Sesión Reemplazada al iniciar otra sesión.",
-                            sujeto=usuario.id_usuario,
-                            sesion=sid,
-                        ),
-                    )
-            # La invalidación local compartida debe sobrevivir un fallo del proveedor.
-            for sid in anteriores:
-                revocar_sesion_local(sid)
-                _descartar(sid)
+            _revocar_anteriores(anteriores)
     except (HTTPException, SQLAlchemyError):
         return "AUTENTICACION_NO_DISPONIBLE"
     return None
 
 
 def _no_habilitado(
-    sellada: str, ip: str | None, *, validada: SesionValida | None = None
+    sellada: str,
+    ip: str | None,
+    *,
+    validada: SesionValida | None = None,
+    unicidad_comprobada: bool = False,
 ) -> str | None:
     """Código de error si la sesión recién creada no puede entrar; None si puede.
 
@@ -275,7 +315,7 @@ def _no_habilitado(
         if not tiene_agencia:
             _descartar(usuario.id_sesion)
             return "USUARIO_NO_HABILITADO"
-    codigo = _sesion_unica(usuario, interno, ip)
+    codigo = None if unicidad_comprobada else _sesion_unica(usuario, interno, ip)
     if codigo is not None:
         _descartar(usuario.id_sesion)
     return codigo
@@ -389,10 +429,44 @@ def completar_login(
         return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None
     if validada is None:
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
-    _vincular(
-        resultado.user.id, resultado.user.email, resultado.user.email_verified, ip
+    usuario = validada.usuario
+    anteriores: list[str] = []
+
+    def autorizar_invitado(conn: Connection, interno: int) -> bool:
+        organizacion = get_settings().workos_organization_id
+        if not usuario.roles or (
+            organizacion and usuario.id_organizacion != organizacion
+        ):
+            return False
+        try:
+            with _workos("reemplazar_sesion"):
+                if not multiagencia.alcance_sesion_en_transaccion(
+                    conn, usuario.id_usuario, usuario.roles
+                ):
+                    return False
+                reemplazadas = _reemplazar_en_transaccion(conn, usuario, interno, ip)
+        except HTTPException:
+            return False
+        if reemplazadas is None:
+            return False
+        anteriores.extend(reemplazadas)
+        return True
+
+    activado = _vincular(
+        resultado.user.id,
+        resultado.user.email,
+        resultado.user.email_verified,
+        ip,
+        autorizar_invitado,
     )
-    codigo = _no_habilitado(resultado.sealed_session, ip, validada=validada)
+    if activado:
+        _revocar_anteriores(anteriores)
+    codigo = _no_habilitado(
+        resultado.sealed_session,
+        ip,
+        validada=validada,
+        unicidad_comprobada=bool(activado),
+    )
     if codigo is not None:
         logger.info("auth: login rechazado usuario=%s", resultado.user.id)
         return fallo(codigo, "no_habilitado")
@@ -1094,26 +1168,8 @@ def crear_usuario(
         invitacion: Invitation | None = None
         try:
             with conn.begin():
-                if repository.existe_duplicado(
-                    conn,
-                    username=datos.username,
-                    email=datos.email,
-                    cedula=datos.cedula,
-                ):
-                    raise _duplicado()
-                id_nuevo = repository.insertar_usuario(
-                    conn,
-                    username=datos.username,
-                    nombres=datos.nombres,
-                    apellidos=datos.apellidos,
-                    email=datos.email,
-                    cedula=datos.cedula,
-                    agencia_id=int(datos.id_agencia),
-                    rol=datos.rol,
-                )
-                multiagencia.inicializar(
-                    conn, id_nuevo, asignadas, datos.id_agencia, usuario
-                )
+                comprobar_alta_disponible(conn, datos)
+                id_nuevo = insertar_alta(conn, datos, usuario)
                 registro.id_registro = str(id_nuevo)
                 invitacion = _invitar(datos.email, datos.rol, usuario)
         except SQLAlchemyError as exc:
@@ -1124,6 +1180,31 @@ def crear_usuario(
                 raise _duplicado() from None
             raise
         return _detalle(conn, _cargar(conn, id_nuevo), estado_invitacion="pending")
+
+
+def comprobar_alta_disponible(conn: Connection, datos: UsuarioCreate) -> None:
+    if repository.existe_duplicado(
+        conn, username=datos.username, email=datos.email, cedula=datos.cedula
+    ):
+        raise _duplicado()
+
+
+def insertar_alta(conn: Connection, datos: UsuarioCreate, actor: Usuario) -> int:
+    id_nuevo = repository.insertar_usuario(
+        conn,
+        username=datos.username,
+        nombres=datos.nombres,
+        apellidos=datos.apellidos,
+        email=datos.email,
+        cedula=datos.cedula,
+        agencia_id=int(datos.id_agencia),
+        rol=datos.rol,
+    )
+    asignadas = (
+        datos.id_agencias if datos.id_agencias is not None else [datos.id_agencia]
+    )
+    multiagencia.inicializar(conn, id_nuevo, asignadas, datos.id_agencia, actor)
+    return id_nuevo
 
 
 # --- AUT-07 ------------------------------------------------------------------------
@@ -1246,6 +1327,12 @@ def actualizar_usuario(
                 nuevo_estado = (
                     cambios.estado if cambios.estado != fila["Estado"] else None
                 )
+                if fila["Estado"] == "Invitado" and nuevo_estado == "Activo":
+                    raise problema(
+                        409,
+                        "INVITACION_PENDIENTE",
+                        "El usuario invitado se activa al completar su primer ingreso.",
+                    )
                 nuevo_email = (
                     cambios.email
                     if cambios.email and cambios.email != fila["Email"].lower()
