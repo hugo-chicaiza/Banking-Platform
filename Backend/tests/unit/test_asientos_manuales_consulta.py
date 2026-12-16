@@ -29,6 +29,7 @@ _TRAZABILIDAD = {
     "id_usuario_aprobacion": None,
     "nombre_usuario_aprobacion": None,
     "fecha_hora_aprobacion": None,
+    "documento_soporte": None,
 }
 
 
@@ -100,7 +101,7 @@ def test_con05_manual_sin_contabilizar_trae_las_lineas_del_borrador(
         repository,
         "lineas_borrador_manual",
         lambda c, i: [
-            _linea(),
+            _linea(glosa="Vacaciones de caja"),
             _linea(
                 id_movimiento_contable=502,
                 id_cuenta_contable=1213,
@@ -128,6 +129,7 @@ def test_con05_manual_sin_contabilizar_trae_las_lineas_del_borrador(
             "monto": 150.25,
             "idTransaccion": None,
             "idAgencia": "001",
+            "glosa": "Vacaciones de caja",
         },
         {
             "idMovimientoContable": 502,
@@ -137,6 +139,7 @@ def test_con05_manual_sin_contabilizar_trae_las_lineas_del_borrador(
             "monto": 100.0,
             "idTransaccion": None,
             "idAgencia": "001",
+            "glosa": None,
         },
     ]
 
@@ -162,6 +165,22 @@ def test_con05_lo_demas_trae_los_movimientos_contables(client, monkeypatch, asie
 
     assert r.status_code == 200
     assert r.json()["detalle"][0]["idTransaccion"] == 9
+
+
+def test_con05_contabilizado_trae_la_glosa_de_cada_movimiento(client, monkeypatch):
+    monkeypatch.setattr(
+        repository, "obtener_asiento", lambda c, i: _asiento(estado="CONTABILIZADO")
+    )
+    monkeypatch.setattr(
+        repository,
+        "movimientos_asiento",
+        lambda c, i: [_linea(), _linea(id_movimiento_contable=502)],
+    )
+    monkeypatch.setattr(repository, "glosas_asiento", lambda c, i: {502: "Ajuste"})
+
+    detalle = client.get(f"{_ASIENTOS}/7").json()["detalle"]
+
+    assert [linea["glosa"] for linea in detalle] == [None, "Ajuste"]
 
 
 def test_con05_borrador_sin_lineas(client, monkeypatch):

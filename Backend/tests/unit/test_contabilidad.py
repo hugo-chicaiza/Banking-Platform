@@ -481,6 +481,7 @@ _TRAZABILIDAD = {
     "id_usuario_aprobacion": None,
     "nombre_usuario_aprobacion": None,
     "fecha_hora_aprobacion": None,
+    "documento_soporte": None,
 }
 _TRAZABILIDAD_JSON = {
     "idUsuarioRegistro": 12,
@@ -489,6 +490,7 @@ _TRAZABILIDAD_JSON = {
     "idUsuarioAprobacion": None,
     "nombreUsuarioAprobacion": None,
     "fechaHoraAprobacion": None,
+    "documentoSoporte": None,
 }
 
 _NO_LLEGA = Mock(side_effect=AssertionError("no debe llegar al repositorio"))
@@ -586,6 +588,7 @@ def test_con04_contrato_en_openapi():
         "monto",
         "idTransaccion",
         "idAgencia",
+        "glosa",
     }
 
 
@@ -1063,6 +1066,7 @@ def test_con05_devuelve_asiento_con_detalle(client, monkeypatch, rol):
                 "monto": 150.0,
                 "idTransaccion": 9_000_000_001,
                 "idAgencia": "001",
+                "glosa": None,
             },
             {
                 "idMovimientoContable": 11,
@@ -1072,6 +1076,7 @@ def test_con05_devuelve_asiento_con_detalle(client, monkeypatch, rol):
                 "monto": 150.0,
                 "idTransaccion": None,
                 "idAgencia": None,
+                "glosa": None,
             },
         ],
     }
