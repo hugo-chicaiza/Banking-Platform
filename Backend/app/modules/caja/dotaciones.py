@@ -136,7 +136,7 @@ def _asignada_a_mi(
         usuario is not None
         and actor is not None
         and estado == "PENDIENTE"
-        and {"SUPERVISOR", "ADMIN"} & set(usuario.roles)
+        and bool({"SUPERVISOR", "ADMIN"} & set(usuario.roles))
         and fila["AutorizadoPor"] == actor
         and fila["SolicitadoPor"] != actor
     )
