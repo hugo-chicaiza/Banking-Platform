@@ -6,7 +6,8 @@ IF OBJECT_ID('Cuentas.PagoJudicial') IS NULL
 CREATE TABLE Cuentas.PagoJudicial(
  IdSolicitud bigint PRIMARY KEY, IdRetencion bigint NOT NULL REFERENCES Cuentas.Retencion(IdRetencion),
  IdTransaccion bigint NOT NULL UNIQUE, IdAsiento bigint NOT NULL UNIQUE,
- Monto decimal(18,2) NOT NULL CHECK(Monto>0), Evidencia char(64) NOT NULL UNIQUE,
+ Monto decimal(18,2) NOT NULL CHECK(Monto>0),
+ Evidencia varchar(64) NOT NULL UNIQUE CHECK (LEN(Evidencia) = 64),
  IdBeneficiario bigint NOT NULL, IdDestino bigint NOT NULL,
  RegistradoUTC datetime2 NOT NULL DEFAULT SYSUTCDATETIME()
 );
