@@ -3,7 +3,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request
 from sqlalchemy import Connection
 
-from app.core.api.errors import ProblemDetailsRoute, problema
+from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_auth, require_permiso
 from app.modules.aprobaciones import router as apr
@@ -17,6 +17,7 @@ from app.modules.parametros.service import hoy
 router = APIRouter(
     route_class=ProblemDetailsRoute,
     tags=["cuentas"],
+    responses=RESPUESTAS_ERROR,
     dependencies=[Depends(require_auth)],
 )
 IdCuenta = Annotated[int, Path(gt=0, le=2147483647)]
@@ -64,6 +65,7 @@ def solicitar(
 @router.post(
     "/cuentas/{idCuenta}/retenciones/{idRet}/liberacion",
     operation_id="CTASolicitarLiberacion",
+    description="Solicita liberar solo el remanente. Para OrdenJudicial se exige evidenciaSha256 de LEVANTAMIENTO_JUDICIAL (409 LEVANTAMIENTO_REQUERIDO). La fecha fin no libera automáticamente una orden judicial. Requiere aprobación independiente.",
     status_code=202,
 )
 def liberar(
@@ -79,7 +81,11 @@ def liberar(
         actor,
         a.LIBERACION,
         Objetivo("Retencion", f"{idCuenta}:{idRet}", alcance(usuario)),
-        {"motivo": datos.motivo, "actor": actor.id_interno},
+        {
+            "motivo": datos.motivo,
+            "evidenciaSha256": datos.evidencia_sha256,
+            "actor": actor.id_interno,
+        },
         hoy(),
         apr.contexto(request, usuario),
     )
@@ -89,6 +95,7 @@ def liberar(
 @router.post(
     "/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion",
     operation_id="CTASolicitarEjecucionRetencion",
+    description="Solicita un pago interno por hasta el remanente retenido. Cada abono requiere una instrucción documental distinta. La respuesta 202 no mueve fondos. Tras la aprobación queda Activa si hay pendiente de orden y Ejecutada cuando se cubre el total.",
     status_code=202,
 )
 def ejecutar_pago_judicial(

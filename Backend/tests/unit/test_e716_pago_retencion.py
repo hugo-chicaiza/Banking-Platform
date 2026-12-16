@@ -28,6 +28,7 @@ def escenario(monkeypatch):
         "TipoRetencion": "OrdenJudicial",
         "Origen": "Manual",
         "Monto": Decimal("60.00"),
+        "MontoPagado": Decimal("0.00"),
         "MontoSolicitado": Decimal("60.00"),
         "FechaInicio": date(2026, 12, 1),
         "FechaFin": None,
@@ -50,7 +51,12 @@ def escenario(monkeypatch):
 
 def _preparar(conn, referencia="J-01"):
     datos = pago.PagoJudicialInterno(
-        medio="Interna", id_cuenta_destino=7, referencia_judicial=referencia
+        monto=Decimal("60.00"),
+        evidencia_sha256="a" * 64,
+        id_cliente_beneficiario=42,
+        medio="Interna",
+        id_cuenta_destino=7,
+        referencia_judicial=referencia,
     )
     return pago.preparar_pago_interno(conn, 12, 21, "001", datos, date(2026, 12, 14))
 
@@ -58,22 +64,29 @@ def _preparar(conn, referencia="J-01"):
 def test_congela_instruccion_sin_registrar_movimientos(escenario):
     _, cuenta, operable = escenario
     conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = None
     plan = _preparar(conn)
+    assert plan.despues["montoPagado"] == "60.00"
+    assert plan.despues["evidenciaSha256"] == "a" * 64
+    assert plan.despues["idClienteBeneficiario"] == 42
+    assert plan.despues["pendienteOrden"] == "0.00"
     assert plan.contenido == {
         "medio": "Interna",
         "idCuentaDestino": 7,
         "referenciaJudicial": "J-01",
-        "idCuentaOrigen": 12,
-        "idRetencion": 21,
+        "evidenciaSha256": "a" * 64,
         "idClienteBeneficiario": 42,
         "monto": "60.00",
+        "idCuentaOrigen": 12,
+        "idRetencion": 21,
+        "pagadoAnterior": "0.00",
     }
     assert [llamada.args for llamada in cuenta.call_args_list] == [
         (conn, 7, "001"),
         (conn, 12, "001"),
     ]
     operable.assert_called_once_with(conn, 7, "C", "SIS")
-    assert not conn.mock_calls
+    assert conn.execute.called
 
 
 @pytest.mark.parametrize(
@@ -108,11 +121,12 @@ def test_solicitud_sin_configuracion_no_produce_efectos(escenario, monkeypatch):
     monkeypatch.setattr(pago, "id_canal", lambda *_: 3)
     monkeypatch.setattr(pago.repository, "tipo_transaccion", lambda *_: None)
     conn = Mock()
+    conn.execute.return_value.scalar_one_or_none.return_value = None
     objetivo = Objetivo("Retencion", "12:21", "001")
     with pytest.raises(HTTPException) as error:
         pago.PagoRetencion().preparar(conn, objetivo, _contenido(), date(2026, 12, 14))
     assert error.value.status_code == 503
-    assert not conn.mock_calls
+    assert conn.execute.called
 
 
 def _contenido():
@@ -121,6 +135,9 @@ def _contenido():
             "medio": "Interna",
             "idCuentaDestino": 7,
             "referenciaJudicial": "J-01",
+            "evidenciaSha256": "a" * 64,
+            "idClienteBeneficiario": 42,
+            "monto": "60.00",
         },
         "actor": 1,
     }
@@ -184,10 +201,10 @@ def test_efectos_comparten_conexion_y_estado_se_confirma_despues_del_asiento(
     monkeypatch.setattr(pago.repository, "vincular_solicitud", vinculo)
     monkeypatch.setattr(pago.repository, "aplicar_movimiento_cuenta", movimiento)
     monkeypatch.setattr(pago, "generar_asiento", asiento)
+    conn.execute.return_value.scalar_one_or_none.return_value = None
     contenido = cast("dict", _contenido()["datos"]) | {
         "actor": 1,
-        "monto": "60.00",
-        "idClienteBeneficiario": 42,
+        "pagadoAnterior": "0.00",
     }
     objetivo = Objetivo("Retencion", "12:21", "001")
     if asiento_falla:
@@ -202,7 +219,7 @@ def test_efectos_comparten_conexion_y_estado_se_confirma_despues_del_asiento(
         (conn, 17, 7, "C", None, Decimal("60.00"), 14),
     ]
     assert asiento.call_args.args[0] is conn
-    assert conn.execute.call_count == (1 if asiento_falla else 2)
+    assert conn.execute.call_count == (2 if asiento_falla else 3)
     if not asiento_falla:
         assert conn.execute.call_args.args[1]["asiento"] == 25
     conn.commit.assert_not_called()
@@ -214,4 +231,12 @@ def test_cuenta_origen_bloqueada_no_se_desbloquea_para_debitar(escenario):
     with pytest.raises(HTTPException) as rechazo:
         _preparar(Mock())
     assert rechazo.value.status_code == 409
+    operable.assert_not_called()
+
+
+def test_titular_incorrecto(escenario):
+    _, cuenta, operable = escenario
+    cuenta.return_value["IdCliente"] = 999
+    with pytest.raises(HTTPException, match="BENEFICIARIO_INVALIDO"):
+        _preparar(Mock())
     operable.assert_not_called()

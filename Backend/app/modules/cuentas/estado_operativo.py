@@ -114,6 +114,25 @@ def reactivar(
     )
 
 
+def _validar_bloqueo_judicial(conn: Connection, id_cuenta: int) -> None:
+    if (
+        conn.execute(
+            text("""
+        SELECT TOP(1) 1 FROM Cuentas.Retencion WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdCuenta=:id AND TipoRetencion='OrdenJudicial'
+          AND Estado='Activa' AND MontoSolicitado>Monto
+    """),
+            {"id": id_cuenta},
+        ).scalar_one_or_none()
+        is not None
+    ):
+        raise problema(
+            409,
+            "BLOQUEO_JUDICIAL_VIGENTE",
+            "Debe resolverse la orden judicial antes de desbloquear.",
+        )
+
+
 def _desbloquear(conn: Connection, objetivo: Objetivo, actor: int) -> None:
     id_cuenta = int(objetivo.id)
     agencia = _agencia(objetivo)
@@ -124,6 +143,7 @@ def _desbloquear(conn: Connection, objetivo: Objetivo, actor: int) -> None:
         )
     clientes.validar_activacion_cuenta(conn, cliente)
     exigir_estado(bloquear_en_agencia(conn, id_cuenta, agencia), "BLOQUEADA")
+    _validar_bloqueo_judicial(conn, id_cuenta)
     repository.actualizar_estado_cuenta(conn, id_cuenta, "ACTIVA")
     evento(
         conn,
@@ -168,6 +188,7 @@ class Desbloqueo:
         exigir_estado(
             bloquear_en_agencia(conn, id_cuenta, _agencia(objetivo)), "BLOQUEADA"
         )
+        _validar_bloqueo_judicial(conn, id_cuenta)
         ultimo = conn.execute(
             text("""
             SELECT MAX(IdCuentaEvento) FROM Cuentas.CuentaEvento

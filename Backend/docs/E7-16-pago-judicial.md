@@ -1,15 +1,17 @@
 # E7-16 · Pago judicial interno
 
-`POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion` recibe `medio: Interna`, `idCuentaDestino` y `referenciaJudicial`. Devuelve 202 con el identificador de E0-08. La instrucción se congela y puede seguirse en las rutas de aprobación existentes. El alta de la solicitud carece de efectos sobre saldos, movimientos y asientos.
+`POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion` recibe `medio: Interna`, `idCuentaDestino` `referenciaJudicial`, `monto`, `idClienteBeneficiario` y `evidenciaSha256`. Devuelve 202 con el identificador de E0-08. La instrucción se congela y puede seguirse en las rutas de aprobación existentes. El alta de la solicitud carece de efectos sobre saldos, movimientos y asientos.
 
 | Capacidad | Permiso candidato | Alcance |
 | --- | --- | --- |
 | Solicitar un pago judicial | `ret-ejecutar` | Rol candidato Cumplimiento y agencia de la retención |
 | Aprobar el pago | `ret-ejecutar:aprobar` | Otra persona con permiso efectivo y alcance en la agencia |
 
-Los permisos se reconocen en el backend sin concesiones por rol. Se requiere registrar la operación `RET-EJECUTAR` para el objetivo `Retencion` en SeguridadDB y confirmar los permisos efectivos en WorkOS. Los fondos deben estar íntegramente retenidos, la orden debe estar vigente y la cuenta origen debe estar activa. Una cuenta bloqueada requiere resolución institucional. Una retención de otro tipo, un pago en efectivo y las retenciones parciales quedan fuera del circuito automático.
+Los permisos se reconocen en el backend sin concesiones por rol. Se requiere registrar la operación `RET-EJECUTAR` para el objetivo `Retencion` en SeguridadDB y confirmar los permisos efectivos en WorkOS. La instrucción requiere evidencia E5-08 del titular de origen, limpia, sin reemplazo y de clase ORDEN_PAGO_JUDICIAL. El SHA-256 identifica una instrucción de pago de un solo uso. El aprobador debe cotejar en el documento la autoridad, referencia, beneficiario, cuenta e importe. El servidor comprueba la titularidad del destino y vuelve a verificar la evidencia. El análisis antimalware no certifica la firma ni interpreta el texto.
 
-CooperativaDB confirma el descenso de saldo retenido, el débito, el crédito, el asiento AC-01, la transición a `Ejecutada` y el comprobante E0-08 en una transacción. La retención y las cuentas se revalidan bajo bloqueo. El comprobante y el vínculo único entre transacción y solicitud permiten recuperar la ejecución si se pierde la respuesta tras el commit.
+Cada abono queda en Cuentas.PagoJudicial. Monto conserva lo inmovilizado inicialmente. MontoPagado acumula pagos. Se permite pagar hasta el remanente retenido. Si queda una parte de la orden sin cobertura, continúa activa y bloqueada aunque el remanente retenido llegue a cero. No se capturan depósitos posteriores automáticamente. El bloqueo solo se admite si el evento vigente es el vinculado al alta de esa orden. Los bloqueos históricos sin vínculo requieren revisión. No se desbloquea al pagar.
+
+CooperativaDB confirma el descenso de saldo retenido, el débito, el crédito, el asiento AC-01, la transición a `Ejecutada` al cubrir la orden y el comprobante E0-08 en una transacción. La retención y las cuentas se revalidan bajo bloqueo. El comprobante y el vínculo único entre transacción y solicitud permiten recuperar la ejecución si se pierde la respuesta tras el commit.
 
 El asiento debe corresponder al auxiliar restringido del asiento original y al capital del producto destino, ambos imputables y distintos. Contabilidad y Cumplimiento deben ratificar el tratamiento de cargos, retenciones parciales y casos excepcionales.
 
@@ -25,7 +27,7 @@ El asiento debe corresponder al auxiliar restringido del asiento original y al c
 | 6 | Permisos `ret-ejecutar` (Cumplimiento) y `ret-ejecutar:aprobar` (otra persona) | Seguridad | WorkOS |
 | 7 | Fila SIS en `Permitido=1` | Operaciones | El mismo script con `e716_accion='HABILITAR'`: exige la plantilla del paso 3 aprobada y vigente |
 
-Verificadores de solo lectura: `scripts/sql/e7/verificar_e716_pago_judicial_cooperativa.sql` y `verificar_e716_pago_judicial_seguridad.sql`. Hasta el paso 7 la API responde 503 `CONFIGURACION_INCOMPLETA` o `PAGO_JUDICIAL_NO_CONFIGURADO`, sin efectos. Volver a `Permitido=0` también bloquea los reversos de la operación. Las pruebas SQL (`E716_SQL_LOCAL=1`) aplican las migraciones y el script sobre copias desechables con un código (`902016`), un prefijo (`QJD`) y una plantilla sintéticos.
+Verificadores de solo lectura: `scripts/sql/e7/verificar_e716_pago_judicial_cooperativa.sql` y `verificar_e716_pago_judicial_seguridad.sql`. Con evidencia válida y antes del paso 7 la API responde 503 `CONFIGURACION_INCOMPLETA` o `PAGO_JUDICIAL_NO_CONFIGURADO`, sin efectos. Volver a `Permitido=0` también bloquea los reversos de la operación. Las pruebas SQL (`E716_SQL_LOCAL=1`) aplican las migraciones y el script sobre copias desechables con un código (`902016`), un prefijo (`QJD`) y una plantilla sintéticos.
 
 ## Publicación (apagada)
 
@@ -36,7 +38,7 @@ Orden exacto de despliegue:
 1. Verificar en SSMS que existen las migraciones previas: E6-05 (`202611241400_cuentas_retenciones`, `202611251400_cuentas_origen_retenciones`, `202611271100_auditoria_retencion`) y `202612082000_contabilidad_tipos_asiento_modulo` en CooperativaDB.
 2. SeguridadDB: `migrations/seguridad/202612161600_e716_pago_judicial.up.sql`.
 3. CooperativaDB: `migrations/cooperativa/202612161600_e716_pago_judicial.up.sql`.
-4. Desplegar el backend.
+4. Aplicar E5-08 y 202612171000_e605_remanente antes de 202612171100_e716_pagos en CooperativaDB. Resolver las solicitudes del contrato anterior antes de actualizar. Desplegar el backend. La clase documental queda inactiva hasta habilitación institucional. Mantener los controles existentes de canal, plantilla y permisos.
 5. Ejecutar los verificadores de solo lectura de ambas bases.
 6. Pasos 3 a 7 de la tabla de habilitación, en ese orden, solo cuando las decisiones institucionales estén tomadas.
 
@@ -46,7 +48,7 @@ Reversión: los `.down.sql` en orden inverso (CooperativaDB, luego SeguridadDB),
 
 `POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion` (`CTASolicitarEjecucionRetencion`).
 
-Cuerpo `PagoJudicialInterno`: `medio` (solo `"Interna"`), `idCuentaDestino` (entero positivo) y `referenciaJudicial` (1 a 60 caracteres).
+Cuerpo `PagoJudicialInterno`: `medio` (solo `"Interna"`), `idCuentaDestino` (entero positivo) y `referenciaJudicial` (1 a 60 caracteres), `monto` positivo con hasta dos decimales, `idClienteBeneficiario` entero positivo y `evidenciaSha256` de 64 caracteres hexadecimales en minúsculas. Los errores BENEFICIARIO_INVALIDO y EVIDENCIA_INVALIDA devuelven 409.
 
 Respuesta 202 `SolicitudAceptada`. El seguimiento y la aprobación usan las rutas E0-08 existentes (`/aprobaciones`).
 
@@ -62,8 +64,8 @@ Errores que la pantalla debe mostrar por `codigo`:
 
 La acción solo debe mostrarse a quien tenga `ret-ejecutar` (`/auth/me`).
 
-El destino interbancario requiere una integración que use los fondos de la retención exactamente una vez y un tratamiento institucional para la devolución de una orden. La API admite el destino interno mientras esa integración está pendiente.
-## Destino interbancario · diseño pendiente de aprobación institucional
+El contrato admite exclusivamente pagos internos. El siguiente anexo histórico queda fuera de alcance y no es una instrucción de implementación.
+## Anexo histórico excluido del contrato
 
 El issue #411 incluye el destino interbancario en la descripción y el trabajo de backend. El primer criterio de aceptación prueba solo el destino interno. El contrato vigente admite exclusivamente `Interna`. Una petición interbancaria se rechaza en la validación, antes de E0-08 y sin efectos financieros. La revisión no cambia ninguna migración interbancaria aplicada.
 

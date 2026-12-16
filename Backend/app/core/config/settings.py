@@ -97,10 +97,31 @@ class Settings(BaseSettings):
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
     revelacion_exige_mfa: bool = True
 
-    e104_politica_roles_activa: bool = False
-    e104_politica_roles: str | None = None
-    e104_permiso_aprobar_roles: str = ""
-    e104_recuperar_correo: bool = False
+    @property
+    def e104_politica_roles_activa(self) -> bool:
+        from app.modules.auth.politica_roles import institucional
+
+        return institucional().activa
+
+    @property
+    def e104_politica_roles(self) -> str | None:
+        from app.modules.auth.politica_roles import institucional
+
+        politica = institucional().politica
+        return politica.model_dump_json() if politica else None
+
+    @property
+    def e104_permiso_aprobar_roles(self) -> str:
+        from app.modules.auth.politica_roles import institucional
+
+        return institucional().permiso
+
+    @property
+    def e104_recuperar_correo(self) -> bool:
+        from app.modules.auth.politica_roles import institucional
+
+        return institucional().recuperar_correo
+
     e907_instrumentos_demo: bool = False
     e913_devengo_cierre: bool = False
     e613_inicio_devengo: date | None = None

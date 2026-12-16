@@ -1,9 +1,13 @@
 """Política institucional explícita para los perfiles reconocidos por el backend."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
@@ -54,6 +58,54 @@ class PoliticaRoles(BaseModel):
         if any(a in propuestos and b in propuestos for a, b in self.incompatibles):
             raise problema(422, "ROLES_INCOMPATIBLES", "Los roles son incompatibles.")
         return bool(self.privilegiados & (propuestos - anteriores))
+
+
+CLAVE = "SEG_POLITICA_ROLES"
+
+
+class Configuracion(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    activa: bool
+    recuperar_correo: bool
+    permiso: str = Field(max_length=128, pattern=r"^[a-zA-Z0-9_:.\-]*$")
+    politica: PoliticaRoles | None
+
+    @model_validator(mode="after")
+    def completa(self) -> "Configuracion":
+        if self.activa and (not self.permiso or self.politica is None):
+            raise ValueError("Falta política o permiso.")
+        return self
+
+
+def institucional() -> Configuracion:
+    from app.core.database.db import get_engine
+    from app.modules.parametros.general import valor
+
+    apagada = Configuracion(
+        activa=False, recuperar_correo=False, permiso="", politica=None
+    )
+    if not get_settings().cooperativa_db_server:
+        return apagada
+    try:
+        with get_engine("cooperativa").connect() as conn:
+            dato = valor(
+                conn, CLAVE, datetime.now(ZoneInfo("America/Guayaquil")).date()
+            )
+        return Configuracion.model_validate_json(str(dato))
+    except HTTPException as error:
+        if (
+            error.status_code == 404
+            and isinstance(error.detail, dict)
+            and error.detail.get("code") == "VALOR_NO_DISPONIBLE"
+        ):
+            return apagada
+        raise
+    except (ValidationError, SQLAlchemyError):
+        raise problema(
+            503,
+            "POLITICA_ROLES_NO_CONFIGURADA",
+            "Política institucional no disponible.",
+        ) from None
 
 
 def vigente() -> PoliticaRoles:
