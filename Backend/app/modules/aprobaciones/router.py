@@ -1,7 +1,6 @@
 """API de aprobaciones con identidad efectiva y contexto multiagencia existentes."""
 
 from datetime import datetime
-from functools import lru_cache
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -71,7 +70,6 @@ class Solicitar(CamelModel):
         return valor
 
 
-@lru_cache
 def servicio() -> Servicio:
     return Servicio(motor("seguridad"), motor("cooperativa"), registro_inicial())
 
