@@ -13,6 +13,12 @@ SELECT c.CodigoCanal, t.Permitido, t.CodigoProcesamiento, t.CodigoTipoAsiento, t
 FROM Transacciones.TipoTransaccionCanal t JOIN Canal.Canal c ON c.IdCanal=t.IdCanal
 WHERE t.CodigoTipo='Ejecucion_Retencion';
 
+SELECT v.Codigo,d.Estado,d.ObligatorioNatural,d.ObligatorioJuridico,
+       CASE WHEN d.Estado='A' AND d.ObligatorioNatural=0 AND d.ObligatorioJuridico=0
+            THEN 'OK' ELSE 'REVISAR' END AS Resultado
+FROM (VALUES ('ORDEN_PAGO_JUDICIAL'),('LEVANTAMIENTO_JUDICIAL')) v(Codigo)
+LEFT JOIN Catalogo.ClaseDocumentoCliente d ON d.Codigo=v.Codigo;
+
 SELECT p.IdPlantillaAsiento, p.Version, p.Estado, p.VigenciaDesde, p.VigenciaHasta, p.AprobadoPor,
        d.Orden, d.TipoMovimiento, d.OrigenCuenta, d.CodigoRol, d.ComponenteImporte, d.IdCuentaContable,
        CASE WHEN p.Estado=1 AND p.AprobadoPor IS NOT NULL AND p.VigenciaDesde<=@hoy
