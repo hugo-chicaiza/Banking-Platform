@@ -19,6 +19,35 @@ _TextoMedio = Annotated[
 ]
 
 
+class ConsultaUsuarios(CamelModel):
+    """Texto libre (nombre, correo o documento) para elegir al usuario del filtro."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    q: Annotated[
+        str,
+        StringConstraints(min_length=2, max_length=60, pattern=r"^[^\x00-\x1f\x7f]*$"),
+    ]
+    page: Annotated[int, Field(ge=1)] = 1
+    page_size: Annotated[int, Field(ge=1, le=20)] = 10
+
+
+class UsuarioOpcion(CamelModel):
+    """Solo lo necesario para reconocer al usuario: sin correo ni documento."""
+
+    id: int
+    nombre: str
+    rol: str
+    agencia: str | None = None
+
+
+class PageUsuarios(CamelModel):
+    items: list[UsuarioOpcion]
+    page: int
+    page_size: int
+    total: int
+
+
 class FiltrosBusqueda(CamelModel):
     """Filtros de búsqueda de eventos de auditoría."""
 
