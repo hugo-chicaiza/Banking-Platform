@@ -43,6 +43,7 @@ from app.modules.caja import (
     aportes,
     aprobacion_monetaria,
     dotaciones,
+    estado_caja,
     fin_de_dia,
     limite_efectivo,
     redenciones,
@@ -219,6 +220,31 @@ def solicitar_limite_efectivo(
         contexto(request, usuario),
     )
     return SolicitudAceptada(id_solicitud=id_solicitud)
+
+
+# Activar o desactivar una ventanilla: solo ADMIN, con motivo al desactivar.
+@router.patch(
+    "/cajas-fisicas/{idCajaFisica}/estado",
+    response_model=estado_caja.CajaEstadoResultado,
+    operation_id="CAJ01Estado",
+    dependencies=[Depends(require_roles("ADMIN")), Depends(solo_parametros())],
+)
+def cambiar_estado_caja(
+    id_caja: IdCajaFisica,
+    datos: estado_caja.CajaEstadoEntrada,
+    conn: Conexion,
+    actor: Actual,
+    usuario: UsuarioActual,
+    request: Request,
+) -> estado_caja.CajaEstadoResultado:
+    return estado_caja.cambiar(
+        conn,
+        id_caja,
+        datos,
+        actor,
+        contexto(request, usuario),
+        lambda agencia: alcance_operativo(actor, usuario, agencia),
+    )
 
 
 # ---------------------------------------------------------------------

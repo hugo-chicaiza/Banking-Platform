@@ -776,6 +776,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     # Máximo de efectivo de una caja: solicitud a la cola E1-10
     ("PUT", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo"): ("ADMIN",),
+    ("PATCH", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado"): ("ADMIN",),
     # CAJ-02: consulta de jornadas
     ("GET", "/api/v1/caja/jornadas"): (
         "SUPERVISOR",
@@ -1036,6 +1037,7 @@ ROLES_POR_RUTA.update(
             "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}",
         ): LECTURA_CONTABLE,
         ("GET", "/api/v1/atm/redes/partidas"): LECTURA_CONTABLE,
+        ("POST", "/api/v1/atm/simulador/pin-block"): PERMISOS["atm-operar"],
         ("GET", "/api/v1/atm/terminales"): PERMISOS["atm-consultar"],
         ("POST", "/api/v1/atm/terminales"): PERMISOS["atm-administrar"],
         ("GET", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-consultar"],
@@ -1075,6 +1077,11 @@ ROLES_POR_RUTA.update(
             "AUDITOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/opciones"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
+        ("POST", "/api/v1/auditoria/usuarios/busqueda"): (
             "ADMIN",
             "SUPERVISOR",
             "AUDITOR",
@@ -1403,6 +1410,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             "/api/v1/parametros/{clave}/valores",
             "/api/v1/parametros/{clave}/valores/{id_valor}",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo",
+            "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado",
         }
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
