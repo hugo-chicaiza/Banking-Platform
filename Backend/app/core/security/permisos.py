@@ -23,7 +23,8 @@ _TODOS = (
 
 PERMISOS: dict[str, tuple[str, ...]] = {
     "seg-sesion-cerrar": ("ADMIN",),
-    # E0-08: permisos de aprobacion acordados; nunca se conceden por ser ADMIN.
+    # E0-08: permisos de aprobacion acordados. ADMIN aprueba toda la cola sin ellos
+    # (Operacion.permite_aprobar), por lo que no necesita asignarse en WorkOS.
     "parametros:aprobar": ("SUPERVISOR",),
     "agencias:aprobar": ("SUPERVISOR",),
     "cuentas:aprobar": ("SUPERVISOR",),

@@ -108,12 +108,12 @@ def test_perfil_tarjetas_independiente_de_permisos_workos(
 
     admin = replace(
         usuario_con_roles("ADMIN"),
-        permisos=("tar-solicitar:aprobar", "tar-estado:aprobar", "prd-estado"),
+        permisos=("prd-estado",),
     )
     permisos = sesion_service.perfil(admin).permisos
     assert "prd-estado" in permisos and "tar-estado" in permisos
-    assert "tar-solicitar:aprobar" not in permisos
-    assert "tar-estado:aprobar" not in permisos
+    # ADMIN es superior al supervisor: aprueba por rol, sin permisos de WorkOS.
+    assert {"tar-solicitar:aprobar", "tar-estado:aprobar"} <= set(permisos)
 
 
 def test_auditor_no_adquiere_acciones_operativas_de_tarjetas(entorno):

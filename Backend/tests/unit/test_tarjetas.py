@@ -989,7 +989,8 @@ def test_e610_impide_autoaprobacion(client, monkeypatch, seg):
 @pytest.mark.parametrize(
     ("rol", "bloqueador", "codigo"),
     [
-        ("ADMIN", 2, "SIN_PERMISO_APROBACION"),
+        ("ADMIN", 2, None),
+        ("ADMIN", 1, "AUTOAPROBACION_NO_PERMITIDA"),
         ("SUPERVISOR", 1, "AUTOAPROBACION_NO_PERMITIDA"),
         ("SUPERVISOR", 2, None),
     ],
@@ -1011,8 +1012,7 @@ def test_desbloqueo_usa_funcion_y_segunda_persona(
         "ultimo_bloqueo",
         lambda *_: {"realizado_por": bloqueador, "bloqueo_pin": False},
     )
-    permisos = ("tar-estado:aprobar",) if rol == "ADMIN" else ()
-    simular_sesion(app, replace(usuario_con_roles(rol), permisos=permisos))
+    simular_sesion(app, replace(usuario_con_roles(rol), permisos=()))
     respuesta = client.post(
         f"{BASE}/301/estado", json={"estado": "Activa", "motivo": "Revisión aprobada"}
     )
