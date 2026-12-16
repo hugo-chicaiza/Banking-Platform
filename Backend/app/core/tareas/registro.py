@@ -121,7 +121,14 @@ def _devengar_interes_credito() -> Conteo:
     return ejecutar()
 
 
+def _cerrar_sesiones_vencidas() -> Conteo:
+    from app.modules.auth.sesiones_tarea import ejecutar
+
+    return ejecutar()
+
+
 TAREAS: dict[str, Tarea] = {
+    "SES_CIERRE_VENCIDAS": Tarea("SES_CIERRE_VENCIDAS", _cerrar_sesiones_vencidas),
     **TAREAS_CLIENTES,
     "CRE_VENCER_APROBACIONES": Tarea(
         "CRE_VENCER_APROBACIONES", _vencer_aprobaciones_credito
@@ -154,6 +161,7 @@ def codigos() -> list[str]:
 # Cadencia de cada tarea (unica fuente del planificador). Hora de Ecuador. Las diarias
 # de credito van en orden: vencimientos, debito, mora, devengo.
 CADENCIAS: dict[str, Cadencia] = {
+    "SES_CIERRE_VENCIDAS": cada(60),
     "APR_RECUPERACION": cada(60),
     "APR_AUD_RELEVO": cada(60),
     "APR_RESUMEN_ANTIGUAS": diaria("00:01"),
