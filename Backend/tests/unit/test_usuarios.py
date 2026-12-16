@@ -1188,6 +1188,15 @@ def test_cierre_administrativo_exige_permiso_explicito(client, monkeypatch):
     assert llamadas[0][0] == 2
 
 
+def test_listado_y_cierre_individual_exigen_permiso_explicito(client):
+    simular_sesion(app, replace(ADMIN, permisos=()))
+    ruta = "/api/v1/seguridad/sesiones"
+    assert client.get(ruta, params={"idUsuario": 2}).status_code == 403
+    assert (
+        client.delete(f"{ruta}/{'a' * 64}", params={"idUsuario": 2}).status_code == 403
+    )
+
+
 def test_bloquear_exige_motivo(client, workos):
     r = client.patch(f"{BASE}/2", json={"estado": "Bloqueado"})
 
