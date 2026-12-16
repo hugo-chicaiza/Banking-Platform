@@ -1,15 +1,18 @@
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
+from io import BytesIO
 from typing import Any, Self
 from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from pypdf import PdfReader
 from sqlalchemy.exc import OperationalError
 
 from app.core.pdf.institucion import Institucion
 from app.modules.transacciones import comprobantes
+from app.modules.transacciones.recibo_pdf import generar_recibo
 from tests.caja_contexto import usuario
 
 
@@ -24,6 +27,7 @@ def test_pdf_registra_impresion_y_auditoria(
         "NumeroComprobante": "COMP-001",
         "TipoTransaccion": "Deposito",
         "Monto": Decimal("100.00"),
+        "Estado": "Completada",
         "FechaHoraSistema": instante,
         "FechaContable": date(2026, 11, 30),
         "Terminacion": "1234",
@@ -53,6 +57,11 @@ def test_pdf_registra_impresion_y_auditoria(
     assert nombres == [7]
 
     assert contenido.startswith(b"%PDF")
+    pagina = PdfReader(BytesIO(contenido)).pages[0]
+    texto = pagina.extract_text()
+    assert "$100,00" in texto and "$0,00" in texto
+    assert "30/11/2026 12:00:00" in texto
+    assert ("REIMPRESIÓN" in texto) is reimpresion
     assert conn.execute.call_args.args[1] == {
         "id": 1,
         "tipo": "Reimpresion" if reimpresion else "Original",
@@ -101,7 +110,7 @@ def test_saldo_para_titular_o_autorizado_verificado(
     monkeypatch: pytest.MonkeyPatch, rol: str
 ) -> None:
     lineas = _lineas(monkeypatch, RolPersona=rol)
-    assert lineas["Saldo posterior"] == "899.50"
+    assert lineas["Saldo posterior"] == Decimal("899.50")
     assert lineas["En ventanilla"] == "Luz Prueba"
 
 
@@ -126,19 +135,74 @@ def test_transferencia_enmascara_ambas_cuentas_y_usa_comision_del_origen(
     lineas = _lineas(
         monkeypatch, TipoTransaccion="Transferencia_Enviada", TerminacionDestino="9876"
     )
-    assert lineas["Operación"] == "Transferencia"
+    assert lineas["Operación"] == "Transferencia interna"
     assert lineas["Cuenta"] == "****1234"
     assert lineas["Cuenta destino"] == "****9876"
-    assert lineas["Comisión"] == "0.25"
+    assert lineas["Comisión"] == Decimal("0.25")
+    assert lineas["Total debitado"] == Decimal("100.25")
 
 
 def test_el_impuesto_se_separa_de_la_comision(monkeypatch: pytest.MonkeyPatch) -> None:
     lineas = _lineas(monkeypatch, impuesto=Decimal("0.07"))
-    assert lineas["Comisión"] == "0.43"
-    assert lineas["Impuesto de la comisión"] == "0.07"
+    assert lineas["Comisión"] == Decimal("0.43")
+    assert lineas["Impuesto de la comisión"] == Decimal("0.07")
+    assert lineas["Total debitado"] == Decimal("100.50")
     sin_impuesto = _lineas(monkeypatch)
-    assert sin_impuesto["Comisión"] == "0.50"
+    assert sin_impuesto["Comisión"] == Decimal("0.50")
     assert "Impuesto de la comisión" not in sin_impuesto
+
+
+def test_total_del_deposito_es_el_abono_neto(monkeypatch: pytest.MonkeyPatch) -> None:
+    lineas = _lineas(monkeypatch, TipoTransaccion="Deposito", impuesto=Decimal("0.07"))
+    assert lineas["Total acreditado"] == Decimal("99.50")
+
+
+def test_recibo_de_80_mm_crece_con_sus_campos_y_conserva_los_importes() -> None:
+    instante = datetime(2026, 12, 17, 2, 3, 4, tzinfo=UTC)
+    campos: list[tuple[str, object]] = [
+        ("Operación", "Transferencia interna"),
+        ("Comprobante", "00000123"),
+        ("Fecha de operación", instante),
+        ("Agencia", "002"),
+        ("Cajero", "Operadora ficticia"),
+        ("Cuenta", "****0007"),
+        ("Monto", Decimal("9999999999999999.99")),
+        ("Comisión", Decimal("0.01")),
+        ("Impuesto de la comisión", Decimal(0)),
+        ("Total debitado", Decimal("10000000000000000.00")),
+        ("Fecha contable", date(2026, 12, 16)),
+        ("Generado por", "Operadora ficticia"),
+        ("Generado el", instante),
+    ]
+    entidad = Institucion("EnquoCoop")
+    original = PdfReader(BytesIO(generar_recibo(entidad, campos, "Completada", False)))
+    nombre_largo = "NOMBRE FICTICIO " * 18 + "TERMINA"
+    extras: list[tuple[str, object]] = [
+        ("En ventanilla", nombre_largo),
+        ("Cuenta destino", "****0020"),
+    ]
+    larga = PdfReader(
+        BytesIO(generar_recibo(entidad, [*campos, *extras], "Completada", True))
+    )
+    assert len(original.pages) == len(larga.pages) == 1
+    corta, completa = original.pages[0], larga.pages[0]
+    assert float(completa.mediabox.width) == pytest.approx(80 * 72 / 25.4, abs=0.01)
+    assert completa.mediabox.height > corta.mediabox.height
+    preferencias = larga.viewer_preferences
+    assert preferencias is not None and preferencias["/PrintScaling"] == "/None"
+    texto = completa.extract_text()
+    assert "00000123" in texto and "002" in texto
+    assert "****0007" in texto and "****0020" in texto
+    assert "16/12/2026 21:03:04" in texto
+    for importe in (
+        "$9.999.999.999.999.999,99",
+        "$10.000.000.000.000.000,00",
+        "$0,01",
+        "$0,00",
+    ):
+        assert importe in texto
+        assert importe in corta.extract_text()
+    assert "TERMINA" in texto and "REIMPRESIÓN" in texto
 
 
 @pytest.mark.parametrize(("columna", "esperado"), [(None, 0), (9, Decimal("0.07"))])
@@ -197,8 +261,8 @@ def test_comprobante_de_reverso_usa_la_original(
     assert origenes == [40]
     assert lineas["Operación"] == "Reverso de aporte a certificados"
     assert lineas["Comprobante reversado"] == "VEN-001-0000040"
-    assert lineas["Comisión devuelta"] == "0.43"
-    assert lineas["Impuesto devuelto"] == "0.07"
+    assert lineas["Comisión devuelta"] == Decimal("0.43")
+    assert lineas["Impuesto devuelto"] == Decimal("0.07")
     assert "Comisión" not in lineas
     assert "Saldo posterior" not in lineas
     assert "En ventanilla" not in lineas
