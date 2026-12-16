@@ -174,6 +174,7 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
         for archivo in (
             "202612020920_e907_firmas.up.sql",
             "202612031710_e908_plan_estructurado.up.sql",
+            "202612162100_creditos_plan_pdf_estado.up.sql",
         ):
             conn.exec_driver_sql(
                 (migraciones / archivo).read_text(encoding="utf-8-sig")

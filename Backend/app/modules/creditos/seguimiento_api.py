@@ -13,7 +13,7 @@ from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, seguridad
-from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
+from app.core.documentos.servicio import ErrorDocumento
 from app.core.pdf import respuesta_pdf
 from app.core.security.auth import UsuarioActual, require_roles
 from app.core.security.operador import (
@@ -21,7 +21,7 @@ from app.core.security.operador import (
     exigir_agencia,
     exigir_agencia_autorizada,
 )
-from app.modules.creditos import plan_pdf
+from app.modules.creditos import plan_versionado
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
 from app.modules.creditos.trazabilidad import (
     EvidenciaOperacion,
@@ -305,7 +305,7 @@ def obtener_pdf_plan(
         fila = (
             conn.execute(
                 text("""
-            SELECT ClaveDocumento,HashSha256 FROM Credito.CreditoPlanDocumento
+            SELECT ClaveDocumento,HashSha256,PdfAlmacenado FROM Credito.CreditoPlanDocumento
             WHERE IdSolicitud=:solicitud AND VersionPlan=:version
         """),
                 {"solicitud": credito["IdSolicitud"], "version": version},
@@ -316,8 +316,8 @@ def obtener_pdf_plan(
         if fila is None:
             raise problema(404, "PLAN_NO_ENCONTRADO", "El plan no existe.")
         try:
-            pdf = plan_pdf.leer_plan_pdf(
-                obtener_servicio(), fila["ClaveDocumento"], bytes(fila["HashSha256"])
+            pdf = plan_versionado.leer_pdf(
+                fila["ClaveDocumento"], bytes(fila["HashSha256"]), fila["PdfAlmacenado"]
             )
         except ErrorDocumento as exc:
             raise problema(

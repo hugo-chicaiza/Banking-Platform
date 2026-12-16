@@ -117,13 +117,28 @@ def _actor(roles, permisos=()):
     )
 
 
-def test_admin_aprueba_toda_la_cola_sin_permisos_workos():
+def test_admin_respeta_permisos_sensibles():
     from app.modules.aprobaciones.manejadores import registro_inicial
 
     operaciones = registro_inicial().operaciones()
     assert operaciones
     admin = _actor(["ADMIN"])
-    assert all(op.permite_aprobar(admin) for op in operaciones)
+    sensibles = {
+        "CTA-RETENCION",
+        "CTA-LIBERACION",
+        "RET-EJECUTAR",
+        "SEG-USUARIO-ROLES",
+        "SEG-USUARIO-ALTA",
+        "PAR-EDITAR",
+        "PAR-CANCELAR",
+    }
+    assert {"CTA-RETENCION", "CTA-LIBERACION", "RET-EJECUTAR", "PAR-EDITAR"} <= {
+        op.codigo for op in operaciones
+    }
+    for op in operaciones:
+        assert op.permite_aprobar(admin) == (op.codigo not in sensibles)
+        if op.codigo in sensibles:
+            assert op.permite_aprobar(_actor(["ADMIN"], [op.permiso_aprobacion]))
     # Quien no es ADMIN sigue sujeto a su rol o permiso.
     cajero = _actor(["CAJERO"])
     assert not any(op.permite_aprobar(cajero) for op in operaciones)

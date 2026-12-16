@@ -67,10 +67,11 @@ def cuenta(monkeypatch):
 
 def test_tope_usa_cierre_mensual_institucional(conn, cuenta, monkeypatch):
     monkeypatch.setattr(repo, "cierre_anterior", Mock(return_value=(2026, 11)))
+    monkeypatch.setattr(repo, "grupo_capital", Mock(return_value=84))
     balance = Mock(
         return_value={
             "cuentas": [
-                {"codigo_cuenta": "3103", "saldo_final": Decimal("3000.00")},
+                {"id_cuenta_contable": 84, "saldo_final": Decimal("3000.00")},
             ]
         }
     )
