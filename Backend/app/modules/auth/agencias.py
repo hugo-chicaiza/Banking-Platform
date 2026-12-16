@@ -257,10 +257,16 @@ def _alcance(
     return fila["UsuarioID"], principal, ids
 
 
+def alcance_sesion_en_transaccion(
+    conn: Connection, llave: str, roles: Sequence[str]
+) -> tuple[str, ...]:
+    return tuple(_alcance(conn, llave, roles)[2])
+
+
 def alcance_sesion(llave: str, roles: Sequence[str]) -> tuple[str, ...]:
     try:
         with get_engine("seguridad").connect() as conn:
-            return tuple(_alcance(conn, llave, roles)[2])
+            return alcance_sesion_en_transaccion(conn, llave, roles)
     except SQLAlchemyError:
         raise problema(
             503,

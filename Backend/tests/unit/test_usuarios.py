@@ -1175,6 +1175,19 @@ def test_desactivar_usuario_vinculado_cierra_sus_sesiones(client, workos):
     assert auth.motivo_revocacion("session_a") == "SESION_REVOCADA"
 
 
+def test_cierre_administrativo_exige_permiso_explicito(client, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(
+        service, "cerrar_sesiones_usuario", lambda *args: llamadas.append(args)
+    )
+    simular_sesion(app, replace(ADMIN, permisos=()))
+    assert client.delete(f"{BASE}/2/sesiones").status_code == 403
+    assert llamadas == []
+    simular_sesion(app, replace(ADMIN, permisos=("seg-sesion-cerrar",)))
+    assert client.delete(f"{BASE}/2/sesiones").status_code == 204
+    assert llamadas[0][0] == 2
+
+
 def test_bloquear_exige_motivo(client, workos):
     r = client.patch(f"{BASE}/2", json={"estado": "Bloqueado"})
 
@@ -1786,8 +1799,10 @@ def test_vinculo_solo_con_email_verificado(
         lambda _conn, id_workos: llamadas.append(f"acceso {id_workos}"),
     )
 
-    monkeypatch.setattr(repository, "invitado_para_ingreso", lambda *_: False)
-    service._vincular("user_7", "Ana@Correo.ec", verificado, "10.0.0.1", lambda: True)
+    monkeypatch.setattr(repository, "invitado_para_ingreso", lambda *_: None)
+    service._vincular(
+        "user_7", "Ana@Correo.ec", verificado, "10.0.0.1", lambda *_: True
+    )
 
     esperado = ["vincular user_7 ana@correo.ec"] if vincula else []
     assert llamadas == [*esperado, "acceso user_7"]
