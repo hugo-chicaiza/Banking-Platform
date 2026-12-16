@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+from hashlib import sha256
 from secrets import token_hex
 from typing import Annotated, Literal
 
@@ -38,6 +39,22 @@ PLANTILLA = "CUENTAS_RETENCION_PAGO"
 
 class PagoJudicialInterno(CamelModel):
     model_config = ConfigDict(extra="forbid")
+    monto: Decimal = Field(
+        gt=0,
+        max_digits=18,
+        decimal_places=2,
+        description="Importe de este abono, positivo y no superior al remanente.",
+        examples=["20.00"],
+    )
+    id_cliente_beneficiario: int = Field(
+        gt=0,
+        strict=True,
+        description="Titular indicado en la instrucción, verificado contra la cuenta destino.",
+    )
+    evidencia_sha256: str = Field(
+        pattern=r"^[a-f0-9]{64}$",
+        description="SHA-256 de una instrucción ORDEN_PAGO_JUDICIAL vigente y de uso único.",
+    )
     medio: Literal["Interna"]
     id_cuenta_destino: Annotated[int, Field(gt=0, le=2147483647)]
     referencia_judicial: Annotated[
@@ -76,16 +93,55 @@ def preparar_pago_interno(
             "REFERENCIA_JUDICIAL_INVALIDA",
             "La referencia no coincide con la orden.",
         )
-    monto: Decimal = fila["Monto"]
+    if datos.id_cliente_beneficiario != cuentas[datos.id_cuenta_destino]["IdCliente"]:
+        raise problema(
+            409, "BENEFICIARIO_INVALIDO", "El titular no coincide con la orden."
+        )
+    monto = datos.monto
+    restante = fila["Monto"] - fila["MontoPagado"]
+    bloqueada = (
+        origen["Estado"] == "Bloqueada"
+        and fila.get("IdEventoBloqueo") is not None
+        and fila["MontoSolicitado"] > fila["Monto"]
+        and conn.execute(
+            text("""
+        SELECT TOP(1) IdCuentaEvento FROM Cuentas.CuentaEvento WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdCuenta=:id AND EstadoAnterior<>EstadoActual
+        ORDER BY IdCuentaEvento DESC"""),
+            {"id": id_cuenta},
+        ).scalar_one_or_none()
+        == fila["IdEventoBloqueo"]
+    )
+
     if (
-        origen["Estado"] != "Activa"
+        (origen["Estado"] != "Activa" and not bloqueada)
         or fila["Origen"] != "Manual"
         or monto <= 0
-        or monto != fila["MontoSolicitado"]
-        or monto > min(origen["Saldo"], origen["SaldoRetenido"])
+        or monto > restante
+        or restante > min(origen["Saldo"], origen["SaldoRetenido"])
     ):
         raise problema(
             409, "RETENCION_REQUIERE_REVISION", "El monto retenido requiere revisión."
+        )
+    if (
+        conn.execute(
+            text("""
+        SELECT 1 WHERE NOT EXISTS (
+            SELECT 1 FROM Clientes.ClienteArchivo a WITH (HOLDLOCK)
+            JOIN Catalogo.ClaseDocumentoCliente d WITH (HOLDLOCK) ON d.Codigo=a.ClaseDocumento
+            WHERE a.IdCliente=:cliente AND a.HashSha256=CONVERT(binary(32),:hash,2)
+            AND a.EstadoAnalisis='Limpio' AND a.Reemplazado=0
+            AND d.Codigo='ORDEN_PAGO_JUDICIAL' AND d.Estado='A'
+        ) OR EXISTS (SELECT 1 FROM Cuentas.PagoJudicial WHERE Evidencia=:hash)
+    """),
+            {"hash": datos.evidencia_sha256, "cliente": origen["IdCliente"]},
+        ).scalar_one_or_none()
+        is not None
+    ):
+        raise problema(
+            409,
+            "EVIDENCIA_INVALIDA",
+            "Se requiere una instrucción judicial vigente y no utilizada.",
         )
     nucleo.verificar_operable(conn, datos.id_cuenta_destino, "C", CODIGO_CANAL)
     return Plan(
@@ -93,11 +149,25 @@ def preparar_pago_interno(
             **datos.model_dump(mode="json", by_alias=True),
             "idCuentaOrigen": id_cuenta,
             "idRetencion": id_retencion,
-            "idClienteBeneficiario": cuentas[datos.id_cuenta_destino]["IdCliente"],
+            "pagadoAnterior": str(fila["MontoPagado"]),
             "monto": str(monto),
         },
-        {"estado": fila["Estado"], "monto": str(monto)},
-        {"estado": "Ejecutada"},
+        {
+            "estado": fila["Estado"],
+            "remanente": str(restante),
+            "montoPagado": str(fila["MontoPagado"]),
+        },
+        {
+            "estado": "Ejecutada"
+            if fila["MontoSolicitado"] == fila["MontoPagado"] + monto
+            else "Activa",
+            "remanente": str(restante - monto),
+            "montoPagado": str(fila["MontoPagado"] + monto),
+            "pendienteOrden": str(
+                fila["MontoSolicitado"] - fila["MontoPagado"] - monto
+            ),
+            **datos.model_dump(mode="json", by_alias=True),
+        },
         _version(fila),
     )
 
@@ -110,7 +180,8 @@ def _objetivo(objetivo: Objetivo) -> tuple[int, int, str]:
 
 
 def _version(fila: dict) -> str:
-    return f"{fila['Estado']}:{fila['Monto']}:{fila['FechaInicio']}:{fila['FechaFin']}"
+    valor = f"{fila['Estado']}:{fila['Monto']}:{fila['FechaInicio']}:{fila['FechaFin']}:{fila['MontoPagado']}:{fila['MontoSolicitado']}:{fila.get('IdEventoBloqueo')}"
+    return sha256(valor.encode()).hexdigest()
 
 
 def _configuracion(conn: Connection):
@@ -134,7 +205,7 @@ class PagoRetencion:
         fila = (
             conn.execute(
                 text("""
-                SELECT r.Estado,r.Monto,r.FechaInicio,r.FechaFin
+                SELECT r.Estado,r.Monto,r.MontoPagado,r.MontoSolicitado,r.IdEventoBloqueo,r.FechaInicio,r.FechaFin
                 FROM Cuentas.Retencion r JOIN Cuentas.Cuenta c ON c.IdCuenta=r.IdCuenta
                 WHERE r.IdCuenta=:origen AND r.IdRetencion=:retencion AND c.IdAgencia=:agencia
             """),
@@ -187,7 +258,14 @@ class PagoRetencion:
         datos = PagoJudicialInterno.model_validate(
             {
                 k: contenido[k]
-                for k in ("medio", "idCuentaDestino", "referenciaJudicial")
+                for k in (
+                    "medio",
+                    "idCuentaDestino",
+                    "referenciaJudicial",
+                    "monto",
+                    "evidenciaSha256",
+                    "idClienteBeneficiario",
+                )
             }
         )
         ahora = nucleo.reloj(conn)
@@ -198,7 +276,7 @@ class PagoRetencion:
             raise problema(409, "DIA_CERRADO", "La fecha contable no admite pagos.")
         plan = preparar_pago_interno(conn, origen, id_retencion, agencia, datos, fecha)
         monto = Decimal(plan.contenido["monto"])
-        if monto != Decimal(contenido["monto"]):
+        if plan.contenido["pagadoAnterior"] != contenido["pagadoAnterior"]:
             raise problema(
                 409, "SOLICITUD_DESACTUALIZADA", "El importe retenido cambió."
             )
@@ -219,7 +297,9 @@ class PagoRetencion:
                 "PAGO_JUDICIAL_NO_DISPONIBLE",
                 "Falta el asiento original o la numeración.",
             )
-        _, restringido = retenciones._roles_originales(conn, fila["IdAsiento"], monto)
+        _, restringido = retenciones._roles_originales(
+            conn, fila["IdAsiento"], fila["Monto"]
+        )
         capital_destino = cuenta_contable(
             conn, destino["IdSubProducto"], "CAPITAL", fecha
         )
@@ -318,13 +398,22 @@ class PagoRetencion:
         conn.execute(
             text("""
             UPDATE Cuentas.Retencion
-            SET Estado='Ejecutada',IdSolicitudLiberacion=:solicitud,ClaveLiberacion=:clave,
-                IdAsientoLiberacion=:asiento,MotivoLiberacion='Pago por orden judicial'
-            WHERE IdRetencion=:retencion AND Estado='Activa'
+            SET MontoPagado=MontoPagado+:pago,
+                Estado=CASE WHEN MontoPagado+:pago=MontoSolicitado THEN 'Ejecutada' ELSE 'Activa' END
+            WHERE IdRetencion=:retencion AND Estado='Activa' AND MontoPagado=:antes
+                AND MontoPagado+:pago<=Monto;
+            IF @@ROWCOUNT<>1 THROW 51000,'Retencion modificada',1;
+            INSERT Cuentas.PagoJudicial(IdSolicitud,IdRetencion,IdTransaccion,IdAsiento,Monto,Evidencia,IdBeneficiario,IdDestino)
+            VALUES (:solicitud,:retencion,:tx,:asiento,:pago,:hash,:cliente,:destino);
         """),
             {
                 "solicitud": id_solicitud,
-                "clave": f"{CODIGO}:{id_solicitud}",
+                "tx": tx,
+                "pago": monto,
+                "antes": fila["MontoPagado"],
+                "hash": datos.evidencia_sha256,
+                "cliente": datos.id_cliente_beneficiario,
+                "destino": datos.id_cuenta_destino,
                 "asiento": asiento,
                 "retencion": id_retencion,
             },
