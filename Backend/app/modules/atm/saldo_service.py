@@ -13,6 +13,7 @@ from app.modules.atm import saldo_repository as repo
 from app.modules.atm.schemas import AtmSaldoRequest, AtmSaldoResponse
 from app.modules.atm.session import SesionATM
 from app.modules.atm.terminal_auth import TerminalAutenticado, revalidar_terminal
+from app.modules.cuentas.certificados import es_cuenta_certificado
 from app.modules.transacciones import numeracion
 from app.modules.transacciones.repository import autorizar_operacion, comision_de
 
@@ -89,7 +90,10 @@ def consultar_saldo(
                     403, "TARJETA_NO_ACTIVA", "La tarjeta no permite operar."
                 )
             tipo = cuenta["TipoCuenta"]
-            if tipo not in ("Ahorro", "Corriente"):
+            if es_cuenta_certificado(cuenta.get("CodigoTipoProducto")) or tipo not in (
+                "Ahorro",
+                "Corriente",
+            ):
                 raise problema(
                     403,
                     "TIPO_CUENTA_NO_PERMITIDO",

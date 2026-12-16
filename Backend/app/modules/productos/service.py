@@ -25,6 +25,7 @@ from app.modules.catalogos import repository as catalogos_repo
 from app.modules.catalogos import service as catalogos_service
 from app.modules.catalogos.subproductos import PREFIJO_TIPO_TARJETA, tipo_tarjeta_de
 from app.modules.clientes.relaciones import relacion_vigente
+from app.modules.cuentas.certificados import es_cuenta_certificado
 from app.modules.productos import activacion, vinculos
 from app.modules.productos import repository as repo
 from app.modules.productos.schemas import (
@@ -253,7 +254,13 @@ def crear_producto(
                 if t["tipo_producto"] == datos.tipo_producto
                 and (
                     datos.tipo_producto != "Cuenta"
-                    or t["tipo_cuenta"] == datos.tipo_cuenta
+                    or (
+                        t["tipo_cuenta"] is not None
+                        and (
+                            datos.tipo_cuenta is None
+                            or t["tipo_cuenta"] == datos.tipo_cuenta
+                        )
+                    )
                 )
                 and (
                     datos.id_tipo_producto is None
@@ -266,7 +273,14 @@ def crear_producto(
                     "TIPO_PRODUCTO_INVALIDO",
                     "El tipo de producto no existe o no corresponde a los datos.",
                 )
-            valores["id_tipo_producto"] = candidatos[0]["id_tipo_producto"]
+            tipo = candidatos[0]
+            valores["id_tipo_producto"] = tipo["id_tipo_producto"]
+            if datos.tipo_producto == "Cuenta":
+                valores["tipo_cuenta"] = (
+                    None
+                    if es_cuenta_certificado(tipo["codigo"])
+                    else tipo["tipo_cuenta"]
+                )
             if (
                 datos.tipo_producto == "Cuenta"
                 and valores["monto_apertura_minimo"] is None

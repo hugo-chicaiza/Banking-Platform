@@ -46,8 +46,9 @@ def cuenta(
             JOIN Clientes.Cliente AS cl WITH (HOLDLOCK) ON cl.IdCliente=c.IdCliente
             JOIN ProductosFinancieros.SubProducto AS s WITH (HOLDLOCK) ON s.IdSubProducto=c.IdSubProducto
             JOIN ProductosFinancieros.Producto AS p WITH (HOLDLOCK) ON p.IdProducto=s.IdProducto
+            JOIN ProductosFinancieros.TipoProducto AS t WITH (HOLDLOCK) ON t.IdTipoProducto=p.IdTipoProducto
             WHERE c.IdCuenta=:cuenta AND c.IdAgencia=:agencia
-              AND p.TipoCuenta='CERTIFICADO_APORTACION' AND s.CodigoSubProducto='APO001-STD'
+              AND t.Codigo='CERTIFICADO_APORTACION' AND s.CodigoSubProducto='APO001-STD'
         """),
             parametros,
         )
@@ -91,7 +92,8 @@ def grupo_capital(
         SELECT s.IdSubProducto
         FROM ProductosFinancieros.SubProducto s
         JOIN ProductosFinancieros.Producto p ON p.IdProducto=s.IdProducto
-        WHERE s.CodigoSubProducto='APO001-STD' AND p.TipoCuenta='CERTIFICADO_APORTACION'
+        JOIN ProductosFinancieros.TipoProducto t ON t.IdTipoProducto=p.IdTipoProducto
+        WHERE s.CodigoSubProducto='APO001-STD' AND t.Codigo='CERTIFICADO_APORTACION'
     """)
     )
     if subproducto is None:

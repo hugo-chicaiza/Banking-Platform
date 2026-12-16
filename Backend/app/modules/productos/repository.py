@@ -8,19 +8,22 @@ _BLOQUEO = " WITH (UPDLOCK, ROWLOCK)"
 _PRODUCTO = """
     SELECT p.IdProducto AS id_producto, p.CodigoProducto AS codigo_producto,
            p.NombreProducto AS nombre_producto, p.Descripcion AS descripcion,
-           p.TipoProducto AS tipo_producto, p.TipoCuenta AS tipo_cuenta,
+           p.TipoProducto AS tipo_producto,
+           CASE WHEN tp.Codigo='CERTIFICADO_APORTACION' THEN tp.Codigo
+                ELSE p.TipoCuenta END AS tipo_cuenta,
            CASE WHEN p.TipoProducto = 'Cuenta' THEN p.MontoAperturaMinimo END
                AS monto_apertura_minimo,
            p.IdTipoCredito AS id_tipo_credito, tc.Nombre AS nombre_tipo_credito,
            p.IdRed AS id_red, r.Nombre AS nombre_red,
            p.PermiteOperacionesPresenciales AS permite_operaciones_presenciales,
            p.Estado AS estado, p.EstadoProducto AS estado_catalogo,
-           p.IdTipoProducto AS id_tipo_producto,
+           p.IdTipoProducto AS id_tipo_producto, tp.Codigo AS codigo_tipo_producto,
            p.IdGrupoProducto AS id_grupo_producto, g.Codigo AS codigo_grupo,
            g.Nombre AS nombre_grupo, p.TipoTarjeta AS tipo_tarjeta,
            tc.Subsegmento AS segmento_credito, sc.Nombre AS nombre_segmento,
            tc.Segmento AS segmento_contable
     FROM ProductosFinancieros.Producto AS p{bloqueo}
+    LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto = p.IdTipoProducto
     LEFT JOIN Credito.TipoCredito AS tc ON tc.IdTipoCredito = p.IdTipoCredito
     LEFT JOIN Credito.SegmentoCredito AS sc ON sc.Codigo = tc.Subsegmento
     LEFT JOIN ProductosFinancieros.Red AS r ON r.IdRed = p.IdRed
@@ -237,23 +240,28 @@ def existe_red_activa(conn: Connection, id_red: int) -> bool:
 
 
 def insertar_producto(conn: Connection, datos: dict[str, Any]) -> int:
-    return int(
-        conn.execute(
-            text(
-                """
+    conn.execute(
+        text(
+            """
                 INSERT INTO ProductosFinancieros.Producto (
                     CodigoProducto, NombreProducto, Descripcion, TipoProducto,
                     MontoAperturaMinimo, IdTipoCredito, IdRed, TipoCuenta,
                     PermiteOperacionesPresenciales, Estado, EstadoProducto, IdTipoProducto,
                     IdGrupoProducto, TipoTarjeta)
-                OUTPUT inserted.IdProducto
                 VALUES (:codigo_producto, :nombre_producto, :descripcion, :tipo_producto,
                         :monto_apertura_minimo, :id_tipo_credito, :id_red, :tipo_cuenta,
                         :permite_operaciones_presenciales, 'I', 'Borrador', :id_tipo_producto,
                         :id_grupo_producto, :tipo_tarjeta)
                 """
+        ),
+        datos,
+    )
+    return int(
+        conn.execute(
+            text(
+                "SELECT IdProducto FROM ProductosFinancieros.Producto WHERE CodigoProducto=:codigo_producto"
             ),
-            datos,
+            {"codigo_producto": datos["codigo_producto"]},
         ).scalar_one()
     )
 

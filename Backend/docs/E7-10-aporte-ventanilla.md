@@ -1,5 +1,13 @@
 # E7-10 · Aporte a certificados y pago de su redención en ventanilla (#406)
 
+## Alta del catálogo comercial de aportaciones
+
+1. En CooperativaDB de `backend-dev2`, ejecutar primero `scripts/sql/verificacion/d9_clasificacion_aportacion_lectura.sql`. Cotejar el servidor con Azure Portal, verificar las claves confiables `SubProducto → Producto` y `Producto → TipoProducto`, y revisar el catálogo, las dependencias SQL y los disparadores. Se requiere cero pares incoherentes de cuenta/modelo, cero productos en `REVISAR` y un tipo activo `CERTIFICADO_APORTACION`. Corregir la deriva con el responsable del dato antes de aplicar el script. El diagnóstico no modifica el catálogo.
+2. En la misma base, confirmar `DB_NAME()` y fijar `migration_database` al catálogo confirmado. Aplicar `migrations/cooperativa/202612171300_d9_tipo_cuenta_aportacion.up.sql`, que reemplaza la propuesta anterior aún no publicada. La clasificación del certificado reside en `IdTipoProducto`; `TipoCuenta` queda `NULL` para certificados y conserva `Ahorro` y `Corriente` para las cuentas ordinarias. La FK compuesta valida la pertenencia de cada modelo a su producto. Los disparadores impiden inconsistencias y reclasificaciones de certificados con cuentas emitidas. El `down` se permite antes de crear productos de aportación. Coordinar el cambio de backend con la migración y mantener las banderas apagadas durante la ventana.
+3. En **Organización → Productos → Cuentas**, crear `APO001` con tipo **Certificado de aportación**. Por API, obtener el grupo activo con `GET /api/v1/productos/grupos` y el `idTipoProducto` de `CERTIFICADO_APORTACION` con `GET /api/v1/productos/tipos`. En `POST /api/v1/productos` enviar `idGrupoProducto`, `codigoProducto:"APO001"`, `nombreProducto`, `tipoProducto:"Cuenta"` e `idTipoProducto` devuelto por el catálogo. Omitir `tipoCuenta` en la solicitud nueva. El backend todavía acepta la marca anterior como entrada compatible y la proyecta en la respuesta, junto con `codigoTipoProducto`, sin persistirla. Usar el monto mínimo y las operaciones presenciales ratificados.
+4. Crear `APO001-STD` por `POST /api/v1/productos/{idProducto}/subproductos`, con `codigoSubProducto`, `nombreSubProducto` y las condiciones institucionales. Programar el cupo VENT en `PUT /api/v1/productos/subproductos/{idSubProducto}/cupos` con `vigenciaDesde` y una entrada `cupos` con `idCanal`, `cupoDiarioMaximo`, `cupoMensualMaximo`, `montoMaxTransaccion` y `maxTransaccionesDia`. Un ADMIN con `prd-condicion` prepara `PRD-CONDICION`. Una segunda persona aprueba por E0-08 con `productos:aprobar`. Consultar los cupos vigentes y solicitar `estado:"Activo"` por el flujo `PRD-ESTADO` de producto y modelo.
+5. Verificar la resolución de `CAPITAL` sobre el modelo, las plantillas y los requisitos de activación. Conciliar el tope del API de certificados contra el mayor, la asignación efectiva y el 5 % vigente. Si la fuente oficial para la fecha devuelve 500 000 y el porcentaje es 5 %, el tope bruto esperado es 25 000, antes de descontar los aportes ya mantenidos por el titular. Mantener apagadas `FUNCION_CAJA_APORTE` y `FUNCION_CAJA_PAGO_REDENCION` durante la certificación. La redención conserva su tope anual y exige diciembre cerrado del ejercicio anterior cuando aplica ese control. No crear saldos, asientos de apertura ni cierres para habilitar este catálogo.
+
 Estado: implementado y probado en local, **sin habilitar**. Las dos banderas se crean
 apagadas y las filas VENT, con `Permitido=0`. Activarlo depende de la aprobación contable
 (E4-03), de los códigos de procesamiento y de la configuración institucional que se
@@ -46,7 +54,7 @@ listan al final.
   se aplica con el mismo adaptador (`aprobacion_monetaria.Monetaria.aplicar`).
 - **E6-09 (#669), sin cambios:**
   - `aportes.preparar_aporte`: cuenta APO001-STD de la agencia, bloqueo del titular, tope
-    individual desde 3103 al último cierre mensual, activación con el primer aporte que
+    individual según el saldo contable de `CAPITAL`, activación con el primer aporte que
     alcanza el mínimo y auditoría `APO_APORTE_RECHAZADO_TOPE`.
   - `aportes.preparar_pago`: redención aprobada, asamblea si es retiro voluntario, deudas,
     tope anual y monto autorizado, bajo el bloqueo del año y del titular.
@@ -178,14 +186,15 @@ redenciones en caja, o evidencia de auditoría de los eventos.
 
 ## Requisitos de activación (bandera y `Permitido`, por tipo)
 
-- Plantillas aprobadas en E4-03 (paquete AMPLIACION). Su aprobación contable está
-  pendiente, igual que confirmar 3103 como cuenta hoja de CAPITAL para
-  `CERTIFICADO_APORTACION`:
+- Verificar las plantillas aprobadas en E4-03 (paquete AMPLIACION) y la cuenta hoja de
+  `CAPITAL` que el segmento institucional resuelve para `CERTIFICADO_APORTACION`.
   - `APORTE_CERTIFICADO`: Debe FIJA 11010510 / Haber PRODUCTO CAPITAL.
   - `APORTE_REDENCION_CAJA`: Debe PRODUCTO CAPITAL / Haber FIJA 11010510.
 - Subproducto APO001-STD activo, con cupo VENT (`ProductoCanalCupo`), su clase CAPITAL y
   sin restricción `SALDO_MINIMO` que impida el pago total.
-- Aporte: período mensual cerrado con saldo en 3103 y `CTA_APORTE_TOPE_PORCENTAJE` vigente.
+- Aporte: saldo de la cuenta configurada para `CAPITAL` en el balance de comprobación del
+  último mes cerrado. Antes del primer cierre mensual se consulta el balance del mes en
+  curso hasta la fecha de operación. Debe estar vigente `CTA_APORTE_TOPE_PORCENTAJE`.
 - Pago: los parámetros de redención de E6-09 vigentes (tope anual y asamblea, si aplica).
 - Códigos de procesamiento aprobados.
 - Con todo lo anterior: `Permitido=1` y la bandera en `'true'` por agencia (E0-09). Con

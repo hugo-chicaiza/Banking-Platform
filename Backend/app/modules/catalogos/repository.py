@@ -147,7 +147,7 @@ def listar_productos(
     productos = _rows(
         conn,
         """
-        SELECT IdProducto AS id_producto, CodigoProducto AS codigo_producto,
+        SELECT p.IdProducto AS id_producto, CodigoProducto AS codigo_producto,
                NombreProducto AS nombre_producto, Descripcion AS descripcion,
                TipoProducto AS tipo_producto,
                CASE WHEN TipoProducto = 'Cuenta'
@@ -155,10 +155,13 @@ def listar_productos(
                CASE WHEN TipoProducto = 'Credito'
                     THEN IdTipoCredito END AS id_tipo_credito,
                CASE WHEN TipoProducto = 'Tarjeta' THEN IdRed END AS id_red,
-               CASE WHEN TipoProducto = 'Cuenta' THEN TipoCuenta END AS tipo_cuenta,
+               CASE WHEN tp.Codigo='CERTIFICADO_APORTACION' THEN tp.Codigo
+                    WHEN TipoProducto='Cuenta' THEN p.TipoCuenta END AS tipo_cuenta,
+               tp.Codigo AS codigo_tipo_producto,
                PermiteOperacionesPresenciales AS permite_operaciones_presenciales
-        FROM ProductosFinancieros.Producto
-        WHERE Estado = 'A' AND EstadoProducto = 'Activo' AND (:tipo IS NULL OR TipoProducto = :tipo)
+        FROM ProductosFinancieros.Producto p
+        LEFT JOIN ProductosFinancieros.TipoProducto tp ON tp.IdTipoProducto=p.IdTipoProducto
+        WHERE p.Estado = 'A' AND EstadoProducto = 'Activo' AND (:tipo IS NULL OR TipoProducto = :tipo)
         ORDER BY TipoProducto, NombreProducto
         """,
         {"tipo": tipo},

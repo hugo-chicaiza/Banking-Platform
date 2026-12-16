@@ -9,13 +9,13 @@ _CENTAVO = Decimal("0.01")
 _MAXIMO_MONTO = Decimal("9999999999999999.99")
 _MAX_SOLICITUDES = 10000
 _CAUSAS_ADMITIDAS = {"RetiroVoluntario", "Fallecimiento"}
-TIPO_CUENTA_CERTIFICADO = "CERTIFICADO_APORTACION"
+CODIGO_TIPO_CERTIFICADO = "CERTIFICADO_APORTACION"
 
 
-def es_cuenta_certificado(tipo_cuenta: object) -> bool:
+def es_cuenta_certificado(codigo_tipo_producto: object) -> bool:
     return (
-        isinstance(tipo_cuenta, str)
-        and tipo_cuenta.strip().upper() == TIPO_CUENTA_CERTIFICADO
+        isinstance(codigo_tipo_producto, str)
+        and codigo_tipo_producto.strip().upper() == CODIGO_TIPO_CERTIFICADO
     )
 
 

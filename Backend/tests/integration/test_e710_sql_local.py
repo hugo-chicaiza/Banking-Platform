@@ -44,17 +44,22 @@ from app.modules.aprobaciones.servicio import Servicio
 from app.modules.caja import inventario, service
 from app.modules.caja.router import router
 from app.modules.caja.schemas import Desglose
-from app.modules.contabilidad import libros
+from app.modules.caja.transferencias import consultar_destino
+from app.modules.contabilidad import libros, seguro_depositos_repository
 from app.modules.contabilidad import service as contabilidad
 from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
 from app.modules.cuentas import aportes as certificados
 from app.modules.cuentas import aportes_repository as repo_certificados
+from app.modules.cuentas import repository as repo_cuentas
+from app.modules.cuentas import service as cuentas_service
+from app.modules.productos import service as productos
+from app.modules.productos.schemas import ProductoCreate
 from app.modules.transacciones import comprobantes, nucleo, reversos
 from app.modules.transacciones import repository as repo_transacciones
 from tests.caja_contexto import usuario
 from tests.documentos_lab import documento_vigente
 from tests.e7_jornadas import jornada_nueva
-from tests.sesion import simular_sesion
+from tests.sesion import simular_sesion, usuario_con_roles
 
 pytestmark = pytest.mark.skipif(
     os.getenv("E710_SQL_LOCAL") != "1",
@@ -68,6 +73,7 @@ ODBC = (
 )
 RAIZ = Path(__file__).resolve().parents[2]
 MIGRACION = RAIZ / "migrations/cooperativa/202612111000_e710_aporte_ventanilla"
+MIGRACION_D9 = RAIZ / "migrations/cooperativa/202612171300_d9_tipo_cuenta_aportacion"
 CONFIGURACION = RAIZ / "scripts/sql/e7/configurar_e710_aportes.sql"
 CAJERO = 7
 TOPE = Decimal("100.00")
@@ -191,6 +197,222 @@ def test_migracion_idempotente_reversible_y_bandera_apagada(copia: str) -> None:
         assert conn.execute("SELECT @@TRANCOUNT").fetchval() == 0
 
 
+def test_tipo_cuenta_aportacion_preserva_catalogo_y_protege_reversion(
+    monkeypatch,
+) -> None:
+    from contextlib import contextmanager
+
+    with (
+        contextmanager(_copia_desechable)(
+            ORIGEN, "CooperativaDB_D9Catalogo_Lab"
+        ) as base,
+        closing(_pyodbc(base)) as conn,
+    ):
+        diagnostico = (
+            RAIZ / "scripts/sql/verificacion/d9_clasificacion_aportacion_lectura.sql"
+        )
+        _ejecutar(
+            conn,
+            diagnostico.read_text(encoding="utf-8").replace(
+                "N'CooperativaDB'", f"N'{base}'", 1
+            ),
+        )
+        ancho = conn.execute(
+            "SELECT COL_LENGTH('ProductosFinancieros.Producto','TipoCuenta')"
+        ).fetchval()
+        anterior = conn.execute(
+            "SELECT COUNT(*) FROM ProductosFinancieros.Producto WHERE TipoCuenta IN ('Ahorro','Corriente')"
+        ).fetchval()
+        up, down = (Path(f"{MIGRACION_D9}.{paso}.sql") for paso in ("up", "down"))
+        _script(conn, up)
+        _script(conn, up)
+        # La semilla E7 ya protege el par con una FK compuesta, y se conserva al revertir.
+        fila_fk = conn.execute(
+            "SELECT OBJECT_ID('Cuentas.FK_D9_Cuenta_SubProducto_Producto','F')"
+        ).fetchone()
+        assert fila_fk is not None
+        assert fila_fk[0] is None
+        _script(conn, down)
+        assert (
+            conn.execute(
+                "SELECT COL_LENGTH('ProductosFinancieros.Producto','TipoCuenta')"
+            ).fetchval()
+            == ancho
+        )
+        # Probar también un esquema con la relación compuesta ausente, solo en la copia.
+        conn.execute("ALTER TABLE Cuentas.Cuenta DROP CONSTRAINT FK_Cuenta_SubProducto")
+        _script(conn, up)
+        assert (
+            conn.execute(
+                "SELECT OBJECT_ID('Cuentas.FK_D9_Cuenta_SubProducto_Producto','F')"
+            ).fetchval()
+            is not None
+        )
+        conn.execute("""
+            INSERT ProductosFinancieros.TipoProducto (IdTipoProducto,Codigo,Nombre,GeneraNumeroCuenta)
+            SELECT MAX(IdTipoProducto)+1,'CERTIFICADO_APORTACION','Certificado de prueba',1
+            FROM ProductosFinancieros.TipoProducto
+            HAVING NOT EXISTS (SELECT 1 FROM ProductosFinancieros.TipoProducto WHERE Codigo='CERTIFICADO_APORTACION');
+            IF NOT EXISTS (SELECT 1 FROM ProductosFinancieros.GrupoProducto WHERE Codigo='CTA')
+                INSERT ProductosFinancieros.GrupoProducto (Codigo,Nombre,Naturaleza)
+                VALUES ('CTA','Cuentas de prueba','Cuenta');
+        """)
+        tipo = conn.execute(
+            "SELECT IdTipoProducto FROM ProductosFinancieros.TipoProducto WHERE Codigo='CERTIFICADO_APORTACION'"
+        ).fetchval()
+        grupo = conn.execute(
+            "SELECT IdGrupoProducto FROM ProductosFinancieros.GrupoProducto WHERE Codigo='CTA'"
+        ).fetchval()
+        monkeypatch.setattr(audit, "registrar", lambda _evento: None)
+        engine = _motor(base)
+        try:
+            with engine.connect() as c:
+                creado = productos.crear_producto(
+                    c,
+                    ProductoCreate.model_validate(
+                        {
+                            "codigoProducto": "D9LAB",
+                            "nombreProducto": "Certificado de prueba",
+                            "idGrupoProducto": grupo,
+                            "tipoProducto": "Cuenta",
+                            "idTipoProducto": tipo,
+                        }
+                    ),
+                    usuario_con_roles("ADMIN"),
+                    "127.0.0.1",
+                )
+        finally:
+            engine.dispose()
+        assert creado.id_tipo_producto == tipo
+        assert (
+            creado.codigo_tipo_producto
+            == creado.tipo_cuenta
+            == "CERTIFICADO_APORTACION"
+        )
+        fila_producto = conn.execute(
+            "SELECT TipoCuenta FROM ProductosFinancieros.Producto WHERE IdProducto=?",
+            creado.id_producto,
+        ).fetchone()
+        assert fila_producto is not None
+        assert fila_producto[0] is None
+        conn.execute(
+            """
+            INSERT ProductosFinancieros.SubProducto (IdProducto,CodigoSubProducto,NombreSubProducto)
+            VALUES (?,'D9LAB-STD','Modelo de ensayo');
+        """,
+            creado.id_producto,
+        )
+        id_sub = conn.execute(
+            "SELECT IdSubProducto FROM ProductosFinancieros.SubProducto WHERE CodigoSubProducto='D9LAB-STD'"
+        ).fetchval()
+        with pytest.raises(
+            pyodbc.Error,
+            match="FK_D9_Cuenta_SubProducto_Producto",
+        ):
+            conn.execute(
+                """UPDATE Cuentas.Cuenta SET IdSubProducto=? WHERE NumeroCuenta='E7LAB-CUENTA'""",
+                id_sub,
+            )
+        conn.execute(
+            """
+            INSERT Cuentas.Cuenta (NumeroCuenta,IdCliente,IdAgencia,IdProducto,IdSubProducto,Estado,CreadoPor,Saldo)
+            SELECT 'D9LAB-CUENTA',IdCliente,IdAgencia,?,?,'Activa',7,50
+            FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA';
+        """,
+            creado.id_producto,
+            id_sub,
+        )
+        id_cuenta = conn.execute(
+            "SELECT IdCuenta FROM Cuentas.Cuenta WHERE NumeroCuenta='D9LAB-CUENTA'"
+        ).fetchval()
+        with pytest.raises(pyodbc.Error, match="Una cuenta emitida no puede cambiar"):
+            conn.execute(
+                """
+                DECLARE @producto int, @sub int;
+                SELECT @producto=IdProducto,@sub=IdSubProducto FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA';
+                UPDATE Cuentas.Cuenta SET IdProducto=@producto,IdSubProducto=@sub WHERE IdCuenta=?;
+            """,
+                id_cuenta,
+            )
+        # Aunque se parametrice por error este rol, el patrimonio no entra al seguro.
+        conn.execute(
+            """
+            IF NOT EXISTS (SELECT 1 FROM Contabilidad.RolCuentaProducto WHERE CodigoRol='DEPOSITO_NO_CUBIERTO')
+                INSERT Contabilidad.RolCuentaProducto (CodigoRol,Nombre)
+                VALUES ('DEPOSITO_NO_CUBIERTO','Rol de ensayo');
+            INSERT Contabilidad.ClaseCuentaProducto (IdTipoProducto,CodigoRol,CuentaBase,Nivel,Obligatorio,Orden)
+            VALUES (?,'DEPOSITO_NO_CUBIERTO','3103','TIPO',0,1);
+        """,
+            tipo,
+        )
+        engine = _motor(base)
+        try:
+            with engine.connect() as c:
+                fila = repo_cuentas.obtener_cuenta_por_id(c, id_cuenta)
+                assert (
+                    fila
+                    and fila["tipo_cuenta"]
+                    == fila["codigo_tipo_producto"]
+                    == "CERTIFICADO_APORTACION"
+                )
+                for lado in ("C", "D"):
+                    habilitada, motivos = cuentas_service.cuenta_operable(
+                        c, id_cuenta, lado, "VENT"
+                    )
+                    assert (
+                        not habilitada
+                        and "CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO" in motivos
+                    )
+                with pytest.raises(HTTPException) as destino:
+                    consultar_destino(c, "D9LAB-CUENTA")
+                detalle_destino = cast(object, destino.value.detail)
+                assert isinstance(detalle_destino, dict)
+                assert detalle_destino["code"] == "CUENTA_DESTINO_INVALIDA"
+                assert id_sub not in seguro_depositos_repository.subproductos_sujetos(c)
+                assert all(
+                    fila["id_cuenta"] != id_cuenta
+                    for fila in seguro_depositos_repository.depositos_por_cuenta(
+                        c, date(2026, 12, 14)
+                    )
+                )
+        finally:
+            engine.dispose()
+        with pytest.raises(pyodbc.Error, match="incompatibles"):
+            conn.execute(
+                "UPDATE ProductosFinancieros.Producto SET TipoCuenta='Ahorro' WHERE IdProducto=?",
+                creado.id_producto,
+            )
+        with pytest.raises(pyodbc.Error, match="cuentas emitidas"):
+            conn.execute(
+                """
+                UPDATE ProductosFinancieros.Producto SET IdTipoProducto=(
+                    SELECT IdTipoProducto FROM ProductosFinancieros.TipoProducto WHERE Codigo='AHORRO'
+                ), TipoCuenta='Ahorro' WHERE IdProducto=?;
+            """,
+                creado.id_producto,
+            )
+        with pytest.raises(pyodbc.Error, match="tipo utilizado"):
+            conn.execute(
+                "UPDATE ProductosFinancieros.TipoProducto SET Codigo='D9OTRO' WHERE IdTipoProducto=?",
+                tipo,
+            )
+        with pytest.raises(pyodbc.Error, match="incompatibles"):
+            conn.execute("""UPDATE ProductosFinancieros.Producto SET TipoCuenta=NULL
+                            WHERE IdProducto=(SELECT IdProducto FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA')""")
+        with pytest.raises(pyodbc.Error, match="Existen productos de aportación"):
+            _script(conn, down)
+        with pytest.raises(pyodbc.Error, match="CK_Producto_TipoCuenta"):
+            conn.execute(
+                "UPDATE ProductosFinancieros.Producto SET TipoCuenta='INVALIDO' WHERE CodigoProducto='D9LAB'"
+            )
+        assert (
+            conn.execute(
+                "SELECT COUNT(*) FROM ProductosFinancieros.Producto WHERE TipoCuenta IN ('Ahorro','Corriente')"
+            ).fetchval()
+            == anterior
+        )
+
+
 def test_configuracion_vent_exige_plantilla_y_rechaza_deriva(copia: str) -> None:
     with closing(_pyodbc(copia)) as conn:
         _script(conn, Path(f"{MIGRACION}.up.sql"))
@@ -256,23 +478,23 @@ def test_configuracion_vent_exige_plantilla_y_rechaza_deriva(copia: str) -> None
 
 def _semilla_contable(conn: pyodbc.Connection) -> None:
     """Plantillas ficticias con las líneas del paquete E4-03 y 3103 como cuenta CAPITAL."""
+    if conn.execute(
+        "SELECT 1 FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla='APORTE_CERTIFICADO'"
+    ).fetchone():
+        return
+    _script(conn, Path(f"{MIGRACION_D9}.up.sql"))
     _ejecutar(
         conn,
         """
         SET NOCOUNT ON; SET XACT_ABORT ON;
-        IF EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsiento WHERE CodigoPlantilla='APORTE_CERTIFICADO')
-            RETURN;
-        -- La proyección ficticia es anterior a los certificados: acorta TipoCuenta y su
-        -- CHECK solo admite Ahorro y Corriente. Se amplía solo en esta copia.
-        ALTER TABLE ProductosFinancieros.Producto DROP CONSTRAINT CK_Producto_TipoCuenta;
-        ALTER TABLE ProductosFinancieros.Producto ALTER COLUMN TipoCuenta varchar(30) NULL;
         BEGIN TRANSACTION;
+        DECLARE @tipo int = (SELECT ISNULL(MAX(IdTipoProducto),0)+1 FROM ProductosFinancieros.TipoProducto);
         INSERT ProductosFinancieros.TipoProducto (IdTipoProducto,Codigo,Nombre,GeneraNumeroCuenta)
-            VALUES (2,'CERTIFICADO_APORTACION','Certificados de prueba',1);
+            VALUES (@tipo,'CERTIFICADO_APORTACION','Certificados de prueba',1);
         INSERT ProductosFinancieros.Producto
             (CodigoProducto,NombreProducto,TipoProducto,IdTipoProducto,TipoCuenta,
              PermiteOperacionesPresenciales,Estado,EstadoProducto)
-            VALUES ('APO001','Certificados de prueba','Cuenta',2,'CERTIFICADO_APORTACION',1,'A','Activo');
+            VALUES ('APO001','Certificados de prueba','Cuenta',@tipo,NULL,1,'A','Activo');
         INSERT ProductosFinancieros.SubProducto
             (IdProducto,CodigoSubProducto,NombreSubProducto,Estado,EstadoSubProducto)
             VALUES (SCOPE_IDENTITY(),'APO001-STD','Certificados de prueba','A','Activo');
@@ -288,7 +510,7 @@ def _semilla_contable(conn: pyodbc.Connection) -> None:
             VALUES ('3103','Certificados de aportación de prueba','ACREEDORA');
         -- Como 202611201000_cuentas_producto: CAPITAL de certificados con base 3103 por tipo.
         INSERT Contabilidad.ClaseCuentaProducto (IdTipoProducto,CodigoRol,CuentaBase,Nivel,Obligatorio,Orden)
-            VALUES (2,'CAPITAL','3103','TIPO',1,1);
+            VALUES (@tipo,'CAPITAL','3103','TIPO',1,1);
         INSERT Contabilidad.CuentaProducto (IdClase,IdCuentaContable,VigenciaDesde)
         SELECT SCOPE_IDENTITY(),IdCuentaContable,'20200101'
         FROM Contabilidad.CuentasContables WHERE CodigoCuenta='3103';
@@ -1196,7 +1418,7 @@ def test_liquidacion_y_reverso_concurrentes_no_dejan_estados_incoherentes(
 
 
 def test_d9_concilia_apertura_y_cambia_al_primer_cierre(copia, monkeypatch):
-    with closing(pyodbc.connect(ODBC + f"DATABASE={copia};", autocommit=True)) as sql:
+    with closing(_pyodbc(copia)) as sql:
         _semilla_contable(sql)
     engine = create_engine(
         "mssql+pyodbc://",

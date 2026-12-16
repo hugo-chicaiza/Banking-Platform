@@ -279,7 +279,7 @@ def obtener_producto(id_producto: IdPath, _: Lector, conn: Db) -> Producto:
 def crear_producto(
     payload: ProductoCreate, request: Request, usuario: Administrador, conn: Db
 ) -> Producto:
-    """Crea el producto Inactivo; se activa cuando tiene al menos un subproducto."""
+    """Crea un producto inactivo. Para certificados indique el idTipoProducto de CERTIFICADO_APORTACION."""
     return service.crear_producto(conn, payload, usuario, ip_cliente(request.scope))
 
 

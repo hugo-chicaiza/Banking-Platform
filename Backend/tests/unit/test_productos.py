@@ -554,6 +554,28 @@ def test_producto_admite_tipo_cuenta_certificado_aportacion():
     assert producto.tipo_cuenta == "CERTIFICADO_APORTACION"
 
 
+@pytest.mark.parametrize(
+    "clasificacion", [{"idTipoProducto": 2}, {"tipoCuenta": "CERTIFICADO_APORTACION"}]
+)
+def test_alta_certificado_persiste_solo_el_tipo_tecnico(admin, bd, clasificacion):
+    respuesta = admin.post(
+        BASE,
+        json={**AHORRO, "codigoProducto": "APO01", "tipoCuenta": None, **clasificacion},
+    )
+    assert respuesta.status_code == 201
+    guardado = bd.productos[respuesta.json()["idProducto"]]
+    assert guardado["id_tipo_producto"] == 2
+    assert guardado["tipo_cuenta"] is None
+
+
+def test_alta_rechaza_certificado_con_tipo_cuenta_de_ahorro(admin, bd):
+    respuesta = admin.post(
+        BASE, json={**AHORRO, "codigoProducto": "APO01", "idTipoProducto": 2}
+    )
+    assert respuesta.status_code == 422
+    assert respuesta.json()["code"] == "TIPO_PRODUCTO_INVALIDO"
+
+
 def test_monto_solo_en_cuenta(bd, admin):
     id_ = admin.post(
         BASE,

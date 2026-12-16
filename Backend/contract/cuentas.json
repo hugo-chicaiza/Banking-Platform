@@ -400,6 +400,17 @@
       "Cuenta": {
         "description": "Representación de una cuenta bancaria devuelta por el API.",
         "properties": {
+          "codigoTipoProducto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigotipoproducto"
+          },
           "estado": {
             "enum": [
               "ACTIVA",
@@ -471,6 +482,17 @@
       },
       "CuentaDetalle": {
         "properties": {
+          "codigoTipoProducto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigotipoproducto"
+          },
           "estado": {
             "enum": [
               "ACTIVA",
@@ -632,6 +654,17 @@
       "CuentaResumen": {
         "description": "Datos de identificación y estado del listado CTA-02.",
         "properties": {
+          "codigoTipoProducto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigotipoproducto"
+          },
           "estado": {
             "enum": [
               "ACTIVA",
@@ -2097,6 +2130,17 @@
       },
       "app__modules__productos__schemas__Producto": {
         "properties": {
+          "codigoTipoProducto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigotipoproducto"
+          },
           "codigoProducto": {
             "title": "Codigoproducto",
             "type": "string"

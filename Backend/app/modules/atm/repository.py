@@ -139,8 +139,10 @@ def obtener_cuentas_autorizadas(
             FROM Tarjeta.Tarjeta AS t
             INNER JOIN Cuentas.Cuenta AS c ON c.IdCuenta = t.IdCuenta
             INNER JOIN ProductosFinancieros.Producto AS p ON p.IdProducto = c.IdProducto
+            LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
             WHERE t.IdTarjeta = :id_tarjeta AND t.Estado = 'Activa'
               AND c.Estado = 'Activa' AND p.TipoCuenta IN ('Ahorro', 'Corriente')
+              AND COALESCE(tp.Codigo,'')<>'CERTIFICADO_APORTACION'
             """
         ),
         {"id_tarjeta": id_tarjeta},

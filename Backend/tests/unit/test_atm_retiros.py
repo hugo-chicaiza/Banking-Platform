@@ -3,6 +3,7 @@
 from copy import deepcopy
 from decimal import Decimal
 from itertools import product
+from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -45,6 +46,16 @@ def retiro(request, monkeypatch):
 
 def preparar(p):
     return svc.prevalidar_retiro(p.conn, p.sesion, p.terminal, p.entrada)
+
+
+def test_prevalidacion_atm_rechaza_retiro_de_certificados(retiro):
+    retiro.origen["CodigoTipoProducto"] = "CERTIFICADO_APORTACION"
+    with pytest.raises(HTTPException) as rechazo:
+        preparar(retiro)
+    detalle = cast(object, rechazo.value.detail)
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "TIPO_CUENTA_NO_PERMITIDO"
+    retiro.autorizar.assert_not_called()
 
 
 @pytest.mark.parametrize(

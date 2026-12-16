@@ -1039,7 +1039,7 @@ def test_e610_certificados_no_admiten_tarjetas(client, emision, monkeypatch):
     monkeypatch.setattr(
         repository,
         "obtener_cuenta",
-        lambda *_a: {**CUENTA, "tipo_cuenta": "CERTIFICADO_APORTACION"},
+        lambda *_a: {**CUENTA, "codigo_tipo_producto": "CERTIFICADO_APORTACION"},
     )
 
     respuesta = client.post(BASE, json=PAYLOAD)
