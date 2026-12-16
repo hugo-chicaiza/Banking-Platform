@@ -5,6 +5,7 @@ from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi import HTTPException
@@ -114,11 +115,15 @@ def test_alta_judicial_requiere_permiso_explicito_y_segunda_identidad(monkeypatc
                     datos.model_copy(update={"lineas": [debe, haber, debe, haber]}),
                     7,
                 )
-            assert matriz.value.detail["code"] == "MATRIZ_PAGO_JUDICIAL_INVALIDA"
+            detalle_matriz = cast(object, matriz.value.detail)
+            assert isinstance(detalle_matriz, dict)
+            assert detalle_matriz["code"] == "MATRIZ_PAGO_JUDICIAL_INVALIDA"
             id_ = plantillas.crear(conn, tipo, datos, 7)["idPlantillaAsiento"]
             with pytest.raises(HTTPException) as existente:
                 plantillas.crear(conn, tipo, datos, 7)
-            assert existente.value.detail["code"] == "FAMILIA_EXISTENTE"
+            detalle_existente = cast(object, existente.value.detail)
+            assert isinstance(detalle_existente, dict)
+            assert detalle_existente["code"] == "FAMILIA_EXISTENTE"
 
         solicitud = cola.solicitar(
             creador,
