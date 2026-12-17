@@ -4,6 +4,7 @@ Se activa router por router con route_class=ProblemDetailsRoute. Los módulos qu
 usan siguen con su formato hasta que migren.
 """
 
+import json
 import logging
 import re
 from collections.abc import Callable, Coroutine, Mapping
@@ -18,6 +19,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core.api.middleware import obtener_trace_id
+from app.core.api.schemas import DecimalJSON
 
 logger = logging.getLogger(__name__)
 
@@ -387,6 +389,21 @@ def _respuesta_http(request: Request, exc: StarletteHTTPException) -> JSONRespon
     )
 
 
+def _constante_json(valor: str) -> None:
+    raise json.JSONDecodeError("Constante numérica no admitida", valor, 0)
+
+
+class _SolicitudJSON(Request):
+    async def json(self) -> Any:
+        if not hasattr(self, "_json"):
+            self._json = json.loads(
+                await self.body(),
+                parse_float=DecimalJSON,
+                parse_constant=_constante_json,
+            )
+        return self._json
+
+
 class ProblemDetailsRoute(APIRoute):
     """Devuelve ProblemDetails ante cualquier error en las rutas del router."""
 
@@ -395,7 +412,7 @@ class ProblemDetailsRoute(APIRoute):
 
         async def manejar(request: Request) -> Response:
             try:
-                return await original(request)
+                return await original(_SolicitudJSON(request.scope, request.receive))
             except RequestValidationError as exc:
                 return respuesta_problema(
                     request.scope,

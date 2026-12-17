@@ -13,6 +13,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
+from app.core.api.schemas import ValidarDecimal
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
     Usuario,
@@ -131,7 +132,9 @@ class Simulacion(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     lineas: list[Linea] = Field(min_length=2, max_length=100)
-    montos: dict[str, Decimal]
+    montos: dict[
+        str, Annotated[Decimal, Field(max_digits=18, decimal_places=2), ValidarDecimal]
+    ]
     producto: dict[str, IdCuenta] = Field(default_factory=dict)
     contraproducto: dict[str, IdCuenta] = Field(default_factory=dict)
     comision: IdCuenta | None = None

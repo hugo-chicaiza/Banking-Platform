@@ -11,7 +11,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 from app.core.database.db import cooperativa
 from app.core.documentos.servicio import ErrorDocumento
 from app.core.pdf.documento import DocumentoPdf
@@ -54,7 +54,9 @@ IdCredito = Annotated[int, Path(gt=0, le=9223372036854775807)]
 class PagoRequest(CamelModel):
     model_config = ConfigDict(extra="forbid")
     id_cuenta_origen: int = Field(gt=0, le=9223372036854775807)
-    monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     tipo: Literal["Cuota", "Cancelacion", "AbonoCapital"] = "Cuota"
     modalidad: abono.ModalidadAbono | None = None
     huella_plan: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -99,7 +101,9 @@ class PagoResponse(CamelModel):
 class DatosPagoEfectivo(CamelModel):
     model_config = ConfigDict(extra="forbid")
     id_cuenta_origen: int = Field(gt=0, le=2147483647)
-    monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     desglose: DesgloseLista
     depositante: DepositanteVentanilla | None = None
     declaracion_origen_fondos: DeclaracionOrigenFondos | None = None
@@ -170,7 +174,9 @@ def previsualizar(
     id_cuenta_origen: Annotated[
         int, Query(alias="idCuentaOrigen", gt=0, le=9223372036854775807)
     ],
-    monto: Annotated[Decimal, Query(gt=0, max_digits=18, decimal_places=2)],
+    monto: Annotated[
+        Decimal, Query(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ],
 ) -> VistaPago:
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     with conn.begin():
@@ -230,7 +236,9 @@ def previsualizar_abono(
     id_cuenta_origen: Annotated[
         int, Query(alias="idCuentaOrigen", gt=0, le=9223372036854775807)
     ],
-    monto: Annotated[Decimal, Query(gt=0, max_digits=18, decimal_places=2)],
+    monto: Annotated[
+        Decimal, Query(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ],
     modalidad: abono.ModalidadAbono,
 ) -> VistaAbono:
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))

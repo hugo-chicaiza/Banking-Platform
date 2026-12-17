@@ -6,12 +6,14 @@ from typing import Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, model_validator
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 
 Id = Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
-Importe = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2)]
-Valor = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=4)]
-Porcentaje = Annotated[Decimal, Field(ge=0, le=100, decimal_places=2)]
+Importe = Annotated[
+    Decimal, Field(ge=0, max_digits=18, decimal_places=2), ValidarDecimal
+]
+Valor = Annotated[Decimal, Field(ge=0, max_digits=12, decimal_places=4), ValidarDecimal]
+Porcentaje = Annotated[Decimal, Field(ge=0, le=100, decimal_places=2), ValidarDecimal]
 Estado = Literal["A", "I"]
 TipoComision = Literal[
     "Retiro",

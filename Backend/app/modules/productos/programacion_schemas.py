@@ -6,10 +6,10 @@ from typing import Annotated, Literal, Self
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.productos.schemas import CupoCanal
 
-Monto = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2)]
+Monto = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2), ValidarDecimal]
 Clase = Literal["condiciones", "cupos", "restricciones"]
 TipoRestriccion = Literal[
     "SIN_RETIROS",
@@ -43,7 +43,7 @@ class CondicionNueva(Fechas):
     monto_apertura_minimo: Monto
     saldo_minimo: Monto
     tasa_interes_anual: Annotated[
-        Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4)
+        Decimal, Field(ge=0, le=100, max_digits=7, decimal_places=4), ValidarDecimal
     ] = Decimal(0)
     periodicidad_interes: (
         Annotated[

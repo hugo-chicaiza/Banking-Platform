@@ -8,7 +8,7 @@ from pydantic import ConfigDict, Field, StringConstraints
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.core.database.db import get_engine
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
@@ -37,7 +37,9 @@ class NuevaSolicitud(CamelModel):
     id_garante: Id | None = None
     id_sub_producto: Id
     id_cuenta_destino: Id
-    monto: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     plazo_meses: Annotated[int, Field(strict=True, gt=0, le=600)]
     sistema_amortizacion: SistemaAmortizacion
     proposito: Motivo

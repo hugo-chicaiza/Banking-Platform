@@ -7,6 +7,7 @@ from typing import Annotated
 
 from fastapi import Query
 
+from app.core.api.schemas import ValidarDecimal
 from app.modules.contabilidad.schemas import INT32_MAX, INT64_MAX
 
 NOMBRES = (
@@ -56,7 +57,7 @@ NumeroAsiento = Annotated[
 ]
 IdTransaccion = Annotated[int | None, Query(alias="idTransaccion", ge=1, le=INT64_MAX)]
 MontoMin = Annotated[
-    Decimal | None,
+    Annotated[Decimal, ValidarDecimal] | None,
     Query(
         alias="montoMin",
         ge=0,
@@ -66,7 +67,7 @@ MontoMin = Annotated[
     ),
 ]
 MontoMax = Annotated[
-    Decimal | None,
+    Annotated[Decimal, ValidarDecimal] | None,
     Query(
         alias="montoMax",
         ge=0,

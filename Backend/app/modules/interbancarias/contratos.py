@@ -14,7 +14,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.clientes.schemas import ConsultaDocumentoBody
 
 Texto = Annotated[
@@ -34,7 +34,9 @@ class AltaOrden(CamelModel):
     documento_beneficiario: ConsultaDocumentoBody
     nombre_beneficiario: Texto
     concepto: Texto
-    monto: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
 
 
 class Institucion(CamelModel):
@@ -130,7 +132,9 @@ class ResultadoAceptado(CamelModel):
 class RecibidaIndividual(CamelModel):
     model_config = ConfigDict(extra="forbid")
     cuenta_destino: Annotated[str, Field(pattern=r"^[0-9]{5,20}$")]
-    monto: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     ordenante: Texto
     referencia: Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:/-]{1,80}$")]
 

@@ -18,7 +18,7 @@ from pydantic import ConfigDict, Field, ValidationError
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.caja import repository as repo
 from app.modules.parametros import general, minimo_apertura
@@ -33,7 +33,7 @@ class PropuestaLimiteEfectivo(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     limite_efectivo_caja: Annotated[
-        Decimal, Field(gt=0, max_digits=18, decimal_places=2)
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
     ]
 
 

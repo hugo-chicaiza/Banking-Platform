@@ -22,7 +22,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 from app.modules.boveda.schemas import IdInt, TipoBoveda
 from app.modules.clientes.service import validar_cedula_ecuatoriana, validar_ruc
 
@@ -152,7 +152,9 @@ class RestauracionAgencia(_Entrada):
     motivo: Motivo
 
 
-LimiteBoveda = Annotated[Money, Field(ge=Decimal(0), max_digits=18, decimal_places=2)]
+LimiteBoveda = Annotated[
+    Money, Field(ge=Decimal(0), max_digits=18, decimal_places=2), ValidarDecimal
+]
 
 
 class BovedaAgenciaCreate(_Entrada):

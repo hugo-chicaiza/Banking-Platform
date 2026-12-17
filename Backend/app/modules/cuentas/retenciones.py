@@ -6,7 +6,7 @@ from pydantic import ConfigDict, Field, StringConstraints
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
@@ -25,7 +25,9 @@ Motivo = Annotated[
 class Alta(CamelModel):
     model_config = ConfigDict(extra="forbid")
     tipo_retencion: Tipo
-    monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     motivo: Motivo
     documento_referencia: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=60)

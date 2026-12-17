@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, StringConstraints
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.clientes.schemas import EmailCliente
 
 Id = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
@@ -46,7 +46,8 @@ class GaranteCreate(CamelModel):
     ) = None
     email: EmailCliente | None = None
     ingreso_mensual: (
-        Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2)] | None
+        Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2), ValidarDecimal]
+        | None
     ) = None
     consentimiento_datos: Annotated[bool, Field(strict=True)] = False
 
@@ -78,7 +79,9 @@ class GaranteBienCreate(CamelModel):
 
     tipo_bien: Literal["Inmueble", "Vehiculo", "Otro"]
     descripcion: Texto
-    valor_avaluo: Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+    valor_avaluo: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     gravamen: Literal["Libre", "Hipotecado", "Prendado"] = "Libre"
     tiene_escritura: Annotated[bool, Field(strict=True)] = False
     numero_escritura: (
