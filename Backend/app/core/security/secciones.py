@@ -341,6 +341,7 @@ COMPARTIDAS = tuple(
 # mantienen su autorización anterior hasta acordar su catálogo de navegación.
 FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/contabilidad/cortes-e201"),
+    ("GET", "/api/v1/contabilidad/cortes-e201/contexto"),
     ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"),
     ("POST", "/api/v1/contabilidad/cortes-e201/{id_plan}/aprobaciones"),
     # Plantillas ya tiene funciones en el editor nuevo. El modo anterior conserva

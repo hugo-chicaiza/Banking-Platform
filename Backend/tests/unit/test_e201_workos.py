@@ -1,6 +1,7 @@
 from dataclasses import replace
+from decimal import Decimal
 from unittest.mock import MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -103,3 +104,64 @@ def test_motor_privado_msi(monkeypatch):
     )
     with pytest.raises(HTTPException):
         corte_workos.motor_corte()
+
+
+def test_manifiesto_institucional_usa_saldos_del_sistema_y_controles_fisicos():
+    contexto = corte_workos.ContextoPreparacion.model_validate(
+        {
+            "idAgencia": "001",
+            "idFechaContable": 20,
+            "fechaContable": "2026-12-17",
+            "fechaCaptura": "2026-12-17T12:00:00",
+            "libro110105": "50.00",
+            "libro210135": "30.00",
+            "lineasSinMapeo": 0,
+            "auxiliares": [
+                {
+                    "codigoAuxiliar": codigo,
+                    "saldoContable": "0",
+                    "saldoOperativo": saldo,
+                    "saldoOrigenMapeado": saldo if codigo.startswith("21") else None,
+                }
+                for codigo, saldo in (
+                    ("11010505", "50"),
+                    ("11010510", "0"),
+                    ("11010515", "0"),
+                    ("21013505", "10"),
+                    ("21013510", "20"),
+                )
+            ],
+            "custodios": [
+                {
+                    "codigoAuxiliar": "11010505",
+                    "idCustodio": "BOVEDA:1",
+                    "nombre": "Bóveda General",
+                    "saldoOperativo": "50",
+                }
+            ],
+        }
+    )
+    datos = corte_workos.PreparacionCorte.model_validate(
+        {
+            "controlesFisicos": [
+                {
+                    "codigoAuxiliar": "11010505",
+                    "idCustodio": "BOVEDA:1",
+                    "monto": "50.00",
+                    "fuente": "Arqueo",
+                    "evidencia": "ACTA-01",
+                }
+            ],
+            "evidenciaConciliacion": "MAYOR-001",
+        }
+    )
+    manifiesto = corte_workos._contenido_institucional(datos, contexto)
+    assert UUID(manifiesto["IdCorte"]).version == 4
+    assert manifiesto["FechaCorte"] == "2026-12-17"
+    assert manifiesto["Controles"][0]["Evidencia"] == "ACTA-01"
+    assert Decimal(manifiesto["DiferenciasControlFisico"]["11010505"]) == 0
+    assert Decimal(manifiesto["ConciliacionAhorro"]["OperativoPN"]) == 10
+    assert Decimal(manifiesto["ConciliacionAhorro"]["OperativoPJ"]) == 20
+    contexto.lineas_sin_mapeo = 1
+    with pytest.raises(HTTPException, match="CORTE_NO_CONCILIADO"):
+        corte_workos._contenido_institucional(datos, contexto)

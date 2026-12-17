@@ -4,6 +4,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
@@ -522,6 +523,57 @@ def test_corte_outbox_sql_mutacion_y_relevo_recuperable():
             seguridad.dispose()
 
 
+def preparar_lecturas_e201(db, migraciones):
+    # El fixture contable trae el mayor histórico y omite tablas operativas.
+    db.execute("""
+        EXEC('CREATE SCHEMA Boveda');
+        EXEC('CREATE SCHEMA Caja');
+        EXEC('CREATE SCHEMA ATM');
+        EXEC('CREATE SCHEMA Catalogo');
+        EXEC('CREATE SCHEMA Cuentas');
+        EXEC('CREATE SCHEMA ProductosFinancieros');
+        CREATE TABLE Boveda.Boveda (IdBoveda int, CodigoBoveda varchar(20),
+            TipoBoveda varchar(20), IdAgencia char(3), SaldoActual decimal(18,2), Estado char(1));
+        INSERT Boveda.Boveda VALUES (1,'GENERAL','General','001',120.25,'A');
+        CREATE TABLE Caja.CajaFisica (IdCajaFisica int, CodigoCaja varchar(20));
+        CREATE TABLE Caja.JornadasCaja (IdJornadaCaja int, IdCajaFisica int,
+            IdAgencia char(3), DineroInicial decimal(18,2), FechaHoraCierre datetime2);
+        CREATE TABLE Caja.DotacionesCaja (IdJornadaCaja int, Monto decimal(18,2),
+            TipoDotacion varchar(20), Estado varchar(20));
+        CREATE TABLE Caja.MovimientosCaja (IdJornadaCaja int, IdTipoMovimiento int,
+            Monto decimal(18,2));
+        CREATE TABLE Caja.TipoMovimientoCaja (IdTipoMovimientoCaja int, Naturaleza char(1));
+        CREATE TABLE Caja.DevolucionesCaja (IdJornadaCaja int, Monto decimal(18,2), Estado varchar(20));
+        CREATE TABLE ATM.ATM (IdATM int, CodigoATM varchar(20), Ubicacion varchar(50), IdAgencia char(3));
+        CREATE TABLE ATM.Gaveta (IdATM int, IdDenominacion int, CantidadActual int);
+        CREATE TABLE Catalogo.Denominacion (IdDenominacion int, Valor decimal(18,2));
+        CREATE TABLE Cuentas.Cuenta (IdCuenta int, IdSubProducto int, Saldo decimal(18,2));
+        CREATE TABLE ProductosFinancieros.SubProducto (IdSubProducto int, CodigoSubProducto varchar(40));
+        EXEC('CREATE FUNCTION Contabilidad.fn_IdFechaContable(@ahora datetime2)
+              RETURNS int AS BEGIN RETURN 287; END');
+        EXEC('CREATE PROCEDURE Contabilidad.usp_GenerarNumeroAsiento
+              @FechaAsiento date, @IdAgencia char(3), @NumeroAsiento varchar(20) OUTPUT
+              AS SET @NumeroAsiento=CONCAT(CONVERT(char(8),@FechaAsiento,112),''-'',@IdAgencia,''-000001'')');
+    """)
+    for sentido in ("up", "down", "up"):
+        batches(
+            db, migraciones / f"cooperativa/202612181200_e201_preparacion.{sentido}.sql"
+        )
+    db.execute("EXECUTE AS USER='E201_LabServicio'")
+    try:
+        contexto = json.loads(
+            db.execute("EXEC E201.usp_ContextoPreparacion '001'").fetchval()
+        )
+        assert contexto["idFechaContable"] == 287
+        assert len(contexto["auxiliares"]) == 5
+        assert contexto["custodios"][0]["idCustodio"] == "BOVEDA:1"
+        assert Decimal(contexto["custodios"][0]["saldoOperativo"]) == Decimal("120.25")
+        with pytest.raises(pyodbc.Error, match="56420"):
+            db.execute("EXEC E201.usp_ContextoPreparacion '002'")
+    finally:
+        db.execute("REVERT")
+
+
 def test_cola_e201_sql(monkeypatch):
     from dataclasses import replace
     from datetime import date
@@ -652,6 +704,7 @@ def test_cola_e201_sql(monkeypatch):
                 INSERT Organizacion.Agencia VALUES
                     ('001','A','Matriz'), ('002','A','Sucursal'), ('003','I','Matriz');
             """)
+            preparar_lecturas_e201(db, migraciones)
         with connect(cola) as db:
             db.execute("EXEC sys.sp_set_session_context N'migration_database',?", cola)
             for _ in range(2):
