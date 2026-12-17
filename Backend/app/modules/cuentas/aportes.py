@@ -70,6 +70,36 @@ class Liquidacion(CamelModel):
     requiere_compensacion: bool
 
 
+class BloqueoRedencion(CamelModel):
+    codigo: str
+    detalle: str
+
+
+class DistribucionAgencia(CamelModel):
+    id_agencia: str
+    solicitudes: int
+    asignado: Decimal
+    pagado: Decimal
+
+
+class ControlAnualRedenciones(CamelModel):
+    anio: int
+    fecha_contable: date
+    cierre_ejercicio_anterior: date | None
+    fecha_aprobacion_estados: date | None
+    estados_aprobados: bool
+    aplica_tope: bool | None
+    capital_referencia: Decimal | None
+    porcentaje: Decimal | None
+    tope_anual: Decimal | None
+    monto_asignado: Decimal
+    monto_utilizado: Decimal
+    saldo_restante: Decimal | None
+    saldo_por_asignar: Decimal | None
+    distribucion_por_agencia: list[DistribucionAgencia]
+    bloqueos: list[BloqueoRedencion]
+
+
 class ResumenCertificados(CamelModel):
     estado: str
     saldo_aportes: Decimal
@@ -78,6 +108,7 @@ class ResumenCertificados(CamelModel):
     monto_adicional_permitido: Decimal | None
     tope_anual_consumido: Decimal
     liquidacion: Liquidacion | None
+    bloqueos_redencion: list[BloqueoRedencion]
 
 
 def fecha_contable(conn: Connection) -> date:
@@ -93,10 +124,9 @@ def _porcentaje(conn: Connection, clave: str, fecha: date) -> Decimal:
     return valor
 
 
-def _tope(conn: Connection, fecha: date, *, anual: bool) -> Decimal | None:
-    cierre = repo.cierre_anterior(conn, fecha, anual=anual)
-    if anual and cierre is None:
-        return None
+def _capital_referencia(
+    conn: Connection, fecha: date, cierre: tuple[int, int] | None
+) -> Decimal | None:
     if cierre is None:
         inicio = fecha.replace(day=1)
         fin = fecha
@@ -121,14 +151,24 @@ def _tope(conn: Connection, fecha: date, *, anual: bool) -> Decimal | None:
         ),
         CERO if cierre is None else None,
     )
-    if capital is None or capital < CERO:
+    return capital if capital is not None and capital >= CERO else None
+
+
+def _calcular_tope(capital: Decimal, porcentaje: Decimal) -> Decimal:
+    return (capital * porcentaje / 100).quantize(CENTAVO, rounding=ROUND_DOWN)
+
+
+def _tope(conn: Connection, fecha: date, *, anual: bool) -> Decimal | None:
+    cierre = repo.cierre_anterior(conn, fecha, anual=anual)
+    if anual and cierre is None:
+        return None
+    capital = _capital_referencia(conn, fecha, cierre)
+    if capital is None:
         return None
     clave = (
         "CTA_REDENCION_TOPE_ANUAL_PORCENTAJE" if anual else "CTA_APORTE_TOPE_PORCENTAJE"
     )
-    return (capital * _porcentaje(conn, clave, fecha) / 100).quantize(
-        CENTAVO, rounding=ROUND_DOWN
-    )
+    return _calcular_tope(capital, _porcentaje(conn, clave, fecha))
 
 
 def _deudas(conn: Connection, cliente: int) -> Decimal:
@@ -170,19 +210,23 @@ def resumen(conn: Connection, id_cuenta: int, agencia: str) -> ResumenCertificad
     tope = _tope(conn, fecha, anual=False)
     fila = repo.redencion(conn, id_cuenta)
     liquidacion = None
-    if fila is not None:
+    bloqueos: list[BloqueoRedencion] = []
+    if fila is None:
+        bloqueos.append(
+            BloqueoRedencion(
+                codigo="REDENCION_NO_APROBADA",
+                detalle="La cuenta no tiene una redención aprobada.",
+            )
+        )
+    else:
         pendiente = fila["MontoNeto"] - fila["MontoPagado"]
-        autorizado = CERO
-        if not fila["MontoDeudas"]:
-            autorizado = pendiente
-            if fila["Causa"] == "RetiroVoluntario":
-                asamblea = repo.fecha_asamblea(conn, fecha.year - 1)
-                if asamblea is None or asamblea > fecha:
-                    autorizado = CERO
-                elif _aplica_tope_anual(conn, fecha):
-                    autorizado = repo.disponible_redencion(
-                        conn, fila["IdRedencion"], fecha.year
-                    )
+        try:
+            autorizado = _validar_pago(conn, cuenta, fila, fecha)[0]
+        except HTTPException as exc:
+            if exc.status_code not in (409, 503):
+                raise
+            bloqueos.append(_bloqueo(exc))
+            autorizado = CERO
         liquidacion = Liquidacion(
             causa=fila["Causa"],
             monto_aportes=fila["MontoAportes"],
@@ -208,6 +252,7 @@ def resumen(conn: Connection, id_cuenta: int, agencia: str) -> ResumenCertificad
         ),
         tope_anual_consumido=repo.total_anual(conn, fecha.year, pagado=True),
         liquidacion=liquidacion,
+        bloqueos_redencion=bloqueos,
     )
 
 
@@ -463,6 +508,77 @@ def _tope_anual_vigente(conn: Connection, fecha: date) -> Decimal | None:
     return tope
 
 
+def _bloqueo(exc: HTTPException) -> BloqueoRedencion:
+    datos = exc.detail
+    return BloqueoRedencion(codigo=datos["code"], detalle=datos["message"])
+
+
+def control_anual(conn: Connection, fecha: date) -> ControlAnualRedenciones:
+    cierre = repo.cierre_anterior(conn, fecha, anual=True)
+    asamblea = repo.fecha_asamblea(conn, fecha.year - 1)
+    aprobado = asamblea is not None and asamblea <= fecha
+    bloqueos = []
+    if not aprobado:
+        bloqueos.append(
+            BloqueoRedencion(
+                codigo="BALANCES_NO_APROBADOS",
+                detalle="Registre la aprobación de estados por la asamblea.",
+            )
+        )
+    aplica = porcentaje = None
+    try:
+        aplica = _aplica_tope_anual(conn, fecha)
+        porcentaje = _porcentaje(conn, "CTA_REDENCION_TOPE_ANUAL_PORCENTAJE", fecha)
+    except HTTPException as exc:
+        if exc.status_code != 503:
+            raise
+        if aplica is not False:
+            bloqueos.append(_bloqueo(exc))
+    capital = _capital_referencia(conn, fecha, cierre) if cierre else None
+    if aplica and capital is None:
+        bloqueos.append(
+            BloqueoRedencion(
+                codigo="CAPITAL_SOCIAL_NO_DISPONIBLE",
+                detalle="No se puede verificar el capital al cierre del ejercicio anterior.",
+            )
+        )
+    tope = (
+        _calcular_tope(capital, porcentaje)
+        if aplica and capital is not None and porcentaje is not None
+        else None
+    )
+    distribucion = [
+        DistribucionAgencia(**fila)
+        for fila in repo.distribucion_anual(conn, fecha.year)
+    ]
+    asignado = sum((fila.asignado for fila in distribucion), CERO)
+    pagado = sum((fila.pagado for fila in distribucion), CERO)
+    if tope is not None and pagado >= tope:
+        bloqueos.append(
+            BloqueoRedencion(
+                codigo="TOPE_ANUAL_AGOTADO",
+                detalle="Se agot? el tope anual de redenciones.",
+            )
+        )
+    return ControlAnualRedenciones(
+        anio=fecha.year,
+        fecha_contable=fecha,
+        cierre_ejercicio_anterior=date(cierre[0], 12, 31) if cierre else None,
+        fecha_aprobacion_estados=asamblea,
+        estados_aprobados=aprobado,
+        aplica_tope=aplica,
+        capital_referencia=capital,
+        porcentaje=porcentaje,
+        tope_anual=tope,
+        monto_asignado=asignado,
+        monto_utilizado=pagado,
+        saldo_restante=max(CERO, tope - pagado) if tope is not None else None,
+        saldo_por_asignar=max(CERO, tope - asignado) if tope is not None else None,
+        distribucion_por_agencia=distribucion,
+        bloqueos=bloqueos,
+    )
+
+
 def asignar_redenciones(conn: Connection, fecha: date) -> AsignacionAnual:
     repo.bloquear_anio(conn, fecha.year)
     _exigir_asamblea(conn, fecha)
@@ -510,19 +626,9 @@ class PagoRedencion:
     monto: Decimal
 
 
-def preparar_pago(
-    conn: Connection, id_cuenta: int, agencia: str, fecha: date
-) -> PagoRedencion:
-    """Reserva los bloqueos de pago hasta que el movimiento y su asiento se confirmen."""
-    if not conn.in_transaction():
-        raise RuntimeError("La redención requiere la transacción monetaria activa.")
-    repo.bloquear_anio(conn, fecha.year)
-    cuenta = repo.cuenta(conn, id_cuenta, agencia, bloquear_titular=True)
-    fila = repo.redencion(conn, id_cuenta)
-    if fila is None:
-        raise problema(
-            409, "REDENCION_NO_APROBADA", "La cuenta no tiene una redención aprobada."
-        )
+def _validar_pago(
+    conn: Connection, cuenta: dict[str, Any], fila: dict[str, Any], fecha: date
+) -> tuple[Decimal, bool, Decimal | None]:
     if fila["Causa"] == "RetiroVoluntario":
         _exigir_asamblea(conn, fecha)
     _exigir_cliente_sin_productos(conn, cuenta["IdCliente"], fecha)
@@ -559,6 +665,23 @@ def preparar_pago(
         raise problema(
             409, "REDENCION_DESACTUALIZADA", "La cuenta cambió desde la aprobación."
         )
+    return monto, voluntario, tope
+
+
+def preparar_pago(
+    conn: Connection, id_cuenta: int, agencia: str, fecha: date
+) -> PagoRedencion:
+    """Reserva los bloqueos de pago hasta que el movimiento y su asiento se confirmen."""
+    if not conn.in_transaction():
+        raise RuntimeError("La redención requiere la transacción monetaria activa.")
+    repo.bloquear_anio(conn, fecha.year)
+    cuenta = repo.cuenta(conn, id_cuenta, agencia, bloquear_titular=True)
+    fila = repo.redencion(conn, id_cuenta)
+    if fila is None:
+        raise problema(
+            409, "REDENCION_NO_APROBADA", "La cuenta no tiene una redención aprobada."
+        )
+    monto, voluntario, tope = _validar_pago(conn, cuenta, fila, fecha)
     if voluntario and tope is None:
         repo.ampliar_asignacion(conn, fila["IdRedencion"], fecha.year, monto)
     return PagoRedencion(

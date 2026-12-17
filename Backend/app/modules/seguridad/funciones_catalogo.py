@@ -978,7 +978,10 @@ FUNCIONES = (
         "Consultar el cierre mensual",
         "Contabilidad",
         ("CONTADOR", "ADMIN", "SUPERVISOR"),
-        (("GET", B + "/periodos/{anio}/{mes}/cierre"),),
+        (
+            ("GET", B + "/periodos/{anio}/{mes}/cierre"),
+            ("GET", B + "/redenciones-aportes/control-anual"),
+        ),
         "/contabilidad/fecha-contable",
         ("contabilidad.fecha.consultar",),
     ),

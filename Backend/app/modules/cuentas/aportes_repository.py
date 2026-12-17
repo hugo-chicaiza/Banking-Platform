@@ -308,6 +308,24 @@ def total_anual(conn: Connection, anio: int, *, pagado: bool = False) -> Decimal
     ).scalar_one()
 
 
+def distribucion_anual(conn: Connection, anio: int) -> list[dict[str, Any]]:
+    return [
+        dict(fila)
+        for fila in conn.execute(
+            text("""
+                SELECT c.IdAgencia AS id_agencia, COUNT(*) AS solicitudes,
+                       SUM(a.MontoAsignado) AS asignado, SUM(a.MontoPagado) AS pagado
+                FROM Cuentas.AsignacionRedencion a
+                JOIN Cuentas.RedencionAportes r ON r.IdRedencion=a.IdRedencion
+                JOIN Cuentas.Cuenta c ON c.IdCuenta=r.IdCuenta
+                WHERE a.Anio=:anio
+                GROUP BY c.IdAgencia ORDER BY c.IdAgencia
+            """),
+            {"anio": anio},
+        ).mappings()
+    ]
+
+
 def guardar_asignaciones(conn: Connection, asignaciones: list[dict[str, Any]]) -> None:
     if asignaciones:
         conn.execute(

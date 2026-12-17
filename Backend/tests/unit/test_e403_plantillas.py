@@ -1,5 +1,5 @@
 from dataclasses import replace
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from unittest.mock import MagicMock, Mock
 
@@ -13,6 +13,8 @@ from app.modules.contabilidad.plantillas import (
     OPERACION_PLANTILLA,
     Linea,
     Simulacion,
+    Version,
+    crear,
     simular,
     validar_lineas,
 )
@@ -149,3 +151,49 @@ def test_simulacion_resuelve_comision_sin_rol_y_sin_escrituras(monkeypatch):
     assert [linea["cuenta"] for linea in resultado["lineas"]] == [1, 2]
     assert conn.execute.call_count == 1
     assert str(conn.execute.call_args.args[0]).lstrip().upper().startswith("SELECT")
+
+
+@pytest.mark.parametrize(
+    ("familia", "concepto_activo", "acepta"),
+    [
+        ("APORTE_REDENCION_CAJA", 5, True),
+        ("APORTE_REDENCION_CAJA", None, False),
+        ("APORTE_REDENCION_AHORRO", 5, False),
+    ],
+)
+def test_corregir_concepto_solo_para_la_version_de_pago_en_efectivo(
+    monkeypatch, familia, concepto_activo, acepta
+):
+    conn = MagicMock()
+    conn.scalar.return_value = concepto_activo
+    resultado = conn.execute.return_value
+    resultado.mappings.return_value.one_or_none.return_value = {
+        "CodigoPlantilla": familia,
+        "Version": 1,
+        "Origen": "CAJA",
+        "IdConceptoContable": 2,
+    }
+    resultado.scalar_one.side_effect = [1, 17]
+    monkeypatch.setattr(
+        "app.modules.contabilidad.plantillas.validar_lineas", lambda *_: []
+    )
+    datos = Version(
+        codigoPlantilla=familia,
+        idConceptoContable=5,
+        vigenciaDesde=date(2027, 1, 1),
+        nombre="Redención de certificados",
+        lineas=[
+            Linea(lado="DEBITO", origen="PRODUCTO", base="PRINCIPAL", rol="CAPITAL"),
+            Linea(lado="CREDITO", origen="FIJA", base="PRINCIPAL", cuenta=10),
+        ],
+    )
+    if not acepta:
+        with pytest.raises(HTTPException, match="CONCEPTO_INCOMPATIBLE"):
+            crear(conn, 10, datos, 1)
+        return
+    assert crear(conn, 10, datos, 1) == {"idPlantillaAsiento": 17}
+    insert = conn.execute.call_args_list[-2].args[1]
+    assert insert["IdConceptoContable"] == 5 and insert["version"] == 2
+    assert "CodigoConcepto='APORTE_REDENCION_CAJA'" in str(
+        conn.scalar.call_args.args[0]
+    )

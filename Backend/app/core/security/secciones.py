@@ -288,6 +288,7 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"),
         ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"),
         ("POST", "/api/v1/contabilidad/aprobacion-estados"),
+        ("GET", "/api/v1/contabilidad/redenciones-aportes/control-anual"),
         ("POST", "/api/v1/contabilidad/redenciones-aportes/asignacion"),
         # E4-09 (#506): cálculo del Seguro de Depósitos del mes
         ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/seguro-depositos"),
