@@ -28,9 +28,9 @@ from app.core.security.operador import (
     exigir_id_interno,
 )
 from app.modules.aprobaciones import identidad
+from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.creditos import plan_pdf, vencimiento
 from app.modules.creditos.solicitudes_api import Db, IdSolicitud
-from app.modules.parametros.service import hoy
 
 router = APIRouter(
     prefix="/creditos/solicitudes",
@@ -131,10 +131,11 @@ def _registrar(
         """),
             {"id": id_},
         ).scalar()
+        fecha_contable = obtener_fecha_contable_actual(conn)["fecha"]
         if (
             solicitud["Estado"] != "APROBADA"
             or ultima != version
-            or not _vigente(conn, solicitud["InicioVigencia"], hoy())
+            or not _vigente(conn, solicitud["InicioVigencia"], fecha_contable)
         ):
             raise problema(
                 409,
@@ -330,8 +331,13 @@ def requisitos_desembolso(
     if fila is None:
         raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
     response.headers["Cache-Control"] = "no-store"
+    fecha_contable = obtener_fecha_contable_actual(conn)["fecha"]
     return evaluar_requisitos(
-        conn, idSolicitud, fila, hoy(), cuenta_activa=bool(fila["CuentaActiva"])
+        conn,
+        idSolicitud,
+        fila,
+        fecha_contable,
+        cuenta_activa=bool(fila["CuentaActiva"]),
     )
 
 
@@ -474,10 +480,11 @@ def registrar_evidencia(
             """),
             parametros,
         ).scalar()
+        fecha_contable = obtener_fecha_contable_actual(conn)["fecha"]
         if (
             solicitud["Estado"] != "APROBADA"
             or ultima != version
-            or not _vigente(conn, solicitud["InicioVigencia"], hoy())
+            or not _vigente(conn, solicitud["InicioVigencia"], fecha_contable)
         ):
             raise problema(
                 409, "PLAN_NO_VIGENTE", "Se requiere una aprobacion vigente."
@@ -584,10 +591,11 @@ def validar_evidencia(
             raise problema(
                 403, "SEGREGACION_EVIDENCIA", "Otra persona debe validar la evidencia."
             )
+        fecha_contable = obtener_fecha_contable_actual(conn)["fecha"]
         if (
             solicitud["Estado"] != "APROBADA"
             or solicitud["PlanActual"] != version
-            or not _vigente(conn, solicitud["Inicio"], hoy())
+            or not _vigente(conn, solicitud["Inicio"], fecha_contable)
         ):
             raise problema(
                 409, "PLAN_NO_VIGENTE", "Se requiere una aprobación vigente."

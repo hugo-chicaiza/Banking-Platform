@@ -90,6 +90,11 @@ def test_requisito_distingue_evidencia_pendiente_de_faltante(monkeypatch):
     }
     soportes.scalars.return_value = ["PAGARE", "CONTRATO"]
     evidencias.all.return_value = [("SEGURO_ACEPTADO", 0)]
+    monkeypatch.setattr(
+        firmas,
+        "obtener_fecha_contable_actual",
+        lambda _conn: {"fecha": date(2026, 12, 1)},
+    )
     monkeypatch.setattr(firmas, "_vigente", lambda *_: True)
     app.dependency_overrides[cooperativa] = lambda: conn
     with TestClient(app) as cliente:
@@ -122,7 +127,11 @@ def test_firma_fisica_rechaza_aprobacion_caducada_antes_de_escribir(monkeypatch)
     motor.begin.return_value = nullcontext(conn)
     monkeypatch.setattr(firmas, "auditar", lambda *_: nullcontext())
     monkeypatch.setattr(firmas, "get_engine", lambda _: motor)
-    monkeypatch.setattr(firmas, "hoy", lambda: date(2026, 12, 1))
+    monkeypatch.setattr(
+        firmas,
+        "obtener_fecha_contable_actual",
+        lambda _conn: {"fecha": date(2026, 12, 1)},
+    )
     monkeypatch.setattr(
         firmas.vencimiento, "fecha_limite", lambda *_: date(2026, 11, 1)
     )
@@ -136,3 +145,48 @@ def test_firma_fisica_rechaza_aprobacion_caducada_antes_de_escribir(monkeypatch)
     assert respuesta.status_code == 409
     assert respuesta.json()["code"] == "PLAN_NO_VIGENTE"
     assert conn.execute.call_count == 2
+
+
+def test_aprobacion_con_inicio_vigencia_igual_a_fecha_contable_es_vigente(
+    monkeypatch,
+):
+    from app.core.database.db import cooperativa
+    from app.modules.parametros import service as parametros_service
+
+    app = FastAPI()
+    app.include_router(firmas.router)
+    asesor = replace(
+        usuario_con_roles("ASESOR"),
+        id_agencia="002",
+        id_interno=7,
+        permisos=("cre-documento",),
+    )
+    simular_sesion(app, asesor)
+    conn = MagicMock()
+    consulta, soportes, evidencias = (MagicMock() for _ in range(3))
+    conn.execute.side_effect = (consulta, soportes, evidencias)
+    fecha_calendario = date(2026, 12, 1)
+    fecha_contable = date(2026, 12, 2)
+    consulta.mappings.return_value.one_or_none.return_value = {
+        "Estado": "APROBADA",
+        "InicioVigencia": fecha_contable,
+        "VersionPlan": 1,
+        "CuentaActiva": True,
+    }
+    soportes.scalars.return_value = []
+    evidencias.all.return_value = []
+    monkeypatch.setattr(parametros_service, "hoy", lambda: fecha_calendario)
+    monkeypatch.setattr(
+        firmas,
+        "obtener_fecha_contable_actual",
+        lambda _conn: {"fecha": fecha_contable},
+    )
+    monkeypatch.setattr(
+        firmas.vencimiento, "fecha_limite", lambda *_: date(2026, 11, 1)
+    )
+    app.dependency_overrides[cooperativa] = lambda: conn
+    with TestClient(app) as cliente:
+        respuesta = cliente.get("/creditos/solicitudes/7/requisitos-desembolso")
+    assert respuesta.status_code == 200
+    estados = {fila["codigo"]: fila["estado"] for fila in respuesta.json()}
+    assert estados["APROBACION_VIGENTE"] == "CUMPLIDO"
