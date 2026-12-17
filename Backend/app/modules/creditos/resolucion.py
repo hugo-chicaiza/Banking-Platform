@@ -30,8 +30,8 @@ class Decision(CamelModel):
     ]
     monto: Annotated[
         Annotated[Decimal, ValidarDecimal] | None,
-        Field(default=None, gt=0, max_digits=18, decimal_places=2),
-    ]
+        Field(gt=0, max_digits=18, decimal_places=2),
+    ] = None
     plazo_meses: int | None = Field(default=None, gt=0, le=600, strict=True)
 
 

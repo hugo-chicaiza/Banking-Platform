@@ -1,11 +1,17 @@
 import re
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, GetPydanticSchema, PlainSerializer
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    GetJsonSchemaHandler,
+    GetPydanticSchema,
+    PlainSerializer,
+)
 from pydantic.alias_generators import to_camel
-from pydantic.json_schema import GetJsonSchemaHandler, JsonSchemaValue
-from pydantic_core import CoreSchema, core_schema
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema, PydanticCustomError, core_schema
 
 
 class CamelModel(BaseModel):
@@ -23,7 +29,7 @@ class DecimalJSON(float):
 
     texto: str
 
-    def __new__(cls, texto: str) -> "DecimalJSON":
+    def __new__(cls, texto: str) -> Self:
         numero = super().__new__(cls, texto)
         numero.texto = texto
         return numero
@@ -40,7 +46,7 @@ def _decimal_entrada(valor: object) -> Decimal:
         if len(valor) > 100 or not _DECIMAL_CANONICO.fullmatch(valor):
             raise ValueError("Use un número decimal con punto y sin separadores.")
     elif isinstance(valor, bool) or not isinstance(valor, (int, float, Decimal)):
-        raise ValueError("Se requiere un número decimal.")
+        raise PydanticCustomError("decimal_type", "Se requiere un número decimal.")
     numero = Decimal(str(valor))
     if not numero.is_finite():
         raise ValueError("Se requiere un número finito.")

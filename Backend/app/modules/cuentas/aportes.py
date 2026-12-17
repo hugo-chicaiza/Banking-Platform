@@ -509,8 +509,13 @@ def _tope_anual_vigente(conn: Connection, fecha: date) -> Decimal | None:
 
 
 def _bloqueo(exc: HTTPException) -> BloqueoRedencion:
-    datos = exc.detail
-    return BloqueoRedencion(codigo=datos["code"], detalle=datos["message"])
+    match exc.detail:
+        case {"code": str(codigo), "message": str(mensaje)}:
+            return BloqueoRedencion(codigo=codigo, detalle=mensaje)
+        case detalle:
+            return BloqueoRedencion(
+                codigo=f"HTTP_{exc.status_code}", detalle=str(detalle)
+            )
 
 
 def control_anual(conn: Connection, fecha: date) -> ControlAnualRedenciones:

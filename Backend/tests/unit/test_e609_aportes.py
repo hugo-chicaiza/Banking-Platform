@@ -429,7 +429,7 @@ def test_control_anual_calcula_saldos_y_distribucion(conn, monkeypatch):
         aportes, "_capital_referencia", Mock(return_value=Decimal("1000.05"))
     )
     monkeypatch.setattr(aportes, "_aplica_tope_anual", Mock(return_value=True))
-    monkeypatch.setattr(aportes, "_porcentaje", Mock(return_value=Decimal("5")))
+    monkeypatch.setattr(aportes, "_porcentaje", Mock(return_value=Decimal(5)))
     monkeypatch.setattr(
         repo,
         "distribucion_anual",
@@ -438,14 +438,14 @@ def test_control_anual_calcula_saldos_y_distribucion(conn, monkeypatch):
                 {
                     "id_agencia": "001",
                     "solicitudes": 1,
-                    "asignado": Decimal("10"),
-                    "pagado": Decimal("8"),
+                    "asignado": Decimal(10),
+                    "pagado": Decimal(8),
                 },
                 {
                     "id_agencia": "002",
                     "solicitudes": 2,
-                    "asignado": Decimal("25"),
-                    "pagado": Decimal("20"),
+                    "asignado": Decimal(25),
+                    "pagado": Decimal(20),
                 },
             ]
         ),
