@@ -163,6 +163,14 @@ class MovimientoCaja(CamelModel):
     id_jornada_caja: int | None = None
     id_tipo_movimiento: int | None = None
     codigo_tipo_movimiento: str | None = None
+    tipo_transaccion: str | None = Field(
+        default=None, description="Tipo de negocio, por ejemplo Aporte_Certificado."
+    )
+    tipo_operacion: str | None = Field(
+        default=None, description="Distingue una operación normal de su reverso."
+    )
+    estado_transaccion: str | None = None
+    id_transaccion_relacionada: int | None = None
     naturaleza: str | None = None
     monto: Money | None = None
     fecha_hora: FechaHoraEc | None = None

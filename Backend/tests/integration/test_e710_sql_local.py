@@ -1231,6 +1231,24 @@ def test_reverso_de_aporte_restaura_apertura_asiento_espejo_y_cuadre(
                     == "Original"
                 )
 
+            respuesta = cliente.get(f"/caja/jornadas/{jornada}/movimientos")
+            assert respuesta.status_code == 200, respuesta.text
+            movimientos = {
+                fila["idTransaccion"]: fila for fila in respuesta.json()["items"]
+            }
+            original = movimientos[id_aporte]
+            reverso = movimientos[espejo]
+            assert (
+                original["tipoTransaccion"]
+                == reverso["tipoTransaccion"]
+                == "Aporte_Certificado"
+            )
+            assert original["tipoOperacion"] == "Normal"
+            assert original["estadoTransaccion"] == "Reversada"
+            assert reverso["tipoOperacion"] == "Reverso"
+            assert reverso["idTransaccionRelacionada"] == id_aporte
+            assert original["naturaleza"] == "I" and reverso["naturaleza"] == "E"
+
             # El cuadre descuenta el reverso de los depósitos (Python y disparador).
             r = cliente.post(f"/caja/jornadas/{jornada}/cuadre", json={})
             assert r.status_code == 201, r.text
