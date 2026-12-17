@@ -518,7 +518,7 @@ router_validacion = APIRouter(
     prefix="/creditos/solicitudes",
     route_class=ProblemDetailsRoute,
     dependencies=[
-        Depends(require_roles("SUPERVISOR")),
+        Depends(require_roles("SUPERVISOR", "ADMIN")),
         Depends(require_permiso("cre-documento:validar")),
     ],
 )
@@ -527,7 +527,7 @@ router_validacion = APIRouter(
 @router_validacion.post(
     "/{idSolicitud}/planes/{version}/evidencias-desembolso/{tipo}/validacion",
     status_code=204,
-    openapi_extra={"x-roles": ["SUPERVISOR"]},
+    openapi_extra={"x-roles": ["SUPERVISOR", "ADMIN"]},
 )
 def validar_evidencia(
     idSolicitud: IdSolicitud,
@@ -546,7 +546,7 @@ def validar_evidencia(
     vigente.alcance(agencia)
     if (
         vigente.id_interno != actor
-        or "SUPERVISOR" not in vigente.roles
+        or not {"SUPERVISOR", "ADMIN"} & set(vigente.roles)
         or "cre-documento:validar" not in vigente.permisos
     ):
         raise problema(

@@ -24,7 +24,7 @@ router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
     dependencies=[
-        Depends(require_roles("SUPERVISOR")),
+        Depends(require_roles("SUPERVISOR", "ADMIN")),
         Depends(require_permiso("cre-desembolsar")),
     ],
 )
@@ -87,7 +87,9 @@ def operador_desembolso(usuario: Usuario) -> tuple[str, int]:
         )
     operador = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
     operador.alcance(agencia)
-    if "SUPERVISOR" not in operador.roles or "cre-desembolsar" not in operador.permisos:
+    if not {"SUPERVISOR", "ADMIN"} & set(operador.roles) or (
+        "cre-desembolsar" not in operador.permisos
+    ):
         raise problema(403, "SIN_PERMISO", "La identidad ya no puede desembolsar.")
     return agencia, operador.id_interno
 
