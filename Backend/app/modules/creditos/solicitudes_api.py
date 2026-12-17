@@ -786,9 +786,9 @@ def desembolsar(
     request: Request,
     response: Response,
 ) -> dict[str, object]:
+    from app.modules.contabilidad.service import obtener_fecha_contable_actual
     from app.modules.creditos import desembolso, desembolso_sis
     from app.modules.creditos.desembolso_consulta import operador_desembolso
-    from app.modules.parametros.service import hoy
 
     agencia, actor = operador_desembolso(usuario)
     response.headers["Cache-Control"] = "no-store"
@@ -796,7 +796,13 @@ def desembolsar(
         previo = desembolso_sis.comprobante(conn, idSolicitud, agencia, actor)
         if previo is not None:
             return previo
-        desembolso.validar_desembolso(conn, idSolicitud, agencia, actor, hoy())
+        desembolso.validar_desembolso(
+            conn,
+            idSolicitud,
+            agencia,
+            actor,
+            obtener_fecha_contable_actual(conn)["fecha"],
+        )
         orden = desembolso_sis.preparar_orden(conn, idSolicitud, agencia)
         canal = conn.execute(
             text(
