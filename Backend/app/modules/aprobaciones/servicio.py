@@ -100,6 +100,8 @@ class Servicio:
             )
 
     def _motor(self, operacion: Operacion) -> Engine:
+        if operacion.motor_privado:
+            return operacion.motor_privado()
         return self.seguridad if operacion.base == "seguridad" else self.cooperativa
 
     @staticmethod
@@ -155,7 +157,7 @@ class Servicio:
                 if existente is not None:
                     return existente
             self._catalogo(seg, operacion)
-            if operacion.aplicar_diferido:
+            if operacion.aplicar_diferido and not operacion.motor_privado:
                 operacion.manejador.version(seg, objetivo)
             codigos = sorted(operacion.codigos_excluyentes | {codigo})
             existe = seg.execute(
@@ -186,7 +188,7 @@ class Servicio:
                     conexion_objetivo, objetivo, contenido, hoy
                 )
             else:
-                with self.cooperativa.begin() as coop:
+                with self._motor(operacion).begin() as coop:
                     plan = operacion.manejador.preparar(coop, objetivo, contenido, hoy)
             congelado = congelar(
                 {
@@ -264,6 +266,8 @@ class Servicio:
         id_: int,
         comentario: str | None,
         contexto: ContextoAuditoria,
+        *,
+        hash_plan: str | None = None,
     ) -> dict[str, Any]:
         with self.seguridad.connect() as seg:
             fila = repo.obtener(seg, id_, actor.organizacion)
@@ -312,7 +316,28 @@ class Servicio:
             self._catalogo(seg, operacion)
             fila = repo.obtener(seg, id_, actor.organizacion, True)
             repo.pendiente(fila)
-            verificar(fila["Contenido"], bytes(fila["HashContenido"]))
+            congelado = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
+            if operacion.codigo == "CON-CORTE-E201":
+                if not comentario or not comentario.strip() or not hash_plan:
+                    raise problema(
+                        422,
+                        "REVISION_REQUERIDA",
+                        "Confirme el hash y el motivo de la aprobación.",
+                    )
+                if not compare_digest(
+                    hash_plan.upper(), congelado["cambio"]["hashPlan"]
+                ):
+                    raise problema(
+                        409, "PLAN_NO_APROBABLE", "El hash no coincide con el plan."
+                    )
+                if solicitante.id_interno != fila["IdInternoSolicitante"]:
+                    raise problema(
+                        409, "VINCULO_CAMBIO", "Cambió la identidad del preparador."
+                    )
+            elif hash_plan is not None:
+                raise problema(
+                    422, "HASH_INESPERADO", "La operación no admite hashPlan."
+                )
             seg.execute(
                 repo.consulta("""UPDATE Seguridad.SolicitudAprobacion SET Estado='Aprobada',ResueltoPor=:actor,
                 NombreResolutor=:nombre,IdInternoResolutor=:interno,FechaResolucion=SYSUTCDATETIME(),Comentario=:comentario
@@ -346,6 +371,7 @@ class Servicio:
                     "solicitante": fila["SolicitadoPor"],
                     "estado": "Aprobada",
                     "idSolicitud": id_,
+                    **({"hashPlan": hash_plan.upper()} if hash_plan else {}),
                 },
             )
             if operacion.base == "seguridad" and not operacion.aplicar_diferido:
@@ -373,7 +399,11 @@ class Servicio:
             )
 
     @staticmethod
-    def _comprobante(conn, fila: dict[str, Any]) -> bytes | None:
+    def _comprobante(
+        conn: Connection, fila: dict[str, Any], operacion: Operacion
+    ) -> bytes | None:
+        if operacion.comprobante is not None:
+            return operacion.comprobante(conn, fila)
         comprobante = conn.execute(
             repo.consulta(
                 "SELECT HashContenido FROM Seguridad.AprobacionAplicada WHERE IdOrganizacion=:org AND IdSolicitud=:id"
@@ -406,7 +436,7 @@ class Servicio:
     ) -> None:
         self._bloquear(conn, fila)
         contenido = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
-        comprobante = self._comprobante(conn, fila)
+        comprobante = self._comprobante(conn, fila, operacion)
         if comprobante is not None:
             if not compare_digest(comprobante, bytes(fila["HashContenido"])):
                 raise problema(
@@ -436,6 +466,25 @@ class Servicio:
                 )
             if operacion.validar_aprobador is not None:
                 operacion.validar_aprobador(objetivo, resolutor.id_interno)
+            if operacion.aplicar_con_decision is not None:
+                if (
+                    solicitante.id_interno != fila["IdInternoSolicitante"]
+                    or resolutor.id_interno != fila["IdInternoResolutor"]
+                    or fila["VersionObjetivo"] != contenido["version"]
+                ):
+                    raise problema(
+                        409,
+                        "VINCULO_CAMBIO",
+                        "La decisión ya no corresponde a las identidades o versión originales.",
+                    )
+                operacion.aplicar_con_decision(conn, fila, contenido["cambio"])
+                if self._comprobante(conn, fila, operacion) != bytes(
+                    fila["HashContenido"]
+                ):
+                    raise problema(
+                        503, "SIN_COMPROBANTE", "Falta el comprobante del corte."
+                    )
+                return
         if operacion.manejador.version(conn, objetivo) != fila["VersionObjetivo"]:
             raise problema(
                 409,
@@ -662,7 +711,12 @@ class Servicio:
         contenido = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
         with self._motor(operacion).begin() as conn:
             self._bloquear(conn, fila)
-            if self._comprobante(conn, fila) is not None:
+            comprobante = self._comprobante(conn, fila, operacion)
+            if comprobante is not None:
+                if operacion.comprobante is not None and not compare_digest(
+                    comprobante, bytes(fila["HashContenido"])
+                ):
+                    return "Incierta"
                 return "Aplicada"
             if operacion.confirmar_sin_efecto is not None:
                 try:
@@ -746,7 +800,7 @@ class Servicio:
         )
         with self._motor(operacion).begin() as conn:
             self._bloquear(conn, fila)
-            comprobante = self._comprobante(conn, fila)
+            comprobante = self._comprobante(conn, fila, operacion)
         if comprobante is None or not compare_digest(
             comprobante, bytes(fila["HashContenido"])
         ):
@@ -759,7 +813,13 @@ class Servicio:
         return True
 
     def cerrar_fallida(
-        self, actor: Actor, id_: int, comentario: str, contexto: ContextoAuditoria
+        self,
+        actor: Actor,
+        id_: int,
+        comentario: str,
+        contexto: ContextoAuditoria,
+        *,
+        revocar: bool = False,
     ) -> dict[str, Any]:
         """Resolucion administrativa de una solicitud aprobada que no pudo aplicarse.
 
@@ -793,7 +853,11 @@ class Servicio:
                 "SOLICITUD_NO_PENDIENTE",
                 "La solicitud no esta pendiente de aplicacion.",
             )
-        if fila["Intentos"] < 1:
+        if revocar and operacion.codigo != "CON-CORTE-E201":
+            raise problema(
+                409, "REVOCACION_NO_DISPONIBLE", "Solo se revocan cortes E2-01."
+            )
+        if not revocar and fila["Intentos"] < 1:
             raise problema(
                 409,
                 "APLICACION_SIN_FALLOS",
@@ -802,7 +866,7 @@ class Servicio:
         resultado = self._cerrar_sin_efecto(
             fila,
             operacion,
-            fila["CodigoError"] or RECUPERACION,
+            "CORTE_REVOCADO" if revocar else fila["CodigoError"] or RECUPERACION,
             justificacion,
             actor,
             contexto,

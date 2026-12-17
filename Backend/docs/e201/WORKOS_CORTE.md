@@ -1,5 +1,8 @@
 # E2-01 · aprobación institucional por WorkOS
 
+Este documento conserva el procedimiento histórico. La operación vigente desde
+`202612181100` está descrita en [Corte E2-01 con E0-08](COLA_E008.md).
+
 El criterio 5 separa a las personas que preparan y aprueban. En la API
 ambas sesiones WorkOS pueden utilizar el mismo principal privado de servicio
 en SQL Server. El canal SSMS de 004 sigue verificando dos identidades SQL

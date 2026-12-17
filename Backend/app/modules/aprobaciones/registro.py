@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Literal, Protocol
 
-from sqlalchemy import Connection
+from sqlalchemy import Connection, Engine
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.identidad import Actor
@@ -105,7 +105,20 @@ class Operacion:
     solicitud_correlacionada: bool = False
     agencia_asignada: bool = False
 
+    motor_privado: Callable[[], Engine] | None = None
+    requiere_permiso_y_rol_aprobacion: bool = False
+    comprobante: Callable[[Connection, dict[str, Any]], bytes | None] | None = None
+    aplicar_con_decision: (
+        Callable[[Connection, dict[str, Any], dict[str, Any]], None] | None
+    ) = None
+
     def permite_aprobar(self, actor: Actor) -> bool:
+        if self.requiere_permiso_y_rol_aprobacion:
+            return (
+                self.roles_aprobacion is not None
+                and not self.roles_aprobacion.isdisjoint(actor.roles)
+                and self.permiso_aprobacion in actor.permisos
+            )
         if self.codigo in APROBACION_EXPLICITA:
             return self.permiso_aprobacion in actor.permisos
         # Para las demás operaciones se conserva la aprobación general de ADMIN.
