@@ -774,10 +774,10 @@ def desistir(
     "/{idSolicitud}/desembolso",
     operation_id="CREDesembolso",
     dependencies=[
-        Depends(require_roles("SUPERVISOR")),
+        Depends(require_roles("SUPERVISOR", "ADMIN")),
         Depends(require_permiso("cre-desembolsar")),
     ],
-    openapi_extra={"x-roles": ["SUPERVISOR"]},
+    openapi_extra={"x-roles": ["SUPERVISOR", "ADMIN"]},
 )
 def desembolsar(
     idSolicitud: IdSolicitud,
@@ -831,10 +831,10 @@ def desembolsar(
     operation_id="CREReversoDesembolso",
     status_code=202,
     dependencies=[
-        Depends(require_roles("SUPERVISOR")),
+        Depends(require_roles("SUPERVISOR", "ADMIN")),
         Depends(require_permiso("cre-desembolsar")),
     ],
-    openapi_extra={"x-roles": ["SUPERVISOR"]},
+    openapi_extra={"x-roles": ["SUPERVISOR", "ADMIN"]},
 )
 def solicitar_reverso_desembolso(
     idSolicitud: IdSolicitud, usuario: UsuarioActual, request: Request
