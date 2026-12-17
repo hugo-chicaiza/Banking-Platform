@@ -441,7 +441,7 @@ def listar_movimientos(
     "/jornadas/{idJornada}/cuadre",
     response_model=CuadreCaja,
     operation_id="CAJ14",
-    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR", "CONTADOR"))],
+    dependencies=[Depends(require_roles("CAJERO", "SUPERVISOR", "CONTADOR", "ADMIN"))],
 )
 def obtener_cuadre(
     usuario: UsuarioActual,
@@ -847,12 +847,12 @@ def registrar_devolucion(
 # --- CAJ-17: autorización del cuadre ----------
 
 
-# CAJ-17. Rol: SUPERVISOR
+# CAJ-17. Roles: SUPERVISOR, ADMIN
 @router.post(
     "/jornadas/{idJornada}/cuadre/autorizacion",
     response_model=CuadreCaja,
     operation_id="CAJ17",
-    dependencies=[Depends(require_roles("SUPERVISOR"))],
+    dependencies=[Depends(require_roles("SUPERVISOR", "ADMIN"))],
 )
 def autorizar_cuadre(
     request: Request,

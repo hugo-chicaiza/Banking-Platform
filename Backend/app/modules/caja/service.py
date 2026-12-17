@@ -534,7 +534,13 @@ def obtener_cuadre(
     id_interno: int | None,
     id_jornada: int,
 ) -> CuadreCaja:
-    jornada_visible(conn, usuario, id_interno, id_jornada)
+    jornada_visible(
+        conn,
+        usuario,
+        id_interno,
+        id_jornada,
+        ("CAJERO", "SUPERVISOR", "CONTADOR", "ADMIN"),
+    )
 
     fila = repo.obtener_cuadre_de_jornada(conn, id_jornada)
 
@@ -1532,7 +1538,7 @@ def autorizar_cuadre(
                 usuario,
                 actor,
                 jornada,
-                ("SUPERVISOR",),
+                ("SUPERVISOR", "ADMIN"),
             )
 
             if jornada["Estado"] != "ABIERTA":

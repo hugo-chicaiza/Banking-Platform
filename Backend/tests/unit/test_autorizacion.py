@@ -815,6 +815,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CAJERO",
         "SUPERVISOR",
         "CONTADOR",
+        "ADMIN",
     ),
     # TRX - 01
     ("GET", "/api/v1/transacciones"): (
@@ -880,7 +881,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
     ("PUT", "/api/v1/caja/jornadas/{idJornada}/cuadre/conteo/borrador"): ("CAJERO",),
     # CAJ-17
-    ("POST", "/api/v1/caja/jornadas/{idJornada}/cuadre/autorizacion"): ("SUPERVISOR",),
+    ("POST", "/api/v1/caja/jornadas/{idJornada}/cuadre/autorizacion"): (
+        "SUPERVISOR",
+        "ADMIN",
+    ),
     # CAJ-18
     ("POST", "/api/v1/caja/jornadas/{idJornada}/cierre"): ("CAJERO",),
     # CAJ-09
