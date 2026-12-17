@@ -23,7 +23,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente, obtener_trace_id
-from app.core.api.schemas import CamelModel, ValidarDecimal
+from app.core.api.schemas import CamelModel, DecimalJSON, ValidarDecimal
 from app.core.config.settings import get_settings
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.security.auth import Usuario, require_permiso
@@ -49,6 +49,14 @@ _monto_corte = TypeAdapter(MontoCorte)
 _lineas_corte = TypeAdapter(Annotated[int, Field(strict=True, ge=0, le=2_147_483_647)])
 
 
+def _validar_monto_historico(valor: object) -> None:
+    importe = _monto_corte.validate_python(valor)
+    if isinstance(valor, DecimalJSON) and importe != Decimal(str(float(valor))):
+        raise ValueError(
+            "En el formato histórico, indique el monto exacto como cadena decimal."
+        )
+
+
 class Plan(BaseModel):
     """Formato histórico admitido durante la transición de los clientes."""
 
@@ -66,7 +74,7 @@ class Plan(BaseModel):
     @classmethod
     def _montos_fisicos(cls, filas: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for fila in filas:
-            _monto_corte.validate_python(fila.get("Monto"))
+            _validar_monto_historico(fila.get("Monto"))
         return filas
 
     @field_validator("ConciliacionAhorro")
@@ -79,7 +87,7 @@ class Plan(BaseModel):
             "OperativoPN",
             "OperativoPJ",
         ):
-            _monto_corte.validate_python(fila.get(campo))
+            _validar_monto_historico(fila.get(campo))
         _lineas_corte.validate_python(fila.get("LineasSinMapeo"))
         return fila
 
