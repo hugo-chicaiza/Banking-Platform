@@ -363,21 +363,12 @@ def listar(
     _cliente(conn, idCliente, usuario)
     catalogo = _catalogo(conn)
     filas = conn.execute(_LISTADO, {"cliente": idCliente}).mappings()
+    modo = "NO_DISPONIBLE" if catalogo.almacenamientoOmitido else "ARCHIVADO"
     listado = ListadoArchivos(
         clases=catalogo.clases,
         maxBytes=catalogo.maxBytes,
         almacenamientoOmitido=catalogo.almacenamientoOmitido,
-        archivos=[
-            Archivo.model_validate(
-                f
-                | {
-                    "modoDescarga": "NO_DISPONIBLE"
-                    if catalogo.almacenamientoOmitido
-                    else "ARCHIVADO"
-                }
-            )
-            for f in filas
-        ],
+        archivos=[Archivo.model_validate({**f, "modoDescarga": modo}) for f in filas],
     )
     _auditar("CLI_ARCHIVO_VISTO", idCliente, None, usuario, request, obligatorio=True)
     return listado
