@@ -91,6 +91,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/aprobar"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/rechazar"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/cerrar-fallida"): AUTH,
+    ("POST", "/api/v1/aprobaciones/{idSolicitud}/revocar"): AUTH,
     ("POST", "/api/v1/aprobaciones/{idSolicitud}/cancelar"): AUTH,
     ("POST", "/api/v1/boveda/bovedas/{idBoveda}/solicitudes-movimiento"): (
         "SUPERVISOR",
@@ -220,7 +221,6 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     },
     ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR",),
     ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR",),
-    ("POST", "/api/v1/contabilidad/cortes-e201/{id_plan}/aprobaciones"): ("CONTADOR",),
     ("GET", "/api/v1/contabilidad/fechas-contables/actual"): AUTH,
     ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"): AUTH,
     ("GET", "/api/v1/contabilidad/cuentas-contables"): (
@@ -1454,6 +1454,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion",
         "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/decision",
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
+        "/api/v1/contabilidad/cortes-e201",
+        "/api/v1/contabilidad/cortes-e201/{id_plan}",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
         "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",

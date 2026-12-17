@@ -177,6 +177,7 @@ def llamar(
         actual = cursor.fetchone()
         while cursor.nextset():
             pass
+        assert actual is not None
         return actual
     finally:
         db.execute("REVERT")
@@ -519,3 +520,383 @@ def test_corte_outbox_sql_mutacion_y_relevo_recuperable():
         finally:
             origen.dispose()
             seguridad.dispose()
+
+
+def test_cola_e201_sql(monkeypatch):
+    from dataclasses import replace
+    from datetime import date
+
+    from fastapi import HTTPException
+    from fastapi.testclient import TestClient
+    from sqlalchemy import event
+
+    from app.core.security.auth import id_usuario_auditoria, usuario_actual
+    from app.main import app
+    from app.modules.aprobaciones import identidad, lecturas
+    from app.modules.aprobaciones import router as cola_api
+    from app.modules.aprobaciones.auditoria import ContextoAuditoria
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.aprobaciones.registro import Objetivo, Registro
+    from app.modules.aprobaciones.servicio import Servicio
+    from app.modules.auth import agencias
+    from app.modules.contabilidad import corte_workos
+    from tests.sesion import usuario_con_roles
+
+    with base_local() as fuente, base_local() as cola:
+        migraciones = BACKEND / "migrations"
+        archivo = "202612181100_e201_cola_central.up.sql"
+        with connect(cola) as db:
+            db.execute("EXEC sys.sp_set_session_context N'migration_database',?", cola)
+            db.execute("""
+            EXEC('CREATE SCHEMA Seguridad');
+            CREATE TABLE Seguridad.TransaccionesInterfaz(CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 PRIMARY KEY,
+             NombreTransaccion nvarchar(100),Modulo varchar(50),BaseObjetivo varchar(30),RolesEjecucion nvarchar(500),
+             PermisoAprobacion varchar(80),EsSensible bit,Estado char(1));
+            """)
+            batches(
+                db, migraciones / "cooperativa/202611180802_aprobaciones_entrega.up.sql"
+            )
+            db.execute("CREATE TABLE Auditoria.TipoEvento(CodigoEvento varchar(100))")
+            batches(
+                db,
+                migraciones / "seguridad/202611180801_aprobaciones_solicitudes.up.sql",
+            )
+        with connect(fuente) as db:
+            preparar_fuente(db, fuente)
+            historico = str(uuid4())
+            anterior = llamar(
+                db,
+                "PREPARAR",
+                901,
+                "local-prep",
+                historico,
+                "historico",
+                json.dumps(datos_corte(historico, str(uuid4()))),
+            )
+            recibo_historico = llamar(
+                db,
+                "APROBAR",
+                902,
+                "local-approve",
+                historico,
+                "historico",
+                huella=bytes.fromhex(anterior.HashPlan),
+                comentario="flujo previo",
+            ).IdSolicitud
+            for _ in range(2):
+                batches(db, migraciones / "cooperativa" / archivo)
+            with pytest.raises(pyodbc.Error, match="56423"):
+                ejecutar_corte(db, recibo_historico)
+            assert (
+                db.execute(
+                    "SELECT Estado FROM E201.ReciboReal WHERE IdSolicitud=?",
+                    recibo_historico,
+                ).fetchval()
+                == "AUTORIZADA"
+            )
+            db.execute("""
+                CREATE USER E201_LabGeneral WITHOUT LOGIN;
+                ALTER ROLE db_datawriter ADD MEMBER E201_LabGeneral;
+                GRANT EXECUTE ON SCHEMA::E201 TO E201_LabGeneral;
+            """)
+            db.execute("EXECUTE AS USER='E201_LabGeneral'")
+            try:
+                with pytest.raises(pyodbc.Error, match="56423"):
+                    db.execute("""
+                        BEGIN TRANSACTION;
+                        EXEC sys.sp_getapplock @Resource='APR:org-lab:1',
+                             @LockMode='Exclusive',@LockOwner='Transaction';
+                        EXEC E201.usp_ConsumirE008
+                            'org-lab',1,'00000000-0000-0000-0000-000000000001',
+                            0x00,0x00,0x00,'nuevo-a',101,'nuevo-b',102,NULL;
+                    """)
+                with pytest.raises(pyodbc.Error, match="229"):
+                    db.execute("DELETE E201.PermisoWorkOS WHERE UsuarioID=901")
+            finally:
+                db.execute("REVERT")
+            plan = str(uuid4())
+            datos = json.dumps(datos_corte(plan, str(uuid4())))
+            manifiesto = llamar(
+                db, "PREPARAR", 101, "nuevo-a", plan, "cola-test", datos
+            )
+            repetido = llamar(db, "PREPARAR", 101, "nuevo-a", plan, "cola-test", datos)
+            assert repetido.HashPlan == manifiesto.HashPlan
+            assert (
+                db.execute(
+                    "SELECT COUNT(*) FROM Auditoria.EventoPendiente WHERE CodigoEvento='CON_CORTE_PREPARADO' "
+                    "AND JSON_VALUE(Contenido,'$.idObjetivo')=?",
+                    plan,
+                ).fetchval()
+                == 1
+            )
+            with pytest.raises(pyodbc.Error, match="56423"):
+                llamar(
+                    db,
+                    "APROBAR",
+                    102,
+                    "nuevo-b",
+                    plan,
+                    "cola-test",
+                    huella=bytes.fromhex(manifiesto.HashPlan),
+                    comentario="no",
+                )
+            db.execute("EXECUTE AS USER='E201_LabEjecutor'")
+            with pytest.raises(pyodbc.Error, match="229"):
+                db.execute("EXEC E201.usp_EjecutarCorte 1")
+            db.execute("REVERT")
+            db.execute("""
+                EXEC('CREATE SCHEMA Organizacion');
+                CREATE TABLE Organizacion.Agencia (
+                    IdAgencia char(3) PRIMARY KEY, Estado char(1), TipoAgencia varchar(20)
+                );
+                INSERT Organizacion.Agencia VALUES
+                    ('001','A','Matriz'), ('002','A','Sucursal'), ('003','I','Matriz');
+            """)
+        with connect(cola) as db:
+            db.execute("EXEC sys.sp_set_session_context N'migration_database',?", cola)
+            for _ in range(2):
+                batches(db, migraciones / "seguridad" / archivo)
+        privado = motor(fuente)
+        general = motor(fuente)
+        seg = motor(cola)
+
+        @event.listens_for(privado, "connect")
+        def servicio(dbapi, record):
+            dbapi.execute("EXECUTE AS USER='E201_LabServicio'")
+
+        op = replace(corte_workos.OPERACION_CORTE, motor_privado=lambda: privado)
+        assert op.permiso_ejecucion is not None
+        registro = Registro()
+        registro.agregar(op)
+        uno = Actor(
+            "nuevo-a",
+            "org-lab",
+            "A",
+            101,
+            ("CONTADOR",),
+            frozenset({op.permiso_ejecucion}),
+            (),
+        )
+        dos = replace(
+            uno,
+            sujeto="nuevo-b",
+            id_interno=102,
+            permisos=frozenset({op.permiso_aprobacion}),
+        )
+        actores = {u.sujeto: u for u in [uno, dos]}
+        api = Servicio(seg, privado, registro, lambda sujeto, org: actores[sujeto])
+        ctx = ContextoAuditoria(correlacion="cola-test")
+        objetivo = Objetivo(op.tipo_objetivo, plan, None)
+
+        def solicitar(plan_actual=plan, documento=manifiesto):
+            return api.solicitar(
+                uno,
+                op.codigo,
+                replace(objetivo, id=plan_actual),
+                {
+                    "idPlan": plan_actual,
+                    "hashPlan": documento.HashPlan,
+                    "versionObjetivo": documento.VersionObjetivo,
+                },
+                date.today(),
+                ctx,
+                correlacion=corte_workos.Vinculo(uno.organizacion, plan_actual),
+            )
+
+        try:
+            with monkeypatch.context() as cambios:
+                sesion = replace(
+                    usuario_con_roles("CONTADOR"),
+                    id_usuario=uno.sujeto,
+                    id_organizacion=uno.organizacion,
+                    id_interno=uno.id_interno,
+                    id_agencia="002",
+                )
+                cambios.setitem(
+                    app.dependency_overrides, usuario_actual, lambda: sesion
+                )
+                cambios.setitem(
+                    app.dependency_overrides,
+                    id_usuario_auditoria,
+                    lambda: sesion.id_interno,
+                )
+                cambios.setitem(
+                    app.dependency_overrides, cola_api.servicio, lambda: api
+                )
+                cambios.setattr(identidad, "vigente", api.identidad_vigente)
+                cambios.setattr(corte_workos, "motor_corte", lambda: privado)
+                cambios.setattr(agencias, "get_engine", lambda _: general)
+                cambios.setattr(lecturas.general, "valor", lambda *_: 12)
+                http = TestClient(app)
+                ruta = "/api/v1/contabilidad/cortes-e201"
+                entrada = datos_corte(str(uuid4()), str(uuid4()))
+                for campo in ("IdPlan", "PreparadoPor", "Alcance"):
+                    del entrada[campo]
+                fuera = http.post(ruta, json=entrada)
+                assert fuera.status_code == 403
+                assert fuera.json()["code"] == "ACCESO_EXCLUSIVO_MATRIZ"
+                sesion = replace(sesion, id_agencia="001")
+                respuesta = http.post(ruta, json=entrada)
+                assert respuesta.status_code == 202, respuesta.text
+                nuevo = respuesta.json()
+                assert http.post(ruta, json=entrada).json() == nuevo
+                sesion = replace(
+                    sesion, id_usuario=dos.sujeto, id_interno=dos.id_interno
+                )
+                solicitud_http = f"/api/v1/aprobaciones/{nuevo['idSolicitud']}"
+                for agencia in ("002", "003", None):
+                    sesion = replace(sesion, id_agencia=agencia)
+                    for url in (f"{ruta}/{nuevo['idPlan']}", solicitud_http):
+                        assert http.get(url).json()["code"] == "ACCESO_EXCLUSIVO_MATRIZ"
+                    for accion in (
+                        "aprobar",
+                        "rechazar",
+                        "cancelar",
+                        "cerrar-fallida",
+                        "revocar",
+                    ):
+                        cuerpo = {"comentario": "ensayo"}
+                        if accion == "aprobar":
+                            cuerpo["hashPlan"] = nuevo["hashPlan"]
+                        denegada = http.post(f"{solicitud_http}/{accion}", json=cuerpo)
+                        assert denegada.status_code == 403, denegada.text
+                        assert denegada.json()["code"] == "ACCESO_EXCLUSIVO_MATRIZ"
+                    bandeja = http.get("/api/v1/aprobaciones")
+                    assert bandeja.status_code == 200, bandeja.text
+                    assert bandeja.json()["total"] == 0
+                    avisos = http.get("/api/v1/aprobaciones/notificaciones")
+                    assert avisos.status_code == 200, avisos.text
+                    assert avisos.json()["total"] == 0
+                sesion = replace(sesion, id_agencia="001")
+                assert http.get("/api/v1/aprobaciones").json()["total"] == 1
+                manifiesto_http = http.get(f"{ruta}/{nuevo['idPlan']}")
+                assert manifiesto_http.status_code == 200, manifiesto_http.text
+                assert manifiesto_http.json()["hashPlan"] == nuevo["hashPlan"]
+                decision = http.post(
+                    f"{solicitud_http}/rechazar", json={"comentario": "ensayo"}
+                )
+                assert decision.status_code == 200, decision.text
+                assert decision.json()["estado"] == "Rechazada"
+            solicitud = solicitar()
+            assert solicitar() == solicitud
+            admin = replace(dos, roles=("ADMIN",))
+            with pytest.raises(HTTPException) as error:
+                api.aprobar(
+                    admin, solicitud, "visto", ctx, hash_plan=manifiesto.HashPlan
+                )
+            assert error.value.status_code == 403
+            with pytest.raises(HTTPException) as error:
+                api.aprobar(dos, solicitud, "visto", ctx, hash_plan="0" * 64)
+            assert error.value.status_code == 409
+            original = api.ejecutar
+            with connect(fuente) as db:
+                plan_revocado = str(uuid4())
+                revocado = llamar(
+                    db,
+                    "PREPARAR",
+                    101,
+                    "nuevo-a",
+                    plan_revocado,
+                    "cola-test",
+                    json.dumps(datos_corte(plan_revocado, str(uuid4()))),
+                )
+                db.execute("""
+                    CREATE TRIGGER Seguridad.trg_LabFalloConsumo ON Seguridad.AprobacionAplicada AFTER INSERT
+                    AS THROW 56999, 'Fallo inyectado de laboratorio', 1;
+                """)
+            revocada = solicitar(plan_revocado, revocado)
+            monkeypatch.setattr(api, "ejecutar", lambda *args: None)
+            api.aprobar(dos, revocada, "visto", ctx, hash_plan=revocado.HashPlan)
+            monkeypatch.setattr(api, "ejecutar", original)
+            assert (
+                api.cerrar_fallida(dos, revocada, "revocar", ctx, revocar=True)[
+                    "estado"
+                ]
+                == "Fallida"
+            )
+            with pytest.raises(HTTPException) as error:
+                api.ejecutar(revocada, uno.organizacion, None, ctx)
+            assert error.value.status_code == 409
+            with pytest.raises(HTTPException) as error:
+                api.aprobar(dos, solicitud, "visto", ctx, hash_plan=manifiesto.HashPlan)
+            assert error.value.status_code == 503
+            with connect(fuente) as db:
+                assert (
+                    db.execute("SELECT COUNT(*) FROM E201.ReciboReal").fetchval() == 1
+                )
+                assert (
+                    db.execute(
+                        "SELECT COUNT(*) FROM Seguridad.AprobacionAplicada"
+                    ).fetchval()
+                    == 0
+                )
+                assert (
+                    db.execute("SELECT COUNT(*) FROM E201.ControlCorte").fetchval() == 0
+                )
+                assert (
+                    db.execute("SELECT COUNT(*) FROM E201.Reclasificacion").fetchval()
+                    == 0
+                )
+                db.execute("DROP TRIGGER Seguridad.trg_LabFalloConsumo")
+            barrera = Barrier(2)
+
+            def aplicar():
+                barrera.wait()
+                return api.ejecutar(solicitud, uno.organizacion, None, ctx)
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                resultados = list(pool.map(lambda _: aplicar(), range(2)))
+            assert all(r["estado"] == "Ejecutada" for r in resultados)
+            assert solicitar() == solicitud
+            with pytest.raises(HTTPException):
+                api.cerrar_fallida(dos, solicitud, "revocar", ctx, revocar=True)
+            bajada = archivo.replace(".up.sql", ".down.sql")
+            with connect(cola) as db:
+                db.execute(
+                    "EXEC sys.sp_set_session_context N'migration_database',?", cola
+                )
+                batches(db, migraciones / "seguridad" / bajada)
+                assert (
+                    db.execute(
+                        "SELECT Estado FROM Seguridad.TransaccionesInterfaz WHERE CodigoTransaccion=?",
+                        op.codigo,
+                    ).fetchval()
+                    == "I"
+                )
+            with connect(fuente) as db:
+                assert (
+                    db.execute("SELECT COUNT(*) FROM E201.ConsumoE008").fetchval() == 1
+                )
+                assert (
+                    db.execute(
+                        "SELECT COUNT(*) FROM E201.ReciboReal WHERE Estado='EJECUTADA'"
+                    ).fetchval()
+                    == 1
+                )
+                db.execute(
+                    "EXEC sys.sp_set_session_context N'migration_database',?", fuente
+                )
+                batches(db, migraciones / "cooperativa" / bajada)
+                with pytest.raises(pyodbc.Error, match="229"):
+                    llamar(db, "VER", 102, "nuevo-b", plan, "cola-test")
+                batches(db, migraciones / "cooperativa" / archivo)
+                assert (
+                    llamar(db, "VER", 102, "nuevo-b", plan, "cola-test").HashPlan
+                    == manifiesto.HashPlan
+                )
+            with connect(cola) as db:
+                db.execute(
+                    "EXEC sys.sp_set_session_context N'migration_database',?", cola
+                )
+                batches(db, migraciones / "seguridad" / archivo)
+                assert (
+                    db.execute(
+                        "SELECT Estado FROM Seguridad.TransaccionesInterfaz WHERE CodigoTransaccion=?",
+                        op.codigo,
+                    ).fetchval()
+                    == "A"
+                )
+        finally:
+            privado.dispose()
+            general.dispose()
+            seg.dispose()

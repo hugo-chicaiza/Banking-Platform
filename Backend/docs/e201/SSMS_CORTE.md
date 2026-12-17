@@ -1,4 +1,7 @@
-# Entrega vigente: estructura separada y corte atómico
+# E2-01 · estructura y procedimiento histórico de corte
+
+La operación vigente desde la migración `202612181100` está descrita en
+[Corte E2-01 con E0-08](COLA_E008.md).
 
 Actualización 2026-11-16. El usuario confirmó que ahorro operativo en Azure ya
 concilió por PN y PJ, y que `CodigoElemento` y `TipoCuenta` son calculadas.

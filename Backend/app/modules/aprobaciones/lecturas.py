@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import Connection, bindparam
 
 from app.core.api.errors import problema
+from app.core.security.auth import Usuario
 from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.contratos import (
     Bandeja,
@@ -27,7 +28,21 @@ from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Operacion
 from app.modules.aprobaciones.repositorio import consulta, obtener
 from app.modules.aprobaciones.servicio import Servicio
+from app.modules.auth import agencias as contexto_agencias
 from app.modules.parametros import general
+
+
+def puede_ver_corte(usuario: Usuario) -> bool:
+    agencia = usuario.agencia()
+    if agencia is None:
+        return False
+    try:
+        return contexto_agencias.es_matriz_activa(agencia)
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        # Una caída del verificador de Matriz oculta E2-01 y permite leer el resto.
+        return False
 
 
 def _fecha(valor: datetime | None) -> datetime | None:
@@ -46,6 +61,11 @@ def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> Solicitud
             raise
         operacion = None
     ajena = fila["SolicitadoPor"] != actor.sujeto
+    otro_aprobador = ajena and (
+        operacion is None
+        or not operacion.requiere_permiso_y_rol_aprobacion
+        or fila["IdInternoSolicitante"] != actor.id_interno
+    )
     pendiente = fila["Estado"] == "Pendiente"
     return SolicitudResumen(
         id_solicitud=fila["IdSolicitud"],
@@ -71,11 +91,11 @@ def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> Solicitud
         comentario=fila["Comentario"],
         codigo_error=fila["CodigoError"],
         puede_aprobar=pendiente
-        and ajena
+        and otro_aprobador
         and operacion is not None
         and operacion.permite_aprobar(actor),
         puede_rechazar=pendiente
-        and ajena
+        and otro_aprobador
         and operacion is not None
         and operacion.permite_aprobar(actor),
         puede_cancelar=pendiente
@@ -87,22 +107,26 @@ def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> Solicitud
 def listar(
     servicio: Servicio,
     actor: Actor,
-    bandeja: Literal["pendientes", "mias", "resueltas"],
+    bandeja: Literal["pendientes", "mias", "resueltas", "aprobadas"],
     page: int,
     page_size: int,
     agencia: str | None = None,
     estado: str | None = None,
+    *,
+    ver_corte: bool = False,
 ) -> Bandeja:
     codigos = [
         o.codigo for o in servicio.registro.operaciones() if o.permite_aprobar(actor)
     ]
     sql = consulta("""SELECT *,COUNT(*) OVER() AS TotalFiltrado FROM Seguridad.SolicitudAprobacion
         WHERE IdOrganizacion=:org
+        AND (:ver_corte=1 OR CodigoTransaccion<>'CON-CORTE-E201')
         AND (:global=1 OR IdAgencia IS NULL OR IdAgencia IN :agencias)
         AND (:agencia IS NULL OR IdAgencia IS NULL OR IdAgencia=:agencia)
         AND (SolicitadoPor=:actor OR CodigoTransaccion IN :codigos OR (:auditoria=1 AND :bandeja='resueltas'))
         AND ((:bandeja='mias' AND SolicitadoPor=:actor)
           OR (:bandeja='pendientes' AND Estado='Pendiente' AND SolicitadoPor<>:actor AND CodigoTransaccion IN :codigos)
+          OR (:bandeja='aprobadas' AND Estado='Aprobada' AND CodigoTransaccion='CON-CORTE-E201' AND CodigoTransaccion IN :codigos)
           OR (:bandeja='resueltas' AND Estado NOT IN('Pendiente','Aprobada')
             AND (CAST(:estado AS varchar(20)) IS NULL OR Estado=:estado)))
         ORDER BY FechaSolicitud DESC,IdSolicitud DESC OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY""").bindparams(
@@ -118,6 +142,7 @@ def listar(
         "codigos": codigos,
         "bandeja": bandeja,
         "estado": estado,
+        "ver_corte": int(ver_corte),
         "offset": (page - 1) * page_size,
         "limite": page_size,
     }
@@ -166,7 +191,9 @@ def listar(
     )
 
 
-def notificaciones(servicio: Servicio, actor: Actor, agencia: str | None) -> dict:
+def notificaciones(
+    servicio: Servicio, actor: Actor, agencia: str | None, *, ver_corte: bool = False
+) -> dict:
     """Avisos reales de la cola, con el mismo alcance de sus bandejas."""
     codigos = [
         o.codigo for o in servicio.registro.operaciones() if o.permite_aprobar(actor)
@@ -174,6 +201,7 @@ def notificaciones(servicio: Servicio, actor: Actor, agencia: str | None) -> dic
     sql = consulta("""SELECT TOP(50) *,COUNT(*) OVER() AS TotalFiltrado
         FROM Seguridad.SolicitudAprobacion
         WHERE IdOrganizacion=:org
+          AND (:ver_corte=1 OR CodigoTransaccion<>'CON-CORTE-E201')
           AND (:global=1 OR IdAgencia IS NULL OR IdAgencia IN :agencias)
           AND (:agencia IS NULL OR IdAgencia IS NULL OR IdAgencia=:agencia)
           AND ((Estado='Pendiente' AND SolicitadoPor<>:actor AND CodigoTransaccion IN :codigos)
@@ -192,6 +220,7 @@ def notificaciones(servicio: Servicio, actor: Actor, agencia: str | None) -> dic
                     "agencia": agencia,
                     "actor": actor.sujeto,
                     "codigos": codigos,
+                    "ver_corte": int(ver_corte),
                 },
             )
             .mappings()
@@ -303,6 +332,7 @@ _ESTADOS_APROBADOS = frozenset({"Aprobada", "Ejecutada", "Fallida"})
 _WHERE_HISTORIAL = """
     FROM Seguridad.SolicitudAprobacion AS s
     WHERE s.IdOrganizacion = :org
+      AND (:ver_corte=1 OR s.CodigoTransaccion<>'CON-CORTE-E201')
       AND (:global = 1 OR s.IdAgencia IS NULL OR s.IdAgencia IN :agencias)
       AND (:agencia IS NULL OR s.IdAgencia = :agencia)
       AND (CAST(:utc_desde AS datetime2) IS NULL OR s.FechaSolicitud >= :utc_desde)
@@ -396,6 +426,7 @@ def _params_historial(
     operacion: str | None = None,
     solicitante: int | None = None,
     aprobador: int | None = None,
+    ver_corte: bool = False,
 ) -> dict[str, Any]:
     utc_desde = (
         datetime.combine(desde, time()) + _DESFASE_UTC if desde is not None else None
@@ -416,6 +447,7 @@ def _params_historial(
         "operacion": operacion,
         "solicitante": solicitante,
         "aprobador": aprobador,
+        "ver_corte": int(ver_corte),
     }
 
 
@@ -474,6 +506,7 @@ def historial(
     filtros: dict[str, Any],
     *,
     ahora: datetime | None = None,
+    ver_corte: bool = False,
 ) -> HistorialAprobaciones:
     """Historial paginado de aprobaciones con antigüedad y alerta (E8-07)."""
     estado = filtros.get("estado")
@@ -495,6 +528,7 @@ def historial(
         operacion=filtros.get("operacion"),
         solicitante=filtros.get("solicitante"),
         aprobador=filtros.get("aprobador"),
+        ver_corte=ver_corte,
     )
     args = {**params, "offset": (page - 1) * page_size, "limite": page_size}
     with servicio.seguridad.connect() as seg:
@@ -535,6 +569,7 @@ def consultar_historial_reporte(
     estado: str | None = None,
     operacion: str | None = None,
     ahora: datetime | None = None,
+    ver_corte: bool = False,
 ) -> list[HistorialItem]:
     """Reutiliza el mismo WHERE del historial para el reporte APR-01."""
     _validar_alcance_agencia(global_admin, agencias, agencia)
@@ -547,6 +582,7 @@ def consultar_historial_reporte(
         agencia=agencia,
         estado=estado,
         operacion=operacion,
+        ver_corte=ver_corte,
     )
     filas = seg.execute(_SQL_HISTORIAL_REPORTE, params).mappings().all()
     instante = ahora or datetime.now(UTC)
@@ -559,6 +595,8 @@ def indicadores(
     anio: int,
     mes: int,
     agencia: str | None = None,
+    *,
+    ver_corte: bool = False,
 ) -> IndicadoresAprobacion:
     """Indicadores mensuales usando el mismo WHERE que el historial (E8-07)."""
     _validar_alcance_agencia(actor.global_admin, actor.agencias, agencia)
@@ -571,6 +609,7 @@ def indicadores(
         desde=desde,
         hasta=hasta,
         agencia=agencia,
+        ver_corte=ver_corte,
     )
     with servicio.seguridad.connect() as seg:
         filas = seg.execute(_SQL_INDICADORES, params).mappings().all()

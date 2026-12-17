@@ -1,5 +1,8 @@
 # E201 · Evidencia transaccional del corte
 
+Este documento conserva la instrumentación del circuito anterior. La auditoría
+vigente se describe en [Corte E2-01 con E0-08](COLA_E008.md).
+
 Preparación, aprobación y ejecución exitosa escriben en `Auditoria.EventoPendiente`
 de CooperativaDB dentro de sus respectivas transacciones. El relevo E0-08 y el
 escritor E8-02 entregan los eventos a SeguridadDB con el mismo `IdEvento`.
