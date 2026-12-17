@@ -135,6 +135,11 @@ Guía: [E0-06-tareas.md](E0-06-tareas.md).
 - [x] Generador activo. Sin pendientes.
 
 ## Transversales
+- [ ] **Quitar el sobre de PIN en disco local**: mientras `CREDITOS_OMITIR_MONGO_PLAN_PDF=true`, el sobre de PIN
+      (cifrado AES-256-GCM, un solo uso, vence en `SOBRE_PIN_DIAS`) se guarda en la carpeta `SOBRE_PIN_DIR` del
+      servidor y se descarga una vez en el equipo del usuario. Es temporal: el disco no se comparte entre
+      instancias ni sobrevive a un redespliegue. Al volver a MongoDB, poner la variable en `false` y retirar la
+      rama `creditos_omitir_mongo_plan_pdf` de `tarjetas/sobre_pin.py::obtener_servicio`.
 - [ ] **Rotar los secretos compartidos en el chat**: la llave de aplicación de Backblaze B2 (`B2_APP_KEY`) y la
       frase de cifrado de los respaldos (`BACKUP_PASSPHRASE`). Antes de cambiar la frase, guardar la anterior
       fuera del repositorio: hace falta para restaurar los respaldos hechos con ella.

@@ -266,6 +266,25 @@ def test_sin_mongo_fuera_de_produccion_usa_disco(monkeypatch, tmp_path):
     assert servicio.cooperativa == "Coop Prueba" and servicio.dias == 30
 
 
+def test_con_mongo_omitido_usa_disco_aun_en_produccion(monkeypatch, tmp_path):
+    monkeypatch.setattr(
+        sobre_pin,
+        "coleccion",
+        lambda _n: pytest.fail("No se debe usar MongoDB"),
+    )
+    _configurar(
+        monkeypatch,
+        app_env="production",
+        sobre_pin_clave=CLAVE.hex(),
+        sobre_pin_dir=str(tmp_path),
+        mongo_uri="mongodb://servidor:27017",
+        creditos_omitir_mongo_plan_pdf=True,
+    )
+    servicio = _OBTENER_SERVICIO()
+
+    assert servicio is not None and isinstance(servicio.almacen, AlmacenDisco)
+
+
 def test_sin_mongo_en_produccion_no_hay_sobres(monkeypatch):
     _configurar(monkeypatch, app_env="production", sobre_pin_clave=CLAVE.hex())
     assert _OBTENER_SERVICIO() is None
