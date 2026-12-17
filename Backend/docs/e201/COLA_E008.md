@@ -86,10 +86,16 @@ nombre de la base conectada. El ejecutor E0-01 establece ese valor en cada base.
    El catálogo queda activo después de que exista el ejecutor en CooperativaDB.
 4. Aplicar en CooperativaDB `202612181200_e201_preparacion.up.sql` para
    instalar la consulta de preparación bajo el principal privado.
-5. Habilitar el backend actualizado. Para retirar la integración, detener el
-   tráfico del corte y resolver las solicitudes en curso. Aplicar primero
-   `migrations/seguridad/202612181100_e201_cola_central.down.sql` y después
-   `migrations/cooperativa/202612181100_e201_cola_central.down.sql`.
+5. Aplicar en CooperativaDB `202612181210_e201_calculos_preparacion.up.sql`.
+   Esta actualización usa el capital vigente de E3-05 para seleccionar los
+   subproductos de `21013505` y `21013510` y consulta el efectivo de las
+   jornadas abiertas. Las líneas históricas sin una transacción y cuenta
+   vinculadas a esos auxiliares quedan sin mapeo y bloquean la preparación.
+6. Habilitar el backend actualizado. Para retirar la integración, detener el
+   tráfico del corte y resolver las solicitudes en curso. En CooperativaDB,
+   revertir primero `202612181210_e201_calculos_preparacion` y después
+   `202612181200_e201_preparacion`. Revertir la cola central en SeguridadDB y
+   finalmente en CooperativaDB.
 
 ### Principal y evidencia
 
