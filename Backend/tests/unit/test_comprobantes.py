@@ -17,15 +17,42 @@ from tests.caja_contexto import usuario
 
 
 @pytest.mark.parametrize("reimpresion", [False, True])
+@pytest.mark.parametrize(
+    ("tipo", "operacion", "titulo", "total"),
+    [
+        ("Deposito", "Normal", "Depósito", "Total acreditado"),
+        ("Aporte_Certificado", "Normal", "Aporte a certificados", "Total acreditado"),
+        (
+            "Aporte_Certificado",
+            "Reverso",
+            "Reverso de aporte a certificados",
+            "Total reversado",
+        ),
+        (
+            "Redencion_Certificado",
+            "Normal",
+            "Pago de redención de certificados",
+            "Total debitado",
+        ),
+    ],
+)
 def test_pdf_registra_impresion_y_auditoria(
-    monkeypatch: pytest.MonkeyPatch, reimpresion: bool
+    monkeypatch: pytest.MonkeyPatch,
+    reimpresion: bool,
+    tipo: str,
+    operacion: str,
+    titulo: str,
+    total: str,
 ) -> None:
     actor = replace(usuario("CAJERO"), id_interno=7)
     conn = MagicMock()
     instante = datetime(2026, 11, 30, 12)
     conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
         "NumeroComprobante": "COMP-001",
-        "TipoTransaccion": "Deposito",
+        "TipoTransaccion": tipo,
+        "TipoOperacion": operacion,
+        "IdTransaccionRelacionada": 2 if operacion == "Reverso" else None,
+        "ComprobanteOriginal": "APO-001" if operacion == "Reverso" else None,
         "Monto": Decimal("100.00"),
         "Estado": "Completada",
         "FechaHoraSistema": instante,
@@ -59,6 +86,11 @@ def test_pdf_registra_impresion_y_auditoria(
     assert contenido.startswith(b"%PDF")
     pagina = PdfReader(BytesIO(contenido)).pages[0]
     texto = pagina.extract_text()
+    assert float(pagina.mediabox.width) / 72 * 25.4 == pytest.approx(80, abs=0.01)
+    assert titulo in " ".join(texto.split())
+    assert total in texto
+    assert "****1234" in texto
+    assert ("APO-001" in texto) is (operacion == "Reverso")
     assert "$100,00" in texto and "$0,00" in texto
     assert "30/11/2026 12:00:00" in texto
     assert ("REIMPRESIÓN" in texto) is reimpresion

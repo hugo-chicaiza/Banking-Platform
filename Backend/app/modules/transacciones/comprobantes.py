@@ -10,7 +10,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
-from app.core.pdf.documento import DocumentoPdf
 from app.core.pdf.institucion import institucion_actual
 from app.core.security.auth import Usuario
 from app.core.security.operador import (
@@ -36,7 +35,7 @@ _OPERACIONES = {
     "Aporte_Certificado": "Aporte a certificados",
     "Redencion_Certificado": "Pago de redención de certificados",
 }
-_RECIBO_TERMICO = {"Deposito", "Retiro", "Transferencia_Enviada"}
+_INGRESOS = {"Deposito", "Aporte_Certificado"}
 
 
 def _nombre_cajero(creado_por: object, usuario: Usuario, actor: int) -> str:
@@ -195,11 +194,11 @@ def _lineas(
         )
     if fila["Persona"] and not reverso:
         lineas.append(("En ventanilla", fila["Persona"]))
-    if tipo in _RECIBO_TERMICO:
-        # La comisión se debita de la misma cuenta, incluido cuando el efectivo entra.
-        total = monto - comision if tipo == "Deposito" else monto + comision
-        etiqueta = "Total acreditado" if tipo == "Deposito" else "Total debitado"
-        lineas.append(("Total reversado" if reverso else etiqueta, total))
+    # La comisión debita la cuenta aunque el movimiento de efectivo sea un ingreso.
+    ingreso = tipo in _INGRESOS
+    total = monto - comision if ingreso else monto + comision
+    etiqueta = "Total acreditado" if ingreso else "Total debitado"
+    lineas.append(("Total reversado" if reverso else etiqueta, total))
     if not reverso and _muestra_saldo(fila, reimpresion):
         saldo = _saldo_posterior(conn, id_transaccion)
         if saldo is not None:
@@ -288,23 +287,7 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
             lineas = _lineas(
                 conn, fila, id_transaccion, numero, agencia, usuario, reimpresion
             )
-            if fila["TipoTransaccion"] in _RECIBO_TERMICO:
-                contenido = generar_recibo(
-                    institucion, lineas, fila["Estado"], reimpresion
-                )
-            else:
-                doc = DocumentoPdf(
-                    "Comprobante de reverso"
-                    if _es_reverso(fila)
-                    else "Comprobante de ventanilla",
-                    institucion=institucion,
-                )
-                if reimpresion:
-                    doc.subtitulo("REIMPRESIÓN")
-                for etiqueta, valor in lineas:
-                    dato = f"{valor:.2f}" if isinstance(valor, Decimal) else valor
-                    doc.parrafo(f"{etiqueta}: {dato}")
-                contenido = doc.contenido()
+            contenido = generar_recibo(institucion, lineas, fila["Estado"], reimpresion)
             conn.execute(
                 text("""
                     INSERT Transacciones.ComprobanteImpresion (IdTransaccion, Tipo, ImpresoPor)
