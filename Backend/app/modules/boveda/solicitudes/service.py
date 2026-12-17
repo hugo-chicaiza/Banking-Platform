@@ -90,6 +90,11 @@ def _estado(fila: Fila, esperado: str) -> None:
 
 
 def _agencia_operativa(usuario: Usuario, agencia: str) -> None:
+    admin_global = "ADMIN" in usuario.roles and not (
+        {"CAJERO", "ASESOR"} & set(usuario.roles)
+    )
+    if admin_global:
+        return
     if exigir_agencia(usuario) != agencia:
         raise problema(
             403,
