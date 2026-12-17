@@ -15,6 +15,7 @@ from app.core.api.errors import problema
 from app.core.documentos.servicio import (
     EXTENSION,
     AlmacenamientoNoDisponible,
+    AlmacenamientoOmitido,
     ArchivoMuyGrande,
     ArchivoRechazado,
     Documento,
@@ -50,6 +51,12 @@ def problema_documento(exc: ErrorDocumento) -> HTTPException:
             409,
             "DOCUMENTO_NO_DISPONIBLE",
             "El documento está en revisión de seguridad o fue rechazado.",
+        )
+    if isinstance(exc, AlmacenamientoOmitido):
+        return problema(
+            503,
+            "ALMACEN_DOCUMENTAL_OMITIDO",
+            "El almacenamiento de archivos está suspendido temporalmente.",
         )
     if isinstance(exc, AlmacenamientoNoDisponible):
         return problema(

@@ -61,6 +61,12 @@ class AlmacenamientoNoDisponible(ErrorDocumento):
     """Sin configuración (MONGO_URI, DOCUMENTOS_CLAVE) o MongoDB no responde: 503."""
 
 
+class AlmacenamientoOmitido(AlmacenamientoNoDisponible):
+    """CREDITOS_OMITIR_MONGO_PLAN_PDF=true: no se guarda ni se lee nada en MongoDB. Los
+    documentos que el sistema genera se arman al descargar; los que sube un usuario no
+    se pueden recibir ni entregar mientras la variable esté activa (503 con aviso)."""
+
+
 class ArchivoMuyGrande(ErrorDocumento):
     """413."""
 
@@ -232,6 +238,8 @@ def obtener_servicio() -> ServicioDocumentos:
     """El servicio con MongoDB. AlmacenamientoNoDisponible (503) si falta MONGO_URI o
     DOCUMENTOS_CLAVE: el resto de la pantalla sigue funcionando."""
     s = get_settings()
+    if s.creditos_omitir_mongo_plan_pdf:
+        raise AlmacenamientoOmitido()
     servicio = _servicio_configurado(
         s.documentos_clave.get_secret_value(), s.documentos_max_bytes
     )

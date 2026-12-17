@@ -70,6 +70,9 @@ router = APIRouter(
 )
 
 
+ModoDescarga = Literal["ARCHIVADO", "NO_DISPONIBLE"]
+
+
 class ClaseArchivo(BaseModel):
     codigo: str
     nombre: str
@@ -88,6 +91,7 @@ class Archivo(BaseModel):
     reemplazado: bool
     idArchivoAnterior: int | None
     fechaSubida: datetime
+    modoDescarga: ModoDescarga = "ARCHIVADO"
 
     @field_validator("fechaSubida")
     @classmethod
@@ -98,6 +102,8 @@ class Archivo(BaseModel):
 class CatalogoArchivos(BaseModel):
     clases: list[ClaseArchivo]
     maxBytes: int
+    # true: MongoDB omitido (CREDITOS_OMITIR_MONGO_PLAN_PDF); no se suben ni descargan archivos
+    almacenamientoOmitido: bool = False
 
 
 class ListadoArchivos(CatalogoArchivos):
@@ -181,7 +187,9 @@ def _catalogo(conn: Connection) -> CatalogoArchivos:
     """)
     ).mappings()
     return CatalogoArchivos(
-        clases=[ClaseArchivo.model_validate(f) for f in filas], maxBytes=_limite(conn)
+        clases=[ClaseArchivo.model_validate(f) for f in filas],
+        maxBytes=_limite(conn),
+        almacenamientoOmitido=get_settings().creditos_omitir_mongo_plan_pdf,
     )
 
 
@@ -355,10 +363,12 @@ def listar(
     _cliente(conn, idCliente, usuario)
     catalogo = _catalogo(conn)
     filas = conn.execute(_LISTADO, {"cliente": idCliente}).mappings()
+    modo = "NO_DISPONIBLE" if catalogo.almacenamientoOmitido else "ARCHIVADO"
     listado = ListadoArchivos(
         clases=catalogo.clases,
         maxBytes=catalogo.maxBytes,
-        archivos=[Archivo.model_validate(f) for f in filas],
+        almacenamientoOmitido=catalogo.almacenamientoOmitido,
+        archivos=[Archivo.model_validate({**f, "modoDescarga": modo}) for f in filas],
     )
     _auditar("CLI_ARCHIVO_VISTO", idCliente, None, usuario, request, obligatorio=True)
     return listado

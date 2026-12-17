@@ -7,6 +7,7 @@ from app.core.documentos.http import (
 )
 from app.core.documentos.servicio import (
     AlmacenamientoNoDisponible,
+    AlmacenamientoOmitido,
     ArchivoMuyGrande,
     ArchivoRechazado,
     Documento,
@@ -21,6 +22,7 @@ from app.core.documentos.servicio import (
 
 __all__ = [
     "AlmacenamientoNoDisponible",
+    "AlmacenamientoOmitido",
     "ArchivoMuyGrande",
     "ArchivoRechazado",
     "Documento",

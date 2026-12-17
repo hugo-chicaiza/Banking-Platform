@@ -285,6 +285,11 @@ def test_limpieza_conserva_objetos_con_metadatos_historicos(monkeypatch):
     def conexion():
         yield conn
 
+    monkeypatch.setattr(
+        archivos_huerfanos,
+        "get_settings",
+        lambda: Mock(creditos_omitir_mongo_plan_pdf=False),
+    )
     monkeypatch.setattr(archivos_huerfanos, "coleccion", lambda _: mongo)
     monkeypatch.setattr(
         archivos_huerfanos, "get_engine", lambda _: Mock(connect=conexion)
@@ -391,3 +396,30 @@ def test_caida_de_mongo_responde_503_en_carga_y_descarga(monkeypatch):
         assert isinstance(detalle, dict)
         assert detalle["code"] == "ALMACENAMIENTO_NO_DISPONIBLE"
     conn.commit.assert_not_called()
+
+
+def test_limpieza_no_toca_mongo_si_esta_omitido(monkeypatch):
+    def no_abrir(_):
+        raise AssertionError("No se debe usar MongoDB")
+
+    monkeypatch.setattr(
+        archivos_huerfanos,
+        "get_settings",
+        lambda: Mock(creditos_omitir_mongo_plan_pdf=True),
+    )
+    monkeypatch.setattr(archivos_huerfanos, "coleccion", no_abrir)
+    conteo = archivos_huerfanos.ejecutar()
+    assert (conteo.procesados, conteo.modificados, conteo.errores) == (0, 0, 0)
+
+
+def test_catalogo_anuncia_que_mongo_esta_omitido(monkeypatch):
+    conn = Mock()
+    conn.execute.return_value.mappings.return_value = []
+    monkeypatch.setattr(archivos, "_limite", lambda _: 1024)
+    for omitido in (True, False):
+        monkeypatch.setattr(
+            archivos,
+            "get_settings",
+            lambda omitido=omitido: Mock(creditos_omitir_mongo_plan_pdf=omitido),
+        )
+        assert archivos._catalogo(conn).almacenamientoOmitido is omitido

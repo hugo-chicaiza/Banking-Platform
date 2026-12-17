@@ -239,7 +239,11 @@ class Settings(BaseSettings):
     documentos_clave: SecretStr = SecretStr("")  # AES-256-GCM: 64 hex
     creditos_omitir_mongo_plan_pdf: bool = Field(
         default=False,
-        description="Genera el PDF del plan de crédito y omite su almacenamiento y lectura en MongoDB",
+        description=(
+            "Omite MongoDB para todos los archivos: el PDF del plan de crédito se genera al "
+            "descargar; las subidas (clientes, firmas) y los instrumentos demo responden 503 "
+            "ALMACEN_DOCUMENTAL_OMITIDO y la tarea de archivos huérfanos no hace nada"
+        ),
     )
     documentos_clamav_host: str = ""
     documentos_clamav_port: Annotated[int, Field(ge=1, le=65535)] = 3310
