@@ -1055,6 +1055,7 @@ ROLES_POR_RUTA.update(
         ): LECTURA_CONTABLE,
         ("GET", "/api/v1/atm/redes/partidas"): LECTURA_CONTABLE,
         ("POST", "/api/v1/atm/simulador/pin-block"): PERMISOS["atm-operar"],
+        ("GET", "/api/v1/atm/simulador/pan-prueba/{idTarjeta}"): PERMISOS["atm-operar"],
         ("GET", "/api/v1/atm/terminales"): PERMISOS["atm-consultar"],
         ("POST", "/api/v1/atm/terminales"): PERMISOS["atm-administrar"],
         ("GET", "/api/v1/atm/terminales/{idATM}"): PERMISOS["atm-consultar"],
