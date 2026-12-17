@@ -19,6 +19,7 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.contratos import (
     Aprobacion,
     Bandeja,
+    Cancelacion,
     EstadoSolicitud,
     FiltrosHistorial,
     HistorialAprobaciones,
@@ -34,6 +35,7 @@ from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.aprobaciones.servicio import Servicio
+from app.modules.auth.agencias import exigir_matriz
 
 
 class ResolucionSolicitud(CamelModel):
@@ -107,13 +109,23 @@ def alcance_operativo(actor: Actor, usuario, agencia: str | None) -> None:
 
 @router.get("/accesos")
 def accesos(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict[str, Any]:
+    ver_corte = lecturas.puede_ver_corte(usuario)
     propia = lecturas.listar(
-        cola, actor, "mias", 1, 1, None if actor.global_admin else usuario.agencia()
+        cola,
+        actor,
+        "mias",
+        1,
+        1,
+        None if actor.global_admin else usuario.agencia(),
+        ver_corte=ver_corte,
     )
-    creador = any(
-        set(actor.roles) & op.roles_ejecucion for op in cola.registro.operaciones()
-    )
-    aprobador = any(op.permite_aprobar(actor) for op in cola.registro.operaciones())
+    operaciones = [
+        op
+        for op in cola.registro.operaciones()
+        if ver_corte or op.codigo != "CON-CORTE-E201"
+    ]
+    creador = any(set(actor.roles) & op.roles_ejecucion for op in operaciones)
+    aprobador = any(op.permite_aprobar(actor) for op in operaciones)
     return {
         "puedeVer": creador
         or aprobador
@@ -132,12 +144,13 @@ def bandeja(
     actor: Actual,
     cola: Cola,
     usuario: UsuarioActual,
-    bandeja: Literal["pendientes", "mias", "resueltas"] = "pendientes",
+    bandeja: Literal["pendientes", "mias", "resueltas", "aprobadas"] = "pendientes",
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(alias="pageSize", ge=1, le=100)] = 20,
     formato: Literal["csv"] | None = None,
     estado: Literal["Ejecutada", "Rechazada", "Cancelada", "Fallida"] | None = None,
 ) -> Bandeja | Response:
+    """La bandeja aprobadas muestra cortes E2-01 pendientes de aplicación en Matriz."""
     if formato == "csv":
         exportacion.autorizar(usuario)
     if estado is not None and bandeja != "resueltas":
@@ -154,6 +167,7 @@ def bandeja(
         page_size,
         None if actor.global_admin else usuario.agencia(),
         estado=estado,
+        ver_corte=lecturas.puede_ver_corte(usuario),
     )
     if formato is None:
         return resultado
@@ -191,7 +205,10 @@ def bandeja(
 @router.get("/notificaciones")
 def notificaciones(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict:
     return lecturas.notificaciones(
-        cola, actor, None if actor.global_admin else usuario.agencia()
+        cola,
+        actor,
+        None if actor.global_admin else usuario.agencia(),
+        ver_corte=lecturas.puede_ver_corte(usuario),
     )
 
 
@@ -279,7 +296,9 @@ def buscar_historial(
     """Historial paginado de aprobaciones con filtros en el cuerpo (E8-07)."""
     _exigir_sin_query(request)
     datos = filtros.model_dump()
-    resultado = lecturas.historial(cola, actor, datos)
+    resultado = lecturas.historial(
+        cola, actor, datos, ver_corte=lecturas.puede_ver_corte(usuario)
+    )
     _auditar_consulta(usuario, request, f"historial filas={resultado.total}", datos)
     return resultado
 
@@ -300,7 +319,12 @@ def obtener_indicadores(
     """Indicadores mensuales de aprobaciones (E8-07)."""
     _exigir_sin_query(request)
     resultado = lecturas.indicadores(
-        cola, actor, entrada.anio, entrada.mes, entrada.agencia
+        cola,
+        actor,
+        entrada.anio,
+        entrada.mes,
+        entrada.agencia,
+        ver_corte=lecturas.puede_ver_corte(usuario),
     )
     _auditar_consulta(
         usuario,
@@ -331,8 +355,7 @@ def _es_lectura_supervision(
 def ficha(
     id_: Id, actor: Actual, cola: Cola, usuario: UsuarioActual, request: Request
 ) -> SolicitudDetalle:
-    datos = lecturas.detalle(cola, actor, id_)
-    alcance_operativo(actor, usuario, datos.id_agencia)
+    datos = comprobar_agencia(id_, actor, cola, usuario)
     if _es_lectura_supervision(actor, cola, datos):
         audit.registrar(
             audit.EventoAuditoria(
@@ -352,9 +375,14 @@ def ficha(
     return datos
 
 
-def comprobar_agencia(id_: int, actor: Actor, cola: Servicio, usuario) -> None:
+def comprobar_agencia(
+    id_: int, actor: Actor, cola: Servicio, usuario: UsuarioActual
+) -> SolicitudDetalle:
     datos = lecturas.detalle(cola, actor, id_)
+    if datos.codigo_transaccion == "CON-CORTE-E201":
+        exigir_matriz(usuario)
     alcance_operativo(actor, usuario, datos.id_agencia)
+    return datos
 
 
 @router.post("/{idSolicitud}/aprobar", responses={200: {"model": ResolucionSolicitud}})
@@ -366,7 +394,16 @@ def aprobar(
     usuario: UsuarioActual,
     request: Request,
 ) -> dict[str, Any]:
+    """Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario."""
     comprobar_agencia(id_, actor, cola, usuario)
+    if datos.hash_plan is not None:
+        return cola.aprobar(
+            actor,
+            id_,
+            datos.comentario,
+            contexto(request, usuario),
+            hash_plan=datos.hash_plan,
+        )
     return cola.aprobar(actor, id_, datos.comentario, contexto(request, usuario))
 
 
@@ -388,7 +425,7 @@ def rechazar(
 @router.post("/{idSolicitud}/cancelar", responses={200: {"model": ResolucionSolicitud}})
 def cancelar(
     id_: Id,
-    datos: Aprobacion,
+    datos: Cancelacion,
     actor: Actual,
     cola: Cola,
     usuario: UsuarioActual,
@@ -423,3 +460,19 @@ def cerrar_fallida(
     """
     comprobar_agencia(id_, actor, cola, usuario)
     return cola.cerrar_fallida(actor, id_, datos.comentario, contexto(request, usuario))
+
+
+@router.post("/{idSolicitud}/revocar", responses={200: {"model": ResolucionSolicitud}})
+def revocar(
+    id_: Id,
+    datos: Rechazo,
+    actor: Actual,
+    cola: Cola,
+    usuario: UsuarioActual,
+    request: Request,
+) -> dict[str, Any]:
+    """Revoca un corte E2-01 aprobado sin efecto. Devuelve Fallida con código CORTE_REVOCADO."""
+    comprobar_agencia(id_, actor, cola, usuario)
+    return cola.cerrar_fallida(
+        actor, id_, datos.comentario, contexto(request, usuario), revocar=True
+    )

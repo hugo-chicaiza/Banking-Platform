@@ -7,12 +7,11 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.api.errors import problema
 from app.core.config.logs import trace_id_actual
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.main import app
-from app.modules.contabilidad import corte_workos, importaciones
+from app.modules.contabilidad import importaciones
 from tests.sesion import simular_sesion, usuario_con_roles
 
 BASE = "/api/v1/contabilidad"
@@ -125,57 +124,16 @@ def test_fallo_de_bandeja_revierte_y_audita_con_la_misma_traza(
     } == {TRACE}
 
 
-def test_corte_audita_id_sin_comentario_ni_hash(cliente, monkeypatch, caplog):
+def test_corte_desactiva_aprobacion_anterior_sin_filtrar_datos(cliente, caplog):
     http, _ = cliente
-    id_plan = "e92154e2-cd62-49a6-8fbd-c707dd06386b"
-    hash_plan = "a" * 64
-
-    def fallar(*_args, **kwargs):
-        assert kwargs["correlacion"] == TRACE
-        raise problema(409, "PLAN_NO_APROBABLE", "El plan ya fue aprobado.")
-
-    operar = MagicMock(side_effect=[{"ok": True}])
-    monkeypatch.setattr(corte_workos, "operar", operar)
-    almacen = MagicMock()
-    # Estas pruebas miran el INSERT; completar usuario y agencia tiene las suyas
-    monkeypatch.setattr(
-        audit,
-        "completar",
-        lambda _c, usuario, _s, agencia, _sesion=None: (usuario, agencia),
-    )
-    monkeypatch.setattr(
-        audit, "_persistir", lambda evento: audit._insertar(almacen, evento)
-    )
-
-    with caplog.at_level(logging.INFO):
-        respuesta = http.post(
-            f"{BASE}/cortes-e201/{id_plan}/aprobaciones",
-            json={"hashPlan": hash_plan, "comentario": MARCADOR},
-            headers={"X-Request-Id": TRACE},
-        )
-
-    assert respuesta.status_code == 200
-    assert respuesta.headers["X-Request-Id"] == TRACE
-    assert operar.call_args.kwargs["correlacion"] == TRACE
-    almacen.execute.assert_not_called()
-
-    monkeypatch.setattr(corte_workos, "operar", fallar)
     respuesta = http.post(
-        f"{BASE}/cortes-e201/{id_plan}/aprobaciones",
-        json={"hashPlan": hash_plan, "comentario": MARCADOR},
+        f"{BASE}/cortes-e201/e92154e2-cd62-49a6-8fbd-c707dd06386b/aprobaciones",
+        json={"hashPlan": "a" * 64, "comentario": MARCADOR},
         headers={"X-Request-Id": TRACE},
     )
-    assert respuesta.status_code == 409
-    assert respuesta.json()["traceId"] == TRACE
-    almacen.execute.assert_called_once()
-    registro = almacen.execute.call_args.args[1]
-    assert registro["accion"] == "CON_CORTE_APROBADO"
-    assert registro["resultado"] == "Fallido"
-    assert registro["id_registro"] == id_plan
-    assert registro["correlacion"] == TRACE
-    assert all(
-        valor not in repr(registro) + caplog.text for valor in (MARCADOR, hash_plan)
-    )
+    assert respuesta.status_code == 404
+    assert MARCADOR not in caplog.text and "a" * 64 not in caplog.text
+    assert respuesta.headers["X-Request-Id"] == TRACE
 
 
 @pytest.mark.parametrize("cabecera", [None, "id con espacios", "sk_test_000000000000"])

@@ -1,91 +1,77 @@
 from dataclasses import replace
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import HTTPException
 from pydantic import ValidationError
 
+from app.modules.aprobaciones.auditoria import ContextoAuditoria
+from app.modules.aprobaciones.contratos import Aprobacion
+from app.modules.aprobaciones.identidad import Actor
+from app.modules.aprobaciones.manejadores import registro_inicial
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.aprobaciones.servicio import Servicio
 from app.modules.contabilidad import corte_workos
-from tests.sesion import usuario_con_roles
+
+op = corte_workos.OPERACION_CORTE
+actor = Actor(
+    "a",
+    "org",
+    "A",
+    11,
+    ("CONTADOR",),
+    frozenset({"con-reclasificacion-preparar", "con-reclasificacion-aprobar"}),
+    (),
+)
 
 
-def test_aprobacion_excluye_identidad_enviada():
+@pytest.mark.parametrize(
+    "roles,permiso,aceptado",
+    [
+        (("ADMIN",), True, False),
+        (("CONTADOR",), False, False),
+        (("CONTADOR",), True, True),
+        (("ADMIN", "CONTADOR"), True, True),
+    ],
+)
+def test_rol_y_permiso(roles, permiso, aceptado):
+    usuario = replace(
+        actor, roles=roles, permisos=actor.permisos if permiso else frozenset()
+    )
+    assert op.permite_aprobar(usuario) == aceptado
+    objetivo = Objetivo(op.tipo_objetivo, str(uuid4()), None)
+    if aceptado:
+        Servicio.puede_solicitar(usuario, op, objetivo)
+    else:
+        with pytest.raises(HTTPException):
+            Servicio.puede_solicitar(usuario, op, objetivo)
+
+
+@pytest.mark.parametrize("sujeto,interno", [("a", 12), ("b", 11)])
+def test_autoaprobacion_bloqueada(monkeypatch, sujeto, interno):
+    servicio = Servicio(MagicMock(), MagicMock(), registro_inicial())
+    monkeypatch.setattr(
+        "app.modules.aprobaciones.servicio.repo.obtener",
+        lambda *_: {
+            "IdAgencia": None,
+            "SolicitadoPor": sujeto,
+            "IdInternoSolicitante": interno,
+        },
+    )
+    monkeypatch.setattr(servicio, "_intento_propio", MagicMock())
+    with pytest.raises(HTTPException) as error:
+        servicio.aprobar(actor, 1, "ok", ContextoAuditoria(), hash_plan="A" * 64)
+    assert error.value.status_code == 403
+
+
+def test_contrato_central():
+    assert not op.solicitud_directa
+    assert op.solicitud_correlacionada
     with pytest.raises(ValidationError):
-        corte_workos.Aprobacion.model_validate(
-            {
-                "hashPlan": "a" * 64,
-                "comentario": "Revisado",
-                "AprobadoPor": 42,
-            }
-        )
-
-
-def test_aprobacion_usa_la_sesion(monkeypatch):
-    usuario = usuario_con_roles("CONTADOR")
-    plan = uuid4()
-    datos = corte_workos.Aprobacion(hashPlan="a" * 64, comentario="Revisado")
-    llamada = {}
-
-    def operar(modo, sesion, id_plan, **params):
-        llamada.update(modo=modo, sesion=sesion, id_plan=id_plan, **params)
-        return {"IdSolicitud": -1}
-
-    monkeypatch.setattr(corte_workos, "operar", operar)
-    request = Request({"type": "http"})
-    assert corte_workos.aprobar(plan, datos, usuario, request) == {"IdSolicitud": -1}
-    assert llamada["sesion"] is usuario
-    assert llamada["hash_plan"] == bytes.fromhex("a" * 64)
-
-
-def test_organizacion_distinta_rechazada_antes_de_sql(monkeypatch):
-    usuario = replace(usuario_con_roles("CONTADOR"), id_organizacion="otra")
-    monkeypatch.setattr(
-        corte_workos,
-        "get_settings",
-        lambda: type(
-            "Cfg",
-            (),
-            {
-                "workos_organization_id": "institucion",
-            },
-        )(),
-    )
-    with pytest.raises(HTTPException) as fallo:
-        corte_workos.operar("APROBAR", usuario, uuid4())
-    assert fallo.value.status_code == 403
-
-
-def test_aprobacion_revalida_ambos_vinculos(monkeypatch):
-    from contextlib import nullcontext
-    from types import SimpleNamespace
-
-    usuario = replace(usuario_con_roles("CONTADOR"), id_organizacion="org-dev")
-    consultas = []
-
-    def identidad(sujeto):
-        consultas.append(sujeto)
-        return 10 if sujeto == usuario.id_usuario else 20
-
-    def sql(conn, lote, params):
-        if params[0] == "VER":
-            return {"SujetoPreparador": "user_preparador", "UsuarioPreparador": 20}
-        assert params[:4] == ("APROBAR", 10, usuario.id_usuario, "org-dev")
-        return {"IdSolicitud": -2}
-
-    monkeypatch.setattr(
-        corte_workos,
-        "get_settings",
-        lambda: SimpleNamespace(workos_organization_id="org-dev"),
-    )
-    monkeypatch.setattr(
-        corte_workos,
-        "motor_corte",
-        lambda: SimpleNamespace(begin=lambda: nullcontext(None)),
-    )
-    monkeypatch.setattr(corte_workos, "identidad_vigente", identidad)
-    monkeypatch.setattr(corte_workos, "ejecutar_con_salidas", sql)
-    assert corte_workos.operar("APROBAR", usuario, uuid4()) == {"IdSolicitud": -2}
-    assert consultas == [usuario.id_usuario, "user_preparador"]
+        Aprobacion.model_validate({"hashPlan": "A" * 64, "aprobador": 11})
+    with pytest.raises(ValidationError):
+        Aprobacion.model_validate({"hashPlan": "123"})
 
 
 def test_motor_privado_msi(monkeypatch):

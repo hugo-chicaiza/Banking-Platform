@@ -41,6 +41,7 @@ def fuente_aprobaciones(
         agencia=filtros.get("agencia"),
         estado=filtros.get("estado"),
         operacion=filtros.get("operacion"),
+        ver_corte=lecturas.puede_ver_corte(usuario),
     )
     return [
         {

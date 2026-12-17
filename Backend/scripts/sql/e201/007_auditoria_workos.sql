@@ -10,6 +10,8 @@ IF OBJECT_ID(N'E201.usp_PlanWorkOS',N'P') IS NULL
     THROW 56420,N'Instale E201 006 y la bandeja protegida E0-08.',1;
 
 SET XACT_ABORT ON;
+IF OBJECT_ID('E201.ConsumoE008','U') IS NOT NULL
+    THROW 56423,N'El corte ya usa la cola E0-08.',1;
 BEGIN TRY
 BEGIN TRANSACTION;
 

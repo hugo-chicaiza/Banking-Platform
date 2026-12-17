@@ -33,9 +33,17 @@ class Rechazo(CamelModel):
         return valor
 
 
-class Aprobacion(CamelModel):
+class Cancelacion(CamelModel):
     model_config = ConfigDict(extra="forbid")
     comentario: str | None = Field(default=None, max_length=300)
+
+
+class Aprobacion(Cancelacion):
+    hash_plan: str | None = Field(
+        default=None,
+        pattern=r"^[0-9a-fA-F]{64}$",
+        description="Obligatorio solo para CON-CORTE-E201. SHA-256 del manifiesto revisado.",
+    )
 
 
 class SolicitudAceptada(CamelModel):

@@ -3,6 +3,8 @@ IF DB_NAME()<>N'CooperativaDB' AND DB_NAME() NOT LIKE N'CooperativaDB_E201_Lab[_
     THROW 56420,N'Base fuera del alcance E201.',1;
 IF @@TRANCOUNT<>0 THROW 56420,N'Instale sin una transacción externa.',1;
 SET XACT_ABORT ON;
+IF OBJECT_ID('E201.ConsumoE008','U') IS NOT NULL
+    THROW 56423,N'El corte ya usa la cola E0-08.',1;
 IF OBJECT_ID('E201.usp_EjecutarCorte','P') IS NULL
  OR OBJECT_ID('E201.usp_ValidarAprobacionCorte','P') IS NULL
     THROW 56420,N'Instale 004 antes de esta ampliación.',1;
