@@ -9,6 +9,7 @@ Almacén:
 - MongoDB (colección `sobres_pin`) si hay MONGO_URI. Al crear la base en Azure solo se
   configura MONGO_URI: el código no cambia.
 - Mientras no exista, fuera de producción, una carpeta local (SOBRE_PIN_DIR).
+- Con CREDITOS_OMITIR_MONGO_PLAN_PDF=true, la carpeta local en cualquier entorno (TEMPORAL).
 - Sin almacén o sin SOBRE_PIN_CLAVE no hay sobres: `obtener_servicio()` devuelve None.
 
 El PIN y el PDF nunca se registran en logs ni en la auditoría.
@@ -423,7 +424,11 @@ def obtener_servicio() -> ServicioSobres | None:
 
     uri = s.mongo_uri.get_secret_value()
     almacen: Almacen
-    if uri:
+    if s.creditos_omitir_mongo_plan_pdf:
+        # TEMPORAL (E0-pendientes): sin MongoDB el sobre queda cifrado en la carpeta
+        # local y se descarga una sola vez en el equipo de quien lo pide.
+        almacen = AlmacenDisco(Path(s.sobre_pin_dir))
+    elif uri:
         almacen = AlmacenMongo(coleccion(COLECCION))
     elif s.app_env != "production":
         almacen = AlmacenDisco(Path(s.sobre_pin_dir))
