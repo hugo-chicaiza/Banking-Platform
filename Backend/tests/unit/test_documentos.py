@@ -2,6 +2,7 @@
 
 import io
 import os
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -12,6 +13,7 @@ from PIL import Image
 from app.core.database import mongo
 from app.core.documentos import (
     AlmacenamientoNoDisponible,
+    AlmacenamientoOmitido,
     ArchivoMuyGrande,
     ArchivoRechazado,
     DocumentoNoDisponible,
@@ -180,6 +182,7 @@ def test_coleccion_compartida_usa_uri_y_base(monkeypatch):
         (DocumentoNoEncontrado(), 404, "DOCUMENTO_NO_ENCONTRADO"),
         (DocumentoNoDisponible(), 409, "DOCUMENTO_NO_DISPONIBLE"),
         (AlmacenamientoNoDisponible(), 503, "ALMACENAMIENTO_NO_DISPONIBLE"),
+        (AlmacenamientoOmitido(), 503, "ALMACEN_DOCUMENTAL_OMITIDO"),
     ],
 )
 def test_errores_http(error: ErrorDocumento, status: int, codigo: str):
@@ -210,3 +213,17 @@ def test_enlace_de_descarga(servicio):
     assert r.headers["cache-control"] == "no-store"
     assert r.headers["x-content-type-options"] == "nosniff"
     assert cliente.get("/archivos/otra/contenido").status_code == 404
+
+
+def test_con_mongo_omitido_no_se_abre_el_almacen(monkeypatch):
+    def no_abrir(*_):
+        raise AssertionError("No se debe usar MongoDB")
+
+    monkeypatch.setattr(modulo_servicio, "_servicio_configurado", no_abrir)
+    monkeypatch.setattr(
+        modulo_servicio,
+        "get_settings",
+        lambda: SimpleNamespace(creditos_omitir_mongo_plan_pdf=True),
+    )
+    with pytest.raises(AlmacenamientoOmitido):
+        modulo_servicio.obtener_servicio()

@@ -5,6 +5,7 @@ from json import dumps
 
 from sqlalchemy import text
 
+from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
 from app.core.database.mongo import coleccion
 from app.core.documentos.almacen import COLECCION
@@ -16,6 +17,8 @@ _LOTE = 200
 
 
 def ejecutar() -> Conteo:
+    if get_settings().creditos_omitir_mongo_plan_pdf:
+        return Conteo()  # MongoDB omitido: no hay objetos que recoger
     destino = coleccion(COLECCION)
     if destino is None:
         raise TareaRechazada("Almacenamiento de archivos sin configurar")
