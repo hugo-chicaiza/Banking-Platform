@@ -10,12 +10,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import ConfigDict, Field, SecretStr
+from sqlalchemy.engine import Connection
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.schemas import CamelModel
 from app.core.config.settings import get_settings
+from app.core.database.db import seguridad
 from app.core.security.auth import Usuario, require_permiso
 from app.core.security.hsm import ErrorHsm, obtener_hsm
+from app.modules.tarjetas.service import pan_de_prueba
 
 router = APIRouter(
     prefix="/atm/simulador",
@@ -67,4 +70,29 @@ def pin_block_simulado(
         ) from None
     return PinBlockSimuladoResponse(
         encrypted_pin_block=bloque, key_reference=referencia
+    )
+
+
+class PanPruebaResponse(CamelModel):
+    numero_tarjeta: str
+
+
+@router.get(
+    "/pan-prueba/{idTarjeta}",
+    response_model=PanPruebaResponse,
+    response_model_by_alias=True,
+    operation_id="ATMSimuladorPanPrueba",
+    description="Simulador de ATM: PAN ficticio de una tarjeta de prueba, solo development.",
+)
+def pan_prueba(
+    idTarjeta: int,
+    response: Response,
+    _: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
+    conn_seguridad: Annotated[Connection, Depends(seguridad)],
+) -> PanPruebaResponse:
+    response.headers["Cache-Control"] = "no-store"
+    if get_settings().app_env != "development":
+        raise problema(404, "FUNCION_NO_DISPONIBLE", "La funcion no esta disponible.")
+    return PanPruebaResponse(
+        numero_tarjeta=pan_de_prueba(conn_seguridad, idTarjeta, obtener_hsm())
     )
