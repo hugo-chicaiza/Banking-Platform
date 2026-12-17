@@ -238,7 +238,7 @@ def test_arqueo_cierra_faltante_guarda_conteo_y_novedad(ctx):
 
 def test_arqueo_rechaza_testigo_y_roles_ajenos(ctx):
     assert ctx.registrar_conteo(idUsuarioTestigo=8).status_code == 400
-    for rol in ("CAJERO", "ADMIN", "AUDITOR"):
+    for rol in ("CAJERO", "AUDITOR"):
         ctx.como(rol)
         assert ctx.registrar_conteo().status_code == 403
     ctx.como("SUPERVISOR", "ADMIN", agencia="002")

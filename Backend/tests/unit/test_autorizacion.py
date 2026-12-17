@@ -96,8 +96,13 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/boveda/bovedas/{idBoveda}/solicitudes-movimiento"): (
         "SUPERVISOR",
         "CAJERO",
+        "ADMIN",
     ),
-    ("GET", "/api/v1/boveda/bovedas/{idBoveda}/destinos"): ("SUPERVISOR", "CAJERO"),
+    ("GET", "/api/v1/boveda/bovedas/{idBoveda}/destinos"): (
+        "SUPERVISOR",
+        "CAJERO",
+        "ADMIN",
+    ),
     ("GET", "/api/v1/boveda/solicitudes-movimiento"): (
         "SUPERVISOR",
         "CAJERO",
@@ -115,19 +120,20 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     (
         "POST",
         "/api/v1/boveda/solicitudes-movimiento/{idSolicitudMovimiento}/aprobacion",
-    ): ("SUPERVISOR",),
+    ): ("SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/boveda/solicitudes-movimiento/{idSolicitudMovimiento}/rechazo"): (
         "SUPERVISOR",
+        "ADMIN",
     ),
     (
         "POST",
         "/api/v1/boveda/solicitudes-movimiento/{idSolicitudMovimiento}/cancelacion",
-    ): ("SUPERVISOR", "CAJERO"),
+    ): ("SUPERVISOR", "CAJERO", "ADMIN"),
     **{
         (
             "POST",
             f"/api/v1/boveda/solicitudes-movimiento/{{idSolicitudMovimiento}}/{etapa}",
-        ): ("SUPERVISOR",)
+        ): ("SUPERVISOR", "ADMIN")
         for etapa in ("despacho", "recepcion", "devolucion", "cierre")
     },
     ("GET", "/api/v1/parametros/comisiones"): ("ADMIN", "SUPERVISOR", "ASESOR"),
@@ -174,9 +180,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("POST", "/api/v1/boveda/bovedas/{idBoveda}/movimientos"): ("SUPERVISOR", "ADMIN"),
-    ("POST", "/api/v1/boveda/bovedas/{idBoveda}/arqueos"): ("SUPERVISOR",),
+    ("POST", "/api/v1/boveda/bovedas/{idBoveda}/arqueos"): ("SUPERVISOR", "ADMIN"),
     ("POST", "/api/v1/boveda/arqueos/{idArqueoBoveda}/resolucion-novedad"): (
         "SUPERVISOR",
+        "ADMIN",
     ),
     ("GET", "/api/v1/boveda/bovedas/{idBoveda}/arqueos"): (
         "SUPERVISOR",

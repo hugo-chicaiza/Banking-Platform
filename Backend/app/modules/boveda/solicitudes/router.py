@@ -28,8 +28,8 @@ from app.modules.boveda.solicitudes.schemas import (
 
 router = APIRouter(route_class=ProblemDetailsRoute, responses=RESPUESTAS_ERROR)
 Conexion = Annotated[Connection, Depends(cooperativa)]
-Operador = Annotated[Usuario, Depends(require_roles("SUPERVISOR", "CAJERO"))]
-Jefe = Annotated[Usuario, Depends(require_roles("SUPERVISOR"))]
+Operador = Annotated[Usuario, Depends(require_roles("SUPERVISOR", "CAJERO", "ADMIN"))]
+Jefe = Annotated[Usuario, Depends(require_roles("SUPERVISOR", "ADMIN"))]
 Lector = Annotated[
     Usuario,
     Depends(require_roles("SUPERVISOR", "CAJERO", "CONTADOR", "AUDITOR", "ADMIN")),
