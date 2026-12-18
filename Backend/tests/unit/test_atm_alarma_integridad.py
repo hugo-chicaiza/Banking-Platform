@@ -698,11 +698,11 @@ def test_permiso_y_migraciones_alarma_integridad():
     raiz = Path(__file__).resolve().parents[2] / "migrations"
     coop = descubrir(raiz / "cooperativa")
     seg = descubrir(raiz / "seguridad")
-    assert any(m.archivo == "202612181300_atm_alarma_integridad.up.sql" for m in coop)
-    assert any(m.archivo == "202612181300_atm_alarma_integridad.up.sql" for m in seg)
+    assert any(m.archivo == "202612181320_atm_alarma_integridad.up.sql" for m in coop)
+    assert any(m.archivo == "202612181320_atm_alarma_integridad.up.sql" for m in seg)
 
     sql_coop = (
-        raiz / "cooperativa" / "202612181300_atm_alarma_integridad.up.sql"
+        raiz / "cooperativa" / "202612181320_atm_alarma_integridad.up.sql"
     ).read_text(encoding="utf-8")
     for token in (
         "AlarmaIntegridad",
@@ -714,7 +714,7 @@ def test_permiso_y_migraciones_alarma_integridad():
         assert token in sql_coop
 
     sql_seg = (
-        raiz / "seguridad" / "202612181300_atm_alarma_integridad.up.sql"
+        raiz / "seguridad" / "202612181320_atm_alarma_integridad.up.sql"
     ).read_text(encoding="utf-8")
     for token in (
         "ATM-CUADRE-REINGRESO",
