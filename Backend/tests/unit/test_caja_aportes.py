@@ -242,6 +242,7 @@ def _resumen(
 ) -> MagicMock:
     return MagicMock(
         return_value=aportes.certificados.ResumenCertificados(
+            bloqueos_redencion=[],
             estado="Activa",
             saldo_aportes=Decimal("60.00"),
             minimo_primer_aporte=Decimal("50.00"),

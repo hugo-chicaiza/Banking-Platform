@@ -101,5 +101,5 @@ class GavetaConfig(_Entrada):
     """Alta o cambio de una gaveta (ATM-11: las gavetas se configuran aparte)."""
 
     id_denominacion: int = Field(gt=0, le=INT32_MAX)
-    capacidad: int = Field(gt=0, le=100000)
+    capacidad: int = Field(strict=True, gt=0, le=100000)
     estado: Literal["A", "I"] = "A"

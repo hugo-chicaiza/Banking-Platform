@@ -16,12 +16,14 @@ from pydantic import (
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.core.config.settings import get_settings
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 
 _Id = Annotated[int, Field(gt=0, le=2147483647)]
-_Monto = Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2)]
+_Monto = Annotated[
+    Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+]
 
 
 class LimiteEntrada(CamelModel):

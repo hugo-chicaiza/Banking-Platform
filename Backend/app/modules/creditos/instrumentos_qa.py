@@ -3,12 +3,13 @@
 from datetime import date
 from decimal import Decimal
 from io import BytesIO
-from typing import Literal, cast
+from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf import PdfWriter
 from pypdf.generic import DictionaryObject, NameObject, TextStringObject
 
+from app.core.api.schemas import ValidarDecimal
 from app.core.pdf import DocumentoPdf, Institucion
 from app.modules.creditos.schemas import Simulacion, SistemaAmortizacion
 
@@ -20,7 +21,9 @@ class DatosInstrumentoQA(BaseModel):
     numero_solicitud: str = Field(min_length=1, max_length=30)
     titular_sintetico: str = Field(min_length=1, max_length=100)
     fecha: date
-    monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     plazo_meses: int = Field(gt=0, le=600)
     sistema: SistemaAmortizacion
     version_plan: int = Field(gt=0, le=32767)

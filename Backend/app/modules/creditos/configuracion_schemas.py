@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.creditos.schemas import SistemaAmortizacion
 
 Clase = Literal[
@@ -19,10 +19,10 @@ Clase = Literal[
 ]
 POR_SUBPRODUCTO = frozenset({"tasas", "seguros", "impuestos", "condiciones"})
 POR_OPCION_TIPO = frozenset({"niveles", "categorias", "recargos", "bandas"})
-Monto = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2)]
-Porcentaje = Annotated[Decimal, Field(ge=0, le=100, decimal_places=4)]
-TasaNominal = Annotated[Decimal, Field(ge=0, le=1, decimal_places=4)]
-Plazo = Annotated[int, Field(ge=1, le=600)]
+Monto = Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2), ValidarDecimal]
+Porcentaje = Annotated[Decimal, Field(ge=0, le=100, decimal_places=4), ValidarDecimal]
+TasaNominal = Annotated[Decimal, Field(ge=0, le=1, decimal_places=4), ValidarDecimal]
+Plazo = Annotated[int, Field(strict=True, ge=1, le=600)]
 Dias = Annotated[int, Field(ge=0, le=32767)]
 Id = Annotated[int, Field(gt=0, le=2147483647)]
 
@@ -43,7 +43,9 @@ class Rubro(Fila):
     codigo: str = Field(pattern=r"^[A-Z0-9_-]{1,15}$")
     nombre: str = Field(min_length=1, max_length=80)
     tipo_calculo: Literal["Porcentaje", "ValorFijo", "Fijo"]
-    valor: Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=4)]
+    valor: Annotated[
+        Decimal, Field(ge=0, max_digits=18, decimal_places=4), ValidarDecimal
+    ]
     id_cuenta_contable: Id
     obligatorio: bool = True
 

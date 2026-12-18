@@ -20,7 +20,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.exc import IntegrityError
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 from app.core.security.auth import Usuario
 from app.core.security.operador import exigir_agencia_autorizada
 from app.modules.atm import terminales_repository as terminales
@@ -44,7 +44,9 @@ EstadoCuadre = Literal[
 ]
 _CENT = Decimal("0.01")
 _TOPE = Decimal("9999999999999.99")
-Dinero = Annotated[Decimal, Field(ge=0, le=_TOPE, max_digits=18, decimal_places=2)]
+Dinero = Annotated[
+    Decimal, Field(ge=0, le=_TOPE, max_digits=18, decimal_places=2), ValidarDecimal
+]
 
 
 class _Entrada(CamelModel):

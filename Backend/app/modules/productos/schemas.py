@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 from app.modules.catalogos.schemas import TipoProducto
 from app.modules.catalogos.subproductos import TipoTarjeta
 
@@ -51,7 +51,9 @@ Descripcion = Annotated[
     ),
 ]
 Monto = Annotated[
-    Decimal, Field(ge=0, le=Decimal("9999999999999999.99"), decimal_places=2)
+    Decimal,
+    Field(ge=0, le=Decimal("9999999999999999.99"), decimal_places=2),
+    ValidarDecimal,
 ]
 IdPositivo = Annotated[int, Field(ge=1, le=INT32_MAX)]
 
@@ -226,7 +228,9 @@ class SubProductoUpdate(_Entrada):
 
 
 MontoLimite = Annotated[
-    Decimal, Field(gt=0, le=Decimal("9999999999999999.99"), decimal_places=2)
+    Decimal,
+    Field(gt=0, le=Decimal("9999999999999999.99"), decimal_places=2),
+    ValidarDecimal,
 ]
 
 

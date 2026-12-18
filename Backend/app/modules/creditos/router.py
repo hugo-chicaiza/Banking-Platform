@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from sqlalchemy import Connection
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
+from app.core.api.schemas import ValidarDecimal
 from app.core.database.db import cooperativa
 from app.core.security.auth import require_auth, require_roles
 from app.modules.creditos import (
@@ -64,7 +65,10 @@ _simulacion_router = APIRouter(
 def obtener_condiciones(
     idTipoCredito: IdTipoCredito,
     conn: Db,
-    monto: Annotated[Decimal | None, Query(gt=0)] = None,
+    monto: Annotated[
+        Annotated[Decimal, ValidarDecimal] | None,
+        Query(gt=0, max_digits=18, decimal_places=2),
+    ] = None,
     plazo_meses: Annotated[int | None, Query(alias="plazoMeses", gt=0)] = None,
     id_producto: Annotated[
         int | None, Query(alias="idProducto", gt=0, le=2147483647)

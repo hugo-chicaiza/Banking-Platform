@@ -9,7 +9,7 @@ from pydantic import AwareDatetime, ConfigDict, Field, ValidationError
 from sqlalchemy import Connection, RowMapping, text
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.clientes.habilitacion import consentimiento_registrado
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -30,7 +30,9 @@ class DatosProveedor(CamelModel):
     score: Annotated[int, Field(ge=0, le=32767)]
     dias_mora_maxima: Annotated[int, Field(ge=0, le=32767)]
     operaciones_castigadas: Annotated[int, Field(ge=0, le=32767)]
-    deuda_sistema: Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2)]
+    deuda_sistema: Annotated[
+        Decimal, Field(ge=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     historial_positivo: Annotated[int, Field(ge=0, le=32767)]
     historial_fraude: bool
     fecha_reporte: date

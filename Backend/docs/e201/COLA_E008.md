@@ -20,14 +20,18 @@ la selección de Matriz. Las bandejas, notificaciones, indicadores, historial y
 reporte APR-01 omiten los cortes E2-01 fuera de ese contexto. Las demás
 operaciones de la bandeja conservan sus políticas de acceso y sus cuerpos de decisión.
 
-1. Enviar `POST /contabilidad/cortes-e201` con `IdCorte`, `FechaCorte`,
-   `NumeroAsiento`, `IdFechaContable`, `IdAgencia`, `Controles` y
-   `ConciliacionAhorro`. Conservar el UUID de `IdCorte` y el mismo cuerpo al
-   reintentar. La respuesta 202 devuelve `idSolicitud`, `idPlan`, `hashPlan`,
-   `versionObjetivo`, `estado` y `requiereAprobacion`. Una repetición idéntica
-   devuelve el mismo identificador y el estado encontrado en E0-08. Cualquier
-   cambio de contenido sobre ese UUID se rechaza. Para corregir o volver a
-   preparar un corte que terminó sin efecto, iniciar un plan con un nuevo UUID.
+1. Consultar `GET /contabilidad/cortes-e201/contexto` para obtener fecha
+   contable, agencia Matriz, saldos de los cinco auxiliares, custodios,
+   diferencias y cantidad de líneas de ahorro sin destino contable. Enviar
+   `POST /contabilidad/cortes-e201` con `controlesFisicos` y
+   `evidenciaConciliacion`. Cada control incluye `codigoAuxiliar`, `idCustodio`,
+   `monto`, `fuente` y `evidencia`. El backend vuelve a consultar los saldos
+   al congelar el manifiesto, genera `idCorte` y reserva `numeroAsiento` con el
+   numerador contable. Enviar la misma cabecera `Idempotency-Key` y los mismos
+   controles al reintentar. El 202 incluye los identificadores del corte, del
+   plan y de la solicitud, la huella, la versión y el estado de E0-08. Usar
+   otra clave para preparar un corte corregido. El manifiesto completo del
+   contrato anterior está marcado como obsoleto durante la transición.
 2. Abrir `GET /aprobaciones/{idSolicitud}`. Para
    `codigoTransaccion=CON-CORTE-E201`, el `idObjetivo` identifica el plan.
    Un contador con permiso de aprobación puede pedir
@@ -80,10 +84,18 @@ nombre de la base conectada. El ejecutor E0-01 establece ese valor en cada base.
    `migrations/seguridad/202612181100_e201_cola_central.up.sql`. Verificar
    `CON-CORTE-E201` con estado `A` en `Seguridad.TransaccionesInterfaz`.
    El catálogo queda activo después de que exista el ejecutor en CooperativaDB.
-4. Habilitar el backend actualizado. Para retirar la integración, detener el
-   tráfico del corte y resolver las solicitudes en curso. Aplicar primero
-   `migrations/seguridad/202612181100_e201_cola_central.down.sql` y después
-   `migrations/cooperativa/202612181100_e201_cola_central.down.sql`.
+4. Aplicar en CooperativaDB `202612181200_e201_preparacion.up.sql` para
+   instalar la consulta de preparación bajo el principal privado.
+5. Aplicar en CooperativaDB `202612181210_e201_calculos_preparacion.up.sql`.
+   Esta actualización usa el capital vigente de E3-05 para seleccionar los
+   subproductos de `21013505` y `21013510` y consulta el efectivo de las
+   jornadas abiertas. Las líneas históricas sin una transacción y cuenta
+   vinculadas a esos auxiliares quedan sin mapeo y bloquean la preparación.
+6. Habilitar el backend actualizado. Para retirar la integración, detener el
+   tráfico del corte y resolver las solicitudes en curso. En CooperativaDB,
+   revertir primero `202612181210_e201_calculos_preparacion` y después
+   `202612181200_e201_preparacion`. Revertir la cola central en SeguridadDB y
+   finalmente en CooperativaDB.
 
 ### Principal y evidencia
 

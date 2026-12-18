@@ -1,10 +1,11 @@
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
+from typing import Annotated
 
 from pydantic import ConfigDict, Field
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 
 # CRE-01 · Condiciones vigentes de un tipo de crédito
 
@@ -51,8 +52,10 @@ class SimulacionRequest(CamelModel):
     # la del producto); una tasa sin vincular no aplica
     id_producto: int | None = Field(default=None, gt=0, le=2147483647)
     id_sub_producto: int | None = Field(default=None, gt=0, le=2147483647)
-    monto: Decimal = Field(gt=0, max_digits=18, decimal_places=2)
-    plazo_meses: int = Field(gt=0, le=600)
+    monto: Annotated[
+        Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
+    plazo_meses: int = Field(strict=True, gt=0, le=600)
     sistema_amortizacion: SistemaAmortizacion
     fecha_primer_vencimiento: date | None = None
 

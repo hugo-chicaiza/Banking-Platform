@@ -4,7 +4,7 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, model_validator
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 from app.modules.catalogos.subproductos import TipoTarjeta
 
 
@@ -140,13 +140,21 @@ class TasaInteresCreate(CamelModel):
 
     tipo_tasa: TipoTasa = "CREDITO"
     id_tipo_credito: Annotated[int, Field(ge=1, le=2_147_483_647)] | None = None
-    tasa_nominal_anual: Annotated[Decimal, Field(gt=0, le=1, decimal_places=4)]
-    recargo_mora_sobre_tasa: Annotated[Decimal, Field(ge=0, le=1, decimal_places=4)] = (
-        Decimal(0)
-    )
-    plazo_maximo_meses: Annotated[int, Field(ge=1, le=600)] | None = None
-    monto_minimo: Annotated[Decimal, Field(gt=0, decimal_places=2)] | None = None
-    monto_maximo: Annotated[Decimal, Field(gt=0, decimal_places=2)] | None = None
+    tasa_nominal_anual: Annotated[
+        Decimal, Field(gt=0, le=1, decimal_places=4), ValidarDecimal
+    ]
+    recargo_mora_sobre_tasa: Annotated[
+        Decimal, Field(ge=0, le=1, decimal_places=4), ValidarDecimal
+    ] = Decimal(0)
+    plazo_maximo_meses: Annotated[int, Field(strict=True, ge=1, le=600)] | None = None
+    monto_minimo: (
+        Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal]
+        | None
+    ) = None
+    monto_maximo: (
+        Annotated[Decimal, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal]
+        | None
+    ) = None
     vigencia_desde: date
     vigencia_hasta: date | None = None
 

@@ -28,12 +28,21 @@ def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
 
 def test_caj12_movimientos_paginados(ctx: Contexto) -> None:
     ctx.fake("obtener_jornada", JORNADA)
-    ctx.fake("listar_movimientos", ([MOVIMIENTO], 1))
+    movimiento = {
+        **MOVIMIENTO,
+        "TipoTransaccion": "Aporte_Certificado",
+        "TipoOperacion": "Normal",
+        "EstadoTransaccion": "Reversada",
+        "IdTransaccionRelacionada": None,
+    }
+    ctx.fake("listar_movimientos", ([movimiento], 1))
     r = ctx.cliente.get(
         f"{BASE}/jornadas/55/movimientos", params={"page": 2, "pageSize": 10}
     )
     assert r.status_code == 200
     assert r.json()["items"][0]["naturaleza"] == "I"
+    assert r.json()["items"][0]["tipoTransaccion"] == "Aporte_Certificado"
+    assert r.json()["items"][0]["estadoTransaccion"] == "Reversada"
     assert r.json()["items"][0]["fechaHora"].endswith("-05:00")
     assert ctx.llamadas["listar_movimientos"] == [(55, ("fechaHora", "asc"), 10, 10)]
 

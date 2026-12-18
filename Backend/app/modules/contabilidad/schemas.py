@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 
 # CON-01 / CON-02 · Fecha contable
 
@@ -214,6 +214,7 @@ MontoLinea = Annotated[
         decimal_places=2,
         description="Mayor que 0, con hasta 2 decimales (decimal(18,2)).",
     ),
+    ValidarDecimal,
 ]
 
 

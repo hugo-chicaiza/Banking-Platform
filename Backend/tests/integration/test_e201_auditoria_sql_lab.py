@@ -4,6 +4,7 @@ import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 from uuid import uuid4
@@ -522,6 +523,157 @@ def test_corte_outbox_sql_mutacion_y_relevo_recuperable():
             seguridad.dispose()
 
 
+def preparar_lecturas_e201(db, migraciones):
+    # Las cuentas destino del ensayo deben quedar fuera de la prueba de aprobación.
+    db.execute("BEGIN TRANSACTION")
+    try:
+        _probar_lecturas_e201(db, migraciones)
+    finally:
+        db.execute("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
+
+
+def _probar_lecturas_e201(db, migraciones):
+    # El fixture contable trae el mayor histórico y omite tablas operativas.
+    db.execute("EXEC E201.usp_AltaAuxiliaresEnCorte")
+    db.execute("""
+        EXEC('CREATE SCHEMA Boveda');
+        EXEC('CREATE SCHEMA Caja');
+        EXEC('CREATE SCHEMA ATM');
+        EXEC('CREATE SCHEMA Catalogo');
+        EXEC('CREATE SCHEMA Cuentas');
+        EXEC('CREATE SCHEMA ProductosFinancieros');
+        CREATE TABLE Boveda.Boveda (IdBoveda int, CodigoBoveda varchar(20),
+            TipoBoveda varchar(20), IdAgencia char(3), SaldoActual decimal(18,2), Estado char(1));
+        INSERT Boveda.Boveda VALUES (1,'GENERAL','General','001',120.25,'A');
+        CREATE TABLE Caja.CajaFisica (IdCajaFisica int, CodigoCaja varchar(20));
+        CREATE TABLE Caja.JornadasCaja (IdJornadaCaja int, IdCajaFisica int,
+            IdAgencia char(3), DineroInicial decimal(18,2), FechaHoraCierre datetime2, Estado varchar(20));
+        INSERT Caja.CajaFisica VALUES (1,'CAJA-01');
+        INSERT Caja.JornadasCaja VALUES
+            (1,1,'001',100.10,NULL,'ABIERTA'), (2,1,'001',300,NULL,'CANCELADA'),
+            (3,1,'001',500,'2026-12-17','CERRADA');
+        CREATE TABLE Caja.DotacionesCaja (IdJornadaCaja int, Monto decimal(18,2),
+            TipoDotacion varchar(20), Estado varchar(20));
+        CREATE TABLE Caja.MovimientosCaja (IdJornadaCaja int, IdTipoMovimiento int,
+            Monto decimal(18,2));
+        CREATE TABLE Caja.TipoMovimientoCaja (IdTipoMovimientoCaja int, Naturaleza char(1));
+        CREATE TABLE Caja.DevolucionesCaja (IdJornadaCaja int, Monto decimal(18,2), Estado varchar(20));
+        INSERT Caja.DotacionesCaja VALUES
+            (1,100.10,'INICIAL','REGISTRADA'), (1,25.12,'ADICIONAL','REGISTRADA'),
+            (1,800,'ADICIONAL','ANULADA');
+        INSERT Caja.TipoMovimientoCaja VALUES (1,'I'), (2,'E');
+        INSERT Caja.MovimientosCaja VALUES (1,1,0.00), (1,2,3.04);
+        INSERT Caja.DevolucionesCaja VALUES (1,5.05,'REGISTRADA'), (1,800,'ANULADA');
+        CREATE TABLE ATM.ATM (IdATM int, CodigoATM varchar(20), Ubicacion varchar(50), IdAgencia char(3));
+        CREATE TABLE ATM.Gaveta (IdATM int, IdDenominacion int, CantidadActual int);
+        CREATE TABLE Catalogo.Denominacion (IdDenominacion int, Valor decimal(18,2));
+        CREATE TABLE Cuentas.Cuenta (IdCuenta int, IdSubProducto int, Saldo decimal(18,2));
+        CREATE TABLE ProductosFinancieros.SubProducto (IdSubProducto int, CodigoSubProducto varchar(40), IdProducto int);
+        CREATE TABLE ProductosFinancieros.Producto (IdProducto int, IdTipoProducto int);
+        CREATE TABLE ProductosFinancieros.TipoProducto (IdTipoProducto int, Codigo varchar(30));
+        CREATE TABLE Contabilidad.ClaseCuentaProducto (IdClase int, IdTipoProducto int, CodigoRol varchar(30),
+            Estado char(1), Situacion varchar(30), Condicion varchar(30), Tramo int, Orden int);
+        CREATE TABLE Contabilidad.CuentaProducto (IdCuentaProducto int, IdClase int, IdProducto int,
+            IdSubProducto int, IdCuentaContable int, Estado char(1), VigenciaDesde date, VigenciaHasta date);
+        INSERT ProductosFinancieros.TipoProducto VALUES (1,'CUENTA_AHORRO');
+        INSERT ProductosFinancieros.Producto VALUES (1,1);
+        INSERT ProductosFinancieros.SubProducto VALUES
+            (1,'AHO001-OTRO-PN',1), (2,'AHO001-OTRO-PJ',1), (3,'AHO001-OTRO',1);
+        INSERT Contabilidad.ClaseCuentaProducto VALUES (1,1,'CAPITAL','A',NULL,NULL,NULL,1);
+        INSERT Contabilidad.CuentaProducto
+        SELECT 1,1,1,NULL,IdCuentaContable,'A','20200101',NULL
+        FROM Contabilidad.CuentasContables WHERE CodigoCuenta='21013505'
+        UNION ALL SELECT 2,1,NULL,2,IdCuentaContable,'A','20200101',NULL
+        FROM Contabilidad.CuentasContables WHERE CodigoCuenta='21013510'
+        UNION ALL SELECT 3,1,NULL,3,IdCuentaContable,'A','20200101',NULL
+        FROM Contabilidad.CuentasContables WHERE CodigoCuenta='210135';
+        INSERT Cuentas.Cuenta VALUES (1,1,120.55),(2,2,40.05),(3,3,999);
+        EXEC('CREATE FUNCTION Contabilidad.fn_IdFechaContable(@ahora datetime2)
+              RETURNS int AS BEGIN RETURN 287; END');
+        EXEC('CREATE PROCEDURE Contabilidad.usp_GenerarNumeroAsiento
+              @FechaAsiento date, @IdAgencia char(3), @NumeroAsiento varchar(20) OUTPUT
+              AS SET @NumeroAsiento=CONCAT(CONVERT(char(8),@FechaAsiento,112),''-'',@IdAgencia,''-000001'')');
+    """)
+    for sentido in ("up", "down", "up"):
+        batches(
+            db, migraciones / f"cooperativa/202612181200_e201_preparacion.{sentido}.sql"
+        )
+    transacciones = db.execute("""
+        SELECT TOP (2) m.IdTransaccion,
+            SUM(CASE WHEN m.TipoMovimiento='CREDITO' THEN m.Monto ELSE -m.Monto END) AS Saldo,
+            COUNT_BIG(*) AS Lineas
+        FROM Contabilidad.MovimientosContables m
+        JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=m.IdAsientoContable
+        JOIN Contabilidad.CuentasContables cc ON cc.IdCuentaContable=m.IdCuentaContable
+        WHERE cc.CodigoCuenta='210135' AND a.Estado IN ('CONTABILIZADO','REVERSADO')
+          AND m.IdTransaccion IS NOT NULL
+        GROUP BY m.IdTransaccion ORDER BY m.IdTransaccion
+    """).fetchall()
+    assert len(transacciones) == 2
+    for id_cuenta, fila in enumerate(transacciones, 1):
+        db.execute(
+            "INSERT Transacciones.Transaccion VALUES (?,'Deposito',?)",
+            fila.IdTransaccion,
+            id_cuenta,
+        )
+    total_lineas = db.execute("""
+        SELECT COUNT_BIG(*)
+        FROM Contabilidad.MovimientosContables m
+        JOIN Contabilidad.AsientoContable a ON a.IdAsientoContable=m.IdAsientoContable
+        JOIN Contabilidad.CuentasContables cc ON cc.IdCuentaContable=m.IdCuentaContable
+        WHERE cc.CodigoCuenta='210135' AND a.Estado IN ('CONTABILIZADO','REVERSADO')
+    """).fetchval()
+    lineas_sin_mapeo = total_lineas - sum(f.Lineas for f in transacciones)
+    assert lineas_sin_mapeo > 0
+    incremental = "202612181210_e201_calculos_preparacion"
+    for sentido in ("up", "down", "up"):
+        batches(db, migraciones / f"cooperativa/{incremental}.{sentido}.sql")
+        db.execute("EXECUTE AS USER='E201_LabServicio'")
+        try:
+            contexto = json.loads(
+                db.execute("EXEC E201.usp_ContextoPreparacion '001'").fetchval()
+            )
+        finally:
+            db.execute("REVERT")
+        assert contexto["idFechaContable"] == 287
+        auxiliares = {fila["codigoAuxiliar"]: fila for fila in contexto["auxiliares"]}
+        assert len(auxiliares) == 5
+        assert contexto["custodios"][0]["idCustodio"] == "BOVEDA:1"
+        assert Decimal(contexto["custodios"][0]["saldoOperativo"]) == Decimal("120.25")
+        if sentido == "up":
+            assert Decimal(auxiliares["21013505"]["saldoOperativo"]) == Decimal(
+                "120.55"
+            )
+            assert Decimal(auxiliares["21013510"]["saldoOperativo"]) == Decimal("40.05")
+            assert (
+                Decimal(auxiliares["21013505"]["saldoOrigenMapeado"])
+                == transacciones[0].Saldo
+            )
+            assert (
+                Decimal(auxiliares["21013510"]["saldoOrigenMapeado"])
+                == transacciones[1].Saldo
+            )
+            assert Decimal(auxiliares["11010510"]["saldoOperativo"]) == Decimal(
+                "117.13"
+            )
+            assert [
+                c["idCustodio"]
+                for c in contexto["custodios"]
+                if c["codigoAuxiliar"] == "11010510"
+            ] == ["JORNADA:1"]
+            assert contexto["lineasSinMapeo"] == lineas_sin_mapeo
+        else:
+            assert Decimal(auxiliares["21013505"]["saldoOperativo"]) == 0
+            assert contexto["lineasSinMapeo"] == total_lineas
+
+    db.execute("EXECUTE AS USER='E201_LabServicio'")
+    try:
+        with pytest.raises(pyodbc.Error, match="56420"):
+            db.execute("EXEC E201.usp_ContextoPreparacion '002'")
+    finally:
+        db.execute("REVERT")
+
+
 def test_cola_e201_sql(monkeypatch):
     from dataclasses import replace
     from datetime import date
@@ -652,6 +804,7 @@ def test_cola_e201_sql(monkeypatch):
                 INSERT Organizacion.Agencia VALUES
                     ('001','A','Matriz'), ('002','A','Sucursal'), ('003','I','Matriz');
             """)
+            preparar_lecturas_e201(db, migraciones)
         with connect(cola) as db:
             db.execute("EXEC sys.sp_set_session_context N'migration_database',?", cola)
             for _ in range(2):

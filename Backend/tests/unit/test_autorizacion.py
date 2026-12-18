@@ -227,6 +227,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         )
     },
     ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR",),
+    ("GET", "/api/v1/contabilidad/cortes-e201/contexto"): ("CONTADOR",),
     ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR",),
     ("GET", "/api/v1/contabilidad/fechas-contables/actual"): AUTH,
     ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"): AUTH,
@@ -278,6 +279,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/aprobacion-estados"): ("CONTADOR",),
+    ("GET", "/api/v1/contabilidad/redenciones-aportes/control-anual"): ("CONTADOR",),
     ("POST", "/api/v1/contabilidad/redenciones-aportes/asignacion"): ("CONTADOR",),
     ("GET", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"): (
         "ASESOR",
@@ -1467,6 +1469,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/decision",
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",
         "/api/v1/contabilidad/cortes-e201",
+        "/api/v1/contabilidad/cortes-e201/contexto",
         "/api/v1/contabilidad/cortes-e201/{id_plan}",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",

@@ -18,7 +18,7 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 from pydantic.json_schema import SkipJsonSchema
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 
 # Tipos compartidos (CAJ-05 y siguientes)
 
@@ -112,11 +112,13 @@ class PageJornada(CamelModel):
 MontoPositivo = Annotated[
     Decimal,
     Field(gt=0, max_digits=18, decimal_places=2),
+    ValidarDecimal,
 ]
 
 MontoNoNegativo = Annotated[
     Decimal,
     Field(ge=0, max_digits=18, decimal_places=2),
+    ValidarDecimal,
 ]
 
 IdInt = Annotated[int, Field(gt=0, le=INT32_MAX)]
@@ -161,6 +163,14 @@ class MovimientoCaja(CamelModel):
     id_jornada_caja: int | None = None
     id_tipo_movimiento: int | None = None
     codigo_tipo_movimiento: str | None = None
+    tipo_transaccion: str | None = Field(
+        default=None, description="Tipo de negocio, por ejemplo Aporte_Certificado."
+    )
+    tipo_operacion: str | None = Field(
+        default=None, description="Distingue una operación normal de su reverso."
+    )
+    estado_transaccion: str | None = None
+    id_transaccion_relacionada: int | None = None
     naturaleza: str | None = None
     monto: Money | None = None
     fecha_hora: FechaHoraEc | None = None
@@ -223,7 +233,7 @@ class Desglose(Entrada):
     """Entrada como el cuerpo que la contiene: campos desconocidos son 400."""
 
     id_denominacion: IdInt
-    cantidad: Annotated[int, Field(gt=0, le=100_000)]
+    cantidad: Annotated[int, Field(strict=True, gt=0, le=100_000)]
 
 
 DesgloseLista = Annotated[

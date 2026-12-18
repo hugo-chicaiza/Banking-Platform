@@ -11,7 +11,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.core.database.db import cooperativa
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
@@ -24,8 +24,8 @@ from app.core.security.operador import (
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 
-Monto = Annotated[Decimal, Field(max_digits=18, decimal_places=2, ge=0)]
-Patrimonio = Annotated[Decimal, Field(max_digits=18, decimal_places=2)]
+Monto = Annotated[Decimal, Field(max_digits=18, decimal_places=2, ge=0), ValidarDecimal]
+Patrimonio = Annotated[Decimal, Field(max_digits=18, decimal_places=2), ValidarDecimal]
 Relacion = Literal["DEPENDIENTE", "INDEPENDIENTE", "EMPRESARIAL"]
 Db = Annotated[Connection, Depends(cooperativa)]
 IdCliente = Annotated[int, Path(gt=0, le=2147483647)]

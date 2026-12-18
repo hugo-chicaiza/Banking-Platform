@@ -190,6 +190,12 @@ redenciones en caja, o evidencia de auditoría de los eventos.
   `CAPITAL` que el segmento institucional resuelve para `CERTIFICADO_APORTACION`.
   - `APORTE_CERTIFICADO`: Debe FIJA 11010510 / Haber PRODUCTO CAPITAL.
   - `APORTE_REDENCION_CAJA`: Debe PRODUCTO CAPITAL / Haber FIJA 11010510.
+    El paquete contable propone el concepto exclusivo `APORTE_REDENCION_CAJA`
+    («Redención de aporte pagada en caja»). Si existe una versión aprobada que
+    apunta al concepto compartido de ahorro, preparar una nueva versión en E4-03
+    con `codigoPlantilla=APORTE_REDENCION_CAJA`, su `idConceptoContable` activo
+    y tramitar su aprobación institucional. El cambio de
+    concepto se aplica a los asientos de la nueva vigencia.
 - Subproducto APO001-STD activo, con cupo VENT (`ProductoCanalCupo`), su clase CAPITAL y
   sin restricción `SALDO_MINIMO` que impida el pago total.
 - Aporte: saldo de la cuenta configurada para `CAPITAL` en el balance de comprobación del

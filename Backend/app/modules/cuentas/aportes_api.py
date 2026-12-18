@@ -179,6 +179,16 @@ def registrar_aprobacion_estados(
     return Response(status_code=204)
 
 
+@router_contabilidad.get(
+    "/redenciones-aportes/control-anual",
+    operation_id="CONControlAnualRedencionesAportes",
+    openapi_extra={"x-roles": ["CONTADOR"]},
+)
+def consultar_control_anual(conn: Db) -> aportes.ControlAnualRedenciones:
+    """Consulta el tope institucional y su distribución por agencia de la cuenta."""
+    return aportes.control_anual(conn, aportes.fecha_contable(conn))
+
+
 @router_contabilidad.post(
     "/redenciones-aportes/asignacion",
     operation_id="CONAsignarRedencionesAportes",

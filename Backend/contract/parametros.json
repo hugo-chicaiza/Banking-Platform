@@ -148,7 +148,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -163,7 +165,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -199,7 +203,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               }
             ],
             "title": "Valor"
@@ -286,7 +292,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -389,7 +397,9 @@
           },
           "porcentajeExonerado": {
             "title": "Porcentajeexonerado",
-            "type": "string"
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
           },
           "tipoCliente": {
             "anyOf": [
@@ -500,7 +510,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               }
             ],
             "title": "Porcentajeexonerado"
@@ -611,7 +623,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -962,7 +976,9 @@
           "montoMaximoDiario": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -973,7 +989,9 @@
           "montoMaximoOperacion": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -984,7 +1002,9 @@
           "montoRequiereAprobacion": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -1067,7 +1087,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -1082,7 +1104,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -1097,7 +1121,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -1141,7 +1167,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -1156,7 +1184,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -1171,7 +1201,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               },
               {
                 "type": "null"
@@ -1279,7 +1311,9 @@
           },
           "valor": {
             "title": "Valor",
-            "type": "string"
+            "type": "string",
+            "maxLength": 100,
+            "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
           },
           "vigenciaDesde": {
             "format": "date",

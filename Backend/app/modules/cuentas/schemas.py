@@ -9,7 +9,7 @@ from pydantic import (
     field_validator,
 )
 
-from app.core.api.schemas import CamelModel, Money
+from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 
 TipoCuenta = Literal["Ahorro", "Corriente", "CERTIFICADO_APORTACION"]
 MonedaUsd = Literal[840]
@@ -189,9 +189,15 @@ class CupoUpdate(CamelModel):
 
     model_config = ConfigDict(extra="forbid", validate_by_name=False)
 
-    cupo_diario: Money = Field(gt=0, max_digits=18, decimal_places=2)
-    cupo_mensual: Money = Field(gt=0, max_digits=18, decimal_places=2)
-    monto_max_transaccion: Money = Field(gt=0, max_digits=18, decimal_places=2)
+    cupo_diario: Annotated[
+        Money, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
+    cupo_mensual: Annotated[
+        Money, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
+    monto_max_transaccion: Annotated[
+        Money, Field(gt=0, max_digits=18, decimal_places=2), ValidarDecimal
+    ]
     max_transacciones_dia: int = Field(strict=True, gt=0, le=32767)
     fecha_vigencia: date | None = Field(
         default=None,

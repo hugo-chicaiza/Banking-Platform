@@ -232,10 +232,12 @@ _MOVIMIENTOS = """
 SELECT mc.IdMovimientoCaja, mc.IdTransaccion, mc.IdJornadaCaja,
        mc.IdTipoMovimiento, tm.Codigo AS CodigoTipoMovimiento,
        tm.Naturaleza, mc.Monto, mc.FechaHora, mc.Observacion,
-       mc.IdAsientoContable
+       mc.IdAsientoContable, t.TipoTransaccion, t.TipoOperacion,
+       t.Estado AS EstadoTransaccion, t.IdTransaccionRelacionada
 FROM Caja.MovimientosCaja mc
 JOIN Caja.TipoMovimientoCaja tm
   ON tm.IdTipoMovimientoCaja = mc.IdTipoMovimiento
+LEFT JOIN Transacciones.Transaccion t ON t.IdTransaccion = mc.IdTransaccion
 WHERE mc.IdJornadaCaja = :id
 """
 

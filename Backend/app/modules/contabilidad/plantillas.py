@@ -13,6 +13,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
+from app.core.api.schemas import ValidarDecimal
 from app.core.database.db import cooperativa
 from app.core.security.auth import (
     Usuario,
@@ -115,7 +116,13 @@ class Version(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     codigoPlantilla: str | None = Field(default=None, min_length=1, max_length=50)
-    idConceptoContable: Annotated[int | None, Field(gt=0, le=INT32_MAX)] = None
+    idConceptoContable: int | None = Field(
+        default=None,
+        strict=True,
+        gt=0,
+        le=INT32_MAX,
+        description="Concepto para alta inicial o corrección de APORTE_REDENCION_CAJA.",
+    )
     soloPrimeraVersion: bool = False
     vigenciaDesde: date
     nombre: str = Field(min_length=1, max_length=100)
@@ -131,7 +138,9 @@ class Simulacion(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     lineas: list[Linea] = Field(min_length=2, max_length=100)
-    montos: dict[str, Decimal]
+    montos: dict[
+        str, Annotated[Decimal, Field(max_digits=18, decimal_places=2), ValidarDecimal]
+    ]
     producto: dict[str, IdCuenta] = Field(default_factory=dict)
     contraproducto: dict[str, IdCuenta] = Field(default_factory=dict)
     comision: IdCuenta | None = None
@@ -526,11 +535,24 @@ def crear(
             and datos.idConceptoContable is not None
             and (tipo["IdConceptoContable"] != datos.idConceptoContable)
         ):
-            raise problema(
-                409,
-                "CONCEPTO_INCOMPATIBLE",
-                "La familia conserva su concepto contable.",
-            )
+            if (
+                datos.codigoPlantilla != "APORTE_REDENCION_CAJA"
+                or conn.scalar(
+                    text("""
+                    SELECT IdConceptoContable FROM Contabilidad.ConceptoContable
+                    WHERE IdConceptoContable=:id AND CodigoConcepto='APORTE_REDENCION_CAJA'
+                      AND Estado='Activo'
+                """),
+                    {"id": datos.idConceptoContable},
+                )
+                is None
+            ):
+                raise problema(
+                    409,
+                    "CONCEPTO_INCOMPATIBLE",
+                    "La familia conserva su concepto o requiere el concepto activo de pago en caja.",
+                )
+            tipo = {**tipo, "IdConceptoContable": datos.idConceptoContable}
         if tipo is None:
             raise problema(
                 404, "PLANTILLA_NO_DEFINIDA", "Falta la plantilla base del tipo."
@@ -584,7 +606,13 @@ def crear(
         )
         if registro is not None:
             registro.id_registro = str(id_plantilla)
-            registro.confirmar(conn, cambios={"idTipoAsiento": id_tipo})
+            registro.confirmar(
+                conn,
+                cambios={
+                    "idTipoAsiento": id_tipo,
+                    "idConceptoContable": tipo["IdConceptoContable"],
+                },
+            )
         return {"idPlantillaAsiento": id_plantilla}
 
 
@@ -813,7 +841,8 @@ OPERACION_PLANTILLA = Operacion(
         "codigoPlantilla, idConceptoContable y soloPrimeraVersion=true. El tipo "
         "automático y el concepto deben estar activos. CUENTAS_RETENCION_PAGO exige "
         "dos líneas sobre PRINCIPAL, ambas sin cuenta fija. Se requiere un aprobador "
-        "distinto con con-plantilla-aprobar."
+        "distinto con con-plantilla-aprobar. Para corregir APORTE_REDENCION_CAJA, "
+        "indique su código de familia y el identificador del concepto activo homónimo."
     ),
 )
 def crear_y_solicitar(

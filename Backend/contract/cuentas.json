@@ -29,7 +29,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               }
             ],
             "title": "Monto"
@@ -1033,7 +1035,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               }
             ],
             "title": "Cupodiario"
@@ -1045,7 +1049,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               }
             ],
             "title": "Cupomensual"
@@ -1085,7 +1091,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               }
             ],
             "title": "Montomaxtransaccion"
@@ -1411,7 +1419,9 @@
                 "type": "number"
               },
               {
-                "type": "string"
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
               }
             ],
             "description": "Importe de este abono, positivo y no superior al remanente.",
@@ -2479,12 +2489,19 @@
           "liquidacion": {
             "anyOf": [
               {
-                "$ref": "#/components/schemas/Liquidacion"
+                "$ref": "#/components/schemas/app__modules__cuentas__aportes__Liquidacion"
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "bloqueosRedencion": {
+            "items": {
+              "$ref": "#/components/schemas/BloqueoRedencion"
+            },
+            "type": "array",
+            "title": "Bloqueosredencion"
           }
         },
         "type": "object",
@@ -2495,7 +2512,8 @@
           "topeIndividual",
           "montoAdicionalPermitido",
           "topeAnualConsumido",
-          "liquidacion"
+          "liquidacion",
+          "bloqueosRedencion"
         ],
         "title": "ResumenCertificados"
       },
@@ -2518,66 +2536,6 @@
           "causa"
         ],
         "title": "SolicitarLiquidacion"
-      },
-      "Liquidacion": {
-        "properties": {
-          "causa": {
-            "type": "string",
-            "enum": [
-              "RetiroVoluntario",
-              "Exclusion",
-              "Fallecimiento",
-              "PerdidaPersonalidad"
-            ],
-            "title": "Causa"
-          },
-          "montoAportes": {
-            "type": "string",
-            "title": "Montoaportes"
-          },
-          "montoDeudas": {
-            "type": "string",
-            "title": "Montodeudas"
-          },
-          "montoNeto": {
-            "type": "string",
-            "title": "Montoneto"
-          },
-          "montoPagado": {
-            "type": "string",
-            "title": "Montopagado"
-          },
-          "montoAutorizado": {
-            "type": "string",
-            "title": "Montoautorizado"
-          },
-          "montoEnCola": {
-            "type": "string",
-            "title": "Montoencola"
-          },
-          "fechaAprobacion": {
-            "type": "string",
-            "format": "date",
-            "title": "Fechaaprobacion"
-          },
-          "requiereCompensacion": {
-            "type": "boolean",
-            "title": "Requierecompensacion"
-          }
-        },
-        "type": "object",
-        "required": [
-          "causa",
-          "montoAportes",
-          "montoDeudas",
-          "montoNeto",
-          "montoPagado",
-          "montoAutorizado",
-          "montoEnCola",
-          "fechaAprobacion",
-          "requiereCompensacion"
-        ],
-        "title": "Liquidacion"
       },
       "RedimirEnAhorro": {
         "properties": {
@@ -2690,6 +2648,84 @@
           "retencion"
         ],
         "title": "PeriodoInteresesCuenta"
+      },
+      "BloqueoRedencion": {
+        "properties": {
+          "codigo": {
+            "type": "string",
+            "title": "Codigo"
+          },
+          "detalle": {
+            "type": "string",
+            "title": "Detalle"
+          }
+        },
+        "type": "object",
+        "required": [
+          "codigo",
+          "detalle"
+        ],
+        "title": "BloqueoRedencion"
+      },
+      "app__modules__cuentas__aportes__Liquidacion": {
+        "properties": {
+          "causa": {
+            "type": "string",
+            "enum": [
+              "RetiroVoluntario",
+              "Exclusion",
+              "Fallecimiento",
+              "PerdidaPersonalidad"
+            ],
+            "title": "Causa"
+          },
+          "montoAportes": {
+            "type": "string",
+            "title": "Montoaportes"
+          },
+          "montoDeudas": {
+            "type": "string",
+            "title": "Montodeudas"
+          },
+          "montoNeto": {
+            "type": "string",
+            "title": "Montoneto"
+          },
+          "montoPagado": {
+            "type": "string",
+            "title": "Montopagado"
+          },
+          "montoAutorizado": {
+            "type": "string",
+            "title": "Montoautorizado"
+          },
+          "montoEnCola": {
+            "type": "string",
+            "title": "Montoencola"
+          },
+          "fechaAprobacion": {
+            "type": "string",
+            "format": "date",
+            "title": "Fechaaprobacion"
+          },
+          "requiereCompensacion": {
+            "type": "boolean",
+            "title": "Requierecompensacion"
+          }
+        },
+        "type": "object",
+        "required": [
+          "causa",
+          "montoAportes",
+          "montoDeudas",
+          "montoNeto",
+          "montoPagado",
+          "montoAutorizado",
+          "montoEnCola",
+          "fechaAprobacion",
+          "requiereCompensacion"
+        ],
+        "title": "Liquidacion"
       }
     }
   },

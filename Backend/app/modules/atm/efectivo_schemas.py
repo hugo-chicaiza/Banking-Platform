@@ -17,8 +17,8 @@ class _Entrada(CamelModel):
 
 
 class PiezasGaveta(_Entrada):
-    numero_gaveta: int = Field(ge=1, le=16)
-    cantidad: int = Field(gt=0, le=100000)
+    numero_gaveta: int = Field(strict=True, ge=1, le=16)
+    cantidad: int = Field(strict=True, gt=0, le=100000)
 
 
 class SolicitudEfectivoCreate(_Entrada):

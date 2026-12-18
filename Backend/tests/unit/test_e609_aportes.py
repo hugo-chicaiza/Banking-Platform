@@ -392,6 +392,8 @@ def test_el_resumen_distingue_pago_autorizado_y_saldo_en_cola(
 ):
     monkeypatch.setattr(aportes, "_tope", Mock(return_value=Decimal("200.00")))
     monkeypatch.setattr(aportes.general, "valor", Mock(return_value=True))
+    monkeypatch.setattr(aportes, "_exigir_cliente_sin_productos", Mock())
+    monkeypatch.setattr(repo, "retenciones_activas", Mock(return_value=False))
     monkeypatch.setattr(repo, "fecha_asamblea", Mock(return_value=FECHA))
     monkeypatch.setattr(repo, "total_anual", Mock(return_value=Decimal("10.00")))
     monkeypatch.setattr(
@@ -418,6 +420,49 @@ def test_el_resumen_distingue_pago_autorizado_y_saldo_en_cola(
     liquidacion = resumen.liquidacion
     assert liquidacion is not None
     assert liquidacion.monto_autorizado == liquidacion.monto_en_cola == Decimal("45.00")
+
+
+def test_control_anual_calcula_saldos_y_distribucion(conn, monkeypatch):
+    monkeypatch.setattr(repo, "cierre_anterior", Mock(return_value=(2025, 12)))
+    monkeypatch.setattr(repo, "fecha_asamblea", Mock(return_value=None))
+    monkeypatch.setattr(
+        aportes, "_capital_referencia", Mock(return_value=Decimal("1000.05"))
+    )
+    monkeypatch.setattr(aportes, "_aplica_tope_anual", Mock(return_value=True))
+    monkeypatch.setattr(aportes, "_porcentaje", Mock(return_value=Decimal(5)))
+    monkeypatch.setattr(
+        repo,
+        "distribucion_anual",
+        Mock(
+            return_value=[
+                {
+                    "id_agencia": "001",
+                    "solicitudes": 1,
+                    "asignado": Decimal(10),
+                    "pagado": Decimal(8),
+                },
+                {
+                    "id_agencia": "002",
+                    "solicitudes": 2,
+                    "asignado": Decimal(25),
+                    "pagado": Decimal(20),
+                },
+            ]
+        ),
+    )
+
+    control = aportes.control_anual(conn, FECHA)
+
+    assert control.cierre_ejercicio_anterior == date(2025, 12, 31)
+    assert control.tope_anual == Decimal("50.00")
+    assert control.monto_utilizado == Decimal("28.00")
+    assert control.saldo_restante == Decimal("22.00")
+    assert control.saldo_por_asignar == Decimal("15.00")
+    assert [fila.id_agencia for fila in control.distribucion_por_agencia] == [
+        "001",
+        "002",
+    ]
+    assert [motivo.codigo for motivo in control.bloqueos] == ["BALANCES_NO_APROBADOS"]
 
 
 def test_asamblea_se_registra_una_vez_y_conserva_la_fecha(conn, monkeypatch):

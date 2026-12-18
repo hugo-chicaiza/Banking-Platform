@@ -10,7 +10,7 @@ from pydantic import ConfigDict, Field, StringConstraints
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.contabilidad.asientos import (
@@ -39,13 +39,17 @@ PLANTILLA = "CUENTAS_RETENCION_PAGO"
 
 class PagoJudicialInterno(CamelModel):
     model_config = ConfigDict(extra="forbid")
-    monto: Decimal = Field(
-        gt=0,
-        max_digits=18,
-        decimal_places=2,
-        description="Importe de este abono, positivo y no superior al remanente.",
-        examples=["20.00"],
-    )
+    monto: Annotated[
+        Decimal,
+        Field(
+            gt=0,
+            max_digits=18,
+            decimal_places=2,
+            description="Importe de este abono, positivo y no superior al remanente.",
+            examples=["20.00"],
+        ),
+        ValidarDecimal,
+    ]
     id_cliente_beneficiario: int = Field(
         gt=0,
         strict=True,

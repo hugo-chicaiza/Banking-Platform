@@ -9,7 +9,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.engine import RowMapping
 
 from app.core.api.errors import problema
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.modules.creditos import (
     consentimiento_seguro,
     expediente,
@@ -28,7 +28,10 @@ class Decision(CamelModel):
     observacion: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
     ]
-    monto: Decimal | None = Field(default=None, gt=0, max_digits=18, decimal_places=2)
+    monto: Annotated[
+        Annotated[Decimal, ValidarDecimal] | None,
+        Field(gt=0, max_digits=18, decimal_places=2),
+    ] = None
     plazo_meses: int | None = Field(default=None, gt=0, le=600, strict=True)
 
 
