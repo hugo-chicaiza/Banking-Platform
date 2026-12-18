@@ -92,6 +92,17 @@
           "nombreCompleto": {
             "title": "Nombrecompleto",
             "type": "string"
+          },
+          "rol": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rol"
           }
         },
         "required": [
@@ -118,6 +129,68 @@
           "desglose"
         ],
         "title": "BorradorConteo",
+        "type": "object"
+      },
+      "CajaEstadoEntrada": {
+        "additionalProperties": false,
+        "description": "Motivo obligatorio solo al desactivar (se valida en el servicio).",
+        "properties": {
+          "activa": {
+            "title": "Activa",
+            "type": "boolean"
+          },
+          "motivo": {
+            "anyOf": [
+              {
+                "maxLength": 300,
+                "minLength": 5,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Motivo"
+          }
+        },
+        "required": [
+          "activa"
+        ],
+        "title": "CajaEstadoEntrada",
+        "type": "object"
+      },
+      "CajaEstadoResultado": {
+        "properties": {
+          "activa": {
+            "title": "Activa",
+            "type": "boolean"
+          },
+          "activaAnterior": {
+            "title": "Activaanterior",
+            "type": "boolean"
+          },
+          "codigoCaja": {
+            "title": "Codigocaja",
+            "type": "string"
+          },
+          "idAgencia": {
+            "title": "Idagencia",
+            "type": "string"
+          },
+          "idCajaFisica": {
+            "title": "Idcajafisica",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "idCajaFisica",
+          "idAgencia",
+          "codigoCaja",
+          "activa",
+          "activaAnterior"
+        ],
+        "title": "CajaEstadoResultado",
         "type": "object"
       },
       "CajaFisica": {
@@ -198,6 +271,51 @@
           "idCajaFisica"
         ],
         "title": "CajaFisica",
+        "type": "object"
+      },
+      "CajaFisicaCrear": {
+        "additionalProperties": false,
+        "description": "Alta administrativa. El máximo de efectivo se configura por aprobación.",
+        "properties": {
+          "codigoCaja": {
+            "maxLength": 30,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
+            "title": "Codigocaja",
+            "type": "string"
+          },
+          "descripcionEstado": {
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Obligatoria si el alta es inactiva.",
+            "title": "Descripcionestado"
+          },
+          "estado": {
+            "default": true,
+            "description": "True activa; false inactiva.",
+            "title": "Estado",
+            "type": "boolean"
+          },
+          "idAgencia": {
+            "pattern": "^[0-9]{3}$",
+            "title": "Idagencia",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idAgencia",
+          "codigoCaja"
+        ],
+        "title": "CajaFisicaCrear",
         "type": "object"
       },
       "CertificadosVentanilla": {
@@ -464,9 +582,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Saldofinalfisico"
@@ -825,9 +943,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Monto"
@@ -1407,9 +1525,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Dineroinicial"
@@ -1453,6 +1571,17 @@
               }
             ],
             "title": "Codigotipomovimiento"
+          },
+          "estadoTransaccion": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estadotransaccion"
           },
           "fechaHora": {
             "anyOf": [
@@ -1514,6 +1643,17 @@
             ],
             "title": "Idtransaccion"
           },
+          "idTransaccionRelacionada": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Idtransaccionrelacionada"
+          },
           "monto": {
             "anyOf": [
               {
@@ -1547,28 +1687,6 @@
             ],
             "title": "Observacion"
           },
-          "estadoTransaccion": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Estadotransaccion"
-          },
-          "idTransaccionRelacionada": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idtransaccionrelacionada"
-          },
           "tipoOperacion": {
             "anyOf": [
               {
@@ -1578,8 +1696,8 @@
                 "type": "null"
               }
             ],
-            "title": "Tipooperacion",
-            "description": "Distingue una operación normal de su reverso."
+            "description": "Distingue una operación normal de su reverso.",
+            "title": "Tipooperacion"
           },
           "tipoTransaccion": {
             "anyOf": [
@@ -1590,8 +1708,8 @@
                 "type": "null"
               }
             ],
-            "title": "Tipotransaccion",
-            "description": "Tipo de negocio, por ejemplo Aporte_Certificado."
+            "description": "Tipo de negocio, por ejemplo Aporte_Certificado.",
+            "title": "Tipotransaccion"
           }
         },
         "required": [
@@ -1716,9 +1834,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Monto"
@@ -1912,9 +2030,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Monto"
@@ -1975,9 +2093,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Limiteefectivocaja"
@@ -2245,9 +2363,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Monto"
@@ -2841,9 +2959,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Monto"
@@ -3005,51 +3123,6 @@
           "desglose"
         ],
         "title": "DevolucionRequest",
-        "type": "object"
-      },
-      "CajaFisicaCrear": {
-        "additionalProperties": false,
-        "description": "Alta administrativa. El máximo de efectivo se configura por aprobación.",
-        "properties": {
-          "codigoCaja": {
-            "maxLength": 30,
-            "minLength": 1,
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$",
-            "title": "Codigocaja",
-            "type": "string"
-          },
-          "descripcionEstado": {
-            "anyOf": [
-              {
-                "maxLength": 150,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Obligatoria si el alta es inactiva.",
-            "title": "Descripcionestado"
-          },
-          "estado": {
-            "default": true,
-            "description": "True activa; false inactiva.",
-            "title": "Estado",
-            "type": "boolean"
-          },
-          "idAgencia": {
-            "pattern": "^[0-9]{3}$",
-            "title": "Idagencia",
-            "type": "string"
-          }
-        },
-        "required": [
-          "idAgencia",
-          "codigoCaja"
-        ],
-        "title": "CajaFisicaCrear",
         "type": "object"
       }
     }
@@ -4228,7 +4301,7 @@
         ]
       },
       "post": {
-        "description": "Crea una caja de una agencia activa. Solicite su límite de efectivo por el flujo E0-08.",
+        "description": "Desde Matriz, ADMIN con agencias.editar puede elegir cualquier agencia activa como destino.\nEl código es único por agencia (409 CODIGO_CAJA_DUPLICADO). Una caja activa\nrequiere un límite aprobado por E0-08 antes de abrir jornada. Se conserva el alcance\noperativo restringido para ADMIN con rol CAJERO o ASESOR.",
         "operationId": "CAJ01CrearCajaFisica",
         "requestBody": {
           "content": {
@@ -4783,6 +4856,585 @@
         "tags": [
           "Caja"
         ],
+        "x-agencia-operativa": "Matriz",
+        "x-funcion": "agencias.editar",
+        "x-roles": [
+          "ADMIN"
+        ]
+      }
+    },
+    "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado": {
+      "patch": {
+        "description": "ADMIN con agencias.editar desde Matriz. Indique el motivo para desactivar.",
+        "operationId": "CAJ01Estado",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "idCajaFisica",
+            "required": true,
+            "schema": {
+              "exclusiveMinimum": 0,
+              "maximum": 2147483647,
+              "title": "Idcajafisica",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CajaEstadoEntrada"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CajaEstadoResultado"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Cambiar Estado Caja",
+        "tags": [
+          "Caja"
+        ],
+        "x-agencia-operativa": "Matriz",
+        "x-funcion": "agencias.editar",
         "x-roles": [
           "ADMIN"
         ]
@@ -4790,6 +5442,7 @@
     },
     "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo": {
       "put": {
+        "description": "ADMIN con agencias.editar desde Matriz. Requiere otra persona para aprobar en E0-08.",
         "operationId": "CAJ01LimiteEfectivo",
         "parameters": [
           {
@@ -5356,6 +6009,11 @@
         "summary": "Solicitar Limite Efectivo",
         "tags": [
           "Caja"
+        ],
+        "x-agencia-operativa": "Matriz",
+        "x-funcion": "agencias.editar",
+        "x-roles": [
+          "ADMIN"
         ]
       }
     },
@@ -7720,7 +8378,7 @@
         ]
       },
       "post": {
-        "description": "Abre una jornada para el cajero autenticado.",
+        "description": "Abre una jornada para el cajero autenticado. Las cajas nuevas requieren un límite aprobado\n(409 LIMITE_CAJA_PENDIENTE). El límite debe cubrir el mínimo vigente y el dinero inicial\n(409 LIMITE_CAJA_INSUFICIENTE o LIMITE_CAJA_EXCEDIDO).",
         "operationId": "CAJ03",
         "requestBody": {
           "content": {
@@ -19788,7 +20446,7 @@
     },
     "/api/v1/caja/jornadas/{idJornada}/solicitudes-devolucion": {
       "get": {
-        "description": "Solicitudes pendientes del cajero o custodio autenticado.",
+        "description": "Solicitudes pendientes del cajero o del custodio (supervisor o administrador) autenticado.",
         "operationId": "CAJ15Solicitudes",
         "parameters": [
           {

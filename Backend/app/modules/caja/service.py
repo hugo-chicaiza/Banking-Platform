@@ -796,6 +796,14 @@ def abrir_jornada(
                     "La caja física no está activa.",
                 )
 
+            limite = caja["LimiteEfectivoCaja"]
+            if caja["RequiereLimiteApertura"] and (limite is None or limite <= 0):
+                raise problema(
+                    409,
+                    "LIMITE_CAJA_PENDIENTE",
+                    "La caja requiere un límite de efectivo aprobado.",
+                )
+
             # El bloqueo dura hasta el commit: el cierre del día (E4-06) no puede
             # empezar entre esta comprobación y la apertura.
             ahora = ahora_ecuador()
@@ -808,6 +816,22 @@ def abrir_jornada(
                     409, "PERIODO_CERRADO", "El período contable no está abierto."
                 )
             horario.exigir(conn, caja["IdAgencia"], ahora)
+            minimo = limite_efectivo.minimo_vigente(
+                conn, ahora.date(), caja["IdAgencia"].strip()
+            )
+            if limite is not None and minimo is not None and limite < minimo:
+                raise problema(
+                    409,
+                    "LIMITE_CAJA_INSUFICIENTE",
+                    "El límite es inferior al mínimo de apertura.",
+                )
+
+            if limite is not None and datos.dinero_inicial > limite:
+                raise problema(
+                    409,
+                    "LIMITE_CAJA_EXCEDIDO",
+                    "El dinero inicial supera el límite de la caja.",
+                )
 
             id_jornada = repo.insertar_jornada(
                 conn,

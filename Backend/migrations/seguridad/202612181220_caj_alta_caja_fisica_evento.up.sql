@@ -10,4 +10,10 @@ IF NOT EXISTS (
 )
     INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
     VALUES ('CAJ_CAJA_CREADA', 'caja', 'Sensible', 1);
+IF NOT EXISTS (
+    SELECT 1 FROM Auditoria.TipoEvento
+    WHERE CodigoEvento = 'CAJ_CAJA_CREADA' AND Modulo = 'caja'
+      AND Severidad = 'Sensible' AND EnTransaccion = 1 AND Estado = 'A'
+)
+    THROW 57941,'CAJ_CAJA_CREADA existe con otra definicion.',1;
 COMMIT TRANSACTION;

@@ -7,6 +7,7 @@ from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.caja import service
 from app.modules.caja.router import router
+from app.modules.seguridad import funciones
 from tests.caja_contexto import BASE, Contexto, crear_contexto
 
 RUTA = f"{BASE}/cajas-fisicas"
@@ -24,6 +25,7 @@ FILA = {
 
 @pytest.fixture
 def ctx(monkeypatch: pytest.MonkeyPatch) -> Contexto:
+    monkeypatch.setattr(funciones, "efectivos", lambda u: funciones.resolver({}, u))
     ctx = crear_contexto(monkeypatch, router, roles=("ADMIN",))
     ctx.app.dependency_overrides[aprobaciones.actual] = lambda: ACTOR
     ctx.fake("bloquear_agencia", {"estado": "A"}, modulo=service)
@@ -108,3 +110,31 @@ def test_alta_solo_admin(ctx: Contexto, rol: str) -> None:
     r = ctx.cliente.post(RUTA, json=DATOS)
     assert r.status_code == 403
     assert ctx.llamadas["insertar_caja_fisica"] == []
+
+
+@pytest.mark.parametrize(
+    ("metodo", "sufijo", "datos"),
+    [
+        ("POST", "", DATOS),
+        ("PATCH", "/31/estado", {"activa": False, "motivo": "Reserva"}),
+        ("PUT", "/31/limite-efectivo", {"limiteEfectivoCaja": "500.00"}),
+    ],
+)
+@pytest.mark.parametrize("matriz", [True, False])
+def test_administracion_exige_matriz_y_funcion(
+    ctx, monkeypatch, metodo, sufijo, datos, matriz
+):
+    if matriz:
+        monkeypatch.setattr(
+            funciones,
+            "efectivos",
+            lambda u: funciones.resolver({("agencias.editar", "ADMIN"): False}, u),
+        )
+    else:
+        ctx.como("ADMIN", agencia="002")
+    r = ctx.cliente.request(metodo, RUTA + sufijo, json=datos)
+    assert r.status_code == 403, r.text
+    assert r.json()["code"] == (
+        "FUNCION_NO_AUTORIZADA" if matriz else "ACCESO_EXCLUSIVO_MATRIZ"
+    )
+    assert not ctx.llamadas["insertar_caja_fisica"]

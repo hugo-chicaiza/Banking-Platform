@@ -259,11 +259,14 @@ def _operaciones() -> dict[tuple[str, str], str]:
 
 
 def test_main_expone_las_operaciones_de_caja() -> None:
-    ids = {op for (_, ruta), op in _operaciones().items() if "/api/v1/caja" in ruta}
+    operaciones = _operaciones()
+    assert operaciones[("POST", "/api/v1/caja/cajas-fisicas")] == "CAJ01CrearCajaFisica"
+    ids = {op for (_, ruta), op in operaciones.items() if "/api/v1/caja" in ruta}
     assert ids == {f"CAJ{n:02d}" for n in range(1, 19)} | {
         "CAJSolicitudMonetaria",
         "CAJ09Prevalidacion",
         "CAJPagoCuotaCredito",
+        "CAJ01CrearCajaFisica",
         "CAJ01LimiteEfectivo",
         "CAJ01Estado",
         "CAJ07Autorizadores",

@@ -14,6 +14,7 @@ from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.caja import limite_efectivo as le
 from app.modules.caja.router import router
+from app.modules.seguridad import funciones
 from tests.caja_contexto import BASE, Contexto, code, crear_contexto, detalle
 
 HOY = date(2026, 12, 10)
@@ -265,6 +266,7 @@ def test_objetivo_desde_la_caja() -> None:
 
 @pytest.fixture
 def ctx(monkeypatch: pytest.MonkeyPatch) -> Iterator[Contexto]:
+    monkeypatch.setattr(funciones, "efectivos", lambda u: funciones.resolver({}, u))
     yield crear_contexto(monkeypatch, router, roles=("ADMIN",))
 
 
@@ -279,7 +281,7 @@ def test_endpoint_encola_la_solicitud(
 
     cola = MagicMock()
     cola.solicitar.return_value = 77
-    actor = MagicMock()
+    actor = MagicMock(roles=("ADMIN",))
     ctx.app.dependency_overrides[aprobaciones.servicio] = lambda: cola
     ctx.app.dependency_overrides[aprobaciones.actual] = lambda: actor
     monkeypatch.setattr(le, "objetivo", lambda _c, id_: OBJETIVO)

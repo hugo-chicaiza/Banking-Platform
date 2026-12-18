@@ -66,10 +66,10 @@ def insertar_caja_fisica(
     fila = (
         conn.execute(
             text("""
-            INSERT Caja.CajaFisica (IdAgencia, CodigoCaja, Estado, DescripcionEstado)
+            INSERT Caja.CajaFisica (IdAgencia, CodigoCaja, Estado, DescripcionEstado, RequiereLimiteApertura)
             OUTPUT INSERTED.IdCajaFisica, INSERTED.IdAgencia, INSERTED.CodigoCaja,
                    INSERTED.Estado, INSERTED.DescripcionEstado, INSERTED.LimiteEfectivoCaja
-            VALUES (:agencia, :codigo, :estado, :descripcion)
+            VALUES (:agencia, :codigo, :estado, :descripcion, 1)
         """),
             {
                 "agencia": id_agencia,
@@ -436,7 +436,7 @@ def obtener_caja_fisica(
     return _fila(
         conn,
         """
-        SELECT IdCajaFisica, IdAgencia, CodigoCaja, Estado
+        SELECT IdCajaFisica, IdAgencia, CodigoCaja, Estado, LimiteEfectivoCaja, RequiereLimiteApertura
         FROM Caja.CajaFisica WITH (UPDLOCK, HOLDLOCK)
         WHERE IdCajaFisica = :id
         """,
