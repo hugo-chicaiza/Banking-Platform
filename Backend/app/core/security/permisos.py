@@ -43,6 +43,7 @@ PERMISOS: dict[str, tuple[str, ...]] = {
     "atm-consultar": ("ADMIN", "SUPERVISOR", "CONTADOR", "AUDITOR"),
     "atm-operar": ("ADMIN", "SUPERVISOR"),
     "atm-administrar": ("ADMIN",),
+    "atm-aprobar-alerta": ("ADMIN", "SUPERVISOR"),
     # Plantillas: ADMIN y SUPERVISOR las preparan y aprueban igual que el CONTADOR.
     # Es la aprobación contable general: también CON-MAPEO y los asientos manuales
     # y su reverso (E4-04).
