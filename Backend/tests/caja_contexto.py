@@ -223,6 +223,7 @@ CAJA = {
     "Estado": True,
     "DescripcionEstado": None,
     "LimiteEfectivoCaja": Decimal("5000.00"),
+    "RequiereLimiteApertura": True,
 }
 
 

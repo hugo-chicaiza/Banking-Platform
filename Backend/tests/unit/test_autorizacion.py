@@ -66,6 +66,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
+    ("GET", "/api/v1/parametros/tema"): AUTH,
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
     ("POST", "/api/v1/parametros/{clave}/valores"): AUTH,
@@ -197,6 +198,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("GET", "/api/v1/auth/me"): AUTH,
     ("GET", "/api/v1/auth/sesion"): AUTH,
+    ("GET", "/api/v1/auth/atajos"): AUTH,
+    ("PUT", "/api/v1/auth/atajos"): AUTH,
     # AUT-05..09 (C-05): usuarios internos
     ("GET", "/api/v1/usuarios"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/busqueda"): ("ADMIN",),
@@ -786,6 +789,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     # Máximo de efectivo de una caja: solicitud a la cola E1-10
+    ("POST", "/api/v1/caja/cajas-fisicas"): ("ADMIN",),
     ("PUT", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo"): ("ADMIN",),
     ("PATCH", "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado"): ("ADMIN",),
     # CAJ-02: consulta de jornadas
@@ -1451,6 +1455,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado",
         }
+        or ruta == ("POST", "/api/v1/caja/cajas-fisicas")
         or "/retenciones" in ruta[1]
         or ruta[1] == "/api/v1/cuentas/{idCuenta}/subproducto"
         or ruta == ("POST", "/api/v1/cuentas/{idCuenta}/cierre")
@@ -1469,7 +1474,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(
             identidad, "get_organizacion_id", lambda: usuario.id_organizacion
         )
-    if ruta[1] in {
+    if ruta == ("POST", "/api/v1/caja/cajas-fisicas") or ruta[1] in {
         "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion",
         "/api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/decision",
         "/api/v1/contabilidad/plantillas/{id_plantilla}/solicitudes",

@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SecretStr,
+    StrictBool,
     StringConstraints,
     field_serializer,
     field_validator,
@@ -75,6 +76,35 @@ class CajaFisica(CamelModel):
         default=None,
         description="Mínimo vigente hoy para la dotación INICIAL en la agencia; null si no se exige.",
     )
+
+
+class CajaFisicaCrear(CamelModel):
+    """Alta administrativa. El máximo de efectivo se configura por aprobación."""
+
+    model_config = ConfigDict(extra="forbid")
+    id_agencia: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}$")]
+    codigo_caja: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True,
+            min_length=1,
+            max_length=30,
+            pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$",
+        ),
+    ]
+    estado: StrictBool = Field(default=True, description="True activa; false inactiva.")
+    descripcion_estado: (
+        Annotated[
+            str,
+            StringConstraints(
+                strip_whitespace=True,
+                min_length=1,
+                max_length=150,
+                pattern=r"^[^\x00-\x1f\x7f]+$",
+            ),
+        ]
+        | None
+    ) = Field(default=None, description="Obligatoria si el alta es inactiva.")
 
 
 # --- CAJ-02: Consulta de jornadas ------------------------------------

@@ -56,6 +56,34 @@ def listar_cajas_fisicas(
     return _filas(conn, sql, parametros)
 
 
+def insertar_caja_fisica(
+    conn: Connection,
+    id_agencia: str,
+    codigo: str,
+    estado: bool,
+    descripcion: str | None,
+) -> Fila:
+    fila = (
+        conn.execute(
+            text("""
+            INSERT Caja.CajaFisica (IdAgencia, CodigoCaja, Estado, DescripcionEstado, RequiereLimiteApertura)
+            OUTPUT INSERTED.IdCajaFisica, INSERTED.IdAgencia, INSERTED.CodigoCaja,
+                   INSERTED.Estado, INSERTED.DescripcionEstado, INSERTED.LimiteEfectivoCaja
+            VALUES (:agencia, :codigo, :estado, :descripcion, 1)
+        """),
+            {
+                "agencia": id_agencia,
+                "codigo": codigo,
+                "estado": estado,
+                "descripcion": descripcion,
+            },
+        )
+        .mappings()
+        .one()
+    )
+    return dict(fila)
+
+
 # --- CAJ-02: Consulta de jornadas ------------------------------------
 
 _ORDEN_JORNADAS = {
@@ -408,7 +436,7 @@ def obtener_caja_fisica(
     return _fila(
         conn,
         """
-        SELECT IdCajaFisica, IdAgencia, CodigoCaja, Estado
+        SELECT IdCajaFisica, IdAgencia, CodigoCaja, Estado, LimiteEfectivoCaja, RequiereLimiteApertura
         FROM Caja.CajaFisica WITH (UPDLOCK, HOLDLOCK)
         WHERE IdCajaFisica = :id
         """,

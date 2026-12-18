@@ -39,6 +39,7 @@ from app.modules.aprobaciones.router import (
     contexto,
 )
 from app.modules.aprobaciones.router import Id as IdSolicitudAprobacion
+from app.modules.auth.agencias import exigir_matriz
 from app.modules.caja import (
     aportes,
     aprobacion_monetaria,
@@ -56,6 +57,7 @@ from app.modules.caja.schemas import (
     AutorizadorDotacion,
     BorradorConteo,
     CajaFisica,
+    CajaFisicaCrear,
     CertificadosVentanilla,
     Comprobante,
     ConsultaCuentaDestino,
@@ -93,6 +95,7 @@ from app.modules.creditos.pagos_api import (
 )
 from app.modules.parametros.funciones import funcion_pendiente
 from app.modules.parametros.service import hoy
+from app.modules.seguridad import funciones
 from app.modules.transacciones.contabilidad_ventanilla import (
     dependencias_aporte,
     dependencias_deposito,
@@ -188,6 +191,49 @@ def listar_cajas_fisicas(
     )
 
 
+def _administrar_cajas(usuario: UsuarioActual, actor: Actual) -> None:
+    if "ADMIN" not in usuario.roles or "ADMIN" not in actor.roles:
+        raise problema(403, "SIN_PERMISO", "Se requiere el rol ADMIN.")
+    exigir_matriz(usuario)
+    if "agencias.editar" not in funciones.efectivos(usuario).funciones:
+        raise problema(403, "FUNCION_NO_AUTORIZADA", "Se requiere agencias.editar.")
+
+
+_ADMIN_CAJA = [
+    Depends(require_roles("ADMIN")),
+    Depends(_administrar_cajas),
+    Depends(solo_parametros()),
+]
+_POLITICA_CAJA = {
+    "x-roles": ["ADMIN"],
+    "x-funcion": "agencias.editar",
+    "x-agencia-operativa": "Matriz",
+}
+
+
+@router.post(
+    "/cajas-fisicas",
+    status_code=201,
+    response_model=CajaFisica,
+    operation_id="CAJ01CrearCajaFisica",
+    dependencies=_ADMIN_CAJA,
+    openapi_extra=_POLITICA_CAJA,
+)
+def crear_caja_fisica(
+    datos: CajaFisicaCrear,
+    conn: Conexion,
+    actor: Actual,
+    usuario: UsuarioActual,
+    request: Request,
+) -> CajaFisica:
+    """Desde Matriz, ADMIN con agencias.editar puede elegir cualquier agencia activa como destino.
+    El código es único por agencia (409 CODIGO_CAJA_DUPLICADO). Una caja activa
+    requiere un límite aprobado por E0-08 antes de abrir jornada. Se conserva el alcance
+    operativo restringido para ADMIN con rol CAJERO o ASESOR."""
+    alcance_operativo(actor, usuario, datos.id_agencia)
+    return service.crear_caja_fisica(conn, datos, actor, contexto(request, usuario))
+
+
 IdCajaFisica = Annotated[int, Path(alias="idCajaFisica", gt=0, le=INT32_MAX)]
 
 
@@ -197,7 +243,8 @@ IdCajaFisica = Annotated[int, Path(alias="idCajaFisica", gt=0, le=INT32_MAX)]
     status_code=202,
     response_model=SolicitudAceptada,
     operation_id="CAJ01LimiteEfectivo",
-    dependencies=[Depends(require_roles("ADMIN")), Depends(solo_parametros())],
+    dependencies=_ADMIN_CAJA,
+    openapi_extra=_POLITICA_CAJA,
 )
 def solicitar_limite_efectivo(
     id_caja: IdCajaFisica,
@@ -208,6 +255,7 @@ def solicitar_limite_efectivo(
     usuario: UsuarioActual,
     request: Request,
 ) -> SolicitudAceptada:
+    """ADMIN con agencias.editar desde Matriz. Requiere otra persona para aprobar en E0-08."""
     objetivo = limite_efectivo.objetivo(conn, id_caja)
     conn.rollback()
     alcance_operativo(actor, usuario, objetivo.agencia)
@@ -227,7 +275,8 @@ def solicitar_limite_efectivo(
     "/cajas-fisicas/{idCajaFisica}/estado",
     response_model=estado_caja.CajaEstadoResultado,
     operation_id="CAJ01Estado",
-    dependencies=[Depends(require_roles("ADMIN")), Depends(solo_parametros())],
+    dependencies=_ADMIN_CAJA,
+    openapi_extra=_POLITICA_CAJA,
 )
 def cambiar_estado_caja(
     id_caja: IdCajaFisica,
@@ -237,6 +286,7 @@ def cambiar_estado_caja(
     usuario: UsuarioActual,
     request: Request,
 ) -> estado_caja.CajaEstadoResultado:
+    """ADMIN con agencias.editar desde Matriz. Indique el motivo para desactivar."""
     return estado_caja.cambiar(
         conn,
         id_caja,
@@ -499,7 +549,9 @@ def abrir_jornada(
     conn: Conexion,
     conn_seguridad: Annotated[Connection, Depends(seguridad)],
 ) -> Jornada:
-    """Abre una jornada para el cajero autenticado."""
+    """Abre una jornada para el cajero autenticado. Las cajas nuevas requieren un límite aprobado
+    (409 LIMITE_CAJA_PENDIENTE). El límite debe cubrir el mínimo vigente y el dinero inicial
+    (409 LIMITE_CAJA_INSUFICIENTE o LIMITE_CAJA_EXCEDIDO)."""
     return service.abrir_jornada(
         conn,
         conn_seguridad,

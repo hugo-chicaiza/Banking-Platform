@@ -75,6 +75,35 @@ def preparar_apertura(ctx: Contexto) -> None:
     ctx.fake("obtener_jornada", JORNADA)
 
 
+@pytest.mark.parametrize(
+    ("minimo", "inicial", "codigo"),
+    [(6000, 100, "LIMITE_CAJA_INSUFICIENTE"), (100, 5001, "LIMITE_CAJA_EXCEDIDO")],
+)
+def test_apertura_valida_limites(ctx: Contexto, monkeypatch, minimo, inicial, codigo):
+    preparar_apertura(ctx)
+    monkeypatch.setattr(
+        caja_service.limite_efectivo, "minimo_vigente", lambda *_: Decimal(minimo)
+    )
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas", json={"idCajaFisica": 3, "dineroInicial": inicial}
+    )
+    assert r.status_code == 409
+    assert code(r) == codigo
+    assert not ctx.llamadas["insertar_jornada"]
+
+
+def test_apertura_anterior_sin_limite(ctx: Contexto):
+    preparar_apertura(ctx)
+    ctx.fake(
+        "obtener_caja_fisica",
+        {**CAJA, "LimiteEfectivoCaja": None, "RequiereLimiteApertura": None},
+    )
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas", json={"idCajaFisica": 3, "dineroInicial": 100}
+    )
+    assert r.status_code == 201, r.text
+
+
 def test_caj03_abre_jornada(ctx: Contexto) -> None:
     preparar_apertura(ctx)
     r = ctx.cliente.post(
@@ -99,6 +128,11 @@ def test_caj03_abre_jornada(ctx: Contexto) -> None:
 @pytest.mark.parametrize(
     ("cambio", "status", "codigo"),
     [
+        (
+            ("obtener_caja_fisica", {**CAJA, "LimiteEfectivoCaja": None}),
+            409,
+            "LIMITE_CAJA_PENDIENTE",
+        ),
         (("obtener_caja_fisica", None), 422, "CAJA_FISICA_NO_ENCONTRADA"),
         (("agencia_activa", False), 409, "AGENCIA_NO_ACTIVA"),
         (
