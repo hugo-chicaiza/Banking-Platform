@@ -61,26 +61,31 @@ class FakeAtajosConn:
         self._pendientes = None
         self.rollbacks += 1
 
-    def scalars(self, stmt, params=None):
+    def scalars(self, stmt, params: dict | None = None):
         sql = " ".join(str(stmt).split())
         assert "FROM Organizacion.UsuarioAtajoInicio" in sql
+        params = params or {}
         uid = params["id"]
         propias = sorted((orden, clave) for u, clave, orden in self.filas if u == uid)
         return _ScalarsResult([clave for _, clave in propias])
 
-    def execute(self, stmt, params=None):
+    def execute(self, stmt, params: dict | list[dict] | None = None):
         sql = " ".join(str(stmt).split())
         if "FROM Organizacion.Usuarios" in sql:
+            params = params or {}
+            assert isinstance(params, dict)
             uid = params["id"]
             return _ScalarResult(uid if uid in self.usuarios_activos else None)
         if "DELETE FROM Organizacion.UsuarioAtajoInicio" in sql:
+            params = params or {}
+            assert isinstance(params, dict)
             uid = params["id"]
             trabajo = self._trabajo()
             self._pendientes = [f for f in trabajo if f[0] != uid]
             return _ScalarResult(None)
         if "INSERT INTO Organizacion.UsuarioAtajoInicio" in sql:
             trabajo = self._trabajo()
-            items = params if isinstance(params, list) else [params]
+            items = params if isinstance(params, list) else [params or {}]
             for item in items:
                 trabajo.append((item["id"], item["clave"], item["orden"]))
             return _ScalarResult(None)

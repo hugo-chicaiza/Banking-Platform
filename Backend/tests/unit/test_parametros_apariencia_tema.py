@@ -4,10 +4,12 @@ from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy import Connection
 
 from app.core.database.db import cooperativa
 from app.core.migraciones import archivos
@@ -54,7 +56,7 @@ class _Result:
 
 
 class _MappingsResult(_Result):
-    def first(self):
+    def first(self):  # type: ignore[override]
         return self._rows[0] if self._rows else None
 
 
@@ -299,14 +301,18 @@ def test_rechaza_colores_hex_invalidos(color):
     with pytest.raises(HTTPException) as exc:
         convertir({"TipoDato": "Texto", "Clave": apariencia.CLAVE}, color)
     assert exc.value.status_code == 422
-    assert exc.value.detail["code"] == "TIPO_PARAMETRO_INVALIDO"
+    assert exc.value.detail["code"] == "TIPO_PARAMETRO_INVALIDO"  # type: ignore[index]
 
 
 def test_color_vigente_usa_morado_por_defecto_si_falta_parametro():
-    conn = FakeParametrosConn(con_parametro=False, con_valor_inicial=False)
+    conn = cast(
+        Connection, FakeParametrosConn(con_parametro=False, con_valor_inicial=False)
+    )
     assert apariencia.color_vigente(conn, HOY) == ("#660C6B", "DEFECTO")
 
-    conn_sin_valor = FakeParametrosConn(con_parametro=True, con_valor_inicial=False)
+    conn_sin_valor = cast(
+        Connection, FakeParametrosConn(con_parametro=True, con_valor_inicial=False)
+    )
     assert apariencia.color_vigente(conn_sin_valor, HOY) == ("#660C6B", "DEFECTO")
 
 
@@ -316,7 +322,7 @@ def test_color_vigente_propaga_error_no_404(monkeypatch):
 
     monkeypatch.setattr(general, "valor", fallo)
     with pytest.raises(HTTPException) as exc:
-        apariencia.color_vigente(FakeParametrosConn(), HOY)
+        apariencia.color_vigente(cast(Connection, FakeParametrosConn()), HOY)
     assert exc.value.status_code == 503
 
 
