@@ -6,7 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from app.core.api.errors import problema
-from app.modules.parametros import denominaciones_serie, horarios
+from app.modules.parametros import apariencia, denominaciones_serie, horarios
 
 
 def convertir(definicion: dict[str, Any], valor: str) -> object:
@@ -57,6 +57,7 @@ def convertir(definicion: dict[str, Any], valor: str) -> object:
         clave = str(definicion.get("Clave", ""))
         horarios.validar(clave, resultado)
         denominaciones_serie.validar(clave, resultado)
+        apariencia.validar(clave, resultado)
     except (ValueError, InvalidOperation, TypeError):
         raise problema(
             422, "TIPO_PARAMETRO_INVALIDO", "El valor no corresponde al tipo declarado."

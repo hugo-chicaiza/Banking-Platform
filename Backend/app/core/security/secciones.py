@@ -314,27 +314,30 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
 
 # Consultas mínimas reutilizadas por varios formularios. No son APIs públicas:
 # conservan autenticación y sus restricciones actuales.
-COMPARTIDAS = tuple(
-    ("GET", "/api/v1/catalogos/" + nombre)
-    for nombre in (
-        "paises",
-        "paises/{codigo_pais}/ciudades",
-        "denominaciones",
-        "tipos-movimiento-caja",
-        "canales",
-        "redes",
-        "sistemas-amortizacion",
-        "tasas-interes",
-        "comisiones",
-        "seguros",
-        "agencias",
-        "tipos-credito",
-        "actividades-economicas",
-        "tipos-antecedente",
-        "tipos-direccion",
-        "tipos-documento",
-        "productos",
-    )
+COMPARTIDAS = (
+    *(
+        ("GET", "/api/v1/catalogos/" + nombre)
+        for nombre in (
+            "paises",
+            "paises/{codigo_pais}/ciudades",
+            "denominaciones",
+            "tipos-movimiento-caja",
+            "canales",
+            "redes",
+            "sistemas-amortizacion",
+            "tasas-interes",
+            "comisiones",
+            "seguros",
+            "agencias",
+            "tipos-credito",
+            "actividades-economicas",
+            "tipos-antecedente",
+            "tipos-direccion",
+            "tipos-documento",
+            "productos",
+        )
+    ),
+    ("GET", "/api/v1/parametros/tema"),
 )
 
 # Sin sección equivalente en el editor actual. No se inventa una asignación;

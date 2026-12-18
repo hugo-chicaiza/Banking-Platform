@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from sqlalchemy import Connection
 
@@ -25,6 +25,7 @@ from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.parametros import (
+    apariencia,
     feriados_api,
     impuesto_comision,
     limites_api,
@@ -34,6 +35,7 @@ from app.modules.parametros import (
 )
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
 from app.modules.parametros.schemas import (
+    AparienciaTema,
     AsociarComision,
     Comision,
     ComisionCreate,
@@ -220,6 +222,19 @@ def actualizar_exoneracion(
     return service.actualizar_exoneracion(
         conn, id_exoneracion, payload, actor, ip_cliente(request.scope)
     )
+
+
+@router.get(
+    "/tema",
+    response_model=AparienciaTema,
+    operation_id="ParametrosTemaConsultar",
+    dependencies=[Depends(solo_parametros())],
+)
+def consultar_tema(conn: Db, response: Response) -> AparienciaTema:
+    """Color institucional vigente para cualquier usuario autenticado."""
+    response.headers["Cache-Control"] = "no-store"
+    color, origen = apariencia.color_vigente(conn, service.hoy())
+    return AparienciaTema(color_tema=color, origen=origen)
 
 
 # E1-11 (#368): feriados y límites operativos, rutas estáticas antes de /{clave}
