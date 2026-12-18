@@ -230,8 +230,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         )
     },
     ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR",),
-    ("GET", "/api/v1/contabilidad/cortes-e201/contexto"): ("CONTADOR",),
-    ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR",),
+    ("GET", "/api/v1/contabilidad/cortes-e201/contexto"): ("CONTADOR", "ADMIN"),
+    ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR", "ADMIN"),
     ("GET", "/api/v1/contabilidad/fechas-contables/actual"): AUTH,
     ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"): AUTH,
     ("GET", "/api/v1/contabilidad/cuentas-contables"): (
@@ -282,7 +282,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/aprobacion-estados"): ("CONTADOR",),
-    ("GET", "/api/v1/contabilidad/redenciones-aportes/control-anual"): ("CONTADOR",),
+    ("GET", "/api/v1/contabilidad/redenciones-aportes/control-anual"): (
+        "CONTADOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/contabilidad/redenciones-aportes/asignacion"): ("CONTADOR",),
     ("GET", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"): (
         "ASESOR",

@@ -5,15 +5,20 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
+from app.core.security.auth import usuario_actual
+from app.main import app
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.contratos import Aprobacion
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.aprobaciones.servicio import Servicio
+from app.modules.auth import agencias
 from app.modules.contabilidad import corte_workos
+from tests.sesion import usuario_con_roles
 
 op = corte_workos.OPERACION_CORTE
 actor = Actor(
@@ -47,6 +52,104 @@ def test_rol_y_permiso(roles, permiso, aceptado):
     else:
         with pytest.raises(HTTPException):
             Servicio.puede_solicitar(usuario, op, objetivo)
+
+
+@pytest.mark.parametrize("matriz", [True, False])
+def test_admin_sin_contador_consulta_corte_solo_en_matriz(
+    monkeypatch, matriz, eventos_auditados
+):
+    administrador = replace(actor, roles=("ADMIN",), permisos=frozenset())
+    usuario = replace(usuario_con_roles("ADMIN"), permisos=())
+    monkeypatch.setitem(app.dependency_overrides, usuario_actual, lambda: usuario)
+    monkeypatch.setitem(
+        app.dependency_overrides, corte_workos.cola_api.actual, lambda: administrador
+    )
+    monkeypatch.setitem(
+        app.dependency_overrides, corte_workos.cola_api.servicio, lambda: MagicMock()
+    )
+    monkeypatch.setattr(agencias, "es_matriz_activa", lambda _: matriz)
+    motor = MagicMock()
+    monkeypatch.setattr(corte_workos, "motor_corte", lambda: motor)
+    monkeypatch.setattr(corte_workos, "_consultar_contexto", lambda *_: {})
+    monkeypatch.setattr(
+        corte_workos,
+        "_desglosar",
+        lambda _: {
+            "idAgencia": "001",
+            "idFechaContable": 1,
+            "fechaContable": "2026-12-18",
+            "fechaCaptura": "2026-12-18T09:00:00",
+            "libro110105": "0",
+            "libro210135": "0",
+            "lineasSinMapeo": 0,
+            "auxiliares": [],
+            "custodios": [],
+        },
+    )
+    id_plan = uuid4()
+    leer = MagicMock(
+        return_value=corte_workos.Manifiesto(
+            id_plan=id_plan,
+            contenido="{}",
+            hash_plan="A" * 64,
+            version_objetivo="01",
+        )
+    )
+    monkeypatch.setattr(corte_workos, "operar", leer)
+    ruta = "/api/v1/contabilidad/cortes-e201"
+    cliente = TestClient(app)
+    assert cliente.get(f"{ruta}/contexto").status_code == (200 if matriz else 403)
+    respuesta = cliente.get(f"{ruta}/{id_plan}")
+    assert respuesta.status_code == (200 if matriz else 403)
+    if matriz:
+        assert respuesta.json()["hashPlan"] == "A" * 64
+        leer.assert_called_once_with("VER", usuario, id_plan, administrador)
+        assert any(
+            e.accion == "APR_HISTORIAL_CONSULTA" and e.id_registro == str(id_plan)
+            for e in eventos_auditados
+        )
+    else:
+        leer.assert_not_called()
+        motor.connect.assert_not_called()
+
+
+def test_admin_con_permiso_explicito_no_prepara_sin_contador(monkeypatch):
+    administrador = replace(actor, roles=("ADMIN",))
+    usuario = replace(usuario_con_roles("ADMIN"), permisos=tuple(actor.permisos))
+    servicio = Servicio(MagicMock(), MagicMock(), registro_inicial())
+    monkeypatch.setitem(app.dependency_overrides, usuario_actual, lambda: usuario)
+    monkeypatch.setitem(
+        app.dependency_overrides, corte_workos.cola_api.actual, lambda: administrador
+    )
+    monkeypatch.setitem(
+        app.dependency_overrides, corte_workos.cola_api.servicio, lambda: servicio
+    )
+    monkeypatch.setattr(agencias, "es_matriz_activa", lambda _: True)
+    congelar = MagicMock()
+    monkeypatch.setattr(corte_workos, "_congelar", congelar)
+    respuesta = TestClient(app).post(
+        "/api/v1/contabilidad/cortes-e201",
+        headers={"Idempotency-Key": "admin-qa-01"},
+        json={"controlesFisicos": [], "evidenciaConciliacion": "MAYOR-QA"},
+    )
+    assert respuesta.status_code == 403
+    congelar.assert_not_called()
+
+
+def test_supervision_admin_lee_cortes_aprobados_sin_sumarlos_a_su_bandeja(monkeypatch):
+    from app.modules.aprobaciones import lecturas
+
+    seguridad, cooperativa = MagicMock(), MagicMock()
+    seg = seguridad.connect.return_value.__enter__.return_value
+    seg.execute.return_value.mappings.return_value.all.return_value = []
+    seg.execute.return_value.mappings.return_value.first.return_value = None
+    administrador = replace(actor, roles=("ADMIN",), permisos=frozenset())
+    servicio = Servicio(seguridad, cooperativa, registro_inicial())
+    monkeypatch.setattr(lecturas.general, "valor", lambda *_: 3)
+    lecturas.listar(servicio, administrador, "aprobadas", 1, 20, ver_corte=True)
+    listado, pendientes = [llamada.args[1] for llamada in seg.execute.call_args_list]
+    assert op.codigo in listado["codigos"]
+    assert op.codigo not in pendientes["codigos"]
 
 
 @pytest.mark.parametrize("sujeto,interno", [("a", 12), ("b", 11)])

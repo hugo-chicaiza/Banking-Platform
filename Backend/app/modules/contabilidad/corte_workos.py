@@ -26,7 +26,7 @@ from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.api.schemas import CamelModel, DecimalJSON, ValidarDecimal
 from app.core.config.settings import get_settings
 from app.core.database.procedimientos import ejecutar_con_salidas
-from app.core.security.auth import Usuario, require_permiso
+from app.core.security.auth import Usuario, UsuarioActual, require_permiso
 from app.core.security.operador import auditar
 from app.modules.aprobaciones import router as cola_api
 from app.modules.aprobaciones.contratos import EstadoSolicitud, IdSolicitud
@@ -36,10 +36,24 @@ from app.modules.aprobaciones.registro import Plan as Cambio
 from app.modules.contabilidad.repository import generar_numero_asiento
 
 router = APIRouter(prefix="/cortes-e201", route_class=ProblemDetailsRoute)
-Preparador = Annotated[
-    Usuario, Depends(require_permiso("con-reclasificacion-preparar"))
-]
-Aprobador = Annotated[Usuario, Depends(require_permiso("con-reclasificacion-aprobar"))]
+PERMISO_PREPARAR = "con-reclasificacion-preparar"
+PERMISO_APROBAR = "con-reclasificacion-aprobar"
+Preparador = Annotated[Usuario, Depends(require_permiso(PERMISO_PREPARAR))]
+
+
+def _autorizar_lectura(permiso: str):
+    def autorizar(usuario: UsuarioActual) -> Usuario:
+        if "ADMIN" in usuario.roles or (
+            "CONTADOR" in usuario.roles and permiso in usuario.permisos
+        ):
+            return usuario
+        raise problema(403, "SIN_PERMISO", "No tiene acceso a la consulta del corte.")
+
+    return autorizar
+
+
+LectorContexto = Annotated[Usuario, Depends(_autorizar_lectura(PERMISO_PREPARAR))]
+LectorManifiesto = Annotated[Usuario, Depends(_autorizar_lectura(PERMISO_APROBAR))]
 
 
 MontoCorte = Annotated[
@@ -307,9 +321,9 @@ OPERACION_CORTE = Operacion(
     TIPO,
     "cooperativa",
     frozenset({"CONTADOR"}),
-    "con-reclasificacion-aprobar",
+    PERMISO_APROBAR,
     Corte(),
-    permiso_ejecucion="con-reclasificacion-preparar",
+    permiso_ejecucion=PERMISO_PREPARAR,
     roles_aprobacion=frozenset({"CONTADOR"}),
     requiere_permiso_y_rol_aprobacion=True,
     solicitud_directa=False,
@@ -451,10 +465,11 @@ def _desglosar(fila: dict[str, Any]) -> ContextoPreparacion:
 
 @router.get("/contexto", operation_id="CONContextoPreparacionE201")
 def contexto_preparacion(
-    usuario: Preparador, actor: cola_api.Actual, cola: cola_api.Cola
+    usuario: LectorContexto, actor: cola_api.Actual, cola: cola_api.Cola
 ) -> ContextoPreparacion:
-    """Consulta saldos del sistema y custodios que requieren un control físico."""
-    cola.puede_solicitar(actor, OPERACION_CORTE, Objetivo(TIPO, "", None))
+    """Consulta saldos y custodios desde Matriz para preparar o supervisar el corte."""
+    if "ADMIN" not in actor.roles:
+        cola.puede_solicitar(actor, OPERACION_CORTE, Objetivo(TIPO, "", None))
     with (
         motor_corte()
         .connect()
@@ -705,7 +720,20 @@ def preparar(
 
 
 @router.get("/{id_plan}")
-def ver(id_plan: UUID, usuario: Aprobador, actor: cola_api.Actual) -> Manifiesto:
-    if not OPERACION_CORTE.permite_aprobar(actor):
-        raise problema(403, "SIN_PERMISO", "Se requiere un contador autorizado.")
-    return operar("VER", usuario, id_plan, actor)
+def ver(
+    id_plan: UUID, usuario: LectorManifiesto, actor: cola_api.Actual, request: Request
+) -> Manifiesto:
+    """Consulta el manifiesto congelado para supervisión o revisión en E0-08."""
+    if "ADMIN" not in actor.roles and not OPERACION_CORTE.permite_aprobar(actor):
+        raise problema(
+            403, "SIN_PERMISO", "Se requiere acceso de supervisión o aprobación."
+        )
+    with auditar(
+        "APR_HISTORIAL_CONSULTA",
+        TIPO,
+        usuario,
+        ip_cliente(request.scope),
+        "Consulta del manifiesto E2-01.",
+        str(id_plan),
+    ):
+        return operar("VER", usuario, id_plan, actor)
