@@ -44,9 +44,7 @@ def color_vigente(
     return leer(valor), "PARAMETRO"
 
 
-def preparar_reemplazo_mismo_dia(
-    conn: Connection, clave: str, desde: date
-) -> None:
+def preparar_reemplazo_mismo_dia(conn: Connection, clave: str, desde: date) -> None:
     """Permite actualizar el color varias veces en el mismo día sin romper la cadena."""
     if clave != CLAVE:
         return

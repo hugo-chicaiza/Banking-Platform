@@ -136,7 +136,9 @@ class FakeParametrosConn:
             if not candidatos:
                 return _Result([])
             top = candidatos[0]
-            return _Result([{"IdParametroValor": top["IdParametroValor"], "Valor": top["Valor"]}])
+            return _Result(
+                [{"IdParametroValor": top["IdParametroValor"], "Valor": top["Valor"]}]
+            )
         if "SELECT * FROM Parametros.ParametroValor WHERE IdParametro=" in sql:
             id_p = params["id"]
             agencia = params.get("agencia")
@@ -276,9 +278,7 @@ class FakeParametrosConn:
     ["#660C6B", "#000000", "#ffffff", "#FF8F00", "#1a2B3c"],
 )
 def test_acepta_colores_hex_validos(color):
-    assert (
-        convertir({"TipoDato": "Texto", "Clave": apariencia.CLAVE}, color) == color
-    )
+    assert convertir({"TipoDato": "Texto", "Clave": apariencia.CLAVE}, color) == color
 
 
 @pytest.mark.parametrize(

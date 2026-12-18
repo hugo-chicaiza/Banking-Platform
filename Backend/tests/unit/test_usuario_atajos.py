@@ -65,9 +65,7 @@ class FakeAtajosConn:
         sql = " ".join(str(stmt).split())
         assert "FROM Organizacion.UsuarioAtajoInicio" in sql
         uid = params["id"]
-        propias = sorted(
-            (orden, clave) for u, clave, orden in self.filas if u == uid
-        )
+        propias = sorted((orden, clave) for u, clave, orden in self.filas if u == uid)
         return _ScalarsResult([clave for _, clave in propias])
 
     def execute(self, stmt, params=None):
