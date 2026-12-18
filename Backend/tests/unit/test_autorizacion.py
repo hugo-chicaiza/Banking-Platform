@@ -1087,6 +1087,13 @@ ROLES_POR_RUTA.update(
         ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/revision"): PERMISOS["atm-operar"],
         ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/cierre"): PERMISOS["atm-operar"],
         ("GET", "/api/v1/atm/cuadres"): PERMISOS["atm-consultar"],
+        ("GET", "/api/v1/atm/cuadres/{idCuadreATM}/alerta-integridad"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        ("POST", "/api/v1/atm/cuadres/{idCuadreATM}/reingreso"): PERMISOS[
+            "atm-operar"
+        ],
         ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): PERMISOS[
             "atm-operar"
         ],
@@ -1492,6 +1499,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
+        "/api/v1/atm/cuadres/{idCuadreATM}/reingreso",
     }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad

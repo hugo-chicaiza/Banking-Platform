@@ -9,16 +9,21 @@ from sqlalchemy import Connection
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa, seguridad
-from app.core.security.auth import Usuario, require_auth, require_permiso
+from app.core.security.auth import Usuario, require_auth, require_permiso, require_roles
+from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada
+from app.modules.aprobaciones.registro import Objetivo
 from app.modules.aprobaciones.router import Actual
 from app.modules.atm import auditoria, cuadres
 from app.modules.atm import efectivo_service as efectivo
 from app.modules.atm import terminales_service as service
 from app.modules.atm.cuadres import (
+    AlertaIntegridadCuadre,
     CuadreATM,
     CuadreATMArqueo,
     CuadreATMCierre,
     CuadreATMCreate,
+    CuadreATMReingresoCreate,
     EstadoCuadre,
     PageCuadreATM,
 )
@@ -41,6 +46,7 @@ from app.modules.atm.terminales_schemas import (
     PageATMTerminal,
 )
 from app.modules.atm.transacciones_personal import PageTransaccionTerminal
+from app.modules.parametros.service import hoy
 
 
 def _sin_cache(response: Response) -> None:
@@ -444,3 +450,50 @@ def listar_cuadres(
     return cuadres.listar(
         conn, usuario, id_atm, desde, hasta, estado, page, page_size, sort
     )
+
+
+@router.get(
+    "/cuadres/{idCuadreATM}/alerta-integridad",
+    response_model=AlertaIntegridadCuadre,
+    operation_id="ATM20",
+    openapi_extra={"x-roles": ["ADMIN", "SUPERVISOR"]},
+)
+def consultar_alerta_integridad_cuadre(
+    id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_roles("ADMIN", "SUPERVISOR"))],
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+) -> AlertaIntegridadCuadre:
+    resultado = cuadres.detalle_alerta(conn, usuario, id_cuadre)
+    auditoria.consulta(usuario, ip_cliente(request.scope), "cuadres-alerta-integridad")
+    return resultado
+
+
+@router.post(
+    "/cuadres/{idCuadreATM}/reingreso",
+    status_code=202,
+    response_model=SolicitudAceptada,
+    operation_id="ATM21",
+)
+def solicitar_reingreso_cuadre(
+    id_cuadre: Annotated[int, Path(alias="idCuadreATM", gt=0, le=INT32_MAX)],
+    request: Request,
+    usuario: Annotated[Usuario, Depends(require_permiso("atm-operar"))],
+    actor: Actual,
+    cola: aprobaciones.Cola,
+    conn: Conexion,
+    _: Annotated[None, Depends(solo_parametros())],
+    datos: CuadreATMReingresoCreate | None = None,
+) -> SolicitudAceptada:
+    agencia = cuadres.preparar_solicitud_reingreso(conn, usuario, id_cuadre)
+    contenido = {"motivo": datos.motivo} if datos and datos.motivo else {}
+    id_solicitud = cola.solicitar(
+        actor,
+        cuadres.CODIGO_REINGRESO,
+        Objetivo(cuadres.TIPO_OBJETIVO_CUADRE, str(id_cuadre), agencia),
+        contenido,
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)

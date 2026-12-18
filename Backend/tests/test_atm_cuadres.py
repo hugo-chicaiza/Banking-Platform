@@ -59,7 +59,12 @@ def _fila(**kw):
 @pytest.fixture
 def mundo(monkeypatch):
     m = SimpleNamespace(
-        fila=_fila(), asientos=[], sqls=[], falla=False, filas_actualizadas=1
+        fila=_fila(),
+        asientos=[],
+        sqls=[],
+        falla=False,
+        filas_actualizadas=1,
+        saldo_gavetas=Decimal("120.00"),
     )
     m.usuario = SimpleNamespace(
         roles=("SUPERVISOR",), agencias_permitidas=lambda: ["001"]
@@ -71,6 +76,10 @@ def mundo(monkeypatch):
 
     class _Exec:
         rowcount = 1
+
+        @staticmethod
+        def scalar_one_or_none():
+            return m.saldo_gavetas
 
     def ejecutar(stmt, params=None, **k):
         m.sqls.append((str(stmt), params))
@@ -109,6 +118,7 @@ def test_cuadrado_no_genera_asiento(mundo):
 
 
 def test_faltante_exige_observacion_y_genera_atm_faltante(mundo):
+    mundo.saldo_gavetas = Decimal("115.00")
     with pytest.raises(HTTPException) as e:
         cu.arquear(mundo.conn, mundo.usuario, 2, 5, _arqueo("115"), "")
     assert e.value.detail["code"] == "OBSERVACION_REQUERIDA"
@@ -119,6 +129,7 @@ def test_faltante_exige_observacion_y_genera_atm_faltante(mundo):
 
 
 def test_sobrante_genera_atm_sobrante(mundo):
+    mundo.saldo_gavetas = Decimal("130.00")
     cu.arquear(mundo.conn, mundo.usuario, 2, 5, _arqueo("130", "sobra"), "")
     assert mundo.asientos[0][0] == "ATM_SOBRANTE"
     assert mundo.asientos[0][2] == {"DIFERENCIA": Decimal("10.00")}
@@ -133,6 +144,7 @@ def test_arqueo_no_se_repite(mundo):
 
 def test_sin_plantilla_no_cierra(mundo):
     mundo.falla = True
+    mundo.saldo_gavetas = Decimal("115.00")
     with pytest.raises(HTTPException) as e:
         cu.arquear(mundo.conn, mundo.usuario, 2, 5, _arqueo("115", "x"), "")
     assert e.value.detail["code"] == "CONTABILIZACION_RECHAZADA"
@@ -162,6 +174,7 @@ def test_formula_de_totales(monkeypatch):
 
 
 def test_el_asiento_queda_ligado_al_cuadre(mundo):
+    mundo.saldo_gavetas = Decimal("115.00")
     cu.arquear(mundo.conn, mundo.usuario, 2, 5, _arqueo("115", "retenido"), "")
     enlaces = [p for s, p in mundo.sqls if "SET IdAsientoContable" in s]
     assert enlaces == [{"asiento": 77, "id": 5}]
