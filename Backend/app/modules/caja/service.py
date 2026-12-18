@@ -14,6 +14,7 @@ from typing import Any, Literal, NoReturn
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
@@ -24,6 +25,8 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
+from app.modules.aprobaciones.identidad import Actor
 from app.modules.auth import agencias_repository
 from app.modules.auth.service import proteger_apertura_caja
 from app.modules.boveda.repository import vincular_asiento
@@ -43,6 +46,7 @@ from app.modules.caja.schemas import (
     AutorizacionCuadre,
     BorradorConteo,
     CajaFisica,
+    CajaFisicaCrear,
     Comprobante,
     ConteoFisico,
     CuadreCaja,
@@ -78,6 +82,7 @@ from app.modules.cuentas import service as cuentas_service
 from app.modules.cuentas.service import (
     disponible,
 )
+from app.modules.organizacion.repository import bloquear_agencia
 from app.modules.parametros import denominaciones_serie
 from app.modules.parametros.general import valor as valor_parametro
 from app.modules.parametros.general import verificar_funcion
@@ -151,6 +156,62 @@ def listar_cajas_fisicas(
         if codigo not in minimos:
             minimos[codigo] = limite_efectivo.minimo_vigente(conn, hoy, codigo)
     return [_caja(fila, minimos[fila["IdAgencia"].strip()]) for fila in filas]
+
+
+def crear_caja_fisica(
+    conn: Connection, datos: CajaFisicaCrear, actor: Actor, contexto: ContextoAuditoria
+) -> CajaFisica:
+    """Registra el alta y su evento en una sola transacción."""
+    if "ADMIN" not in actor.roles:
+        raise problema(403, "SIN_PERMISO", "Solo ADMIN puede crear cajas físicas.")
+    if not datos.estado and datos.descripcion_estado is None:
+        raise problema(
+            422, "MOTIVO_REQUERIDO", "Indique la descripción de la caja inactiva."
+        )
+    try:
+        with conn.begin():
+            agencia = bloquear_agencia(conn, datos.id_agencia)
+            if agencia is None:
+                raise problema(404, "AGENCIA_NO_ENCONTRADA", "La agencia no existe.")
+            if agencia["estado"] != "A":
+                raise problema(409, "AGENCIA_INACTIVA", "La agencia debe estar activa.")
+            minimo = limite_efectivo.minimo_vigente(
+                conn, ahora_ecuador().date(), datos.id_agencia
+            )
+            fila = repo.insertar_caja_fisica(
+                conn,
+                datos.id_agencia,
+                datos.codigo_caja.upper(),
+                datos.estado,
+                datos.descripcion_estado,
+            )
+            caja = _caja(fila, minimo)
+            encolar(
+                conn,
+                "CAJ_CAJA_CREADA",
+                actor,
+                None,
+                datos.id_agencia,
+                contexto,
+                cambios={
+                    "despues": {
+                        "codigoCaja": caja.codigo_caja,
+                        "estado": caja.estado,
+                        "descripcionEstado": caja.descripcion_estado,
+                    }
+                },
+                tabla="Caja.CajaFisica",
+                objetivo=str(caja.id_caja_fisica),
+            )
+    except IntegrityError as error:
+        if "UQ_CajaFisica_Agencia_Codigo" in str(error.orig):
+            raise problema(
+                409,
+                "CODIGO_CAJA_DUPLICADO",
+                "Ya existe una caja con ese código en la agencia.",
+            ) from None
+        raise
+    return caja
 
 
 # ---------------------------------------------------------------------

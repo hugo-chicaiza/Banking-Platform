@@ -88,10 +88,18 @@ def cambiar(
             else:
                 _validar_baja(conn, id_caja)
             conn.execute(
-                text(
-                    "UPDATE Caja.CajaFisica SET Estado = :estado WHERE IdCajaFisica = :id"
-                ),
-                {"estado": datos.activa, "id": id_caja},
+                text("""
+                    UPDATE Caja.CajaFisica
+                    SET Estado = :estado, DescripcionEstado = :descripcion
+                    WHERE IdCajaFisica = :id
+                """),
+                {
+                    "estado": datos.activa,
+                    "descripcion": datos.motivo[:150]
+                    if not datos.activa and datos.motivo
+                    else None,
+                    "id": id_caja,
+                },
             )
             encolar(
                 conn,

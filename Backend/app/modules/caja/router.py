@@ -56,6 +56,7 @@ from app.modules.caja.schemas import (
     AutorizadorDotacion,
     BorradorConteo,
     CajaFisica,
+    CajaFisicaCrear,
     CertificadosVentanilla,
     Comprobante,
     ConsultaCuentaDestino,
@@ -186,6 +187,26 @@ def listar_cajas_fisicas(
         id_agencia,
         activa,
     )
+
+
+@router.post(
+    "/cajas-fisicas",
+    status_code=201,
+    response_model=CajaFisica,
+    operation_id="CAJ01CrearCajaFisica",
+    dependencies=[Depends(require_roles("ADMIN")), Depends(solo_parametros())],
+    openapi_extra={"x-roles": ["ADMIN"]},
+)
+def crear_caja_fisica(
+    datos: CajaFisicaCrear,
+    conn: Conexion,
+    actor: Actual,
+    usuario: UsuarioActual,
+    request: Request,
+) -> CajaFisica:
+    """Crea una caja de una agencia activa. Solicite su límite de efectivo por el flujo E0-08."""
+    alcance_operativo(actor, usuario, datos.id_agencia)
+    return service.crear_caja_fisica(conn, datos, actor, contexto(request, usuario))
 
 
 IdCajaFisica = Annotated[int, Path(alias="idCajaFisica", gt=0, le=INT32_MAX)]
