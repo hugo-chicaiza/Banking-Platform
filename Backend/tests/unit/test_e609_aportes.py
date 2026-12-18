@@ -17,6 +17,7 @@ from app.core.security.operador import RegistroAuditado
 from app.main import app
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
+from app.modules.auth import agencias
 from app.modules.cuentas import aportes, aportes_api, aportes_pago
 from app.modules.cuentas import aportes_repository as repo
 from app.modules.transacciones.contabilidad_ventanilla import ConfiguracionCanal
@@ -209,6 +210,78 @@ def test_endpoint_escritura_rechaza_roles_sin_acceso(rol, conn, monkeypatch):
         "/api/v1/cuentas/501/liquidacion-aportes", json={"causa": "Exclusion"}
     )
     assert resultado.status_code == 403
+
+
+@pytest.mark.parametrize(
+    "rol,matriz,estado",
+    [
+        ("ADMIN", True, 200),
+        ("CONTADOR", True, 200),
+        ("SUPERVISOR", True, 403),
+        ("ADMIN", False, 403),
+    ],
+)
+def test_control_anual_consulta_en_matriz_sin_requerir_contador(
+    rol, matriz, estado, conn, monkeypatch
+):
+    monkeypatch.setitem(
+        app.dependency_overrides, usuario_actual, lambda: usuario_con_roles(rol)
+    )
+    monkeypatch.setitem(app.dependency_overrides, cooperativa, lambda: conn)
+    monkeypatch.setattr(agencias, "es_matriz_activa", lambda _: matriz)
+    monkeypatch.setattr(aportes, "fecha_contable", lambda _: FECHA)
+    control = Mock(
+        return_value=aportes.ControlAnualRedenciones(
+            anio=2026,
+            fecha_contable=FECHA,
+            cierre_ejercicio_anterior=None,
+            fecha_aprobacion_estados=None,
+            estados_aprobados=False,
+            aplica_tope=None,
+            capital_referencia=None,
+            porcentaje=None,
+            tope_anual=None,
+            monto_asignado=Decimal(0),
+            monto_utilizado=Decimal(0),
+            saldo_restante=None,
+            saldo_por_asignar=None,
+            distribucion_por_agencia=[],
+            bloqueos=[],
+        )
+    )
+    monkeypatch.setattr(aportes, "control_anual", control)
+    respuesta = TestClient(app).get(
+        "/api/v1/contabilidad/redenciones-aportes/control-anual"
+    )
+    assert respuesta.status_code == estado
+    if estado == 200:
+        assert respuesta.json()["anio"] == 2026
+        control.assert_called_once_with(conn, FECHA)
+    else:
+        control.assert_not_called()
+
+
+def test_admin_no_registra_asamblea_ni_distribuye_el_tope(conn, monkeypatch):
+    monkeypatch.setitem(
+        app.dependency_overrides, usuario_actual, lambda: usuario_con_roles("ADMIN")
+    )
+    monkeypatch.setitem(app.dependency_overrides, cooperativa, lambda: conn)
+    monkeypatch.setattr(agencias, "es_matriz_activa", lambda _: True)
+    # La función compartida de cierre mensual no basta para escribir redenciones.
+    monkeypatch.setattr(
+        "app.modules.seguridad.funciones.autorizar_operacion", lambda *_: True
+    )
+    cliente = TestClient(app)
+    asamblea = cliente.post(
+        "/api/v1/contabilidad/aprobacion-estados",
+        json={
+            "anioEjercicio": 2025,
+            "fechaAprobacion": "2026-05-12",
+        },
+    )
+    asignacion = cliente.post("/api/v1/contabilidad/redenciones-aportes/asignacion")
+    assert asamblea.status_code == asignacion.status_code == 403
+    conn.begin.assert_not_called()
 
 
 def test_repositorio_acota_la_cuenta_a_la_agencia(conn):
