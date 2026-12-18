@@ -66,6 +66,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
+    ("GET", "/api/v1/parametros/tema"): AUTH,
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
     ("POST", "/api/v1/parametros/{clave}/valores"): AUTH,
@@ -197,6 +198,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("GET", "/api/v1/auth/me"): AUTH,
     ("GET", "/api/v1/auth/sesion"): AUTH,
+    ("GET", "/api/v1/auth/atajos"): AUTH,
+    ("PUT", "/api/v1/auth/atajos"): AUTH,
     # AUT-05..09 (C-05): usuarios internos
     ("GET", "/api/v1/usuarios"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/busqueda"): ("ADMIN",),

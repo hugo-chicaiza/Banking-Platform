@@ -59,12 +59,12 @@ from app.core.security.auth import (
     require_roles,
     verificar_origen,
 )
-from app.core.security.operador import agencia_de_consulta
+from app.core.security.operador import agencia_de_consulta, exigir_id_interno
 from app.core.security.origen import resolver_origen_front
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
-from app.modules.auth import repository, service
+from app.modules.auth import atajos, repository, service
 from app.modules.auth.agencias_schemas import (
     AsignacionesEntrada,
     AsignacionesUsuario,
@@ -74,6 +74,7 @@ from app.modules.auth.agencias_schemas import (
     SeleccionAgencia,
     TrasladoUsuario,
 )
+from app.modules.auth.atajos import AtajosInicio, AtajosInicioUpdate
 from app.modules.auth.schemas import (
     BusquedaUsuarios,
     EstadoUsuario,
@@ -750,3 +751,32 @@ def seleccionar_agencia(
     return multiagencia.seleccionar(
         conn, coop, actor, datos.id_agencia, ip_cliente(request.scope)
     )
+
+
+@router.get(
+    "/atajos",
+    response_model=AtajosInicio,
+    operation_id="AUTAtajosConsultar",
+    dependencies=[Depends(solo_parametros())],
+)
+def consultar_atajos(
+    actor: Annotated[Usuario, Depends(require_auth)],
+    conn: ConexionSeguridad,
+) -> AtajosInicio:
+    """Lista ordenada de claves de atajos de inicio del usuario autenticado."""
+    return atajos.obtener(conn, exigir_id_interno(actor.interno()))
+
+
+@router.put(
+    "/atajos",
+    response_model=AtajosInicio,
+    operation_id="AUTAtajosGuardar",
+    dependencies=[Depends(solo_parametros())],
+)
+def guardar_atajos(
+    actor: Annotated[Usuario, Depends(require_auth)],
+    datos: AtajosInicioUpdate,
+    conn: ConexionSeguridad,
+) -> AtajosInicio:
+    """Reemplaza la lista ordenada de atajos de inicio del usuario autenticado."""
+    return atajos.guardar(conn, exigir_id_interno(actor.interno()), datos)
