@@ -457,11 +457,13 @@ def test_solo_admin_puede_cambiar_color_sin_aprobacion_y_global(entorno, monkeyp
 
 
 def test_migracion_apariencia_cumple_convencion_y_semilla():
-    migraciones = archivos.descubrir(Path("migrations/cooperativa"))
+    raiz = Path(__file__).parents[2]
+    migraciones = archivos.descubrir(raiz / "migrations/cooperativa")
     nombres = [m.archivo for m in migraciones]
     assert "202612181300_parametros_apariencia_color_tema.up.sql" in nombres
-    sql = Path(
-        "migrations/cooperativa/202612181300_parametros_apariencia_color_tema.up.sql"
+    sql = (
+        raiz
+        / "migrations/cooperativa/202612181300_parametros_apariencia_color_tema.up.sql"
     ).read_text(encoding="utf-8")
     assert "APARIENCIA_COLOR_TEMA" in sql
     assert "#660C6B" in sql

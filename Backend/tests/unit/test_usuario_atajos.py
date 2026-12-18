@@ -202,11 +202,12 @@ def test_put_atajos_acepta_maximo_12_y_revierte_si_falla_commit(entorno):
 
 
 def test_migracion_atajos_cumple_convencion():
-    migraciones = archivos.descubrir(Path("migrations/seguridad"))
+    raiz = Path(__file__).parents[2]
+    migraciones = archivos.descubrir(raiz / "migrations/seguridad")
     nombres = [m.archivo for m in migraciones]
     assert "202612181310_usuario_atajos_inicio.up.sql" in nombres
-    sql = Path(
-        "migrations/seguridad/202612181310_usuario_atajos_inicio.up.sql"
+    sql = (
+        raiz / "migrations/seguridad/202612181310_usuario_atajos_inicio.up.sql"
     ).read_text(encoding="utf-8")
     assert "Organizacion.UsuarioAtajoInicio" in sql
     assert "Orden >= 1 AND Orden <= 12" in sql
