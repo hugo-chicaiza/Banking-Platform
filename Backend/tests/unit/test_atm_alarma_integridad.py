@@ -136,12 +136,18 @@ class _TablaEnMemoria:
                 ):
                     m = (
                         dict(tabla.fila)
-                        if ("WHERE c.IdCuadreATM = :id" not in sql or tabla.fila["IdCuadreATM"] == p["id"])
+                        if (
+                            "WHERE c.IdCuadreATM = :id" not in sql
+                            or tabla.fila["IdCuadreATM"] == p["id"]
+                        )
                         else None
                     )
                     return _Resultado(mapping=m)
                 if "SET EstadoCuadre = 'ALERTA_INTEGRIDAD'" in sql:
-                    if tabla.fila["IdCuadreATM"] == p["id"] and tabla.fila["EstadoCuadre"] == "PENDIENTE_ARQUEO":
+                    if (
+                        tabla.fila["IdCuadreATM"] == p["id"]
+                        and tabla.fila["EstadoCuadre"] == "PENDIENTE_ARQUEO"
+                    ):
                         tabla.fila.update(
                             {
                                 "EstadoCuadre": "ALERTA_INTEGRIDAD",
@@ -157,7 +163,10 @@ class _TablaEnMemoria:
                         return _Resultado(rowcount=1)
                     return _Resultado(rowcount=0)
                 if "UPDATE ATM.CuadreATM SET SaldoFinalFisico = :fis" in sql:
-                    if tabla.fila["IdCuadreATM"] == p["id"] and tabla.fila["EstadoCuadre"] == "PENDIENTE_ARQUEO":
+                    if (
+                        tabla.fila["IdCuadreATM"] == p["id"]
+                        and tabla.fila["EstadoCuadre"] == "PENDIENTE_ARQUEO"
+                    ):
                         tabla.fila.update(
                             {
                                 "SaldoFinalFisico": p["fis"],
@@ -315,7 +324,13 @@ def entorno(monkeypatch):
     coop_engine, coop_conn = tabla.motor_coop()
     actores = {
         "user_abrir": Actor(
-            "user_abrir", "org_1", "Creador", 10, ("SUPERVISOR",), frozenset({"atm-operar"}), ("001",)
+            "user_abrir",
+            "org_1",
+            "Creador",
+            10,
+            ("SUPERVISOR",),
+            frozenset({"atm-operar"}),
+            ("001",),
         ),
         "user_operador": Actor(
             "user_operador",
@@ -449,7 +464,10 @@ def test_arqueo_discrepante_con_gavetas_dispara_alerta_sin_exponer_montos(entorn
     assert "1250" not in json.dumps(payload)
     assert "1200" not in json.dumps(payload)
     assert "50" not in json.dumps(payload)
-    assert payload["cambios"] == {"estado": "ALERTA_INTEGRIDAD", "alarmaIntegridad": True}
+    assert payload["cambios"] == {
+        "estado": "ALERTA_INTEGRIDAD",
+        "alarmaIntegridad": True,
+    }
 
     # No se puede volver a arquear mientras está en ALERTA_INTEGRIDAD
     with pytest.raises(HTTPException) as exc2:
@@ -498,7 +516,9 @@ def test_visibilidad_por_rol_oculta_montos_en_cuadreatm_y_permite_endpoint_a_adm
         assert visible.saldo_fisico_declarado == Decimal("1200.00")
 
     # Endpoint GET /api/v1/atm/cuadres/{idCuadreATM}/alerta-integridad
-    monkeypatch.setattr(cuadres, "_leer", lambda c, i, bloquear=False: entorno.tabla.fila)
+    monkeypatch.setattr(
+        cuadres, "_leer", lambda c, i, bloquear=False: entorno.tabla.fila
+    )
     app.dependency_overrides[cooperativa] = lambda: entorno.coop_conn
     client = TestClient(app)
     try:
@@ -637,7 +657,9 @@ def test_endpoint_http_solicitar_reingreso(entorno, monkeypatch):
         SaldoGavetasArqueo=Decimal("1250.00"),
         SaldoFisicoDeclarado=Decimal("1200.00"),
     )
-    monkeypatch.setattr(cuadres, "_leer", lambda c, i, bloquear=False: entorno.tabla.fila)
+    monkeypatch.setattr(
+        cuadres, "_leer", lambda c, i, bloquear=False: entorno.tabla.fila
+    )
     monkeypatch.setattr(
         apr_identidad,
         "vigente",

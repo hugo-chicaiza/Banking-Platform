@@ -1091,9 +1091,7 @@ ROLES_POR_RUTA.update(
             "ADMIN",
             "SUPERVISOR",
         ),
-        ("POST", "/api/v1/atm/cuadres/{idCuadreATM}/reingreso"): PERMISOS[
-            "atm-operar"
-        ],
+        ("POST", "/api/v1/atm/cuadres/{idCuadreATM}/reingreso"): PERMISOS["atm-operar"],
         ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): PERMISOS[
             "atm-operar"
         ],
