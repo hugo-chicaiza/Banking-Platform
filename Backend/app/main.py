@@ -1,7 +1,9 @@
 from http import HTTPStatus
 
-from fastapi import FastAPI, Request, Response
+from fastapi import Depends, FastAPI, Request, Response
 from fastapi.exception_handlers import http_exception_handler
+from fastapi.openapi.docs import get_swagger_ui_html
+from fastapi.responses import HTMLResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 # TODO: Estos imports comentados venían de develop al realizar el merge, pero no se usan en main.py. Revisar si se pueden borrar.
@@ -18,6 +20,7 @@ from app.core.api.rate_limit import LimitePeticionesMiddleware
 from app.core.config.logs import configurar_logging
 from app.core.config.settings import get_settings
 from app.core.security.audit import AccesoDenegadoMiddleware
+from app.core.security.auth import require_auth
 from app.modules.aprobaciones.router import router as aprobaciones_router
 from app.modules.atm.redes_router import router as atm_redes_router
 from app.modules.atm.router import router as atm_router
@@ -59,10 +62,33 @@ app = FastAPI(
     # ASVS V14: no exponer documentación de la API en producción
     # Bajo /api para que el proxy del FE (Vite en local, Cloudflare en Azure) también la
     # sirva: así /api/docs usa la cookie de sesión del dominio del FE
-    docs_url=None if is_prod else "/api/docs",
+    docs_url=None,
     redoc_url=None,
-    openapi_url=None if is_prod else "/api/openapi.json",
+    openapi_url=None,
 )
+
+if not is_prod:
+
+    @app.get(
+        "/api/openapi.json",
+        include_in_schema=False,
+        dependencies=[Depends(require_auth)],
+    )
+    def esquema_api(response: Response) -> dict:
+        response.headers["Cache-Control"] = "no-store"
+        return app.openapi()
+
+    @app.get("/api/docs", include_in_schema=False, dependencies=[Depends(require_auth)])
+    def documentacion_api(request: Request) -> HTMLResponse:
+        root_path = request.scope.get("root_path", "").rstrip("/")
+        response = get_swagger_ui_html(
+            openapi_url=f"{root_path}/api/openapi.json",
+            title=f"{app.title} - Swagger UI",
+        )
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+
 # Primero en agregarse, último en ejecutarse: ya tiene el traceId y no audita los 429
 app.add_middleware(AccesoDenegadoMiddleware)
 if settings.limite_peticiones_activo:
