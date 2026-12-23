@@ -269,6 +269,8 @@ def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(
         ],
     )
     monkeypatch.setattr(pagos, "cuenta_contable", lambda *args: 700 + args[-1])
+    mayor = {701: Decimal("25.00")}
+    monkeypatch.setattr(pagos, "_cartera_origen", lambda *_args: mayor)
     fila = CuotaAplicada(
         10,
         1,
@@ -295,6 +297,13 @@ def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(
     assert _distribucion_cartera(cast(Connection, object()), credito, fecha_pago) == {
         701: Decimal("25.00")
     }
+    if estado == "VENCIDA":
+        mayor.clear()
+        mayor[999] = Decimal("25.00")
+        with pytest.raises(HTTPException) as no_conciliada:
+            _distribucion_cartera(cast(Connection, object()), credito, fecha_pago)
+        assert no_conciliada.value.status_code == 409
+        assert no_conciliada.value.detail["code"] == "PAGO_CARTERA_NO_CONCILIADA"
 
 
 class _ResultadoReverso:

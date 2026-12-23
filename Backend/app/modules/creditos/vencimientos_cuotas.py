@@ -14,14 +14,14 @@ from app.modules.creditos.configuracion_schemas import Condiciones
 CODIGO = "CRE_CUOTAS_VENCIDAS"
 LOTE = 200
 _CREDITOS = text("""
-    SELECT TOP (:lote) c.IdCredito,c.IdSubProducto,c.DiasMora,c.Estado,
-           c.EstadoCartera,MIN(q.Vencimiento) AS VencimientoPendiente
+    SELECT TOP (:lote) c.IdCredito,c.IdSubProducto,c.DiasMora,
+           MIN(q.Vencimiento) AS VencimientoPendiente
     FROM Credito.Credito c WITH (UPDLOCK,ROWLOCK)
     LEFT JOIN Credito.CreditoCuota q WITH (UPDLOCK,HOLDLOCK)
       ON q.IdCredito=c.IdCredito AND q.Estado NOT IN ('PAGADA','CANCELADA')
       AND q.ReemplazadaDesde IS NULL
     WHERE c.Estado IN ('Vigente','Vencido') AND c.IdCredito>:cursor
-    GROUP BY c.IdCredito,c.IdSubProducto,c.DiasMora,c.Estado,c.EstadoCartera
+    GROUP BY c.IdCredito,c.IdSubProducto,c.DiasMora
     ORDER BY c.IdCredito
 """)
 _CUOTAS = text("""
@@ -48,16 +48,10 @@ _CREDITO = text("""
     UPDATE Credito.Credito
     SET DiasMora=:dias,
         Estado=CASE WHEN :dias>0 THEN 'Vencido'
-                    WHEN Estado='Vencido' THEN 'Vigente' ELSE Estado END,
-        EstadoCartera=CASE WHEN EstadoCartera='NoDevenga' THEN 'NoDevenga'
-                           WHEN :dias>0 THEN 'Vencida'
-                           WHEN EstadoCartera='Vencida' THEN 'PorVencer'
-                           ELSE EstadoCartera END
+                    WHEN Estado='Vencido' THEN 'Vigente' ELSE Estado END
     WHERE IdCredito=:credito
       AND (DiasMora<>:dias OR (:dias>0 AND Estado<>'Vencido')
-           OR (:dias=0 AND Estado='Vencido')
-           OR (:dias>0 AND EstadoCartera NOT IN ('Vencida','NoDevenga'))
-           OR (:dias=0 AND EstadoCartera='Vencida'))
+           OR (:dias=0 AND Estado='Vencido'))
 """)
 _EVENTO = text("""
     INSERT Credito.CreditoEvento(IdCredito,TipoEvento,Detalle,UsuarioID)
@@ -135,7 +129,7 @@ def _actualizar(conn: Connection, fila, fecha: date, trace: str) -> tuple[int, i
 
 
 def ejecutar() -> Conteo:
-    """Procesa lotes con configuración confirmada; cargos y asientos son otro flujo."""
+    """Actualiza la mora operativa; Devengo cambia la cartera con su asiento."""
     motor = get_engine("cooperativa")
     with motor.connect() as conn:
         fecha = obtener_fecha_contable_actual(conn)["fecha"]
