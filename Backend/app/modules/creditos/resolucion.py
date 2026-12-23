@@ -66,7 +66,7 @@ _SOLICITUD = text("""
 """)
 _NIVELES = text("""
     SELECT r.Desde,r.Hasta,r.Nivel,r.Votos
-    FROM Credito.fn_ConfiguracionVigente('niveles', 0, :fecha) cfg
+    FROM Credito.fn_ConfiguracionVigente('niveles', :alcance, :fecha) cfg
     CROSS APPLY OPENJSON(cfg.Filas) WITH (
       Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
       Nivel int '$.nivelJerarquiaMinimo', Votos int '$.aprobacionesRequeridas'
@@ -98,9 +98,17 @@ def solicitud_en_revision(conn: Connection, id_: int, agencia: str) -> RowMappin
 
 
 def regla(
-    conn: Connection, monto: Decimal, fecha: date, agencia: str
+    conn: Connection,
+    monto: Decimal,
+    fecha: date,
+    agencia: str,
+    id_tipo_credito: int = 0,
 ) -> tuple[int, int]:
-    filas = conn.execute(_NIVELES, {"fecha": fecha}).mappings().all()
+    filas = (
+        conn.execute(_NIVELES, {"fecha": fecha, "alcance": id_tipo_credito})
+        .mappings()
+        .all()
+    )
     aplican = [
         fila
         for fila in filas
@@ -286,7 +294,9 @@ def decidir(
 ) -> Resultado:
     fila = solicitud_en_revision(conn, id_, agencia)
     _excluir_participantes(conn, fila, actor)
-    requerido, cantidad = regla(conn, fila["Monto"], fecha, agencia)
+    requerido, cantidad = regla(
+        conn, fila["Monto"], fecha, agencia, fila["IdTipoCredito"]
+    )
     existentes = conn.execute(_VOTOS, {"id": id_}).mappings().all()
     condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
     if condiciones is not None:
