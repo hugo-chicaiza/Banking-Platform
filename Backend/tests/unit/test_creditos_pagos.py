@@ -303,7 +303,10 @@ def test_distribucion_cartera_asigna_el_capital_a_la_banda_vigente(
         with pytest.raises(HTTPException) as no_conciliada:
             _distribucion_cartera(cast(Connection, object()), credito, fecha_pago)
         assert no_conciliada.value.status_code == 409
-        assert no_conciliada.value.detail["code"] == "PAGO_CARTERA_NO_CONCILIADA"
+        assert (
+            cast(dict[str, str], no_conciliada.value.detail)["code"]
+            == "PAGO_CARTERA_NO_CONCILIADA"
+        )
 
 
 class _ResultadoReverso:
