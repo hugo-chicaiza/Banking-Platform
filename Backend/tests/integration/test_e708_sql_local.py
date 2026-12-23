@@ -719,19 +719,26 @@ def test_reverso_sql_ventanilla(
                 if registro_cierre is not None:
                     # E4-01 exige marcar el original; ninguna otra columna
                     # del encabezado ni las partidas del día cerrado cambian.
-                    assert conn.scalar(
-                        text("""
+                    assert (
+                        conn.scalar(
+                            text("""
                             SELECT Estado FROM Contabilidad.AsientoContable
                             WHERE IdAsientoContable=:id
                         """),
-                        {"id": asiento},
-                    ) == "REVERSADO"
-                    assert conn.execute(
-                        consultar_asientos, {"id": id_fecha, "original": asiento}
-                    ).all() == asientos_cerrados
-                    assert conn.execute(
-                        consultar_lineas, {"id": id_fecha}
-                    ).all() == lineas_cerradas
+                            {"id": asiento},
+                        )
+                        == "REVERSADO"
+                    )
+                    assert (
+                        conn.execute(
+                            consultar_asientos, {"id": id_fecha, "original": asiento}
+                        ).all()
+                        == asientos_cerrados
+                    )
+                    assert (
+                        conn.execute(consultar_lineas, {"id": id_fecha}).all()
+                        == lineas_cerradas
+                    )
                     assert conn.execute(
                         text("""
                         SELECT Estado,NumeroAsientos,TotalDebitos,TotalCreditos
