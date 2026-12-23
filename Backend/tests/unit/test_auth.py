@@ -1388,6 +1388,7 @@ def test_e906_resolucion_autoriza_con_workos_vigente(
             else "DEUDOR-QA",
             "IdGarante": None,
             "Monto": 100,
+            "IdTipoCredito": 4,
         },
     )
     monkeypatch.setattr(
