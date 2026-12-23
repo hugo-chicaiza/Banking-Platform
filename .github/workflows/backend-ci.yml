@@ -94,13 +94,14 @@ jobs:
           fi
 
       - name: Audit dependencies
+        # OSV audita también el binario de Pillow que el mantenedor todavía no publicó en PyPI.
         run: |
-          pip-audit -r Backend/requirements.txt
+          pip-audit --strict --vulnerability-service osv -r Backend/requirements.txt
 
       - name: Lista de componentes (SBOM CycloneDX)
         # E0-11: en cada construcción; ASVS 15.1.2 · PCI E-003 a E-009
         run: |
-          pip-audit -r Backend/requirements.txt -f cyclonedx-json -o sbom-backend.cdx.json || test -s sbom-backend.cdx.json
+          pip-audit --strict --vulnerability-service osv -r Backend/requirements.txt -f cyclonedx-json -o sbom-backend.cdx.json || test -s sbom-backend.cdx.json
 
       - name: Publicar SBOM y cobertura
         if: always()
