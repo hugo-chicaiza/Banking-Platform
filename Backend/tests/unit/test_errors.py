@@ -132,6 +132,13 @@ def test_detalle_de_texto_recibe_codigo_generico():
     assert cuerpo["title"] == "Not Found"
 
 
+def test_bloqueo_contable_ocupado_comunica_un_reintento():
+    respuesta = client.get("/bd/56106")
+    cuerpo = _es_problema(respuesta, 503, "CONTABILIZACION_OCUPADA")
+    assert "Vuelve a intentar" in cuerpo["detail"]
+    assert "Mensaje interno" not in respuesta.text
+
+
 def test_validacion_es_400_con_campos_y_sin_el_valor_recibido():
     r = client.post("/cuerpo", json={"nombre": 1234, "edad": "VALOR_SECRETO"})
 
