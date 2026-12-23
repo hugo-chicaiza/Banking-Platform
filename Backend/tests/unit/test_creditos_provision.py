@@ -58,6 +58,47 @@ def test_detiene_calificacion_si_falta_una_categoria_inequivoca(
         )
 
 
+@pytest.mark.parametrize(
+    ("previa", "dias", "recuperacion", "categoria", "aumento", "rebaja"),
+    [
+        ("C1", 0, False, "C1", 0, 0),
+        ("C1", 0, True, "B1", 0, 200),
+        ("B1", 0, True, "A1", 0, 90),
+        ("A1", 61, False, "C1", 290, 0),
+    ],
+)
+def test_credito_revisado_no_mejora_sin_evidencia_y_solo_avanza_un_nivel(
+    previa, dias, recuperacion, categoria, aumento, rebaja
+):
+    porcentaje = next(
+        f.porcentaje_provision for f in CATEGORIAS if f.categoria == previa
+    )
+    resultado = calcular(
+        capital=Decimal(1000),
+        dias_mora=dias,
+        categorias=CATEGORIAS,
+        provision_ejercicio=porcentaje * 10,
+        provision_anteriores=Decimal(0),
+        categoria_previa=previa,
+        recuperacion_acreditada=recuperacion,
+    )
+    assert resultado.categoria == categoria
+    assert resultado.aumento == Decimal(aumento)
+    assert resultado.liberar_ejercicio == Decimal(rebaja)
+
+
+def test_credito_revisado_bloquea_si_el_catalogo_no_reconoce_categoria_historica():
+    with pytest.raises(HTTPException, match="CATEGORIA_RIESGO_HISTORICA_NO_CONCILIADA"):
+        calcular(
+            capital=Decimal(1000),
+            dias_mora=0,
+            categorias=CATEGORIAS,
+            provision_ejercicio=Decimal(0),
+            provision_anteriores=Decimal(0),
+            categoria_previa="C2",
+        )
+
+
 def test_rebaja_separa_ejercicios_en_el_mismo_asiento(monkeypatch) -> None:
     conn = Mock()
     conn.execute.return_value.scalar_one_or_none.return_value = 3

@@ -35,6 +35,8 @@ def calcular(
     categorias: list[Categoria],
     provision_ejercicio: Decimal,
     provision_anteriores: Decimal,
+    categoria_previa: str | None = None,
+    recuperacion_acreditada: bool = False,
 ) -> ProvisionMes:
     for saldo in (capital, provision_ejercicio, provision_anteriores):
         if not saldo.is_finite() or saldo < 0 or saldo != saldo.quantize(CENTAVO):
@@ -60,6 +62,21 @@ def calcular(
             "Debe existir una sola categoría vigente para los días de mora.",
         )
     categoria = aplicables[0]
+    if categoria_previa is not None and categoria.categoria != categoria_previa:
+        ordenadas = sorted(categorias, key=lambda fila: fila.dias_desde)
+        posiciones = [
+            indice
+            for indice, fila in enumerate(ordenadas)
+            if fila.categoria == categoria_previa
+        ]
+        if len(posiciones) != 1:
+            raise problema(
+                409,
+                "CATEGORIA_RIESGO_HISTORICA_NO_CONCILIADA",
+                "Concilie la calificación histórica con el catálogo vigente.",
+            )
+        limite = posiciones[0] - int(recuperacion_acreditada)
+        categoria = ordenadas[max(ordenadas.index(categoria), limite)]
     requerida = (capital * categoria.porcentaje_provision / 100).quantize(
         CENTAVO, rounding=ROUND_HALF_UP
     )
@@ -85,6 +102,8 @@ def calcular_vigente(
     dias_mora: int,
     provision_ejercicio: Decimal,
     provision_anteriores: Decimal,
+    categoria_previa: str | None = None,
+    recuperacion_acreditada: bool = False,
 ) -> ProvisionMes:
     filas = (
         configuracion.vigente(
@@ -98,6 +117,8 @@ def calcular_vigente(
         categorias=[Categoria.model_validate(fila) for fila in filas],
         provision_ejercicio=provision_ejercicio,
         provision_anteriores=provision_anteriores,
+        categoria_previa=categoria_previa,
+        recuperacion_acreditada=recuperacion_acreditada,
     )
 
 
