@@ -89,8 +89,12 @@ class ReversoCredito:
                 UPDATE Credito.CreditoResumen SET EsVigente=0 WHERE IdSolicitud=:solicitud AND EsVigente=1;
                 UPDATE Credito.Credito SET Estado='Anulado',CapitalPendiente=:saldo
                 WHERE IdCredito=:credito;
+                UPDATE Credito.CreditoGarante SET Estado='Liberado'
+                WHERE IdSolicitud=:solicitud AND Estado='Activo';
+                DECLARE @garantes int = @@ROWCOUNT;
                 INSERT Credito.CreditoEvento(IdCredito,TipoEvento,Detalle,UsuarioID)
-                VALUES(:credito,'Reverso',CONCAT('Transacción ',:reverso),:actor);
+                VALUES(:credito,'Reverso',
+                    CONCAT('Transacción ',:reverso,'; garantes liberados: ',@garantes),:actor);
                 SELECT 1;
             """),
             {
