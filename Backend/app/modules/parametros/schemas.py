@@ -203,3 +203,10 @@ class CobroComision(CamelModel):
     id_exoneracion: int | None
     codigo_exoneracion: str | None = None
     impuesto: ImpuestoComision | None = None
+
+
+class AparienciaTema(CamelModel):
+    """Color institucional vigente de la plataforma."""
+
+    color_tema: str
+    origen: Literal["PARAMETRO", "DEFECTO"]

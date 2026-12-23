@@ -118,6 +118,14 @@ def listar(
     codigos = [
         o.codigo for o in servicio.registro.operaciones() if o.permite_aprobar(actor)
     ]
+    supervisa_corte = ver_corte and "ADMIN" in actor.roles
+    codigos_visibles = codigos
+    if (
+        supervisa_corte
+        and bandeja in ("aprobadas", "resueltas")
+        and "CON-CORTE-E201" not in codigos
+    ):
+        codigos_visibles = [*codigos, "CON-CORTE-E201"]
     sql = consulta("""SELECT *,COUNT(*) OVER() AS TotalFiltrado FROM Seguridad.SolicitudAprobacion
         WHERE IdOrganizacion=:org
         AND (:ver_corte=1 OR CodigoTransaccion<>'CON-CORTE-E201')
@@ -139,7 +147,7 @@ def listar(
         "agencia": agencia,
         "auditoria": int("AUDITOR" in actor.roles or "org-exportar" in actor.permisos),
         "actor": actor.sujeto,
-        "codigos": codigos,
+        "codigos": codigos_visibles,
         "bandeja": bandeja,
         "estado": estado,
         "ver_corte": int(ver_corte),
@@ -163,6 +171,7 @@ def listar(
                 {
                     **args,
                     "bandeja": "pendientes",
+                    "codigos": codigos,
                     "estado": None,
                     "offset": 0,
                     "limite": 1,

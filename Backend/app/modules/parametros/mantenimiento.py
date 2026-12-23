@@ -27,7 +27,7 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.parametros import cancelacion, general
+from app.modules.parametros import apariencia, cancelacion, general
 from app.modules.parametros.cancelacion import cancelar_futuro
 from app.modules.parametros.service import hoy
 
@@ -409,6 +409,16 @@ def programar(
         return SolicitudAceptada(id_solicitud=id_).model_dump(by_alias=True)
     try:
         antes = general.historial(conn, clave, payload.id_agencia)
+        if clave == apariencia.CLAVE and payload.vigencia_desde == hoy():
+            general.validar(
+                conn,
+                clave,
+                payload.valor,
+                payload.vigencia_desde,
+                None,
+                payload.id_agencia,
+            )
+            apariencia.preparar_reemplazo_mismo_dia(conn, clave, payload.vigencia_desde)
         id_ = general.programar(
             conn,
             clave,

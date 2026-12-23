@@ -66,6 +66,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
+    ("GET", "/api/v1/parametros/tema"): AUTH,
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
     ("POST", "/api/v1/parametros/{clave}/valores"): AUTH,
@@ -197,6 +198,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("GET", "/api/v1/auth/me"): AUTH,
     ("GET", "/api/v1/auth/sesion"): AUTH,
+    ("GET", "/api/v1/auth/atajos"): AUTH,
+    ("PUT", "/api/v1/auth/atajos"): AUTH,
     # AUT-05..09 (C-05): usuarios internos
     ("GET", "/api/v1/usuarios"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/busqueda"): ("ADMIN",),
@@ -227,8 +230,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         )
     },
     ("POST", "/api/v1/contabilidad/cortes-e201"): ("CONTADOR",),
-    ("GET", "/api/v1/contabilidad/cortes-e201/contexto"): ("CONTADOR",),
-    ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR",),
+    ("GET", "/api/v1/contabilidad/cortes-e201/contexto"): ("CONTADOR", "ADMIN"),
+    ("GET", "/api/v1/contabilidad/cortes-e201/{id_plan}"): ("CONTADOR", "ADMIN"),
     ("GET", "/api/v1/contabilidad/fechas-contables/actual"): AUTH,
     ("GET", "/api/v1/contabilidad/fechas-contables/{fecha}"): AUTH,
     ("GET", "/api/v1/contabilidad/cuentas-contables"): (
@@ -279,7 +282,10 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/periodos/{anio}/{mes}/cierre"): ESCRITURA_CONTABLE,
     ("POST", "/api/v1/contabilidad/aprobacion-estados"): ("CONTADOR",),
-    ("GET", "/api/v1/contabilidad/redenciones-aportes/control-anual"): ("CONTADOR",),
+    ("GET", "/api/v1/contabilidad/redenciones-aportes/control-anual"): (
+        "CONTADOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/contabilidad/redenciones-aportes/asignacion"): ("CONTADOR",),
     ("GET", "/api/v1/cuentas/{idCuenta}/liquidacion-aportes"): (
         "ASESOR",
@@ -1088,6 +1094,11 @@ ROLES_POR_RUTA.update(
         ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/revision"): PERMISOS["atm-operar"],
         ("PATCH", "/api/v1/atm/cuadres/{idCuadreATM}/cierre"): PERMISOS["atm-operar"],
         ("GET", "/api/v1/atm/cuadres"): PERMISOS["atm-consultar"],
+        ("GET", "/api/v1/atm/cuadres/{idCuadreATM}/alerta-integridad"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        ("POST", "/api/v1/atm/cuadres/{idCuadreATM}/reingreso"): PERMISOS["atm-operar"],
         ("POST", "/api/v1/atm/solicitudes-efectivo/{idSolicitud}/rechazo"): PERMISOS[
             "atm-operar"
         ],
@@ -1494,6 +1505,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
+        "/api/v1/atm/cuadres/{idCuadreATM}/reingreso",
     }:
         from app.core.api.errors import problema
         from app.modules.aprobaciones import identidad

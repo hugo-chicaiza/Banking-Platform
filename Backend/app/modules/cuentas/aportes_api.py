@@ -33,6 +33,7 @@ router = APIRouter(
     dependencies=[Depends(require_auth), Depends(solo_parametros())],
 )
 _AutorizarContabilidad = Annotated[Usuario, Depends(require_roles("CONTADOR"))]
+_ROLES_CONTROL_ANUAL = frozenset({"CONTADOR", "ADMIN"})
 
 
 def _exigir_contador(usuario: _AutorizarContabilidad) -> None:
@@ -42,10 +43,17 @@ def _exigir_contador(usuario: _AutorizarContabilidad) -> None:
         raise problema(403, "SIN_PERMISO", "No tiene permiso para esta operación.")
 
 
+def _exigir_lector_control(usuario: UsuarioActual) -> None:
+    if _ROLES_CONTROL_ANUAL.isdisjoint(usuario.roles):
+        raise problema(
+            403, "SIN_PERMISO", "No tiene permiso para consultar el control anual."
+        )
+
+
 router_contabilidad = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(_exigir_contador), Depends(solo_parametros())],
+    dependencies=[Depends(solo_parametros())],
 )
 Db = Annotated[Connection, Depends(cooperativa)]
 IdCuenta = Annotated[int, Path(gt=0, le=2147483647)]
@@ -150,6 +158,7 @@ def pagar_en_ahorro(
     "/aprobacion-estados",
     operation_id="CONRegistrarAprobacionEstados",
     status_code=204,
+    dependencies=[Depends(_exigir_contador)],
     openapi_extra={"x-roles": ["CONTADOR"]},
 )
 def registrar_aprobacion_estados(
@@ -182,7 +191,8 @@ def registrar_aprobacion_estados(
 @router_contabilidad.get(
     "/redenciones-aportes/control-anual",
     operation_id="CONControlAnualRedencionesAportes",
-    openapi_extra={"x-roles": ["CONTADOR"]},
+    dependencies=[Depends(_exigir_lector_control)],
+    openapi_extra={"x-roles": sorted(_ROLES_CONTROL_ANUAL)},
 )
 def consultar_control_anual(conn: Db) -> aportes.ControlAnualRedenciones:
     """Consulta el tope institucional y su distribución por agencia de la cuenta."""
@@ -193,6 +203,7 @@ def consultar_control_anual(conn: Db) -> aportes.ControlAnualRedenciones:
     "/redenciones-aportes/asignacion",
     operation_id="CONAsignarRedencionesAportes",
     response_model=aportes.AsignacionAnual,
+    dependencies=[Depends(_exigir_contador)],
     openapi_extra={"x-roles": ["CONTADOR"]},
 )
 def asignar_redenciones(

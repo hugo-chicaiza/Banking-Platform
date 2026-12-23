@@ -12380,6 +12380,7 @@
           "contabilidad"
         ],
         "summary": "Ver",
+        "description": "Consulta el manifiesto congelado para supervisión o revisión en E0-08.",
         "operationId": "ver_api_v1_contabilidad_cortes_e201__id_plan__get",
         "security": [
           {
@@ -33115,7 +33116,7 @@
           "contabilidad"
         ],
         "summary": "Contexto Preparacion",
-        "description": "Consulta saldos del sistema y custodios que requieren un control físico.",
+        "description": "Consulta saldos y custodios desde Matriz para preparar o supervisar el corte.",
         "operationId": "CONContextoPreparacionE201",
         "responses": {
           "200": {
@@ -34206,6 +34207,7 @@
           }
         ],
         "x-roles": [
+          "ADMIN",
           "CONTADOR"
         ]
       }
