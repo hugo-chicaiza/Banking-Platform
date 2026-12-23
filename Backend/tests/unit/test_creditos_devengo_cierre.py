@@ -61,6 +61,7 @@ def test_recuperacion_procesa_fechas_ordenadas_y_rechaza_cierre_previo(
 ) -> None:
     conn = Mock()
     fechas = [date(2026, 12, 8), date(2026, 12, 9)]
+    conn.execute.return_value.scalar_one.return_value = len(fechas)
     conn.execute.return_value.all.return_value = [
         SimpleNamespace(Fecha=fecha, IdFechaContable=i)
         for i, fecha in enumerate(fechas, 8)
@@ -79,3 +80,28 @@ def test_recuperacion_procesa_fechas_ordenadas_y_rechaza_cierre_previo(
         devengo_cierre.aplicar_hasta(conn, fechas[0], fechas[1], 5)
     assert error.value.status_code == 409
     aplicar.assert_not_called()
+
+
+def test_recuperacion_rechaza_hueco_calendario_antes_de_contabilizar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = Mock()
+    conn.execute.return_value.scalar_one.return_value = 3
+    monkeypatch.setattr(devengo_cierre.repository, "bloquear_contabilizacion", Mock())
+    contabilizar = Mock()
+    monkeypatch.setattr(devengo_cierre, "contabilizar_dia", contabilizar)
+
+    with pytest.raises(HTTPException, match="DEVENGO_CALENDARIO_INCOMPLETO"):
+        devengo_cierre.aplicar_hasta(conn, date(2026, 12, 4), date(2026, 12, 7), 5)
+
+    contabilizar.assert_not_called()
+    conn.execute.assert_called_once()
+
+
+def test_periodo_vacio_no_consulta_devengo() -> None:
+    conn = Mock()
+
+    assert (
+        devengo_cierre.dias_pendientes(conn, date(2026, 12, 7), date(2026, 12, 6)) == []
+    )
+    conn.execute.assert_not_called()
