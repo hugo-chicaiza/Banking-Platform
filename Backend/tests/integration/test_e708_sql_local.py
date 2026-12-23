@@ -224,12 +224,15 @@ def test_reverso_sql_ventanilla(
                 """)
                 cuenta = conn.execute(
                     text("""
+                        SET NOCOUNT ON;
+                        DECLARE @cuenta table (IdCuenta bigint NOT NULL);
                         INSERT Cuentas.Cuenta (
                             NumeroCuenta,IdCliente,IdAgencia,IdProducto,IdSubProducto,Estado,CreadoPor,MontoAperturaAplicado,Saldo
                         )
-                        OUTPUT inserted.IdCuenta
+                        OUTPUT inserted.IdCuenta INTO @cuenta
                         SELECT :numero,IdCliente,IdAgencia,IdProducto,IdSubProducto,:estado,CreadoPor,20,:saldo
-                        FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA'
+                        FROM Cuentas.Cuenta WHERE NumeroCuenta='E7LAB-CUENTA';
+                        SELECT IdCuenta FROM @cuenta;
                     """),
                     {
                         "numero": f"E708-{uuid4().hex[:12]}",
@@ -441,6 +444,27 @@ def test_reverso_sql_ventanilla(
                         {"id": jornada_actual},
                     )
             registro_cierre = None
+            asientos_cerrados = None
+            lineas_cerradas = None
+            consultar_asientos = text("""
+                SELECT IdAsientoContable,NumeroAsiento,FechaAsiento,FechaSistema,
+                       IdTipoAsiento,Origen,Concepto,TotalDebito,TotalCredito,
+                       IdAsientoReversion,IdUsuarioCreacion,IdAgencia,
+                       IdConceptoContable,IdFechaContable,IdPlantillaAsiento,
+                       ClaveEventoContable,HuellaEventoContable,IdTransaccion,
+                       CASE WHEN IdAsientoContable=:original
+                            THEN 'ORIGINAL_DE_REVERSO' ELSE Estado END AS Estado
+                FROM Contabilidad.AsientoContable
+                WHERE IdFechaContable=:id ORDER BY IdAsientoContable
+            """)
+            consultar_lineas = text("""
+                SELECT m.*
+                FROM Contabilidad.MovimientosContables AS m
+                JOIN Contabilidad.AsientoContable AS a
+                    ON a.IdAsientoContable=m.IdAsientoContable
+                WHERE a.IdFechaContable=:id
+                ORDER BY m.IdMovimientoContable
+            """)
             if cierre_formal:
                 with motor.connect() as cierre_conn:
                     registro_cierre = cierre_diario.cerrar(
@@ -452,6 +476,13 @@ def test_reverso_sql_ventanilla(
                     )
                     assert registro_cierre["estado"] == "CERRADO"
                     assert registro_cierre["id_fecha_contable"] == id_fecha
+                    asientos_cerrados = cierre_conn.execute(
+                        consultar_asientos, {"id": id_fecha, "original": asiento}
+                    ).all()
+                    lineas_cerradas = cierre_conn.execute(
+                        consultar_lineas, {"id": id_fecha}
+                    ).all()
+                    assert asientos_cerrados and lineas_cerradas
             objetivo = Objetivo("Transaccion", str(original), "001")
             contenido = reversos.PropuestaReverso(
                 motivo="Prueba ficticia",
@@ -686,6 +717,28 @@ def test_reverso_sql_ventanilla(
                     denominacion: 46 if retiro else 54
                 }
                 if registro_cierre is not None:
+                    # E4-01 exige marcar el original; ninguna otra columna
+                    # del encabezado ni las partidas del día cerrado cambian.
+                    assert (
+                        conn.scalar(
+                            text("""
+                            SELECT Estado FROM Contabilidad.AsientoContable
+                            WHERE IdAsientoContable=:id
+                        """),
+                            {"id": asiento},
+                        )
+                        == "REVERSADO"
+                    )
+                    assert (
+                        conn.execute(
+                            consultar_asientos, {"id": id_fecha, "original": asiento}
+                        ).all()
+                        == asientos_cerrados
+                    )
+                    assert (
+                        conn.execute(consultar_lineas, {"id": id_fecha}).all()
+                        == lineas_cerradas
+                    )
                     assert conn.execute(
                         text("""
                         SELECT Estado,NumeroAsientos,TotalDebitos,TotalCreditos
