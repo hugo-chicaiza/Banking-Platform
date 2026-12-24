@@ -1,5 +1,6 @@
 """Apoyo de pruebas de ventanilla (CAJ-09, CAJ-11): dependencias contables falsas."""
 
+from datetime import date
 from decimal import Decimal
 from typing import Any
 from unittest.mock import Mock
@@ -144,7 +145,16 @@ def preparar_ventanilla(ctx: Contexto, tipo: str = "Deposito") -> DependenciasFa
     ctx.fake("valores_denominaciones", {1: Decimal("50.00")})
     ctx.fake("obtener_titular_cuenta", 125, cuentas_repo)
     ctx.fake("limite_institucional", None, cuentas_repo)
-    ctx.fake("bloquear_cliente", {"estado": "Activo"}, clientes_repo)
+    ctx.fake(
+        "bloquear_cliente",
+        {
+            "estado": "Activo",
+            "tipo_cliente": "Natural",
+            "fecha_nacimiento": date(1990, 1, 1),
+        },
+        clientes_repo,
+    )
+    mp.setattr(caja_service.cuentas_service, "edad_mayoria", lambda *_: 18)
     ctx.fake(
         "obtener_cuenta",
         {

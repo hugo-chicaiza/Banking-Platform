@@ -215,7 +215,11 @@ def _validar_lineas_boveda(
     }
     efectivo_boveda = "11010505"
     debe, haber = cuentas.get("DEBITO") or "", cuentas.get("CREDITO") or ""
-    if tipo in permitidas:
+    if tipo == "FALTANTETRANSITO":
+        cuentas_validas = (debe, haber) == ("19902505", "19080505")
+    elif tipo == "SOBRANTETRANSITO":
+        cuentas_validas = (debe, haber) == ("19080505", "299005")
+    elif tipo in permitidas:
         cuentas_validas = (
             cuentas.get(efectivo) == efectivo_boveda
             and cuentas.get(contraparte) in permitidas[tipo]

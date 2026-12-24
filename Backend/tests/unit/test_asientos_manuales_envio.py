@@ -5,6 +5,7 @@ aprobaciones (`servicio`). El envío vuelve a validar cuentas, agencia, día y m
 el cuadre y deja el asiento PENDIENTE_APROBACION con la solicitud CON-ASIENTO-MANUAL.
 """
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -210,6 +211,31 @@ def _sin_cambios(repo, cola):
 # ---------------------------------------------------------------------------
 
 
+def _estados_encolados(conn):
+    return [
+        json.loads(args[1]["contenido"])["cambios"]["estadoNuevo"]
+        for args, _ in conn.execute.call_args_list
+        if "INSERT Auditoria.EventoPendiente" in str(args[0])
+    ]
+
+
+def test_envio_sin_bandeja_revierte_antes_de_solicitar(
+    client, conn, repo, cola, monkeypatch
+):
+    from app.core.security import operador
+
+    def falla(*args, **kwargs):
+        raise SQLAlchemyError("auditoria no disponible")
+
+    monkeypatch.setattr(operador, "encolar_evento", falla)
+    respuesta = client.post(_ENVIO)
+    assert respuesta.status_code == 500
+    assert "auditoria no disponible" not in respuesta.text
+    assert not cola["solicitudes"]
+    assert conn.begin.return_value.__exit__.call_args.args[0] is SQLAlchemyError
+    conn.commit.assert_not_called()
+
+
 @pytest.mark.parametrize("rol", _ROLES_ESCRITURA)
 def test_envio_deja_pendiente_y_crea_la_solicitud(
     client, conn, repo, cola, eventos_auditados, rol
@@ -226,6 +252,7 @@ def test_envio_deja_pendiente_y_crea_la_solicitud(
     }
     assert repo["pendientes"] == [7]
     assert repo["devueltos"] == []
+    assert _estados_encolados(conn) == ["PENDIENTE_APROBACION"]
     ((actor, codigo, objetivo, contenido, hoy, contexto),) = cola["solicitudes"]
     assert actor.sujeto == "user_prueba"
     assert codigo == "CON-ASIENTO-MANUAL"
@@ -469,6 +496,7 @@ def test_si_la_solicitud_falla_el_asiento_vuelve_a_borrador(
     assert r.json()["code"] == "SOLICITUD_YA_PENDIENTE"
     assert repo["pendientes"] == [7]
     assert repo["devueltos"] == [7]
+    assert _estados_encolados(conn) == ["PENDIENTE_APROBACION", "BORRADOR"]
     assert conn.begin.call_count == 2  # el envío y la compensación
     (evento,) = eventos_auditados
     assert (evento.accion, evento.resultado) == (

@@ -1009,6 +1009,29 @@ def editar_asiento_manual(
     return respuesta
 
 
+def _auditar_estado_manual(
+    conn: Connection,
+    usuario: Usuario,
+    ip: str,
+    id_asiento: int,
+    anterior: str,
+    nuevo: str,
+) -> None:
+    # E0-08 abre otra transacción. La evidencia de cada transición local debe
+    # sobrevivir incluso si el proceso se interrumpe antes de crear la solicitud.
+    with auditar(
+        "CON_ASIENTO_MANUAL_EDITADO",
+        _TABLA_ASIENTOS,
+        usuario,
+        ip,
+        f"estado={anterior}->{nuevo}",
+        str(id_asiento),
+    ) as registro:
+        registro.confirmar(
+            conn, cambios={"estadoAnterior": anterior, "estadoNuevo": nuevo}
+        )
+
+
 def enviar_asiento_manual(
     conn: Connection,
     id_asiento: int,
@@ -1051,6 +1074,9 @@ def enviar_asiento_manual(
                 )
                 validar_para_contabilizar(conn, actual)
                 repository.marcar_pendiente_manual(conn, id_asiento)
+                _auditar_estado_manual(
+                    conn, usuario, ip, id_asiento, "BORRADOR", "PENDIENTE_APROBACION"
+                )
         except DBAPIError as exc:
             raise _error_bd_asiento(exc) from None
         try:
@@ -1063,18 +1089,23 @@ def enviar_asiento_manual(
                 contexto,
             )
         except BaseException:
-            _devolver_a_borrador(conn, id_asiento)
+            _devolver_a_borrador(conn, id_asiento, usuario, ip)
             raise
         auditado.detalle = f"solicitud={id_solicitud}"
     return {"id_solicitud": id_solicitud}
 
 
-def _devolver_a_borrador(conn: Connection, id_asiento: int) -> None:
+def _devolver_a_borrador(
+    conn: Connection, id_asiento: int, usuario: Usuario, ip: str
+) -> None:
     """Compensa un envío cuya solicitud no se creó. Si tampoco se puede, el asiento
     queda PENDIENTE sin solicitud y vuelve a BORRADOR al siguiente intento."""
     try:
         with conn.begin():
-            repository.volver_a_borrador_manual(conn, id_asiento)
+            if repository.volver_a_borrador_manual(conn, id_asiento):
+                _auditar_estado_manual(
+                    conn, usuario, ip, id_asiento, "PENDIENTE_APROBACION", "BORRADOR"
+                )
     except SQLAlchemyError:
         log.error("No se pudo devolver a BORRADOR el asiento manual %s", id_asiento)
 
