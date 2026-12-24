@@ -123,6 +123,8 @@ class Settings(BaseSettings):
         return institucional().recuperar_correo
 
     e907_instrumentos_demo: bool = False
+    # Buró ficticio para desarrollo con bases SQL locales y datos sintéticos.
+    cre_buro_simulado_habilitado: bool = False
     e913_devengo_cierre: bool = False
     e613_inicio_devengo: date | None = None
     e914_cierre_mensual: bool = False
@@ -150,6 +152,17 @@ class Settings(BaseSettings):
     seguridad_db_name: str = "SeguridadDB"
     seguridad_db_user: str = ""
     seguridad_db_password: SecretStr = SecretStr("")
+
+    @property
+    def permite_buro_simulado(self) -> bool:
+        """Habilita el buró ficticio únicamente en laboratorios locales."""
+        servidores_locales = _HOSTS_LOCALES | {r"(localdb)\mssqllocaldb", "[::1]"}
+        return (
+            self.cre_buro_simulado_habilitado
+            and self.app_env == "development"
+            and self.cooperativa_db_server.strip().lower() in servidores_locales
+            and self.seguridad_db_server.strip().lower() in servidores_locales
+        )
 
     # E0-01: ejecutor de migraciones. Apagado hasta que el responsable lo active. Usa el
     # login ADMINISTRATIVO (cadena ODBC completa, secreto aparte), nunca el de la app.

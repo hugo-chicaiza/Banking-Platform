@@ -6,6 +6,15 @@ En **Clientes → Buscar clientes → Ficha → Buró de crédito**, el asesor p
 
 El módulo `BuroCredito` contiene los parámetros `CRE_BURO_ADAPTADOR=simulado` y `CRE_BURO_VIGENCIA_DIAS=30`. La fecha de consulta cuenta como primer día y el último día también es válido. El historial anterior se conserva con su origen desconocido. E9-04 puede usar `exigir_reporte_vigente` en la transacción que registre la solicitud.
 
+Para usar el proveedor simulado en un laboratorio con datos sintéticos, configure
+`APP_ENV=development`, ambas bases SQL en servidores locales y
+`CRE_BURO_SIMULADO_HABILITADO=true` (por defecto es `false`). Fuera de ese
+laboratorio, la consulta, la lectura y el registro de solicitudes solo aceptan
+reportes vigentes de origen `Servicio`. Los reportes simulados existentes se
+conservan como historial. Mientras el adaptador configurado sea `simulado`,
+el POST fuera del laboratorio devuelve `503 BURO_NO_DISPONIBLE` si falta un
+reporte de servicio vigente.
+
 ## Migraciones y despliegue
 
 Las bases deben tener las estructuras de clientes, parámetros y auditoría de E0-08/E0-09 y E5-06. E9-02 puede integrarse de forma independiente.

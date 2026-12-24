@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
+from app.core.config.settings import Settings
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.modules.creditos import buro, buro_api
@@ -35,6 +36,13 @@ def entorno(monkeypatch):
     monkeypatch.setattr(audit, "registrar", MagicMock())
     monkeypatch.setattr(buro_api, "hoy", lambda: HOY)
     monkeypatch.setattr(buro, "hoy", lambda: HOY)
+    ajustes = Settings.model_construct(
+        app_env="development",
+        cre_buro_simulado_habilitado=True,
+        cooperativa_db_server="localhost",
+        seguridad_db_server="localhost",
+    )
+    monkeypatch.setattr(buro, "get_settings", lambda: ajustes)
     valor = MagicMock(
         side_effect={"CRE_BURO_ADAPTADOR": "simulado", "CRE_BURO_VIGENCIA_DIAS": 30}.get
     )
@@ -121,6 +129,48 @@ def test_reintento_y_lectura_reusan_reporte_sin_consultar_proveedor(entorno, fil
     assert all(
         llamada.args[0] != buro._INSERTAR for llamada in conn.execute.call_args_list
     )
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        {"app_env": "production"},
+        {"app_env": "staging"},
+        {"cre_buro_simulado_habilitado": False},
+        {"cooperativa_db_server": "sql.example.com"},
+        {"seguridad_db_server": "sql.example.com"},
+    ],
+)
+def test_simulador_solo_consulta_en_laboratorio_habilitado(
+    entorno, filas, monkeypatch, cambio
+):
+    api, conn, proveedor, _ = entorno
+    ajustes = buro.get_settings().model_copy(update=cambio)
+    monkeypatch.setattr(buro, "get_settings", lambda: ajustes)
+
+    respuesta = api.post(POST, json=PETICION)
+
+    assert respuesta.status_code == 503
+    assert respuesta.json()["code"] == "BURO_NO_DISPONIBLE"
+    proveedor.consultar.assert_not_called()
+    assert conn.execute.call_args_list[1].args[1]["permitir_simulado"] is False
+    assert conn.execute.call_count == 2
+
+
+def test_proveedor_con_otro_nombre_no_puede_devolver_un_simulado_en_produccion(
+    entorno, filas, monkeypatch
+):
+    api, conn, proveedor, valor = entorno
+    ajustes = buro.get_settings().model_copy(update={"app_env": "production"})
+    monkeypatch.setattr(buro, "get_settings", lambda: ajustes)
+    monkeypatch.setitem(buro._PROVEEDORES, "servicio", proveedor)
+    valor.side_effect = ["servicio", 30]
+
+    respuesta = api.post(POST, json=PETICION)
+
+    assert respuesta.status_code == 503
+    proveedor.consultar.assert_called_once()
+    assert conn.execute.call_count == 2
 
 
 @pytest.mark.parametrize(

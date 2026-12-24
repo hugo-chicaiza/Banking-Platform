@@ -10,10 +10,12 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import URL, create_engine
 
+from app.modules.aprobaciones.registro import Objetivo
 from app.modules.contabilidad.cierre_diario import ContextoCierre, Dia
-from app.modules.cuentas import intereses, intereses_pago
+from app.modules.cuentas import cierre, intereses, intereses_pago
 from app.modules.cuentas import intereses_repository as repo
 from tests.sesion import USUARIO
 
@@ -178,3 +180,91 @@ def test_devengo_historico_y_saldos_en_sql(motor, monkeypatch):
             GROUP BY JSON_VALUE(Contenido,'$.idObjetivo') ORDER BY 1
         """).all()
         assert [tuple(f) for f in eventos] == [("2026-12-01", 1), ("2026-12-02", 1)]
+
+
+def test_activacion_del_devengo_y_cierre_de_cuenta_en_sql(motor, monkeypatch):
+    with motor.begin() as conn:
+        _preparar(conn)
+        conn.exec_driver_sql("""
+            EXEC('CREATE SCHEMA Tarjeta');
+            EXEC('CREATE SCHEMA Credito');
+            EXEC('CREATE SCHEMA Seguridad');
+            CREATE TABLE Tarjeta.Tarjeta (IdCuenta int, Estado varchar(20));
+            CREATE TABLE Credito.CreditoDesembolso
+                (IdDesembolso int,IdCuentaDesembolso int,IdSolicitud int,Estado varchar(20));
+            CREATE TABLE Cuentas.Retencion (IdCuenta int,Estado varchar(20));
+            CREATE TABLE Seguridad.SolicitudAprobacion (
+                IdSolicitud int PRIMARY KEY,CodigoTransaccion varchar(30),TipoObjetivo varchar(30),
+                IdObjetivo varchar(30),Estado varchar(20),IdAgencia char(3),EnCurso bit,
+                IdInternoSolicitante int,IdInternoResolutor int
+            );
+            INSERT Seguridad.SolicitudAprobacion VALUES
+                (17,'CTA-CERRAR','Cuenta','2','Aprobada','001',0,14,99);
+            ALTER TABLE Cuentas.Cuenta ADD NumeroCuenta varchar(20),IdCliente int;
+            ALTER TABLE Cuentas.CuentaEvento
+                ADD EstadoAnterior varchar(20),EstadoActual varchar(20),RealizadoPor int,IdAgencia char(3),
+                    CONSTRAINT DF_CuentaEvento_CierreLab DEFAULT (2) FOR IdCuentaEvento;
+        """)
+        conn.exec_driver_sql("""
+            UPDATE Cuentas.Cuenta SET Estado='Activa',Saldo=0,SaldoRetenido=0,
+                NumeroCuenta=CONVERT(varchar(20),IdCuenta),IdCliente=IdCuenta;
+        """)
+    ajustes = SimpleNamespace(e613_inicio_devengo=None)
+    monkeypatch.setattr(intereses, "get_settings", lambda: ajustes)
+    monkeypatch.setattr(cierre, "get_engine", lambda _: motor)
+    monkeypatch.setattr(
+        intereses,
+        "obtener_fecha_contable_actual",
+        lambda _: {"fecha": date(2026, 12, 3)},
+    )
+    monkeypatch.setattr(
+        intereses,
+        "cuenta_contable",
+        lambda _, __, rol, ___: 20 if rol == "INTERES_POR_PAGAR" else 21,
+    )
+    monkeypatch.setattr(intereses_pago, "asiento_verificado", _asiento)
+
+    with motor.begin() as conn:
+        sin_fecha = cierre.lista_cierre(conn, 2, "001")
+        assert not sin_fecha.puede_cerrar
+        assert [
+            (v.codigo, v.resultado)
+            for v in sin_fecha.verificaciones
+            if v.resultado != "Cumple"
+        ] == [("sinInteresDevengadoImpago", "NoVerificable")]
+
+        ajustes.e613_inicio_devengo = date(2026, 12, 1)
+        assert not cierre.lista_cierre(conn, 2, "001").puede_cerrar
+        intereses.aplicar(
+            conn, Dia(2, date(2026, 12, 2)), ContextoCierre(USUARIO, 14, "")
+        )
+
+    with (
+        pytest.raises(HTTPException, match="CIERRE_INCOMPLETO"),
+        motor.begin() as conn,
+    ):
+        pendiente = cierre.lista_cierre(conn, 1, "001")
+        assert intereses.resumen(conn, 1, "001").pendiente == Decimal("0.13")
+        assert pendiente.puede_liquidar_intereses
+        assert not pendiente.puede_cerrar
+        cierre.cerrar(conn, 1, "001", 99, 18)
+
+    with motor.begin() as conn:
+        assert cierre.lista_cierre(conn, 2, "001").puede_cerrar
+        cierre.Cierre().aplicar(
+            conn, Objetivo("Cuenta", "2", "001"), {"motivo": "Ensayo QA"}, "asesor", 17
+        )
+
+    with motor.connect() as conn:
+        filas = conn.exec_driver_sql("""
+            SELECT Estado,CASE WHEN FechaCierre IS NULL THEN 0 ELSE 1 END
+            FROM Cuentas.Cuenta ORDER BY IdCuenta
+        """).all()
+        assert [tuple(fila) for fila in filas] == [("Activa", 0), ("Cerrada", 1)]
+        assert (
+            conn.exec_driver_sql("""
+            SELECT RealizadoPor FROM Cuentas.CuentaEvento
+            WHERE IdCuenta=2 AND TipoEvento='Cierre'
+        """).scalar_one()
+            == 99
+        )

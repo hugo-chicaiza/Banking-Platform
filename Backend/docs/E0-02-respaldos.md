@@ -36,12 +36,11 @@
    (o apuntar `COOPERATIVA_DB_NAME`/`SEGURIDAD_DB_NAME` del App Service a la restaurada) y reiniciar el backend.
 4. Registrar fecha, respaldo usado y tiempo empleado en el issue del incidente.
 
-**Prueba única del procedimiento (criterio 4):** se registra aquí con fecha, respaldo y tiempo después de la primera
-ejecución de `modo=verificar`.
+**Evidencia del procedimiento (criterio 4).** El tiempo corresponde al paso que restaura y cuenta filas.
 
 | Fecha | Respaldo | Modo | Tiempo | Resultado |
 |---|---|---|---|---|
-| | | | | |
+| 2026-12-12 | `CooperativaDB_20261206T160644Z.bacpac.gz.enc` | `verificar` en `develop` | 28 s | Restauración y conteo de filas exitosos en SQL Server temporal. [GitHub Actions](https://github.com/hugo-chicaiza/Banking-Platform/actions/runs/48998318439/job/150708733812) |
 
 ## Ensayo de migraciones (apagado)
 
