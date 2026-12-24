@@ -69,6 +69,7 @@ from app.modules.caja.schemas import (
     SolicitudDevolucion,
     normalizar_serie,
 )
+from app.modules.clientes import relaciones, representacion_empresarial
 from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad import cierre_diario_repository as cierre_diario
 from app.modules.contabilidad import repository as contabilidad_repo
@@ -86,6 +87,7 @@ from app.modules.organizacion.repository import bloquear_agencia
 from app.modules.parametros import denominaciones_serie
 from app.modules.parametros.general import valor as valor_parametro
 from app.modules.parametros.general import verificar_funcion
+from app.modules.parametros.service import hoy
 from app.modules.transacciones import nucleo
 from app.modules.transacciones import repository as trx_repo
 from app.modules.transacciones.contabilidad_ventanilla import DependenciasVentanilla
@@ -1924,13 +1926,13 @@ def _validar_repeticion(previa: Fila, id_jornada: int, id_cajero: int) -> None:
         )
 
 
-def _puede_retirar(
+def _puede_depositar_como_autorizado(
     conn: Connection, cuenta: Fila, id_titular: int | None, presentante: int
 ) -> bool:
     """Titular o autorizado vigente según E6-01 (`listar_autorizados`), y cliente Activo.
 
     No se reconstruye la regla de autorizados: se consume el servicio existente con la
-    agencia de la propia cuenta (el retiro puede hacerse en otra agencia).
+    agencia de la propia cuenta (el depósito puede hacerse en otra agencia).
     """
     cliente = clientes_repo.bloquear_cliente(conn, presentante)
     if cliente is None or cliente.get("estado") != "Activo":
@@ -1942,6 +1944,73 @@ def _puede_retirar(
     )
     return any(
         a.id_cliente_autorizado == presentante and a.vigente for a in autorizados
+    )
+
+
+def _puede_retirar(
+    conn: Connection, cuenta: Fila, id_titular: int | None, presentante: int
+) -> bool:
+    """La operabilidad de la cuenta no acredita a quien presenta el retiro."""
+    if id_titular is None:
+        return False
+    titular = clientes_repo.bloquear_cliente(conn, id_titular)
+    if not titular or titular["estado"] != "Activo":
+        return False
+    fecha = hoy()
+    tipo = titular["tipo_cliente"]
+    nacimiento = titular["fecha_nacimiento"]
+    if tipo not in {"Natural", "Juridico"} or (
+        tipo == "Natural" and nacimiento is None
+    ):
+        return False
+    rol = cuentas_service.rol_para_apertura(conn, tipo, nacimiento, fecha)
+    if presentante == id_titular:
+        if rol == "Tutor":
+            # Conservar MENOR_SIN_TUTOR cuando la cuenta ya falla en E6.
+            nucleo.verificar_operable(conn, cuenta["IdCuenta"], "D", "VENT")
+        return rol is None
+
+    version = relacion = None
+    if rol == "RepresentanteLegal":
+        regla = representacion_empresarial.regla_empresarial_vigente(
+            conn, id_titular, fecha
+        )
+        if regla is not None:
+            version, minimo = regla
+            # El contrato solo acredita un presentante. La aprobación interna
+            # de un supervisor no constituye una segunda firma del cliente.
+            if minimo != 1:
+                return False
+    if rol is not None and version is None:
+        vinculo = relaciones.relacion_vigente(conn, id_titular, rol, fecha)
+        if not vinculo or vinculo["IdClienteRelacionado"] != presentante:
+            return False
+        relacion = vinculo["IdRelacion"]
+
+    autorizados = cuentas_service.listar_autorizados(
+        conn, int(cuenta["IdCuenta"]), str(cuenta["IdAgencia"]).strip()
+    )
+    if not any(
+        a.id_cliente_autorizado == presentante
+        and a.vigente
+        and a.rol == (rol or "Firmante")
+        for a in autorizados
+    ):
+        return False
+    if version is not None:
+        representacion_empresarial.validar_firmante_apertura(
+            conn, version, presentante, fecha
+        )
+    elif rol is None:
+        relaciones.validar_persona_relacionada(conn, presentante, fecha)
+    return repo.autorizacion_retiro_vigente(
+        conn,
+        cuenta["IdCuenta"],
+        presentante,
+        rol or "Firmante",
+        fecha,
+        relacion,
+        version,
     )
 
 
@@ -2213,7 +2282,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
                 quien is not None
                 and quien.rol == "Autorizado"
                 and quien.id_cliente is not None
-                and not _puede_retirar(
+                and not _puede_depositar_como_autorizado(
                     conn, peticion.cuenta, peticion.id_titular, quien.id_cliente
                 )
             ):
