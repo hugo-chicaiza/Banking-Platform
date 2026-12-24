@@ -13,7 +13,7 @@ Secretos locales (frase de cifrado): `.env.secretos` en la raíz del repositorio
 | E0 | Qué es | Estado | Lo que falta |
 |---|---|---|---|
 | E0-01 | Migraciones versionadas | Código listo, **apagado** | Pasar a `main`, generar la línea base, comprobarla en una base vacía, marcarla y activar |
-| E0-02 | Respaldo y restauración | Código listo, **bloqueado por Azure** | Credencial federada, workflows en `main`, primer respaldo y prueba de restauración |
+| E0-02 | Respaldo y restauración | CooperativaDB restaurada en SQL temporal el 2026-12-12 | Workflows en `main`, evidencia de restauración de SeguridadDB y verificación de la recuperación de MongoDB |
 | E0-03 | Contrato de la API | Código listo, **apagado** | Decidir la activación: comparación del contrato en el pipeline y uso en el frontend |
 | E0-05 | Auditoría con bandeja | **Activo en la base** (migraciones aplicadas) | Mergear #495, pasar a `main`, alertas en Azure; ATM al activarse |
 | E0-06 | Tareas programadas | **Activo en la base** | Pasar a `main` (activa los web jobs), comprobar ejecuciones, alerta en Azure |
@@ -67,9 +67,10 @@ Destino: Backblaze B2, bucket `enquo-respaldos-coop`. Guía: [E0-02-respaldos.md
   - [ ] Agregar la **credencial federada**: GitHub Actions, organización `hugo-chicaiza`, repositorio
         `Banking-Platform`, entidad **Environment**, nombre `respaldos`.
 - [ ] **Pasar los workflows a `main`.** GitHub solo programa y lanza a mano los workflows de la rama por defecto.
-- [ ] **Primer respaldo**: lanzar `respaldo-bd.yml` a mano y confirmar el archivo cifrado en B2.
-- [ ] **Prueba de restauración**: `restaurar-bd.yml` hacia una base temporal; anotar fecha, duración y resultado en
-      `E0-02-respaldos.md`.
+- [x] **CooperativaDB**: respaldo recuperado y verificado en un SQL Server temporal. La evidencia está en
+      [E0-02-respaldos.md](E0-02-respaldos.md).
+- [ ] **SeguridadDB**: registrar una restauración exitosa en SQL temporal.
+- [ ] **MongoDB**: confirmar la política administrada y ensayar la recuperación de un expediente junto con la copia SQL.
 - [ ] Opcional: ensayo de migraciones (`ENSAYO_MIGRACIONES=true`) cuando E0-01 esté activo.
 
 ## E0-03 · Contrato de la API

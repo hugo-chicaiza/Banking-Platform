@@ -36,6 +36,29 @@ El ensayo `tests/integration/test_e613_intereses_localdb.py` se ejecuta con
 aplica dos veces la migración y comprueba los saldos históricos, la
 repetición del devengo y el rollback del registro de capitalización.
 
+## Ensayo de activación y cierre de cuenta
+
+Desde `Backend`, con el entorno virtual activo y SQL Server LocalDB:
+
+```powershell
+$env:E613_LOCALDB = "1"
+python -m pytest -q tests/integration/test_e613_intereses_localdb.py
+```
+
+El caso de cierre usa dos ahorros con saldo actual cero. Con la fecha inicial
+vacía, el control de intereses impide el cierre. Con fecha inicial y devengo
+aún sin procesar, el control sigue pendiente. Después de recuperar los días
+faltantes, la cuenta con USD 0,13 pendientes permite solicitar la liquidación y
+rechaza el cierre. El ahorro al día completa el cierre aprobado y deja un
+evento con el actor resolutor. El laboratorio usa asientos sintéticos y prueba
+el control y el cambio de estado sobre SQL.
+
+En QA con las plantillas operativas, repetir el flujo con una fecha inicial
+aprobada por Contabilidad. En el caso con intereses, aprobar la liquidación,
+verificar el asiento y el abono SIS, retirar el saldo acreditado y comprobar
+que el cierre quede disponible. Guardar el corte procesado, los identificadores
+del asiento y de la transacción, y el resultado de ambos cierres.
+
 El paso usa la autorización existente del cierre diario y el bloqueo
 transaccional de contabilización. La lectura usa `cuentas.consultar`,
 comprueba la agencia activa y responde con `Cache-Control: no-store`. El

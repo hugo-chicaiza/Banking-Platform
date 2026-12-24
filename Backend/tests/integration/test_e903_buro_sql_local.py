@@ -3,6 +3,7 @@
 import os
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from threading import Barrier
 from unittest.mock import MagicMock
@@ -10,11 +11,12 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
 
+from app.core.config.settings import Settings
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.modules.creditos import buro, buro_api
@@ -120,6 +122,13 @@ def bd(request, monkeypatch):
             monkeypatch.setattr(audit, "registrar", MagicMock())
             monkeypatch.setattr(buro_api, "hoy", lambda: HOY)
             monkeypatch.setattr(buro, "hoy", lambda: HOY)
+            ajustes = Settings.model_construct(
+                app_env="development",
+                cre_buro_simulado_habilitado=True,
+                cooperativa_db_server=r"(localdb)\MSSQLLocalDB",
+                seguridad_db_server=r"(localdb)\MSSQLLocalDB",
+            )
+            monkeypatch.setattr(buro, "get_settings", lambda: ajustes)
             with TestClient(app) as api:
                 yield motor, api
         finally:
@@ -223,3 +232,47 @@ def test_dos_consultas_simultaneas_crean_un_solo_reporte(bd, monkeypatch):
     assert sorted(r.status_code for r in respuestas) == [200, 201]
     assert respuestas[0].json() == respuestas[1].json()
     proveedor.consultar.assert_called_once()
+
+
+def test_reporte_simulado_vigente_no_llega_a_la_evaluacion_fuera_del_laboratorio(
+    bd, monkeypatch
+):
+    motor, api = bd
+    simulado = api.post(POST, json=PETICION)
+    assert simulado.status_code == 201
+
+    ajustes = buro.get_settings().model_copy(update={"app_env": "production"})
+    monkeypatch.setattr(buro, "get_settings", lambda: ajustes)
+    assert api.get(GET).status_code == 404
+    assert api.post(POST, json=PETICION).status_code == 503
+    with motor.begin() as conn, pytest.raises(HTTPException) as error:
+        buro.exigir_reporte_vigente(conn, 1, "001", HOY)
+    assert error.value.status_code == 404
+
+    proveedor = MagicMock()
+    proveedor.consultar.return_value = buro.DatosProveedor(
+        score=610,
+        dias_mora_maxima=30,
+        operaciones_castigadas=0,
+        deuda_sistema=Decimal(800),
+        historial_positivo=12,
+        historial_fraude=False,
+        fecha_reporte=HOY,
+        origen="Servicio",
+        referencia_proveedor="reporte-qa",
+    )
+    monkeypatch.setitem(buro._PROVEEDORES, "servicio", proveedor)
+    parametros = {"CRE_BURO_ADAPTADOR": "servicio", "CRE_BURO_VIGENCIA_DIAS": 7}
+    monkeypatch.setattr(buro.general, "valor", lambda _, clave, __: parametros[clave])
+
+    respuesta = api.post(POST, json=PETICION)
+    assert respuesta.status_code == 201, respuesta.text
+    assert respuesta.json()["origen"] == "Servicio"
+    assert respuesta.json()["vigenteHasta"] < simulado.json()["vigenteHasta"]
+    assert api.get(GET).json() == respuesta.json()
+    assert api.post(POST, json=PETICION).json() == respuesta.json()
+    proveedor.consultar.assert_called_once()
+    with motor.begin() as conn:
+        reporte = buro.exigir_reporte_vigente(conn, 1, "001", HOY)
+        assert reporte.id_reporte == respuesta.json()["idReporte"]
+        assert reporte.origen == "Servicio"

@@ -10,6 +10,7 @@ from sqlalchemy import Connection, RowMapping, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
+from app.core.config.settings import get_settings
 from app.modules.clientes.habilitacion import consentimiento_registrado
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
@@ -89,7 +90,8 @@ _VIGENTE = text("""
         FechaReporte AS fecha_reporte, VigenteHasta AS vigente_hasta, Origen AS origen
     FROM Credito.ReporteBuro AS r
     WHERE IdCliente=:cliente AND VigenteHasta>=:fecha AND FechaReporte<=:fecha
-      AND Origen IS NOT NULL AND EXISTS (
+      AND (r.Origen='Servicio' OR (:permitir_simulado=1 AND r.Origen='Simulado'))
+      AND EXISTS (
           SELECT 1 FROM Clientes.Cliente AS c
           WHERE c.IdCliente=r.IdCliente AND c.FechaConsentimiento=r.FechaConsentimiento
       )
@@ -156,11 +158,17 @@ def _reporte(fila: RowMapping) -> ReporteBuro:
     return ReporteBuro.model_validate(datos)
 
 
-def _vigente(conn: Connection, cliente: int, fecha: date) -> ReporteBuro | None:
+def _vigente(
+    conn: Connection, cliente: int, fecha: date, *, permitir_simulado: bool
+) -> ReporteBuro | None:
     fila = (
         conn.execute(
             _VIGENTE,
-            {"cliente": cliente, "fecha": fecha},
+            {
+                "cliente": cliente,
+                "fecha": fecha,
+                "permitir_simulado": permitir_simulado,
+            },
         )
         .mappings()
         .one_or_none()
@@ -173,7 +181,9 @@ def exigir_reporte_vigente(
 ) -> ReporteBuro:
     """Puerta para operaciones que requieren la evidencia del reporte en su transacción."""
     _cliente(conn, cliente, agencia, fecha, bloquear=False)
-    reporte = _vigente(conn, cliente, fecha)
+    reporte = _vigente(
+        conn, cliente, fecha, permitir_simulado=get_settings().permite_buro_simulado
+    )
     if reporte is None:
         raise problema(
             404,
@@ -184,16 +194,20 @@ def exigir_reporte_vigente(
 
 
 def _consultar_proveedor(
-    conn: Connection, fecha: date, titular: RowMapping
+    conn: Connection, fecha: date, titular: RowMapping, *, permitir_simulado: bool
 ) -> tuple[DatosProveedor, int]:
     try:
         adaptador = general.valor(conn, "CRE_BURO_ADAPTADOR", fecha)
+        if adaptador == "simulado" and not permitir_simulado:
+            raise ProveedorNoDisponible()
         dias = general.valor(conn, "CRE_BURO_VIGENCIA_DIAS", fecha)
         proveedor = _PROVEEDORES.get(adaptador) if isinstance(adaptador, str) else None
         if proveedor is None or type(dias) is not int or not 1 <= dias <= 3650:
             raise ProveedorNoDisponible()
         datos = proveedor.consultar(titular["TipoDocumento"], titular["Identificacion"])
-        if datos.fecha_reporte > fecha:
+        if datos.fecha_reporte > fecha or (
+            datos.origen != "Servicio" and not permitir_simulado
+        ):
             raise ProveedorNoDisponible()
     except (
         HTTPException,
@@ -220,10 +234,13 @@ def consultar(
         raise _sin_consentimiento()
     # Serializa consultas del mismo cliente y protege el consentimiento hasta guardar.
     titular = _cliente(conn, cliente, agencia, fecha, bloquear=True)
-    guardado = _vigente(conn, cliente, fecha)
+    permitir_simulado = get_settings().permite_buro_simulado
+    guardado = _vigente(conn, cliente, fecha, permitir_simulado=permitir_simulado)
     if guardado is not None:
         return guardado, False
-    datos, dias = _consultar_proveedor(conn, fecha, titular)
+    datos, dias = _consultar_proveedor(
+        conn, fecha, titular, permitir_simulado=permitir_simulado
+    )
     fila = (
         conn.execute(
             _INSERTAR,

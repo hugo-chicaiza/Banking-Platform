@@ -36,12 +36,36 @@
    (o apuntar `COOPERATIVA_DB_NAME`/`SEGURIDAD_DB_NAME` del App Service a la restaurada) y reiniciar el backend.
 4. Registrar fecha, respaldo usado y tiempo empleado en el issue del incidente.
 
-**Prueba única del procedimiento (criterio 4):** se registra aquí con fecha, respaldo y tiempo después de la primera
-ejecución de `modo=verificar`.
+**Evidencia del procedimiento (criterio 4).** El tiempo corresponde al paso que restaura y cuenta filas.
 
 | Fecha | Respaldo | Modo | Tiempo | Resultado |
 |---|---|---|---|---|
-| | | | | |
+| 2026-12-12 | `CooperativaDB_20261206T160644Z.bacpac.gz.enc` | `verificar` en `develop` | 28 s | Restauración y conteo de filas exitosos en SQL Server temporal. [GitHub Actions](https://github.com/hugo-chicaiza/Banking-Platform/actions/runs/48998318439/job/150708733812) |
+
+### Recuperación de expedientes con MongoDB
+
+El BACPAC de CooperativaDB conserva las referencias de archivos de clientes.
+La colección `documentos` de `MONGO_DB` incluye el contenido cifrado. La copia
+SQL y el respaldo documental deben corresponder a cortes compatibles, y el
+ambiente de recuperación debe tener acceso a la versión de `DOCUMENTOS_CLAVE`
+que corresponde a los documentos restaurados.
+
+1. Identificar el clúster detrás de `MONGO_URI` con acceso al plano de gestión.
+   Registrar el último punto disponible y la retención aplicable. Consultar
+   [Point in Time Restore de Azure DocumentDB](https://learn.microsoft.com/en-us/azure/documentdb/how-to-restore-cluster)
+   o [Cloud Backup de Atlas](https://www.mongodb.com/docs/atlas/backup/cloud-backup/overview/),
+   según el proveedor. Pendiente confirmar el proveedor y los puntos del clúster desplegado.
+2. Restaurar SQL y MongoDB en destinos aislados. Configurar un backend de
+   recuperación con las conexiones restauradas y la clave recuperada desde el
+   gestor de secretos. Mantener el acceso restringido a los operadores del ensayo.
+3. Elegir un archivo analizado de un expediente que exista en ambos cortes.
+   Verificar que `Clientes.ClienteArchivo.ClaveAlmacenamiento` corresponda al
+   `_id` de `documentos` y descargarlo desde la ficha del cliente. Comparar el
+   tamaño y el SHA-256 descargados con `TamanoBytes` y `HashSha256` de la fila
+   restaurada. Así se comprueba referencia, descifrado y contenido.
+4. Registrar los cortes de SQL y MongoDB, duración y resultado de la descarga
+   y de la comprobación de integridad. Guardar la evidencia operativa sin incluir
+   el archivo ni datos personales en GitHub.
 
 ## Ensayo de migraciones (apagado)
 
