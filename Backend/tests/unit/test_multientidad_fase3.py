@@ -296,9 +296,7 @@ def test_leer_agrupa_las_columnas_del_catalogo():
     assert cat.modulos == {"Caja.p": "d"}
 
 
-def test_la_salida_va_a_una_carpeta_nueva_y_sin_traducir_saltos(
-    tmp_path, monkeypatch
-):
+def test_la_salida_va_a_una_carpeta_nueva_y_sin_traducir_saltos(tmp_path, monkeypatch):
     monkeypatch.setattr(g, "get_engine", MagicMock())
     monkeypatch.setattr(g, "leer", MagicMock())
     monkeypatch.setattr(g, "generar", MagicMock(return_value=("a\r\nb\n", "c")))
