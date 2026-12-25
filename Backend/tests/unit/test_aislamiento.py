@@ -68,6 +68,29 @@ def test_la_exencion_de_respaldos_es_solo_de_lectura():
     assert f"ADD MEMBER {g.USUARIO_RESPALDOS}" in base
 
 
+def test_respaldos_recibe_db_ddladmin_con_el_ddl_negado_y_se_revierte():
+    archivos = g._base()
+    alta, baja = archivos["00_base.up.sql"], archivos["00_base.down.sql"]
+    guarda = f"IF DATABASE_PRINCIPAL_ID(N'{g.USUARIO_RESPALDOS}') IS NOT NULL\nBEGIN"
+    concesiones = alta.split(guarda)[1].split("END;")[0]
+    rol = concesiones.index("ALTER ROLE db_ddladmin ADD MEMBER AdminRespaldos;")
+    for permiso in ("ALTER", "ALTER ANY SECURITY POLICY"):
+        assert concesiones.index(f"DENY {permiso} TO AdminRespaldos;") < rol
+    retiro = baja.split(guarda)[1].split("END;")[0]
+    assert "ALTER ROLE db_ddladmin DROP MEMBER AdminRespaldos;" in retiro
+    assert "REVOKE ALTER FROM AdminRespaldos;" in retiro
+    assert "REVOKE ALTER ANY SECURITY POLICY FROM AdminRespaldos;" in retiro
+
+
+def test_la_confirmacion_manual_fija_base_y_entidad():
+    sql = (
+        g._BACKEND / "scripts" / "sql" / "multientidad" / "confirmar_base.sql"
+    ).read_text(encoding="ascii")
+    assert "@key = N'migration_database', @value = N'$(BaseDestino)'" in sql
+    assert "DECLARE @e smallint = 1;" in sql
+    assert "@key = N'IdEntidad', @value = @e;" in sql
+
+
 def test_un_esquema_que_no_es_identificador_detiene_el_generador():
     with pytest.raises(ValueError, match="no admitido"):
         g.politicas([_tabla("Caja'--", "Jornada")])

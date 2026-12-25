@@ -28,6 +28,10 @@ ROL_APP = "multientidad_aplicacion"
 ROL_LECTURA = "multientidad_lectura_total"
 # Usuario solo lector que exporta los respaldos (ver docs/E0-02-respaldos.md)
 USUARIO_RESPALDOS = "AdminRespaldos"
+# Con RLS, exportar pide DBCC SHOW_STATISTICS, que solo admite dueños o este rol (SELECT no
+# basta). El rol trae DDL: se niega con ALTER sobre la base, que manda sobre el rol
+ROL_ESTADISTICAS = "db_ddladmin"
+NEGADOS_RESPALDOS = ("ALTER", "ALTER ANY SECURITY POLICY")
 
 _BACKEND = Path(__file__).resolve().parents[1]
 # El ejecutor de migraciones usa otro login; las etiquetas de auditoría no son consultas
@@ -224,6 +228,14 @@ BEGIN
 END;"""  # nosec B608
 
 
+def _si_hay_respaldos(sentencias: Iterable[str]) -> str:
+    cuerpo = "".join(f"\n    {s};" for s in sentencias)
+    return (
+        f"IF DATABASE_PRINCIPAL_ID(N'{USUARIO_RESPALDOS}') IS NOT NULL\n"
+        f"BEGIN{cuerpo}\nEND;"
+    )
+
+
 def _base() -> dict[str, str]:
     lectura = f"\n   OR IS_ROLEMEMBER(N'{ROL_LECTURA}') = 1"
     return {
@@ -232,9 +244,16 @@ def _base() -> dict[str, str]:
             [
                 f"IF SCHEMA_ID(N'{ESQUEMA}') IS NULL {_exec(f'CREATE SCHEMA {ESQUEMA};')}",
                 _crear_rol(ROL_LECTURA),
-                (
-                    f"IF DATABASE_PRINCIPAL_ID(N'{USUARIO_RESPALDOS}') IS NOT NULL\n"
-                    f"    ALTER ROLE {ROL_LECTURA} ADD MEMBER {USUARIO_RESPALDOS};"
+                _si_hay_respaldos(
+                    [
+                        f"ALTER ROLE {ROL_LECTURA} ADD MEMBER {USUARIO_RESPALDOS}",
+                        # Primero las negaciones: el rol nunca queda sin ellas
+                        *(
+                            f"DENY {p} TO {USUARIO_RESPALDOS}"
+                            for p in NEGADOS_RESPALDOS
+                        ),
+                        f"ALTER ROLE {ROL_ESTADISTICAS} ADD MEMBER {USUARIO_RESPALDOS}",
+                    ]
                 ),
                 f"IF OBJECT_ID(N'{ESQUEMA}.fn_Filtro') IS NULL",
                 _funcion("fn_Filtro", lectura),
@@ -246,6 +265,16 @@ def _base() -> dict[str, str]:
             "Retira la base del aislamiento. Antes: politicas y rol de aplicacion.",
             [
                 f"DROP FUNCTION IF EXISTS {ESQUEMA}.fn_Filtro, {ESQUEMA}.fn_Bloqueo;",
+                _si_hay_respaldos(
+                    [
+                        f"ALTER ROLE {ROL_ESTADISTICAS} DROP MEMBER {USUARIO_RESPALDOS}",
+                        # REVOKE quita la negación
+                        *(
+                            f"REVOKE {p} FROM {USUARIO_RESPALDOS}"
+                            for p in NEGADOS_RESPALDOS
+                        ),
+                    ]
+                ),
                 _borrar_rol(ROL_LECTURA),
                 f"IF SCHEMA_ID(N'{ESQUEMA}') IS NOT NULL DROP SCHEMA {ESQUEMA};",
             ],
