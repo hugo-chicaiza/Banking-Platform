@@ -37,52 +37,69 @@ _PRINCIPAL_PROPIO = {"modules/contabilidad/corte_workos.py": "e201"}
 
 _N = r"\[?([A-Za-z_]\w*)\]?\.\[?([A-Za-z_]\w*)\]?"
 _REF = re.compile(rf"(?<![\w.@#\]])(?={_N})")
-_ESCRITURAS = {
-    "INSERT": re.compile(rf"\b(?:INSERT(?:\s+INTO)?|INTO)\s+{_N}", re.IGNORECASE),
-    "UPDATE": re.compile(rf"\bUPDATE\s+(?:TOP\s*\([^)]*\)\s*)?{_N}", re.IGNORECASE),
-    "DELETE": re.compile(rf"\bDELETE\s+(?:FROM\s+)?{_N}", re.IGNORECASE),
-}
+# Con `INTO` van INSERT INTO, MERGE INTO y OUTPUT ... INTO
+_INSERT = re.compile(rf"\b(?:INSERT(?:\s+INTO)?|INTO)\s+{_N}", re.IGNORECASE)
 _MERGE = re.compile(rf"\bMERGE\s+(?:INTO\s+)?{_N}", re.IGNORECASE)
-_UPDATE_ALIAS = re.compile(r"\bUPDATE\s+(\w+)\s+SET\b", re.IGNORECASE)
-_DELETE_ALIAS = re.compile(r"\bDELETE\s+(\w+)\s+FROM\b", re.IGNORECASE)
+# Toda sentencia UPDATE o DELETE: su destino tiene que resolverse
+_CAMBIO = re.compile(
+    r"\b(UPDATE|DELETE)\b(?=\s)(?:\s+TOP\s*\((?:[^()]|\([^()]*\))*\))?(?:\s+FROM\b)?\s*",
+    re.IGNORECASE,
+)
+# No son sentencias: ramas de MERGE, FOR UPDATE y eventos de disparador
+_NO_ES_SENTENCIA = re.compile(
+    r"(?:\b(?:THEN|FOR|AFTER|INSTEAD\s+OF)|,)\s*$", re.IGNORECASE
+)
+_COMENTARIO = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
 
 # Mismo nombre en las dos bases: el código solo lo escribe en CooperativaDB; en SeguridadDB
 # es el registro que decide el aislamiento y el rol solo lo lee
 _SOLO_LECTURA = {"seguridad": {("organizacion", "entidad")}}
 
+# El único módulo que interpola el nombre de la tabla (sale de su propio `TABLAS`)
+_INTERPOLADO = "modules/productos/programacion.py"
+
 Objeto = tuple[str, str]
 
 
-def _resolver(sql: str, alias: str) -> Objeto | None:
+def _resolver(sql: str, desde: int, alias: str) -> Objeto | None:
     """Tabla detrás de un alias o de una expresión común (`UPDATE alias SET`)."""
-    directo = re.search(
-        rf"\b(?:FROM|JOIN)\s+{_N}(?:\s+AS)?\s+{alias}\b", sql, re.IGNORECASE
-    ) or re.search(
+    directo = re.compile(
+        rf"\b(?:FROM|JOIN)\s+{_N}(?:\s+AS)?\s+{alias}\b", re.IGNORECASE
+    ).search(sql, desde) or re.search(
         rf"\b{alias}\s+AS\s*\(.*?\bFROM\s+{_N}", sql, re.IGNORECASE | re.DOTALL
     )
     return (directo[1], directo[2]) if directo else None
 
 
-def analizar(sql: str) -> tuple[set[Objeto], set[tuple[str, str, str]]]:
-    """Referencias `Esquema.Objeto` y escrituras (acción, esquema, tabla) de un texto."""
+def analizar(
+    sql: str, interpoladas: bool = False
+) -> tuple[set[Objeto], set[tuple[str, str, str]]]:
+    """Referencias `Esquema.Objeto` y escrituras (acción, esquema, tabla) de un texto.
+
+    `interpoladas`: admite `UPDATE {tabla}`, cuyos nombres se declaran aparte.
+    """
+    sql = _COMENTARIO.sub(" ", sql)
     refs = {(m[1], m[2]) for m in _REF.finditer(sql)}
-    escrituras = {
-        (accion, m[1], m[2])
-        for accion, patron in _ESCRITURAS.items()
-        for m in patron.finditer(sql)
-    }
+    escrituras = {("INSERT", m[1], m[2]) for m in _INSERT.finditer(sql)}
     for m in _MERGE.finditer(sql):
         for accion in ("INSERT", "UPDATE", "DELETE"):
             if re.search(rf"\bTHEN\s+{accion}\b", sql, re.IGNORECASE):
                 escrituras.add((accion, m[1], m[2]))
-    for accion, patron in (("UPDATE", _UPDATE_ALIAS), ("DELETE", _DELETE_ALIAS)):
-        for m in patron.finditer(sql):
-            if m[1].upper() in ("SET", "FROM"):
-                continue
-            destino = _resolver(sql, m[1])
-            if destino is None:
-                raise ValueError(f"no se puede resolver: {m[0]!r}")
-            escrituras.add((accion, *destino))
+    for m in _CAMBIO.finditer(sql):
+        if _NO_ES_SENTENCIA.search(sql, 0, m.start()):
+            continue
+        resto = sql[m.end() :]
+        # Variables de tabla y temporales no llevan permisos
+        if resto.startswith(("@", "#")) or (interpoladas and resto.startswith("{")):
+            continue
+        if nombre := re.match(_N, resto):
+            destino = (nombre[1], nombre[2])
+        else:
+            alias = re.match(r"\w+", resto)
+            destino = _resolver(sql, m.end(), alias[0]) if alias else None
+        if destino is None:
+            raise ValueError(f"destino sin resolver: {sql[m.start() :][:80]!r}")
+        escrituras.add((m[1].upper(), destino[0], destino[1]))
     return refs, escrituras
 
 
@@ -92,7 +109,16 @@ def _textos(fuente: str) -> tuple[list[str], set[Objeto]]:
     sueltas = {id(n.value) for n in ast.walk(arbol) if isinstance(n, ast.Expr)}
     textos, declaradas = [], set()
     for nodo in ast.walk(arbol):
-        if isinstance(nodo, ast.Constant) and isinstance(nodo.value, str):
+        if isinstance(nodo, ast.JoinedStr):
+            partes = [v for v in nodo.values if isinstance(v, ast.Constant)]
+            sueltas |= {id(v) for v in partes}
+            textos.append(
+                "".join(
+                    str(v.value) if isinstance(v, ast.Constant) else "{}"
+                    for v in nodo.values
+                )
+            )
+        elif isinstance(nodo, ast.Constant) and isinstance(nodo.value, str):
             if id(nodo) not in sueltas:
                 textos.append(nodo.value)
         elif isinstance(nodo, ast.Call) and getattr(nodo.func, "id", None) == "table":
@@ -123,7 +149,7 @@ def uso_del_codigo(
         propios, escritos = set(declaradas), set()
         escritos |= {(a, *t) for t in declaradas for a in ("INSERT", "UPDATE")}
         for sql in textos:
-            r, e = analizar(sql)
+            r, e = analizar(sql, relativa == _INTERPOLADO)
             propios |= r
             escritos |= e
         if esquema := _PRINCIPAL_PROPIO.get(relativa):
@@ -346,8 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="SQL de aislamiento por entidad")
     parser.add_argument("--salida", type=Path, required=True)
     salida: Path = parser.parse_args(argv).salida.resolve()
-    if salida.is_relative_to(_BACKEND / "migrations"):
-        parser.error("la salida no puede estar en Backend/migrations")
+    if salida.is_relative_to(_BACKEND.parent):
+        parser.error("la salida no puede estar dentro del repositorio")
 
     refs, escrituras = uso_del_codigo()
     vistos: set[Objeto] = set()

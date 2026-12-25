@@ -5,7 +5,7 @@ La cadena es de un administrador de la copia (no usa Settings). Se niega si la b
 llama `*_desechable` o no tiene la propiedad extendida de base `multientidad_desechable`=1:
     EXEC sys.sp_addextendedproperty @name = N'multientidad_desechable', @value = 1;
 Requiere fases 1 y 3 y el SQL de generar_aislamiento aplicados. Deja en la copia: sin
-CK_Entidad_UnaFila, entidad 2, un usuario de prueba en el rol y las políticas activas.
+CK_Entidad_UnaFila, entidad 2, dos usuarios de prueba y las políticas activas.
 Salida: 0 todo comprobado, 1 con fugas o falta de fase 3, 2 si algo quedó sin probar.
 """
 
@@ -22,6 +22,9 @@ from scripts.verificar_aislamiento import _PREDICADOS_SQL, TABLAS_SQL, revisar
 
 SUFIJO = "_desechable"
 USUARIO = "multientidad_prueba_fuga"
+# Para las tablas que el rol de aplicación no puede leer o escribir: el predicado se
+# comprueba igual con un principal que sí tiene el permiso y no está exento
+ESCRITOR = "multientidad_prueba_escritura"
 BLOQUEADO, FK, SIN_PERMISO = "(33504)", "(547)", "(229)"
 CATEGORIAS = (
     "lectura cruzada",
@@ -50,10 +53,11 @@ def resolver(resultados: Sequence[tuple[str, str, str]]) -> tuple[int, list[str]
     """Código de salida y lo que quedó sin probar, a partir de (tabla, caso, veredicto)."""
     if any(v in ("fuga", "requiere fase 3") for _, _, v in resultados):
         return 1, []
+    faltan = [f"{t} · {c}: {v}" for t, c, v in resultados if v != "ok"]
     logrados = {
         "FK" if c.startswith("FK ") else c for _, c, v in resultados if v == "ok"
     }
-    faltan = [c for c in CATEGORIAS if c not in logrados]
+    faltan += [f"sin ningún caso de {c}" for c in CATEGORIAS if c not in logrados]
     con_datos = {t for t, c, v in resultados if c == "control positivo" and v == "ok"}
     bloqueadas = {
         t
@@ -71,20 +75,40 @@ def _contexto(conn: Connection, entidad: int | None) -> None:
     )
 
 
-def _intento(conn: Connection, entidad: int, sql: str, parametros: Any = None) -> Any:
-    """Ejecuta y revierte. Devuelve (filas afectadas, error)."""
-    _contexto(conn, entidad)
-    conn.commit()
-    try:
-        return conn.execute(text(sql), parametros or {}).rowcount, None
-    except DBAPIError as exc:
-        return 0, str(exc.orig)
-    finally:
-        conn.rollback()
-        # El error puede haber cerrado la transacción: se asegura el usuario de prueba
-        if conn.scalar(text("SELECT USER_NAME()")) != USUARIO:
-            conn.execute(text(f"EXECUTE AS USER = N'{USUARIO}'"))
+def _como(conn: Connection, usuario: str) -> None:
+    conn.execute(text("REVERT"))
+    conn.execute(text(f"EXECUTE AS USER = N'{usuario}'"))
+
+
+def _intento(
+    conn: Connection,
+    entidad: int | None,
+    sql: str,
+    parametros: Any = None,
+    leer: bool = False,
+) -> tuple[Any, str | None]:
+    """Ejecuta y revierte. Devuelve (filas afectadas, o la primera fila si `leer`; error).
+
+    Va con el usuario de la aplicación y, solo si le falta el permiso, con el de escritura.
+    """
+    valor, error = None, None
+    for usuario in (USUARIO, ESCRITOR):
+        _como(conn, usuario)
+        _contexto(conn, entidad)
         conn.commit()
+        try:
+            resultado = conn.execute(text(sql), parametros or {})
+            valor = resultado.first() if leer else resultado.rowcount
+            error = None
+        except DBAPIError as exc:
+            valor, error = None, str(exc.orig)
+        finally:
+            conn.rollback()
+        if error is None or SIN_PERMISO not in error:
+            break
+    _como(conn, USUARIO)
+    conn.commit()
+    return valor, error
 
 
 _OTRO_RUC = "STUFF([RUC], 1, 1, CASE WHEN LEFT([RUC], 1) = '9' THEN '8' ELSE '9' END)"
@@ -116,6 +140,14 @@ def _preparar(conn: Connection) -> None:
         )
     )
     conn.execute(text(f"ALTER ROLE {ROL_APP} ADD MEMBER {USUARIO}"))
+    conn.execute(
+        text(
+            f"IF DATABASE_PRINCIPAL_ID(N'{ESCRITOR}') IS NULL "
+            f"CREATE USER {ESCRITOR} WITHOUT LOGIN"
+        )
+    )
+    for rol in ("db_datareader", "db_datawriter"):
+        conn.execute(text(f"ALTER ROLE {rol} ADD MEMBER {ESCRITOR}"))
     for politica in conn.scalars(
         text(
             "SELECT QUOTENAME(name) FROM sys.security_policies "
@@ -171,14 +203,12 @@ def _probar_tabla(
     columnas: Sequence[str],
     foraneas: Sequence[tuple[str, Sequence[str]]],
 ) -> list[tuple[str, str]]:
-    """Devuelve (caso, veredicto) de una tabla Propia, ya como usuario de la aplicación."""
+    """Devuelve (caso, veredicto) de una tabla Propia."""
 
-    def contar(entidad: int | None, donde: str = "") -> tuple[int | None, str | None]:
-        _contexto(conn, entidad)
-        try:
-            return conn.scalar(text(f"SELECT COUNT_BIG(*) FROM {tabla}{donde}")), None
-        except DBAPIError as exc:
-            return None, str(exc.orig)
+    def contar(entidad: int | None, donde: str = "") -> tuple[Any, str | None]:
+        sql = f"SELECT COUNT_BIG(*) FROM {tabla}{donde}"
+        fila, error = _intento(conn, entidad, sql, leer=True)
+        return (None if fila is None else fila[0]), error
 
     casos = []
     sin_contexto, error = contar(None)
@@ -205,9 +235,8 @@ def _probar_tabla(
     casos.append(("cambio de entidad", veredicto(error, BLOQUEADO)))
 
     def muestra(donde: str = "") -> dict[str, Any] | None:
-        _contexto(conn, 1)
         consulta = f"SELECT TOP (1) {', '.join(columnas)} FROM {tabla}{donde}"
-        fila = conn.execute(text(consulta)).first()
+        fila, _ = _intento(conn, 1, consulta, leer=True)
         return None if fila is None else {f"p{i}": v for i, v in enumerate(fila)}
 
     insertar = (

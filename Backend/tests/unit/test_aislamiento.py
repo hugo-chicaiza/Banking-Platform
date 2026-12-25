@@ -2,13 +2,18 @@
 
 import re
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from sqlalchemy.exc import DBAPIError
 
 from scripts import generar_aislamiento as g
 from scripts.probar_fuga import (
     BLOQUEADO,
     CATEGORIAS,
+    ESCRITOR,
+    USUARIO,
+    _intento,
     es_desechable,
     resolver,
     veredicto,
@@ -88,9 +93,48 @@ def test_reconoce_las_escrituras(sql, esperado):
     assert {a for a, e, t in g.analizar(sql)[1] if (e, t) == ("A", "T")} == esperado
 
 
-def test_un_alias_sin_resolver_no_pasa_en_silencio():
+@pytest.mark.parametrize(
+    "sql,accion",
+    [
+        ("DELETE TOP (100) FROM A.T WHERE e <= 1", "DELETE"),
+        ("DELETE TOP (:n) A.T", "DELETE"),
+        ("UPDATE x WITH (UPDLOCK) SET a=1 FROM A.T x", "UPDATE"),
+        ("UPDATE TOP (5) x SET a=1 FROM A.T AS x", "UPDATE"),
+        ("DELETE x OUTPUT deleted.id INTO @ids FROM A.T x", "DELETE"),
+        ("DELETE FROM x FROM A.T x", "DELETE"),
+        ("WITH x AS (SELECT TOP (1) * FROM A.T) DELETE FROM x", "DELETE"),
+    ],
+)
+def test_reconoce_las_formas_de_update_y_delete(sql, accion):
+    assert g.analizar(sql)[1] == {(accion, "A", "T")}
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "UPDATE x SET a=1",
+        "SET NOCOUNT ON\nUPDATE x SET a=1",
+        "DELETE TOP (1) FROM x",
+        "UPDATE x WITH (UPDLOCK) SET a=1",
+        "DELETE FROM ",
+        "UPDATE {tabla} SET a=1",
+    ],
+)
+def test_un_destino_sin_resolver_no_pasa_en_silencio(sql):
     with pytest.raises(ValueError):
-        g.analizar("UPDATE x SET a=1")
+        g.analizar(sql)
+
+
+@pytest.mark.parametrize(
+    "sql", ["DELETE", "SELECT 1 FROM A.T FOR UPDATE ", "-- update de la fila\nSELECT 1"]
+)
+def test_lo_que_no_es_una_sentencia_no_estorba(sql):
+    assert g.analizar(sql)[1] == set()
+
+
+def test_la_salida_no_puede_estar_dentro_del_repositorio():
+    with pytest.raises(SystemExit):
+        g.main(["--salida", str(g._BACKEND.parent / "salida")])
 
 
 def test_los_permisos_son_por_objeto_y_segun_su_tipo():
@@ -122,6 +166,7 @@ def test_el_codigo_actual_se_analiza_completo():
         ("UPDATE", "Seguridad", "SesionActividad"),
         ("UPDATE", "Transacciones", "InterbancariaTrabajo"),
         ("UPDATE", "ProductosFinancieros", "ProductoRestriccion"),
+        ("DELETE", "Seguridad", "SesionInvalidada"),
     } <= escrituras
     assert ("Contabilidad", "usp_GenerarNumeroAsiento") in refs
     assert ("E201", "LineaReclasificacion") in refs
@@ -228,8 +273,42 @@ _TODO_OK = [("[A].[T]", "control positivo", "ok")] + [
         ([r for r in _TODO_OK if not r[1].startswith("FK")], 2),
         ([*_TODO_OK, ("[A].[U]", "control positivo", "ok")], 2),
         ([("[A].[T]", "control positivo", "ok")], 2),
+        ([*_TODO_OK, ("[A].[U]", "lectura", "sin permiso")], 2),
+        ([*_TODO_OK, ("[A].[U]", "control positivo", "sin datos")], 2),
+        ([*_TODO_OK, ("[A].[T]", "FK g", "no concluyente")], 2),
         ([], 2),
     ],
 )
 def test_la_prueba_de_fuga_no_aprueba_sin_haber_probado(resultados, codigo):
     assert resolver(resultados)[0] == codigo
+
+
+@pytest.mark.parametrize(
+    "error,esperado,usados",
+    [
+        ("(229) sin permiso", "(33504)", [USUARIO, ESCRITOR]),
+        ("(33504) bloqueado", "(33504)", [USUARIO]),
+    ],
+)
+def test_sin_permiso_el_bloqueo_se_prueba_con_el_usuario_de_escritura(
+    error, esperado, usados
+):
+    probados, actual = [], [""]
+
+    def ejecutar(sentencia, *_):
+        sql = str(sentencia)
+        if sql.startswith("EXECUTE AS"):
+            actual[0] = sql.split("'")[1]
+        elif sql.startswith("INSERT"):
+            probados.append(actual[0])
+            texto = error if actual[0] == USUARIO else "(33504) bloqueado"
+            raise DBAPIError(sql, {}, Exception(texto))
+        return MagicMock()
+
+    conn = MagicMock()
+    conn.execute.side_effect = ejecutar
+    assert (
+        veredicto(_intento(conn, 2, "INSERT A.T DEFAULT VALUES")[1], esperado) == "ok"
+    )
+    assert probados == usados
+    assert actual[0] == USUARIO
