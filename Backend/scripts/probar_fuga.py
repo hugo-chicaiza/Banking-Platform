@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import URL, Connection, create_engine, event, text
 from sqlalchemy.exc import DBAPIError
 
-from scripts.generar_aislamiento import ESQUEMA, ROL_APP
+from scripts.generar_aislamiento import ESQUEMA, ROL_APP, _c
 from scripts.verificar_aislamiento import _PREDICADOS_SQL, TABLAS_SQL, revisar
 
 SUFIJO = "_desechable"
@@ -114,6 +114,8 @@ def _intento(
 _OTRO_RUC = "STUFF([RUC], 1, 1, CASE WHEN LEFT([RUC], 1) = '9' THEN '8' ELSE '9' END)"
 
 
+# Los `nosec B608`: los identificadores salen del catálogo, con QUOTENAME o `_c`; el resto
+# son constantes del módulo y los valores van como parámetros
 def _preparar(conn: Connection) -> None:
     conn.execute(
         text(
@@ -125,7 +127,7 @@ def _preparar(conn: Connection) -> None:
     otras = [c for c in columnas if c not in ("[IdEntidad]", "[IdOrganizacionWorkOS]")]
     conn.execute(
         text(
-            "IF NOT EXISTS (SELECT 1 FROM Organizacion.Entidad WHERE IdEntidad = 2) "
+            "IF NOT EXISTS (SELECT 1 FROM Organizacion.Entidad WHERE IdEntidad = 2) "  # nosec B608
             f"INSERT INTO Organizacion.Entidad ({', '.join(['[IdEntidad]', *otras])}) "
             # RUC es único: la copia necesita otro valor
             f"SELECT {', '.join(['2', *(_OTRO_RUC if c == '[RUC]' else c for c in otras)])} "
@@ -150,7 +152,7 @@ def _preparar(conn: Connection) -> None:
         conn.execute(text(f"ALTER ROLE {rol} ADD MEMBER {ESCRITOR}"))
     for politica in conn.scalars(
         text(
-            "SELECT QUOTENAME(name) FROM sys.security_policies "
+            "SELECT QUOTENAME(name) FROM sys.security_policies "  # nosec B608
             f"WHERE schema_id = SCHEMA_ID(N'{ESQUEMA}')"
         )
     ).all():
@@ -169,7 +171,7 @@ def _columnas(conn: Connection, esquema: str, tabla: str) -> list[str]:
                 "AND is_identity = 0 AND is_computed = 0 AND system_type_id <> 189 "
                 "AND generated_always_type = 0 ORDER BY column_id"
             ),
-            {"t": f"[{esquema}].[{tabla}]"},
+            {"t": f"{_c(esquema)}.{_c(tabla)}"},
         )
     )
 
@@ -206,7 +208,7 @@ def _probar_tabla(
     """Devuelve (caso, veredicto) de una tabla Propia."""
 
     def contar(entidad: int | None, donde: str = "") -> tuple[Any, str | None]:
-        sql = f"SELECT COUNT_BIG(*) FROM {tabla}{donde}"
+        sql = f"SELECT COUNT_BIG(*) FROM {tabla}{donde}"  # nosec B608
         fila, error = _intento(conn, entidad, sql, leer=True)
         return (None if fila is None else fila[0]), error
 
@@ -223,24 +225,24 @@ def _probar_tabla(
     casos.append(("control positivo", "ok"))
 
     for caso, sql in (
-        ("actualización cruzada", f"UPDATE {tabla} SET IdEntidad = IdEntidad"),
-        ("borrado cruzado", f"DELETE FROM {tabla} WHERE IdEntidad = 1"),
+        ("actualización cruzada", f"UPDATE {tabla} SET IdEntidad = IdEntidad"),  # nosec B608
+        ("borrado cruzado", f"DELETE FROM {tabla} WHERE IdEntidad = 1"),  # nosec B608
     ):
         afectadas, error = _intento(conn, 2, sql)
         if error is None:
             casos.append((caso, "ok" if afectadas == 0 else "fuga"))
         else:
             casos.append((caso, veredicto(error, BLOQUEADO)))
-    _, error = _intento(conn, 1, f"UPDATE TOP (1) {tabla} SET IdEntidad = 2")
+    _, error = _intento(conn, 1, f"UPDATE TOP (1) {tabla} SET IdEntidad = 2")  # nosec B608
     casos.append(("cambio de entidad", veredicto(error, BLOQUEADO)))
 
     def muestra(donde: str = "") -> dict[str, Any] | None:
-        consulta = f"SELECT TOP (1) {', '.join(columnas)} FROM {tabla}{donde}"
+        consulta = f"SELECT TOP (1) {', '.join(columnas)} FROM {tabla}{donde}"  # nosec B608
         fila, _ = _intento(conn, 1, consulta, leer=True)
         return None if fila is None else {f"p{i}": v for i, v in enumerate(fila)}
 
     insertar = (
-        f"INSERT INTO {tabla} ({', '.join(columnas)}) "
+        f"INSERT INTO {tabla} ({', '.join(columnas)}) "  # nosec B608
         f"VALUES ({', '.join(f':p{i}' for i in range(len(columnas)))})"
     )
     posicion = f"p{[c.lower() for c in columnas].index('[identidad]')}"
@@ -337,7 +339,7 @@ def main() -> int:
         conn.execute(text(f"EXECUTE AS USER = N'{USUARIO}'"))
         try:
             for clave, cols in columnas.items():
-                tabla = f"[{clave[0]}].[{clave[1]}]"
+                tabla = f"{_c(clave[0])}.{_c(clave[1])}"
                 resultados += [
                     (tabla, caso, valor)
                     for caso, valor in _probar_tabla(

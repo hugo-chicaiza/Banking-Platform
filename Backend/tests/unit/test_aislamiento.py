@@ -68,6 +68,11 @@ def test_la_exencion_de_respaldos_es_solo_de_lectura():
     assert f"ADD MEMBER {g.USUARIO_RESPALDOS}" in base
 
 
+def test_un_esquema_que_no_es_identificador_detiene_el_generador():
+    with pytest.raises(ValueError, match="no admitido"):
+        g.politicas([_tabla("Caja'--", "Jornada")])
+
+
 def test_una_propia_sin_columna_detiene_el_generador():
     with pytest.raises(ValueError, match="sin IdEntidad"):
         g.politicas([_tabla("Caja", "Jornada", tipo=None)])

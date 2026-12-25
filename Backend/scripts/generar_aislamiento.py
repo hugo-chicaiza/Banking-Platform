@@ -221,7 +221,7 @@ BEGIN
         WHERE m.role_principal_id = DATABASE_PRINCIPAL_ID(N'{rol}'));
     EXEC (@m_{rol});
     DROP ROLE {rol};
-END;"""
+END;"""  # nosec B608
 
 
 def _base() -> dict[str, str]:
@@ -265,13 +265,16 @@ def politicas(tablas: Iterable[Mapping[Any, Any]]) -> dict[str, str]:
 
     archivos = {}
     for esquema, nombres in por_esquema.items():
+        # Va además en literales, comentarios y nombres de archivo: solo identificadores
+        if not re.fullmatch(r"\w+", esquema):
+            raise ValueError(f"nombre de esquema no admitido: {esquema!r}")
         politica = f"{ESQUEMA}.{_c('Entidad_' + esquema)}"
         predicados = ",\n".join(
             f"ADD {tipo} PREDICATE {ESQUEMA}.fn_{fn}(IdEntidad) ON {_c(esquema)}.{_c(t)}"
             for t in nombres
             for tipo, fn in (("FILTER", "Filtro"), ("BLOCK", "Bloqueo"))
         )
-        existe = f"SELECT 1 FROM sys.security_policies WHERE object_id = OBJECT_ID(N'{politica}')"
+        existe = f"SELECT 1 FROM sys.security_policies WHERE object_id = OBJECT_ID(N'{politica}')"  # nosec B608
         archivos[f"10_politica_{esquema}.up.sql"] = _lote(
             f"Politica del esquema {esquema}, desactivada. Se activa aparte.",
             [
