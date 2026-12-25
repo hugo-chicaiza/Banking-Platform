@@ -480,6 +480,10 @@ def test_repositorio_inserta_id_siguiente_de_la_entidad() -> None:
     assert "MAX(TRY_CONVERT(int, IdAgencia))" in otras
     assert "WHERE IdEntidad = @entidad" in otras
     assert "IF @numero > 999" in otras
+    # Lote sin parámetros: un SET de sesión quedaría en la conexión del pool
+    assert "NOCOUNT" not in sentencia_numero
+    assert "SET @numero = (" in otras
+    assert "SELECT @numero =" not in otras
     sentencia_insert, parametros = conexion.execute.call_args_list[1].args
     assert "INSERT INTO Organizacion.Agencia" in str(sentencia_insert)
     assert parametros["id_agencia"] == "003"
