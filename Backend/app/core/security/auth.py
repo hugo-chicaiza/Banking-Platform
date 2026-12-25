@@ -47,6 +47,7 @@ from workos.types.user_management.session import (
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 from app.core.database.db import DbName, get_engine
 from app.core.security.origen import resolver_origen_front
 from app.core.security.permisos import PERMISOS
@@ -512,6 +513,21 @@ def _roles_de_la_sesion(sesion: Exito) -> tuple[str, ...]:
     return normalizar_roles(sesion.roles, sesion.role)
 
 
+def _fijar_entidad(organizacion: str | None) -> None:
+    """Antes de la primera consulta de la petición: la entidad de la sesión."""
+    try:
+        entidad.fijar(entidad.resolver(organizacion))
+    except entidad.OrganizacionNoRegistrada:
+        logger.warning("auth: sesion de organizacion sin entidad activa")
+        raise problema(
+            403,
+            "ORGANIZACION_NO_AUTORIZADA",
+            "La sesion no pertenece a la organizacion autorizada.",
+        ) from None
+    except entidad.RegistroNoDisponible:
+        raise _no_disponible() from None
+
+
 def _usuario(sesion: Exito) -> Usuario:
     datos = sesion.user
     nombre = " ".join(p for p in (datos.first_name, datos.last_name) if p)
@@ -523,6 +539,7 @@ def _usuario(sesion: Exito) -> Usuario:
             "ORGANIZACION_NO_AUTORIZADA",
             "La sesion no pertenece a la organizacion autorizada.",
         )
+    _fijar_entidad(sesion.organization_id)
     roles = _roles_de_la_sesion(sesion)
     return Usuario(
         id_usuario=datos.id,

@@ -5,6 +5,7 @@ from typing import Literal
 from sqlalchemy import URL, Connection, Engine, create_engine
 
 from app.core.config.settings import get_settings
+from app.core.database.entidad import instalar_contexto
 
 DbName = Literal["cooperativa", "seguridad"]
 
@@ -15,7 +16,9 @@ def get_engine(db: DbName) -> Engine:
         "mssql+pyodbc",
         query={"odbc_connect": get_settings().odbc_connection_string(db)},
     )
-    return create_engine(url, pool_pre_ping=True)
+    engine = create_engine(url, pool_pre_ping=True)
+    instalar_contexto(engine)
+    return engine
 
 
 def cooperativa() -> Iterator[Connection]:

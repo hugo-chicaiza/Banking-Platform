@@ -25,6 +25,7 @@ from app.core.api.errors import ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente, obtener_trace_id
 from app.core.api.schemas import CamelModel, DecimalJSON, ValidarDecimal
 from app.core.config.settings import get_settings
+from app.core.database.entidad import instalar_contexto
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.security.auth import Usuario, UsuarioActual, require_permiso
 from app.core.security.operador import auditar
@@ -203,7 +204,9 @@ def motor_corte() -> Engine:
         "mssql+pyodbc",
         query={"odbc_connect": privada.odbc_connection_string("cooperativa")},
     )
-    return create_engine(url, pool_pre_ping=True, hide_parameters=True)
+    engine = create_engine(url, pool_pre_ping=True, hide_parameters=True)
+    instalar_contexto(engine)
+    return engine
 
 
 CODIGO = "CON-CORTE-E201"
