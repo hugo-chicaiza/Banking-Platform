@@ -226,7 +226,8 @@ jobs:
   ensayo:
     name: Ensayar multientidad (fases 3 y 4)
     if: inputs.modo == 'ensayo'
-    runs-on: ubuntu-latest
+    # Fija: ubuntu-latest ya es 26.04; la 24.04 trae el controlador ODBC
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     environment: respaldos
     permissions:
@@ -253,12 +254,14 @@ jobs:
       - name: Controlador ODBC, dependencias y SqlPackage
         run: |
           set -euo pipefail
-          if ! odbcinst -q -d -n "ODBC Driver 18 for SQL Server" >/dev/null 2>&1; then
-            curl --proto '=https' --proto-redir '=https' -fsSLo /tmp/microsoft-prod.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb
-            sudo dpkg -i /tmp/microsoft-prod.deb
+          # El runner ya trae el repositorio de Microsoft: reinstalar su .deb pregunta por la
+          # clave y falla sin terminal
+          driver="ODBC Driver 18 for SQL Server"
+          if ! odbcinst -q -d -n "$driver" >/dev/null 2>&1; then
             sudo apt-get update -q
-            sudo ACCEPT_EULA=Y apt-get install -y msodbcsql18
+            sudo ACCEPT_EULA=Y DEBIAN_FRONTEND=noninteractive apt-get install -y msodbcsql18
           fi
+          odbcinst -q -d -n "$driver"
           pip install --require-hashes --only-binary :all: -r Backend/requirements.txt
           dotnet tool install --global microsoft.sqlpackage --version "$SQLPACKAGE_VERSION"
           echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
