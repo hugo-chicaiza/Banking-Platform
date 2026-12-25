@@ -40,7 +40,7 @@ def siguiente_secuencial(conn: Connection, fecha: date) -> int | None:
                    THEN 1 ELSE 0 END AS bigint)), 0) AS Invalidos
         FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
         WHERE FechaSistema = :fecha AND IdEntidad = {ENTIDAD_SQL}
-    """),
+    """),  # nosec B608 - solo constantes del codigo
             {"fecha": fecha},
         )
         .mappings()
@@ -73,7 +73,7 @@ def reservar_secuencial_diario(conn: Connection, fecha: date, siguiente: int) ->
                 WHERE IdEntidad = @entidad AND FechaSistema = @fecha;
             ELSE
                 SELECT CAST(NULL AS int) WHERE 1 = 0;
-        """),
+        """),  # nosec B608 - solo constantes del codigo
         {"fecha": fecha, "siguiente": siguiente},
     ).scalar_one_or_none()
     if reservado is None:
@@ -99,7 +99,7 @@ def identificadores_ocupados(conn: Connection, datos: dict[str, Any]) -> bool:
                 STAN = CONVERT(char(6), :stan) OR Secuencial = CONVERT(char(6), :secuencial)
             )
         ) THEN 1 END
-    """),
+    """),  # nosec B608 - solo constantes del codigo
             datos,
         ).scalar_one_or_none()
         is not None
@@ -206,7 +206,7 @@ def reservar_comprobante_ventanilla(
         OUTPUT inserted.UltimoNumero
         WHERE IdEntidad = @entidad AND IdAgencia = :agencia AND IdCanal = :canal
           AND UltimoNumero < 9999999;
-        """),
+        """),  # nosec B608 - solo constantes del codigo
         {"agencia": agencia, "canal": canal, "patron": prefijo + "%"},
     ).scalar_one_or_none()
     if numero is None:

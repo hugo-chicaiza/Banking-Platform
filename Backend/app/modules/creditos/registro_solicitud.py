@@ -126,7 +126,7 @@ _NUMERO = text(f"""
     SELECT COALESCE(MAX(TRY_CONVERT(bigint, SUBSTRING(NumeroSolicitud,6,15))),0)+1
     FROM Credito.CreditoSolicitud
     WHERE IdEntidad = {ENTIDAD_SQL} AND NumeroSolicitud LIKE :prefijo;
-""")
+""")  # nosec B608 - solo constantes del codigo
 
 
 def registrar(

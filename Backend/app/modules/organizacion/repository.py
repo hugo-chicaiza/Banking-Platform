@@ -206,7 +206,7 @@ def insertar_agencia(conn: Connection, datos: dict[str, Any]) -> str:
         IF @numero > 999
             THROW 57980, 'No hay identificadores numericos disponibles.', 1;
         SELECT @numero;
-        """)
+        """)  # nosec B608 - solo constantes del codigo
     ).scalar_one()
 
     id_agencia = f"{int(numero):03d}"

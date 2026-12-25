@@ -137,7 +137,7 @@ def inicial(conn: Connection, regla: ReglaEntrada) -> int:
         conn.execute(
             text(
                 "SELECT COALESCE(MAX(TRY_CONVERT(bigint,SUBSTRING(NumeroCuenta,:posicion,:digitos))),0) FROM Cuentas.Cuenta WITH(UPDLOCK,HOLDLOCK) "
-                f"WHERE IdEntidad = {ENTIDAD_SQL} AND LEN(NumeroCuenta)=:longitud AND NumeroCuenta LIKE :prefijo AND NumeroCuenta NOT LIKE '%[^0-9]%'"
+                f"WHERE IdEntidad = {ENTIDAD_SQL} AND LEN(NumeroCuenta)=:longitud AND NumeroCuenta LIKE :prefijo AND NumeroCuenta NOT LIKE '%[^0-9]%'"  # nosec B608 - solo constantes del codigo
             ),
             {
                 "posicion": posicion,

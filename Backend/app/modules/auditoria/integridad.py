@@ -40,10 +40,10 @@ _COLUMNAS = """Secuencia, HashAnterior, Hash, IdEvento, CodigoEvento, NombreAcci
     FormatoAnterior"""
 _BITACORA = f"""(SELECT {_COLUMNAS} FROM Auditoria.Auditoria WHERE IdEntidad = {ENTIDAD_SQL}
     UNION ALL
-    SELECT {_COLUMNAS} FROM Auditoria.AuditoriaArchivo WHERE IdEntidad = {ENTIDAD_SQL}) AS b"""
+    SELECT {_COLUMNAS} FROM Auditoria.AuditoriaArchivo WHERE IdEntidad = {ENTIDAD_SQL}) AS b"""  # nosec B608 - solo constantes del codigo
 _RANGO = text(f"""
     SELECT MIN(Secuencia), MAX(Secuencia) FROM {_BITACORA}
-    WHERE Secuencia IS NOT NULL AND FechaHoraUTC >= :desde AND FechaHoraUTC < :hasta""")
+    WHERE Secuencia IS NOT NULL AND FechaHoraUTC >= :desde AND FechaHoraUTC < :hasta""")  # nosec B608 - solo constantes del codigo
 _PRIMERA_ROTA = text(f"""
     WITH r AS (
       SELECT Secuencia, HashAnterior, Hash,
@@ -59,12 +59,12 @@ _PRIMERA_ROTA = text(f"""
       AND (Hash IS NULL OR Calculado <> Hash
            OR (Secuencia = 1 AND HashAnterior IS NOT NULL)
            OR (Secuencia > 1 AND (Previa IS NULL OR Secuencia <> Previa + 1
-                                  OR HashAnterior IS NULL OR HashAnterior <> HashPrevio)))""")
+                                  OR HashAnterior IS NULL OR HashAnterior <> HashPrevio)))""")  # nosec B608 - solo constantes del codigo
 # Un eslabón ya verificado que cambió o desapareció (p. ej. borraron el final de la cadena)
 _ANCLA_ROTA = text(f"""
     SELECT MIN(v.SecuenciaHasta) FROM Auditoria.VerificacionIntegridad AS v
     LEFT JOIN {_BITACORA} ON b.Secuencia = v.SecuenciaHasta
-    WHERE v.IdEntidad = {ENTIDAD_SQL} AND v.Resultado = 'Integra' AND v.HashHasta IS NOT NULL AND (b.Hash IS NULL OR b.Hash <> v.HashHasta)""")
+    WHERE v.IdEntidad = {ENTIDAD_SQL} AND v.Resultado = 'Integra' AND v.HashHasta IS NOT NULL AND (b.Hash IS NULL OR b.Hash <> v.HashHasta)""")  # nosec B608 - solo constantes del codigo
 _REGISTRAR = text(f"""
     INSERT Auditoria.VerificacionIntegridad (IdEntidad, SecuenciaDesde, SecuenciaHasta, Resultado, PrimeraRota, HashHasta, EjecutadaPor)
     OUTPUT inserted.IdVerificacion, inserted.SecuenciaDesde, inserted.SecuenciaHasta, inserted.Resultado,
@@ -72,14 +72,14 @@ _REGISTRAR = text(f"""
     SELECT {ENTIDAD_SQL}, :desde, :hasta, :resultado, :primera,
            CASE WHEN :resultado = 'Integra'
                 THEN (SELECT Hash FROM {_BITACORA} WHERE Secuencia = :hasta) END,
-           :por""")
+           :por""")  # nosec B608 - solo constantes del codigo
 _LISTAR = text(f"""
     SELECT IdVerificacion, SecuenciaDesde, SecuenciaHasta, Resultado, PrimeraRota, EjecutadaPor, FechaUTC
     FROM Auditoria.VerificacionIntegridad WHERE IdEntidad = {ENTIDAD_SQL}
-    ORDER BY IdVerificacion DESC OFFSET :offset ROWS FETCH NEXT :page_size ROWS ONLY""")
+    ORDER BY IdVerificacion DESC OFFSET :offset ROWS FETCH NEXT :page_size ROWS ONLY""")  # nosec B608 - solo constantes del codigo
 _CONTAR = text(
     "SELECT COUNT(*) FROM Auditoria.VerificacionIntegridad "
-    f"WHERE IdEntidad = {ENTIDAD_SQL}"
+    f"WHERE IdEntidad = {ENTIDAD_SQL}"  # nosec B608 - solo constantes del codigo
 )
 # Copia idéntica y luego salida de la tabla activa (los disparadores lo comprueban)
 _ARCHIVAR = text("""

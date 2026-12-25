@@ -568,7 +568,7 @@ def generar(cat: Catalogo) -> tuple[str, str]:
     )
     # Con datos de otra entidad las claves simples ya no valen
     una_entidad = [
-        f"IF EXISTS (SELECT 1 FROM {_t(t)} WHERE IdEntidad <> 1)\n"
+        f"IF EXISTS (SELECT 1 FROM {_t(t)} WHERE IdEntidad <> 1)\n"  # nosec B608 - identificadores del catalogo entre corchetes
         f"    THROW 57998, N'Hay datos de otra entidad: no se puede revertir.', 1;"
         for t in sorted(cat.grupos)
         if cat.propia(t)
