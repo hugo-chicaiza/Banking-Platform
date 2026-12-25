@@ -330,7 +330,7 @@ def transformar(cat: Catalogo) -> tuple[list[Clave], list[Foranea]]:
 
 _ENTIDAD_OBLIGATORIA = (
     "DECLARE @IdEntidad smallint = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'));\n"
-    "IF @IdEntidad IS NULL THROW 57953, N'Falta la entidad en la sesion.', 1;"
+    "IF @IdEntidad IS NULL THROW 57997, N'Falta la entidad en la sesion.', 1;"
 )
 _BITACORA = (
     "FROM (SELECT IdEntidad, Secuencia, Hash FROM Auditoria.Auditoria\n"
@@ -563,12 +563,12 @@ def generar(cat: Catalogo) -> tuple[str, str]:
         "IF EXISTS (SELECT 1 FROM sys.default_constraints AS d JOIN sys.columns AS c\n"
         "           ON c.default_object_id = d.object_id\n"
         "           WHERE c.name = N'IdEntidad' AND d.definition = N'((1))')\n"
-        "    THROW 57952, N'Aplique antes la fase 2: hay DEFAULT de IdEntidad fijos.', 1;"
+        "    THROW 57996, N'Aplique antes la fase 2: hay DEFAULT de IdEntidad fijos.', 1;"
     )
     # Con datos de otra entidad las claves simples ya no valen
     una_entidad = [
         f"IF EXISTS (SELECT 1 FROM {_t(t)} WHERE IdEntidad <> 1)\n"
-        f"    THROW 57954, N'Hay datos de otra entidad: no se puede revertir.', 1;"
+        f"    THROW 57998, N'Hay datos de otra entidad: no se puede revertir.', 1;"
         for t in sorted(cat.grupos)
         if cat.propia(t)
     ]
@@ -588,14 +588,19 @@ def main(argv: list[str] | None = None) -> int:
     destino = parser.parse_args(argv).salida.resolve()
     if destino.is_relative_to(Path(__file__).resolve().parents[1] / "migrations"):
         parser.error("la salida no puede quedar en migrations/")
-    destino.mkdir(parents=True, exist_ok=True)
+    # Carpeta nueva: repetir tras aplicar pisaría la reversión con una vacía
+    try:
+        destino.mkdir(parents=True)
+    except FileExistsError:
+        parser.error("la carpeta de salida ya existe: use una nueva")
     for base in ("cooperativa", "seguridad"):
         with get_engine(base).connect() as conn:
             subida, bajada = generar(leer(conn, base))
         for nombre, sql in (("up", subida), ("down", bajada)):
             ruta = destino / f"fase3_{base}.{nombre}.sql"
-            # Con BOM: sqlcmd lee bien los acentos de los módulos
-            ruta.write_text(sql, encoding="utf-8-sig")
+            # Con BOM (UTF-8), por los acentos de los módulos
+            # y sin traducir saltos de línea: los módulos quedan como estaban
+            ruta.write_text(sql, encoding="utf-8-sig", newline="")
             print(ruta)
     return 0
 

@@ -151,8 +151,8 @@ def test_el_sql_exige_confirmar_la_base_y_respeta_el_orden():
     for sql in (subida, bajada):
         assert sql.index("migration_database") < sql.index("BEGIN TRANSACTION")
         assert sql.count("\nGO\n") == 1
-    assert "THROW 57952" in subida
-    assert "THROW 57954" in bajada
+    assert "THROW 57996" in subida
+    assert "THROW 57998" in bajada
     pasos = [
         "DROP CONSTRAINT [FK_Mov_Caja]",
         "DROP CONSTRAINT [PK_Caja]",
@@ -231,7 +231,7 @@ def test_los_parches_casan_con_los_modulos_de_seguridad_del_repositorio():
     assert "CONCAT(N'Auditoria.Cadena:', @IdEntidad)" in registro
     assert "WHERE IdEntidad = @IdEntidad AND Secuencia IS NOT NULL" in registro
     assert "VALUES (@IdEntidad, @UsuarioID," in registro
-    assert "THROW 57953" in registro
+    assert "THROW 57997" in registro
     # La fórmula del hash no cambia: la cadena de la entidad 1 sigue verificando
     assert "fn_HashRegistro(@secuencia, @anterior, @evento," in registro
     for nombre in (
@@ -294,6 +294,19 @@ def test_leer_agrupa_las_columnas_del_catalogo():
     assert cat.foraneas[0].columnas == ("P", "Q")
     assert cat.foraneas[0].ref_columnas == ("X", "Y")
     assert cat.modulos == {"Caja.p": "d"}
+
+
+def test_la_salida_va_a_una_carpeta_nueva_y_sin_traducir_saltos(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(g, "get_engine", MagicMock())
+    monkeypatch.setattr(g, "leer", MagicMock())
+    monkeypatch.setattr(g, "generar", MagicMock(return_value=("a\r\nb\n", "c")))
+    salida = tmp_path / "sql"
+    assert g.main(["--salida", str(salida)]) == 0
+    assert (salida / "fase3_seguridad.up.sql").read_bytes().endswith(b"a\r\nb\n")
+    with pytest.raises(SystemExit):
+        g.main(["--salida", str(salida)])
 
 
 def test_la_salida_no_puede_quedar_en_migraciones():
