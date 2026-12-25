@@ -62,39 +62,70 @@ def test_la_fuga_solo_admite_tablas_sin_datos(salida, admisible):
     assert e.solo_sin_datos(salida) is admisible
 
 
-def test_los_mensajes_de_sqlpackage_salen_sin_valores():
-    salida = (
-        "Processing Table '[Clientes].[Cliente]'.\n"
-        "*** Error exporting database:The permissions granted to user 'ensayo_respaldo' "
-        "are insufficient on table '[Clientes].[Cliente]'.\n"
-        "Value 'Juan Perez' 0102030405 a@b.ec; Password=secreta;\n"
-        "The duplicate key value is (Juan, 7).\n"
-    )
+_ESTADISTICAS = (
+    "User 'u' does not have permission to run DBCC SHOW_STATISTICS for object "
+    "'[Credito].[Impuesto]'."
+)
+_LOGIN = (
+    "Error SQL71501: Error validating element [u]: User: [u] has an unresolved "
+    "reference to Login [l]."
+)
+_RLS = (
+    "*** The row-level security policies of this database restrict some users' ability "
+    "to access data in these tables: '[A].[B], [C].[D]'. Please verify that the "
+    "credentials you're using have sufficient privileges to access all the data in "
+    "these tables."
+)
+
+
+@pytest.mark.parametrize(
+    "salida",
+    [
+        # apóstrofo dentro del valor
+        "*** Error exporting database:Incorrect value 'O'Secreto' for column 'x'.",
+        # truncamiento y clave duplicada repartidos en varias líneas
+        (
+            "Error SQL72014: Msg 2628. String or binary data would be truncated. "
+            "Truncated value: 'Secreto\nSecreto dos'."
+        ),
+        (
+            "Msg 2627. Cannot insert duplicate key. The duplicate key value is (1,\n"
+            "Secreto)."
+        ),
+        # guion sin «*** Error» delante
+        "The executed script:\nINSERT INTO t VALUES (\n N'Secreto')",
+        # texto sin comillas
+        "Error importing row Secreto 0102030405 a@secreto.ec",
+        # una plantilla con algo más en la misma línea
+        _ESTADISTICAS + " Secreto",
+    ],
+)
+def test_de_sqlpackage_no_sale_texto_libre(salida):
     texto = e.mensajes(salida)
-    assert "are insufficient" in texto
-    assert "'ensayo_respaldo'" in texto
-    assert "[Clientes].[Cliente]" in texto
-    for dato in ("Juan", "0102030405", "a@b.ec", "secreta"):
+    for dato in ("Secreto", "0102030405"):
         assert dato not in texto
+    assert e.OMITIDA in texto or "SQL72014" in texto
 
 
-def test_un_valor_tras_n_comilla_sigue_oculto():
-    assert "dato" not in e.mensajes("*** Incorrect value N'dato' here")
+def test_las_causas_conocidas_salen_antes_que_los_avisos():
+    texto = e.mensajes(
+        f"{_RLS}\nExporting data\n"
+        "*** Error exporting database:Could not export schema and data.\n"
+        f"One or more errors occurred. ({_ESTADISTICAS}) ({_ESTADISTICAS})\n"
+        f"{_LOGIN}\n"
+    )
+    assert texto.split(" | ") == [
+        "sin permiso de SHOW_STATISTICS sobre [Credito].[Impuesto]",
+        "SQL71501 el usuario [u] referencia sin resolver al login [l]",
+        "aviso de RLS (tablas omitidas)",
+        e.OMITIDA,
+    ]
 
 
-def test_un_apostrofo_posesivo_no_oculta_el_resto_del_mensaje():
-    texto = e.mensajes("*** Policies restrict some users' ability. Grant X to 'ab cd'.")
-    assert "ability. Grant X to" in texto
-    assert "ab cd" not in texto
-
-
-def test_de_una_linea_larga_quedan_el_principio_y_el_final():
-    texto = e.mensajes("*** inicio " + "[Esquema].[Tabla], " * 100 + "requisito final")
-    assert "inicio" in texto and texto.endswith("requisito final")
-
-
-def test_sin_lineas_de_error_se_muestra_el_final():
-    assert e.mensajes("Connecting\nTime elapsed") == "Connecting | Time elapsed"
+def test_de_un_error_desconocido_quedan_los_codigos():
+    texto = e.mensajes("Error SQL72045: Script execution error.\nMsg 547 en Secreto")
+    assert texto == "SQL72045 | Msg 547"
+    assert e.mensajes("") == "sin salida"
 
 
 def test_una_excepcion_del_motor_se_describe_sin_su_texto():
@@ -157,27 +188,3 @@ def test_el_default_nuevo_no_dispara_la_guarda_de_la_fase_3():
         / "202612251201_multientidad_default_contexto.up.sql"
     ).read_text(encoding="ascii")
     assert "SESSION_CONTEXT(N''IdEntidad'')), 1)) FOR IdEntidad" in sql
-
-
-def test_el_error_real_va_antes_que_los_avisos():
-    texto = e.mensajes(
-        "*** The row-level security policies restrict some users' ability.\n"
-        "Exporting data\n"
-        "*** Error exporting database:Could not export schema and data.\n"
-        "Error SQL71501: User: [u] has an unresolved reference to Login [l].\n"
-    )
-    assert texto.startswith("Error SQL71501")
-    assert "Could not export" in texto and "row-level" not in texto
-
-
-def test_tras_el_error_no_se_publica_el_guion_que_fallo():
-    texto = e.mensajes(
-        "*** Error importing database:Could not import package.\n"
-        "Error SQL72014: Msg 547.\n"
-        "Error SQL72045: Script execution error.  The executed script:\n"
-        "ALTER TABLE [A].[B] ADD CONSTRAINT [C]\n"
-        "    CHECK (x <> 'secreto');\n"
-        "Error SQL72014: Msg 2627 final.\n"
-    )
-    assert "ALTER TABLE" not in texto and "CHECK" not in texto
-    assert "SQL72045" in texto and "2627 final" in texto
