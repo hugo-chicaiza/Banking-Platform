@@ -182,3 +182,65 @@ def test_asiento_resumen_guarda_variacion_y_deduplica(monkeypatch):
         == 0
     )
     assert asentar.call_count == 1
+
+
+@pytest.mark.parametrize("condicion", ["REFINANCIADA", "REESTRUCTURADA"])
+def test_corte_usa_categoria_historica_en_creditos_revisados(monkeypatch, condicion):
+    conn = Mock()
+    conn.execute.return_value.one_or_none.return_value = SimpleNamespace(
+        Anio=2026,
+        Categoria="B1",
+        ProvisionEjercicio=Decimal(10),
+        ProvisionAnteriores=Decimal(0),
+        IdCuentaProvision=31,
+    )
+    calcular = Mock(
+        return_value=provision.ProvisionMes(
+            "B1", Decimal(10), Decimal(10), Decimal(0), Decimal(0), Decimal(0)
+        )
+    )
+    evaluar = Mock(return_value=False)
+    monkeypatch.setattr(corte.riesgo_revision, "evaluar", evaluar)
+    monkeypatch.setattr(provision, "calcular_vigente", calcular)
+    monkeypatch.setattr(provision, "contabilizar_diferencia", Mock(return_value=None))
+    monkeypatch.setattr(corte, "cuenta_contable", lambda *_a, **_k: 31)
+    corte._registrar(
+        conn,
+        FECHA,
+        16,
+        3,
+        SimpleNamespace(IdTipoCredito=2, VencidaDesde=None),
+        BaseDevengo(7, "001", 4, condicion, Decimal(100), Decimal("0.16")),
+    )
+    evaluar.assert_called_once_with(
+        conn, credito=7, corte=FECHA, categoria="B1", dias_mora=0
+    )
+    assert calcular.call_args.kwargs["categoria_previa"] == "B1"
+    assert calcular.call_args.kwargs["recuperacion_acreditada"] is False
+    assert conn.execute.call_args.args[1]["categoria"] == "B1"
+
+
+def test_revision_exige_tres_cuotas_versionadas_y_consecutivas():
+    conn = Mock()
+    historia = SimpleNamespace(
+        Revision=date(2026, 8, 3), Categoria="B1", DesdeCategoria=date(2026, 8, 31)
+    )
+    conn.execute.return_value.one_or_none.return_value = historia
+    cuotas = [
+        SimpleNamespace(Numero=numero, Version=2, Puntual=True) for numero in (3, 2, 1)
+    ]
+    conn.execute.return_value.all.return_value = cuotas
+    args = {"credito": 7, "corte": FECHA, "categoria": "B1", "dias_mora": 0}
+    assert corte.riesgo_revision.evaluar(conn, **args)
+    assert conn.execute.call_args.args[1]["desde"] == date(2026, 8, 31)
+    cuotas[1].Puntual = False
+    assert not corte.riesgo_revision.evaluar(conn, **args)
+    cuotas[1].Puntual = True
+    cuotas[1].Version = 1
+    assert not corte.riesgo_revision.evaluar(conn, **args)
+    cuotas[1].Version = 2
+    cuotas[0].Numero = 4
+    assert not corte.riesgo_revision.evaluar(conn, **args)
+    args["categoria"] = None
+    with pytest.raises(HTTPException, match="CATEGORIA_RIESGO_HISTORICA_NO_CONCILIADA"):
+        corte.riesgo_revision.evaluar(conn, **args)

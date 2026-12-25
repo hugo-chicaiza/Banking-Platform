@@ -10,7 +10,7 @@ from app.core.security.operador import encolar_evento
 from app.modules.contabilidad import repository
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.service import ahora_ecuador
-from app.modules.creditos import maduracion, provision
+from app.modules.creditos import maduracion, provision, riesgo_revision
 from app.modules.creditos.devengo import BaseDevengo
 from app.modules.creditos.devengo_cierre import cartera_al_corte
 
@@ -87,6 +87,17 @@ def _registrar(
             anterior += previo.ProvisionEjercicio
     dias = (fecha - fila.VencidaDesde).days if fila.VencidaDesde is not None else 0
     if base.saldo:
+        categoria_previa = None
+        recuperacion = False
+        if base.condicion in {"REFINANCIADA", "REESTRUCTURADA"}:
+            categoria_previa = previo.Categoria if previo is not None else None
+            recuperacion = riesgo_revision.evaluar(
+                conn,
+                credito=base.credito,
+                corte=fecha,
+                categoria=categoria_previa,
+                dias_mora=dias,
+            )
         resultado = provision.calcular_vigente(
             conn,
             tipo_credito=fila.IdTipoCredito,
@@ -95,6 +106,8 @@ def _registrar(
             dias_mora=dias,
             provision_ejercicio=actual,
             provision_anteriores=anterior,
+            categoria_previa=categoria_previa,
+            recuperacion_acreditada=recuperacion,
         )
     elif previo is not None:
         resultado = provision.ProvisionMes(
