@@ -51,9 +51,21 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
 # Usuarios de prueba de la copia
 DUENO = "ensayo_db_owner"
 RESPALDO = "ensayo_respaldo"
-# Si el usuario exento no basta para exportar con las políticas activas, se le suman uno a
-# uno hasta que exporte: el informe dice cuál falta. El último permite apagar políticas
-PERMISOS_EXPORTAR = ("VIEW DATABASE STATE", "ALTER ANY SECURITY POLICY")
+# El usuario de respaldos real, con un login del contenedor
+ADMIN = "AdminRespaldos"
+# Si con lo que tiene AdminRespaldos no exporta, se prueba cada añadido por separado, del
+# menor al mayor: (nombre, roles, permisos de base, permiso en cada esquema)
+ALTERNATIVAS = (
+    ("ALTER en los esquemas", (), (), "ALTER"),
+    ("db_ddladmin", ("db_ddladmin",), (), ""),
+    (
+        "db_ddladmin y ALTER ANY SECURITY POLICY",
+        ("db_ddladmin",),
+        ("ALTER ANY SECURITY POLICY",),
+        "",
+    ),
+    ("db_owner", ("db_owner",), (), ""),
+)
 
 _MSG = re.compile(r"\bMsg (\d+), Level (\d+), State \d+[^\n]*?Line (\d+)")
 # Los THROW propios (57950-57999) llevan textos fijos
@@ -107,6 +119,8 @@ def resumir(salida: str) -> str:
 def _sin_datos(linea: str) -> str:
     linea = re.sub(r"(?i)(password|pwd)=[^;\s]*", r"\1=***", linea)
     linea = re.sub(r"(?i)(value is) \(.*", r"\1 (…)", linea)
+    # El apóstrofo posesivo del aviso de DacFx no abre comillas
+    linea = linea.replace("some users' ", "some users’ ")
     linea = _ENTRE_COMILLAS.sub(
         lambda m: (
             m[0]
@@ -116,7 +130,9 @@ def _sin_datos(linea: str) -> str:
         linea,
     )
     linea = re.sub(r"\S+@\S+", "…", linea)
-    return re.sub(r"(?<![A-Za-z\d])\d{5,}", "#", linea).strip()[:300]
+    linea = re.sub(r"(?<![A-Za-z\d])\d{5,}", "#", linea).strip()
+    # De las líneas largas (listas de tablas) interesan el principio y el final
+    return linea if len(linea) <= 600 else f"{linea[:300]} … {linea[-300:]}"
 
 
 def mensajes(salida: str) -> str:
@@ -504,30 +520,83 @@ class Ensayo:
             ultimo = f"{tabla}: {quedan} filas en la entidad 2"
         self.fallo(f"{base}: sin probar el INSERT con contexto 2 ({ultimo})")
 
-    def usuario_respaldo(self, base: str) -> str:
-        """El usuario exento, sin db_owner, con lo que hoy tiene el de respaldos."""
+    def _login(self, base: str, login: str) -> str:
         clave = f"Aa1!{secrets.token_hex(16)}"
         self.orden(
             base,
-            f"CREATE LOGIN {RESPALDO}_{base} WITH PASSWORD = N'{clave}', CHECK_POLICY = OFF",
-            f"CREATE USER {RESPALDO} FOR LOGIN {RESPALDO}_{base}",
-            f"ALTER ROLE db_datareader ADD MEMBER {RESPALDO}",
-            f"ALTER ROLE {generar_aislamiento.ROL_LECTURA} ADD MEMBER {RESPALDO}",
-            f"GRANT VIEW DEFINITION TO {RESPALDO}",
+            f"CREATE LOGIN {login} WITH PASSWORD = N'{clave}', CHECK_POLICY = OFF",
         )
         return clave
+
+    def usuarios_respaldo(self, base: str) -> list[tuple[str, str, str]]:
+        """(usuario, login, clave): uno con exactamente lo que tiene AdminRespaldos en
+        Azure y, si está en la copia, el propio AdminRespaldos."""
+        login = f"{RESPALDO}_{base}"
+        usuarios = [(RESPALDO, login, self._login(base, login))]
+        self.orden(
+            base,
+            f"CREATE USER {RESPALDO} FOR LOGIN {login}",
+            f"ALTER ROLE db_datareader ADD MEMBER {RESPALDO}",
+            f"GRANT VIEW DATABASE STATE TO {RESPALDO}",
+            f"GRANT VIEW DEFINITION TO {RESPALDO}",
+        )
+        try:
+            admin = self._admin_de_la_copia(base)
+        except Exception as exc:  # noqa: BLE001 - ensayo_respaldo sigue valiendo
+            self.fallo(f"{base}: no se pudo preparar {ADMIN}: {describir(exc)}")
+            return usuarios
+        return usuarios + admin
+
+    def _admin_de_la_copia(self, base: str) -> list[tuple[str, str, str]]:
+        """El AdminRespaldos restaurado, con un login del contenedor, si está."""
+        if self.filas(base, f"SELECT DATABASE_PRINCIPAL_ID(N'{ADMIN}')")[0][0] is None:
+            return []
+        quien = f"DATABASE_PRINCIPAL_ID(N'{ADMIN}')"
+        roles = [
+            f[0]
+            for f in self.filas(
+                base,
+                "SELECT QUOTENAME(r.name) FROM sys.database_role_members AS m "
+                "JOIN sys.database_principals AS r "
+                "ON r.principal_id = m.role_principal_id "
+                f"WHERE m.member_principal_id = {quien}",  # nosec B608
+            )
+        ]
+        permisos = [
+            f[0]
+            for f in self.filas(
+                base,
+                "SELECT permission_name FROM sys.database_permissions WHERE class = 0 "
+                f"AND state IN ('G', 'W') AND grantee_principal_id = {quien}",  # nosec B608
+            )
+        ]
+        print(f"   {base} · {ADMIN} en la copia: {', '.join(roles + permisos)}")
+        login = f"ensayo_admin_{base}"
+        clave = self._login(base, login)
+        try:
+            self.orden(base, f"ALTER USER {ADMIN} WITH LOGIN = {login}")
+        except pyodbc.Error:
+            # Un usuario contenido o sin login no se reasigna: se rehace igual
+            self.orden(
+                base,
+                f"DROP USER {ADMIN}",
+                f"CREATE USER {ADMIN} FOR LOGIN {login}",
+                *(f"ALTER ROLE {r} ADD MEMBER {ADMIN}" for r in roles),
+                *(f"GRANT {p} TO {ADMIN}" for p in permisos),
+            )
+        return [(ADMIN, login, clave)]
 
     def _sqlpackage(self, *argumentos: str) -> str:
         """Vacío si terminó bien; si no, lo publicable del error."""
         codigo, salida = self._ejecutar(["sqlpackage", *argumentos])
         if not codigo:
             return ""
-        return f"salida {codigo}; {resumir(salida)}; {mensajes(salida)}"
+        return f"salida {codigo}; {mensajes(salida)}"
 
-    def exportar(self, base: DbName, clave: str, archivo: Path) -> str:
+    def exportar(self, base: DbName, login: str, clave: str, archivo: Path) -> str:
         cadena = (
             f"Server=localhost,1433;Database={self.nombres[base]};Encrypt=False;"
-            f"TrustServerCertificate=True;User ID={RESPALDO}_{base};Password={clave}"
+            f"TrustServerCertificate=True;User ID={login};Password={clave}"
         )
         return self._sqlpackage(
             "/Action:Export",
@@ -535,9 +604,95 @@ class Ensayo:
             f"/SourceConnectionString:{cadena}",
         )
 
-    def respaldar(self, base: DbName, clave: str, reales: dict[str, int]) -> None:
-        """Con las políticas activas: exporta con el usuario exento, importa el BACPAC en
-        otra base y compara filas."""
+    def exportar_todos(
+        self, base: DbName, usuarios: list[tuple[str, str, str]], momento: str
+    ) -> list[str]:
+        """Exporta con cada usuario; devuelve los que no pudieron."""
+        malos = []
+        for usuario, login, clave in usuarios:
+            with self.paso(f"respaldo {base} {momento}: exportar con {usuario}"):
+                archivo = self.trabajo / f"{base}_{usuario}.bacpac"
+                error = self.exportar(base, login, clave, archivo)
+                if error:
+                    self.fallo(f"respaldo {base} {momento}, {usuario}: {error}")
+                    malos.append(usuario)
+        return malos
+
+    def _cambiar(
+        self,
+        base: str,
+        roles: tuple[str, ...],
+        permisos: tuple[str, ...],
+        en_esquemas: str,
+        dar: bool,
+    ) -> None:
+        verbo, hacia = ("GRANT", "TO") if dar else ("REVOKE", "FROM")
+        accion = "ADD" if dar else "DROP"
+        sentencias = [f"ALTER ROLE {r} {accion} MEMBER {RESPALDO}" for r in roles]
+        sentencias += [f"{verbo} {p} {hacia} {RESPALDO}" for p in permisos]
+        if en_esquemas:
+            sentencias += [
+                f"{verbo} {en_esquemas} ON SCHEMA::{f[0]} {hacia} {RESPALDO}"
+                for f in self.filas(
+                    base,
+                    "SELECT DISTINCT QUOTENAME(SCHEMA_NAME(schema_id)) FROM sys.tables",
+                )
+            ]
+        self.orden(base, *sentencias)
+
+    def buscar_permiso(self, base: DbName, login: str, clave: str) -> Path | None:
+        """El menor añadido con que el usuario exporta con las políticas activas."""
+        archivo = self.trabajo / f"{base}_{RESPALDO}.bacpac"
+        for nombre, roles, permisos, en_esquemas in ALTERNATIVAS:
+            with self.paso(f"respaldo {base}: exportar con {nombre}"):
+                self._cambiar(base, roles, permisos, en_esquemas, True)
+                error = self.exportar(base, login, clave, archivo)
+                if not error:
+                    apaga = "SÍ" if self.puede_apagar(base) else "no"
+                    self.fallo(
+                        f"respaldo {base}: exporta solo añadiendo {nombre} (con eso "
+                        f"{apaga} puede apagar las políticas); decidirlo antes de "
+                        "aplicarlas"
+                    )
+                else:
+                    self.aviso(f"respaldo {base} con {nombre}: {error}")
+                self._cambiar(base, roles, permisos, en_esquemas, False)
+                if not error:
+                    return archivo
+        self.fallo(f"respaldo {base}: ningún añadido permite exportar")
+        return None
+
+    def puede_apagar(self, base: str) -> bool:
+        """Si el usuario de respaldo apaga una política (se deshace)."""
+        politica = self.filas(
+            base,
+            "SELECT TOP 1 QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) "
+            "FROM sys.security_policies WHERE is_enabled = 1",
+        )[0][0]
+        with self.conexion(base) as cursor:
+            cursor.execute("BEGIN TRANSACTION")
+            try:
+                cursor.execute(f"EXECUTE AS USER = N'{RESPALDO}'")
+                try:
+                    cursor.execute(
+                        f"ALTER SECURITY POLICY {politica} WITH (STATE = OFF)"
+                    )
+                    return True
+                except pyodbc.Error:
+                    return False
+                finally:
+                    cursor.execute("REVERT")
+            finally:
+                cursor.execute("IF @@TRANCOUNT > 0 ROLLBACK")
+
+    def respaldar(
+        self,
+        base: DbName,
+        usuarios: list[tuple[str, str, str]],
+        reales: dict[str, int],
+    ) -> None:
+        """Con las políticas activas: exporta, importa el BACPAC en otra base y compara
+        filas."""
         # La exención, probada aunque sqlpackage falle
         vistas = self.contar(base, list(reales), None, RESPALDO)
         malas = [t for t, n in vistas.items() if n != reales[t]]
@@ -545,24 +700,15 @@ class Ensayo:
         if malas:
             self.fallo(f"{base} · {RESPALDO} no ve todo: {', '.join(malas[:20])}")
         origen = self.particiones(base)
-        archivo = self.trabajo / f"{base}.bacpac"
+        malos = self.exportar_todos(base, usuarios, "con políticas activas")
+        archivo = self.trabajo / f"{base}_{RESPALDO}.bacpac"
+        if RESPALDO in malos:
+            _, login, clave = usuarios[0]
+            encontrado = self.buscar_permiso(base, login, clave)
+            if encontrado is None:
+                return
+            archivo = encontrado
         copia = f"{base}_reimport"
-        with self.paso(f"respaldo {base}: exportar"):
-            error = self.exportar(base, clave, archivo)
-            for permiso in PERMISOS_EXPORTAR:
-                if not error:
-                    break
-                self.aviso(f"respaldo {base}, exportar sin más permisos: {error}")
-                self.orden(base, f"GRANT {permiso} TO {RESPALDO}")
-                error = self.exportar(base, clave, archivo)
-                if not error:
-                    self.fallo(
-                        f"respaldo {base}: exporta solo tras GRANT {permiso}; el usuario de "
-                        "respaldos real lo necesita antes de activar las políticas"
-                    )
-        if error:
-            self.fallo(f"respaldo {base}, exportar: {error}")
-            return
         destino = (
             f"Server=localhost,1433;Database={copia};Encrypt=False;"
             "TrustServerCertificate=True;User ID=sa;"
@@ -630,24 +776,29 @@ class Ensayo:
                         self.fallo(f"fase 3 down, {base}: {cambio}")
 
         reales = {b: self.contar(b, self.propias(b), None) for b in BASES}
+        # Tres momentos para el respaldo: sin políticas (debe ir como en Azure), con las
+        # políticas creadas y apagadas, y activas
+        usuarios: dict[str, list[tuple[str, str, str]]] = {}
+        for base in BASES:
+            try:
+                usuarios[base] = self.usuarios_respaldo(base)
+                self.exportar_todos(base, usuarios[base], "sin políticas")
+            except Exception as exc:  # noqa: BLE001 - que siga el resto
+                self.fallo(f"respaldo {base} sin políticas: {describir(exc)}")
         fase4 = self.trabajo / "fase4"
         with self.paso("fase 4: generar y aplicar"):
             self.generar_fase4(fase4)
             self.fase4(fase4, "00_base.up.sql", "10_politica_*.up.sql", "20_rol.up.sql")
-        # Control: el mismo usuario exporta con las políticas apagadas. Si aquí falla,
-        # la causa no es la seguridad por filas
-        claves: dict[str, str] = {}
         for base in BASES:
-            with self.paso(f"respaldo {base}: exportar con políticas apagadas"):
-                try:
-                    claves[base] = self.usuario_respaldo(base)
-                    error = self.exportar(
-                        base, claves[base], self.trabajo / f"{base}_off.bacpac"
-                    )
-                except Exception as exc:  # noqa: BLE001 - que siga el resto
-                    error = describir(exc)
-                if error:
-                    self.fallo(f"respaldo {base} con políticas apagadas: {error}")
+            try:
+                # AdminRespaldos ya lo agrega 00_base
+                self.orden(
+                    base,
+                    f"ALTER ROLE {generar_aislamiento.ROL_LECTURA} ADD MEMBER {RESPALDO}",
+                )
+                self.exportar_todos(base, usuarios[base], "con políticas apagadas")
+            except Exception as exc:  # noqa: BLE001 - que siga el resto
+                self.fallo(f"respaldo {base} con políticas apagadas: {describir(exc)}")
         with self.paso("fase 4: activar"):
             self.fase4(fase4, "activar_*.sql")
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
@@ -658,7 +809,7 @@ class Ensayo:
                 self.insercion(base, reales[base])
         for base in BASES:
             try:
-                self.respaldar(base, claves[base], reales[base])
+                self.respaldar(base, usuarios[base], reales[base])
             except Exception as exc:  # noqa: BLE001 - que sigan fuga y reversión
                 self.fallo(f"respaldo {base}: {describir(exc)}")
         for base in BASES:

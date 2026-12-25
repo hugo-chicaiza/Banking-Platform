@@ -29,7 +29,7 @@
   **tiene costo; bórrela al terminar**.
 - `modo=ensayo`: restaura el último respaldo de **las dos** bases como `*_desechable` en el SQL Server temporal y
   ensaya la multientidad (`Backend/scripts/ensayo_multientidad.py`): migraciones y fase 3 de ida y vuelta, políticas de
-  la fase 4, fuga entre entidades y respaldo con las políticas activas. El resumen trae los tiempos y los fallos; de los
+  la fase 4, fuga entre entidades y respaldo (sin políticas, apagadas y activas; con los permisos de `AdminRespaldos`). El resumen trae los tiempos y los fallos; de los
   errores solo salen números y nombres de objetos. No toca Azure.
 
 ### Restauración de la base compartida tras un desastre

@@ -78,6 +78,21 @@ def test_los_mensajes_de_sqlpackage_salen_sin_valores():
         assert dato not in texto
 
 
+def test_un_valor_tras_n_comilla_sigue_oculto():
+    assert "dato" not in e.mensajes("*** Incorrect value N'dato' here")
+
+
+def test_un_apostrofo_posesivo_no_oculta_el_resto_del_mensaje():
+    texto = e.mensajes("*** Policies restrict some users' ability. Grant X to 'ab cd'.")
+    assert "ability. Grant X to" in texto
+    assert "ab cd" not in texto
+
+
+def test_de_una_linea_larga_quedan_el_principio_y_el_final():
+    texto = e.mensajes("*** inicio " + "[Esquema].[Tabla], " * 100 + "requisito final")
+    assert "inicio" in texto and texto.endswith("requisito final")
+
+
 def test_sin_lineas_de_error_se_muestra_el_final():
     assert e.mensajes("Connecting\nTime elapsed") == "Connecting | Time elapsed"
 
