@@ -53,18 +53,26 @@ DUENO = "ensayo_db_owner"
 RESPALDO = "ensayo_respaldo"
 # El usuario de respaldos real, con un login del contenedor
 ADMIN = "AdminRespaldos"
-# Si con lo que tiene AdminRespaldos no exporta, se prueba cada añadido por separado, del
-# menor al mayor: (nombre, roles, permisos de base, permiso en cada esquema)
+# Lo que AdminRespaldos tiene en Azure
+PERMISOS_ADMIN = {
+    "[db_datareader]",
+    "CONNECT",
+    "VIEW DATABASE STATE",
+    "VIEW DEFINITION",
+}
+# Si con eso no exporta, se prueba cada añadido por separado, del menos al más peligroso:
+# (nombre, roles, permisos de base, permiso en cada esquema, permisos denegados)
 ALTERNATIVAS = (
-    ("ALTER en los esquemas", (), (), "ALTER"),
-    ("db_ddladmin", ("db_ddladmin",), (), ""),
+    ("ALTER en los esquemas", (), (), "ALTER", ()),
     (
-        "db_ddladmin y ALTER ANY SECURITY POLICY",
+        "db_ddladmin sin ALTER ANY SECURITY POLICY",
         ("db_ddladmin",),
-        ("ALTER ANY SECURITY POLICY",),
+        (),
         "",
+        ("ALTER ANY SECURITY POLICY",),
     ),
-    ("db_owner", ("db_owner",), (), ""),
+    ("db_ddladmin", ("db_ddladmin",), (), "", ()),
+    ("db_owner", ("db_owner",), (), "", ()),
 )
 
 _MSG = re.compile(r"\bMsg (\d+), Level (\d+), State \d+[^\n]*?Line (\d+)")
@@ -570,7 +578,11 @@ class Ensayo:
                 f"AND state IN ('G', 'W') AND grantee_principal_id = {quien}",  # nosec B608
             )
         ]
-        print(f"   {base} · {ADMIN} en la copia: {', '.join(roles + permisos)}")
+        distintos = len(PERMISOS_ADMIN ^ set(roles + permisos))
+        if distintos:
+            self.aviso(f"{base}: {ADMIN} difiere de lo esperado ({distintos})")
+        else:
+            print(f"   {base} · {ADMIN} coincide con lo esperado")
         login = f"ensayo_admin_{base}"
         clave = self._login(base, login)
         try:
@@ -593,7 +605,9 @@ class Ensayo:
             return ""
         return f"salida {codigo}; {mensajes(salida)}"
 
-    def exportar(self, base: DbName, login: str, clave: str, archivo: Path) -> str:
+    def exportar(
+        self, base: DbName, login: str, clave: str, archivo: Path, *opciones: str
+    ) -> str:
         cadena = (
             f"Server=localhost,1433;Database={self.nombres[base]};Encrypt=False;"
             f"TrustServerCertificate=True;User ID={login};Password={clave}"
@@ -602,6 +616,7 @@ class Ensayo:
             "/Action:Export",
             f"/TargetFile:{archivo}",
             f"/SourceConnectionString:{cadena}",
+            *opciones,
         )
 
     def exportar_todos(
@@ -624,12 +639,17 @@ class Ensayo:
         roles: tuple[str, ...],
         permisos: tuple[str, ...],
         en_esquemas: str,
+        negados: tuple[str, ...],
         dar: bool,
     ) -> None:
         verbo, hacia = ("GRANT", "TO") if dar else ("REVOKE", "FROM")
         accion = "ADD" if dar else "DROP"
         sentencias = [f"ALTER ROLE {r} {accion} MEMBER {RESPALDO}" for r in roles]
         sentencias += [f"{verbo} {p} {hacia} {RESPALDO}" for p in permisos]
+        # Un DENY se quita con REVOKE
+        sentencias += [
+            f"{'DENY' if dar else 'REVOKE'} {p} {hacia} {RESPALDO}" for p in negados
+        ]
         if en_esquemas:
             sentencias += [
                 f"{verbo} {en_esquemas} ON SCHEMA::{f[0]} {hacia} {RESPALDO}"
@@ -641,11 +661,23 @@ class Ensayo:
         self.orden(base, *sentencias)
 
     def buscar_permiso(self, base: DbName, login: str, clave: str) -> Path | None:
-        """El menor añadido con que el usuario exporta con las políticas activas."""
+        """Cómo exporta el usuario con las políticas activas: sin permisos nuevos o con
+        el menor añadido."""
         archivo = self.trabajo / f"{base}_{RESPALDO}.bacpac"
-        for nombre, roles, permisos, en_esquemas in ALTERNATIVAS:
+        # DacFx lee las estadísticas para trocear tablas; sin paralelismo quizá no
+        with self.paso(f"respaldo {base}: exportar con /MaxParallelism:1"):
+            error = self.exportar(base, login, clave, archivo, "/MaxParallelism:1")
+            if not error:
+                self.fallo(
+                    f"respaldo {base}: exporta sin permisos nuevos con "
+                    "/MaxParallelism:1; añadirlo a respaldo-bd.yml antes de aplicar "
+                    "las políticas"
+                )
+                return archivo
+            self.aviso(f"respaldo {base} con /MaxParallelism:1: {error}")
+        for nombre, roles, permisos, en_esquemas, negados in ALTERNATIVAS:
             with self.paso(f"respaldo {base}: exportar con {nombre}"):
-                self._cambiar(base, roles, permisos, en_esquemas, True)
+                self._cambiar(base, roles, permisos, en_esquemas, negados, True)
                 error = self.exportar(base, login, clave, archivo)
                 if not error:
                     apaga = "SÍ" if self.puede_apagar(base) else "no"
@@ -656,7 +688,7 @@ class Ensayo:
                     )
                 else:
                     self.aviso(f"respaldo {base} con {nombre}: {error}")
-                self._cambiar(base, roles, permisos, en_esquemas, False)
+                self._cambiar(base, roles, permisos, en_esquemas, negados, False)
                 if not error:
                     return archivo
         self.fallo(f"respaldo {base}: ningún añadido permite exportar")
