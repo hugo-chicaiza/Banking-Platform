@@ -93,6 +93,7 @@ _LARGO_CLAVE = re.compile(r"^Warning! The maximum key length[^\n]*", re.MULTILIN
 _EXPLICA = re.compile(r"^\s*(\*\*\*|Error\b|Warning SQL)|Exception\b")
 # Lo que sigue a esta marca es el error; lo anterior, avisos
 _MARCA_ERROR = re.compile(r"^\s*\*\*\* Error \w+ing database:\s*")
+_OTRO_ERROR = re.compile(r"^\s*(Error SQL|Warning SQL|\*\*\*)")
 _CAUSA = re.compile(r"SQL\d{5}|permission|unresolved")
 _ENTRE_COMILLAS = re.compile(r"(\w*)(\s*)(['\"])(.*?)\3")
 _ANTES_DE_UN_NOMBRE = {
@@ -147,28 +148,34 @@ def _sin_datos(linea: str) -> str:
 
 
 def mensajes(salida: str) -> str:
-    """Las líneas con que sqlpackage explica un fallo, sin valores. Primero la causa."""
+    """Las líneas con que sqlpackage explica un fallo, sin valores ni guiones. Primero
+    la causa."""
     lineas = [x for x in salida.splitlines() if x.strip()]
     marca = next((i for i, x in enumerate(lineas) if _MARCA_ERROR.match(x)), None)
     elegidas: list[str] = []
-    if marca is not None:
-        error = [_MARCA_ERROR.sub("", x) for x in lineas[marca:]]
-        error = [x for x in error if x.strip() and "executed script" not in x]
-        elegidas = [
-            _sin_datos(x) for x in sorted(error, key=lambda x: not _CAUSA.search(x))
-        ]
-    else:
-        seguir = 0
-        for linea in lineas:
-            if "executed script" in linea:
-                seguir = 0
-                continue
+    seguir = 0
+    guion = False
+    for linea in lineas if marca is None else lineas[marca:]:
+        if guion and not _OTRO_ERROR.match(linea):
+            continue
+        # Lo que sigue a "executed script" es SQL, con sus datos
+        guion = "executed script" in linea
+        if guion:
+            seguir = 0
+            linea = linea.split("The executed script")[0]
             if _EXPLICA.search(linea):
-                seguir = 4
-            if seguir:
-                elegidas.append(_sin_datos(linea))
-                seguir -= 1
+                elegidas.append(_sin_datos(_MARCA_ERROR.sub("", linea)))
+            continue
+        if marca is not None or _EXPLICA.search(linea):
+            seguir = 4
+        if seguir:
+            texto = _MARCA_ERROR.sub("", linea)
+            if texto.strip():
+                elegidas.append(_sin_datos(texto))
+            seguir -= 1
     elegidas = elegidas or [_sin_datos(x) for x in lineas[-3:]]
+    if marca is not None:
+        elegidas.sort(key=lambda x: not _CAUSA.search(x))
     return " | ".join(dict.fromkeys(elegidas[:12])) or "sin salida"
 
 
@@ -314,8 +321,8 @@ class Ensayo:
         with self.conexion(base, nombre) as cursor:
             return cursor.execute(sql, *params).fetchall()
 
-    def orden(self, base: str, *sentencias: str) -> None:
-        with self.conexion(base) as cursor:
+    def orden(self, base: str, *sentencias: str, nombre: str = "") -> None:
+        with self.conexion(base, nombre) as cursor:
             for sql in sentencias:
                 cursor.execute(sql)
                 while cursor.nextset():
@@ -539,42 +546,47 @@ class Ensayo:
             ultimo = f"{tabla}: {quedan} filas en la entidad 2"
         self.fallo(f"{base}: sin probar el INSERT con contexto 2 ({ultimo})")
 
-    def contener(self, base: DbName) -> None:
-        """Usuarios con contraseña propia, sin login del servidor: con logins, quien
-        exporta no ve el del otro usuario y sqlpackage falla (SQL71501)."""
-        self.orden(
-            base,
-            "EXEC sys.sp_configure N'contained database authentication', 1",
-            "RECONFIGURE",
-        )
-        get_engine(base).dispose()
-        self.orden(
-            base,
-            "ALTER DATABASE CURRENT SET CONTAINMENT = PARTIAL WITH ROLLBACK IMMEDIATE",
-        )
-
-    def usuarios_respaldo(self, base: DbName) -> list[tuple[str, str, str]]:
-        """(usuario, usuario, clave): uno con exactamente lo que tiene AdminRespaldos en
-        Azure y, si está en la copia, el propio AdminRespaldos."""
-        self.contener(base)
+    def _login(self, base: str, login: str) -> str:
         clave = f"Aa1!{secrets.token_hex(16)}"
         self.orden(
             base,
-            f"CREATE USER {RESPALDO} WITH PASSWORD = N'{clave}'",
+            f"CREATE LOGIN {login} WITH PASSWORD = N'{clave}', CHECK_POLICY = OFF",
+        )
+        return clave
+
+    def usuarios_respaldo(self, base: str) -> list[tuple[str, str, str]]:
+        """(usuario, login, clave): uno con exactamente lo que tiene AdminRespaldos en
+        Azure y, si está en la copia, el propio AdminRespaldos."""
+        login = f"{RESPALDO}_{base}"
+        usuarios = [(RESPALDO, login, self._login(base, login))]
+        self.orden(
+            base,
+            f"CREATE USER {RESPALDO} FOR LOGIN {login}",
             f"ALTER ROLE db_datareader ADD MEMBER {RESPALDO}",
             f"GRANT VIEW DATABASE STATE TO {RESPALDO}",
             f"GRANT VIEW DEFINITION TO {RESPALDO}",
         )
-        usuarios = [(RESPALDO, RESPALDO, clave)]
         try:
             admin = self._admin_de_la_copia(base)
         except Exception as exc:  # noqa: BLE001 - ensayo_respaldo sigue valiendo
             self.fallo(f"{base}: no se pudo preparar {ADMIN}: {describir(exc)}")
             return usuarios
+        # Sin ver el login del otro, sqlpackage falla con SQL71501 al validar
+        logins = [u[1] for u in usuarios + admin]
+        self.orden(
+            base,
+            *(
+                f"GRANT VIEW DEFINITION ON LOGIN::{otro} TO {login}"
+                for login in logins
+                for otro in logins
+                if otro != login
+            ),
+            nombre="master",
+        )
         return usuarios + admin
 
     def _admin_de_la_copia(self, base: str) -> list[tuple[str, str, str]]:
-        """El AdminRespaldos restaurado, con contraseña del contenedor, si está."""
+        """El AdminRespaldos restaurado, con un login del contenedor, si está."""
         if self.filas(base, f"SELECT DATABASE_PRINCIPAL_ID(N'{ADMIN}')")[0][0] is None:
             return []
         quien = f"DATABASE_PRINCIPAL_ID(N'{ADMIN}')"
@@ -601,16 +613,20 @@ class Ensayo:
             self.aviso(f"{base}: {ADMIN} difiere de lo esperado ({distintos})")
         else:
             print(f"   {base} · {ADMIN} coincide con lo esperado")
-        # El usuario restaurado no tiene con qué autenticarse: se rehace igual
-        clave = f"Aa1!{secrets.token_hex(16)}"
-        self.orden(
-            base,
-            f"DROP USER {ADMIN}",
-            f"CREATE USER {ADMIN} WITH PASSWORD = N'{clave}'",
-            *(f"ALTER ROLE {r} ADD MEMBER {ADMIN}" for r in roles),
-            *(f"GRANT {p} TO {ADMIN}" for p in permisos),
-        )
-        return [(ADMIN, ADMIN, clave)]
+        login = f"ensayo_admin_{base}"
+        clave = self._login(base, login)
+        try:
+            self.orden(base, f"ALTER USER {ADMIN} WITH LOGIN = {login}")
+        except pyodbc.Error:
+            # Un usuario contenido o sin login no se reasigna: se rehace igual
+            self.orden(
+                base,
+                f"DROP USER {ADMIN}",
+                f"CREATE USER {ADMIN} FOR LOGIN {login}",
+                *(f"ALTER ROLE {r} ADD MEMBER {ADMIN}" for r in roles),
+                *(f"GRANT {p} TO {ADMIN}" for p in permisos),
+            )
+        return [(ADMIN, login, clave)]
 
     def _sqlpackage(self, *argumentos: str) -> str:
         """Vacío si terminó bien; si no, lo publicable del error."""

@@ -168,3 +168,16 @@ def test_el_error_real_va_antes_que_los_avisos():
     )
     assert texto.startswith("Error SQL71501")
     assert "Could not export" in texto and "row-level" not in texto
+
+
+def test_tras_el_error_no_se_publica_el_guion_que_fallo():
+    texto = e.mensajes(
+        "*** Error importing database:Could not import package.\n"
+        "Error SQL72014: Msg 547.\n"
+        "Error SQL72045: Script execution error.  The executed script:\n"
+        "ALTER TABLE [A].[B] ADD CONSTRAINT [C]\n"
+        "    CHECK (x <> 'secreto');\n"
+        "Error SQL72014: Msg 2627 final.\n"
+    )
+    assert "ALTER TABLE" not in texto and "CHECK" not in texto
+    assert "SQL72045" in texto and "2627 final" in texto
