@@ -228,7 +228,11 @@ def test_los_parches_casan_con_los_modulos_de_seguridad_del_repositorio():
     cambios = g.parchear(g.Catalogo("seguridad", {}, modulos=modulos))
 
     registro = cambios["Auditoria.usp_RegistrarEvento"][0]
-    assert "CONCAT(N'Auditoria.Cadena:', @IdEntidad)" in registro
+    # La entidad 1 conserva el nombre del bloqueo; solo las demás llevan sufijo
+    assert (
+        "CONCAT(N'Auditoria.Cadena', CASE WHEN @IdEntidad <> 1 "
+        "THEN CONCAT(N':', @IdEntidad) END)"
+    ) in registro
     assert "WHERE IdEntidad = @IdEntidad AND Secuencia IS NOT NULL" in registro
     assert "VALUES (@IdEntidad, @UsuarioID," in registro
     assert "THROW 57997" in registro

@@ -370,7 +370,8 @@ PARCHES: dict[str, dict[str, tuple[str, list[tuple[str, str, int]]]]] = {
                     r"SET NOCOUNT ON; SET XACT_ABORT ON;",
                     (
                         f"SET NOCOUNT ON; SET XACT_ABORT ON;\n{_ENTIDAD_OBLIGATORIA}\n"
-                        "DECLARE @recurso nvarchar(255) = CONCAT(N'Auditoria.Cadena:', @IdEntidad);"
+                        "DECLARE @recurso nvarchar(255) = CONCAT(N'Auditoria.Cadena', "
+                        "CASE WHEN @IdEntidad <> 1 THEN CONCAT(N':', @IdEntidad) END);"
                     ),
                     1,
                 ),

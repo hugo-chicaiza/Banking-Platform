@@ -473,8 +473,13 @@ def test_repositorio_inserta_id_siguiente_de_la_entidad() -> None:
     assert repo.insertar_agencia(conexion, datos) == "003"
     assert conexion.execute.call_count == 2
     sentencia_numero = str(conexion.execute.call_args_list[0].args[0])
-    assert "MAX(TRY_CONVERT(int, IdAgencia))" in sentencia_numero
-    assert "WHERE IdEntidad = " in sentencia_numero
+    # Entidad 1: su secuencia de siempre; las demás: MAX + 1 propio, hasta 999
+    una, otras = sentencia_numero.split("ELSE", 1)
+    assert "IF @entidad = 1" in una
+    assert "NEXT VALUE FOR Organizacion.SeqAgenciaId" in una
+    assert "MAX(TRY_CONVERT(int, IdAgencia))" in otras
+    assert "WHERE IdEntidad = @entidad" in otras
+    assert "IF @numero > 999" in otras
     sentencia_insert, parametros = conexion.execute.call_args_list[1].args
     assert "INSERT INTO Organizacion.Agencia" in str(sentencia_insert)
     assert parametros["id_agencia"] == "003"
