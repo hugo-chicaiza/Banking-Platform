@@ -83,6 +83,18 @@ def test_respaldos_recibe_db_ddladmin_con_el_ddl_negado_y_se_revierte():
         assert f"REVOKE {permiso} FROM AdminRespaldos;" in retiro
 
 
+def test_los_permisos_propios_de_azure_se_niegan_solo_si_existen():
+    archivos = g._base()
+    alta, baja = archivos["00_base.up.sql"], archivos["00_base.down.sql"]
+    rol = alta.index("ALTER ROLE db_ddladmin ADD MEMBER")
+    for permiso in g.NEGADOS_SI_EXISTEN:
+        condicion = f"WHERE permission_name = N'{permiso}')"
+        assert alta.index(condicion) < rol
+        assert f"DENY {permiso} TO AdminRespaldos" in alta
+        assert condicion in baja
+        assert f"REVOKE {permiso} FROM AdminRespaldos" in baja
+
+
 def test_la_confirmacion_manual_fija_base_y_entidad():
     sql = (
         g._BACKEND / "scripts" / "sql" / "multientidad" / "confirmar_base.sql"
