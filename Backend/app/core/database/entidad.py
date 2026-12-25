@@ -6,6 +6,9 @@ fija y cada devolución la limpia (sin `@read_only`).
 
 Sin registro (tabla o columna aún sin migrar) hay una sola entidad: la 1. Con una sola
 activa, también la usa lo que no tiene sesión; con varias, queda sin valor.
+
+El SQL que numera o bloquea por entidad usa `ENTIDAD_SQL` y `declarar_recurso`: sin
+contexto vale 1, igual que el DEFAULT de la fase 1.
 """
 
 import logging
@@ -29,6 +32,8 @@ TTL_REGISTRO = 60.0
 _ESPERA_TRAS_FALLO = 5.0
 # SQLSTATE de tabla o columna inexistente: la migración aún no está aplicada
 _SIN_MIGRAR = {"42S02", "42S22"}
+
+ENTIDAD_SQL = "ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1)"
 
 _LEER = text("SELECT IdEntidad, IdOrganizacionWorkOS, Estado FROM Organizacion.Entidad")
 _FIJAR = (
@@ -219,3 +224,15 @@ def _al_devolver(dbapi_conn: Any, registro_pool: Any) -> None:
 def instalar_contexto(destino: Engine | Pool) -> None:
     event.listen(destino, "checkout", _al_prestar)
     event.listen(destino, "checkin", _al_devolver)
+
+
+def declarar_recurso(valor: str) -> str:
+    """Declara @recurso, el nombre de un sp_getapplock. La entidad 1 conserva el nombre
+    de siempre (hay SQL y despliegues que lo esperan); las demás llevan `:<entidad>`.
+
+    `valor` es SQL del propio código (un parámetro enlazado o un literal), nunca un dato.
+    """
+    return (
+        f"DECLARE @recurso nvarchar(255) = CONCAT({valor}, "
+        f"CASE WHEN {ENTIDAD_SQL} <> 1 THEN CONCAT(N':', {ENTIDAD_SQL}) END);"
+    )

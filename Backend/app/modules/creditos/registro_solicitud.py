@@ -10,6 +10,7 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.core.database.db import get_engine
+from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
 from app.modules.clientes.habilitacion import cliente_habilitado
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.creditos import (
@@ -116,14 +117,16 @@ _HISTORIAL = text("""
         (IdSolicitud, Observacion, ModificadoPor, EstadoAnterior, EstadoNuevo, CodigoMotivo, Valores)
     VALUES (:id, :motivo, :actor, :anterior, :estado, :codigo, :valores)
 """)
-_NUMERO = text("""
+_NUMERO = text(f"""
+    {declarar_recurso(":recurso")}
     DECLARE @Estado int;
-    EXEC @Estado = sys.sp_getapplock @Resource=:recurso, @LockMode='Exclusive',
+    EXEC @Estado = sys.sp_getapplock @Resource=@recurso, @LockMode='Exclusive',
         @LockOwner='Transaction', @LockTimeout=5000;
     IF @Estado<0 THROW 57541, 'No se pudo reservar un numero de solicitud.', 1;
     SELECT COALESCE(MAX(TRY_CONVERT(bigint, SUBSTRING(NumeroSolicitud,6,15))),0)+1
-    FROM Credito.CreditoSolicitud WHERE NumeroSolicitud LIKE :prefijo;
-""")
+    FROM Credito.CreditoSolicitud
+    WHERE IdEntidad = {ENTIDAD_SQL} AND NumeroSolicitud LIKE :prefijo;
+""")  # nosec B608 - solo constantes del codigo
 
 
 def registrar(

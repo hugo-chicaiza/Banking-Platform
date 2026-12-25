@@ -18,6 +18,7 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.core.config.settings import get_settings
+from app.core.database.entidad import declarar_recurso
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 
 _Id = Annotated[int, Field(gt=0, le=2147483647)]
@@ -101,9 +102,10 @@ FROM Parametros.LimiteOperacion
 def _bloquear(conn: Connection, recurso: str) -> None:
     """Serializa los cambios de límites dentro de la transacción del llamador."""
     resultado = conn.execute(
-        text("""
+        text(f"""
+        {declarar_recurso(":recurso")}
         DECLARE @r int;
-        EXEC @r=sys.sp_getapplock @Resource=:recurso, @LockMode='Exclusive',
+        EXEC @r=sys.sp_getapplock @Resource=@recurso, @LockMode='Exclusive',
              @LockOwner='Transaction', @LockTimeout=5000;
         SELECT @r;
     """),

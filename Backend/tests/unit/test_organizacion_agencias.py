@@ -460,7 +460,7 @@ def test_codigo_de_agencia_en_alta_y_edicion(cliente, bd, bandeja, longitud) -> 
     assert bd.agencias[id_agencia]["Codigo"] == nuevo_codigo
 
 
-def test_repositorio_inserta_id_generado_por_secuencia() -> None:
+def test_repositorio_inserta_id_siguiente_de_la_entidad() -> None:
     conexion = MagicMock()
     conexion.execute.return_value.scalar_one.return_value = 3
     datos = {
@@ -472,8 +472,18 @@ def test_repositorio_inserta_id_generado_por_secuencia() -> None:
     }
     assert repo.insertar_agencia(conexion, datos) == "003"
     assert conexion.execute.call_count == 2
-    sentencia_secuencia = conexion.execute.call_args_list[0].args[0]
-    assert "NEXT VALUE FOR Organizacion.SeqAgenciaId" in str(sentencia_secuencia)
+    sentencia_numero = str(conexion.execute.call_args_list[0].args[0])
+    # Entidad 1: su secuencia de siempre; las demás: MAX + 1 propio, hasta 999
+    una, otras = sentencia_numero.split("ELSE", 1)
+    assert "IF @entidad = 1" in una
+    assert "NEXT VALUE FOR Organizacion.SeqAgenciaId" in una
+    assert "MAX(TRY_CONVERT(int, IdAgencia))" in otras
+    assert "WHERE IdEntidad = @entidad" in otras
+    assert "IF @numero > 999" in otras
+    # Lote sin parámetros: un SET de sesión quedaría en la conexión del pool
+    assert "NOCOUNT" not in sentencia_numero
+    assert "SET @numero = (" in otras
+    assert "SELECT @numero =" not in otras
     sentencia_insert, parametros = conexion.execute.call_args_list[1].args
     assert "INSERT INTO Organizacion.Agencia" in str(sentencia_insert)
     assert parametros["id_agencia"] == "003"

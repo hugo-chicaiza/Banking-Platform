@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
+from app.core.database.entidad import declarar_recurso
 from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad import cuentas_producto
 from app.modules.contabilidad.asientos import cuenta_imputable_ordinaria
@@ -240,10 +241,11 @@ def guardar_redencion(
 
 def bloquear_anio(conn: Connection, anio: int) -> None:
     resultado = conn.execute(
-        text("""
+        text(f"""
             SET NOCOUNT ON;
+            {declarar_recurso(":recurso")}
             DECLARE @resultado int;
-            EXEC @resultado=sys.sp_getapplock @Resource=:recurso,@LockMode='Exclusive',
+            EXEC @resultado=sys.sp_getapplock @Resource=@recurso,@LockMode='Exclusive',
                  @LockOwner='Transaction',@LockTimeout=5000;
             SELECT @resultado;
         """),
