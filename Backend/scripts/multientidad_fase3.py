@@ -559,11 +559,15 @@ def generar(cat: Catalogo) -> tuple[str, str]:
     modulos = parchear(cat)
     _, avisos = revisar_claves(replace(cat, claves=despues[0], foraneas=despues[1]))
 
-    # El DEFAULT fijo en 1 indica que la fase 2 (contexto de sesión) no está aplicada
+    # El DEFAULT fijo en 1 indica que la fase 2 (contexto de sesión) no está aplicada. Solo
+    # tablas Propia: el registro Organizacion.Entidad puede conservar el suyo
     fase2 = (
         "IF EXISTS (SELECT 1 FROM sys.default_constraints AS d JOIN sys.columns AS c\n"
         "           ON c.default_object_id = d.object_id\n"
-        "           WHERE c.name = N'IdEntidad' AND d.definition = N'((1))')\n"
+        "           JOIN sys.extended_properties AS p ON p.class = 1 AND p.minor_id = 0\n"
+        "           AND p.major_id = c.object_id AND p.name = N'multientidad'\n"
+        "           WHERE c.name = N'IdEntidad' AND d.definition = N'((1))'\n"
+        "           AND CONVERT(nvarchar(40), p.value) = N'Propia')\n"
         "    THROW 57996, N'Aplique antes la fase 2: hay DEFAULT de IdEntidad fijos.', 1;"
     )
     # Con datos de otra entidad las claves simples ya no valen

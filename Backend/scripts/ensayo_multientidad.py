@@ -1,0 +1,554 @@
+"""Ensayo de las fases 3 y 4 sobre copias restauradas. SOLO contra un SQL Server local y
+desechable: reescribe las bases.
+
+Lo lanza `restaurar-bd.yml` (modo=ensayo), desde Backend: python -m scripts.ensayo_multientidad
+Usa Settings (bases `*_desechable` en localhost, login administrativo) y SQL_CONTAINER, el
+contenedor cuyo sqlcmd aplica los guiones como se aplican a mano. SQLCMDPASSWORD es la clave.
+
+Los logs del repositorio son públicos: de cada error solo sale el número, los nombres de
+objetos y el paso. Nunca el texto del motor, que puede llevar valores de filas.
+"""
+
+import contextlib
+import io
+import logging
+import os
+import re
+import secrets
+import subprocess  # nosec B404 - docker y sqlpackage, con argumentos en lista
+import sys
+import tempfile
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pyodbc
+
+from app.core.config.settings import get_settings
+from app.core.database.db import DbName, get_engine
+from scripts import (
+    generar_aislamiento,
+    multientidad_fase3,
+    probar_fuga,
+    verificar_aislamiento,
+    verificar_multientidad,
+)
+
+_BACKEND = Path(__file__).resolve().parents[1]
+_CONFIRMAR = _BACKEND / "scripts" / "sql" / "multientidad" / "confirmar_base.sql"
+BASES: tuple[DbName, ...] = ("cooperativa", "seguridad")
+SUFIJO = "_desechable"
+
+MIGRACIONES: dict[str, tuple[str, ...]] = {
+    "cooperativa": (
+        "202612251200_multientidad_reclasificar",
+        "202612251201_multientidad_default_contexto",
+    ),
+    "seguridad": ("202612251201_multientidad_default_contexto",),
+}
+
+# Usuarios de prueba de la copia
+DUENO = "ensayo_db_owner"
+RESPALDO = "ensayo_respaldo"
+
+_MSG = re.compile(r"\bMsg (\d+), Level (\d+), State \d+[^\n]*?Line (\d+)")
+# Los THROW propios (57950-57999) llevan textos fijos
+_PROPIO = re.compile(r"\bMsg (579[5-9]\d),[^\n]*\n([^\n]*)")
+_CODIGO = re.compile(r"\bSQL\d{5}\b|\((\d{3,6})\)(?=\s*(?:\(SQL|;))")
+_OBJETO = re.compile(
+    r"\b(?:constraint|index name|index|object name|object|table|column)\s+"
+    r"['\"]([\w.$]+)['\"]",
+    re.IGNORECASE,
+)
+_LARGO_CLAVE = re.compile(r"^Warning! The maximum key length[^\n]*", re.MULTILINE)
+
+
+class FalloEnsayo(Exception):
+    """El ensayo no puede seguir. El mensaje es apto para un log público."""
+
+
+def resumir(salida: str) -> str:
+    """Lo publicable de una salida o error del motor: números y nombres de objetos."""
+    partes = [f"Msg {m[1]} nivel {m[2]} línea {m[3]}" for m in _MSG.finditer(salida)]
+    partes += [f"{m[1]}: {m[2].strip()}" for m in _PROPIO.finditer(salida)]
+    partes += [f"código {m[1] or m[0]}" for m in _CODIGO.finditer(salida)]
+    partes += [f"objeto {m[1]}" for m in _OBJETO.finditer(salida)]
+    return "; ".join(dict.fromkeys(partes)) or "sin detalle publicable"
+
+
+def describir(exc: BaseException) -> str:
+    """Una excepción sin datos. Las propias (nombres de objetos) se muestran enteras."""
+    if isinstance(exc, FalloEnsayo | ValueError) and not hasattr(exc, "orig"):
+        return f"{type(exc).__name__}: {exc}"
+    original = getattr(exc, "orig", exc)
+    argumentos = getattr(original, "args", ())
+    estado = str(argumentos[0]) if len(argumentos) > 1 else ""
+    estado = f" {estado}" if re.fullmatch(r"\w{5}", estado) else ""
+    return f"{type(exc).__name__}{estado}: {resumir(str(original))}"
+
+
+def exigir_desechable(servidores: list[str], nombres: list[str]) -> None:
+    if any(s not in {"localhost", "127.0.0.1"} for s in servidores) or any(
+        not n.endswith(SUFIJO) for n in nombres
+    ):
+        raise FalloEnsayo(f"Solo corre contra bases *{SUFIJO} en localhost.")
+
+
+def normalizar_modulo(definicion: str) -> str:
+    """El motor guarda `CREATE OR ALTER` como `CREATE`: se comparan sin esa diferencia."""
+    texto = re.sub(
+        r"\bCREATE(\s+OR\s+ALTER)?\s+",
+        "CREATE ",
+        definicion.replace("\r\n", "\n"),
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    return texto.strip()
+
+
+def diferencias(antes: dict[str, set], despues: dict[str, set]) -> list[str]:
+    """Qué cambió en el esquema, por nombre."""
+    salida = []
+    for parte, valores in antes.items():
+        for signo, cambios in (
+            ("falta", valores - despues[parte]),
+            ("sobra", despues[parte] - valores),
+        ):
+            salida += sorted(f"{parte} {signo}: {v[0]}" for v in cambios)
+    return salida
+
+
+class Ensayo:
+    def __init__(self, trabajo: Path) -> None:
+        self.trabajo = trabajo
+        self.fallos: list[str] = []
+        self.avisos: list[str] = []
+        self.tiempos: list[tuple[str, float]] = []
+        self.ajustes = get_settings()
+        self.nombres = {b: getattr(self.ajustes, f"{b}_db_name") for b in BASES}
+        self.contenedor = os.environ["SQL_CONTAINER"]
+        self._sqlcmd = ""
+
+    # --- utilidades -------------------------------------------------------------------
+
+    @contextmanager
+    def paso(self, nombre: str) -> Iterator[None]:
+        print(f"== {nombre}", flush=True)
+        inicio = time.monotonic()
+        try:
+            yield
+        finally:
+            self.tiempos.append((nombre, time.monotonic() - inicio))
+            print(f"   {self.tiempos[-1][1]:.1f} s", flush=True)
+
+    def fallo(self, texto: str) -> None:
+        self.fallos.append(texto)
+        print(f"FALLO {texto}", flush=True)
+
+    def aviso(self, texto: str) -> None:
+        self.avisos.append(texto)
+        print(f"aviso {texto}", flush=True)
+
+    def _ejecutar(self, orden: list[str]) -> tuple[int, str]:
+        r = subprocess.run(  # nosec B603
+            orden, capture_output=True, encoding="utf-8", errors="replace", check=False
+        )
+        return r.returncode, r.stdout + r.stderr
+
+    def _docker(self, *argumentos: str) -> str:
+        codigo, salida = self._ejecutar(["docker", *argumentos])
+        if codigo:
+            raise FalloEnsayo(f"docker {argumentos[0]} falló")
+        return salida
+
+    def aplicar(self, base: str, *archivos: Path) -> None:
+        """Cada guion con sqlcmd, en la misma sesión que la confirmación de base."""
+        if not self._sqlcmd:
+            self._sqlcmd = self._docker(
+                "exec",
+                self.contenedor,
+                "sh",
+                "-c",
+                "ls /opt/mssql-tools18/bin/sqlcmd /opt/mssql-tools/bin/sqlcmd 2>/dev/null | head -n 1",
+            ).strip()
+            self._docker("exec", self.contenedor, "mkdir", "-p", "/tmp/ensayo")  # nosec B108
+            self._docker("cp", str(_CONFIRMAR), f"{self.contenedor}:/tmp/ensayo/")
+        nombre = self.nombres[base]
+        for archivo in archivos:
+            self._docker("cp", str(archivo), f"{self.contenedor}:/tmp/ensayo/guion.sql")
+            orden = ["docker", "exec", "-e", "SQLCMDPASSWORD", self.contenedor]
+            orden += [self._sqlcmd, "-S", "localhost", "-U", "sa", "-C", "-b", "-I"]
+            orden += ["-f", "65001", "-d", nombre, "-v", f"BaseDestino={nombre}"]
+            orden += ["-i", "/tmp/ensayo/confirmar_base.sql,/tmp/ensayo/guion.sql"]  # nosec B108
+            codigo, salida = self._ejecutar(orden)
+            for linea in _LARGO_CLAVE.findall(salida):
+                self.aviso(f"{archivo.name}: {linea.strip()}")
+            if codigo:
+                raise FalloEnsayo(f"{base}, {archivo.name}: {resumir(salida)}")
+
+    @contextmanager
+    def conexion(self, base: str, nombre: str = "") -> Iterator[Any]:
+        """Cursor propio, sin el contexto automático del pool de la aplicación."""
+        cadena = self.ajustes.odbc_connection_string(base)  # pyright: ignore[reportArgumentType]
+        if nombre:
+            cadena = cadena.replace(
+                f"DATABASE={self.nombres[base]};", f"DATABASE={nombre};"
+            )
+        conn = pyodbc.connect(cadena, autocommit=True)
+        try:
+            yield conn.cursor()
+        finally:
+            conn.close()
+
+    def filas(self, base: str, sql: str, *params: Any, nombre: str = "") -> list:
+        with self.conexion(base, nombre) as cursor:
+            return cursor.execute(sql, *params).fetchall()
+
+    def orden(self, base: str, *sentencias: str) -> None:
+        with self.conexion(base) as cursor:
+            for sql in sentencias:
+                cursor.execute(sql)
+                while cursor.nextset():
+                    pass
+
+    def verificar(self, etiqueta: str, funcion: Any, *args: Any) -> None:
+        if funcion(*args):
+            self.fallo(f"{etiqueta}: con fallos (ver arriba)")
+
+    # --- esquema y filas --------------------------------------------------------------
+
+    def esquema(self, base: DbName) -> dict[str, set]:
+        with get_engine(base).connect() as conn:
+            catalogo = multientidad_fase3.leer(conn, base)
+        columnas = self.filas(
+            base,
+            "SELECT CONCAT(s.name, '.', t.name), d.definition FROM sys.columns AS c "
+            "JOIN sys.tables AS t ON t.object_id = c.object_id "
+            "JOIN sys.schemas AS s ON s.schema_id = t.schema_id "
+            "LEFT JOIN sys.default_constraints AS d ON d.object_id = c.default_object_id "
+            "WHERE c.name = N'IdEntidad'",
+        )
+        return {
+            "clave": {
+                (f"{k.esquema}.{k.tabla}.{k.nombre}", k) for k in catalogo.claves
+            },
+            "FK": {(f"{f.esquema}.{f.tabla}.{f.nombre}", f) for f in catalogo.foraneas},
+            "módulo": {
+                (n, normalizar_modulo(d)) for n, d in catalogo.modulos.items() if d
+            },
+            "IdEntidad": {(c[0], c[1]) for c in columnas},
+            "grupo": {(f"{t[0]}.{t[1]}", g) for t, g in catalogo.grupos.items()},
+        }
+
+    def particiones(self, base: str, nombre: str = "") -> dict[str, int]:
+        """Filas por tabla desde sys.partitions: las políticas no le afectan."""
+        return {
+            f[0]: f[1]
+            for f in self.filas(
+                base,
+                "SELECT s.name + '.' + t.name, SUM(p.rows) FROM sys.tables AS t "
+                "JOIN sys.schemas AS s ON s.schema_id = t.schema_id "
+                "JOIN sys.partitions AS p ON p.object_id = t.object_id "
+                "AND p.index_id IN (0, 1) GROUP BY s.name, t.name",
+                nombre=nombre,
+            )
+        }
+
+    def propias(self, base: str) -> list[str]:
+        return [
+            f"[{f[0]}].[{f[1]}]"
+            for f in self.filas(
+                base,
+                "SELECT s.name, t.name FROM sys.tables AS t "
+                "JOIN sys.schemas AS s ON s.schema_id = t.schema_id "
+                "JOIN sys.extended_properties AS p ON p.class = 1 AND p.minor_id = 0 "
+                "AND p.major_id = t.object_id AND p.name = N'multientidad' "
+                "WHERE CONVERT(nvarchar(40), p.value) = N'Propia' ORDER BY 1, 2",
+            )
+        ]
+
+    def contar(
+        self, base: str, tablas: list[str], entidad: int | None, usuario: str = ""
+    ) -> dict[str, int]:
+        with self.conexion(base) as cursor:
+            if entidad is not None:
+                cursor.execute(
+                    "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = ?",
+                    entidad,
+                )
+            if usuario:
+                cursor.execute(f"EXECUTE AS USER = N'{usuario}'")
+            return {
+                t: cursor.execute(f"SELECT COUNT_BIG(*) FROM {t}").fetchval()  # nosec B608
+                for t in tablas
+            }
+
+    # --- pasos ------------------------------------------------------------------------
+
+    def preparar(self) -> None:
+        for base in BASES:
+            self.orden(
+                base,
+                "IF NOT EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 0 "
+                "AND name = N'multientidad_desechable') EXEC sys.sp_addextendedproperty "
+                "@name = N'multientidad_desechable', @value = 1;",
+            )
+        if verificar_multientidad.main([]):
+            raise FalloEnsayo("El respaldo no tiene la fase 1 completa (ver arriba).")
+
+    def migraciones(self, sentido: str) -> None:
+        for base in BASES:
+            nombres = MIGRACIONES[base]
+            if sentido == "down":
+                nombres = nombres[::-1]
+            carpeta = _BACKEND / "migrations" / base
+            self.aplicar(base, *(carpeta / f"{n}.{sentido}.sql" for n in nombres))
+
+    def fase3(self, carpeta: Path, sentido: str) -> None:
+        for base in BASES:
+            self.aplicar(base, carpeta / f"fase3_{base}.{sentido}.sql")
+
+    def generar_fase4(self, carpeta: Path) -> None:
+        if generar_aislamiento.main(["--salida", str(carpeta)]):
+            raise FalloEnsayo("No se pudo generar la fase 4 (ver arriba).")
+
+    def fase4(self, carpeta: Path, *patrones: str) -> None:
+        for base in BASES:
+            for patron in patrones:
+                self.aplicar(base, *sorted((carpeta / base).glob(patron)))
+
+    def aislamiento(self, reales: dict[str, dict[str, int]]) -> None:
+        """Criterio 4: dbo y db_owner sin filas ajenas; el usuario de respaldo, todas."""
+        for base in BASES:
+            tablas = list(reales[base])
+            con_datos = sum(1 for n in reales[base].values() if n)
+            self.orden(
+                base,
+                f"CREATE USER {DUENO} WITHOUT LOGIN",
+                f"ALTER ROLE db_owner ADD MEMBER {DUENO}",
+            )
+            for usuario, quien in (("", "dbo"), (DUENO, "miembro de db_owner")):
+                for entidad, caso, esperadas in (
+                    (None, "sin contexto", None),
+                    (2, "entidad 2", None),
+                    (1, "entidad 1", reales[base]),
+                ):
+                    vistas = self.contar(base, tablas, entidad, usuario)
+                    malas = [
+                        t
+                        for t, n in vistas.items()
+                        if n != (esperadas[t] if esperadas else 0)
+                    ]
+                    print(
+                        f"   {base} · {quien} · {caso}: {len(tablas)} tablas Propia "
+                        f"({con_datos} con datos), {len(malas)} distintas de lo esperado"
+                    )
+                    if malas:
+                        self.fallo(
+                            f"{base} · {quien} · {caso}: {', '.join(malas[:20])}"
+                        )
+            existe = self.filas(
+                base, "SELECT DATABASE_PRINCIPAL_ID(N'AdminRespaldos')"
+            )[0][0]
+            if existe is None:
+                self.aviso(f"{base}: AdminRespaldos no existe como usuario en la copia")
+                continue
+            try:
+                vistas = self.contar(base, tablas, None, "AdminRespaldos")
+            except pyodbc.Error as exc:
+                self.aviso(f"{base}: AdminRespaldos no pudo contar: {describir(exc)}")
+                continue
+            malas = [t for t, n in vistas.items() if n != reales[base][t]]
+            print(f"   {base} · AdminRespaldos: {len(malas)} tablas con filas de menos")
+            if malas:
+                self.fallo(
+                    f"{base} · AdminRespaldos no ve todo: {', '.join(malas[:20])}"
+                )
+
+    def respaldar(self, base: str) -> None:
+        """Exporta con las políticas activas, con un usuario exento sin db_owner, e
+        importa el BACPAC en otra base para comparar filas."""
+        clave = f"Aa1!{secrets.token_hex(16)}"
+        self.orden(
+            base,
+            f"CREATE LOGIN {RESPALDO}_{base} WITH PASSWORD = N'{clave}', CHECK_POLICY = OFF",
+            f"CREATE USER {RESPALDO} FOR LOGIN {RESPALDO}_{base}",
+            f"ALTER ROLE db_datareader ADD MEMBER {RESPALDO}",
+            f"ALTER ROLE {generar_aislamiento.ROL_LECTURA} ADD MEMBER {RESPALDO}",
+            f"GRANT VIEW DEFINITION TO {RESPALDO}",
+        )
+        origen = self.particiones(base)
+        archivo = self.trabajo / f"{base}.bacpac"
+        servidor = "Server=localhost,1433;Encrypt=False;TrustServerCertificate=True"
+        copia = f"{base}_reimport"
+        for accion, orden in (
+            (
+                "exportar",
+                [
+                    "/Action:Export",
+                    f"/TargetFile:{archivo}",
+                    (
+                        f"/SourceConnectionString:{servidor};Database={self.nombres[base]};"
+                        f"User ID={RESPALDO}_{base};Password={clave}"
+                    ),
+                ],
+            ),
+            (
+                "importar",
+                [
+                    "/Action:Import",
+                    f"/SourceFile:{archivo}",
+                    (
+                        f"/TargetConnectionString:{servidor};Database={copia};User ID=sa;"
+                        f"Password={os.environ['SQLCMDPASSWORD']}"
+                    ),
+                ],
+            ),
+        ):
+            with self.paso(f"respaldo {base}: {accion}"):
+                codigo, salida = self._ejecutar(["sqlpackage", *orden, "/Quiet:True"])
+            if codigo:
+                self.fallo(f"respaldo {base}, {accion}: {resumir(salida)}")
+                return
+        restaurado = self.particiones(base, copia)
+        malas = sorted(t for t, n in origen.items() if restaurado.get(t) != n)
+        print(
+            f"   {base}: {len(origen)} tablas, {sum(origen.values())} filas en la copia, "
+            f"{sum(restaurado.values())} en el respaldo reimportado"
+        )
+        if malas:
+            self.fallo(f"respaldo {base} incompleto: {', '.join(malas[:20])}")
+
+    def fuga(self, base: DbName) -> None:
+        os.environ["FUGA_ODBC"] = self.ajustes.odbc_connection_string(base)
+        salida = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(salida):
+                codigo = probar_fuga.main()
+        except Exception as exc:  # noqa: BLE001 - que sigan la bajada y la reversión
+            self.fallo(f"probar_fuga {base}: {describir(exc)}")
+            return
+        finally:
+            print(salida.getvalue(), end="")
+        # 2 también es "mala configuración": solo vale si llegó a la línea de totales
+        if codigo == 2 and f"{self.nombres[base]}: {{" in salida.getvalue():
+            self.aviso(f"probar_fuga {base}: quedan casos sin probar (salida 2)")
+        elif codigo:
+            self.fallo(f"probar_fuga {base}: salida {codigo}")
+
+    def correr(self) -> None:
+        with self.paso("preparar y comprobar la fase 1"):
+            self.preparar()
+        inicial = {b: self.esquema(b) for b in BASES}
+        filas = {b: self.particiones(b) for b in BASES}
+
+        for sentido in ("up", "down", "up"):
+            with self.paso(f"migraciones: {sentido}"):
+                self.migraciones(sentido)
+
+        fase3 = self.trabajo / "fase3"
+        with self.paso("fase 3: generar"):
+            multientidad_fase3.main(["--salida", str(fase3)])
+        sin_fase3 = {b: self.esquema(b) for b in BASES}
+        for vuelta, sentido in enumerate(("up", "down", "up")):
+            with self.paso(f"fase 3: {sentido}"):
+                self.fase3(fase3, sentido)
+            if sentido == "up":
+                with self.paso(f"verificar --claves ({vuelta // 2 + 1})"):
+                    self.verificar(
+                        "verificar --claves", verificar_multientidad.main, ["--claves"]
+                    )
+            else:
+                for base in BASES:
+                    for cambio in diferencias(sin_fase3[base], self.esquema(base)):
+                        self.fallo(f"fase 3 down, {base}: {cambio}")
+
+        reales = {b: self.contar(b, self.propias(b), None) for b in BASES}
+        fase4 = self.trabajo / "fase4"
+        with self.paso("fase 4: generar y aplicar"):
+            self.generar_fase4(fase4)
+            self.fase4(fase4, "00_base.up.sql", "10_politica_*.up.sql", "20_rol.up.sql")
+        with self.paso("fase 4: activar"):
+            self.fase4(fase4, "activar_*.sql")
+            self.verificar("verificar_aislamiento", verificar_aislamiento.main)
+        with self.paso("fase 4: filas por contexto y usuario"):
+            self.aislamiento(reales)
+        for base in BASES:
+            try:
+                self.respaldar(base)
+            except Exception as exc:  # noqa: BLE001 - que sigan fuga y reversión
+                self.fallo(f"respaldo {base}: {describir(exc)}")
+        for base in BASES:
+            with self.paso(f"probar_fuga {base}"):
+                self.fuga(base)
+        with self.paso("fase 4: desactivar y bajar"):
+            self.fase4(
+                fase4,
+                "desactivar_*.sql",
+                "10_politica_*.down.sql",
+                "20_rol.down.sql",
+                "00_base.down.sql",
+            )
+        with self.paso("fase 3: down"):
+            self.fase3(fase3, "down")
+        with self.paso("migraciones: down"):
+            self.migraciones("down")
+        for base in BASES:
+            for cambio in diferencias(inicial[base], self.esquema(base)):
+                self.fallo(f"reversión completa, {base}: {cambio}")
+            despues = self.particiones(base)
+            for tabla, n in filas[base].items():
+                # probar_fuga agrega la segunda entidad al registro
+                if despues.get(tabla) != n and tabla != "Organizacion.Entidad":
+                    self.fallo(f"{base}: {tabla} pasó de {n} a {despues.get(tabla)}")
+
+    def resumen(self) -> str:
+        return "\n".join(
+            [
+                "### Ensayo multientidad: "
+                + ("CON FALLOS" if self.fallos else "correcto"),
+                "",
+                "| Paso | Segundos |",
+                "|---|---|",
+                *(f"| {paso} | {segundos:.1f} |" for paso, segundos in self.tiempos),
+                "",
+                *(f"- FALLO {f}" for f in self.fallos),
+                *(f"- aviso {a}" for a in self.avisos),
+                "",
+            ]
+        )
+
+
+def main() -> int:
+    # Las bibliotecas registran errores con su texto completo
+    logging.disable(logging.CRITICAL)
+    # Sin pool de ODBC: una conexión cerrada no conserva usuario ni contexto
+    pyodbc.pooling = False
+    ensayo = None
+    try:
+        ajustes = get_settings()
+        exigir_desechable(
+            [getattr(ajustes, f"{b}_db_server") for b in BASES],
+            [getattr(ajustes, f"{b}_db_name") for b in BASES],
+        )
+        with tempfile.TemporaryDirectory() as trabajo:
+            ensayo = Ensayo(Path(trabajo))
+            ensayo.correr()
+    except Exception as exc:  # noqa: BLE001 - la traza podría publicar datos
+        texto = f"interrumpido: {describir(exc)}"
+        if ensayo is None:
+            print(texto)
+            return 1
+        ensayo.fallo(texto)
+    resumen = ensayo.resumen()
+    print(resumen)
+    if ruta := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(ruta, "a", encoding="utf-8") as destino:
+            destino.write(resumen)
+    return 1 if ensayo.fallos else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

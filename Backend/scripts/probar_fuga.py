@@ -215,7 +215,10 @@ def _probar_tabla(
     casos = []
     sin_contexto, error = contar(None)
     if error:
-        return [("lectura", "sin permiso" if SIN_PERMISO in error else error)]
+        # Sin el texto del error: puede llevar datos y la salida va a logs públicos
+        return [
+            ("lectura", "sin permiso" if SIN_PERMISO in error else "no concluyente")
+        ]
     casos.append(("sin contexto", "ok" if sin_contexto == 0 else "fuga"))
     ajenas, _ = contar(2, " WHERE IdEntidad <> 2")
     casos.append(("lectura cruzada", "ok" if ajenas == 0 else "fuga"))

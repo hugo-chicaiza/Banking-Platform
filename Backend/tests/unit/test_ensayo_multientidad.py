@@ -1,0 +1,101 @@
+"""Ensayo de multientidad: lo que se puede probar sin motor SQL."""
+
+from pathlib import Path
+
+import pytest
+
+from scripts import ensayo_multientidad as e
+from scripts import multientidad_fase3 as g
+
+_RAIZ = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize(
+    "salida",
+    [
+        (
+            "Msg 2627, Level 14, State 1, Server x, Line 3\n"
+            "Violation of PRIMARY KEY constraint 'PK_Cliente'. Cannot insert duplicate key in "
+            "object 'Clientes.Cliente'. The duplicate key value is (0102030405, 998877)."
+        ),
+        (
+            "[23000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]Violation of UNIQUE KEY "
+            "constraint 'PK_Cliente'. Cannot insert duplicate key in object 'Clientes.Cliente'. "
+            "The duplicate key value is (0102030405). (2627) (SQLExecDirectW)"
+        ),
+    ],
+)
+def test_el_resumen_de_un_error_no_lleva_datos(salida):
+    texto = e.resumir(salida)
+    assert "2627" in texto
+    assert "PK_Cliente" in texto
+    assert "Clientes.Cliente" in texto
+    assert "0102030405" not in texto
+    assert "998877" not in texto
+
+
+def test_el_resumen_muestra_el_texto_de_los_throw_propios():
+    salida = "Msg 57996, Level 16, State 1, Server x, Line 9\nAplique antes la fase 2."
+    assert "Aplique antes la fase 2." in e.resumir(salida)
+
+
+def test_una_excepcion_del_motor_se_describe_sin_su_texto():
+    exc = RuntimeError("23000", "valor secreto 1712345678 (2627) (SQLExecDirectW)")
+    texto = e.describir(exc)
+    assert "2627" in texto
+    assert "secreto" not in texto
+
+
+@pytest.mark.parametrize(
+    "servidores,nombres",
+    [
+        (["prod.database.windows.net"], ["A_desechable"]),
+        (["localhost"], ["CooperativaDB"]),
+    ],
+)
+def test_solo_corre_contra_copias_locales(servidores, nombres):
+    with pytest.raises(e.FalloEnsayo):
+        e.exigir_desechable(servidores, nombres)
+    e.exigir_desechable(["localhost"], ["CooperativaDB_desechable"])
+
+
+def test_la_reversion_ignora_create_or_alter_y_detecta_cambios():
+    assert e.normalizar_modulo(
+        "CREATE   PROCEDURE p AS\r\nSELECT 1;"
+    ) == e.normalizar_modulo("CREATE OR ALTER PROCEDURE p AS\nSELECT 1;")
+    assert e.diferencias({"clave": {("a", 1)}}, {"clave": {("a", 2)}}) == [
+        "clave falta: a",
+        "clave sobra: a",
+    ]
+    assert e.diferencias({"clave": {("a", 1)}}, {"clave": {("a", 1)}}) == []
+
+
+def test_las_migraciones_del_ensayo_existen_en_las_dos_direcciones():
+    for base, nombres in e.MIGRACIONES.items():
+        for nombre in nombres:
+            for sentido in ("up", "down"):
+                assert (
+                    _RAIZ / "migrations" / base / f"{nombre}.{sentido}.sql"
+                ).is_file()
+
+
+def test_la_guarda_de_la_fase_3_solo_mira_las_tablas_propias():
+    catalogo = g.Catalogo("seguridad", {}, modulos={})
+    parches = g.PARCHES["seguridad"]
+    g.PARCHES["seguridad"] = {}
+    try:
+        subida = g.generar(catalogo)[0]
+    finally:
+        g.PARCHES["seguridad"] = parches
+    assert "p.name = N'multientidad'" in subida
+    assert "CONVERT(nvarchar(40), p.value) = N'Propia'" in subida
+
+
+def test_el_default_nuevo_no_dispara_la_guarda_de_la_fase_3():
+    sql = (
+        _RAIZ
+        / "migrations"
+        / "seguridad"
+        / "202612251201_multientidad_default_contexto.up.sql"
+    ).read_text(encoding="ascii")
+    assert "SESSION_CONTEXT(N''IdEntidad'')), 1)) FOR IdEntidad" in sql
