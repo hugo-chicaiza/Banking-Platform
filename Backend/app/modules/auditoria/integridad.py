@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import ENTIDAD_SQL
 from app.core.security import audit
 from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
@@ -31,10 +32,19 @@ _DESFASE_UTC = timedelta(hours=5)  # Ecuador, UTC-5 todo el año
 PARAMETRO_EDAD_ARCHIVO = "AUD_EDAD_ARCHIVO_ANIOS"
 LOTE_ARCHIVO = 1000
 
-_RANGO = text("""
-    SELECT MIN(Secuencia), MAX(Secuencia) FROM Auditoria.vw_Bitacora
+# Cada entidad tiene su cadena. Se leen las tablas base (y no vw_Bitacora) porque ya tienen
+# IdEntidad desde la fase 1
+_COLUMNAS = """Secuencia, HashAnterior, Hash, IdEvento, CodigoEvento, NombreAccion, FechaHoraUTC,
+    FechaHora, UsuarioID, TablaAfectada, IDRegistro, DireccionIP, Descripcion, Resultado,
+    RolesWorkOS, IdAgencia, IdSesion, Canal, IdCorrelacion, TipoObjetivo, IdObjetivo, Cambios,
+    FormatoAnterior"""
+_BITACORA = f"""(SELECT {_COLUMNAS} FROM Auditoria.Auditoria WHERE IdEntidad = {ENTIDAD_SQL}
+    UNION ALL
+    SELECT {_COLUMNAS} FROM Auditoria.AuditoriaArchivo WHERE IdEntidad = {ENTIDAD_SQL}) AS b"""
+_RANGO = text(f"""
+    SELECT MIN(Secuencia), MAX(Secuencia) FROM {_BITACORA}
     WHERE Secuencia IS NOT NULL AND FechaHoraUTC >= :desde AND FechaHoraUTC < :hasta""")
-_PRIMERA_ROTA = text("""
+_PRIMERA_ROTA = text(f"""
     WITH r AS (
       SELECT Secuencia, HashAnterior, Hash,
              Auditoria.fn_HashRegistro(Secuencia, HashAnterior, IdEvento, CodigoEvento, NombreAccion,
@@ -42,7 +52,7 @@ _PRIMERA_ROTA = text("""
            RolesWorkOS, IdAgencia, IdSesion, Canal, IdCorrelacion, TipoObjetivo, IdObjetivo, Cambios, FormatoAnterior) AS Calculado,
              LAG(Secuencia) OVER (ORDER BY Secuencia) AS Previa,
              LAG(Hash) OVER (ORDER BY Secuencia) AS HashPrevio
-      FROM Auditoria.vw_Bitacora WHERE Secuencia BETWEEN :desde - 1 AND :hasta)
+      FROM {_BITACORA} WHERE Secuencia BETWEEN :desde - 1 AND :hasta)
     SELECT MIN(CASE WHEN Previa IS NOT NULL AND Secuencia <> Previa + 1 THEN Previa + 1 ELSE Secuencia END)
     FROM r
     WHERE Secuencia >= :desde
@@ -51,23 +61,26 @@ _PRIMERA_ROTA = text("""
            OR (Secuencia > 1 AND (Previa IS NULL OR Secuencia <> Previa + 1
                                   OR HashAnterior IS NULL OR HashAnterior <> HashPrevio)))""")
 # Un eslabón ya verificado que cambió o desapareció (p. ej. borraron el final de la cadena)
-_ANCLA_ROTA = text("""
+_ANCLA_ROTA = text(f"""
     SELECT MIN(v.SecuenciaHasta) FROM Auditoria.VerificacionIntegridad AS v
-    LEFT JOIN Auditoria.vw_Bitacora AS a ON a.Secuencia = v.SecuenciaHasta
-    WHERE v.Resultado = 'Integra' AND v.HashHasta IS NOT NULL AND (a.Hash IS NULL OR a.Hash <> v.HashHasta)""")
-_REGISTRAR = text("""
-    INSERT Auditoria.VerificacionIntegridad (SecuenciaDesde, SecuenciaHasta, Resultado, PrimeraRota, HashHasta, EjecutadaPor)
+    LEFT JOIN {_BITACORA} ON b.Secuencia = v.SecuenciaHasta
+    WHERE v.IdEntidad = {ENTIDAD_SQL} AND v.Resultado = 'Integra' AND v.HashHasta IS NOT NULL AND (b.Hash IS NULL OR b.Hash <> v.HashHasta)""")
+_REGISTRAR = text(f"""
+    INSERT Auditoria.VerificacionIntegridad (IdEntidad, SecuenciaDesde, SecuenciaHasta, Resultado, PrimeraRota, HashHasta, EjecutadaPor)
     OUTPUT inserted.IdVerificacion, inserted.SecuenciaDesde, inserted.SecuenciaHasta, inserted.Resultado,
            inserted.PrimeraRota, inserted.EjecutadaPor, inserted.FechaUTC
-    SELECT :desde, :hasta, :resultado, :primera,
+    SELECT {ENTIDAD_SQL}, :desde, :hasta, :resultado, :primera,
            CASE WHEN :resultado = 'Integra'
-                THEN (SELECT Hash FROM Auditoria.vw_Bitacora WHERE Secuencia = :hasta) END,
+                THEN (SELECT Hash FROM {_BITACORA} WHERE Secuencia = :hasta) END,
            :por""")
-_LISTAR = text("""
+_LISTAR = text(f"""
     SELECT IdVerificacion, SecuenciaDesde, SecuenciaHasta, Resultado, PrimeraRota, EjecutadaPor, FechaUTC
-    FROM Auditoria.VerificacionIntegridad
+    FROM Auditoria.VerificacionIntegridad WHERE IdEntidad = {ENTIDAD_SQL}
     ORDER BY IdVerificacion DESC OFFSET :offset ROWS FETCH NEXT :page_size ROWS ONLY""")
-_CONTAR = text("SELECT COUNT(*) FROM Auditoria.VerificacionIntegridad")
+_CONTAR = text(
+    "SELECT COUNT(*) FROM Auditoria.VerificacionIntegridad "
+    f"WHERE IdEntidad = {ENTIDAD_SQL}"
+)
 # Copia idéntica y luego salida de la tabla activa (los disparadores lo comprueban)
 _ARCHIVAR = text("""
     SET NOCOUNT ON; SET XACT_ABORT ON;
@@ -76,13 +89,13 @@ _ARCHIVAR = text("""
     WHERE COALESCE(FechaHoraUTC, DATEADD(hour, 5, CONVERT(datetime2, FechaHora))) < :corte
     ORDER BY AuditoriaID;
     EXEC sys.sp_set_session_context @key = N'auditoria_archivo', @value = 1;
-    INSERT Auditoria.AuditoriaArchivo (AuditoriaID, UsuarioID, NombreAccion, TablaAfectada, IDRegistro, FechaHora, DireccionIP,
+    INSERT Auditoria.AuditoriaArchivo (IdEntidad, AuditoriaID, UsuarioID, NombreAccion, TablaAfectada, IDRegistro, FechaHora, DireccionIP,
     Descripcion, Resultado, RolesWorkOS, IdEvento, CodigoEvento, FechaHoraUTC, IdAgencia, IdSesion, Canal,
     IdCorrelacion, TipoObjetivo, IdObjetivo, Cambios, FormatoAnterior, Secuencia, HashAnterior, Hash)
-    SELECT a.AuditoriaID, a.UsuarioID, a.NombreAccion, a.TablaAfectada, a.IDRegistro, a.FechaHora, a.DireccionIP, a.Descripcion, a.Resultado, a.RolesWorkOS, a.IdEvento, a.CodigoEvento, a.FechaHoraUTC, a.IdAgencia, a.IdSesion, a.Canal, a.IdCorrelacion, a.TipoObjetivo, a.IdObjetivo, a.Cambios, a.FormatoAnterior, a.Secuencia, a.HashAnterior, a.Hash
+    SELECT a.IdEntidad, a.AuditoriaID, a.UsuarioID, a.NombreAccion, a.TablaAfectada, a.IDRegistro, a.FechaHora, a.DireccionIP, a.Descripcion, a.Resultado, a.RolesWorkOS, a.IdEvento, a.CodigoEvento, a.FechaHoraUTC, a.IdAgencia, a.IdSesion, a.Canal, a.IdCorrelacion, a.TipoObjetivo, a.IdObjetivo, a.Cambios, a.FormatoAnterior, a.Secuencia, a.HashAnterior, a.Hash
     FROM Auditoria.Auditoria AS a JOIN @ids AS i ON i.AuditoriaID = a.AuditoriaID;
-    INSERT Auditoria.EventoDetalleArchivo (IdEvento, AuditoriaID, CodigoEvento, Contenido, FechaHoraUTC)
-    SELECT d.IdEvento, d.AuditoriaID, d.CodigoEvento, d.Contenido, d.FechaHoraUTC
+    INSERT Auditoria.EventoDetalleArchivo (IdEntidad, IdEvento, AuditoriaID, CodigoEvento, Contenido, FechaHoraUTC)
+    SELECT d.IdEntidad, d.IdEvento, d.AuditoriaID, d.CodigoEvento, d.Contenido, d.FechaHoraUTC
     FROM Auditoria.EventoDetalle AS d JOIN @ids AS i ON i.AuditoriaID = d.AuditoriaID;
     DELETE d FROM Auditoria.EventoDetalle AS d JOIN @ids AS i ON i.AuditoriaID = d.AuditoriaID;
     DELETE a FROM Auditoria.Auditoria AS a JOIN @ids AS i ON i.AuditoriaID = a.AuditoriaID;

@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
+from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
 from app.modules.parametros.service import hoy
 from app.modules.productos.numeracion_formato import formar_numero, formatos_intersectan
 from app.modules.productos.numeracion_schemas import ReglaEntrada
@@ -15,7 +16,8 @@ from app.modules.productos.numeracion_schemas import ReglaEntrada
 def bloqueo(conn: Connection, exclusivo: bool = False) -> None:
     resultado = conn.execute(
         text(
-            "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=N'E304_NUMERACION',@LockMode=:modo,@LockOwner='Transaction',@LockTimeout=10000; SELECT @r"
+            declarar_recurso("N'E304_NUMERACION'")
+            + " DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@recurso,@LockMode=:modo,@LockOwner='Transaction',@LockTimeout=10000; SELECT @r"
         ),
         {"modo": "Exclusive" if exclusivo else "Shared"},
     ).scalar_one()
@@ -134,7 +136,8 @@ def inicial(conn: Connection, regla: ReglaEntrada) -> int:
     return int(
         conn.execute(
             text(
-                "SELECT COALESCE(MAX(TRY_CONVERT(bigint,SUBSTRING(NumeroCuenta,:posicion,:digitos))),0) FROM Cuentas.Cuenta WITH(UPDLOCK,HOLDLOCK) WHERE LEN(NumeroCuenta)=:longitud AND NumeroCuenta LIKE :prefijo AND NumeroCuenta NOT LIKE '%[^0-9]%'"
+                "SELECT COALESCE(MAX(TRY_CONVERT(bigint,SUBSTRING(NumeroCuenta,:posicion,:digitos))),0) FROM Cuentas.Cuenta WITH(UPDLOCK,HOLDLOCK) "
+                f"WHERE IdEntidad = {ENTIDAD_SQL} AND LEN(NumeroCuenta)=:longitud AND NumeroCuenta LIKE :prefijo AND NumeroCuenta NOT LIKE '%[^0-9]%'"
             ),
             {
                 "posicion": posicion,

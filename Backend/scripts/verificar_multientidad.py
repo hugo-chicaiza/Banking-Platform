@@ -1,9 +1,10 @@
-"""Comprobación de solo lectura de la multientidad (fase 1), repetible.
+"""Comprobación de solo lectura de la multientidad, repetible.
 
-Desde Backend: python -m scripts.verificar_multientidad
+Desde Backend: python -m scripts.verificar_multientidad [--claves]
 Las bases se configuran mediante Settings. Sale con código 1 si alguna tabla no tiene
 grupo (propiedad extendida `multientidad`) o una propia no tiene
-`IdEntidad smallint NOT NULL` con su DEFAULT `DF_<Tabla>_IdEntidad`.
+`IdEntidad smallint NOT NULL` con su DEFAULT `DF_<Tabla>_IdEntidad`. Con `--claves`
+(fase 3) también si una clave única o una FK entre tablas propias no lleva IdEntidad.
 """
 
 import sys
@@ -51,17 +52,26 @@ def revisar(filas: Iterable[Mapping[Any, Any]]) -> list[str]:
     return fallos
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    claves = "--claves" in (sys.argv[1:] if argv is None else argv)
+    # Importación tardía: el generador importa los grupos de este módulo
+    from scripts.multientidad_fase3 import leer, revisar_claves
+
     total = 0
     for base in ("cooperativa", "seguridad"):
         with get_engine(base).connect() as conn:
             filas = conn.execute(_TABLAS).mappings().all()
+            otros, avisos = revisar_claves(leer(conn, base)) if claves else ([], [])
         fallos = revisar(filas)
+        # "sin grupo" ya lo informa revisar
+        fallos += [f for f in otros if "sin grupo" not in f]
         if not filas:
             fallos = ["no se ve ninguna tabla"]
         print(f"{base}: {len(filas)} tablas, {len(fallos)} fallos")
         for fallo in fallos:
             print(f"  {fallo}")
+        for aviso in avisos:
+            print(f"  aviso: {aviso}")
         total += len(fallos)
     return 1 if total else 0
 

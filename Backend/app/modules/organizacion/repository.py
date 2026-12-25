@@ -9,14 +9,16 @@ from typing import Any
 from sqlalchemy import Connection, column, insert, select, table, text, update
 
 from app.core.api.errors import problema
+from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
 
 
 def bloquear_corte_asignaciones(conn: Connection) -> None:
     """Serializa las asignaciones y bajas durante el corte, sin esperar con otros locks."""
     resultado = conn.scalar(
-        text("""
+        text(f"""
+        {declarar_recurso("'E104_CORTE_ASIGNACIONES'")}
         DECLARE @r int;
-        EXEC @r=sys.sp_getapplock @Resource='E104_CORTE_ASIGNACIONES',
+        EXEC @r=sys.sp_getapplock @Resource=@recurso,
              @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=0;
         SELECT @r;
     """)
@@ -187,8 +189,13 @@ def conflictos_de_unicidad(
 def insertar_agencia(conn: Connection, datos: dict[str, Any]) -> str:
     """Genera un ID secuencial y crea la agencia en la transacción actual."""
 
+    # MAX + 1 por entidad: el bloqueo de rango dura hasta el commit (no hay borrado de agencias)
     numero = conn.execute(
-        text("SELECT NEXT VALUE FOR Organizacion.SeqAgenciaId")
+        text(f"""
+        SELECT COALESCE(MAX(TRY_CONVERT(int, IdAgencia)), 0) + 1
+        FROM Organizacion.Agencia WITH (UPDLOCK, HOLDLOCK)
+        WHERE IdEntidad = {ENTIDAD_SQL}
+        """)
     ).scalar_one()
 
     id_agencia = f"{int(numero):03d}"

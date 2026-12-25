@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
+from app.core.database.entidad import declarar_recurso
 from app.core.security import audit
 from app.core.security.auth import ROLES, Usuario
 from app.modules.seguridad import repository
@@ -159,9 +160,10 @@ def guardar(
     try:
         with conn.begin():
             lock = conn.execute(
-                text("""
+                text(f"""
+                {declarar_recurso("'enquo-pestanas'")}
                 DECLARE @resultado int;
-                EXEC @resultado = sys.sp_getapplock @Resource='enquo-pestanas',
+                EXEC @resultado = sys.sp_getapplock @Resource=@recurso,
                     @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=0;
                 SELECT @resultado;
             """)

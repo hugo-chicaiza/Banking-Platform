@@ -4,6 +4,7 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
+from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
 from app.modules.transacciones.dependencias import Numeracion
 
 CODIGOS_CONSULTA = {"Ahorro": "311000", "Corriente": "312000"}
@@ -13,11 +14,12 @@ def bloquear_numeracion(conn: Connection) -> bool:
     # Recurso global compartible por futuros proveedores de numeración. El bloqueo
     # pertenece a la transacción, se libera con commit/rollback, nunca con el proceso.
     resultado = conn.execute(
-        text("""
+        text(f"""
         IF @@TRANCOUNT = 0 BEGIN TRANSACTION;
+        {declarar_recurso("'Transacciones.Numeracion'")}
         DECLARE @resultado int;
         EXEC @resultado = sys.sp_getapplock
-            @Resource = 'Transacciones.Numeracion', @LockMode = 'Exclusive',
+            @Resource = @recurso, @LockMode = 'Exclusive',
             @LockOwner = 'Transaction', @LockTimeout = 5000;
         SELECT @resultado;
     """)
@@ -30,14 +32,14 @@ def siguiente_secuencial(conn: Connection, fecha: date) -> int | None:
     # cancela la numeración; nunca se ignora para reiniciar silenciosamente.
     fila = (
         conn.execute(
-            text("""
+            text(f"""
         SELECT COALESCE(MAX(TRY_CONVERT(int, Secuencial)), 0) AS Maximo,
                COALESCE(SUM(CAST(CASE
                    WHEN Secuencial IS NULL OR LEN(Secuencial) <> 6
                      OR Secuencial COLLATE Latin1_General_100_BIN2 LIKE '%[^0-9]%'
                    THEN 1 ELSE 0 END AS bigint)), 0) AS Invalidos
         FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
-        WHERE FechaSistema = :fecha
+        WHERE FechaSistema = :fecha AND IdEntidad = {ENTIDAD_SQL}
     """),
             {"fecha": fecha},
         )
@@ -50,24 +52,25 @@ def siguiente_secuencial(conn: Connection, fecha: date) -> int | None:
 def reservar_secuencial_diario(conn: Connection, fecha: date, siguiente: int) -> int:
     """Reserva el mayor siguiente sin perder registros de otros productores."""
     reservado = conn.execute(
-        text("""
+        text(f"""
             SET NOCOUNT ON;
+            DECLARE @entidad smallint = {ENTIDAD_SQL};
             DECLARE @fecha date = :fecha, @siguiente int = :siguiente;
             DECLARE @ultimo int = (
                 SELECT UltimoNumero
                 FROM Transacciones.SecuenciaDiaria WITH (UPDLOCK, HOLDLOCK)
-                WHERE FechaSistema = @fecha
+                WHERE IdEntidad = @entidad AND FechaSistema = @fecha
             );
             IF @ultimo IS NULL
-                INSERT Transacciones.SecuenciaDiaria (FechaSistema, UltimoNumero)
+                INSERT Transacciones.SecuenciaDiaria (IdEntidad, FechaSistema, UltimoNumero)
                 OUTPUT inserted.UltimoNumero
-                VALUES (@fecha, @siguiente);
+                VALUES (@entidad, @fecha, @siguiente);
             ELSE IF @ultimo < 999999
                 UPDATE Transacciones.SecuenciaDiaria
                 SET UltimoNumero = CASE WHEN UltimoNumero >= @siguiente
                                         THEN UltimoNumero + 1 ELSE @siguiente END
                 OUTPUT inserted.UltimoNumero
-                WHERE FechaSistema = @fecha;
+                WHERE IdEntidad = @entidad AND FechaSistema = @fecha;
             ELSE
                 SELECT CAST(NULL AS int) WHERE 1 = 0;
         """),
@@ -81,16 +84,18 @@ def reservar_secuencial_diario(conn: Connection, fecha: date, siguiente: int) ->
 def identificadores_ocupados(conn: Connection, datos: dict[str, Any]) -> bool:
     return (
         conn.execute(
-            text("""
+            text(f"""
         SELECT CASE WHEN EXISTS (
             SELECT 1 FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
             WHERE NumeroComprobante = CONVERT(varchar(30), :comprobante)
+              AND IdEntidad = {ENTIDAD_SQL}
         ) OR EXISTS (
             SELECT 1 FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
             WHERE RRN = CONVERT(char(12), :rrn) AND RRN IS NOT NULL
+              AND IdEntidad = {ENTIDAD_SQL}
         ) OR EXISTS (
             SELECT 1 FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
-            WHERE FechaSistema = :fecha AND (
+            WHERE FechaSistema = :fecha AND IdEntidad = {ENTIDAD_SQL} AND (
                 STAN = CONVERT(char(6), :stan) OR Secuencial = CONVERT(char(6), :secuencial)
             )
         ) THEN 1 END
@@ -181,24 +186,26 @@ def reservar_comprobante_ventanilla(
         )
     prefijo = f"{prefijo_canal}-{agencia}-"
     numero = conn.execute(
-        text("""
+        text(f"""
         SET NOCOUNT ON;
+        DECLARE @entidad smallint = {ENTIDAD_SQL};
         IF NOT EXISTS (
             SELECT 1 FROM Transacciones.SecuenciaComprobante WITH (UPDLOCK, HOLDLOCK)
-            WHERE IdAgencia = :agencia AND IdCanal = :canal
+            WHERE IdEntidad = @entidad AND IdAgencia = :agencia AND IdCanal = :canal
         )
         BEGIN
             INSERT INTO Transacciones.SecuenciaComprobante
-                (IdAgencia, IdCanal, UltimoNumero)
-            SELECT :agencia, :canal, COALESCE(MAX(TRY_CONVERT(bigint, RIGHT(NumeroComprobante, 7))), 0)
+                (IdEntidad, IdAgencia, IdCanal, UltimoNumero)
+            SELECT @entidad, :agencia, :canal, COALESCE(MAX(TRY_CONVERT(bigint, RIGHT(NumeroComprobante, 7))), 0)
             FROM Transacciones.Transaccion WITH (UPDLOCK, HOLDLOCK)
-            WHERE NumeroComprobante LIKE CONVERT(varchar(30), :patron) AND LEN(NumeroComprobante) = 15
+            WHERE IdEntidad = @entidad AND NumeroComprobante LIKE CONVERT(varchar(30), :patron) AND LEN(NumeroComprobante) = 15
               AND RIGHT(NumeroComprobante, 7) COLLATE Latin1_General_100_BIN2 NOT LIKE '%[^0-9]%';
         END;
         UPDATE Transacciones.SecuenciaComprobante
         SET UltimoNumero = UltimoNumero + 1
         OUTPUT inserted.UltimoNumero
-        WHERE IdAgencia = :agencia AND IdCanal = :canal AND UltimoNumero < 9999999;
+        WHERE IdEntidad = @entidad AND IdAgencia = :agencia AND IdCanal = :canal
+          AND UltimoNumero < 9999999;
         """),
         {"agencia": agencia, "canal": canal, "patron": prefijo + "%"},
     ).scalar_one_or_none()
