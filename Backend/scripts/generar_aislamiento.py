@@ -40,6 +40,8 @@ NEGADOS_RESPALDOS = (
     "CHECKPOINT",
     "REFERENCES",
 )
+# Azure SQL los trae con el rol y SQL Server 2022 no los conoce: se niegan si existen
+NEGADOS_SI_EXISTEN = ("ALTER ANY EXTERNAL MODEL", "CREATE EXTERNAL MODEL")
 
 _BACKEND = Path(__file__).resolve().parents[1]
 # El ejecutor de migraciones usa otro login; las etiquetas de auditoría no son consultas
@@ -244,6 +246,13 @@ def _si_hay_respaldos(sentencias: Iterable[str]) -> str:
     )
 
 
+def _si_existe(permiso: str, sentencia: str) -> str:
+    return (
+        "IF EXISTS (SELECT 1 FROM sys.fn_builtin_permissions(N'DATABASE') "
+        f"WHERE permission_name = N'{permiso}') {_exec(sentencia)}"  # nosec B608
+    )
+
+
 def _base() -> dict[str, str]:
     lectura = f"\n   OR IS_ROLEMEMBER(N'{ROL_LECTURA}') = 1"
     return {
@@ -259,6 +268,10 @@ def _base() -> dict[str, str]:
                         *(
                             f"DENY {p} TO {USUARIO_RESPALDOS}"
                             for p in NEGADOS_RESPALDOS
+                        ),
+                        *(
+                            _si_existe(p, f"DENY {p} TO {USUARIO_RESPALDOS};")
+                            for p in NEGADOS_SI_EXISTEN
                         ),
                         f"ALTER ROLE {ROL_ESTADISTICAS} ADD MEMBER {USUARIO_RESPALDOS}",
                     ]
@@ -280,6 +293,10 @@ def _base() -> dict[str, str]:
                         *(
                             f"REVOKE {p} FROM {USUARIO_RESPALDOS}"
                             for p in NEGADOS_RESPALDOS
+                        ),
+                        *(
+                            _si_existe(p, f"REVOKE {p} FROM {USUARIO_RESPALDOS};")
+                            for p in NEGADOS_SI_EXISTEN
                         ),
                     ]
                 ),

@@ -175,6 +175,7 @@ jobs:
             "SET NOCOUNT ON; SELECT s.name+'.'+t.name, SUM(p.rows) FROM sys.tables t JOIN sys.schemas s ON s.schema_id=t.schema_id JOIN sys.partitions p ON p.object_id=t.object_id AND p.index_id IN (0,1) GROUP BY s.name, t.name ORDER BY 1" \
             > conteo.txt
           echo "Tablas restauradas: $(wc -l < conteo.txt)"
+          awk '{s+=$2; if ($2>0) c++} END {printf "Filas restauradas: %d en %d tablas con datos\n", s, c}' conteo.txt
           {
             echo "### Restauración verificada: ${BASE}"
             echo "- Respaldo: \`${ARCHIVO}\`"
