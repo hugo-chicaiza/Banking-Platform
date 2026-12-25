@@ -10,6 +10,7 @@ Salida: 0 todo comprobado, 1 con fugas o falta de fase 3, 2 si algo quedó sin p
 """
 
 import os
+import re
 import sys
 from collections.abc import Sequence
 from typing import Any
@@ -36,6 +37,9 @@ CATEGORIAS = (
 )
 
 
+_NUMERO = re.compile(r"\((\d{3,6})\)(?=\s*\(SQL|; \[)")
+
+
 def es_desechable(nombre: str, marca: object) -> bool:
     return nombre.lower().endswith(SUFIJO) and str(marca) == "1"
 
@@ -46,7 +50,11 @@ def veredicto(error: str | None, esperado: str) -> str:
         return "fuga"
     if esperado in error:
         return "ok"
-    return "sin permiso" if SIN_PERMISO in error else "no concluyente"
+    if SIN_PERMISO in error:
+        return "sin permiso"
+    # Solo el número del motor: el texto puede llevar datos
+    numeros = ", ".join(dict.fromkeys(_NUMERO.findall(error)))
+    return f"no concluyente (error {numeros})" if numeros else "no concluyente"
 
 
 def resolver(resultados: Sequence[tuple[str, str, str]]) -> tuple[int, list[str]]:
@@ -69,8 +77,17 @@ def resolver(resultados: Sequence[tuple[str, str, str]]) -> tuple[int, list[str]
 
 
 def _contexto(conn: Connection, entidad: int | None) -> None:
+    # sql_variant: el driver no deduce el tipo, ni de un NULL ni de un valor
+    if entidad is None:
+        conn.execute(
+            text("EXEC sys.sp_set_session_context @key=N'IdEntidad', @value=NULL")
+        )
+        return
     conn.execute(
-        text("EXEC sys.sp_set_session_context @key=N'IdEntidad', @value=:v"),
+        text(
+            "DECLARE @e smallint = :v; "
+            "EXEC sys.sp_set_session_context @key=N'IdEntidad', @value=@e"
+        ),
         {"v": entidad},
     )
 
@@ -86,17 +103,26 @@ def _intento(
     sql: str,
     parametros: Any = None,
     leer: bool = False,
+    antes: Sequence[str] = (),
+    muestra: str = "",
 ) -> tuple[Any, str | None]:
     """Ejecuta y revierte. Devuelve (filas afectadas, o la primera fila si `leer`; error).
 
     Va con el usuario de la aplicación y, solo si le falta el permiso, con el de escritura.
+    `antes` lo ejecuta el administrador y `muestra` el usuario con el contexto de la
+    entidad 1, todo en la transacción que se revierte.
     """
     valor, error = None, None
     for usuario in (USUARIO, ESCRITOR):
-        _como(conn, usuario)
-        _contexto(conn, entidad)
-        conn.commit()
         try:
+            conn.execute(text("REVERT"))
+            for previa in antes:
+                conn.execute(text(previa))
+            conn.execute(text(f"EXECUTE AS USER = N'{usuario}'"))
+            if muestra:
+                _contexto(conn, 1)
+                conn.execute(text(muestra))
+            _contexto(conn, entidad)
             resultado = conn.execute(text(sql), parametros or {})
             valor = resultado.first() if leer else resultado.rowcount
             error = None
@@ -199,13 +225,40 @@ def _foraneas(conn: Connection) -> dict[tuple[str, str], list[tuple[str, list[st
     return {tabla: list(fks.items()) for tabla, fks in claves.items()}
 
 
+def _referencias(conn: Connection) -> dict[tuple[str, str], list[str]]:
+    """Por tabla referida, cómo apagar las FK que le apuntan."""
+    filas = conn.execute(
+        text("""
+        SELECT rs.name, rt.name,
+               N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name)
+               + N' NOCHECK CONSTRAINT ' + QUOTENAME(f.name)
+        FROM sys.foreign_keys AS f
+        JOIN sys.tables AS t ON t.object_id = f.parent_object_id
+        JOIN sys.schemas AS s ON s.schema_id = t.schema_id
+        JOIN sys.tables AS rt ON rt.object_id = f.referenced_object_id
+        JOIN sys.schemas AS rs ON rs.schema_id = rt.schema_id
+    """)
+    )
+    apagar: dict[tuple[str, str], list[str]] = {}
+    for esquema, tabla, sentencia in filas:
+        apagar.setdefault((esquema, tabla), []).append(sentencia)
+    return apagar
+
+
 def _probar_tabla(
     conn: Connection,
     tabla: str,
     columnas: Sequence[str],
     foraneas: Sequence[tuple[str, Sequence[str]]],
+    referidas: Sequence[str] = (),
 ) -> list[tuple[str, str]]:
-    """Devuelve (caso, veredicto) de una tabla Propia."""
+    """Devuelve (caso, veredicto) de una tabla Propia.
+
+    Para que lo que rechace sea la política y no otra cosa (FK compuestas, únicos,
+    disparadores de inmutabilidad), los casos de escritura apagan restricciones y
+    disparadores dentro de la transacción que se revierte, y copian filas en el propio
+    motor. `referidas` apaga las FK que apuntan a la tabla.
+    """
 
     def contar(entidad: int | None, donde: str = "") -> tuple[Any, str | None]:
         sql = f"SELECT COUNT_BIG(*) FROM {tabla}{donde}"  # nosec B608
@@ -215,7 +268,8 @@ def _probar_tabla(
     casos = []
     sin_contexto, error = contar(None)
     if error:
-        return [("lectura", "sin permiso" if SIN_PERMISO in error else error)]
+        # Sin el texto del error: puede llevar datos y la salida va a logs públicos
+        return [("lectura", veredicto(error, BLOQUEADO))]
     casos.append(("sin contexto", "ok" if sin_contexto == 0 else "fuga"))
     ajenas, _ = contar(2, " WHERE IdEntidad <> 2")
     casos.append(("lectura cruzada", "ok" if ajenas == 0 else "fuga"))
@@ -224,30 +278,29 @@ def _probar_tabla(
         return [*casos, ("control positivo", "sin datos")]
     casos.append(("control positivo", "ok"))
 
+    aislar = [
+        f"ALTER TABLE {tabla} NOCHECK CONSTRAINT ALL",
+        f"DISABLE TRIGGER ALL ON {tabla}",
+    ]
     for caso, sql in (
         ("actualización cruzada", f"UPDATE {tabla} SET IdEntidad = IdEntidad"),  # nosec B608
         ("borrado cruzado", f"DELETE FROM {tabla} WHERE IdEntidad = 1"),  # nosec B608
     ):
-        afectadas, error = _intento(conn, 2, sql)
+        afectadas, error = _intento(conn, 2, sql, antes=aislar)
         if error is None:
             casos.append((caso, "ok" if afectadas == 0 else "fuga"))
         else:
             casos.append((caso, veredicto(error, BLOQUEADO)))
-    _, error = _intento(conn, 1, f"UPDATE TOP (1) {tabla} SET IdEntidad = 2")  # nosec B608
+    cambio = f"UPDATE TOP (1) {tabla} SET IdEntidad = 2"  # nosec B608
+    _, error = _intento(conn, 1, cambio, antes=[*aislar, *referidas])
     casos.append(("cambio de entidad", veredicto(error, BLOQUEADO)))
 
-    def muestra(donde: str = "") -> dict[str, Any] | None:
-        consulta = f"SELECT TOP (1) {', '.join(columnas)} FROM {tabla}{donde}"  # nosec B608
-        fila, _ = _intento(conn, 1, consulta, leer=True)
-        return None if fila is None else {f"p{i}": v for i, v in enumerate(fila)}
-
-    insertar = (
-        f"INSERT INTO {tabla} ({', '.join(columnas)}) "  # nosec B608
-        f"VALUES ({', '.join(f':p{i}' for i in range(len(columnas)))})"
-    )
-    posicion = f"p{[c.lower() for c in columnas].index('[identidad]')}"
-    # Contexto 2 escribiendo una fila de la entidad 1
-    _, error = _intento(conn, 2, insertar, (muestra() or {}) | {posicion: 1})
+    lista = ", ".join(columnas)
+    # La misma fila, como de la entidad 2
+    ajena = ", ".join("2" if c.lower() == "[identidad]" else c for c in columnas)
+    # Contexto 1 escribiendo una fila de la entidad 2
+    insertar = f"INSERT INTO {tabla} ({lista}) SELECT TOP (1) {ajena} FROM {tabla}"  # nosec B608
+    _, error = _intento(conn, 1, insertar, antes=aislar)
     casos.append(("inserción cruzada", veredicto(error, BLOQUEADO)))
     # Fila de la entidad 2 que apunta a padres de la entidad 1
     for nombre, claves in foraneas:
@@ -256,13 +309,18 @@ def _probar_tabla(
             casos.append((f"FK {nombre}", "requiere fase 3"))
             continue
         # Con un NULL en la clave SQL Server no la comprueba: no serviría de muestra
-        valores = muestra(
-            " WHERE " + " AND ".join(f"{c} IS NOT NULL" for c in propias_fk)
-        )
-        if valores is None:
+        donde = " WHERE " + " AND ".join(f"{c} IS NOT NULL" for c in propias_fk)
+        con_clave, _ = contar(1, donde)
+        if not con_clave:
             casos.append((f"FK {nombre}", "sin datos"))
             continue
-        _, error = _intento(conn, 2, insertar, valores | {posicion: 2})
+        _, error = _intento(
+            conn,
+            2,
+            f"INSERT INTO {tabla} ({lista}) SELECT {ajena} FROM #muestra",  # nosec B608
+            antes=[*aislar, f"ALTER TABLE {tabla} CHECK CONSTRAINT {_c(nombre)}"],
+            muestra=f"SELECT TOP (1) {lista} INTO #muestra FROM {tabla}{donde}",  # nosec B608
+        )
         resultado = veredicto(error, FK)
         if resultado == "ok" and nombre not in str(error):
             resultado = "no concluyente"
@@ -283,7 +341,8 @@ def probar_pool(url: URL) -> list[tuple[str, str]]:
                 )
 
             event.listen(motor, "reset", al_devolver)
-        leer = text("SELECT @@SPID, SESSION_CONTEXT(N'IdEntidad')")
+        # pyodbc no lee sql_variant
+        leer = text("SELECT @@SPID, CONVERT(int, SESSION_CONTEXT(N'IdEntidad'))")
         with motor.connect() as conn:
             _contexto(conn, 1)
             conn.commit()
@@ -333,6 +392,7 @@ def main() -> int:
             for f in propias
         }
         foraneas = _foraneas(conn)
+        referidas = _referencias(conn)
         conn.commit()
 
         resultados = []
@@ -343,7 +403,11 @@ def main() -> int:
                 resultados += [
                     (tabla, caso, valor)
                     for caso, valor in _probar_tabla(
-                        conn, tabla, cols, foraneas.get(clave, [])
+                        conn,
+                        tabla,
+                        cols,
+                        foraneas.get(clave, []),
+                        referidas.get(clave, []),
                     )
                 ]
         finally:

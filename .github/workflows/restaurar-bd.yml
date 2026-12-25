@@ -6,6 +6,11 @@
 # modo=azure: restaura en una base NUEVA de `enquohub1` (nunca encima de la real). Exige
 # escribir RESTAURAR en `confirmar`. Ojo: una base nueva en Azure puede tener costo; bórrela
 # al terminar. Procedimiento: Backend/docs/E0-02-respaldos.md
+# modo=ensayo: restaura el último respaldo de las DOS bases como *_desechable en el SQL
+# Server temporal y ensaya las migraciones y las fases 3 y 4 de multientidad (subida y
+# reversión, fuga entre entidades y respaldo con las políticas activas). No usa Azure.
+# `base`, `archivo` y los demás datos se ignoran. Lanzar desde una rama:
+#   gh workflow run restaurar-bd.yml --ref <rama> -f modo=ensayo -f base=CooperativaDB
 name: Restaurar respaldo de base de datos
 
 on:
@@ -24,9 +29,9 @@ on:
         type: boolean
         default: false
       modo:
-        description: verificar (SQL Server temporal) o azure (base nueva en enquohub1)
+        description: verificar (SQL Server temporal), azure (base nueva) o ensayo (multientidad, las dos bases)
         type: choice
-        options: [verificar, azure]
+        options: [verificar, azure, ensayo]
         default: verificar
       destino:
         description: "Solo modo azure: nombre de la base nueva (p. ej. CooperativaDB_restaurada_20261120)"
@@ -50,6 +55,7 @@ env:
 jobs:
   restaurar:
     name: Restaurar ${{ inputs.base }} (${{ inputs.modo }})
+    if: inputs.modo != 'ensayo'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: respaldos
@@ -210,4 +216,119 @@ jobs:
 
       - name: Limpiar
         if: always()
-        run: rm -rf entrada conteo.txt
+        env:
+          SQL_CONTAINER: ${{ job.services.sql.id }}
+        # Se borra el contenedor para que el runner no vuelque su ERRORLOG al log público
+        run: |
+          docker rm -f "$SQL_CONTAINER" >/dev/null 2>&1 || true
+          rm -rf entrada conteo.txt
+
+  ensayo:
+    name: Ensayar multientidad (fases 3 y 4)
+    if: inputs.modo == 'ensayo'
+    # Fija: ubuntu-latest ya es 26.04; la 24.04 trae el controlador ODBC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    environment: respaldos
+    permissions:
+      contents: read
+    services:
+      sql:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+        ports: ["1433:1433"]
+    env:
+      # Contraseña de un contenedor que vive solo durante esta ejecución
+      SQLCMDPASSWORD: Tmp-${{ github.run_id }}-Aa1!
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Controlador ODBC, dependencias y SqlPackage
+        run: |
+          set -euo pipefail
+          # El runner ya trae el repositorio de Microsoft: reinstalar su .deb pregunta por la
+          # clave y falla sin terminal
+          driver="ODBC Driver 18 for SQL Server"
+          if ! odbcinst -q -d -n "$driver" >/dev/null 2>&1; then
+            sudo apt-get update -q
+            sudo ACCEPT_EULA=Y DEBIAN_FRONTEND=noninteractive apt-get install -y msodbcsql18
+          fi
+          odbcinst -q -d -n "$driver"
+          pip install --require-hashes --only-binary :all: -r Backend/requirements.txt
+          dotnet tool install --global microsoft.sqlpackage --version "$SQLPACKAGE_VERSION"
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Restaurar el último respaldo de las dos bases como desechables
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.B2_APP_KEY }}
+          AWS_DEFAULT_REGION: us-east-005
+          B2_BUCKET: ${{ secrets.B2_BUCKET }}
+          B2_ENDPOINT: ${{ secrets.B2_ENDPOINT }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+          SQL_CONTAINER: ${{ job.services.sql.id }}
+        run: |
+          set -euo pipefail
+          INICIO=$(date -u +%s)
+          S3="aws s3 --endpoint-url https://${B2_ENDPOINT}"
+          sqlcmd_temporal() {
+            docker exec -e SQLCMDPASSWORD "$SQL_CONTAINER" /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 5 "$@"
+          }
+          for i in $(seq 1 30); do
+            if sqlcmd_temporal -d master -Q 'SET NOCOUNT ON; SELECT 1;' >/dev/null 2>&1; then break; fi
+            if [ "$i" -eq 30 ]; then echo 'SQL Server temporal no está disponible.'; exit 1; fi
+            sleep 10
+          done
+          sqlcmd_temporal -d master -Q "EXEC sp_configure 'contained database authentication', 1; RECONFIGURE;"
+          mkdir -p entrada
+          for BASE in CooperativaDB SeguridadDB; do
+            ARCHIVO=$($S3 ls "s3://${B2_BUCKET}/${BASE}/" | awk '{print $4}' | grep '\.enc$' | sort | tail -n 1)
+            [[ "$ARCHIVO" =~ ^${BASE}_[0-9TZ]+\.bacpac\.gz\.enc$ ]] || { echo "Archivo inválido: $ARCHIVO"; exit 1; }
+            echo "Respaldo: $ARCHIVO"
+            $S3 cp "s3://${B2_BUCKET}/${BASE}/${ARCHIVO}" entrada/ --only-show-errors
+            $S3 cp "s3://${B2_BUCKET}/${BASE}/${ARCHIVO}.sha256" entrada/ --only-show-errors
+            echo "$(cat "entrada/${ARCHIVO}.sha256")  entrada/${ARCHIVO}" | sha256sum -c -
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "entrada/${ARCHIVO}" -out "entrada/${BASE}.bacpac.gz" -pass env:BACKUP_PASSPHRASE
+            gunzip "entrada/${BASE}.bacpac.gz"
+            if ! sqlpackage /Action:Import /SourceFile:"entrada/${BASE}.bacpac" /Quiet:True \
+                /TargetConnectionString:"Server=localhost,1433;Database=${BASE}_desechable;User ID=sa;Password=${SQLCMDPASSWORD};Encrypt=False;TrustServerCertificate=True" \
+                > entrada/importacion.log 2>&1; then
+              echo "SqlPackage no pudo importar ${BASE}."
+              grep -oE 'SQL[0-9]{5}|Msg [0-9]+' entrada/importacion.log | sort -u || true
+              exit 1
+            fi
+            echo "- Restaurada ${BASE} desde \`${ARCHIVO}\` a los $(( $(date -u +%s) - INICIO )) s" >> "$GITHUB_STEP_SUMMARY"
+          done
+          rm -rf entrada
+
+      - name: Ensayar migraciones y fases 3 y 4
+        working-directory: Backend
+        env:
+          DB_TRUST_SERVER_CERTIFICATE: "yes"
+          COOPERATIVA_DB_SERVER: localhost
+          COOPERATIVA_DB_NAME: CooperativaDB_desechable
+          COOPERATIVA_DB_USER: sa
+          COOPERATIVA_DB_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+          SEGURIDAD_DB_SERVER: localhost
+          SEGURIDAD_DB_NAME: SeguridadDB_desechable
+          SEGURIDAD_DB_USER: sa
+          SEGURIDAD_DB_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
+          SQL_CONTAINER: ${{ job.services.sql.id }}
+        run: python -m scripts.ensayo_multientidad
+
+      - name: Limpiar
+        if: always()
+        env:
+          SQL_CONTAINER: ${{ job.services.sql.id }}
+        # Se borra el contenedor para que el runner no vuelque su ERRORLOG al log público
+        run: |
+          docker rm -f "$SQL_CONTAINER" >/dev/null 2>&1 || true
+          rm -rf entrada
