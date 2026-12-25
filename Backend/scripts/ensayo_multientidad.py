@@ -805,6 +805,8 @@ class Ensayo:
                 print(
                     f"   {base} · {ADMIN} gana: {', '.join(sorted(nuevos)) or 'nada'}"
                 )
+                if nuevos:
+                    self.fallo(f"{base}: {ADMIN} gana permisos efectivos")
                 self.exportar_admin(base, credencial, "con políticas apagadas")
             except Exception as exc:  # noqa: BLE001 - que siga el resto
                 self.fallo(f"respaldo {base} con políticas apagadas: {describir(exc)}")

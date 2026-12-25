@@ -12,7 +12,7 @@
 2. Abre una regla temporal en el firewall de `enquohub` solo para la IP del runner (se borra al final aunque falle).
 3. Exporta CooperativaDB y SeguridadDB (BACPAC) con el login **`AdminRespaldos`** (solo lectura de datos y
    definiciones; `dbmanager` en master para poder restaurar a una base nueva; no es dueño de ninguna base). La fase 4 de
-   multientidad le añade `db_ddladmin` con `ALTER` y `ALTER ANY SECURITY POLICY` negados (`00_base`): con políticas RLS,
+   multientidad le añade `db_ddladmin` con su DDL negado (`ALTER`, `ALTER ANY SECURITY POLICY` y el resto de lo que aporta el rol; `00_base`): con políticas RLS,
    exportar exige `DBCC SHOW_STATISTICS`, que solo admite ese rol o superiores. El rol aún le deja ejecutar
    `DBCC CHECKIDENT`. Tras aplicar la fase 4, y antes de activar ninguna política, comprobar que un respaldo termina bien.
 4. Comprime (gzip) y **cifra** con AES-256 (`openssl enc -aes-256-cbc -pbkdf2 -iter 600000`, frase `BACKUP_PASSPHRASE`).

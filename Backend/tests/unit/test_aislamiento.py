@@ -74,12 +74,13 @@ def test_respaldos_recibe_db_ddladmin_con_el_ddl_negado_y_se_revierte():
     guarda = f"IF DATABASE_PRINCIPAL_ID(N'{g.USUARIO_RESPALDOS}') IS NOT NULL\nBEGIN"
     concesiones = alta.split(guarda)[1].split("END;")[0]
     rol = concesiones.index("ALTER ROLE db_ddladmin ADD MEMBER AdminRespaldos;")
-    for permiso in ("ALTER", "ALTER ANY SECURITY POLICY"):
+    assert {"ALTER", "ALTER ANY SECURITY POLICY"} <= set(g.NEGADOS_RESPALDOS)
+    for permiso in g.NEGADOS_RESPALDOS:
         assert concesiones.index(f"DENY {permiso} TO AdminRespaldos;") < rol
     retiro = baja.split(guarda)[1].split("END;")[0]
     assert "ALTER ROLE db_ddladmin DROP MEMBER AdminRespaldos;" in retiro
-    assert "REVOKE ALTER FROM AdminRespaldos;" in retiro
-    assert "REVOKE ALTER ANY SECURITY POLICY FROM AdminRespaldos;" in retiro
+    for permiso in g.NEGADOS_RESPALDOS:
+        assert f"REVOKE {permiso} FROM AdminRespaldos;" in retiro
 
 
 def test_la_confirmacion_manual_fija_base_y_entidad():

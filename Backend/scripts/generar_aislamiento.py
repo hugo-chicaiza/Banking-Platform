@@ -29,9 +29,17 @@ ROL_LECTURA = "multientidad_lectura_total"
 # Usuario solo lector que exporta los respaldos (ver docs/E0-02-respaldos.md)
 USUARIO_RESPALDOS = "AdminRespaldos"
 # Con RLS, exportar pide DBCC SHOW_STATISTICS, que solo admite dueños o este rol (SELECT no
-# basta). El rol trae DDL: se niega con ALTER sobre la base, que manda sobre el rol
+# basta). El rol trae DDL: la negacion manda sobre el rol. ALTER sobre la base cubre
+# esquemas y objetos; el resto son los permisos del rol que ALTER no cubre
 ROL_ESTADISTICAS = "db_ddladmin"
-NEGADOS_RESPALDOS = ("ALTER", "ALTER ANY SECURITY POLICY")
+NEGADOS_RESPALDOS = (
+    "ALTER",
+    "ALTER ANY SECURITY POLICY",
+    "ALTER LEDGER",
+    "ENABLE LEDGER",
+    "CHECKPOINT",
+    "REFERENCES",
+)
 
 _BACKEND = Path(__file__).resolve().parents[1]
 # El ejecutor de migraciones usa otro login; las etiquetas de auditoría no son consultas
