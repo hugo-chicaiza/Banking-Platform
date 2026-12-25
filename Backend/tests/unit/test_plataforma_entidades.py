@@ -66,6 +66,7 @@ class WorkOS:
     def __init__(self) -> None:
         self.creadas: dict[str, str] = {}
         self.caido = False
+        self.nombres: list[str] = []
 
     def get_organization_by_external_id(self, referencia):
         if self.caido:
@@ -74,7 +75,8 @@ class WorkOS:
             raise NotFoundException(MagicMock(), None)
         return SimpleNamespace(id=self.creadas[referencia])
 
-    def create_organization(self, *, name, external_id, idempotency_key):
+    def create_organization(self, *, name, external_id):
+        self.nombres.append(name)
         self.creadas[external_id] = f"org_{len(self.creadas) + 1}"
         return SimpleNamespace(id=self.creadas[external_id])
 
@@ -210,6 +212,15 @@ def test_workos_caido_deja_pendiente_y_el_reintento_no_duplica(
         respuesta = cliente.post(f"{URL}/2/organizacion")
         assert respuesta.json()["organizacionPendiente"] is False
     assert workos.creadas == {"ref-2": "org_1"}
+
+
+def test_el_reintento_usa_el_nombre_corregido(cliente, base, workos, concedido):
+    workos.caido = True
+    cliente.post(URL, json=ALTA)
+    cliente.patch(f"{URL}/2", json={"nombre": "Nombre corregido"})
+    workos.caido = False
+    cliente.post(f"{URL}/2/organizacion")
+    assert workos.nombres == ["Nombre corregido"]
 
 
 def test_fallo_al_vincular_se_recupera_la_misma_organizacion(

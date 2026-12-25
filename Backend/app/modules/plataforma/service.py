@@ -124,8 +124,9 @@ def _organizacion_en_workos(referencia: str, nombre: str) -> str:
     except NotFoundException:
         pass
     try:
+        # Sin idempotency_key: el nombre puede corregirse antes del reintento
         return organizaciones.create_organization(
-            name=nombre, external_id=referencia, idempotency_key=referencia
+            name=nombre, external_id=referencia
         ).id
     except BaseRequestException:
         # Pudo crearla otra petición a la vez; si no, se propaga el fallo original

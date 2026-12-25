@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Path, Request, Response
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
 from app.core.api.middleware import ip_cliente
+from app.core.api.trazas import trazar
 from app.core.security.auth import Usuario, require_auth
 from app.core.security.plataforma import require_administrador_plataforma
 from app.modules.plataforma import service
@@ -29,6 +30,7 @@ router = APIRouter(
         Depends(require_auth),
         Depends(require_administrador_plataforma),
         Depends(_sin_cache),
+        trazar("PLA", "Organizacion.Entidad"),
     ],
 )
 

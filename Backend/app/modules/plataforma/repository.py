@@ -42,15 +42,14 @@ def ruc_en_uso(conn: Connection, ruc: str, salvo: int | None = None) -> bool:
 
 def insertar(conn: Connection, nombre: str, ruc: str) -> int:
     """Nace inactiva. El id no es IDENTITY: se toma el siguiente con bloqueo de rango."""
+    # Sin SET NOCOUNT: quedaría en la conexión del pool y rowcount saldría -1
     return int(
         conn.execute(
             text("""
-                SET NOCOUNT ON;
-                DECLARE @id smallint = (SELECT ISNULL(MAX(IdEntidad), 0) + 1
-                    FROM Organizacion.Entidad WITH (UPDLOCK, HOLDLOCK));
                 INSERT INTO Organizacion.Entidad (IdEntidad, Nombre, RUC, Estado)
-                VALUES (@id, :nombre, :ruc, 'I');
-                SELECT @id;
+                OUTPUT INSERTED.IdEntidad
+                SELECT ISNULL(MAX(IdEntidad), 0) + 1, :nombre, :ruc, 'I'
+                FROM Organizacion.Entidad WITH (UPDLOCK, HOLDLOCK)
             """),
             {"nombre": nombre, "ruc": ruc},
         ).scalar_one()
