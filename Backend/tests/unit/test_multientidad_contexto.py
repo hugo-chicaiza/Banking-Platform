@@ -31,7 +31,7 @@ class Conexion:
         self.falla = False
 
     def cursor(self):
-        def execute(sql, parametros):
+        def execute(sql, parametros=(None,)):
             if self.falla:
                 raise RuntimeError("conexión rota")
             assert "sp_set_session_context" in sql and "read_only" not in sql
@@ -303,3 +303,29 @@ def test_recorrer_entidades(registrar):
 
     assert entidad.recorrer_entidades(tarea) == [1, 2]
     assert [v for v in creadas[0].valores if v is not None] == [1, 2]
+
+
+@pytest.mark.parametrize("organizacion,esperado", [("org_dos", 2), ("org_x", None)])
+def test_la_sesion_validada_fija_la_entidad(
+    monkeypatch, registrar, organizacion, esperado
+):
+    registrar(DOS)
+    monkeypatch.setattr(get_settings(), "workos_organization_id", "")
+    sesion = SimpleNamespace(
+        user=SimpleNamespace(id="user_x", first_name="", last_name="", email="x@y.z"),
+        session_id="session_x",
+        organization_id=organizacion,
+        roles=None,
+        role=None,
+        permissions=None,
+    )
+    if esperado is None:
+        with pytest.raises(HTTPException) as error:
+            auth._usuario(cast(Any, sesion))
+        assert error.value.status_code == 403
+        return
+    auth._usuario(cast(Any, sesion))
+    creadas: list[Conexion] = []
+    prestada = _pool(creadas).connect()
+    assert creadas[0].valores == [esperado]
+    prestada.close()

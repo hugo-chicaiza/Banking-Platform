@@ -35,6 +35,8 @@ _FIJAR = (
     "DECLARE @e smallint = ?; "
     "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e"
 )
+# Literal: un NULL como parámetro obliga al driver a deducir su tipo
+_LIMPIAR = "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = NULL"
 
 
 @dataclass(frozen=True)
@@ -191,7 +193,10 @@ def _id_para_conexion() -> int | None:
 def _escribir(dbapi_conn: Any, id_entidad: int | None) -> None:
     cursor = dbapi_conn.cursor()
     try:
-        cursor.execute(_FIJAR, (id_entidad,))
+        if id_entidad is None:
+            cursor.execute(_LIMPIAR)
+        else:
+            cursor.execute(_FIJAR, (id_entidad,))
     finally:
         cursor.close()
     dbapi_conn.commit()
