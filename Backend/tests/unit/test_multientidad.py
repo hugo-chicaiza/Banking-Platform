@@ -31,7 +31,9 @@ def test_las_migraciones_cubren_la_clasificacion(base, propias, etiquetadas):
     assert sum(g == "N'Propia'" for _, g in etiquetas) == propias
     # Agencia ya tenía la columna: la migración de identidad le cambia el tipo
     altas = re.findall(r"ADD IdEntidad smallint NOT NULL CONSTRAINT \[DF_(\w+)_", sql)
-    assert len(altas) == propias - (base == "cooperativa")
+    # Más Credito.Impuesto y Transacciones.CategoriaServicio, reclasificadas después
+    reclasificadas = 2 if base == "cooperativa" else 0
+    assert len(altas) == propias - (base == "cooperativa") + reclasificadas
 
 
 @pytest.mark.parametrize("base", ["cooperativa", "seguridad"])
