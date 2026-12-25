@@ -31,6 +31,12 @@ from app.modules.plataforma.schemas import EntidadAlta, EntidadCambio, EntidadPl
 logger = logging.getLogger(__name__)
 
 _TABLA = "Organizacion.Entidad"
+# Sembrados en Auditoria.TipoEvento (202612251000)
+_EVENTO_PLATAFORMA = {
+    "alta": "PLATAFORMA_ENTIDAD_REGISTRADA",
+    "edicion": "PLATAFORMA_ENTIDAD_EDITADA",
+    "organizacion": "PLATAFORMA_ORGANIZACION_CREADA",
+}
 # La cooperativa que ya opera: su organización es la de WORKOS_ORGANIZATION_ID
 _PRINCIPAL = 1
 
@@ -97,7 +103,7 @@ def registrar_entidad(datos: EntidadAlta, actor: dict[str, Any]) -> EntidadPlata
             registrar_en_transaccion(
                 conn,
                 _evento(
-                    "PLATAFORMA_ENTIDAD_REGISTRADA",
+                    _EVENTO_PLATAFORMA["alta"],
                     id_entidad,
                     actor,
                     "Alta de entidad (inactiva, sin organización)",
@@ -157,7 +163,7 @@ def crear_organizacion(id_entidad: int, actor: dict[str, Any]) -> EntidadPlatafo
         )
         registrar(
             _evento(
-                "PLATAFORMA_ORGANIZACION_CREADA",
+                _EVENTO_PLATAFORMA["organizacion"],
                 id_entidad,
                 actor,
                 f"No se pudo crear la organización: {type(exc).__name__}",
@@ -174,7 +180,7 @@ def crear_organizacion(id_entidad: int, actor: dict[str, Any]) -> EntidadPlatafo
             registrar_en_transaccion(
                 conn,
                 _evento(
-                    "PLATAFORMA_ORGANIZACION_CREADA",
+                    _EVENTO_PLATAFORMA["organizacion"],
                     id_entidad,
                     actor,
                     "Organización de WorkOS vinculada",
@@ -222,7 +228,7 @@ def editar(
                 registrar_en_transaccion(
                     conn,
                     _evento(
-                        "PLATAFORMA_ENTIDAD_EDITADA",
+                        _EVENTO_PLATAFORMA["edicion"],
                         id_entidad,
                         actor,
                         "Edición de entidad",

@@ -7,6 +7,7 @@ editor de funciones lo otorgan. Se consulta en cada petición: retirarlo surte e
 
 import logging
 
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -34,6 +35,14 @@ def _consultar(id_usuario: int) -> bool:
         raise
 
 
+def _no_disponible() -> HTTPException:
+    return problema(
+        503,
+        "AUTORIZACION_NO_DISPONIBLE",
+        "No se pudo comprobar el permiso. Intente de nuevo.",
+    )
+
+
 def es_administrador(usuario: Usuario) -> bool:
     """Para /auth/me: si no se puede leer, no lo es (solo decide qué muestra el front)."""
     id_interno = usuario.interno()
@@ -46,6 +55,24 @@ def es_administrador(usuario: Usuario) -> bool:
         return False
 
 
+def impedir_cambio_de_administrador(id_destino: int, id_actor: int) -> None:
+    """La concesión va con el UsuarioID: quien cambie el correo o el estado de su titular
+    podría quedarse con ella. Solo el propio titular puede; 503 si no se puede comprobar."""
+    if id_destino == id_actor:
+        return
+    try:
+        concedido = _consultar(id_destino)
+    except SQLAlchemyError as exc:
+        logger.warning("plataforma: sin leer la concesión tipo=%s", type(exc).__name__)
+        raise _no_disponible() from None
+    if concedido:
+        raise problema(
+            403,
+            "ADMINISTRADOR_PLATAFORMA_PROTEGIDO",
+            "No puede cambiar el correo ni el estado de un administrador de plataforma.",
+        )
+
+
 def require_administrador_plataforma(usuario: UsuarioActual) -> Usuario:
     """403 sin la concesión; 503 si no se puede comprobar."""
     id_interno = usuario.interno()
@@ -53,11 +80,7 @@ def require_administrador_plataforma(usuario: UsuarioActual) -> Usuario:
         concedido = id_interno is not None and _consultar(id_interno)
     except SQLAlchemyError as exc:
         logger.warning("plataforma: sin leer la concesión tipo=%s", type(exc).__name__)
-        raise problema(
-            503,
-            "AUTORIZACION_NO_DISPONIBLE",
-            "No se pudo comprobar el permiso. Intente de nuevo.",
-        ) from None
+        raise _no_disponible() from None
     if not concedido:
         raise problema(403, "SIN_PERMISO", "No tiene permiso para esta operación.")
     return usuario

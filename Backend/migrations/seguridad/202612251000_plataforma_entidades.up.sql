@@ -39,6 +39,8 @@ IF INDEXPROPERTY(OBJECT_ID(N''Organizacion.Entidad''), N''UX_Entidad_RUC'', ''In
 IF OBJECT_ID(N'Seguridad.AdministradorPlataforma', N'U') IS NULL
     CREATE TABLE Seguridad.AdministradorPlataforma (
         UsuarioID int NOT NULL CONSTRAINT PK_AdministradorPlataforma PRIMARY KEY CLUSTERED,
+        AsignadoPor nvarchar(128) NOT NULL
+            CONSTRAINT DF_AdministradorPlataforma_Por DEFAULT (ORIGINAL_LOGIN()),
         FechaAsignacion datetime2(0) NOT NULL
             CONSTRAINT DF_AdministradorPlataforma_Fecha DEFAULT (SYSUTCDATETIME())
     );
@@ -51,6 +53,19 @@ BEGIN
         @level0type = N'SCHEMA', @level0name = N'Seguridad',
         @level1type = N'TABLE', @level1name = N'AdministradorPlataforma';
 END;
+
+INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
+SELECT e.CodigoEvento, e.Modulo, e.Severidad, e.EnTransaccion
+FROM (VALUES ('PLATAFORMA_ENTIDAD_REGISTRADA', 'seguridad', 'Sensible', 1),
+             ('PLATAFORMA_ENTIDAD_EDITADA', 'seguridad', 'Sensible', 1),
+             ('PLATAFORMA_ORGANIZACION_CREADA', 'seguridad', 'Sensible', 1),
+             ('PLATAFORMA_ADMIN_CONCEDIDO', 'seguridad', 'Seguridad', 1),
+             ('PLATAFORMA_ADMIN_RETIRADO', 'seguridad', 'Seguridad', 1))
+    AS e(CodigoEvento, Modulo, Severidad, EnTransaccion)
+WHERE NOT EXISTS (SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK, HOLDLOCK)
+                  WHERE CodigoEvento = e.CodigoEvento);
+UPDATE Auditoria.TipoEvento SET Estado = 'A'
+WHERE CodigoEvento LIKE 'PLATAFORMA[_]%' AND Estado <> 'A';
 
 COMMIT TRANSACTION;
 END TRY

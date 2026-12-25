@@ -45,6 +45,7 @@ from app.core.security.auth import (
     validar_sesion,
 )
 from app.core.security.operador import auditar
+from app.core.security.plataforma import impedir_cambio_de_administrador
 from app.integrations.workos_client import (
     get_cookie_password,
     get_frontend_url,
@@ -1340,6 +1341,8 @@ def actualizar_usuario(
                     if cambios.email and cambios.email != fila["Email"].lower()
                     else None
                 )
+                if nuevo_email or nuevo_estado:
+                    impedir_cambio_de_administrador(id_usuario, id_admin)
                 agencia = (
                     cambios.id_agencia
                     if cambios.id_agencia != codigo_agencia(fila["AgenciaID"])

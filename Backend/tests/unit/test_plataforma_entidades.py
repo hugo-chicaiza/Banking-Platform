@@ -279,3 +279,19 @@ def test_la_concesion_no_trae_ids_ni_correos():
         / "scripts/sql/multientidad/conceder_administrador_plataforma.sql"
     ).read_text(encoding="ascii")
     assert "$(UsuarioID)" in guion and "@" + "enquo" not in guion
+
+
+@pytest.mark.parametrize(
+    "guion,evento",
+    [
+        ("conceder_administrador_plataforma.sql", "PLATAFORMA_ADMIN_CONCEDIDO"),
+        ("retirar_administrador_plataforma.sql", "PLATAFORMA_ADMIN_RETIRADO"),
+    ],
+)
+def test_concesion_y_retirada_confirman_base_y_quedan_en_bitacora(guion, evento):
+    backend = Path(__file__).resolve().parents[2]
+    sql = (backend / "scripts/sql/multientidad" / guion).read_text(encoding="ascii")
+    migracion = backend / "migrations/seguridad"
+    sembrados = (migracion / "202612251000_plataforma_entidades.up.sql").read_text()
+    assert "DB_NAME() <> N'$(BaseDestino)'" in sql and "ORIGINAL_LOGIN()" in sql
+    assert f"@CodigoEvento = '{evento}'" in sql and f"('{evento}'," in sembrados

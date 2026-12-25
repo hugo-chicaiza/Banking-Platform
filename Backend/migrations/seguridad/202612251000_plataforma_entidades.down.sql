@@ -21,6 +21,13 @@ BEGIN TRANSACTION;
 IF EXISTS (SELECT 1 FROM Organizacion.Entidad WHERE IdEntidad <> 1)
     THROW 57952, N'Hay entidades registradas; respaldelas antes de revertir.', 1;
 
+-- Un tipo ya usado en la bitacora no se borra: se desactiva
+DELETE t FROM Auditoria.TipoEvento AS t
+WHERE t.CodigoEvento LIKE 'PLATAFORMA[_]%'
+  AND NOT EXISTS (SELECT 1 FROM Auditoria.vw_Bitacora AS a
+                  WHERE COALESCE(a.CodigoEvento, a.NombreAccion) = t.CodigoEvento);
+UPDATE Auditoria.TipoEvento SET Estado = 'I' WHERE CodigoEvento LIKE 'PLATAFORMA[_]%';
+
 DROP TABLE IF EXISTS Seguridad.AdministradorPlataforma;
 DROP INDEX IF EXISTS UX_Entidad_RUC ON Organizacion.Entidad;
 ALTER TABLE Organizacion.Entidad DROP CONSTRAINT IF EXISTS DF_Entidad_Referencia;
