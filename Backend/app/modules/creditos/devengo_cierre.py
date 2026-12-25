@@ -1,9 +1,10 @@
 """Selección a fecha y recuperación del devengo dentro del cierre diario."""
 
+from collections.abc import Sequence
 from datetime import date, timedelta
 
 from fastapi import HTTPException
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import Connection, Row, bindparam, text
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
@@ -189,9 +190,26 @@ def _seleccionar(
     return bases
 
 
-def aplicar_hasta(conn: Connection, inicio: date, fin: date, actor: int) -> int:
-    repository.bloquear_contabilizacion(conn)
-    dias = conn.execute(
+def dias_pendientes(conn: Connection, inicio: date, fin: date) -> Sequence[Row]:
+    if inicio > fin:
+        return []
+
+    cantidad = conn.execute(
+        text("""
+            SELECT COUNT(DISTINCT Fecha)
+            FROM Contabilidad.FechaContable WITH (HOLDLOCK)
+            WHERE Fecha BETWEEN :inicio AND :fin
+        """),
+        {"inicio": inicio, "fin": fin},
+    ).scalar_one()
+    if cantidad != (fin - inicio).days + 1:
+        raise problema(
+            409,
+            "DEVENGO_CALENDARIO_INCOMPLETO",
+            "Complete el calendario contable entre las fechas del devengo.",
+        )
+
+    return conn.execute(
         text("""
             SELECT f.IdFechaContable,f.Fecha
             FROM Contabilidad.FechaContable f WITH (HOLDLOCK)
@@ -204,6 +222,11 @@ def aplicar_hasta(conn: Connection, inicio: date, fin: date, actor: int) -> int:
         """),
         {"inicio": inicio, "fin": fin},
     ).all()
+
+
+def aplicar_hasta(conn: Connection, inicio: date, fin: date, actor: int) -> int:
+    repository.bloquear_contabilizacion(conn)
+    dias = dias_pendientes(conn, inicio, fin)
     total = 0
     for dia in dias:
         if repository.dia_cerrado(conn, dia.IdFechaContable):

@@ -1,6 +1,6 @@
 """Aplica el plan y la reclasificación de una revisión autorizada."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from pydantic import ValidationError
@@ -94,18 +94,7 @@ def _precondiciones(
     inicio_devengo = devengo_cierre._inicio(conn, fecha)
     if inicio_devengo is not None:
         desde = max(inicio_devengo, fila.FechaDesembolso)
-        pendientes = conn.execute(
-            text("""
-            SELECT TOP(1) 1 FROM Contabilidad.FechaContable f WITH (HOLDLOCK)
-            WHERE f.EsDiaContable=1 AND f.Fecha>=:desde AND f.Fecha<:fecha
-              AND NOT EXISTS(
-                SELECT 1 FROM Credito.CreditoDevengoDia d WITH (HOLDLOCK)
-                WHERE d.IdFechaContable=f.IdFechaContable
-              )
-            """),
-            {"desde": desde, "fecha": fecha},
-        ).scalar_one_or_none()
-        if pendientes is not None:
+        if devengo_cierre.dias_pendientes(conn, desde, fecha - timedelta(days=1)):
             raise problema(
                 409,
                 "DEVENGO_REVISION_PENDIENTE",

@@ -180,6 +180,23 @@ def test_revalida_quorum_antes_de_generar_el_asiento(entorno):
     asiento.assert_not_called()
 
 
+def test_aplicar_rechaza_calendario_incompleto_antes_de_traslados(entorno, monkeypatch):
+    conn, documento, asiento = entorno
+    desde = date(2026, 12, 3)
+    conn.execute.return_value.one_or_none.return_value = _fila(FechaDesembolso=desde)
+    conn.execute.return_value.scalar_one.return_value = 4
+    monkeypatch.setattr(aplicacion.devengo_cierre, "_inicio", Mock(return_value=desde))
+
+    with pytest.raises(HTTPException, match="DEVENGO_CALENDARIO_INCOMPLETO"):
+        _aplicar(conn)
+
+    sql, parametros = conn.execute.call_args.args
+    assert "COUNT(DISTINCT Fecha)" in str(sql)
+    assert parametros == {"inicio": desde, "fin": date(2026, 12, 8)}
+    documento.assert_not_called()
+    asiento.assert_not_called()
+
+
 @pytest.mark.parametrize(
     ("devengo", "codigo"),
     [(5, None), (4, "REVISION_INTERES_NO_CONCILIADO")],
