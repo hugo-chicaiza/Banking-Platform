@@ -35,7 +35,7 @@ _TABLAS = text("""
 """)
 
 
-def revisar(filas: Iterable[Mapping[str, Any]]) -> list[str]:
+def revisar(filas: Iterable[Mapping[Any, Any]]) -> list[str]:
     fallos = []
     for f in filas:
         if (f["esquema"], f["tabla"]) in EXENTAS:
