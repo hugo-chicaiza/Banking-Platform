@@ -460,7 +460,7 @@ def test_codigo_de_agencia_en_alta_y_edicion(cliente, bd, bandeja, longitud) -> 
     assert bd.agencias[id_agencia]["Codigo"] == nuevo_codigo
 
 
-def test_repositorio_inserta_id_generado_por_secuencia() -> None:
+def test_repositorio_inserta_id_siguiente_de_la_entidad() -> None:
     conexion = MagicMock()
     conexion.execute.return_value.scalar_one.return_value = 3
     datos = {
@@ -472,8 +472,9 @@ def test_repositorio_inserta_id_generado_por_secuencia() -> None:
     }
     assert repo.insertar_agencia(conexion, datos) == "003"
     assert conexion.execute.call_count == 2
-    sentencia_secuencia = conexion.execute.call_args_list[0].args[0]
-    assert "NEXT VALUE FOR Organizacion.SeqAgenciaId" in str(sentencia_secuencia)
+    sentencia_numero = str(conexion.execute.call_args_list[0].args[0])
+    assert "MAX(TRY_CONVERT(int, IdAgencia))" in sentencia_numero
+    assert "WHERE IdEntidad = " in sentencia_numero
     sentencia_insert, parametros = conexion.execute.call_args_list[1].args
     assert "INSERT INTO Organizacion.Agencia" in str(sentencia_insert)
     assert parametros["id_agencia"] == "003"
