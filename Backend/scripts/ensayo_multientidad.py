@@ -75,7 +75,9 @@ ALTERNATIVAS = (
     ("db_owner", ("db_owner",), (), "", ()),
 )
 
-_MSG = re.compile(r"\bMsg (\d+), Level (\d+), State \d+[^\n]*?Line (\d+)")
+_MSG = re.compile(
+    r"\bMsg (\d{1,6}), Level (\d{1,3}), State \d{1,3}[^\n]{0,200}?Line (\d{1,7})"
+)
 # Los THROW propios (57950-57999) llevan textos fijos
 _PROPIO = re.compile(r"\bMsg (579[5-9]\d),[^\n]*\n([^\n]*)")
 _CODIGO = re.compile(r"\bSQL\d{5}\b|\((\d{3,6})\)(?=\s*\(SQL|; \[)")
@@ -89,29 +91,37 @@ _CLIENTE = re.compile(r"^Sqlcmd: '-[^\n]*", re.MULTILINE)
 _LARGO_CLAVE = re.compile(r"^Warning! The maximum key length[^\n]*", re.MULTILINE)
 
 
-# Líneas de sqlpackage que explican un fallo, y las que siguen
-_EXPLICA = re.compile(r"^\s*(\*\*\*|Error\b|Warning SQL)|Exception\b")
-# Lo que sigue a esta marca es el error; lo anterior, avisos
-_MARCA_ERROR = re.compile(r"^\s*\*\*\* Error \w+ing database:\s*")
-_OTRO_ERROR = re.compile(r"^\s*(Error SQL|Warning SQL|\*\*\*)")
-_CAUSA = re.compile(r"SQL\d{5}|permission|unresolved")
-_ENTRE_COMILLAS = re.compile(r"(\w*)(\s*)(['\"])(.*?)\3")
-_ANTES_DE_UN_NOMBRE = {
-    "column",
-    "constraint",
-    "database",
-    "function",
-    "index",
-    "login",
-    "name",
-    "object",
-    "permission",
-    "policy",
-    "principal",
-    "schema",
-    "table",
-    "user",
-}
+# De sqlpackage solo se publican códigos y estas plantillas, que han de coincidir con el
+# mensaje entero: su salida trae texto libre con datos de filas
+_NOMBRE = r"\[[\w$]{1,128}\]"
+_PLANTILLAS = (
+    (
+        re.compile(
+            r"User '[\w$]{1,128}' does not have permission to run DBCC SHOW_STATISTICS "
+            rf"for object '({_NOMBRE}\.{_NOMBRE})'\."
+        ),
+        "sin permiso de SHOW_STATISTICS sobre {}",
+    ),
+    (
+        re.compile(
+            rf"Error validating element ({_NOMBRE}): User: {_NOMBRE} has an unresolved "
+            rf"reference to Login ({_NOMBRE})\."
+        ),
+        "el usuario {} referencia sin resolver al login {}",
+    ),
+)
+_AVISO_RLS = re.compile(
+    r"The row-level security policies of this database restrict some users. ability to "
+    r"access data in these tables: '[^'\n]*'\. Please verify that the credentials "
+    r"you.re using have sufficient privileges to access all the data in these tables\."
+)
+# Lo que sqlpackage antepone a un mensaje
+_PREFIJO = re.compile(
+    r"(?:\*\*\* (?:Error \w{1,20} database:)?|(?:Error|Warning) SQL\d{5}: |"
+    r"One or more errors occurred\. )"
+)
+_CODIGO_PAQUETE = re.compile(r"\bSQL\d{5}\b|\bMsg \d{1,5}\b")
+OMITIDA = "línea omitida"
 
 
 class FalloEnsayo(Exception):
@@ -128,55 +138,33 @@ def resumir(salida: str) -> str:
     return "; ".join(dict.fromkeys(partes)) or "sin detalle publicable"
 
 
-def _sin_datos(linea: str) -> str:
-    linea = re.sub(r"(?i)(password|pwd)=[^;\s]*", r"\1=***", linea)
-    linea = re.sub(r"(?i)(value is) \(.*", r"\1 (…)", linea)
-    # El apóstrofo posesivo del aviso de DacFx no abre comillas
-    linea = linea.replace("some users' ", "some users’ ")
-    linea = _ENTRE_COMILLAS.sub(
-        lambda m: (
-            m[0]
-            if m[1].lower() in _ANTES_DE_UN_NOMBRE
-            else f"{m[1]}{m[2]}{m[3]}…{m[3]}"
-        ),
-        linea,
-    )
-    linea = re.sub(r"\S+@\S+", "…", linea)
-    linea = re.sub(r"(?<![A-Za-z\d])\d{5,}", "#", linea).strip()
-    # De las líneas largas (listas de tablas) interesan el principio y el final
-    return linea if len(linea) <= 600 else f"{linea[:300]} … {linea[-300:]}"
+def _hallazgos(linea: str) -> list[tuple[int, str]]:
+    """(orden, texto publicable) de una línea de sqlpackage."""
+    codigos = list(dict.fromkeys(_CODIGO_PAQUETE.findall(linea)))
+    resto = linea.strip()
+    while prefijo := _PREFIJO.match(resto):
+        resto = resto[prefijo.end() :]
+    # Varios errores juntos llegan como «(uno) (otro)»
+    juntos = resto.startswith("(") and resto.endswith(")")
+    hallados = []
+    for parte in resto[1:-1].split(") (") if juntos else [resto]:
+        if _AVISO_RLS.fullmatch(parte):
+            hallados.append((2, "aviso de RLS (tablas omitidas)"))
+        for patron, texto in _PLANTILLAS:
+            if m := patron.fullmatch(parte):
+                hallados.append((0, " ".join([*codigos, texto.format(*m.groups())])))
+    if not hallados:
+        hallados = [(1, ", ".join(codigos)) if codigos else (3, OMITIDA)]
+    return hallados
 
 
 def mensajes(salida: str) -> str:
-    """Las líneas con que sqlpackage explica un fallo, sin valores ni guiones. Primero
-    la causa."""
-    lineas = [x for x in salida.splitlines() if x.strip()]
-    marca = next((i for i, x in enumerate(lineas) if _MARCA_ERROR.match(x)), None)
-    elegidas: list[str] = []
-    seguir = 0
-    guion = False
-    for linea in lineas if marca is None else lineas[marca:]:
-        if guion and not _OTRO_ERROR.match(linea):
-            continue
-        # Lo que sigue a "executed script" es SQL, con sus datos
-        guion = "executed script" in linea
-        if guion:
-            seguir = 0
-            linea = linea.split("The executed script")[0]
-            if _EXPLICA.search(linea):
-                elegidas.append(_sin_datos(_MARCA_ERROR.sub("", linea)))
-            continue
-        if marca is not None or _EXPLICA.search(linea):
-            seguir = 4
-        if seguir:
-            texto = _MARCA_ERROR.sub("", linea)
-            if texto.strip():
-                elegidas.append(_sin_datos(texto))
-            seguir -= 1
-    elegidas = elegidas or [_sin_datos(x) for x in lineas[-3:]]
-    if marca is not None:
-        elegidas.sort(key=lambda x: not _CAUSA.search(x))
-    return " | ".join(dict.fromkeys(elegidas[:12])) or "sin salida"
+    """Lo publicable de un fallo de sqlpackage, primero la causa. Lista de permitidos."""
+    hallados = [h for x in salida.splitlines() if x.strip() for h in _hallazgos(x)]
+    textos = list(dict.fromkeys(t for _, t in sorted(hallados, key=lambda h: h[0])))
+    if len(textos) > 12:
+        textos = [*textos[:12], f"y {len(textos) - 12} más"]
+    return " | ".join(textos) or "sin salida"
 
 
 def describir(exc: BaseException) -> str:
@@ -231,6 +219,7 @@ def solo_sin_datos(salida: str) -> bool:
 class Ensayo:
     def __init__(self, trabajo: Path) -> None:
         self.trabajo = trabajo
+        self._carpeta = ""
         self.fallos: list[str] = []
         self.avisos: list[str] = []
         self.tiempos: list[tuple[str, float]] = []
@@ -281,7 +270,10 @@ class Ensayo:
                 "-c",
                 "ls /opt/mssql-tools18/bin/sqlcmd /opt/mssql-tools/bin/sqlcmd 2>/dev/null | head -n 1",
             ).strip()
-            self._docker("exec", self.contenedor, "mkdir", "-p", "/tmp/ensayo")  # nosec B108
+            # Como tempfile.mkdtemp, pero dentro del contenedor
+            self._carpeta = self._docker(
+                "exec", self.contenedor, "mktemp", "-d"
+            ).strip()
         nombre = self.nombres[base]
         # Lo mismo que confirmar_base.sql, sin `-v` (en Linux sqlcmd puede no admitirlo)
         confirmar = self.trabajo / "confirmar.sql"
@@ -290,13 +282,15 @@ class Ensayo:
             f"@value = N'{nombre}';\nGO\n",
             encoding="ascii",
         )
-        self._docker("cp", str(confirmar), f"{self.contenedor}:/tmp/ensayo/")
+        self._docker("cp", str(confirmar), f"{self.contenedor}:{self._carpeta}/")
         for archivo in archivos:
-            self._docker("cp", str(archivo), f"{self.contenedor}:/tmp/ensayo/guion.sql")
+            self._docker(
+                "cp", str(archivo), f"{self.contenedor}:{self._carpeta}/guion.sql"
+            )
             orden = ["docker", "exec", "-e", "SQLCMDPASSWORD", self.contenedor]
             orden += [self._sqlcmd, "-S", "localhost", "-U", "sa", "-C", "-b", "-I"]
             orden += ["-d", nombre]
-            orden += ["-i", "/tmp/ensayo/confirmar.sql,/tmp/ensayo/guion.sql"]  # nosec B108
+            orden += ["-i", f"{self._carpeta}/confirmar.sql,{self._carpeta}/guion.sql"]
             codigo, salida = self._ejecutar(orden)
             for linea in _LARGO_CLAVE.findall(salida):
                 self.aviso(f"{archivo.name}: {linea.strip()}")
