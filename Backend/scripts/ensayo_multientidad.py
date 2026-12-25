@@ -51,6 +51,9 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
 # Usuarios de prueba de la copia
 DUENO = "ensayo_db_owner"
 RESPALDO = "ensayo_respaldo"
+# Si el usuario exento no basta para exportar con las políticas activas, se le suman uno a
+# uno hasta que exporte: el informe dice cuál falta. El último permite apagar políticas
+PERMISOS_EXPORTAR = ("VIEW DATABASE STATE", "ALTER ANY SECURITY POLICY")
 
 _MSG = re.compile(r"\bMsg (\d+), Level (\d+), State \d+[^\n]*?Line (\d+)")
 # Los THROW propios (57950-57999) llevan textos fijos
@@ -66,6 +69,27 @@ _CLIENTE = re.compile(r"^Sqlcmd: '-[^\n]*", re.MULTILINE)
 _LARGO_CLAVE = re.compile(r"^Warning! The maximum key length[^\n]*", re.MULTILINE)
 
 
+# Líneas de sqlpackage que explican un fallo, y las que siguen
+_EXPLICA = re.compile(r"^\s*(\*\*\*|Error\b|Warning SQL)|Exception\b")
+_ENTRE_COMILLAS = re.compile(r"(\w*)(\s*)(['\"])(.*?)\3")
+_ANTES_DE_UN_NOMBRE = {
+    "column",
+    "constraint",
+    "database",
+    "function",
+    "index",
+    "login",
+    "name",
+    "object",
+    "permission",
+    "policy",
+    "principal",
+    "schema",
+    "table",
+    "user",
+}
+
+
 class FalloEnsayo(Exception):
     """El ensayo no puede seguir. El mensaje es apto para un log público."""
 
@@ -78,6 +102,39 @@ def resumir(salida: str) -> str:
     partes += [f"objeto {m[1]}" for m in _OBJETO.finditer(salida)]
     partes += _CLIENTE.findall(salida)
     return "; ".join(dict.fromkeys(partes)) or "sin detalle publicable"
+
+
+def _sin_datos(linea: str) -> str:
+    linea = re.sub(r"(?i)(password|pwd)=[^;\s]*", r"\1=***", linea)
+    linea = re.sub(r"(?i)(value is) \(.*", r"\1 (…)", linea)
+    linea = _ENTRE_COMILLAS.sub(
+        lambda m: (
+            m[0]
+            if m[1].lower() in _ANTES_DE_UN_NOMBRE
+            else f"{m[1]}{m[2]}{m[3]}…{m[3]}"
+        ),
+        linea,
+    )
+    linea = re.sub(r"\S+@\S+", "…", linea)
+    return re.sub(r"(?<![A-Za-z\d])\d{5,}", "#", linea).strip()[:300]
+
+
+def mensajes(salida: str) -> str:
+    """Las líneas con que sqlpackage explica un fallo, sin valores."""
+    lineas = [x for x in salida.splitlines() if x.strip()]
+    elegidas: list[str] = []
+    seguir = 0
+    for linea in lineas:
+        if "executed script" in linea:
+            seguir = 0
+            continue
+        if _EXPLICA.search(linea):
+            seguir = 4
+        if seguir:
+            elegidas.append(_sin_datos(linea))
+            seguir -= 1
+    elegidas = elegidas or [_sin_datos(x) for x in lineas[-3:]]
+    return " | ".join(dict.fromkeys(elegidas[:12])) or "sin salida"
 
 
 def describir(exc: BaseException) -> str:
@@ -447,9 +504,8 @@ class Ensayo:
             ultimo = f"{tabla}: {quedan} filas en la entidad 2"
         self.fallo(f"{base}: sin probar el INSERT con contexto 2 ({ultimo})")
 
-    def respaldar(self, base: DbName, reales: dict[str, int]) -> None:
-        """Exporta con las políticas activas, con un usuario exento sin db_owner, e
-        importa el BACPAC en otra base para comparar filas."""
+    def usuario_respaldo(self, base: str) -> str:
+        """El usuario exento, sin db_owner, con lo que hoy tiene el de respaldos."""
         clave = f"Aa1!{secrets.token_hex(16)}"
         self.orden(
             base,
@@ -459,6 +515,29 @@ class Ensayo:
             f"ALTER ROLE {generar_aislamiento.ROL_LECTURA} ADD MEMBER {RESPALDO}",
             f"GRANT VIEW DEFINITION TO {RESPALDO}",
         )
+        return clave
+
+    def _sqlpackage(self, *argumentos: str) -> str:
+        """Vacío si terminó bien; si no, lo publicable del error."""
+        codigo, salida = self._ejecutar(["sqlpackage", *argumentos])
+        if not codigo:
+            return ""
+        return f"salida {codigo}; {resumir(salida)}; {mensajes(salida)}"
+
+    def exportar(self, base: DbName, clave: str, archivo: Path) -> str:
+        cadena = (
+            f"Server=localhost,1433;Database={self.nombres[base]};Encrypt=False;"
+            f"TrustServerCertificate=True;User ID={RESPALDO}_{base};Password={clave}"
+        )
+        return self._sqlpackage(
+            "/Action:Export",
+            f"/TargetFile:{archivo}",
+            f"/SourceConnectionString:{cadena}",
+        )
+
+    def respaldar(self, base: DbName, clave: str, reales: dict[str, int]) -> None:
+        """Con las políticas activas: exporta con el usuario exento, importa el BACPAC en
+        otra base y compara filas."""
         # La exención, probada aunque sqlpackage falle
         vistas = self.contar(base, list(reales), None, RESPALDO)
         malas = [t for t, n in vistas.items() if n != reales[t]]
@@ -467,37 +546,37 @@ class Ensayo:
             self.fallo(f"{base} · {RESPALDO} no ve todo: {', '.join(malas[:20])}")
         origen = self.particiones(base)
         archivo = self.trabajo / f"{base}.bacpac"
-        servidor = "Server=localhost,1433;Encrypt=False;TrustServerCertificate=True"
         copia = f"{base}_reimport"
-        for accion, orden in (
-            (
-                "exportar",
-                [
-                    "/Action:Export",
-                    f"/TargetFile:{archivo}",
-                    (
-                        f"/SourceConnectionString:{servidor};Database={self.nombres[base]};"
-                        f"User ID={RESPALDO}_{base};Password={clave}"
-                    ),
-                ],
-            ),
-            (
-                "importar",
-                [
-                    "/Action:Import",
-                    f"/SourceFile:{archivo}",
-                    (
-                        f"/TargetConnectionString:{servidor};Database={copia};User ID=sa;"
-                        f"Password={os.environ['SQLCMDPASSWORD']}"
-                    ),
-                ],
-            ),
-        ):
-            with self.paso(f"respaldo {base}: {accion}"):
-                codigo, salida = self._ejecutar(["sqlpackage", *orden, "/Quiet:True"])
-            if codigo:
-                self.fallo(f"respaldo {base}, {accion}: {resumir(salida)}")
-                return
+        with self.paso(f"respaldo {base}: exportar"):
+            error = self.exportar(base, clave, archivo)
+            for permiso in PERMISOS_EXPORTAR:
+                if not error:
+                    break
+                self.aviso(f"respaldo {base}, exportar sin más permisos: {error}")
+                self.orden(base, f"GRANT {permiso} TO {RESPALDO}")
+                error = self.exportar(base, clave, archivo)
+                if not error:
+                    self.fallo(
+                        f"respaldo {base}: exporta solo tras GRANT {permiso}; el usuario de "
+                        "respaldos real lo necesita antes de activar las políticas"
+                    )
+        if error:
+            self.fallo(f"respaldo {base}, exportar: {error}")
+            return
+        destino = (
+            f"Server=localhost,1433;Database={copia};Encrypt=False;"
+            "TrustServerCertificate=True;User ID=sa;"
+            f"Password={os.environ['SQLCMDPASSWORD']}"
+        )
+        with self.paso(f"respaldo {base}: importar"):
+            error = self._sqlpackage(
+                "/Action:Import",
+                f"/SourceFile:{archivo}",
+                f"/TargetConnectionString:{destino}",
+            )
+        if error:
+            self.fallo(f"respaldo {base}, importar: {error}")
+            return
         restaurado = self.particiones(base, copia)
         malas = sorted(t for t, n in origen.items() if restaurado.get(t) != n)
         print(
@@ -555,6 +634,20 @@ class Ensayo:
         with self.paso("fase 4: generar y aplicar"):
             self.generar_fase4(fase4)
             self.fase4(fase4, "00_base.up.sql", "10_politica_*.up.sql", "20_rol.up.sql")
+        # Control: el mismo usuario exporta con las políticas apagadas. Si aquí falla,
+        # la causa no es la seguridad por filas
+        claves: dict[str, str] = {}
+        for base in BASES:
+            with self.paso(f"respaldo {base}: exportar con políticas apagadas"):
+                try:
+                    claves[base] = self.usuario_respaldo(base)
+                    error = self.exportar(
+                        base, claves[base], self.trabajo / f"{base}_off.bacpac"
+                    )
+                except Exception as exc:  # noqa: BLE001 - que siga el resto
+                    error = describir(exc)
+                if error:
+                    self.fallo(f"respaldo {base} con políticas apagadas: {error}")
         with self.paso("fase 4: activar"):
             self.fase4(fase4, "activar_*.sql")
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
@@ -565,7 +658,7 @@ class Ensayo:
                 self.insercion(base, reales[base])
         for base in BASES:
             try:
-                self.respaldar(base, reales[base])
+                self.respaldar(base, claves[base], reales[base])
             except Exception as exc:  # noqa: BLE001 - que sigan fuga y reversión
                 self.fallo(f"respaldo {base}: {describir(exc)}")
         for base in BASES:

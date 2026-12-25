@@ -62,6 +62,26 @@ def test_la_fuga_solo_admite_tablas_sin_datos(salida, admisible):
     assert e.solo_sin_datos(salida) is admisible
 
 
+def test_los_mensajes_de_sqlpackage_salen_sin_valores():
+    salida = (
+        "Processing Table '[Clientes].[Cliente]'.\n"
+        "*** Error exporting database:The permissions granted to user 'ensayo_respaldo' "
+        "are insufficient on table '[Clientes].[Cliente]'.\n"
+        "Value 'Juan Perez' 0102030405 a@b.ec; Password=secreta;\n"
+        "The duplicate key value is (Juan, 7).\n"
+    )
+    texto = e.mensajes(salida)
+    assert "are insufficient" in texto
+    assert "'ensayo_respaldo'" in texto
+    assert "[Clientes].[Cliente]" in texto
+    for dato in ("Juan", "0102030405", "a@b.ec", "secreta"):
+        assert dato not in texto
+
+
+def test_sin_lineas_de_error_se_muestra_el_final():
+    assert e.mensajes("Connecting\nTime elapsed") == "Connecting | Time elapsed"
+
+
 def test_una_excepcion_del_motor_se_describe_sin_su_texto():
     exc = RuntimeError("23000", "valor secreto 1712345678 (2627) (SQLExecDirectW)")
     texto = e.describir(exc)
