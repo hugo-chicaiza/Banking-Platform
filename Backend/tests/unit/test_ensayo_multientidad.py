@@ -39,6 +39,10 @@ def test_el_resumen_muestra_el_texto_de_los_throw_propios():
     assert "Aplique antes la fase 2." in e.resumir(salida)
 
 
+def test_el_resumen_muestra_una_opcion_de_sqlcmd_no_admitida():
+    assert "'-v'" in e.resumir("Sqlcmd: '-v': Unknown Option. Enter '-?' for help.")
+
+
 def test_una_excepcion_del_motor_se_describe_sin_su_texto():
     exc = RuntimeError("23000", "valor secreto 1712345678 (2627) (SQLExecDirectW)")
     texto = e.describir(exc)

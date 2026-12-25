@@ -37,7 +37,6 @@ from scripts import (
 )
 
 _BACKEND = Path(__file__).resolve().parents[1]
-_CONFIRMAR = _BACKEND / "scripts" / "sql" / "multientidad" / "confirmar_base.sql"
 BASES: tuple[DbName, ...] = ("cooperativa", "seguridad")
 SUFIJO = "_desechable"
 
@@ -58,10 +57,12 @@ _MSG = re.compile(r"\bMsg (\d+), Level (\d+), State \d+[^\n]*?Line (\d+)")
 _PROPIO = re.compile(r"\bMsg (579[5-9]\d),[^\n]*\n([^\n]*)")
 _CODIGO = re.compile(r"\bSQL\d{5}\b|\((\d{3,6})\)(?=\s*(?:\(SQL|;))")
 _OBJETO = re.compile(
-    r"\b(?:constraint|index name|index|object name|object|table|column)\s+"
+    r"\b(?:constraint|index name|index|object name|object|table|column name|column)\s+"
     r"['\"]([\w.$]+)['\"]",
     re.IGNORECASE,
 )
+# Errores del propio sqlcmd (opción no admitida): no llevan datos
+_CLIENTE = re.compile(r"^Sqlcmd: '-[^\n]*", re.MULTILINE)
 _LARGO_CLAVE = re.compile(r"^Warning! The maximum key length[^\n]*", re.MULTILINE)
 
 
@@ -75,6 +76,7 @@ def resumir(salida: str) -> str:
     partes += [f"{m[1]}: {m[2].strip()}" for m in _PROPIO.finditer(salida)]
     partes += [f"código {m[1] or m[0]}" for m in _CODIGO.finditer(salida)]
     partes += [f"objeto {m[1]}" for m in _OBJETO.finditer(salida)]
+    partes += _CLIENTE.findall(salida)
     return "; ".join(dict.fromkeys(partes)) or "sin detalle publicable"
 
 
@@ -174,14 +176,21 @@ class Ensayo:
                 "ls /opt/mssql-tools18/bin/sqlcmd /opt/mssql-tools/bin/sqlcmd 2>/dev/null | head -n 1",
             ).strip()
             self._docker("exec", self.contenedor, "mkdir", "-p", "/tmp/ensayo")  # nosec B108
-            self._docker("cp", str(_CONFIRMAR), f"{self.contenedor}:/tmp/ensayo/")
         nombre = self.nombres[base]
+        # Lo mismo que confirmar_base.sql, sin `-v` (en Linux sqlcmd puede no admitirlo)
+        confirmar = self.trabajo / "confirmar.sql"
+        confirmar.write_text(
+            "EXEC sys.sp_set_session_context @key = N'migration_database', "
+            f"@value = N'{nombre}';\nGO\n",
+            encoding="ascii",
+        )
+        self._docker("cp", str(confirmar), f"{self.contenedor}:/tmp/ensayo/")
         for archivo in archivos:
             self._docker("cp", str(archivo), f"{self.contenedor}:/tmp/ensayo/guion.sql")
             orden = ["docker", "exec", "-e", "SQLCMDPASSWORD", self.contenedor]
             orden += [self._sqlcmd, "-S", "localhost", "-U", "sa", "-C", "-b", "-I"]
-            orden += ["-f", "65001", "-d", nombre, "-v", f"BaseDestino={nombre}"]
-            orden += ["-i", "/tmp/ensayo/confirmar_base.sql,/tmp/ensayo/guion.sql"]  # nosec B108
+            orden += ["-d", nombre]
+            orden += ["-i", "/tmp/ensayo/confirmar.sql,/tmp/ensayo/guion.sql"]  # nosec B108
             codigo, salida = self._ejecutar(orden)
             for linea in _LARGO_CLAVE.findall(salida):
                 self.aviso(f"{archivo.name}: {linea.strip()}")
@@ -274,8 +283,10 @@ class Ensayo:
     ) -> dict[str, int]:
         with self.conexion(base) as cursor:
             if entidad is not None:
+                # Con la variable declarada el driver no deduce el sql_variant
                 cursor.execute(
-                    "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = ?",
+                    "DECLARE @e smallint = ?; "
+                    "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e",
                     entidad,
                 )
             if usuario:
@@ -295,6 +306,16 @@ class Ensayo:
                 "AND name = N'multientidad_desechable') EXEC sys.sp_addextendedproperty "
                 "@name = N'multientidad_desechable', @value = 1;",
             )
+        # Los guiones llegan en UTF-8 (tildes de los módulos) y con la base confirmada
+        sonda = self.trabajo / "sonda.sql"
+        sonda.write_text(
+            "IF CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')) <> DB_NAME()\n"
+            "    OR UNICODE(N'\u00fa') <> 250\n"
+            "    THROW 57952, N'sqlcmd no confirma la base o no lee UTF-8.', 1;\n",
+            encoding="utf-8-sig",
+        )
+        for base in BASES:
+            self.aplicar(base, sonda)
         if verificar_multientidad.main([]):
             raise FalloEnsayo("El respaldo no tiene la fase 1 completa (ver arriba).")
 
@@ -367,7 +388,7 @@ class Ensayo:
                     f"{base} · AdminRespaldos no ve todo: {', '.join(malas[:20])}"
                 )
 
-    def respaldar(self, base: str) -> None:
+    def respaldar(self, base: DbName, reales: dict[str, int]) -> None:
         """Exporta con las políticas activas, con un usuario exento sin db_owner, e
         importa el BACPAC en otra base para comparar filas."""
         clave = f"Aa1!{secrets.token_hex(16)}"
@@ -379,6 +400,12 @@ class Ensayo:
             f"ALTER ROLE {generar_aislamiento.ROL_LECTURA} ADD MEMBER {RESPALDO}",
             f"GRANT VIEW DEFINITION TO {RESPALDO}",
         )
+        # La exención, probada aunque sqlpackage falle
+        vistas = self.contar(base, list(reales), None, RESPALDO)
+        malas = [t for t, n in vistas.items() if n != reales[t]]
+        print(f"   {base} · {RESPALDO}: {len(malas)} tablas con filas de menos")
+        if malas:
+            self.fallo(f"{base} · {RESPALDO} no ve todo: {', '.join(malas[:20])}")
         origen = self.particiones(base)
         archivo = self.trabajo / f"{base}.bacpac"
         servidor = "Server=localhost,1433;Encrypt=False;TrustServerCertificate=True"
@@ -477,7 +504,7 @@ class Ensayo:
             self.aislamiento(reales)
         for base in BASES:
             try:
-                self.respaldar(base)
+                self.respaldar(base, reales[base])
             except Exception as exc:  # noqa: BLE001 - que sigan fuga y reversión
                 self.fallo(f"respaldo {base}: {describir(exc)}")
         for base in BASES:

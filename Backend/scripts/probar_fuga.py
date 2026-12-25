@@ -69,8 +69,17 @@ def resolver(resultados: Sequence[tuple[str, str, str]]) -> tuple[int, list[str]
 
 
 def _contexto(conn: Connection, entidad: int | None) -> None:
+    # sql_variant: el driver no deduce el tipo, ni de un NULL ni de un valor
+    if entidad is None:
+        conn.execute(
+            text("EXEC sys.sp_set_session_context @key=N'IdEntidad', @value=NULL")
+        )
+        return
     conn.execute(
-        text("EXEC sys.sp_set_session_context @key=N'IdEntidad', @value=:v"),
+        text(
+            "DECLARE @e smallint = :v; "
+            "EXEC sys.sp_set_session_context @key=N'IdEntidad', @value=@e"
+        ),
         {"v": entidad},
     )
 
@@ -286,7 +295,8 @@ def probar_pool(url: URL) -> list[tuple[str, str]]:
                 )
 
             event.listen(motor, "reset", al_devolver)
-        leer = text("SELECT @@SPID, SESSION_CONTEXT(N'IdEntidad')")
+        # pyodbc no lee sql_variant
+        leer = text("SELECT @@SPID, CONVERT(int, SESSION_CONTEXT(N'IdEntidad'))")
         with motor.connect() as conn:
             _contexto(conn, 1)
             conn.commit()
