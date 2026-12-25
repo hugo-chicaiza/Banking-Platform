@@ -27,7 +27,7 @@ IF OBJECT_ID(N'Organizacion.Entidad', N'U') IS NULL
 IF COL_LENGTH(N'Organizacion.Entidad', N'Nombre') IS NULL
     ALTER TABLE Organizacion.Entidad ADD Nombre nvarchar(250) NULL;
 IF COL_LENGTH(N'Organizacion.Entidad', N'RUC') IS NULL
-    ALTER TABLE Organizacion.Entidad ADD RUC char(13) NULL;
+    ALTER TABLE Organizacion.Entidad ADD RUC varchar(13) NULL;
 IF COL_LENGTH(N'Organizacion.Entidad', N'Referencia') IS NULL
     ALTER TABLE Organizacion.Entidad ADD Referencia uniqueidentifier NOT NULL
         CONSTRAINT DF_Entidad_Referencia DEFAULT (NEWID());
