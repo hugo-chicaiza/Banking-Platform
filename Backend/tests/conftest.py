@@ -1,6 +1,7 @@
 import pytest
 
 from app.core.api.rate_limit import contador
+from app.core.database import entidad
 from app.core.security import audit
 
 
@@ -8,6 +9,16 @@ from app.core.security import audit
 def _limite_de_peticiones_limpio():
     """El contador es global, así que se limpia entre pruebas."""
     contador.reiniciar()
+
+
+@pytest.fixture(autouse=True)
+def _registro_de_entidades_sin_base(monkeypatch):
+    """Sin registro de entidades (una sola: la 1) salvo que la prueba instale otro."""
+    monkeypatch.setattr(entidad, "_leer_registro", list)
+    entidad.reiniciar_registro()
+    token = entidad.abrir_contexto()
+    yield
+    entidad.cerrar_contexto(token)
 
 
 @pytest.fixture(autouse=True)
