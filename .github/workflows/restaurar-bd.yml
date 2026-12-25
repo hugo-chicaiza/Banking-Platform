@@ -216,7 +216,12 @@ jobs:
 
       - name: Limpiar
         if: always()
-        run: rm -rf entrada conteo.txt
+        env:
+          SQL_CONTAINER: ${{ job.services.sql.id }}
+        # Se borra el contenedor para que el runner no vuelque su ERRORLOG al log público
+        run: |
+          docker rm -f "$SQL_CONTAINER" >/dev/null 2>&1 || true
+          rm -rf entrada conteo.txt
 
   ensayo:
     name: Ensayar multientidad (fases 3 y 4)
@@ -318,4 +323,9 @@ jobs:
 
       - name: Limpiar
         if: always()
-        run: rm -rf entrada
+        env:
+          SQL_CONTAINER: ${{ job.services.sql.id }}
+        # Se borra el contenedor para que el runner no vuelque su ERRORLOG al log público
+        run: |
+          docker rm -f "$SQL_CONTAINER" >/dev/null 2>&1 || true
+          rm -rf entrada

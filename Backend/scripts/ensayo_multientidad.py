@@ -55,7 +55,7 @@ RESPALDO = "ensayo_respaldo"
 _MSG = re.compile(r"\bMsg (\d+), Level (\d+), State \d+[^\n]*?Line (\d+)")
 # Los THROW propios (57950-57999) llevan textos fijos
 _PROPIO = re.compile(r"\bMsg (579[5-9]\d),[^\n]*\n([^\n]*)")
-_CODIGO = re.compile(r"\bSQL\d{5}\b|\((\d{3,6})\)(?=\s*(?:\(SQL|;))")
+_CODIGO = re.compile(r"\bSQL\d{5}\b|\((\d{3,6})\)(?=\s*\(SQL|; \[)")
 _OBJETO = re.compile(
     r"\b(?:constraint|index name|index|object name|object|table|column name|column)\s+"
     r"['\"]([\w.$]+)['\"]",
@@ -120,6 +120,13 @@ def diferencias(antes: dict[str, set], despues: dict[str, set]) -> list[str]:
         ):
             salida += sorted(f"{parte} {signo}: {v[0]}" for v in cambios)
     return salida
+
+
+def solo_sin_datos(salida: str) -> bool:
+    """Salida 2 de probar_fuga admisible: lo único sin probar son tablas vacías. Sin líneas
+    (mala configuración), sin ningún caso de una categoría o sin bloqueo comprobado, no."""
+    faltan = [x for x in salida.splitlines() if x.startswith("sin probar: ")]
+    return bool(faltan) and all(x.endswith(": sin datos") for x in faltan)
 
 
 class Ensayo:
@@ -379,7 +386,7 @@ class Ensayo:
             try:
                 vistas = self.contar(base, tablas, None, "AdminRespaldos")
             except pyodbc.Error as exc:
-                self.aviso(f"{base}: AdminRespaldos no pudo contar: {describir(exc)}")
+                self.fallo(f"{base}: AdminRespaldos no pudo contar: {describir(exc)}")
                 continue
             malas = [t for t, n in vistas.items() if n != reales[base][t]]
             print(f"   {base} · AdminRespaldos: {len(malas)} tablas con filas de menos")
@@ -387,6 +394,58 @@ class Ensayo:
                 self.fallo(
                     f"{base} · AdminRespaldos no ve todo: {', '.join(malas[:20])}"
                 )
+
+    def insercion(self, base: str, reales: dict[str, int]) -> None:
+        """Un INSERT sin IdEntidad con contexto 2 queda en la entidad 2. Copia una fila de
+        una tabla Propia sin FK a otra Propia, con las políticas activas, y la revierte."""
+        candidatas = self.filas(
+            base,
+            "SELECT QUOTENAME(s.name) + '.' + QUOTENAME(t.name), "
+            "STRING_AGG(CONVERT(nvarchar(max), QUOTENAME(c.name)), ', ') "
+            "FROM sys.tables AS t "
+            "JOIN sys.schemas AS s ON s.schema_id = t.schema_id "
+            "JOIN sys.columns AS c ON c.object_id = t.object_id "
+            "WHERE c.name <> N'IdEntidad' AND c.is_identity = 0 AND c.is_computed = 0 "
+            "AND c.system_type_id <> 189 AND c.generated_always_type = 0 "
+            "AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys AS f "
+            "JOIN sys.extended_properties AS p ON p.class = 1 AND p.minor_id = 0 "
+            "AND p.major_id = f.referenced_object_id AND p.name = N'multientidad' "
+            "WHERE f.parent_object_id = t.object_id "
+            "AND CONVERT(nvarchar(40), p.value) = N'Propia') "
+            "GROUP BY s.name, t.name ORDER BY 1",
+        )
+        contexto = "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = "
+        ultimo = "ninguna tabla candidata con datos"
+        for tabla, columnas in candidatas:
+            if not reales.get(tabla):
+                continue
+            try:
+                with self.conexion(base) as cursor:
+                    for sql in (
+                        "DECLARE @e smallint = 1; " + contexto + "@e",
+                        f"SELECT TOP (1) {columnas} INTO #muestra FROM {tabla}",  # nosec B608
+                        "DECLARE @e smallint = 2; " + contexto + "@e",
+                        "BEGIN TRANSACTION",
+                        f"INSERT INTO {tabla} ({columnas}) SELECT {columnas} FROM #muestra",  # nosec B608
+                    ):
+                        cursor.execute(sql)
+                        while cursor.nextset():
+                            pass
+                    quedan = cursor.execute(
+                        f"SELECT COUNT_BIG(*) FROM {tabla} WHERE IdEntidad = 2"  # nosec B608
+                    ).fetchval()
+                    cursor.execute("ROLLBACK TRANSACTION")
+            except pyodbc.Error as exc:
+                # Únicos, disparadores o FK de esa tabla: se prueba con otra
+                ultimo = f"{tabla}: {describir(exc)}"
+                continue
+            if quedan == 1:
+                print(
+                    f"   {base}: INSERT sin IdEntidad en {tabla} queda en la entidad 2"
+                )
+                return
+            ultimo = f"{tabla}: {quedan} filas en la entidad 2"
+        self.fallo(f"{base}: sin probar el INSERT con contexto 2 ({ultimo})")
 
     def respaldar(self, base: DbName, reales: dict[str, int]) -> None:
         """Exporta con las políticas activas, con un usuario exento sin db_owner, e
@@ -459,9 +518,8 @@ class Ensayo:
             return
         finally:
             print(salida.getvalue(), end="")
-        # 2 también es "mala configuración": solo vale si llegó a la línea de totales
-        if codigo == 2 and f"{self.nombres[base]}: {{" in salida.getvalue():
-            self.aviso(f"probar_fuga {base}: quedan casos sin probar (salida 2)")
+        if codigo == 2 and solo_sin_datos(salida.getvalue()):
+            self.aviso(f"probar_fuga {base}: tablas sin datos quedan sin probar")
         elif codigo:
             self.fallo(f"probar_fuga {base}: salida {codigo}")
 
@@ -502,6 +560,9 @@ class Ensayo:
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales)
+        with self.paso("fase 4: INSERT sin IdEntidad con contexto 2"):
+            for base in BASES:
+                self.insercion(base, reales[base])
         for base in BASES:
             try:
                 self.respaldar(base, reales[base])

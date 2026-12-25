@@ -43,6 +43,25 @@ def test_el_resumen_muestra_una_opcion_de_sqlcmd_no_admitida():
     assert "'-v'" in e.resumir("Sqlcmd: '-v': Unknown Option. Enter '-?' for help.")
 
 
+def test_un_valor_entre_parentesis_no_pasa_por_codigo():
+    assert "123456" not in e.resumir("The duplicate key value is (123456); fin")
+    assert "2627" in e.resumir("... (2627); [23000] [Microsoft] ...")
+
+
+@pytest.mark.parametrize(
+    "salida,admisible",
+    [
+        ("sin probar: [a].[b] · control positivo: sin datos", True),
+        ("sin probar: sin ningún caso de FK", False),
+        ("sin probar: [a].[b]: sin bloqueo comprobado", False),
+        ("sin probar: [a].[b] · lectura: no concluyente", False),
+        ("Negado: x no está marcada como copia desechable.", False),
+    ],
+)
+def test_la_fuga_solo_admite_tablas_sin_datos(salida, admisible):
+    assert e.solo_sin_datos(salida) is admisible
+
+
 def test_una_excepcion_del_motor_se_describe_sin_su_texto():
     exc = RuntimeError("23000", "valor secreto 1712345678 (2627) (SQLExecDirectW)")
     texto = e.describir(exc)
