@@ -157,3 +157,14 @@ def test_el_default_nuevo_no_dispara_la_guarda_de_la_fase_3():
         / "202612251201_multientidad_default_contexto.up.sql"
     ).read_text(encoding="ascii")
     assert "SESSION_CONTEXT(N''IdEntidad'')), 1)) FOR IdEntidad" in sql
+
+
+def test_el_error_real_va_antes_que_los_avisos():
+    texto = e.mensajes(
+        "*** The row-level security policies restrict some users' ability.\n"
+        "Exporting data\n"
+        "*** Error exporting database:Could not export schema and data.\n"
+        "Error SQL71501: User: [u] has an unresolved reference to Login [l].\n"
+    )
+    assert texto.startswith("Error SQL71501")
+    assert "Could not export" in texto and "row-level" not in texto
