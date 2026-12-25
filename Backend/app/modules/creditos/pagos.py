@@ -31,6 +31,7 @@ from app.modules.creditos import (
 from app.modules.creditos.cartera_cancelacion import auxiliares_para_cancelacion
 from app.modules.creditos.cartera_devengo import (
     PLANTILLA_COBRO_SUSPENDIDO,
+    _cartera_origen,
     capital_cobro_suspendido,
     interes_cobro_suspendido,
 )
@@ -957,6 +958,14 @@ def _distribucion_cartera(
             "DISTRIBUCION_CARTERA_INVALIDA",
             "El pago de capital no cuadra con la cartera.",
         )
+    if pago.estado_cartera == "VENCIDA":
+        mayor = _cartera_origen(conn, pago.id_credito, fecha)
+        if any(monto > mayor.get(auxiliar, 0) for auxiliar, monto in resultado.items()):
+            raise problema(
+                409,
+                "PAGO_CARTERA_NO_CONCILIADA",
+                "El auxiliar de cartera vencida no cubre el capital a cobrar.",
+            )
     return resultado
 
 
