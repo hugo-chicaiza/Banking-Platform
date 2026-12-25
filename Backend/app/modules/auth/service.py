@@ -569,6 +569,7 @@ def _ultima_conexion(usuario: Usuario) -> datetime | None:
 
 
 def perfil(usuario: Usuario) -> UsuarioSesion:
+    from app.core.security.plataforma import es_administrador
     from app.modules.seguridad import accesos, funciones
     from app.modules.tarjetas.accesos import permisos_para_frontend
 
@@ -588,6 +589,7 @@ def perfil(usuario: Usuario) -> UsuarioSesion:
         id_agencia=agencia,
         nombre_agencia=_nombre_agencia(agencia),
         ultima_conexion=_ultima_conexion(usuario),
+        administrador_plataforma=es_administrador(usuario),
         accesos_secciones=(
             accesos.efectivos(usuario)
             if accesos.activa() and not funciones.activa()

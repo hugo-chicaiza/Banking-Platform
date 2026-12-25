@@ -2,7 +2,7 @@ import pytest
 
 from app.core.api.rate_limit import contador
 from app.core.database import entidad
-from app.core.security import audit
+from app.core.security import audit, plataforma
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +19,12 @@ def _registro_de_entidades_sin_base(monkeypatch):
     token = entidad.abrir_contexto()
     yield
     entidad.cerrar_contexto(token)
+
+
+@pytest.fixture(autouse=True)
+def _sin_administrador_de_plataforma(monkeypatch):
+    """Nadie es administrador de plataforma salvo que la prueba lo conceda."""
+    monkeypatch.setattr(plataforma, "_consultar", lambda _id: False)
 
 
 @pytest.fixture(autouse=True)
