@@ -247,9 +247,9 @@ def _si_hay_respaldos(sentencias: Iterable[str]) -> str:
 
 
 def _si_existe(permiso: str, sentencia: str) -> str:
-    return (  # nosec B608 - constantes del modulo
+    return (
         "IF EXISTS (SELECT 1 FROM sys.fn_builtin_permissions(N'DATABASE') "
-        f"WHERE permission_name = N'{permiso}') {_exec(sentencia)}"
+        f"WHERE permission_name = N'{permiso}') {_exec(sentencia)}"  # nosec B608
     )
 
 
