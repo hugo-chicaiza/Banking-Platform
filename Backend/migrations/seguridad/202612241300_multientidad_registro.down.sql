@@ -1,5 +1,6 @@
 /* Reversion del registro de entidades de SeguridadDB. Se niega si tiene algo mas que la
    fila inicial sin organizacion. */
+SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

@@ -1,6 +1,7 @@
 /* Multientidad, fase 1: CooperativaDB, esquema Reportes. Grupo de cada tabla (propiedad extendida
    'multientidad') e IdEntidad en las propias. Repetible. ADD NOT NULL con DEFAULT no hace
    UPDATE: no dispara los disparadores. Reversion: .down.sql. */
+SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

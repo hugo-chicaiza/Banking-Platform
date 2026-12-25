@@ -1,6 +1,7 @@
 /* Multientidad, fase 1: registro de entidades de SeguridadDB (no hay claves entre bases).
    La fila 1 es la entidad actual; IdOrganizacionWorkOS se carga fuera del repositorio.
    Repetible. */
+SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

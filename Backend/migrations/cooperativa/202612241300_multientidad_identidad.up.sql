@@ -1,6 +1,7 @@
 /* Multientidad, fase 1: IdEntidad de Organizacion.Entidad y Organizacion.Agencia pasa a
    smallint con las mismas claves, y Entidad recibe IdOrganizacionWorkOS (nula; el valor se
    carga fuera del repositorio). CK_Entidad_UnaFila se conserva. Repetible. */
+SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

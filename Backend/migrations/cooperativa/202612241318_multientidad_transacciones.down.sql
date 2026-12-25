@@ -1,5 +1,6 @@
 /* Reversion de multientidad, fase 1: CooperativaDB, esquema Transacciones. Se niega si alguna fila es de
    una entidad distinta de 1. */
+SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;

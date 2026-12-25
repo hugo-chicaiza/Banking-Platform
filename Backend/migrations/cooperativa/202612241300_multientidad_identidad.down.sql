@@ -1,5 +1,6 @@
 /* Reversion: quita IdOrganizacionWorkOS y devuelve IdEntidad a tinyint. Ejecutar despues de
    revertir los esquemas. Se niega si hay un id de organizacion cargado o un IdEntidad > 255. */
+SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
