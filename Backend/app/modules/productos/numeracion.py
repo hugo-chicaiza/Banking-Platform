@@ -35,8 +35,9 @@ def configuracion(fila: dict[str, Any]) -> ReglaEntrada:
 
 
 def reglas(conn: Connection, id_sub: int) -> list[dict[str, Any]]:
+    # IdEntidad queda fuera: no debe alterar la huella de aprobación
     return [
-        dict(v)
+        {k: x for k, x in v.items() if k != "IdEntidad"}
         for v in conn.execute(
             text(
                 "SELECT * FROM ProductosFinancieros.ReglaNumeracion WITH(UPDLOCK,HOLDLOCK) WHERE IdSubProducto=:id ORDER BY IdReglaNumeracion"
