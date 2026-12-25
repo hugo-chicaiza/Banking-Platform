@@ -1,0 +1,82 @@
+"""`Organizacion.Entidad` de SeguridadDB: el registro de entidades de la plataforma."""
+
+from typing import Any
+
+from sqlalchemy import Connection, text
+
+_PROYECCION = (
+    "SELECT IdEntidad, Nombre, RUC, Estado, IdOrganizacionWorkOS, "
+    "CONVERT(varchar(36), Referencia) AS Referencia FROM Organizacion.Entidad"
+)
+_LISTAR = text(_PROYECCION + " ORDER BY IdEntidad")
+_OBTENER = text(_PROYECCION + " WHERE IdEntidad = :id")
+_BLOQUEAR = text(_PROYECCION + " WITH (UPDLOCK, HOLDLOCK) WHERE IdEntidad = :id")
+
+Fila = dict[str, Any]
+
+
+def listar(conn: Connection) -> list[Fila]:
+    return [dict(f) for f in conn.execute(_LISTAR).mappings()]
+
+
+def obtener(
+    conn: Connection, id_entidad: int, *, bloquear: bool = False
+) -> Fila | None:
+    sentencia = _BLOQUEAR if bloquear else _OBTENER
+    fila = conn.execute(sentencia, {"id": id_entidad}).mappings().first()
+    return dict(fila) if fila is not None else None
+
+
+def ruc_en_uso(conn: Connection, ruc: str, salvo: int | None = None) -> bool:
+    return (
+        conn.scalar(
+            text(
+                "SELECT TOP (1) 1 FROM Organizacion.Entidad "
+                "WHERE RUC = :ruc AND IdEntidad <> :salvo"
+            ),
+            {"ruc": ruc, "salvo": salvo or 0},
+        )
+        is not None
+    )
+
+
+def insertar(conn: Connection, nombre: str, ruc: str) -> int:
+    """Nace inactiva. El id no es IDENTITY: se toma el siguiente con bloqueo de rango."""
+    # Sin SET NOCOUNT: quedaría en la conexión del pool y rowcount saldría -1
+    return int(
+        conn.execute(
+            text("""
+                INSERT INTO Organizacion.Entidad (IdEntidad, Nombre, RUC, Estado)
+                OUTPUT INSERTED.IdEntidad
+                SELECT ISNULL(MAX(IdEntidad), 0) + 1, :nombre, :ruc, 'I'
+                FROM Organizacion.Entidad WITH (UPDLOCK, HOLDLOCK)
+            """),
+            {"nombre": nombre, "ruc": ruc},
+        ).scalar_one()
+    )
+
+
+def actualizar(
+    conn: Connection, id_entidad: int, nombre: str | None, ruc: str | None, estado: str
+) -> None:
+    conn.execute(
+        text(
+            "UPDATE Organizacion.Entidad SET Nombre = :nombre, RUC = :ruc, "
+            "Estado = :estado WHERE IdEntidad = :id"
+        ),
+        {"id": id_entidad, "nombre": nombre, "ruc": ruc, "estado": estado},
+    )
+
+
+def vincular_organizacion(conn: Connection, id_entidad: int, organizacion: str) -> bool:
+    """False si otra petición ya la había vinculado."""
+    return (
+        conn.execute(
+            text(
+                "UPDATE Organizacion.Entidad SET IdOrganizacionWorkOS = :org "
+                "WHERE IdEntidad = :id AND IdOrganizacionWorkOS IS NULL"
+            ),
+            {"id": id_entidad, "org": organizacion},
+        ).rowcount
+        == 1
+    )

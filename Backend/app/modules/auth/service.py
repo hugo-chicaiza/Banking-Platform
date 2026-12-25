@@ -45,6 +45,7 @@ from app.core.security.auth import (
     validar_sesion,
 )
 from app.core.security.operador import auditar
+from app.core.security.plataforma import impedir_cambio_de_administrador
 from app.integrations.workos_client import (
     get_cookie_password,
     get_frontend_url,
@@ -569,6 +570,7 @@ def _ultima_conexion(usuario: Usuario) -> datetime | None:
 
 
 def perfil(usuario: Usuario) -> UsuarioSesion:
+    from app.core.security.plataforma import es_administrador
     from app.modules.seguridad import accesos, funciones
     from app.modules.tarjetas.accesos import permisos_para_frontend
 
@@ -588,6 +590,7 @@ def perfil(usuario: Usuario) -> UsuarioSesion:
         id_agencia=agencia,
         nombre_agencia=_nombre_agencia(agencia),
         ultima_conexion=_ultima_conexion(usuario),
+        administrador_plataforma=es_administrador(usuario),
         accesos_secciones=(
             accesos.efectivos(usuario)
             if accesos.activa() and not funciones.activa()
@@ -1338,6 +1341,8 @@ def actualizar_usuario(
                     if cambios.email and cambios.email != fila["Email"].lower()
                     else None
                 )
+                if nuevo_email or nuevo_estado:
+                    impedir_cambio_de_administrador(id_usuario, id_admin)
                 agencia = (
                     cambios.id_agencia
                     if cambios.id_agencia != codigo_agencia(fila["AgenciaID"])

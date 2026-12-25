@@ -29,6 +29,9 @@ class UsuarioSesion(CamelModel):
     id_agencia: str | None
     nombre_agencia: str | None = None
     ultima_conexion: datetime | None = None
+    administrador_plataforma: bool = Field(
+        default=False, exclude_if=lambda valor: not valor
+    )
     accesos_secciones: AccesosEfectivos | None = Field(
         default=None, exclude_if=lambda valor: valor is None
     )

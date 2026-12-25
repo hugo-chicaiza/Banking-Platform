@@ -48,6 +48,14 @@ _VALORES_PATH = {
 }
 
 # Roles de cada tarea (GitHubProject_Files)
+# Ningún rol las abre: exigen la concesión de administrador de plataforma
+# (tests/unit/test_plataforma_entidades.py)
+_PLATAFORMA = {
+    ("GET", "/api/v1/plataforma/entidades"),
+    ("POST", "/api/v1/plataforma/entidades"),
+    ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),
+    ("POST", "/api/v1/plataforma/entidades/{idEntidad}/organizacion"),
+}
 LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
 EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
@@ -1266,7 +1274,11 @@ def _code(respuesta) -> str:
 
 def test_tabla_de_roles_cubre_todas_las_rutas_protegidas():
     protegidas = (
-        set(_rutas_api()) - _PUBLICAS - _TERMINALES - {("POST", "/api/v1/auth/refresh")}
+        set(_rutas_api())
+        - _PUBLICAS
+        - _TERMINALES
+        - _PLATAFORMA
+        - {("POST", "/api/v1/auth/refresh")}
     )
     assert protegidas == set(ROLES_POR_RUTA)
 
