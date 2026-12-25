@@ -6,7 +6,7 @@ llama `*_desechable` o no tiene la propiedad extendida de base `multientidad_des
     EXEC sys.sp_addextendedproperty @name = N'multientidad_desechable', @value = 1;
 Requiere fases 1 y 3 y el SQL de generar_aislamiento aplicados. Deja en la copia: sin
 CK_Entidad_UnaFila, entidad 2, un usuario de prueba en el rol y las políticas activas.
-Salida: 0 sin fugas, 1 con fugas o falta de fase 3, 2 si no se pudo probar nada.
+Salida: 0 todo comprobado, 1 con fugas o falta de fase 3, 2 si algo quedó sin probar.
 """
 
 import os
@@ -23,6 +23,14 @@ from scripts.verificar_aislamiento import _PREDICADOS_SQL, TABLAS_SQL, revisar
 SUFIJO = "_desechable"
 USUARIO = "multientidad_prueba_fuga"
 BLOQUEADO, FK, SIN_PERMISO = "(33504)", "(547)", "(229)"
+CATEGORIAS = (
+    "lectura cruzada",
+    "actualización cruzada",
+    "inserción cruzada",
+    "cambio de entidad",
+    "FK",
+    "pool con limpieza",
+)
 
 
 def es_desechable(nombre: str, marca: object) -> bool:
@@ -36,6 +44,24 @@ def veredicto(error: str | None, esperado: str) -> str:
     if esperado in error:
         return "ok"
     return "sin permiso" if SIN_PERMISO in error else "no concluyente"
+
+
+def resolver(resultados: Sequence[tuple[str, str, str]]) -> tuple[int, list[str]]:
+    """Código de salida y lo que quedó sin probar, a partir de (tabla, caso, veredicto)."""
+    if any(v in ("fuga", "requiere fase 3") for _, _, v in resultados):
+        return 1, []
+    logrados = {
+        "FK" if c.startswith("FK ") else c for _, c, v in resultados if v == "ok"
+    }
+    faltan = [c for c in CATEGORIAS if c not in logrados]
+    con_datos = {t for t, c, v in resultados if c == "control positivo" and v == "ok"}
+    bloqueadas = {
+        t
+        for t, c, v in resultados
+        if c in ("inserción cruzada", "cambio de entidad") and v == "ok"
+    }
+    faltan += [f"{t}: sin bloqueo comprobado" for t in sorted(con_datos - bloqueadas)]
+    return (2 if faltan else 0), faltan
 
 
 def _contexto(conn: Connection, entidad: int | None) -> None:
@@ -61,6 +87,9 @@ def _intento(conn: Connection, entidad: int, sql: str, parametros: Any = None) -
         conn.commit()
 
 
+_OTRO_RUC = "STUFF([RUC], 1, 1, CASE WHEN LEFT([RUC], 1) = '9' THEN '8' ELSE '9' END)"
+
+
 def _preparar(conn: Connection) -> None:
     conn.execute(
         text(
@@ -74,7 +103,9 @@ def _preparar(conn: Connection) -> None:
         text(
             "IF NOT EXISTS (SELECT 1 FROM Organizacion.Entidad WHERE IdEntidad = 2) "
             f"INSERT INTO Organizacion.Entidad ({', '.join(['[IdEntidad]', *otras])}) "
-            f"SELECT {', '.join(['2', *otras])} FROM Organizacion.Entidad "
+            # RUC es único: la copia necesita otro valor
+            f"SELECT {', '.join(['2', *(_OTRO_RUC if c == '[RUC]' else c for c in otras)])} "
+            "FROM Organizacion.Entidad "
             "WHERE IdEntidad = 1"
         )
     )
@@ -111,12 +142,11 @@ def _columnas(conn: Connection, esquema: str, tabla: str) -> list[str]:
     )
 
 
-def _foraneas(conn: Connection) -> dict[tuple[str, str], list[tuple[str, bool]]]:
-    """FK entre tablas con IdEntidad: (nombre, si la clave incluye IdEntidad)."""
+def _foraneas(conn: Connection) -> dict[tuple[str, str], list[tuple[str, list[str]]]]:
+    """FK entre tablas con IdEntidad: (nombre, columnas), con IdEntidad si es compuesta."""
     filas = conn.execute(
         text("""
-        SELECT s.name, t.name, f.name,
-               MAX(CASE WHEN c.name = N'IdEntidad' THEN 1 ELSE 0 END)
+        SELECT s.name, t.name, f.name, QUOTENAME(c.name)
         FROM sys.foreign_keys AS f
         JOIN sys.tables AS t ON t.object_id = f.parent_object_id
         JOIN sys.schemas AS s ON s.schema_id = t.schema_id
@@ -126,20 +156,20 @@ def _foraneas(conn: Connection) -> dict[tuple[str, str], list[tuple[str, bool]]]
         WHERE COL_LENGTH(OBJECT_SCHEMA_NAME(f.referenced_object_id) + N'.'
               + OBJECT_NAME(f.referenced_object_id), N'IdEntidad') IS NOT NULL
           AND f.referenced_object_id <> OBJECT_ID(N'Organizacion.Entidad')
-        GROUP BY s.name, t.name, f.name
+        ORDER BY s.name, t.name, f.name, k.constraint_column_id
     """)
     )
-    resultado: dict[tuple[str, str], list[tuple[str, bool]]] = {}
-    for esquema, tabla, nombre, compuesta in filas:
-        resultado.setdefault((esquema, tabla), []).append((nombre, bool(compuesta)))
-    return resultado
+    claves: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for esquema, tabla, nombre, columna in filas:
+        claves.setdefault((esquema, tabla), {}).setdefault(nombre, []).append(columna)
+    return {tabla: list(fks.items()) for tabla, fks in claves.items()}
 
 
 def _probar_tabla(
     conn: Connection,
     tabla: str,
     columnas: Sequence[str],
-    foraneas: Sequence[tuple[str, bool]],
+    foraneas: Sequence[tuple[str, Sequence[str]]],
 ) -> list[tuple[str, str]]:
     """Devuelve (caso, veredicto) de una tabla Propia, ya como usuario de la aplicación."""
 
@@ -174,21 +204,32 @@ def _probar_tabla(
     _, error = _intento(conn, 1, f"UPDATE TOP (1) {tabla} SET IdEntidad = 2")
     casos.append(("cambio de entidad", veredicto(error, BLOQUEADO)))
 
-    _contexto(conn, 1)
-    fila = conn.execute(text(f"SELECT TOP (1) {', '.join(columnas)} FROM {tabla}"))
-    valores = {f"p{i}": v for i, v in enumerate(fila.one())}
+    def muestra(donde: str = "") -> dict[str, Any] | None:
+        _contexto(conn, 1)
+        consulta = f"SELECT TOP (1) {', '.join(columnas)} FROM {tabla}{donde}"
+        fila = conn.execute(text(consulta)).first()
+        return None if fila is None else {f"p{i}": v for i, v in enumerate(fila)}
+
     insertar = (
         f"INSERT INTO {tabla} ({', '.join(columnas)}) "
-        f"VALUES ({', '.join(':' + p for p in valores)})"
+        f"VALUES ({', '.join(f':p{i}' for i in range(len(columnas)))})"
     )
     posicion = f"p{[c.lower() for c in columnas].index('[identidad]')}"
     # Contexto 2 escribiendo una fila de la entidad 1
-    _, error = _intento(conn, 2, insertar, valores | {posicion: 1})
+    _, error = _intento(conn, 2, insertar, (muestra() or {}) | {posicion: 1})
     casos.append(("inserción cruzada", veredicto(error, BLOQUEADO)))
     # Fila de la entidad 2 que apunta a padres de la entidad 1
-    for nombre, compuesta in foraneas:
-        if not compuesta:
+    for nombre, claves in foraneas:
+        propias_fk = [c for c in claves if c.lower() != "[identidad]"]
+        if len(propias_fk) == len(claves):
             casos.append((f"FK {nombre}", "requiere fase 3"))
+            continue
+        # Con un NULL en la clave SQL Server no la comprueba: no serviría de muestra
+        valores = muestra(
+            " WHERE " + " AND ".join(f"{c} IS NOT NULL" for c in propias_fk)
+        )
+        if valores is None:
+            casos.append((f"FK {nombre}", "sin datos"))
             continue
         _, error = _intento(conn, 2, insertar, valores | {posicion: 2})
         resultado = veredicto(error, FK)
@@ -288,10 +329,10 @@ def main() -> int:
         if valor != "ok":
             print(f"{tabla} · {caso}: {valor}")
     print(f"{nombre}: {totales}")
-    if totales.get("fuga") or totales.get("requiere fase 3"):
-        return 1
-    probadas = any(c == "control positivo" and v == "ok" for _, c, v in resultados)
-    return 0 if probadas else 2
+    codigo, faltan = resolver(resultados)
+    for falta in faltan:
+        print(f"sin probar: {falta}")
+    return codigo
 
 
 if __name__ == "__main__":

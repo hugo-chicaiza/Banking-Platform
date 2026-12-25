@@ -46,6 +46,10 @@ _MERGE = re.compile(rf"\bMERGE\s+(?:INTO\s+)?{_N}", re.IGNORECASE)
 _UPDATE_ALIAS = re.compile(r"\bUPDATE\s+(\w+)\s+SET\b", re.IGNORECASE)
 _DELETE_ALIAS = re.compile(r"\bDELETE\s+(\w+)\s+FROM\b", re.IGNORECASE)
 
+# Mismo nombre en las dos bases: el código solo lo escribe en CooperativaDB; en SeguridadDB
+# es el registro que decide el aislamiento y el rol solo lo lee
+_SOLO_LECTURA = {"seguridad": {("organizacion", "entidad")}}
+
 Objeto = tuple[str, str]
 
 
@@ -272,6 +276,7 @@ def permisos(
     objetos: Iterable[Mapping[Any, Any]],
     refs: set[Objeto],
     escrituras: set[tuple[str, str, str]],
+    base: str,
 ) -> list[str]:
     """GRANT por objeto: lo que el código usa y existe en esta base.
 
@@ -291,6 +296,8 @@ def permisos(
             accion = {"FN": "EXECUTE", "P": "EXECUTE", "SO": "UPDATE"}
             concedidos.add((objeto[0], objeto[1], accion.get(objeto[2], "SELECT")))
     for accion, esquema, nombre in escrituras:
+        if (esquema.lower(), nombre.lower()) in _SOLO_LECTURA.get(base, set()):
+            continue
         if objeto := catalogo.get((esquema.lower(), nombre.lower())):
             concedidos.add((objeto[0], objeto[1], accion))
     return [
@@ -343,6 +350,7 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("la salida no puede estar en Backend/migrations")
 
     refs, escrituras = uso_del_codigo()
+    vistos: set[Objeto] = set()
     for base in ("cooperativa", "seguridad"):
         with get_engine(base).connect() as conn:
             tablas = conn.execute(TABLAS_SQL).mappings().all()
@@ -353,16 +361,21 @@ def main(argv: list[str] | None = None) -> int:
         if not tablas or sin_grupo:
             print(f"{base}: tablas sin clasificar o no visibles: {sin_grupo}")
             return 1
-        archivos = (
-            _base()
-            | politicas(tablas)
-            | rol(permisos(objetos, refs | uso_dinamico(dinamicos), escrituras))
-        )
+        vistos |= {(f["esquema"].lower(), f["nombre"].lower()) for f in objetos}
+        usados = refs | uso_dinamico(dinamicos)
+        concesiones = permisos(objetos, usados, escrituras, base)
+        archivos = _base() | politicas(tablas) | rol(concesiones)
         destino = salida / base
         destino.mkdir(parents=True, exist_ok=True)
         for nombre, sql in archivos.items():
             (destino / nombre).write_text(sql, encoding="ascii", newline="\n")
         print(f"{base}: {len(archivos)} archivos en {destino}")
+    esquemas = {e for e, _ in vistos}
+    usados = refs | {(e, n) for _, e, n in escrituras}
+    for esquema, nombre in sorted(usados):
+        clave = (esquema.lower(), nombre.lower())
+        if clave[0] in esquemas and clave not in vistos:
+            print(f"sin permiso, no existe en ninguna base: {esquema}.{nombre}")
     return 0
 
 

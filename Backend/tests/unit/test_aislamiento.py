@@ -6,7 +6,13 @@ from pathlib import Path
 import pytest
 
 from scripts import generar_aislamiento as g
-from scripts.probar_fuga import BLOQUEADO, es_desechable, veredicto
+from scripts.probar_fuga import (
+    BLOQUEADO,
+    CATEGORIAS,
+    es_desechable,
+    resolver,
+    veredicto,
+)
 from scripts.verificar_aislamiento import revisar
 
 _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
@@ -93,7 +99,7 @@ def test_los_permisos_son_por_objeto_y_segun_su_tipo():
         for n, t in (("T", "U"), ("V", "V"), ("f", "FN "), ("p", "P"), ("s", "SO"))
     ]
     refs = {("a", "t"), ("A", "V"), ("A", "f"), ("A", "p"), ("A", "s"), ("A", "no")}
-    concesiones = g.permisos(objetos, refs, {("INSERT", "A", "T")})
+    concesiones = g.permisos(objetos, refs, {("INSERT", "A", "T")}, "cooperativa")
     assert [c.split(" TO ")[0].replace("OBJECT::", "") for c in concesiones] == [
         "GRANT INSERT ON [A].[T]",
         "GRANT SELECT ON [A].[T]",
@@ -197,3 +203,33 @@ def test_la_prueba_de_fuga_solo_corre_en_una_copia_marcada(nombre, marca, permit
 )
 def test_solo_el_error_esperado_cuenta_como_proteccion(error, esperado):
     assert veredicto(error, BLOQUEADO) == esperado
+
+
+def test_el_registro_de_entidades_de_seguridad_es_solo_lectura():
+    objetos = [{"esquema": "Organizacion", "nombre": "Entidad", "tipo": "U"}]
+    refs, escrituras = g.uso_del_codigo()
+    seguridad = g.permisos(objetos, refs, escrituras, "seguridad")
+    assert [c.split()[1] for c in seguridad] == ["SELECT"]
+    cooperativa = g.permisos(objetos, refs, escrituras, "cooperativa")
+    assert {c.split()[1] for c in cooperativa} == {"SELECT", "INSERT", "UPDATE"}
+
+
+_TODO_OK = [("[A].[T]", "control positivo", "ok")] + [
+    ("[A].[T]", "FK f" if c == "FK" else c, "ok") for c in CATEGORIAS
+]
+
+
+@pytest.mark.parametrize(
+    "resultados,codigo",
+    [
+        (_TODO_OK, 0),
+        ([*_TODO_OK, ("[A].[T]", "lectura cruzada", "fuga")], 1),
+        ([*_TODO_OK, ("[A].[T]", "FK g", "requiere fase 3")], 1),
+        ([r for r in _TODO_OK if not r[1].startswith("FK")], 2),
+        ([*_TODO_OK, ("[A].[U]", "control positivo", "ok")], 2),
+        ([("[A].[T]", "control positivo", "ok")], 2),
+        ([], 2),
+    ],
+)
+def test_la_prueba_de_fuga_no_aprueba_sin_haber_probado(resultados, codigo):
+    assert resolver(resultados)[0] == codigo
