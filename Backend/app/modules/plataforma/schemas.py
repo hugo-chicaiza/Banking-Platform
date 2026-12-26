@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.core.api.schemas import CamelModel
 from app.modules.organizacion.schemas import EstadoEntidad, RucEntidad, TextoEntidad
@@ -28,3 +28,21 @@ class EntidadCambio(_Entrada):
     nombre: TextoEntidad | None = None
     ruc: RucEntidad | None = None
     estado: EstadoEntidad | None = None
+
+
+class ModuloCatalogo(CamelModel):
+    codigo: str
+    nombre: str
+    base: bool
+    dependencias: list[str]
+
+
+class ModulosEntidad(CamelModel):
+    id_entidad: int
+    modulos: list[str]
+
+
+class ModulosEntrada(_Entrada):
+    """El conjunto contratado completo; los base se incluyen siempre."""
+
+    modulos: list[str] = Field(max_length=100)

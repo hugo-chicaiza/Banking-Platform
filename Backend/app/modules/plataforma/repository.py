@@ -80,3 +80,27 @@ def vincular_organizacion(conn: Connection, id_entidad: int, organizacion: str) 
         ).rowcount
         == 1
     )
+
+
+def reemplazar_modulos(conn: Connection, id_entidad: int, modulos: list[str]) -> None:
+    conn.execute(
+        text("DELETE FROM Organizacion.EntidadModulo WHERE IdEntidad = :id"),
+        {"id": id_entidad},
+    )
+    if modulos:
+        conn.execute(
+            text(
+                "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "
+                "VALUES (:id, :modulo)"
+            ),
+            [{"id": id_entidad, "modulo": m} for m in modulos],
+        )
+
+
+def modulos_contratados(conn: Connection, id_entidad: int) -> set[str]:
+    return set(
+        conn.execute(
+            text("SELECT Modulo FROM Organizacion.EntidadModulo WHERE IdEntidad = :id"),
+            {"id": id_entidad},
+        ).scalars()
+    )

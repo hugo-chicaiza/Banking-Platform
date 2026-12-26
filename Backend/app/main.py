@@ -1,6 +1,6 @@
 from http import HTTPStatus
 
-from fastapi import FastAPI, Request, Response
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from fastapi.exception_handlers import http_exception_handler
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -18,6 +18,7 @@ from app.core.api.rate_limit import LimitePeticionesMiddleware
 from app.core.config.logs import configurar_logging
 from app.core.config.settings import get_settings
 from app.core.security.audit import AccesoDenegadoMiddleware
+from app.core.security.modulos import require_modulo
 from app.modules.aprobaciones.router import router as aprobaciones_router
 from app.modules.atm.redes_router import router as atm_redes_router
 from app.modules.atm.router import router as atm_router
@@ -40,6 +41,7 @@ from app.modules.organizacion.router import router as organizacion_router
 from app.modules.organizacion.router import router_publico as institucion_router
 from app.modules.parametros.mantenimiento import historial_auditoria_router
 from app.modules.parametros.router import router as parametros_router
+from app.modules.plataforma.router import catalogo_router as modulos_router
 from app.modules.plataforma.router import router as plataforma_router
 from app.modules.productos.router import router as productos_router
 from app.modules.reportes.router import router as reportes_router
@@ -85,6 +87,13 @@ app.add_middleware(TraceIdMiddleware)
 API_V1 = "/api/v1"
 
 
+def _incluir(router: APIRouter, modulo: str) -> None:
+    """Router de un módulo contratable: 403 si la entidad no lo tiene."""
+    app.include_router(
+        router, prefix=API_V1, dependencies=[Depends(require_modulo(modulo))]
+    )
+
+
 @app.exception_handler(StarletteHTTPException)
 async def error_de_enrutamiento(
     request: Request, exc: StarletteHTTPException
@@ -109,30 +118,32 @@ app.include_router(aprobaciones_router, prefix=API_V1)
 app.include_router(router_usuarios, prefix=API_V1)
 app.include_router(directorio_router, prefix=API_V1)
 app.include_router(catalogos_router, prefix=API_V1)
-app.include_router(clientes_router, prefix=API_V1)
-app.include_router(contabilidad_router, prefix=API_V1)
-app.include_router(creditos_router, prefix=API_V1)
-app.include_router(cuentas_router, prefix=API_V1)
-app.include_router(cierre_cuentas_router, prefix=API_V1)
-app.include_router(aportes_router, prefix=API_V1)
-app.include_router(retenciones_router, prefix=API_V1)
+_incluir(clientes_router, "clientes")
+_incluir(contabilidad_router, "contabilidad")
+_incluir(creditos_router, "creditos")
+_incluir(cuentas_router, "cuentas")
+_incluir(cierre_cuentas_router, "cuentas")
+_incluir(aportes_router, "cuentas")
+_incluir(retenciones_router, "cuentas")
 app.include_router(organizacion_router, prefix=API_V1)
 app.include_router(institucion_router, prefix=API_V1)
 app.include_router(parametros_router, prefix=API_V1)
 app.include_router(plataforma_router, prefix=API_V1)
+app.include_router(modulos_router, prefix=API_V1)
 app.include_router(historial_auditoria_router, prefix=API_V1)
-app.include_router(productos_router, prefix=API_V1)
+_incluir(productos_router, "productos")
 app.include_router(seguridad_router, prefix=API_V1)
-app.include_router(tarjetas_router, prefix=API_V1)
-app.include_router(caja_router, prefix=API_V1)
-app.include_router(boveda_router, prefix=API_V1)
-app.include_router(transacciones_router, prefix=API_V1)
+_incluir(tarjetas_router, "tarjetas")
+_incluir(caja_router, "caja")
+_incluir(boveda_router, "boveda")
+_incluir(transacciones_router, "transacciones")
+# Sin sesión de WorkOS: el módulo se comprueba tras la credencial de la terminal
 app.include_router(atm_router, prefix=API_V1)
-app.include_router(atm_terminales_router, prefix=API_V1)
-app.include_router(atm_simulador_router, prefix=API_V1)
-app.include_router(atm_redes_router, prefix=API_V1)
+_incluir(atm_terminales_router, "atm")
+_incluir(atm_simulador_router, "atm")
+_incluir(atm_redes_router, "atm")
 app.include_router(auditoria_router, prefix=API_V1)
-app.include_router(reportes_router, prefix=API_V1)
+_incluir(reportes_router, "reportes")
 app.include_router(sistema_router, prefix=API_V1)
 # PIN pad simulado: su dependencia devuelve 404 fuera de development/test.
 app.include_router(tarjetas_pruebas_router, prefix=API_V1)

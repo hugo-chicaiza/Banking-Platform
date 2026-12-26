@@ -25,6 +25,7 @@ from pydantic import (
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
+from app.core.security import modulos
 
 MAX_REGISTRY_BYTES = 262144
 MAX_SOLAPE = timedelta(minutes=15)
@@ -171,4 +172,6 @@ def require_terminal(
     ]
     if len(valores) != 1 or len(valores[0]) > 108:
         raise _denegado()
-    return autenticar_credencial(valores[0])
+    terminal = autenticar_credencial(valores[0])
+    modulos.exigir("atm")
+    return terminal

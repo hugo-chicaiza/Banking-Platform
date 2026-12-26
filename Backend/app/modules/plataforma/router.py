@@ -14,24 +14,40 @@ from app.core.api.trazas import trazar
 from app.core.security.auth import Usuario, require_auth
 from app.core.security.plataforma import require_administrador_plataforma
 from app.modules.plataforma import service
-from app.modules.plataforma.schemas import EntidadAlta, EntidadCambio, EntidadPlataforma
+from app.modules.plataforma.schemas import (
+    EntidadAlta,
+    EntidadCambio,
+    EntidadPlataforma,
+    ModuloCatalogo,
+    ModulosEntidad,
+    ModulosEntrada,
+)
 
 
 def _sin_cache(response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
 
 
+_SOLO_ADMINISTRADOR = [
+    Depends(require_auth),
+    Depends(require_administrador_plataforma),
+    Depends(_sin_cache),
+]
+
 router = APIRouter(
     prefix="/plataforma/entidades",
     tags=["Plataforma"],
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[
-        Depends(require_auth),
-        Depends(require_administrador_plataforma),
-        Depends(_sin_cache),
-        trazar("PLA", "Organizacion.Entidad"),
-    ],
+    dependencies=[*_SOLO_ADMINISTRADOR, trazar("PLA", "Organizacion.Entidad")],
+)
+
+catalogo_router = APIRouter(
+    prefix="/plataforma",
+    tags=["Plataforma"],
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[*_SOLO_ADMINISTRADOR, trazar("PLA", "Organizacion.EntidadModulo")],
 )
 
 
@@ -73,3 +89,20 @@ def editar(
 @router.post("/{idEntidad}/organizacion", response_model=EntidadPlataforma)
 def crear_organizacion(id_entidad: IdEntidad, actor: Actor) -> EntidadPlataforma:
     return service.crear_organizacion(id_entidad, actor)
+
+
+@catalogo_router.get("/modulos", response_model=list[ModuloCatalogo])
+def catalogo_modulos() -> list[ModuloCatalogo]:
+    return service.catalogo_modulos()
+
+
+@router.get("/{idEntidad}/modulos", response_model=ModulosEntidad)
+def leer_modulos(id_entidad: IdEntidad) -> ModulosEntidad:
+    return service.leer_modulos(id_entidad)
+
+
+@router.put("/{idEntidad}/modulos", response_model=ModulosEntidad)
+def guardar_modulos(
+    id_entidad: IdEntidad, datos: ModulosEntrada, actor: Actor
+) -> ModulosEntidad:
+    return service.guardar_modulos(id_entidad, datos, actor)

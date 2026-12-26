@@ -54,6 +54,7 @@ from app.core.security.permisos import PERMISOS
 from app.integrations.workos_client import (
     get_cookie_password,
     get_frontend_url,
+    get_organizacion_id,
     get_workos,
 )
 
@@ -439,7 +440,7 @@ def _id_interno_db(id_workos: str, roles: str | None) -> int | None:
                 if (
                     settings.e104_permiso_aprobar_roles.strip()
                     and cambio_roles_en_recuperacion(
-                        conn, fila.UsuarioID, settings.workos_organization_id
+                        conn, fila.UsuarioID, get_organizacion_id()
                     )
                 ) or (
                     settings.e104_recuperar_correo
@@ -500,19 +501,6 @@ def _agencias_permitidas_db(llave: str, roles: tuple[str, ...]) -> tuple[str, ..
     return alcance_sesion(llave, roles)
 
 
-def _roles_de_la_sesion(sesion: Exito) -> tuple[str, ...]:
-    """Roles solo si la sesión es de la organización de la cooperativa (EnquoCoop).
-
-    Una sesión de otra organización del mismo entorno de WorkOS no da roles: falla
-    cerrado. Sin WORKOS_ORGANIZATION_ID configurado no se compara.
-    """
-    organizacion = get_settings().workos_organization_id
-    if organizacion and sesion.organization_id != organizacion:
-        logger.warning("auth: sesion de organizacion no autorizada")
-        return ()
-    return normalizar_roles(sesion.roles, sesion.role)
-
-
 def _fijar_entidad(organizacion: str | None) -> None:
     """Antes de la primera consulta de la petición: la entidad de la sesión."""
     try:
@@ -531,16 +519,8 @@ def _fijar_entidad(organizacion: str | None) -> None:
 def _usuario(sesion: Exito) -> Usuario:
     datos = sesion.user
     nombre = " ".join(p for p in (datos.first_name, datos.last_name) if p)
-    organizacion = get_settings().workos_organization_id
-    if organizacion and sesion.organization_id != organizacion:
-        logger.warning("auth: sesion de organizacion no autorizada")
-        raise problema(
-            403,
-            "ORGANIZACION_NO_AUTORIZADA",
-            "La sesion no pertenece a la organizacion autorizada.",
-        )
     _fijar_entidad(sesion.organization_id)
-    roles = _roles_de_la_sesion(sesion)
+    roles = normalizar_roles(sesion.roles, sesion.role)
     return Usuario(
         id_usuario=datos.id,
         id_sesion=sesion.session_id,

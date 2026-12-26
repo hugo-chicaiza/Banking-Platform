@@ -29,6 +29,8 @@ class UsuarioSesion(CamelModel):
     id_agencia: str | None
     nombre_agencia: str | None = None
     ultima_conexion: datetime | None = None
+    # Contratados por la entidad de la sesión, base incluidos
+    modulos: list[str] = Field(default_factory=list)
     administrador_plataforma: bool = Field(
         default=False, exclude_if=lambda valor: not valor
     )

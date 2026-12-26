@@ -2,7 +2,7 @@ import pytest
 
 from app.core.api.rate_limit import contador
 from app.core.database import entidad
-from app.core.security import audit, plataforma
+from app.core.security import audit, modulos, plataforma
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +19,13 @@ def _registro_de_entidades_sin_base(monkeypatch):
     token = entidad.abrir_contexto()
     yield
     entidad.cerrar_contexto(token)
+
+
+@pytest.fixture(autouse=True)
+def _todos_los_modulos(monkeypatch):
+    """Todos los módulos contratados salvo que la prueba instale otra lectura."""
+    monkeypatch.setattr(modulos, "_leer", lambda _id: set(modulos.POR_CODIGO))
+    modulos.reiniciar()
 
 
 @pytest.fixture(autouse=True)
