@@ -47,3 +47,24 @@ migración cero y no se vuelven a ejecutar. Todo cambio nuevo va en la carpeta d
 
 Una migración ejecutada en producción **no se edita**: la corrección es una migración nueva. Los `.down.sql` se
 ejecutan a mano y solo fuera de producción.
+
+## Registrar lo ya aplicado a mano
+
+Para una base sin `Migracion.Bitacora` cuyas migraciones se aplicaron a mano:
+
+```
+python -m app.core.migraciones estado    --base seguridad
+python -m app.core.migraciones registrar --base seguridad --lista aplicadas.txt
+```
+
+`aplicadas.txt` lleva un nombre de archivo por línea (`#` comenta), incluida la línea base.
+No hay comodín: un nombre desconocido, repetido o ya registrado rechaza la lista entera.
+Lo que no esté en la lista queda pendiente y `aplicar` lo ejecutará: revisar la salida.
+
+## Multientidad
+
+`aplicar` fija `IdEntidad` y lee las entidades activas con `MIGRACIONES_ODBC_SEGURIDAD`
+(obligatoria también con `--base cooperativa`). Con más de una activa, cada pendiente debe
+declarar `-- multientidad: una-vez` o `-- multientidad: por-entidad` en una línea propia.
+
+La suma SHA-256 se calcula con fines de línea `\n`.

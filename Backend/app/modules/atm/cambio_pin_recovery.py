@@ -3,6 +3,9 @@
 Uso por un operador autorizado con acceso a la configuracion del backend:
 python -m app.modules.atm.cambio_pin_recovery --operacion UUID
 
+`--pendientes` recorre las entidades activas; con `--operacion` se indica la de la
+operación (`--entidad`, por defecto la principal).
+
 No imprime excepciones SQL, sesiones ni material criptografico. No vuelve a
 verificar/generar PIN: solo recupera una operacion persistida. No ejecutar sobre
 un destino distinto del expresamente autorizado por el operador.
@@ -16,6 +19,8 @@ from fastapi import HTTPException
 
 from app.core.config.logs import configurar_logging
 from app.core.config.settings import get_settings
+from app.core.database.entidad import Entidad, en_entidad
+from app.core.tareas.catalogo import PRINCIPAL, entidades_de
 from app.modules.atm.cambio_pin_service import recuperar_cambio_pin
 
 
@@ -26,6 +31,7 @@ def main() -> int:
     modo = parser.add_mutually_exclusive_group(required=True)
     modo.add_argument("--operacion", type=UUID)
     modo.add_argument("--pendientes", action="store_true")
+    parser.add_argument("--entidad", type=int, default=PRINCIPAL)
     args = parser.parse_args()
     # Solo este proceso independiente. Debe hacerse ANTES de la primera conexion:
     # SQLAlchemy invalida conexiones, pero el pool inferior de ODBC puede conservar
@@ -39,21 +45,30 @@ def main() -> int:
     if args.pendientes:
         from app.modules.atm.cambio_pin_worker import ejecutar_configurado
 
+        salida = 0
         try:
-            return ejecutar_configurado()
+            for entidad in entidades_de("ATM06_RECUPERACION"):
+                with en_entidad(entidad):
+                    salida = max(salida, ejecutar_configurado())
         except ValueError:
             print("ATM06_RECOVERY_ALERT reason=INVALID_CONFIGURATION")
             return 1
+        return salida
+    with en_entidad(Entidad(args.entidad)):
+        return _reconciliar(str(args.operacion))
+
+
+def _reconciliar(operacion: str) -> int:
     from app.modules.atm.cambio_pin_worker import observar
 
     auditado = observar(
-        str(args.operacion), "ATM06_REC_MANUAL_INICIO", "INICIO", ejecutor="MANUAL"
+        operacion, "ATM06_REC_MANUAL_INICIO", "INICIO", ejecutor="MANUAL"
     )
     try:
-        recuperar_cambio_pin(str(args.operacion))
+        recuperar_cambio_pin(operacion)
     except HTTPException:
         observar(
-            str(args.operacion),
+            operacion,
             "ATM06_REC_MANUAL_FALLO",
             "NO_CONFIRMADO",
             ejecutor="MANUAL",
@@ -65,9 +80,7 @@ def main() -> int:
     except Exception:  # noqa: BLE001 -- no filtrar datos de errores inesperados del CLI.
         print("ATM06_RECOVERY_ALERT reason=MANUAL_UNEXPECTED_FAILURE")
         return 1
-    auditado &= observar(
-        str(args.operacion), "ATM06_REC_MANUAL_OK", "OK", ejecutor="MANUAL"
-    )
+    auditado &= observar(operacion, "ATM06_REC_MANUAL_OK", "OK", ejecutor="MANUAL")
     print("Operacion confirmada mediante evidencia persistida.")
     return 0 if auditado else 1
 

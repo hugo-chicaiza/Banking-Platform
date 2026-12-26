@@ -12,8 +12,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
+from app.core.database.entidad import en_entidad
+from app.core.tareas.catalogo import TAREAS_SQL, entidades_de, organizacion_de
 from app.core.trazabilidad import en_traza_vigente
-from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.motores import motor
@@ -221,7 +222,7 @@ def ejecutar(
             tarea = (
                 control.execute(
                     consulta(
-                        "SELECT Estado,PermiteManual FROM Sistema.Tarea WHERE Codigo=:codigo"
+                        f"SELECT Estado,PermiteManual FROM {TAREAS_SQL} WHERE Codigo=:codigo"  # nosec B608
                     ),
                     {"codigo": codigo},
                 )
@@ -301,23 +302,33 @@ def ejecutar(
                     raise
 
 
-def main() -> None:
+def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("codigo", choices=CODIGOS)
     args = parser.parse_args()
     servicio = Servicio(motor("seguridad"), motor("cooperativa"), registro_inicial())
-    resultado = ejecutar(servicio, get_organizacion_id(), args.codigo)
-    print(
-        json.dumps(
-            {
-                "codigo": args.codigo,
-                "procesados": resultado.procesados,
-                "modificados": resultado.modificados,
-                "errores": resultado.errores,
-            }
+    salida = 0
+    # El fallo de una entidad no detiene a las demás
+    for entidad in entidades_de(args.codigo):
+        try:
+            with en_entidad(entidad):
+                resultado = ejecutar(servicio, organizacion_de(entidad), args.codigo)
+        except Exception as exc:  # noqa: BLE001 - sin filtrar detalles del error
+            print(json.dumps({"codigo": args.codigo, "tipo": type(exc).__name__}))
+            salida = 1
+            continue
+        print(
+            json.dumps(
+                {
+                    "codigo": args.codigo,
+                    "procesados": resultado.procesados,
+                    "modificados": resultado.modificados,
+                    "errores": resultado.errores,
+                }
+            )
         )
-    )
+    return salida
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
