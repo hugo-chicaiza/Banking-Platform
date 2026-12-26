@@ -3,12 +3,18 @@
 import hashlib
 import importlib.util
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from app.core.config.settings import Settings
+from app.core.migraciones.__main__ import ConexionSql
 from app.core.migraciones.archivos import ArchivoInvalido, Migracion, descubrir, lotes
-from app.core.migraciones.ejecutor import Ejecutor, MigracionRechazada
+from app.core.migraciones.ejecutor import (
+    Ejecutor,
+    MigracionRechazada,
+    entidades_activas,
+)
 
 MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 
@@ -24,6 +30,8 @@ class _Sql:
         self.pendiente: list[tuple] = []
         self.lotes: list[str] = []
         self.contexto: str | None = None
+        self.lotes_entidad: list[int] = []
+        self.administrativo: list[str] = []
 
     def valor(self, sql, **p):
         if "DB_NAME" in sql:
@@ -40,12 +48,14 @@ class _Sql:
     def ejecutar(self, sql, **p):
         if "CREATE TABLE Migracion.Bitacora" in sql:
             self.bitacora = {}
+        elif "N'IdEntidad'" in sql:
+            self.lotes_entidad.append(p["entidad"])
         elif "sp_set_session_context" in sql:
             self.contexto = p["base"]
         elif sql.startswith("INSERT INTO Migracion.Bitacora"):
             self.pendiente.append((p["archivo"], p["suma"], p["base"]))
-        elif "DENY" in sql:
-            pass
+        elif "DENY" in sql or "sp_addextendedproperty" in sql:
+            self.administrativo.append(sql)
         else:
             if "FALLA" in sql:
                 raise RuntimeError("error de SQL")
@@ -66,7 +76,11 @@ def _m(archivo: str, contenido: str) -> Migracion:
 
 
 def _ejecutor(
-    sql: _Sql, migraciones: list[Migracion], habilitado=True, login_app="app_user"
+    sql: _Sql,
+    migraciones: list[Migracion],
+    habilitado=True,
+    login_app="app_user",
+    activas=(1,),
 ) -> Ejecutor:
     return Ejecutor(
         sql,
@@ -75,6 +89,7 @@ def _ejecutor(
         login_aplicacion=login_app,
         migraciones=migraciones,
         habilitado=habilitado,
+        entidades=lambda: list(activas),
     )
 
 
@@ -197,3 +212,100 @@ def test_generador_de_linea_base_tipos_y_literales():
     assert modulo._tipo("decimal", 9, 18, 2) == "decimal(18,2)"
     assert modulo._literal("O'Brien") == "N'O''Brien'"
     assert modulo._literal(None) == "NULL" and modulo._literal(b"\x01\xff") == "0x01ff"
+
+
+def test_la_suma_no_depende_de_los_fines_de_linea(tmp_path):
+    ruta = tmp_path / "202611190000_a_uno.up.sql"
+    ruta.write_bytes(b"SELECT 1;\nGO\n")
+    lf = descubrir(tmp_path)[0].sha256
+    ruta.write_bytes(b"SELECT 1;\r\nGO\r\n")
+    assert descubrir(tmp_path)[0].sha256 == lf
+
+
+def test_fija_la_entidad_y_clasifica_la_bitacora():
+    sql = _Sql()
+    _ejecutor(sql, [UNO]).aplicar()
+    assert sql.lotes_entidad == [1]
+    assert any("sp_addextendedproperty" in s for s in sql.administrativo)
+    assert any("@u <> N'dbo'" in s for s in sql.administrativo)
+
+
+def test_varias_entidades_exigen_declarar_el_recorrido_antes_de_ejecutar():
+    comun = _m("202611190003_a.up.sql", "-- multientidad: una-vez\nSELECT 1;")
+    sql = _Sql()
+    with pytest.raises(MigracionRechazada, match=DOS.archivo):
+        _ejecutor(sql, [comun, DOS], activas=(1, 2)).aplicar()
+    assert sql.lotes == [] and sql.bitacora is None
+
+
+def test_por_entidad_se_repite_y_una_vez_usa_la_principal():
+    comun = _m("202611190003_a.up.sql", "-- multientidad: una-vez\nSELECT 1;")
+    cada = _m("202611190004_b.up.sql", "-- multientidad: por-entidad\nSELECT 2;")
+    sql = _Sql()
+    _ejecutor(sql, [comun, cada], activas=(1, 2)).aplicar()
+    assert sql.lotes_entidad == [1, 1, 2]
+    assert len(sql.lotes) == 3
+
+
+def test_registrar_marca_solo_la_lista_sin_ejecutar():
+    sql = _Sql()
+    assert _ejecutor(sql, [UNO, DOS]).registrar([UNO.archivo]) == [UNO.archivo]
+    assert sql.lotes == [] and sql.bitacora == {UNO.archivo: UNO.sha256}
+    assert _ejecutor(sql, [UNO, DOS]).estado().pendientes == [DOS.archivo]
+
+
+@pytest.mark.parametrize(
+    "lista",
+    [
+        [],
+        [UNO.archivo, "202611190009_no_existe.up.sql"],
+        [UNO.archivo, UNO.archivo],
+        ["*"],
+    ],
+)
+def test_registrar_rechaza_toda_la_lista_sin_escribir(lista):
+    sql = _Sql()
+    with pytest.raises(MigracionRechazada):
+        _ejecutor(sql, [UNO, DOS]).registrar(lista)
+    assert sql.bitacora is None
+
+
+class _Registro:
+    def __init__(self, columna, filas=()):
+        self.columna, self._filas = columna, list(filas)
+
+    def valor(self, sql, **p):
+        return "SeguridadDB" if "DB_NAME" in sql else self.columna
+
+    def filas(self, sql, **p):
+        return self._filas
+
+
+def test_entidades_activas_del_registro():
+    assert entidades_activas(_Registro(None), "SeguridadDB") == [1]
+    assert entidades_activas(_Registro(1, [(1,), (2,)]), "SeguridadDB") == [1, 2]
+    with pytest.raises(MigracionRechazada):
+        entidades_activas(_Registro(1), "OtraDB")
+
+
+def test_un_error_en_un_resultado_posterior_del_lote_no_se_pierde():
+    class Cursor:
+        resultados = 1
+
+        def execute(self, sql):
+            pass
+
+        def nextset(self):
+            if self.resultados:
+                self.resultados -= 1
+                raise RuntimeError("segundo resultado")
+            return False
+
+        def close(self):
+            pass
+
+    conexion = ConexionSql.__new__(ConexionSql)
+    conexion._conn = Mock()
+    conexion._conn.connection.cursor.return_value = Cursor()
+    with pytest.raises(RuntimeError):
+        conexion.ejecutar("UPDATE A SET x = 1; SELECT 1/0;")
