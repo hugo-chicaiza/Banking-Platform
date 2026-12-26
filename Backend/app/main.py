@@ -48,7 +48,7 @@ from app.modules.sistema.router import router as sistema_router
 from app.modules.tarjetas.router import router as tarjetas_router
 from app.modules.tarjetas.router import router_pruebas as tarjetas_pruebas_router
 from app.modules.transacciones.router import router as transacciones_router
-from app.smoke_test import router as smoke_test_router  # SMOKE-TEST: borrar
+from app.smoke_test import router as smoke_test_router
 
 settings = get_settings()
 is_prod = settings.app_env == "production"
@@ -138,4 +138,4 @@ app.include_router(sistema_router, prefix=API_V1)
 app.include_router(tarjetas_pruebas_router, prefix=API_V1)
 
 # Público a propósito: verifica el despliegue sin sesión (fuera de /api, sin require_auth)
-app.include_router(smoke_test_router)  # SMOKE-TEST: borrar
+app.include_router(smoke_test_router)

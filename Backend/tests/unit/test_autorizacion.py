@@ -1648,14 +1648,16 @@ def test_respuestas_que_no_son_401_ni_403_no_se_auditan(client, eventos_auditado
     assert eventos_auditados == []
 
 
-def test_smoke_test_sigue_siendo_publico(client, eventos_auditados, monkeypatch):
-    from app import smoke_test
+def test_smoke_test_publico_sin_diagnosticos(client, eventos_auditados, monkeypatch):
+    def rechazar_conexion(*args, **kwargs):
+        pytest.fail("El health check público no debe abrir conexiones")
 
-    monkeypatch.setattr(smoke_test, "_db_ok", lambda _db: True)
+    monkeypatch.setattr("pyodbc.connect", rechazar_conexion)
 
     r = client.get("/smoke-test")
-
     assert r.status_code == 200
+    assert r.json() == {"app": "ok"}
+    assert r.headers["Cache-Control"] == "no-store"
     assert eventos_auditados == []
 
 
