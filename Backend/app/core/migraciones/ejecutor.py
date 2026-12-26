@@ -23,7 +23,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
-from app.core.migraciones.archivos import LINEA_BASE, Migracion, lotes
+from app.core.migraciones.archivos import Migracion, lotes
 
 BITACORA_SQL = """
 IF SCHEMA_ID('Migracion') IS NULL EXEC ('CREATE SCHEMA Migracion');
@@ -60,11 +60,14 @@ _PRINCIPAL = 1
 SIN_EJECUTAR = "sin-ejecutar"
 
 
-class Sql(Protocol):
-    """Lo mínimo que el ejecutor necesita de una conexión (real o de prueba)."""
-
+class Lectura(Protocol):
     def valor(self, sql: str, **params: object) -> object: ...
     def filas(self, sql: str, **params: object) -> list[tuple]: ...
+
+
+class Sql(Lectura, Protocol):
+    """Lo mínimo que el ejecutor necesita de una conexión (real o de prueba)."""
+
     def ejecutar(self, sql: str, **params: object) -> None: ...
     def confirmar(self) -> None: ...
     def revertir(self) -> None: ...
@@ -74,7 +77,7 @@ class MigracionRechazada(RuntimeError):
     """El ejecutor se niega a correr (login, flag, base equivocada, archivo alterado)."""
 
 
-def entidades_activas(registro: Sql, nombre_base: str) -> list[int]:
+def entidades_activas(registro: Lectura, nombre_base: str) -> list[int]:
     """Entidades activas según el registro de SeguridadDB. Antes de la migración que lo
     crea solo existe la 1; cualquier otro fallo se propaga."""
     base = str(registro.valor("SELECT DB_NAME()"))
@@ -216,9 +219,7 @@ class Ejecutor:
         sin_declarar = []
         for m in pendientes:
             marca = _RECORRIDO.search(m.contenido)
-            if marca and marca[1] == "por-entidad":
-                destinos[m.archivo] = activas
-            elif len(activas) == 1:
+            if len(activas) == 1 or (marca and marca[1] == "por-entidad"):
                 destinos[m.archivo] = activas
             else:
                 destinos[m.archivo] = [_PRINCIPAL]
