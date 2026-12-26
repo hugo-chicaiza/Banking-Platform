@@ -309,3 +309,17 @@ def test_un_error_en_un_resultado_posterior_del_lote_no_se_pierde():
     conexion._conn.connection.cursor.return_value = Cursor()
     with pytest.raises(RuntimeError):
         conexion.ejecutar("UPDATE A SET x = 1; SELECT 1/0;")
+
+
+def test_la_lista_de_registro_no_sale_de_la_carpeta_actual(tmp_path, monkeypatch):
+    from app.core.migraciones.__main__ import _nombres
+
+    dentro = tmp_path / "trabajo"
+    dentro.mkdir()
+    (dentro / "lista.txt").write_text("# nota\na.up.sql\n", encoding="utf-8")
+    (tmp_path / "fuera.txt").write_text("b.up.sql\n", encoding="utf-8")
+    monkeypatch.chdir(dentro)
+
+    assert _nombres("lista.txt") == ["a.up.sql"]
+    with pytest.raises(MigracionRechazada):
+        _nombres("../fuera.txt")

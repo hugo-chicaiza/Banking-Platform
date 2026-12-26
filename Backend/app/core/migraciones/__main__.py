@@ -67,7 +67,10 @@ class ConexionSql:
 
 
 def _nombres(lista: str) -> list[str]:
-    lineas = Path(lista).read_text(encoding="utf-8-sig").splitlines()
+    ruta = Path(lista).resolve()
+    if not ruta.is_relative_to(Path.cwd().resolve()):
+        raise MigracionRechazada("la lista debe estar dentro de la carpeta actual")
+    lineas = ruta.read_text(encoding="utf-8-sig").splitlines()
     return [n for n in (x.strip() for x in lineas) if n and not n.startswith("#")]
 
 
