@@ -4,7 +4,8 @@ Cada 60 s lee `Sistema.Tarea` (solo `Estado='A'`) y la ultima ejecucion de
 `Sistema.TareaEjecucion`; las tareas activas y vencidas segun su cadencia
 (`registro.CADENCIAS`) corren con el ejecutor existente (bloqueo SQL y registro), en un hilo.
 Varias instancias o reinicios no duplican: manda la ultima ejecucion guardada en SQL y el
-bloqueo por codigo.
+bloqueo por codigo. Se recorren las entidades activas, cada una con su configuracion,
+sus intentos y su bloqueo; el fallo de una no detiene a las demas.
 """
 
 import asyncio
@@ -16,23 +17,31 @@ from datetime import UTC, datetime
 from sqlalchemy import text
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import (
+    ENTIDAD_SQL,
+    Entidad,
+    en_entidad,
+    entidades_activas,
+)
 from app.core.tareas import registro
 from app.core.tareas.cadencia import con_horario, vencida
+from app.core.tareas.catalogo import TAREAS_SQL, organizacion_de
 
 logger = logging.getLogger(__name__)
 
 CICLO_SEGUNDOS = 60
 SIMULTANEAS = 4  # tope de tareas en paralelo (conexiones y arranque en frio)
 
-_ACTIVAS = """
-SELECT t.Codigo, (SELECT MAX(e.InicioUTC) FROM Sistema.TareaEjecucion e WHERE e.Codigo=t.Codigo)
-FROM Sistema.Tarea t WHERE t.Estado='A'
-"""
+_ACTIVAS = f"""
+SELECT t.Codigo, (SELECT MAX(e.InicioUTC) FROM Sistema.TareaEjecucion e
+    WHERE e.Codigo=t.Codigo AND e.IdEntidad={ENTIDAD_SQL})
+FROM {TAREAS_SQL} WHERE t.Estado='A'
+"""  # nosec B608 - solo constantes del codigo
 
-_HORARIOS = """
-SELECT Codigo, HorarioHora, HorarioIntervaloSeg FROM Sistema.Tarea
+_HORARIOS = f"""
+SELECT Codigo, HorarioHora, HorarioIntervaloSeg FROM {TAREAS_SQL}
 WHERE HorarioHora IS NOT NULL OR HorarioIntervaloSeg IS NOT NULL
-"""
+"""  # nosec B608 - solo constantes del codigo
 
 
 def ahora_utc() -> datetime:
@@ -50,18 +59,19 @@ def horarios() -> dict[str, tuple[str | None, int | None]]:
         return {str(c): (h, i) for c, h, i in conn.execute(text(_HORARIOS)).all()}
 
 
-def ejecutar_codigo(codigo: str) -> None:
+def ejecutar_codigo(codigo: str, entidad: Entidad) -> None:
+    """Corre en un hilo: la entidad se fija dentro de el."""
     from app.modules.aprobaciones import tareas as apr
 
-    if codigo in apr.CODIGOS:
-        from app.integrations.workos_client import get_organizacion_id
-        from app.modules.aprobaciones.router import servicio
+    with en_entidad(entidad):
+        if codigo in apr.CODIGOS:
+            from app.modules.aprobaciones.router import servicio
 
-        apr.ejecutar(servicio(), get_organizacion_id(), codigo)
-    else:
-        from app.core.tareas.ejecutor import ejecutar
+            apr.ejecutar(servicio(), organizacion_de(entidad), codigo)
+        else:
+            from app.core.tareas.ejecutor import ejecutar
 
-        ejecutar(registro.TAREAS[codigo])
+            ejecutar(registro.TAREAS[codigo])
 
 
 def pendientes(
@@ -86,36 +96,55 @@ def pendientes(
     return resultado
 
 
-async def _correr(codigo: str, cupo: asyncio.Semaphore) -> None:
+async def _correr(codigo: str, entidad: Entidad, cupo: asyncio.Semaphore) -> None:
     async with cupo:
         try:
-            await asyncio.to_thread(ejecutar_codigo, codigo)
+            await asyncio.to_thread(ejecutar_codigo, codigo, entidad)
         except Exception as error:  # noqa: BLE001 - una tarea nunca tumba a las demas
             # Nunca SQL, parametros, sujetos ni el ID de la organizacion: solo el tipo.
             logger.warning(
-                "tarea %s no completada tipo=%s", codigo, type(error).__name__
+                "tarea %s no completada entidad=%d tipo=%s",
+                codigo,
+                entidad.id,
+                type(error).__name__,
             )
 
 
-async def ciclo_unico(intentos: dict[str, datetime]) -> None:
+def _leer(entidad: Entidad):
+    with en_entidad(entidad):
+        return activas(), horarios()
+
+
+async def ciclo_unico(intentos: dict[int, dict[str, datetime]]) -> None:
     try:
-        en_bd = await asyncio.to_thread(activas)
-        editados = await asyncio.to_thread(horarios)
+        entidades = await asyncio.to_thread(entidades_activas)
     except Exception as error:  # noqa: BLE001
         logger.warning(
-            "planificador: sin leer Sistema.Tarea tipo=%s", type(error).__name__
+            "planificador: sin registro de entidades tipo=%s", type(error).__name__
         )
         return
     ahora = ahora_utc()
-    codigos = pendientes(en_bd, intentos, ahora, editados)
-    for codigo in codigos:
-        intentos[codigo] = ahora
+    por_correr: list[tuple[str, Entidad]] = []
+    for entidad in entidades:
+        try:
+            en_bd, editados = await asyncio.to_thread(_leer, entidad)
+        except Exception as error:  # noqa: BLE001
+            logger.warning(
+                "planificador: sin leer Sistema.Tarea entidad=%d tipo=%s",
+                entidad.id,
+                type(error).__name__,
+            )
+            continue
+        propios = intentos.setdefault(entidad.id, {})
+        for codigo in pendientes(en_bd, propios, ahora, editados):
+            propios[codigo] = ahora
+            por_correr.append((codigo, entidad))
     cupo = asyncio.Semaphore(SIMULTANEAS)
-    await asyncio.gather(*(_correr(c, cupo) for c in codigos))
+    await asyncio.gather(*(_correr(c, e, cupo) for c, e in por_correr))
 
 
 async def ciclo() -> None:
-    intentos: dict[str, datetime] = {}
+    intentos: dict[int, dict[str, datetime]] = {}
     while True:
         await asyncio.sleep(CICLO_SEGUNDOS)
         await ciclo_unico(intentos)

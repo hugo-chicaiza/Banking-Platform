@@ -78,13 +78,13 @@ class _FakeSegConn:
                 and (p.get("resultado") is None or e["Resultado"] == p["resultado"])
             ]
             return _FakeResult(filtradas)
-        if sql.lstrip().startswith("UPDATE Sistema.Tarea SET Estado"):
+        if "MERGE Sistema.TareaEntidad" in sql and "estado" in p:
             for t in self.tareas:
                 if t["Codigo"] == p["codigo"] and t["Estado"] == p["anterior"]:
                     t["Estado"] = p["estado"]
                     return _FakeResult(rowcount=1)
             return _FakeResult(rowcount=0)
-        if sql.lstrip().startswith("UPDATE Sistema.Tarea SET HorarioHora"):
+        if "MERGE Sistema.TareaEntidad" in sql:
             for t in self.tareas:
                 if t["Codigo"] == p["codigo"]:
                     t["HorarioHora"] = p["hora"]

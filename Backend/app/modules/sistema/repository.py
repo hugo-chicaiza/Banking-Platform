@@ -4,13 +4,16 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+from app.core.database.entidad import ENTIDAD_SQL
+from app.core.tareas.catalogo import TAREAS_SQL
+
 _LISTAR_TAREAS = text(
-    """
+    f"""
     SELECT Codigo, Descripcion, Modulo, Programacion, Estado, PermiteManual,
            VentanaEsperadaMin, HorarioHora, HorarioIntervaloSeg
-    FROM Sistema.Tarea
+    FROM {TAREAS_SQL}
     ORDER BY Modulo ASC, Codigo ASC
-    """
+    """  # nosec B608 - solo constantes del codigo
 )
 
 _ULTIMAS_EJECUCIONES = text(
@@ -29,12 +32,12 @@ _ULTIMAS_EJECUCIONES = text(
 )
 
 _OBTENER_TAREA = text(
-    """
+    f"""
     SELECT Codigo, Descripcion, Modulo, Programacion, Estado, PermiteManual,
            VentanaEsperadaMin, HorarioHora, HorarioIntervaloSeg
-    FROM Sistema.Tarea
+    FROM {TAREAS_SQL}
     WHERE Codigo = :codigo
-    """
+    """  # nosec B608 - solo constantes del codigo
 )
 
 _CONTAR_EJECUCIONES = text(
@@ -64,11 +67,28 @@ _ULTIMA_EJECUCION = text(
     """
 )
 
+# Se escribe la configuración de la entidad; el catálogo común no cambia
 _CAMBIAR_ESTADO = text(
-    """
-    UPDATE Sistema.Tarea SET Estado = :estado
-    WHERE Codigo = :codigo AND Estado = :anterior
-    """
+    f"""
+    MERGE Sistema.TareaEntidad WITH (HOLDLOCK) AS d
+    USING (SELECT Codigo FROM {TAREAS_SQL}
+           WHERE Codigo = :codigo AND Estado = :anterior) AS o
+    ON d.IdEntidad = {ENTIDAD_SQL} AND d.Codigo = o.Codigo
+    WHEN MATCHED THEN UPDATE SET Estado = :estado
+    WHEN NOT MATCHED THEN INSERT (Codigo, Estado) VALUES (o.Codigo, :estado);
+    """  # nosec B608 - solo constantes del codigo
+)
+_CAMBIAR_HORARIO = text(
+    f"""
+    MERGE Sistema.TareaEntidad WITH (HOLDLOCK) AS d
+    USING (SELECT Codigo FROM {TAREAS_SQL} WHERE Codigo = :codigo) AS o
+    ON d.IdEntidad = {ENTIDAD_SQL} AND d.Codigo = o.Codigo
+    WHEN MATCHED THEN UPDATE SET HorarioHora = :hora,
+        HorarioIntervaloSeg = :intervalo, Programacion = :programacion
+    WHEN NOT MATCHED THEN
+        INSERT (Codigo, HorarioHora, HorarioIntervaloSeg, Programacion)
+        VALUES (o.Codigo, :hora, :intervalo, :programacion);
+    """  # nosec B608 - solo constantes del codigo
 )
 
 
@@ -125,10 +145,7 @@ def cambiar_horario(
     programacion: str,
 ) -> None:
     conn.execute(
-        text(
-            "UPDATE Sistema.Tarea SET HorarioHora=:hora, HorarioIntervaloSeg=:intervalo,"
-            " Programacion=:programacion WHERE Codigo=:codigo"
-        ),
+        _CAMBIAR_HORARIO,
         {
             "codigo": codigo,
             "hora": hora,

@@ -4,7 +4,11 @@ import asyncio
 from datetime import datetime
 from unittest.mock import Mock
 
-from app.core.tareas import planificador, registro
+import pytest
+
+from app.core.database import entidad as entidad_actual
+from app.core.database.entidad import Entidad
+from app.core.tareas import catalogo, planificador, registro
 from app.core.tareas.cadencia import anual, cada, diaria, vencida
 from app.modules.aprobaciones import tareas as apr
 
@@ -77,7 +81,7 @@ def test_ciclo_corre_vencidas_una_vez_y_un_error_no_lo_tumba(monkeypatch, caplog
     monkeypatch.setattr(planificador, "ahora_utc", lambda: AHORA)
     llamadas = []
 
-    def falso(codigo):
+    def falso(codigo, _entidad):
         llamadas.append(codigo)
         if codigo == "CRE_MORA":
             raise RuntimeError("secreto-sql")
@@ -109,7 +113,7 @@ def test_aprobaciones_usa_su_ejecutor(monkeypatch):
     monkeypatch.setattr(
         "app.integrations.workos_client.get_organizacion_id", lambda: "org"
     )
-    planificador.ejecutar_codigo(codigo)
+    planificador.ejecutar_codigo(codigo, Entidad(1))
     llamada.assert_called_once_with("cola", "org", codigo)
 
 
@@ -134,3 +138,49 @@ def test_horario_editado_sustituye_al_del_codigo():
     assert planificador.pendientes(
         reciente, {}, AHORA, {"SIS_VIGILANTE": ("99:99", 10)}
     ) == ["SIS_VIGILANTE"]
+
+
+DOS = [Entidad(1, "org_uno"), Entidad(2, "org_dos")]
+
+
+def test_cada_entidad_corre_aparte_y_el_fallo_de_una_no_detiene_a_otra(monkeypatch):
+    monkeypatch.setattr(planificador, "entidades_activas", lambda: DOS)
+    vistas = []
+
+    def activas():
+        actual = entidad_actual._id_para_conexion()
+        vistas.append(actual)
+        if actual == 1:
+            raise RuntimeError("sin lectura")
+        return {"SIS_VIGILANTE": None}
+
+    corridas = []
+    monkeypatch.setattr(planificador, "activas", activas)
+    monkeypatch.setattr(planificador, "horarios", dict)
+    monkeypatch.setattr(
+        "app.core.tareas.ejecutor.ejecutar",
+        lambda t: corridas.append((t.codigo, entidad_actual._id_para_conexion())),
+    )
+    intentos = {}
+    asyncio.run(planificador.ciclo_unico(intentos))
+    assert vistas == [1, 2]
+    assert corridas == [("SIS_VIGILANTE", 2)]
+    assert list(intentos) == [2]
+
+
+def test_las_globales_corren_solo_en_la_principal(monkeypatch):
+    monkeypatch.setattr(catalogo, "entidades_activas", lambda: DOS[::-1])
+    assert [e.id for e in catalogo.entidades_de("SIS_VIGILANTE")] == [1, 2]
+    for codigo in catalogo.GLOBALES:
+        assert codigo in registro.TAREAS
+        assert [e.id for e in catalogo.entidades_de(codigo)] == [1]
+
+
+def test_organizacion_de_cada_entidad(monkeypatch):
+    monkeypatch.setattr(
+        "app.integrations.workos_client.get_organizacion_id", lambda: "org_config"
+    )
+    assert catalogo.organizacion_de(DOS[1]) == "org_dos"
+    assert catalogo.organizacion_de(Entidad(1)) == "org_config"
+    with pytest.raises(LookupError):
+        catalogo.organizacion_de(Entidad(2))

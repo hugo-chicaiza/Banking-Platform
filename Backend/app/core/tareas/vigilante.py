@@ -11,26 +11,30 @@ import logging
 from sqlalchemy import text
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import ENTIDAD_SQL
 from app.core.security import audit
 from app.core.security.identidad_auditoria import SUJETO_SISTEMA
+from app.core.tareas.catalogo import TAREAS_SQL
 from app.core.tareas.ejecutor import Conteo
 
 logger = logging.getLogger(__name__)
 
-_ATRASADAS = """
+_ATRASADAS = f"""
 SELECT t.Codigo, t.VentanaEsperadaMin,
        DATEDIFF(minute, MAX(e.FinUTC), SYSUTCDATETIME()) AS MinutosDesdeUltima
-FROM Sistema.Tarea t
+FROM {TAREAS_SQL}
 LEFT JOIN Sistema.TareaEjecucion e
   ON e.Codigo = t.Codigo AND e.Resultado IN ('Exitoso', 'Parcial')
+  AND e.IdEntidad = {ENTIDAD_SQL}
 WHERE t.Estado = 'A' AND t.VentanaEsperadaMin IS NOT NULL
   -- una alerta por tarea y hora como máximo (el vigilante corre cada 5 minutos)
   AND NOT EXISTS (
     SELECT 1 FROM Auditoria.Auditoria a
     WHERE a.CodigoEvento = 'SIS_TAREA_SIN_EJECUTAR' AND a.IDRegistro = t.Codigo
+      AND a.IdEntidad = {ENTIDAD_SQL}
       AND a.FechaHoraUTC > DATEADD(minute, -60, SYSUTCDATETIME()))
 GROUP BY t.Codigo, t.VentanaEsperadaMin
-"""
+"""  # nosec B608 - solo constantes del codigo
 
 
 def tareas_atrasadas() -> list[tuple[str, int, int | None]]:

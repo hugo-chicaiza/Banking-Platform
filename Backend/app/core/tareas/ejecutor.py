@@ -20,6 +20,7 @@ from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
 from app.core.database.entidad import declarar_recurso
+from app.core.tareas.catalogo import TAREAS_SQL
 from app.core.trazabilidad import en_traza_vigente
 
 logger = logging.getLogger(__name__)
@@ -74,7 +75,7 @@ def _tarea(conn: Connection, codigo: str) -> dict | None:
     fila = (
         conn.execute(
             text(
-                "SELECT Estado, PermiteManual FROM Sistema.Tarea WHERE Codigo=:codigo"
+                f"SELECT Estado, PermiteManual FROM {TAREAS_SQL} WHERE Codigo=:codigo"  # nosec B608
             ),
             {"codigo": codigo},
         )

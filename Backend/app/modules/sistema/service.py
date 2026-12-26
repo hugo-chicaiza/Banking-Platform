@@ -293,7 +293,7 @@ def cambiar_estado(
     usuario: Usuario,
     ip: str,
 ) -> CambioEstadoResultado:
-    """Activa (A) o desactiva (I) una tarea; solo cambia Sistema.Tarea.Estado."""
+    """Activa (A) o desactiva (I) una tarea; solo cambia el estado en la entidad de la sesión."""
     tarea = repo.obtener_tarea(conn, codigo)
     if tarea is None:
         raise problema(404, "TAREA_NO_EXISTE", "La tarea programada no existe.")

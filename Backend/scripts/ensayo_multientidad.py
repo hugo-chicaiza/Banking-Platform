@@ -46,7 +46,10 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612251200_multientidad_reclasificar",
         "202612251201_multientidad_default_contexto",
     ),
-    "seguridad": ("202612251201_multientidad_default_contexto",),
+    "seguridad": (
+        "202612251201_multientidad_default_contexto",
+        "202612251430_multientidad_tarea_entidad",
+    ),
 }
 
 # Usuario de prueba de la copia
