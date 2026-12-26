@@ -100,6 +100,12 @@ _DB_ERRORES: dict[int, tuple[int, str, str]] = {
         "El monto inicial no cubre el mínimo de apertura.",
     ),
     57001: (409, "REGISTRO_INMUTABLE", "El registro histórico no se puede modificar."),
+    # E4-06 (#384): fallo al obtener el bloqueo común de contabilización.
+    56106: (
+        503,
+        "CONTABILIZACION_OCUPADA",
+        "No se pudo obtener el bloqueo contable. Vuelve a intentar en unos momentos.",
+    ),
     # E4-06 (#384): trg_AsientoContable_DiaCerrado (día CERRADO o EN_CIERRE)
     56110: (409, "DIA_CERRADO", "El día contable está cerrado o en cierre."),
     # CAJ-07: errores del procedimiento de dotaciones.
