@@ -30,6 +30,33 @@ TAREAS_SQL = f"""(
     WHERE {ENTIDAD_SQL} = {PRINCIPAL} OR t.Codigo NOT IN ({_EN_LISTA})
 ) AS t"""  # nosec B608 - solo constantes del codigo
 
+# Prefijo del código -> módulo contratable. Los demás (APR, AUD, SES, SIS) son base.
+_MODULO_POR_PREFIJO = {
+    "ATM06": "atm",
+    "CLI": "clientes",
+    "CON": "contabilidad",
+    "CRE": "creditos",
+    "CTA": "cuentas",
+    "TAR": "tarjetas",
+}
+
+
+def modulo_de(codigo: str) -> str | None:
+    """None: tarea base o global, corre siempre."""
+    if codigo in GLOBALES:
+        return None
+    return _MODULO_POR_PREFIJO.get(codigo.partition("_")[0])
+
+
+def omitida(codigo: str) -> bool:
+    """La entidad en curso no tiene contratado el módulo de la tarea."""
+    modulo = modulo_de(codigo)
+    if modulo is None:
+        return False
+    from app.core.security import modulos
+
+    return modulo not in modulos.contratados()
+
 
 def entidades_de(codigo: str) -> list[Entidad]:
     """En qué entidades corre la tarea."""

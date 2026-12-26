@@ -8,9 +8,10 @@ from fastapi import HTTPException
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
-from app.core.security import audit
+from app.core.security import audit, modulos
 from app.core.security.auth import Usuario
 from app.core.tareas import cadencia, ejecutor, registro
+from app.core.tareas.catalogo import modulo_de
 from app.core.tareas.ejecutor import Conteo, TareaEnCurso, TareaRechazada
 from app.modules.sistema import repository as repo
 from app.modules.sistema.schemas import (
@@ -220,6 +221,8 @@ def ejecutar_manual(
         codigo not in registro.TAREAS and codigo not in registro.APROBACIONES
     ):
         raise problema(404, "TAREA_NO_EXISTE", "La tarea programada no existe.")
+    if modulo := modulo_de(codigo):
+        modulos.exigir(modulo)
     if not bool(tarea_db.get("PermiteManual")) or tarea_db.get("Estado") != "A":
         raise problema(
             409,

@@ -5,9 +5,12 @@ from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import entidad as entidad_actual
 from app.core.database.entidad import Entidad
+from app.core.security import modulos
+from app.core.tareas import __main__ as comando
 from app.core.tareas import catalogo, planificador, registro
 from app.core.tareas.cadencia import anual, cada, diaria, vencida
 from app.modules.aprobaciones import tareas as apr
@@ -184,3 +187,57 @@ def test_organizacion_de_cada_entidad(monkeypatch):
     assert catalogo.organizacion_de(Entidad(1)) == "org_config"
     with pytest.raises(LookupError):
         catalogo.organizacion_de(Entidad(2))
+
+
+def test_cada_tarea_tiene_modulo_o_es_base():
+    for codigo in registro.CADENCIAS:
+        modulo = catalogo.modulo_de(codigo)
+        if modulo is None:
+            assert codigo in catalogo.GLOBALES or codigo[:4] in ("APR_", "AUD_", "SIS_")
+        else:
+            assert not modulos.POR_CODIGO[modulo].base
+
+
+def test_cada_entidad_omite_las_tareas_de_modulos_no_contratados(monkeypatch):
+    monkeypatch.setattr(planificador, "entidades_activas", lambda: DOS)
+    monkeypatch.setattr(modulos, "_leer", lambda i: {"cuentas"} if i == 2 else set())
+    en_bd = dict.fromkeys(["SIS_VIGILANTE", "CTA_INACTIVIDAD", "SES_CIERRE_VENCIDAS"])
+    monkeypatch.setattr(planificador, "activas", lambda: en_bd)
+    monkeypatch.setattr(planificador, "horarios", dict)
+    corridas = []
+    monkeypatch.setattr(
+        planificador, "ejecutar_codigo", lambda c, e: corridas.append((e.id, c))
+    )
+    asyncio.run(planificador.ciclo_unico({}))
+    assert sorted(c for c in corridas if c[1] == "CTA_INACTIVIDAD") == [
+        (2, "CTA_INACTIVIDAD")
+    ]
+    assert {(1, "SIS_VIGILANTE"), (1, "SES_CIERRE_VENCIDAS")} <= set(corridas)
+
+
+def test_sin_leer_los_modulos_las_base_siguen(monkeypatch):
+    def caido(_id):
+        raise SQLAlchemyError
+
+    monkeypatch.setattr(modulos, "_leer", caido)
+    monkeypatch.setattr(
+        planificador,
+        "activas",
+        lambda: {"SIS_VIGILANTE": None, "CTA_INACTIVIDAD": None},
+    )
+    monkeypatch.setattr(planificador, "horarios", dict)
+    corridas = []
+    monkeypatch.setattr(
+        planificador, "ejecutar_codigo", lambda c, _e: corridas.append(c)
+    )
+    asyncio.run(planificador.ciclo_unico({}))
+    assert corridas == ["SIS_VIGILANTE"]
+
+
+def test_el_comando_omite_la_tarea_de_un_modulo_no_contratado(monkeypatch, capsys):
+    monkeypatch.setattr(modulos, "_leer", lambda _id: set())
+    ejecutar = Mock()
+    monkeypatch.setattr("app.core.tareas.ejecutor.ejecutar", ejecutar)
+    assert comando.main(["ejecutar", "CTA_INACTIVIDAD"]) == 0
+    assert '"OMITIDA"' in capsys.readouterr().out
+    ejecutar.assert_not_called()

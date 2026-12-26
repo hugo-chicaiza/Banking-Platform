@@ -82,3 +82,7 @@ Si la última ejecución correcta de una tarea es más antigua que su ventana (o
   `Sistema.TareaEntidad` (migración `202612251430`); sin fila, vale el catálogo.
 - Desplegar el código **después** de aplicar `202612251430`. Con el aislamiento (fase 4) activo,
   regenerar y aplicar la política y el rol del esquema `Sistema`.
+
+Una tarea de un módulo que la entidad no tiene contratado no se planifica, no cuenta como
+atraso y el comando la informa como `OMITIDA`; a mano por la API responde 403
+`MODULO_NO_CONTRATADO`. Las base y las globales corren siempre.
