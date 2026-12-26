@@ -92,7 +92,7 @@ _SOLICITUDES = text("""
           )) AND (:documento IN (LTRIM(RTRIM(g.Identificacion)), LTRIM(RTRIM(titular.Identificacion))))
       )
           AND EXISTS (
-            SELECT 1 FROM Credito.fn_ConfiguracionVigente('niveles', 0, :dia) c
+            SELECT 1 FROM Credito.fn_ConfiguracionVigente('niveles', s.IdTipoCredito, :dia) c
             CROSS APPLY OPENJSON(c.Filas) WITH (
               Desde decimal(18,2) '$.montoDesde', Hasta decimal(18,2) '$.montoHasta',
               Nivel int '$.nivelJerarquiaMinimo'

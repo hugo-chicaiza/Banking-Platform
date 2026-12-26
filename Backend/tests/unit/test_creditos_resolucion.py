@@ -20,6 +20,7 @@ def solicitud(monkeypatch):
         "CreadoPor": 1,
         "Identificacion": "DEUDOR",
         "IdGarante": None,
+        "IdTipoCredito": 4,
         "Monto": Decimal(1000),
         "PlazoMeses": 12,
         "DeclaraLicitudFondos": True,
@@ -174,9 +175,25 @@ def test_regla_comite_usa_parametro_vigente_sobre_maximo(monkeypatch):
     parametro = MagicMock(return_value=2)
     monkeypatch.setattr(resolucion.general, "valor", parametro)
     assert resolucion.regla(conn, Decimal(101), FECHA, "002") == (3, 2)
+    conn.execute.assert_called_once_with(
+        resolucion._NIVELES, {"fecha": FECHA, "alcance": 0}
+    )
     parametro.assert_called_once_with(
         conn, "CRE_APROBACIONES_SOBRE_MAXIMO", FECHA, "002"
     )
+
+
+def test_decision_evalua_el_tipo_de_credito_persistido(solicitud, monkeypatch):
+    conn, votos, _ = solicitud
+    politica = MagicMock(return_value=(4, 2))
+    monkeypatch.setattr(resolucion, "regla", politica)
+
+    with pytest.raises(HTTPException) as error:
+        decidir(conn, nivel=3)
+
+    assert cast(dict[str, str], error.value.detail)["code"] == "NIVEL_INSUFICIENTE"
+    politica.assert_called_once_with(conn, Decimal(1000), FECHA, "002", 4)
+    assert not votos
 
 
 def test_reduccion_de_plazo_no_burla_capacidad_de_pago(solicitud, monkeypatch):
