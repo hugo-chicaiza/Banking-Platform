@@ -74,7 +74,9 @@ _CAMBIAR_ESTADO = text(
     USING (SELECT Codigo FROM {TAREAS_SQL}
            WHERE Codigo = :codigo AND Estado = :anterior) AS o
     ON d.IdEntidad = {ENTIDAD_SQL} AND d.Codigo = o.Codigo
-    WHEN MATCHED THEN UPDATE SET Estado = :estado
+    -- El origen puede leerse antes del bloqueo: se repite la comparación en el destino
+    WHEN MATCHED AND ISNULL(d.Estado, :anterior) = :anterior
+        THEN UPDATE SET Estado = :estado
     WHEN NOT MATCHED THEN INSERT (Codigo, Estado) VALUES (o.Codigo, :estado);
     """  # nosec B608 - solo constantes del codigo
 )

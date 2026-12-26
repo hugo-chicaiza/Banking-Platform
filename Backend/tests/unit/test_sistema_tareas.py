@@ -16,6 +16,7 @@ from app.main import app
 from app.modules.reportes import definicion
 from app.modules.reportes import repository as reportes_repo
 from app.modules.reportes import tareas as reporte_tareas
+from app.modules.sistema import repository as sistema_repo
 from tests.sesion import simular_sesion, usuario_con_roles
 
 BASE = "/api/v1/sistema/tareas"
@@ -575,3 +576,8 @@ def test_migracion_horario_tarea_idempotente():
     ).read_text(encoding="utf-8")
     assert "SIS_TAREA_HORARIO" in up and "NOT EXISTS" in up and "THROW 57950" in up
     assert up.count("COL_LENGTH") == 2
+
+
+def test_cambio_de_estado_compara_el_anterior_tambien_en_el_destino():
+    sql = str(sistema_repo._CAMBIAR_ESTADO)
+    assert "WHEN MATCHED AND ISNULL(d.Estado, :anterior) = :anterior" in sql
