@@ -5,7 +5,8 @@ Cada 60 s lee `Sistema.Tarea` (solo `Estado='A'`) y la ultima ejecucion de
 (`registro.CADENCIAS`) corren con el ejecutor existente (bloqueo SQL y registro), en un hilo.
 Varias instancias o reinicios no duplican: manda la ultima ejecucion guardada en SQL y el
 bloqueo por codigo. Se recorren las entidades activas, cada una con su configuracion,
-sus intentos y su bloqueo; el fallo de una no detiene a las demas.
+sus intentos y su bloqueo; el fallo de una no detiene a las demas. Las tareas de un modulo
+que la entidad no tiene contratado no se planifican.
 """
 
 import asyncio
@@ -25,7 +26,7 @@ from app.core.database.entidad import (
 )
 from app.core.tareas import registro
 from app.core.tareas.cadencia import con_horario, vencida
-from app.core.tareas.catalogo import TAREAS_SQL, organizacion_de
+from app.core.tareas.catalogo import TAREAS_SQL, omitida, organizacion_de
 
 logger = logging.getLogger(__name__)
 
@@ -110,9 +111,24 @@ async def _correr(codigo: str, entidad: Entidad, cupo: asyncio.Semaphore) -> Non
             )
 
 
+def _contratada(codigo: str, entidad: Entidad) -> bool:
+    """Sin poder comprobar los módulos se omite esa tarea; las base siguen."""
+    try:
+        return not omitida(codigo)
+    except Exception as error:  # noqa: BLE001
+        logger.warning(
+            "planificador: sin leer los modulos tarea=%s entidad=%d tipo=%s",
+            codigo,
+            entidad.id,
+            type(error).__name__,
+        )
+        return False
+
+
 def _leer(entidad: Entidad):
     with en_entidad(entidad):
-        return activas(), horarios()
+        en_bd = {c: u for c, u in activas().items() if _contratada(c, entidad)}
+        return en_bd, horarios()
 
 
 async def ciclo_unico(intentos: dict[int, dict[str, datetime]]) -> None:

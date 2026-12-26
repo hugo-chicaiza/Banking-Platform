@@ -14,7 +14,7 @@ from app.core.database.db import get_engine
 from app.core.database.entidad import ENTIDAD_SQL
 from app.core.security import audit
 from app.core.security.identidad_auditoria import SUJETO_SISTEMA
-from app.core.tareas.catalogo import TAREAS_SQL
+from app.core.tareas.catalogo import TAREAS_SQL, omitida
 from app.core.tareas.ejecutor import Conteo
 
 logger = logging.getLogger(__name__)
@@ -42,8 +42,13 @@ def tareas_atrasadas() -> list[tuple[str, int, int | None]]:
 
     with get_engine("seguridad").connect() as conn:
         filas = conn.execute(text(_ATRASADAS)).all()
-    # Una tarea apagada por configuración (p. ej. ATM06) no se planifica: no es un atraso.
-    filas = [f for f in filas if CONDICIONES.get(str(f[0]), lambda: True)()]
+    # Apagada por configuración (p. ej. ATM06) o de un módulo no contratado: no se
+    # planifica, así que no es un atraso.
+    filas = [
+        f
+        for f in filas
+        if CONDICIONES.get(str(f[0]), lambda: True)() and not omitida(str(f[0]))
+    ]
     return [
         (str(codigo), int(ventana), None if minutos is None else int(minutos))
         for codigo, ventana, minutos in filas

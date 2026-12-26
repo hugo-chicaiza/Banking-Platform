@@ -18,6 +18,7 @@ from app.core.config.settings import get_settings
 from app.core.database import db, entidad
 from app.core.database.entidad import Entidad
 from app.core.security import auth
+from app.integrations.workos_client import get_organizacion_id
 
 UNA = [Entidad(1, "org_uno")]
 DOS = [Entidad(1, "org_uno"), Entidad(2, "org_dos")]
@@ -135,12 +136,8 @@ def test_motores_de_la_aplicacion_tienen_el_contexto(monkeypatch):
 @pytest.mark.parametrize(
     "filas,organizacion,esperado",
     [
-        ([], "org_x", Entidad(1)),  # tabla o columna sin migrar
-        ([Entidad(1)], "org_x", Entidad(1)),  # organización sin registrar
-        ([Entidad(1)], None, Entidad(1)),
-        (UNA, "org_x", Entidad(1)),
+        (UNA, "org_uno", UNA[0]),
         (DOS, "org_dos", DOS[1]),
-        ([*UNA, Entidad(2, "org_dos", False)], "org_x", Entidad(1)),
     ],
 )
 def test_resolver(registrar, filas, organizacion, esperado):
@@ -151,6 +148,7 @@ def test_resolver(registrar, filas, organizacion, esperado):
 @pytest.mark.parametrize(
     "filas,organizacion",
     [
+        (UNA, "org_x"),  # ya no basta que sea la única activa
         (DOS, "org_x"),
         (DOS, None),
         ([*UNA, Entidad(2, "org_dos", False)], "org_dos"),
@@ -329,3 +327,41 @@ def test_la_sesion_validada_fija_la_entidad(
     prestada = _pool(creadas).connect()
     assert creadas[0].valores == [esperado]
     prestada.close()
+
+
+# --- La organización de la sesión, exacta y activa ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "filas,organizacion,esperada",
+    [
+        ([], "org_env", 1),
+        ([], "org_otra", None),
+        ([], None, None),
+        ([Entidad(1)], "org_env", 1),
+        ([Entidad(1)], "org_otra", None),
+        ([Entidad(1, "org_uno")], "org_env", None),
+        ([Entidad(1, activa=False)], "org_env", None),
+        ([Entidad(1), Entidad(2, "org_dos", False)], "org_dos", None),
+        ([Entidad(1), Entidad(2, "org_dos")], "org_dos", 2),
+    ],
+)
+def test_resolver_exige_la_organizacion(
+    monkeypatch, registrar, filas, organizacion, esperada
+):
+    registrar(filas)
+    monkeypatch.setattr(get_settings(), "workos_organization_id", "org_env")
+    if esperada is None:
+        with pytest.raises(entidad.OrganizacionNoRegistrada):
+            entidad.resolver(organizacion)
+    else:
+        assert entidad.resolver(organizacion).id == esperada
+
+
+def test_la_organizacion_en_curso_es_la_de_la_entidad(monkeypatch):
+    monkeypatch.setattr(get_settings(), "workos_organization_id", "org_env")
+    assert get_organizacion_id() == "org_env"
+    with entidad.en_entidad(Entidad(2, "org_dos")):
+        assert get_organizacion_id() == "org_dos"
+    with entidad.en_entidad(Entidad(2)), pytest.raises(RuntimeError):
+        get_organizacion_id()

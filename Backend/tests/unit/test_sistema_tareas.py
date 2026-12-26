@@ -10,6 +10,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa, seguridad
+from app.core.security import modulos
 from app.core.tareas import ejecutor, registro
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaEnCurso
 from app.main import app
@@ -581,3 +582,14 @@ def test_migracion_horario_tarea_idempotente():
 def test_cambio_de_estado_compara_el_anterior_tambien_en_el_destino():
     sql = str(sistema_repo._CAMBIAR_ESTADO)
     assert "WHEN MATCHED AND ISNULL(d.Estado, :anterior) = :anterior" in sql
+
+
+def test_a_mano_no_corre_la_tarea_de_un_modulo_no_contratado(cliente, monkeypatch):
+    http, _ = cliente
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    monkeypatch.setattr(modulos, "_leer", lambda _id: set())
+    respuesta = http.post(
+        f"{BASE}/CTA_INACTIVIDAD/ejecuciones", json={"motivo": "Prueba de operación"}
+    )
+    assert respuesta.status_code == 403
+    assert respuesta.json()["code"] == "MODULO_NO_CONTRATADO"

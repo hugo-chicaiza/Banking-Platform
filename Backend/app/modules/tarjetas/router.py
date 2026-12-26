@@ -24,6 +24,7 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
+from app.core.security.modulos import require_modulo
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.seguridad.funciones_catalogo import POR_ID
 from app.modules.tarjetas import accesos, aprobacion, service
@@ -397,8 +398,10 @@ router_pruebas = APIRouter(
     tags=["pruebas"],
     include_in_schema=False,
     dependencies=[
+        # Primero: en producción sigue siendo 404 aun sin sesión
         Depends(_solo_fuera_de_produccion),
         Depends(require_auth),
+        Depends(require_modulo("tarjetas")),
         Depends(_sin_cache),
     ],
 )

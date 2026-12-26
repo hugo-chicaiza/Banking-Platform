@@ -281,7 +281,7 @@ def _no_habilitado(
     """Código de error si la sesión recién creada no puede entrar; None si puede.
 
     Solo entra un usuario interno vinculado y Activo (Bloqueado o Inactivo no), con
-    sesión de EnquoCoop: WorkOS no tiene bloqueo de usuario y con la membresía inactiva
+    sesión de una entidad activa: WorkOS no tiene bloqueo de usuario y con la membresía inactiva
     igual entrega una sesión, sin organización. Si no puede entrar, la sesión nueva se revoca en WorkOS
     para que no quede viva.
     """
@@ -295,13 +295,8 @@ def _no_habilitado(
     if sesion is None:
         return "CREDENCIALES_INVALIDAS"
     usuario = sesion.usuario
-    organizacion = get_settings().workos_organization_id
     interno = usuario.interno()
-    if (
-        (organizacion and usuario.id_organizacion != organizacion)
-        or interno is None
-        or not usuario.roles
-    ):
+    if interno is None or not usuario.roles:
         _descartar(usuario.id_sesion)
         return "USUARIO_NO_HABILITADO"
     alcance_global = "ADMIN" in usuario.roles and not multiagencia.UNICA.intersection(
@@ -434,10 +429,7 @@ def completar_login(
     anteriores: list[str] = []
 
     def autorizar_invitado(conn: Connection, interno: int) -> bool:
-        organizacion = get_settings().workos_organization_id
-        if not usuario.roles or (
-            organizacion and usuario.id_organizacion != organizacion
-        ):
+        if not usuario.roles:
             return False
         try:
             with _workos("reemplazar_sesion"):
@@ -570,6 +562,7 @@ def _ultima_conexion(usuario: Usuario) -> datetime | None:
 
 
 def perfil(usuario: Usuario) -> UsuarioSesion:
+    from app.core.security import modulos
     from app.core.security.plataforma import es_administrador
     from app.modules.seguridad import accesos, funciones
     from app.modules.tarjetas.accesos import permisos_para_frontend
@@ -591,6 +584,7 @@ def perfil(usuario: Usuario) -> UsuarioSesion:
         nombre_agencia=_nombre_agencia(agencia),
         ultima_conexion=_ultima_conexion(usuario),
         administrador_plataforma=es_administrador(usuario),
+        modulos=list(modulos.contratados()),
         accesos_secciones=(
             accesos.efectivos(usuario)
             if accesos.activa() and not funciones.activa()

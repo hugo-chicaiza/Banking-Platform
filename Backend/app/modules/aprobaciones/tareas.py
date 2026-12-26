@@ -13,7 +13,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.database.entidad import en_entidad
-from app.core.tareas.catalogo import TAREAS_SQL, entidades_de, organizacion_de
+from app.core.tareas.catalogo import (
+    TAREAS_SQL,
+    entidades_de,
+    omitida,
+    organizacion_de,
+)
 from app.core.trazabilidad import en_traza_vigente
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.manejadores import registro_inicial
@@ -312,6 +317,8 @@ def main() -> int:
     for entidad in entidades_de(args.codigo):
         try:
             with en_entidad(entidad):
+                if omitida(args.codigo):
+                    continue
                 resultado = ejecutar(servicio, organizacion_de(entidad), args.codigo)
         except Exception as exc:  # noqa: BLE001 - sin filtrar detalles del error
             print(json.dumps({"codigo": args.codigo, "tipo": type(exc).__name__}))

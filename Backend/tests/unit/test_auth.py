@@ -29,6 +29,7 @@ from workos.types.user_management.session import (
 from app.core.api.errors import ProblemDetailsRoute
 from app.core.config.settings import get_settings
 from app.core.security import auth as security
+from app.core.security import modulos
 from app.core.security.auth import COOKIE_SESION, require_permiso, require_roles
 from app.integrations import workos_client
 from app.main import app
@@ -625,6 +626,7 @@ def test_me_usuario_con_un_rol(client, workos):
         "idAgencia": "001",
         "nombreAgencia": None,
         "ultimaConexion": None,
+        "modulos": list(modulos.POR_CODIGO),
     }
     assert "set-cookie" not in r.headers
 

@@ -66,12 +66,28 @@ def _error(codigo: str, resultado: str, datos: dict) -> None:
     )
 
 
+def _omitida(codigo: str, extra: dict) -> None:
+    print(
+        json.dumps(
+            {
+                "codigo": codigo,
+                "resultado": "OMITIDA",
+                "motivo": "módulo no contratado",
+                **extra,
+            }
+        )
+    )
+
+
 def _en_la_entidad(a: argparse.Namespace, entidad: "Entidad", extra: dict) -> int:
-    from app.core.tareas.catalogo import organizacion_de
+    from app.core.tareas.catalogo import omitida, organizacion_de
     from app.core.tareas.ejecutor import TareaEnCurso, TareaRechazada, ejecutar
     from app.core.tareas.registro import APROBACIONES, TAREAS
 
     try:
+        if omitida(a.codigo):
+            _omitida(a.codigo, extra)
+            return 0
         if a.codigo in APROBACIONES:
             from app.modules.aprobaciones.manejadores import registro_inicial
             from app.modules.aprobaciones.motores import motor

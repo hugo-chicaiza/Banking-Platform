@@ -1,7 +1,7 @@
 """Entidad (cooperativa) de cada petición o tarea, para `SESSION_CONTEXT('IdEntidad')`.
 
 La entidad sale de la organización de la sesión y del registro `Organizacion.Entidad`
-de SeguridadDB, nunca de datos del cliente. Cada préstamo de una conexión del pool la
+de SeguridadDB, nunca de datos del cliente; una organización sin entidad activa no entra. Cada préstamo de una conexión del pool la
 fija y cada devolución la limpia (sin `@read_only`).
 
 Sin registro (tabla o columna aún sin migrar) hay una sola entidad: la 1. Con una sola
@@ -90,6 +90,12 @@ def fijar(entidad: Entidad) -> None:
         actual.entidad = entidad
 
 
+def actual() -> Entidad | None:
+    """La entidad fijada en la petición o tarea en curso."""
+    caja = _actual.get()
+    return caja.entidad if caja else None
+
+
 @contextmanager
 def en_entidad(entidad: Entidad) -> Iterator[None]:
     """Las conexiones abiertas dentro del bloque quedan en esta entidad. Las que ya
@@ -157,18 +163,22 @@ def entidades_activas() -> list[Entidad]:
 
 
 def resolver(organizacion: str | None) -> Entidad:
-    """Entidad de la organización de una sesión. Una organización sin registrar solo
-    vale mientras haya una única entidad activa."""
-    for entidad in registro():
-        if organizacion and entidad.organizacion == organizacion:
+    """Entidad de la organización de una sesión: coincidencia exacta con una activa.
+    Mientras el registro no tenga la de la entidad 1, vale WORKOS_ORGANIZATION_ID."""
+    if not organizacion:
+        raise OrganizacionNoRegistrada
+    filas = registro()
+    for entidad in filas:
+        if entidad.organizacion == organizacion:
             if entidad.activa:
                 return entidad
             raise OrganizacionNoRegistrada
-    activas = entidades_activas()
-    if len(activas) != 1:
-        raise OrganizacionNoRegistrada
-    # Sin registrar: no se asocia la organización de la sesión a la entidad
-    return Entidad(activas[0].id)
+    if organizacion == get_settings().workos_organization_id:
+        if not filas:
+            return Entidad(1, organizacion)
+        if any(e.id == 1 and e.activa and e.organizacion is None for e in filas):
+            return Entidad(1, organizacion)
+    raise OrganizacionNoRegistrada
 
 
 def recorrer_entidades[T](funcion: Callable[[Entidad], T]) -> list[T]:

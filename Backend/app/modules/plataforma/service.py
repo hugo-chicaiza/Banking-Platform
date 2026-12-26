@@ -18,6 +18,7 @@ from workos.exceptions import BaseRequestException, NotFoundException
 from app.core.api.errors import problema
 from app.core.database import entidad as entidad_actual
 from app.core.database.db import get_engine
+from app.core.security import modulos
 from app.core.security.audit import (
     EventoAuditoria,
     Resultado,
@@ -26,7 +27,14 @@ from app.core.security.audit import (
 )
 from app.integrations.workos_client import get_workos
 from app.modules.plataforma import repository
-from app.modules.plataforma.schemas import EntidadAlta, EntidadCambio, EntidadPlataforma
+from app.modules.plataforma.schemas import (
+    EntidadAlta,
+    EntidadCambio,
+    EntidadPlataforma,
+    ModuloCatalogo,
+    ModulosEntidad,
+    ModulosEntrada,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +44,8 @@ _EVENTO_PLATAFORMA = {
     "alta": "PLATAFORMA_ENTIDAD_REGISTRADA",
     "edicion": "PLATAFORMA_ENTIDAD_EDITADA",
     "organizacion": "PLATAFORMA_ORGANIZACION_CREADA",
+    # Sembrado en 202612251300
+    "modulos": "PLATAFORMA_MODULOS_EDITADOS",
 }
 # La cooperativa que ya opera: su organización es la de WORKOS_ORGANIZATION_ID
 _PRINCIPAL = 1
@@ -240,3 +250,69 @@ def editar(
         raise _ruc_duplicado() from None
     entidad_actual.reiniciar_registro()
     return _salida(fila)
+
+
+# --- Módulos contratados -----------------------------------------------------------
+
+
+def catalogo_modulos() -> list[ModuloCatalogo]:
+    return [
+        ModuloCatalogo(
+            codigo=m.codigo,
+            nombre=m.nombre,
+            base=m.base,
+            dependencias=list(m.dependencias),
+        )
+        for m in modulos.CATALOGO
+    ]
+
+
+def _en_orden(id_entidad: int, contratados: set[str]) -> ModulosEntidad:
+    return ModulosEntidad(
+        id_entidad=id_entidad,
+        modulos=[
+            m.codigo for m in modulos.CATALOGO if m.base or m.codigo in contratados
+        ],
+    )
+
+
+def leer_modulos(id_entidad: int) -> ModulosEntidad:
+    with _transaccion() as conn:
+        _existente(conn, id_entidad)
+        return _en_orden(id_entidad, repository.modulos_contratados(conn, id_entidad))
+
+
+def guardar_modulos(
+    id_entidad: int, datos: ModulosEntrada, actor: dict[str, Any]
+) -> ModulosEntidad:
+    pedidos = set(datos.modulos)
+    if pedidos - modulos.POR_CODIGO.keys():
+        raise problema(422, "MODULO_DESCONOCIDO", "Hay un módulo que no existe.")
+    incluidos = pedidos | {m.codigo for m in modulos.CATALOGO if m.base}
+    for modulo in modulos.CATALOGO:
+        faltan = [d for d in modulo.dependencias if d not in incluidos]
+        if modulo.codigo in incluidos and faltan:
+            raise problema(
+                422,
+                "DEPENDENCIA_DE_MODULO",
+                f"{modulo.codigo} necesita: {', '.join(faltan)}.",
+            )
+    # Solo se guardan los no base
+    nuevos = sorted(c for c in pedidos if not modulos.POR_CODIGO[c].base)
+    with _transaccion() as conn:
+        _existente(conn, id_entidad, bloquear=True)
+        antes = sorted(repository.modulos_contratados(conn, id_entidad))
+        if antes != nuevos:
+            repository.reemplazar_modulos(conn, id_entidad, nuevos)
+            registrar_en_transaccion(
+                conn,
+                _evento(
+                    _EVENTO_PLATAFORMA["modulos"],
+                    id_entidad,
+                    actor,
+                    "Cambio de módulos contratados",
+                    {"antes": {"modulos": antes}, "despues": {"modulos": nuevos}},
+                ),
+            )
+    modulos.reiniciar()
+    return _en_orden(id_entidad, set(nuevos))

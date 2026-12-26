@@ -220,7 +220,10 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
         r.read_text(encoding="ascii")
         for r in _MIGRACIONES.glob("*/*_multientidad_*.up.sql")
     )
-    clasificadas = set(re.findall(r"\(N'(\w+)', N'", sql)) | {"Entidad"}
+    clasificadas = set(re.findall(r"\(N'(\w+)', N'", sql)) | {
+        "Entidad",
+        "EntidadModulo",
+    }
     # Opcionales que no están en la base: la de demostración y una previa a la línea base
     clasificadas |= {"CreditoInstrumentoDemo", "SubProductoComision"}
     _, escrituras = g.uso_del_codigo()
