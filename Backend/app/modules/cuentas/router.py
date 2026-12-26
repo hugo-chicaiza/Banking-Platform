@@ -13,7 +13,6 @@ from app.core.api.errors import (
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.pdf import respuesta_pdf, respuestas_pdf
-from app.core.security import audit
 from app.core.security.auth import (
     Usuario,
     UsuarioAuditoria,
@@ -23,6 +22,7 @@ from app.core.security.auth import (
 from app.core.security.operador import (
     agencia_de_consulta,
     auditar,
+    encolar_evento,
     exigir_agencia,
     exigir_agencia_autorizada,
     exigir_id_interno,
@@ -585,20 +585,31 @@ def cambiar_estado_cuenta(
             409, "TRANSICION_INVALIDA", "El cambio de estado no está permitido."
         )
     resultado = service.obtener_cuenta(conn, idCuenta)
-    conn.commit()
     accion = "CTA_BLOQUEO" if payload.estado == "BLOQUEADA" else "CTA_REACTIVACION"
-    audit.registrar(
-        audit.EventoAuditoria(
-            accion=accion,
-            tabla="Cuentas.Cuenta",
-            id_registro=str(idCuenta),
-            resultado="Exitoso",
-            usuario=modificado_por,
-            ip=ip_cliente(request.scope),
-            descripcion="Cambio de estado de cuenta",
+    try:
+        encolar_evento(
+            conn,
+            codigo=accion,
+            sujeto=usuario.id_usuario,
+            organizacion=usuario.id_organizacion,
+            roles=list(usuario.roles),
             agencia=agencia,
+            sesion=usuario.id_sesion or "",
+            origen=ip_cliente(request.scope),
+            canal="API",
+            tabla="Cuentas.Cuenta",
+            id_objetivo=str(idCuenta),
+            descripcion="Cambio de estado de cuenta",
+            cambios={
+                "antes": {"estado": actual.estado},
+                "despues": {"estado": resultado.estado},
+            },
+            id_interno=modificado_por,
         )
-    )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     return resultado
 
 
