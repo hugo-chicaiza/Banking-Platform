@@ -2,7 +2,8 @@
 la consola respeta dependencias y base."""
 
 from contextlib import nullcontext
-from typing import cast
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -13,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.database import entidad
 from app.core.security import modulos, plataforma
 from app.main import app
+from app.modules.atm import terminal_auth
 from app.modules.atm.terminal_auth import require_terminal
 from app.modules.plataforma import service
 from app.modules.plataforma.schemas import ModulosEntrada
@@ -125,3 +127,23 @@ def test_guardar_incluye_los_base_y_solo_persiste_los_demas(consola):
     assert consola == [["clientes"]]
     base = [m.codigo for m in modulos.CATALOGO if m.base]
     assert respuesta.modulos == [*base, "clientes"]
+
+
+@pytest.mark.parametrize(
+    "contratado,registro_caido,estado",
+    [(set(), False, 403), ({"atm"}, True, 503)],
+)
+def test_la_terminal_exige_el_modulo(monkeypatch, contratado, registro_caido, estado):
+    def caido():
+        raise entidad.RegistroNoDisponible
+
+    monkeypatch.setattr(modulos, "_leer", lambda _id: contratado)
+    monkeypatch.setattr(terminal_auth, "autenticar_credencial", lambda _v: None)
+    if registro_caido:
+        monkeypatch.setattr(entidad, "entidades_activas", caido)
+    peticion = SimpleNamespace(
+        scope={"scheme": "https", "headers": [(b"x-atm-credential", b"a.b")]}
+    )
+    with pytest.raises(HTTPException) as error:
+        require_terminal(cast(Any, peticion), None)
+    assert error.value.status_code == estado

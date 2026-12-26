@@ -10,6 +10,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -86,6 +87,14 @@ def _leer(id_entidad: int) -> set[str] | None:
         raise
 
 
+def _no_disponible() -> HTTPException:
+    return problema(
+        503,
+        "MODULOS_NO_DISPONIBLES",
+        "No se pudo comprobar los módulos. Intente de nuevo.",
+    )
+
+
 def de_entidad(id_entidad: int) -> tuple[str, ...]:
     """Base más contratados, en el orden del catálogo. Sin migrar, la entidad 1 los
     conserva todos. Si falla la relectura se usa la copia anterior; sin copia, 503."""
@@ -97,11 +106,7 @@ def de_entidad(id_entidad: int) -> tuple[str, ...]:
         except SQLAlchemyError as exc:
             logger.warning("modulos: sin leer tipo=%s", type(exc).__name__)
             if guardado is None:
-                raise problema(
-                    503,
-                    "MODULOS_NO_DISPONIBLES",
-                    "No se pudo comprobar los módulos. Intente de nuevo.",
-                ) from None
+                raise _no_disponible() from None
         else:
             if leidos is None:
                 leidos = set(POR_CODIGO) if id_entidad == 1 else set()
@@ -116,7 +121,7 @@ def contratados() -> tuple[str, ...]:
         try:
             activas = entidad.entidades_activas()
         except entidad.RegistroNoDisponible:
-            activas = []
+            raise _no_disponible() from None
         if len(activas) != 1:
             return tuple(m.codigo for m in CATALOGO if m.base)
         actual = activas[0]
