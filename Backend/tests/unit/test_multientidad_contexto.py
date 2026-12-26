@@ -136,12 +136,8 @@ def test_motores_de_la_aplicacion_tienen_el_contexto(monkeypatch):
 @pytest.mark.parametrize(
     "filas,organizacion,esperado",
     [
-        ([], "org_x", Entidad(1)),  # tabla o columna sin migrar
-        ([Entidad(1)], "org_x", Entidad(1)),  # organización sin registrar
-        ([Entidad(1)], None, Entidad(1)),
-        (UNA, "org_x", Entidad(1)),
+        (UNA, "org_uno", UNA[0]),
         (DOS, "org_dos", DOS[1]),
-        ([*UNA, Entidad(2, "org_dos", False)], "org_x", Entidad(1)),
     ],
 )
 def test_resolver(registrar, filas, organizacion, esperado):
@@ -152,6 +148,7 @@ def test_resolver(registrar, filas, organizacion, esperado):
 @pytest.mark.parametrize(
     "filas,organizacion",
     [
+        (UNA, "org_x"),  # ya no basta que sea la única activa
         (DOS, "org_x"),
         (DOS, None),
         ([*UNA, Entidad(2, "org_dos", False)], "org_dos"),

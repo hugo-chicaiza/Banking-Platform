@@ -55,7 +55,7 @@ CATALOGO: tuple[Modulo, ...] = (
     Modulo(
         "atm",
         "Cajeros automáticos",
-        dependencias=("cuentas", "tarjetas", "contabilidad"),
+        dependencias=("cuentas", "tarjetas", "contabilidad", "boveda"),
     ),
     Modulo("interbancarias", "Interbancarias", dependencias=("cuentas",)),
     Modulo("reportes", "Reportes"),

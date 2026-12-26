@@ -49,9 +49,11 @@ IF NOT EXISTS (SELECT 1 FROM sys.extended_properties WHERE class = 1 AND minor_i
         @level1type = N'TABLE', @level1name = N'EntidadModulo';
 
 INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
-SELECT 'PLATAFORMA_MODULOS_EDITADOS', 'seguridad', 'Sensible', 1
+SELECT e.CodigoEvento, e.Modulo, e.Severidad, e.EnTransaccion
+FROM (VALUES ('PLATAFORMA_MODULOS_EDITADOS', 'seguridad', 'Sensible', 1))
+    AS e(CodigoEvento, Modulo, Severidad, EnTransaccion)
 WHERE NOT EXISTS (SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK, HOLDLOCK)
-                  WHERE CodigoEvento = 'PLATAFORMA_MODULOS_EDITADOS');
+                  WHERE CodigoEvento = e.CodigoEvento);
 UPDATE Auditoria.TipoEvento SET Estado = 'A'
 WHERE CodigoEvento = 'PLATAFORMA_MODULOS_EDITADOS' AND Estado <> 'A';
 

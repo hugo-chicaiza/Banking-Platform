@@ -33,9 +33,12 @@ def test_toda_ruta_de_un_modulo_no_base_lo_comprueba():
         partes = getattr(dependiente and dependiente.call, "__module__", "").split(".")
         if partes[:2] != ["app", "modules"] or partes[2] == "plataforma":
             continue
-        modulo = modulos.POR_CODIGO[partes[2]]
+        # La carpeta auth (login y usuarios) es del módulo base "seguridad"
+        modulo = modulos.POR_CODIGO["seguridad" if partes[2] == "auth" else partes[2]]
         if modulo.base:
             continue
+        if contexto.path == "/api/v1/atm/logout":
+            continue  # cerrar una sesión siempre se puede
         revisadas += 1
         llamadas = list(_llamadas(dependiente))
         exigidos = [getattr(f, "modulo", None) for f in llamadas]
@@ -46,13 +49,17 @@ def test_toda_ruta_de_un_modulo_no_base_lo_comprueba():
     assert mal == []
 
 
+def _vacia() -> dict[str, str]:
+    return {}
+
+
 @pytest.mark.parametrize("contratado,estado", [(set(), 403), ({"caja"}, 200)])
 def test_ni_el_admin_de_plataforma_entra_sin_el_modulo(monkeypatch, contratado, estado):
     monkeypatch.setattr(modulos, "_leer", lambda _id: contratado)
     monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     prueba = FastAPI()
     router = APIRouter()
-    router.add_api_route("/x", dict)
+    router.add_api_route("/x", _vacia)
     prueba.include_router(
         router, dependencies=[Depends(modulos.require_modulo("caja"))]
     )
@@ -114,7 +121,7 @@ def test_guardar_rechaza(consola, pedidos, codigo):
 
 def test_guardar_incluye_los_base_y_solo_persiste_los_demas(consola):
     pedidos = ModulosEntrada(modulos=["clientes", "seguridad"])
-    respuesta = service.guardar_modulos(1, pedidos, {})
+    respuesta = service.guardar_modulos(1, pedidos, {"usuario": 1, "ip": None})
     assert consola == [["clientes"]]
     base = [m.codigo for m in modulos.CATALOGO if m.base]
     assert respuesta.modulos == [*base, "clientes"]

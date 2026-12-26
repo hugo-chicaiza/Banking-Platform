@@ -55,6 +55,9 @@ _PLATAFORMA = {
     ("POST", "/api/v1/plataforma/entidades"),
     ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),
     ("POST", "/api/v1/plataforma/entidades/{idEntidad}/organizacion"),
+    ("GET", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
+    ("PUT", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
+    ("GET", "/api/v1/plataforma/modulos"),
 }
 LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
 EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
