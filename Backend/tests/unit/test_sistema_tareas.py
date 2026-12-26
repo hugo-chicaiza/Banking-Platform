@@ -16,6 +16,7 @@ from app.main import app
 from app.modules.reportes import definicion
 from app.modules.reportes import repository as reportes_repo
 from app.modules.reportes import tareas as reporte_tareas
+from app.modules.sistema import repository as sistema_repo
 from tests.sesion import simular_sesion, usuario_con_roles
 
 BASE = "/api/v1/sistema/tareas"
@@ -78,13 +79,13 @@ class _FakeSegConn:
                 and (p.get("resultado") is None or e["Resultado"] == p["resultado"])
             ]
             return _FakeResult(filtradas)
-        if sql.lstrip().startswith("UPDATE Sistema.Tarea SET Estado"):
+        if "MERGE Sistema.TareaEntidad" in sql and "estado" in p:
             for t in self.tareas:
                 if t["Codigo"] == p["codigo"] and t["Estado"] == p["anterior"]:
                     t["Estado"] = p["estado"]
                     return _FakeResult(rowcount=1)
             return _FakeResult(rowcount=0)
-        if sql.lstrip().startswith("UPDATE Sistema.Tarea SET HorarioHora"):
+        if "MERGE Sistema.TareaEntidad" in sql:
             for t in self.tareas:
                 if t["Codigo"] == p["codigo"]:
                     t["HorarioHora"] = p["hora"]
@@ -575,3 +576,8 @@ def test_migracion_horario_tarea_idempotente():
     ).read_text(encoding="utf-8")
     assert "SIS_TAREA_HORARIO" in up and "NOT EXISTS" in up and "THROW 57950" in up
     assert up.count("COL_LENGTH") == 2
+
+
+def test_cambio_de_estado_compara_el_anterior_tambien_en_el_destino():
+    sql = str(sistema_repo._CAMBIAR_ESTADO)
+    assert "WHEN MATCHED AND ISNULL(d.Estado, :anterior) = :anterior" in sql

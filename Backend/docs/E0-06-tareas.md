@@ -69,3 +69,16 @@ Si la última ejecución correcta de una tarea es más antigua que su ventana (o
 - Migracion `202611191200_tareas_programadas` **aplicada** en SeguridadDB.
 - Los web jobs (`App_Data/jobs/triggered/*`) se retiraron: nunca corrieron en Azure. El planificador exige que la app este
   encendida (Always On, ver `E0-azure.md`): si Azure la duerme, las tareas se retrasan y se recuperan al despertar.
+
+## Varias entidades
+
+- El planificador, el comando y el vigilante recorren las entidades activas; cada una tiene sus
+  ejecuciones, sus intentos y su bloqueo (la entidad 1 conserva los nombres de siempre). El fallo
+  de una no detiene a las demás. `--entidad <id>` limita el comando a una.
+- Globales (`app/core/tareas/catalogo.py`): `CLI_ARCHIVOS_HUERFANOS` (un solo almacén; conserva lo
+  referido por cualquier entidad registrada) y `SES_CIERRE_VENCIDAS` (actividad de sesión sin
+  `IdEntidad`; aplica los límites de la entidad 1). Corren una vez, en la entidad 1.
+- `Sistema.Tarea` es el catálogo común. Estado y horario que cambia una entidad van en
+  `Sistema.TareaEntidad` (migración `202612251430`); sin fila, vale el catálogo.
+- Desplegar el código **después** de aplicar `202612251430`. Con el aislamiento (fase 4) activo,
+  regenerar y aplicar la política y el rol del esquema `Sistema`.
