@@ -224,6 +224,16 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
         "Entidad",
         "EntidadModulo",
     }
+    # Las tablas nuevas declaran la propiedad al crearse, fuera de las migraciones AIS.
+    for ruta in _MIGRACIONES.glob("*/*.up.sql"):
+        ddl = ruta.read_text(encoding="utf-8")
+        clasificadas.update(
+            re.findall(
+                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'Propia',"
+                r"[^;]+@level1type=N'TABLE',\s*@level1name=N'(\w+)'",
+                ddl,
+            )
+        )
     # Opcionales que no están en la base: la de demostración y una previa a la línea base
     clasificadas |= {"CreditoInstrumentoDemo", "SubProductoComision"}
     _, escrituras = g.uso_del_codigo()

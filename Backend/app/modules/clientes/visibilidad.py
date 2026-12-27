@@ -26,6 +26,15 @@ from app.modules.seguridad import funciones
 ROLES_FICHA_COMPLETA = frozenset({"ASESOR", "SUPERVISOR", "ADMIN"})
 
 
+def puede_consultar_ficha(usuario: Usuario, *, revelar: bool = False) -> bool:
+    if not funciones.activa():
+        return not revelar or ficha_completa(usuario)
+    permisos = funciones.efectivos(usuario).funciones
+    return {"clientes.consultar", "cuentas.consultar", "cuentas.verSaldo"}.issubset(
+        permisos
+    ) and (not revelar or "clientes.verSensible" in permisos)
+
+
 def puede_ver_direcciones(usuario: Usuario) -> bool:
     if not ficha_completa(usuario):
         return False
