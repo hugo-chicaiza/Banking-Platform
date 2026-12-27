@@ -948,6 +948,7 @@ def test_logout_con_token_vencido_igual_cierra_en_workos(client, workos):
     assert "session_id=session_1" in r.json()["logoutUrl"]
 
 
+# REQ asvs 7.4.1
 def test_logout_invalida_la_cookie_aunque_la_peticion_llegue_a_otro_worker(
     client, workos, monkeypatch
 ):
