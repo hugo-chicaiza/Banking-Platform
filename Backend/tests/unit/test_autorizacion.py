@@ -65,6 +65,10 @@ ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # La sesión común se valida primero. La agencia y los permisos efectivos
     # interbancarios se comprueban mediante E0-08 y el servicio del módulo.
+    ("POST", "/api/v1/caja/ficha-socio/consulta"): ("CAJERO",),
+    ("POST", "/api/v1/caja/ficha-socio/finalizar"): ("CAJERO",),
+    ("POST", "/api/v1/caja/ficha-socio/revelacion/desafio"): ("CAJERO",),
+    ("POST", "/api/v1/caja/ficha-socio/revelacion"): ("CAJERO",),
     ("POST", "/api/v1/caja/cuentas-destino/consulta"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/transferencias"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/aportes"): ("CAJERO",),

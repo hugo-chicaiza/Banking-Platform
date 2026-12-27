@@ -1065,14 +1065,15 @@ def listar_cuentas_perfil(conn: Connection, id_cliente: int) -> list[dict[str, A
                     ELSE p.TipoCuenta END AS tipo_cuenta,
                c.Saldo AS saldo, c.SaldoRetenido AS saldo_retenido,
                c.Saldo - c.SaldoRetenido AS saldo_disponible,
+               p.PermiteOperacionesPresenciales AS presencial, tp.Codigo AS codigo_tipo,
                c.Estado AS estado, c.FechaApertura AS fecha_apertura,
                c.FechaUltimoMovimiento AS fecha_ultimo_movimiento,
                c.FechaCierre AS fecha_cierre
         FROM Cuentas.Cuenta AS c
         INNER JOIN ProductosFinancieros.Producto AS p
-          ON p.IdProducto = c.IdProducto
+          ON p.IdProducto = c.IdProducto AND p.IdEntidad = c.IdEntidad
         LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
-        WHERE c.IdCliente = :id_cliente
+        WHERE c.IdCliente = :id_cliente AND c.IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))
         ORDER BY c.IdCuenta
         """,
         {"id_cliente": id_cliente},
