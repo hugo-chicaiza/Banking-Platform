@@ -934,16 +934,36 @@ def proteger_apertura_caja(
 
 
 def _revocar_sesiones(id_workos: str) -> None:
-    """Cierra las sesiones activas del usuario en WorkOS y las rechaza desde ya
-    (caché de revocadas): un bloqueo o un cambio de rol no espera a que venza el
-    access token.
+    """Cierra las sesiones activas del usuario y las rechaza desde ya en todas las
+    instancias: un bloqueo o un cambio de rol no espera a que venza el access token.
+    La revocación se guarda antes de cerrar en WorkOS; si la base falla, la operación
+    falla y puede repetirse, porque las sesiones siguen activas.
     """
     with _workos("revoke_session"):
         gestion = get_workos().user_management
-        for sesion in gestion.list_sessions(user_id=id_workos):
-            if sesion.status == "active":
-                gestion.revoke_session(session_id=sesion.id)
-                revocar_sesion_local(sesion.id)
+        activas = [
+            sesion.id
+            for sesion in gestion.list_sessions(user_id=id_workos)
+            if sesion.status == "active"
+        ]
+        if not activas:
+            return
+        try:
+            with get_engine("seguridad").begin() as conn:
+                for sid in activas:
+                    repository.invalidar_sesion(
+                        conn, hashlib.sha256(sid.encode()).digest(), "Administrador"
+                    )
+        except SQLAlchemyError as exc:
+            logger.warning(
+                "auth: no se pudo persistir la revocación tipo=%s", type(exc).__name__
+            )
+            raise problema(
+                503, "AUTENTICACION_NO_DISPONIBLE", "No se pudo cerrar la sesión."
+            ) from None
+        for sid in activas:
+            gestion.revoke_session(session_id=sid)
+            revocar_sesion_local(sid)
 
 
 def _sesiones_abiertas_usuario(
@@ -1256,12 +1276,14 @@ def _sincronizar_vinculado(
             lambda: gestion.deactivate_organization_membership(id_membresia)
         )
     elif nuevo_estado != "Activo" and membresia.status == "active":
+        # Antes de desactivar: WorkOS cierra las sesiones al hacerlo y ya no
+        # habría qué guardar
+        _revocar_sesiones(key)
         with _workos("deactivate_organization_membership"):
             gestion.deactivate_organization_membership(id_membresia)
         deshacer.append(
             lambda: gestion.reactivate_organization_membership(id_membresia)
         )
-        _revocar_sesiones(key)
 
 
 def _sincronizar_pendiente(

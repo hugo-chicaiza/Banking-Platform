@@ -409,7 +409,9 @@ def _vinculo(base: DbName, consulta: str, llave: str) -> Any:
         return None
 
 
-def _id_interno_db(id_workos: str, roles: str | None) -> int | None:
+def _id_interno_db(
+    id_workos: str, roles: str | None, *, sid: str | None = None
+) -> int | None:
     """Organizacion.Usuarios.KeyUsuario = id del usuario en WorkOS; solo activos.
 
     Guarda en RolesWorkOS los roles que dio WorkOS (solo si cambiaron): es la copia
@@ -452,6 +454,19 @@ def _id_interno_db(id_workos: str, roles: str | None) -> int | None:
                     roles_sesion = set((roles or "").split(","))
                     return fila.UsuarioID if roles_sesion == roles_sql else None
             if fila.RolesWorkOS != roles:
+                if sid is not None:
+                    # Un cambio de rol en curso retiene la fila y guarda la
+                    # revocación antes de confirmar: esta petición no debe
+                    # reponer los roles anteriores
+                    conn.execute(
+                        text(
+                            "SELECT UsuarioID FROM Organizacion.Usuarios "
+                            "WITH (UPDLOCK) WHERE UsuarioID = :id"
+                        ),
+                        {"id": fila.UsuarioID},
+                    )
+                    if sesion_invalidada(sid, conexion=conn):
+                        return None
                 conn.execute(
                     text(
                         "UPDATE Organizacion.Usuarios SET RolesWorkOS = :roles "
@@ -535,7 +550,9 @@ def _usuario(sesion: Exito) -> Usuario:
             datos.id, sesion.session_id, roles
         ),
         cargar_agencias=lambda: _agencias_permitidas_db(datos.id, roles),
-        cargar_interno=lambda: _id_interno_db(datos.id, ",".join(roles) or None),
+        cargar_interno=lambda: _id_interno_db(
+            datos.id, ",".join(roles) or None, sid=sesion.session_id
+        ),
     )
 
 
