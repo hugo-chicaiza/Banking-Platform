@@ -222,7 +222,9 @@ def workos(monkeypatch) -> _UserManagement:
         falso.consultas_base += 1
         return falso.agencias.get(id_workos)
 
-    def interno(id_workos: str, roles: str | None) -> int | None:
+    def interno(
+        id_workos: str, roles: str | None, *, sid: str | None = None
+    ) -> int | None:
         falso.consultas_base += 1
         falso.roles_registrados[id_workos] = roles
         return falso.internos.get(id_workos)

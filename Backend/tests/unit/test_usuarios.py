@@ -537,6 +537,13 @@ def client(monkeypatch, conn, workos) -> Iterator[TestClient]:
         activa=False, permiso="", recuperar_correo=False, politica=politica
     )
     monkeypatch.setattr(service.politica_roles, "institucional", lambda: cfg)
+    # Revocar sesiones se guarda en la base antes de cerrarlas en WorkOS
+    monkeypatch.setattr(
+        service,
+        "get_engine",
+        lambda _base: SimpleNamespace(begin=lambda: nullcontext(conn)),
+    )
+    monkeypatch.setattr(service.repository, "invalidar_sesion", lambda *_: None)
     get_settings.cache_clear()
     simular_sesion(app, ADMIN)
     app.dependency_overrides[seguridad] = lambda: conn
@@ -1455,8 +1462,8 @@ def test_si_workos_falla_al_editar_se_revierte_todo(client, base, workos):
     assert r.status_code == 503
     assert base.usuarios[2]["Estado"] == "Activo"
     assert base.bloqueos == []
-    # La membresía que ya se había desactivado se reactiva
-    assert workos.nombres()[-1] == "reactivate"
+    # Sin cerrar las sesiones no se llega a desactivar la membresía
+    assert "deactivate" not in workos.nombres()
     assert workos.membresias["user_2"].status == "active"
 
 
