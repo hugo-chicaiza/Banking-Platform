@@ -38,12 +38,22 @@ def scanner_problems(summary: dict, required: set) -> list:
             + [f"{t} is not installed" for t in summary.get("tools_missing") or {} if t in required])
 
 
+def inside(path: str) -> str:
+    """Only files of this checkout or of the runner's temp folder may be read."""
+    full = os.path.realpath(path)
+    for root in (os.getcwd(), os.environ.get("RUNNER_TEMP") or os.getcwd()):
+        if full.startswith(os.path.realpath(root) + os.sep):
+            return full
+    sys.exit(f"gate_new: path outside the allowed folders: {path}")
+
+
 def main():
     required = set(sys.argv[4].split(",")) if sys.argv[3:4] == ["--require"] else set()
-    base, head = (json.load(open(p, encoding="utf-8")) for p in sys.argv[1:3])
+    paths = [inside(p) for p in sys.argv[1:3]]
+    base, head = (json.load(open(p, encoding="utf-8")) for p in paths)
     problems = []
-    for side, path in zip(("base", "head"), sys.argv[1:3]):
-        with open(os.path.join(os.path.dirname(path), "scan-summary.json"), encoding="utf-8") as f:
+    for side, path in zip(("base", "head"), paths):
+        with open(inside(os.path.join(os.path.dirname(path), "scan-summary.json")), encoding="utf-8") as f:
             problems += [f"{side}: {x}" for x in scanner_problems(json.load(f), required)]
     bad = new_blockers(base, head)
     for c in bad:
