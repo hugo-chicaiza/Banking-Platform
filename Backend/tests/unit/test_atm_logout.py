@@ -178,6 +178,7 @@ def test_logout_204_repetido_conserva_una_revocacion_y_expiracion(entorno):
     assert any("UPDLOCK, HOLDLOCK" in sql for sql, _ in e.store.calls)
 
 
+# REQ asvs 7.2.1
 @pytest.mark.parametrize(
     "caso",
     [
@@ -285,6 +286,7 @@ def test_contrato_sin_body_ni_parametros_y_https(entorno, caso):
     e.engine.assert_not_called()
 
 
+# REQ asvs 7.4.1
 def test_revocacion_compartida_entre_instancias_sin_cache(entorno):
     e = entorno
     assert e.b.get("/operacion-de-prueba", headers=e.headers).status_code == 200
