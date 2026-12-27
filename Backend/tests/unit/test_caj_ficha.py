@@ -23,11 +23,13 @@ from app.modules.clientes import visibilidad
     ],
 )
 def test_solo_una_clave(entrada):
+    # Validacion auxiliar de CAJ-004. No acredita el transporte HTTP.
     with pytest.raises(ValidationError):
         ficha.BuscarSocio.model_validate(entrada)
 
 
 def test_mascara_alertas_y_muestras():
+    # CAJ-004: pruebas parciales del resumen y PNG.
     cuenta = ficha._resumen(
         {
             "numero_cuenta": "0123456789",
@@ -53,6 +55,7 @@ def test_mascara_alertas_y_muestras():
 
 def test_permisos_efectivos(monkeypatch):
     # REQ asvs 8.2.3
+    # REQ cruce K-ACC-47
     usuario = Usuario("u", "s", None, "", "", ("CAJERO",), ())
     monkeypatch.setattr(visibilidad.funciones, "activa", lambda: False)
     assert visibilidad.puede_consultar_ficha(usuario)
@@ -71,6 +74,7 @@ def test_permisos_efectivos(monkeypatch):
 
 
 def test_sin_entidad_no_consulta():
+    # #1147: falta de contexto. El aislamiento real se prueba en SQL.
     conn = Mock()
     with pytest.raises(HTTPException) as exc:
         ficha._contexto(conn, Mock(), 1)
@@ -83,18 +87,23 @@ def test_sin_entidad_no_consulta():
     [("identificacion", 0), ("numeroCuenta", None), ("numeroCuenta", -1)],
 )
 def test_revelacion_selectiva(campo, indice):
+    # CAJ-004: valida el selector, sin probar el permiso.
     with pytest.raises(ValidationError):
         ficha.CampoFicha(id_atencion=uuid4(), campo=campo, indice=indice)
 
 
-def test_contrato_http_sin_cache_ni_filtros_en_url(monkeypatch):
-    # REQ asvs 14.2.1, REQ asvs 14.2.2
+@pytest.mark.parametrize(
+    "cuerpo", [{"cedula": "1234567890"}, {"numeroCuenta": "987654321"}]
+)
+def test_contrato_http_sin_cache_ni_filtros_en_url(monkeypatch, cuerpo):
+    # REQ asvs 14.2.1
+    # REQ cruce K-DAT-03
     from app.modules.caja.router import router
     from tests.caja_contexto import crear_contexto
 
     ctx = crear_contexto(monkeypatch, router)
     ruta = "/api/v1/caja/ficha-socio/consulta"
-    cuerpo = {"cedula": "1234567890"}
+    dato = next(iter(cuerpo.values()))
     respuesta = ficha.FichaSocio(
         id_atencion=uuid4(),
         nombre="Ejemplo",
@@ -106,7 +115,7 @@ def test_contrato_http_sin_cache_ni_filtros_en_url(monkeypatch):
     )
     consulta = Mock(return_value=respuesta)
     monkeypatch.setattr(ficha, "consultar", consulta)
-    assert ctx.cliente.post(ruta + "?cedula=1234567890", json=cuerpo).status_code in (
+    assert ctx.cliente.post(ruta, params=cuerpo, json=cuerpo).status_code in (
         400,
         422,
     )
@@ -114,4 +123,6 @@ def test_contrato_http_sin_cache_ni_filtros_en_url(monkeypatch):
     r = ctx.cliente.post(ruta, json=cuerpo)
     assert r.status_code == 200 and r.headers["Cache-Control"] == "no-store"
     assert r.json() == respuesta.model_dump(mode="json", by_alias=True)
-    assert "1234567890" not in r.text
+    assert dato not in r.text and dato not in str(r.request.url)
+    assert not r.request.url.query
+    assert dato.encode() in r.request.content

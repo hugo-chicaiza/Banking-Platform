@@ -16,7 +16,11 @@ from app.core.csv import enmascarar_documento
 from app.core.database import entidad
 from app.core.security import mfa
 from app.core.security.auth import Usuario
-from app.core.security.operador import auditar, exigir_agencia
+from app.core.security.operador import (
+    auditar,
+    exigir_agencia,
+    exigir_agencia_autorizada,
+)
 from app.modules.caja.schemas import Entrada
 from app.modules.clientes import repository as clientes
 from app.modules.clientes.schemas import DesafioRevelacion
@@ -128,6 +132,7 @@ def _contexto(
     actual = entidad.actual()
     if (
         not actual
+        or "CAJERO" not in usuario.roles
         or not actual.activa
         or not usuario.id_sesion
         or not puede_consultar_ficha(usuario, revelar=revelar)
@@ -136,7 +141,7 @@ def _contexto(
     parametros = {
         "entidad": actual.id,
         "usuario": operador,
-        "agencia": exigir_agencia(usuario),
+        "agencia": exigir_agencia_autorizada(usuario, exigir_agencia(usuario)),
     }
     jornada = conn.scalar(
         text("""
@@ -156,6 +161,7 @@ def _contexto(
     return {
         "entidad": actual.id,
         "jornada": jornada,
+        "agencia": parametros["agencia"],
         "sesion": sha256(usuario.id_sesion.encode()).digest(),
     }
 
@@ -168,9 +174,14 @@ def _socio(conn: Connection, datos: BuscarSocio, contexto: dict) -> dict:
             COALESCE(NULLIF(TRIM(cl.RazonSocial), ''), TRIM(CONCAT_WS(' ',cl.Nombres,cl.Apellidos))) AS Nombre
         FROM Clientes.Cliente cl WITH (HOLDLOCK)
         WHERE cl.IdEntidad=:entidad AND cl.Estado NOT IN ('Eliminado','Cerrado')
-          AND ((cl.TipoDocumento='C' AND cl.Identificacion=:cedula) OR EXISTS (
+          AND ((cl.TipoDocumento='C' AND cl.Identificacion=:cedula
+                AND (cl.IdAgenciaRegistro=:agencia OR EXISTS (
+                    SELECT 1 FROM Cuentas.Cuenta cta
+                    WHERE cta.IdEntidad=cl.IdEntidad AND cta.IdCliente=cl.IdCliente
+                      AND cta.IdAgencia=:agencia AND cta.Estado NOT IN ('Cerrada','Anulada'))))
+            OR EXISTS (
             SELECT 1 FROM Cuentas.Cuenta c WHERE c.IdEntidad=cl.IdEntidad
-            AND c.IdCliente=cl.IdCliente AND c.NumeroCuenta=:numero
+            AND c.IdCliente=cl.IdCliente AND c.IdAgencia=:agencia AND c.NumeroCuenta=:numero
             AND c.Estado NOT IN ('Cerrada','Anulada')))
     """),
             {**contexto, "cedula": datos.cedula, "numero": datos.numero_cuenta},
@@ -185,10 +196,10 @@ def _socio(conn: Connection, datos: BuscarSocio, contexto: dict) -> dict:
     return dict(filas[0])
 
 
-def _cuentas(conn: Connection, socio: int) -> list[dict]:
+def _cuentas(conn: Connection, socio: int, agencia: str) -> list[dict]:
     return [
         c
-        for c in clientes.listar_cuentas_perfil(conn, socio)
+        for c in clientes.listar_cuentas_perfil(conn, socio, agencia=agencia)
         if c["estado"] not in {"Cerrada", "Anulada"}
     ]
 
@@ -241,7 +252,10 @@ def consultar(
             nombre=socio["Nombre"],
             identificacion=enmascarar_documento(socio["Identificacion"]),
             alertas=[] if socio["Estado"] == "Activo" else ["CLIENTE_NO_ACTIVO"],
-            cuentas=[_resumen(c, socio["Estado"]) for c in _cuentas(conn, cliente)],
+            cuentas=[
+                _resumen(c, socio["Estado"])
+                for c in _cuentas(conn, cliente, contexto["agencia"])
+            ],
             foto_png=_ejemplo(False, cliente),
             firma_png=_ejemplo(True, cliente),
         )
@@ -304,6 +318,10 @@ def identificador(
             JOIN Clientes.Cliente cl ON cl.IdEntidad=a.IdEntidad AND cl.IdCliente=a.IdCliente
             WHERE a.IdEntidad=:entidad AND a.IdAtencion=:id AND a.IdJornadaCaja=:jornada
               AND a.Sesion=:sesion AND a.FinUtc IS NULL AND cl.Estado NOT IN ('Eliminado','Cerrado')
+              AND (cl.IdAgenciaRegistro=:agencia OR EXISTS (
+                  SELECT 1 FROM Cuentas.Cuenta cta
+                  WHERE cta.IdEntidad=cl.IdEntidad AND cta.IdCliente=cl.IdCliente
+                    AND cta.IdAgencia=:agencia AND cta.Estado NOT IN ('Cerrada','Anulada')))
         """),
                 params,
             )
@@ -316,7 +334,7 @@ def identificador(
         recurso = f"{params['entidad']}:{datos.id_atencion}:{registro.id_registro}:{datos.campo}"
         valor = fila["Identificacion"]
         if datos.indice is not None:
-            cuentas = _cuentas(conn, fila["IdCliente"])
+            cuentas = _cuentas(conn, fila["IdCliente"], params["agencia"])
             if datos.indice >= len(cuentas):
                 raise problema(404, "CUENTA_NO_ENCONTRADA", "Cuenta no disponible.")
             cuenta = cuentas[datos.indice]

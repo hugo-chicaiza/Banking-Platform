@@ -1,3 +1,4 @@
+-- multientidad: una-vez
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(nvarchar(128),SESSION_CONTEXT(N'migration_database')),N'')<>DB_NAME()
     THROW 57941,'Falta confirmar la base destino de auditoria.',1;

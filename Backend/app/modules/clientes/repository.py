@@ -1054,7 +1054,9 @@ def listar_historial_cliente(
     return [fila for fila in filas if fila["id_historial"] is not None], total
 
 
-def listar_cuentas_perfil(conn: Connection, id_cliente: int) -> list[dict[str, Any]]:
+def listar_cuentas_perfil(
+    conn: Connection, id_cliente: int, *, agencia: str | None = None
+) -> list[dict[str, Any]]:
     return _rows(
         conn,
         """
@@ -1074,9 +1076,10 @@ def listar_cuentas_perfil(conn: Connection, id_cliente: int) -> list[dict[str, A
           ON p.IdProducto = c.IdProducto AND p.IdEntidad = c.IdEntidad
         LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
         WHERE c.IdCliente = :id_cliente AND c.IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))
+          AND (:agencia IS NULL OR c.IdAgencia = :agencia)
         ORDER BY c.IdCuenta
         """,
-        {"id_cliente": id_cliente},
+        {"id_cliente": id_cliente, "agencia": agencia},
     )
 
 
