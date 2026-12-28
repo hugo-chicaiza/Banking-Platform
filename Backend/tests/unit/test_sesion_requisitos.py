@@ -23,6 +23,7 @@ from app.core.config.settings import get_settings
 from app.core.security import auth as security
 from app.modules.auth import sesiones
 
+INICIO = int(time.time())
 CLAVE = Fernet.generate_key().decode()
 AHORA = datetime(2026, 12, 15, 12, tzinfo=UTC)
 LLAVE_WORKOS = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -32,6 +33,13 @@ OTRA_LLAVE = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 @pytest.fixture(autouse=True)
 def proveedor(monkeypatch):
     monkeypatch.setenv("WORKOS_ORGANIZATION_ID", "org_1")
+    from app.modules.auth import personal
+
+    monkeypatch.setenv("WORKOS_CLIENT_ID", "client_x")
+    monkeypatch.setenv("WORKOS_ISSUER", "https://issuer.test")
+    monkeypatch.setattr(personal, "get_cookie_password", lambda: CLAVE)
+    monkeypatch.setattr(personal, "get_workos", lambda: cliente)
+    monkeypatch.setattr("app.modules.auth.acceso_personal.vigente", lambda *_: True)
     get_settings.cache_clear()
     cliente = WorkOSClient(api_key="sk_test_x", client_id="client_x")
     monkeypatch.setattr(security, "get_workos", lambda: cliente)
@@ -58,6 +66,10 @@ def _cookie(llave=LLAVE_WORKOS, algoritmo="RS256"):
     token = jwt.encode(
         {
             "sid": "session_firma",
+            "auth_time": INICIO,
+            "iss": "https://issuer.test",
+            "client_id": "client_x",
+            "sub": "user_1",
             "org_id": "org_1",
             "iat": int(time.time()),
             "exp": int(time.time()) + 300,

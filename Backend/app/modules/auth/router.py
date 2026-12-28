@@ -23,6 +23,7 @@ from fastapi import (
     APIRouter,
     Cookie,
     Depends,
+    Header,
     HTTPException,
     Path,
     Query,
@@ -780,3 +781,38 @@ def guardar_atajos(
 ) -> AtajosInicio:
     """Reemplaza la lista ordenada de atajos de inicio del usuario autenticado."""
     return atajos.guardar(conn, exigir_id_interno(actor.interno()), datos)
+
+
+@router.post(
+    "/eventos-workos",
+    operation_id="SEG011",
+    status_code=204,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/json": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["event", "id", "data"],
+                        "properties": {
+                            "id": {"type": "string"},
+                            "event": {"type": "string"},
+                            "data": {"type": "object"},
+                        },
+                    }
+                }
+            },
+        }
+    },
+)
+async def eventos_workos(
+    request: Request,
+    firma: Annotated[str, Header(alias="WorkOS-Signature", max_length=256)],
+) -> None:
+    """Recibe el cuerpo JSON original firmado por WorkOS."""
+    from starlette.concurrency import run_in_threadpool
+
+    from app.modules.auth.acceso_personal import recibir
+
+    await run_in_threadpool(recibir, await request.body(), firma)
