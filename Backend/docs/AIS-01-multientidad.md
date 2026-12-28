@@ -146,6 +146,7 @@ Desde `Backend`:
 | `python -m scripts.verificar_multientidad --claves` | Tras migrar | Grupo, columna, `DEFAULT` y claves en las bases; solo lectura |
 | `python -m scripts.verificar_aislamiento` | Tras migrar o activar | Predicados de cada tabla propia y estado de las políticas; solo lectura |
 | `python -m scripts.probar_fuga` | Antes de activar cambios de aislamiento | Intenta accesos cruzados en una copia desechable marcada; escribe en ella |
+| `python -m scripts.datos_entidad exportar` / `importar` | Para extraer o restaurar una sola cooperativa | Tablas propias y documentos con conciliación; restaura en una entidad sin datos o, en copia desechable marcada, reemplaza los suyos |
 
 En operación:
 
