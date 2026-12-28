@@ -13,6 +13,8 @@ Requisitos previos, comprobados antes de escribir (menos la fase 3):
 - Políticas de aislamiento completas y activas en todos los esquemas de las dos bases, y
   un login sin exención que pueda ver sus definiciones: los servicios que se reutilizan
   no filtran por entidad.
+- Ese login, además de lo que usa la aplicación, puede insertar en
+  `Contabilidad.PeriodoContable` (el rol de aplicación no lo concede).
 - Usuario `sys` en SeguridadDB.
 - La entidad 2, si ya existe, es la sintética de este comando (nombre y RUC).
 
