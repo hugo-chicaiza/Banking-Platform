@@ -52,6 +52,7 @@ from app.core.documentos import (
     ServicioDocumentos,
 )
 from app.core.documentos.almacen import AlmacenMongo
+from app.core.security import audit
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 from app.modules.plataforma.semillas import sembrar
@@ -1147,37 +1148,60 @@ class Ensayo:
         from app.modules.clientes.schemas import ClienteBusqueda
 
         socios: dict[int, set[int]] = {}
-        eventos: dict[int, set[int]] = {}
-        filtros = {"desde": hoy() - timedelta(days=1), "hasta": hoy()}
-        for e in (1, ENTIDAD_B):
+        marcas = {e: f"ensayo-consulta-{e}" for e in (1, ENTIDAD_B)}
+        for e, marca in marcas.items():
             with en_entidad(Entidad(e)):
                 with get_engine("cooperativa").connect() as conn:
                     pagina = clientes.listar_clientes(
                         conn, ClienteBusqueda(nombre="Sintetico", page_size=100)
                     )
                     socios[e] = {c.id_cliente for c in pagina.items}
-                with get_engine("seguridad").connect() as conn:
-                    filas, _ = bitacora.buscar_eventos(conn, filtros, None, 1, 100)
-                    eventos[e] = {int(f["AuditoriaID"]) for f in filas}
-        for que, vistos in (("socios", socios), ("bitácora", eventos)):
-            a, b = vistos[1], vistos[ENTIDAD_B]
-            print(f"   {que}: {len(a)} vistos desde la 1 y {len(b)} desde la 2")
-            if not a or not b:
-                self.fallo(f"consulta por módulo, {que}: sin datos en alguna entidad")
-            if a & b:
-                self.fallo(f"consulta por módulo, {que}: {len(a & b)} en las dos")
+                # Un evento propio: la siembra no garantiza ninguno en SeguridadDB
+                with get_engine("seguridad").begin() as conn:
+                    audit.registrar_en_transaccion(
+                        conn,
+                        audit.EventoAuditoria(
+                            accion="CLI_EXPORTACION",
+                            tabla="Clientes.Cliente",
+                            id_registro=marca,
+                            resultado="Exitoso",
+                            usuario=None,
+                            ip="127.0.0.1",
+                            descripcion="Evento sintetico del ensayo",
+                        ),
+                    )
+        a, b = socios[1], socios[ENTIDAD_B]
+        print(f"   socios: {len(a)} vistos desde la 1 y {len(b)} desde la 2")
+        if not a or not b:
+            self.fallo("consulta por módulo, socios: sin datos en alguna entidad")
+        if a & b:
+            self.fallo(f"consulta por módulo, socios: {len(a & b)} en las dos")
+
+        rango = {"desde": hoy() - timedelta(days=1), "hasta": hoy()}
+        eventos: dict[tuple[int, int], list[int]] = {}
+        for e in marcas:
+            with en_entidad(Entidad(e)), get_engine("seguridad").connect() as conn:
+                for de, marca in marcas.items():
+                    filtros = {**rango, "id_objetivo": marca}
+                    filas, _ = bitacora.buscar_eventos(conn, filtros, None, 1, 10)
+                    eventos[e, de] = [int(f["AuditoriaID"]) for f in filas]
+        for (e, de), ids in eventos.items():
+            if e == de and not ids:
+                self.fallo(f"consulta por módulo: la {e} no ve su evento")
+            if e != de and ids:
+                self.fallo(f"consulta por módulo: la {e} ve un evento de la {de}")
         with en_entidad(Entidad(ENTIDAD_B)):
-            if socios[1]:
+            if a:
                 with get_engine("cooperativa").connect() as conn:
                     try:
-                        clientes.obtener_cliente(conn, min(socios[1]))
+                        clientes.obtener_cliente(conn, min(a))
                         self.fallo("consulta por módulo: la 2 abre un socio de la 1")
                     except HTTPException as exc:
                         if exc.status_code != 404:
                             raise
-            if eventos[1]:
+            if eventos[1, 1]:
                 with get_engine("seguridad").connect() as conn:
-                    if bitacora.obtener_evento(conn, min(eventos[1])) is not None:
+                    if bitacora.obtener_evento(conn, eventos[1, 1][0]) is not None:
                         self.fallo("consulta por módulo: la 2 abre un evento de la 1")
 
     def documentos(self) -> Any:

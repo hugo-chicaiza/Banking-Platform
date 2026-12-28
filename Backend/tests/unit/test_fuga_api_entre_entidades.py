@@ -16,10 +16,12 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
 from uuid import UUID
 
+import httpx
 import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
@@ -27,7 +29,7 @@ from sqlalchemy.pool import QueuePool
 
 from app.core.api.rate_limit import contador
 from app.core.csv import exportacion as csv
-from app.core.database import db, entidad
+from app.core.database import db, entidad, mongo
 from app.core.documentos import ServicioDocumentos
 from app.core.documentos.almacen import AlmacenMemoria
 from app.core.security import auth
@@ -401,6 +403,10 @@ def _cookie_de_prueba(request: Request) -> str | None:
     return request.headers.get("X-Organizacion-Prueba")
 
 
+def _sin_red(*_: Any, **__: Any) -> Any:
+    raise httpx.ConnectError("sin red en pruebas")
+
+
 @pytest.fixture
 def motor(monkeypatch) -> Iterator[_Motor]:
     doble = _Motor()
@@ -411,6 +417,10 @@ def motor(monkeypatch) -> Iterator[_Motor]:
         db, "get_settings", lambda: SimpleNamespace(odbc_connection_string=str)
     )
     monkeypatch.setattr(db, "create_engine", lambda *_, **__: doble)
+    # Ninguna ruta del barrido sale a la red: ni WorkOS ni MongoDB reales
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _sin_red)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _sin_red)
+    monkeypatch.setattr(mongo, "_cliente", _sin_red)
     instalar = db.instalar_contexto
     monkeypatch.setattr(db, "instalar_contexto", lambda m: instalar(m.pool))
     db.get_engine.cache_clear()
@@ -709,25 +719,34 @@ def test_una_tarea_manual_corre_en_la_entidad_de_quien_la_pide(motor, monkeypatc
 
 # --- Barrido de todas las rutas --------------------------------------------------------
 
-# Cuántas rutas de sesión llegan a SQL con una petición genérica. Solo sube.
-MINIMO_CON_SQL = 200
+# Rutas `entidad` que el barrido no ejerce, anotadas a mano
+_SIN_EJERCER = Path(__file__).with_name("rutas_sin_ejercer.txt")
 
 
-def _rutas_con_sesion() -> list[str]:
-    clases = _inventario()
-    return sorted(
-        ruta
-        for ruta, llamadas in _rutas(app)
-        if clases.get(ruta) == "entidad" and usuario_actual in llamadas
+def _sin_ejercer() -> set[str]:
+    lineas = _SIN_EJERCER.read_text(encoding="utf-8").splitlines()
+    return {linea for linea in lineas if linea and not linea.startswith("#")}
+
+
+def _rechazada_por_validacion(respuesta: Any) -> bool:
+    return respuesta.status_code == 422 or (
+        respuesta.status_code == 400 and b'"DATOS_INVALIDOS"' in respuesta.content
     )
 
 
 def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
-    """Cada ruta con sesión del inventario, pedida por A con un id de B."""
+    """Cada ruta `entidad` del inventario, pedida por A con un id de B. Una ruta nueva
+    que no llegue a SQL falla aquí hasta que se la ejerza o se la anote."""
+    clases = _inventario()
     fuera: list[str] = []
-    con_sql = 0
-    rutas = _rutas_con_sesion()
-    for ruta in rutas:
+    no_ejercidas: set[str] = set()
+    for ruta, llamadas in _rutas(app):
+        if clases.get(ruta) != "entidad":
+            continue
+        if usuario_actual not in llamadas:
+            # Terminal ATM: otra credencial, fuera de esta batería
+            no_ejercidas.add(ruta)
+            continue
         metodo, camino = ruta.split(" ", 1)
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
         motor.sentencias.clear()
@@ -735,12 +754,15 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
         respuesta = pedir(A, metodo, camino, json={} if metodo != "GET" else None)
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
-        con_sql += bool(motor.sentencias)
         fuera += [
             f"{ruta}: entidad {s.entidad}" for s in motor.sentencias if s.entidad != A
         ]
+        if not motor.sentencias or _rechazada_por_validacion(respuesta):
+            no_ejercidas.add(ruta)
     assert fuera == []
-    assert con_sql >= MINIMO_CON_SQL, f"{con_sql} de {len(rutas)}"
+    anotadas = _sin_ejercer()
+    assert sorted(no_ejercidas - anotadas) == [], f"ver {_SIN_EJERCER.name}"
+    assert sorted(anotadas - set(clases)) == [], "ya no se publican"
 
 
 # --- La batería detecta -----------------------------------------------------------------
