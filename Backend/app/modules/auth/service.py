@@ -13,6 +13,7 @@ import re
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 from urllib.parse import urlsplit
@@ -1206,7 +1207,15 @@ def comprobar_alta_disponible(conn: Connection, datos: UsuarioCreate) -> None:
         raise _duplicado()
 
 
-def insertar_alta(conn: Connection, datos: UsuarioCreate, actor: Usuario) -> int:
+def insertar_alta(
+    conn: Connection,
+    datos: UsuarioCreate,
+    actor: Usuario,
+    *,
+    autoasignado: bool = False,
+) -> int:
+    """`autoasignado`: el autor de las asignaciones es el propio usuario nuevo (primer
+    administrador de una entidad, sin nadie más en ella)."""
     id_nuevo = repository.insertar_usuario(
         conn,
         username=datos.username,
@@ -1220,6 +1229,14 @@ def insertar_alta(conn: Connection, datos: UsuarioCreate, actor: Usuario) -> int
     asignadas = (
         datos.id_agencias if datos.id_agencias is not None else [datos.id_agencia]
     )
+    if autoasignado:
+        actor = replace(
+            actor,
+            id_interno=id_nuevo,
+            cargar_interno=None,
+            id_agencia=None,
+            cargar_agencia=None,
+        )
     multiagencia.inicializar(conn, id_nuevo, asignadas, datos.id_agencia, actor)
     return id_nuevo
 

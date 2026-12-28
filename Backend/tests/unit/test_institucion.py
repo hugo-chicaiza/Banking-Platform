@@ -106,7 +106,10 @@ def test_caida_sql_es_503_y_no_falso_vacio(monkeypatch):
 
 
 def test_lectura_sql_solo_selecciona_los_tres_campos_publicos(monkeypatch):
+    from app.core.database import entidad
     from app.modules.organizacion import repository
+
+    monkeypatch.setattr(entidad, "entidades_activas", lambda: [entidad.Entidad(1)])
 
     conn = MagicMock()
     conn.execute.return_value.mappings.return_value.one_or_none.return_value = {

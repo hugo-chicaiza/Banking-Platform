@@ -1,8 +1,13 @@
 """Ensayo de multientidad: lo que se puede probar sin motor SQL."""
 
+import subprocess
+import sys
+from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 from scripts import ensayo_multientidad as e
 from scripts import multientidad_fase3 as g
@@ -188,3 +193,509 @@ def test_el_default_nuevo_no_dispara_la_guarda_de_la_fase_3():
         / "202612251201_multientidad_default_contexto.up.sql"
     ).read_text(encoding="ascii")
     assert "SESSION_CONTEXT(N''IdEntidad'')), 1)) FOR IdEntidad" in sql
+
+
+# --- El ensayo según el estado de la copia ---
+
+LIMPIA = (False, False)
+APLICADA = (True, True)
+PREVIA_SIN_POLITICAS = (True, False)
+
+
+class Falso(e.Ensayo):
+    """Sin base: anota en `registro` lo que el guion haría, en orden."""
+
+    def __init__(
+        self,
+        trabajo: Path,
+        estados: dict[str, tuple[bool, bool]],
+        rompe: str = "",
+        otra_entidad: bool = False,
+    ) -> None:
+        self.trabajo = trabajo
+        self.estados = estados
+        self.rompe = rompe
+        self.otra_entidad = otra_entidad
+        self.fallos, self.avisos, self.tiempos = [], [], []
+        self.fase4_puesta = False
+        self.nombres = {b: f"{b}_desechable" for b in e.BASES}
+        self.registro: list[str] = []
+        self.sueltas: list[tuple[str, bool]] = []
+
+    @contextmanager
+    def paso(self, nombre):
+        yield
+
+    def anotar(self, texto):
+        self.registro.append(texto)
+        if texto == self.rompe:
+            raise e.FalloEnsayo("roto")
+
+    def preparar(self):
+        self.anotar("preparar")
+
+    def estado(self, base):
+        return self.estados[base]
+
+    def politicas(self, base):
+        return self.sueltas
+
+    def orden(self, base, *sentencias, nombre=""):
+        self.anotar(f"{base} {sentencias[0]}")
+        self.sueltas = []
+
+    def aplicar(self, base, *archivos):
+        for archivo in archivos:
+            self.anotar(f"{base} {archivo.name}")
+
+    def generar_fase4(self, carpeta):
+        for base in e.BASES:
+            (carpeta / base).mkdir(parents=True)
+            for nombre in (
+                "00_base.up",
+                "00_base.down",
+                "10_politica_A.up",
+                "10_politica_A.down",
+                "20_rol.up",
+                "20_rol.down",
+                "activar_A",
+                "desactivar_A",
+            ):
+                (carpeta / base / f"{nombre}.sql").touch()
+
+    def generar_fase3(self, carpeta):
+        self.anotar("generar fase 3")
+
+    def fase3_ya_aplicada(self, base):
+        return self.estados[base][0]
+
+    def fase3(self, carpeta, sentido):
+        self.anotar(f"fase 3 {sentido}")
+
+    def verificar(self, etiqueta, funcion, *args):
+        pass
+
+    def esquema(self, base):
+        return {}
+
+    def particiones(self, base, nombre=""):
+        return {}
+
+    def propias(self, base):
+        return ["[a].[t]"]
+
+    def contar(self, base, tablas, entidad, usuario="", donde=""):
+        filas = (
+            3 if not donde else {"1": 2 if self.otra_entidad else 3, "2": 0}[donde[-1]]
+        )
+        return dict.fromkeys(tablas, filas)
+
+    def admin_de_la_copia(self, base):
+        return "login", "clave"
+
+    def permisos_de(self, base):
+        return set()
+
+    def efectivos(self, base):
+        return set()
+
+    def exportar_admin(self, base, credencial, momento):
+        return None
+
+    def aislamiento(self, reales, por_entidad):
+        self.anotar("aislamiento")
+
+    def insercion(self, base, reales):
+        pass
+
+    def negaciones(self, base):
+        pass
+
+    def respaldar(self, base, credencial):
+        pass
+
+    def fuga(self, base):
+        self.anotar(f"fuga {base}")
+
+    b_real = False
+
+    def b_es_real(self):
+        return self.b_real
+
+    def guardar(self, base):
+        self.anotar(f"guardar {base}")
+
+    def devolver(self, base):
+        self.anotar(f"devolver {base}")
+
+    def preparar_datos(self):
+        self.anotar("preparar datos")
+
+    def semillas_dos_veces(self):
+        self.anotar("semillas")
+
+    def sinteticos_dos_veces(self):
+        self.anotar("sinteticos")
+
+    def restaurar_b(self):
+        self.anotar("restaurar b")
+
+
+def correr(tmp_path, estados, **opciones) -> Falso:
+    falso = Falso(tmp_path, dict(zip(e.BASES, estados, strict=True)), **opciones)
+    falso.correr()
+    return falso
+
+
+def bajadas(registro: list[str]) -> list[str]:
+    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20)."""
+    return [x for x in registro if x.endswith(".down.sql") and " 2026" in x]
+
+
+def test_copia_limpia_ensaya_todas_las_reversiones(tmp_path):
+    f = correr(tmp_path, (LIMPIA, LIMPIA))
+    assert not f.fallos and not f.avisos
+    # Dos vueltas de dos migraciones por base
+    assert len(bajadas(f.registro)) == 8
+    assert [x for x in f.registro if x.startswith("fase 3")] == [
+        "fase 3 up",
+        "fase 3 down",
+        "fase 3 up",
+        "fase 3 down",
+    ]
+    fuga = f.registro.index("fuga seguridad")
+    assert (
+        f.registro.index("aislamiento") < fuga < f.registro.index("fase 3 down", fuga)
+    )
+
+
+def test_copia_con_todo_aplicado_retira_la_fase_4_y_no_revierte_migraciones(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA))
+    assert not f.fallos
+    assert not bajadas(f.registro)
+    primera_subida = next(i for i, x in enumerate(f.registro) if " 2026" in x)
+    for base in e.BASES:
+        for guion in ("10_politica_A.down", "20_rol.down", "00_base.down"):
+            assert f.registro.index(f"{base} {guion}.sql") < primera_subida
+        assert f"fuga {base}" in f.registro
+        assert any(a.startswith(f"{base}: la copia ya trae") for a in f.avisos)
+
+
+def test_cada_base_segun_su_estado(tmp_path):
+    f = correr(tmp_path, (PREVIA_SIN_POLITICAS, LIMPIA))
+    assert not f.fallos
+    assert {x.split()[0] for x in bajadas(f.registro)} == {"seguridad"}
+    assert not any("10_politica_A.down" in x for x in f.registro[:2])
+
+
+def test_solo_se_retira_la_fase_4_de_la_base_que_la_trae(tmp_path):
+    f = correr(tmp_path, (APLICADA, LIMPIA))
+    assert not f.fallos
+    primera_subida = next(i for i, x in enumerate(f.registro) if " 2026" in x)
+    antes = f.registro[:primera_subida]
+    assert "cooperativa 00_base.down.sql" in antes
+    assert not any(x.startswith("seguridad ") for x in antes)
+
+
+@pytest.mark.parametrize(
+    "rompe", ["seguridad 20_rol.down.sql", "seguridad activar_A.sql"]
+)
+def test_la_reposicion_retira_las_politicas_antes_de_recrearlas(tmp_path, rompe):
+    class RompeUnaVez(Falso):
+        def anotar(self, texto):
+            roto, self.rompe = self.rompe, "" if texto == self.rompe else self.rompe
+            self.registro.append(texto)
+            if texto == roto:
+                raise e.FalloEnsayo("roto")
+
+    f = RompeUnaVez(tmp_path, dict.fromkeys(e.BASES, APLICADA), rompe=rompe)
+    f.correr()
+    assert len(f.fallos) == 1
+    repuesto = f.registro[f.registro.index(rompe) + 1 :]
+    for base in e.BASES:
+        assert repuesto.index(f"{base} 10_politica_A.down.sql") < repuesto.index(
+            f"{base} 10_politica_A.up.sql"
+        )
+    assert repuesto[-2:] == ["fuga cooperativa", "fuga seguridad"]
+
+
+def test_politica_sin_guion_se_retira_antes_de_la_base(tmp_path):
+    falso = Falso(tmp_path, dict.fromkeys(e.BASES, APLICADA))
+    falso.sueltas = [("[x].[Vieja]", False)]
+    falso.correr()
+    orden = falso.registro.index("cooperativa DROP SECURITY POLICY [x].[Vieja]")
+    assert orden < falso.registro.index("cooperativa 00_base.down.sql")
+
+
+def test_filas_de_otra_entidad_no_revierten_la_fase_3(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA), otra_entidad=True)
+    assert not f.fallos
+    assert "fase 3 down" not in f.registro
+    assert any("otra entidad" in a for a in f.avisos)
+
+
+@pytest.mark.parametrize(
+    "rompe",
+    [
+        "preparar",
+        "cooperativa 00_base.down.sql",
+        "cooperativa 202612251201_multientidad_default_contexto.up.sql",
+        "fase 3 up",
+        "aislamiento",
+    ],
+)
+def test_un_fallo_no_salta_la_prueba_de_fuga(tmp_path, rompe):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe=rompe)
+    assert f.fallos[0].startswith("interrumpido: FalloEnsayo")
+    assert f.registro[-2:] == ["fuga cooperativa", "fuga seguridad"]
+    # Con las políticas puestas: ya activas o repuestas
+    assert "cooperativa activar_A.sql" in f.registro or rompe == "preparar"
+
+
+def test_estado_de_la_copia():
+    assert not e.trae_migraciones(40, 0)
+    assert not e.trae_migraciones(40, 1)  # una tabla creada ya con contexto
+    assert e.trae_migraciones(40, 39)
+
+
+def test_fase3_completa_solo_si_no_queda_nada_que_cambiar(monkeypatch):
+    monkeypatch.setattr(e.multientidad_fase3, "parchear", lambda _: {})
+
+    def catalogo(*columnas):
+        clave = g.Clave("a", "t", "PK_t", tuple((c, False) for c in columnas), pk=True)
+        return g.Catalogo("cooperativa", {("a", "t"): "Propia"}, claves=[clave])
+
+    assert e.fase3_completa(catalogo("Id", "IdEntidad"))
+    assert not e.fase3_completa(catalogo("Id"))
+
+
+# --- Cooperativa 2 con datos -------------------------------------------------------
+
+_DATOS = ["preparar datos", "semillas", "sinteticos"]
+_DATOS += ["fuga cooperativa", "fuga seguridad", "restaurar b"]
+
+
+@pytest.fixture(autouse=True)
+def _sin_motor(monkeypatch):
+    monkeypatch.setattr(e.entidades, "reiniciar_registro", lambda: None)
+
+
+def test_los_datos_van_antes_de_revertir_y_la_copia_vuelve(tmp_path):
+    f = correr(tmp_path, (LIMPIA, LIMPIA))
+    assert not f.fallos
+    inicio = f.registro.index("guardar cooperativa")
+    assert f.registro.index("aislamiento") < inicio
+    esperado = ["guardar cooperativa", "guardar seguridad", *_DATOS]
+    esperado += ["devolver cooperativa", "devolver seguridad"]
+    # Devuelta la copia, la prueba de fuga de siempre y las reversiones
+    esperado += ["fuga cooperativa", "fuga seguridad", "cooperativa desactivar_A.sql"]
+    assert f.registro[inicio : inicio + len(esperado)] == esperado
+
+
+@pytest.mark.parametrize("rompe", _DATOS[:3] + ["restaurar b"])
+def test_una_parte_rota_no_salta_las_demas_ni_la_devolucion(tmp_path, rompe):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe=rompe)
+    assert len(f.fallos) == 1 and f.fallos[0].startswith("datos en B, ")
+    inicio = f.registro.index("preparar datos")
+    assert f.registro[inicio : inicio + len(_DATOS)] == _DATOS
+    assert "devolver seguridad" in f.registro
+    assert "cooperativa desactivar_A.sql" in f.registro
+
+
+def test_sin_devolver_la_copia_no_se_revierte(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe="devolver cooperativa")
+    assert any("devolver cooperativa" in x for x in f.fallos)
+    assert "devolver seguridad" in f.registro
+    assert not any("desactivar" in x for x in f.registro)
+
+
+def test_sin_guardar_la_copia_no_se_escribe(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe="guardar seguridad")
+    assert any("guardar la copia" in x for x in f.fallos)
+    assert "preparar datos" not in f.registro
+    assert "cooperativa desactivar_A.sql" in f.registro
+
+
+def test_devolver_deja_la_base_multiusuario_aunque_falle(tmp_path, monkeypatch):
+    motor = MagicMock()
+    monkeypatch.setattr(e, "get_engine", motor)
+    f = Falso(tmp_path, {})
+    sentencias: list[str] = []
+
+    def orden(base, *sql, nombre=""):
+        sentencias.extend(sql)
+        assert nombre == "master"
+        if len(sql) > 1:
+            raise e.FalloEnsayo("roto")
+
+    monkeypatch.setattr(f, "orden", orden)
+    with pytest.raises(e.FalloEnsayo):
+        e.Ensayo.devolver(f, "cooperativa")
+    assert "SINGLE_USER" in sentencias[0] and "WITH REPLACE" in sentencias[1]
+    assert sentencias[-1].endswith("SET MULTI_USER")
+    motor.return_value.dispose.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        HTTPException(422, {"code": "DOCUMENTO_INVALIDO", "message": "Secreto 0102"}),
+        HTTPException(409, "Secreto 0102030405"),
+        ValueError("invalid literal: 'Secreto 0102030405'"),
+        RuntimeError("Secreto 0102030405"),
+    ],
+)
+def test_el_ensayo_con_datos_no_publica_valores(exc):
+    texto = e.describir_datos(exc)
+    assert "Secreto" not in texto and "0102" not in texto
+
+
+def test_el_error_con_datos_dice_el_codigo_y_donde_fallo():
+    exc = HTTPException(
+        409,
+        {"code": "CLIENTE_NO_HABILITADO", "bloqueos": ["ARCHIVO_OBLIGATORIO:FOTO"]},
+    )
+    try:
+        e.exigir_desechable(["prod"], ["x"])
+    except e.FalloEnsayo as propio:
+        assert "scripts/ensayo_multientidad.py:" in e.describir_datos(propio)
+    texto = e.describir_datos(exc)
+    assert "CLIENTE_NO_HABILITADO, ARCHIVO_OBLIGATORIO:FOTO" in texto
+
+
+def test_restaurar_que_no_restaura_nada_es_un_fallo(tmp_path, monkeypatch):
+    from scripts import datos_entidad
+
+    (tmp_path / "entidad_2.zip").touch()
+    monkeypatch.setattr(datos_entidad, "motores_desde", lambda _: {})
+    monkeypatch.setattr(datos_entidad, "exportar", MagicMock())
+    importar = MagicMock(return_value={"cooperativa": 9, "seguridad": "ya restaurada"})
+    monkeypatch.setattr(datos_entidad, "importar", importar)
+    f = Falso(tmp_path, {})
+    huella = {"cooperativa.a": 1, "seguridad.b": 1}
+    alterada = dict.fromkeys(huella, 2)
+    # a y b antes, b alterada, b y a después
+    vistas = iter([huella, huella, alterada, huella, huella])
+    monkeypatch.setattr(f, "huellas", lambda _: next(vistas))
+    for nombre in ("alterar_b", "destinos"):
+        monkeypatch.setattr(f, nombre, dict)
+    e.Ensayo.restaurar_b(f)
+    assert f.fallos == ["restaurar la entidad 2: seguridad no restauró nada"]
+    assert importar.call_args.kwargs["reemplazar"] is True
+    assert not (tmp_path / "entidad_2.zip").exists()
+
+
+@pytest.mark.parametrize(
+    "modulos",
+    [
+        "scripts.ensayo_multientidad, scripts.datos_sinteticos",
+        "scripts.datos_sinteticos, scripts.ensayo_multientidad",
+        "scripts.datos_entidad",
+    ],
+)
+def test_los_modulos_se_importan_en_cualquier_orden(modulos):
+    r = subprocess.run(
+        [sys.executable, "-c", f"import {modulos}"], cwd=_RAIZ, check=False
+    )
+    assert r.returncode == 0
+
+
+def test_con_otra_cooperativa_2_no_se_escribe_y_se_sigue(tmp_path, monkeypatch):
+    monkeypatch.setattr(Falso, "b_real", True)
+    f = correr(tmp_path, (APLICADA, APLICADA))
+    assert len(f.fallos) == 1 and "NO ENSAYADO" in f.fallos[0]
+    assert "CON FALLOS" in f.resumen() and "NO ENSAYADO" in f.resumen()
+    assert not any(r.startswith(("guardar", "preparar datos")) for r in f.registro)
+    assert (
+        "fuga seguridad" in f.registro and "cooperativa desactivar_A.sql" in f.registro
+    )
+
+
+@pytest.mark.parametrize("real", [True, False])
+def test_reconoce_la_cooperativa_2_que_no_es_la_sintetica(tmp_path, monkeypatch, real):
+    from scripts import datos_sinteticos
+    from scripts.datos_entidad import ErrorDatos
+
+    efecto = ErrorDatos("Negado") if real else None
+    monkeypatch.setattr(
+        datos_sinteticos, "verificar_entidad_b", MagicMock(side_effect=efecto)
+    )
+    assert e.Ensayo.b_es_real(Falso(tmp_path, {})) is real
+
+
+@pytest.mark.parametrize(
+    ("segunda", "a_despues", "esperado"),
+    [
+        (0, 1, []),
+        (3, 1, ["semillas: la segunda siembra insertó filas"]),
+        (0, 2, ["semillas, entidad 1: cambiaron cooperativa.x"]),
+    ],
+)
+def test_sembrar_dos_veces(tmp_path, monkeypatch, segunda, a_despues, esperado):
+    from scripts import datos_sinteticos
+
+    for nombre in ("verificar_requisitos", "registrar_entidad_b"):
+        monkeypatch.setattr(datos_sinteticos, nombre, MagicMock())
+    resumenes = [MagicMock(insertadas={"t": n}, omitidas={}) for n in (7, segunda)]
+    monkeypatch.setattr(e, "sembrar", MagicMock(side_effect=resumenes))
+    f = Falso(tmp_path, {})
+    # A antes, B sembrada, B repetida, A después
+    vistas = iter([1, 5, 5, a_despues])
+    monkeypatch.setattr(f, "huellas", lambda _: {"cooperativa.x": next(vistas)})
+    e.Ensayo.semillas_dos_veces(f)
+    assert f.fallos == esperado
+
+
+@pytest.mark.parametrize(
+    ("nuevos", "filas", "socios", "esperado"),
+    [
+        (0, 4, 20, 0),
+        (2, 4, 20, 1),
+        (0, 5, 20, 1),
+        (0, 4, 19, 2),
+    ],
+)
+def test_datos_sinteticos_dos_veces(
+    tmp_path, monkeypatch, nuevos, filas, socios, esperado
+):
+    from scripts import datos_sinteticos
+
+    resumen = (MagicMock(movimientos_nuevos=0), MagicMock(movimientos_nuevos=nuevos))
+    monkeypatch.setattr(datos_sinteticos, "generar", MagicMock(return_value=resumen))
+    f = Falso(tmp_path, {})
+    vistas = iter([{"t": 4}, {"t": filas}])
+    monkeypatch.setattr(f, "destinos", dict)
+    monkeypatch.setattr(f, "particiones", lambda *_: next(vistas))
+    monkeypatch.setattr(f, "contar", lambda *a, **k: {"Clientes.Cliente": socios})
+    e.Ensayo.sinteticos_dos_veces(f)
+    assert len(f.fallos) == esperado
+
+
+def test_el_error_directo_de_pyodbc_conserva_el_numero_sin_valores():
+    exc = e.pyodbc.ProgrammingError(
+        "42000",
+        "[42000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]"
+        "Valor 'Secreto 0102030405' no válido. (3101) (SQLExecDirectW)",
+    )
+    texto = e.describir_datos(exc)
+    assert "3101" in texto
+    assert "Secreto" not in texto and "0102" not in texto
+
+
+def test_la_validacion_dice_modelo_y_campo_sin_valores():
+    from app.modules.cuentas.schemas import CuentaPendienteCreate
+
+    with pytest.raises(ValueError) as error:
+        CuentaPendienteCreate.model_validate({"idCliente": "Secreto 0102"})
+    texto = e.describir_datos(error.value)
+    assert "CuentaPendienteCreate: idCliente int_parsing" in texto
+    assert "idSubProducto missing" in texto
+    assert "Secreto" not in texto and "0102" not in texto
+
+
+def test_el_rechazo_contable_dice_su_causa():
+    from app.modules.contabilidad.asientos import ErrorContable
+
+    exc = HTTPException(409, {"code": "CONTABILIZACION_DEPOSITO_RECHAZADA"})
+    exc.__cause__ = ErrorContable("La fecha contable debe ser de un período abierto.")
+    assert "período abierto" in e.describir_datos(exc)
