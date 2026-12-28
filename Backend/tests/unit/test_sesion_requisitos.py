@@ -62,7 +62,7 @@ def proveedor(monkeypatch):
     get_settings.cache_clear()
 
 
-def _cookie(llave=LLAVE_WORKOS, algoritmo="RS256"):
+def _cookie(llave=LLAVE_WORKOS, algoritmo="RS256", **claims):
     token = jwt.encode(
         {
             "sid": "session_firma",
@@ -73,6 +73,7 @@ def _cookie(llave=LLAVE_WORKOS, algoritmo="RS256"):
             "org_id": "org_1",
             "iat": int(time.time()),
             "exp": int(time.time()) + 300,
+            **claims,
         },
         llave,
         algorithm=algoritmo,
@@ -162,3 +163,25 @@ def test_sesion_vencida_no_vuelve_a_servir(monkeypatch, inactivo_min, edad_h, mo
     assert invalidadas == [motivo]
     security._revocadas.clear()
     assert security.validar_sesion(cookie) is None
+
+
+# REQ asvs 9.2.1
+def test_validez_temporal_token(monkeypatch):
+    _base(monkeypatch, inactivo_min=1, edad_h=1)
+    ahora = int(time.time())
+    assert security.validar_sesion(_cookie(nbf=ahora - 60)) is not None
+    assert security.validar_sesion(_cookie(nbf=ahora + 120)) is None
+    assert security.validar_sesion(_cookie(exp=ahora - 120)) is None
+
+
+# REQ asvs 9.2.3
+def test_destinatario_y_emisor_del_token(monkeypatch):
+    from app.modules.auth import personal
+
+    _base(monkeypatch, inactivo_min=1, edad_h=1)
+    assert security.validar_sesion(_cookie()) is not None
+    assert security.validar_sesion(_cookie(client_id="client_otro")) is None
+    assert security.validar_sesion(_cookie(iss="https://otro.test")) is None
+    with pytest.raises(jwt.InvalidAudienceError):
+        personal._token(_cookie(aud="client_otro"))
+    assert personal._token(_cookie(aud="client_x"))["client_id"] == "client_x"

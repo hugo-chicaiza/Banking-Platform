@@ -197,9 +197,6 @@ class Settings(BaseSettings):
     # WorkOS AuthKit (F-03), patrón BFF: el navegador solo recibe una cookie cifrada
     workos_api_key: SecretStr = SecretStr("")
     workos_client_id: str = ""
-    workos_eventos_secret: SecretStr = SecretStr("")
-    personal_avisos_url: str = ""
-    personal_avisos_secret: SecretStr = SecretStr("")
     workos_issuer: str = ""
     # Clave Fernet con la que se cifra la cookie de sesión
     workos_cookie_password: SecretStr = SecretStr("")

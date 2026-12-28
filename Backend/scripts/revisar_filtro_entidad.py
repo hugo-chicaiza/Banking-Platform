@@ -138,6 +138,14 @@ SIN_POLITICA: dict[tuple[str, str], str] = {
 }
 # Creada desde entonces fuera del grupo Propia -> motivo
 NO_PROPIAS: dict[tuple[str, str], str] = {
+    (
+        "Seguridad",
+        "CursorWorkOS",
+    ): "posición del flujo global por cliente WorkOS, sin datos de personal",
+    (
+        "Seguridad",
+        "RecepcionWorkOS",
+    ): "deduplicación previa a resolver entidad, sin usuario, organización ni cuerpo",
     ("Organizacion", "Entidad"): "registro de entidades: se lee para resolverla",
     ("Organizacion", "EntidadModulo"): "módulos contratados, parte del registro",
     ("Seguridad", "AdministradorPlataforma"): (

@@ -56,7 +56,7 @@ def registrar_ingreso(u: Usuario) -> bool:
             usuario = conn.scalar(
                 text(
                     """
-                UPDATE Organizacion.Usuarios SET IntentosFallidos=0,BloqueoPersonalHasta=NULL,UltimoAcceso=GETDATE()
+                UPDATE Organizacion.Usuarios SET IntentosFallidos=0,BloqueoPersonalHasta=NULL,UltimoAcceso=GETDATE(),IngresoPersonalUTC=SYSUTCDATETIME()
                 OUTPUT INSERTED.UsuarioID WHERE IdEntidad=:e AND KeyUsuario=:k AND Estado='Activo'
                   AND BajaPersonalUTC IS NULL
                   AND (BloqueoPersonalHasta IS NULL OR BloqueoPersonalHasta<=SYSUTCDATETIME())
@@ -84,7 +84,12 @@ def registrar_ingreso(u: Usuario) -> bool:
 
 
 def evento(
-    conn: Connection, usuario: int, tipo: str, revocar: bool, clave: str | None = None
+    conn: Connection,
+    usuario: int,
+    tipo: str,
+    revocar: bool,
+    clave: str | None = None,
+    origen: datetime | None = None,
 ) -> None:
     params = {
         "e": entidad.id_actual(),
@@ -92,11 +97,12 @@ def evento(
         "t": tipo,
         "r": int(revocar),
         "id": clave or uuid4().hex,
+        "origen": origen,
     }
     conn.execute(
         text("""
-        INSERT Seguridad.EventoPersonal(IdEntidad,UsuarioID,Evento,Tipo,Revocar)
-        VALUES(:e,:u,:id,:t,:r)
+        INSERT Seguridad.EventoPersonal(IdEntidad,UsuarioID,Evento,Tipo,Revocar,OrigenUTC)
+        VALUES(:e,:u,:id,:t,:r,:origen)
     """),
         params,
     )
@@ -118,12 +124,17 @@ def evento(
 
 
 def procesar(
-    conn: Connection, clave: str, key: str, fallo: bool, factor: bool = False
+    conn: Connection,
+    clave: str,
+    key: str,
+    fallo: bool,
+    factor: bool = False,
+    origen: datetime | None = None,
 ) -> bool:
     params = {"e": entidad.id_actual(), "k": key, "id": clave}
     fila = conn.execute(
         text("""
-        SELECT UsuarioID,Estado FROM Organizacion.Usuarios WITH(UPDLOCK,HOLDLOCK)
+        SELECT UsuarioID,Estado,IngresoPersonalUTC FROM Organizacion.Usuarios WITH(UPDLOCK,HOLDLOCK)
         WHERE IdEntidad=:e AND KeyUsuario=:k
     """),
         params,
@@ -136,7 +147,11 @@ def procesar(
     ):
         return False
     bloquear = False
-    if fallo:
+    if fallo and (
+        origen is None
+        or fila.IngresoPersonalUTC is None
+        or origen > fila.IngresoPersonalUTC
+    ):
         bloquear = bool(
             conn.scalar(
                 text("""
@@ -157,12 +172,12 @@ def procesar(
         if fallo
         else ("Factor" if factor else "Datos")
     )
-    evento(conn, fila.UsuarioID, tipo, bloquear or factor, clave)
+    evento(conn, fila.UsuarioID, tipo, bloquear or factor, clave, origen)
     return True
 
 
 def despachar() -> int:
-    """Confirmar cada efecto tras el commit local. El canal deduplica por evento."""
+    """Reintentar cierres tras el commit local. NOT consume los avisos aparte."""
     cfg = get_settings()
     e = entidad.id_actual()
     org = next((x.organizacion for x in entidad.entidades_activas() if x.id == e), None)
@@ -171,10 +186,10 @@ def despachar() -> int:
     with get_engine("seguridad").connect() as conn:
         filas = conn.execute(
             text("""
-            SELECT TOP(100) p.Evento,p.Tipo,p.UsuarioID,p.Revocar,p.Avisado,p.HuellaObjetivo,u.KeyUsuario
+            SELECT TOP(100) p.Evento,p.Tipo,p.UsuarioID,p.Revocar,p.HuellaObjetivo,u.KeyUsuario
             FROM Seguridad.EventoPersonal p JOIN Organizacion.Usuarios u
             ON u.IdEntidad=p.IdEntidad AND u.UsuarioID=p.UsuarioID
-            WHERE p.IdEntidad=:e AND (p.Revocar=1 OR p.Avisado=0)
+            WHERE p.IdEntidad=:e AND p.Revocar=1
             ORDER BY p.Revocar DESC,p.CreadoUTC
         """),
             {"e": e},
@@ -182,7 +197,6 @@ def despachar() -> int:
     errores = 0
     for f in filas:
         revocar = bool(f.Revocar and f.KeyUsuario)
-        avisado = bool(f.Avisado)
         if revocar and org:
             try:
                 gestion = get_workos().user_management
@@ -198,31 +212,13 @@ def despachar() -> int:
                 revocar = False
             except (RuntimeError, BaseRequestException, httpx.HTTPError):
                 revocar = True
-        secreto = cfg.personal_avisos_secret.get_secret_value()
-        if not avisado and cfg.personal_avisos_url.startswith("https://") and secreto:
-            try:
-                httpx.post(
-                    cfg.personal_avisos_url,
-                    json={
-                        "entidad": e,
-                        "usuario": f.UsuarioID,
-                        "tipo": f.Tipo,
-                        "evento": f.Evento,
-                    },
-                    headers={"Authorization": "Bearer " + secreto},
-                    timeout=3,
-                ).raise_for_status()
-                avisado = True
-            except httpx.HTTPError:
-                avisado = False
-        errores += int(revocar or not avisado)
+        errores += int(revocar)
         with get_engine("seguridad").begin() as conn:
             conn.execute(
                 text("""
-                UPDATE Seguridad.EventoPersonal SET Revocar=CASE WHEN :r=0 THEN 0 ELSE Revocar END,
-                    Avisado=CASE WHEN :a=1 THEN 1 ELSE Avisado END WHERE IdEntidad=:e AND Evento=:id
+                UPDATE Seguridad.EventoPersonal SET Revocar=CASE WHEN :r=0 THEN 0 ELSE Revocar END WHERE IdEntidad=:e AND Evento=:id
             """),
-                {"e": e, "id": f.Evento, "r": int(revocar), "a": int(avisado)},
+                {"e": e, "id": f.Evento, "r": int(revocar)},
             )
     return errores
 
@@ -265,7 +261,6 @@ FALLOS = frozenset(
     "authentication." + metodo + "_failed"
     for metodo in (
         "password",
-        "mfa",
         "passkey",
         "sso",
         "oauth",
@@ -273,76 +268,3 @@ FALLOS = frozenset(
         "magic_auth",
     )
 )
-
-
-def recibir(cuerpo: bytes, firma: str) -> None:
-    import json
-
-    from workos.webhooks import Webhooks
-
-    from app.core.api.errors import problema
-
-    secreto = get_settings().workos_eventos_secret.get_secret_value()
-    if not secreto:
-        raise problema(
-            503, "EVENTOS_NO_CONFIGURADOS", "Falta configuración del proveedor."
-        )
-    try:
-        Webhooks().verify_header(
-            event_body=cuerpo, event_signature=firma, secret=secreto, tolerance=300
-        )
-        mensaje = json.loads(cuerpo)
-        clave, tipo, datos = mensaje["id"], mensaje["event"], mensaje["data"]
-        if (
-            not isinstance(clave, str)
-            or not 1 <= len(clave) <= 100
-            or not isinstance(datos, dict)
-        ):
-            raise ValueError
-    except (ValueError, TypeError, KeyError):
-        raise problema(400, "EVENTO_INVALIDO", "Evento no verificable.") from None
-    if tipo not in FALLOS and tipo not in (
-        "user.updated",
-        "authentication_factor.deleted",
-        "authentication_factor.created",
-        "authentication_factor.verified",
-    ):
-        return
-    key = datos.get("id" if tipo == "user.updated" else "user_id")
-    if not isinstance(key, str) or not key.startswith("user_"):
-        return
-    org = datos.get("organization_id")
-    # Un fallo previo a elegir organización solo es atribuible si hay un vínculo único.
-    candidatas = []
-    for actual in entidad.entidades_activas():
-        if (
-            org
-            and (
-                actual.organizacion
-                or (get_settings().workos_organization_id if actual.id == 1 else None)
-            )
-            != org
-        ):
-            continue
-        with entidad.en_entidad(actual), get_engine("seguridad").connect() as conn:
-            if conn.scalar(
-                text(
-                    "SELECT 1 FROM Organizacion.Usuarios WHERE IdEntidad=:e AND KeyUsuario=:k"
-                ),
-                {"e": actual.id, "k": key},
-            ):
-                candidatas.append(actual)
-    if len(candidatas) > 1:
-        raise problema(409, "ENTIDAD_AMBIGUA", "Se requiere organización verificable.")
-    if candidatas:
-        with entidad.en_entidad(candidatas[0]):
-            with get_engine("seguridad").begin() as conn:
-                nuevo = procesar(
-                    conn,
-                    clave,
-                    key,
-                    tipo in FALLOS,
-                    tipo.startswith("authentication_factor."),
-                )
-            if nuevo:
-                despachar()

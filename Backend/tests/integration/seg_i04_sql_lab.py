@@ -262,3 +262,157 @@ def test_baja_en_transaccion(lab, monkeypatch):
     with entidad.en_entidad(entidad.Entidad(2)), lab.connect() as c:
         assert c.scalar(text("SELECT COUNT(*) FROM Seguridad.DirectorioPersonal")) == 0
         assert c.scalar(text("SELECT Estado FROM Organizacion.Usuarios")) == "Activo"
+
+
+def test_eventos_cursor_aislamiento_y_not(lab, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from hashlib import sha256
+    from types import SimpleNamespace
+
+    from app.modules.auth import avisos_personal as notificaciones
+    from app.modules.auth import eventos_workos as api
+
+    monkeypatch.setattr(api, "get_engine", lambda _: lab)
+    monkeypatch.setattr(
+        api, "get_settings", lambda: SimpleNamespace(workos_client_id="client_uno")
+    )
+    uno, dos = entidad.Entidad(1, "org_1"), entidad.Entidad(2, "org_2")
+    monkeypatch.setattr(entidad, "entidades_activas", lambda: [uno, dos])
+
+    def evento(i, org: str | None = "org_1", tipo="authentication.password_failed"):
+        return api.Evento(
+            id=f"event_{i}",
+            event=tipo,
+            created_at=datetime.now(UTC) + timedelta(seconds=1),
+            data={"user_id": "user_1", "organization_id": org, "id": "session_1"},
+        )
+
+    paginas = [
+        [evento(1), evento(2, None), evento(3, "org_3")],
+        [evento(4)],
+        [evento(4), evento(5, tipo="session.revoked")],
+    ]
+    cursores = []
+
+    def pagina(previo, desde):
+        cursores.append(previo)
+        return paginas.pop(0)
+
+    monkeypatch.setattr(api, "_pagina", pagina)
+    cliente = sha256(b"client_uno").digest()
+    with entidad.en_entidad(uno):
+        with lab.connect() as c:
+            assert (
+                c.scalar(
+                    text(
+                        "SELECT Estado FROM Sistema.Tarea WHERE Codigo='SEG_EVENTOS_WORKOS'"
+                    )
+                )
+                == "I"
+            )
+        u = Usuario("user_1", "session_1", "org_1", "", "", (), ())
+        assert acceso.registrar_ingreso(u)
+        resultado = api.consumir()
+        assert (resultado.modificados, resultado.errores) == (1, 2)
+        with pytest.raises(RuntimeError, match="cursor"):
+            api._guardar(cliente, "event_1", evento(9))
+        original = api._aplicar
+
+        def fallo(conn, ev):
+            original(conn, ev)
+            raise RuntimeError("interrupción")
+
+        monkeypatch.setattr(api, "_aplicar", fallo)
+        with pytest.raises(RuntimeError, match="interrupción"):
+            api.consumir()
+        monkeypatch.setattr(api, "_aplicar", original)
+        assert api.consumir().modificados == 2
+        assert cursores == [None, "event_3", "event_3"]
+        assert (
+            api._guardar(cliente, "event_5", evento(5, tipo="session.revoked"))
+            == "Duplicado"
+        )
+        with lab.begin() as c:
+            assert (
+                c.scalar(text("SELECT IntentosFallidos FROM Organizacion.Usuarios"))
+                == 2
+            )
+            assert (
+                c.scalar(text("SELECT COUNT(*) FROM Seguridad.SesionInvalidada")) == 1
+            )
+            assert c.scalar(text("SELECT COUNT(*) FROM Seguridad.RecepcionWorkOS")) == 5
+            pendientes = notificaciones.pendientes(c)
+            assert len(pendientes) == 2
+            assert notificaciones.confirmar_encolado(c, pendientes[0])
+            assert not notificaciones.confirmar_encolado(c, pendientes[0])
+            c.rollback()
+        with lab.begin() as c:
+            assert len(notificaciones.pendientes(c)) == 2
+            assert acceso.procesar(
+                c, "antiguo", "user_1", True, origen=datetime(2020, 1, 1)
+            )
+            assert (
+                c.scalar(text("SELECT IntentosFallidos FROM Organizacion.Usuarios"))
+                == 2
+            )
+    with entidad.en_entidad(dos), lab.begin() as c:
+        assert not notificaciones.pendientes(c)
+        with pytest.raises(ValueError):
+            notificaciones.confirmar_encolado(c, pendientes[0])
+        assert c.scalar(text("SELECT IntentosFallidos FROM Organizacion.Usuarios")) == 0
+
+
+def test_dos_consumidores_compiten_por_el_mismo_cursor(lab, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime
+    from threading import Barrier
+    from types import SimpleNamespace
+
+    from app.modules.auth import eventos_workos as api
+
+    uno, dos = entidad.Entidad(1, "org_1"), entidad.Entidad(2, "org_2")
+    monkeypatch.setattr(entidad, "entidades_activas", lambda: [uno, dos])
+    monkeypatch.setattr(api, "get_engine", lambda _: lab)
+    monkeypatch.setattr(
+        api, "get_settings", lambda: SimpleNamespace(workos_client_id="client_uno")
+    )
+    barrera = Barrier(2)
+
+    def pagina(previo, desde):
+        assert previo is None
+        barrera.wait(timeout=15)
+        return [
+            api.Evento(
+                id="event_concurrente",
+                event="authentication.password_failed",
+                created_at=datetime.now(UTC),
+                data={"user_id": "user_1", "organization_id": "org_2"},
+            )
+        ]
+
+    monkeypatch.setattr(api, "_pagina", pagina)
+
+    def ejecutar():
+        with entidad.en_entidad(uno):
+            try:
+                return api.consumir().modificados
+            except RuntimeError as error:
+                assert "cursor" in str(error)
+                return 0
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        resultados = [pool.submit(ejecutar) for _ in range(2)]
+        assert sorted(r.result(timeout=30) for r in resultados) == [0, 1]
+    for actual, esperados in [(uno, 0), (dos, 1)]:
+        with entidad.en_entidad(actual), lab.connect() as conn:
+            assert (
+                conn.scalar(text("SELECT IntentosFallidos FROM Organizacion.Usuarios"))
+                == esperados
+            )
+            assert (
+                conn.scalar(text("SELECT COUNT(*) FROM Seguridad.EventoPersonal"))
+                == esperados
+            )
+            assert (
+                conn.scalar(text("SELECT COUNT(*) FROM Seguridad.RecepcionWorkOS")) == 1
+            )

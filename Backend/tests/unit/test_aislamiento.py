@@ -19,6 +19,7 @@ from scripts.probar_fuga import (
     resolver,
     veredicto,
 )
+from scripts.revisar_filtro_entidad import NO_PROPIAS, clasificacion
 from scripts.verificar_aislamiento import revisar
 
 _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
@@ -228,6 +229,12 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
     # Las tablas nuevas declaran la propiedad al crearse, fuera de las migraciones AIS.
     for ruta in _MIGRACIONES.glob("*/*.up.sql"):
         ddl = ruta.read_text(encoding="utf-8")
+        # Solo reconocer las técnicas con clasificación explícita y motivo registrado.
+        clasificadas.update(
+            tabla
+            for (esquema, tabla), grupo in clasificacion(ddl).items()
+            if grupo == "Técnica" and NO_PROPIAS.get((esquema, tabla))
+        )
         clasificadas.update(
             re.findall(
                 r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'Propia',"

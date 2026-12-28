@@ -1,10 +1,14 @@
 """SEG-012. Antigüedad y vigencia de la sesión validada por AuthKit."""
 
 import json
+import re
 import time
 from functools import lru_cache
+from threading import Lock
 from typing import Any
+from urllib.parse import urlsplit
 
+import httpx
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy.exc import SQLAlchemyError
@@ -20,12 +24,57 @@ def _llaves(url: str) -> jwt.PyJWKClient:
     return jwt.PyJWKClient(url, timeout=5)
 
 
+_cache: dict[str, tuple[float, str]] = {}
+_guardia = Lock()
+
+
+def _emisor(cliente: str, configurado: str) -> str:
+    """El origen de discovery y de las JWKS nunca procede de la cookie."""
+    try:
+        if configurado:
+            return _https(configurado)
+        if not re.fullmatch(r"client_[a-zA-Z0-9_-]{1,128}", cliente):
+            raise ValueError
+        with _guardia:
+            ahora = time.monotonic()
+            hasta, valor = _cache.get(cliente, (0, ""))
+            if ahora < hasta:
+                return valor
+            respuesta = httpx.get(
+                f"https://api.workos.com/user_management/{cliente}/.well-known/openid-configuration",
+                timeout=4,
+                follow_redirects=False,
+            )
+            respuesta.raise_for_status()
+            valor = _https(respuesta.json()["issuer"])
+            _cache[cliente] = (ahora + 3600, valor)
+            return valor
+    except (ValueError, TypeError, KeyError, httpx.HTTPError):
+        raise problema(
+            503,
+            "AUTENTICACION_NO_DISPONIBLE",
+            "No se pudo verificar el emisor de AuthKit.",
+        ) from None
+
+
+def _https(valor: str) -> str:
+    if not isinstance(valor, str) or any(c.isspace() for c in valor):
+        raise ValueError
+    url = urlsplit(valor)
+    if (
+        url.scheme != "https"
+        or not url.hostname
+        or url.username is not None
+        or url.query
+        or url.fragment
+        or url.port not in (443, None)
+    ):
+        raise ValueError
+    return valor
+
+
 def _token(sellada: str) -> dict[str, Any]:
     cfg = get_settings()
-    if not cfg.workos_issuer:
-        raise problema(
-            503, "AUTENTICACION_NO_DISPONIBLE", "Configure el emisor de AuthKit."
-        )
     token = json.loads(Fernet(get_cookie_password()).decrypt(sellada.encode()))[
         "access_token"
     ]
@@ -36,7 +85,7 @@ def _token(sellada: str) -> dict[str, Any]:
         token,
         llave.key,
         algorithms=["RS256"],
-        issuer=cfg.workos_issuer,
+        issuer=_emisor(cfg.workos_client_id, cfg.workos_issuer),
         audience=cfg.workos_client_id,
         options={
             "require": [

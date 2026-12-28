@@ -14,6 +14,9 @@ PRINCIPAL = 1
 # actividad de sesión es técnica (sin IdEntidad).
 GLOBALES = ("CLI_ARCHIVOS_HUERFANOS", "SES_CIERRE_VENCIDAS")
 
+# WorkOS publica un flujo por entorno, compartido por las organizaciones.
+GLOBALES += ("SEG_EVENTOS_WORKOS",)
+
 _EN_LISTA = ", ".join(f"'{c}'" for c in GLOBALES)
 
 # Configuración vigente para la entidad de la conexión; se usa como `FROM {TAREAS_SQL}`.
