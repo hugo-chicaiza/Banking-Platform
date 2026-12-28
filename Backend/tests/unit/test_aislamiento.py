@@ -241,6 +241,47 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
     assert {t for _, _, t in escrituras} - clasificadas == set()
 
 
+def test_el_rol_cubre_lo_que_la_siembra_inserta():
+    nombres = [
+        "Contabilidad.FechaContable",
+        "Contabilidad.PlantillaBoveda",
+        "Contabilidad.ClaseCuentaProducto",
+        "Credito.Impuesto",
+        "Credito.TipoCreditoImpuesto",
+        "Credito.TipoCreditoSeguro",
+        "Credito.CuentaPagoRubro",
+        "Transacciones.CategoriaServicio",
+        "Transacciones.InterbancariaConfiguracion",
+        "Auditoria.ReglaAlerta",
+    ]
+    sembradas = [s.clave for s in (*g.TABLAS_COOPERATIVA, *g.TABLAS_SEGURIDAD)]
+    assert {tuple(n.split(".")) for n in nombres} <= set(sembradas)
+    leidas = list(g.TABLAS_SOLO_LEIDAS)
+    objetos = [{"esquema": e, "nombre": t, "tipo": "U"} for e, t in sembradas + leidas]
+    refs, escrituras = g.uso_del_codigo()
+    concesiones = set(g.permisos(objetos, refs, escrituras, "cooperativa"))
+    for e, t in sembradas:
+        for accion in ("SELECT", "INSERT"):
+            assert (
+                f"GRANT {accion} ON OBJECT::[{e}].[{t}] TO {g.ROL_APP};" in concesiones
+            )
+    for e, t in leidas:
+        assert f"GRANT SELECT ON OBJECT::[{e}].[{t}] TO {g.ROL_APP};" in concesiones
+
+
+def test_los_padres_de_lo_sembrado_se_pueden_leer():
+    def fk(esquema, tabla, ref_tabla):
+        return {
+            "esquema": esquema,
+            "tabla": tabla,
+            "ref_esquema": "Catalogo",
+            "ref_tabla": ref_tabla,
+        }
+
+    foraneas = [fk("Credito", "Impuesto", "Uno"), fk("Cuentas", "Cuenta", "Dos")]
+    assert g.padres_de_semillas(foraneas) == {("Catalogo", "Uno")}
+
+
 def _predicado(clase, funcion, operacion=None, tabla="Jornada", esquema="Caja"):
     return {
         "esquema": esquema,
