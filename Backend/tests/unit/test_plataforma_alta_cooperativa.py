@@ -174,6 +174,7 @@ class WorkOSInvitaciones:
         self.revocadas: list[str] = []
         self.fallar_al_invitar = False
         self.conocidos: dict[str, str] = {}
+        self.miembros: set[str] = set()
 
     def list_invitations(
         self, *, email: str, organization_id: str
@@ -218,8 +219,10 @@ class WorkOSInvitaciones:
             return []
         return [SimpleNamespace(id=self.conocidos[email], email_verified=True)]
 
-    def list_organization_memberships(self, **_filtros: object) -> list[object]:
-        return []
+    def list_organization_memberships(
+        self, *, user_id: str, **_filtros: object
+    ) -> list[str]:
+        return [user_id] if user_id in self.miembros else []
 
 
 @dataclass
@@ -262,7 +265,23 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
     monkeypatch.setattr(service, "_transaccion", tx)
     monkeypatch.setattr(service, "_transaccion_entidad_seguridad", tx)
     monkeypatch.setattr(service, "_conexion_entidad_cooperativa", tx)
-    monkeypatch.setattr(service, "registrar", lambda ev: eventos.append(ev))
+
+    def registrar(evento: EventoAuditoria) -> None:
+        # La auditoría va en la entidad de quien pide, nunca en la de destino
+        assert entidad_actual.id_actual() == 1
+        eventos.append(evento)
+
+    monkeypatch.setattr(service, "registrar", registrar)
+    monkeypatch.setattr(auth_repository, "vinculado_a_otro", lambda *_: False)
+
+    def vincular(_conn: object, id_usuario: int, id_workos: str) -> bool:
+        for fila in base.usuarios[entidad_actual.id_actual()]:
+            if fila["UsuarioID"] == id_usuario:
+                fila["KeyUsuario"] = id_workos
+                return True
+        return False
+
+    monkeypatch.setattr(auth_repository, "vincular_por_id", vincular)
     monkeypatch.setattr(
         auth_service,
         "get_workos",
@@ -479,6 +498,20 @@ def test_reintento_cuando_invitacion_ya_existia_sin_usuario_sql(
     assert respuesta.status_code == 200
     assert len(base.usuarios[2]) == 1
     assert len(workos.invitaciones) == 1
+
+
+def test_quien_ya_es_miembro_se_vincula_sin_invitar(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    entorno.workos.conocidos[PRIMER_ADMIN["email"]] = "user_miembro"
+    entorno.workos.miembros.add("user_miembro")
+
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json()["administrador"]["vinculado"] is True
+    assert entorno.base.usuarios[2][0]["KeyUsuario"] == "user_miembro"
+    assert entorno.workos.invitaciones == []
 
 
 def test_rechaza_segundo_admin_distinto_en_la_entidad(
