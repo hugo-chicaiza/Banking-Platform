@@ -120,7 +120,9 @@ def test_rs256_firma_verificable_claims_y_vigencia(configuracion, clave_rsa, acc
         "cuentas",
         "cambioPinRequerido",
         "pinVersion",
+        "entidad",
     }
+    assert claims["entidad"] == 1
     assert claims["cambioPinRequerido"] is False
     assert claims["iss"] == ISSUER
     assert claims["aud"] == AUDIENCE
