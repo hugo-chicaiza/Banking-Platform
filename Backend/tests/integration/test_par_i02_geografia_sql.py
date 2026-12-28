@@ -186,6 +186,8 @@ def test_vigencia_del_canton_y_parroquia_en_sql(
 def _comprobar_publicacion(engine, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cargas, "hoy", lambda: date(2026, 12, 29))
     admin = usuario_con_roles("ADMIN")
+    actor = admin.interno()
+    assert actor is not None
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
     filas = cargas.leer_csv(
         "geografia.csv",
@@ -197,7 +199,7 @@ def _comprobar_publicacion(engine, monkeypatch: pytest.MonkeyPatch) -> None:
     )
     with engine.connect() as conn:
         _entidad(conn, 41)
-        revision = cargas._guardar_revision(conn, admin.interno(), filas)
+        revision = cargas._guardar_revision(conn, actor, filas)
         assert all(f.error is None for f in revision.filas)
         _entidad(conn, 42)
         with pytest.raises(HTTPException, match="CARGA_GEOGRAFIA_NO_ENCONTRADA"):
