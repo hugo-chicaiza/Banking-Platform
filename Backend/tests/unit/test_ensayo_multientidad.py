@@ -360,6 +360,37 @@ def test_cada_base_segun_su_estado(tmp_path):
     assert not any("10_politica_A.down" in x for x in f.registro[:2])
 
 
+def test_solo_se_retira_la_fase_4_de_la_base_que_la_trae(tmp_path):
+    f = correr(tmp_path, (APLICADA, LIMPIA))
+    assert not f.fallos
+    primera_subida = next(i for i, x in enumerate(f.registro) if " 2026" in x)
+    antes = f.registro[:primera_subida]
+    assert "cooperativa 00_base.down.sql" in antes
+    assert not any(x.startswith("seguridad ") for x in antes)
+
+
+@pytest.mark.parametrize(
+    "rompe", ["seguridad 20_rol.down.sql", "seguridad activar_A.sql"]
+)
+def test_la_reposicion_retira_las_politicas_antes_de_recrearlas(tmp_path, rompe):
+    class RompeUnaVez(Falso):
+        def anotar(self, texto):
+            roto, self.rompe = self.rompe, "" if texto == self.rompe else self.rompe
+            self.registro.append(texto)
+            if texto == roto:
+                raise e.FalloEnsayo("roto")
+
+    f = RompeUnaVez(tmp_path, dict.fromkeys(e.BASES, APLICADA), rompe=rompe)
+    f.correr()
+    assert len(f.fallos) == 1
+    repuesto = f.registro[f.registro.index(rompe) + 1 :]
+    for base in e.BASES:
+        assert repuesto.index(f"{base} 10_politica_A.down.sql") < repuesto.index(
+            f"{base} 10_politica_A.up.sql"
+        )
+    assert repuesto[-2:] == ["fuga cooperativa", "fuga seguridad"]
+
+
 def test_politica_sin_guion_se_retira_antes_de_la_base(tmp_path):
     falso = Falso(tmp_path, dict.fromkeys(e.BASES, APLICADA))
     falso.sueltas = [("[x].[Vieja]", False)]

@@ -23,7 +23,7 @@ import subprocess  # nosec B404 - docker y sqlpackage, con argumentos en lista
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -487,22 +487,20 @@ class Ensayo:
         )
         return previas, bool(politicas) or esquema is not None
 
-    def retirar_fase4(self) -> None:
+    def retirar_fase4(self, bases: list[DbName]) -> None:
         """Deja la copia sin políticas, como antes de la fase 4, con sus propios guiones.
         Las guardas de las reversiones exigen verlo todo."""
         carpeta = self.trabajo / "fase4_previa"
         self.generar_fase4(carpeta)
-        self.fase4(carpeta, "10_politica_*.down.sql")
-        for base in BASES:
+        self.fase4(carpeta, "10_politica_*.down.sql", bases=bases)
+        for base in bases:
             # Las de un esquema que el generador ya no emite
             for politica, _ in self.politicas(base):
                 self.aviso(f"{base}: política sin guion propio, retirada: {politica}")
                 self.orden(base, f"DROP SECURITY POLICY {politica}")
-        self.fase4(carpeta, "20_rol.down.sql", "00_base.down.sql")
+        self.fase4(carpeta, "20_rol.down.sql", "00_base.down.sql", bases=bases)
 
-    def migraciones(
-        self, sentido: str, bases: tuple[DbName, ...] | list[DbName] = BASES
-    ) -> None:
+    def migraciones(self, sentido: str, bases: Sequence[DbName] = BASES) -> None:
         for base in bases:
             nombres = MIGRACIONES[base]
             if sentido == "down":
@@ -525,8 +523,10 @@ class Ensayo:
         if generar_aislamiento.main(["--salida", str(carpeta)]):
             raise FalloEnsayo("No se pudo generar la fase 4 (ver arriba).")
 
-    def fase4(self, carpeta: Path, *patrones: str) -> None:
-        for base in BASES:
+    def fase4(
+        self, carpeta: Path, *patrones: str, bases: Sequence[DbName] = BASES
+    ) -> None:
+        for base in bases:
             for patron in patrones:
                 self.aplicar(base, *sorted((carpeta / base).glob(patron)))
 
@@ -857,6 +857,8 @@ class Ensayo:
             with self.paso("reponer la fase 4 antes de la prueba de fuga"):
                 carpeta = self.trabajo / "fase4_reposicion"
                 self.generar_fase4(carpeta)
+                # Pudo quedar alguna activa: los guiones de subida no la recrean
+                self.fase4(carpeta, "10_politica_*.down.sql")
                 self.fase4(
                     carpeta, "00_base.up.sql", "10_politica_*.up.sql", "20_rol.up.sql"
                 )
@@ -886,9 +888,10 @@ class Ensayo:
             estados = {b: self.estado(b) for b in BASES}
         previas: list[DbName] = [b for b in BASES if estados[b][0]]
         nuevas: list[DbName] = [b for b in BASES if b not in previas]
-        if any(aislada for _, aislada in estados.values()):
+        aisladas: list[DbName] = [b for b in BASES if estados[b][1]]
+        if aisladas:
             with self.paso("retirar la fase 4 que trae la copia"):
-                self.retirar_fase4()
+                self.retirar_fase4(aisladas)
         inicial = {b: self.esquema(b) for b in BASES}
         filas = {b: self.particiones(b) for b in BASES}
 
