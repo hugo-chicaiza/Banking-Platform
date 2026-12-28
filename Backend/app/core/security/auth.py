@@ -54,6 +54,7 @@ from app.core.security.permisos import PERMISOS
 from app.integrations.workos_client import (
     get_cookie_password,
     get_frontend_url,
+    get_organizacion_id,
     get_workos,
 )
 
@@ -443,8 +444,7 @@ def _id_interno_db(
                     and cambio_roles_en_recuperacion(
                         conn,
                         fila.UsuarioID,
-                        getattr(entidad.actual(), "organizacion", None)
-                        or settings.workos_organization_id,
+                        get_organizacion_id(),
                     )
                 ) or (
                     settings.e104_recuperar_correo
