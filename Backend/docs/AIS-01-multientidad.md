@@ -1,0 +1,158 @@
+# AIS-01 · Multientidad
+
+Diseño del aislamiento entre las cooperativas (entidades) que comparten la plataforma (AIS-I01.1).
+
+## 1. Decisión
+
+Las cooperativas comparten las mismas tablas. Cada fila propia de una entidad lleva la columna
+`IdEntidad smallint NOT NULL`. CooperativaDB y SeguridadDB siguen siendo dos bases separadas, sin claves
+foráneas entre sí, y cada una aplica su propio aislamiento.
+
+| Aspecto | Elección | Motivo |
+| --- | --- | --- |
+| Separación | Tablas compartidas con `IdEntidad`, no una base por cooperativa | Un solo esquema que desplegar, migrar y respaldar; dar de alta una cooperativa no crea infraestructura |
+| Tipo de la clave | `smallint` interno | Ocupa 2 bytes en filas e índices y no depende del proveedor de identidad ni del ambiente |
+| Dónde se aplica | En la base, con políticas de seguridad por filas | No depende de que cada consulta recuerde filtrar |
+
+## 2. Relación con el proveedor de identidad
+
+El registro de entidades es `Organizacion.Entidad` de SeguridadDB. Guarda `IdEntidad`, el id de la
+organización de WorkOS (`IdOrganizacionWorkOS`, único), el estado (`A` o `I`) y una `Referencia` que se
+envía a WorkOS como `external_id`. El id de la organización no se repite en las tablas de negocio como
+clave de aislamiento. CooperativaDB tiene además su propia `Organizacion.Entidad`, con el perfil de cada
+cooperativa.
+
+- La entidad sale de la organización de la sesión validada, nunca de un dato enviado por el cliente.
+- La coincidencia es exacta y con una entidad activa. Si no la hay, la petición responde 403; si el
+  registro no se puede leer y no hay copia en memoria, 503.
+- Para la primera entidad vale `WORKOS_ORGANIZATION_ID` mientras el registro no tenga su organización.
+- El registro se guarda en memoria 60 segundos; si la relectura falla se usa la copia anterior.
+- El alta la hace un administrador de plataforma (`Seguridad.AdministradorPlataforma`, concedido solo por
+  script; no es un rol de WorkOS). Primero se guarda la fila y después se crea la organización; si algo
+  falla se reintenta sin duplicar.
+- Los módulos contratados de cada entidad se guardan en `Organizacion.EntidadModulo`.
+
+## 3. Tablas propias y comunes
+
+Cada tabla declara su grupo en la propiedad extendida `multientidad`, en su migración.
+
+| Grupo | Qué contiene | `IdEntidad` y política |
+| --- | --- | --- |
+| `Propia` | Datos de una cooperativa: usuarios, agencias, clientes, cuentas, créditos, transacciones, caja, bóveda, contabilidad | Sí |
+| `Común` | Catálogos iguales para todas: países, ciudades, actividades económicas, denominaciones, instituciones financieras | No |
+| `Técnica` | Infraestructura, por ejemplo la bitácora de migraciones | No |
+| `Registro de entidades` | El registro y los módulos contratados | Sin política: se leen para resolver la entidad |
+| `Decidir` | Clasificación pendiente; `verificar_aislamiento` las lista | No |
+
+Las claves únicas y las claves foráneas entre tablas propias incluyen `IdEntidad`, de modo que una fila no
+puede referenciar datos de otra entidad. Ese SQL lo genera `scripts/multientidad_fase3.py`. La numeración
+y los bloqueos de aplicación (`sp_getapplock`) también se separan por entidad.
+
+## 4. Mecanismo de filtro
+
+### Contexto de sesión
+
+`app/core/database/db.py` (`get_engine`) es el punto de acceso SQL de la aplicación y registra los eventos
+de `app/core/database/entidad.py`:
+
+1. Al prestar una conexión del pool se fija `SESSION_CONTEXT('IdEntidad')` con la entidad de la petición o
+   tarea.
+2. Al devolverla se limpia. Si no se puede limpiar, la conexión se descarta.
+3. No se usa `@read_only`, porque la conexión se reutiliza.
+
+Fuera de una petición (tareas programadas, scripts) se recorre cada entidad activa dentro de
+`en_entidad`. Sin entidad en curso se usa la única activa; si hay varias, el contexto queda vacío.
+
+### Políticas de fila
+
+`scripts/generar_aislamiento.py` lee el catálogo de cada base y genera una política por esquema, con
+`SCHEMABINDING`, sobre todas las tablas propias:
+
+- `FILTER` (`Aislamiento.fn_Filtro`): solo se ven las filas cuyo `IdEntidad` coincide con el contexto. Sin
+  contexto no se ve ninguna.
+- `BLOCK` (`Aislamiento.fn_Bloqueo`): rechaza escrituras sobre filas de otra entidad.
+
+El filtro admite además un rol de solo lectura para respaldos; el bloqueo no tiene excepciones. Las
+políticas se crean apagadas (`STATE = OFF`) y se activan con un guion aparte. El mismo generador produce el
+rol de aplicación `multientidad_aplicacion`, sin `db_owner` y con permisos por objeto; el usuario se agrega
+a ese rol fuera del repositorio.
+
+Una tabla propia nueva declara su columna, su `DEFAULT`, su grupo y sus dos predicados en la misma
+migración (modelo: `202612271200_caj_i06_atencion.up.sql`).
+
+### DEFAULT por contexto
+
+El `DEFAULT` de `IdEntidad` sale del contexto de sesión, así los `INSERT` no necesitan nombrar la columna.
+En las tablas convertidas es `ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1)`; con la política
+activa, una inserción sin contexto la rechaza el predicado de bloqueo.
+
+### Documentos fuera de SQL
+
+Los documentos y los sobres de PIN guardan `idEntidad`, se consultan filtrando por ella y se cifran con una
+clave derivada por entidad (HKDF-SHA256). La primera entidad conserva la lectura del formato anterior.
+
+## 5. Despliegue y costos
+
+Orden de una puesta en marcha:
+
+1. Migraciones de estructura: registro, grupo de cada tabla e `IdEntidad`.
+2. Código que resuelve la entidad y fija el contexto; `DEFAULT` por contexto.
+3. Claves compuestas.
+4. Políticas y rol de aplicación; después se activan.
+
+Con una política activa, lo que no fije el contexto no ve filas: por eso el código va antes que las
+políticas y, al revertir, se desactivan las políticas primero. Los guiones manuales confirman la base
+destino (`scripts/sql/multientidad/confirmar_base.sql`). Con más de una entidad activa, el ejecutor de
+migraciones exige que cada pendiente declare `-- multientidad: una-vez` o `por-entidad`.
+
+| Costo | Efecto |
+| --- | --- |
+| Infraestructura | Compartida; una entidad nueva suma datos y carga, no servidores ni bases |
+| Almacenamiento | 2 bytes por fila propia, más la columna en claves e índices |
+| Peticiones | Fijar y limpiar el contexto en cada préstamo del pool; predicado en cada consulta propia |
+| Tareas y migraciones `por-entidad` | El tiempo crece con el número de entidades activas |
+| Operación | Respaldo y restauración son por base: recuperar una sola entidad requiere extraer sus filas |
+
+## 6. Riesgos y controles
+
+| Riesgo de diseño | Control |
+| --- | --- |
+| Una conexión reutilizada conserva la entidad anterior | Se fija al prestar y se limpia al devolver |
+| Código que abre su propia conexión | `revisar_filtro_entidad` exige `get_engine` o una excepción justificada |
+| Tabla nueva sin clasificar o sin política | El mismo control sobre las migraciones; verificadores sobre la base |
+| Referencias entre datos de dos entidades | Claves foráneas compuestas con `IdEntidad` |
+| Proceso sin usuario que no sabe su entidad | Recorre las entidades activas; con varias, sin entidad no ve filas |
+| Cambios de una política o de sus permisos | Rol de aplicación sin `db_owner`; `verificar_aislamiento` |
+| Carga de una entidad que afecta a las demás | Recursos compartidos: se vigila la capacidad de las bases y de la aplicación |
+
+## 7. Defensa en profundidad
+
+1. **Sesión:** la entidad se deduce de la organización validada.
+2. **Aplicación:** permisos por rol y módulos contratados por entidad.
+3. **Conexión:** contexto de sesión por préstamo del pool.
+4. **Base:** predicados de filtro y de bloqueo.
+5. **Integridad:** claves compuestas por entidad.
+6. **Privilegios:** rol de aplicación con lo mínimo.
+7. **Archivos:** filtro por entidad y clave de cifrado derivada.
+8. **Revisión:** controles automáticos sobre código y bases.
+
+## 8. Comprobación y monitoreo
+
+Desde `Backend`:
+
+| Comprobación | Cuándo | Qué revisa |
+| --- | --- | --- |
+| `python -m scripts.revisar_filtro_entidad` (también en `tests/unit`, que corre en CI) | En cada cambio | Aperturas de conexión y tablas creadas por migraciones; no usa bases |
+| `python -m scripts.verificar_multientidad --claves` | Tras migrar | Grupo, columna, `DEFAULT` y claves en las bases; solo lectura |
+| `python -m scripts.verificar_aislamiento` | Tras migrar o activar | Predicados de cada tabla propia y estado de las políticas; solo lectura |
+| `python -m scripts.probar_fuga` | Antes de activar cambios de aislamiento | Intenta accesos cruzados en una copia desechable marcada; escribe en ella |
+
+En operación:
+
+- Avisos en el log: registro de entidades ilegible (`entidad: sin leer el registro`), conexión descartada
+  por no poder limpiarla (`entidad: conexión descartada`) y sesión de una organización sin entidad activa
+  (`auth: sesion de organizacion sin entidad activa`).
+- Auditoría: las altas y cambios de entidades y módulos quedan como eventos `PLATAFORMA_*`.
+
+Las excepciones del control de revisión están en `scripts/revisar_filtro_entidad.py`, cada una con su
+motivo; una excepción que ya no se usa hace fallar el control.
