@@ -1,29 +1,68 @@
 """Semillas iniciales por entidad para CooperativaDB y SeguridadDB.
 
 Copia desde una entidad plantilla (por defecto la 1) los catálogos y parámetros
-propios, el plan de cuentas inicial, la agencia matriz y las numeraciones, sin
-copiar socios, cuentas, tarjetas ni movimientos.
+propios, el plan de cuentas, la agencia matriz y las numeraciones, sin copiar
+socios, cuentas, tarjetas ni movimientos.
 
-Lee dentro de ``en_entidad(plantilla)`` y escribe dentro de ``en_entidad(nueva)``
-para respetar el aislamiento por ``SESSION_CONTEXT('IdEntidad')``. Es idempotente:
-ejecutarlo más de una vez no duplica filas ni modifica otras entidades.
+Lee dentro de ``en_entidad(plantilla)`` y escribe dentro de ``en_entidad(nueva)``.
+Cada tabla declara su clave natural: lo que la entidad ya tiene no se duplica ni
+se modifica. En las tablas con vigencias, si ya hay filas para el mismo alcance
+no se agrega ninguna de la plantilla. Cada base va en una transacción; si falla
+SeguridadDB, se repite el comando.
 """
 
 from __future__ import annotations
 
+import json
 import logging
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import (
+    Column,
+    Connection,
+    MetaData,
+    Table,
+    column,
+    func,
+    insert,
+    inspect,
+    select,
+    table,
+)
+from sqlalchemy.dialects.mssql import ROWVERSION, TIMESTAMP
 
 from app.core.database.db import DbName, get_engine
 from app.core.database.entidad import Entidad, en_entidad
+from app.modules.creditos.configuracion_schemas import POR_SUBPRODUCTO
 
 logger = logging.getLogger(__name__)
 
 PLANTILLA_POR_DEFECTO = 1
-_TIPO_ROWVERSION = 189
+# Columnas obligatorias de autoría cuando no se indica un usuario de la entidad
+USUARIO_SIEMBRA = 0
+PENDIENTE = "PENDIENTE"
+FECHA_PENDIENTE = date(1900, 1, 1)
+
+_COLUMNAS_USUARIO = frozenset(
+    {"CreadoPor", "AprobadoPor", "ModificadoPor", "RegistradoPor", "AsignadoPor"}
+)
+# Trazas de la plantilla: nunca se copian
+_COLUMNAS_TRAZA = _COLUMNAS_USUARIO | {
+    "IdSolicitud",
+    "FechaAprobacion",
+    "IdValorAnterior",
+    "VigenciaHastaAnterior",
+}
+
+Clave = tuple[str, str]
+Fila = dict[str, Any]
+
+
+class SemillaError(ValueError):
+    """La siembra no puede completarse sin dejar datos incorrectos."""
 
 
 @dataclass(frozen=True)
@@ -32,11 +71,16 @@ class TablaSemilla:
 
     esquema: str
     tabla: str
-    filtro_sql: str | None = None
+    clave_natural: tuple[str, ...]
+    id: str | None = None
+    alcance: tuple[str, ...] = ()
+    # (columna, tabla padre); cubre también lo que no tiene FK declarada
+    referencias: tuple[tuple[str, Clave], ...] = ()
+    filtros: tuple[tuple[str, tuple[Any, ...]], ...] = ()
     sobreescrituras: tuple[tuple[str, Any], ...] = ()
 
     @property
-    def clave(self) -> tuple[str, str]:
+    def clave(self) -> Clave:
         return (self.esquema, self.tabla)
 
     @property
@@ -44,525 +88,854 @@ class TablaSemilla:
         return f"{self.esquema}.{self.tabla}"
 
 
-# Orden explícito de dependencias deducido de Backend/migrations y del código.
+_AGENCIA = ("Organizacion", "Agencia")
+_CUENTA = ("Contabilidad", "CuentasContables")
+_CONCEPTO = ("Contabilidad", "ConceptoContable")
+_FERIADO = ("Contabilidad", "Feriado")
+_PLANTILLA = ("Contabilidad", "PlantillaAsiento")
+_CLASE = ("Contabilidad", "ClaseCuentaProducto")
+_GRUPO = ("ProductosFinancieros", "GrupoProducto")
+_RED = ("ProductosFinancieros", "Red")
+_BIN = ("Tarjeta", "BIN")
+_TIPO_CREDITO = ("Credito", "TipoCredito")
+_TASA = ("Credito", "TasaInteres")
+_SEGURO = ("Credito", "Seguro")
+_IMPUESTO = ("Credito", "Impuesto")
+_CONFIGURACION = ("Credito", "Configuracion")
+_PRODUCTO = ("ProductosFinancieros", "Producto")
+_SUBPRODUCTO = ("ProductosFinancieros", "SubProducto")
+_REGLA = ("ProductosFinancieros", "ReglaNumeracion")
+_CATEGORIA = ("Transacciones", "CategoriaServicio")
+_COMISION = ("Transacciones", "Comisiones")
+_COMISION_VALOR = ("Transacciones", "ComisionValor")
+_INTERBANCARIA = ("Transacciones", "InterbancariaConfiguracion")
+
+_A_PRODUCTO = (("IdProducto", _PRODUCTO), ("IdSubProducto", _SUBPRODUCTO))
+_ACTIVO = (("Estado", ("A",)),)
+
+
+# El orden es el de las dependencias: cada padre va antes que sus hijos.
 TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
-    TablaSemilla("Organizacion", "Agencia", filtro_sql="TipoAgencia = 'Matriz'"),
-    TablaSemilla("Contabilidad", "CuentasContables"),
-    TablaSemilla("Contabilidad", "ClaseCuentaProducto"),
-    TablaSemilla("Contabilidad", "ConceptoContable"),
-    TablaSemilla("Contabilidad", "Feriado"),
-    TablaSemilla("Contabilidad", "FechaContable"),
-    TablaSemilla("Contabilidad", "PlantillaAsiento"),
-    TablaSemilla("Contabilidad", "PlantillaAsientoDetalle"),
-    TablaSemilla("Contabilidad", "PlantillaBoveda"),
-    TablaSemilla("Parametros", "ParametroValor"),
-    TablaSemilla("Parametros", "LimiteOperacion"),
-    TablaSemilla("Credito", "Configuracion"),
-    TablaSemilla("Credito", "ParametroPolitica"),
-    TablaSemilla("Credito", "TasaInteres"),
-    TablaSemilla("Credito", "Seguro"),
-    TablaSemilla("Credito", "Impuesto"),
-    TablaSemilla("Credito", "TipoCredito"),
-    TablaSemilla("Credito", "TipoCreditoImpuesto"),
-    TablaSemilla("Credito", "TipoCreditoSeguro"),
-    TablaSemilla("Credito", "CuentaPagoRubro"),
-    TablaSemilla("ProductosFinancieros", "GrupoProducto"),
-    TablaSemilla("ProductosFinancieros", "Red"),
-    TablaSemilla("ProductosFinancieros", "Producto"),
-    TablaSemilla("ProductosFinancieros", "SubProducto"),
-    TablaSemilla("ProductosFinancieros", "SubProductoCondicion"),
-    TablaSemilla("ProductosFinancieros", "ProductoCanalCupo"),
-    TablaSemilla("ProductosFinancieros", "ProductoRestriccion"),
-    TablaSemilla("ProductosFinancieros", "ProductoSeguro"),
-    TablaSemilla("ProductosFinancieros", "ProductoSistemaAmortizacion"),
-    TablaSemilla("ProductosFinancieros", "ProductoTasaInteres"),
-    TablaSemilla("Transacciones", "CategoriaServicio"),
-    TablaSemilla("Transacciones", "Comisiones"),
-    TablaSemilla("Transacciones", "ComisionValor"),
-    TablaSemilla("Transacciones", "ComisionImpuesto"),
-    TablaSemilla("Transacciones", "ComisionTipoTransaccion"),
-    TablaSemilla("Transacciones", "ExoneracionComision"),
-    TablaSemilla("Transacciones", "InterbancariaConfiguracion"),
-    TablaSemilla("ProductosFinancieros", "ProductoComision"),
-    TablaSemilla("Contabilidad", "CuentaProducto"),
+    TablaSemilla(
+        *_AGENCIA,
+        ("TipoAgencia",),
+        id="IdAgencia",
+        filtros=(("TipoAgencia", ("Matriz",)),),
+        sobreescrituras=(("Telefono", None), ("Direccion", None)),
+    ),
+    TablaSemilla(
+        *_CUENTA,
+        ("CodigoCuenta",),
+        id="IdCuentaContable",
+        referencias=(("IdCuentaSuperior", _CUENTA),),
+        sobreescrituras=(("Saldo", 0),),
+    ),
+    TablaSemilla(*_CONCEPTO, ("CodigoConcepto",), id="IdConceptoContable"),
+    # Lo que la entidad puede borrar o mover solo se siembra si no tiene nada
+    TablaSemilla(
+        *_FERIADO,
+        ("FechaDesde", "IdCiudad"),
+        id="IdFeriado",
+        alcance=("IdEntidad",),
+    ),
+    TablaSemilla(
+        "Contabilidad",
+        "FechaContable",
+        ("Fecha",),
+        alcance=("IdEntidad",),
+        referencias=(("IdFeriado", _FERIADO),),
+    ),
+    TablaSemilla(
+        *_PLANTILLA,
+        ("CodigoPlantilla", "Version"),
+        id="IdPlantillaAsiento",
+        alcance=("CodigoPlantilla",),
+        referencias=(("IdConceptoContable", _CONCEPTO),),
+    ),
+    TablaSemilla(
+        "Contabilidad",
+        "PlantillaAsientoDetalle",
+        ("IdPlantillaAsiento", "Orden"),
+        alcance=("IdPlantillaAsiento",),
+        referencias=(
+            ("IdPlantillaAsiento", _PLANTILLA),
+            ("IdCuentaContable", _CUENTA),
+        ),
+    ),
+    TablaSemilla(
+        "Contabilidad",
+        "PlantillaBoveda",
+        ("IdAgencia", "TipoMovimiento", "Naturaleza"),
+        referencias=(("IdCuentaDebito", _CUENTA), ("IdCuentaCredito", _CUENTA)),
+    ),
+    TablaSemilla(
+        "Parametros",
+        "ParametroValor",
+        ("IdParametro", "IdAgencia", "VigenciaDesde"),
+        alcance=("IdParametro", "IdAgencia"),
+        filtros=_ACTIVO,
+    ),
+    TablaSemilla(
+        "Parametros",
+        "LimiteOperacion",
+        ("CodigoTipoTransaccion", "IdCanal", "GrupoID", "IdAgencia", "VigenciaDesde"),
+        alcance=("CodigoTipoTransaccion", "IdCanal", "GrupoID", "IdAgencia"),
+        filtros=_ACTIVO,
+    ),
+    TablaSemilla(*_GRUPO, ("Codigo",), id="IdGrupoProducto"),
+    TablaSemilla(*_RED, ("CodigoRed",), id="IdRed"),
+    TablaSemilla(*_BIN, ("CodigoBIN",), id="IdBIN", referencias=(("IdRed", _RED),)),
+    TablaSemilla(*_TIPO_CREDITO, ("CodigoTipoCredito",), id="IdTipoCredito"),
+    TablaSemilla(
+        *_CLASE,
+        (
+            "IdTipoProducto",
+            "IdTipoCredito",
+            "SegmentoCredito",
+            "CodigoRol",
+            "Situacion",
+            "Condicion",
+            "Tramo",
+        ),
+        id="IdClase",
+        referencias=(("IdTipoCredito", _TIPO_CREDITO),),
+    ),
+    TablaSemilla(
+        *_TASA,
+        (
+            "TipoTasa",
+            "IdTipoCredito",
+            "PlazoMaximoMeses",
+            "MontoMinimo",
+            "MontoMaximo",
+            "TasaNominalAnual",
+            "VigenciaDesde",
+        ),
+        id="IdTasaInteres",
+        alcance=("TipoTasa", "IdTipoCredito"),
+        referencias=(("IdTipoCredito", _TIPO_CREDITO),),
+    ),
+    TablaSemilla(
+        *_SEGURO,
+        ("CodigoSeguro",),
+        id="IdSeguro",
+        referencias=(("IdGrupoProducto", _GRUPO), ("IdCuentaContable", _CUENTA)),
+    ),
+    TablaSemilla(
+        *_IMPUESTO,
+        ("CodigoImpuesto",),
+        id="IdImpuesto",
+        referencias=(("IdCuentaContable", _CUENTA),),
+    ),
+    TablaSemilla(
+        "Credito",
+        "TipoCreditoImpuesto",
+        ("IdTipoCredito", "IdImpuesto"),
+        referencias=(("IdTipoCredito", _TIPO_CREDITO), ("IdImpuesto", _IMPUESTO)),
+    ),
+    TablaSemilla(
+        "Credito",
+        "TipoCreditoSeguro",
+        ("IdTipoCredito", "IdSeguro"),
+        referencias=(("IdTipoCredito", _TIPO_CREDITO), ("IdSeguro", _SEGURO)),
+    ),
+    TablaSemilla(
+        *_PRODUCTO,
+        ("CodigoProducto",),
+        id="IdProducto",
+        referencias=(
+            ("IdRed", _RED),
+            ("IdTipoCredito", _TIPO_CREDITO),
+            ("IdGrupoProducto", _GRUPO),
+        ),
+    ),
+    TablaSemilla(
+        *_SUBPRODUCTO,
+        ("CodigoSubProducto",),
+        id="IdSubProducto",
+        referencias=(("IdProducto", _PRODUCTO), ("IdBIN", _BIN)),
+    ),
     TablaSemilla(
         "ProductosFinancieros",
-        "ReglaNumeracion",
+        "SubProductoCondicion",
+        ("IdSubProducto", "VigenciaDesde"),
+        alcance=("IdSubProducto",),
+        referencias=(("IdSubProducto", _SUBPRODUCTO),),
+        # Las pendientes dependen de una solicitud de la plantilla
+        filtros=(("Estado", ("Vigente", "Programada")),),
+    ),
+    TablaSemilla(
+        "ProductosFinancieros",
+        "ProductoCanalCupo",
+        ("IdSubProducto", "IdCanal", "VigenciaDesde"),
+        alcance=("IdSubProducto", "IdCanal"),
+        referencias=(("IdSubProducto", _SUBPRODUCTO),),
+        filtros=(("EstadoCupo", ("A",)),),
+    ),
+    TablaSemilla(
+        "ProductosFinancieros",
+        "ProductoRestriccion",
+        ("IdSubProducto", "TipoRestriccion", "VigenciaDesde"),
+        alcance=("IdSubProducto", "TipoRestriccion"),
+        referencias=(("IdSubProducto", _SUBPRODUCTO),),
+        filtros=_ACTIVO,
+    ),
+    TablaSemilla(
+        "ProductosFinancieros",
+        "ProductoSeguro",
+        ("IdProducto", "IdSubProducto", "IdSeguro"),
+        referencias=_A_PRODUCTO + (("IdSeguro", _SEGURO),),
+    ),
+    TablaSemilla(
+        "ProductosFinancieros",
+        "ProductoSistemaAmortizacion",
+        ("IdProducto", "IdSubProducto", "CodigoSistema"),
+        referencias=_A_PRODUCTO,
+    ),
+    TablaSemilla(
+        "ProductosFinancieros",
+        "ProductoTasaInteres",
+        ("IdProducto", "IdSubProducto", "IdTasaInteres"),
+        referencias=_A_PRODUCTO + (("IdTasaInteres", _TASA),),
+    ),
+    TablaSemilla(
+        "Credito",
+        "CuentaPagoRubro",
+        ("IdSubProducto", "CodigoRubro", "VigenciaDesde"),
+        alcance=("IdSubProducto", "CodigoRubro"),
+        referencias=(("IdSubProducto", _SUBPRODUCTO), ("IdCuentaContable", _CUENTA)),
+    ),
+    TablaSemilla(
+        *_CONFIGURACION,
+        ("Clase", "Alcance", "VigenciaDesde"),
+        alcance=("Clase", "Alcance"),
+    ),
+    TablaSemilla(
+        *_CATEGORIA,
+        ("Codigo",),
+        id="Codigo",
+        referencias=(("IdCuentaContable", _CUENTA),),
+    ),
+    # ComisionValor no se copia: lo crea el disparador con la tarifa de esta fila
+    TablaSemilla(
+        *_COMISION,
+        ("CodigoComision",),
+        id="IdComision",
+        referencias=(
+            ("Categoria", _CATEGORIA),
+            ("IdGrupoProducto", _GRUPO),
+            ("IdCuentaContableIngreso", _CUENTA),
+        ),
+    ),
+    TablaSemilla(
+        "Transacciones",
+        "ComisionTipoTransaccion",
+        ("CodigoTipoTransaccion", "IdCanal", "IdComision", "VigenciaDesde"),
+        alcance=("CodigoTipoTransaccion", "IdCanal"),
+        referencias=(("IdComision", _COMISION),),
+        filtros=_ACTIVO,
+    ),
+    TablaSemilla(
+        "Transacciones",
+        "ExoneracionComision",
+        ("IdComision", "IdProducto", "IdSubProducto", "TipoCliente", "VigenciaDesde"),
+        alcance=("IdComision", "IdProducto", "IdSubProducto", "TipoCliente"),
+        referencias=_A_PRODUCTO + (("IdComision", _COMISION),),
+        filtros=_ACTIVO,
+    ),
+    TablaSemilla(
+        *_INTERBANCARIA,
+        ("IdAgencia", "Hito", "VigenciaDesde"),
+        alcance=("IdAgencia", "Hito"),
+    ),
+    TablaSemilla(
+        "ProductosFinancieros",
+        "ProductoComision",
+        ("IdProducto", "IdSubProducto", "IdComision"),
+        referencias=_A_PRODUCTO + (("IdComision", _COMISION),),
+    ),
+    TablaSemilla(
+        "Contabilidad",
+        "CuentaProducto",
+        ("IdClase", "IdProducto", "IdSubProducto", "VigenciaDesde"),
+        alcance=("IdClase", "IdProducto", "IdSubProducto"),
+        referencias=_A_PRODUCTO + (("IdClase", _CLASE), ("IdCuentaContable", _CUENTA)),
+        filtros=_ACTIVO,
+    ),
+    # Una regla usada no admite otra: si el subproducto ya tiene, no se inserta
+    TablaSemilla(
+        *_REGLA,
+        ("IdSubProducto", "Prefijo", "LongitudSecuencia", "VigenciaDesde"),
+        id="IdReglaNumeracion",
+        alcance=("IdSubProducto",),
+        referencias=(("IdSubProducto", _SUBPRODUCTO), ("IdReglaSecuencia", _REGLA)),
         sobreescrituras=(("Usada", False),),
     ),
     TablaSemilla(
         "ProductosFinancieros",
         "SecuenciaCuenta",
+        ("IdReglaNumeracion",),
+        referencias=(("IdReglaNumeracion", _REGLA),),
         sobreescrituras=(("UltimoNumero", 0),),
     ),
     TablaSemilla(
         "Transacciones",
         "SecuenciaComprobante",
+        ("IdAgencia", "IdCanal"),
         sobreescrituras=(("UltimoNumero", 0),),
     ),
-    TablaSemilla("Tarjeta", "BIN"),
+)
+
+# Exigen un usuario de la propia entidad nueva (FK a Organizacion.Usuarios)
+TABLAS_CON_USUARIO: frozenset[Clave] = frozenset(
+    {("Seguridad", "AccesoFuncionRol"), ("Seguridad", "PestanaRol")}
 )
 
 TABLAS_SEGURIDAD: tuple[TablaSemilla, ...] = (
-    TablaSemilla("Seguridad", "AccesoFuncionRol"),
-    TablaSemilla("Seguridad", "PestanaRol"),
-    TablaSemilla("Auditoria", "ReglaAlerta"),
-    TablaSemilla("Sistema", "TareaEntidad"),
+    TablaSemilla(
+        "Seguridad", "AccesoFuncionRol", ("Funcion", "Rol"), alcance=("IdEntidad",)
+    ),
+    TablaSemilla("Seguridad", "PestanaRol", ("Pestana",), alcance=("IdEntidad",)),
+    TablaSemilla("Auditoria", "ReglaAlerta", ("Codigo",)),
+    TablaSemilla("Sistema", "TareaEntidad", ("Codigo",)),
+)
+
+EXCLUIDAS = {
+    "Credito.ParametroPolitica": "es de solo lectura; la política va en Parametros",
+    "Transacciones.ComisionImpuesto": (
+        "cada tratamiento tributario exige una solicitud aprobada de la entidad"
+    ),
+}
+
+
+@dataclass
+class Resumen:
+    """Qué se insertó, qué filas se descartaron y qué no se sembró."""
+
+    insertadas: dict[str, int] = field(default_factory=dict)
+    omitidas: dict[str, int] = field(default_factory=dict)
+    excluidas: dict[str, str] = field(default_factory=lambda: dict(EXCLUIDAS))
+
+
+@dataclass(frozen=True)
+class _Metadatos:
+    esquema: str
+    tabla: str
+    # (nombre, tipo, anulable), sin calculadas ni rowversion
+    columnas: tuple[tuple[str, Any, bool], ...]
+    identidad: str | None
+    # (columna, tabla referida, columna referida)
+    foraneas: tuple[tuple[str, Clave, str], ...] = ()
+
+    @property
+    def nombres(self) -> frozenset[str]:
+        return frozenset(c[0] for c in self.columnas)
+
+    @property
+    def propia(self) -> bool:
+        return "IdEntidad" in self.nombres
+
+    def anulable(self, nombre: str) -> bool:
+        return next(c[2] for c in self.columnas if c[0] == nombre)
+
+    def sql(self) -> Table:
+        # Sin OUTPUT: falla en tablas con disparadores; la identidad sale de scope_identity
+        return Table(
+            self.tabla,
+            MetaData(),
+            *(
+                Column(
+                    nombre,
+                    tipo,
+                    primary_key=nombre == self.identidad,
+                    autoincrement=nombre == self.identidad,
+                )
+                for nombre, tipo, _ in self.columnas
+            ),
+            schema=self.esquema,
+            implicit_returning=False,
+        )
+
+
+_COLUMNAS_SQL = table(
+    "columns",
+    *(column(c) for c in ("object_id", "name", "is_computed", "generated_always_type")),
+    schema="sys",
 )
 
 
-@dataclass(frozen=True)
-class _Columna:
-    nombre: str
-    es_identidad: bool
-    es_calculada: bool
-    generado_siempre: int
-    es_rowversion: bool
-    anulable: bool
-
-
-@dataclass(frozen=True)
-class _Foranea:
-    columna: str
-    ref_esquema: str
-    ref_tabla: str
-    ref_columna: str
-
-
-@dataclass(frozen=True)
-class _MetadatosTabla:
-    esquema: str
-    tabla: str
-    columnas_seleccion: tuple[str, ...]
-    columnas_insercion: tuple[str, ...]
-    identidad: str | None
-    clave_unica_simple: str | None
-    clave_natural: tuple[str, ...]
-    foraneas: tuple[_Foranea, ...]
-
-
-def _q(nombre: str) -> str:
-    return "[" + nombre.replace("]", "]]") + "]"
-
-
-def _tabla_sql(esquema: str, tabla: str) -> str:
-    return f"{_q(esquema)}.{_q(tabla)}"
-
-
-def _verificar_entidades(conn: Connection, plantilla: int, nueva: int) -> None:
-    encontradas = set(
+def _generadas(conn: Connection, esquema: str, tabla: str) -> set[str]:
+    """Calculadas y GENERATED ALWAYS. El inspector omite las calculadas si no puede
+    ver su definición."""
+    c = _COLUMNAS_SQL.c
+    return set(
         conn.execute(
-            text(
-                "SELECT IdEntidad FROM Organizacion.Entidad "
-                "WHERE IdEntidad IN (:plantilla, :nueva)"
-            ),
-            {"plantilla": plantilla, "nueva": nueva},
+            select(c.name).where(
+                c.object_id == func.object_id(f"[{esquema}].[{tabla}]"),
+                (c.is_computed == 1) | (c.generated_always_type != 0),
+            )
         ).scalars()
     )
-    if plantilla not in encontradas:
-        raise ValueError(f"La entidad plantilla {plantilla} no existe.")
-    if nueva not in encontradas:
-        raise ValueError(f"La entidad destino {nueva} no existe.")
 
 
-def _leer_metadatos(
-    conn: Connection, esquema: str, tabla: str
-) -> _MetadatosTabla | None:
-    nombre_completo = f"{_q(esquema)}.{_q(tabla)}"
-    obj_id = conn.execute(
-        text("SELECT OBJECT_ID(:nombre, N'U')"),
-        {"nombre": nombre_completo},
-    ).scalar_one_or_none()
-    if obj_id is None:
+def _leer_metadatos(conn: Connection, esquema: str, tabla: str) -> _Metadatos | None:
+    inspector = inspect(conn)
+    if not inspector.has_table(tabla, schema=esquema):
         return None
-
-    filas_col = conn.execute(
-        text(
-            """
-            SELECT c.name AS nombre,
-                   c.is_identity AS es_identidad,
-                   c.is_computed AS es_calculada,
-                   c.generated_always_type AS generado_siempre,
-                   CASE
-                       WHEN c.system_type_id = :tipo_rv THEN 1 ELSE 0
-                   END AS es_rowversion,
-                   c.is_nullable AS anulable
-            FROM sys.columns AS c
-            WHERE c.object_id = :obj_id
-            ORDER BY c.column_id
-            """
-        ),
-        {"obj_id": obj_id, "tipo_rv": _TIPO_ROWVERSION},
-    ).mappings()
-    columnas = [
-        _Columna(
-            nombre=str(f["nombre"]),
-            es_identidad=bool(f["es_identidad"]),
-            es_calculada=bool(f["es_calculada"]),
-            generado_siempre=int(f["generado_siempre"]),
-            es_rowversion=bool(f["es_rowversion"]),
-            anulable=bool(f["anulable"]),
-        )
-        for f in filas_col
-    ]
-    seleccion = tuple(
-        c.nombre
-        for c in columnas
-        if not c.es_calculada and c.generado_siempre == 0 and not c.es_rowversion
-    )
-    identidad = next((c.nombre for c in columnas if c.es_identidad), None)
-    insercion = tuple(c for c in seleccion if c != identidad)
-
-    filas_fk = conn.execute(
-        text(
-            """
-            SELECT c.name AS columna,
-                   rs.name AS ref_esquema,
-                   rt.name AS ref_tabla,
-                   rc.name AS ref_columna
-            FROM sys.foreign_keys AS f
-            JOIN sys.foreign_key_columns AS fc ON fc.constraint_object_id = f.object_id
-            JOIN sys.columns AS c
-                ON c.object_id = fc.parent_object_id
-               AND c.column_id = fc.parent_column_id
-            JOIN sys.tables AS rt ON rt.object_id = f.referenced_object_id
-            JOIN sys.schemas AS rs ON rs.schema_id = rt.schema_id
-            JOIN sys.columns AS rc
-                ON rc.object_id = fc.referenced_object_id
-               AND rc.column_id = fc.referenced_column_id
-            WHERE f.parent_object_id = :obj_id
-            ORDER BY f.name, fc.constraint_column_id
-            """
-        ),
-        {"obj_id": obj_id},
-    ).mappings()
-    foraneas = tuple(
-        _Foranea(
-            columna=str(f["columna"]),
-            ref_esquema=str(f["ref_esquema"]),
-            ref_tabla=str(f["ref_tabla"]),
-            ref_columna=str(f["ref_columna"]),
-        )
-        for f in filas_fk
-        if str(f["columna"]) != "IdEntidad"
-    )
-
-    filas_idx = conn.execute(
-        text(
-            """
-            SELECT i.index_id AS id_indice,
-                   i.is_primary_key AS es_pk,
-                   c.name AS columna
-            FROM sys.indexes AS i
-            JOIN sys.index_columns AS ic
-                ON ic.object_id = i.object_id AND ic.index_id = i.index_id
-            JOIN sys.columns AS c
-                ON c.object_id = ic.object_id AND c.column_id = ic.column_id
-            WHERE i.object_id = :obj_id
-              AND i.is_unique = 1
-              AND i.is_disabled = 0
-              AND i.filter_definition IS NULL
-              AND ic.is_included_column = 0
-            ORDER BY i.is_primary_key DESC, i.index_id, ic.key_ordinal
-            """
-        ),
-        {"obj_id": obj_id},
-    ).mappings()
-
-    indices: dict[tuple[int, bool], list[str]] = {}
-    for f in filas_idx:
-        col = str(f["columna"])
-        if col == "IdEntidad":
+    columnas: list[tuple[str, Any, bool]] = []
+    identidad = None
+    generadas = _generadas(conn, esquema, tabla)
+    for c in inspector.get_columns(tabla, schema=esquema):
+        if c["name"] in generadas or isinstance(c["type"], (TIMESTAMP, ROWVERSION)):
             continue
-        clave_idx = (int(f["id_indice"]), bool(f["es_pk"]))
-        indices.setdefault(clave_idx, []).append(col)
-
-    pk_cols: tuple[str, ...] = ()
-    for (_, es_pk), cols_idx in indices.items():
-        if es_pk:
-            pk_cols = tuple(cols_idx)
-            break
-
-    clave_natural: tuple[str, ...] = ()
-    if pk_cols and identidad not in pk_cols:
-        clave_natural = pk_cols
-    else:
-        for (_, es_pk), cols_idx in indices.items():
-            if not es_pk and cols_idx and identidad not in cols_idx:
-                clave_natural = tuple(cols_idx)
-                break
-    if not clave_natural:
-        clave_natural = tuple(c for c in insercion if c != "IdEntidad")
-
-    clave_unica_simple = identidad
-    if clave_unica_simple is None and len(pk_cols) == 1:
-        clave_unica_simple = pk_cols[0]
-
-    return _MetadatosTabla(
-        esquema=esquema,
-        tabla=tabla,
-        columnas_seleccion=seleccion,
-        columnas_insercion=insercion,
-        identidad=identidad,
-        clave_unica_simple=clave_unica_simple,
-        clave_natural=clave_natural,
-        foraneas=foraneas,
+        columnas.append((c["name"], c["type"], bool(c["nullable"])))
+        if c.get("identity") or c.get("autoincrement") is True:
+            identidad = c["name"]
+    foraneas = tuple(
+        (col, (fk["referred_schema"] or esquema, fk["referred_table"]), ref)
+        for fk in inspector.get_foreign_keys(tabla, schema=esquema)
+        for col, ref in zip(
+            fk["constrained_columns"], fk["referred_columns"], strict=True
+        )
+        if col != "IdEntidad"
     )
+    return _Metadatos(esquema, tabla, tuple(columnas), identidad, foraneas)
 
 
-def _leer_filas(
-    conn: Connection,
-    spec: TablaSemilla,
-    meta: _MetadatosTabla,
-    plantilla: int,
-) -> list[dict[str, Any]]:
-    cols_sql = ", ".join(_q(c) for c in meta.columnas_seleccion)
-    condiciones = ["IdEntidad = :plantilla"]
-    if spec.filtro_sql:
-        condiciones.append(f"({spec.filtro_sql})")
-    orden = (
-        f" ORDER BY {_q(meta.clave_unica_simple)}" if meta.clave_unica_simple else ""
-    )
-    sql = (
-        f"SELECT {cols_sql} FROM {_tabla_sql(meta.esquema, meta.tabla)} "
-        f"WHERE {' AND '.join(condiciones)}{orden}"
-    )
-    filas = conn.execute(text(sql), {"plantilla": plantilla}).mappings()
-    return [dict(f) for f in filas]
+class _Base:
+    """Metadatos y filas de la plantilla de una base."""
 
+    def __init__(self, conn: Connection, specs: tuple[TablaSemilla, ...]) -> None:
+        self.specs = {s.clave: s for s in specs}
+        self.metadatos: dict[Clave, _Metadatos] = {}
+        self.origen: dict[Clave, list[Fila]] = {}
+        self._conn = conn
 
-def _ordenar_por_autoreferencia(
-    filas: list[dict[str, Any]],
-    meta: _MetadatosTabla,
-) -> list[dict[str, Any]]:
-    id_col = meta.clave_unica_simple
-    if id_col is None:
-        return filas
-    auto_cols = tuple(
-        fk.columna
-        for fk in meta.foraneas
-        if (fk.ref_esquema, fk.ref_tabla) == (meta.esquema, meta.tabla)
-    )
-    if not auto_cols:
-        return filas
+    def meta(self, clave: Clave) -> _Metadatos:
+        if clave not in self.metadatos:
+            meta = _leer_metadatos(self._conn, *clave)
+            if meta is None:
+                raise SemillaError(f"Falta la tabla {'.'.join(clave)}.")
+            self.metadatos[clave] = meta
+        return self.metadatos[clave]
 
-    todos_ids = {f[id_col] for f in filas if f.get(id_col) is not None}
-    disponibles: set[Any] = set()
-    pendientes = list(filas)
-    ordenadas: list[dict[str, Any]] = []
-
-    while pendientes:
-        siguientes: list[dict[str, Any]] = []
-        progreso = False
-        for fila in pendientes:
-            listo = all(
-                fila.get(col) is None
-                or fila[col] not in todos_ids
-                or fila[col] in disponibles
-                for col in auto_cols
+    def leer(self, spec: TablaSemilla, plantilla: int) -> None:
+        meta = self.meta(spec.clave)
+        if not meta.propia:
+            return
+        pedidas = {*spec.clave_natural, *spec.alcance, *(c for c, _ in spec.filtros)}
+        if spec.id:
+            pedidas.add(spec.id)
+        faltan = sorted(pedidas - meta.nombres)
+        if faltan:
+            raise SemillaError(
+                f"{spec.nombre_completo}: faltan las columnas {', '.join(faltan)}."
             )
-            if listo:
-                ordenadas.append(fila)
-                if fila.get(id_col) is not None:
-                    disponibles.add(fila[id_col])
-                progreso = True
-            else:
-                siguientes.append(fila)
-        if not progreso:
-            ordenadas.extend(siguientes)
-            break
-        pendientes = siguientes
+        t = meta.sql()
+        consulta = select(*t.c).where(t.c.IdEntidad == plantilla)
+        for nombre, valores in spec.filtros:
+            consulta = consulta.where(t.c[nombre].in_(valores))
+        orden = spec.id or meta.identidad
+        if orden:
+            consulta = consulta.order_by(t.c[orden])
+        self.origen[spec.clave] = [
+            dict(f) for f in self._conn.execute(consulta).mappings()
+        ]
 
+
+def _ordenar_por_autoreferencia(spec: TablaSemilla, filas: list[Fila]) -> list[Fila]:
+    propias = [col for col, padre in spec.referencias if padre == spec.clave]
+    if not propias or spec.id is None:
+        return filas
+    todos = {f[spec.id] for f in filas}
+    listos: set[Any] = set()
+    pendientes = list(filas)
+    ordenadas: list[Fila] = []
+    while pendientes:
+        ahora = [
+            f
+            for f in pendientes
+            if all(f.get(c) not in todos or f[c] in listos for c in propias)
+        ]
+        if not ahora:
+            raise SemillaError(f"{spec.nombre_completo}: referencias circulares.")
+        ordenadas += ahora
+        listos |= {f[spec.id] for f in ahora}
+        pendientes = [f for f in pendientes if f[spec.id] not in listos]
     return ordenadas
 
 
-def _construir_where_natural(
-    meta: _MetadatosTabla,
-    fila: dict[str, Any],
-    nueva: int,
-) -> tuple[str, dict[str, Any]]:
-    clausulas: list[str] = []
-    params: dict[str, Any] = {}
-    if "IdEntidad" in meta.columnas_seleccion:
-        clausulas.append("[IdEntidad] = :id_entidad")
-        params["id_entidad"] = nueva
-    for idx, col in enumerate(meta.clave_natural):
-        valor = fila.get(col)
-        if valor is None:
-            clausulas.append(f"{_q(col)} IS NULL")
-        else:
-            nombre_p = f"k_{idx}"
-            clausulas.append(f"{_q(col)} = :{nombre_p}")
-            params[nombre_p] = valor
-    return " AND ".join(clausulas), params
+class _Siembra:
+    """Escritura de una base, con los remapeos de identificadores."""
 
+    def __init__(
+        self, base: _Base, nueva: int, usuario: int | None, resumen: Resumen
+    ) -> None:
+        self.base = base
+        self.nueva = nueva
+        self.usuario = usuario
+        self.resumen = resumen
+        self.mapas: dict[Clave, dict[Any, Any]] = {}
+        self.descartados: dict[Clave, set[Any]] = {}
 
-def _buscar_existente(
-    conn: Connection,
-    meta: _MetadatosTabla,
-    fila: dict[str, Any],
-    nueva: int,
-) -> tuple[bool, Any]:
-    where_sql, params = _construir_where_natural(meta, fila, nueva)
-    tabla_sql = _tabla_sql(meta.esquema, meta.tabla)
-    if meta.identidad is not None:
-        sql = f"SELECT TOP (1) {_q(meta.identidad)} FROM {tabla_sql} WHERE {where_sql}"
-        existente = conn.execute(text(sql), params).scalar_one_or_none()
-        return (existente is not None), existente
-    sql = f"SELECT TOP (1) 1 FROM {tabla_sql} WHERE {where_sql}"
-    existe = conn.execute(text(sql), params).scalar_one_or_none() is not None
-    return existe, None
-
-
-def _insertar_fila(
-    conn: Connection,
-    meta: _MetadatosTabla,
-    fila: dict[str, Any],
-) -> Any:
-    cols = meta.columnas_insercion
-    cols_sql = ", ".join(_q(c) for c in cols)
-    vals_sql = ", ".join(f":v_{i}" for i in range(len(cols)))
-    params = {f"v_{i}": fila.get(c) for i, c in enumerate(cols)}
-    tabla_sql = _tabla_sql(meta.esquema, meta.tabla)
-
-    if meta.identidad is not None:
-        sql = (
-            "SET NOCOUNT ON; "
-            "DECLARE @ids TABLE (Id bigint); "
-            f"INSERT INTO {tabla_sql} ({cols_sql}) "
-            f"OUTPUT INSERTED.{_q(meta.identidad)} INTO @ids "
-            f"VALUES ({vals_sql}); "
-            "SELECT Id FROM @ids;"
+    def _remapear(
+        self, spec: TablaSemilla, col: str, padre: Clave, valor: Any
+    ) -> tuple[bool, Any]:
+        """(False, None) si la fila depende de una que no se sembró."""
+        if padre in self.base.specs:
+            if not self.base.meta(padre).propia:
+                return True, valor
+            if valor in self.mapas.get(padre, {}):
+                return True, self.mapas[padre][valor]
+            if valor in self.descartados.get(padre, ()):
+                return False, None
+        elif not self.base.meta(padre).propia:
+            return True, valor
+        raise SemillaError(
+            f"{spec.nombre_completo}.{col}: sin equivalente en {'.'.join(padre)}."
         )
-        return int(conn.execute(text(sql), params).scalar_one())
 
-    sql = f"INSERT INTO {tabla_sql} ({cols_sql}) VALUES ({vals_sql})"
-    conn.execute(text(sql), params)
-    return None
+    def _referencias(
+        self, spec: TablaSemilla, meta: _Metadatos
+    ) -> Iterable[tuple[str, Clave]]:
+        refs: dict[str, Clave] = {}
+        for col, padre, ref in meta.foraneas:
+            destino = self.base.specs.get(padre)
+            # En una FK compuesta solo se remapea la columna que es el id del padre
+            if destino is None or ref == destino.id:
+                refs[col] = padre
+        refs.update(spec.referencias)
+        return (
+            (col, padre)
+            for col, padre in refs.items()
+            if col in meta.nombres and col != "IdAgencia" and col not in _COLUMNAS_TRAZA
+        )
 
+    def preparar(
+        self, spec: TablaSemilla, meta: _Metadatos, origen: Fila
+    ) -> Fila | None:
+        fila = dict(origen)
+        fila["IdEntidad"] = self.nueva
+        for col, valor in spec.sobreescrituras:
+            if col in meta.nombres:
+                fila[col] = valor
+        for col in _COLUMNAS_TRAZA & meta.nombres:
+            if meta.anulable(col):
+                fila[col] = None
+            elif col in _COLUMNAS_USUARIO:
+                fila[col] = USUARIO_SIEMBRA if self.usuario is None else self.usuario
+            else:
+                raise SemillaError(f"{spec.nombre_completo}.{col} es obligatoria.")
 
-def _preparar_fila(
-    spec: TablaSemilla,
-    meta: _MetadatosTabla,
-    fila: dict[str, Any],
-    nueva: int,
-    remaps: dict[tuple[str, str], dict[Any, Any]],
-) -> dict[str, Any] | None:
-    preparada = dict(fila)
-    if "IdEntidad" in meta.columnas_insercion:
-        preparada["IdEntidad"] = nueva
-    for col, valor in spec.sobreescrituras:
-        if col in meta.columnas_insercion:
-            preparada[col] = valor
-
-    for fk in meta.foraneas:
-        valor_fk = preparada.get(fk.columna)
-        if valor_fk is None:
-            continue
-        ref = (fk.ref_esquema, fk.ref_tabla)
-        if ref in remaps:
-            mapa = remaps[ref]
-            if valor_fk not in mapa:
+        agencia = fila.get("IdAgencia")
+        if spec.clave != _AGENCIA and agencia is not None:
+            matriz = self.mapas.get(_AGENCIA, {})
+            if agencia not in matriz:
                 return None
-            preparada[fk.columna] = mapa[valor_fk]
-    return preparada
+            fila["IdAgencia"] = matriz[agencia]
 
-
-def _sembrar_base(
-    base: DbName,
-    tablas: tuple[TablaSemilla, ...],
-    plantilla: int,
-    nueva: int,
-) -> dict[str, int]:
-    """Lee desde `plantilla` y escribe en `nueva` usando contextos separados."""
-    metadatos: dict[tuple[str, str], _MetadatosTabla] = {}
-    datos_origen: dict[tuple[str, str], list[dict[str, Any]]] = {}
-
-    with en_entidad(Entidad(plantilla)), get_engine(base).connect() as conn_lectura:
-        for spec in tablas:
-            meta = _leer_metadatos(conn_lectura, spec.esquema, spec.tabla)
-            if meta is None:
-                logger.warning(
-                    "semillas: tabla no encontrada en %s: %s",
-                    base,
-                    spec.nombre_completo,
-                )
+        for col, padre in self._referencias(spec, meta):
+            if fila[col] is None:
                 continue
-            metadatos[spec.clave] = meta
-            filas = _leer_filas(conn_lectura, spec, meta, plantilla)
-            datos_origen[spec.clave] = _ordenar_por_autoreferencia(filas, meta)
+            sigue, fila[col] = self._remapear(spec, col, padre, fila[col])
+            if not sigue:
+                return None
 
-    remaps: dict[tuple[str, str], dict[Any, Any]] = {}
-    insertadas: dict[str, int] = {}
+        if spec.clave == _CONFIGURACION and not self._configuracion(spec, fila):
+            return None
+        return fila
 
-    with en_entidad(Entidad(nueva)), get_engine(base).begin() as conn_escritura:
-        for spec in tablas:
-            meta = metadatos.get(spec.clave)
-            if meta is None:
+    def _configuracion(self, spec: TablaSemilla, fila: Fila) -> bool:
+        """`Alcance` y las cuentas de `Filas` son ids de la plantilla."""
+        if fila["Alcance"]:
+            padre = _SUBPRODUCTO if fila["Clase"] in POR_SUBPRODUCTO else _TIPO_CREDITO
+            sigue, fila["Alcance"] = self._remapear(
+                spec, "Alcance", padre, fila["Alcance"]
+            )
+            if not sigue:
+                return False
+        filas = json.loads(fila["Filas"])
+        con_cuenta = [r for r in filas if r.get("idCuentaContable") is not None]
+        for rubro in con_cuenta:
+            sigue, rubro["idCuentaContable"] = self._remapear(
+                spec, "Filas.idCuentaContable", _CUENTA, rubro["idCuentaContable"]
+            )
+            if not sigue:
+                return False
+        if con_cuenta:
+            fila["Filas"] = json.dumps(filas, ensure_ascii=False, separators=(",", ":"))
+        return True
+
+    def sembrar(self, conn: Connection, spec: TablaSemilla) -> None:
+        nombre = spec.nombre_completo
+        meta = self.base.meta(spec.clave)
+        if not meta.propia:
+            self.resumen.excluidas[nombre] = "es un catálogo común"
+            return
+        t = meta.sql()
+        id_col = spec.id or meta.identidad
+        # Se lee una vez, antes de insertar: varias versiones de la plantilla entran juntas
+        claves: dict[tuple[Any, ...], Any] = {}
+        repetidas: set[tuple[Any, ...]] = set()
+        alcances: set[tuple[Any, ...]] = set()
+        for f in conn.execute(
+            select(*t.c).where(t.c.IdEntidad == self.nueva)
+        ).mappings():
+            clave = tuple(f[c] for c in spec.clave_natural)
+            if clave in claves:
+                repetidas.add(clave)
+            claves[clave] = f[id_col] if id_col else None
+            if spec.alcance:
+                alcances.add(tuple(f[c] for c in spec.alcance))
+
+        mapa = self.mapas.setdefault(spec.clave, {})
+        descartados = self.descartados.setdefault(spec.clave, set())
+        insertadas = omitidas = 0
+        for origen in _ordenar_por_autoreferencia(spec, self.base.origen[spec.clave]):
+            fila = self.preparar(spec, meta, origen)
+            if fila is None:
+                omitidas += 1
+                if id_col:
+                    descartados.add(origen[id_col])
                 continue
-            if meta.clave_unica_simple is not None:
-                remaps.setdefault(spec.clave, {})
-            conteo = 0
-            for fila_origen in datos_origen.get(spec.clave, []):
-                preparada = _preparar_fila(spec, meta, fila_origen, nueva, remaps)
-                if preparada is None:
+            clave = tuple(fila[c] for c in spec.clave_natural)
+            if clave in claves:
+                if id_col and clave in repetidas:
+                    descartados.add(origen[id_col])
                     continue
-                existe, id_existente = _buscar_existente(
-                    conn_escritura, meta, preparada, nueva
-                )
-                if existe:
-                    if (
-                        meta.clave_unica_simple is not None
-                        and fila_origen.get(meta.clave_unica_simple) is not None
-                    ):
-                        valor_nuevo = (
-                            id_existente
-                            if meta.identidad is not None
-                            else preparada[meta.clave_unica_simple]
-                        )
-                        remaps[spec.clave][fila_origen[meta.clave_unica_simple]] = (
-                            valor_nuevo
-                        )
-                    continue
+                nuevo_id = claves[clave]
+            elif spec.alcance and tuple(fila[c] for c in spec.alcance) in alcances:
+                if id_col:
+                    descartados.add(origen[id_col])
+                continue
+            else:
+                valores = {k: v for k, v in fila.items() if k != meta.identidad}
+                resultado = conn.execute(insert(t).values(valores))
+                insertadas += 1
+                if meta.identidad and id_col == meta.identidad:
+                    nuevo_id = (resultado.inserted_primary_key or (None,))[0]
+                    if nuevo_id is None:
+                        raise SemillaError(f"{nombre}: no se obtuvo la identidad.")
+                else:
+                    nuevo_id = fila[id_col] if id_col else None
+            if id_col:
+                mapa[origen[id_col]] = nuevo_id
 
-                nuevo_id = _insertar_fila(conn_escritura, meta, preparada)
-                conteo += 1
-                if (
-                    meta.clave_unica_simple is not None
-                    and fila_origen.get(meta.clave_unica_simple) is not None
-                ):
-                    valor_nuevo = (
-                        nuevo_id
-                        if meta.identidad is not None
-                        else preparada[meta.clave_unica_simple]
-                    )
-                    remaps[spec.clave][fila_origen[meta.clave_unica_simple]] = (
-                        valor_nuevo
-                    )
-            insertadas[spec.nombre_completo] = conteo
-    return insertadas
+        self.resumen.insertadas[nombre] = insertadas
+        if omitidas:
+            self.resumen.omitidas[nombre] = omitidas
 
 
-def sembrar_entidad(id_entidad: int, *, plantilla: int = PLANTILLA_POR_DEFECTO) -> None:
-    """Siembra catálogos, parámetros, plan de cuentas, matriz y numeraciones.
+def _hoy() -> date:
+    return datetime.now(timezone(timedelta(hours=-5))).date()
 
-    Copia desde ``plantilla`` (por defecto 1) hacia ``id_entidad``. No copia
-    datos de socios, cuentas, tarjetas ni movimientos. Idempotente.
+
+def _tarifas_vigentes(base: _Base, conn: Connection, plantilla: int) -> None:
+    """La comisión nueva nace con la tarifa vigente hoy en la plantilla y con la
+    vigencia abierta o el último fin de sus versiones."""
+    if not base.meta(_COMISION).propia:
+        return
+    t = base.meta(_COMISION_VALOR).sql()
+    hoy = _hoy()
+    versiones: dict[Any, list[Fila]] = {}
+    for f in conn.execute(select(*t.c).where(t.c.IdEntidad == plantilla)).mappings():
+        versiones.setdefault(f["IdComision"], []).append(dict(f))
+    for fila in base.origen[_COMISION]:
+        propias = versiones.get(fila["IdComision"])
+        if not propias:
+            continue
+        for v in propias:
+            if v["VigenciaDesde"] <= hoy and (
+                v["VigenciaHasta"] is None or v["VigenciaHasta"] > hoy
+            ):
+                fila["Valor"] = v["Valor"]
+        if "VigenciaHasta" in fila:
+            fines = [v["VigenciaHasta"] for v in propias]
+            fila["VigenciaHasta"] = None if None in fines else max(fines)
+
+
+def _cargar(conn: Connection, specs: tuple[TablaSemilla, ...], plantilla: int) -> _Base:
+    base = _Base(conn, specs)
+    for spec in specs:
+        base.leer(spec, plantilla)
+        # Los padres se consultan ya, con la conexión abierta
+        for _, padre in spec.referencias:
+            base.meta(padre)
+        for _, padre, _ in base.meta(spec.clave).foraneas:
+            base.meta(padre)
+    if _COMISION in base.specs:
+        _tarifas_vigentes(base, conn, plantilla)
+    return base
+
+
+# Registro de SeguridadDB y perfil de CooperativaDB
+_REGISTRO = table(
+    "Entidad",
+    *(column(c) for c in ("IdEntidad", "Nombre", "RUC", "IdOrganizacionWorkOS")),
+    schema="Organizacion",
+)
+_PERFIL = table(
+    "Entidad",
+    *(
+        column(c)
+        for c in (
+            "IdEntidad",
+            "RUC",
+            "RazonSocial",
+            "FechaConstitucion",
+            "RepresentanteLegal",
+            "IdentificacionRepresentante",
+            "Estado",
+            "ModificadoPor",
+        )
+    ),
+    schema="Organizacion",
+)
+_USUARIOS = table(
+    "Usuarios",
+    column("IdEntidad"),
+    column("UsuarioID"),
+    schema="Organizacion",
+)
+
+
+def _registro(conn: Connection, plantilla: int, nueva: int) -> Fila:
+    filas = {
+        f["IdEntidad"]: dict(f)
+        for f in conn.execute(
+            select(_REGISTRO).where(_REGISTRO.c.IdEntidad.in_((plantilla, nueva)))
+        ).mappings()
+    }
+    if plantilla not in filas:
+        raise SemillaError(f"La entidad plantilla {plantilla} no existe.")
+    if nueva not in filas:
+        raise SemillaError(f"La entidad destino {nueva} no existe.")
+    return filas[nueva]
+
+
+def _perfil_nuevo(registro: Fila, nueva: int, usuario: int | None) -> Fila:
+    """Perfil mínimo en CooperativaDB; los marcadores se completan editando el perfil."""
+    if not registro["Nombre"] or not registro["RUC"]:
+        raise SemillaError(f"La entidad {nueva} no tiene nombre o RUC en el registro.")
+    return {
+        "IdEntidad": nueva,
+        "RUC": registro["RUC"],
+        "RazonSocial": registro["Nombre"],
+        "FechaConstitucion": FECHA_PENDIENTE,
+        "RepresentanteLegal": PENDIENTE,
+        "IdentificacionRepresentante": PENDIENTE,
+        "Estado": "A",
+        "ModificadoPor": USUARIO_SIEMBRA if usuario is None else usuario,
+    }
+
+
+def sembrar(
+    id_entidad: int,
+    *,
+    plantilla: int = PLANTILLA_POR_DEFECTO,
+    id_usuario: int | None = None,
+) -> Resumen:
+    """Como `sembrar_entidad`, pero devuelve lo insertado, descartado y excluido.
+
+    `id_usuario` es un usuario de la entidad nueva; sin él no se copian los
+    accesos por función ni por pestaña.
     """
     if id_entidad <= 0 or plantilla <= 0:
         raise ValueError("Los identificadores de entidad deben ser positivos.")
     if id_entidad == plantilla:
         raise ValueError("La entidad destino debe ser distinta de la plantilla.")
 
-    with get_engine("seguridad").connect() as conn:
-        _verificar_entidades(conn, plantilla, id_entidad)
+    resumen = Resumen()
+    origen, destino = Entidad(plantilla), Entidad(id_entidad)
+    seguridad: DbName = "seguridad"
+    cooperativa: DbName = "cooperativa"
+    specs_seguridad = TABLAS_SEGURIDAD
+    if id_usuario is None:
+        specs_seguridad = tuple(
+            s for s in TABLAS_SEGURIDAD if s.clave not in TABLAS_CON_USUARIO
+        )
+        for clave in sorted(TABLAS_CON_USUARIO):
+            resumen.excluidas[".".join(clave)] = (
+                "falta un usuario de la entidad nueva (--usuario)"
+            )
 
-    coop = _sembrar_base("cooperativa", TABLAS_COOPERATIVA, plantilla, id_entidad)
-    seg = _sembrar_base("seguridad", TABLAS_SEGURIDAD, plantilla, id_entidad)
-    total = sum(coop.values()) + sum(seg.values())
+    # Primero se lee y valida todo; recién después se escribe
+    with get_engine(seguridad).connect() as conn:
+        registro = _registro(conn, plantilla, id_entidad)
+    with en_entidad(destino):
+        with get_engine(seguridad).connect() as conn:
+            if (
+                id_usuario is not None
+                and conn.execute(
+                    select(_USUARIOS.c.UsuarioID).where(
+                        _USUARIOS.c.IdEntidad == id_entidad,
+                        _USUARIOS.c.UsuarioID == id_usuario,
+                    )
+                ).first()
+                is None
+            ):
+                raise SemillaError(
+                    f"El usuario {id_usuario} no es de la entidad {id_entidad}."
+                )
+        with get_engine(cooperativa).connect() as conn:
+            existe = conn.execute(
+                select(_PERFIL.c.IdEntidad).where(_PERFIL.c.IdEntidad == id_entidad)
+            ).first()
+    perfil = None if existe else _perfil_nuevo(registro, id_entidad, id_usuario)
+
+    organizacion = registro["IdOrganizacionWorkOS"]
+    specs_cooperativa = TABLAS_COOPERATIVA
+    if not organizacion:
+        specs_cooperativa = tuple(
+            s for s in TABLAS_COOPERATIVA if s.clave != _INTERBANCARIA
+        )
+        resumen.excluidas[".".join(_INTERBANCARIA)] = (
+            "la entidad no tiene organización vinculada; repita después de crearla"
+        )
+
+    with en_entidad(origen):
+        with get_engine(cooperativa).connect() as conn:
+            base_coop = _cargar(conn, specs_cooperativa, plantilla)
+        with get_engine(seguridad).connect() as conn:
+            base_seg = _cargar(conn, specs_seguridad, plantilla)
+    if base_coop.meta(_AGENCIA).propia and not base_coop.origen[_AGENCIA]:
+        raise SemillaError(f"La entidad plantilla {plantilla} no tiene agencia matriz.")
+    for fila in base_coop.origen.get(_INTERBANCARIA, []):
+        fila["IdOrganizacion"] = organizacion
+
+    with en_entidad(destino):
+        with get_engine(cooperativa).begin() as conn:
+            if perfil is not None:
+                conn.execute(insert(_PERFIL).values(perfil))
+                resumen.insertadas["Organizacion.Entidad"] = 1
+            siembra = _Siembra(base_coop, id_entidad, id_usuario, resumen)
+            for spec in specs_cooperativa:
+                siembra.sembrar(conn, spec)
+        with get_engine(seguridad).begin() as conn:
+            siembra = _Siembra(base_seg, id_entidad, id_usuario, resumen)
+            for spec in specs_seguridad:
+                siembra.sembrar(conn, spec)
+
     logger.info(
-        "semillas: entidad=%s plantilla=%s filas_insertadas=%s",
+        "semillas: entidad=%s plantilla=%s insertadas=%s omitidas=%s excluidas=%s",
         id_entidad,
         plantilla,
-        total,
+        sum(resumen.insertadas.values()),
+        resumen.omitidas,
+        sorted(resumen.excluidas),
     )
+    return resumen
+
+
+def sembrar_entidad(
+    id_entidad: int,
+    *,
+    plantilla: int = PLANTILLA_POR_DEFECTO,
+    id_usuario: int | None = None,
+) -> None:
+    """Siembra catálogos, parámetros, plan de cuentas, matriz y numeraciones.
+
+    Copia desde `plantilla` (por defecto 1) hacia `id_entidad`. No copia datos de
+    socios, cuentas, tarjetas ni movimientos. Repetible.
+    """
+    sembrar(id_entidad, plantilla=plantilla, id_usuario=id_usuario)
