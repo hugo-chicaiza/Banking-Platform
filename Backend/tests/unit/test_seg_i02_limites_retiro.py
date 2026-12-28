@@ -1,6 +1,7 @@
 from datetime import datetime
 from decimal import Decimal
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
@@ -108,7 +109,9 @@ def test_excedente_en_el_nucleo_rechaza_cajero_y_pide_aprobacion_en_caja(
                 Decimal(150),
                 prevalidacion=False,
             )
-        assert error.value.error.detail["code"] == "CUPO_DIARIO_EXCEDIDO"
+        detalle = cast(object, error.value.error.detail)
+        assert isinstance(detalle, dict)
+        assert detalle["code"] == "CUPO_DIARIO_EXCEDIDO"
     else:
         resultado = nucleo._validar(
             conn, adaptador, peticion, "Retiro", 2, 5, Decimal(150), prevalidacion=False

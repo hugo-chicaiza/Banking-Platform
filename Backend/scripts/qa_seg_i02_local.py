@@ -84,12 +84,11 @@ def preparar_cooperativa(nombre, db, migracion):
             VALUES (1, 'Retiro', 1, 500, '20261228', 'A');
         """)
         migrar(conn, nombre, migracion)
-        assert (
-            conn.exec_driver_sql("""
+        heredado = conn.exec_driver_sql("""
             SELECT MontoMaximoDiario FROM Parametros.LimiteOperacion WHERE IdCanal = 1
         """).scalar_one()
-            == 500
-        )
+        if heredado != 500:
+            raise AssertionError(f"El límite anterior cambió a {heredado}.")
 
         # Comprueba las dos direcciones con datos heredados, antes de sembrar límites nuevos.
         migrar(
@@ -152,21 +151,30 @@ def probar_limites():
                 )
                 return True
 
-        assert retiro(1, 1, 5)
-        assert not retiro(1, 2, 5)
+        if not retiro(1, 1, 5):
+            raise AssertionError("Se rechazó el primer retiro en Caja.")
+        if retiro(1, 2, 5):
+            raise AssertionError(
+                "ATM aceptó un retiro que excede el límite compartido."
+            )
         with db.begin() as conn:
             entidad(conn, 2)
-            assert limites_retiro.acumulado(conn, 5, 31, 7) == (Decimal(0), Decimal(0))
+            acumulado = limites_retiro.acumulado(conn, 5, 31, 7)
+            if acumulado != (Decimal(0), Decimal(0)):
+                raise AssertionError(
+                    f"La segunda cooperativa heredó el acumulado {acumulado}."
+                )
 
         # Dos canales y cuentas distintas para la misma persona en la segunda cooperativa.
         barrera = Barrier(2)
         with ThreadPoolExecutor(max_workers=2) as hilos:
             caja = hilos.submit(retiro, 2, 1, 5, sincronizar=barrera)
             cajero = hilos.submit(retiro, 2, 2, 6, sincronizar=barrera)
-            assert sorted((caja.result(timeout=15), cajero.result(timeout=15))) == [
-                False,
-                True,
-            ]
+            resultados = sorted((caja.result(timeout=15), cajero.result(timeout=15)))
+            if resultados != [False, True]:
+                raise AssertionError(
+                    f"Se esperaba un solo retiro aceptado: {resultados}."
+                )
         print(
             f"SQL {nombre}: migración arriba/abajo, límite entre canales y dos entidades verificados."
         )

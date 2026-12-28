@@ -5,7 +5,6 @@ from decimal import Decimal
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.core.database.entidad import declarar_recurso
 
 _CONSUMO = text("""
     SELECT COALESCE(SUM(CASE WHEN t.IdCuenta = :cuenta THEN t.Monto END), 0)
@@ -58,9 +57,12 @@ def supera_limite(
     # cuando retira de dos cuentas distintas. Ambos se liberan al confirmar el retiro.
     if limites.limite_persona is not None:
         codigo = conn.execute(
-            text(f"""
+            text("""
                 SET NOCOUNT ON;
-                {declarar_recurso(":recurso")}
+                DECLARE @entidad smallint = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'));
+                DECLARE @recurso nvarchar(255) = CONCAT(
+                    :recurso, CASE WHEN @entidad <> 1 THEN CONCAT(N':', @entidad) END
+                );
                 DECLARE @resultado int;
                 EXEC @resultado = sys.sp_getapplock @Resource=@recurso, @LockMode='Exclusive',
                      @LockOwner='Transaction', @LockTimeout=5000;
