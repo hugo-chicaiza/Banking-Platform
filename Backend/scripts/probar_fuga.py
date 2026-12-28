@@ -328,6 +328,20 @@ def _probar_tabla(
     return casos
 
 
+def _control_sin_filtro(conn: Connection, tabla: str, politica: str) -> str:
+    """Control negativo: al quitar el FILTER de la tabla, la lectura cruzada tiene que ver
+    filas. El `DROP` se revierte con la transacción. Sin esto, la batería no prueba que
+    detectaría la falta de un filtro."""
+    fila, error = _intento(
+        conn,
+        2,
+        f"SELECT COUNT_BIG(*) FROM {tabla} WHERE IdEntidad <> 2",  # nosec B608
+        leer=True,
+        antes=[f"ALTER SECURITY POLICY {politica} DROP FILTER PREDICATE ON {tabla}"],
+    )
+    return "ok" if error is None and fila[0] > 0 else "no concluyente"
+
+
 def probar_pool(url: URL) -> list[tuple[str, str]]:
     """Contrato que debe cumplir la fase 2, con un motor propio (no el de la aplicación)."""
     casos = []
@@ -381,7 +395,8 @@ def main() -> int:
             print(f"Negado: {nombre} no está marcada como copia desechable.")
             return 2
         tablas = conn.execute(TABLAS_SQL).mappings().all()
-        fallos = revisar(tablas, conn.execute(_PREDICADOS_SQL).mappings().all())
+        predicados = conn.execute(_PREDICADOS_SQL).mappings().all()
+        fallos = revisar(tablas, predicados)
         if fallos:
             print("Cobertura incompleta (verificar_aislamiento):", *fallos, sep="\n  ")
             return 1
@@ -393,6 +408,11 @@ def main() -> int:
         }
         foraneas = _foraneas(conn)
         referidas = _referencias(conn)
+        filtros = {
+            (p["esquema"], p["tabla"]): f"{ESQUEMA}.{_c(p['politica'])}"
+            for p in predicados
+            if p["clase"] == "FILTER"
+        }
         conn.commit()
 
         resultados = []
@@ -400,16 +420,17 @@ def main() -> int:
         try:
             for clave, cols in columnas.items():
                 tabla = f"{_c(clave[0])}.{_c(clave[1])}"
-                resultados += [
-                    (tabla, caso, valor)
-                    for caso, valor in _probar_tabla(
-                        conn,
-                        tabla,
-                        cols,
-                        foraneas.get(clave, []),
-                        referidas.get(clave, []),
-                    )
-                ]
+                casos = _probar_tabla(
+                    conn,
+                    tabla,
+                    cols,
+                    foraneas.get(clave, []),
+                    referidas.get(clave, []),
+                )
+                if ("control positivo", "ok") in casos:
+                    valor = _control_sin_filtro(conn, tabla, filtros[clave])
+                    casos.append(("control sin filtro", valor))
+                resultados += [(tabla, caso, valor) for caso, valor in casos]
         finally:
             conn.rollback()
             conn.execute(text("REVERT"))

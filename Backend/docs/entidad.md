@@ -15,7 +15,7 @@ Todas las operaciones requieren la sesión existente del backend. La autenticaci
 el control de origen de las escrituras, los límites de peticiones y el formato
 de errores utilizan los mecanismos compartidos del proyecto.
 
-La clave primaria y `CK_Entidad_UnaFila` permiten como máximo una entidad.
+Hay una fila de perfil por cooperativa (clave primaria `IdEntidad`).
 Cuando la tabla está vacía, GET y PATCH responden
 `404 ENTIDAD_NO_ENCONTRADA`. Un administrador puede crear el registro inicial
 mediante POST.
