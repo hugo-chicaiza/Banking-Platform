@@ -104,3 +104,28 @@ def modulos_contratados(conn: Connection, id_entidad: int) -> set[str]:
             {"id": id_entidad},
         ).scalars()
     )
+
+
+def matriz_activa(conn: Connection) -> str | None:
+    """Código de la agencia matriz activa de la entidad en curso."""
+    valor = conn.scalar(
+        text(
+            "SELECT TOP (1) RTRIM(IdAgencia) FROM Organizacion.Agencia "
+            "WHERE TipoAgencia = 'Matriz' AND Estado = 'A' ORDER BY IdAgencia"
+        )
+    )
+    return str(valor) if valor else None
+
+
+def primer_administrador_id(conn: Connection) -> int | None:
+    """UsuarioID del primer administrador existente en la entidad en curso."""
+    valor = conn.scalar(
+        text(
+            "SELECT TOP (1) UsuarioID "
+            "FROM Organizacion.Usuarios "
+            "WHERE (KeyUsuario IS NULL OR KeyUsuario <> 'sys') "
+            "  AND ',' + COALESCE(RolesWorkOS, '') + ',' LIKE '%,ADMIN,%' "
+            "ORDER BY UsuarioID"
+        )
+    )
+    return int(valor) if valor is not None else None

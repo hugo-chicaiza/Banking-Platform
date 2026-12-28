@@ -11,8 +11,9 @@ from contextlib import contextmanager
 from typing import Any
 
 import httpx
+from fastapi import HTTPException
 from sqlalchemy import Connection
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from workos.exceptions import BaseRequestException, NotFoundException
 
 from app.core.api.errors import problema
@@ -25,16 +26,22 @@ from app.core.security.audit import (
     registrar,
     registrar_en_transaccion,
 )
+from app.core.security.auth import Usuario
 from app.integrations.workos_client import get_workos
+from app.modules.auth import service as auth_service
+from app.modules.auth.schemas import EstadoInvitacion, UsuarioCreate, UsuarioDetalle
 from app.modules.plataforma import repository
 from app.modules.plataforma.schemas import (
     EntidadAlta,
     EntidadCambio,
+    EntidadInicializada,
     EntidadPlataforma,
     ModuloCatalogo,
     ModulosEntidad,
     ModulosEntrada,
+    PrimerAdministradorEntrada,
 )
+from app.modules.plataforma.semillas import sembrar_entidad
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +53,8 @@ _EVENTO_PLATAFORMA = {
     "organizacion": "PLATAFORMA_ORGANIZACION_CREADA",
     # Sembrado en 202612251300
     "modulos": "PLATAFORMA_MODULOS_EDITADOS",
+    "siembra": "PLATAFORMA_ENTIDAD_SEMBRADA",
+    "primer_admin": "PLATAFORMA_PRIMER_ADMIN_CREADO",
 }
 # La cooperativa que ya opera: su organización es la de WORKOS_ORGANIZATION_ID
 _PRINCIPAL = 1
@@ -54,6 +63,18 @@ _PRINCIPAL = 1
 @contextmanager
 def _transaccion() -> Iterator[Connection]:
     with get_engine("seguridad").begin() as conn:
+        yield conn
+
+
+@contextmanager
+def _transaccion_entidad_seguridad() -> Iterator[Connection]:
+    with get_engine("seguridad").begin() as conn:
+        yield conn
+
+
+@contextmanager
+def _conexion_entidad_cooperativa() -> Iterator[Connection]:
+    with get_engine("cooperativa").connect() as conn:
         yield conn
 
 
@@ -316,3 +337,225 @@ def guardar_modulos(
             )
     modulos.reiniciar()
     return _en_orden(id_entidad, set(nuevos))
+
+
+# --- Inicialización de cooperativa -------------------------------------------------
+
+
+def _sembrar_datos_iniciales(id_entidad: int, actor: dict[str, Any]) -> None:
+    try:
+        sembrar_entidad(id_entidad)
+    except ValueError as exc:
+        registrar(
+            _evento(
+                _EVENTO_PLATAFORMA["siembra"],
+                id_entidad,
+                actor,
+                f"Siembra inicial rechazada: {exc}",
+                resultado="Fallido",
+            )
+        )
+        raise problema(409, "ENTIDAD_NO_SEMBRABLE", str(exc)) from None
+    except (SQLAlchemyError, RuntimeError) as exc:
+        logger.warning(
+            "plataforma: siembra fallida entidad=%s tipo=%s",
+            id_entidad,
+            type(exc).__name__,
+        )
+        registrar(
+            _evento(
+                _EVENTO_PLATAFORMA["siembra"],
+                id_entidad,
+                actor,
+                f"No se pudo sembrar la entidad: {type(exc).__name__}",
+                resultado="Fallido",
+            )
+        )
+        raise problema(
+            503,
+            "SIEMBRA_NO_DISPONIBLE",
+            "No se pudieron sembrar los datos iniciales. Intente de nuevo.",
+        ) from None
+    registrar(
+        _evento(
+            _EVENTO_PLATAFORMA["siembra"],
+            id_entidad,
+            actor,
+            "Datos iniciales de la entidad sembrados",
+        )
+    )
+
+
+def _resolver_agencia_primer_admin(id_agencia: str | None) -> str:
+    with _conexion_entidad_cooperativa() as conn_coop:
+        agencia = id_agencia or repository.matriz_activa(conn_coop)
+        if agencia is None:
+            raise problema(
+                409,
+                "MATRIZ_NO_ENCONTRADA",
+                "La entidad no tiene una agencia matriz activa.",
+            )
+        auth_service._validar_agencia(conn_coop, agencia)
+        return agencia
+
+
+def _asegurar_primer_admin(
+    datos: PrimerAdministradorEntrada, id_agencia: str, usuario: Usuario
+) -> UsuarioDetalle:
+    usuario_alta = UsuarioCreate(
+        username=datos.username,
+        nombres=datos.nombres,
+        apellidos=datos.apellidos,
+        email=datos.email,
+        cedula=datos.cedula,
+        id_agencia=id_agencia,
+        rol="ADMIN",
+    )
+    invitacion_creada: str | None = None
+    try:
+        with _transaccion_entidad_seguridad() as conn_seg:
+            id_existente = repository.primer_administrador_id(conn_seg)
+            if id_existente is not None:
+                existente = auth_service._cargar(conn_seg, id_existente, bloquear=True)
+                mismo_admin = (
+                    existente["NombreUsuario"] == usuario_alta.username
+                    and str(existente["Email"]).lower() == usuario_alta.email
+                    and existente["Cedula"] == usuario_alta.cedula
+                )
+                if not mismo_admin:
+                    raise problema(
+                        409,
+                        "PRIMER_ADMIN_YA_EXISTE",
+                        "La entidad ya tiene un administrador registrado.",
+                    )
+                if existente["KeyUsuario"] is not None:
+                    return auth_service._detalle(
+                        conn_seg, existente, estado_invitacion=None
+                    )
+                pendiente = auth_service._invitacion_pendiente(usuario_alta.email)
+                estado_inv: EstadoInvitacion | None = "pending"
+                if pendiente is None:
+                    miembro = auth_service._resolver_sin_vinculo(conn_seg, existente)
+                    if miembro is None:
+                        auth_service._invitar(usuario_alta.email, "ADMIN", usuario)
+                    else:
+                        existente = auth_service._cargar(conn_seg, id_existente)
+                        estado_inv = None
+                return auth_service._detalle(
+                    conn_seg, existente, estado_invitacion=estado_inv
+                )
+
+            auth_service.comprobar_alta_disponible(conn_seg, usuario_alta)
+            id_nuevo = auth_service.insertar_alta(conn_seg, usuario_alta, usuario)
+            if auth_service._invitacion_pendiente(usuario_alta.email) is None:
+                invitacion = auth_service._invitar(usuario_alta.email, "ADMIN", usuario)
+                invitacion_creada = invitacion.id
+            return auth_service._detalle(
+                conn_seg,
+                auth_service._cargar(conn_seg, id_nuevo),
+                estado_invitacion="pending",
+            )
+    except SQLAlchemyError as exc:
+        if invitacion_creada is not None:
+            id_inv = invitacion_creada
+            auth_service._deshacer([lambda: auth_service._revocar_invitacion(id_inv)])
+        if isinstance(exc, IntegrityError):
+            raise auth_service._duplicado() from None
+        raise
+    except Exception:
+        if invitacion_creada is not None:
+            id_inv = invitacion_creada
+            auth_service._deshacer([lambda: auth_service._revocar_invitacion(id_inv)])
+        raise
+
+
+def inicializar_entidad(
+    id_entidad: int,
+    datos: PrimerAdministradorEntrada,
+    usuario: Usuario,
+    actor: dict[str, Any],
+) -> EntidadInicializada:
+    """Siembra datos iniciales y crea o completa el primer administrador de la entidad.
+
+    Idempotente: puede reintentarse tras una interrupción sin duplicar datos ni
+    invitaciones. Mantiene la entidad inactiva hasta que la activación esté habilitada.
+    """
+    if id_entidad == _PRINCIPAL:
+        raise problema(
+            409,
+            "ENTIDAD_PRINCIPAL",
+            "La entidad principal ya opera y no admite inicialización.",
+        )
+    with _transaccion() as conn:
+        fila = _existente(conn, id_entidad)
+    organizacion = fila["IdOrganizacionWorkOS"]
+    if organizacion is None:
+        raise problema(
+            409,
+            "ORGANIZACION_PENDIENTE",
+            "La entidad aún no tiene organización en WorkOS.",
+        )
+
+    _sembrar_datos_iniciales(id_entidad, actor)
+
+    entidad_destino = entidad_actual.Entidad(
+        id=id_entidad,
+        organizacion=organizacion,
+        activa=fila["Estado"] == "A",
+    )
+    try:
+        with entidad_actual.en_entidad(entidad_destino):
+            id_agencia = _resolver_agencia_primer_admin(datos.id_agencia)
+            administrador = _asegurar_primer_admin(datos, id_agencia, usuario)
+    except HTTPException as exc:
+        registrar(
+            _evento(
+                _EVENTO_PLATAFORMA["primer_admin"],
+                id_entidad,
+                actor,
+                f"No se pudo crear el primer administrador: {exc.status_code}",
+                resultado="Fallido",
+            )
+        )
+        raise
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "plataforma: primer admin fallido entidad=%s tipo=%s",
+            id_entidad,
+            type(exc).__name__,
+        )
+        registrar(
+            _evento(
+                _EVENTO_PLATAFORMA["primer_admin"],
+                id_entidad,
+                actor,
+                f"No se pudo crear el primer administrador: {type(exc).__name__}",
+                resultado="Fallido",
+            )
+        )
+        raise problema(
+            503,
+            "PRIMER_ADMIN_NO_DISPONIBLE",
+            "No se pudo crear el primer administrador. Intente de nuevo.",
+        ) from None
+
+    registrar(
+        _evento(
+            _EVENTO_PLATAFORMA["primer_admin"],
+            id_entidad,
+            actor,
+            "Primer administrador de la entidad creado",
+            {
+                "despues": {
+                    "idUsuario": administrador.id_usuario,
+                    "idAgencia": administrador.id_agencia,
+                    "rol": "ADMIN",
+                }
+            },
+        )
+    )
+    return EntidadInicializada(
+        entidad=_salida(fila),
+        sembrada=True,
+        administrador=administrador,
+    )
