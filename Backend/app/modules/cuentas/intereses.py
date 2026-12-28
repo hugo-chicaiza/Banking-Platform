@@ -23,7 +23,10 @@ from app.modules.contabilidad.service import (
 from app.modules.cuentas import intereses_pago as pago
 from app.modules.cuentas import intereses_repository as repo
 from app.modules.parametros import calendario
-from app.modules.productos.repository import condiciones_vigentes
+from app.modules.productos.repository import (
+    condiciones_vigentes,
+    regla_calendario_vigente,
+)
 
 DEVENGO = "CUENTAS_INTERES_DEVENGO"
 UN_DIA = timedelta(days=1)
@@ -163,6 +166,7 @@ def _procesar_dia(
     grupos: dict[tuple[str, int], list[dict]] = defaultdict(list)
     tasas = {}
     pasivos = {}
+    bases: dict[int, int] = {}
     vencidas = []
     repo.guardar_dia(conn, corte, dia.id_fecha_contable)
     for fila in repo.al_corte(conn, corte):
@@ -190,8 +194,9 @@ def _procesar_dia(
         if tasa and fila.Saldo:
             if sub not in pasivos:
                 pasivos[sub] = cuenta_contable(conn, sub, "INTERES_POR_PAGAR", corte)
+                bases[sub] = regla_calendario_vigente(conn, sub, corte).base_dias
             pasivo = pasivos[sub]
-            diario = interes_diario(fila.Saldo, tasa)
+            diario = interes_diario(fila.Saldo, tasa, bases[sub])
             anterior = exactos.get((fila.IdCuenta, pasivo), CERO)
             saldo_contable = pendientes[fila.IdCuenta].get(pasivo, CERO)
             incremento = max(CERO, pago.centavos(anterior + diario)) - saldo_contable
