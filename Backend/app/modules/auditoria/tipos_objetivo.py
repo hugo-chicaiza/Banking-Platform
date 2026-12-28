@@ -289,6 +289,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "ProductosFinancieros.ReglaNumeracion",
             "ProductosFinancieros.SecuenciaCuenta",
             "ProductosFinancieros.SubProducto",
+            "ProductosFinancieros.SubProductoCalendario",
             "ProductosFinancieros.SubProductoCondicion",
             "ProductosFinancieros.TipoProducto",
             "ProductosFinancieros.TipoRestriccion",
@@ -330,6 +331,8 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Parametros.LimiteOperacion",
             "Parametros.Parametro",
             "Parametros.ParametroValor",
+            "Parametros.SerieIndice",
+            "Parametros.SerieIndiceValor",
         ),
     ),
     "agencia": (
