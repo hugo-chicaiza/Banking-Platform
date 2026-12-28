@@ -3,7 +3,7 @@
 from calendar import monthrange
 from collections import defaultdict
 from datetime import date, timedelta
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Literal
 
 from sqlalchemy import Connection
@@ -22,6 +22,7 @@ from app.modules.contabilidad.service import (
 )
 from app.modules.cuentas import intereses_pago as pago
 from app.modules.cuentas import intereses_repository as repo
+from app.modules.parametros import calendario
 from app.modules.productos.repository import condiciones_vigentes
 
 DEVENGO = "CUENTAS_INTERES_DEVENGO"
@@ -44,10 +45,10 @@ class ResumenInteresesCuenta(CamelModel):
     periodos: list[PeriodoInteresesCuenta]
 
 
-def interes_diario(saldo: Decimal, tasa_porcentual: Decimal) -> Decimal:
-    return (saldo * tasa_porcentual / Decimal(36000)).quantize(
-        Decimal("0.000001"), rounding=ROUND_HALF_UP
-    )
+def interes_diario(
+    saldo: Decimal, tasa_porcentual: Decimal, base_dias: int = calendario.BASE_360
+) -> Decimal:
+    return calendario.interes_diario(saldo, tasa_porcentual / 100, base_dias)
 
 
 def corresponde_pago(fecha: date, periodicidad: str | None) -> bool:
