@@ -18,6 +18,7 @@ from workos.exceptions import BaseRequestException, NotFoundException
 from workos.types.user_management import OrganizationMembership
 
 from app.core.api.errors import problema
+from app.core.config.settings import get_settings
 from app.core.database import entidad as entidad_actual
 from app.core.database.db import get_engine
 from app.core.security import modulos
@@ -227,9 +228,77 @@ def crear_organizacion(id_entidad: int, actor: dict[str, Any]) -> EntidadPlatafo
     return _salida(fila)
 
 
+def _base_apta(estado: repository.Fila) -> bool:
+    return str(estado["Base"]).endswith("_desechable") and estado["Marca"] == "1"
+
+
+def _aislada(estado: repository.Fila) -> bool:
+    return estado["Exento"] != 1 and estado["Propias"] > 0 and estado["SinAislar"] == 0
+
+
+def _comprobar_activacion(id_entidad: int, actor: dict[str, Any]) -> None:
+    """409 con lo que falta para activar una cooperativa adicional. Lee con conexiones
+    nuevas en la entidad destino. No modifica nada."""
+    with _transaccion() as conn:
+        fila = _existente(conn, id_entidad)
+    if fila["Estado"] == "A":
+        return
+    organizacion = fila["IdOrganizacionWorkOS"]
+    destino = entidad_actual.Entidad(id_entidad, organizacion, activa=False)
+    try:
+        with entidad_actual.en_entidad(destino):
+            with _conexion_entidad_cooperativa() as conn:
+                matriz = repository.matriz_activa(conn)
+                cooperativa = repository.aislamiento(conn)
+            with _transaccion_entidad_seguridad() as conn:
+                administrador = repository.primer_administrador_id(
+                    conn, habilitado=True
+                )
+                seguridad = repository.aislamiento(conn)
+    except (SQLAlchemyError, RuntimeError) as exc:
+        logger.warning(
+            "plataforma: activación sin comprobar entidad=%s tipo=%s",
+            id_entidad,
+            type(exc).__name__,
+        )
+        raise problema(
+            503,
+            "ACTIVACION_NO_COMPROBADA",
+            "No se pudo comprobar la entidad. Intente de nuevo.",
+        ) from None
+    bases = (cooperativa, seguridad)
+    faltan = [
+        motivo
+        for motivo, cumple in (
+            ("la organización en WorkOS", organizacion is not None),
+            ("sembrar los datos iniciales", matriz is not None),
+            ("un administrador habilitado", administrador is not None),
+            ("marcar las bases como desechables", all(map(_base_apta, bases))),
+            ("activar las políticas de aislamiento", all(map(_aislada, bases))),
+        )
+        if not cumple
+    ]
+    if not faltan:
+        return
+    detalle = f"Antes de activar falta: {'; '.join(faltan)}."
+    registrar(
+        _evento(
+            _EVENTO_PLATAFORMA["edicion"],
+            id_entidad,
+            actor,
+            f"Activación rechazada. {detalle}",
+            resultado="Fallido",
+        )
+    )
+    raise problema(409, "ACTIVACION_INCOMPLETA", detalle)
+
+
 def editar(
     id_entidad: int, datos: EntidadCambio, actor: dict[str, Any]
 ) -> EntidadPlataforma:
+    activable = get_settings().permite_activar_entidades
+    if activable and datos.estado == "A" and id_entidad != _PRINCIPAL:
+        _comprobar_activacion(id_entidad, actor)
     cambios = datos.model_dump(exclude_none=True)
     try:
         with _transaccion() as conn:
@@ -248,7 +317,7 @@ def editar(
                             "ENTIDAD_PRINCIPAL",
                             "La entidad principal no se puede desactivar.",
                         )
-                elif despues["estado"] == "A":
+                elif despues["estado"] == "A" and not activable:
                     raise problema(
                         409,
                         "ACTIVACION_NO_DISPONIBLE",
@@ -607,8 +676,7 @@ def inicializar_entidad(
     """Siembra datos iniciales y crea o completa el primer administrador de la entidad.
 
     Puede reintentarse tras una interrupción sin duplicar datos; la invitación pendiente
-    se reemplaza. Solo para entidades inactivas, que siguen así hasta que la activación
-    esté habilitada.
+    se reemplaza. Solo para entidades inactivas; activarlas es un paso aparte (`editar`).
     """
     if id_entidad == _PRINCIPAL:
         raise problema(

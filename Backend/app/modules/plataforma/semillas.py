@@ -99,6 +99,7 @@ _RED = ("ProductosFinancieros", "Red")
 _BIN = ("Tarjeta", "BIN")
 _TIPO_CREDITO = ("Credito", "TipoCredito")
 _TASA = ("Credito", "TasaInteres")
+_CAMPO = ("Parametros", "CampoAdicional")
 _SEGURO = ("Credito", "Seguro")
 _IMPUESTO = ("Credito", "Impuesto")
 _CONFIGURACION = ("Credito", "Configuracion")
@@ -181,6 +182,23 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         ("CodigoTipoTransaccion", "IdCanal", "GrupoID", "IdAgencia", "VigenciaDesde"),
         alcance=("CodigoTipoTransaccion", "IdCanal", "GrupoID", "IdAgencia"),
         filtros=_ACTIVO,
+    ),
+    # Personalización: definiciones y textos; lo que la entidad puede quitar solo se
+    # siembra si no tiene nada
+    TablaSemilla(*_CAMPO, ("Ambito", "Clave"), id="IdCampo"),
+    TablaSemilla(
+        "Parametros",
+        "CampoRol",
+        ("IdCampo", "Rol"),
+        alcance=("IdEntidad",),
+        referencias=(("IdCampo", _CAMPO),),
+    ),
+    TablaSemilla("Parametros", "Etiqueta", ("Clave", "Idioma"), alcance=("IdEntidad",)),
+    TablaSemilla(
+        "Parametros",
+        "Ayuda",
+        ("Pantalla", "Idioma", "VersionApp"),
+        alcance=("IdEntidad",),
     ),
     TablaSemilla(*_GRUPO, ("Codigo",), id="IdGrupoProducto"),
     TablaSemilla(*_RED, ("CodigoRed",), id="IdRed"),
@@ -408,6 +426,107 @@ EXCLUIDAS = {
     "Transacciones.ComisionImpuesto": (
         "cada tratamiento tributario exige una solicitud aprobada de la entidad"
     ),
+    "Parametros.CampoValor": "son valores de los registros de cada entidad",
+    "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
+}
+
+# Propias que nunca se siembran: datos de socios, operación, historial o estructura
+# física que cada cooperativa crea. Toda tabla Propia nueva se declara aquí, en las
+# listas de siembra o en EXCLUIDAS (lo exige scripts.revisar_filtro_entidad).
+SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
+    "cooperativa": {
+        "ATM": (
+            "ATM CuadreATM Gaveta GavetaMovimiento LiquidacionRed PartidaRed "
+            "SolicitudEfectivoATM"
+        ),
+        "Auditoria": "EventoPendiente",
+        "Boveda": (
+            "ArqueoBoveda ArqueoBovedaDenominacion BilleteSerie Boveda "
+            "BovedaDenominacion CupoSolicitudMovimiento MovimientoBoveda "
+            "MovimientoBovedaDenominacion NovedadCajero SolicitudMovimientoBoveda "
+            "SolicitudMovimientoBovedaConteo "
+            "SolicitudMovimientoBovedaDenominacion"
+        ),
+        "Caja": (
+            "AtencionSocio CajaFisica CajerosAsignadosAgencia CuadreCaja "
+            "DevolucionCajaDenominacion DevolucionesCaja DotacionCajaDenominacion "
+            "DotacionesCaja InventarioJornada JornadasCaja "
+            "MovimientoCajaDenominacion MovimientosCaja SolicitudDevolucion "
+            "SolicitudDotacion"
+        ),
+        "Canal": "CanalCupoClienteCustom CuposModHis",
+        "Clientes": (
+            "AdjuntoAlta Cliente ClienteArchivo ClienteDocumento ClienteEmail "
+            "ClienteRelacion ClientesHis ConsentimientoEmpresarial ContactoTutor "
+            "Direcciones RepresentacionEmpresarial RepresentanteEmpresarial "
+            "RiesgoCliente RiesgoClienteAntecedente RiesgoEvaluacionIntento "
+            "RiesgoReevaluacion SeguimientoTarea TramiteAlta"
+        ),
+        "Contabilidad": (
+            "AprobacionEstados AsientoContable AsientoDocumentoSoporte "
+            "AsientoManualAnulacion AsientoManualLinea CierreDiario "
+            "ImportacionCatalogo MovimientosContables PeriodoContable"
+        ),
+        "Credito": (
+            "ConsentimientoSeguroPlan ConsentimientoSeguroSolicitud Credito "
+            "CreditoAbonoCuotaAnterior CreditoAbonoPlan CreditoAprobacion "
+            "CreditoCancelacionEfectivo CreditoCarteraEvento CreditoClasificacion "
+            "CreditoCondicionesAprobacion CreditoCorteMensual CreditoCuota "
+            "CreditoCuotaAbono CreditoCuotaMora CreditoCuotaPago "
+            "CreditoCuotaPagoMora CreditoCuotaPagoReverso "
+            "CreditoDebitoConsentimiento CreditoDebitoIntento CreditoDesembolso "
+            "CreditoDevengo CreditoDevengoDia CreditoDocumento CreditoEvento "
+            "CreditoEvidenciaDesembolso CreditoFirmaSolicitud CreditoGarante "
+            "CreditoMaduracionDetalle CreditoMaduracionMes "
+            "CreditoPlanAmortizacion CreditoPlanDetalleRubro CreditoPlanDocumento "
+            "CreditoPlanPendiente CreditoRefinanciacion CreditoResumen "
+            "CreditoRevisionAplicada CreditoRevisionInteres "
+            "CreditoRevisionProvision CreditoRevisionSolicitud "
+            "CreditoRevisionVoto CreditoSolicitud CreditoSolicitudHistorialEstado "
+            "Garante GaranteBien ReporteBuro SituacionFinanciera"
+        ),
+        "Cuentas": (
+            "AsignacionRedencion Cuenta CuentaAutorizado CuentaEvento "
+            "InteresCapitalizacion InteresCapitalizacionDetalle InteresDevengado "
+            "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
+            "RedencionAportes Retencion"
+        ),
+        "Reportes": "Ejecucion",
+        "Seguridad": "AprobacionAplicada",
+        "Tarjeta": (
+            "CambioPINATMAplicado EnviosTarjeta SolicitudAprobacionPendiente "
+            "Tarjeta TarjetaHis"
+        ),
+        "Transacciones": (
+            "ComprobanteImpresion IntencionInterbancaria InterbancariaAuxiliar "
+            "InterbancariaConciliacion InterbancariaEfecto InterbancariaEvento "
+            "InterbancariaResolucion InterbancariaResultado InterbancariaTrabajo "
+            "InterbancariaTransitoAuxiliar InterbancariaTransitoConciliacion "
+            "InterbancariaTransitoDiferencia LoteInterbancario OrdenInterbancaria "
+            "RechazoVentanillaSinCuenta ReintentoVentanilla SecuenciaDiaria "
+            "Transaccion TransaccionComision TransaccionPersona "
+            "TransferenciaRecibida"
+        ),
+    },
+    "seguridad": {
+        "Auditoria": (
+            "Alerta AlertaEvento Auditoria AuditoriaArchivo EventoDetalle "
+            "EventoDetalleArchivo EventoPendiente VerificacionIntegridad"
+        ),
+        "Organizacion": (
+            "UsuarioAgencia UsuarioAgenciaHistorial UsuarioAtajoInicio Usuarios"
+        ),
+        "Seguridad": (
+            "AprobacionAplicada Bloqueos ContextoAgenciaSesion "
+            "InterbancariaCorrelacion LogTransacciones Sesiones "
+            "SincronizacionProveedor SolicitudAprobacion "
+            "SolicitudAprobacionEvento"
+        ),
+        "Sistema": "ResumenAprobaciones TareaEjecucion",
+        "Tarjetas": (
+            "CambioPINATMOperacion TarjetaDatosSeguros TarjetaNumeroCifrado TarjetaPIN"
+        ),
+    },
 }
 
 
