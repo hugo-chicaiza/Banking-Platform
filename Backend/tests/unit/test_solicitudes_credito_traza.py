@@ -59,7 +59,7 @@ def test_descarga_version_aprobada_sin_mongo(
     )
     pdf_archivado = b"%PDF-1.4\n%%EOF"
     almacen = AlmacenMemoria()
-    servicio = ServicioDocumentos(almacen, bytes(32), 1024)
+    servicio = ServicioDocumentos(almacen, bytes(32), 1024, id_entidad=1)
     referencia = servicio.guardar(
         pdf_archivado, origen="creditos", generado_por_sistema=True
     )

@@ -27,10 +27,13 @@ from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from pydantic import SecretStr
 
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 from app.core.database.mongo import coleccion
 from app.core.pdf import DocumentoPdf
 
@@ -56,6 +59,20 @@ class SobreYaEntregado(ErrorSobre):
 
 class AlmacenNoDisponible(ErrorSobre):
     """El almacén no responde o el contenido no se puede descifrar."""
+
+
+class EntidadNoResuelta(ErrorSobre):
+    """La petición o tarea no tiene una entidad resuelta."""
+
+
+def derivar_clave_entidad(clave_maestra: bytes, id_entidad: int) -> bytes:
+    """Deriva una clave AES-256 por entidad con HKDF-SHA256 desde SOBRE_PIN_CLAVE."""
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=f"sobre-pin:entidad:{id_entidad}".encode(),
+    ).derive(clave_maestra)
 
 
 # --- PDF -------------------------------------------------------------------------
@@ -99,29 +116,75 @@ def construir_pdf(pin: SecretStr, cooperativa: str, sitio_web: str) -> bytes:
 
 @dataclass(frozen=True)
 class Cifrador:
-    """AES-256-GCM; el dato asociado liga el contenido a su tarjeta y a su sobre."""
+    """AES-256-GCM con clave derivada por entidad; el dato asociado liga el
+    contenido a la entidad, su tarjeta y su sobre."""
 
     clave: bytes
+    id_entidad: int | None = None
+
+    def _exigir_entidad(self) -> int:
+        if self.id_entidad is None or self.id_entidad <= 0:
+            raise EntidadNoResuelta()
+        return self.id_entidad
 
     @staticmethod
-    def _dato_asociado(id_tarjeta: int, id_sobre: str) -> bytes:
+    def _dato_asociado(id_entidad: int, id_tarjeta: int, id_sobre: str) -> bytes:
+        return f"sobre-pin:{id_entidad}:{id_tarjeta}:{id_sobre}".encode()
+
+    @staticmethod
+    def _dato_asociado_legado(id_tarjeta: int, id_sobre: str) -> bytes:
         return f"sobre-pin:{id_tarjeta}:{id_sobre}".encode()
 
+    def _clave_entidad(self, id_entidad: int) -> bytes:
+        return derivar_clave_entidad(self.clave, id_entidad)
+
     def cifrar(self, id_tarjeta: int, id_sobre: str, contenido: bytes) -> bytes:
+        id_entidad = self._exigir_entidad()
         nonce = os.urandom(_NONCE_GCM)
-        return nonce + AESGCM(self.clave).encrypt(
-            nonce, contenido, self._dato_asociado(id_tarjeta, id_sobre)
+        return nonce + AESGCM(self._clave_entidad(id_entidad)).encrypt(
+            nonce, contenido, self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
         )
 
-    def descifrar(self, id_tarjeta: int, id_sobre: str, cifrado: bytes) -> bytes:
+    def descifrar(
+        self,
+        id_tarjeta: int,
+        id_sobre: str,
+        cifrado: bytes,
+        *,
+        doc_entidad: int | None = None,
+    ) -> bytes:
+        id_entidad = self._exigir_entidad()
+        nonce = cifrado[:_NONCE_GCM]
+        cuerpo = cifrado[_NONCE_GCM:]
+        if doc_entidad is None:
+            if id_entidad != 1:
+                raise AlmacenNoDisponible("No se pudo descifrar el sobre")
+            try:
+                return AESGCM(self._clave_entidad(id_entidad)).decrypt(
+                    nonce, cuerpo, self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
+                )
+            except InvalidTag:
+                try:
+                    return AESGCM(self.clave).decrypt(
+                        nonce, cuerpo, self._dato_asociado_legado(id_tarjeta, id_sobre)
+                    )
+                except InvalidTag:
+                    raise AlmacenNoDisponible("No se pudo descifrar el sobre") from None
         try:
-            return AESGCM(self.clave).decrypt(
-                cifrado[:_NONCE_GCM],
-                cifrado[_NONCE_GCM:],
-                self._dato_asociado(id_tarjeta, id_sobre),
+            return AESGCM(self._clave_entidad(id_entidad)).decrypt(
+                nonce, cuerpo, self._dato_asociado(id_entidad, id_tarjeta, id_sobre)
             )
         except InvalidTag:
-            # Otra clave o el contenido de otra tarjeta: nunca se entrega
+            if id_entidad == 1:
+                try:
+                    return AESGCM(self.clave).decrypt(
+                        nonce,
+                        cuerpo,
+                        self._dato_asociado_legado(id_tarjeta, id_sobre),
+                    )
+                except InvalidTag:
+                    pass
+            # Otra clave o el contenido de otra tarjeta/entidad: nunca se entrega
             raise AlmacenNoDisponible("No se pudo descifrar el sobre") from None
 
 
@@ -132,6 +195,20 @@ class Cifrador:
 class SobreEntregado:
     id_sobre: str
     contenido: bytes
+    id_entidad: int | None = None
+
+
+def _filtro_entidad(id_tarjeta: int, id_entidad: int) -> dict[str, Any]:
+    """Sobres de la entidad; los legados (sin idEntidad) solo en entidad 1."""
+    if id_entidad == 1:
+        return {"_id": id_tarjeta, "$or": [{"idEntidad": 1}, {"idEntidad": None}]}
+    return {"_id": id_tarjeta, "idEntidad": id_entidad}
+
+
+def _entidad_visible(doc_entidad: int | None, id_entidad: int) -> bool:
+    if id_entidad == 1:
+        return doc_entidad in (None, 1)
+    return doc_entidad == id_entidad
 
 
 class Almacen(Protocol):
@@ -143,19 +220,20 @@ class Almacen(Protocol):
         origen: OrigenSobre,
         ahora: datetime,
         expira: datetime,
+        id_entidad: int,
     ) -> None:
         """Guarda el sobre Pendiente y reemplaza el anterior de la tarjeta."""
         ...
 
     def entregar(
-        self, id_tarjeta: int, usuario: int, ahora: datetime
+        self, id_tarjeta: int, usuario: int, ahora: datetime, id_entidad: int
     ) -> SobreEntregado:
         """Toma el sobre Pendiente y vigente y lo marca Entregado sin contenido, en una
         sola operación. SobreYaEntregado o SobreNoDisponible si no se puede.
         """
         ...
 
-    def descartar(self, id_tarjeta: int, id_sobre: str) -> None:
+    def descartar(self, id_tarjeta: int, id_sobre: str, id_entidad: int) -> None:
         """Borra el sobre solo si sigue siendo `id_sobre` (compensación)."""
         ...
 
@@ -166,9 +244,11 @@ def _documento(
     origen: OrigenSobre,
     ahora: datetime,
     expira: datetime,
+    id_entidad: int,
 ) -> dict[str, Any]:
     return {
         "idSobre": id_sobre,
+        "idEntidad": id_entidad,
         "estado": "Pendiente",
         "origen": origen,
         "contenido": contenido,
@@ -210,16 +290,19 @@ class AlmacenMongo:
         origen: OrigenSobre,
         ahora: datetime,
         expira: datetime,
+        id_entidad: int,
     ) -> None:
         from pymongo.errors import PyMongoError
 
         try:
             self._asegurar_indices()
             self._coleccion.replace_one(
-                {"_id": id_tarjeta},
+                _filtro_entidad(id_tarjeta, id_entidad),
                 {
                     "_id": id_tarjeta,
-                    **_documento(id_sobre, contenido, origen, ahora, expira),
+                    **_documento(
+                        id_sobre, contenido, origen, ahora, expira, id_entidad
+                    ),
                 },
                 upsert=True,
             )
@@ -227,14 +310,15 @@ class AlmacenMongo:
             raise AlmacenNoDisponible(type(exc).__name__) from None
 
     def entregar(
-        self, id_tarjeta: int, usuario: int, ahora: datetime
+        self, id_tarjeta: int, usuario: int, ahora: datetime, id_entidad: int
     ) -> SobreEntregado:
         from pymongo import ReturnDocument
         from pymongo.errors import PyMongoError
 
+        filtro = _filtro_entidad(id_tarjeta, id_entidad)
         try:
             previo = self._coleccion.find_one_and_update(
-                {"_id": id_tarjeta, "estado": "Pendiente", "expiraEn": {"$gt": ahora}},
+                {**filtro, "estado": "Pendiente", "expiraEn": {"$gt": ahora}},
                 {
                     "$set": {
                         "estado": "Entregado",
@@ -246,22 +330,28 @@ class AlmacenMongo:
                 return_document=ReturnDocument.BEFORE,
             )
             if previo is not None:
-                return SobreEntregado(previo["idSobre"], bytes(previo["contenido"]))
-            actual = self._coleccion.find_one({"_id": id_tarjeta}, {"estado": 1})
+                return SobreEntregado(
+                    previo["idSobre"],
+                    bytes(previo["contenido"]),
+                    previo.get("idEntidad"),
+                )
+            actual = self._coleccion.find_one(filtro, {"estado": 1})
             if actual is not None and actual.get("estado") == "Entregado":
                 raise SobreYaEntregado()
             if actual is not None:
                 # Pendiente pero vencido: se borra aunque el TTL no haya corrido
-                self._coleccion.delete_one({"_id": id_tarjeta, "estado": "Pendiente"})
+                self._coleccion.delete_one({**filtro, "estado": "Pendiente"})
         except PyMongoError as exc:
             raise AlmacenNoDisponible(type(exc).__name__) from None
         raise SobreNoDisponible()
 
-    def descartar(self, id_tarjeta: int, id_sobre: str) -> None:
+    def descartar(self, id_tarjeta: int, id_sobre: str, id_entidad: int) -> None:
         from pymongo.errors import PyMongoError
 
         try:
-            self._coleccion.delete_one({"_id": id_tarjeta, "idSobre": id_sobre})
+            self._coleccion.delete_one(
+                {**_filtro_entidad(id_tarjeta, id_entidad), "idSobre": id_sobre}
+            )
         except PyMongoError as exc:
             raise AlmacenNoDisponible(type(exc).__name__) from None
 
@@ -302,6 +392,12 @@ class AlmacenDisco:
             return None
         return json.loads(ruta.read_text(encoding="utf-8"))
 
+    def _leer_entregado(self, id_tarjeta: int) -> dict[str, Any] | None:
+        ruta = self._ruta(id_tarjeta, ".entregado")
+        if not ruta.exists():
+            return None
+        return json.loads(ruta.read_text(encoding="utf-8"))
+
     def _escribir(self, id_tarjeta: int, extension: str, texto: str) -> None:
         self._carpeta.mkdir(parents=True, exist_ok=True)
         temporal = self._ruta(id_tarjeta, ".tmp")
@@ -316,46 +412,68 @@ class AlmacenDisco:
         origen: OrigenSobre,
         ahora: datetime,
         expira: datetime,
+        id_entidad: int,
     ) -> None:
-        documento = _documento(id_sobre, contenido, origen, ahora, expira)
+        documento = _documento(id_sobre, contenido, origen, ahora, expira, id_entidad)
         documento["contenido"] = base64.b64encode(contenido).decode()
         documento["creadoEn"] = ahora.isoformat()
         documento["expiraEn"] = expira.isoformat()
         try:
             with self._candado:
+                existente = self._leer(id_tarjeta)
+                if existente is not None and not _entidad_visible(
+                    existente.get("idEntidad"), id_entidad
+                ):
+                    raise AlmacenNoDisponible("Sobre perteneciente a otra entidad")
                 self._escribir(id_tarjeta, ".json", json.dumps(documento))
                 self._ruta(id_tarjeta, ".entregado").unlink(missing_ok=True)
         except OSError as exc:
             raise AlmacenNoDisponible(type(exc).__name__) from None
 
     def entregar(
-        self, id_tarjeta: int, usuario: int, ahora: datetime
+        self, id_tarjeta: int, usuario: int, ahora: datetime, id_entidad: int
     ) -> SobreEntregado:
         try:
             with self._candado:
                 documento = self._leer(id_tarjeta)
                 if documento is None:
-                    if self._ruta(id_tarjeta, ".entregado").exists():
+                    entregado_doc = self._leer_entregado(id_tarjeta)
+                    if entregado_doc is not None and _entidad_visible(
+                        entregado_doc.get("idEntidad"), id_entidad
+                    ):
                         raise SobreYaEntregado()
+                    raise SobreNoDisponible()
+                doc_entidad = documento.get("idEntidad")
+                if not _entidad_visible(doc_entidad, id_entidad):
                     raise SobreNoDisponible()
                 if datetime.fromisoformat(documento["expiraEn"]) <= ahora:
                     self._ruta(id_tarjeta).unlink(missing_ok=True)
                     raise SobreNoDisponible()
                 entregado = SobreEntregado(
-                    str(documento["idSobre"]), base64.b64decode(documento["contenido"])
+                    str(documento["idSobre"]),
+                    base64.b64decode(documento["contenido"]),
+                    doc_entidad,
                 )
-                entrega = {"entregadoEn": ahora.isoformat(), "entregadoPor": usuario}
+                entrega = {
+                    "idEntidad": id_entidad,
+                    "entregadoEn": ahora.isoformat(),
+                    "entregadoPor": usuario,
+                }
                 self._escribir(id_tarjeta, ".entregado", json.dumps(entrega))
                 self._ruta(id_tarjeta).unlink()
         except (OSError, ValueError, KeyError) as exc:
             raise AlmacenNoDisponible(type(exc).__name__) from None
         return entregado
 
-    def descartar(self, id_tarjeta: int, id_sobre: str) -> None:
+    def descartar(self, id_tarjeta: int, id_sobre: str, id_entidad: int) -> None:
         try:
             with self._candado:
                 documento = self._leer(id_tarjeta)
-                if documento is not None and documento.get("idSobre") == id_sobre:
+                if (
+                    documento is not None
+                    and _entidad_visible(documento.get("idEntidad"), id_entidad)
+                    and documento.get("idSobre") == id_sobre
+                ):
                     self._ruta(id_tarjeta).unlink(missing_ok=True)
         except (OSError, ValueError) as exc:
             raise AlmacenNoDisponible(type(exc).__name__) from None
@@ -371,11 +489,18 @@ class ServicioSobres:
     cooperativa: str
     sitio_web: str
     dias: int
+    id_entidad: int | None = None
+
+    def _exigir_entidad(self) -> int:
+        if self.id_entidad is None or self.id_entidad <= 0:
+            raise EntidadNoResuelta()
+        return self.id_entidad
 
     def preparar(self, id_tarjeta: int, pin: SecretStr, origen: OrigenSobre) -> str:
         """Arma, cifra y guarda el sobre; devuelve su id (para descartarlo si la
         operación que lo originó falla). AlmacenNoDisponible si no se pudo guardar.
         """
+        id_entidad = self._exigir_entidad()
         id_sobre = uuid.uuid4().hex
         pdf = construir_pdf(pin, self.cooperativa, self.sitio_web)
         try:
@@ -390,27 +515,43 @@ class ServicioSobres:
             origen,
             ahora,
             ahora + timedelta(days=self.dias),
+            id_entidad,
         )
         return id_sobre
 
     def descartar(self, id_tarjeta: int, id_sobre: str) -> None:
         """Compensación best-effort: si falla, el sobre igual vence por TTL."""
+        id_entidad = self._exigir_entidad()
         try:
-            self.almacen.descartar(id_tarjeta, id_sobre)
+            self.almacen.descartar(id_tarjeta, id_sobre, id_entidad)
         except AlmacenNoDisponible:
             logger.warning(
                 "sobre_pin: no se pudo descartar el sobre id_tarjeta=%s", id_tarjeta
             )
 
     def entregar(self, id_tarjeta: int, usuario: int) -> bytes:
-        sobre = self.almacen.entregar(id_tarjeta, usuario, datetime.now(UTC))
-        return self.cifrador.descifrar(id_tarjeta, sobre.id_sobre, sobre.contenido)
+        id_entidad = self._exigir_entidad()
+        sobre = self.almacen.entregar(
+            id_tarjeta, usuario, datetime.now(UTC), id_entidad
+        )
+        return self.cifrador.descifrar(
+            id_tarjeta,
+            sobre.id_sobre,
+            sobre.contenido,
+            doc_entidad=sobre.id_entidad,
+        )
 
 
 def obtener_servicio() -> ServicioSobres | None:
     """None si no se pueden generar sobres: sin SOBRE_PIN_CLAVE, o en producción sin
-    MONGO_URI. Nunca conecta a MongoDB sin MONGO_URI.
+    MONGO_URI. Nunca conecta a MongoDB sin MONGO_URI. EntidadNoResuelta si no hay
+    entidad resuelta.
     """
+    # Sin entidad en curso vale la única activa; con varias se rechaza
+    try:
+        id_entidad = entidad.id_actual()
+    except (entidad.EntidadNoResuelta, entidad.RegistroNoDisponible):
+        raise EntidadNoResuelta() from None
     s = get_settings()
     clave_hex = s.sobre_pin_clave.get_secret_value()
     try:
@@ -436,8 +577,9 @@ def obtener_servicio() -> ServicioSobres | None:
         return None
     return ServicioSobres(
         almacen=almacen,
-        cifrador=Cifrador(clave),
+        cifrador=Cifrador(clave, id_entidad),
         cooperativa=s.cooperativa_nombre,
         sitio_web=s.cooperativa_sitio_web,
         dias=s.sobre_pin_dias,
+        id_entidad=id_entidad,
     )

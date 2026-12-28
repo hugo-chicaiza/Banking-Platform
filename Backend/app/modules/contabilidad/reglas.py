@@ -88,6 +88,16 @@ _FLUJOS_VERSIONADOS = {
     "CREDITO_SEGURO_COBRO_CUENTA": ("CUENTA", "SEGURO_POR_PAGAR", None),
 }
 _FLUJOS_BOVEDA = {
+    ("FaltanteTransito", "E"): (
+        "EFECTIVO_EN_TRANSITO",
+        "CUENTAS_POR_COBRAR_CAJERO",
+        "BOV-04",
+    ),
+    ("SobranteTransito", "I"): (
+        "SOBRANTES_POR_REGULARIZAR",
+        "EFECTIVO_EN_TRANSITO",
+        "BOV-04",
+    ),
     ("Traslado", "E"): ("BOVEDA", "EFECTIVO_EN_TRANSITO", "BOV-04"),
     ("Traslado", "I"): ("EFECTIVO_EN_TRANSITO", "BOVEDA", "BOV-04"),
     ("ProvisionExterna", "I"): ("EXTERNO", "BOVEDA", "BOV-04"),

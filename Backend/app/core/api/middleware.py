@@ -20,6 +20,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core import trazabilidad
 from app.core.config.logs import enmascarar, trace_id_actual
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 
 logger = logging.getLogger("app.peticiones")
 
@@ -165,6 +166,8 @@ class TraceIdMiddleware:
         trace_id = _id_de_la_peticion(scope)
         scope.setdefault("state", {})["trace_id"] = trace_id
         token = trace_id_actual.set(trace_id)
+        # La entidad de la petición la fija la sesión (app.core.database.entidad)
+        contexto_entidad = entidad.abrir_contexto()
         inicio = time.perf_counter()
         # Si la app lanza una excepción sin responder, el cliente recibe un 500
         status = 500
@@ -196,6 +199,7 @@ class TraceIdMiddleware:
                 getattr(usuario, "id_agencia", None) or "-",
                 ",".join(getattr(usuario, "roles", ())) or "-",
             )
+            entidad.cerrar_contexto(contexto_entidad)
             trace_id_actual.reset(token)
 
 
