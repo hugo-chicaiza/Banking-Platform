@@ -50,14 +50,15 @@ class Homologacion(Alta):
     id_homologacion: int
 
 
-_ACTIVIDADES_VIGENTES = """
+_VIGENTE = text("""
+    SELECT 1
     FROM Catalogo.ActividadEconomica a
     JOIN Catalogo.ActividadEconomica s ON s.IdActividadEconomica=a.IdActividadPadre
     WHERE a.IdActividadEconomica=:actividad AND a.Nivel=2 AND s.Nivel=1
       AND a.Estado='A' AND s.Estado='A'
       AND a.VigenciaDesde<=:fecha AND (a.VigenciaHasta IS NULL OR a.VigenciaHasta>=:fecha)
       AND s.VigenciaDesde<=:fecha AND (s.VigenciaHasta IS NULL OR s.VigenciaHasta>=:fecha)
-"""
+""")
 _LISTAR = text("""
     SELECT IdHomologacion AS id_homologacion, Sistema AS sistema,
            CodigoExterno AS codigo_externo, VigenciaDesde AS vigencia_desde,
@@ -67,7 +68,6 @@ _LISTAR = text("""
       AND VigenciaDesde<=:fecha AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)
     ORDER BY Sistema, VigenciaDesde
 """)
-_VIGENTE = text("SELECT 1" + _ACTIVIDADES_VIGENTES)
 _SOLAPE = text("""
     SELECT TOP (1) 1 FROM Catalogo.HomologacionCiiu WITH (UPDLOCK,HOLDLOCK)
     WHERE IdEntidad=:entidad AND IdActividadEconomica=:actividad AND Sistema=:sistema
