@@ -14,6 +14,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.config.settings import Settings, get_settings
 from app.core.database.db import get_engine
+from app.core.database.entidad import EntidadNoResuelta, RegistroNoDisponible
 from app.core.security import audit
 from app.core.security.auth import Usuario
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
@@ -77,7 +78,10 @@ def obtener_presentacion() -> PresentacionInstitucion:
         try:
             with get_engine("cooperativa").connect() as conn:
                 entidad = repo.obtener_presentacion_entidad(conn)
-        except SQLAlchemyError:
+        except EntidadNoResuelta:
+            # Sin sesión y con varias entidades activas se usa la configuración general.
+            entidad = None
+        except (SQLAlchemyError, RegistroNoDisponible):
             raise problema(
                 503,
                 "INSTITUCION_NO_DISPONIBLE",
