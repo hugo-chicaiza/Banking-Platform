@@ -618,14 +618,18 @@ class Ensayo:
                         cursor.execute(sql)
                         while cursor.nextset():
                             pass
-                    antes = cursor.execute(ajenas).fetchval()
+
+                    def contar(consulta: str = ajenas) -> int:
+                        return cursor.execute(consulta).fetchval()
+
+                    antes = contar()
                     for sql in (
                         f"INSERT INTO {tabla} ({columnas}) SELECT {columnas} FROM #muestra",  # nosec B608
                     ):
                         cursor.execute(sql)
                         while cursor.nextset():
                             pass
-                    quedan = cursor.execute(ajenas).fetchval() - antes
+                    quedan = contar() - antes
                     cursor.execute("ROLLBACK TRANSACTION")
             except pyodbc.Error as exc:
                 # Únicos, disparadores o FK de esa tabla: se prueba con otra
