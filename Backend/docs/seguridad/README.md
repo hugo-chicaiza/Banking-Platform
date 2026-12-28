@@ -12,6 +12,7 @@ Responsable de la evidencia: `hugo-chicaiza` (decisión P4-5).
 | [05-modelo-amenazas-plantilla.md](05-modelo-amenazas-plantilla.md) | Plantilla de modelo de amenazas por módulo | — |
 | [06-modelo-amenazas-seguridad-organizacion.md](06-modelo-amenazas-seguridad-organizacion.md) | Primer modelo: seguridad (sesión, roles, permisos) y organización | — |
 | [07-gobierno.md](07-gobierno.md) | Roles y responsabilidades, registro de capacitación, revisión por fase, excepción de la base compartida (P4-11) | PCI E-223, E-236 · ASVS 15.2.3 |
+| [requisitos-sprint-1.md](requisitos-sprint-1.md) | Requisitos comprobables de los seis módulos de arranque | STD-I01 |
 
 Relacionado: [inventario de registros](../inventario-registros.md) (E0-13).
 
