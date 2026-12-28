@@ -21,6 +21,7 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `E104_POLITICA_ROLES` | `str \| None` | `None` | Parámetro e104 politica roles |
 | `E104_PERMISO_APROBAR_ROLES` | `<class 'str'>` | `''` | Parámetro e104 permiso aprobar roles |
 | `E104_RECUPERAR_CORREO` | `<class 'bool'>` | `False` | Parámetro e104 recuperar correo |
+| `CRE_BURO_SIMULADO_HABILITADO` | `<class 'bool'>` | `False` | Buró ficticio para desarrollo con bases SQL locales y datos sintéticos. |
 | `LIMITE_LECTURA_POR_MINUTO` | `<class 'int'>` | `300` | Parámetro limite lectura por minuto |
 | `LIMITE_ESCRITURA_POR_MINUTO` | `<class 'int'>` | `60` | Parámetro limite escritura por minuto |
 | `LIMITE_SENSIBLE_POR_MINUTO` | `<class 'int'>` | `5` | Parámetro limite sensible por minuto |

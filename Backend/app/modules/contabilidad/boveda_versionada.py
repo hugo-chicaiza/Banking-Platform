@@ -3,6 +3,8 @@
 import re
 
 _NATURALEZAS = {
+    "FALTANTETRANSITO": {"E"},
+    "SOBRANTETRANSITO": {"I"},
     "TRASLADO": {"E", "I"},
     "AJUSTEFALTANTE": {"E"},
     "AJUSTESOBRANTE": {"I"},
