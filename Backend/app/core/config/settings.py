@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     limite_peticiones_activo: bool = True
     editor_accesos_activo: bool = False
     editor_funciones_activo: bool = False
+    # Activar una segunda cooperativa. Solo development: con bases locales
+    # `*_desechable`; en Azure sigue bloqueada aunque se encienda.
+    activacion_entidades_habilitada: bool = False
 
     # E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente.
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
@@ -153,15 +156,31 @@ class Settings(BaseSettings):
     seguridad_db_user: str = ""
     seguridad_db_password: SecretStr = SecretStr("")
 
+    def _bases_locales(self) -> bool:
+        locales = _HOSTS_LOCALES | {r"(localdb)\mssqllocaldb", "[::1]"}
+        return (
+            self.cooperativa_db_server.strip().lower() in locales
+            and self.seguridad_db_server.strip().lower() in locales
+        )
+
     @property
     def permite_buro_simulado(self) -> bool:
         """Habilita el buró ficticio únicamente en laboratorios locales."""
-        servidores_locales = _HOSTS_LOCALES | {r"(localdb)\mssqllocaldb", "[::1]"}
         return (
             self.cre_buro_simulado_habilitado
             and self.app_env == "development"
-            and self.cooperativa_db_server.strip().lower() in servidores_locales
-            and self.seguridad_db_server.strip().lower() in servidores_locales
+            and self._bases_locales()
+        )
+
+    @property
+    def permite_activar_entidades(self) -> bool:
+        """La marca de base desechable se comprueba además al activar."""
+        return (
+            self.activacion_entidades_habilitada
+            and self.app_env == "development"
+            and self._bases_locales()
+            and self.cooperativa_db_name.endswith("_desechable")
+            and self.seguridad_db_name.endswith("_desechable")
         )
 
     # E0-01: ejecutor de migraciones. Apagado hasta que el responsable lo active. Usa el
@@ -271,6 +290,16 @@ class Settings(BaseSettings):
     workos_audit_user_ids: dict[
         str, Annotated[int, Field(strict=True, ge=1, le=2147483647)]
     ] = Field(default_factory=dict)
+
+    # De campo, como _regex_origen: el error no vuelca el resto de la configuración
+    @field_validator("activacion_entidades_habilitada")
+    @classmethod
+    def _activacion_solo_desarrollo(cls, valor: bool, info: ValidationInfo) -> bool:
+        if valor and info.data.get("app_env") != "development":
+            raise ValueError(
+                "ACTIVACION_ENTIDADES_HABILITADA solo se permite en development"
+            )
+        return valor
 
     @field_validator("workos_audit_user_ids")
     @classmethod
