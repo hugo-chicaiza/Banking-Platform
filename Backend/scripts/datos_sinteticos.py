@@ -5,18 +5,24 @@ Desde Backend, contra bases de desarrollo o prueba desechables:
         --confirmar-servidor-cooperativa <servidor> --confirmar-base-cooperativa <base> \
         --confirmar-servidor-seguridad <servidor> --confirmar-base-seguridad <base>
 
-Las dos bases deben llamarse `*_desechable` y llevar la propiedad extendida
-`multientidad_desechable`=1. Necesitan las migraciones multientidad, la fase 3 (claves
-únicas por entidad y DEFAULT de `IdEntidad` por contexto) y las políticas de aislamiento
-activas: los servicios que se reutilizan no filtran por entidad. Usa la configuración
-de la aplicación y no escribe si el servidor o la base conectados no son los escritos en
-la orden, o si desde la entidad 2 se ven filas de otra.
+Requisitos previos, comprobados antes de escribir (menos la fase 3):
+- Las dos bases se llaman `*_desechable`, llevan la propiedad extendida
+  `multientidad_desechable`=1 y son el servidor y la base escritos en la orden.
+- Migraciones multientidad, incluida 202612281000 (sin `CK_Entidad_UnaFila`), y la
+  fase 3 (claves únicas por entidad y DEFAULT de `IdEntidad` por contexto).
+- Políticas de aislamiento completas y activas en todos los esquemas de las dos bases, y
+  un login sin exención que pueda ver sus definiciones: los servicios que se reutilizan
+  no filtran por entidad.
+- Usuario `sys` en SeguridadDB.
+- La entidad 2, si ya existe, es la sintética de este comando (nombre y RUC).
 
 Registra la entidad 2 si falta, la siembra desde la 1 (`plataforma.semillas`) y deja en
-cada una 20 socios con pasaporte ficticio, una cuenta y tres movimientos contabilizados.
+cada una 20 socios con pasaporte ficticio, una cuenta y tres movimientos con su asiento.
 Identificaciones y números de cuenta coinciden entre ambas: una consulta sin filtro
-devuelve la fila de la otra. Es repetible. `scripts.probar_fuga` usa las mismas
-entidades 1 y 2: si se ejecuta antes este comando, encuentra datos que probar.
+devuelve la fila de la otra. Es repetible. Al final concilia saldos y asientos con los
+movimientos; la custodia de caja no se concilia: no hay jornada ni movimiento de caja.
+`scripts.probar_fuga` usa las mismas entidades 1 y 2: ejecutar antes este comando (la
+entidad 2 que crea `probar_fuga` no es la sintética y aquí se rechaza).
 """
 
 from __future__ import annotations
@@ -32,6 +38,7 @@ from secrets import token_hex
 from fastapi import HTTPException
 from sqlalchemy import Connection, case, column, func, insert, select, table, update
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.sql.expression import TableClause
 
 from app.core.database import entidad as entidades
 from app.core.database.db import DbName, get_engine
@@ -62,6 +69,8 @@ from app.modules.transacciones.numeracion import (
     numerar_transaccion,
 )
 from scripts.datos_entidad import BASES, ErrorDatos, MotorSql, describir
+from scripts.generar_aislamiento import TABLAS_SQL
+from scripts.verificar_aislamiento import _PREDICADOS_SQL, revisar
 
 ENTIDAD_A = 1
 ENTIDAD_B = 2
@@ -80,7 +89,9 @@ def _tabla(esquema: str, nombre: str, *columnas: str):
 
 
 _REGISTRO = _tabla("Organizacion", "Entidad", "IdEntidad", "Nombre", "RUC", "Estado")
-_USUARIOS = _tabla("Organizacion", "Usuarios", "UsuarioID", "KeyUsuario")
+_USUARIOS = _tabla("Organizacion", "Usuarios", "IdEntidad", "UsuarioID", "KeyUsuario")
+_PERFIL = _tabla("Organizacion", "Entidad", "IdEntidad", "RUC", "RazonSocial")
+_RESTRICCIONES = _tabla("sys", "check_constraints", "name", "parent_object_id")
 _AGENCIA = _tabla(
     "Organizacion",
     "Agencia",
@@ -126,7 +137,28 @@ _CUENTA = _tabla(
     "Saldo",
 )
 _MOVIMIENTO = _tabla(
-    "Cuentas", "MovimientoTransaccion", "IdCuenta", "TipoMovimiento", "Monto"
+    "Cuentas",
+    "MovimientoTransaccion",
+    "IdCuenta",
+    "IdTransaccion",
+    "TipoMovimiento",
+    "Monto",
+)
+_TRANSACCION = _tabla(
+    "Transacciones",
+    "Transaccion",
+    "IdEntidad",
+    "IdTransaccion",
+    "ClaveIdempotencia",
+)
+_ASIENTO = _tabla("Contabilidad", "AsientoContable", "IdAsientoContable", "Estado")
+_LINEA = _tabla(
+    "Contabilidad",
+    "MovimientosContables",
+    "IdAsientoContable",
+    "IdTransaccion",
+    "TipoMovimiento",
+    "Monto",
 )
 _PERIODO = _tabla(
     "Contabilidad", "PeriodoContable", "IdEntidad", "Anio", "Mes", "Estado"
@@ -227,20 +259,74 @@ def verificar_destino(
 
 
 def verificar_politicas() -> None:
-    """Las políticas deben filtrar: apagadas, o con un login exento, la segunda entidad
-    trabajaría con los socios de la primera."""
-    total = select(func.count()).select_from(_AGENCIA)
-    ajenas = total.where(_AGENCIA.c.IdEntidad != ENTIDAD_B)
-    motor = get_engine("cooperativa")
-    with en_entidad(Entidad(ENTIDAD_A)), motor.connect() as conn:
-        propias = conn.execute(total).scalar_one()
-    with en_entidad(Entidad(ENTIDAD_B)), motor.connect() as conn:
-        visibles = conn.execute(ajenas).scalar_one()
-    if not propias or visibles:
-        raise ErrorDatos(
-            "Las políticas de aislamiento no filtran en CooperativaDB: actívelas y "
-            "use un usuario sin exención."
+    """Cada tabla propia de las dos bases con FILTER y BLOCK, todas las políticas
+    activas y, de hecho, sin ver filas ajenas desde la segunda entidad (login exento)."""
+    sondas = {"cooperativa": _AGENCIA, "seguridad": _USUARIOS}
+    for base, sonda in sondas.items():
+        motor = get_engine(base)  # pyright: ignore[reportArgumentType]
+        total = select(func.count()).select_from(sonda)
+        with en_entidad(Entidad(ENTIDAD_A)), motor.connect() as conn:
+            tablas = conn.execute(TABLAS_SQL).mappings().all()
+            predicados = conn.execute(_PREDICADOS_SQL).mappings().all()
+            propias = conn.execute(total).scalar_one()
+        fallos = revisar(tablas, predicados) if tablas else ["no se ve ninguna tabla"]
+        fallos += sorted(
+            {f"{p['politica']}: apagada" for p in predicados if not p["activa"]}
         )
+        if fallos:
+            raise ErrorDatos(
+                f"Aislamiento incompleto en {base} (ver scripts.verificar_aislamiento): "
+                f"{'; '.join(fallos[:5])}"
+            )
+        with en_entidad(Entidad(ENTIDAD_B)), motor.connect() as conn:
+            visibles = conn.execute(
+                total.where(sonda.c.IdEntidad != ENTIDAD_B)
+            ).scalar_one()
+        if not propias or visibles:
+            raise ErrorDatos(
+                f"Las políticas no filtran en {base}: use un usuario sin exención."
+            )
+
+
+def verificar_migracion() -> None:
+    with en_entidad(Entidad(ENTIDAD_A)), get_engine("cooperativa").connect() as conn:
+        unica = conn.execute(
+            select(_RESTRICCIONES.c.name).where(
+                _RESTRICCIONES.c.name == "CK_Entidad_UnaFila",
+                _RESTRICCIONES.c.parent_object_id
+                == func.object_id("Organizacion.Entidad"),
+            )
+        ).first()
+    if unica is not None:
+        raise ErrorDatos("Falta la migración 202612281000 en CooperativaDB.")
+
+
+def verificar_entidad_b() -> None:
+    """Una entidad 2 que no sea la sintética no se toca."""
+    consultas: tuple[tuple[DbName, TableClause, tuple[str, str]], ...] = (
+        ("seguridad", _REGISTRO, ("Nombre", "RUC")),
+        ("cooperativa", _PERFIL, ("RazonSocial", "RUC")),
+    )
+    with en_entidad(Entidad(ENTIDAD_B)):
+        for base, tabla, (nombre, ruc) in consultas:
+            with get_engine(base).connect() as conn:
+                fila = conn.execute(
+                    select(tabla.c[nombre], tabla.c[ruc]).where(
+                        tabla.c.IdEntidad == ENTIDAD_B
+                    )
+                ).first()
+            if fila is not None and tuple(fila) != (NOMBRE_B, RUC_B):
+                raise ErrorDatos(
+                    f"Negado: la entidad {ENTIDAD_B} de {base} no es la sintética."
+                )
+
+
+def verificar_requisitos() -> int:
+    """Todo antes de la primera escritura. Devuelve el usuario `sys`."""
+    verificar_politicas()
+    verificar_migracion()
+    verificar_entidad_b()
+    return actor_sistema()
 
 
 def registrar_entidad_b() -> None:
@@ -606,6 +692,54 @@ def verificar_saldos(conn: Connection, cuentas: Sequence[int]) -> None:
         raise ErrorDatos(f"Saldos descuadrados en las cuentas {descuadradas}.")
 
 
+def verificar_asientos(conn: Connection, id_entidad: int) -> None:
+    """Cada movimiento generado tiene asiento contabilizado, con débitos y créditos
+    iguales a su monto."""
+    propias = (
+        _TRANSACCION.c.IdEntidad == id_entidad,
+        _TRANSACCION.c.ClaveIdempotencia.like(f"sint:e{id_entidad}:%"),
+    )
+    filas = conn.execute(
+        select(_MOVIMIENTO.c.IdTransaccion, func.sum(_MOVIMIENTO.c.Monto))
+        .select_from(
+            _MOVIMIENTO.join(
+                _TRANSACCION,
+                _TRANSACCION.c.IdTransaccion == _MOVIMIENTO.c.IdTransaccion,
+            )
+        )
+        .where(*propias)
+        .group_by(_MOVIMIENTO.c.IdTransaccion)
+    ).all()
+    montos = {t: suma for t, suma in filas}
+    lineas = conn.execute(
+        select(
+            _LINEA.c.IdTransaccion, _LINEA.c.TipoMovimiento, func.sum(_LINEA.c.Monto)
+        )
+        .select_from(
+            _LINEA.join(
+                _ASIENTO,
+                _ASIENTO.c.IdAsientoContable == _LINEA.c.IdAsientoContable,
+            ).join(
+                _TRANSACCION,
+                _TRANSACCION.c.IdTransaccion == _LINEA.c.IdTransaccion,
+            )
+        )
+        .where(_ASIENTO.c.Estado == "CONTABILIZADO", *propias)
+        .group_by(_LINEA.c.IdTransaccion, _LINEA.c.TipoMovimiento)
+    ).all()
+    conn.commit()
+    if len(montos) != SOCIOS * 3:
+        raise ErrorDatos("Faltan movimientos al conciliar los asientos.")
+    asientos = {(t, lado): suma for t, lado, suma in lineas}
+    descuadradas = sorted(
+        t
+        for t, monto in montos.items()
+        if not asientos.get((t, "DEBITO")) == asientos.get((t, "CREDITO")) == monto
+    )
+    if descuadradas:
+        raise ErrorDatos(f"Asientos descuadrados en las transacciones {descuadradas}.")
+
+
 def poblar(id_entidad: int, actor: int, referencia: Resumen | None = None) -> Resumen:
     """Completa los socios de una entidad; con `referencia` repite sus números."""
     with en_entidad(Entidad(id_entidad)), get_engine("cooperativa").connect() as conn:
@@ -655,16 +789,16 @@ def poblar(id_entidad: int, actor: int, referencia: Resumen | None = None) -> Re
                     conn, movimiento, id_cuenta, agencia, actor
                 )
         verificar_saldos(conn, cuentas)
+        verificar_asientos(conn, id_entidad)
     return Resumen(id_entidad, codigo, numeros, nuevos)
 
 
 def generar(confirmar: Mapping[str, tuple[str, str]]) -> tuple[Resumen, Resumen]:
     verificar_destino(confirmar)
-    verificar_politicas()
+    actor = verificar_requisitos()
     registrar_entidad_b()
     sembrar(ENTIDAD_B, plantilla=ENTIDAD_A)
     entidades.reiniciar_registro()
-    actor = actor_sistema()
     primera = poblar(ENTIDAD_A, actor)
     return primera, poblar(ENTIDAD_B, actor, primera)
 
@@ -698,7 +832,8 @@ def main(argv: list[str] | None = None) -> int:
     for r in resumenes:
         print(
             f"entidad {r.id_entidad}: {len(r.numeros)} socios y cuentas, "
-            f"{r.movimientos_nuevos} movimientos nuevos, saldos cuadrados"
+            f"{r.movimientos_nuevos} movimientos nuevos; saldos y asientos cuadrados "
+            "(custodia de caja sin conciliar)"
         )
     return 0
 
