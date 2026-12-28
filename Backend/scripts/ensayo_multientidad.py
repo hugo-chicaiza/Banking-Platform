@@ -619,8 +619,8 @@ class Ensayo:
                         while cursor.nextset():
                             pass
 
-                    def contar() -> int:
-                        return cursor.execute(ajenas).fetchval()
+                    def contar(consulta: str = ajenas) -> int:
+                        return cursor.execute(consulta).fetchval()
 
                     antes = contar()
                     for sql in (
