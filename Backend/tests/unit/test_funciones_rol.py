@@ -166,6 +166,8 @@ def test_valores_iniciales_preservan_la_matriz_de_operaciones_del_equipo():
             if operacion in {
                 ("POST", "/api/v1/catalogos/ciiu/importaciones"),
                 ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
+                ("POST", "/api/v1/catalogos/geografia/importaciones"),
+                ("POST", "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar"),
             }:
                 # La función no suplanta la concesión del proveedor de plataforma.
                 assert funcion.id == "catalogos.crear"
