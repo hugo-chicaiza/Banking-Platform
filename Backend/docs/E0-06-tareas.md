@@ -40,6 +40,9 @@ estuvo apagada a su hora: corren en el primer ciclo posterior (y una sola vez po
 Casos especiales: `ATM06_RECUPERACION` solo se planifica con `ATM_PIN_RECOVERY_ENABLED` encendido (`registro.CONDICIONES`).
 Las `CRE_*` nacen inactivas (`Estado = 'I'`); el planificador las corre cuando se activan. `CRE_MORA` exige antes
 `CRE_DEBITO_AUTOMATICO` sin errores si esta activa.
+`NOT_DESPACHAR` tambien nace inactiva. Sin ella cada aviso se envia al confirmar la operacion, con sus reintentos y canal
+alterno durante 20 s como maximo; lo que quede pendiente (rondas posteriores, cobranza fuera de horario o un reinicio a
+mitad del envio) espera a que se active.
 
 `CON_VERIFICAR_SALDOS` solo reporta (evento `CON_SALDO_DIFERENCIA` por cuenta y ejecucion `Parcial`). La correccion la lanza
 una persona: `python -m app.modules.contabilidad.verificacion_saldos --por <id WorkOS> --motivo "<por que>"` muestra lo que

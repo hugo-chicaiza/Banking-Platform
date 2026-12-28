@@ -284,6 +284,22 @@ def test_sms_apagado_agota_tres_reintentos_y_sale_por_correo_una_vez(base):
     assert len(base.intentos_) == 5
 
 
+@pytest.mark.parametrize(
+    ("categoria", "entregados"),
+    [("INFORMATIVO", ["CORREO"]), ("SEGURIDAD", ["CORREO", "WHATSAPP"])],
+)
+def test_el_envio_inmediato_no_necesita_la_tarea(base, categoria, entregados):
+    base.parametros["NOT_SIMULADOR_SMS_DISPONIBLE"] = False
+    otro = service.encolar(base, _aviso(clave="otro"))
+    propio = service.encolar(base, _aviso(categoria=categoria))
+    service._despachar(propio, dormir=base.dormir, reloj=lambda: base.reloj.timestamp())
+    historia = base.historia(propio)
+    assert historia.count(("SMS", "Fallido")) == 4
+    assert [c for c, r in historia if r == "Entregado"] == entregados
+    assert base.estado(propio) == ("Entregado", None)
+    assert base.estado(otro)[0] == "Pendiente"
+
+
 def test_un_aviso_de_transaccion_llega_por_dos_vias_distintas(base):
     service.encolar(base, _aviso(categoria="OPERACION"))
     _correr(base)
@@ -612,6 +628,13 @@ def test_la_tarea_y_el_modulo_estan_en_todas_las_entidades():
     assert modulos.POR_CODIGO["notificaciones"].base
     assert "NOT_DESPACHAR" in registro.TAREAS and "NOT_DESPACHAR" in registro.CADENCIAS
     assert catalogo.modulo_de("NOT_DESPACHAR") is None
+
+
+def test_la_tarea_nace_inactiva():
+    sql = (
+        MIGRACIONES / "seguridad/202612281201_notificaciones_tarea.up.sql"
+    ).read_text(encoding="utf-8")
+    assert "v.VentanaEsperadaMin, 'I'" in sql
 
 
 def test_las_migraciones_aislan_por_entidad_y_protegen_la_evidencia():

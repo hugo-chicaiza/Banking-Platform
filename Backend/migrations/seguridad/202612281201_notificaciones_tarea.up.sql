@@ -1,6 +1,7 @@
 -- multientidad: una-vez
 /* NOT-I01.2 (#837) · Tarea que despacha los avisos pendientes y evento de consulta de un
-   envío. Se aplica después de desplegar el backend que trae la tarea. */
+   envío. Se aplica después de desplegar el backend que trae la tarea. Nace inactiva: el envío
+   inmediato no depende de ella y un ADMIN la activa desde el monitor de tareas. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
@@ -21,7 +22,7 @@ UPDATE Auditoria.TipoEvento SET Estado = 'A'
 WHERE CodigoEvento = 'NOT_ENVIO_CONSULTADO' AND Estado = 'I';
 
 INSERT Sistema.Tarea (Codigo, Descripcion, Modulo, Programacion, PermiteManual, VentanaEsperadaMin, Estado)
-SELECT v.Codigo, v.Descripcion, v.Modulo, v.Programacion, v.PermiteManual, v.VentanaEsperadaMin, 'A'
+SELECT v.Codigo, v.Descripcion, v.Modulo, v.Programacion, v.PermiteManual, v.VentanaEsperadaMin, 'I'
 FROM (VALUES
     ('NOT_DESPACHAR', N'Envía los avisos pendientes por sus canales', 'Notificaciones', 'cada 60 s', 1, 15)
 ) v(Codigo, Descripcion, Modulo, Programacion, PermiteManual, VentanaEsperadaMin)
