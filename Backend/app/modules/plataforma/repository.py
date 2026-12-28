@@ -43,6 +43,7 @@ _USUARIOS = table(
     column("Email"),
     column("Cedula"),
     column("RolesWorkOS"),
+    column("Estado"),
     column("IdEntidad"),
     schema="Organizacion",
 )
@@ -186,10 +187,15 @@ def corregir_administrador_sin_vinculo(
     )
 
 
-def primer_administrador_id(conn: Connection) -> int | None:
-    """UsuarioID del primer administrador existente en la entidad en curso."""
+def primer_administrador_id(
+    conn: Connection, *, habilitado: bool = False
+) -> int | None:
+    """UsuarioID del primer administrador existente en la entidad en curso.
+
+    `habilitado`: solo uno que pueda entrar (Activo, o Invitado que aún no ingresó).
+    """
     roles = literal(",") + func.coalesce(_USUARIOS.c.RolesWorkOS, "") + literal(",")
-    valor = conn.scalar(
+    consulta = (
         select(_USUARIOS.c.UsuarioID)
         .where(
             or_(_USUARIOS.c.KeyUsuario.is_(None), _USUARIOS.c.KeyUsuario != "sys"),
@@ -199,4 +205,53 @@ def primer_administrador_id(conn: Connection) -> int | None:
         .order_by(_USUARIOS.c.UsuarioID)
         .limit(1)
     )
+    if habilitado:
+        consulta = consulta.where(_USUARIOS.c.Estado.in_(("Invitado", "Activo")))
+    valor = conn.scalar(consulta)
     return int(valor) if valor is not None else None
+
+
+_ACCESOS_POR_ROL = text("""
+    SELECT (SELECT COUNT(*) FROM Seguridad.AccesoFuncionRol
+            WHERE IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+               AS Funciones,
+           (SELECT COUNT(*) FROM Seguridad.PestanaRol
+            WHERE IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+               AS Pestanas
+""")
+
+
+def accesos_por_rol(conn: Connection) -> Fila:
+    """Cuántos accesos por función y por pestaña tiene la entidad en curso."""
+    return dict(conn.execute(_ACCESOS_POR_ROL).mappings().one())
+
+
+# Una tabla Propia cuenta como aislada con FILTER y BLOCK de una política encendida.
+# Si el login no ve las definiciones, ninguna cuenta: falla cerrado
+_AISLAMIENTO = text("""
+    SELECT DB_NAME() AS Base,
+           CONVERT(int, SERVERPROPERTY('EngineEdition')) AS Motor,
+           (SELECT CONVERT(nvarchar(10), value) FROM sys.extended_properties
+            WHERE class = 0 AND name = N'multientidad_desechable') AS Marca,
+           IS_ROLEMEMBER(N'multientidad_lectura_total') AS Exento,
+           COUNT(*) AS Propias,
+           COUNT(*) - COUNT(x.Completa) AS SinAislar
+    FROM sys.tables AS t
+    JOIN sys.extended_properties AS e
+        ON e.class = 1 AND e.major_id = t.object_id AND e.minor_id = 0
+       AND e.name = N'multientidad' AND CONVERT(nvarchar(40), e.value) = N'Propia'
+    OUTER APPLY (
+        SELECT 1 AS Completa
+        FROM sys.security_predicates AS d
+        JOIN sys.security_policies AS p ON p.object_id = d.object_id
+        WHERE d.target_object_id = t.object_id AND p.is_enabled = 1
+          AND d.operation_desc IS NULL
+          AND d.predicate_definition LIKE N'%Aislamiento%IdEntidad%'
+        HAVING COUNT(DISTINCT d.predicate_type_desc) = 2
+    ) AS x
+""")
+
+
+def aislamiento(conn: Connection) -> Fila:
+    """Motor, nombre y marca de la base de `conn` y cobertura de sus políticas."""
+    return dict(conn.execute(_AISLAMIENTO).mappings().one())

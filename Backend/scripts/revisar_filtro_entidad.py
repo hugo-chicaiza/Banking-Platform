@@ -4,7 +4,7 @@ Desde Backend: python -m scripts.revisar_filtro_entidad
 Sale con código 1 si `app/` abre un motor o una conexión SQL fuera de `get_engine` sin una
 excepción justificada, o según el estado que declaran las migraciones de cada base,
 evaluadas en orden (los `.down.sql` son reversiones y no cuentan): una tabla sin grupo
-`multientidad`; una Propia nueva sin columna o política de entidad; una nueva de otro
+`multientidad`; una Propia sin decisión de siembra; una Propia nueva sin columna o política de entidad; una nueva de otro
 grupo sin motivo en `NO_PROPIAS`; o una sentencia que retira la columna, el DEFAULT, un
 predicado o una política sin reponerlos. El estado de una base lo comprueban
 `verificar_multientidad` y `verificar_aislamiento`.
@@ -17,6 +17,7 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from app.core.migraciones.archivos import descubrir
+from app.modules.plataforma import semillas
 from scripts.verificar_multientidad import EXENTAS, GRUPOS
 
 _BACKEND = Path(__file__).resolve().parents[1]
@@ -518,8 +519,59 @@ def revisar_migraciones(
     return fallos + excepciones_obsoletas([*bases, sueltos], sin_politica, no_propias)
 
 
+# --- Siembra -----------------------------------------------------------------------
+
+
+def _decisiones(base: str) -> list[Clave]:
+    """Cada tabla con decisión de siembra en la base, repetidas incluidas."""
+    specs = (
+        semillas.TABLAS_COOPERATIVA
+        if base == "cooperativa"
+        else semillas.TABLAS_SEGURIDAD
+    )
+    nombres = [s.clave for s in specs]
+    nombres += [
+        (esquema, tabla)
+        for esquema, tablas in semillas.SIN_SIEMBRA[base].items()  # type: ignore[index]
+        for tabla in tablas.split()
+    ]
+    return [_clave(*n) for n in nombres]
+
+
+def revisar_siembra(carpeta: Path = _BACKEND / "migrations") -> list[str]:
+    """Toda tabla Propia se siembra, se excluye o se declara en `SIN_SIEMBRA`."""
+    excluidas = {_clave(*n.split(".")) for n in semillas.EXCLUIDAS}
+    excluidas |= {_clave(*t) for t in semillas.TABLAS_SOLO_LEIDAS}
+    fallos, vistas = [], set()
+    for base in ("cooperativa", "seguridad"):
+        archivos = [(m.archivo, m.contenido) for m in descubrir(carpeta / base)]
+        estado = _evaluar(archivos)
+        propias = {c for c, grupo in estado.grupos.items() if grupo == "Propia"}
+        vistas |= propias
+        decididas = _decisiones(base)
+        unicas = set(decididas)
+        fallos += [
+            f"{base}: {'.'.join(c)} es Propia y no tiene decisión de siembra"
+            for c in sorted(propias - unicas - excluidas)
+        ]
+        fallos += [
+            f"{base}: {'.'.join(c)} tiene decisión de siembra y no es Propia"
+            for c in sorted(unicas - propias)
+        ]
+        fallos += [
+            f"{base}: {'.'.join(c)} tiene dos decisiones de siembra"
+            for c in sorted(unicas)
+            if decididas.count(c) + (c in excluidas) > 1
+        ]
+    fallos += [
+        f"exclusión de siembra sin uso: {'.'.join(c)}"
+        for c in sorted(excluidas - vistas)
+    ]
+    return fallos
+
+
 def main() -> int:
-    fallos = revisar_motores() + revisar_migraciones()
+    fallos = revisar_motores() + revisar_migraciones() + revisar_siembra()
     for fallo in fallos:
         print(fallo)
     print(f"filtro por entidad: {len(fallos)} fallos")
