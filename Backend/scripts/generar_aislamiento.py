@@ -137,7 +137,8 @@ def _textos(fuente: str) -> tuple[list[str], set[Objeto]]:
                 textos.append(nodo.value)
         elif isinstance(nodo, ast.Call) and getattr(nodo.func, "id", None) == "table":
             esquema = [k.value for k in nodo.keywords if k.arg == "schema"]
-            if esquema:
+            # El catálogo del sistema solo se lee: no es una tabla que se escriba
+            if esquema and ast.literal_eval(esquema[0]) != "sys":
                 declaradas.add(
                     (ast.literal_eval(esquema[0]), ast.literal_eval(nodo.args[0]))
                 )
