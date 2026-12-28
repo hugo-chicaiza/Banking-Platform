@@ -1701,10 +1701,11 @@ def sobres(monkeypatch, tmp_path):
 
     servicio = ServicioSobres(
         AlmacenDisco(tmp_path),
-        Cifrador(bytes(range(32))),
+        Cifrador(bytes(range(32)), id_entidad=1),
         "EnquoCoop",
         "www.coop.com.ec",
         30,
+        id_entidad=1,
     )
     monkeypatch.setattr(
         "app.modules.tarjetas.sobre_pin.obtener_servicio", lambda: servicio

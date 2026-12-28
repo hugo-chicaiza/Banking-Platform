@@ -19,6 +19,8 @@ from dataclasses import dataclass, field
 from sqlalchemy import Connection, text
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import declarar_recurso
+from app.core.tareas.catalogo import TAREAS_SQL
 from app.core.trazabilidad import en_traza_vigente
 
 logger = logging.getLogger(__name__)
@@ -48,8 +50,9 @@ class TareaEnCurso(RuntimeError):
 def _tomar_bloqueo(conn: Connection, recurso: str) -> bool:
     resultado = conn.execute(
         text(
-            "DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=:recurso,@LockMode='Exclusive',"
-            "@LockOwner='Session',@LockTimeout=0; SELECT @r"
+            declarar_recurso(":recurso")
+            + " DECLARE @r int; EXEC @r=sys.sp_getapplock @Resource=@recurso,"
+            "@LockMode='Exclusive',@LockOwner='Session',@LockTimeout=0; SELECT @r"
         ),
         {"recurso": recurso},
     ).scalar_one()
@@ -59,7 +62,10 @@ def _tomar_bloqueo(conn: Connection, recurso: str) -> bool:
 
 def _soltar_bloqueo(conn: Connection, recurso: str) -> None:
     conn.execute(
-        text("EXEC sys.sp_releaseapplock @Resource=:recurso,@LockOwner='Session'"),
+        text(
+            declarar_recurso(":recurso")
+            + " EXEC sys.sp_releaseapplock @Resource=@recurso,@LockOwner='Session'"
+        ),
         {"recurso": recurso},
     )
     conn.commit()
@@ -69,7 +75,7 @@ def _tarea(conn: Connection, codigo: str) -> dict | None:
     fila = (
         conn.execute(
             text(
-                "SELECT Estado, PermiteManual FROM Sistema.Tarea WHERE Codigo=:codigo"
+                f"SELECT Estado, PermiteManual FROM {TAREAS_SQL} WHERE Codigo=:codigo"  # nosec B608
             ),
             {"codigo": codigo},
         )

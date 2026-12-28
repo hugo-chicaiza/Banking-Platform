@@ -11,7 +11,11 @@ from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa
-from app.core.documentos.servicio import ErrorDocumento
+from app.core.documentos import (
+    EntidadNoResuelta,
+    ErrorDocumento,
+    problema_documento,
+)
 from app.core.pdf.respuesta import respuesta_pdf
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
@@ -631,6 +635,8 @@ def descargar_plan(
                     bytes(fila["HashSha256"]),
                     fila["PdfAlmacenado"],
                 ).contenido
+        except EntidadNoResuelta as exc:
+            raise problema_documento(exc) from None
         except (ErrorDocumento, ValueError) as exc:
             raise problema(
                 503, "PLAN_NO_DISPONIBLE", "No se pudo preparar el PDF del plan."

@@ -99,12 +99,13 @@ def subproducto(conn: Connection, id_sub: int, permitir_retirado: bool = False) 
             "PRODUCTO_RETIRADO",
             "No se programan cambios de un subproducto retirado.",
         )
-    return dict(fila)
+    # IdEntidad queda fuera: no debe alterar la huella de aprobación
+    return {k: v for k, v in fila.items() if k != "IdEntidad"}
 
 
 def filas(conn: Connection, clase: str, id_sub: int) -> list[dict]:
     return [
-        dict(v)
+        {k: x for k, x in v.items() if k != "IdEntidad"}
         for v in conn.execute(
             sentencia(
                 clase,
