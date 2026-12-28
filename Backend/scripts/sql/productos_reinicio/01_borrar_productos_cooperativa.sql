@@ -212,6 +212,12 @@ DELETE FROM ProductosFinancieros.ReglaNumeracion WHERE IdSubProducto IN (SELECT 
 INSERT @resumen SELECT 'ProductosFinancieros.ReglaNumeracion', @@ROWCOUNT;
 DELETE FROM ProductosFinancieros.SubProductoCondicion WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 INSERT @resumen SELECT 'ProductosFinancieros.SubProductoCondicion', @@ROWCOUNT;
+-- Existe desde la migración 202612281800_par_i03_calendario_reglas_series
+IF OBJECT_ID(N'ProductosFinancieros.SubProductoCalendario', N'U') IS NOT NULL
+BEGIN
+    DELETE FROM ProductosFinancieros.SubProductoCalendario WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);
+    INSERT @resumen SELECT 'ProductosFinancieros.SubProductoCalendario', @@ROWCOUNT;
+END;
 DELETE FROM Transacciones.ExoneracionComision WHERE IdProducto IN (SELECT IdProducto FROM #P) OR IdSubProducto IN (SELECT IdSubProducto FROM #SP);
 INSERT @resumen SELECT 'Transacciones.ExoneracionComision', @@ROWCOUNT;
 DELETE FROM ProductosFinancieros.SubProducto WHERE IdSubProducto IN (SELECT IdSubProducto FROM #SP);

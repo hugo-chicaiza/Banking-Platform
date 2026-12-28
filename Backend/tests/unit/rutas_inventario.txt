@@ -430,6 +430,8 @@ entidad PATCH /api/v1/productos/subproductos/{id_sub}/cupos/{id_registro}
 entidad GET /api/v1/productos/subproductos/{id_sub}/numeracion
 entidad PUT /api/v1/productos/subproductos/{id_sub}/numeracion
 entidad POST /api/v1/productos/subproductos/{id_sub}/numeracion/ejemplo
+entidad GET /api/v1/productos/subproductos/{id_sub}/regla-calendario
+entidad PUT /api/v1/productos/subproductos/{id_sub}/regla-calendario
 entidad POST /api/v1/productos/subproductos/{id_sub}/restricciones
 entidad DELETE /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}
 entidad PATCH /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}

@@ -248,6 +248,7 @@ PUT /api/v1/creditos/parametros-politica/{clave}
 PUT /api/v1/productos/subproductos/{id_sub_producto}/cupos
 PUT /api/v1/productos/subproductos/{id_sub_producto}/restricciones
 PUT /api/v1/productos/subproductos/{id_sub}/numeracion
+PUT /api/v1/productos/subproductos/{id_sub}/regla-calendario
 
 # Con los datos dobles la respuesta es un error 5xx
 DELETE /api/v1/productos/subproductos/{id_sub}/condiciones/{id_registro}

@@ -31,6 +31,7 @@ from app.modules.productos import (
     estado_aprobacion,
     numeracion_api,
     programacion_api,
+    regla_calendario_api,
     service,
     vinculos,
 )
@@ -514,4 +515,5 @@ def eliminar_producto(
 
 router.include_router(programacion_api.router)
 router.include_router(numeracion_api.router)
+router.include_router(regla_calendario_api.router)
 router.include_router(activacion.router)
