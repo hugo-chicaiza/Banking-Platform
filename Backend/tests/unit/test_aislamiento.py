@@ -438,3 +438,42 @@ def test_el_control_sin_filtro_exige_ver_filas_ajenas(
     # Si la batería no detectara el filtro quitado, no puede dar por buena la base
     codigo, _ = probar_fuga.resolver([("[s].[t]", "control sin filtro", valor)])
     assert codigo == 2
+
+
+@pytest.mark.parametrize("de_b", [0, 5])
+def test_con_datos_en_b_las_escrituras_quitan_sus_filas(monkeypatch, de_b):
+    """Sus claves naturales, iguales a las de la 1, taparían la prueba con un 2627."""
+    llamadas = []
+
+    def intento(conn, entidad, sql, parametros=None, leer=False, antes=(), muestra=""):
+        llamadas.append((entidad, sql, list(antes)))
+        if leer:
+            filas = {1: 0 if "<> 1" in sql else 3, 2: de_b, None: 0}[entidad]
+            return (0 if "<> 2" in sql else filas,), None
+        return 0, None
+
+    monkeypatch.setattr(probar_fuga, "_intento", intento)
+    casos = probar_fuga._probar_tabla(
+        MagicMock(),
+        "[s].[hija]",
+        ["[IdEntidad]", "[IdPadre]"],
+        [("FK_x", ["[IdPadre]", "[IdEntidad]"], ("s", "padre"))],
+        ["NOCHECK_HIJA"],
+        {("s", "padre"): ["NOCHECK_PADRE"]},
+    )
+    assert ("lectura cruzada desde A", "ok") in casos if de_b else True
+    escrituras = {s.split()[0]: antes for _, s, antes in llamadas if antes}
+    actualizar = next(s for _, s, _ in llamadas if "SET IdEntidad = IdEntidad" in s)
+    assert actualizar.endswith("WHERE IdEntidad <> 2")
+    insertar = escrituras["INSERT"]
+    borrados = [x for x in insertar if x.startswith("DELETE")]
+    if not de_b:
+        assert not borrados
+        return
+    assert borrados == [
+        "DELETE FROM [s].[hija] WHERE IdEntidad = 2",
+        "DELETE FROM [s].[padre] WHERE IdEntidad = 2",
+    ]
+    assert "NOCHECK_PADRE" in insertar
+    # La FK probada se vuelve a activar después de borrar
+    assert insertar[-1] == "ALTER TABLE [s].[hija] CHECK CONSTRAINT [FK_x]"
