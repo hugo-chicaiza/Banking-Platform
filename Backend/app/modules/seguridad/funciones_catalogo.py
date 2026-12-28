@@ -708,7 +708,11 @@ FUNCIONES = (
         "Consultar administración de catálogos",
         "Catálogos",
         GESTORES,
-        (("GET", G + "/administracion"), ("GET", G + "/administracion/{clave}")),
+        (
+            ("GET", G + "/administracion"),
+            ("GET", G + "/administracion/{clave}"),
+            ("GET", G + "/ciiu/homologaciones/{actividad}"),
+        ),
         "/catalogos",
     ),
     _f(
@@ -720,6 +724,7 @@ FUNCIONES = (
             ("POST", G + "/ciiu/importaciones"),
             ("POST", G + "/ciiu/importaciones/{id_carga}/aplicar"),
             ("POST", G + "/administracion/{clave}"),
+            ("POST", G + "/ciiu/homologaciones/{actividad}"),
             ("POST", G + "/tasas-interes"),
             ("POST", G + "/tipos-documento"),
         ),

@@ -21,6 +21,7 @@ from app.modules.catalogos import (
     administracion,
     aprobacion,
     confirmacion,
+    homologacion_ciiu,
     importaciones_ciiu,
     repository,
     service,
@@ -462,3 +463,6 @@ def listar_ciudades(
     if not repository.existe_pais(conn, codigo_pais):
         raise problema(404, "PAIS_NO_ENCONTRADO", "El país no existe")
     return repository.listar_ciudades(conn, codigo_pais, q.strip() if q else None)
+
+
+router.include_router(homologacion_ciiu.router)

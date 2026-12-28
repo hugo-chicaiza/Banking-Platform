@@ -1054,6 +1054,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/catalogos/tipos-documento"): ("ADMIN",),
     ("PATCH", "/api/v1/catalogos/tipos-documento/{codigo}"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/administracion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("GET", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
+    ("POST", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/administracion/{clave}"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1420,6 +1426,11 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1] == "/api/v1/catalogos/ciiu/homologaciones/{actividad}":
+        from app.core.database.entidad import Entidad
+        from app.modules.catalogos import homologacion_ciiu
+
+        monkeypatch.setattr(homologacion_ciiu, "actual", lambda: Entidad(41))
     if "/sesiones" in ruta[1]:
         usuario = replace(
             usuario,
