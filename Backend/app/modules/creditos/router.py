@@ -7,7 +7,7 @@ from sqlalchemy import Connection
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.api.schemas import ValidarDecimal
 from app.core.database.db import cooperativa
-from app.core.security.auth import require_auth, require_roles
+from app.core.security.auth import UsuarioActual, require_auth, require_roles
 from app.modules.creditos import (
     debito_automatico_api,
     firmas,
@@ -95,9 +95,9 @@ def obtener_condiciones(
     response_model=Simulacion,
     openapi_extra={"x-roles": _ROLES_SIMULACION},
 )
-def simular(payload: SimulacionRequest, conn: Db) -> Simulacion:
+def simular(payload: SimulacionRequest, usuario: UsuarioActual, conn: Db) -> Simulacion:
     """CRE-02 · Simula la tabla de amortización (FRANCES o ALEMAN). No guarda nada."""
-    return service.simular(conn, payload)
+    return service.simular(conn, payload, agencia=usuario.agencia())
 
 
 router.include_router(_simulacion_router, prefix="/creditos")

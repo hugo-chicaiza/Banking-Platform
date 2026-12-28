@@ -540,7 +540,7 @@ def test_simulacion_respeta_tasa_y_condiciones_aprobadas(
         "monto_maximo": None,
     }
 
-    def ejecutar(query, params):
+    def ejecutar(query, params=None):
         sql = str(query)
         if "FROM Credito.fn_TasasConfiguradas" in sql:
             assert params == {"id": 7, "tipo": 3, "fecha": HOY, "producto": 0}
@@ -562,6 +562,8 @@ def test_simulacion_respeta_tasa_y_condiciones_aprobadas(
                     "valor": Decimal("0.5"),
                 }
             )
+        if "SubProductoCalendario" in sql:
+            return _resultado(scalar=None)
         raise AssertionError(f"Consulta inesperada: {sql}")
 
     conn.execute.side_effect = ejecutar
