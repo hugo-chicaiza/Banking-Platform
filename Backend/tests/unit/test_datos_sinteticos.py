@@ -1,14 +1,15 @@
 """Generador de datos sintéticos (AIS-I08.1), sin SQL Server."""
 
 from contextlib import nullcontext
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine, event, select, text
+from sqlalchemy import TextClause, create_engine, event, select, text
 
 from app.modules.clientes.service import validar_cedula_ecuatoriana
 from app.modules.productos.numeracion_formato import formar_numero
@@ -506,3 +507,50 @@ def test_elige_un_subproducto_que_pueda_abrir_y_contabilizar(
         return
     with pytest.raises(d.ErrorDatos, match="subproducto 2: ROL_SIN_CUENTA"):
         d.elegir_subproducto(conn, 1, 9, None)
+
+
+@pytest.mark.parametrize(
+    "tipo,naturaleza,evento",
+    [("Deposito", "C", "CAJA_DEPOSITO"), ("Retiro", "D", "RET_EFECTIVO_CAJA")],
+)
+def test_un_movimiento_enlaza_todos_los_parametros(
+    monkeypatch: pytest.MonkeyPatch, tipo: str, naturaleza: str, evento: str
+) -> None:
+    """Con el insert, el núcleo y la contabilización reales: solo se simulan las
+    lecturas, el procedimiento de saldo y el motor de asientos."""
+    ventanilla = d.contabilidad_ventanilla
+    monkeypatch.setattr(d.catalogo_operacion, "id_canal", lambda *_: 3)
+    catalogo = ventanilla.ConfiguracionCanal("210000", "A", "B", "VEN")
+    for objeto, nombre, valor in (
+        (d.transacciones_repo, "buscar_por_clave", None),
+        (ventanilla, "configuracion_canal", catalogo),
+        (d, "resolver_id_fecha_contable", 8),
+        (d, "bloquear_numeracion", True),
+        (d, "numerar_transaccion", MagicMock()),
+        (d.cuentas_service, "activar_si_corresponde", True),
+        (d.transacciones_repo, "aplicar_movimiento_cuenta", 1),
+        (ventanilla, "obtener_por_id", {"fecha": date(2026, 12, 28)}),
+        (ventanilla, "cuenta_contable", 7),
+    ):
+        falso = create_autospec(getattr(objeto, nombre), return_value=valor)
+        monkeypatch.setattr(objeto, nombre, falso)
+    asiento = create_autospec(ventanilla.generar_asiento, return_value=5)
+    monkeypatch.setattr(ventanilla, "generar_asiento", asiento)
+    sentencias: list[str] = []
+
+    def execute(sentencia: Any, parametros: Any = None) -> Any:
+        if isinstance(sentencia, TextClause):
+            faltan = set(sentencia.compile().params) - set(parametros or {})
+            assert not faltan, faltan
+        sentencias.append(str(sentencia))
+        resultado = MagicMock()
+        resultado.first.return_value = (11,)
+        return resultado
+
+    conn = MagicMock()
+    conn.execute.side_effect = execute
+    movimiento = d.Movimiento("sint:e1:s01:1", tipo, naturaleza, Decimal("25.00"))
+    assert d.registrar_movimiento(conn, movimiento, 4, ("001", 1, "ECU"), 5)
+    assert any("INSERT INTO Transacciones.Transaccion" in s for s in sentencias)
+    operacion = asiento.call_args.args[1]
+    assert (operacion.codigo_plantilla, operacion.id_transaccion) == (evento, 11)
