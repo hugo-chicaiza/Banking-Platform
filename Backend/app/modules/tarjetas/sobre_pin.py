@@ -547,9 +547,11 @@ def obtener_servicio() -> ServicioSobres | None:
     MONGO_URI. Nunca conecta a MongoDB sin MONGO_URI. EntidadNoResuelta si no hay
     entidad resuelta.
     """
-    actual = entidad.actual()
-    if actual is None or actual.id <= 0:
-        raise EntidadNoResuelta()
+    # Sin entidad en curso vale la única activa; con varias se rechaza
+    try:
+        id_entidad = entidad.id_actual()
+    except (entidad.EntidadNoResuelta, entidad.RegistroNoDisponible):
+        raise EntidadNoResuelta() from None
     s = get_settings()
     clave_hex = s.sobre_pin_clave.get_secret_value()
     try:
@@ -575,9 +577,9 @@ def obtener_servicio() -> ServicioSobres | None:
         return None
     return ServicioSobres(
         almacen=almacen,
-        cifrador=Cifrador(clave, actual.id),
+        cifrador=Cifrador(clave, id_entidad),
         cooperativa=s.cooperativa_nombre,
         sitio_web=s.cooperativa_sitio_web,
         dias=s.sobre_pin_dias,
-        id_entidad=actual.id,
+        id_entidad=id_entidad,
     )

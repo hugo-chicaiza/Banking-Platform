@@ -131,6 +131,9 @@ def test_rechaza_sin_entidad_resuelta(monkeypatch: pytest.MonkeyPatch) -> None:
         sin_entidad.marcar_analisis("abc", "Limpio")
 
     monkeypatch.setattr(entidad, "actual", lambda: None)
+    monkeypatch.setattr(
+        entidad, "entidades_activas", lambda: [entidad.Entidad(1), entidad.Entidad(2)]
+    )
     with pytest.raises(EntidadNoResuelta):
         obtener_servicio()
 

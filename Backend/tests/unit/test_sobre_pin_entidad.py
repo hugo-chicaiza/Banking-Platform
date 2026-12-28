@@ -140,5 +140,8 @@ def test_sobre_pin_rechaza_sin_entidad(
         sin_entidad.descartar(1, "abc")
 
     monkeypatch.setattr(entidad, "actual", lambda: None)
+    monkeypatch.setattr(
+        entidad, "entidades_activas", lambda: [entidad.Entidad(1), entidad.Entidad(2)]
+    )
     with pytest.raises(EntidadNoResuelta):
         _OBTENER_SERVICIO()

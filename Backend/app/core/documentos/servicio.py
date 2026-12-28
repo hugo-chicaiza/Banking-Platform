@@ -302,11 +302,13 @@ def obtener_servicio() -> ServicioDocumentos:
     s = get_settings()
     if s.creditos_omitir_mongo_plan_pdf:
         raise AlmacenamientoOmitido()
-    actual = entidad.actual()
-    if actual is None or actual.id <= 0:
-        raise EntidadNoResuelta()
+    # Sin entidad en curso vale la única activa; con varias se rechaza
+    try:
+        id_entidad = entidad.id_actual()
+    except (entidad.EntidadNoResuelta, entidad.RegistroNoDisponible):
+        raise EntidadNoResuelta() from None
     servicio = _servicio_configurado(
-        s.documentos_clave.get_secret_value(), s.documentos_max_bytes, actual.id
+        s.documentos_clave.get_secret_value(), s.documentos_max_bytes, id_entidad
     )
     if servicio is None:
         raise AlmacenamientoNoDisponible()
