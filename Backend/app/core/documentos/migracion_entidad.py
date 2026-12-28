@@ -76,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Solo cuenta los registros sin modificar la base.",
     )
     args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
     resultado = ejecutar_migracion(solo_contar=args.dry_run)
     logger.info(
         "migracion_entidad: dry_run=%s documentos=%d sobres_pin=%d",
