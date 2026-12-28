@@ -52,19 +52,24 @@ _PROXIMO = text(
     WHERE {_E} AND Estado = 'Pendiente'
       AND (CAST(:id AS bigint) IS NULL OR IdEnvio = CAST(:id AS bigint))"""  # nosec B608
 )
+# @@ROWCOUNT y no `rowcount`: el NOCOUNT que dejan otros lotes en la conexión da -1
 _RENOVAR = text(
     f"""
+    SET NOCOUNT ON;
     UPDATE Notificaciones.Envio
     SET VenceUtc = DATEADD(second, :segundos, SYSUTCDATETIME())
-    WHERE {_E} AND IdEnvio = :id AND Estado = 'EnCurso' AND Token = :token"""  # nosec B608
+    WHERE {_E} AND IdEnvio = :id AND Estado = 'EnCurso' AND Token = :token;
+    SELECT @@ROWCOUNT;"""  # nosec B608
 )
 _SOLTAR = text(
     f"""
+    SET NOCOUNT ON;
     UPDATE Notificaciones.Envio
     SET Estado = :estado, MotivoNoEnvio = :motivo, Rondas = Rondas + :ronda,
         ProximoUtc = COALESCE(CAST(:proximo AS datetime2(3)), ProximoUtc), Token = NULL, VenceUtc = NULL,
         FinUtc = CASE WHEN :estado = 'Pendiente' THEN NULL ELSE SYSUTCDATETIME() END
-    WHERE {_E} AND IdEnvio = :id AND Estado = 'EnCurso' AND Token = :token"""  # nosec B608
+    WHERE {_E} AND IdEnvio = :id AND Estado = 'EnCurso' AND Token = :token;
+    SELECT @@ROWCOUNT;"""  # nosec B608
 )
 _INTENTOS = text(
     f"""
@@ -183,7 +188,7 @@ def renovar(conn: Connection, id_envio: int, token: str, segundos: int) -> bool:
     return (
         conn.execute(
             _RENOVAR, {"id": id_envio, "token": token, "segundos": segundos}
-        ).rowcount
+        ).scalar_one()
         == 1
     )
 
@@ -209,7 +214,7 @@ def soltar(
                 "proximo": proximo,
                 "ronda": int(nueva_ronda),
             },
-        ).rowcount
+        ).scalar_one()
         == 1
     )
 

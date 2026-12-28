@@ -7,7 +7,7 @@ o en local con NOT_SQL_LOCAL=1 (instancia por defecto, autenticación de Windows
 
 import os
 from contextlib import contextmanager
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from time import monotonic, sleep
 from uuid import uuid4
@@ -246,7 +246,7 @@ def test_una_entidad_no_ve_ni_despacha_los_avisos_de_otra(motor):
     with entidad.en_entidad(entidad.Entidad(1)), motor.connect() as conn:
         assert repository.detalle(conn, ajeno) is None
         assert repository.tomar(conn, str(uuid4()), 60, ajeno) is None
-        filtros = FiltrosEnvios(date(hoy.year - 1, hoy.month, 1), hoy)
+        filtros = FiltrosEnvios(hoy - timedelta(days=30), hoy + timedelta(days=1))
         vistos = service.listar(conn, filtros, 1, 100).items
         assert ajeno not in {e.id_envio for e in vistos}
     # Sin entidad en la sesión no se puede escribir
