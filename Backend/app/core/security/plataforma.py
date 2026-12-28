@@ -45,7 +45,11 @@ def _no_disponible() -> HTTPException:
 
 def es_administrador(usuario: Usuario) -> bool:
     """Para /auth/me: si no se puede leer, no lo es (solo decide qué muestra el front)."""
-    id_interno = usuario.interno()
+    return es_administrador_id(usuario.interno())
+
+
+def es_administrador_id(id_interno: int | None) -> bool:
+    """Para decidir qué se ofrece; para autorizar, `exigir_administrador_plataforma`."""
     if id_interno is None:
         return False
     try:
@@ -73,9 +77,8 @@ def impedir_cambio_de_administrador(id_destino: int, id_actor: int) -> None:
         )
 
 
-def require_administrador_plataforma(usuario: UsuarioActual) -> Usuario:
+def exigir_administrador_plataforma(id_interno: int | None) -> None:
     """403 sin la concesión; 503 si no se puede comprobar."""
-    id_interno = usuario.interno()
     try:
         concedido = id_interno is not None and _consultar(id_interno)
     except SQLAlchemyError as exc:
@@ -83,4 +86,9 @@ def require_administrador_plataforma(usuario: UsuarioActual) -> Usuario:
         raise _no_disponible() from None
     if not concedido:
         raise problema(403, "SIN_PERMISO", "No tiene permiso para esta operación.")
+
+
+def require_administrador_plataforma(usuario: UsuarioActual) -> Usuario:
+    """403 sin la concesión; 503 si no se puede comprobar."""
+    exigir_administrador_plataforma(usuario.interno())
     return usuario

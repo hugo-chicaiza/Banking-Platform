@@ -485,9 +485,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               },
               {
                 "type": "null"
@@ -502,9 +502,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               },
               {
                 "type": "null"
@@ -533,9 +533,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "default": "0",
@@ -549,9 +549,9 @@
                 "type": "number"
               },
               {
-                "type": "string",
                 "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$"
+                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+                "type": "string"
               }
             ],
             "title": "Tasanominalanual"
@@ -3039,7 +3039,7 @@
         ]
       },
       "post": {
-        "description": "Alta con los campos de `camposAlta`; código repetido: 409 CODIGO_DUPLICADO.\nEn canales y denominaciones responde 202 y rige tras la aprobación.",
+        "description": "Alta con los campos de `camposAlta`; código repetido: 409 CODIGO_DUPLICADO.\nEn canales y denominaciones responde 202 y rige tras la aprobación. En un catálogo\ncomún (soloPlataforma), solo el administrador de plataforma.",
         "operationId": "crear_registro_api_v1_catalogos_administracion__clave__post",
         "parameters": [
           {
@@ -3627,7 +3627,7 @@
     },
     "/api/v1/catalogos/administracion/{clave}/confirmacion": {
       "post": {
-        "description": "Código de 4 caracteres y su token para crear o eliminar en un catálogo que puede\nalterar la lógica de negocio. Se envían en X-Confirmacion-Codigo y\nX-Confirmacion-Token; vencen a los 5 minutos.",
+        "description": "Código de 4 caracteres y su token para crear o eliminar en un catálogo que puede\nalterar la lógica de negocio. Se envían en X-Confirmacion-Codigo y\nX-Confirmacion-Token; vencen a los 5 minutos. En un catálogo común, solo el\nadministrador de plataforma.",
         "operationId": "pedir_confirmacion_api_v1_catalogos_administracion__clave__confirmacion_post",
         "parameters": [
           {
@@ -4193,7 +4193,7 @@
     },
     "/api/v1/catalogos/administracion/{clave}/{id_registro}": {
       "delete": {
-        "description": "Solo lo que nadie usa; si se usa, 409 ITEM_EN_USO y se desactiva en su lugar.\nEn denominaciones responde 202 y rige tras la aprobación.",
+        "description": "Solo lo que nadie usa; si se usa, 409 ITEM_EN_USO y se desactiva en su lugar.\nEn denominaciones responde 202 y rige tras la aprobación. En un catálogo común\n(soloPlataforma), solo el administrador de plataforma.",
         "operationId": "eliminar_registro_api_v1_catalogos_administracion__clave___id_registro__delete",
         "parameters": [
           {
@@ -4768,7 +4768,7 @@
         ]
       },
       "patch": {
-        "description": "Edita los campos editables o el estado (A/I). Nada se borra. En canales y\ndenominaciones responde 202 y rige tras la aprobación.",
+        "description": "Edita los campos editables o el estado (A/I). Nada se borra. En canales y\ndenominaciones responde 202 y rige tras la aprobación. En un catálogo común\n(soloPlataforma), solo el administrador de plataforma.",
         "operationId": "actualizar_registro_api_v1_catalogos_administracion__clave___id_registro__patch",
         "parameters": [
           {
