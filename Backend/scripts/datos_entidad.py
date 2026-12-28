@@ -745,6 +745,34 @@ def _restaurar_perfil(
     _insertar(conn, t, columnas, filas)
 
 
+def _revisar_secuencias(
+    motor: MotorSql,
+    conn: Connection,
+    cat: Catalogo,
+    datos: DatosBase,
+    otras: Sequence[int],
+    nombre: str,
+) -> list[str]:
+    """Las avanza solo si no hay otras entidades; si las hay, avisa."""
+    avisos = []
+    for secuencia, (_, incremento) in cat.secuencias.items():
+        origen = datos.meta["secuencias"].get(_n(secuencia))
+        if not origen or incremento <= 0:
+            continue
+        # Se relee: otros pueden haberla usado desde que se leyó el catálogo
+        if motor.secuencia_actual(conn, secuencia) >= origen[0]:
+            continue
+        if otras:
+            # Compartida: reiniciarla podría hacerla retroceder
+            avisos.append(
+                f"{nombre}: secuencia {_n(secuencia)} atrasada, no se tocó; "
+                f"ajustar en ventana de mantenimiento a {origen[0] + incremento}"
+            )
+        else:
+            motor.avanzar_secuencia(conn, secuencia, origen[0] + incremento)
+    return avisos
+
+
 def importar_base(
     motor: MotorSql,
     conn: Connection,
@@ -798,7 +826,8 @@ def importar_base(
     actual = {_n(t): huella(previas[t], cat.columnas[t]) for t in tablas}
     distintas = _diferencias(esperado, actual)
     if not distintas:
-        return None, []
+        # El aviso se repite: el del primer intento se pierde si la confirmación falló
+        return None, _revisar_secuencias(motor, conn, cat, datos, otras, nombre)
     ocupadas = [_n(t) for t in tablas if previas[t] and _n(t) in distintas]
     ocupadas += [_n(t) for t in propias if previas[t] and _n(t) not in distintas]
     if ocupadas and not reemplazar:
@@ -842,22 +871,7 @@ def importar_base(
     for tabla, disparador in apagados:
         motor.disparador(conn, tabla, disparador, True)
 
-    avisos = []
-    for secuencia, (_, incremento) in cat.secuencias.items():
-        origen = datos.meta["secuencias"].get(_n(secuencia))
-        if not origen or incremento <= 0:
-            continue
-        # Se relee: otros pueden haberla usado desde que se leyó el catálogo
-        if motor.secuencia_actual(conn, secuencia) >= origen[0]:
-            continue
-        if otras:
-            # Compartida: reiniciarla podría hacerla retroceder
-            avisos.append(
-                f"{nombre}: secuencia {_n(secuencia)} atrasada, no se tocó; "
-                f"ajustar en ventana de mantenimiento a {origen[0] + incremento}"
-            )
-        else:
-            motor.avanzar_secuencia(conn, secuencia, origen[0] + incremento)
+    avisos = _revisar_secuencias(motor, conn, cat, datos, otras, nombre)
 
     if distintas := _diferencias(
         esperado, huellas_entidad(conn, cat, tablas, id_entidad)
@@ -1201,7 +1215,11 @@ def _parser() -> argparse.ArgumentParser:
     imp.add_argument("--archivo", type=Path, required=True)
     imp.add_argument("--entidad", type=int, required=True)
     for base in BASES:
-        imp.add_argument(f"--confirmar-servidor-{base}", required=True)
+        imp.add_argument(
+            f"--confirmar-servidor-{base}",
+            required=True,
+            help="Valor de SERVERPROPERTY('ServerName') del destino.",
+        )
         imp.add_argument(f"--confirmar-base-{base}", required=True)
     imp.add_argument("--confirmar-servidor-mongo")
     imp.add_argument("--confirmar-mongo")

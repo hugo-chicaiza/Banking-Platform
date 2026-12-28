@@ -381,6 +381,7 @@ def test_confirmacion_parcial_se_puede_reintentar(mundo, tmp_path, monkeypatch):
     motor, origen, archivo, _ = mundo
     destino = _destino(tmp_path)
     documentos = Documentos()
+    motor.catalogo.secuencias = {("Clientes", "Seq"): (2, 1)}
     original = Connection.commit
 
     def fallar(conn):
@@ -396,6 +397,7 @@ def test_confirmacion_parcial_se_puede_reintentar(mundo, tmp_path, monkeypatch):
     monkeypatch.setattr(Connection, "commit", original)
     resumen = _importar(motor, destino, archivo, documentos)
     assert resumen["cooperativa"] == "ya restaurada"
+    assert any("coop_desechable: secuencia" in x for x in resumen["avisos"])
     assert resumen["seguridad"] == 4
     for base in d.BASES:
         assert _contenido(destino[base], 2) == _contenido(origen[base], 2)
@@ -621,6 +623,25 @@ def test_cascada_fuera_de_la_entidad_solo_impide_reemplazar(mundo, tmp_path):
     otro = tmp_path / "vacia"
     otro.mkdir()
     _importar(motor, _destino(otro), archivo, None, sin_documentos=True)
+
+
+@pytest.mark.parametrize("respuesta", [0, 1])
+def test_permiso_del_catalogo(respuesta):
+    class Resultado:
+        def scalar_one(self):
+            return respuesta
+
+    class Conexion:
+        def execute(self, sentencia):
+            assert "VIEW DEFINITION" in str(sentencia)
+            return Resultado()
+
+    conn: Any = Conexion()
+    if respuesta:
+        d.MotorSql().comprobar_permisos(conn)
+    else:
+        with pytest.raises(d.ErrorDatos, match="Permiso"):
+            d.MotorSql().comprobar_permisos(conn)
 
 
 def test_el_ddl_es_texto_constante_con_quotename():
