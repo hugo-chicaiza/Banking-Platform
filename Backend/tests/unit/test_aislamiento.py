@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from scripts import generar_aislamiento as g
+from scripts import probar_fuga
 from scripts.probar_fuga import (
     BLOQUEADO,
     CATEGORIAS,
@@ -366,3 +367,31 @@ def test_sin_permiso_el_bloqueo_se_prueba_con_el_usuario_de_escritura(
     )
     assert probados == usados
     assert actual[0] == USUARIO
+
+
+@pytest.mark.parametrize(
+    "fila,error,esperado",
+    [
+        ((3,), None, "ok"),
+        ((0,), None, "no concluyente"),
+        (None, "(229)", "no concluyente"),
+    ],
+)
+def test_el_control_sin_filtro_exige_ver_filas_ajenas(
+    monkeypatch, fila, error, esperado
+):
+    llamadas = []
+
+    def intento(conn, entidad, sql, **opciones):
+        llamadas.append((entidad, opciones["antes"]))
+        return fila, error
+
+    monkeypatch.setattr(probar_fuga, "_intento", intento)
+    valor = probar_fuga._control_sin_filtro(MagicMock(), "[s].[t]", "s.[p]")
+    assert valor == esperado
+    assert llamadas == [
+        (2, ["ALTER SECURITY POLICY s.[p] DROP FILTER PREDICATE ON [s].[t]"])
+    ]
+    # Si la batería no detectara el filtro quitado, no puede dar por buena la base
+    codigo, _ = probar_fuga.resolver([("[s].[t]", "control sin filtro", valor)])
+    assert codigo == 2
