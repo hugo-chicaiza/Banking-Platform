@@ -8,9 +8,13 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
-from sqlalchemy import create_engine
+from fastapi import HTTPException, Request
+from sqlalchemy import create_engine, text
 
 from app.modules.catalogos import geografia_ec
+from app.modules.catalogos import importaciones_geografia as cargas
+from scripts.generar_aislamiento import _base, politicas
+from tests.sesion import usuario_con_roles
 
 pytestmark = pytest.mark.skipif(
     os.getenv("PAR_I02_SQL_LOCAL") != "1",
@@ -92,6 +96,41 @@ def test_vigencia_del_canton_y_parroquia_en_sql(
                     ).fetchval()
                     == 1
                 )
+                conn.execute("""
+                    CREATE TABLE Catalogo.Prueba (IdEntidad smallint NOT NULL, Dato int NOT NULL);
+                    CREATE ROLE multientidad_aplicacion;
+                """)
+                conn.execute("CREATE SCHEMA Auditoria")
+                conn.execute("""
+                    CREATE TABLE Auditoria.EventoPendiente (
+                        IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
+                        CodigoEvento varchar(60) NOT NULL,
+                        Contenido nvarchar(max) NOT NULL
+                    );
+                """)
+                conn.execute(_base()["00_base.up.sql"])
+                archivos = politicas(
+                    [
+                        {
+                            "esquema": "Catalogo",
+                            "tabla": "Prueba",
+                            "grupo": "Propia",
+                            "tipo": "smallint",
+                        }
+                    ]
+                )
+                conn.execute(archivos["10_politica_Catalogo.up.sql"])
+                conn.execute(archivos["activar_Catalogo.sql"])
+                ruta = (
+                    BACKEND
+                    / "migrations/cooperativa/202612281650_par_i02_cargas_geograficas"
+                )
+                publicar = ruta.with_suffix(".up.sql").read_text(encoding="utf-8")
+                retirar = ruta.with_suffix(".down.sql").read_text(encoding="utf-8")
+                conn.execute(publicar)
+                conn.execute(retirar)
+                conn.execute(publicar)
+                conn.execute(publicar)
 
             engine = create_engine(
                 "mssql+pyodbc://", creator=lambda: pyodbc.connect(destino, timeout=8)
@@ -119,6 +158,7 @@ def test_vigencia_del_canton_y_parroquia_en_sql(
                         f.codigo
                         for f in geografia_ec.listar_parroquias("0101", consulta)
                     ] == ["010151"]
+                _comprobar_publicacion(engine, monkeypatch)
             finally:
                 engine.dispose()
         finally:
@@ -130,3 +170,53 @@ def test_vigencia_del_canton_y_parroquia_en_sql(
                 f"ALTER DATABASE [{nombre}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
             )
             master.execute(f"DROP DATABASE [{nombre}]")
+
+
+def _comprobar_publicacion(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cargas, "hoy", lambda: date(2026, 12, 29))
+    admin = usuario_con_roles("ADMIN")
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    filas = cargas.leer_csv(
+        "geografia.csv",
+        (
+            "Codigo,Nombre,Edicion,Desde,Hasta\n"
+            "2401,Cantón QA,2027,2027-01-01,\n"
+            "240150,Cabecera QA,2027,2027-01-01,\n"
+        ).encode(),
+    )
+    with engine.connect() as conn:
+        _entidad(conn, 41)
+        revision = cargas._guardar_revision(conn, admin.interno(), filas)
+        assert all(f.error is None for f in revision.filas)
+        _entidad(conn, 42)
+        with pytest.raises(HTTPException, match="CARGA_GEOGRAFIA_NO_ENCONTRADA"):
+            cargas.aplicar(revision.id_importacion, request, admin, conn)
+        _entidad(conn, 41)
+        for _ in range(2):
+            aplicada = cargas.aplicar(revision.id_importacion, request, admin, conn)
+            assert aplicada.filas_aplicadas == 2
+        assert (
+            conn.execute(
+                text("SELECT COUNT(*) FROM Auditoria.EventoPendiente")
+            ).scalar()
+            == 1
+        )
+        assert conn.execute(
+            text("""
+            SELECT VigenciaHasta FROM Catalogo.Canton WHERE Codigo='2401' AND Edicion=2026
+        """)
+        ).scalar() == date(2026, 12, 31)
+        monkeypatch.setattr(geografia_ec, "hoy", lambda: date(2026, 12, 31))
+        assert geografia_ec.listar_parroquias("2401", conn) == []
+        monkeypatch.setattr(geografia_ec, "hoy", lambda: date(2027, 1, 1))
+        assert [f.codigo for f in geografia_ec.listar_parroquias("2401", conn)] == [
+            "240150"
+        ]
+
+
+def _entidad(conn, id_: int) -> None:
+    conn.execute(
+        text("EXEC sys.sp_set_session_context @key=N'IdEntidad',@value=:id"),
+        {"id": id_},
+    )
+    conn.commit()

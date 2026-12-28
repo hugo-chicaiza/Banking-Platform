@@ -155,6 +155,8 @@ plataforma POST /api/v1/catalogos/ciiu/importaciones
 plataforma POST /api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar
 entidad GET /api/v1/catalogos/comisiones
 entidad GET /api/v1/catalogos/denominaciones
+plataforma POST /api/v1/catalogos/geografia/importaciones
+plataforma POST /api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar
 entidad GET /api/v1/catalogos/paises
 entidad GET /api/v1/catalogos/paises/{codigo_pais}/ciudades
 entidad GET /api/v1/catalogos/productos

@@ -229,6 +229,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "catalogos.consultar": (
         ("POST", "/api/v1/catalogos/ciiu/importaciones"),
         ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
+        ("POST", "/api/v1/catalogos/geografia/importaciones"),
+        ("POST", "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar"),
         ("POST", "/api/v1/catalogos/tipos-documento"),
         ("PATCH", "/api/v1/catalogos/tipos-documento/{codigo}"),
         ("GET", "/api/v1/catalogos/administracion"),

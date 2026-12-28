@@ -28,6 +28,7 @@ from app.modules.catalogos import (
     geografia_ec,
     homologacion_ciiu,
     importaciones_ciiu,
+    importaciones_geografia,
     repository,
     service,
     tipos_direccion,
@@ -76,6 +77,7 @@ router = APIRouter(
 router.include_router(importaciones_ciiu.router)
 
 Db = Annotated[Connection, Depends(cooperativa)]
+router.include_router(importaciones_geografia.router)
 router.include_router(geografia_ec.router)
 
 

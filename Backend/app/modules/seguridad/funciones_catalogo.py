@@ -723,6 +723,8 @@ FUNCIONES = (
         (
             ("POST", G + "/ciiu/importaciones"),
             ("POST", G + "/ciiu/importaciones/{id_carga}/aplicar"),
+            ("POST", G + "/geografia/importaciones"),
+            ("POST", G + "/geografia/importaciones/{id_carga}/aplicar"),
             ("POST", G + "/administracion/{clave}"),
             ("POST", G + "/ciiu/homologaciones/{actividad}"),
             ("POST", G + "/tasas-interes"),

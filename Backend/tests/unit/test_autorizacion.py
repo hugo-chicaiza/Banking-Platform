@@ -54,6 +54,8 @@ _VALORES_PATH = {
 _PLATAFORMA = {
     ("POST", "/api/v1/catalogos/ciiu/importaciones"),
     ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
+    ("POST", "/api/v1/catalogos/geografia/importaciones"),
+    ("POST", "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar"),
     ("GET", "/api/v1/plataforma/entidades"),
     ("POST", "/api/v1/plataforma/entidades"),
     ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),

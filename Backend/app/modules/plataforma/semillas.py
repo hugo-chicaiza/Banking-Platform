@@ -429,6 +429,7 @@ TABLAS_SOLO_LEIDAS: tuple[Clave, ...] = (_COMISION_VALOR,)
 EXCLUIDAS = {
     "Catalogo.HomologacionCiiu": "equivalencias aprobadas para el integrador de cada entidad",
     "Catalogo.ImportacionCiiu": "archivos revisados por un usuario y una entidad concretos",
+    "Catalogo.ImportacionGeografia": "historial de publicación de la entidad y su operador",
     "Sistema.TareaEntidad": "solo guarda cambios; sin fila vale el catálogo",
     "Credito.ParametroPolitica": "es de solo lectura; la política va en Parametros",
     "Transacciones.ComisionImpuesto": (
