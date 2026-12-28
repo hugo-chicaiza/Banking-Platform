@@ -304,6 +304,15 @@ def test_dos_procesos_no_toman_el_mismo_envio(motor):
         uno.rollback()
 
 
+def test_un_aviso_recien_creado_se_puede_tomar_enseguida(motor):
+    # ProximoUtc se redondea al milisegundo: no debe quedar en el futuro
+    with entidad.en_entidad(entidad.Entidad(1)), motor.connect() as conn:
+        for _ in range(100):
+            id_envio = service.encolar(conn, _aviso())
+            assert repository.tomar(conn, str(uuid4()), 60, id_envio)
+        conn.rollback()
+
+
 def test_la_cobranza_espera_fuera_del_calendario(motor):
     # Sin días cargados en el calendario contable, ninguno se da por hábil
     id_envio = _encolar(motor, _aviso(categoria="COBRANZA", relacion="DEUDOR"))

@@ -12,6 +12,7 @@ from sqlalchemy import (
     Unicode,
     and_,
     case,
+    cast,
     column,
     func,
     insert,
@@ -22,6 +23,7 @@ from sqlalchemy import (
     table,
     update,
 )
+from sqlalchemy.dialects.mssql import DATETIME2
 
 from app.core.database.entidad import ENTIDAD_SQL
 from app.modules.notificaciones.modelos import Aviso, Canal, Intento
@@ -98,7 +100,9 @@ _USUARIOS = table(
     column("Estado", String),
     schema="Organizacion",
 )
-_AHORA = func.sysutcdatetime()
+# Con la precisión de las columnas: al guardar se redondea, y sin esto un aviso recién
+# creado podía quedar unos instantes en el futuro
+_AHORA = cast(func.sysutcdatetime(), DATETIME2(3))
 
 
 def _dentro_de(segundos: int) -> Any:
