@@ -143,6 +143,9 @@ NO_PROPIAS: dict[tuple[str, str], str] = {
     ("Seguridad", "AdministradorPlataforma"): (
         "administra el registro, por encima de las entidades"
     ),
+    ("Auditoria", "AccesoSinEntidad"): (
+        "bitácora de plataforma: accesos sin cooperativa resuelta"
+    ),
 }
 
 _COMENTARIO = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
