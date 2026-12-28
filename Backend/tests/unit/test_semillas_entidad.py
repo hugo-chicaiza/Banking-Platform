@@ -1,678 +1,570 @@
-"""Pruebas unitarias para app.modules.plataforma.semillas y scripts.sembrar_entidad."""
+"""Siembra por entidad, ejecutada contra SQLite en memoria (un esquema por ATTACH)."""
 
 from __future__ import annotations
 
-import re
+import json
 from collections.abc import Iterator
-from contextlib import contextmanager
-from dataclasses import dataclass
+from datetime import date
 from typing import Any
 
 import pytest
+from sqlalchemy import Date, Integer, String, create_engine, event, insert
+from sqlalchemy.dialects import mssql
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.pool import StaticPool
 
 from app.core.database import entidad as entidad_ctx
 from app.modules.plataforma import semillas
 from scripts import sembrar_entidad as script_sembrar
 
+AYER = date(2000, 1, 1)
+HOY = date(2020, 1, 1)
+USUARIO = 9
 
-@dataclass(frozen=True)
-class _TablaFake:
-    obj_id: int
-    columnas: list[dict[str, Any]]
-    foraneas: list[dict[str, Any]]
-    indices: list[dict[str, Any]]
-
-
-class _ResultadoFake:
-    def __init__(self, filas: list[dict[str, Any]]) -> None:
-        self._filas = filas
-
-    def mappings(self) -> _ResultadoFake:
-        return self
-
-    def scalars(self) -> list[Any]:
-        if not self._filas:
-            return []
-        clave = next(iter(self._filas[0]))
-        return [f[clave] for f in self._filas]
-
-    def scalar_one(self) -> Any:
-        assert len(self._filas) == 1
-        clave = next(iter(self._filas[0]))
-        return self._filas[0][clave]
-
-    def scalar_one_or_none(self) -> Any:
-        if not self._filas:
-            return None
-        clave = next(iter(self._filas[0]))
-        return self._filas[0][clave]
-
-    def __iter__(self) -> Iterator[dict[str, Any]]:
-        return iter(self._filas)
-
-
-class _EstadoBD:
-    def __init__(self) -> None:
-        self.entidades_registradas: set[int] = {1, 2}
-        self.tablas: dict[tuple[str, str], _TablaFake] = {}
-        self.filas: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        self.secuencias: dict[tuple[str, str], int] = {}
-        self.contextos_lectura: list[int | None] = []
-        self.contextos_verificacion: list[int | None] = []
-        self.contextos_escritura: list[int | None] = []
-
-    def registrar_tabla(
-        self,
-        esquema: str,
-        tabla: str,
-        columnas: list[dict[str, Any]],
-        *,
-        foraneas: list[dict[str, Any]] | None = None,
-        indices: list[dict[str, Any]] | None = None,
-        filas_iniciales: list[dict[str, Any]] | None = None,
-        siguiente_id: int = 100,
-    ) -> None:
-        obj_id = len(self.tablas) + 1
-        self.tablas[(esquema, tabla)] = _TablaFake(
-            obj_id=obj_id,
-            columnas=columnas,
-            foraneas=foraneas or [],
-            indices=indices or [],
-        )
-        self.filas[(esquema, tabla)] = [dict(f) for f in (filas_iniciales or [])]
-        self.secuencias[(esquema, tabla)] = siguiente_id
+# "#" identidad, "?" anulable; fechas e identificadores se tipan por el nombre
+COOPERATIVA = {
+    "Organizacion.Entidad": "IdEntidad RUC RazonSocial FechaConstitucion RepresentanteLegal IdentificacionRepresentante Estado ModificadoPor",
+    "Organizacion.Agencia": "IdAgencia Codigo TipoAgencia Telefono? Direccion?",
+    "Contabilidad.CuentasContables": "IdCuentaContable# CodigoCuenta IdCuentaSuperior? Saldo CreadoPor?",
+    "Contabilidad.ConceptoContable": "IdConceptoContable# CodigoConcepto",
+    "Contabilidad.Feriado": "IdFeriado# FechaDesde IdCiudad? RegistradoPor",
+    "Contabilidad.FechaContable": "IdFechaContable# Fecha IdFeriado?",
+    "Contabilidad.PlantillaAsiento": "IdPlantillaAsiento# CodigoPlantilla Version IdConceptoContable CreadoPor? AprobadoPor?",
+    "Contabilidad.PlantillaAsientoDetalle": "IdPlantillaAsientoDetalle# IdPlantillaAsiento Orden IdCuentaContable?",
+    "Contabilidad.PlantillaBoveda": "IdAgencia TipoMovimiento Naturaleza IdCuentaDebito IdCuentaCredito",
+    "Contabilidad.ClaseCuentaProducto": "IdClase# IdTipoProducto IdTipoCredito? SegmentoCredito? CodigoRol Situacion? Condicion? Tramo?",
+    "Contabilidad.CuentaProducto": "IdCuentaProducto# IdClase IdProducto? IdSubProducto? IdCuentaContable VigenciaDesde Estado IdSolicitud? CreadoPor?",
+    "Parametros.ParametroValor": "IdParametroValor# IdParametro IdAgencia? Valor VigenciaDesde VigenciaHasta? Estado IdSolicitud? CreadoPor? IdValorAnterior?",
+    "Parametros.LimiteOperacion": "IdLimiteOperacion# CodigoTipoTransaccion IdCanal GrupoID? IdAgencia? VigenciaDesde Estado",
+    "ProductosFinancieros.GrupoProducto": "IdGrupoProducto# Codigo",
+    "ProductosFinancieros.Red": "IdRed# CodigoRed",
+    "Tarjeta.BIN": "IdBIN# CodigoBIN IdRed",
+    "Credito.TipoCredito": "IdTipoCredito# CodigoTipoCredito",
+    "Credito.TasaInteres": "IdTasaInteres# TipoTasa IdTipoCredito? PlazoMaximoMeses? MontoMinimo? VigenciaDesde",
+    "Credito.Seguro": "IdSeguro# CodigoSeguro IdGrupoProducto? IdCuentaContable?",
+    "Credito.Impuesto": "IdImpuesto# CodigoImpuesto IdCuentaContable?",
+    "Credito.TipoCreditoImpuesto": "IdTipoCredito IdImpuesto",
+    "Credito.TipoCreditoSeguro": "IdTipoCredito IdSeguro",
+    "Credito.CuentaPagoRubro": "IdCuentaPagoRubro# IdSubProducto CodigoRubro IdCuentaContable VigenciaDesde",
+    "Credito.Configuracion": "IdConfiguracion# Clase Alcance VigenciaDesde Filas IdSolicitud? CreadoPor?",
+    "ProductosFinancieros.Producto": "IdProducto# CodigoProducto IdRed? IdTipoCredito? IdGrupoProducto? ModificadoPor?",
+    "ProductosFinancieros.SubProducto": "IdSubProducto# IdProducto CodigoSubProducto IdBIN?",
+    "ProductosFinancieros.SubProductoCondicion": "IdCondicion# IdSubProducto VigenciaDesde Estado",
+    "ProductosFinancieros.ProductoCanalCupo": "IdProductoCanalCupo# IdSubProducto IdCanal VigenciaDesde EstadoCupo",
+    "ProductosFinancieros.ProductoRestriccion": "IdRestriccion# IdSubProducto TipoRestriccion VigenciaDesde Estado RegistradoPor",
+    "ProductosFinancieros.ProductoSeguro": "IdVinculo# IdSeguro IdProducto? IdSubProducto? AsignadoPor",
+    "ProductosFinancieros.ProductoSistemaAmortizacion": "IdVinculo# CodigoSistema IdProducto? IdSubProducto?",
+    "ProductosFinancieros.ProductoTasaInteres": "IdVinculo# IdTasaInteres IdProducto? IdSubProducto?",
+    "ProductosFinancieros.ProductoComision": "IdVinculo# IdComision IdProducto? IdSubProducto?",
+    "ProductosFinancieros.ReglaNumeracion": "IdReglaNumeracion# IdSubProducto Prefijo LongitudSecuencia VigenciaDesde Estado Usada IdReglaSecuencia?",
+    "ProductosFinancieros.SecuenciaCuenta": "IdReglaNumeracion UltimoNumero",
+    "Transacciones.CategoriaServicio": "Codigo IdCuentaContable?",
+    "Transacciones.Comisiones": "IdComision# CodigoComision Categoria Valor VigenciaDesde IdGrupoProducto?",
+    "Transacciones.ComisionValor": "IdComisionValor# IdComision Valor VigenciaDesde VigenciaHasta?",
+    "Transacciones.ComisionTipoTransaccion": "CodigoTipoTransaccion IdCanal IdComision VigenciaDesde Estado RegistradoPor",
+    "Transacciones.ExoneracionComision": "IdExoneracion# IdComision IdProducto? IdSubProducto? TipoCliente? VigenciaDesde Estado",
+    "Transacciones.InterbancariaConfiguracion": "IdOrganizacion IdAgencia Hito VigenciaDesde",
+    "Transacciones.SecuenciaComprobante": "IdAgencia IdCanal UltimoNumero",
+}
+SEGURIDAD = {
+    "Organizacion.Entidad": "IdEntidad Nombre? RUC? IdOrganizacionWorkOS?",
+    "Organizacion.Usuarios": "UsuarioID",
+    "Seguridad.AccesoFuncionRol": "Funcion Rol ModificadoPor",
+    "Seguridad.PestanaRol": "Pestana Roles ModificadoPor",
+    "Auditoria.ReglaAlerta": "Codigo",
+    "Sistema.TareaEntidad": "Codigo Estado",
+}
+_SIN_ENTIDAD = {"Organizacion.Entidad"}
+_NUMERICAS = ("Id", "Saldo", "Valor", "Orden", "Version", "Ultimo", "Alcance", "Usada")
+_USUARIOS = ("AsignadoPor", "ModificadoPor", "RegistradoPor")
 
 
-class _ConexionFake:
-    def __init__(self, estado: _EstadoBD, modo: str) -> None:
-        self._estado = estado
-        self._modo = modo
-        actual = entidad_ctx.actual()
-        self._entidad = actual.id if actual is not None else None
+def _metadatos(nombre: str, columnas: str) -> semillas._Metadatos:
+    esquema, tabla = nombre.split(".")
+    partes = columnas.split()
+    if nombre not in _SIN_ENTIDAD and "IdEntidad" not in partes:
+        partes = ["IdEntidad", *partes]
+    identidad = None
+    salida = []
+    for parte in partes:
+        col = parte.rstrip("#?")
+        if parte.endswith("#"):
+            identidad = col
+        tipo: Any = String()
+        if col.startswith(("Fecha", "Vigencia")):
+            tipo = Date()
+        elif col.startswith(_NUMERICAS + _USUARIOS) and col != "IdAgencia":
+            tipo = Integer()
+        if col.startswith(("Identificacion", "IdOrganizacion")):
+            tipo = String()
+        salida.append((col, tipo, parte.endswith("?")))
+    return semillas._Metadatos(esquema, tabla, tuple(salida), identidad)
 
-    def execute(
-        self, sentencia: Any, params: dict[str, Any] | None = None
-    ) -> _ResultadoFake:
-        sql = str(sentencia)
-        p = params or {}
 
-        if "FROM Organizacion.Entidad" in sql:
-            encontradas = sorted(
-                e
-                for e in self._estado.entidades_registradas
-                if e in (p.get("plantilla"), p.get("nueva"))
+class _Bd:
+    def __init__(self, tablas: dict[str, str]) -> None:
+        self.meta = {n: _metadatos(n, c) for n, c in tablas.items()}
+        self.motor = create_engine("sqlite://", poolclass=StaticPool)
+        self.accesos: list[tuple[str, int | None]] = []
+        esquemas = {n.split(".")[0] for n in tablas}
+
+        @event.listens_for(self.motor, "connect")
+        def _adjuntar(conn: Any, _registro: Any) -> None:
+            for esquema in esquemas:
+                conn.execute(f"ATTACH ':memory:' AS {esquema}")
+
+        with self.motor.begin() as conn:
+            for m in self.meta.values():
+                m.sql().create(conn)
+
+        @event.listens_for(self.motor, "before_cursor_execute")
+        def _registrar(*args: Any) -> None:
+            actual = entidad_ctx.actual()
+            self.accesos.append(
+                (args[2].split()[0], actual.id if actual is not None else None)
             )
-            return _ResultadoFake([{"IdEntidad": e} for e in encontradas])
 
-        if "SELECT OBJECT_ID(:nombre" in sql:
-            nombre = str(p["nombre"]).replace("[", "").replace("]", "")
-            esq, tbl = nombre.split(".", 1)
-            meta = self._estado.tablas.get((esq, tbl))
-            return _ResultadoFake([{"id": meta.obj_id}] if meta else [])
+    def poner(self, nombre: str, *filas: dict[str, Any], entidad: int = 1) -> None:
+        meta = self.meta[nombre]
+        with self.motor.begin() as conn:
+            for fila in filas:
+                extra = {"IdEntidad": entidad} if "IdEntidad" in meta.nombres else {}
+                conn.execute(insert(meta.sql()).values({**extra, **fila}))
 
-        if "FROM sys.columns" in sql and "WHERE c.object_id = :obj_id" in sql:
-            meta = self._buscar_por_obj_id(int(p["obj_id"]))
-            return _ResultadoFake(meta.columnas)
+    def sql(self, sentencia: str) -> None:
+        with self.motor.begin() as conn:
+            conn.exec_driver_sql(sentencia)
 
-        if "FROM sys.foreign_keys" in sql:
-            meta = self._buscar_por_obj_id(int(p["obj_id"]))
-            return _ResultadoFake(meta.foraneas)
+    def filas(self, nombre: str, entidad: int | None = 2) -> list[dict[str, Any]]:
+        t = self.meta[nombre].sql()
+        consulta = t.select()
+        if entidad is not None:
+            consulta = consulta.where(t.c.IdEntidad == entidad)
+        with self.motor.connect() as conn:
+            return [dict(f) for f in conn.execute(consulta).mappings()]
 
-        if "FROM sys.indexes" in sql:
-            meta = self._buscar_por_obj_id(int(p["obj_id"]))
-            return _ResultadoFake(meta.indices)
-
-        if sql.lstrip().startswith("SELECT "):
-            if self._modo == "connect":
-                self._estado.contextos_lectura.append(self._entidad)
-            else:
-                self._estado.contextos_verificacion.append(self._entidad)
-            return self._ejecutar_select(sql, p)
-
-        if "INSERT INTO" in sql:
-            self._estado.contextos_escritura.append(self._entidad)
-            return self._ejecutar_insert(sql, p)
-
-        raise AssertionError(f"SQL no soportado en prueba: {sql}")
-
-    def _buscar_por_obj_id(self, obj_id: int) -> _TablaFake:
-        for meta in self._estado.tablas.values():
-            if meta.obj_id == obj_id:
-                return meta
-        raise AssertionError(f"obj_id desconocido: {obj_id}")
-
-    def _extraer_tabla(self, sql: str, palabra_clave: str) -> tuple[str, str]:
-        m = re.search(rf"{palabra_clave}\s+\[([^\]]+)\]\.\[([^\]]+)\]", sql)
-        assert m is not None, f"No se pudo extraer tabla de: {sql}"
-        return m.group(1), m.group(2)
-
-    def _ejecutar_select(self, sql: str, params: dict[str, Any]) -> _ResultadoFake:
-        clave = self._extraer_tabla(sql, "FROM")
-        meta = self._estado.tablas[clave]
-        filas = self._estado.filas[clave]
-
-        if "IdEntidad = :plantilla" in sql:
-            ent = params["plantilla"]
-            coincidentes = [f for f in filas if f["IdEntidad"] == ent]
-            if "TipoAgencia = 'Matriz'" in sql:
-                coincidentes = [
-                    f for f in coincidentes if f.get("TipoAgencia") == "Matriz"
-                ]
-            return _ResultadoFake([dict(f) for f in coincidentes])
-
-        # Lookup de idempotencia
-        m_where = re.search(r"WHERE\s+(.+)$", sql)
-        assert m_where is not None
-        clausulas = [c.strip() for c in m_where.group(1).split(" AND ")]
-        coincidentes = []
-        for fila in filas:
-            ok = True
-            for cl in clausulas:
-                m_null = re.fullmatch(r"\[([^\]]+)\]\s+IS NULL", cl)
-                if m_null:
-                    if fila.get(m_null.group(1)) is not None:
-                        ok = False
-                        break
-                    continue
-                m_eq = re.fullmatch(r"\[([^\]]+)\]\s*=\s*:([A-Za-z0-9_]+)", cl)
-                assert m_eq is not None, f"Cláusula no reconocida: {cl}"
-                if fila.get(m_eq.group(1)) != params[m_eq.group(2)]:
-                    ok = False
-                    break
-            if ok:
-                coincidentes.append(fila)
-
-        if not coincidentes:
-            return _ResultadoFake([])
-        id_col = next((c["nombre"] for c in meta.columnas if c["es_identidad"]), None)
-        if id_col is not None:
-            return _ResultadoFake([{id_col: coincidentes[0][id_col]}])
-        return _ResultadoFake([{"existe": 1}])
-
-    def _ejecutar_insert(self, sql: str, params: dict[str, Any]) -> _ResultadoFake:
-        clave = self._extraer_tabla(sql, "INSERT INTO")
-        meta = self._estado.tablas[clave]
-        m_cols = re.search(r"INSERT INTO\s+\[[^\]]+\]\.\[[^\]]+\]\s*\(([^)]+)\)", sql)
-        assert m_cols is not None
-        cols = [c.strip().strip("[]") for c in m_cols.group(1).split(",")]
-        nueva_fila: dict[str, Any] = {}
-        for i, col in enumerate(cols):
-            nueva_fila[col] = params[f"v_{i}"]
-
-        id_col = next((c["nombre"] for c in meta.columnas if c["es_identidad"]), None)
-        if id_col is not None:
-            nuevo_id = self._estado.secuencias[clave]
-            self._estado.secuencias[clave] += 1
-            nueva_fila[id_col] = nuevo_id
-            self._estado.filas[clave].append(nueva_fila)
-            return _ResultadoFake([{id_col: nuevo_id}])
-
-        self._estado.filas[clave].append(nueva_fila)
-        return _ResultadoFake([])
+    def todo(self) -> dict[str, list[dict[str, Any]]]:
+        return {n: self.filas(n, None) for n in self.meta}
 
 
-class _EngineFake:
-    def __init__(self, estado: _EstadoBD) -> None:
-        self._estado = estado
+def _plantilla(coop: _Bd, seg: _Bd) -> None:
+    seg.poner(
+        "Organizacion.Entidad",
+        {"IdEntidad": 1, "Nombre": "Uno", "RUC": "1790000000001"},
+        {
+            "IdEntidad": 2,
+            "Nombre": "Dos",
+            "RUC": "1790000000002",
+            "IdOrganizacionWorkOS": "org_dos",
+        },
+    )
+    seg.poner("Organizacion.Usuarios", {"UsuarioID": USUARIO}, entidad=2)
+    seg.poner(
+        "Seguridad.AccesoFuncionRol",
+        {"Funcion": "f", "Rol": "ADMIN", "ModificadoPor": 1},
+    )
+    seg.poner(
+        "Seguridad.PestanaRol", {"Pestana": "/a", "Roles": "ADMIN", "ModificadoPor": 1}
+    )
+    seg.poner("Sistema.TareaEntidad", {"Codigo": "T", "Estado": "A"})
 
-    @contextmanager
-    def connect(self) -> Iterator[_ConexionFake]:
-        yield _ConexionFake(self._estado, "connect")
+    c = coop.poner
+    agencia = {"Telefono": "022", "Direccion": "Calle"}
+    c(
+        "Organizacion.Agencia",
+        {"IdAgencia": "001", "Codigo": "MAT", "TipoAgencia": "Matriz", **agencia},
+        {"IdAgencia": "002", "Codigo": "SUC", "TipoAgencia": "Sucursal", **agencia},
+    )
+    # La hija antes que la madre
+    c(
+        "Contabilidad.CuentasContables",
+        {"IdCuentaContable": 10, "CodigoCuenta": "11", "IdCuentaSuperior": 11}
+        | {"Saldo": 500, "CreadoPor": 1},
+        {"IdCuentaContable": 11, "CodigoCuenta": "1", "Saldo": 500, "CreadoPor": 1},
+    )
+    c(
+        "Parametros.ParametroValor",
+        {"IdParametro": 5, "Valor": 1, "VigenciaDesde": AYER, "Estado": "A"}
+        | {"IdSolicitud": 77, "CreadoPor": "user_uno"},
+        {"IdParametro": 6, "IdAgencia": "001", "Valor": 2, "VigenciaDesde": AYER}
+        | {"Estado": "A"},
+        {"IdParametro": 6, "IdAgencia": "002", "Valor": 3, "VigenciaDesde": AYER}
+        | {"Estado": "A"},
+    )
+    c("ProductosFinancieros.Red", {"IdRed": 3, "CodigoRed": "R"})
+    c("Tarjeta.BIN", {"IdBIN": 4, "CodigoBIN": "400000", "IdRed": 3})
+    c("Credito.TipoCredito", {"IdTipoCredito": 20, "CodigoTipoCredito": "CON"})
+    c(
+        "Credito.TasaInteres",
+        {"IdTasaInteres": 21, "TipoTasa": "CREDITO", "IdTipoCredito": 20}
+        | {"VigenciaDesde": AYER},
+    )
+    c("Credito.Seguro", {"IdSeguro": 22, "CodigoSeguro": "S", "IdCuentaContable": 10})
+    c(
+        "ProductosFinancieros.Producto",
+        {"IdProducto": 50, "CodigoProducto": "AHO", "IdTipoCredito": 20},
+    )
+    c(
+        "ProductosFinancieros.SubProducto",
+        {"IdSubProducto": 60, "IdProducto": 50, "CodigoSubProducto": "V", "IdBIN": 4},
+    )
+    c(
+        "ProductosFinancieros.ProductoSeguro",
+        {"IdSeguro": 22, "IdSubProducto": 60, "AsignadoPor": 1},
+    )
+    c(
+        "ProductosFinancieros.ProductoTasaInteres",
+        {"IdTasaInteres": 21, "IdSubProducto": 60},
+    )
+    rubros = [{"codigo": "S", "idCuentaContable": 10, "valor": "1"}]
+    base = {"VigenciaDesde": AYER, "CreadoPor": "user_uno"}
+    c(
+        "Credito.Configuracion",
+        {"Clase": "seguros", "Alcance": 60, "Filas": json.dumps(rubros), **base},
+        {"Clase": "niveles", "Alcance": 20, "Filas": "[]", **base},
+        {"Clase": "bandas", "Alcance": 0, "Filas": "[]", **base},
+    )
+    c("Transacciones.CategoriaServicio", {"Codigo": "DIF", "IdCuentaContable": 10})
+    c(
+        "Transacciones.Comisiones",
+        {"IdComision": 30, "CodigoComision": "RET", "Categoria": "DIF", "Valor": 1}
+        | {"VigenciaDesde": AYER},
+    )
+    # El disparador ya creó la versión inicial (1); la plantilla la cerró y subió a 2
+    coop.sql("UPDATE Transacciones.ComisionValor SET VigenciaHasta = '2020-01-01'")
+    c(
+        "Transacciones.ComisionValor",
+        {"IdComision": 30, "Valor": 2, "VigenciaDesde": HOY},
+    )
+    c(
+        "ProductosFinancieros.ReglaNumeracion",
+        {"IdReglaNumeracion": 70, "IdSubProducto": 60, "Prefijo": "22"}
+        | {"LongitudSecuencia": 8, "VigenciaDesde": AYER, "Estado": "A", "Usada": 1},
+    )
+    c(
+        "ProductosFinancieros.SecuenciaCuenta",
+        {"IdReglaNumeracion": 70, "UltimoNumero": 987},
+    )
+    c(
+        "Transacciones.SecuenciaComprobante",
+        {"IdAgencia": "001", "IdCanal": 1, "UltimoNumero": 42},
+        {"IdAgencia": "002", "IdCanal": 1, "UltimoNumero": 15},
+    )
+    c(
+        "Transacciones.InterbancariaConfiguracion",
+        {"IdOrganizacion": "org_uno", "IdAgencia": "001", "Hito": "I01"}
+        | {"VigenciaDesde": AYER},
+    )
 
-    @contextmanager
-    def begin(self) -> Iterator[_ConexionFake]:
-        yield _ConexionFake(self._estado, "begin")
+
+@pytest.fixture
+def bases(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Bd, _Bd]]:
+    coop, seg = _Bd(COOPERATIVA), _Bd(SEGURIDAD)
+    # Lo que hacen en SQL Server el disparador de comisiones y los índices únicos
+    coop.sql(
+        "CREATE TRIGGER Transacciones.valor_inicial AFTER INSERT ON Comisiones BEGIN "
+        "INSERT INTO ComisionValor (IdEntidad, IdComision, Valor, VigenciaDesde) "
+        "VALUES (new.IdEntidad, new.IdComision, new.Valor, new.VigenciaDesde); END"
+    )
+    coop.sql(
+        "CREATE UNIQUE INDEX ProductosFinancieros.regla_activa ON ReglaNumeracion "
+        "(IdEntidad, IdSubProducto) WHERE Estado = 'A'"
+    )
+    _plantilla(coop, seg)
+
+    def _motor(base: str) -> Any:
+        return (coop if base == "cooperativa" else seg).motor
+
+    def _leer(conn: Any, esquema: str, tabla: str) -> semillas._Metadatos | None:
+        bd = coop if conn.engine is coop.motor else seg
+        return bd.meta.get(f"{esquema}.{tabla}")
+
+    monkeypatch.setattr(semillas, "get_engine", _motor)
+    monkeypatch.setattr(semillas, "_leer_metadatos", _leer)
+    coop.accesos.clear()
+    seg.accesos.clear()
+    yield coop, seg
+    coop.motor.dispose()
+    seg.motor.dispose()
 
 
-def _col(
-    nombre: str,
-    *,
-    es_identidad: bool = False,
-    es_calculada: bool = False,
-    generado_siempre: int = 0,
-    es_rowversion: bool = False,
-    anulable: bool = False,
-) -> dict[str, Any]:
-    return {
-        "nombre": nombre,
-        "es_identidad": es_identidad,
-        "es_calculada": es_calculada,
-        "generado_siempre": generado_siempre,
-        "es_rowversion": es_rowversion,
-        "anulable": anulable,
+def _uno(bd: _Bd, nombre: str, entidad: int = 2) -> dict[str, Any]:
+    filas = bd.filas(nombre, entidad)
+    assert len(filas) == 1, filas
+    return filas[0]
+
+
+def test_cada_padre_va_antes_que_sus_hijos() -> None:
+    for specs in (semillas.TABLAS_COOPERATIVA, semillas.TABLAS_SEGURIDAD):
+        orden = [s.clave for s in specs]
+        for pos, spec in enumerate(specs):
+            for _, padre in spec.referencias:
+                assert padre == spec.clave or orden.index(padre) < pos, spec.clave
+    orden = [s.clave for s in semillas.TABLAS_COOPERATIVA]
+    configuracion = orden.index(("Credito", "Configuracion"))
+    assert orden.index(("ProductosFinancieros", "SubProducto")) < configuracion
+    assert orden.index(("Credito", "TipoCredito")) < configuracion
+    nombres = {".".join(c) for c in orden}
+    assert "Credito.ParametroPolitica" not in nombres
+    assert not nombres & {"Transacciones.ComisionValor", "Cuentas.Cuenta"}
+    assert not any(n.startswith(("Clientes.", "Cuentas.", "ATM.")) for n in nombres)
+
+
+def test_crea_el_perfil_en_cooperativa_antes_de_sembrar(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, seg = bases
+    semillas.sembrar_entidad(2)
+    perfil = _uno(coop, "Organizacion.Entidad")
+    assert (perfil["RUC"], perfil["RazonSocial"]) == ("1790000000002", "Dos")
+    assert perfil["RepresentanteLegal"] == semillas.PENDIENTE
+    inserciones = [e for op, e in coop.accesos if op == "INSERT"]
+    assert set(inserciones) == {2}
+    assert {e for op, e in seg.accesos if op == "INSERT"} == {2}
+
+
+def test_copia_remapea_y_no_arrastra_datos_de_la_plantilla(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    antes = {n: coop.filas(n, 1) for n in coop.meta if n != "Organizacion.Entidad"}
+    resumen = semillas.sembrar(2)
+    assert {n: coop.filas(n, 1) for n in antes} == antes
+
+    agencia = _uno(coop, "Organizacion.Agencia")
+    assert (agencia["Telefono"], agencia["Direccion"]) == (None, None)
+
+    cuentas = {
+        f["CodigoCuenta"]: f for f in coop.filas("Contabilidad.CuentasContables")
+    }
+    assert [f["Saldo"] for f in cuentas.values()] == [0, 0]
+    assert cuentas["11"]["IdCuentaSuperior"] == cuentas["1"]["IdCuentaContable"]
+    assert cuentas["11"]["CreadoPor"] is None
+    cuenta = cuentas["11"]["IdCuentaContable"]
+
+    valores = coop.filas("Parametros.ParametroValor")
+    assert [(v["IdParametro"], v["IdAgencia"]) for v in valores] == [
+        (5, None),
+        (6, "001"),
+    ]
+    assert valores[0]["IdSolicitud"] is None and valores[0]["CreadoPor"] is None
+    assert resumen.omitidas == {
+        "Parametros.ParametroValor": 1,
+        "Transacciones.SecuenciaComprobante": 1,
     }
 
+    sub = _uno(coop, "ProductosFinancieros.SubProducto")
+    tipo = _uno(coop, "Credito.TipoCredito")["IdTipoCredito"]
+    assert sub["IdBIN"] == _uno(coop, "Tarjeta.BIN")["IdBIN"] != 4
+    # Sin FK declarada igualmente se remapea
+    assert _uno(coop, "Credito.TasaInteres")["IdTipoCredito"] == tipo != 20
+    seguro = _uno(coop, "ProductosFinancieros.ProductoSeguro")
+    assert seguro["IdSeguro"] == _uno(coop, "Credito.Seguro")["IdSeguro"] != 22
+    assert seguro["AsignadoPor"] == semillas.USUARIO_SIEMBRA
 
-def _construir_bd_prueba() -> tuple[_EstadoBD, _EstadoBD]:
-    coop = _EstadoBD()
-    seg = _EstadoBD()
+    conf = {f["Clase"]: f for f in coop.filas("Credito.Configuracion")}
+    assert conf["seguros"]["Alcance"] == sub["IdSubProducto"] != 60
+    assert conf["niveles"]["Alcance"] == tipo
+    assert conf["bandas"]["Alcance"] == 0
+    assert json.loads(conf["seguros"]["Filas"])[0]["idCuentaContable"] == cuenta
+    assert conf["seguros"]["CreadoPor"] is None
 
-    coop.registrar_tabla(
-        "Organizacion",
-        "Agencia",
-        [
-            _col("IdEntidad"),
-            _col("IdAgencia"),
-            _col("Codigo"),
-            _col("TipoAgencia"),
-            _col("VersionFila", es_rowversion=True),
-        ],
-        indices=[
-            {"id_indice": 1, "es_pk": True, "columna": "IdAgencia"},
-            {"id_indice": 1, "es_pk": True, "columna": "IdEntidad"},
-        ],
-        filas_iniciales=[
-            {
-                "IdEntidad": 1,
-                "IdAgencia": "001",
-                "Codigo": "MAT",
-                "TipoAgencia": "Matriz",
-            },
-            {
-                "IdEntidad": 1,
-                "IdAgencia": "002",
-                "Codigo": "SUC",
-                "TipoAgencia": "Sucursal",
-            },
-        ],
-    )
-    coop.registrar_tabla(
-        "Contabilidad",
-        "CuentasContables",
-        [
-            _col("IdEntidad"),
-            _col("IdCuentaContable", es_identidad=True),
-            _col("CodigoCuenta"),
-            _col("IdCuentaPadre", anulable=True),
-        ],
-        foraneas=[
-            {
-                "columna": "IdCuentaPadre",
-                "ref_esquema": "Contabilidad",
-                "ref_tabla": "CuentasContables",
-                "ref_columna": "IdCuentaContable",
-            }
-        ],
-        indices=[
-            {"id_indice": 1, "es_pk": True, "columna": "IdCuentaContable"},
-            {"id_indice": 2, "es_pk": False, "columna": "CodigoCuenta"},
-        ],
-        # Hija antes que padre para verificar el ordenamiento topológico
-        filas_iniciales=[
-            {
-                "IdEntidad": 1,
-                "IdCuentaContable": 11,
-                "CodigoCuenta": "1.1",
-                "IdCuentaPadre": 10,
-            },
-            {
-                "IdEntidad": 1,
-                "IdCuentaContable": 10,
-                "CodigoCuenta": "1",
-                "IdCuentaPadre": None,
-            },
-        ],
-        siguiente_id=200,
-    )
-    coop.registrar_tabla(
-        "Parametros",
-        "ParametroValor",
-        [
-            _col("IdEntidad"),
-            _col("IdParametroValor", es_identidad=True),
-            _col("IdParametro"),
-            _col("IdAgencia", anulable=True),
-            _col("Valor"),
-            _col("Calculada", es_calculada=True),
-        ],
-        foraneas=[
-            {
-                "columna": "IdAgencia",
-                "ref_esquema": "Organizacion",
-                "ref_tabla": "Agencia",
-                "ref_columna": "IdAgencia",
-            }
-        ],
-        indices=[{"id_indice": 1, "es_pk": True, "columna": "IdParametroValor"}],
-        filas_iniciales=[
-            {
-                "IdEntidad": 1,
-                "IdParametroValor": 1,
-                "IdParametro": 5,
-                "IdAgencia": None,
-                "Valor": "A",
-            },
-            {
-                "IdEntidad": 1,
-                "IdParametroValor": 2,
-                "IdParametro": 6,
-                "IdAgencia": "001",
-                "Valor": "B",
-            },
-            {
-                "IdEntidad": 1,
-                "IdParametroValor": 3,
-                "IdParametro": 6,
-                "IdAgencia": "002",
-                "Valor": "C",
-            },
-        ],
-        siguiente_id=300,
-    )
-    coop.registrar_tabla(
-        "ProductosFinancieros",
-        "Producto",
-        [
-            _col("IdEntidad"),
-            _col("IdProducto", es_identidad=True),
-            _col("Codigo"),
-        ],
-        indices=[
-            {"id_indice": 1, "es_pk": True, "columna": "IdProducto"},
-            {"id_indice": 2, "es_pk": False, "columna": "Codigo"},
-        ],
-        filas_iniciales=[{"IdEntidad": 1, "IdProducto": 50, "Codigo": "AHO"}],
-        siguiente_id=500,
-    )
-    coop.registrar_tabla(
-        "ProductosFinancieros",
-        "SubProducto",
-        [
-            _col("IdEntidad"),
-            _col("IdSubProducto", es_identidad=True),
-            _col("IdProducto"),
-            _col("Codigo"),
-        ],
-        foraneas=[
-            {
-                "columna": "IdProducto",
-                "ref_esquema": "ProductosFinancieros",
-                "ref_tabla": "Producto",
-                "ref_columna": "IdProducto",
-            }
-        ],
-        indices=[
-            {"id_indice": 1, "es_pk": True, "columna": "IdSubProducto"},
-            {"id_indice": 2, "es_pk": False, "columna": "Codigo"},
-        ],
-        filas_iniciales=[
-            {
-                "IdEntidad": 1,
-                "IdSubProducto": 60,
-                "IdProducto": 50,
-                "Codigo": "AHO_VISTA",
-            }
-        ],
-        siguiente_id=600,
-    )
-    coop.registrar_tabla(
-        "ProductosFinancieros",
-        "ReglaNumeracion",
-        [
-            _col("IdEntidad"),
-            _col("IdReglaNumeracion", es_identidad=True),
-            _col("IdSubProducto"),
-            _col("IdReglaSecuencia", anulable=True),
-            _col("Prefijo"),
-            _col("Usada"),
-        ],
-        foraneas=[
-            {
-                "columna": "IdSubProducto",
-                "ref_esquema": "ProductosFinancieros",
-                "ref_tabla": "SubProducto",
-                "ref_columna": "IdSubProducto",
-            },
-            {
-                "columna": "IdReglaSecuencia",
-                "ref_esquema": "ProductosFinancieros",
-                "ref_tabla": "ReglaNumeracion",
-                "ref_columna": "IdReglaNumeracion",
-            },
-        ],
-        indices=[{"id_indice": 1, "es_pk": True, "columna": "IdReglaNumeracion"}],
-        filas_iniciales=[
-            {
-                "IdEntidad": 1,
-                "IdReglaNumeracion": 70,
-                "IdSubProducto": 60,
-                "IdReglaSecuencia": None,
-                "Prefijo": "40",
-                "Usada": True,
-            }
-        ],
-        siguiente_id=700,
-    )
-    coop.registrar_tabla(
-        "ProductosFinancieros",
-        "SecuenciaCuenta",
-        [
-            _col("IdEntidad"),
-            _col("IdReglaNumeracion"),
-            _col("UltimoNumero"),
-        ],
-        foraneas=[
-            {
-                "columna": "IdReglaNumeracion",
-                "ref_esquema": "ProductosFinancieros",
-                "ref_tabla": "ReglaNumeracion",
-                "ref_columna": "IdReglaNumeracion",
-            }
-        ],
-        indices=[{"id_indice": 1, "es_pk": True, "columna": "IdReglaNumeracion"}],
-        filas_iniciales=[
-            {"IdEntidad": 1, "IdReglaNumeracion": 70, "UltimoNumero": 987}
-        ],
-    )
-    coop.registrar_tabla(
-        "Transacciones",
-        "SecuenciaComprobante",
-        [
-            _col("IdEntidad"),
-            _col("IdAgencia"),
-            _col("IdCanal"),
-            _col("UltimoNumero"),
-        ],
-        foraneas=[
-            {
-                "columna": "IdAgencia",
-                "ref_esquema": "Organizacion",
-                "ref_tabla": "Agencia",
-                "ref_columna": "IdAgencia",
-            }
-        ],
-        indices=[
-            {"id_indice": 1, "es_pk": True, "columna": "IdAgencia"},
-            {"id_indice": 1, "es_pk": True, "columna": "IdCanal"},
-        ],
-        filas_iniciales=[
-            {"IdEntidad": 1, "IdAgencia": "001", "IdCanal": 1, "UltimoNumero": 42},
-            {"IdEntidad": 1, "IdAgencia": "002", "IdCanal": 1, "UltimoNumero": 15},
-        ],
-    )
-
-    seg.registrar_tabla(
-        "Sistema",
-        "TareaEntidad",
-        [_col("IdEntidad"), _col("Codigo"), _col("Estado")],
-        indices=[{"id_indice": 1, "es_pk": True, "columna": "Codigo"}],
-        filas_iniciales=[{"IdEntidad": 1, "Codigo": "CRE_MORA", "Estado": "A"}],
-    )
-    return coop, seg
+    # Una sola versión de tarifa: la vigente de la plantilla
+    assert _uno(coop, "Transacciones.ComisionValor")["Valor"] == 2
+    assert _uno(coop, "ProductosFinancieros.ReglaNumeracion")["Usada"] == 0
+    assert _uno(coop, "ProductosFinancieros.SecuenciaCuenta")["UltimoNumero"] == 0
+    assert _uno(coop, "Transacciones.SecuenciaComprobante")["UltimoNumero"] == 0
+    org = _uno(coop, "Transacciones.InterbancariaConfiguracion")
+    assert org["IdOrganizacion"] == "org_dos"
 
 
-def test_lista_tablas_sin_socios_cuentas_ni_movimientos() -> None:
-    nombres_coop = {t.nombre_completo for t in semillas.TABLAS_COOPERATIVA}
-    nombres_seg = {t.nombre_completo for t in semillas.TABLAS_SEGURIDAD}
+def test_repetir_tras_usar_la_entidad_no_inserta_ni_modifica(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, seg = bases
+    semillas.sembrar(2, id_usuario=USUARIO)
 
-    prohibidas_prefijos = ("Clientes.", "Cuentas.", "Boveda.", "Caja.", "ATM.")
-    for nombre in nombres_coop:
-        assert not nombre.startswith(prohibidas_prefijos)
-    assert "Transacciones.Transaccion" not in nombres_coop
-    assert "Contabilidad.AsientoContable" not in nombres_coop
-    assert "Contabilidad.MovimientosContables" not in nombres_coop
-    assert "Organizacion.Usuarios" not in nombres_seg
-    assert "Seguridad.Sesiones" not in nombres_seg
-    assert "Auditoria.Auditoria" not in nombres_seg
+    # La entidad nueva usa lo sembrado
+    for sentencia in (
+        "UPDATE Contabilidad.CuentasContables SET Saldo = 90 WHERE IdEntidad = 2",
+        "UPDATE Organizacion.Agencia SET Telefono = '099' WHERE IdEntidad = 2",
+        (
+            "UPDATE ProductosFinancieros.SecuenciaCuenta SET UltimoNumero = 7 "
+            "WHERE IdEntidad = 2"
+        ),
+        (
+            "UPDATE Parametros.ParametroValor SET VigenciaHasta = '2019-12-31' "
+            "WHERE IdEntidad = 2"
+        ),
+        (
+            "UPDATE ProductosFinancieros.ReglaNumeracion SET Estado = 'I' "
+            "WHERE IdEntidad = 2"
+        ),
+    ):
+        coop.sql(sentencia)
+    coop.poner(
+        "Parametros.ParametroValor",
+        {"IdParametro": 5, "Valor": 8, "VigenciaDesde": HOY, "Estado": "A"},
+        entidad=2,
+    )
+    # Y la plantilla publica versiones nuevas
+    coop.poner(
+        "Parametros.ParametroValor",
+        {"IdParametro": 5, "Valor": 4, "VigenciaDesde": date(2021, 1, 1)}
+        | {"Estado": "A"},
+    )
+    coop.poner(
+        "ProductosFinancieros.ReglaNumeracion",
+        {"IdSubProducto": 60, "Prefijo": "23", "LongitudSecuencia": 8}
+        | {"VigenciaDesde": HOY, "Estado": "I", "Usada": 0},
+    )
+    antes = (coop.todo(), seg.todo())
 
+    resumen = semillas.sembrar(2, id_usuario=USUARIO)
 
-def test_orden_dependencias_tablas() -> None:
-    pos_coop = {
-        t.nombre_completo: idx for idx, t in enumerate(semillas.TABLAS_COOPERATIVA)
-    }
-    assert pos_coop["Organizacion.Agencia"] < pos_coop["Parametros.ParametroValor"]
-    assert (
-        pos_coop["Organizacion.Agencia"]
-        < pos_coop["Transacciones.SecuenciaComprobante"]
-    )
-    assert (
-        pos_coop["Contabilidad.CuentasContables"]
-        < pos_coop["Contabilidad.CuentaProducto"]
-    )
-    assert (
-        pos_coop["Contabilidad.CuentasContables"] < pos_coop["Transacciones.Comisiones"]
-    )
-    assert pos_coop["Contabilidad.CuentasContables"] < pos_coop["Credito.Impuesto"]
-    assert (
-        pos_coop["Transacciones.Comisiones"]
-        < pos_coop["ProductosFinancieros.ProductoComision"]
-    )
-    assert (
-        pos_coop["ProductosFinancieros.Producto"]
-        < pos_coop["ProductosFinancieros.SubProducto"]
-    )
-    assert (
-        pos_coop["ProductosFinancieros.SubProducto"]
-        < pos_coop["ProductosFinancieros.ReglaNumeracion"]
-    )
-    assert (
-        pos_coop["ProductosFinancieros.ReglaNumeracion"]
-        < pos_coop["ProductosFinancieros.SecuenciaCuenta"]
-    )
+    assert (coop.todo(), seg.todo()) == antes
+    assert sum(resumen.insertadas.values()) == 0
 
 
-def test_sembrar_entidad_valida_parametros() -> None:
+@pytest.mark.parametrize(
+    "sentencia",
+    [
+        "UPDATE ProductosFinancieros.SubProducto SET IdProducto = 999",
+        "UPDATE ProductosFinancieros.ProductoSeguro SET IdSeguro = 999",
+        "UPDATE Credito.Configuracion SET Alcance = 999 WHERE Clase = 'niveles'",
+    ],
+)
+def test_padre_sin_equivalente_falla_y_no_deja_filas(
+    bases: tuple[_Bd, _Bd], sentencia: str
+) -> None:
+    coop, _ = bases
+    coop.sql(sentencia)
+    with pytest.raises(semillas.SemillaError, match="sin equivalente"):
+        semillas.sembrar_entidad(2)
+    assert coop.filas("Contabilidad.CuentasContables") == []
+    assert coop.filas("Organizacion.Entidad") == []
+
+
+def test_accesos_por_rol_solo_con_un_usuario_de_la_entidad_nueva(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    _, seg = bases
+    resumen = semillas.sembrar(2)
+    assert "Seguridad.AccesoFuncionRol" in resumen.excluidas
+    assert "Seguridad.PestanaRol" in resumen.excluidas
+    assert seg.filas("Seguridad.AccesoFuncionRol") == []
+    assert _uno(seg, "Sistema.TareaEntidad")["Codigo"] == "T"
+
+    semillas.sembrar(2, id_usuario=USUARIO)
+    assert _uno(seg, "Seguridad.AccesoFuncionRol")["ModificadoPor"] == USUARIO
+    assert _uno(seg, "Seguridad.PestanaRol")["ModificadoPor"] == USUARIO
+
+
+def test_usuario_ajeno_falla_antes_de_escribir(bases: tuple[_Bd, _Bd]) -> None:
+    coop, _ = bases
+    with pytest.raises(semillas.SemillaError, match="no es de la entidad"):
+        semillas.sembrar_entidad(2, id_usuario=1)
+    assert coop.filas("Organizacion.Agencia") == []
+
+
+def test_fallo_en_seguridad_se_completa_al_repetir(bases: tuple[_Bd, _Bd]) -> None:
+    coop, seg = bases
+    seg.sql(
+        "CREATE TRIGGER Sistema.falla BEFORE INSERT ON TareaEntidad "
+        "BEGIN SELECT RAISE(ABORT, 'fallo'); END"
+    )
+    with pytest.raises(DBAPIError):
+        semillas.sembrar(2, id_usuario=USUARIO)
+    sembrada = coop.todo()
+    assert seg.filas("Seguridad.PestanaRol") == []
+
+    seg.sql("DROP TRIGGER Sistema.falla")
+    semillas.sembrar(2, id_usuario=USUARIO)
+
+    assert coop.todo() == sembrada
+    assert len(seg.filas("Seguridad.PestanaRol")) == 1
+    assert len(seg.filas("Sistema.TareaEntidad")) == 1
+
+
+def test_sin_organizacion_no_se_siembra_interbancaria(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, seg = bases
+    seg.sql("UPDATE Organizacion.Entidad SET IdOrganizacionWorkOS = NULL")
+    resumen = semillas.sembrar(2)
+    assert "Transacciones.InterbancariaConfiguracion" in resumen.excluidas
+    assert coop.filas("Transacciones.InterbancariaConfiguracion") == []
+
+
+def test_valida_la_entidad(bases: tuple[_Bd, _Bd]) -> None:
+    _, seg = bases
     with pytest.raises(ValueError, match="positivos"):
         semillas.sembrar_entidad(0)
     with pytest.raises(ValueError, match="distinta"):
         semillas.sembrar_entidad(1)
-
-
-def test_sembrar_entidad_verifica_existencia(monkeypatch: pytest.MonkeyPatch) -> None:
-    coop, seg = _construir_bd_prueba()
-    seg.entidades_registradas = {1}
-
-    def _fake_engine(base: str) -> _EngineFake:
-        return _EngineFake(coop if base == "cooperativa" else seg)
-
-    monkeypatch.setattr(semillas, "get_engine", _fake_engine)
-
-    with pytest.raises(ValueError, match="destino 2 no existe"):
+    with pytest.raises(semillas.SemillaError, match="destino 3 no existe"):
+        semillas.sembrar_entidad(3)
+    seg.sql("UPDATE Organizacion.Entidad SET RUC = NULL")
+    with pytest.raises(semillas.SemillaError, match="RUC"):
         semillas.sembrar_entidad(2)
 
 
-def test_sembrar_entidad_copia_remapea_y_es_idempotente(
-    monkeypatch: pytest.MonkeyPatch,
+def test_cli_informa_lo_no_sembrado_y_falla_si_falta_una_tabla(
+    bases: tuple[_Bd, _Bd], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    coop, seg = _construir_bd_prueba()
+    coop, _ = bases
+    del coop.meta["Transacciones.ComisionValor"]
+    assert script_sembrar.main(["2"]) == 1
+    assert "Falta la tabla Transacciones.ComisionValor" in capsys.readouterr().err
 
-    def _fake_engine(base: str) -> _EngineFake:
-        return _EngineFake(coop if base == "cooperativa" else seg)
-
-    monkeypatch.setattr(semillas, "get_engine", _fake_engine)
-
-    semillas.sembrar_entidad(2)
-
-    # Lectura solo en plantilla 1, verificación y escritura solo en entidad 2
-    assert coop.contextos_lectura and set(coop.contextos_lectura) == {1}
-    assert coop.contextos_verificacion and set(coop.contextos_verificacion) == {2}
-    assert coop.contextos_escritura and set(coop.contextos_escritura) == {2}
-    assert seg.contextos_lectura and set(seg.contextos_lectura) == {1}
-    assert seg.contextos_verificacion and set(seg.contextos_verificacion) == {2}
-    assert seg.contextos_escritura and set(seg.contextos_escritura) == {2}
-
-    # Agencia: solo Matriz en entidad 2
-    agencias_2 = [
-        f for f in coop.filas[("Organizacion", "Agencia")] if f["IdEntidad"] == 2
-    ]
-    assert [a["IdAgencia"] for a in agencias_2] == ["001"]
-    assert "VersionFila" not in agencias_2[0]
-
-    # CuentasContables: orden topológico y remapeo de IdCuentaPadre
-    cuentas_2 = [
-        f
-        for f in coop.filas[("Contabilidad", "CuentasContables")]
-        if f["IdEntidad"] == 2
-    ]
-    por_codigo = {c["CodigoCuenta"]: c for c in cuentas_2}
-    assert por_codigo["1"]["IdCuentaContable"] == 200
-    assert por_codigo["1"]["IdCuentaPadre"] is None
-    assert por_codigo["1.1"]["IdCuentaContable"] == 201
-    assert por_codigo["1.1"]["IdCuentaPadre"] == 200
-
-    # ParametroValor: incluye global (NULL) y matriz (001), omite sucursal 002
-    pv_2 = [
-        f for f in coop.filas[("Parametros", "ParametroValor")] if f["IdEntidad"] == 2
-    ]
-    assert [(p["IdParametro"], p["IdAgencia"], p["Valor"]) for p in pv_2] == [
-        (5, None, "A"),
-        (6, "001", "B"),
-    ]
-
-    # Numeraciones: remapeadas y reiniciadas a sin uso / cero
-    reglas_2 = [
-        f
-        for f in coop.filas[("ProductosFinancieros", "ReglaNumeracion")]
-        if f["IdEntidad"] == 2
-    ]
-    assert len(reglas_2) == 1
-    assert reglas_2[0]["IdSubProducto"] == 600
-    assert reglas_2[0]["IdReglaNumeracion"] == 700
-    assert reglas_2[0]["Usada"] is False
-
-    sec_cta_2 = [
-        f
-        for f in coop.filas[("ProductosFinancieros", "SecuenciaCuenta")]
-        if f["IdEntidad"] == 2
-    ]
-    assert sec_cta_2 == [{"IdEntidad": 2, "IdReglaNumeracion": 700, "UltimoNumero": 0}]
-
-    sec_comp_2 = [
-        f
-        for f in coop.filas[("Transacciones", "SecuenciaComprobante")]
-        if f["IdEntidad"] == 2
-    ]
-    assert sec_comp_2 == [
-        {"IdEntidad": 2, "IdAgencia": "001", "IdCanal": 1, "UltimoNumero": 0}
-    ]
-
-    tareas_2 = [
-        f for f in seg.filas[("Sistema", "TareaEntidad")] if f["IdEntidad"] == 2
-    ]
-    assert tareas_2 == [{"IdEntidad": 2, "Codigo": "CRE_MORA", "Estado": "A"}]
-
-    # Idempotencia: segunda ejecución no duplica filas ni modifica entidad 1
-    instantanea_coop = {k: [dict(r) for r in v] for k, v in coop.filas.items()}
-    instantanea_seg = {k: [dict(r) for r in v] for k, v in seg.filas.items()}
-    escrituras_antes = len(coop.contextos_escritura)
-
-    semillas.sembrar_entidad(2)
-
-    assert coop.filas == instantanea_coop
-    assert seg.filas == instantanea_seg
-    assert len(coop.contextos_escritura) == escrituras_antes
+    coop.meta["Transacciones.ComisionValor"] = _metadatos(
+        "Transacciones.ComisionValor", COOPERATIVA["Transacciones.ComisionValor"]
+    )
+    assert script_sembrar.main(["2"]) == 0
+    salida = capsys.readouterr().out
+    assert "no sembrada: Credito.ParametroPolitica" in salida
+    assert "descartadas: 1 de Parametros.ParametroValor" in salida
 
 
-def test_script_cli(monkeypatch: pytest.MonkeyPatch) -> None:
-    llamadas: list[tuple[int, int]] = []
+class _Inspector:
+    def has_table(self, tabla: str, schema: str) -> bool:
+        return tabla == "T"
 
-    def _fake_sembrar(id_entidad: int, *, plantilla: int = 1) -> None:
-        if id_entidad == plantilla:
-            raise ValueError("inválido")
-        llamadas.append((id_entidad, plantilla))
+    def get_columns(self, tabla: str, schema: str) -> list[dict[str, Any]]:
+        def col(nombre: str, tipo: Any = None, **extra: Any) -> dict[str, Any]:
+            return {
+                "name": nombre,
+                "type": tipo or Integer(),
+                "nullable": False,
+            } | extra
 
-    monkeypatch.setattr(script_sembrar, "sembrar_entidad", _fake_sembrar)
+        return [
+            col("Id", identity={"start": 1}),
+            col("IdEntidad"),
+            col("IdPadre"),
+            col("Calculada", computed={"sqltext": "1"}),
+            col("Version", mssql.TIMESTAMP()),
+        ]
 
-    assert script_sembrar.main(["3"]) == 0
-    assert llamadas == [(3, 1)]
-    assert script_sembrar.main(["1"]) == 1
+    def get_foreign_keys(self, tabla: str, schema: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "constrained_columns": ["IdPadre", "IdEntidad"],
+                "referred_schema": "E",
+                "referred_table": "Padre",
+                "referred_columns": ["Id", "IdEntidad"],
+            }
+        ]
+
+
+def test_metadatos_e_insercion_sin_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(semillas, "inspect", lambda conn: _Inspector())
+    assert semillas._leer_metadatos(None, "E", "No") is None  # type: ignore[arg-type]
+    meta = semillas._leer_metadatos(None, "E", "T")  # type: ignore[arg-type]
+    assert meta is not None and meta.propia
+    assert meta.identidad == "Id"
+    assert meta.nombres == {"Id", "IdEntidad", "IdPadre"}
+    assert meta.foraneas == (("IdPadre", ("E", "Padre"), "Id"),)
+    sentencia = insert(meta.sql()).values(IdPadre=1)
+    assert "OUTPUT" not in str(sentencia.compile(dialect=mssql.dialect()))
+    assert meta.sql().implicit_returning is False
