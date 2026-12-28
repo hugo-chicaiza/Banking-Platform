@@ -255,7 +255,7 @@ def test_sql_alta_primera_version_solo_como_borrador(motor):
     with motor.begin() as conn:
         conn.execute(
             text("""
-            ALTER TABLE Contabilidad.ConceptoContable ADD Estado varchar(10) NULL;
+            ALTER TABLE Contabilidad.ConceptoContable ADD Estado varchar(10) NULL, CodigoConcepto varchar(50) NULL;
             INSERT Contabilidad.ConceptoContable (IdConceptoContable) VALUES (1);
         """)
         )
@@ -1423,26 +1423,38 @@ def test_sql_registrar_catalogos_reutiliza_tipo_y_es_repetible(motor):
         )
 
 
-def test_sql_borrador_boveda_exige_otro_aprobador(motor):
+@pytest.mark.parametrize(
+    "codigo, debe, haber",
+    [
+        ("BOV_001_TRASLADO_E", 2, 1),
+        ("BOV_001_FALTANTETRANSITO_E", 5, 2),
+        ("BOV_001_SOBRANTETRANSITO_I", 2, 6),
+    ],
+)
+def test_sql_borrador_boveda_exige_otro_aprobador(motor, codigo, debe, haber):
     with motor.begin() as conn:
         conn.exec_driver_sql(
-            "ALTER TABLE Contabilidad.ConceptoContable ADD Estado varchar(10) NULL"
+            "ALTER TABLE Contabilidad.ConceptoContable ADD Estado varchar(10) NULL, CodigoConcepto varchar(50) NULL"
         )
         conn.exec_driver_sql("""
             INSERT Contabilidad.ConceptoContable (IdConceptoContable, Estado) VALUES (1, 'Activo');
             UPDATE Contabilidad.CuentasContables SET CodigoCuenta='19080505', IdCuentaSuperior=NULL
             WHERE IdCuentaContable=2;
+            INSERT Contabilidad.CuentasContables
+                (CodigoCuenta,NombreCuenta,Naturaleza,Saldo,Estado,FechaCreacion,EsImputable,EsCuentaValuacion)
+            VALUES ('19902505','Faltantes','DEUDORA',0,1,GETDATE(),1,0),
+                   ('299005','Sobrantes','ACREEDORA',0,1,GETDATE(),1,0);
         """)
     with motor.connect() as conn:
         datos = Version(
-            codigoPlantilla="BOV_001_TRASLADO_E",
+            codigoPlantilla=codigo,
             nombre="Salida",
             idConceptoContable=1,
             vigenciaDesde=datetime(2026, 11, 17).date(),
             soloPrimeraVersion=True,
             lineas=[
-                Linea(lado="DEBITO", base="PRINCIPAL", origen="FIJA", cuenta=2),
-                Linea(lado="CREDITO", base="PRINCIPAL", origen="FIJA", cuenta=1),
+                Linea(lado="DEBITO", base="PRINCIPAL", origen="FIJA", cuenta=debe),
+                Linea(lado="CREDITO", base="PRINCIPAL", origen="FIJA", cuenta=haber),
             ],
         )
         id_version = crear(conn, 1, datos, 7)["idPlantillaAsiento"]
@@ -1459,9 +1471,7 @@ def test_sql_borrador_boveda_exige_otro_aprobador(motor):
             == "AUTOAPROBACION_PROHIBIDA"
         )
         confirmar_aprobacion(conn, id_version, 9, datetime(2026, 11, 16).date())
-        assert contabilidad.obtener_plantilla(
-            conn, "BOV_001_TRASLADO_E", datos.vigenciaDesde
-        )
+        assert contabilidad.obtener_plantilla(conn, codigo, datos.vigenciaDesde)
 
 
 def test_sql_fallo_al_vincular_revierte_toda_recepcion(motor, monkeypatch):

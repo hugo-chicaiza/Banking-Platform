@@ -41,7 +41,8 @@ def descubrir(carpeta: Path) -> list[Migracion]:
             raise ArchivoInvalido(
                 f"{ruta.name}: se espera AAAAMMDDHHMM_<modulo>_<descripcion>.up.sql"
             )
-        datos = ruta.read_bytes()
+        # Fines de línea normalizados: la suma no cambia entre un checkout de Windows y Linux
+        datos = ruta.read_bytes().replace(b"\r\n", b"\n")
         migraciones.append(
             Migracion(
                 archivo=ruta.name,

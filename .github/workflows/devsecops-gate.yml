@@ -1,0 +1,71 @@
+# Puerta determinista (sin IA): bloquea solo lo que el cambio AGREGA (semgrep, bandit, secretos).
+# backend-ci.yml ya cubre gitleaks, pip-audit, SBOM y cobertura.
+name: DevSecOps · puerta de cambios
+
+on:
+  pull_request:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  hallazgos-nuevos:
+    name: Sin hallazgos nuevos
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: hugo-chicaiza/Standarts_Analyzer
+          ref: 05747b02124ab37f179e72ef8f6441b825c0b049 # fijado: actualizar a propósito
+          path: .kit
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: Instalar escáneres (versiones fijas)
+        run: |
+          pipx install --pip-args='--only-binary=:all:' 'semgrep==1.184.0'
+          pipx install --pip-args='--only-binary=:all:' 'bandit==1.9.4'
+      - name: Escanear la base y el cambio
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mv .kit "$RUNNER_TEMP/kit"
+          SCAN="$RUNNER_TEMP/kit/devsecops/scripts/scan.py"
+          git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+          python "$SCAN" "$RUNNER_TEMP/base"
+          python "$SCAN" .
+          python .github/devsecops_gate.py "$RUNNER_TEMP/base/.devsecops/out/candidates.json" .devsecops/out/candidates.json --require semgrep,bandit
+
+  trazabilidad:
+    name: Requisitos con prueba (el número solo sube)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+      - name: El piso no baja
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          antes=$(git show "origin/$BASE_REF:.github/devsecops_req_floor" 2>/dev/null || echo 0)
+          ahora=$(cat .github/devsecops_req_floor)
+          echo "piso: $antes -> $ahora"
+          [ "$ahora" -ge "$antes" ]
+      - run: python .github/devsecops_req_tests.py

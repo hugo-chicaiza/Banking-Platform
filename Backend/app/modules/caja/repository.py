@@ -17,6 +17,39 @@ logger = logging.getLogger(__name__)
 Fila = dict[str, Any]
 
 
+def autorizacion_retiro_vigente(
+    conn: Connection,
+    cuenta: int,
+    presentante: int,
+    rol: str,
+    fecha: date,
+    relacion: int | None,
+    version: int | None,
+) -> bool:
+    """Conserva la autorización y su vínculo exacto hasta terminar el débito."""
+    return (
+        conn.scalar(
+            text("""
+        SELECT TOP (1) 1 FROM Cuentas.CuentaAutorizado WITH (HOLDLOCK)
+        WHERE IdCuenta=:cuenta AND IdClienteAutorizado=:persona AND Rol=:rol
+          AND RevocadoEn IS NULL AND FechaInicio<=:fecha
+          AND (FechaFin IS NULL OR FechaFin>=:fecha)
+          AND (IdClienteRelacion=:relacion OR (IdClienteRelacion IS NULL AND :relacion IS NULL))
+          AND (IdVersionRepresentacion=:version OR (IdVersionRepresentacion IS NULL AND :version IS NULL))
+    """),
+            {
+                "cuenta": cuenta,
+                "persona": presentante,
+                "rol": rol,
+                "fecha": fecha,
+                "relacion": relacion,
+                "version": version,
+            },
+        )
+        == 1
+    )
+
+
 def _filas(conn: Connection, sql: str, parametros: dict[str, Any]) -> list[Fila]:
     return [dict(fila) for fila in conn.execute(text(sql), parametros).mappings()]
 

@@ -44,6 +44,7 @@ def actualizar_registro(
     vence: datetime | None = None,
     entrega: Path | None = None,
     credential_id: str | None = None,
+    entidad: int | None = None,
 ) -> None:
     ruta = _externo(ruta)
     entrega = _externo(entrega) if entrega is not None else None
@@ -80,12 +81,17 @@ def actualizar_registro(
                 for r in registros.values()
                 if r.codigo_atm == codigo and r.enabled and r.expires_at > ahora
             ]
+            if entidad is not None or accion == "issue":
+                activas = [r for r in activas if (r.entidad or 1) == (entidad or 1)]
+            elif len({r.entidad or 1 for r in activas}) > 1:
+                raise ValueError("Indique la entidad")
             if (accion == "issue" and activas) or (
                 accion == "rotate" and len(activas) != 1
             ):
                 raise ValueError("Use la operación de rotación correcta")
             if accion == "rotate":
                 activas[0].expires_at = min(activas[0].expires_at, ahora + MAX_SOLAPE)
+                entidad = activas[0].entidad
             nuevo_id = secrets.token_urlsafe(12)
             secreto = (
                 base64.urlsafe_b64encode(secrets.token_bytes(32))
@@ -99,10 +105,14 @@ def actualizar_registro(
                 notBefore=ahora,
                 expiresAt=vence,
                 auditUserId=usuario,
+                entidad=entidad,
             )
             material = nuevo_id + "." + secreto + "\n"
         contenido = json.dumps(
-            {k: v.model_dump(mode="json", by_alias=True) for k, v in registros.items()}
+            {
+                k: v.model_dump(mode="json", by_alias=True, exclude_none=True)
+                for k, v in registros.items()
+            }
         ).encode()
         validar_registro(contenido)
         if material is not None and entrega is not None:
@@ -134,6 +144,7 @@ def main() -> int:
     parser.add_argument("--expires-at", help="ISO 8601 con zona horaria")
     parser.add_argument("--credential-out", type=Path)
     parser.add_argument("--credential-id")
+    parser.add_argument("--entidad", type=int, help="IdEntidad del terminal")
     args = parser.parse_args()
     try:
         actualizar_registro(
@@ -144,6 +155,7 @@ def main() -> int:
             vence=datetime.fromisoformat(args.expires_at) if args.expires_at else None,
             entrega=args.credential_out,
             credential_id=args.credential_id,
+            entidad=args.entidad,
         )
     except (OSError, ValueError):
         parser.exit(

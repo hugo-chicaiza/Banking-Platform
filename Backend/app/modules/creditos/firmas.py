@@ -12,14 +12,16 @@ from app.core.api.errors import ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import get_engine
-from app.core.documentos.clamav import analizar_clamav
-from app.core.documentos.servicio import (
+from app.core.documentos import (
     ArchivoMuyGrande,
     ArchivoRechazado,
+    EntidadNoResuelta,
     ErrorDocumento,
     TipoNoPermitido,
     obtener_servicio,
+    problema_documento,
 )
+from app.core.documentos.clamav import analizar_clamav
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
     auditar,
@@ -181,6 +183,8 @@ def _registrar(
                 raise problema(
                     422, "ARCHIVO_RECHAZADO", "El PDF no cumple los controles."
                 ) from exc
+            except EntidadNoResuelta as exc:
+                raise problema_documento(exc) from None
             except ErrorDocumento as exc:
                 raise problema(
                     503, "DOCUMENTO_NO_DISPONIBLE", "No se pudo verificar el PDF."

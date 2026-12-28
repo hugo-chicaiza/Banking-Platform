@@ -45,6 +45,7 @@ from app.modules.caja import (
     aprobacion_monetaria,
     dotaciones,
     estado_caja,
+    ficha,
     fin_de_dia,
     limite_efectivo,
     redenciones,
@@ -123,6 +124,82 @@ router = APIRouter(
 )
 
 Conexion = Annotated[Connection, Depends(cooperativa)]
+
+
+@router.post(
+    "/ficha-socio/consulta",
+    operation_id="CAJFichaConsultar",
+    response_model=ficha.FichaSocio,
+    dependencies=[Depends(require_roles("CAJERO")), Depends(solo_parametros())],
+)
+def ficha_consultar(
+    datos: ficha.BuscarSocio,
+    request: Request,
+    conn: Conexion,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+):
+    """Abre una atencion por cedula o numeroCuenta. Alertas de debito orientativas. Descartar la ficha al cerrar o salir."""
+    return ficha.consultar(
+        conn, usuario, exigir_id_interno(id_interno), ip_cliente(request.scope), datos
+    )
+
+
+@router.post(
+    "/ficha-socio/finalizar",
+    operation_id="CAJFichaFinalizar",
+    response_model=ficha.DuracionAtencion,
+    dependencies=[Depends(require_roles("CAJERO")), Depends(solo_parametros())],
+)
+def ficha_finalizar(
+    datos: ficha.Atencion,
+    request: Request,
+    conn: Conexion,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+):
+    """Cierra la atencion de esta sesion. Repetir devuelve la misma duracion."""
+    return ficha.finalizar(
+        conn, usuario, exigir_id_interno(id_interno), ip_cliente(request.scope), datos
+    )
+
+
+@router.post(
+    "/ficha-socio/revelacion/desafio",
+    operation_id="CAJFichaDesafio",
+    response_model=ficha.DesafioRevelacion,
+    dependencies=[Depends(require_roles("CAJERO")), Depends(solo_parametros())],
+)
+def ficha_desafio(
+    datos: ficha.CampoFicha,
+    request: Request,
+    conn: Conexion,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+):
+    """Solicita MFA para un solo identificador con permiso de datos sensibles."""
+    return ficha.identificador(
+        conn, usuario, exigir_id_interno(id_interno), ip_cliente(request.scope), datos
+    )
+
+
+@router.post(
+    "/ficha-socio/revelacion",
+    operation_id="CAJFichaRevelar",
+    response_model=ficha.ValorFicha,
+    dependencies=[Depends(require_roles("CAJERO")), Depends(solo_parametros())],
+)
+def ficha_revelar(
+    datos: ficha.RevelarFicha,
+    request: Request,
+    conn: Conexion,
+    usuario: UsuarioActual,
+    id_interno: IdInterno,
+):
+    """Revela solo el campo solicitado tras validar MFA. Descartar al cerrar."""
+    return ficha.identificador(
+        conn, usuario, exigir_id_interno(id_interno), ip_cliente(request.scope), datos
+    )
 
 
 @router.post(

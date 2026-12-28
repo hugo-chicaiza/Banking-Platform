@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.core.database.entidad import Entidad
 from app.core.tareas import __main__ as cli
 from app.core.tareas import ejecutor, registro, vigilante
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaEnCurso, TareaRechazada
@@ -188,3 +189,27 @@ def test_tareas_de_auditoria_corren_por_el_ejecutor_y_quedan_registradas(
     ejecutor.ejecutar(registro.TAREAS["AUD_VERIFICAR_INTEGRIDAD"])
     assert conexion.terminada()["resultado"] == "Exitoso"
     assert conexion.solto()
+
+
+def test_cli_recorre_las_entidades_y_sigue_tras_un_fallo(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "app.core.tareas.catalogo.entidades_activas",
+        lambda: [Entidad(1), Entidad(2)],
+    )
+    monkeypatch.setattr(cli, "pyodbc", type("P", (), {"pooling": True}))
+    llamadas = []
+
+    def falso(tarea, **_):
+        llamadas.append(tarea.codigo)
+        if len(llamadas) == 1:
+            raise RuntimeError("secreto")
+        return Conteo(1)
+
+    monkeypatch.setattr(ejecutor, "ejecutar", falso)
+    assert cli.main(["ejecutar", "SIS_VIGILANTE"]) == 1
+    salida = capsys.readouterr()
+    assert len(llamadas) == 2 and "secreto" not in salida.err
+    assert json.loads(salida.out)["entidad"] == 2
+    llamadas.clear()
+    assert cli.main(["ejecutar", "SES_CIERRE_VENCIDAS", "--entidad", "2"]) == 1
+    assert llamadas == []

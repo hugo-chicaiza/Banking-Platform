@@ -21,6 +21,7 @@ from app.core.documentos.servicio import (
     Documento,
     DocumentoNoDisponible,
     DocumentoNoEncontrado,
+    EntidadNoResuelta,
     ErrorDocumento,
     TipoNoPermitido,
 )
@@ -51,6 +52,12 @@ def problema_documento(exc: ErrorDocumento) -> HTTPException:
             409,
             "DOCUMENTO_NO_DISPONIBLE",
             "El documento está en revisión de seguridad o fue rechazado.",
+        )
+    if isinstance(exc, EntidadNoResuelta):
+        return problema(
+            403,
+            "ENTIDAD_NO_RESUELTA",
+            "No se pudo determinar la entidad de la sesión.",
         )
     if isinstance(exc, AlmacenamientoOmitido):
         return problema(

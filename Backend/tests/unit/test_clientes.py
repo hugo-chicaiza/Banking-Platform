@@ -1774,7 +1774,13 @@ def test_cli08_perfil_integral_con_y_sin_productos(con_productos):
         strict=True,
     ):
         assert tabla in sql
-        assert params == {"id_cliente": 10}
+        if tabla == "Cuentas.Cuenta":
+            # CLI-08 mantiene el perfil de la entidad. Caja acota por agencia.
+            assert params == {"id_cliente": 10, "agencia": None}
+            assert "c.IdAgencia = :agencia" in sql
+            assert "SESSION_CONTEXT(N'IdEntidad')" in sql
+        else:
+            assert params == {"id_cliente": 10}
         assert ":id_cliente" in sql
     assert "RTRIM(NumeroEnmascarado)" in db.consultas[4][0]
     assert "HashNumeroTarjeta" not in db.consultas[4][0]

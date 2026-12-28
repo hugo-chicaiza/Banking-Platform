@@ -47,12 +47,14 @@ from workos.types.user_management.session import (
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 from app.core.database.db import DbName, get_engine
 from app.core.security.origen import resolver_origen_front
 from app.core.security.permisos import PERMISOS
 from app.integrations.workos_client import (
     get_cookie_password,
     get_frontend_url,
+    get_organizacion_id,
     get_workos,
 )
 
@@ -408,7 +410,9 @@ def _vinculo(base: DbName, consulta: str, llave: str) -> Any:
         return None
 
 
-def _id_interno_db(id_workos: str, roles: str | None) -> int | None:
+def _id_interno_db(
+    id_workos: str, roles: str | None, *, sid: str | None = None
+) -> int | None:
     """Organizacion.Usuarios.KeyUsuario = id del usuario en WorkOS; solo activos.
 
     Guarda en RolesWorkOS los roles que dio WorkOS (solo si cambiaron): es la copia
@@ -438,7 +442,9 @@ def _id_interno_db(id_workos: str, roles: str | None) -> int | None:
                 if (
                     settings.e104_permiso_aprobar_roles.strip()
                     and cambio_roles_en_recuperacion(
-                        conn, fila.UsuarioID, settings.workos_organization_id
+                        conn,
+                        fila.UsuarioID,
+                        get_organizacion_id(),
                     )
                 ) or (
                     settings.e104_recuperar_correo
@@ -448,6 +454,19 @@ def _id_interno_db(id_workos: str, roles: str | None) -> int | None:
                     roles_sesion = set((roles or "").split(","))
                     return fila.UsuarioID if roles_sesion == roles_sql else None
             if fila.RolesWorkOS != roles:
+                if sid is not None:
+                    # Un cambio de rol en curso retiene la fila y guarda la
+                    # revocación antes de confirmar: esta petición no debe
+                    # reponer los roles anteriores
+                    conn.execute(
+                        text(
+                            "SELECT UsuarioID FROM Organizacion.Usuarios "
+                            "WITH (UPDLOCK) WHERE UsuarioID = :id"
+                        ),
+                        {"id": fila.UsuarioID},
+                    )
+                    if sesion_invalidada(sid, conexion=conn):
+                        return None
                 conn.execute(
                     text(
                         "UPDATE Organizacion.Usuarios SET RolesWorkOS = :roles "
@@ -499,31 +518,26 @@ def _agencias_permitidas_db(llave: str, roles: tuple[str, ...]) -> tuple[str, ..
     return alcance_sesion(llave, roles)
 
 
-def _roles_de_la_sesion(sesion: Exito) -> tuple[str, ...]:
-    """Roles solo si la sesión es de la organización de la cooperativa (EnquoCoop).
-
-    Una sesión de otra organización del mismo entorno de WorkOS no da roles: falla
-    cerrado. Sin WORKOS_ORGANIZATION_ID configurado no se compara.
-    """
-    organizacion = get_settings().workos_organization_id
-    if organizacion and sesion.organization_id != organizacion:
-        logger.warning("auth: sesion de organizacion no autorizada")
-        return ()
-    return normalizar_roles(sesion.roles, sesion.role)
+def _fijar_entidad(organizacion: str | None) -> None:
+    """Antes de la primera consulta de la petición: la entidad de la sesión."""
+    try:
+        entidad.fijar(entidad.resolver(organizacion))
+    except entidad.OrganizacionNoRegistrada:
+        logger.warning("auth: sesion de organizacion sin entidad activa")
+        raise problema(
+            403,
+            "ORGANIZACION_NO_AUTORIZADA",
+            "La sesion no pertenece a la organizacion autorizada.",
+        ) from None
+    except entidad.RegistroNoDisponible:
+        raise _no_disponible() from None
 
 
 def _usuario(sesion: Exito) -> Usuario:
     datos = sesion.user
     nombre = " ".join(p for p in (datos.first_name, datos.last_name) if p)
-    organizacion = get_settings().workos_organization_id
-    if organizacion and sesion.organization_id != organizacion:
-        logger.warning("auth: sesion de organizacion no autorizada")
-        raise problema(
-            403,
-            "ORGANIZACION_NO_AUTORIZADA",
-            "La sesion no pertenece a la organizacion autorizada.",
-        )
-    roles = _roles_de_la_sesion(sesion)
+    _fijar_entidad(sesion.organization_id)
+    roles = normalizar_roles(sesion.roles, sesion.role)
     return Usuario(
         id_usuario=datos.id,
         id_sesion=sesion.session_id,
@@ -536,7 +550,9 @@ def _usuario(sesion: Exito) -> Usuario:
             datos.id, sesion.session_id, roles
         ),
         cargar_agencias=lambda: _agencias_permitidas_db(datos.id, roles),
-        cargar_interno=lambda: _id_interno_db(datos.id, ",".join(roles) or None),
+        cargar_interno=lambda: _id_interno_db(
+            datos.id, ",".join(roles) or None, sid=sesion.session_id
+        ),
     )
 
 

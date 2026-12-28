@@ -13,6 +13,7 @@ import re
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, TypedDict
 from urllib.parse import urlsplit
@@ -45,6 +46,7 @@ from app.core.security.auth import (
     validar_sesion,
 )
 from app.core.security.operador import auditar
+from app.core.security.plataforma import impedir_cambio_de_administrador
 from app.integrations.workos_client import (
     get_cookie_password,
     get_frontend_url,
@@ -280,7 +282,7 @@ def _no_habilitado(
     """Código de error si la sesión recién creada no puede entrar; None si puede.
 
     Solo entra un usuario interno vinculado y Activo (Bloqueado o Inactivo no), con
-    sesión de EnquoCoop: WorkOS no tiene bloqueo de usuario y con la membresía inactiva
+    sesión de una entidad activa: WorkOS no tiene bloqueo de usuario y con la membresía inactiva
     igual entrega una sesión, sin organización. Si no puede entrar, la sesión nueva se revoca en WorkOS
     para que no quede viva.
     """
@@ -294,13 +296,8 @@ def _no_habilitado(
     if sesion is None:
         return "CREDENCIALES_INVALIDAS"
     usuario = sesion.usuario
-    organizacion = get_settings().workos_organization_id
     interno = usuario.interno()
-    if (
-        (organizacion and usuario.id_organizacion != organizacion)
-        or interno is None
-        or not usuario.roles
-    ):
+    if interno is None or not usuario.roles:
         _descartar(usuario.id_sesion)
         return "USUARIO_NO_HABILITADO"
     alcance_global = "ADMIN" in usuario.roles and not multiagencia.UNICA.intersection(
@@ -433,10 +430,7 @@ def completar_login(
     anteriores: list[str] = []
 
     def autorizar_invitado(conn: Connection, interno: int) -> bool:
-        organizacion = get_settings().workos_organization_id
-        if not usuario.roles or (
-            organizacion and usuario.id_organizacion != organizacion
-        ):
+        if not usuario.roles:
             return False
         try:
             with _workos("reemplazar_sesion"):
@@ -569,6 +563,8 @@ def _ultima_conexion(usuario: Usuario) -> datetime | None:
 
 
 def perfil(usuario: Usuario) -> UsuarioSesion:
+    from app.core.security import modulos
+    from app.core.security.plataforma import es_administrador
     from app.modules.seguridad import accesos, funciones
     from app.modules.tarjetas.accesos import permisos_para_frontend
 
@@ -588,6 +584,8 @@ def perfil(usuario: Usuario) -> UsuarioSesion:
         id_agencia=agencia,
         nombre_agencia=_nombre_agencia(agencia),
         ultima_conexion=_ultima_conexion(usuario),
+        administrador_plataforma=es_administrador(usuario),
+        modulos=list(modulos.contratados()),
         accesos_secciones=(
             accesos.efectivos(usuario)
             if accesos.activa() and not funciones.activa()
@@ -937,16 +935,36 @@ def proteger_apertura_caja(
 
 
 def _revocar_sesiones(id_workos: str) -> None:
-    """Cierra las sesiones activas del usuario en WorkOS y las rechaza desde ya
-    (caché de revocadas): un bloqueo o un cambio de rol no espera a que venza el
-    access token.
+    """Cierra las sesiones activas del usuario y las rechaza desde ya en todas las
+    instancias: un bloqueo o un cambio de rol no espera a que venza el access token.
+    La revocación se guarda antes de cerrar en WorkOS; si la base falla, la operación
+    falla y puede repetirse, porque las sesiones siguen activas.
     """
     with _workos("revoke_session"):
         gestion = get_workos().user_management
-        for sesion in gestion.list_sessions(user_id=id_workos):
-            if sesion.status == "active":
-                gestion.revoke_session(session_id=sesion.id)
-                revocar_sesion_local(sesion.id)
+        activas = [
+            sesion.id
+            for sesion in gestion.list_sessions(user_id=id_workos)
+            if sesion.status == "active"
+        ]
+        if not activas:
+            return
+        try:
+            with get_engine("seguridad").begin() as conn:
+                for sid in activas:
+                    repository.invalidar_sesion(
+                        conn, hashlib.sha256(sid.encode()).digest(), "Administrador"
+                    )
+        except SQLAlchemyError as exc:
+            logger.warning(
+                "auth: no se pudo persistir la revocación tipo=%s", type(exc).__name__
+            )
+            raise problema(
+                503, "AUTENTICACION_NO_DISPONIBLE", "No se pudo cerrar la sesión."
+            ) from None
+        for sid in activas:
+            gestion.revoke_session(session_id=sid)
+            revocar_sesion_local(sid)
 
 
 def _sesiones_abiertas_usuario(
@@ -1189,7 +1207,15 @@ def comprobar_alta_disponible(conn: Connection, datos: UsuarioCreate) -> None:
         raise _duplicado()
 
 
-def insertar_alta(conn: Connection, datos: UsuarioCreate, actor: Usuario) -> int:
+def insertar_alta(
+    conn: Connection,
+    datos: UsuarioCreate,
+    actor: Usuario,
+    *,
+    autoasignado: bool = False,
+) -> int:
+    """`autoasignado`: el autor de las asignaciones es el propio usuario nuevo (primer
+    administrador de una entidad, sin nadie más en ella)."""
     id_nuevo = repository.insertar_usuario(
         conn,
         username=datos.username,
@@ -1203,6 +1229,14 @@ def insertar_alta(conn: Connection, datos: UsuarioCreate, actor: Usuario) -> int
     asignadas = (
         datos.id_agencias if datos.id_agencias is not None else [datos.id_agencia]
     )
+    if autoasignado:
+        actor = replace(
+            actor,
+            id_interno=id_nuevo,
+            cargar_interno=None,
+            id_agencia=None,
+            cargar_agencia=None,
+        )
     multiagencia.inicializar(conn, id_nuevo, asignadas, datos.id_agencia, actor)
     return id_nuevo
 
@@ -1259,12 +1293,14 @@ def _sincronizar_vinculado(
             lambda: gestion.deactivate_organization_membership(id_membresia)
         )
     elif nuevo_estado != "Activo" and membresia.status == "active":
+        # Antes de desactivar: WorkOS cierra las sesiones al hacerlo y ya no
+        # habría qué guardar
+        _revocar_sesiones(key)
         with _workos("deactivate_organization_membership"):
             gestion.deactivate_organization_membership(id_membresia)
         deshacer.append(
             lambda: gestion.reactivate_organization_membership(id_membresia)
         )
-        _revocar_sesiones(key)
 
 
 def _sincronizar_pendiente(
@@ -1338,6 +1374,8 @@ def actualizar_usuario(
                     if cambios.email and cambios.email != fila["Email"].lower()
                     else None
                 )
+                if nuevo_email or nuevo_estado:
+                    impedir_cambio_de_administrador(id_usuario, id_admin)
                 agencia = (
                     cambios.id_agencia
                     if cambios.id_agencia != codigo_agencia(fila["AgenciaID"])
