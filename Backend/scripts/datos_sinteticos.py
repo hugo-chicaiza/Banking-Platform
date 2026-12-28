@@ -50,6 +50,7 @@ from app.modules.clientes import service as clientes_service
 from app.modules.clientes.schemas import ClienteCreate, DireccionCreate, RiesgoCreate
 from app.modules.contabilidad import apertura
 from app.modules.contabilidad import repository as contabilidad_repo
+from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
 from app.modules.cuentas import service as cuentas_service
 from app.modules.cuentas.schemas import CuentaPendienteCreate
@@ -84,6 +85,8 @@ NOMBRE_B = "Cooperativa Sintetica Beta"
 ACTOR_PARAMETRO = "user_datos_sinteticos"
 IP = "127.0.0.1"
 CERTIFICADOS = "CERTIFICADO_APORTACION"
+# Los que la apertura sabe devolver además de los certificados (cuentas.schemas)
+TIPOS_CUENTA = ("Ahorro", "Corriente")
 
 
 def _tabla(esquema: str, nombre: str, *columnas: str):
@@ -109,6 +112,7 @@ _PRODUCTO = _tabla(
     "IdProducto",
     "IdTipoProducto",
     "TipoProducto",
+    "TipoCuenta",
     "Estado",
     "EstadoProducto",
 )
@@ -406,13 +410,34 @@ def asegurar_socio(
     return id_cliente
 
 
+def impedimentos(
+    conn: Connection, id_cliente: int, id_sub: int, tipo_cuenta: str | None
+) -> list[str]:
+    """Códigos de por qué no se puede abrir la cuenta y depositar en ella."""
+    motivos = [] if tipo_cuenta in TIPOS_CUENTA else ["TIPO_CUENTA_NO_ADMITIDO"]
+    if numeracion.vigente(conn, id_sub) is None:
+        motivos.append("SIN_REGLA_NUMERACION")
+    if not productos_service.condiciones_vigentes(conn, id_sub, hoy(), "FICHA"):
+        motivos.append("SIN_CONDICIONES_VIGENTES")
+    motivos += productos_service.cliente_elegible(conn, id_cliente, id_sub, hoy())[1]
+    try:
+        cuenta_contable(conn, id_sub, "CAPITAL", hoy())
+    except HTTPException as exc:
+        motivos.append(str(exc.detail["code"]))  # pyright: ignore[reportArgumentType]
+    return motivos
+
+
 def elegir_subproducto(
     conn: Connection, id_entidad: int, id_cliente: int, codigo: str | None
 ) -> tuple[int, str]:
     """(id, código) de un subproducto de cuenta que admite al socio. En la segunda
     entidad se exige el mismo código que en la primera."""
     consulta = (
-        select(_SUBPRODUCTO.c.IdSubProducto, _SUBPRODUCTO.c.CodigoSubProducto)
+        select(
+            _SUBPRODUCTO.c.IdSubProducto,
+            _SUBPRODUCTO.c.CodigoSubProducto,
+            _PRODUCTO.c.TipoCuenta,
+        )
         .select_from(
             _SUBPRODUCTO.join(
                 _PRODUCTO, _PRODUCTO.c.IdProducto == _SUBPRODUCTO.c.IdProducto
@@ -434,20 +459,20 @@ def elegir_subproducto(
     )
     if codigo is not None:
         consulta = consulta.where(_SUBPRODUCTO.c.CodigoSubProducto == codigo)
-    candidatos = [(int(i), str(c)) for i, c in conn.execute(consulta)]
+    candidatos = [(int(i), str(c), t) for i, c, t in conn.execute(consulta)]
     # Repetición: el socio ya tiene su cuenta y el producto puede no admitir otra
-    for id_sub, cod in candidatos:
+    for id_sub, cod, _ in candidatos:
         if _cuenta_de(conn, id_entidad, id_cliente, id_sub) is not None:
             return id_sub, cod
-    for id_sub, cod in candidatos:
-        if (
-            numeracion.vigente(conn, id_sub) is not None
-            and productos_service.condiciones_vigentes(conn, id_sub, hoy(), "FICHA")
-            and productos_service.cliente_elegible(conn, id_cliente, id_sub, hoy())[0]
-        ):
+    descartados = []
+    for id_sub, cod, tipo_cuenta in candidatos:
+        motivos = impedimentos(conn, id_cliente, id_sub, tipo_cuenta)
+        if not motivos:
             return id_sub, cod
+        descartados.append(f"subproducto {id_sub}: {', '.join(motivos)}")
     raise ErrorDatos(
-        f"La entidad {id_entidad} no tiene un subproducto de cuenta utilizable."
+        f"La entidad {id_entidad} no tiene un subproducto de cuenta utilizable "
+        f"({'; '.join(descartados[:8]) or 'ninguno activo'})."
     )
 
 
@@ -513,7 +538,10 @@ def asegurar_cuenta(
             preparar_numero(conn, id_sub, numero, agencia)
         creada = cuentas_service.abrir_cuenta_pendiente(
             conn,
-            CuentaPendienteCreate(id_cliente=id_cliente, id_sub_producto=id_sub),
+            # El contrato solo admite los nombres del JSON
+            CuentaPendienteCreate.model_validate(
+                {"idCliente": id_cliente, "idSubProducto": id_sub}
+            ),
             agencia=agencia,
             actor=actor,
         )

@@ -10,7 +10,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
-from app.core.security import audit
+from app.core.security import audit, plataforma
 from app.modules.catalogos import administracion
 from app.modules.catalogos.router import router
 from tests.sesion import simular_sesion, usuario_con_roles
@@ -38,6 +38,12 @@ ANTECEDENTE = {
     "categoria": "Critico",
     "puedeImpedirVinculacion": True,
 }
+
+
+@pytest.fixture(autouse=True)
+def _administrador_de_plataforma(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Varios catálogos de estas pruebas son comunes: los escribe plataforma."""
+    monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
 
 
 class Conexion:

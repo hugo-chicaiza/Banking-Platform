@@ -2,6 +2,8 @@
 # «clase MÉTODO ruta», ordenadas por ruta. Clases:
 #   entidad    exige sesión, terminal o sesión ATM, y atiende datos de esa entidad
 #   plataforma solo el administrador de plataforma
+# /catalogos/administracion/{clave} es «entidad»: solo exige la concesión si la clave es
+# de un catálogo común, y lo comprueban las pruebas de catálogos.
 # Las rutas sin sesión van en PUBLICAS, en la prueba, con su motivo.
 entidad POST /api/v1/agencias
 entidad GET /api/v1/agencias/{id_agencia}
@@ -159,8 +161,8 @@ entidad GET /api/v1/catalogos/tipos-antecedente
 entidad GET /api/v1/catalogos/tipos-credito
 entidad GET /api/v1/catalogos/tipos-direccion
 entidad GET /api/v1/catalogos/tipos-documento
-entidad POST /api/v1/catalogos/tipos-documento
-entidad PATCH /api/v1/catalogos/tipos-documento/{codigo}
+plataforma POST /api/v1/catalogos/tipos-documento
+plataforma PATCH /api/v1/catalogos/tipos-documento/{codigo}
 entidad GET /api/v1/catalogos/tipos-movimiento-caja
 entidad POST /api/v1/clientes
 entidad POST /api/v1/clientes/alta-temporal
@@ -266,7 +268,7 @@ entidad POST /api/v1/contabilidad/redenciones-aportes/asignacion
 entidad GET /api/v1/contabilidad/redenciones-aportes/control-anual
 entidad GET /api/v1/contabilidad/reglas-contables
 entidad GET /api/v1/contabilidad/tipos-asiento
-entidad PATCH /api/v1/contabilidad/tipos-asiento/{idTipoAsiento}
+plataforma PATCH /api/v1/contabilidad/tipos-asiento/{idTipoAsiento}
 entidad GET /api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas
 entidad POST /api/v1/contabilidad/tipos-asiento/{id_tipo}/plantillas
 entidad POST /api/v1/creditos/buro/consultas

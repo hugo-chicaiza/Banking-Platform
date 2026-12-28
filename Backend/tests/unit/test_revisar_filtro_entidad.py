@@ -1,5 +1,6 @@
 """Control de revisión del filtro por entidad (AIS-I04.1). Sin motor SQL."""
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -261,3 +262,27 @@ def test_las_reversiones_no_cuentan(tmp_path):
         encoding="utf-8",
     )
     assert r.revisar_migraciones(tmp_path, {}, {}) == []
+
+
+def test_la_siembra_decide_cada_tabla_propia():
+    assert r.revisar_siembra() == []
+
+
+def test_una_tabla_propia_sin_decision_de_siembra_falla(tmp_path, monkeypatch):
+    for base in ("cooperativa", "seguridad"):
+        shutil.copytree(r._BACKEND / "migrations" / base, tmp_path / base)
+    (tmp_path / "cooperativa" / "209901010000_nueva.up.sql").write_text(
+        "CREATE TABLE ATM.Inventada (IdEntidad smallint NOT NULL);\n"
+        "EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Propia',\n"
+        "    @level0type=N'SCHEMA', @level0name=N'ATM',\n"
+        "    @level1type=N'TABLE', @level1name=N'Inventada';\n",
+        encoding="ascii",
+    )
+    assert r.revisar_siembra(tmp_path) == [
+        "cooperativa: atm.inventada es Propia y no tiene decisión de siembra"
+    ]
+    obsoleta = r.semillas.SIN_SIEMBRA["cooperativa"] | {"ATM": "Inventada Fantasma"}
+    monkeypatch.setitem(r.semillas.SIN_SIEMBRA, "cooperativa", obsoleta)
+    assert "cooperativa: atm.fantasma tiene decisión de siembra y no es Propia" in (
+        r.revisar_siembra(tmp_path)
+    )

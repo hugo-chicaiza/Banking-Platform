@@ -67,6 +67,13 @@ def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> Solicitud
         or fila["IdInternoSolicitante"] != actor.id_interno
     )
     pendiente = fila["Estado"] == "Pendiente"
+    # Una sola vez: en los catálogos comunes consulta SeguridadDB
+    puede_resolver = (
+        pendiente
+        and otro_aprobador
+        and operacion is not None
+        and operacion.permite_aprobar(actor)
+    )
     return SolicitudResumen(
         id_solicitud=fila["IdSolicitud"],
         codigo_transaccion=fila["CodigoTransaccion"],
@@ -90,14 +97,8 @@ def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> Solicitud
         fecha_resolucion=_fecha(fila["FechaResolucion"]),
         comentario=fila["Comentario"],
         codigo_error=fila["CodigoError"],
-        puede_aprobar=pendiente
-        and otro_aprobador
-        and operacion is not None
-        and operacion.permite_aprobar(actor),
-        puede_rechazar=pendiente
-        and otro_aprobador
-        and operacion is not None
-        and operacion.permite_aprobar(actor),
+        puede_aprobar=puede_resolver,
+        puede_rechazar=puede_resolver,
         puede_cancelar=pendiente
         and not ajena
         and (operacion is None or operacion.cancelable_por_solicitante),

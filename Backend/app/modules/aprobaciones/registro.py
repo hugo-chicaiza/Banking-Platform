@@ -9,6 +9,7 @@ from typing import Any, Literal, Protocol
 from sqlalchemy import Connection, Engine
 
 from app.core.api.errors import problema
+from app.core.security.plataforma import es_administrador_id
 from app.modules.aprobaciones.identidad import Actor
 
 ROL_ADMIN = "ADMIN"
@@ -104,6 +105,9 @@ class Operacion:
     ) = None
     solicitud_correlacionada: bool = False
     agencia_asignada: bool = False
+    # Escribe un catálogo común a todas las cooperativas: además de lo anterior,
+    # quien resuelve debe ser administrador de plataforma
+    solo_plataforma: bool = False
 
     motor_privado: Callable[[], Engine] | None = None
     requiere_permiso_y_rol_aprobacion: bool = False
@@ -113,6 +117,11 @@ class Operacion:
     ) = None
 
     def permite_aprobar(self, actor: Actor) -> bool:
+        return self._permite_por_acceso(actor) and (
+            not self.solo_plataforma or es_administrador_id(actor.id_interno)
+        )
+
+    def _permite_por_acceso(self, actor: Actor) -> bool:
         if self.requiere_permiso_y_rol_aprobacion:
             return (
                 self.roles_aprobacion is not None

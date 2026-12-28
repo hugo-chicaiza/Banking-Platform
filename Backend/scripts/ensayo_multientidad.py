@@ -4,10 +4,17 @@ desechable: reescribe las bases.
 Lo lanza `restaurar-bd.yml` (modo=ensayo), desde Backend: python -m scripts.ensayo_multientidad
 Usa Settings (bases `*_desechable` en localhost, login administrativo) y SQL_CONTAINER, el
 contenedor cuyo sqlcmd aplica los guiones como se aplican a mano. SQLCMDPASSWORD es la clave.
+ENSAYO_MONGO_URI apunta a un MongoDB local y desechable, solo con documentos sintéticos.
 
 La copia puede venir limpia (solo la fase 1) o con las migraciones y las fases 3 y 4 ya
 aplicadas. Se detecta por base: la fase 4 que traiga se retira antes de empezar, las
 migraciones que ya traiga no se revierten y, pase lo que pase, termina en probar_fuga.
+
+Con las fases y las políticas puestas, y antes de revertir, ensaya la cooperativa 2 con
+datos (semillas y datos sintéticos dos veces, consulta desde cada cooperativa por los
+módulos de socios y bitácora, probar_fuga, exportar y restaurar solo la 2 con sus
+documentos). Antes guarda las dos bases y al terminar las devuelve como estaban: las
+reversiones se ensayan sobre la copia original.
 
 Los logs del repositorio son públicos: de cada error solo sale el número, los nombres de
 objetos y el paso. Nunca el texto del motor, que puede llevar valores de filas.
@@ -23,15 +30,32 @@ import subprocess  # nosec B404 - docker y sqlpackage, con argumentos en lista
 import sys
 import tempfile
 import time
+import traceback
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import pyodbc
+from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.core.config.settings import get_settings
+from app.core.database import entidad as entidades
 from app.core.database.db import DbName, get_engine
+from app.core.database.entidad import Entidad, en_entidad
+from app.core.documentos import (
+    DocumentoNoEncontrado,
+    ErrorDocumento,
+    ServicioDocumentos,
+)
+from app.core.documentos.almacen import AlmacenMongo
+from app.core.security import audit
+from app.modules.parametros import general
+from app.modules.parametros.service import hoy
+from app.modules.plataforma.semillas import sembrar
 from scripts import (
     generar_aislamiento,
     multientidad_fase3,
@@ -44,6 +68,8 @@ _BACKEND = Path(__file__).resolve().parents[1]
 CONFIRMAR = _BACKEND / "scripts" / "sql" / "multientidad" / "confirmar_base.sql"
 BASES: tuple[DbName, ...] = ("cooperativa", "seguridad")
 SUFIJO = "_desechable"
+# Base de documentos del ensayo: solo lleva los sintéticos que él mismo crea
+BASE_DOCUMENTOS = "ensayo" + SUFIJO
 
 MIGRACIONES: dict[str, tuple[str, ...]] = {
     "cooperativa": (
@@ -55,6 +81,25 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612251430_multientidad_tarea_entidad",
     ),
 }
+
+# Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles
+MIGRACIONES_DATOS: tuple[tuple[DbName, str], ...] = (
+    ("cooperativa", "202612281000_multientidad_entidad_varias_filas"),
+    ("seguridad", "202612251000_plataforma_entidades"),
+    ("seguridad", "202612251300_plataforma_modulos"),
+)
+# Carpeta del contenedor donde se guarda la copia mientras dura el ensayo con datos
+_GUARDADO = "/var/opt/mssql/data"
+ENTIDAD_B = 2
+# Errores propios: su texto solo lleva nombres de objetos e identificadores técnicos
+_PROPIOS = {
+    "FalloEnsayo",
+    "ErrorDatos",
+    "SemillaError",
+    "ErrorContable",
+    "ControlDescuadre",
+}
+_CODIGO_NEGOCIO = re.compile(r"[A-Z][A-Z0-9_]{2,60}(?::[A-Z0-9_]{1,60})?")
 
 # Usuario de prueba de la copia
 DUENO = "ensayo_db_owner"
@@ -188,6 +233,53 @@ def describir(exc: BaseException) -> str:
     return f"{type(exc).__name__}{estado}: {resumir(str(original))}"
 
 
+def describir_datos(exc: BaseException) -> str:
+    """Para el ensayo con datos: ni texto ni valores de la excepción, salvo el de los
+    errores propios. Con los códigos de negocio y dónde falló, para no repetir el CI."""
+    if isinstance(exc, HTTPException):
+        detalle = exc.detail if isinstance(exc.detail, dict) else {}
+        codigos = [detalle.get("code"), *(detalle.get("bloqueos") or [])]
+        texto = f"HTTPException {exc.status_code}: " + ", ".join(
+            c for c in codigos if isinstance(c, str) and _CODIGO_NEGOCIO.fullmatch(c)
+        )
+        if exc.__cause__ is not None:
+            texto += f" ({describir_datos(exc.__cause__)})"
+    elif isinstance(exc, ValidationError):
+        # Modelo, campo y tipo de error: ni el mensaje ni el valor recibido
+        campos = [
+            ".".join(
+                str(p) if isinstance(p, int) or str(p).isidentifier() else "?"
+                for p in e["loc"]
+            )
+            + f" {e['type']}"
+            for e in exc.errors(include_input=False, include_context=False)
+        ]
+        texto = f"ValidationError {exc.title}: {', '.join(campos[:8])}"
+    elif type(exc).__name__ in _PROPIOS:
+        texto = f"{type(exc).__name__}: {exc}"
+        if exc.__cause__ is not None:
+            texto += f" ({describir_datos(exc.__cause__)})"
+    else:
+        # pyodbc directo (BACKUP, RESTORE, cambios en B) no trae `orig`
+        original = getattr(exc, "orig", exc if isinstance(exc, pyodbc.Error) else None)
+        texto = type(exc).__name__
+        if original is not None:
+            texto += f": {resumir(str(original))}"
+    lugares = [
+        f"{Path(m.filename).relative_to(_BACKEND).as_posix()}:{m.lineno} {m.name}"
+        for m in traceback.extract_tb(exc.__traceback__)
+        if Path(m.filename).is_relative_to(_BACKEND)
+        and "site-packages" not in m.filename
+    ]
+    return f"{texto} [{' < '.join(reversed(lugares[-4:]))}]" if lugares else texto
+
+
+def cambios_de_huella(antes: dict[str, Any], despues: dict[str, Any]) -> list[str]:
+    return sorted(
+        t for t in set(antes) | set(despues) if antes.get(t) != despues.get(t)
+    )
+
+
 def exigir_desechable(servidores: list[str], nombres: list[str]) -> None:
     if any(s not in {"localhost", "127.0.0.1"} for s in servidores) or any(
         not n.endswith(SUFIJO) for n in nombres
@@ -240,6 +332,55 @@ def solo_sin_datos(salida: str) -> bool:
     (mala configuración), sin ningún caso de una categoría o sin bloqueo comprobado, no."""
     faltan = [x for x in salida.splitlines() if x.startswith("sin probar: ")]
     return bool(faltan) and all(x.endswith(": sin datos") for x in faltan)
+
+
+class DocumentosSinteticos:
+    """Un documento por cooperativa en `coleccion`, con clave de cifrado de un solo uso:
+    para comprobar que restaurar la 2 los recupera sin tocar los de la 1."""
+
+    def __init__(self, coleccion: Any) -> None:
+        self.coleccion = coleccion
+        clave = secrets.token_bytes(32)
+        self.servicios = {
+            e: ServicioDocumentos(AlmacenMongo(coleccion), clave, 10_000, e)
+            for e in (1, ENTIDAD_B)
+        }
+        self.contenidos = {
+            e: f"%PDF-1.4\n% sintetico {e}\n".encode() for e in self.servicios
+        }
+        self.claves = {
+            e: s.guardar(
+                self.contenidos[e], origen="ensayo", generado_por_sistema=True
+            ).clave
+            for e, s in self.servicios.items()
+        }
+        self.de_la_1 = self._de(1)
+
+    def _de(self, id_entidad: int) -> list[str]:
+        from scripts.datos_entidad import exportar_documentos
+
+        return exportar_documentos(self.coleccion, id_entidad)
+
+    def borrar(self, id_entidad: int) -> None:
+        self.servicios[id_entidad].eliminar(self.claves[id_entidad], estricto=True)
+
+    def comprobar(self) -> list[str]:
+        fallos = []
+        if self._de(1) != self.de_la_1:
+            fallos.append("cambiaron los de la entidad 1")
+        for e, servicio in self.servicios.items():
+            try:
+                if servicio.leer(self.claves[e]).contenido != self.contenidos[e]:
+                    fallos.append(f"contenido distinto en la entidad {e}")
+            except ErrorDocumento as exc:
+                fallos.append(f"la entidad {e} no lee el suyo: {type(exc).__name__}")
+            ajena = ENTIDAD_B if e == 1 else 1
+            try:
+                servicio.leer(self.claves[ajena])
+                fallos.append(f"la entidad {e} lee un documento de la {ajena}")
+            except DocumentoNoEncontrado:
+                pass
+        return fallos
 
 
 class Ensayo:
@@ -870,6 +1011,335 @@ class Ensayo:
         except Exception as exc:  # noqa: BLE001 - la prueba de fuga corre igual
             self.fallo(f"no se pudo reponer la fase 4: {describir(exc)}")
 
+    # --- cooperativa 2 con datos ------------------------------------------------------
+
+    def guardar(self, base: str) -> None:
+        nombre = self.nombres[base]
+        self.orden(
+            base,
+            f"BACKUP DATABASE [{nombre}] TO DISK = N'{_GUARDADO}/{nombre}.bak' "
+            "WITH COPY_ONLY, INIT, FORMAT",
+            nombre="master",
+        )
+
+    def devolver(self, base: DbName) -> None:
+        """La base como estaba en `guardar`."""
+        nombre = self.nombres[base]
+        get_engine(base).dispose()
+        try:
+            self.orden(
+                base,
+                f"ALTER DATABASE [{nombre}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
+                f"RESTORE DATABASE [{nombre}] FROM DISK = "
+                f"N'{_GUARDADO}/{nombre}.bak' WITH REPLACE",
+                nombre="master",
+            )
+        except Exception:
+            # Que un fallo al reabrirla no tape el de la restauración
+            with contextlib.suppress(Exception):
+                self.multiusuario(base)
+            raise
+        self.multiusuario(base)
+
+    def multiusuario(self, base: str) -> None:
+        self.orden(
+            base,
+            f"ALTER DATABASE [{self.nombres[base]}] SET MULTI_USER",
+            nombre="master",
+        )
+
+    def preparar_datos(self) -> None:
+        for base, migracion in MIGRACIONES_DATOS:
+            self.aplicar(base, _BACKEND / "migrations" / base / f"{migracion}.up.sql")
+        for base in BASES:
+            # datos_entidad exporta con SNAPSHOT y la copia importada puede no traerlo
+            self.orden(
+                base,
+                f"ALTER DATABASE [{self.nombres[base]}] SET ALLOW_SNAPSHOT_ISOLATION ON",
+                nombre="master",
+            )
+        # Sin MongoDB no se cargan documentos: los socios sintéticos no se activarían.
+        # La cooperativa 2 copia el valor al sembrarse
+        with en_entidad(Entidad(1)), get_engine("cooperativa").begin() as conn:
+            if general.valor(conn, "CLI_EXIGE_ARCHIVOS", hoy()) is True:
+                general.programar(
+                    conn, "CLI_EXIGE_ARCHIVOS", "false", hoy(), actor="user_ensayo"
+                )
+                self.aviso("datos en B: la copia exige archivos; se desactiva")
+
+    def destinos(self) -> dict[str, tuple[str, str]]:
+        """(servidor, base) como los ve el motor: los piden las confirmaciones."""
+        from scripts.datos_entidad import MotorSql
+
+        salida = {}
+        for base in BASES:
+            with en_entidad(Entidad(1)), get_engine(base).connect() as conn:
+                servidor, nombre, _ = MotorSql().base(conn)
+            salida[base] = (servidor, nombre)
+        return salida
+
+    def huellas(self, id_entidad: int) -> dict[str, Any]:
+        """Filas, sumas y huella de cada tabla de una entidad, en las dos bases."""
+        from scripts import datos_entidad
+
+        salida: dict[str, Any] = {}
+        motor = datos_entidad.MotorSql()
+        for base, engine in datos_entidad.motores_desde(None).items():
+            with engine.connect() as conn:
+                meta = datos_entidad.exportar_base(motor, conn, id_entidad, base).meta
+                conn.rollback()
+            salida |= {f"{base}.{t}": v["huella"] for t, v in meta["tablas"].items()}
+        return salida
+
+    def sin_cambios(self, que: str, antes: dict, despues: dict) -> None:
+        if tablas := cambios_de_huella(antes, despues):
+            self.fallo(f"{que}: cambiaron {', '.join(tablas[:20])}")
+
+    def semillas_dos_veces(self) -> None:
+        from scripts import datos_sinteticos
+
+        datos_sinteticos.verificar_requisitos()
+        datos_sinteticos.registrar_entidad_b()
+        a = self.huellas(1)
+        primera = sembrar(ENTIDAD_B, plantilla=1)
+        b = self.huellas(ENTIDAD_B)
+        segunda = sembrar(ENTIDAD_B, plantilla=1)
+        entidades.reiniciar_registro()
+        print(
+            f"   semillas: {sum(primera.insertadas.values())} filas y "
+            f"{sum(segunda.insertadas.values())} al repetir; "
+            f"omitidas {primera.omitidas or 'ninguna'}"
+        )
+        if sum(segunda.insertadas.values()):
+            self.fallo("semillas: la segunda siembra insertó filas")
+        self.sin_cambios("semillas repetidas, entidad 2", b, self.huellas(ENTIDAD_B))
+        self.sin_cambios("semillas, entidad 1", a, self.huellas(1))
+
+    def sinteticos_dos_veces(self) -> None:
+        from scripts import datos_sinteticos
+
+        confirmar = self.destinos()
+        datos_sinteticos.generar(confirmar)
+        filas = self.particiones("cooperativa")
+        segunda = datos_sinteticos.generar(confirmar)
+        if nuevos := sum(r.movimientos_nuevos for r in segunda):
+            self.fallo(f"datos sintéticos repetidos: {nuevos} movimientos nuevos")
+        despues = self.particiones("cooperativa")
+        if distintas := cambios_de_huella(filas, despues):
+            self.fallo(
+                f"datos sintéticos repetidos: cambian {', '.join(distintas[:20])}"
+            )
+        for entidad in (1, ENTIDAD_B):
+            socios = self.contar(
+                "cooperativa",
+                ["Clientes.Cliente"],
+                entidad,
+                donde=" WHERE Identificacion LIKE 'SINT%'",
+            )["Clientes.Cliente"]
+            print(f"   entidad {entidad}: {socios} socios sintéticos visibles")
+            if socios != datos_sinteticos.SOCIOS:
+                self.fallo(f"datos sintéticos: la entidad {entidad} ve {socios} socios")
+
+    def consultar_desde_cada_una(self) -> None:
+        """Socios y bitácora por los módulos de la aplicación: lo de una no sale en la
+        otra, ni en la búsqueda ni pidiéndolo por su id."""
+        from app.modules.auditoria import repository as bitacora
+        from app.modules.clientes import service as clientes
+        from app.modules.clientes.schemas import ClienteBusqueda
+
+        socios: dict[int, set[int]] = {}
+        marcas = {e: f"ensayo-consulta-{e}" for e in (1, ENTIDAD_B)}
+        for e, marca in marcas.items():
+            with en_entidad(Entidad(e)):
+                with get_engine("cooperativa").connect() as conn:
+                    pagina = clientes.listar_clientes(
+                        conn, ClienteBusqueda(nombre="Sintetico", page_size=100)
+                    )
+                    socios[e] = {c.id_cliente for c in pagina.items}
+                # Un evento propio: la siembra no garantiza ninguno en SeguridadDB
+                with get_engine("seguridad").begin() as conn:
+                    audit.registrar_en_transaccion(
+                        conn,
+                        audit.EventoAuditoria(
+                            accion="CLI_EXPORTACION",
+                            tabla="Clientes.Cliente",
+                            id_registro=marca,
+                            resultado="Exitoso",
+                            usuario=None,
+                            ip="127.0.0.1",
+                            descripcion="Evento sintetico del ensayo",
+                        ),
+                    )
+        a, b = socios[1], socios[ENTIDAD_B]
+        print(f"   socios: {len(a)} vistos desde la 1 y {len(b)} desde la 2")
+        if not a or not b:
+            self.fallo("consulta por módulo, socios: sin datos en alguna entidad")
+        if a & b:
+            self.fallo(f"consulta por módulo, socios: {len(a & b)} en las dos")
+
+        rango = {"desde": hoy() - timedelta(days=1), "hasta": hoy()}
+        eventos: dict[tuple[int, int], list[int]] = {}
+        for e in marcas:
+            with en_entidad(Entidad(e)), get_engine("seguridad").connect() as conn:
+                for de, marca in marcas.items():
+                    filtros = {**rango, "id_objetivo": marca}
+                    filas, _ = bitacora.buscar_eventos(conn, filtros, None, 1, 10)
+                    eventos[e, de] = [int(f["AuditoriaID"]) for f in filas]
+        for (e, de), ids in eventos.items():
+            if e == de and not ids:
+                self.fallo(f"consulta por módulo: la {e} no ve su evento")
+            if e != de and ids:
+                self.fallo(f"consulta por módulo: la {e} ve un evento de la {de}")
+        with en_entidad(Entidad(ENTIDAD_B)):
+            if a:
+                with get_engine("cooperativa").connect() as conn:
+                    try:
+                        clientes.obtener_cliente(conn, min(a))
+                        self.fallo("consulta por módulo: la 2 abre un socio de la 1")
+                    except HTTPException as exc:
+                        if exc.status_code != 404:
+                            raise
+            if eventos[1, 1]:
+                with get_engine("seguridad").connect() as conn:
+                    if bitacora.obtener_evento(conn, eventos[1, 1][0]) is not None:
+                        self.fallo("consulta por módulo: la 2 abre un evento de la 1")
+
+    def documentos(self) -> Any:
+        """Colección vacía del MongoDB desechable. `coleccion_desde` exige el sufijo."""
+        from scripts import datos_entidad
+
+        uri = os.environ.get("ENSAYO_MONGO_URI", "")
+        servidor = urlsplit(uri).netloc
+        if urlsplit(uri).hostname != "localhost":
+            raise FalloEnsayo("ENSAYO_MONGO_URI: falta o no es un MongoDB local")
+        coleccion = datos_entidad.coleccion_desde(
+            {"DATOS_ENTIDAD_MONGO_URI": uri, "DATOS_ENTIDAD_MONGO_DB": BASE_DOCUMENTOS},
+            (servidor, BASE_DOCUMENTOS),
+        )
+        if coleccion is None:
+            raise FalloEnsayo("sin colección de documentos")
+        coleccion.delete_many({})
+        return coleccion
+
+    def alterar_b(self) -> None:
+        """Un cambio en cada base de la cooperativa 2, para que restaurar tenga qué hacer.
+        Sobre filas de la siembra: no depende de que los datos sintéticos salieran."""
+        with self.conexion("cooperativa") as cursor:
+            cursor.execute(
+                "DECLARE @e smallint = 2; "
+                "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e"
+            )
+            cursor.execute(
+                "UPDATE Organizacion.Agencia SET Telefono = '000000000' "
+                "WHERE TipoAgencia = 'Matriz'"
+            )
+        self.orden(
+            "seguridad",
+            "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "
+            "VALUES (2, 'ensayo')",
+        )
+
+    def restaurar_b(self) -> None:
+        """Exporta la cooperativa 2 con sus documentos, la cambia, la restaura sola y
+        compara las dos."""
+        from scripts import datos_entidad
+
+        archivo = self.trabajo / "entidad_2.zip"
+        motor = datos_entidad.MotorSql()
+        motores = datos_entidad.motores_desde(None)
+        coleccion = self.documentos()
+        documentos = DocumentosSinteticos(coleccion)
+        a, b = self.huellas(1), self.huellas(ENTIDAD_B)
+        datos_entidad.exportar(motor, motores, archivo, ENTIDAD_B, coleccion)
+        self.alterar_b()
+        documentos.borrar(ENTIDAD_B)
+        alterada = cambios_de_huella(b, self.huellas(ENTIDAD_B))
+        for base in BASES:
+            if not any(t.startswith(f"{base}.") for t in alterada):
+                self.fallo(f"restaurar la entidad 2: no se pudo cambiar {base}")
+        resumen = datos_entidad.importar(
+            motor,
+            motores,
+            archivo,
+            coleccion,
+            id_entidad=ENTIDAD_B,
+            confirmar=self.destinos(),
+            reemplazar=True,
+        )
+        for base in BASES:
+            print(f"   restaurar la entidad 2, {base}: {resumen[base]}")
+            if resumen[base] == "ya restaurada":
+                self.fallo(f"restaurar la entidad 2: {base} no restauró nada")
+        self.sin_cambios("entidad 2 restaurada", b, self.huellas(ENTIDAD_B))
+        self.sin_cambios("restaurar la entidad 2, entidad 1", a, self.huellas(1))
+        for fallo in documentos.comprobar():
+            self.fallo(f"restaurar la entidad 2, documentos: {fallo}")
+        print(f"   restaurar la entidad 2, documentos: {resumen.get('documentos')}")
+        archivo.unlink()
+
+    def probar_con_datos(self) -> None:
+        """Cada parte por separado: un ciclo de CI informa de todo lo que falle."""
+
+        def fugas() -> None:
+            for base in BASES:
+                self.fuga(base)
+
+        for nombre, parte in (
+            ("preparar", self.preparar_datos),
+            ("semillas dos veces", self.semillas_dos_veces),
+            ("datos sintéticos dos veces", self.sinteticos_dos_veces),
+            ("consulta desde cada cooperativa", self.consultar_desde_cada_una),
+            ("probar_fuga", fugas),
+            ("exportar y restaurar la entidad 2", self.restaurar_b),
+        ):
+            try:
+                with self.paso(f"datos en B: {nombre}"):
+                    parte()
+            except Exception as exc:  # noqa: BLE001 - que sigan las demás partes
+                self.fallo(f"datos en B, {nombre}: {describir_datos(exc)}")
+
+    def b_es_real(self) -> bool:
+        """La copia trae una cooperativa 2 que no es la sintética: no se toca."""
+        from scripts import datos_sinteticos
+        from scripts.datos_entidad import ErrorDatos
+
+        try:
+            datos_sinteticos.verificar_entidad_b()
+        except ErrorDatos:
+            return True
+        except Exception as exc:  # noqa: BLE001 - la fase de datos dirá qué falla
+            self.aviso(
+                f"datos en B: sin comprobar la entidad 2: {describir_datos(exc)}"
+            )
+        return False
+
+    def datos_en_b(self) -> bool:
+        """False: la copia no volvió a su estado previo y no se puede revertir."""
+        if self.b_es_real():
+            # Fallo y no aviso: un ensayo sin esta parte no puede quedar en verde
+            self.fallo("datos en B: NO ENSAYADO, la copia ya trae otra cooperativa 2")
+            return True
+        try:
+            with self.paso("datos en B: guardar la copia"):
+                for base in BASES:
+                    self.guardar(base)
+        except Exception as exc:  # noqa: BLE001 - sin copia guardada no se escribe
+            self.fallo(f"datos en B: no se pudo guardar la copia: {describir(exc)}")
+            return True
+        intacta = True
+        try:
+            self.probar_con_datos()
+        finally:
+            with self.paso("datos en B: devolver la copia"):
+                for base in BASES:
+                    try:
+                        self.devolver(base)
+                    except Exception as exc:  # noqa: BLE001 - se intenta la otra
+                        intacta = False
+                        self.fallo(f"datos en B, devolver {base}: {describir(exc)}")
+            entidades.reiniciar_registro()
+        return intacta
+
     def correr(self) -> None:
         """La prueba de fuga corre siempre; las reversiones finales, solo si lo previo
         terminó."""
@@ -881,8 +1351,10 @@ class Ensayo:
                 self.reponer_fase4()
             self.fugas()
             return
+        intacta = self.datos_en_b()
         self.fugas()
-        revertir()
+        if intacta:
+            revertir()
 
     def ensayar(self) -> Callable[[], None]:
         """Subidas y comprobaciones. Devuelve las reversiones, para después de la fuga."""
