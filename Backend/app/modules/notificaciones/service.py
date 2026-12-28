@@ -153,10 +153,11 @@ def _avanzar(envio: Mapping[str, Any], token: str) -> bool:
     for canal in paso.canales:
         contacto, conector = contactos[canal], conectores[canal]
         with motor.begin() as conn:
-            if not repository.renovar(conn, id_envio, token, _RESERVA_S):
-                return False  # otro proceso tomó el envío
+            # Antes que el envío: dos cobros al mismo cliente esperan sin bloquearse entre sí
             if not _cobranza_permitida(conn, envio, canal):
                 continue
+            if not repository.renovar(conn, id_envio, token, _RESERVA_S):
+                return False  # otro proceso tomó el envío
             id_intento = repository.abrir_intento(
                 conn, id_envio, canal, conector.proveedor, contacto.enmascarado
             )

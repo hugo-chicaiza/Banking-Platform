@@ -1,162 +1,147 @@
-"""SQL de los avisos. Nada hace commit: la transacción es de quien llama."""
+"""Consultas de los avisos. Nada hace commit: la transacción es de quien llama."""
 
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import (
+    BINARY,
+    Connection,
+    Select,
+    String,
+    Unicode,
+    and_,
+    case,
+    column,
+    func,
+    insert,
+    literal_column,
+    null,
+    or_,
+    select,
+    table,
+    update,
+)
 
-from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
+from app.core.database.entidad import ENTIDAD_SQL
 from app.modules.notificaciones.modelos import Aviso, Canal, Intento
 
 # La política de la base ya filtra por entidad; el filtro explícito además usa los índices.
-_E = f"IdEntidad = {ENTIDAD_SQL}"
+_EN_CURSO = literal_column(ENTIDAD_SQL)
 
-_PREVIO = text(
-    f"""
-    SELECT IdEnvio, Huella FROM Notificaciones.Envio WITH (UPDLOCK, HOLDLOCK)
-    WHERE {_E} AND ClaveIdempotencia = :clave"""  # nosec B608 - constantes del código
+_ENVIO = table(
+    "Envio",
+    column("IdEntidad"),
+    column("IdEnvio"),
+    column("ClaveIdempotencia", String),
+    column("Huella", BINARY(32)),
+    column("Evento", String),
+    column("Categoria", String),
+    column("IdCliente"),
+    column("IdUsuario"),
+    column("RelacionDeuda", String),
+    column("Remitente", Unicode),
+    column("Asunto", Unicode),
+    column("Texto", Unicode),
+    column("VersionPlantilla", String),
+    column("ViasMinimas"),
+    column("Estado", String),
+    column("MotivoNoEnvio", String),
+    column("Rondas"),
+    column("CreadoUtc"),
+    column("ProximoUtc"),
+    column("Token"),
+    column("VenceUtc"),
+    column("FinUtc"),
+    schema="Notificaciones",
 )
-_INSERTAR = text(
-    """
-    INSERT Notificaciones.Envio (
-        ClaveIdempotencia, Huella, Evento, Categoria, IdCliente, IdUsuario, RelacionDeuda,
-        Remitente, Asunto, Texto, VersionPlantilla, ViasMinimas)
-    OUTPUT inserted.IdEnvio
-    VALUES (:clave, :huella, :evento, :categoria, :cliente, :usuario, :relacion,
-            :remitente, :asunto, :texto, :version, :vias)"""
+_INTENTO = table(
+    "Intento",
+    column("IdEntidad"),
+    column("IdIntento"),
+    column("IdEnvio"),
+    column("Canal", String),
+    column("Proveedor", String),
+    column("Numero"),
+    column("DestinoEnmascarado", Unicode),
+    column("Resultado", String),
+    column("Detalle", String),
+    column("InicioUtc"),
+    column("FinUtc"),
+    schema="Notificaciones",
 )
-_TOMAR = text(
-    f"""
-    SET NOCOUNT ON;
-    DECLARE @tomado TABLE (IdEnvio bigint);
-    ;WITH proximo AS (
-        SELECT TOP (1) * FROM Notificaciones.Envio WITH (UPDLOCK, READPAST, ROWLOCK)
-        WHERE {_E} AND (CAST(:id AS bigint) IS NULL OR IdEnvio = CAST(:id AS bigint))
-          AND ((Estado = 'Pendiente' AND ProximoUtc <= SYSUTCDATETIME())
-               OR (Estado = 'EnCurso' AND VenceUtc <= SYSUTCDATETIME()))
-        ORDER BY ProximoUtc, IdEnvio
-    )
-    UPDATE proximo SET Estado = 'EnCurso', Token = :token,
-        VenceUtc = DATEADD(second, :segundos, SYSUTCDATETIME())
-    OUTPUT inserted.IdEnvio INTO @tomado;
-    SELECT e.IdEnvio, e.Evento, e.Categoria, e.IdCliente, e.IdUsuario, e.Remitente,
-           e.Asunto, e.Texto, e.ViasMinimas, e.Rondas, SYSUTCDATETIME() AS Ahora
-    FROM Notificaciones.Envio AS e JOIN @tomado AS t ON t.IdEnvio = e.IdEnvio
-    WHERE e.{_E};"""  # nosec B608
+_ORDEN = table(
+    "OrdenCanal",
+    column("IdEntidad"),
+    column("IdCliente"),
+    column("Evento", String),
+    column("Canal", String),
+    column("Prioridad"),
+    schema="Notificaciones",
 )
-_PROXIMO = text(
-    f"""
-    SELECT DATEDIFF_BIG(millisecond, SYSUTCDATETIME(), MIN(ProximoUtc))
-    FROM Notificaciones.Envio
-    WHERE {_E} AND Estado = 'Pendiente'
-      AND (CAST(:id AS bigint) IS NULL OR IdEnvio = CAST(:id AS bigint))"""  # nosec B608
+_CLIENTE = table(
+    "Cliente",
+    column("IdEntidad"),
+    column("IdCliente"),
+    column("Nombres"),
+    column("Apellidos"),
+    column("RazonSocial"),
+    column("TelefonoCelular"),
+    column("Email"),
+    column("EmailVerificadoPor"),
+    schema="Clientes",
 )
-# @@ROWCOUNT y no `rowcount`: el NOCOUNT que dejan otros lotes en la conexión da -1
-_RENOVAR = text(
-    f"""
-    SET NOCOUNT ON;
-    UPDATE Notificaciones.Envio
-    SET VenceUtc = DATEADD(second, :segundos, SYSUTCDATETIME())
-    WHERE {_E} AND IdEnvio = :id AND Estado = 'EnCurso' AND Token = :token;
-    SELECT @@ROWCOUNT;"""  # nosec B608
+_USUARIOS = table(
+    "Usuarios",
+    column("UsuarioID"),
+    column("Email"),
+    column("Estado", String),
+    schema="Organizacion",
 )
-_SOLTAR = text(
-    f"""
-    SET NOCOUNT ON;
-    UPDATE Notificaciones.Envio
-    SET Estado = :estado, MotivoNoEnvio = :motivo, Rondas = Rondas + :ronda,
-        ProximoUtc = COALESCE(CAST(:proximo AS datetime2(3)), ProximoUtc), Token = NULL, VenceUtc = NULL,
-        FinUtc = CASE WHEN :estado = 'Pendiente' THEN NULL ELSE SYSUTCDATETIME() END
-    WHERE {_E} AND IdEnvio = :id AND Estado = 'EnCurso' AND Token = :token;
-    SELECT @@ROWCOUNT;"""  # nosec B608
-)
-_INTENTOS = text(
-    f"""
-    SELECT Canal, Resultado, FinUtc FROM Notificaciones.Intento
-    WHERE {_E} AND IdEnvio = :id ORDER BY IdIntento"""  # nosec B608
-)
-_CERRAR_HUERFANOS = text(
-    f"""
-    UPDATE Notificaciones.Intento
-    SET Resultado = 'Fallido', Detalle = 'INTERRUMPIDO', FinUtc = SYSUTCDATETIME()
-    WHERE {_E} AND IdEnvio = :id AND Resultado = 'EnCurso'"""  # nosec B608
-)
-_ABRIR_INTENTO = text(
-    f"""
-    INSERT Notificaciones.Intento (IdEnvio, Canal, Proveedor, Numero, DestinoEnmascarado)
-    OUTPUT inserted.IdIntento
-    SELECT :id, :canal, :proveedor,
-           1 + (SELECT COUNT(*) FROM Notificaciones.Intento
-                WHERE {_E} AND IdEnvio = :id AND Canal = :canal),
-           :destino"""  # nosec B608
-)
-_CERRAR_INTENTO = text(
-    f"""
-    UPDATE Notificaciones.Intento
-    SET Resultado = :resultado, Detalle = :detalle, FinUtc = SYSUTCDATETIME()
-    WHERE {_E} AND IdIntento = :id AND Resultado = 'EnCurso'"""  # nosec B608
-)
-_ORDEN = text(
-    f"""
-    SELECT IdCliente, Evento, Canal FROM Notificaciones.OrdenCanal
-    WHERE {_E} AND (IdCliente = :cliente OR IdCliente IS NULL)
-      AND (Evento = :evento OR Evento IS NULL)
-    ORDER BY Prioridad"""  # nosec B608
-)
-# Un intento interrumpido pudo llegar: cuenta como contacto del día
-_COBRANZA_DEL_DIA = text(
-    f"""
-    SELECT DISTINCT i.Canal
-    FROM Notificaciones.Intento AS i
-    JOIN Notificaciones.Envio AS e ON e.IdEntidad = i.IdEntidad AND e.IdEnvio = i.IdEnvio
-    WHERE i.{_E} AND e.Categoria = 'COBRANZA' AND e.IdCliente = :cliente AND e.IdEnvio <> :id
-      AND i.InicioUtc >= :desde AND i.InicioUtc < :hasta
-      AND (i.Resultado IN ('Entregado', 'EnCurso') OR i.Detalle = 'INTERRUMPIDO')"""  # nosec B608
-)
-_BLOQUEAR_COBRANZA = text(
-    declarar_recurso("CONCAT(N'NOT:COBRANZA:', :cliente)")
-    + """
-    DECLARE @r int;
-    EXEC @r = sys.sp_getapplock @Resource = @recurso, @LockMode = 'Exclusive',
-        @LockOwner = 'Transaction', @LockTimeout = 5000;
-    SELECT @r;"""
-)
-_CONTACTO_CLIENTE = text(
-    f"""
-    SELECT Estado, TelefonoCelular, Email,
-           CAST(CASE WHEN EmailVerificadoPor IS NULL THEN 0 ELSE 1 END AS bit) AS EmailVerificado
-    FROM Clientes.Cliente WHERE {_E} AND IdCliente = :id"""  # nosec B608
-)
-_CORREO_USUARIO = text(
-    "SELECT Email FROM Organizacion.Usuarios WHERE UsuarioID = :id AND Estado = 'Activo'"
-)
+_AHORA = func.sysutcdatetime()
+
+
+def _dentro_de(segundos: int) -> Any:
+    return func.dateadd(literal_column("second"), segundos, _AHORA)
+
+
+def _envio(id_envio: int) -> Any:
+    return and_(_ENVIO.c.IdEntidad == _EN_CURSO, _ENVIO.c.IdEnvio == id_envio)
+
+
+def _intentos_de(id_envio: int) -> Any:
+    return and_(_INTENTO.c.IdEntidad == _EN_CURSO, _INTENTO.c.IdEnvio == id_envio)
 
 
 def insertar(conn: Connection, aviso: Aviso, remitente: str) -> int:
     return int(
         conn.execute(
-            _INSERTAR,
-            {
-                "clave": aviso.clave,
-                "huella": aviso.huella,
-                "evento": aviso.evento,
-                "categoria": aviso.categoria,
-                "cliente": aviso.id_cliente,
-                "usuario": aviso.id_usuario,
-                "relacion": aviso.relacion,
-                "remitente": remitente,
-                "asunto": aviso.asunto,
-                "texto": aviso.texto,
-                "version": aviso.version_plantilla,
-                "vias": aviso.vias,
-            },
+            insert(_ENVIO)
+            .values(
+                ClaveIdempotencia=aviso.clave,
+                Huella=aviso.huella,
+                Evento=aviso.evento,
+                Categoria=aviso.categoria,
+                IdCliente=aviso.id_cliente,
+                IdUsuario=aviso.id_usuario,
+                RelacionDeuda=aviso.relacion,
+                Remitente=remitente,
+                Asunto=aviso.asunto,
+                Texto=aviso.texto,
+                VersionPlantilla=aviso.version_plantilla,
+                ViasMinimas=aviso.vias,
+            )
+            .returning(_ENVIO.c.IdEnvio)
         ).scalar_one()
     )
 
 
 def previo(conn: Connection, clave: str) -> tuple[int, bytes] | None:
-    fila = conn.execute(_PREVIO, {"clave": clave}).one_or_none()
+    fila = conn.execute(
+        select(_ENVIO.c.IdEnvio, _ENVIO.c.Huella)
+        .with_hint(_ENVIO, "WITH (UPDLOCK, HOLDLOCK)")
+        .where(_ENVIO.c.IdEntidad == _EN_CURSO, _ENVIO.c.ClaveIdempotencia == clave)
+    ).one_or_none()
     return None if fila is None else (int(fila.IdEnvio), bytes(fila.Huella))
 
 
@@ -164,33 +149,89 @@ def tomar(
     conn: Connection, token: str, segundos: int, id_envio: int | None = None
 ) -> dict[str, Any] | None:
     """El envío que toca, con su reserva. Otro proceso no lo toma hasta que venza."""
-    fila = (
-        conn.execute(_TOMAR, {"token": token, "segundos": segundos, "id": id_envio})
-        .mappings()
-        .one_or_none()
+    e = _ENVIO.c
+    consulta = (
+        select(
+            e.IdEnvio,
+            e.Evento,
+            e.Categoria,
+            e.IdCliente,
+            e.IdUsuario,
+            e.Remitente,
+            e.Asunto,
+            e.Texto,
+            e.ViasMinimas,
+            e.Rondas,
+            _AHORA.label("Ahora"),
+        )
+        # El bloqueo dura hasta el commit: nadie más ve esta fila antes de reservarla
+        .with_hint(_ENVIO, "WITH (UPDLOCK, READPAST, ROWLOCK)")
+        .where(
+            e.IdEntidad == _EN_CURSO,
+            or_(
+                and_(e.Estado == "Pendiente", e.ProximoUtc <= _AHORA),
+                and_(e.Estado == "EnCurso", e.VenceUtc <= _AHORA),
+            ),
+        )
+        .order_by(e.ProximoUtc, e.IdEnvio)
+        .limit(1)
     )
-    return None if fila is None else dict(fila)
+    if id_envio is not None:
+        consulta = consulta.where(e.IdEnvio == id_envio)
+    fila = conn.execute(consulta).mappings().one_or_none()
+    if fila is None:
+        return None
+    conn.execute(
+        update(_ENVIO)
+        .where(_envio(fila["IdEnvio"]))
+        .values(Estado="EnCurso", Token=token, VenceUtc=_dentro_de(segundos))
+    )
+    return {str(k): v for k, v in fila.items()}
 
 
 def milisegundos_para_el_proximo(
     conn: Connection, id_envio: int | None = None
 ) -> int | None:
-    valor = conn.execute(_PROXIMO, {"id": id_envio}).scalar()
+    consulta = select(
+        func.datediff_big(
+            literal_column("millisecond"), _AHORA, func.min(_ENVIO.c.ProximoUtc)
+        )
+    ).where(_ENVIO.c.IdEntidad == _EN_CURSO, _ENVIO.c.Estado == "Pendiente")
+    if id_envio is not None:
+        consulta = consulta.where(_ENVIO.c.IdEnvio == id_envio)
+    valor = conn.execute(consulta).scalar()
     return None if valor is None else max(int(valor), 0)
 
 
 def ahora(conn: Connection) -> datetime:
     """El reloj de la base, el mismo con que se guardan los intentos."""
-    return conn.execute(text("SELECT SYSUTCDATETIME()")).scalar_one()
+    return conn.execute(select(_AHORA)).scalar_one()
+
+
+def _conserva_reserva(conn: Connection, id_envio: int, token: str) -> bool:
+    """Con bloqueo hasta el commit. No se usa `rowcount`: el NOCOUNT que dejan otros
+    lotes en la conexión da -1."""
+    return (
+        conn.execute(
+            select(_ENVIO.c.IdEnvio)
+            .with_hint(_ENVIO, "WITH (UPDLOCK, ROWLOCK)")
+            .where(
+                _envio(id_envio),
+                _ENVIO.c.Estado == "EnCurso",
+                _ENVIO.c.Token == token,
+            )
+        ).scalar_one_or_none()
+        is not None
+    )
 
 
 def renovar(conn: Connection, id_envio: int, token: str, segundos: int) -> bool:
-    return (
-        conn.execute(
-            _RENOVAR, {"id": id_envio, "token": token, "segundos": segundos}
-        ).scalar_one()
-        == 1
+    if not _conserva_reserva(conn, id_envio, token):
+        return False
+    conn.execute(
+        update(_ENVIO).where(_envio(id_envio)).values(VenceUtc=_dentro_de(segundos))
     )
+    return True
 
 
 def soltar(
@@ -203,45 +244,61 @@ def soltar(
     proximo: datetime | None = None,
     nueva_ronda: bool = False,
 ) -> bool:
-    return (
-        conn.execute(
-            _SOLTAR,
-            {
-                "id": id_envio,
-                "token": token,
-                "estado": estado,
-                "motivo": motivo,
-                "proximo": proximo,
-                "ronda": int(nueva_ronda),
-            },
-        ).scalar_one()
-        == 1
-    )
+    if not _conserva_reserva(conn, id_envio, token):
+        return False
+    valores: dict[str, Any] = {
+        "Estado": estado,
+        "MotivoNoEnvio": motivo,
+        "Token": null(),
+        "VenceUtc": null(),
+        "FinUtc": null() if estado == "Pendiente" else _AHORA,
+    }
+    if nueva_ronda:
+        valores["Rondas"] = _ENVIO.c.Rondas + literal_column("1")
+    if proximo is not None:
+        valores["ProximoUtc"] = proximo
+    conn.execute(update(_ENVIO).where(_envio(id_envio)).values(valores))
+    return True
 
 
 def intentos(conn: Connection, id_envio: int) -> list[Intento]:
-    return [
-        Intento(f.Canal, f.Resultado, f.FinUtc)
-        for f in conn.execute(_INTENTOS, {"id": id_envio})
-    ]
+    i = _INTENTO.c
+    filas = conn.execute(
+        select(i.Canal, i.Resultado, i.FinUtc)
+        .where(_intentos_de(id_envio))
+        .order_by(i.IdIntento)
+    )
+    return [Intento(f.Canal, f.Resultado, f.FinUtc) for f in filas]
 
 
 def cerrar_huerfanos(conn: Connection, id_envio: int) -> None:
-    conn.execute(_CERRAR_HUERFANOS, {"id": id_envio})
+    conn.execute(
+        update(_INTENTO)
+        .where(_intentos_de(id_envio), _INTENTO.c.Resultado == "EnCurso")
+        .values(Resultado="Fallido", Detalle="INTERRUMPIDO", FinUtc=_AHORA)
+    )
 
 
 def abrir_intento(
     conn: Connection, id_envio: int, canal: Canal, proveedor: str, destino: str
 ) -> int:
+    # La reserva del envío impide que otro proceso numere a la vez; si no, lo hace la clave única
+    previos = conn.execute(
+        select(func.count())
+        .select_from(_INTENTO)
+        .where(_intentos_de(id_envio), _INTENTO.c.Canal == canal)
+    ).scalar_one()
     return int(
         conn.execute(
-            _ABRIR_INTENTO,
-            {
-                "id": id_envio,
-                "canal": canal,
-                "proveedor": proveedor,
-                "destino": destino,
-            },
+            insert(_INTENTO)
+            .values(
+                IdEnvio=id_envio,
+                Canal=canal,
+                Proveedor=proveedor,
+                Numero=int(previos) + 1,
+                DestinoEnmascarado=destino,
+            )
+            .returning(_INTENTO.c.IdIntento)
         ).scalar_one()
     )
 
@@ -250,18 +307,35 @@ def cerrar_intento(
     conn: Connection, id_intento: int, entregado: bool, detalle: str | None
 ) -> None:
     conn.execute(
-        _CERRAR_INTENTO,
-        {
-            "id": id_intento,
-            "resultado": "Entregado" if entregado else "Fallido",
-            "detalle": detalle,
-        },
+        update(_INTENTO)
+        .where(
+            _INTENTO.c.IdEntidad == _EN_CURSO,
+            _INTENTO.c.IdIntento == id_intento,
+            _INTENTO.c.Resultado == "EnCurso",
+        )
+        .values(
+            Resultado="Entregado" if entregado else "Fallido",
+            Detalle=detalle,
+            FinUtc=_AHORA,
+        )
     )
 
 
 def orden(conn: Connection, id_cliente: int | None, evento: str) -> list[Canal]:
     """El orden más específico guardado: persona y evento, persona, evento o entidad."""
-    filas = conn.execute(_ORDEN, {"cliente": id_cliente, "evento": evento}).all()
+    o = _ORDEN.c
+    persona_o_todas = o.IdCliente.is_(None)
+    if id_cliente is not None:
+        persona_o_todas = or_(o.IdCliente == id_cliente, persona_o_todas)
+    filas = conn.execute(
+        select(o.IdCliente, o.Evento, o.Canal)
+        .where(
+            o.IdEntidad == _EN_CURSO,
+            persona_o_todas,
+            or_(o.Evento == evento, o.Evento.is_(None)),
+        )
+        .order_by(o.Prioridad)
+    ).all()
     for persona, por_evento in (
         (True, True),
         (True, False),
@@ -283,93 +357,183 @@ def cobranza_del_dia(
     conn: Connection, id_envio: int, id_cliente: int, desde: datetime, hasta: datetime
 ) -> set[Canal]:
     """Canales por los que ya se le cobró hoy al cliente con otro aviso."""
+    e, i = _ENVIO.c, _INTENTO.c
     return set(
         conn.execute(
-            _COBRANZA_DEL_DIA,
-            {"id": id_envio, "cliente": id_cliente, "desde": desde, "hasta": hasta},
+            select(i.Canal)
+            .distinct()
+            .select_from(
+                _INTENTO.join(
+                    _ENVIO, and_(e.IdEntidad == i.IdEntidad, e.IdEnvio == i.IdEnvio)
+                )
+            )
+            .where(
+                i.IdEntidad == _EN_CURSO,
+                e.Categoria == "COBRANZA",
+                e.IdCliente == id_cliente,
+                e.IdEnvio != id_envio,
+                i.InicioUtc >= desde,
+                i.InicioUtc < hasta,
+                # Un intento interrumpido pudo llegar: cuenta como contacto del día
+                or_(
+                    i.Resultado.in_(("Entregado", "EnCurso")),
+                    i.Detalle == "INTERRUMPIDO",
+                ),
+            )
         ).scalars()
     )
 
 
 def bloquear_cobranza(conn: Connection, id_cliente: int) -> bool:
+    """Bloquea la fila del cliente hasta el commit: dos cobros al mismo cliente se turnan."""
     return (
-        int(conn.execute(_BLOQUEAR_COBRANZA, {"cliente": id_cliente}).scalar_one()) >= 0
+        conn.execute(
+            select(_CLIENTE.c.IdCliente)
+            .with_hint(_CLIENTE, "WITH (UPDLOCK, ROWLOCK)")
+            .where(
+                _CLIENTE.c.IdEntidad == _EN_CURSO, _CLIENTE.c.IdCliente == id_cliente
+            )
+        ).scalar_one_or_none()
+        is not None
     )
 
 
 def contacto_cliente(conn: Connection, id_cliente: int) -> Mapping[str, Any] | None:
-    fila = conn.execute(_CONTACTO_CLIENTE, {"id": id_cliente}).mappings().one_or_none()
-    return None if fila is None else {str(k): v for k, v in fila.items()}
+    c = _CLIENTE.c
+    fila = (
+        conn.execute(
+            select(
+                c.TelefonoCelular,
+                c.Email,
+                c.EmailVerificadoPor,
+            ).where(c.IdEntidad == _EN_CURSO, c.IdCliente == id_cliente)
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:
+        return None
+    return {
+        "TelefonoCelular": fila["TelefonoCelular"],
+        "Email": fila["Email"],
+        "EmailVerificado": fila["EmailVerificadoPor"] is not None,
+    }
 
 
 def correo_usuario(conn: Connection, id_usuario: int) -> str | None:
-    return conn.execute(_CORREO_USUARIO, {"id": id_usuario}).scalar_one_or_none()
+    return conn.execute(
+        select(_USUARIOS.c.Email).where(
+            _USUARIOS.c.UsuarioID == id_usuario, _USUARIOS.c.Estado == "Activo"
+        )
+    ).scalar_one_or_none()
 
 
 # --- Historial ---------------------------------------------------------------------
 
-_FILTRO = f"""
-    WHERE e.{_E}
-      AND e.CreadoUtc >= :desde AND e.CreadoUtc < :hasta
-      AND (CAST(:cliente AS int) IS NULL OR e.IdCliente = CAST(:cliente AS int))
-      AND (CAST(:evento AS varchar(40)) IS NULL OR e.Evento = CAST(:evento AS varchar(40)))
-      AND (CAST(:estado AS varchar(10)) IS NULL OR e.Estado = CAST(:estado AS varchar(10)))
-      AND (CAST(:canal AS varchar(10)) IS NULL OR EXISTS (
-            SELECT 1 FROM Notificaciones.Intento AS i
-            WHERE i.IdEntidad = e.IdEntidad AND i.IdEnvio = e.IdEnvio
-              AND i.Canal = CAST(:canal AS varchar(10))))"""  # nosec B608 - constantes del código
-_COLUMNAS = """
-    SELECT e.IdEnvio, e.Evento, e.Categoria, e.Estado, e.MotivoNoEnvio, e.IdCliente,
-           e.IdUsuario, e.CreadoUtc, e.FinUtc,
-           COALESCE(NULLIF(TRIM(cl.RazonSocial), ''),
-                    TRIM(CONCAT_WS(' ', cl.Nombres, cl.Apellidos))) AS Cliente"""
-_DESDE = """
-    FROM Notificaciones.Envio AS e
-    LEFT JOIN Clientes.Cliente AS cl
-      ON cl.IdEntidad = e.IdEntidad AND cl.IdCliente = e.IdCliente"""
-_CONTAR = text("SELECT COUNT(*) FROM Notificaciones.Envio AS e" + _FILTRO)  # nosec B608
-_LISTAR = text(
-    _COLUMNAS
-    + _DESDE
-    + _FILTRO
-    + """
-    ORDER BY e.CreadoUtc DESC, e.IdEnvio DESC
-    OFFSET :salto ROWS FETCH NEXT :cantidad ROWS ONLY"""
-)
-_DETALLE = text(
-    _COLUMNAS
-    + """, e.Remitente, e.Asunto, e.Texto, e.VersionPlantilla, e.ViasMinimas,
-           CASE WHEN e.Estado = 'Pendiente' THEN e.ProximoUtc END AS ProximoUtc"""
-    + _DESDE
-    + f" WHERE e.{_E} AND e.IdEnvio = :id"  # nosec B608
-)
-_DETALLE_INTENTOS = text(
-    f"""
-    SELECT Canal, Proveedor, Numero, DestinoEnmascarado, Resultado, Detalle, InicioUtc, FinUtc
-    FROM Notificaciones.Intento
-    WHERE {_E} AND IdEnvio = :id ORDER BY IdIntento"""  # nosec B608
-)
+
+def _del_historial(*mas: Any) -> Select[Any]:
+    e, c = _ENVIO.c, _CLIENTE.c
+    nombre = func.trim(func.concat_ws(literal_column("' '"), c.Nombres, c.Apellidos))
+    return select(
+        e.IdEnvio,
+        e.Evento,
+        e.Categoria,
+        e.Estado,
+        e.MotivoNoEnvio,
+        e.IdCliente,
+        e.IdUsuario,
+        e.CreadoUtc,
+        e.FinUtc,
+        func.coalesce(
+            func.nullif(func.trim(c.RazonSocial), literal_column("''")), nombre
+        ).label("Cliente"),
+        *mas,
+    ).select_from(
+        _ENVIO.outerjoin(
+            _CLIENTE, and_(c.IdEntidad == e.IdEntidad, c.IdCliente == e.IdCliente)
+        )
+    )
+
+
+def _condiciones(filtros: Mapping[str, Any]) -> list[Any]:
+    e, i = _ENVIO.c, _INTENTO.c
+    condiciones: list[Any] = [
+        e.IdEntidad == _EN_CURSO,
+        e.CreadoUtc >= filtros["desde"],
+        e.CreadoUtc < filtros["hasta"],
+    ]
+    for clave, columna in (
+        ("cliente", e.IdCliente),
+        ("evento", e.Evento),
+        ("estado", e.Estado),
+    ):
+        if filtros[clave] is not None:
+            condiciones.append(columna == filtros[clave])
+    if filtros["canal"] is not None:
+        condiciones.append(
+            select(i.IdIntento)
+            .where(
+                i.IdEntidad == e.IdEntidad,
+                i.IdEnvio == e.IdEnvio,
+                i.Canal == filtros["canal"],
+            )
+            .correlate(_ENVIO)
+            .exists()
+        )
+    return condiciones
 
 
 def listar(
     conn: Connection, filtros: Mapping[str, Any], salto: int, cantidad: int
 ) -> tuple[Sequence[Mapping[str, Any]], int]:
-    total = int(conn.execute(_CONTAR, dict(filtros)).scalar_one())
-    filas = (
-        conn.execute(_LISTAR, {**filtros, "salto": salto, "cantidad": cantidad})
-        .mappings()
-        .all()
-    )
-    return [{str(k): v for k, v in f.items()} for f in filas], total
+    condiciones = _condiciones(filtros)
+    total = conn.execute(
+        select(func.count()).select_from(_ENVIO).where(*condiciones)
+    ).scalar_one()
+    filas = conn.execute(
+        _del_historial()
+        .where(*condiciones)
+        .order_by(_ENVIO.c.CreadoUtc.desc(), _ENVIO.c.IdEnvio.desc())
+        .offset(salto)
+        .limit(cantidad)
+    ).mappings()
+    return [{str(k): v for k, v in f.items()} for f in filas], int(total)
 
 
 def detalle(
     conn: Connection, id_envio: int
 ) -> tuple[Mapping[str, Any], Sequence[Mapping[str, Any]]] | None:
-    fila = conn.execute(_DETALLE, {"id": id_envio}).mappings().one_or_none()
+    e, i = _ENVIO.c, _INTENTO.c
+    fila = (
+        conn.execute(
+            _del_historial(
+                e.Remitente,
+                e.Asunto,
+                e.Texto,
+                e.VersionPlantilla,
+                e.ViasMinimas,
+                case((e.Estado == "Pendiente", e.ProximoUtc)).label("ProximoUtc"),
+            ).where(_envio(id_envio))
+        )
+        .mappings()
+        .one_or_none()
+    )
     if fila is None:
         return None
-    lista = conn.execute(_DETALLE_INTENTOS, {"id": id_envio}).mappings().all()
+    lista = conn.execute(
+        select(
+            i.Canal,
+            i.Proveedor,
+            i.Numero,
+            i.DestinoEnmascarado,
+            i.Resultado,
+            i.Detalle,
+            i.InicioUtc,
+            i.FinUtc,
+        )
+        .where(_intentos_de(id_envio))
+        .order_by(i.IdIntento)
+    ).mappings()
     return (
         {str(k): v for k, v in fila.items()},
         [{str(k): v for k, v in f.items()} for f in lista],
