@@ -39,7 +39,7 @@ from app.main import app
 from app.modules.aprobaciones import identidad
 from app.modules.auditoria import repository as auditoria_repo
 from app.modules.auditoria import service as auditoria_service
-from app.modules.auth import agencias_repository
+from app.modules.auth import agencias, agencias_repository
 from app.modules.clientes import archivos
 from app.modules.contabilidad import exportacion_libros, exportacion_libros_api
 from app.modules.reportes import definicion
@@ -768,6 +768,7 @@ def test_una_tarea_manual_corre_en_la_entidad_de_quien_la_pide(motor, monkeypatc
 
 # Rutas `entidad` que el barrido no ejerce, anotadas a mano
 _SIN_EJERCER = Path(__file__).with_name("rutas_sin_ejercer.txt")
+_ACUMULADO_RETIROS = "GET /api/v1/parametros/limites-operacion/acumulado"
 
 
 def _sin_ejercer() -> set[str]:
@@ -784,7 +785,7 @@ def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     )
 
 
-def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
+def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatch):
     """Cada ruta `entidad` del inventario, pedida por A con un id de B. La lista de las
     no ejercidas es exacta: falla si falta una ruta y si sobra."""
     clases = _inventario()
@@ -819,9 +820,23 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
             }
         motor.sentencias.clear()
         contador.reiniciar()
-        respuesta = pedir(A, metodo, camino, json=carga)
-        if ruta == "POST /api/v1/catalogos/propios":
-            assert respuesta.status_code == 201, respuesta.text
+        if ruta == _ACUMULADO_RETIROS:
+            with monkeypatch.context() as contexto:
+                contexto.setattr(
+                    agencias, "es_matriz_activa", lambda agencia: agencia == AGENCIA
+                )
+                respuesta = pedir(
+                    A,
+                    metodo,
+                    camino,
+                    params={"idCuenta": IDS[B], "fecha": HOY.isoformat()},
+                )
+            assert respuesta.status_code == 404, respuesta.text
+            assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
+        else:
+            respuesta = pedir(A, metodo, camino, json=carga)
+            if ruta == "POST /api/v1/catalogos/propios":
+                assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
         fuera += [

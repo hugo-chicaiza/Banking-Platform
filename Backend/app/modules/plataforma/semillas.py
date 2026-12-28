@@ -146,6 +146,17 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         alcance=("IdEntidad",),
         referencias=(("IdFeriado", _FERIADO),),
     ),
+    # Cada entidad abre y cierra sus meses: la nueva los recibe todos abiertos
+    TablaSemilla(
+        "Contabilidad",
+        "PeriodoContable",
+        ("Anio", "Mes"),
+        sobreescrituras=(
+            ("Estado", "ABIERTO"),
+            ("FechaCierre", None),
+            ("CerradoPor", None),
+        ),
+    ),
     TablaSemilla(
         *_PLANTILLA,
         ("CodigoPlantilla", "Version"),
@@ -476,7 +487,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         "Contabilidad": (
             "AprobacionEstados AsientoContable AsientoDocumentoSoporte "
             "AsientoManualAnulacion AsientoManualLinea CierreDiario "
-            "ImportacionCatalogo MovimientosContables PeriodoContable"
+            "ImportacionCatalogo MovimientosContables"
         ),
         "Credito": (
             "ConsentimientoSeguroPlan ConsentimientoSeguroSolicitud Credito "

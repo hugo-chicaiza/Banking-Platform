@@ -193,7 +193,12 @@ def test_cada_tarea_tiene_modulo_o_es_base():
     for codigo in registro.CADENCIAS:
         modulo = catalogo.modulo_de(codigo)
         if modulo is None:
-            assert codigo in catalogo.GLOBALES or codigo[:4] in ("APR_", "AUD_", "SIS_")
+            assert codigo in catalogo.GLOBALES or codigo[:4] in (
+                "APR_",
+                "AUD_",
+                "SES_",
+                "SIS_",
+            )
         else:
             assert not modulos.POR_CODIGO[modulo].base
 
