@@ -42,7 +42,7 @@ from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.contabilidad.service import resolver_id_fecha_contable
 from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
-from app.modules.parametros import limites
+from app.modules.parametros import limites, limites_retiro
 from app.modules.parametros.schemas import CobroComision
 from app.modules.parametros.service import comision as calcular_comisiones
 from app.modules.transacciones import (
@@ -812,6 +812,23 @@ def _validar(
         ):
             raise error
         raise Rechazo(error, codigo)
+    persona = capas.id_cliente_presentante or peticion.id_titular
+    if (
+        tipo == "Retiro"
+        and adaptador.aplica_cupos
+        and persona is not None
+        and limites_retiro.supera_limite(
+            conn, cuenta, persona, peticion.id_fecha_contable, monto
+        )
+    ):
+        if adaptador.codigo_canal == "ATM":
+            raise Rechazo(
+                problema(
+                    422, "CUPO_DIARIO_EXCEDIDO", "Supera el límite diario de retiro."
+                ),
+                "61",
+            )
+        requiere_aprobacion = True
     try:
         adaptador.verificar_custodio(conn, peticion, monto, ingreso)
     except HTTPException as error:

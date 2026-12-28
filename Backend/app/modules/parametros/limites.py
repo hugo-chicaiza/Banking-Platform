@@ -1,4 +1,4 @@
-"""E1-11 operational limits, approved through the E1-10 queue."""
+"""Límites de operación y de retiro compartidos, sujetos a doble aprobación."""
 
 import hashlib
 import json
@@ -33,7 +33,8 @@ class LimiteEntrada(CamelModel):
     codigo_tipo_transaccion: Annotated[
         str, StringConstraints(min_length=1, max_length=30)
     ]
-    id_canal: _Id
+    id_canal: _Id | None
+    id_cliente_limite: _Id | None = None
     grupo_id: _Id | None = None
     id_agencia: Annotated[str, StringConstraints(pattern=r"^[0-9]{3}$")] | None = None
     monto_requiere_aprobacion: _Monto | None = None
@@ -44,6 +45,19 @@ class LimiteEntrada(CamelModel):
 
     @model_validator(mode="after")
     def validar(self) -> Self:
+        if self.id_canal is None and (
+            self.codigo_tipo_transaccion != "Retiro"
+            or self.grupo_id is not None
+            or self.id_agencia is not None
+            or self.monto_maximo_diario is None
+            or self.monto_maximo_operacion is not None
+            or self.monto_requiere_aprobacion is not None
+        ):
+            raise ValueError(
+                "El límite compartido requiere solo un máximo diario de retiro."
+            )
+        if self.id_canal is not None and self.id_cliente_limite is not None:
+            raise ValueError("El límite por persona se aplica a todos los canales.")
         if (
             self.vigencia_hasta is not None
             and self.vigencia_hasta < self.vigencia_desde
@@ -91,7 +105,8 @@ class Propuesta(CamelModel):
 
 _SELECT = """
 SELECT IdLimiteOperacion AS id_limite_operacion, CodigoTipoTransaccion AS codigo_tipo_transaccion,
-       IdCanal AS id_canal, GrupoID AS grupo_id, IdAgencia AS id_agencia,
+       IdCanal AS id_canal, IdClienteLimite AS id_cliente_limite,
+       GrupoID AS grupo_id, IdAgencia AS id_agencia,
        MontoRequiereAprobacion AS monto_requiere_aprobacion,
        MontoMaximoOperacion AS monto_maximo_operacion, MontoMaximoDiario AS monto_maximo_diario,
        VigenciaDesde AS vigencia_desde, VigenciaHasta AS vigencia_hasta, Estado AS estado
@@ -190,6 +205,8 @@ def objetivo_de(propuesta: Propuesta) -> Objetivo:
         d.grupo_id,
         d.id_agencia,
     ]
+    if d.id_canal is None:
+        alcance.append(d.id_cliente_limite)
     codigo = hashlib.sha256(json.dumps(alcance).encode()).hexdigest()[:48]
     return Objetivo("LimiteOperacion", codigo, d.id_agencia)
 
@@ -204,11 +221,11 @@ def _estado(conn: Connection, objetivo: Objetivo) -> list[Limite]:
 
 
 def _version(filas: list[Limite]) -> str:
-    return hashlib.sha256(
-        json.dumps(
-            [fila.model_dump(mode="json") for fila in filas], sort_keys=True
-        ).encode()
-    ).hexdigest()
+    datos = [fila.model_dump(mode="json") for fila in filas]
+    for fila in datos:
+        if fila["id_cliente_limite"] is None:
+            del fila["id_cliente_limite"]
+    return hashlib.sha256(json.dumps(datos, sort_keys=True).encode()).hexdigest()
 
 
 def _validar(
@@ -239,17 +256,22 @@ def _validar(
     if not conn.execute(
         text("""
         SELECT 1 WHERE EXISTS (SELECT 1 FROM Transacciones.TipoTransaccion WHERE CodigoTipo=:tipo)
-          AND EXISTS (SELECT 1 FROM Canal.Canal WHERE IdCanal=:canal)
+          AND (:canal IS NULL OR EXISTS (SELECT 1 FROM Canal.Canal WHERE IdCanal=:canal))
+          AND (:cliente IS NULL OR EXISTS (
+              SELECT 1 FROM Clientes.Cliente WHERE IdCliente=:cliente))
           AND (:agencia IS NULL OR EXISTS (
               SELECT 1 FROM Organizacion.Agencia WHERE IdAgencia=:agencia AND Estado='A'))
     """),
         {
             "tipo": d.codigo_tipo_transaccion,
             "canal": d.id_canal,
+            "cliente": d.id_cliente_limite,
             "agencia": d.id_agencia,
         },
     ).scalar():
-        raise problema(422, "REFERENCIA_NO_VALIDA", "Tipo, canal o agencia no valido.")
+        raise problema(
+            422, "REFERENCIA_NO_VALIDA", "Tipo, canal, cliente o agencia no válido."
+        )
     anterior = next(
         (f for f in filas if f.id_limite_operacion == propuesta.id_limite), None
     )
@@ -340,9 +362,9 @@ class ManejadorLimite:
             conn.execute(
                 text("""
                 INSERT Parametros.LimiteOperacion
-                    (CodigoTipoTransaccion,IdCanal,GrupoID,IdAgencia,MontoRequiereAprobacion,
+                    (CodigoTipoTransaccion,IdCanal,IdClienteLimite,GrupoID,IdAgencia,MontoRequiereAprobacion,
                      MontoMaximoOperacion,MontoMaximoDiario,VigenciaDesde,VigenciaHasta,IdSolicitud)
-                VALUES (:codigo_tipo_transaccion,:id_canal,:grupo_id,:id_agencia,:monto_requiere_aprobacion,
+                VALUES (:codigo_tipo_transaccion,:id_canal,:id_cliente_limite,:grupo_id,:id_agencia,:monto_requiere_aprobacion,
                         :monto_maximo_operacion,:monto_maximo_diario,:vigencia_desde,:vigencia_hasta,:solicitud)
             """),
                 params,
