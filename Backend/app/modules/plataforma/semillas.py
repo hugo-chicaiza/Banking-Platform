@@ -145,6 +145,18 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         alcance=("IdEntidad",),
         referencias=(("IdFeriado", _FERIADO),),
     ),
+    # Cada entidad abre y cierra sus meses: la nueva los recibe todos abiertos
+    TablaSemilla(
+        "Contabilidad",
+        "PeriodoContable",
+        ("Anio", "Mes"),
+        alcance=("IdEntidad",),
+        sobreescrituras=(
+            ("Estado", "ABIERTO"),
+            ("FechaCierre", None),
+            ("CerradoPor", None),
+        ),
+    ),
     TablaSemilla(
         *_PLANTILLA,
         ("CodigoPlantilla", "Version"),

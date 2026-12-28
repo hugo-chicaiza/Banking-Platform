@@ -30,6 +30,7 @@ COOPERATIVA = {
     "Contabilidad.ConceptoContable": "IdConceptoContable# CodigoConcepto",
     "Contabilidad.Feriado": "IdFeriado# FechaDesde IdCiudad? RegistradoPor",
     "Contabilidad.FechaContable": "IdFechaContable# Fecha IdFeriado?",
+    "Contabilidad.PeriodoContable": "IdPeriodoContable# Anio Mes Estado FechaCierre? CerradoPor?",
     "Contabilidad.PlantillaAsiento": "IdPlantillaAsiento# CodigoPlantilla Version IdConceptoContable CreadoPor? AprobadoPor?",
     "Contabilidad.PlantillaAsientoDetalle": "IdPlantillaAsientoDetalle# IdPlantillaAsiento Orden IdCuentaContable?",
     "Contabilidad.PlantillaBoveda": "IdAgencia TipoMovimiento Naturaleza IdCuentaDebito IdCuentaCredito",
@@ -725,3 +726,22 @@ def test_la_comision_no_hereda_el_fin_de_su_primera_version(
     coop.sql("UPDATE Transacciones.Comisiones SET VigenciaHasta = '2020-01-01'")
     semillas.sembrar(2)
     assert _uno(coop, "Transacciones.Comisiones")["VigenciaHasta"] is None
+
+
+def test_la_entidad_nueva_recibe_sus_meses_abiertos(bases: tuple[_Bd, _Bd]) -> None:
+    coop, _ = bases
+    coop.poner(
+        "Contabilidad.PeriodoContable",
+        {"Anio": "2026", "Mes": "11", "Estado": "CERRADO", "CerradoPor": 1},
+        {"Anio": "2026", "Mes": "12", "Estado": "ABIERTO"},
+    )
+    antes = coop.filas("Contabilidad.PeriodoContable", 1)
+
+    semillas.sembrar(2)
+
+    assert coop.filas("Contabilidad.PeriodoContable", 1) == antes
+    nuevos = coop.filas("Contabilidad.PeriodoContable")
+    assert [(p["Mes"], p["Estado"], p["CerradoPor"]) for p in nuevos] == [
+        ("11", "ABIERTO", None),
+        ("12", "ABIERTO", None),
+    ]
