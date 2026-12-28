@@ -137,7 +137,7 @@ def test_reverso_credito_requiere_fecha_y_cuotas_sin_cambios(monkeypatch):
     assert cast(dict[str, str], error.value.detail)["code"] == "REVERSO_FUERA_DEL_DIA"
 
 
-def test_reverso_credito_completar_marca_documentos_y_credito_anulados():
+def test_reverso_credito_completar_anula_credito_y_libera_garantes_activos():
     conn = Mock()
     conn.execute.return_value.scalar_one.return_value = 1
     manejador = reverso.ReversoCredito()
@@ -147,7 +147,12 @@ def test_reverso_credito_completar_marca_documentos_y_credito_anulados():
     manejador.completar(conn, {"IdTransaccion": 50}, 51, 12)
 
     assert conn.execute.call_count == 1
+    sql = str(conn.execute.call_args.args[0])
+    assert "UPDATE Credito.CreditoGarante SET Estado='Liberado'" in sql
+    assert "WHERE IdSolicitud=:solicitud AND Estado='Activo'" in sql
+    assert "garantes liberados: ',@garantes" in sql
     assert conn.execute.call_args.args[1]["reverso"] == 51
+    assert conn.execute.call_args.args[1]["solicitud"] == 7
     assert conn.execute.call_args.args[1]["saldo"] == Decimal(0)
 
 
