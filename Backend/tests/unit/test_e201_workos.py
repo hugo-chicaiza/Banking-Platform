@@ -193,9 +193,12 @@ def test_motor_privado_msi(monkeypatch):
     )
     monkeypatch.setattr(corte_workos, "get_settings", lambda: cfg)
     monkeypatch.setattr(corte_workos, "create_engine", lambda url, **kw: url)
+    con_contexto: list[object] = []
+    monkeypatch.setattr(corte_workos, "instalar_contexto", con_contexto.append)
     corte_workos.motor_corte.cache_clear()
     url = corte_workos.motor_corte()
     corte_workos.motor_corte.cache_clear()
+    assert con_contexto == [url]
     from typing import Any, cast
 
     cadena = str(cast(Any, url).query["odbc_connect"])

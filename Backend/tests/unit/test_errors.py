@@ -151,6 +151,7 @@ def test_json_mal_formado_es_400():
     assert cuerpo["errors"] == [{"field": "body", "message": "JSON mal formado"}]
 
 
+# REQ asvs 16.5.1
 @pytest.mark.parametrize(
     ("numero", "status", "code"),
     [
@@ -195,6 +196,7 @@ def test_valor_entre_parentesis_no_se_confunde_con_un_throw():
     _es_problema(r, 500, "ERROR_INTERNO")
 
 
+# REQ asvs 16.5.1
 @pytest.mark.parametrize("ruta", ["/bd-caida", "/sqlalchemy", "/inesperado"])
 def test_error_500_es_generico_y_el_log_no_tiene_detalles(ruta, caplog):
     caplog.set_level(logging.DEBUG)

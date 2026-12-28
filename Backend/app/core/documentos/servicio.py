@@ -27,9 +27,12 @@ from dataclasses import dataclass
 from functools import lru_cache
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 from app.core.database.mongo import coleccion
 from app.core.documentos.almacen import (
     COLECCION,
@@ -92,6 +95,20 @@ class DocumentoNoDisponible(ErrorDocumento):
     """El análisis está pendiente o lo rechazó: no se entrega (409)."""
 
 
+class EntidadNoResuelta(ErrorDocumento):
+    """La petición o tarea no tiene una entidad resuelta (403)."""
+
+
+def derivar_clave_entidad(clave_maestra: bytes, id_entidad: int) -> bytes:
+    """Deriva una clave AES-256 por entidad con HKDF-SHA256 desde la clave base."""
+    return HKDF(
+        algorithm=hashes.SHA256(),
+        length=32,
+        salt=None,
+        info=f"documentos:entidad:{id_entidad}".encode(),
+    ).derive(clave_maestra)
+
+
 @dataclass(frozen=True)
 class Referencia:
     """Lo que el módulo guarda en su tabla para encontrar el documento."""
@@ -122,9 +139,21 @@ class ServicioDocumentos:
     almacen: AlmacenDocumentos
     clave_cifrado: bytes
     max_bytes: int
+    id_entidad: int | None = None
 
-    def _dato_asociado(self, clave: str) -> bytes:
+    def _exigir_entidad(self) -> int:
+        if self.id_entidad is None or self.id_entidad <= 0:
+            raise EntidadNoResuelta()
+        return self.id_entidad
+
+    def _dato_asociado(self, clave: str, id_entidad: int) -> bytes:
+        return f"documento:{id_entidad}:{clave}".encode()
+
+    def _dato_asociado_legado(self, clave: str) -> bytes:
         return f"documento:{clave}".encode()
+
+    def _clave_entidad(self, id_entidad: int) -> bytes:
+        return derivar_clave_entidad(self.clave_cifrado, id_entidad)
 
     def guardar(
         self,
@@ -138,6 +167,7 @@ class ServicioDocumentos:
     ) -> Referencia:
         """Valida, cifra y guarda. `origen` dice qué módulo lo guardó (p. ej.
         "clientes", "creditos"); `tipos` restringe los permitidos (p. ej. solo PDF)."""
+        id_entidad = self._exigir_entidad()
         if len(contenido) > self.max_bytes:
             raise ArchivoMuyGrande()
         tipo = tipo_por_contenido(contenido)
@@ -157,8 +187,8 @@ class ServicioDocumentos:
         clave = (clave_reservada or uuid.uuid4()).hex
         sha256 = hashlib.sha256(contenido).hexdigest()
         nonce = os.urandom(_NONCE)
-        cifrado = nonce + AESGCM(self.clave_cifrado).encrypt(
-            nonce, contenido, self._dato_asociado(clave)
+        cifrado = nonce + AESGCM(self._clave_entidad(id_entidad)).encrypt(
+            nonce, contenido, self._dato_asociado(clave, id_entidad)
         )
         analisis: Analisis = "Limpio"
         try:
@@ -170,16 +200,46 @@ class ServicioDocumentos:
                 sha256=sha256,
                 origen=origen,
                 analisis=analisis,
+                id_entidad=id_entidad,
             )
         except ErrorAlmacen as exc:
             logger.error("documentos: no se pudo guardar error=%s", exc)
             raise AlmacenamientoNoDisponible() from None
         return Referencia(clave, sha256, len(contenido), tipo, analisis)
 
+    def _descifrar(
+        self,
+        clave: str,
+        cifrado: bytes,
+        id_entidad: int,
+        doc_entidad: int | None,
+    ) -> bytes:
+        nonce = cifrado[:_NONCE]
+        cuerpo = cifrado[_NONCE:]
+        if doc_entidad is None:
+            if id_entidad != 1:
+                raise InvalidTag()
+            return AESGCM(self.clave_cifrado).decrypt(
+                nonce, cuerpo, self._dato_asociado_legado(clave)
+            )
+        try:
+            return AESGCM(self._clave_entidad(id_entidad)).decrypt(
+                nonce, cuerpo, self._dato_asociado(clave, id_entidad)
+            )
+        except InvalidTag:
+            # Compatibilidad: documentos migrados en metadatos a entidad 1 pero aún
+            # cifrados con la clave base.
+            if id_entidad != 1:
+                raise
+            return AESGCM(self.clave_cifrado).decrypt(
+                nonce, cuerpo, self._dato_asociado_legado(clave)
+            )
+
     def leer(self, clave: str) -> Documento:
         """Solo documentos `Limpio`. Descifra y devuelve el contenido."""
+        id_entidad = self._exigir_entidad()
         try:
-            guardado = self.almacen.leer(clave)
+            guardado = self.almacen.leer(clave, id_entidad)
         except DocumentoInexistente:
             raise DocumentoNoEncontrado() from None
         except ErrorAlmacen as exc:
@@ -188,10 +248,8 @@ class ServicioDocumentos:
         if guardado.analisis != "Limpio":
             raise DocumentoNoDisponible()
         try:
-            contenido = AESGCM(self.clave_cifrado).decrypt(
-                guardado.contenido[:_NONCE],
-                guardado.contenido[_NONCE:],
-                self._dato_asociado(clave),
+            contenido = self._descifrar(
+                clave, guardado.contenido, id_entidad, guardado.id_entidad
             )
         except InvalidTag:
             # Otra clave de cifrado o contenido de otro documento: nunca se entrega
@@ -201,8 +259,9 @@ class ServicioDocumentos:
 
     def eliminar(self, clave: str, *, estricto: bool = False) -> None:
         """Compensación best-effort: si falla, queda huérfano para la limpieza."""
+        id_entidad = self._exigir_entidad()
         try:
-            self.almacen.eliminar(clave)
+            self.almacen.eliminar(clave, id_entidad)
         except ErrorAlmacen as exc:
             logger.warning("documentos: no se pudo eliminar error=%s", exc)
             if estricto:
@@ -210,8 +269,9 @@ class ServicioDocumentos:
 
     def marcar_analisis(self, clave: str, analisis: Analisis) -> None:
         """Para un análisis posterior (p. ej. reanalizar o un análisis asíncrono)."""
+        id_entidad = self._exigir_entidad()
         try:
-            self.almacen.marcar_analisis(clave, analisis)
+            self.almacen.marcar_analisis(clave, analisis, id_entidad)
         except DocumentoInexistente:
             raise DocumentoNoEncontrado() from None
         except ErrorAlmacen:
@@ -219,7 +279,9 @@ class ServicioDocumentos:
 
 
 @lru_cache
-def _servicio_configurado(clave_hex: str, max_bytes: int) -> ServicioDocumentos | None:
+def _servicio_configurado(
+    clave_hex: str, max_bytes: int, id_entidad: int
+) -> ServicioDocumentos | None:
     try:
         clave = bytes.fromhex(clave_hex)
     except ValueError:
@@ -231,17 +293,22 @@ def _servicio_configurado(clave_hex: str, max_bytes: int) -> ServicioDocumentos 
     destino = coleccion(COLECCION)
     if destino is None:
         return None
-    return ServicioDocumentos(AlmacenMongo(destino), clave, max_bytes)
+    return ServicioDocumentos(AlmacenMongo(destino), clave, max_bytes, id_entidad)
 
 
 def obtener_servicio() -> ServicioDocumentos:
     """El servicio con MongoDB. AlmacenamientoNoDisponible (503) si falta MONGO_URI o
-    DOCUMENTOS_CLAVE: el resto de la pantalla sigue funcionando."""
+    DOCUMENTOS_CLAVE; EntidadNoResuelta (403) si no hay entidad activa resuelta."""
     s = get_settings()
     if s.creditos_omitir_mongo_plan_pdf:
         raise AlmacenamientoOmitido()
+    # Sin entidad en curso vale la única activa; con varias se rechaza
+    try:
+        id_entidad = entidad.id_actual()
+    except (entidad.EntidadNoResuelta, entidad.RegistroNoDisponible):
+        raise EntidadNoResuelta() from None
     servicio = _servicio_configurado(
-        s.documentos_clave.get_secret_value(), s.documentos_max_bytes
+        s.documentos_clave.get_secret_value(), s.documentos_max_bytes, id_entidad
     )
     if servicio is None:
         raise AlmacenamientoNoDisponible()

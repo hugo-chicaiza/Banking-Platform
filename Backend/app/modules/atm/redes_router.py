@@ -127,9 +127,9 @@ def _texto(datos: dict[str, Any]) -> dict[str, Any]:
 )
 async def importar_liquidacion(
     id_red: IdRed,
-    conn: Db,
     request: Request,
     usuario: Escritor,
+    conn: Db,
     id_interno: IdInterno,
     id_cuenta_banco: Annotated[
         int, Query(alias="idCuentaContableBanco", gt=0, le=INT32_MAX)
@@ -175,9 +175,9 @@ async def importar_liquidacion(
 def aplicar_liquidacion(
     id_red: IdRed,
     id_liquidacion: IdLiquidacion,
-    conn: Db,
     request: Request,
     usuario: Escritor,
+    conn: Db,
     actor: aprobaciones.Actual,
     cola: aprobaciones.Cola,
 ) -> SolicitudAceptada:
@@ -203,7 +203,7 @@ def aplicar_liquidacion(
     openapi_extra={"x-roles": list(ROLES_LECTURA)},
 )
 def detalle_liquidacion(
-    id_red: IdRed, id_liquidacion: IdLiquidacion, conn: Db, usuario: Lector
+    id_red: IdRed, id_liquidacion: IdLiquidacion, usuario: Lector, conn: Db
 ) -> dict[str, Any]:
     """Reporte de diferencias: cada línea con su resultado frente a las partidas."""
     with conn.begin():
@@ -223,8 +223,8 @@ def detalle_liquidacion(
     openapi_extra={"x-roles": list(ROLES_LECTURA)},
 )
 def listar_partidas(
-    conn: Db,
     usuario: Lector,
+    conn: Db,
     estado: Literal["Abierta", "Liquidada"] | None = None,
     id_red: Annotated[int | None, Query(alias="idRed", gt=0, le=INT32_MAX)] = None,
     sentido: Literal["C", "P"] | None = None,

@@ -455,12 +455,17 @@ def _validar_cuentas(conn: Connection, fila: Fila) -> tuple[int | None, bool]:
     _misma_cuenta(transito, cuentas_retorno["credito"])
     _misma_boveda(cuentas_salida["credito"], cuentas_retorno["debito"])
     for agencia in sorted({origen, destino}):
-        _misma_cuenta(
-            transito, _plantilla(conn, agencia, "FaltanteTransito", "E")["credito"]
-        )
-        _misma_cuenta(
-            transito, _plantilla(conn, agencia, "SobranteTransito", "I")["debito"]
-        )
+        for movimiento, lado, campo in (
+            ("FaltanteTransito", "E", "credito"),
+            ("SobranteTransito", "I", "debito"),
+        ):
+            version = _plantilla_versionada(conn, agencia, movimiento, lado, fecha)
+            cuentas = (
+                _cuentas_versionadas(conn, version, fila["monto"])
+                if version is not None
+                else _plantilla(conn, agencia, movimiento, lado)
+            )
+            _misma_cuenta(transito, cuentas[campo])
     return transito, sale is not None and entra is not None
 
 
@@ -593,14 +598,16 @@ def _asiento(
         "Traslado",
         "ProvisionExterna",
     }
-    if usar_version:
+    version = None
+    if usar_version or tipo in {"FaltanteTransito", "SobranteTransito"}:
         version = _plantilla_versionada(conn, agencia, tipo, naturaleza, fecha)
-        if version is None:
+        if usar_version and version is None:
             raise problema(
                 409,
                 "PLANTILLA_BOVEDA_NO_CONFIGURADA",
                 "Falta la plantilla versionada de la etapa.",
             )
+    if version is not None:
         cuentas = _cuentas_versionadas(conn, version, monto)
     else:
         cuentas = _plantilla(conn, agencia, tipo, naturaleza)
@@ -634,7 +641,7 @@ def _asiento(
         actor=actor,
         movimiento=movimiento,
         ahora=ahora,
-        usar_version=usar_version,
+        usar_version=version is not None,
     )
 
 

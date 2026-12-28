@@ -1,0 +1,202 @@
+"""`Organizacion.Entidad` de SeguridadDB: el registro de entidades de la plataforma."""
+
+from typing import Any
+
+from sqlalchemy import (
+    Connection,
+    column,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    table,
+    text,
+    update,
+)
+
+from app.core.database.entidad import ENTIDAD_SQL
+
+_PROYECCION = (
+    "SELECT IdEntidad, Nombre, RUC, Estado, IdOrganizacionWorkOS, "
+    "CONVERT(varchar(36), Referencia) AS Referencia FROM Organizacion.Entidad"
+)
+_LISTAR = text(_PROYECCION + " ORDER BY IdEntidad")
+_OBTENER = text(_PROYECCION + " WHERE IdEntidad = :id")
+_BLOQUEAR = text(_PROYECCION + " WITH (UPDLOCK, HOLDLOCK) WHERE IdEntidad = :id")
+
+_AGENCIA = table(
+    "Agencia",
+    column("IdAgencia"),
+    column("TipoAgencia"),
+    column("Estado"),
+    column("IdEntidad"),
+    schema="Organizacion",
+)
+_USUARIOS = table(
+    "Usuarios",
+    column("UsuarioID"),
+    column("KeyUsuario"),
+    column("NombreUsuario"),
+    column("Nombres"),
+    column("Apellidos"),
+    column("Email"),
+    column("Cedula"),
+    column("RolesWorkOS"),
+    column("IdEntidad"),
+    schema="Organizacion",
+)
+# Predicado explícito además de la política de filas
+_EN_CURSO = literal_column(ENTIDAD_SQL)
+
+Fila = dict[str, Any]
+
+
+def listar(conn: Connection) -> list[Fila]:
+    return [dict(f) for f in conn.execute(_LISTAR).mappings()]
+
+
+def obtener(
+    conn: Connection, id_entidad: int, *, bloquear: bool = False
+) -> Fila | None:
+    sentencia = _BLOQUEAR if bloquear else _OBTENER
+    fila = conn.execute(sentencia, {"id": id_entidad}).mappings().first()
+    return dict(fila) if fila is not None else None
+
+
+def ruc_en_uso(conn: Connection, ruc: str, salvo: int | None = None) -> bool:
+    return (
+        conn.scalar(
+            text(
+                "SELECT TOP (1) 1 FROM Organizacion.Entidad "
+                "WHERE RUC = :ruc AND IdEntidad <> :salvo"
+            ),
+            {"ruc": ruc, "salvo": salvo or 0},
+        )
+        is not None
+    )
+
+
+def insertar(conn: Connection, nombre: str, ruc: str) -> int:
+    """Nace inactiva. El id no es IDENTITY: se toma el siguiente con bloqueo de rango."""
+    # Sin SET NOCOUNT: quedaría en la conexión del pool y rowcount saldría -1
+    return int(
+        conn.execute(
+            text("""
+                INSERT INTO Organizacion.Entidad (IdEntidad, Nombre, RUC, Estado)
+                OUTPUT INSERTED.IdEntidad
+                SELECT ISNULL(MAX(IdEntidad), 0) + 1, :nombre, :ruc, 'I'
+                FROM Organizacion.Entidad WITH (UPDLOCK, HOLDLOCK)
+            """),
+            {"nombre": nombre, "ruc": ruc},
+        ).scalar_one()
+    )
+
+
+def actualizar(
+    conn: Connection, id_entidad: int, nombre: str | None, ruc: str | None, estado: str
+) -> None:
+    conn.execute(
+        text(
+            "UPDATE Organizacion.Entidad SET Nombre = :nombre, RUC = :ruc, "
+            "Estado = :estado WHERE IdEntidad = :id"
+        ),
+        {"id": id_entidad, "nombre": nombre, "ruc": ruc, "estado": estado},
+    )
+
+
+def vincular_organizacion(conn: Connection, id_entidad: int, organizacion: str) -> bool:
+    """False si otra petición ya la había vinculado."""
+    return (
+        conn.execute(
+            text(
+                "UPDATE Organizacion.Entidad SET IdOrganizacionWorkOS = :org "
+                "WHERE IdEntidad = :id AND IdOrganizacionWorkOS IS NULL"
+            ),
+            {"id": id_entidad, "org": organizacion},
+        ).rowcount
+        == 1
+    )
+
+
+def reemplazar_modulos(conn: Connection, id_entidad: int, modulos: list[str]) -> None:
+    conn.execute(
+        text("DELETE FROM Organizacion.EntidadModulo WHERE IdEntidad = :id"),
+        {"id": id_entidad},
+    )
+    if modulos:
+        conn.execute(
+            text(
+                "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "
+                "VALUES (:id, :modulo)"
+            ),
+            [{"id": id_entidad, "modulo": m} for m in modulos],
+        )
+
+
+def modulos_contratados(conn: Connection, id_entidad: int) -> set[str]:
+    return set(
+        conn.execute(
+            text("SELECT Modulo FROM Organizacion.EntidadModulo WHERE IdEntidad = :id"),
+            {"id": id_entidad},
+        ).scalars()
+    )
+
+
+def matriz_activa(conn: Connection) -> str | None:
+    """Código de la agencia matriz activa de la entidad en curso."""
+    valor = conn.scalar(
+        select(func.rtrim(_AGENCIA.c.IdAgencia))
+        .where(
+            _AGENCIA.c.TipoAgencia == "Matriz",
+            _AGENCIA.c.Estado == "A",
+            _AGENCIA.c.IdEntidad == _EN_CURSO,
+        )
+        .order_by(_AGENCIA.c.IdAgencia)
+        .limit(1)
+    )
+    return str(valor) if valor else None
+
+
+def corregir_administrador_sin_vinculo(
+    conn: Connection,
+    id_usuario: int,
+    *,
+    username: str,
+    nombres: str,
+    apellidos: str,
+    email: str,
+    cedula: str,
+) -> None:
+    """Solo mientras nunca haya ingresado (KeyUsuario nulo)."""
+    conn.execute(
+        update(_USUARIOS)
+        .where(
+            _USUARIOS.c.UsuarioID == id_usuario,
+            _USUARIOS.c.KeyUsuario.is_(None),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
+        )
+        .values(
+            NombreUsuario=username,
+            Nombres=nombres,
+            Apellidos=apellidos,
+            Email=email,
+            Cedula=cedula,
+        )
+    )
+
+
+def primer_administrador_id(conn: Connection) -> int | None:
+    """UsuarioID del primer administrador existente en la entidad en curso."""
+    roles = literal(",") + func.coalesce(_USUARIOS.c.RolesWorkOS, "") + literal(",")
+    valor = conn.scalar(
+        select(_USUARIOS.c.UsuarioID)
+        .where(
+            or_(_USUARIOS.c.KeyUsuario.is_(None), _USUARIOS.c.KeyUsuario != "sys"),
+            roles.like("%,ADMIN,%"),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
+        )
+        .order_by(_USUARIOS.c.UsuarioID)
+        .limit(1)
+    )
+    return int(valor) if valor is not None else None

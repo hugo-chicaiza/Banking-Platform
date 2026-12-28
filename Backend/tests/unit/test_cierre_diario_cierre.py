@@ -249,6 +249,27 @@ def test_cierra_el_dia_y_responde_201(client, conn, cal):
     assert "asientos=4 debitos=1500.00 creditos=1500.00" in evento["descripcion"]
 
 
+def test_cierre_no_confirma_si_falla_la_evidencia(conn, cal, monkeypatch):
+    from app.core.security.operador import RegistroAuditado
+
+    def falla(registro, conexion):
+        assert conexion is conn
+        assert cal["orden"][-1] == "insertar"
+        raise RuntimeError("bandeja no disponible")
+
+    monkeypatch.setattr(RegistroAuditado, "confirmar", falla)
+    with pytest.raises(RuntimeError, match="bandeja no disponible"):
+        cierre_diario.cerrar(
+            conn,
+            usuario_con_roles("CONTADOR"),
+            ID_AUDITORIA,
+            "local",
+            date(2026, 11, 30),
+        )
+    assert conn.begin.return_value.__exit__.call_args.args[0] is RuntimeError
+    conn.commit.assert_not_called()
+
+
 def test_toma_el_applock_antes_de_leer_el_dia_y_registra_al_final(client, cal):
     """El applock exclusivo de contabilización serializa el cierre con el motor,
     bóveda y las aprobaciones de asientos; el día se bloquea antes de verificar."""

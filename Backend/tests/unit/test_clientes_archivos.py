@@ -10,6 +10,8 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.core.database import entidad as entidad_actual
+from app.core.database.entidad import Entidad
 from app.core.documentos import ArchivoRechazado, Documento, Referencia, clamav
 from app.core.security.audit import AccesoDenegadoMiddleware
 from app.core.security.auth import Usuario, require_auth, usuario_actual
@@ -423,3 +425,40 @@ def test_catalogo_anuncia_que_mongo_esta_omitido(monkeypatch):
             lambda omitido=omitido: Mock(creditos_omitir_mongo_plan_pdf=omitido),
         )
         assert archivos._catalogo(conn).almacenamientoOmitido is omitido
+
+
+def test_huerfanos_conserva_lo_referido_por_otra_entidad(monkeypatch):
+    mongo = Mock()
+    cursor = Mock()
+    cursor.__enter__ = Mock(return_value=cursor)
+    cursor.__exit__ = Mock(return_value=False)
+    cursor.to_list.side_effect = [[{"_id": "de_la_dos"}, {"_id": "huerfano"}], []]
+    mongo.find.return_value.batch_size.return_value = cursor
+    mongo.delete_many.return_value.deleted_count = 1
+
+    @contextmanager
+    def conexion():
+        conn = Mock()
+        actual = entidad_actual._id_para_conexion()
+        conn.execute.return_value.scalars.return_value = (
+            ["de_la_dos"] if actual == 2 else []
+        )
+        yield conn
+
+    monkeypatch.setattr(
+        archivos_huerfanos,
+        "get_settings",
+        lambda: Mock(creditos_omitir_mongo_plan_pdf=False),
+    )
+    monkeypatch.setattr(archivos_huerfanos, "coleccion", lambda _: mongo)
+    monkeypatch.setattr(
+        archivos_huerfanos, "get_engine", lambda _: Mock(connect=conexion)
+    )
+    # La 2 está inactiva: sus archivos también se conservan
+    monkeypatch.setattr(
+        archivos_huerfanos,
+        "registro",
+        lambda: [Entidad(1), Entidad(2, activa=False)],
+    )
+    archivos_huerfanos.ejecutar()
+    assert mongo.delete_many.call_args.args[0]["_id"] == {"$in": ["huerfano"]}

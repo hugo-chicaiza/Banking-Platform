@@ -29,6 +29,7 @@ from workos.types.user_management.session import (
 from app.core.api.errors import ProblemDetailsRoute
 from app.core.config.settings import get_settings
 from app.core.security import auth as security
+from app.core.security import modulos
 from app.core.security.auth import COOKIE_SESION, require_permiso, require_roles
 from app.integrations import workos_client
 from app.main import app
@@ -221,7 +222,9 @@ def workos(monkeypatch) -> _UserManagement:
         falso.consultas_base += 1
         return falso.agencias.get(id_workos)
 
-    def interno(id_workos: str, roles: str | None) -> int | None:
+    def interno(
+        id_workos: str, roles: str | None, *, sid: str | None = None
+    ) -> int | None:
         falso.consultas_base += 1
         falso.roles_registrados[id_workos] = roles
         return falso.internos.get(id_workos)
@@ -625,6 +628,7 @@ def test_me_usuario_con_un_rol(client, workos):
         "idAgencia": "001",
         "nombreAgencia": None,
         "ultimaConexion": None,
+        "modulos": list(modulos.POR_CODIGO),
     }
     assert "set-cookie" not in r.headers
 
@@ -946,6 +950,7 @@ def test_logout_con_token_vencido_igual_cierra_en_workos(client, workos):
     assert "session_id=session_1" in r.json()["logoutUrl"]
 
 
+# REQ asvs 7.4.1
 def test_logout_invalida_la_cookie_aunque_la_peticion_llegue_a_otro_worker(
     client, workos, monkeypatch
 ):
