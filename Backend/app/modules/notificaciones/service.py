@@ -1,0 +1,433 @@
+"""Envío de avisos por canales (NOT-I01).
+
+El módulo que origina el aviso llama a `encolar` dentro de su transacción: si la operación
+se confirma, el aviso queda guardado; si se revierte, no existe (transactional outbox).
+Después de confirmar, `despachar` lo envía en el acto y la tarea NOT_DESPACHAR recoge lo
+que quede. Un fallo de envío nunca toca la operación, que ya terminó.
+"""
+
+import logging
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as hora
+from typing import Any
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import Connection
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.core.api.errors import problema
+from app.core.database.db import get_engine
+from app.core.database.entidad import Entidad, en_entidad
+from app.core.pdf.institucion import institucion_actual
+from app.core.tareas.ejecutor import Conteo
+from app.modules.clientes.visibilidad import enmascarar_email, enmascarar_telefono
+from app.modules.notificaciones import repository
+from app.modules.notificaciones.canales import (
+    CANALES,
+    Conector,
+    Mensaje,
+    Simulador,
+    enviar,
+)
+from app.modules.notificaciones.modelos import (
+    ORDEN_SOCIO,
+    ORDEN_USUARIO,
+    Aviso,
+    Canal,
+    Paso,
+    siguiente_paso,
+)
+from app.modules.notificaciones.schemas import (
+    EnvioDetalle,
+    EnvioItem,
+    FiltrosEnvios,
+    IntentoItem,
+    PageEnvios,
+)
+from app.modules.parametros import feriados, general
+
+logger = logging.getLogger(__name__)
+
+# Ecuador continental: UTC-5 todo el año
+_DESFASE = timedelta(hours=5)
+# Cobranza: de 07h00 a 20h00 en días hábiles (LODC, art. 49)
+_ABRE, _CIERRA = hora(7), hora(20)
+
+_RESERVA_S = 120
+# La tarea comparte el ciclo de 60 s del planificador con las demás
+_PRESUPUESTO_S = 20.0
+_REINTENTOS = 3
+
+
+@dataclass(frozen=True)
+class Contacto:
+    destino: str
+    enmascarado: str
+
+
+def encolar(conn: Connection, aviso: Aviso) -> int:
+    """Guarda el aviso en la transacción de quien llama, sin commit. Devuelve su id.
+
+    Con la misma clave devuelve el envío que ya existe; si el contenido cambió, 409.
+    """
+    previo = repository.previo(conn, aviso.clave)
+    if previo is not None:
+        id_envio, huella = previo
+        if huella != aviso.huella:
+            raise problema(
+                409, "AVISO_INCOMPATIBLE", "El aviso ya existe con otro contenido."
+            )
+        return id_envio
+    return repository.insertar(conn, aviso, institucion_actual(conn).nombre[:150])
+
+
+# --- Despacho ----------------------------------------------------------------------
+
+
+def despachar(entidad: Entidad, id_envio: int) -> None:
+    """Envía un aviso recién confirmado sin esperar a la tarea. Nunca lanza.
+
+    Recibe la entidad porque corre después de la petición, cuando ya no hay sesión.
+    """
+    try:
+        with en_entidad(entidad):
+            _despachar(id_envio)
+    except Exception as exc:  # noqa: BLE001 - la tarea lo reintenta
+        logger.error("notificaciones: despacho diferido tipo=%s", type(exc).__name__)
+
+
+def ejecutar() -> Conteo:
+    """Tarea NOT_DESPACHAR: los avisos pendientes de la entidad en curso."""
+    return _despachar()
+
+
+def _despachar(
+    id_envio: int | None = None,
+    *,
+    dormir: Callable[[float], None] = time.sleep,
+    reloj: Callable[[], float] = time.monotonic,
+) -> Conteo:
+    """Un paso por envío y vuelta: mientras uno espera su reintento avanzan los demás."""
+    conteo = Conteo()
+    limite = reloj() + _PRESUPUESTO_S
+    while reloj() < limite:
+        token = str(uuid4())
+        with get_engine("cooperativa").begin() as conn:
+            envio = repository.tomar(conn, token, _RESERVA_S, id_envio)
+            if envio is not None:
+                # Lo abierto es de un proceso que murió: no se sabe si llegó
+                repository.cerrar_huerfanos(conn, envio["IdEnvio"])
+            else:
+                falta = repository.milisegundos_para_el_proximo(conn, id_envio)
+        if envio is None:
+            if falta is None or reloj() + falta / 1000 >= limite:
+                break
+            dormir(max(falta / 1000, 0.05))
+            continue
+        conteo.procesados += 1
+        try:
+            if _avanzar(envio, token):
+                conteo.modificados += 1
+        except (SQLAlchemyError, HTTPException) as exc:
+            # La reserva vence y se reintenta; los demás avisos siguen
+            conteo.errores += 1
+            logger.error(
+                "notificaciones: envio=%s sin avanzar tipo=%s",
+                envio["IdEnvio"],
+                type(exc).__name__,
+            )
+    return conteo
+
+
+def _avanzar(envio: Mapping[str, Any], token: str) -> bool:
+    """Un paso del envío. True si terminó. Ninguna transacción abarca un conector."""
+    id_envio = int(envio["IdEnvio"])
+    motor = get_engine("cooperativa")
+    with motor.begin() as conn:
+        paso, contactos = _decidir(conn, envio, envio["Ahora"])
+        conectores = _conectores(conn, envio["Ahora"]) if paso.canales else {}
+    for canal in paso.canales:
+        contacto, conector = contactos[canal], conectores[canal]
+        with motor.begin() as conn:
+            if not repository.renovar(conn, id_envio, token, _RESERVA_S):
+                return False  # otro proceso tomó el envío
+            if not _cobranza_permitida(conn, envio, canal):
+                continue
+            id_intento = repository.abrir_intento(
+                conn, id_envio, canal, conector.proveedor, contacto.enmascarado
+            )
+        respuesta = enviar(
+            conector,
+            Mensaje(
+                clave=f"{id_envio}:{canal}",
+                destino=contacto.destino,
+                remitente=envio["Remitente"],
+                asunto=envio["Asunto"],
+                texto=envio["Texto"],
+            ),
+        )
+        with motor.begin() as conn:
+            repository.cerrar_intento(
+                conn, id_intento, respuesta.entregado, respuesta.detalle
+            )
+    with motor.begin() as conn:
+        if paso.canales:
+            paso, _ = _decidir(conn, envio, repository.ahora(conn))
+        return (
+            repository.soltar(
+                conn,
+                id_envio,
+                token,
+                estado=paso.estado or "Pendiente",
+                motivo=paso.motivo,
+                # Con canales listos, sigue de inmediato
+                proximo=paso.proximo,
+                nueva_ronda=paso.nueva_ronda,
+            )
+            and paso.estado is not None
+        )
+
+
+def _decidir(
+    conn: Connection, envio: Mapping[str, Any], ahora: datetime
+) -> tuple[Paso, dict[Canal, Contacto]]:
+    if envio["Categoria"] == "COMERCIAL":
+        # Sin registro de autorización expresa del socio (NOT-I02) no sale ninguno
+        return Paso(estado="Omitido", motivo="SIN_AUTORIZACION"), {}
+    cobranza = envio["Categoria"] == "COBRANZA"
+    if cobranza and not _en_horario(conn, ahora):
+        return Paso(proximo=_apertura(conn, ahora), motivo="FUERA_DE_HORARIO"), {}
+    contactos = _contactos(conn, envio)
+    disponibles = set(contactos)
+    if cobranza:
+        usados = _cobrados_hoy(conn, envio, ahora)
+        disponibles -= usados
+        if contactos and not disponibles:
+            manana = _inicio_del_dia(ahora) + timedelta(days=1)
+            return Paso(
+                proximo=_apertura(conn, manana), motivo="LIMITE_DIARIO_COBRANZA"
+            ), {}
+    guardado = repository.orden(conn, envio["IdCliente"], envio["Evento"])
+    base = ORDEN_USUARIO if envio["IdCliente"] is None else ORDEN_SOCIO
+    # Los que la preferencia no nombra quedan al final, como alternos
+    orden = [*guardado, *(c for c in base if c not in guardado)]
+    paso = siguiente_paso(
+        orden,
+        repository.intentos(conn, int(envio["IdEnvio"])),
+        vias=int(envio["ViasMinimas"]),
+        reintentos=_reintentos(conn, ahora),
+        rondas=int(envio["Rondas"]),
+        ahora=ahora,
+        con_contacto=disponibles,
+    )
+    return paso, contactos
+
+
+def _contactos(conn: Connection, envio: Mapping[str, Any]) -> dict[Canal, Contacto]:
+    """Los destinos vigentes al enviar. El real no se guarda: solo su forma enmascarada."""
+    if envio["IdCliente"] is None:
+        with get_engine("seguridad").connect() as seguridad:
+            correo = repository.correo_usuario(seguridad, int(envio["IdUsuario"]))
+        if not correo:
+            return {}  # inactivo o inexistente: tampoco recibe avisos en la app
+        return {
+            "CORREO": _correo(correo),
+            "APP": Contacto(f"usuario:{envio['IdUsuario']}", "App del usuario"),
+        }
+    cliente = repository.contacto_cliente(conn, int(envio["IdCliente"]))
+    if cliente is None:
+        return {}
+    contactos: dict[Canal, Contacto] = {
+        "APP": Contacto(f"cliente:{envio['IdCliente']}", "App del cliente")
+    }
+    correo, telefono = cliente["Email"], (cliente["TelefonoCelular"] or "").strip()
+    if (correo or "").endswith("@anonimizado.invalid"):
+        return {}
+    # Cobranza: solo a contactos que el titular dio y validó. El celular aún no guarda
+    # esa validación, así que no se usa.
+    cobranza = envio["Categoria"] == "COBRANZA"
+    if correo and (cliente["EmailVerificado"] or not cobranza):
+        contactos["CORREO"] = _correo(correo)
+    if telefono and set(telefono) != {"0"} and not cobranza:
+        movil = Contacto(telefono, enmascarar_telefono(telefono) or "***")
+        contactos["SMS"] = contactos["WHATSAPP"] = movil
+    return contactos
+
+
+def _correo(valor: str) -> Contacto:
+    return Contacto(valor, (enmascarar_email(valor) or "***")[:120])
+
+
+# --- Cobranza ----------------------------------------------------------------------
+
+
+def _local(utc: datetime) -> datetime:
+    return utc - _DESFASE
+
+
+def _inicio_del_dia(utc: datetime) -> datetime:
+    """La medianoche de Ecuador de ese instante, en UTC."""
+    return datetime.combine(_local(utc).date(), hora.min) + _DESFASE
+
+
+def _en_horario(conn: Connection, ahora: datetime) -> bool:
+    local = _local(ahora)
+    # Un día que no está en el calendario contable no se da por hábil
+    return (
+        _ABRE <= local.time() < _CIERRA
+        and feriados.es_habil(conn, local.date()) is True
+    )
+
+
+def _apertura(conn: Connection, desde: datetime) -> datetime:
+    """El próximo inicio de horario en un día hábil, en UTC. Sin calendario cargado,
+    las 07h00 del día siguiente, cuando se vuelve a comprobar."""
+    local = _local(desde)
+    primero = local.date() + timedelta(days=0 if local.time() < _ABRE else 1)
+    for dias in range(15):
+        fecha = primero + timedelta(days=dias)
+        if feriados.es_habil(conn, fecha) is True:
+            return datetime.combine(fecha, _ABRE) + _DESFASE
+    return datetime.combine(primero, _ABRE) + _DESFASE
+
+
+def _cobrados_hoy(
+    conn: Connection, envio: Mapping[str, Any], ahora: datetime
+) -> set[Canal]:
+    inicio = _inicio_del_dia(ahora)
+    return repository.cobranza_del_dia(
+        conn,
+        int(envio["IdEnvio"]),
+        int(envio["IdCliente"]),
+        inicio,
+        inicio + timedelta(days=1),
+    )
+
+
+def _cobranza_permitida(
+    conn: Connection, envio: Mapping[str, Any], canal: Canal
+) -> bool:
+    """Se comprueba otra vez con bloqueo: dos avisos a la vez no cobran dos veces."""
+    if envio["Categoria"] != "COBRANZA":
+        return True
+    if not repository.bloquear_cobranza(conn, int(envio["IdCliente"])):
+        return False
+    ahora = repository.ahora(conn)
+    return _en_horario(conn, ahora) and canal not in _cobrados_hoy(conn, envio, ahora)
+
+
+# --- Parámetros --------------------------------------------------------------------
+
+
+def _parametro(conn: Connection, clave: str, fecha: date, omision: object) -> object:
+    try:
+        return general.valor(conn, clave, fecha)
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return omision
+
+
+def _reintentos(conn: Connection, ahora: datetime) -> int:
+    valor = _parametro(
+        conn, "NOT_REINTENTOS_POR_CANAL", _local(ahora).date(), _REINTENTOS
+    )
+    return valor if isinstance(valor, int) else _REINTENTOS
+
+
+def _conectores(conn: Connection, ahora: datetime) -> dict[Canal, Conector]:
+    def disponible(canal: Canal) -> bool:
+        clave = f"NOT_SIMULADOR_{canal}_DISPONIBLE"
+        return _parametro(conn, clave, _local(ahora).date(), True) is True
+
+    # El valor se lee aquí: el conector no usa la conexión
+    estados = {canal: disponible(canal) for canal in CANALES}
+    return {c: Simulador(c, lambda c=c: estados[c]) for c in CANALES}
+
+
+# --- Historial ---------------------------------------------------------------------
+
+
+def _utc(valor: datetime | None) -> datetime | None:
+    return None if valor is None else valor.replace(tzinfo=UTC)
+
+
+def _item(fila: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "id_envio": fila["IdEnvio"],
+        "evento": fila["Evento"],
+        "categoria": fila["Categoria"],
+        "estado": fila["Estado"],
+        "motivo_no_envio": fila["MotivoNoEnvio"],
+        "id_cliente": fila["IdCliente"],
+        "cliente": fila["Cliente"] or None,
+        "id_usuario": fila["IdUsuario"],
+        "creado_utc": _utc(fila["CreadoUtc"]),
+        "fin_utc": _utc(fila["FinUtc"]),
+    }
+
+
+def listar(
+    conn: Connection, filtros: FiltrosEnvios, page: int, page_size: int
+) -> PageEnvios:
+    if filtros.hasta < filtros.desde:
+        raise problema(
+            422, "RANGO_INVALIDO", "La fecha final no puede ser anterior a la inicial."
+        )
+    if (filtros.hasta - filtros.desde).days > 366:
+        raise problema(422, "RANGO_EXCEDIDO", "Consulte como máximo un año.")
+    filas, total = repository.listar(
+        conn,
+        {
+            # Días de Ecuador
+            "desde": datetime.combine(filtros.desde, hora.min) + _DESFASE,
+            "hasta": datetime.combine(filtros.hasta, hora.min)
+            + _DESFASE
+            + timedelta(days=1),
+            "cliente": filtros.id_cliente,
+            "evento": filtros.evento,
+            "canal": filtros.canal,
+            "estado": filtros.estado,
+        },
+        (page - 1) * page_size,
+        page_size,
+    )
+    return PageEnvios(
+        items=[EnvioItem(**_item(f)) for f in filas],
+        page=page,
+        page_size=page_size,
+        total=total,
+    )
+
+
+def obtener(conn: Connection, id_envio: int) -> EnvioDetalle:
+    encontrado = repository.detalle(conn, id_envio)
+    if encontrado is None:
+        raise problema(404, "ENVIO_NO_ENCONTRADO", "El envío no existe.")
+    fila, intentos = encontrado
+    return EnvioDetalle(
+        **_item(fila),
+        remitente=fila["Remitente"],
+        asunto=fila["Asunto"],
+        texto=fila["Texto"],
+        version_plantilla=fila["VersionPlantilla"],
+        vias_minimas=fila["ViasMinimas"],
+        proximo_utc=_utc(fila["ProximoUtc"]),
+        intentos=[
+            IntentoItem(
+                canal=i["Canal"],
+                proveedor=i["Proveedor"],
+                numero=i["Numero"],
+                destino=i["DestinoEnmascarado"],
+                resultado=i["Resultado"],
+                detalle=i["Detalle"],
+                inicio_utc=i["InicioUtc"].replace(tzinfo=UTC),
+                fin_utc=_utc(i["FinUtc"]),
+            )
+            for i in intentos
+        ],
+    )

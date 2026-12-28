@@ -134,7 +134,14 @@ def _cerrar_sesiones_vencidas() -> Conteo:
     return ejecutar()
 
 
+def _despachar_avisos() -> Conteo:
+    from app.modules.notificaciones.service import ejecutar
+
+    return ejecutar()
+
+
 TAREAS: dict[str, Tarea] = {
+    "NOT_DESPACHAR": Tarea("NOT_DESPACHAR", _despachar_avisos),
     "SES_CIERRE_VENCIDAS": Tarea("SES_CIERRE_VENCIDAS", _cerrar_sesiones_vencidas),
     **TAREAS_CLIENTES,
     "CRE_VENCER_APROBACIONES": Tarea(
@@ -169,6 +176,7 @@ def codigos() -> list[str]:
 # Cadencia de cada tarea (unica fuente del planificador). Hora de Ecuador. Las diarias
 # de credito van en orden: vencimientos, debito, mora, devengo.
 CADENCIAS: dict[str, Cadencia] = {
+    "NOT_DESPACHAR": cada(60),
     "SES_CIERRE_VENCIDAS": cada(60),
     "APR_RECUPERACION": cada(60),
     "APR_AUD_RELEVO": cada(60),
