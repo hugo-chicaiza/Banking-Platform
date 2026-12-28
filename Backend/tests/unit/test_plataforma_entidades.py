@@ -8,10 +8,13 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
+from sqlalchemy import create_engine, literal_column, text
 from sqlalchemy.exc import DBAPIError
 from workos.exceptions import BaseRequestException, NotFoundException
 
-from app.core.config.settings import get_settings
+from app.core.config.settings import Settings, get_settings
+from app.core.database import entidad as entidad_actual
 from app.core.security import plataforma
 from app.main import app
 from app.modules.plataforma import repository, service
@@ -295,3 +298,213 @@ def test_concesion_y_retirada_confirman_base_y_quedan_en_bitacora(guion, evento)
     sembrados = (migracion / "202612251000_plataforma_entidades.up.sql").read_text()
     assert "DB_NAME() <> N'$(BaseDestino)'" in sql and "ORIGINAL_LOGIN()" in sql
     assert f"@CodigoEvento = '{evento}'" in sql and f"('{evento}'," in sembrados
+
+
+# --- Activación de una cooperativa adicional ----------------------------------------
+
+APTA = {
+    "Motor": 3,
+    "Base": "Coop_desechable",
+    "Marca": "1",
+    "Exento": 0,
+    "Propias": 9,
+    "SinAislar": 0,
+}
+
+
+def _ajustes(**cambios):
+    valores = {
+        "app_env": "development",
+        "activacion_entidades_habilitada": True,
+        "cooperativa_db_server": "localhost",
+        "seguridad_db_server": "127.0.0.1",
+        "cooperativa_db_name": "Coop_desechable",
+        "seguridad_db_name": "Seg_desechable",
+    }
+    return Settings(_env_file=None, **(valores | cambios))  # pyright: ignore[reportCallIssue]
+
+
+@pytest.mark.parametrize(
+    "cambios",
+    [
+        {"activacion_entidades_habilitada": False},
+        {"cooperativa_db_server": "x.database.windows.net"},
+        {"seguridad_db_server": "x.database.windows.net"},
+        {"cooperativa_db_name": "CooperativaDB"},
+        {"seguridad_db_name": "SeguridadDB"},
+    ],
+)
+def test_la_activacion_exige_ajuste_y_bases_locales_desechables(cambios):
+    assert _ajustes().permite_activar_entidades is True
+    assert _ajustes(**cambios).permite_activar_entidades is False
+
+
+@pytest.mark.parametrize("entorno", ["production", "staging"])
+def test_el_ajuste_impide_arrancar_fuera_de_development(entorno):
+    with pytest.raises(ValidationError, match="solo se permite en development"):
+        _ajustes(app_env=entorno)
+    assert Settings.model_fields["activacion_entidades_habilitada"].default is False
+
+
+@pytest.fixture
+def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
+    """Entidad 2 registrada con todo lo que la activación pide; cada prueba lo daña."""
+    cliente.post(URL, json=ALTA)
+    estado = SimpleNamespace(
+        matriz="001",
+        admin=7,
+        cooperativa=dict(APTA),
+        seguridad=dict(APTA),
+        accesos={"Funciones": 4, "Pestanas": 2},
+        leidas=[],
+    )
+    plantilla = {"Funciones": 4, "Pestanas": 2}
+
+    @contextmanager
+    def conexion(nombre):
+        estado.leidas.append(entidad_actual.actual())
+        yield nombre
+
+    def matriz(_conn):
+        return estado.matriz
+
+    def admin(_conn, *, habilitado=False):
+        assert habilitado
+        return estado.admin
+
+    monkeypatch.setattr(service, "get_settings", _ajustes)
+    monkeypatch.setattr(
+        service, "_conexion_entidad_cooperativa", lambda: conexion("cooperativa")
+    )
+    monkeypatch.setattr(
+        service, "_transaccion_entidad_seguridad", lambda: conexion("seguridad")
+    )
+    monkeypatch.setattr(repository, "matriz_activa", matriz)
+    monkeypatch.setattr(repository, "primer_administrador_id", admin)
+    monkeypatch.setattr(repository, "aislamiento", lambda c: getattr(estado, c))
+    monkeypatch.setattr(
+        repository,
+        "accesos_por_rol",
+        lambda _c: estado.accesos if entidad_actual.id_actual() == 2 else plantilla,
+    )
+    return estado
+
+
+def test_activa_la_segunda_cooperativa_completa(cliente, base, activable):
+    respuesta = cliente.patch(f"{URL}/2", json={"estado": "A"})
+    assert respuesta.status_code == 200, respuesta.text
+    assert base.filas[2]["Estado"] == "A"
+    # Todo se lee en la entidad destino, salvo la referencia de la plantilla
+    assert [e.id for e in activable.leidas] == [2, 2, 1]
+    assert eventos[-1].accion == "PLATAFORMA_ENTIDAD_EDITADA"
+    # Repetir no vuelve a comprobar
+    activable.matriz = None
+    assert cliente.patch(f"{URL}/2", json={"estado": "A"}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "dano,falta",
+    [
+        ({"matriz": None}, "sembrar"),
+        ({"admin": None}, "administrador"),
+        ({"cooperativa": APTA | {"Motor": 5}}, "Azure"),
+        ({"seguridad": APTA | {"Motor": 8}}, "Azure"),
+        ({"seguridad": APTA | {"Motor": None}}, "Azure"),
+        ({"accesos": {"Funciones": 4, "Pestanas": 0}}, "sembrar"),
+        ({"accesos": {"Funciones": 0, "Pestanas": 2}}, "sembrar"),
+        ({"cooperativa": APTA | {"Marca": None}}, "desechables"),
+        ({"seguridad": APTA | {"Base": "SeguridadDB"}}, "desechables"),
+        ({"cooperativa": APTA | {"SinAislar": 1}}, "aislamiento"),
+        ({"seguridad": APTA | {"Propias": 0}}, "aislamiento"),
+        ({"seguridad": APTA | {"Exento": 1}}, "aislamiento"),
+    ],
+)
+def test_cada_comprobacion_previa_impide_activar(
+    cliente, base, activable, eventos_auditados, dano, falta
+):
+    vars(activable).update(dano)
+    respuesta = cliente.patch(f"{URL}/2", json={"estado": "A"})
+    assert respuesta.status_code == 409
+    assert respuesta.json()["code"] == "ACTIVACION_INCOMPLETA"
+    assert falta in respuesta.json()["detail"]
+    assert base.filas[2]["Estado"] == "I"
+    assert eventos_auditados[-1].resultado == "Fallido"
+
+
+def test_sin_organizacion_no_se_activa(cliente, base, activable):
+    base.filas[2]["IdOrganizacionWorkOS"] = None
+    respuesta = cliente.patch(f"{URL}/2", json={"estado": "A"})
+    assert "WorkOS" in respuesta.json()["detail"]
+    assert base.filas[2]["Estado"] == "I"
+
+
+def test_sin_poder_comprobar_no_se_activa(cliente, base, activable, monkeypatch):
+    def caer(_conn):
+        raise DBAPIError("SELECT", {}, Exception())
+
+    monkeypatch.setattr(repository, "aislamiento", caer)
+    respuesta = cliente.patch(f"{URL}/2", json={"estado": "A"})
+    assert respuesta.status_code == 503
+    assert base.filas[2]["Estado"] == "I"
+
+
+@pytest.mark.parametrize(
+    "estado,entra", [("Invitado", True), ("Activo", True), ("Bloqueado", False)]
+)
+def test_solo_cuenta_un_administrador_que_pueda_entrar(monkeypatch, estado, entra):
+    monkeypatch.setattr(repository, "_EN_CURSO", literal_column("2"))
+    motor = create_engine("sqlite://")
+    with motor.begin() as conn:
+        conn.exec_driver_sql("ATTACH ':memory:' AS Organizacion")
+        conn.exec_driver_sql(
+            "CREATE TABLE Organizacion.Usuarios (UsuarioID, KeyUsuario, RolesWorkOS, "
+            "Estado, IdEntidad)"
+        )
+        conn.execute(
+            text("INSERT INTO Organizacion.Usuarios VALUES (7, NULL, 'ADMIN', :e, 2)"),
+            {"e": estado},
+        )
+        assert repository.primer_administrador_id(conn) == 7
+        habilitado = repository.primer_administrador_id(conn, habilitado=True)
+        assert habilitado == (7 if entra else None)
+    motor.dispose()
+
+
+def test_comprueba_y_activa_con_la_fila_bloqueada(
+    cliente, base, activable, monkeypatch
+):
+    pasos = []
+
+    @contextmanager
+    def transaccion():
+        pasos.append("abre")
+        yield MagicMock()
+        pasos.append("cierra")
+
+    def obtener(conn, id_, *, bloquear=False):
+        if bloquear:
+            pasos.append("bloquea")
+        return base.obtener(conn, id_)
+
+    def aislamiento(nombre):
+        pasos.append("comprueba")
+        return getattr(activable, nombre)
+
+    def actualizar(*args, **campos):
+        pasos.append("actualiza")
+        base.actualizar(*args, **campos)
+
+    monkeypatch.setattr(service, "_transaccion", transaccion)
+    monkeypatch.setattr(repository, "obtener", obtener)
+    monkeypatch.setattr(repository, "aislamiento", aislamiento)
+    monkeypatch.setattr(repository, "actualizar", actualizar)
+
+    assert cliente.patch(f"{URL}/2", json={"estado": "A"}).status_code == 200
+    assert pasos == [
+        "abre",
+        "bloquea",
+        "comprueba",
+        "comprueba",
+        "actualiza",
+        "cierra",
+    ]

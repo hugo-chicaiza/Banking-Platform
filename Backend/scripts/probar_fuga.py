@@ -4,7 +4,9 @@ Desde Backend, una vez por base:  FUGA_ODBC="<cadena ODBC>" python -m scripts.pr
 La cadena es de un administrador de la copia (no usa Settings). Se niega si la base no se
 llama `*_desechable` o no tiene la propiedad extendida de base `multientidad_desechable`=1:
     EXEC sys.sp_addextendedproperty @name = N'multientidad_desechable', @value = 1;
-Requiere fases 1 y 3 y el SQL de generar_aislamiento aplicados. Deja en la copia: sin
+Requiere fases 1 y 3 y el SQL de generar_aislamiento aplicados. Si la entidad 2 ya tiene
+datos (mismas claves naturales que la 1), las pruebas de escritura quitan sus filas dentro
+de la transacción que revierten. Deja en la copia: sin
 CK_Entidad_UnaFila, entidad 2, dos usuarios de prueba y las políticas activas.
 Salida: 0 todo comprobado, 1 con fugas o falta de fase 3, 2 si algo quedó sin probar.
 """
@@ -12,7 +14,7 @@ Salida: 0 todo comprobado, 1 con fugas o falta de fase 3, 2 si algo quedó sin p
 import os
 import re
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from sqlalchemy import URL, Connection, create_engine, event, text
@@ -137,6 +139,23 @@ def _intento(
     return valor, error
 
 
+_CONTEXTO_B = (
+    "DECLARE @e smallint = 2; "
+    "EXEC sys.sp_set_session_context @key=N'IdEntidad', @value=@e"
+)
+
+
+def _sin_filas_de_b(tabla: str, referidas: Sequence[str]) -> list[str]:
+    """Sentencias previas de un intento: quitan las filas de la entidad 2 para que sus
+    claves naturales, iguales a las de la 1, no tapen lo que se prueba."""
+    return [
+        _CONTEXTO_B,
+        *referidas,
+        f"DISABLE TRIGGER ALL ON {tabla}",
+        f"DELETE FROM {tabla} WHERE IdEntidad = 2",  # nosec B608
+    ]
+
+
 _OTRO_RUC = "STUFF([RUC], 1, 1, CASE WHEN LEFT([RUC], 1) = '9' THEN '8' ELSE '9' END)"
 
 
@@ -202,11 +221,17 @@ def _columnas(conn: Connection, esquema: str, tabla: str) -> list[str]:
     )
 
 
-def _foraneas(conn: Connection) -> dict[tuple[str, str], list[tuple[str, list[str]]]]:
-    """FK entre tablas con IdEntidad: (nombre, columnas), con IdEntidad si es compuesta."""
+Foranea = tuple[str, list[str], tuple[str, str]]
+
+
+def _foraneas(conn: Connection) -> dict[tuple[str, str], list[Foranea]]:
+    """FK entre tablas con IdEntidad: (nombre, columnas, tabla referida), con IdEntidad
+    entre las columnas si es compuesta."""
     filas = conn.execute(
         text("""
-        SELECT s.name, t.name, f.name, QUOTENAME(c.name)
+        SELECT s.name, t.name, f.name, QUOTENAME(c.name),
+               OBJECT_SCHEMA_NAME(f.referenced_object_id),
+               OBJECT_NAME(f.referenced_object_id)
         FROM sys.foreign_keys AS f
         JOIN sys.tables AS t ON t.object_id = f.parent_object_id
         JOIN sys.schemas AS s ON s.schema_id = t.schema_id
@@ -219,10 +244,14 @@ def _foraneas(conn: Connection) -> dict[tuple[str, str], list[tuple[str, list[st
         ORDER BY s.name, t.name, f.name, k.constraint_column_id
     """)
     )
-    claves: dict[tuple[str, str], dict[str, list[str]]] = {}
-    for esquema, tabla, nombre, columna in filas:
-        claves.setdefault((esquema, tabla), {}).setdefault(nombre, []).append(columna)
-    return {tabla: list(fks.items()) for tabla, fks in claves.items()}
+    claves: dict[tuple[str, str], dict[str, tuple[list[str], tuple[str, str]]]] = {}
+    for esquema, tabla, nombre, columna, ref_esquema, ref_tabla in filas:
+        propias = claves.setdefault((esquema, tabla), {})
+        propias.setdefault(nombre, ([], (ref_esquema, ref_tabla)))[0].append(columna)
+    return {
+        tabla: [(nombre, *datos) for nombre, datos in fks.items()]
+        for tabla, fks in claves.items()
+    }
 
 
 def _referencias(conn: Connection) -> dict[tuple[str, str], list[str]]:
@@ -249,8 +278,9 @@ def _probar_tabla(
     conn: Connection,
     tabla: str,
     columnas: Sequence[str],
-    foraneas: Sequence[tuple[str, Sequence[str]]],
+    foraneas: Sequence[Foranea],
     referidas: Sequence[str] = (),
+    apagar: Mapping[tuple[str, str], Sequence[str]] | None = None,
 ) -> list[tuple[str, str]]:
     """Devuelve (caso, veredicto) de una tabla Propia.
 
@@ -277,13 +307,21 @@ def _probar_tabla(
     if not propias:
         return [*casos, ("control positivo", "sin datos")]
     casos.append(("control positivo", "ok"))
+    de_b, _ = contar(2)
+    if de_b:
+        ajenas_a, _ = contar(1, " WHERE IdEntidad <> 1")
+        casos.append(("lectura cruzada desde A", "ok" if ajenas_a == 0 else "fuga"))
+    vaciar = _sin_filas_de_b(tabla, referidas) if de_b else []
 
     aislar = [
         f"ALTER TABLE {tabla} NOCHECK CONSTRAINT ALL",
         f"DISABLE TRIGGER ALL ON {tabla}",
     ]
     for caso, sql in (
-        ("actualización cruzada", f"UPDATE {tabla} SET IdEntidad = IdEntidad"),  # nosec B608
+        (
+            "actualización cruzada",
+            f"UPDATE {tabla} SET IdEntidad = IdEntidad WHERE IdEntidad <> 2",  # nosec B608
+        ),
         ("borrado cruzado", f"DELETE FROM {tabla} WHERE IdEntidad = 1"),  # nosec B608
     ):
         afectadas, error = _intento(conn, 2, sql, antes=aislar)
@@ -292,7 +330,7 @@ def _probar_tabla(
         else:
             casos.append((caso, veredicto(error, BLOQUEADO)))
     cambio = f"UPDATE TOP (1) {tabla} SET IdEntidad = 2"  # nosec B608
-    _, error = _intento(conn, 1, cambio, antes=[*aislar, *referidas])
+    _, error = _intento(conn, 1, cambio, antes=[*aislar, *referidas, *vaciar])
     casos.append(("cambio de entidad", veredicto(error, BLOQUEADO)))
 
     lista = ", ".join(columnas)
@@ -300,10 +338,10 @@ def _probar_tabla(
     ajena = ", ".join("2" if c.lower() == "[identidad]" else c for c in columnas)
     # Contexto 1 escribiendo una fila de la entidad 2
     insertar = f"INSERT INTO {tabla} ({lista}) SELECT TOP (1) {ajena} FROM {tabla}"  # nosec B608
-    _, error = _intento(conn, 1, insertar, antes=aislar)
+    _, error = _intento(conn, 1, insertar, antes=[*aislar, *vaciar])
     casos.append(("inserción cruzada", veredicto(error, BLOQUEADO)))
     # Fila de la entidad 2 que apunta a padres de la entidad 1
-    for nombre, claves in foraneas:
+    for nombre, claves, padre in foraneas:
         propias_fk = [c for c in claves if c.lower() != "[identidad]"]
         if len(propias_fk) == len(claves):
             casos.append((f"FK {nombre}", "requiere fase 3"))
@@ -314,11 +352,27 @@ def _probar_tabla(
         if not con_clave:
             casos.append((f"FK {nombre}", "sin datos"))
             continue
+        referida = f"{_c(padre[0])}.{_c(padre[1])}"
+        vaciar_padre: list[str] = []
+        if referida != tabla:
+            del_padre, _ = _intento(
+                conn,
+                2,
+                f"SELECT COUNT_BIG(*) FROM {referida} WHERE IdEntidad = 2",  # nosec B608
+                leer=True,
+            )
+            if del_padre is not None and del_padre[0]:
+                vaciar_padre = _sin_filas_de_b(referida, (apagar or {}).get(padre, []))
         _, error = _intento(
             conn,
             2,
             f"INSERT INTO {tabla} ({lista}) SELECT {ajena} FROM #muestra",  # nosec B608
-            antes=[*aislar, f"ALTER TABLE {tabla} CHECK CONSTRAINT {_c(nombre)}"],
+            antes=[
+                *aislar,
+                *vaciar,
+                *vaciar_padre,
+                f"ALTER TABLE {tabla} CHECK CONSTRAINT {_c(nombre)}",
+            ],
             muestra=f"SELECT TOP (1) {lista} INTO #muestra FROM {tabla}{donde}",  # nosec B608
         )
         resultado = veredicto(error, FK)
@@ -426,6 +480,7 @@ def main() -> int:
                     cols,
                     foraneas.get(clave, []),
                     referidas.get(clave, []),
+                    referidas,
                 )
                 if ("control positivo", "ok") in casos:
                     valor = _control_sin_filtro(conn, tabla, filtros[clave])

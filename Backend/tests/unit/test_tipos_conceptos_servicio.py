@@ -656,13 +656,16 @@ def test_alta_de_concepto_usa_output_into():
 
 
 @pytest.fixture
-def client(conn):
+def client(conn, monkeypatch):
     from fastapi.testclient import TestClient
 
     from app.core.database.db import cooperativa
+    from app.core.security import plataforma
     from app.main import app
     from tests.sesion import simular_sesion
 
+    # Editar un tipo de asiento (catálogo común) pide la concesión de plataforma
+    monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     app.dependency_overrides[cooperativa] = lambda: conn
     simular_sesion(app, usuario_con_roles("CONTADOR"))
     yield TestClient(app)
