@@ -317,6 +317,11 @@ class Falso(e.Ensayo):
     def fuga(self, base):
         self.anotar(f"fuga {base}")
 
+    b_real = False
+
+    def b_es_real(self):
+        return self.b_real
+
     def guardar(self, base):
         self.anotar(f"guardar {base}")
 
@@ -593,3 +598,74 @@ def test_los_modulos_se_importan_en_cualquier_orden(modulos):
         [sys.executable, "-c", f"import {modulos}"], cwd=_RAIZ, check=False
     )
     assert r.returncode == 0
+
+
+def test_con_otra_cooperativa_2_no_se_escribe_y_se_sigue(tmp_path, monkeypatch):
+    monkeypatch.setattr(Falso, "b_real", True)
+    f = correr(tmp_path, (APLICADA, APLICADA))
+    assert not f.fallos
+    assert any("otra cooperativa 2" in a for a in f.avisos)
+    assert not any(r.startswith(("guardar", "preparar datos")) for r in f.registro)
+    assert (
+        "fuga seguridad" in f.registro and "cooperativa desactivar_A.sql" in f.registro
+    )
+
+
+@pytest.mark.parametrize("real", [True, False])
+def test_reconoce_la_cooperativa_2_que_no_es_la_sintetica(tmp_path, monkeypatch, real):
+    from scripts import datos_sinteticos
+    from scripts.datos_entidad import ErrorDatos
+
+    efecto = ErrorDatos("Negado") if real else None
+    monkeypatch.setattr(
+        datos_sinteticos, "verificar_entidad_b", MagicMock(side_effect=efecto)
+    )
+    assert e.Ensayo.b_es_real(Falso(tmp_path, {})) is real
+
+
+@pytest.mark.parametrize(
+    ("segunda", "a_despues", "esperado"),
+    [
+        (0, 1, []),
+        (3, 1, ["semillas: la segunda siembra insertó filas"]),
+        (0, 2, ["semillas, entidad 1: cambiaron cooperativa.x"]),
+    ],
+)
+def test_sembrar_dos_veces(tmp_path, monkeypatch, segunda, a_despues, esperado):
+    from scripts import datos_sinteticos
+
+    for nombre in ("verificar_requisitos", "registrar_entidad_b"):
+        monkeypatch.setattr(datos_sinteticos, nombre, MagicMock())
+    resumenes = [MagicMock(insertadas={"t": n}, omitidas={}) for n in (7, segunda)]
+    monkeypatch.setattr(e, "sembrar", MagicMock(side_effect=resumenes))
+    f = Falso(tmp_path, {})
+    # A antes, B sembrada, B repetida, A después
+    vistas = iter([1, 5, 5, a_despues])
+    monkeypatch.setattr(f, "huellas", lambda _: {"cooperativa.x": next(vistas)})
+    e.Ensayo.semillas_dos_veces(f)
+    assert f.fallos == esperado
+
+
+@pytest.mark.parametrize(
+    ("nuevos", "filas", "socios", "esperado"),
+    [
+        (0, 4, 20, 0),
+        (2, 4, 20, 1),
+        (0, 5, 20, 1),
+        (0, 4, 19, 2),
+    ],
+)
+def test_datos_sinteticos_dos_veces(
+    tmp_path, monkeypatch, nuevos, filas, socios, esperado
+):
+    from scripts import datos_sinteticos
+
+    resumen = (MagicMock(movimientos_nuevos=0), MagicMock(movimientos_nuevos=nuevos))
+    monkeypatch.setattr(datos_sinteticos, "generar", MagicMock(return_value=resumen))
+    f = Falso(tmp_path, {})
+    vistas = iter([{"t": 4}, {"t": filas}])
+    monkeypatch.setattr(f, "destinos", dict)
+    monkeypatch.setattr(f, "particiones", lambda *_: next(vistas))
+    monkeypatch.setattr(f, "contar", lambda *a, **k: {"Clientes.Cliente": socios})
+    e.Ensayo.sinteticos_dos_veces(f)
+    assert len(f.fallos) == esperado

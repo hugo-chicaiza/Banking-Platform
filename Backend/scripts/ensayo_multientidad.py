@@ -951,10 +951,19 @@ class Ensayo:
                 f"N'{_GUARDADO}/{nombre}.bak' WITH REPLACE",
                 nombre="master",
             )
-        finally:
-            self.orden(
-                base, f"ALTER DATABASE [{nombre}] SET MULTI_USER", nombre="master"
-            )
+        except Exception:
+            # Que un fallo al reabrirla no tape el de la restauración
+            with contextlib.suppress(Exception):
+                self.multiusuario(base)
+            raise
+        self.multiusuario(base)
+
+    def multiusuario(self, base: str) -> None:
+        self.orden(
+            base,
+            f"ALTER DATABASE [{self.nombres[base]}] SET MULTI_USER",
+            nombre="master",
+        )
 
     def preparar_datos(self) -> None:
         for base, migracion in MIGRACIONES_DATOS:
@@ -1034,7 +1043,7 @@ class Ensayo:
             self.fallo(f"datos sintéticos repetidos: {nuevos} movimientos nuevos")
         despues = self.particiones("cooperativa")
         if distintas := cambios_de_huella(filas, despues):
-            self.aviso(
+            self.fallo(
                 f"datos sintéticos repetidos: cambian {', '.join(distintas[:20])}"
             )
         for entidad in (1, ENTIDAD_B):
@@ -1121,8 +1130,26 @@ class Ensayo:
             except Exception as exc:  # noqa: BLE001 - que sigan las demás partes
                 self.fallo(f"datos en B, {nombre}: {describir_datos(exc)}")
 
+    def b_es_real(self) -> bool:
+        """La copia trae una cooperativa 2 que no es la sintética: no se toca."""
+        from scripts import datos_sinteticos
+        from scripts.datos_entidad import ErrorDatos
+
+        try:
+            datos_sinteticos.verificar_entidad_b()
+        except ErrorDatos:
+            return True
+        except Exception as exc:  # noqa: BLE001 - la fase de datos dirá qué falla
+            self.aviso(
+                f"datos en B: sin comprobar la entidad 2: {describir_datos(exc)}"
+            )
+        return False
+
     def datos_en_b(self) -> bool:
         """False: la copia no volvió a su estado previo y no se puede revertir."""
+        if self.b_es_real():
+            self.aviso("datos en B: la copia ya trae otra cooperativa 2; no se ensaya")
+            return True
         try:
             with self.paso("datos en B: guardar la copia"):
                 for base in BASES:
