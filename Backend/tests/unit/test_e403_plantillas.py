@@ -14,6 +14,7 @@ from app.modules.contabilidad.plantillas import (
     Linea,
     Simulacion,
     Version,
+    _validar_lineas_boveda,
     crear,
     simular,
     validar_lineas,
@@ -85,6 +86,30 @@ def test_solicitud_version_reutiliza_estado_y_acciones_de_e008():
         is None
     )
     assert consulta.call_args.args[1]["puede_revisar"] == 0
+
+
+@pytest.mark.parametrize(
+    "tipo, naturaleza, debe, haber",
+    [
+        ("FALTANTETRANSITO", "E", "19080505", "19902505"),
+        ("SOBRANTETRANSITO", "I", "299005", "19080505"),
+        ("FALTANTETRANSITO", "E", "19902505", "11010505"),
+        ("SOBRANTETRANSITO", "I", "11010505", "299005"),
+    ],
+)
+def test_diferencia_remesa_rechaza_inversion_y_efectivo(tipo, naturaleza, debe, haber):
+    lineas = [
+        {
+            "TipoMovimiento": lado,
+            "CodigoCuenta": cuenta,
+            "OrigenCuenta": "FIJA",
+            "ComponenteImporte": "PRINCIPAL",
+        }
+        for lado, cuenta in (("DEBITO", debe), ("CREDITO", haber))
+    ]
+    with pytest.raises(HTTPException) as error:
+        _validar_lineas_boveda(("001", tipo, naturaleza), lineas)
+    assert error.value.status_code == 422
 
 
 def test_rechaza_descuadre_por_base():

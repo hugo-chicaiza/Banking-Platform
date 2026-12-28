@@ -55,7 +55,9 @@ def _guardar(servicio: ServicioDocumentos, version: int):
 
 def test_versiones_generan_copias_cifradas_y_recuperables():
     almacen = AlmacenMemoria()
-    servicio = ServicioDocumentos(almacen, bytes(range(32)), 5 * 1024 * 1024)
+    servicio = ServicioDocumentos(
+        almacen, bytes(range(32)), 5 * 1024 * 1024, id_entidad=1
+    )
     original, nueva = _guardar(servicio, 1), _guardar(servicio, 2)
     assert original.clave != nueva.clave
     assert original.sha256 != nueva.sha256
@@ -79,7 +81,9 @@ def test_versiones_generan_copias_cifradas_y_recuperables():
 
 
 def test_descarga_falla_con_hash_incorrecto_o_archivo_no_limpio():
-    servicio = ServicioDocumentos(AlmacenMemoria(), bytes(range(32)), 5 * 1024 * 1024)
+    servicio = ServicioDocumentos(
+        AlmacenMemoria(), bytes(range(32)), 5 * 1024 * 1024, id_entidad=1
+    )
     referencia = _guardar(servicio, 1)
     with pytest.raises(DocumentoNoDisponible):
         leer_plan_pdf(servicio, referencia.clave, bytes(32))
@@ -90,7 +94,7 @@ def test_descarga_falla_con_hash_incorrecto_o_archivo_no_limpio():
 
 def test_plan_invalido_o_demasiado_grande_no_persiste():
     almacen = AlmacenMemoria()
-    servicio = ServicioDocumentos(almacen, bytes(range(32)), 100)
+    servicio = ServicioDocumentos(almacen, bytes(range(32)), 100, id_entidad=1)
     with pytest.raises(ValueError, match="cantidad de cuotas"):
         _guardar(servicio, 0)
     with pytest.raises(ArchivoMuyGrande):

@@ -12,6 +12,8 @@ from typing import Any, Literal
 
 from sqlalchemy import Connection, RowMapping, bindparam, text
 
+from app.core.database.entidad import declarar_recurso
+
 Fila = RowMapping
 
 
@@ -87,10 +89,11 @@ def cambio_roles_en_recuperacion(
 
 def bloquear_cambios_administrativos(conn: Connection) -> bool:
     resultado = conn.scalar(
-        text("""
+        text(f"""
+        {declarar_recurso("N'E104_ADMIN_ACTIVO'")}
         DECLARE @resultado int;
         EXEC @resultado = sys.sp_getapplock
-            @Resource = N'E104_ADMIN_ACTIVO', @LockMode = 'Exclusive',
+            @Resource = @recurso, @LockMode = 'Exclusive',
             @LockOwner = 'Transaction', @LockTimeout = 10000;
         SELECT @resultado;
     """)
