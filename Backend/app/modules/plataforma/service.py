@@ -18,6 +18,7 @@ from workos.exceptions import BaseRequestException, NotFoundException
 from workos.types.user_management import OrganizationMembership
 
 from app.core.api.errors import problema
+from app.core.config.settings import get_settings
 from app.core.database import entidad as entidad_actual
 from app.core.database.db import get_engine
 from app.core.security import modulos
@@ -45,7 +46,7 @@ from app.modules.plataforma.schemas import (
     ModulosEntrada,
     PrimerAdministradorEntrada,
 )
-from app.modules.plataforma.semillas import sembrar_entidad
+from app.modules.plataforma.semillas import PLANTILLA_POR_DEFECTO, sembrar_entidad
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +228,86 @@ def crear_organizacion(id_entidad: int, actor: dict[str, Any]) -> EntidadPlatafo
     return _salida(fila)
 
 
+# EngineEdition de Azure SQL Database y Managed Instance
+_MOTORES_AZURE = frozenset({5, 8})
+
+
+def _motor_local(estado: repository.Fila) -> bool:
+    return estado["Motor"] is not None and estado["Motor"] not in _MOTORES_AZURE
+
+
+def _base_apta(estado: repository.Fila) -> bool:
+    return str(estado["Base"]).endswith("_desechable") and estado["Marca"] == "1"
+
+
+def _aislada(estado: repository.Fila) -> bool:
+    return estado["Exento"] != 1 and estado["Propias"] > 0 and estado["SinAislar"] == 0
+
+
+def _comprobar_activacion(fila: repository.Fila, actor: dict[str, Any]) -> None:
+    """409 con lo que falta para activar una cooperativa adicional. Lee con conexiones
+    nuevas en la entidad destino, con la fila del registro ya bloqueada por quien llama."""
+    id_entidad = fila["IdEntidad"]
+    organizacion = fila["IdOrganizacionWorkOS"]
+    destino = entidad_actual.Entidad(id_entidad, organizacion, activa=False)
+    try:
+        with entidad_actual.en_entidad(destino):
+            with _conexion_entidad_cooperativa() as conn:
+                matriz = repository.matriz_activa(conn)
+                cooperativa = repository.aislamiento(conn)
+            with _transaccion_entidad_seguridad() as conn:
+                administrador = repository.primer_administrador_id(
+                    conn, habilitado=True
+                )
+                seguridad = repository.aislamiento(conn)
+                accesos = repository.accesos_por_rol(conn)
+        # La matriz y el administrador existen aunque fallara el segundo paso de la
+        # siembra: los accesos por rol se comparan con los de la plantilla
+        with (
+            entidad_actual.en_entidad(entidad_actual.Entidad(PLANTILLA_POR_DEFECTO)),
+            _transaccion_entidad_seguridad() as conn,
+        ):
+            plantilla = repository.accesos_por_rol(conn)
+    except (SQLAlchemyError, RuntimeError) as exc:
+        logger.warning(
+            "plataforma: activación sin comprobar entidad=%s tipo=%s",
+            id_entidad,
+            type(exc).__name__,
+        )
+        raise problema(
+            503,
+            "ACTIVACION_NO_COMPROBADA",
+            "No se pudo comprobar la entidad. Intente de nuevo.",
+        ) from None
+    bases = (cooperativa, seguridad)
+    sin_accesos = any(plantilla[c] and not accesos[c] for c in plantilla)
+    faltan = [
+        motivo
+        for motivo, cumple in (
+            ("la organización en WorkOS", organizacion is not None),
+            ("un SQL Server que no sea Azure", all(map(_motor_local, bases))),
+            ("sembrar los datos iniciales", matriz is not None and not sin_accesos),
+            ("un administrador habilitado", administrador is not None),
+            ("marcar las bases como desechables", all(map(_base_apta, bases))),
+            ("activar las políticas de aislamiento", all(map(_aislada, bases))),
+        )
+        if not cumple
+    ]
+    if not faltan:
+        return
+    detalle = f"Antes de activar falta: {'; '.join(faltan)}."
+    registrar(
+        _evento(
+            _EVENTO_PLATAFORMA["edicion"],
+            id_entidad,
+            actor,
+            f"Activación rechazada. {detalle}",
+            resultado="Fallido",
+        )
+    )
+    raise problema(409, "ACTIVACION_INCOMPLETA", detalle)
+
+
 def editar(
     id_entidad: int, datos: EntidadCambio, actor: dict[str, Any]
 ) -> EntidadPlataforma:
@@ -249,11 +330,13 @@ def editar(
                             "La entidad principal no se puede desactivar.",
                         )
                 elif despues["estado"] == "A":
-                    raise problema(
-                        409,
-                        "ACTIVACION_NO_DISPONIBLE",
-                        "Todavía no se pueden activar entidades adicionales.",
-                    )
+                    if not get_settings().permite_activar_entidades:
+                        raise problema(
+                            409,
+                            "ACTIVACION_NO_DISPONIBLE",
+                            "Todavía no se pueden activar entidades adicionales.",
+                        )
+                    _comprobar_activacion(fila, actor)
             if despues != antes:
                 if "ruc" in cambios and repository.ruc_en_uso(
                     conn, cambios["ruc"], id_entidad
@@ -607,8 +690,7 @@ def inicializar_entidad(
     """Siembra datos iniciales y crea o completa el primer administrador de la entidad.
 
     Puede reintentarse tras una interrupción sin duplicar datos; la invitación pendiente
-    se reemplaza. Solo para entidades inactivas, que siguen así hasta que la activación
-    esté habilitada.
+    se reemplaza. Solo para entidades inactivas; activarlas es un paso aparte (`editar`).
     """
     if id_entidad == _PRINCIPAL:
         raise problema(

@@ -38,6 +38,12 @@ COOPERATIVA = {
     "Contabilidad.CuentaProducto": "IdCuentaProducto# IdClase IdProducto? IdSubProducto? IdCuentaContable VigenciaDesde Estado IdSolicitud? CreadoPor?",
     "Parametros.ParametroValor": "IdParametroValor# IdParametro IdAgencia? Valor VigenciaDesde VigenciaHasta? Estado IdSolicitud? CreadoPor? IdValorAnterior?",
     "Parametros.LimiteOperacion": "IdLimiteOperacion# CodigoTipoTransaccion IdCanal GrupoID? IdAgencia? VigenciaDesde Estado",
+    "Parametros.CampoAdicional": "IdCampo# Ambito Clave Etiqueta",
+    "Parametros.CampoRol": "IdCampo Rol PuedeEditar",
+    "Parametros.CampoValor": "IdCampo ClaveRecurso Valor",
+    "Parametros.Etiqueta": "Clave Idioma Texto",
+    "Parametros.Ayuda": "Pantalla Idioma VersionApp Texto",
+    "Parametros.DisenoComprobante": "Codigo Titulo",
     "ProductosFinancieros.GrupoProducto": "IdGrupoProducto# Codigo",
     "ProductosFinancieros.Red": "IdRed# CodigoRed",
     "Tarjeta.BIN": "IdBIN# CodigoBIN IdRed",
@@ -77,6 +83,7 @@ SEGURIDAD = {
     "Sistema.TareaEntidad": "Codigo Estado",
 }
 _SIN_ENTIDAD = {"Organizacion.Entidad"}
+_PERSONALIZACION = {"CampoValor", "Etiqueta", "Ayuda"}
 _NUMERICAS = (
     "Id",
     "Saldo",
@@ -105,7 +112,9 @@ def _metadatos(nombre: str, columnas: str) -> semillas._Metadatos:
         if parte.endswith("#"):
             identidad = col
         tipo: Any = String()
-        if col.startswith(("Fecha", "Vigencia")):
+        if col in ("Idioma", "VersionApp", "Valor") and tabla in _PERSONALIZACION:
+            pass
+        elif col.startswith(("Fecha", "Vigencia")):
             tipo = Date()
         elif col.startswith(_NUMERICAS + _USUARIOS) and col != "IdAgencia":
             tipo = Integer()
@@ -296,6 +305,7 @@ def bases(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Bd, _Bd]]:
 
     monkeypatch.setattr(semillas, "get_engine", _motor)
     monkeypatch.setattr(semillas, "_leer_metadatos", _leer)
+    monkeypatch.setattr(semillas, "_con_permiso", lambda _conn, _clave: True)
     coop.accesos.clear()
     seg.accesos.clear()
     yield coop, seg
@@ -769,3 +779,88 @@ def test_la_entidad_con_algun_periodo_recibe_los_que_le_faltan(
         ("11", "CERRADO"),
         ("12", "ABIERTO"),
     ]
+
+
+def _personalizar(coop: _Bd) -> None:
+    coop.poner(
+        "Parametros.CampoAdicional",
+        {"IdCampo": 40, "Ambito": "CLIENTE", "Clave": "apodo", "Etiqueta": "Apodo"},
+    )
+    coop.poner("Parametros.CampoRol", {"IdCampo": 40, "Rol": "CAJERO"})
+    coop.poner(
+        "Parametros.CampoValor",
+        {"IdCampo": 40, "ClaveRecurso": "cliente:1", "Valor": "dato de un socio"},
+    )
+    coop.poner("Parametros.Etiqueta", {"Clave": "k", "Idioma": "es", "Texto": "Socio"})
+    coop.poner(
+        "Parametros.Ayuda",
+        {"Pantalla": "p", "Idioma": "es", "VersionApp": "1", "Texto": "Ayuda"},
+    )
+    coop.poner("Parametros.DisenoComprobante", {"Codigo": "DEP", "Titulo": "Uno"})
+
+
+def test_personalizacion_copia_definiciones_y_no_valores_ni_identidad(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    _personalizar(coop)
+    resumen = semillas.sembrar(2)
+    campo = _uno(coop, "Parametros.CampoAdicional")["IdCampo"]
+    assert campo != 40
+    assert _uno(coop, "Parametros.CampoRol")["IdCampo"] == campo
+    assert _uno(coop, "Parametros.Etiqueta")["Texto"] == "Socio"
+    assert _uno(coop, "Parametros.Ayuda")["Texto"] == "Ayuda"
+    for nombre in ("Parametros.CampoValor", "Parametros.DisenoComprobante"):
+        assert coop.filas(nombre) == []
+        assert nombre in resumen.excluidas
+
+
+def test_personalizacion_retirada_por_la_entidad_no_vuelve(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    _personalizar(coop)
+    coop.poner("Parametros.CampoRol", {"IdCampo": 40, "Rol": "ADMIN"})
+    semillas.sembrar(2)
+    coop.sql("DELETE FROM Parametros.CampoRol WHERE IdEntidad = 2 AND Rol = 'CAJERO'")
+    assert sum(semillas.sembrar(2).insertadas.values()) == 0
+
+
+@pytest.mark.parametrize(
+    "causa", ["CampoAdicional", "CampoRol", "Etiqueta", "Ayuda", "permisos"]
+)
+def test_sin_personalizacion_se_siembra_lo_demas(
+    bases: tuple[_Bd, _Bd], monkeypatch: pytest.MonkeyPatch, causa: str
+) -> None:
+    coop, _ = bases
+    _personalizar(coop)
+    if causa == "permisos":
+        monkeypatch.setattr(semillas, "_con_permiso", lambda _c, t: t[1] != "Ayuda")
+    else:
+        del coop.meta[f"Parametros.{causa}"]
+
+    resumen = semillas.sembrar(2)
+
+    omitidas = {f"Parametros.{t}" for t in ("CampoAdicional", "CampoRol")}
+    omitidas |= {"Parametros.Etiqueta", "Parametros.Ayuda"}
+    assert omitidas <= resumen.excluidas.keys()
+    assert not omitidas & resumen.insertadas.keys()
+    for nombre in omitidas & coop.meta.keys():
+        assert coop.filas(nombre) == []
+    assert _uno(coop, "Organizacion.Agencia")
+    assert resumen.insertadas["Transacciones.SecuenciaComprobante"] == 1
+
+
+def test_el_permiso_se_consulta_para_leer_e_insertar() -> None:
+    class _Conexion:
+        def __init__(self) -> None:
+            self.consultas: list[str] = []
+
+        def scalar(self, sentencia: Any) -> int:
+            compilada = sentencia.compile(dialect=mssql.dialect())
+            self.consultas.append(str(compilada.params))
+            return 1
+
+    conn = _Conexion()
+    assert semillas._con_permiso(conn, ("Parametros", "Ayuda"))  # type: ignore[arg-type]
+    assert "SELECT" in conn.consultas[0] and "INSERT" in conn.consultas[1]

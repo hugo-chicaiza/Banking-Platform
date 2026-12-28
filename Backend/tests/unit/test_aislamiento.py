@@ -255,6 +255,10 @@ def test_el_rol_cubre_lo_que_la_siembra_inserta():
         "Transacciones.CategoriaServicio",
         "Transacciones.InterbancariaConfiguracion",
         "Auditoria.ReglaAlerta",
+        "Parametros.CampoAdicional",
+        "Parametros.CampoRol",
+        "Parametros.Etiqueta",
+        "Parametros.Ayuda",
     ]
     sembradas = [s.clave for s in (*g.TABLAS_COOPERATIVA, *g.TABLAS_SEGURIDAD)]
     assert {tuple(n.split(".")) for n in nombres} <= set(sembradas)

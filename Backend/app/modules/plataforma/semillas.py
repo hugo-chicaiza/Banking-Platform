@@ -99,6 +99,7 @@ _RED = ("ProductosFinancieros", "Red")
 _BIN = ("Tarjeta", "BIN")
 _TIPO_CREDITO = ("Credito", "TipoCredito")
 _TASA = ("Credito", "TasaInteres")
+_CAMPO = ("Parametros", "CampoAdicional")
 _SEGURO = ("Credito", "Seguro")
 _IMPUESTO = ("Credito", "Impuesto")
 _CONFIGURACION = ("Credito", "Configuracion")
@@ -192,6 +193,23 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         ("CodigoTipoTransaccion", "IdCanal", "GrupoID", "IdAgencia", "VigenciaDesde"),
         alcance=("CodigoTipoTransaccion", "IdCanal", "GrupoID", "IdAgencia"),
         filtros=_ACTIVO,
+    ),
+    # Personalización: definiciones y textos; lo que la entidad puede quitar solo se
+    # siembra si no tiene nada
+    TablaSemilla(*_CAMPO, ("Ambito", "Clave"), id="IdCampo"),
+    TablaSemilla(
+        "Parametros",
+        "CampoRol",
+        ("IdCampo", "Rol"),
+        alcance=("IdEntidad",),
+        referencias=(("IdCampo", _CAMPO),),
+    ),
+    TablaSemilla("Parametros", "Etiqueta", ("Clave", "Idioma"), alcance=("IdEntidad",)),
+    TablaSemilla(
+        "Parametros",
+        "Ayuda",
+        ("Pantalla", "Idioma", "VersionApp"),
+        alcance=("IdEntidad",),
     ),
     TablaSemilla(*_GRUPO, ("Codigo",), id="IdGrupoProducto"),
     TablaSemilla(*_RED, ("CodigoRed",), id="IdRed"),
@@ -397,6 +415,12 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
     ),
 )
 
+# De la migración PAR-I07, que un ambiente puede no tener aún: sin ellas se siembra
+# todo lo demás
+_PERSONALIZACION: frozenset[Clave] = frozenset(
+    ("Parametros", t) for t in ("CampoAdicional", "CampoRol", "Etiqueta", "Ayuda")
+)
+
 # Exigen un usuario de la propia entidad nueva (FK a Organizacion.Usuarios)
 TABLAS_CON_USUARIO: frozenset[Clave] = frozenset(
     {("Seguridad", "AccesoFuncionRol"), ("Seguridad", "PestanaRol")}
@@ -419,6 +443,107 @@ EXCLUIDAS = {
     "Transacciones.ComisionImpuesto": (
         "cada tratamiento tributario exige una solicitud aprobada de la entidad"
     ),
+    "Parametros.CampoValor": "son valores de los registros de cada entidad",
+    "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
+}
+
+# Propias que nunca se siembran: datos de socios, operación, historial o estructura
+# física que cada cooperativa crea. Toda tabla Propia nueva se declara aquí, en las
+# listas de siembra o en EXCLUIDAS (lo exige scripts.revisar_filtro_entidad).
+SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
+    "cooperativa": {
+        "ATM": (
+            "ATM CuadreATM Gaveta GavetaMovimiento LiquidacionRed PartidaRed "
+            "SolicitudEfectivoATM"
+        ),
+        "Auditoria": "EventoPendiente",
+        "Boveda": (
+            "ArqueoBoveda ArqueoBovedaDenominacion BilleteSerie Boveda "
+            "BovedaDenominacion CupoSolicitudMovimiento MovimientoBoveda "
+            "MovimientoBovedaDenominacion NovedadCajero SolicitudMovimientoBoveda "
+            "SolicitudMovimientoBovedaConteo "
+            "SolicitudMovimientoBovedaDenominacion"
+        ),
+        "Caja": (
+            "AtencionSocio CajaFisica CajerosAsignadosAgencia CuadreCaja "
+            "DevolucionCajaDenominacion DevolucionesCaja DotacionCajaDenominacion "
+            "DotacionesCaja InventarioJornada JornadasCaja "
+            "MovimientoCajaDenominacion MovimientosCaja SolicitudDevolucion "
+            "SolicitudDotacion"
+        ),
+        "Canal": "CanalCupoClienteCustom CuposModHis",
+        "Clientes": (
+            "AdjuntoAlta Cliente ClienteArchivo ClienteDocumento ClienteEmail "
+            "ClienteRelacion ClientesHis ConsentimientoEmpresarial ContactoTutor "
+            "Direcciones RepresentacionEmpresarial RepresentanteEmpresarial "
+            "RiesgoCliente RiesgoClienteAntecedente RiesgoEvaluacionIntento "
+            "RiesgoReevaluacion SeguimientoTarea TramiteAlta"
+        ),
+        "Contabilidad": (
+            "AprobacionEstados AsientoContable AsientoDocumentoSoporte "
+            "AsientoManualAnulacion AsientoManualLinea CierreDiario "
+            "ImportacionCatalogo MovimientosContables"
+        ),
+        "Credito": (
+            "ConsentimientoSeguroPlan ConsentimientoSeguroSolicitud Credito "
+            "CreditoAbonoCuotaAnterior CreditoAbonoPlan CreditoAprobacion "
+            "CreditoCancelacionEfectivo CreditoCarteraEvento CreditoClasificacion "
+            "CreditoCondicionesAprobacion CreditoCorteMensual CreditoCuota "
+            "CreditoCuotaAbono CreditoCuotaMora CreditoCuotaPago "
+            "CreditoCuotaPagoMora CreditoCuotaPagoReverso "
+            "CreditoDebitoConsentimiento CreditoDebitoIntento CreditoDesembolso "
+            "CreditoDevengo CreditoDevengoDia CreditoDocumento CreditoEvento "
+            "CreditoEvidenciaDesembolso CreditoFirmaSolicitud CreditoGarante "
+            "CreditoMaduracionDetalle CreditoMaduracionMes "
+            "CreditoPlanAmortizacion CreditoPlanDetalleRubro CreditoPlanDocumento "
+            "CreditoPlanPendiente CreditoRefinanciacion CreditoResumen "
+            "CreditoRevisionAplicada CreditoRevisionInteres "
+            "CreditoRevisionProvision CreditoRevisionSolicitud "
+            "CreditoRevisionVoto CreditoSolicitud CreditoSolicitudHistorialEstado "
+            "Garante GaranteBien ReporteBuro SituacionFinanciera"
+        ),
+        "Cuentas": (
+            "AsignacionRedencion Cuenta CuentaAutorizado CuentaEvento "
+            "InteresCapitalizacion InteresCapitalizacionDetalle InteresDevengado "
+            "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
+            "RedencionAportes Retencion"
+        ),
+        "Reportes": "Ejecucion",
+        "Seguridad": "AprobacionAplicada",
+        "Tarjeta": (
+            "CambioPINATMAplicado EnviosTarjeta SolicitudAprobacionPendiente "
+            "Tarjeta TarjetaHis"
+        ),
+        "Transacciones": (
+            "ComprobanteImpresion IntencionInterbancaria InterbancariaAuxiliar "
+            "InterbancariaConciliacion InterbancariaEfecto InterbancariaEvento "
+            "InterbancariaResolucion InterbancariaResultado InterbancariaTrabajo "
+            "InterbancariaTransitoAuxiliar InterbancariaTransitoConciliacion "
+            "InterbancariaTransitoDiferencia LoteInterbancario OrdenInterbancaria "
+            "RechazoVentanillaSinCuenta ReintentoVentanilla SecuenciaDiaria "
+            "Transaccion TransaccionComision TransaccionPersona "
+            "TransferenciaRecibida"
+        ),
+    },
+    "seguridad": {
+        "Auditoria": (
+            "Alerta AlertaEvento Auditoria AuditoriaArchivo EventoDetalle "
+            "EventoDetalleArchivo EventoPendiente VerificacionIntegridad"
+        ),
+        "Organizacion": (
+            "UsuarioAgencia UsuarioAgenciaHistorial UsuarioAtajoInicio Usuarios"
+        ),
+        "Seguridad": (
+            "AprobacionAplicada Bloqueos ContextoAgenciaSesion "
+            "InterbancariaCorrelacion LogTransacciones Sesiones "
+            "SincronizacionProveedor SolicitudAprobacion "
+            "SolicitudAprobacionEvento"
+        ),
+        "Sistema": "ResumenAprobaciones TareaEjecucion",
+        "Tarjetas": (
+            "CambioPINATMOperacion TarjetaDatosSeguros TarjetaNumeroCifrado TarjetaPIN"
+        ),
+    },
 }
 
 
@@ -790,6 +915,31 @@ def _tarifas_vigentes(base: _Base, conn: Connection, plantilla: int) -> None:
             fila["VigenciaHasta"] = None if None in fines else max(fines)
 
 
+def _con_permiso(conn: Connection, clave: Clave) -> bool:
+    nombre = ".".join(clave)
+    return all(
+        conn.scalar(select(func.has_perms_by_name(nombre, "OBJECT", p))) == 1
+        for p in ("SELECT", "INSERT")
+    )
+
+
+def _sin_personalizacion(
+    conn: Connection, specs: tuple[TablaSemilla, ...], resumen: Resumen
+) -> tuple[TablaSemilla, ...]:
+    """Quita las cuatro de personalización si alguna falta, no se ve o no se puede
+    leer y escribir."""
+    if all(
+        _leer_metadatos(conn, *clave) is not None and _con_permiso(conn, clave)
+        for clave in sorted(_PERSONALIZACION)
+    ):
+        return specs
+    for clave in _PERSONALIZACION:
+        resumen.excluidas[".".join(clave)] = (
+            "falta la migración de personalización o sus permisos; repita después"
+        )
+    return tuple(s for s in specs if s.clave not in _PERSONALIZACION)
+
+
 def _cargar(conn: Connection, specs: tuple[TablaSemilla, ...], plantilla: int) -> _Base:
     base = _Base(conn, specs)
     for spec in specs:
@@ -931,6 +1081,7 @@ def sembrar(
 
     with en_entidad(origen):
         with get_engine(cooperativa).connect() as conn:
+            specs_cooperativa = _sin_personalizacion(conn, specs_cooperativa, resumen)
             base_coop = _cargar(conn, specs_cooperativa, plantilla)
         with get_engine(seguridad).connect() as conn:
             base_seg = _cargar(conn, specs_seguridad, plantilla)
