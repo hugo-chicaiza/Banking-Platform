@@ -749,9 +749,19 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
             continue
         metodo, camino = ruta.split(" ", 1)
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
+        # La geografía usa códigos de cuatro dígitos, no identificadores internos.
+        if ruta == "GET /api/v1/catalogos/cantones/{canton}/parroquias":
+            camino = "/catalogos/cantones/0101/parroquias"
+        carga = {} if metodo != "GET" else None
+        if ruta == "POST /api/v1/catalogos/ciiu/homologaciones/{actividad}":
+            carga = {
+                "sistema": "SEPS",
+                "codigoExterno": "PRUEBA-01",
+                "vigenciaDesde": HOY.isoformat(),
+            }
         motor.sentencias.clear()
         contador.reiniciar()
-        respuesta = pedir(A, metodo, camino, json={} if metodo != "GET" else None)
+        respuesta = pedir(A, metodo, camino, json=carga)
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
         fuera += [
