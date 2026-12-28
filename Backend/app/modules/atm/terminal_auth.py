@@ -25,6 +25,7 @@ from pydantic import (
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 from app.core.security import modulos
 
 MAX_REGISTRY_BYTES = 262144
@@ -47,6 +48,8 @@ class RegistroCredencial(BaseModel):
     not_before: AwareDatetime = Field(alias="notBefore")
     expires_at: AwareDatetime = Field(alias="expiresAt")
     audit_user_id: int = Field(alias="auditUserId", strict=True, gt=0, le=2147483647)
+    # Sin valor solo sirve mientras haya una única entidad activa
+    entidad: int | None = Field(default=None, strict=True, gt=0, le=32767)
 
     @model_validator(mode="after")
     def _intervalo(self):
@@ -61,6 +64,7 @@ class TerminalAutenticado:
     codigo_atm: str
     audit_user_id: int
     digest: bytes = field(repr=False)
+    entidad: int | None = None
 
 
 def _pares_unicos(pares):
@@ -80,12 +84,13 @@ def validar_registro(contenido: bytes) -> dict[str, RegistroCredencial]:
         contenido, strict=True
     )
     ahora = datetime.now(UTC)
-    por_terminal: dict[str, list[RegistroCredencial]] = {}
+    por_terminal: dict[tuple[int, str], list[RegistroCredencial]] = {}
     for identificador, registro in registros.items():
         if re.fullmatch(ID_CREDENCIAL, identificador) is None:
             raise ValueError("Registro inválido")
         if registro.enabled and registro.expires_at > ahora:
-            por_terminal.setdefault(registro.codigo_atm, []).append(registro)
+            clave = (registro.entidad or 1, registro.codigo_atm)
+            por_terminal.setdefault(clave, []).append(registro)
     for grupo in por_terminal.values():
         if len(grupo) > 2:
             raise ValueError("Demasiadas credenciales activas")
@@ -123,6 +128,27 @@ def _denegado() -> HTTPException:
     return problema(401, "TERMINAL_NO_AUTORIZADO", "No se pudo autenticar el terminal.")
 
 
+def _fijar_entidad(id_entidad: int | None) -> None:
+    try:
+        activas = entidad.entidades_activas()
+    except entidad.RegistroNoDisponible:
+        raise problema(
+            503, "ATM_AUTH_NO_DISPONIBLE", "No se pudo autenticar el terminal."
+        ) from None
+    if id_entidad is None:
+        if len(activas) != 1:
+            raise _denegado()
+        id_entidad = activas[0].id
+    actual = entidad.actual()
+    # Si la sesión ATM ya fijó otra entidad, no se sobreescribe ni se autoriza.
+    if actual is not None and actual.id != id_entidad:
+        raise _denegado()
+    encontrada = next((e for e in activas if e.id == id_entidad), None)
+    if encontrada is None:
+        raise _denegado()
+    entidad.fijar(encontrada)
+
+
 def autenticar_credencial(valor: bytes) -> TerminalAutenticado:
     coincidencia = _HEADER.fullmatch(valor)
     if coincidencia is None:
@@ -139,8 +165,13 @@ def autenticar_credencial(valor: bytes) -> TerminalAutenticado:
     coincide = hmac.compare_digest(digest, esperado)
     if registro is None or not coincide or not _vigente(registro):
         raise _denegado()
+    _fijar_entidad(registro.entidad)
     return TerminalAutenticado(
-        identificador.decode(), registro.codigo_atm, registro.audit_user_id, digest
+        identificador.decode(),
+        registro.codigo_atm,
+        registro.audit_user_id,
+        digest,
+        registro.entidad,
     )
 
 
@@ -152,9 +183,11 @@ def revalidar_terminal(terminal: TerminalAutenticado) -> None:
         or not _vigente(registro)
         or registro.codigo_atm != terminal.codigo_atm
         or registro.audit_user_id != terminal.audit_user_id
+        or registro.entidad != terminal.entidad
         or not hmac.compare_digest(bytes.fromhex(registro.sha256), terminal.digest)
     ):
         raise _denegado()
+    _fijar_entidad(registro.entidad)
 
 
 def require_terminal(

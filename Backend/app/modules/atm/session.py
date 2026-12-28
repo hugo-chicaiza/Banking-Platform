@@ -20,6 +20,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 from app.core.database.db import get_engine
 from app.core.security.pin_version import (
     PinVersionNoDisponible,
@@ -44,6 +45,7 @@ class SesionATM:
     # Sesión restringida (PIN temporal): solo ATM-06 y ATM-09
     cambio_pin_requerido: bool = False
     pin_version: str | None = field(default=None, repr=False)
+    entidad: int = 1
 
 
 def _sesion_invalida() -> HTTPException:
@@ -87,6 +89,8 @@ def validar_jwt_atm(token: str) -> SesionATM:
         pin_version = (
             validar_version(datos["pinVersion"]) if "pinVersion" in datos else None
         )
+        # Los JWT emitidos antes del soporte multientidad asumen entidad 1.
+        id_entidad = datos.get("entidad", 1)
         if (
             identificador.version != 4
             or str(identificador) != jti
@@ -96,6 +100,8 @@ def validar_jwt_atm(token: str) -> SesionATM:
             or datos["exp"] - datos["iat"] != DURACION_SESION_ATM
             or not isinstance(cuentas, list)
             or type(restringida) is not bool
+            or type(id_entidad) is not int
+            or id_entidad <= 0
             # La sesión restringida no lleva cuentas; la normal, al menos una
             or bool(cuentas) == restringida
             or any(
@@ -113,9 +119,21 @@ def validar_jwt_atm(token: str) -> SesionATM:
             tuple(cuentas),
             restringida,
             pin_version,
+            id_entidad,
         )
     except (PyJWTError, ValueError, TypeError, AttributeError, OverflowError, OSError):
         raise _sesion_invalida() from None
+
+
+def _fijar_entidad_sesion(id_entidad: int) -> None:
+    try:
+        activas = entidad.entidades_activas()
+    except entidad.RegistroNoDisponible:
+        raise _revocaciones_no_disponibles() from None
+    encontrada = next((e for e in activas if e.id == id_entidad), None)
+    if encontrada is None:
+        raise _sesion_invalida()
+    entidad.fijar(encontrada)
 
 
 def autenticar_sesion_atm(
@@ -135,7 +153,9 @@ def autenticar_sesion_atm(
         raise _sesion_invalida() from None
     if request.scope.get("scheme") != "https":
         raise problema(400, "HTTPS_REQUERIDO", "Se requiere HTTPS.")
-    return validar_jwt_atm(token)
+    sesion = validar_jwt_atm(token)
+    _fijar_entidad_sesion(sesion.entidad)
+    return sesion
 
 
 def _revocaciones_no_disponibles() -> HTTPException:
@@ -265,6 +285,7 @@ class EmisorSesionATM:
         ):
             raise _sesion_no_disponible()
         ahora = int(datetime.now(UTC).timestamp())
+        actual = entidad.actual()
         # Lista explícita: jamás serializar el contexto, el request ni las cuentas
         # completas, que podrían incorporar datos sensibles en el futuro.
         claims = {
@@ -279,6 +300,7 @@ class EmisorSesionATM:
             "cuentas": ids_cuentas,
             "cambioPinRequerido": restringida,
             "pinVersion": pin_version,
+            "entidad": actual.id if actual is not None else 1,
         }
         try:
             token = jwt.encode(

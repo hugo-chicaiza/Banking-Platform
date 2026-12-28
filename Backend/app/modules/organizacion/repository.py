@@ -10,6 +10,7 @@ from sqlalchemy import Connection, column, insert, select, table, text, update
 
 from app.core.api.errors import problema
 from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
+from app.core.database.entidad import id_actual as id_entidad_actual
 
 
 def bloquear_corte_asignaciones(conn: Connection) -> None:
@@ -355,7 +356,7 @@ def obtener_presentacion_entidad(conn: Connection) -> dict[str, Any] | None:
                 _TABLA_ENTIDAD.c.NombreComercial.label("nombre_comercial"),
                 _TABLA_ENTIDAD.c.RazonSocial.label("razon_social"),
                 _TABLA_ENTIDAD.c.SitioWeb.label("sitio_web"),
-            ).where(_TABLA_ENTIDAD.c.IdEntidad == 1)
+            ).where(_TABLA_ENTIDAD.c.IdEntidad == id_entidad_actual())
         )
         .mappings()
         .one_or_none()
@@ -371,7 +372,7 @@ def obtener_entidad(
             _TABLA_ENTIDAD.c[nombre].label(campo)
             for campo, nombre in _COLUMNAS_ENTIDAD.items()
         )
-    ).where(_TABLA_ENTIDAD.c.IdEntidad == 1)
+    ).where(_TABLA_ENTIDAD.c.IdEntidad == id_entidad_actual())
     if bloquear:
         consulta = consulta.with_hint(
             _TABLA_ENTIDAD, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql"
@@ -391,19 +392,21 @@ def actualizar_entidad(
     }
     valores["ModificadoPor"] = modificado_por
     conn.execute(
-        update(_TABLA_ENTIDAD).where(_TABLA_ENTIDAD.c.IdEntidad == 1).values(valores)
+        update(_TABLA_ENTIDAD)
+        .where(_TABLA_ENTIDAD.c.IdEntidad == id_entidad_actual())
+        .values(valores)
     )
 
 
 def insertar_entidad(
     conn: Connection, datos: dict[str, Any], modificado_por: int
 ) -> None:
-    """El ID es fijo y FechaRegistro se obtiene del DEFAULT de SQL Server."""
+    """El ID es el de la entidad en curso y FechaRegistro viene del DEFAULT de SQL Server."""
     valores = {
         _COLUMNAS_ENTIDAD[campo]: valor
         for campo, valor in datos.items()
         if campo in _CAMPOS_EDITABLES_ENTIDAD
     }
-    valores["IdEntidad"] = 1
+    valores["IdEntidad"] = id_entidad_actual()
     valores["ModificadoPor"] = modificado_por
     conn.execute(insert(_TABLA_ENTIDAD).values(valores))

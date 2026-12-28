@@ -36,6 +36,9 @@ def entorno(tmp_path, monkeypatch):
     e.path.write_text(json.dumps(e.registro), encoding="utf-8")
     e.settings = Settings.model_construct(atm_terminal_credentials_file=str(e.path))
     monkeypatch.setattr(auth, "get_settings", lambda: e.settings)
+    monkeypatch.setattr(
+        auth.entidad, "entidades_activas", lambda: [auth.entidad.Entidad(1)]
+    )
     return e
 
 
