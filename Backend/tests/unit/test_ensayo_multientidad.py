@@ -337,6 +337,9 @@ class Falso(e.Ensayo):
     def sinteticos_dos_veces(self):
         self.anotar("sinteticos")
 
+    def consultar_desde_cada_una(self):
+        self.anotar("consultar")
+
     def restaurar_b(self):
         self.anotar("restaurar b")
 
@@ -471,7 +474,7 @@ def test_fase3_completa_solo_si_no_queda_nada_que_cambiar(monkeypatch):
 
 # --- Cooperativa 2 con datos -------------------------------------------------------
 
-_DATOS = ["preparar datos", "semillas", "sinteticos"]
+_DATOS = ["preparar datos", "semillas", "sinteticos", "consultar"]
 _DATOS += ["fuga cooperativa", "fuga seguridad", "restaurar b"]
 
 
@@ -492,7 +495,7 @@ def test_los_datos_van_antes_de_revertir_y_la_copia_vuelve(tmp_path):
     assert f.registro[inicio : inicio + len(esperado)] == esperado
 
 
-@pytest.mark.parametrize("rompe", _DATOS[:3] + ["restaurar b"])
+@pytest.mark.parametrize("rompe", _DATOS[:4] + ["restaurar b"])
 def test_una_parte_rota_no_salta_las_demas_ni_la_devolucion(tmp_path, rompe):
     f = correr(tmp_path, (APLICADA, APLICADA), rompe=rompe)
     assert len(f.fallos) == 1 and f.fallos[0].startswith("datos en B, ")
@@ -572,6 +575,10 @@ def test_restaurar_que_no_restaura_nada_es_un_fallo(tmp_path, monkeypatch):
     importar = MagicMock(return_value={"cooperativa": 9, "seguridad": "ya restaurada"})
     monkeypatch.setattr(datos_entidad, "importar", importar)
     f = Falso(tmp_path, {})
+    documentos = MagicMock()
+    documentos.return_value.comprobar.return_value = []
+    monkeypatch.setattr(e, "DocumentosSinteticos", documentos)
+    monkeypatch.setattr(f, "documentos", MagicMock())
     huella = {"cooperativa.a": 1, "seguridad.b": 1}
     alterada = dict.fromkeys(huella, 2)
     # a y b antes, b alterada, b y a después
@@ -699,3 +706,54 @@ def test_el_rechazo_contable_dice_su_causa():
     exc = HTTPException(409, {"code": "CONTABILIZACION_DEPOSITO_RECHAZADA"})
     exc.__cause__ = ErrorContable("La fecha contable debe ser de un período abierto.")
     assert "período abierto" in e.describir_datos(exc)
+
+
+class _ColeccionEnMemoria:
+    """Las operaciones de MongoDB que usan el almacén y la exportación."""
+
+    def __init__(self):
+        self.docs: dict[str, dict] = {}
+
+    def _coincide(self, doc, filtro):
+        if "$or" in filtro and not any(self._coincide(doc, f) for f in filtro["$or"]):
+            return False
+        return all(doc.get(k) == v for k, v in filtro.items() if k != "$or")
+
+    def find(self, filtro, *_):
+        return [d for d in self.docs.values() if self._coincide(d, filtro)]
+
+    def find_one(self, filtro, *_):
+        return next(iter(self.find(filtro)), None)
+
+    def insert_one(self, doc):
+        self.docs[doc["_id"]] = dict(doc)
+
+    def delete_one(self, filtro):
+        if doc := self.find_one(filtro):
+            del self.docs[doc["_id"]]
+
+
+def test_los_documentos_sinteticos_detectan_una_restauracion_mala():
+    from scripts import datos_entidad
+
+    coleccion = _ColeccionEnMemoria()
+    documentos = e.DocumentosSinteticos(coleccion)
+    assert documentos.comprobar() == []
+    de_b = datos_entidad.exportar_documentos(coleccion, 2)
+    documentos.borrar(2)
+    assert documentos.comprobar() == [
+        "la entidad 2 no lee el suyo: DocumentoNoEncontrado"
+    ]
+    datos_entidad.insertar_documentos(coleccion, de_b, 2, [])
+    assert documentos.comprobar() == []
+    documentos.borrar(1)
+    assert "cambiaron los de la entidad 1" in documentos.comprobar()
+
+
+@pytest.mark.parametrize("uri", ["", "mongodb://mongo.example.com:27017"])
+def test_los_documentos_del_ensayo_solo_van_a_un_mongo_local(
+    tmp_path, monkeypatch, uri
+):
+    monkeypatch.setenv("ENSAYO_MONGO_URI", uri)
+    with pytest.raises(e.FalloEnsayo):
+        e.Ensayo.documentos(Falso(tmp_path, {}))
