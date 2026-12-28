@@ -221,3 +221,44 @@ def test_cierre_por_actividad(lab, monkeypatch, minutos, horas, motivo):
                 )
                 == 1
             )
+
+
+# REQ asvs 7.4.2
+def test_baja_en_transaccion(lab, monkeypatch):
+    import time
+
+    from app.modules.auth import directorio
+
+    auditoria = []
+    monkeypatch.setattr(
+        directorio.audit, "registrar_en_transaccion", lambda _, ev: auditoria.append(ev)
+    )
+    persona = Usuario("user_1", "sesion", "org_1", "", "", ("ADMIN",), ())
+    baja = directorio.Movimiento.model_validate({"accion": "Baja", "usuario": 7})
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN'")
+        assert acceso.vigente(persona, int(time.time()))
+        assert acceso.registrar_ingreso(persona)
+        with lab.begin() as c:
+            directorio.Directorio().aplicar(
+                c, baja.objetivo(), baja.model_dump(), "user_2", 100
+            )
+        assert not acceso.vigente(persona, int(time.time()))
+        assert not acceso.registrar_ingreso(persona)
+        assert auditoria[0].cambios == {"solicitud": 100, "accion": "Baja"}
+        with lab.connect() as c:
+            assert (
+                c.scalar(text("SELECT COUNT(*) FROM Seguridad.SesionInvalidada")) == 1
+            )
+            assert (
+                c.scalar(
+                    text(
+                        "SELECT COUNT(*) FROM Seguridad.DirectorioPersonal WHERE AplicadoUTC IS NOT NULL"
+                    )
+                )
+                == 1
+            )
+    with entidad.en_entidad(entidad.Entidad(2)), lab.connect() as c:
+        assert c.scalar(text("SELECT COUNT(*) FROM Seguridad.DirectorioPersonal")) == 0
+        assert c.scalar(text("SELECT Estado FROM Organizacion.Usuarios")) == "Activo"

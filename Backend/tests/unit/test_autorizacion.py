@@ -224,6 +224,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PATCH", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PUT", "/api/v1/usuarios/{idUsuario}/roles"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/directorio/sincronizar"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/directorio/movimientos"): ("ADMIN",),
     **{
         ("GET", f"/api/v1/catalogos/{ruta}"): AUTH
         for ruta in (
@@ -1419,6 +1421,13 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1].endswith("/directorio/sincronizar"):
+        from app.core.tareas.ejecutor import Conteo
+
+        usuario = replace(
+            usuario, permisos=(*usuario.permisos, "seg:directorio:sincronizar")
+        )
+        monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
     if "/sesiones" in ruta[1]:
         usuario = replace(
             usuario,

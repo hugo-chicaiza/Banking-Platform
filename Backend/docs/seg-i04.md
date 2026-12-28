@@ -15,3 +15,17 @@ Mantener Hosted AuthKit y sus variables actuales WORKOS_API_KEY, WORKOS_CLIENT_I
 - Ejecutar SEG_INACTIVAR_PERSONAL por entidad y mantener SES_CIERRE_VENCIDAS. La primera se registra activa cada minuto. UmbralPersonal admite 1 a 6, inicial 5. MinutosBloqueo admite desde 30 y DiasSinUso hasta 90. Al desbloquear se requiere autenticación nueva. Para sesiones sin actividad o con duración agotada se reintenta la revocación solo de la sesión invalidada. Probar con cuentas de control antes del despliegue.
 
 [Contrato OpenAPI](seg-i04.openapi.json). Laboratorio desechable desde Backend con `python -m pytest tests/integration/seg_i04_sql_lab.py`. Solo localhost, esquema mínimo con dos entidades, RLS activo, migraciones repetidas, verificadores de grupos, claves y predicados. No sustituye una prueba con el tenant ni una copia integral de las bases.
+
+## 2. Directorio simulado · #1070
+
+Aplicar `Backend/migrations/seguridad/202612281003_seg_i04_directorio.up.sql` después de #1069. Depende de sus vigencias, cortes de acceso, registro de sesiones y cola de avisos. No depende de la excepción MFA. Requiere la cola E0-08 y la política de roles E1-04 (parámetro SQL SEG_POLITICA_ROLES) con niveles, incompatibilidades y privilegios de la entidad. Confirmar la capacidad de invitar y administrar membresías en WorkOS. La tarea SEG_DIRECTORIO_PERSONAL se registra activa por entidad cada minuto.
+
+Todas las rutas administrativas requieren ADMIN, sesión válida, origen permitido y usuarios.administrar si el editor de funciones está activo. Habilitar solo a los responsables los permisos siguientes.
+
+| Operación | Permiso |
+| --- | --- |
+| POST /api/v1/usuarios/directorio/movimientos | seg:directorio:solicitar |
+| Resolver SEG-DIRECTORIO en la cola | seg:directorio:aprobar |
+| POST /api/v1/usuarios/directorio/sincronizar | seg:directorio:sincronizar |
+
+Alta usa UsuarioCreate y su rol inicial. Cambio reemplaza la lista de roles y la vigencia. Soporte exige desde y hasta con zona. Baja solo recibe accion y usuario. Una persona distinta aprueba. La baja corta el acceso en la misma transacción de aprobación y encola la revocación remota. Antes de aprobar revisar jornadas, solicitudes en curso y disponibilidad de otro administrador. Altas y cambios se sincronizan tras verificar el contenido, su versión, el comprobante y los permisos. En el laboratorio se captura el evento de auditoría, sin ejecutar el escritor encadenado de producción.
