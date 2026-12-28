@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
-from app.core.security import audit
+from app.core.security import audit, plataforma
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.catalogos import administracion, confirmacion
 from app.modules.catalogos.router import router
@@ -52,6 +52,12 @@ def test_codigo_de_4_caracteres_valido_solo_para_su_usuario_catalogo_y_tiempo():
 
 
 # ---------- Alta por la API ----------
+
+
+@pytest.fixture(autouse=True)
+def _administrador_de_plataforma(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Varios catálogos de estas pruebas son comunes: los escribe plataforma."""
+    monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
 
 
 class Conexion:

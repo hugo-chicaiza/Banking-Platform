@@ -4,9 +4,10 @@ Roles: consultan CONTADOR, AUDITOR, ADMIN y SUPERVISOR; editan los de
 con-plantilla-editar (CONTADOR, ADMIN y SUPERVISOR). Se incluye en el router de
 contabilidad, así que también exige la agencia matriz (exigir_matriz).
 
-Los tipos de asiento no tienen alta ni baja: los entrega el software (criterio 2). Los
-conceptos no tienen DELETE: se desactivan (criterio 3). Las reglas y la auditoría están
-en tipos_conceptos.py.
+Los tipos de asiento no tienen alta ni baja: los entrega el software (criterio 2). Son
+comunes a todas las cooperativas, así que editarlos exige además ser administrador de
+plataforma. Los conceptos no tienen DELETE: se desactivan (criterio 3). Las reglas y la
+auditoría están en tipos_conceptos.py.
 """
 
 from typing import Annotated, Any
@@ -19,6 +20,7 @@ from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import UsuarioActual, require_roles
 from app.core.security.permisos import PERMISOS
+from app.core.security.plataforma import require_administrador_plataforma
 from app.modules.contabilidad import tipos_conceptos
 from app.modules.contabilidad.schemas import (
     INT32_MAX,
@@ -75,6 +77,7 @@ def listar_tipos_asiento(conn: Db) -> Any:
 @edicion.patch(
     "/tipos-asiento/{idTipoAsiento}",
     operation_id="E204EditarTipoAsiento",
+    dependencies=[Depends(require_administrador_plataforma)],
     response_model=TipoAsiento,
     responses={
         400: _SIN_CAMBIOS,
@@ -103,6 +106,7 @@ def editar_tipo_asiento(
 ) -> Any:
     """Activa o desactiva un tipo, cambia su nombre o descripción y, si es manual,
     guarda si requiere aprobación. 200 con el tipo; si no cambia nada, 200 sin escribir.
+    Los tipos son comunes a todas las cooperativas: solo el administrador de plataforma.
     Auditoría: CON_TIPO_ASIENTO_EDITADO."""
     return tipos_conceptos.editar_tipo(
         conn, id_tipo, datos, usuario, ip_cliente(request.scope)

@@ -30,6 +30,20 @@ cooperativa.
 - El alta la hace un administrador de plataforma (`Seguridad.AdministradorPlataforma`, concedido solo por
   script; no es un rol de WorkOS). Primero se guarda la fila y después se crea la organización; si algo
   falla se reintenta sin duplicar.
+- Activar una cooperativa adicional sigue bloqueado (`ACTIVACION_NO_DISPONIBLE`). Solo se permite con
+  `ACTIVACION_ENTIDADES_HABILITADA=true`, `APP_ENV=development` (fuera de él la app no arranca) y bases
+  locales `*_desechable`; en Azure no se puede (además, el motor SQL no puede ser Azure SQL ni
+  Managed Instance). Antes de activar, con la fila del registro bloqueada, se comprueba: organización en WorkOS,
+  datos sembrados, un administrador `Invitado` o `Activo`, marca `multientidad_desechable`=1 y políticas
+  de aislamiento encendidas en todas las tablas `Propia` de las dos bases, con un login sin exención que
+  vea sus definiciones (`VIEW DEFINITION`). Si falta algo responde 409 `ACTIVACION_INCOMPLETA`.
+  Activar solo después de que `inicializacion` responda con éxito: la invitación no se puede comprobar
+  en la base. Una entidad nueva tiene únicamente los módulos base: para ver socios hay que contratarle
+  `clientes` (y sus dependencias) con `PUT .../modulos`.
+- Toda tabla `Propia` tiene decisión de siembra: se copia, va en `EXCLUIDAS` o en `SIN_SIEMBRA`
+  (`app/modules/plataforma/semillas.py`); lo exige `scripts.revisar_filtro_entidad`.
+- Si las tablas de personalización (PAR-I07) faltan o no hay permiso sobre ellas, la siembra las omite,
+  lo anota en el resumen y sigue; repetirla después de aplicar la migración las completa.
 - Los módulos contratados de cada entidad se guardan en `Organizacion.EntidadModulo`.
 
 ### Entidad y organización en aprobaciones e interbancarias
@@ -58,6 +72,15 @@ Cada tabla declara su grupo en la propiedad extendida `multientidad`, en su migr
 | `Técnica` | Infraestructura, por ejemplo la bitácora de migraciones | No |
 | `Registro de entidades` | El registro y los módulos contratados | Sin política: se leen para resolver la entidad |
 | `Decidir` | Grupo que `verificar_aislamiento` lista aparte | No |
+
+La aplicación solo deja escribir las tablas `Común` a un administrador de plataforma
+(`Seguridad.AdministradorPlataforma`), además del rol que ya pide cada ruta; la lectura no cambia:
+
+- `/catalogos/administracion/{clave}` en los catálogos que se describen con `soloPlataforma`.
+- `POST` y `PATCH /catalogos/tipos-documento` y `PATCH /contabilidad/tipos-asiento/{idTipoAsiento}`.
+- La aprobación de `CAT-CANAL`, `CAT-DENOMINACION` y `CAT-EDITAR-DOCUMENTO`: quien resuelve también
+  debe serlo. Como nadie aprueba lo propio, hacen falta dos administradores de plataforma en la misma
+  entidad.
 
 Las claves únicas y las claves foráneas entre tablas propias incluyen `IdEntidad`, de modo que una fila no
 puede referenciar datos de otra entidad. Ese SQL lo genera `scripts/multientidad_fase3.py`. La numeración
