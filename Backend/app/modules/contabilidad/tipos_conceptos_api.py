@@ -106,6 +106,7 @@ def editar_tipo_asiento(
 ) -> Any:
     """Activa o desactiva un tipo, cambia su nombre o descripción y, si es manual,
     guarda si requiere aprobación. 200 con el tipo; si no cambia nada, 200 sin escribir.
+    Los tipos son comunes a todas las cooperativas: solo el administrador de plataforma.
     Auditoría: CON_TIPO_ASIENTO_EDITADO."""
     return tipos_conceptos.editar_tipo(
         conn, id_tipo, datos, usuario, ip_cliente(request.scope)

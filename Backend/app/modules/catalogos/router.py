@@ -110,6 +110,8 @@ def crear_tipo_documento(
     request: Request,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
 ) -> SolicitudAceptada:
+    """Solicita un tipo de documento nuevo; rige cuando otra persona aprueba. Es común a
+    todas las cooperativas: solo el administrador de plataforma."""
     if payload.version is not None:
         raise problema(422, "REGLAS_INVALIDAS", "Un tipo nuevo no tiene versión.")
     return _solicitar_tipo_documento(payload.codigo, payload, request, usuario)
@@ -126,6 +128,8 @@ def editar_tipo_documento(
     request: Request,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
 ) -> SolicitudAceptada:
+    """Solicita el cambio de un tipo de documento; rige cuando otra persona aprueba. Es
+    común a todas las cooperativas: solo el administrador de plataforma."""
     if payload.version is None:
         raise problema(422, "REGLAS_INVALIDAS", "Indica la versión del tipo actual.")
     return _solicitar_tipo_documento(codigo, payload, request, usuario)

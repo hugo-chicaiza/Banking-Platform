@@ -14345,6 +14345,7 @@
         ]
       },
       "post": {
+        "description": "Solicita un tipo de documento nuevo; rige cuando otra persona aprueba. Es común a\ntodas las cooperativas: solo el administrador de plataforma.",
         "operationId": "crear_tipo_documento_api_v1_catalogos_tipos_documento_post",
         "requestBody": {
           "content": {
@@ -14903,6 +14904,7 @@
     },
     "/api/v1/catalogos/tipos-documento/{codigo}": {
       "patch": {
+        "description": "Solicita el cambio de un tipo de documento; rige cuando otra persona aprueba. Es\ncomún a todas las cooperativas: solo el administrador de plataforma.",
         "operationId": "editar_tipo_documento_api_v1_catalogos_tipos_documento__codigo__patch",
         "parameters": [
           {

@@ -76,8 +76,8 @@ def test_el_admin_de_una_cooperativa_no_escribe_un_catalogo_comun(metodo, url):
     cliente, conn = _cliente()
     cuerpo = None if metodo == "DELETE" else {"estado": "I"}
     respuesta = cliente.request(metodo, url, json=cuerpo)
-    # Un cuerpo que no cumple el esquema no llega a escribir: da igual el 422
-    assert respuesta.status_code in (403, 422), respuesta.text
+    assert respuesta.status_code == 403, respuesta.text
+    assert respuesta.json()["code"] == "SIN_PERMISO"
     conn.execute.assert_not_called()
 
 
