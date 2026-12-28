@@ -212,10 +212,11 @@ def lab(monkeypatch, tmp_path):
     monkeypatch.setattr(tarjetas, "pan_de_prueba", lambda *_: PAN)
     sobres = sobre_pin.ServicioSobres(
         sobre_pin.AlmacenDisco(tmp_path),
-        sobre_pin.Cifrador(bytes(range(32))),
+        sobre_pin.Cifrador(bytes(range(32)), id_entidad=1),
         "Cooperativa de prueba",
         "example.invalid",
         30,
+        id_entidad=1,
     )
     monkeypatch.setattr(sobre_pin, "obtener_servicio", lambda: sobres)
     monkeypatch.setattr(

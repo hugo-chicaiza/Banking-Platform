@@ -27,6 +27,20 @@ class Guardado:
     contenido: bytes
     tipo_contenido: str
     analisis: Analisis
+    id_entidad: int | None = None
+
+
+def _filtro_entidad(clave: str, id_entidad: int) -> dict[str, Any]:
+    """Documentos de la entidad; los legados (sin idEntidad) solo en entidad 1."""
+    if id_entidad == 1:
+        return {"_id": clave, "$or": [{"idEntidad": 1}, {"idEntidad": None}]}
+    return {"_id": clave, "idEntidad": id_entidad}
+
+
+def _entidad_visible(doc_entidad: int | None, id_entidad: int) -> bool:
+    if id_entidad == 1:
+        return doc_entidad in (None, 1)
+    return doc_entidad == id_entidad
 
 
 class AlmacenDocumentos(Protocol):
@@ -40,19 +54,20 @@ class AlmacenDocumentos(Protocol):
         sha256: str,
         origen: str,
         analisis: Analisis,
+        id_entidad: int,
     ) -> None:
         """Inserta un documento nuevo; nunca sobrescribe (una clave ya usada falla)."""
         ...
 
-    def leer(self, clave: str) -> Guardado:
-        """DocumentoInexistente si no está."""
+    def leer(self, clave: str, id_entidad: int) -> Guardado:
+        """DocumentoInexistente si no está o pertenece a otra entidad."""
         ...
 
-    def eliminar(self, clave: str) -> None:
-        """Borra el documento si existe (compensación o limpieza de huérfanos)."""
+    def eliminar(self, clave: str, id_entidad: int) -> None:
+        """Borra el documento si existe en la entidad (compensación o huérfanos)."""
         ...
 
-    def marcar_analisis(self, clave: str, analisis: Analisis) -> None:
+    def marcar_analisis(self, clave: str, analisis: Analisis, id_entidad: int) -> None:
         """Resultado del análisis de malware."""
         ...
 
@@ -76,6 +91,7 @@ class AlmacenMongo:
         sha256: str,
         origen: str,
         analisis: Analisis,
+        id_entidad: int,
     ) -> None:
         from pymongo.errors import PyMongoError
 
@@ -89,39 +105,46 @@ class AlmacenMongo:
                     "sha256": sha256,
                     "origen": origen,
                     "analisis": analisis,
+                    "idEntidad": id_entidad,
                     "creadoEn": datetime.now(UTC),
                 }
             )
         except PyMongoError as exc:
             raise ErrorAlmacen(type(exc).__name__) from None
 
-    def leer(self, clave: str) -> Guardado:
+    def leer(self, clave: str, id_entidad: int) -> Guardado:
         from pymongo.errors import PyMongoError
 
         try:
             doc = self._coleccion.find_one(
-                {"_id": clave}, {"contenido": 1, "tipoContenido": 1, "analisis": 1}
+                _filtro_entidad(clave, id_entidad),
+                {"contenido": 1, "tipoContenido": 1, "analisis": 1, "idEntidad": 1},
             )
         except PyMongoError as exc:
             raise ErrorAlmacen(type(exc).__name__) from None
         if doc is None:
             raise DocumentoInexistente()
-        return Guardado(bytes(doc["contenido"]), doc["tipoContenido"], doc["analisis"])
+        return Guardado(
+            bytes(doc["contenido"]),
+            doc["tipoContenido"],
+            doc["analisis"],
+            doc.get("idEntidad"),
+        )
 
-    def eliminar(self, clave: str) -> None:
+    def eliminar(self, clave: str, id_entidad: int) -> None:
         from pymongo.errors import PyMongoError
 
         try:
-            self._coleccion.delete_one({"_id": clave})
+            self._coleccion.delete_one(_filtro_entidad(clave, id_entidad))
         except PyMongoError as exc:
             raise ErrorAlmacen(type(exc).__name__) from None
 
-    def marcar_analisis(self, clave: str, analisis: Analisis) -> None:
+    def marcar_analisis(self, clave: str, analisis: Analisis, id_entidad: int) -> None:
         from pymongo.errors import PyMongoError
 
         try:
             resultado = self._coleccion.update_one(
-                {"_id": clave},
+                _filtro_entidad(clave, id_entidad),
                 {"$set": {"analisis": analisis, "analizadoEn": datetime.now(UTC)}},
             )
         except PyMongoError as exc:
@@ -146,6 +169,7 @@ class AlmacenMemoria:
         sha256: str,
         origen: str,
         analisis: Analisis,
+        id_entidad: int,
     ) -> None:
         if clave in self.documentos:
             raise ErrorAlmacen("DuplicateKeyError")
@@ -156,18 +180,27 @@ class AlmacenMemoria:
             "sha256": sha256,
             "origen": origen,
             "analisis": analisis,
+            "idEntidad": id_entidad,
         }
 
-    def leer(self, clave: str) -> Guardado:
+    def leer(self, clave: str, id_entidad: int) -> Guardado:
         doc = self.documentos.get(clave)
-        if doc is None:
+        if doc is None or not _entidad_visible(doc.get("idEntidad"), id_entidad):
             raise DocumentoInexistente()
-        return Guardado(doc["contenido"], doc["tipoContenido"], doc["analisis"])
+        return Guardado(
+            doc["contenido"],
+            doc["tipoContenido"],
+            doc["analisis"],
+            doc.get("idEntidad"),
+        )
 
-    def eliminar(self, clave: str) -> None:
-        self.documentos.pop(clave, None)
+    def eliminar(self, clave: str, id_entidad: int) -> None:
+        doc = self.documentos.get(clave)
+        if doc is not None and _entidad_visible(doc.get("idEntidad"), id_entidad):
+            self.documentos.pop(clave, None)
 
-    def marcar_analisis(self, clave: str, analisis: Analisis) -> None:
-        if clave not in self.documentos:
+    def marcar_analisis(self, clave: str, analisis: Analisis, id_entidad: int) -> None:
+        doc = self.documentos.get(clave)
+        if doc is None or not _entidad_visible(doc.get("idEntidad"), id_entidad):
             raise DocumentoInexistente()
-        self.documentos[clave]["analisis"] = analisis
+        doc["analisis"] = analisis
