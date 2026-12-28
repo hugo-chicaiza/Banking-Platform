@@ -745,3 +745,27 @@ def test_la_entidad_nueva_recibe_sus_meses_abiertos(bases: tuple[_Bd, _Bd]) -> N
         ("11", "ABIERTO", None),
         ("12", "ABIERTO", None),
     ]
+
+
+def test_la_entidad_con_algun_periodo_recibe_los_que_le_faltan(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    coop.poner(
+        "Contabilidad.PeriodoContable",
+        {"Anio": "2026", "Mes": "11", "Estado": "ABIERTO"},
+        {"Anio": "2026", "Mes": "12", "Estado": "ABIERTO"},
+    )
+    coop.poner(
+        "Contabilidad.PeriodoContable",
+        {"Anio": "2026", "Mes": "11", "Estado": "CERRADO", "CerradoPor": USUARIO},
+        entidad=2,
+    )
+
+    semillas.sembrar(2)
+
+    nuevos = coop.filas("Contabilidad.PeriodoContable")
+    assert [(p["Mes"], p["Estado"]) for p in nuevos] == [
+        ("11", "CERRADO"),
+        ("12", "ABIERTO"),
+    ]

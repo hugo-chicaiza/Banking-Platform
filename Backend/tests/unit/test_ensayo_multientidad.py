@@ -207,7 +207,9 @@ class Falso(e.Ensayo):
         estados: dict[str, tuple[bool, bool]],
         rompe: str = "",
         otra_entidad: bool = False,
+        sin_aplicar: tuple[str, ...] = (),
     ) -> None:
+        self.sin_aplicar = sin_aplicar
         self.trabajo = trabajo
         self.estados = estados
         self.rompe = rompe
@@ -231,6 +233,9 @@ class Falso(e.Ensayo):
 
     def estado(self, base):
         return self.estados[base]
+
+    def pendientes(self, base):
+        return [n for n in e.MIGRACIONES[base] if n in self.sin_aplicar]
 
     def politicas(self, base):
         return self.sueltas
@@ -327,8 +332,8 @@ def bajadas(registro: list[str]) -> list[str]:
 def test_copia_limpia_ensaya_todas_las_reversiones(tmp_path):
     f = correr(tmp_path, (LIMPIA, LIMPIA))
     assert not f.fallos and not f.avisos
-    # Dos vueltas de dos migraciones por base
-    assert len(bajadas(f.registro)) == 8
+    # Dos vueltas de cada migración
+    assert len(bajadas(f.registro)) == 2 * sum(map(len, e.MIGRACIONES.values()))
     assert [x for x in f.registro if x.startswith("fase 3")] == [
         "fase 3 up",
         "fase 3 down",
@@ -351,6 +356,41 @@ def test_copia_con_todo_aplicado_retira_la_fase_4_y_no_revierte_migraciones(tmp_
             assert f.registro.index(f"{base} {guion}.sql") < primera_subida
         assert f"fuga {base}" in f.registro
         assert any(a.startswith(f"{base}: la copia ya trae") for a in f.avisos)
+
+
+def test_copia_aplicada_ensaya_la_reversion_de_las_que_no_trae(tmp_path):
+    pendientes = (
+        "202612281200_sesion_actividad_entidad",
+        "202612281201_acceso_sin_entidad",
+    )
+    f = correr(tmp_path, (APLICADA, APLICADA), sin_aplicar=pendientes)
+    assert not f.fallos
+    # Solo esas, en orden inverso, y vuelven a subir
+    assert bajadas(f.registro) == [
+        f"seguridad {n}.down.sql" for n in reversed(pendientes)
+    ]
+    ultima = f.registro.index(bajadas(f.registro)[-1])
+    for nombre in pendientes:
+        assert f"seguridad {nombre}.up.sql" in f.registro[ultima:]
+
+
+def test_pendientes_solo_las_que_la_copia_no_trae(tmp_path, monkeypatch):
+    f = e.Ensayo.__new__(e.Ensayo)
+    ausente = e.YA_APLICADA["202612281201_acceso_sin_entidad"]
+    monkeypatch.setattr(f, "filas", lambda _, sql: [(0 if sql == ausente else 1,)])
+    assert f.pendientes("seguridad") == ["202612281201_acceso_sin_entidad"]
+    assert f.pendientes("cooperativa") == []
+
+
+def test_las_posteriores_a_la_multientidad_se_ensayan():
+    ensayadas = {n for nombres in e.MIGRACIONES.values() for n in nombres}
+    assert set(e.YA_APLICADA) <= ensayadas
+    assert {n[:12] for n in e.YA_APLICADA} == {
+        "202612281000",
+        "202612281100",
+        "202612281200",
+        "202612281201",
+    }
 
 
 def test_cada_base_segun_su_estado(tmp_path):

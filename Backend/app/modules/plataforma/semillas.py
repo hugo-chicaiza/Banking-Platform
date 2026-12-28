@@ -150,7 +150,6 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         "Contabilidad",
         "PeriodoContable",
         ("Anio", "Mes"),
-        alcance=("IdEntidad",),
         sobreescrituras=(
             ("Estado", "ABIERTO"),
             ("FechaCierre", None),
