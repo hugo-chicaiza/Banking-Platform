@@ -397,10 +397,13 @@ TABLAS_SEGURIDAD: tuple[TablaSemilla, ...] = (
     ),
     TablaSemilla("Seguridad", "PestanaRol", ("Pestana",), alcance=("IdEntidad",)),
     TablaSemilla("Auditoria", "ReglaAlerta", ("Codigo",)),
-    TablaSemilla("Sistema", "TareaEntidad", ("Codigo",)),
 )
 
+# Se leen de la plantilla y no se copian
+TABLAS_SOLO_LEIDAS: tuple[Clave, ...] = (_COMISION_VALOR,)
+
 EXCLUIDAS = {
+    "Sistema.TareaEntidad": "solo guarda cambios; sin fila vale el catálogo",
     "Credito.ParametroPolitica": "es de solo lectura; la política va en Parametros",
     "Transacciones.ComisionImpuesto": (
         "cada tratamiento tributario exige una solicitud aprobada de la entidad"
@@ -565,6 +568,23 @@ def _ordenar_por_autoreferencia(spec: TablaSemilla, filas: list[Fila]) -> list[F
     return ordenadas
 
 
+def _agencia_sin_choques(fila: Fila, existentes: Iterable[Any]) -> None:
+    """La entidad puede tener ya sucursales con el identificador o el código de la
+    matriz de la plantilla. Sigue la convención de organización: MAX + 1."""
+    ids = {str(f["IdAgencia"]).strip() for f in existentes}
+    if str(fila["IdAgencia"]).strip() in ids:
+        numero = max((int(i) for i in ids if i.isdigit()), default=0) + 1
+        if numero > 999:
+            raise SemillaError("No hay identificadores de agencia disponibles.")
+        fila["IdAgencia"] = f"{numero:03d}"
+    codigo = str(fila.get("Codigo") or "").strip()
+    if codigo and codigo.upper() in {
+        str(f["Codigo"]).strip().upper() for f in existentes
+    }:
+        # Codigo es varchar(20)
+        fila["Codigo"] = f"{codigo[:16]}-{fila['IdAgencia']}"
+
+
 class _Siembra:
     """Escritura de una base, con los remapeos de identificadores."""
 
@@ -678,9 +698,12 @@ class _Siembra:
         claves: dict[tuple[Any, ...], Any] = {}
         repetidas: set[tuple[Any, ...]] = set()
         alcances: set[tuple[Any, ...]] = set()
-        for f in conn.execute(
-            select(*t.c).where(t.c.IdEntidad == self.nueva)
-        ).mappings():
+        existentes = (
+            conn.execute(select(*t.c).where(t.c.IdEntidad == self.nueva))
+            .mappings()
+            .all()
+        )
+        for f in existentes:
             clave = tuple(f[c] for c in spec.clave_natural)
             if clave in claves:
                 repetidas.add(clave)
@@ -709,6 +732,8 @@ class _Siembra:
                     descartados.add(origen[id_col])
                 continue
             else:
+                if spec.clave == _AGENCIA:
+                    _agencia_sin_choques(fila, existentes)
                 valores = {k: v for k, v in fila.items() if k != meta.identidad}
                 resultado = conn.execute(insert(t).values(valores))
                 insertadas += 1

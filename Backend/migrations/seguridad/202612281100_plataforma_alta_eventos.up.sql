@@ -19,8 +19,8 @@ BEGIN TRANSACTION;
 
 INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
 SELECT e.CodigoEvento, e.Modulo, e.Severidad, e.EnTransaccion
-FROM (VALUES ('PLATAFORMA_ENTIDAD_SEMBRADA', 'seguridad', 'Sensible', 1),
-             ('PLATAFORMA_PRIMER_ADMIN_CREADO', 'seguridad', 'Seguridad', 1))
+FROM (VALUES ('PLATAFORMA_ENTIDAD_SEMBRADA', 'seguridad', 'Sensible', 0),
+             ('PLATAFORMA_PRIMER_ADMIN_CREADO', 'seguridad', 'Seguridad', 0))
     AS e(CodigoEvento, Modulo, Severidad, EnTransaccion)
 WHERE NOT EXISTS (SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK, HOLDLOCK)
                   WHERE CodigoEvento = e.CodigoEvento);

@@ -4,6 +4,8 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+from app.core.database.entidad import ENTIDAD_SQL
+
 _PROYECCION = (
     "SELECT IdEntidad, Nombre, RUC, Estado, IdOrganizacionWorkOS, "
     "CONVERT(varchar(36), Referencia) AS Referencia FROM Organizacion.Entidad"
@@ -111,7 +113,8 @@ def matriz_activa(conn: Connection) -> str | None:
     valor = conn.scalar(
         text(
             "SELECT TOP (1) RTRIM(IdAgencia) FROM Organizacion.Agencia "
-            "WHERE TipoAgencia = 'Matriz' AND Estado = 'A' ORDER BY IdAgencia"
+            "WHERE TipoAgencia = 'Matriz' AND Estado = 'A' "
+            f"AND IdEntidad = {ENTIDAD_SQL} ORDER BY IdAgencia"  # nosec B608
         )
     )
     return str(valor) if valor else None
@@ -125,6 +128,7 @@ def primer_administrador_id(conn: Connection) -> int | None:
             "FROM Organizacion.Usuarios "
             "WHERE (KeyUsuario IS NULL OR KeyUsuario <> 'sys') "
             "  AND ',' + COALESCE(RolesWorkOS, '') + ',' LIKE '%,ADMIN,%' "
+            f"  AND IdEntidad = {ENTIDAD_SQL} "  # nosec B608
             "ORDER BY UsuarioID"
         )
     )

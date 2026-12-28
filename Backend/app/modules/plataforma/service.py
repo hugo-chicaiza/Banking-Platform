@@ -29,7 +29,7 @@ from app.core.security.audit import (
 from app.core.security.auth import Usuario
 from app.integrations.workos_client import get_workos
 from app.modules.auth import service as auth_service
-from app.modules.auth.schemas import EstadoInvitacion, UsuarioCreate, UsuarioDetalle
+from app.modules.auth.schemas import UsuarioCreate, UsuarioDetalle
 from app.modules.plataforma import repository
 from app.modules.plataforma.schemas import (
     EntidadAlta,
@@ -342,9 +342,13 @@ def guardar_modulos(
 # --- Inicialización de cooperativa -------------------------------------------------
 
 
-def _sembrar_datos_iniciales(id_entidad: int, actor: dict[str, Any]) -> None:
+def _sembrar_datos_iniciales(
+    id_entidad: int, actor: dict[str, Any], id_usuario: int | None = None
+) -> None:
+    """Sin `id_usuario` crea la matriz y los catálogos; con él completa los accesos
+    por rol, que exigen un usuario de la entidad. Repetible."""
     try:
-        sembrar_entidad(id_entidad)
+        sembrar_entidad(id_entidad, id_usuario=id_usuario)
     except ValueError as exc:
         registrar(
             _evento(
@@ -376,14 +380,69 @@ def _sembrar_datos_iniciales(id_entidad: int, actor: dict[str, Any]) -> None:
             "SIEMBRA_NO_DISPONIBLE",
             "No se pudieron sembrar los datos iniciales. Intente de nuevo.",
         ) from None
-    registrar(
-        _evento(
-            _EVENTO_PLATAFORMA["siembra"],
-            id_entidad,
-            actor,
-            "Datos iniciales de la entidad sembrados",
+
+
+@contextmanager
+def _en_la_entidad(
+    destino: entidad_actual.Entidad, actor: dict[str, Any]
+) -> Iterator[None]:
+    """Paso del primer administrador con las conexiones en la entidad destino. Los
+    fallos se auditan fuera del bloque, en la entidad de quien pide."""
+    try:
+        with entidad_actual.en_entidad(destino):
+            yield
+    except HTTPException as exc:
+        registrar(
+            _evento(
+                _EVENTO_PLATAFORMA["primer_admin"],
+                destino.id,
+                actor,
+                f"No se pudo completar el primer administrador: {exc.status_code}",
+                resultado="Fallido",
+            )
         )
-    )
+        raise
+    except (SQLAlchemyError, RuntimeError) as exc:
+        logger.warning(
+            "plataforma: primer admin fallido entidad=%s tipo=%s",
+            destino.id,
+            type(exc).__name__,
+        )
+        registrar(
+            _evento(
+                _EVENTO_PLATAFORMA["primer_admin"],
+                destino.id,
+                actor,
+                f"No se pudo completar el primer administrador: {type(exc).__name__}",
+                resultado="Fallido",
+            )
+        )
+        raise problema(
+            503,
+            "PRIMER_ADMIN_NO_DISPONIBLE",
+            "No se pudo crear el primer administrador. Intente de nuevo.",
+        ) from None
+
+
+def _primer_admin_existente(
+    conn: Connection, datos: PrimerAdministradorEntrada
+) -> int | None:
+    """UsuarioID del administrador ya registrado; 409 si es otra persona."""
+    id_existente = repository.primer_administrador_id(conn)
+    if id_existente is None:
+        return None
+    existente = auth_service._cargar(conn, id_existente)
+    if (
+        existente["NombreUsuario"] != datos.username
+        or str(existente["Email"]).lower() != datos.email
+        or existente["Cedula"] != datos.cedula
+    ):
+        raise problema(
+            409,
+            "PRIMER_ADMIN_YA_EXISTE",
+            "La entidad ya tiene un administrador registrado.",
+        )
+    return id_existente
 
 
 def _resolver_agencia_primer_admin(id_agencia: str | None) -> str:
@@ -399,74 +458,53 @@ def _resolver_agencia_primer_admin(id_agencia: str | None) -> str:
         return agencia
 
 
-def _asegurar_primer_admin(
-    datos: PrimerAdministradorEntrada, id_agencia: str, usuario: Usuario
-) -> UsuarioDetalle:
-    usuario_alta = UsuarioCreate(
+def _crear_primer_admin(
+    datos: PrimerAdministradorEntrada, usuario: Usuario
+) -> tuple[int, bool]:
+    """(UsuarioID, si se creó en esta llamada). Todavía sin invitación."""
+    alta = UsuarioCreate(
         username=datos.username,
         nombres=datos.nombres,
         apellidos=datos.apellidos,
         email=datos.email,
         cedula=datos.cedula,
-        id_agencia=id_agencia,
+        id_agencia=_resolver_agencia_primer_admin(datos.id_agencia),
         rol="ADMIN",
     )
-    invitacion_creada: str | None = None
     try:
-        with _transaccion_entidad_seguridad() as conn_seg:
-            id_existente = repository.primer_administrador_id(conn_seg)
-            if id_existente is not None:
-                existente = auth_service._cargar(conn_seg, id_existente, bloquear=True)
-                mismo_admin = (
-                    existente["NombreUsuario"] == usuario_alta.username
-                    and str(existente["Email"]).lower() == usuario_alta.email
-                    and existente["Cedula"] == usuario_alta.cedula
-                )
-                if not mismo_admin:
-                    raise problema(
-                        409,
-                        "PRIMER_ADMIN_YA_EXISTE",
-                        "La entidad ya tiene un administrador registrado.",
-                    )
-                if existente["KeyUsuario"] is not None:
-                    return auth_service._detalle(
-                        conn_seg, existente, estado_invitacion=None
-                    )
-                pendiente = auth_service._invitacion_pendiente(usuario_alta.email)
-                estado_inv: EstadoInvitacion | None = "pending"
-                if pendiente is None:
-                    miembro = auth_service._resolver_sin_vinculo(conn_seg, existente)
-                    if miembro is None:
-                        auth_service._invitar(usuario_alta.email, "ADMIN", usuario)
-                    else:
-                        existente = auth_service._cargar(conn_seg, id_existente)
-                        estado_inv = None
-                return auth_service._detalle(
-                    conn_seg, existente, estado_invitacion=estado_inv
-                )
-
-            auth_service.comprobar_alta_disponible(conn_seg, usuario_alta)
-            id_nuevo = auth_service.insertar_alta(conn_seg, usuario_alta, usuario)
-            if auth_service._invitacion_pendiente(usuario_alta.email) is None:
-                invitacion = auth_service._invitar(usuario_alta.email, "ADMIN", usuario)
-                invitacion_creada = invitacion.id
-            return auth_service._detalle(
-                conn_seg,
-                auth_service._cargar(conn_seg, id_nuevo),
-                estado_invitacion="pending",
+        with _transaccion_entidad_seguridad() as conn:
+            # Dos peticiones a la vez no crean dos administradores
+            auth_service._serializar_cambios_administrativos(conn)
+            if (existente := _primer_admin_existente(conn, datos)) is not None:
+                return existente, False
+            auth_service.comprobar_alta_disponible(conn, alta)
+            # El solicitante es de otra entidad: no puede figurar como autor aquí
+            return (
+                auth_service.insertar_alta(conn, alta, usuario, autoasignado=True),
+                True,
             )
-    except SQLAlchemyError as exc:
-        if invitacion_creada is not None:
-            id_inv = invitacion_creada
-            auth_service._deshacer([lambda: auth_service._revocar_invitacion(id_inv)])
-        if isinstance(exc, IntegrityError):
-            raise auth_service._duplicado() from None
-        raise
-    except Exception:
-        if invitacion_creada is not None:
-            id_inv = invitacion_creada
-            auth_service._deshacer([lambda: auth_service._revocar_invitacion(id_inv)])
-        raise
+    except IntegrityError:
+        raise auth_service._duplicado() from None
+
+
+def _invitar_primer_admin(id_usuario: int, usuario: Usuario) -> UsuarioDetalle:
+    """Invita a la organización de la entidad, o vincula a quien ya es miembro.
+    Repetible: no reenvía una invitación pendiente."""
+    with _transaccion_entidad_seguridad() as conn:
+        fila = auth_service._cargar(conn, id_usuario, bloquear=True)
+        if fila["KeyUsuario"] is not None:
+            return auth_service._detalle(conn, fila)
+        email = str(fila["Email"])
+        if auth_service._invitacion_pendiente(email) is None:
+            # Un usuario de WorkOS de otra organización también se invita
+            conocido = auth_service._usuario_workos(email)
+            if conocido and auth_service._membresia(conocido.id):
+                auth_service._resolver_sin_vinculo(conn, fila)
+                return auth_service._detalle(
+                    conn, auth_service._cargar(conn, id_usuario)
+                )
+            auth_service._invitar(email, "ADMIN", usuario)
+        return auth_service._detalle(conn, fila, estado_invitacion="pending")
 
 
 def inicializar_entidad(
@@ -477,8 +515,8 @@ def inicializar_entidad(
 ) -> EntidadInicializada:
     """Siembra datos iniciales y crea o completa el primer administrador de la entidad.
 
-    Idempotente: puede reintentarse tras una interrupción sin duplicar datos ni
-    invitaciones. Mantiene la entidad inactiva hasta que la activación esté habilitada.
+    Puede reintentarse tras una interrupción sin duplicar datos ni invitaciones. La
+    entidad sigue inactiva hasta que la activación esté habilitada.
     """
     if id_entidad == _PRINCIPAL:
         raise problema(
@@ -495,67 +533,39 @@ def inicializar_entidad(
             "ORGANIZACION_PENDIENTE",
             "La entidad aún no tiene organización en WorkOS.",
         )
-
-    _sembrar_datos_iniciales(id_entidad, actor)
-
-    entidad_destino = entidad_actual.Entidad(
-        id=id_entidad,
-        organizacion=organizacion,
-        activa=fila["Estado"] == "A",
+    destino = entidad_actual.Entidad(
+        id=id_entidad, organizacion=organizacion, activa=fila["Estado"] == "A"
     )
-    try:
-        with entidad_actual.en_entidad(entidad_destino):
-            id_agencia = _resolver_agencia_primer_admin(datos.id_agencia)
-            administrador = _asegurar_primer_admin(datos, id_agencia, usuario)
-    except HTTPException as exc:
-        registrar(
-            _evento(
-                _EVENTO_PLATAFORMA["primer_admin"],
-                id_entidad,
-                actor,
-                f"No se pudo crear el primer administrador: {exc.status_code}",
-                resultado="Fallido",
-            )
-        )
-        raise
-    except SQLAlchemyError as exc:
-        logger.warning(
-            "plataforma: primer admin fallido entidad=%s tipo=%s",
-            id_entidad,
-            type(exc).__name__,
-        )
-        registrar(
-            _evento(
-                _EVENTO_PLATAFORMA["primer_admin"],
-                id_entidad,
-                actor,
-                f"No se pudo crear el primer administrador: {type(exc).__name__}",
-                resultado="Fallido",
-            )
-        )
-        raise problema(
-            503,
-            "PRIMER_ADMIN_NO_DISPONIBLE",
-            "No se pudo crear el primer administrador. Intente de nuevo.",
-        ) from None
 
+    # Un administrador distinto se rechaza antes de sembrar
+    with _en_la_entidad(destino, actor), _transaccion_entidad_seguridad() as conn:
+        id_admin = _primer_admin_existente(conn, datos)
+    if id_admin is None:
+        _sembrar_datos_iniciales(id_entidad, actor)
+        with _en_la_entidad(destino, actor):
+            id_admin, creado = _crear_primer_admin(datos, usuario)
+        if creado:
+            registrar(
+                _evento(
+                    _EVENTO_PLATAFORMA["primer_admin"],
+                    id_entidad,
+                    actor,
+                    "Primer administrador de la entidad creado",
+                    {"despues": {"idUsuario": id_admin, "rol": "ADMIN"}},
+                )
+            )
+
+    _sembrar_datos_iniciales(id_entidad, actor, id_usuario=id_admin)
     registrar(
         _evento(
-            _EVENTO_PLATAFORMA["primer_admin"],
+            _EVENTO_PLATAFORMA["siembra"],
             id_entidad,
             actor,
-            "Primer administrador de la entidad creado",
-            {
-                "despues": {
-                    "idUsuario": administrador.id_usuario,
-                    "idAgencia": administrador.id_agencia,
-                    "rol": "ADMIN",
-                }
-            },
+            "Datos iniciales de la entidad sembrados",
         )
     )
+    with _en_la_entidad(destino, actor):
+        administrador = _invitar_primer_admin(id_admin, usuario)
     return EntidadInicializada(
-        entidad=_salida(fila),
-        sembrada=True,
-        administrador=administrador,
+        entidad=_salida(fila), sembrada=True, administrador=administrador
     )

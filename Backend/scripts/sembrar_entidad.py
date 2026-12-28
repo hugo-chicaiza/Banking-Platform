@@ -2,6 +2,9 @@
 
 Desde Backend: python -m scripts.sembrar_entidad <id_entidad> [--plantilla 1] [--usuario N]
 Es repetible: no duplica filas ni modifica lo que la entidad ya tiene.
+
+Se ejecuta con login administrativo (no con el usuario de la aplicación) y con las
+políticas de aislamiento activas: cada conexión fija la entidad en la que lee o escribe.
 """
 
 import argparse

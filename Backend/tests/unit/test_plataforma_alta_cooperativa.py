@@ -15,7 +15,7 @@ from app.core.database import entidad as entidad_actual
 from app.core.security import plataforma
 from app.core.security.audit import EventoAuditoria
 from app.main import app
-from app.modules.auth import agencias as multiagencia
+from app.modules.auth import agencias_repository
 from app.modules.auth import repository as auth_repository
 from app.modules.auth import service as auth_service
 from app.modules.plataforma import repository, service
@@ -56,7 +56,8 @@ class BasePlataforma:
         }
         self.matrices: dict[int, str] = {2: "001"}
         self.usuarios: dict[int, list[dict[str, object]]] = {}
-        self.asignaciones: list[tuple[int, int, str]] = []
+        # (entidad en curso, usuario, agencia, autor, agencia del autor)
+        self.asignaciones: list[tuple[int, int, str, int, str | None]] = []
         self._seq_usuario = 10
 
     def obtener(
@@ -149,6 +150,21 @@ class BasePlataforma:
                 return dict(fila)
         return None
 
+    def guardar_asignacion(
+        self, _conn: object, usuario: int, agencia: str, _activa: bool, actor: int
+    ) -> None:
+        entidad = entidad_actual.id_actual()
+        # Como las claves foraneas compuestas: el autor es de la misma entidad
+        assert any(f["UsuarioID"] == actor for f in self.usuarios.get(entidad, []))
+        self.asignaciones.append((entidad, usuario, agencia, actor, None))
+
+    def historico(self, _conn: object, *args: object) -> None:
+        entidad = entidad_actual.id_actual()
+        usuario, _accion, agencia, _ant, _nueva, actor, agencia_actor = args
+        assert any(f["UsuarioID"] == actor for f in self.usuarios.get(entidad, []))
+        assert agencia_actor is None
+        assert (entidad, usuario, agencia, actor, None) in self.asignaciones
+
 
 class WorkOSInvitaciones:
     """Doble de WorkOS que registra organización de cada invitación y usuario."""
@@ -157,6 +173,7 @@ class WorkOSInvitaciones:
         self.invitaciones: list[SimpleNamespace] = []
         self.revocadas: list[str] = []
         self.fallar_al_invitar = False
+        self.conocidos: dict[str, str] = {}
 
     def list_invitations(
         self, *, email: str, organization_id: str
@@ -197,6 +214,11 @@ class WorkOSInvitaciones:
                 inv.state = "revoked"
 
     def list_users(self, *, email: str, limit: int = 1) -> list[SimpleNamespace]:
+        if email not in self.conocidos:
+            return []
+        return [SimpleNamespace(id=self.conocidos[email], email_verified=True)]
+
+    def list_organization_memberships(self, **_filtros: object) -> list[object]:
         return []
 
 
@@ -204,7 +226,7 @@ class WorkOSInvitaciones:
 class Entorno:
     base: BasePlataforma
     workos: WorkOSInvitaciones
-    siembras: list[int]
+    siembras: list[tuple[int, int | None]]
     eventos: list[EventoAuditoria]
 
 
@@ -212,7 +234,7 @@ class Entorno:
 def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
     base = BasePlataforma()
     workos = WorkOSInvitaciones()
-    siembras: list[int] = []
+    siembras: list[tuple[int, int | None]] = []
     eventos: list[EventoAuditoria] = []
 
     monkeypatch.setattr(repository, "obtener", base.obtener)
@@ -226,11 +248,11 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
     monkeypatch.setattr(auth_repository, "bloqueo_vigente", lambda _conn, _id: None)
     monkeypatch.setattr(auth_service, "_validar_agencia", lambda _conn, _ag: None)
     monkeypatch.setattr(
-        multiagencia,
-        "inicializar",
-        lambda _conn, uid, ids, _principal, _actor: base.asignaciones.extend(
-            (entidad_actual.id_actual(), uid, ag) for ag in ids
-        ),
+        agencias_repository, "guardar_asignacion", base.guardar_asignacion
+    )
+    monkeypatch.setattr(agencias_repository, "historico", base.historico)
+    monkeypatch.setattr(
+        auth_repository, "bloquear_cambios_administrativos", lambda _conn: True
     )
 
     @contextmanager
@@ -246,9 +268,15 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
         "get_workos",
         lambda: SimpleNamespace(user_management=workos),
     )
-    monkeypatch.setattr(
-        service, "sembrar_entidad", lambda id_entidad: siembras.append(id_entidad)
-    )
+
+    def sembrar(id_entidad: int, *, id_usuario: int | None = None) -> None:
+        # Como la siembra real, el usuario tiene que existir ya en la entidad
+        if id_usuario is not None:
+            ids = [f["UsuarioID"] for f in base.usuarios.get(id_entidad, [])]
+            assert id_usuario in ids
+        siembras.append((id_entidad, id_usuario))
+
+    monkeypatch.setattr(service, "sembrar_entidad", sembrar)
 
     return Entorno(base=base, workos=workos, siembras=siembras, eventos=eventos)
 
@@ -318,10 +346,12 @@ def test_alta_completa_siembra_invita_en_su_organizacion_y_audita(
     assert cuerpo["administrador"]["estado"] == "Invitado"
     assert cuerpo["administrador"]["estadoInvitacion"] == "pending"
 
-    assert entorno.siembras == [2]
+    uid = base.usuarios[2][0]["UsuarioID"]
+    assert entorno.siembras == [(2, None), (2, uid)]
     assert len(base.usuarios[2]) == 1
     assert 1 not in base.usuarios
-    assert base.asignaciones == [(2, base.usuarios[2][0]["UsuarioID"], "001")]
+    # El solicitante es de otra entidad: el autor es el propio administrador nuevo
+    assert base.asignaciones == [(2, uid, "001", uid, None)]
 
     assert len(workos.invitaciones) == 1
     inv = workos.invitaciones[0]
@@ -331,8 +361,8 @@ def test_alta_completa_siembra_invita_en_su_organizacion_y_audita(
     assert inv.inviter_user_id is None
 
     assert [(e.accion, e.resultado) for e in eventos] == [
-        ("PLATAFORMA_ENTIDAD_SEMBRADA", "Exitoso"),
         ("PLATAFORMA_PRIMER_ADMIN_CREADO", "Exitoso"),
+        ("PLATAFORMA_ENTIDAD_SEMBRADA", "Exitoso"),
     ]
 
 
@@ -361,26 +391,52 @@ def test_reintento_tras_fallo_de_siembra(
     concedido: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    eventos = entorno.eventos
-    siembras = entorno.siembras
+    bueno = service.sembrar_entidad
 
-    def sembrar_fallando(_id_entidad: int) -> None:
+    def sembrar_fallando(_id: int, *, id_usuario: int | None = None) -> None:
         raise SQLAlchemyError("sin conexion")
 
     monkeypatch.setattr(service, "sembrar_entidad", sembrar_fallando)
     fallo = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
     assert fallo.status_code == 503
     assert fallo.json()["code"] == "SIEMBRA_NO_DISPONIBLE"
-    assert [(e.accion, e.resultado) for e in eventos] == [
+    assert [(e.accion, e.resultado) for e in entorno.eventos] == [
         ("PLATAFORMA_ENTIDAD_SEMBRADA", "Fallido")
     ]
+    assert entorno.base.usuarios == {}
 
-    monkeypatch.setattr(
-        service, "sembrar_entidad", lambda id_entidad: siembras.append(id_entidad)
-    )
+    monkeypatch.setattr(service, "sembrar_entidad", bueno)
     exito = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
     assert exito.status_code == 200
-    assert siembras == [2]
+
+
+def test_reintento_tras_fallo_de_la_invitacion(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    entorno.workos.fallar_al_invitar = True
+    fallo = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    assert fallo.status_code == 503
+    assert len(entorno.base.usuarios[2]) == 1
+
+    entorno.workos.fallar_al_invitar = False
+    exito = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    assert exito.status_code == 200, exito.text
+    assert len(entorno.base.usuarios[2]) == 1
+    assert len(entorno.workos.invitaciones) == 1
+    creados = [
+        e for e in entorno.eventos if e.accion == "PLATAFORMA_PRIMER_ADMIN_CREADO"
+    ]
+    assert [e.resultado for e in creados] == ["Exitoso", "Fallido"]
+
+
+def test_quien_ya_esta_en_workos_sin_ser_miembro_tambien_se_invita(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    entorno.workos.conocidos[PRIMER_ADMIN["email"]] = "user_de_otra"
+    for _ in range(2):
+        respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+        assert respuesta.status_code == 200, respuesta.text
+    assert len(entorno.workos.invitaciones) == 1
 
 
 def test_reintento_cuando_usuario_sql_ya_existe_sin_invitacion(

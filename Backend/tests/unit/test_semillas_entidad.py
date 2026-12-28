@@ -180,6 +180,7 @@ def _plantilla(coop: _Bd, seg: _Bd) -> None:
         "Seguridad.PestanaRol", {"Pestana": "/a", "Roles": "ADMIN", "ModificadoPor": 1}
     )
     seg.poner("Sistema.TareaEntidad", {"Codigo": "T", "Estado": "A"})
+    seg.poner("Auditoria.ReglaAlerta", {"Codigo": "R"})
 
     c = coop.poner
     agencia = {"Telefono": "022", "Direccion": "Calle"}
@@ -466,7 +467,8 @@ def test_accesos_por_rol_solo_con_un_usuario_de_la_entidad_nueva(
     assert "Seguridad.AccesoFuncionRol" in resumen.excluidas
     assert "Seguridad.PestanaRol" in resumen.excluidas
     assert seg.filas("Seguridad.AccesoFuncionRol") == []
-    assert _uno(seg, "Sistema.TareaEntidad")["Codigo"] == "T"
+    assert "Sistema.TareaEntidad" in resumen.excluidas
+    assert seg.filas("Sistema.TareaEntidad") == []
 
     semillas.sembrar(2, id_usuario=USUARIO)
     assert _uno(seg, "Seguridad.AccesoFuncionRol")["ModificadoPor"] == USUARIO
@@ -483,7 +485,7 @@ def test_usuario_ajeno_falla_antes_de_escribir(bases: tuple[_Bd, _Bd]) -> None:
 def test_fallo_en_seguridad_se_completa_al_repetir(bases: tuple[_Bd, _Bd]) -> None:
     coop, seg = bases
     seg.sql(
-        "CREATE TRIGGER Sistema.falla BEFORE INSERT ON TareaEntidad "
+        "CREATE TRIGGER Auditoria.falla BEFORE INSERT ON ReglaAlerta "
         "BEGIN SELECT RAISE(ABORT, 'fallo'); END"
     )
     with pytest.raises(DBAPIError):
@@ -491,12 +493,39 @@ def test_fallo_en_seguridad_se_completa_al_repetir(bases: tuple[_Bd, _Bd]) -> No
     sembrada = coop.todo()
     assert seg.filas("Seguridad.PestanaRol") == []
 
-    seg.sql("DROP TRIGGER Sistema.falla")
+    seg.sql("DROP TRIGGER Auditoria.falla")
     semillas.sembrar(2, id_usuario=USUARIO)
 
     assert coop.todo() == sembrada
     assert len(seg.filas("Seguridad.PestanaRol")) == 1
-    assert len(seg.filas("Sistema.TareaEntidad")) == 1
+    assert len(seg.filas("Auditoria.ReglaAlerta")) == 1
+
+
+def test_la_matriz_no_choca_con_una_sucursal_de_la_entidad(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    coop.poner(
+        "Organizacion.Agencia",
+        {"IdAgencia": "001", "Codigo": "MAT", "TipoAgencia": "Sucursal"},
+        entidad=2,
+    )
+    coop.poner(
+        "Transacciones.SecuenciaComprobante",
+        {"IdAgencia": "001", "IdCanal": "VEN", "UltimoNumero": 7},
+    )
+
+    semillas.sembrar(2)
+    semillas.sembrar(2)
+
+    agencias = {f["TipoAgencia"]: f for f in coop.filas("Organizacion.Agencia")}
+    assert len(coop.filas("Organizacion.Agencia")) == 2
+    assert agencias["Sucursal"]["IdAgencia"] == "001"
+    assert agencias["Matriz"]["IdAgencia"] == "002"
+    assert agencias["Matriz"]["Codigo"] == "MAT-002"
+    # Lo que cuelga de la matriz la sigue
+    secuencias = coop.filas("Transacciones.SecuenciaComprobante")
+    assert {f["IdAgencia"] for f in secuencias} == {"002"}
 
 
 def test_sin_organizacion_no_se_siembra_interbancaria(
