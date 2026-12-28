@@ -1,5 +1,6 @@
 """Ensayo de multientidad: lo que se puede probar sin motor SQL."""
 
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -188,3 +189,253 @@ def test_el_default_nuevo_no_dispara_la_guarda_de_la_fase_3():
         / "202612251201_multientidad_default_contexto.up.sql"
     ).read_text(encoding="ascii")
     assert "SESSION_CONTEXT(N''IdEntidad'')), 1)) FOR IdEntidad" in sql
+
+
+# --- El ensayo según el estado de la copia ---
+
+LIMPIA = (False, False)
+APLICADA = (True, True)
+PREVIA_SIN_POLITICAS = (True, False)
+
+
+class Falso(e.Ensayo):
+    """Sin base: anota en `registro` lo que el guion haría, en orden."""
+
+    def __init__(
+        self,
+        trabajo: Path,
+        estados: dict[str, tuple[bool, bool]],
+        rompe: str = "",
+        otra_entidad: bool = False,
+    ) -> None:
+        self.trabajo = trabajo
+        self.estados = estados
+        self.rompe = rompe
+        self.otra_entidad = otra_entidad
+        self.fallos, self.avisos, self.tiempos = [], [], []
+        self.fase4_puesta = False
+        self.registro: list[str] = []
+        self.sueltas: list[tuple[str, bool]] = []
+
+    @contextmanager
+    def paso(self, nombre):
+        yield
+
+    def anotar(self, texto):
+        self.registro.append(texto)
+        if texto == self.rompe:
+            raise e.FalloEnsayo("roto")
+
+    def preparar(self):
+        self.anotar("preparar")
+
+    def estado(self, base):
+        return self.estados[base]
+
+    def politicas(self, base):
+        return self.sueltas
+
+    def orden(self, base, *sentencias, nombre=""):
+        self.anotar(f"{base} {sentencias[0]}")
+        self.sueltas = []
+
+    def aplicar(self, base, *archivos):
+        for archivo in archivos:
+            self.anotar(f"{base} {archivo.name}")
+
+    def generar_fase4(self, carpeta):
+        for base in e.BASES:
+            (carpeta / base).mkdir(parents=True)
+            for nombre in (
+                "00_base.up",
+                "00_base.down",
+                "10_politica_A.up",
+                "10_politica_A.down",
+                "20_rol.up",
+                "20_rol.down",
+                "activar_A",
+                "desactivar_A",
+            ):
+                (carpeta / base / f"{nombre}.sql").touch()
+
+    def generar_fase3(self, carpeta):
+        self.anotar("generar fase 3")
+
+    def fase3_ya_aplicada(self, base):
+        return self.estados[base][0]
+
+    def fase3(self, carpeta, sentido):
+        self.anotar(f"fase 3 {sentido}")
+
+    def verificar(self, etiqueta, funcion, *args):
+        pass
+
+    def esquema(self, base):
+        return {}
+
+    def particiones(self, base, nombre=""):
+        return {}
+
+    def propias(self, base):
+        return ["[a].[t]"]
+
+    def contar(self, base, tablas, entidad, usuario="", donde=""):
+        filas = (
+            3 if not donde else {"1": 2 if self.otra_entidad else 3, "2": 0}[donde[-1]]
+        )
+        return dict.fromkeys(tablas, filas)
+
+    def admin_de_la_copia(self, base):
+        return "login", "clave"
+
+    def permisos_de(self, base):
+        return set()
+
+    def efectivos(self, base):
+        return set()
+
+    def exportar_admin(self, base, credencial, momento):
+        return None
+
+    def aislamiento(self, reales, por_entidad):
+        self.anotar("aislamiento")
+
+    def insercion(self, base, reales):
+        pass
+
+    def negaciones(self, base):
+        pass
+
+    def respaldar(self, base, credencial):
+        pass
+
+    def fuga(self, base):
+        self.anotar(f"fuga {base}")
+
+
+def correr(tmp_path, estados, **opciones) -> Falso:
+    falso = Falso(tmp_path, dict(zip(e.BASES, estados, strict=True)), **opciones)
+    falso.correr()
+    return falso
+
+
+def bajadas(registro: list[str]) -> list[str]:
+    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20)."""
+    return [x for x in registro if x.endswith(".down.sql") and " 2026" in x]
+
+
+def test_copia_limpia_ensaya_todas_las_reversiones(tmp_path):
+    f = correr(tmp_path, (LIMPIA, LIMPIA))
+    assert not f.fallos and not f.avisos
+    # Dos vueltas de dos migraciones por base
+    assert len(bajadas(f.registro)) == 8
+    assert [x for x in f.registro if x.startswith("fase 3")] == [
+        "fase 3 up",
+        "fase 3 down",
+        "fase 3 up",
+        "fase 3 down",
+    ]
+    fuga = f.registro.index("fuga seguridad")
+    assert (
+        f.registro.index("aislamiento") < fuga < f.registro.index("fase 3 down", fuga)
+    )
+
+
+def test_copia_con_todo_aplicado_retira_la_fase_4_y_no_revierte_migraciones(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA))
+    assert not f.fallos
+    assert not bajadas(f.registro)
+    primera_subida = next(i for i, x in enumerate(f.registro) if " 2026" in x)
+    for base in e.BASES:
+        for guion in ("10_politica_A.down", "20_rol.down", "00_base.down"):
+            assert f.registro.index(f"{base} {guion}.sql") < primera_subida
+        assert f"fuga {base}" in f.registro
+        assert any(a.startswith(f"{base}: la copia ya trae") for a in f.avisos)
+
+
+def test_cada_base_segun_su_estado(tmp_path):
+    f = correr(tmp_path, (PREVIA_SIN_POLITICAS, LIMPIA))
+    assert not f.fallos
+    assert {x.split()[0] for x in bajadas(f.registro)} == {"seguridad"}
+    assert not any("10_politica_A.down" in x for x in f.registro[:2])
+
+
+def test_solo_se_retira_la_fase_4_de_la_base_que_la_trae(tmp_path):
+    f = correr(tmp_path, (APLICADA, LIMPIA))
+    assert not f.fallos
+    primera_subida = next(i for i, x in enumerate(f.registro) if " 2026" in x)
+    antes = f.registro[:primera_subida]
+    assert "cooperativa 00_base.down.sql" in antes
+    assert not any(x.startswith("seguridad ") for x in antes)
+
+
+@pytest.mark.parametrize(
+    "rompe", ["seguridad 20_rol.down.sql", "seguridad activar_A.sql"]
+)
+def test_la_reposicion_retira_las_politicas_antes_de_recrearlas(tmp_path, rompe):
+    class RompeUnaVez(Falso):
+        def anotar(self, texto):
+            roto, self.rompe = self.rompe, "" if texto == self.rompe else self.rompe
+            self.registro.append(texto)
+            if texto == roto:
+                raise e.FalloEnsayo("roto")
+
+    f = RompeUnaVez(tmp_path, dict.fromkeys(e.BASES, APLICADA), rompe=rompe)
+    f.correr()
+    assert len(f.fallos) == 1
+    repuesto = f.registro[f.registro.index(rompe) + 1 :]
+    for base in e.BASES:
+        assert repuesto.index(f"{base} 10_politica_A.down.sql") < repuesto.index(
+            f"{base} 10_politica_A.up.sql"
+        )
+    assert repuesto[-2:] == ["fuga cooperativa", "fuga seguridad"]
+
+
+def test_politica_sin_guion_se_retira_antes_de_la_base(tmp_path):
+    falso = Falso(tmp_path, dict.fromkeys(e.BASES, APLICADA))
+    falso.sueltas = [("[x].[Vieja]", False)]
+    falso.correr()
+    orden = falso.registro.index("cooperativa DROP SECURITY POLICY [x].[Vieja]")
+    assert orden < falso.registro.index("cooperativa 00_base.down.sql")
+
+
+def test_filas_de_otra_entidad_no_revierten_la_fase_3(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA), otra_entidad=True)
+    assert not f.fallos
+    assert "fase 3 down" not in f.registro
+    assert any("otra entidad" in a for a in f.avisos)
+
+
+@pytest.mark.parametrize(
+    "rompe",
+    [
+        "preparar",
+        "cooperativa 00_base.down.sql",
+        "cooperativa 202612251201_multientidad_default_contexto.up.sql",
+        "fase 3 up",
+        "aislamiento",
+    ],
+)
+def test_un_fallo_no_salta_la_prueba_de_fuga(tmp_path, rompe):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe=rompe)
+    assert f.fallos[0].startswith("interrumpido: FalloEnsayo")
+    assert f.registro[-2:] == ["fuga cooperativa", "fuga seguridad"]
+    # Con las políticas puestas: ya activas o repuestas
+    assert "cooperativa activar_A.sql" in f.registro or rompe == "preparar"
+
+
+def test_estado_de_la_copia():
+    assert not e.trae_migraciones(40, 0)
+    assert not e.trae_migraciones(40, 1)  # una tabla creada ya con contexto
+    assert e.trae_migraciones(40, 39)
+
+
+def test_fase3_completa_solo_si_no_queda_nada_que_cambiar(monkeypatch):
+    monkeypatch.setattr(e.multientidad_fase3, "parchear", lambda _: {})
+
+    def catalogo(*columnas):
+        clave = g.Clave("a", "t", "PK_t", tuple((c, False) for c in columnas), pk=True)
+        return g.Catalogo("cooperativa", {("a", "t"): "Propia"}, claves=[clave])
+
+    assert e.fase3_completa(catalogo("Id", "IdEntidad"))
+    assert not e.fase3_completa(catalogo("Id"))

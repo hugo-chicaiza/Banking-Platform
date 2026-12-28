@@ -5,6 +5,10 @@ Lo lanza `restaurar-bd.yml` (modo=ensayo), desde Backend: python -m scripts.ensa
 Usa Settings (bases `*_desechable` en localhost, login administrativo) y SQL_CONTAINER, el
 contenedor cuyo sqlcmd aplica los guiones como se aplican a mano. SQLCMDPASSWORD es la clave.
 
+La copia puede venir limpia (solo la fase 1) o con las migraciones y las fases 3 y 4 ya
+aplicadas. Se detecta por base: la fase 4 que traiga se retira antes de empezar, las
+migraciones que ya traiga no se revierten y, pase lo que pase, termina en probar_fuga.
+
 Los logs del repositorio son públicos: de cada error solo sale el número, los nombres de
 objetos y el paso. Nunca el texto del motor, que puede llevar valores de filas.
 """
@@ -19,7 +23,7 @@ import subprocess  # nosec B404 - docker y sqlpackage, con argumentos en lista
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -215,6 +219,22 @@ def diferencias(antes: dict[str, set], despues: dict[str, set]) -> list[str]:
     return salida
 
 
+def trae_migraciones(propias: int, con_contexto: int) -> bool:
+    """La copia ya trae las migraciones de multientidad: la mayoría de las tablas Propia
+    toman su DEFAULT del contexto. Una tabla creada así de origen no basta."""
+    return con_contexto * 2 > propias
+
+
+def fase3_completa(catalogo: multientidad_fase3.Catalogo) -> bool:
+    """A la fase 3 no le queda nada que cambiar."""
+    claves, foraneas = multientidad_fase3.transformar(catalogo)
+    return (
+        claves == catalogo.claves
+        and foraneas == catalogo.foraneas
+        and not multientidad_fase3.parchear(catalogo)
+    )
+
+
 def solo_sin_datos(salida: str) -> bool:
     """Salida 2 de probar_fuga admisible: lo único sin probar son tablas vacías. Sin líneas
     (mala configuración), sin ningún caso de una categoría o sin bloqueo comprobado, no."""
@@ -233,6 +253,7 @@ class Ensayo:
         self.nombres = {b: getattr(self.ajustes, f"{b}_db_name") for b in BASES}
         self.contenedor = os.environ["SQL_CONTAINER"]
         self._sqlcmd = ""
+        self.fase4_puesta = False
 
     # --- utilidades -------------------------------------------------------------------
 
@@ -384,7 +405,12 @@ class Ensayo:
         ]
 
     def contar(
-        self, base: str, tablas: list[str], entidad: int | None, usuario: str = ""
+        self,
+        base: str,
+        tablas: list[str],
+        entidad: int | None,
+        usuario: str = "",
+        donde: str = "",
     ) -> dict[str, int]:
         with self.conexion(base) as cursor:
             if entidad is not None:
@@ -397,7 +423,7 @@ class Ensayo:
             if usuario:
                 cursor.execute(f"EXECUTE AS USER = N'{usuario}'")
             return {
-                t: cursor.execute(f"SELECT COUNT_BIG(*) FROM {t}").fetchval()  # nosec B608
+                t: cursor.execute(f"SELECT COUNT_BIG(*) FROM {t}{donde}").fetchval()  # nosec B608
                 for t in tablas
             }
 
@@ -425,13 +451,69 @@ class Ensayo:
         if verificar_multientidad.main([]):
             raise FalloEnsayo("El respaldo no tiene la fase 1 completa (ver arriba).")
 
-    def migraciones(self, sentido: str) -> None:
-        for base in BASES:
+    # --- estado de partida ------------------------------------------------------------
+
+    def politicas(self, base: str) -> list[tuple[str, bool]]:
+        return [
+            (f[0], bool(f[1]))
+            for f in self.filas(
+                base,
+                "SELECT QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name), "
+                "is_enabled FROM sys.security_policies",
+            )
+        ]
+
+    def estado(self, base: str) -> tuple[bool, bool]:
+        """(trae migraciones, trae algo de la fase 4). Solo lee el catálogo."""
+        propias, con_contexto = self.filas(
+            base,
+            "SELECT COUNT(*), ISNULL(SUM(CASE WHEN LOWER(d.definition) "
+            "LIKE N'%session[_]context%' THEN 1 ELSE 0 END), 0) FROM sys.tables AS t "
+            "JOIN sys.extended_properties AS p ON p.class = 1 AND p.minor_id = 0 "
+            "AND p.major_id = t.object_id AND p.name = N'multientidad' "
+            "JOIN sys.columns AS c ON c.object_id = t.object_id AND c.name = N'IdEntidad' "
+            "LEFT JOIN sys.default_constraints AS d ON d.object_id = c.default_object_id "
+            "WHERE CONVERT(nvarchar(40), p.value) = N'Propia'",
+        )[0]
+        politicas = self.politicas(base)
+        esquema = self.filas(
+            base, f"SELECT SCHEMA_ID(N'{generar_aislamiento.ESQUEMA}')"
+        )[0][0]
+        previas = trae_migraciones(propias, con_contexto)
+        print(
+            f"   {base}: {con_contexto} de {propias} tablas Propia con DEFAULT por "
+            f"contexto, {len(politicas)} políticas "
+            f"({sum(activa for _, activa in politicas)} activas)"
+        )
+        return previas, bool(politicas) or esquema is not None
+
+    def retirar_fase4(self, bases: list[DbName]) -> None:
+        """Deja la copia sin políticas, como antes de la fase 4, con sus propios guiones.
+        Las guardas de las reversiones exigen verlo todo."""
+        carpeta = self.trabajo / "fase4_previa"
+        self.generar_fase4(carpeta)
+        self.fase4(carpeta, "10_politica_*.down.sql", bases=bases)
+        for base in bases:
+            # Las de un esquema que el generador ya no emite
+            for politica, _ in self.politicas(base):
+                self.aviso(f"{base}: política sin guion propio, retirada: {politica}")
+                self.orden(base, f"DROP SECURITY POLICY {politica}")
+        self.fase4(carpeta, "20_rol.down.sql", "00_base.down.sql", bases=bases)
+
+    def migraciones(self, sentido: str, bases: Sequence[DbName] = BASES) -> None:
+        for base in bases:
             nombres = MIGRACIONES[base]
             if sentido == "down":
                 nombres = nombres[::-1]
             carpeta = _BACKEND / "migrations" / base
             self.aplicar(base, *(carpeta / f"{n}.{sentido}.sql" for n in nombres))
+
+    def fase3_ya_aplicada(self, base: DbName) -> bool:
+        with get_engine(base).connect() as conn:
+            return fase3_completa(multientidad_fase3.leer(conn, base))
+
+    def generar_fase3(self, carpeta: Path) -> None:
+        multientidad_fase3.main(["--salida", str(carpeta)])
 
     def fase3(self, carpeta: Path, sentido: str) -> None:
         for base in BASES:
@@ -441,12 +523,18 @@ class Ensayo:
         if generar_aislamiento.main(["--salida", str(carpeta)]):
             raise FalloEnsayo("No se pudo generar la fase 4 (ver arriba).")
 
-    def fase4(self, carpeta: Path, *patrones: str) -> None:
-        for base in BASES:
+    def fase4(
+        self, carpeta: Path, *patrones: str, bases: Sequence[DbName] = BASES
+    ) -> None:
+        for base in bases:
             for patron in patrones:
                 self.aplicar(base, *sorted((carpeta / base).glob(patron)))
 
-    def aislamiento(self, reales: dict[str, dict[str, int]]) -> None:
+    def aislamiento(
+        self,
+        reales: dict[str, dict[str, int]],
+        por_entidad: dict[str, dict[int, dict[str, int]]],
+    ) -> None:
         """Criterio 4: dbo y db_owner sin filas ajenas; el usuario de respaldo, todas."""
         for base in BASES:
             tablas = list(reales[base])
@@ -459,8 +547,8 @@ class Ensayo:
             for usuario, quien in (("", "dbo"), (DUENO, "miembro de db_owner")):
                 for entidad, caso, esperadas in (
                     (None, "sin contexto", None),
-                    (2, "entidad 2", None),
-                    (1, "entidad 1", reales[base]),
+                    (2, "entidad 2", por_entidad[base][2]),
+                    (1, "entidad 1", por_entidad[base][1]),
                 ):
                     vistas = self.contar(base, tablas, entidad, usuario)
                     malas = [
@@ -520,19 +608,24 @@ class Ensayo:
                 continue
             try:
                 with self.conexion(base) as cursor:
+                    ajenas = f"SELECT COUNT_BIG(*) FROM {tabla} WHERE IdEntidad = 2"  # nosec B608
                     for sql in (
                         "DECLARE @e smallint = 1; " + contexto + "@e",
                         f"SELECT TOP (1) {columnas} INTO #muestra FROM {tabla}",  # nosec B608
                         "DECLARE @e smallint = 2; " + contexto + "@e",
                         "BEGIN TRANSACTION",
+                    ):
+                        cursor.execute(sql)
+                        while cursor.nextset():
+                            pass
+                    antes = cursor.execute(ajenas).fetchval()
+                    for sql in (
                         f"INSERT INTO {tabla} ({columnas}) SELECT {columnas} FROM #muestra",  # nosec B608
                     ):
                         cursor.execute(sql)
                         while cursor.nextset():
                             pass
-                    quedan = cursor.execute(
-                        f"SELECT COUNT_BIG(*) FROM {tabla} WHERE IdEntidad = 2"  # nosec B608
-                    ).fetchval()
+                    quedan = cursor.execute(ajenas).fetchval() - antes
                     cursor.execute("ROLLBACK TRANSACTION")
             except pyodbc.Error as exc:
                 # Únicos, disparadores o FK de esa tabla: se prueba con otra
@@ -753,21 +846,100 @@ class Ensayo:
         elif codigo:
             self.fallo(f"probar_fuga {base}: salida {codigo}")
 
+    def fugas(self) -> None:
+        for base in BASES:
+            with self.paso(f"probar_fuga {base}"):
+                self.fuga(base)
+
+    def reponer_fase4(self) -> None:
+        """Tras un fallo, para que la prueba de fuga encuentre las políticas."""
+        try:
+            with self.paso("reponer la fase 4 antes de la prueba de fuga"):
+                carpeta = self.trabajo / "fase4_reposicion"
+                self.generar_fase4(carpeta)
+                # Pudo quedar alguna activa: los guiones de subida no la recrean
+                self.fase4(carpeta, "10_politica_*.down.sql")
+                self.fase4(
+                    carpeta, "00_base.up.sql", "10_politica_*.up.sql", "20_rol.up.sql"
+                )
+                self.fase4(carpeta, "activar_*.sql")
+        except Exception as exc:  # noqa: BLE001 - la prueba de fuga corre igual
+            self.fallo(f"no se pudo reponer la fase 4: {describir(exc)}")
+
     def correr(self) -> None:
+        """La prueba de fuga corre siempre; las reversiones finales, solo si lo previo
+        terminó."""
+        try:
+            revertir = self.ensayar()
+        except Exception as exc:  # noqa: BLE001 - la prueba de fuga corre igual
+            self.fallo(f"interrumpido: {describir(exc)}")
+            if not self.fase4_puesta:
+                self.reponer_fase4()
+            self.fugas()
+            return
+        self.fugas()
+        revertir()
+
+    def ensayar(self) -> Callable[[], None]:
+        """Subidas y comprobaciones. Devuelve las reversiones, para después de la fuga."""
         with self.paso("preparar y comprobar la fase 1"):
             self.preparar()
+        with self.paso("estado de partida de la copia"):
+            estados = {b: self.estado(b) for b in BASES}
+        previas: list[DbName] = [b for b in BASES if estados[b][0]]
+        nuevas: list[DbName] = [b for b in BASES if b not in previas]
+        aisladas: list[DbName] = [b for b in BASES if estados[b][1]]
+        if aisladas:
+            with self.paso("retirar la fase 4 que trae la copia"):
+                self.retirar_fase4(aisladas)
         inicial = {b: self.esquema(b) for b in BASES}
         filas = {b: self.particiones(b) for b in BASES}
 
-        for sentido in ("up", "down", "up"):
-            with self.paso(f"migraciones: {sentido}"):
-                self.migraciones(sentido)
+        for base in previas:
+            self.aviso(
+                f"{base}: la copia ya trae las migraciones; no se ensaya su reversión"
+            )
+        with self.paso("migraciones: up"):
+            self.migraciones("up")
+        if nuevas:
+            for sentido in ("down", "up"):
+                with self.paso(f"migraciones: {sentido}"):
+                    self.migraciones(sentido, nuevas)
+        elif previas:
+            with self.paso("migraciones: up repetido"):
+                self.migraciones("up")
+
+        # Sin políticas, dbo ve todas las filas
+        propias = {b: self.propias(b) for b in BASES}
+        reales = {b: self.contar(b, propias[b], None) for b in BASES}
+        por_entidad = {
+            b: {
+                e: self.contar(b, propias[b], None, donde=f" WHERE IdEntidad = {e}")
+                for e in (1, 2)
+            }
+            for b in BASES
+        }
+        ajenas = [b for b in BASES if reales[b] != por_entidad[b][1]]
+        for base in ajenas:
+            self.aviso(
+                f"{base}: la copia tiene filas de otra entidad; no se ensaya la reversión "
+                "de la fase 3"
+            )
 
         fase3 = self.trabajo / "fase3"
         with self.paso("fase 3: generar"):
-            multientidad_fase3.main(["--salida", str(fase3)])
+            for base in BASES:
+                if self.fase3_ya_aplicada(base):
+                    self.aviso(
+                        f"{base}: la copia ya trae la fase 3; no se ensaya su subida "
+                        "ni su reversión"
+                    )
+            self.generar_fase3(fase3)
         sin_fase3 = {b: self.esquema(b) for b in BASES}
-        for vuelta, sentido in enumerate(("up", "down", "up")):
+        # Lo que la copia ya traía no se revierte: su punto de comparación es este
+        for base in previas:
+            inicial[base] = sin_fase3[base]
+        for vuelta, sentido in enumerate(("up",) if ajenas else ("up", "down", "up")):
             with self.paso(f"fase 3: {sentido}"):
                 self.fase3(fase3, sentido)
             if sentido == "up":
@@ -780,7 +952,6 @@ class Ensayo:
                     for cambio in diferencias(sin_fase3[base], self.esquema(base)):
                         self.fallo(f"fase 3 down, {base}: {cambio}")
 
-        reales = {b: self.contar(b, self.propias(b), None) for b in BASES}
         # Tres momentos para el respaldo: sin políticas (debe ir como en Azure), con las
         # políticas creadas y apagadas, y activas
         credenciales: dict[DbName, tuple[str, str]] = {}
@@ -809,12 +980,13 @@ class Ensayo:
                 self.fallo(f"respaldo {base} con políticas apagadas: {describir(exc)}")
         with self.paso("fase 4: activar"):
             self.fase4(fase4, "activar_*.sql")
+            self.fase4_puesta = True
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
         with self.paso("fase 4: filas por contexto y usuario"):
-            self.aislamiento(reales)
+            self.aislamiento(reales, por_entidad)
         with self.paso("fase 4: INSERT sin IdEntidad con contexto 2"):
             for base in BASES:
-                self.insercion(base, reales[base])
+                self.insercion(base, por_entidad[base][1])
         for base, credencial in credenciales.items():
             try:
                 with self.paso(f"{ADMIN} sin DDL en {base}"):
@@ -822,32 +994,38 @@ class Ensayo:
                 self.respaldar(base, credencial)
             except Exception as exc:  # noqa: BLE001 - que sigan fuga y reversión
                 self.fallo(f"respaldo {base}: {describir(exc)}")
-        for base in BASES:
-            with self.paso(f"probar_fuga {base}"):
-                self.fuga(base)
-        with self.paso("fase 4: desactivar y bajar"):
-            self.fase4(
-                fase4,
-                "desactivar_*.sql",
-                "10_politica_*.down.sql",
-                "20_rol.down.sql",
-                "00_base.down.sql",
-            )
-        with self.paso("fase 3: down"):
-            self.fase3(fase3, "down")
-        with self.paso("migraciones: down"):
-            self.migraciones("down")
-        for base, (permisos, _) in iniciales.items():
-            if self.permisos_de(base) != permisos:
-                self.fallo(f"reversión completa, {base}: permisos de {ADMIN}")
-        for base in BASES:
-            for cambio in diferencias(inicial[base], self.esquema(base)):
-                self.fallo(f"reversión completa, {base}: {cambio}")
-            despues = self.particiones(base)
-            for tabla, n in filas[base].items():
-                # probar_fuga agrega la segunda entidad al registro
-                if despues.get(tabla) != n and tabla != "Organizacion.Entidad":
-                    self.fallo(f"{base}: {tabla} pasó de {n} a {despues.get(tabla)}")
+
+        def revertir() -> None:
+            with self.paso("fase 4: desactivar y bajar"):
+                self.fase4(
+                    fase4,
+                    "desactivar_*.sql",
+                    "10_politica_*.down.sql",
+                    "20_rol.down.sql",
+                    "00_base.down.sql",
+                )
+            if not ajenas:
+                with self.paso("fase 3: down"):
+                    self.fase3(fase3, "down")
+            if nuevas and not ajenas:
+                with self.paso("migraciones: down"):
+                    self.migraciones("down", nuevas)
+            for base, (permisos, _) in iniciales.items():
+                if self.permisos_de(base) != permisos:
+                    self.fallo(f"reversión completa, {base}: permisos de {ADMIN}")
+            for base in BASES:
+                if not ajenas:
+                    for cambio in diferencias(inicial[base], self.esquema(base)):
+                        self.fallo(f"reversión completa, {base}: {cambio}")
+                despues = self.particiones(base)
+                for tabla, n in filas[base].items():
+                    # probar_fuga agrega la segunda entidad al registro
+                    if despues.get(tabla) != n and tabla != "Organizacion.Entidad":
+                        self.fallo(
+                            f"{base}: {tabla} pasó de {n} a {despues.get(tabla)}"
+                        )
+
+        return revertir
 
     def resumen(self) -> str:
         return "\n".join(
