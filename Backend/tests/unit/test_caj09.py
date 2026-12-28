@@ -359,7 +359,17 @@ def test_caj09_cuenta_admite_depositos_sin_reactivarse(
     ctx: Contexto, estado: str
 ) -> None:
     preparar_ventanilla(ctx)
-    ctx.fake("obtener_cuenta", {"Estado": estado}, trx_repo)
+    ctx.fake(
+        "obtener_cuenta",
+        {
+            "IdCuenta": 501,
+            "IdAgencia": "001",
+            "Saldo": Decimal(1000),
+            "SaldoRetenido": Decimal(0),
+            "Estado": estado,
+        },
+        trx_repo,
+    )
     respuesta = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
     assert respuesta.status_code == 201
     assert ctx.llamadas["insertar_transaccion"]
