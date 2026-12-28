@@ -6,10 +6,10 @@ Alcance de [STD-I05](https://github.com/hugo-chicaiza/Banking-Platform/issues/91
 
 | Norma y edición | Estado | Módulos | Responsable de la revisión |
 | --- | --- | --- | --- |
-| Ley Orgánica de Prevención, Detección y Combate del Delito de Lavado de Activos y de la Financiación de Otros Delitos, Cuarto Suplemento del Registro Oficial 610, 29 de julio de 2024 | Ficha incorporada. Pendiente de cotejo de los arts. 58 y 59 con el texto completo. [Texto publicado por la UAFE](https://www.uafe.gob.ec/wp-content/uploads/2025/10/A1-LEY-LAVADO_-OCTUBRE_-2025.pdf). | Prevención de lavado | Cumplimiento |
+| Ley Orgánica de Prevención, Detección y Combate del Delito de Lavado de Activos y de la Financiación de Otros Delitos, Cuarto Suplemento del Registro Oficial 610, 29 de julio de 2024 | Incorporada, con reformas hasta el 3 de octubre de 2025. [Texto publicado por la UAFE](https://www.uafe.gob.ec/wp-content/uploads/2025/10/A1-LEY-LAVADO_-OCTUBRE_-2025.pdf). | Prevención de lavado, Pagos, Caja y Transacciones | Cumplimiento |
 | Reglamento General a la Ley, Decreto Ejecutivo 298, 30 de enero de 2026 | Incorporada. [Texto SEPS](https://www.seps.gob.ec/wp-content/uploads/Reglamento-Ley-Lavado-Decreto_Ejecutivo_No._298_PLA.pdf). | Prevención de lavado, Caja y Transacciones | Cumplimiento |
 | UAFE-DG-2026-0017, 19 de noviembre de 2026 | Incorporada. [Texto UAFE](https://www.uafe.gob.ec/wp-content/uploads/2026/11/RESOLUCION-Nro-UAFE-DG-2026-0017-signed.pdf). Alcance para cooperativas y fecha de publicación en el Registro Oficial pendientes. | Prevención de lavado | Cumplimiento |
-| UAFE-DG-2026-0007, reportes ROS, NO ROS y alertas tempranas | Ficha incorporada. Pendiente de cotejo. [Texto UAFE](https://www.uafe.gob.ec/wp-content/uploads/2026/04/Resolucion-de-ROS-y-ATEM1-signed.pdf). | Prevención de lavado | Cumplimiento |
+| UAFE-DG-2026-0007, reportes ROS, NO ROS y alertas tempranas, 29 de abril de 2026 | Incorporada. Vigente desde su suscripción. [Texto UAFE](https://www.uafe.gob.ec/wp-content/uploads/2026/04/Resolucion-de-ROS-y-ATEM1-signed.pdf). | Prevención de lavado | Cumplimiento |
 | BCE-GG-008-2025, interoperabilidad de pagos en tiempo real, 15 de mayo de 2025 | Incorporada. [Texto BCE](https://www.bce.fin.ec/storage/BCE/resoluciones/BCE-GG-008-2025.pdf). | Pagos, Canales y Seguridad | Pagos y Cumplimiento |
 | BCE-GG-007-2026, estándar de mensajería, 6 de marzo de 2026 | Incorporada, con la reforma de la fila siguiente. [Texto BCE](https://www.bce.fin.ec/storage/BCE/resoluciones/BCE-GG-007-2026.pdf) y [catálogo técnico, versión 1.0, marzo de 2026](https://www.bce.fin.ec/storage/BCE/resoluciones/Catalogo-Tecnico.pdf). | Pagos e Integraciones | Pagos e Integraciones |
 | BCE-GG-023-2026, reforma del estándar de mensajería, 25 de noviembre de 2026 | Incorporada. [Texto BCE](https://www.bce.fin.ec/storage/BCE/resoluciones/BCE-GG-023-2026.pdf). Anexo de códigos de respuesta pendiente. | Pagos e Integraciones | Pagos e Integraciones |
@@ -25,15 +25,19 @@ Alcance de [STD-I05](https://github.com/hugo-chicaiza/Banking-Platform/issues/91
 
 | Dato | Regla | Referencia |
 | --- | --- | --- |
-| Umbral | Operaciones y transacciones individuales **iguales o superiores a USD 10.000** o su equivalente en otras divisas. | Decreto 298 art. 61, num. 3, y UAFE-DG-2026-0017 art. 27.2 |
-| Acumulación | Operaciones múltiples que en conjunto igualen o superen el umbral, en beneficio de una misma persona y dentro de un período de 30 días. | Decreto 298 art. 61, num. 3, y UAFE-DG-2026-0017 art. 27.2 |
-| Plazo de envío | **Primeros 15 días de cada mes.** La UAFE lo publica como los quince días posteriores al fin de cada mes. | Ley art. 58, pendiente de cotejo, y [página de sujetos obligados de la UAFE](https://www.uafe.gob.ec/sujetos-obligados/) |
+| Umbral | Operaciones y transacciones individuales **iguales o superiores a USD 10.000** o su equivalente en otras divisas. La UAFE puede reducirlo para sectores específicos. | Ley art. 58 y Decreto 298 art. 61, num. 3 |
+| Acumulación | Operaciones múltiples que en conjunto igualen o superen el umbral, en beneficio de una misma persona. La Ley fija la ventana en un mes y el Reglamento en 30 días. | Ley art. 58 y Decreto 298 art. 61, num. 3 |
+| Plazo de envío | **Primeros 15 días de cada mes.** La UAFE puede conceder una prórroga de hasta 3 días término si se pide con motivo dentro del plazo inicial. | Ley art. 58 |
+| Transferencias electrónicas | El registro incluye las transferencias y sus mensajes en toda la cadena de pago. | Ley art. 58 |
 | Hora límite y día no hábil | Carga en línea hasta las 23h59 del último día del plazo. Si vence en sábado, domingo o feriado, pasa al siguiente día hábil. | Decreto 298 art. 61 |
-| Mes sin operaciones sobre el umbral | Registro de no existencia, NO RESU. El plazo de 10 días término que recoge [#1898](https://github.com/hugo-chicaiza/Banking-Platform/issues/1898) queda pendiente de cotejo. La prórroga por día no hábil del Decreto 298 nombra los numerales 2 y 3, no este registro. | Decreto 298 art. 61, num. 4, y Ley art. 59 |
+| Mes sin operaciones sobre el umbral | Registro de no existencia, NO RESU, en los **10 días término** posteriores al fin de cada mes. La extensión por día no hábil del Decreto 298 nombra los numerales 2 y 3, no este registro. | Ley art. 59 y Decreto 298 art. 61, num. 4 |
 | Paraísos fiscales | Las operaciones con esas jurisdicciones se reportan de forma obligatoria. | Decreto 298 art. 61 |
-| Conservación | Diez años para RESU, NO RESU, ROS, NO ROS y requerimientos de la UAFE. | UAFE-DG-2026-0017 art. 27 |
+| Corrección de errores | Un RESU o NO RESU que no se valida y no se corrige en 3 días término se considera no presentado. | Ley art. 81, lits. n y o |
+| Conservación | Diez años desde el fin de la relación contractual o la última transacción. | Ley art. 48 |
 
-UAFE-DG-2026-0017 fija el umbral y la custodia, y no el plazo de envío. Su art. 1 se dirige a los sujetos obligados bajo control y supervisión de la UAFE. Las cooperativas de ahorro y crédito están bajo control de la SEPS, por lo que Cumplimiento debe confirmar si les aplica de forma directa. El umbral no depende de esa respuesta: el Decreto 298 lo establece para todos los sujetos obligados.
+La diferencia entre un mes y 30 días cambia qué operaciones se suman. Cumplimiento define la ventana y el sistema la guarda como parámetro, junto con el umbral.
+
+UAFE-DG-2026-0017 repite el umbral en su art. 27 y no fija el plazo de envío. Su art. 1 se dirige a los sujetos obligados bajo control y supervisión de la UAFE, y el art. 65 de la Ley asigna las cooperativas de ahorro y crédito a la SEPS. Cumplimiento debe confirmar si la resolución les aplica de forma directa. El umbral y el plazo no dependen de esa respuesta.
 
 El umbral del RESU no define el monto de la declaración de origen de fondos en ventanilla, que sigue por confirmar en [E7-01-03-04](../E7-01-03-04-ventanilla.md).
 
@@ -41,9 +45,11 @@ El umbral del RESU no define el monto de la declaración de origen de fondos en 
 
 | Referencia | Aplicación a Banking Platform | Módulos | Evidencia esperada |
 | --- | --- | --- | --- |
-| Decreto 298 art. 61, num. 3, y Ley art. 58 | Consolidación del RESU por persona y período, con el umbral como parámetro. | Prevención de lavado, Caja y Transacciones | Con datos sintéticos, probar 9.999,99, 10.000,00 y varias operaciones de distintas oficinas que sumen 10.000,00 en 30 días. Conservar el archivo, la suma de control y el parámetro usado. |
-| Decreto 298 art. 61, nums. 2 y 4 | Constancia mensual cuando no hay operaciones que reportar. | Prevención de lavado | Cerrar un mes sin casos y conservar constancia, período, aprobación y acuse simulado. |
-| Decreto 298 art. 64 | Reemplazo de un reporte enviado: solicitud en 2 días término y solo del último mes. | Prevención de lavado | Reemplazar un envío dentro y fuera del plazo. Conservar original, reemplazo y solicitud. |
+| Decreto 298 art. 61, num. 3, y Ley art. 58 | Consolidación del RESU por persona y período, con umbral y ventana como parámetros. | Prevención de lavado, Caja y Transacciones | Con datos sintéticos, probar 9.999,99, 10.000,00 y varias operaciones de distintas oficinas que sumen 10.000,00 dentro de la ventana y fuera de ella. Conservar el archivo, la suma de control y los parámetros usados. |
+| Ley art. 59 y Decreto 298 art. 61, nums. 2 y 4 | Constancia mensual cuando no hay operaciones que reportar. | Prevención de lavado | Cerrar un mes sin casos y conservar constancia, período, aprobación y acuse simulado. |
+| Ley art. 57 y UAFE-DG-2026-0007 arts. 4 y 5 | Envío del ROS en 5 días término desde que se conoce la operación, sin importar el monto, con el acta del Comité de Cumplimiento o el informe del Oficial de Cumplimiento. | Prevención de lavado | Registrar un caso sintético con fecha de conocimiento, aprobación y envío simulado, y otro vencido. Conservar accesos y auditoría del caso. |
+| Ley art. 52 | Datos del ordenante y del beneficiario, con número de cuenta o referencia, en cada transferencia. Se conservan diez años. | Prevención de lavado, Pagos y Transacciones | Revisar una transferencia enviada, otra recibida y un lote. Conservar los mensajes con sus datos completos. |
+| Decreto 298 art. 64 y UAFE-DG-2026-0007 art. 9 | Reemplazo de un reporte enviado: solicitud en 2 días término y solo del último mes. | Prevención de lavado | Reemplazar un envío dentro y fuera del plazo. Conservar original, reemplazo y solicitud. |
 | BCE-GG-008-2025 art. 8 | Pagos en tiempo real de hasta USD 15.000 con mensajería ISO 20022. | Pagos y Canales | Enviar contra simulador un pago de 15.000,00 y otro de 15.000,01. Conservar respuesta, saldo y auditoría. |
 | BCE-GG-008-2025 art. 10 | Cifrado en tránsito y en reposo, autenticación fuerte, gestión de vulnerabilidades, monitoreo, continuidad, recuperación y trazabilidad. | Pagos, Seguridad y Operación | Relacionar cada componente con su control, responsable y última prueba. |
 | BCE-GG-007-2026 arts. 3, 5, 6 y 8 | Orden de pago en pacs.008 y respuesta en pacs.002, con los campos obligatorios y facultativos de los catálogos. | Pagos e Integraciones | Validar un mensaje correcto y otro sin un campo obligatorio. Conservar mensajes, rechazo e historial. |
@@ -79,8 +85,8 @@ La reforma de noviembre reemplaza la transitoria original de BCE-GG-007-2026. Lo
 
 | Módulo | Punto de entrada en el índice | Evidencia que conserva el módulo |
 | --- | --- | --- |
-| Prevención de lavado | Requisito del RESU, Decreto 298 arts. 61 y 64, Ley arts. 58 y 59 y UAFE-DG-2026-0017 art. 27 | Archivo o constancia del período, parámetro de umbral, aprobación, acuse y reemplazos. |
-| Pagos e Integraciones | BCE-GG-008-2025 arts. 8 y 10, BCE-GG-007-2026 arts. 3 a 11, BCE-GG-023-2026 e ISO 20022 | Mensajes enviados y recibidos, códigos de respuesta, versión del catálogo y plan de adecuación. |
+| Prevención de lavado | Requisito del RESU, Ley arts. 48, 52, 57, 58, 59 y 81, Decreto 298 arts. 61 y 64 y UAFE-DG-2026-0007 arts. 4, 5, 7 y 9 | Archivo o constancia del período, parámetro de umbral, aprobación, acuse y reemplazos. |
+| Pagos e Integraciones | BCE-GG-008-2025 arts. 8 y 10, BCE-GG-007-2026 arts. 3 a 11, BCE-GG-023-2026, ISO 20022 y Ley art. 52 | Mensajes enviados y recibidos, códigos de respuesta, versión del catálogo y plan de adecuación. |
 | Tarjetas | **PCI DSS v4.0.1** 3.3.1, 3.4.1, 3.5.1, 4.2.1 y 12.5.2, OWASP MASVS para la tarjeta digital y estructuras C05 a C07 | Alcance PCI aprobado, muestras enmascaradas y resultados con números sintéticos. |
 | Canales | OWASP MASVS v2.1.0, NIST SP 800-63B-4 y BCE-GG-008-2025 art. 8 | Controles aplicables por versión de la aplicación, factores de ingreso y pruebas de límites. |
 | Seguridad | **NIST SP 800-63-4**, PCI DSS v4.0.1 8.3.4 y BCE-GG-008-2025 art. 10 | Niveles IAL, AAL y FAL elegidos, política efectiva y excepciones aprobadas. |
@@ -91,9 +97,10 @@ La reforma de noviembre reemplaza la transitoria original de BCE-GG-007-2026. Lo
 
 | Pendiente | Qué falta | Quién lo obtiene |
 | --- | --- | --- |
-| Ley, arts. 58 y 59 | Cotejar en el texto completo el plazo del RESU, el del NO RESU y la ventana de acumulación, que el Decreto 298 fija en 30 días. | Cumplimiento |
+| Ventana de acumulación del RESU | Definir si se usa el mes de la Ley o los 30 días del Decreto 298, y desde qué fecha se cuentan. | Cumplimiento |
+| Ley, reformas posteriores al 3 de octubre de 2025 | Confirmar en el Registro Oficial que los artículos citados siguen iguales. | Cumplimiento |
 | UAFE-DG-2026-0017 | Confirmar si aplica a cooperativas y el número y fecha del Registro Oficial. | Cumplimiento |
-| UAFE-DG-2026-0007 | Cotejar plazos y formularios de ROS, NO ROS y alertas tempranas. | Cumplimiento |
+| UAFE-DG-2026-0007 | Obtener el manual de reportes ROS y NO ROS, donde la UAFE detalla la estructura, y la fecha de publicación en el Registro Oficial. | Cumplimiento |
 | Normas de lavado propias del sector: [SEPS 2026-0119](https://www.lexis.com.ec/noticias/registro-oficial-del-dia-seps-actualiza-norma-contra-el-lavado-de-activos-1) y [SEPS 2026-0202](https://www.lexis.com.ec/noticias/registro-oficial-del-dia-nueva-norma-para-cooperativas-y-mutualistas-sobre-oficiales-de-cumplimiento) | Obtener el texto oficial y registrar sus plazos por segmento. Los enlaces llevan a reseñas, no al texto de la norma. | Cumplimiento |
 | Catálogos del BCE | Obtener el catálogo operacional, el anexo de códigos de respuesta y la edición del catálogo técnico para JSON. La versión 1.0 describe los mensajes en XML. | Pagos e Integraciones |
 | ISO 20022-1:2026 | Cotejar con copia licenciada. | Pagos e Integraciones |
@@ -104,7 +111,7 @@ La ficha no reproduce texto de ISO ni de PCI SSC.
 
 ## Evidencia de aceptación del índice
 
-- Buscar `RESU` devuelve el umbral de USD 10.000, el plazo de los primeros 15 días de cada mes y el artículo que sustenta cada dato, junto con el cotejo pendiente de la Ley.
+- Buscar `RESU` devuelve el umbral de USD 10.000, el plazo de los primeros 15 días de cada mes y el artículo que sustenta cada dato.
 - Buscar `Tarjetas` devuelve PCI DSS v4.0.1 y buscar `Seguridad` devuelve NIST SP 800-63-4, ambas con fuente, edición, licencia y responsable.
 - Buscar `Crédito` devuelve los manuales de cartera 28.0 y 21.0 con su fecha y los segmentos a los que corresponde cada uno.
 - [STD-I02 #903](https://github.com/hugo-chicaiza/Banking-Platform/issues/903) conserva la evidencia del pipeline. Este índice describe las fuentes, su alcance y las comprobaciones que deberá aportar cada módulo.
