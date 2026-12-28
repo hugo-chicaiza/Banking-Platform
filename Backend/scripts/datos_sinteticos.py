@@ -5,10 +5,12 @@ Desde Backend, contra bases de desarrollo o prueba desechables:
         --confirmar-servidor-cooperativa <servidor> --confirmar-base-cooperativa <base> \
         --confirmar-servidor-seguridad <servidor> --confirmar-base-seguridad <base>
 
-Las dos bases deben llamarse `*_desechable`, llevar la propiedad extendida
-`multientidad_desechable`=1 y tener aplicadas las migraciones multientidad. Usa la
-configuración de la aplicación y no escribe si el servidor o la base conectados no son
-los escritos en la orden.
+Las dos bases deben llamarse `*_desechable` y llevar la propiedad extendida
+`multientidad_desechable`=1. Necesitan las migraciones multientidad, la fase 3 (claves
+únicas por entidad y DEFAULT de `IdEntidad` por contexto) y las políticas de aislamiento
+activas: los servicios que se reutilizan no filtran por entidad. Usa la configuración
+de la aplicación y no escribe si el servidor o la base conectados no son los escritos en
+la orden, o si desde la entidad 2 se ven filas de otra.
 
 Registra la entidad 2 si falta, la siembra desde la 1 (`plataforma.semillas`) y deja en
 cada una 20 socios con pasaporte ficticio, una cuenta y tres movimientos contabilizados.
@@ -27,7 +29,9 @@ from datetime import date
 from decimal import Decimal
 from secrets import token_hex
 
+from fastapi import HTTPException
 from sqlalchemy import Connection, case, column, func, insert, select, table, update
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database import entidad as entidades
 from app.core.database.db import DbName, get_engine
@@ -57,7 +61,7 @@ from app.modules.transacciones.numeracion import (
     bloquear_numeracion,
     numerar_transaccion,
 )
-from scripts.datos_entidad import BASES, ErrorDatos, MotorSql
+from scripts.datos_entidad import BASES, ErrorDatos, MotorSql, describir
 
 ENTIDAD_A = 1
 ENTIDAD_B = 2
@@ -165,7 +169,7 @@ def datos_socio(
         genero="M" if indice % 2 else "F",
         estado_civil="Soltero",
         codigo_pais_nacionalidad="ECU",
-        telefono_celular=f"099000{indice:04d}",
+        telefono_celular=f"00000{indice:05d}",
         email=f"socio{indice:02d}.e{id_entidad}@ejemplo.invalid",
         consentimiento_datos=True,
         direccion=DireccionCreate(
@@ -220,6 +224,23 @@ def verificar_destino(
                 raise ErrorDatos(
                     f"Negado: {nombre} no está marcada como base desechable."
                 )
+
+
+def verificar_politicas() -> None:
+    """Las políticas deben filtrar: apagadas, o con un login exento, la segunda entidad
+    trabajaría con los socios de la primera."""
+    total = select(func.count()).select_from(_AGENCIA)
+    ajenas = total.where(_AGENCIA.c.IdEntidad != ENTIDAD_B)
+    motor = get_engine("cooperativa")
+    with en_entidad(Entidad(ENTIDAD_A)), motor.connect() as conn:
+        propias = conn.execute(total).scalar_one()
+    with en_entidad(Entidad(ENTIDAD_B)), motor.connect() as conn:
+        visibles = conn.execute(ajenas).scalar_one()
+    if not propias or visibles:
+        raise ErrorDatos(
+            "Las políticas de aislamiento no filtran en CooperativaDB: actívelas y "
+            "use un usuario sin exención."
+        )
 
 
 def registrar_entidad_b() -> None:
@@ -375,15 +396,15 @@ def preparar_numero(conn: Connection, id_sub: int, numero: str, agencia: str) ->
         raise ErrorDatos("El subproducto no tiene regla de numeración vigente.")
     anterior = secuencia_de(numeracion.configuracion(fila), numero, agencia) - 1
     serie = fila["IdReglaSecuencia"] or fila["IdReglaNumeracion"]
-    cambiadas = conn.execute(
+    propia = _SECUENCIA.c.IdReglaNumeracion == serie
+    conn.execute(
         update(_SECUENCIA)
-        .where(
-            _SECUENCIA.c.IdReglaNumeracion == serie,
-            _SECUENCIA.c.UltimoNumero <= anterior,
-        )
+        .where(propia, _SECUENCIA.c.UltimoNumero <= anterior)
         .values(UltimoNumero=anterior)
-    ).rowcount
-    if cambiadas != 1:
+    )
+    # No sirve `rowcount`: el NOCOUNT que dejan otros lotes en la conexión da -1
+    ultimo = conn.execute(select(_SECUENCIA.c.UltimoNumero).where(propia)).scalar()
+    if ultimo != anterior:
         raise ErrorDatos(
             "El contador de cuentas ya pasó el número a repetir; recrear la base."
         )
@@ -639,6 +660,7 @@ def poblar(id_entidad: int, actor: int, referencia: Resumen | None = None) -> Re
 
 def generar(confirmar: Mapping[str, tuple[str, str]]) -> tuple[Resumen, Resumen]:
     verificar_destino(confirmar)
+    verificar_politicas()
     registrar_entidad_b()
     sembrar(ENTIDAD_B, plantilla=ENTIDAD_A)
     entidades.reiniciar_registro()
@@ -663,7 +685,14 @@ def main(argv: list[str] | None = None) -> int:
                 for base in BASES
             }
         )
-    except ErrorDatos as exc:
+    except SQLAlchemyError as exc:
+        # Sin sentencia ni parámetros
+        print(f"error: {describir(exc)}", file=sys.stderr)
+        return 1
+    except HTTPException as exc:
+        print(f"error: {exc.detail}", file=sys.stderr)
+        return 1
+    except (ErrorDatos, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     for r in resumenes:

@@ -69,6 +69,7 @@ def test_sin_destino_valido_no_se_escribe(monkeypatch: pytest.MonkeyPatch) -> No
         pytest.fail("no debe escribir")
 
     monkeypatch.setattr(d, "verificar_destino", negar)
+    monkeypatch.setattr(d, "verificar_politicas", escritura)
     for nombre in ("registrar_entidad_b", "sembrar", "poblar"):
         monkeypatch.setattr(d, nombre, escritura)
     orden = [
@@ -200,3 +201,72 @@ def test_repeticion_no_duplica_movimientos(monkeypatch: pytest.MonkeyPatch) -> N
     conn: Any = SimpleNamespace(begin=nullcontext)
     movimiento = d.plan_movimientos(1, 1, Decimal(0))[0]
     assert d.registrar_movimiento(conn, movimiento, 1, ("001", 1, "ECU"), 5) is False
+
+
+@pytest.mark.parametrize(("ultimo", "avanza"), [(0, True), (40, True), (41, False)])
+def test_contador_solo_avanza(
+    monkeypatch: pytest.MonkeyPatch, ultimo: int, avanza: bool
+) -> None:
+    regla = {
+        "Prefijo": "22",
+        "IncluyeAgencia": False,
+        "LongitudSecuencia": 6,
+        "AlgoritmoVerificador": "NINGUNO",
+        "IdReglaSecuencia": None,
+        "IdReglaNumeracion": 7,
+    }
+    monkeypatch.setattr(d.numeracion, "vigente", lambda *_: regla)
+    motor = create_engine("sqlite://")
+    event.listen(
+        motor,
+        "connect",
+        lambda c, _: c.execute("ATTACH ':memory:' AS ProductosFinancieros"),
+    )
+    with motor.connect() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE ProductosFinancieros.SecuenciaCuenta "
+                "(IdReglaNumeracion int, UltimoNumero int)"
+            )
+        )
+        conn.execute(
+            text("INSERT INTO ProductosFinancieros.SecuenciaCuenta VALUES (7, :u)"),
+            {"u": ultimo},
+        )
+        if avanza:
+            d.preparar_numero(conn, 1, "22000041", "001")
+            assert conn.execute(select(d._SECUENCIA.c.UltimoNumero)).scalar_one() == 40
+        else:
+            with pytest.raises(ErrorDatos):
+                d.preparar_numero(conn, 1, "22000041", "001")
+
+
+@pytest.mark.parametrize(
+    ("propias", "ajenas", "valida"), [(1, 0, True), (1, 2, False), (0, 0, False)]
+)
+def test_exige_politicas_activas(
+    monkeypatch: pytest.MonkeyPatch, propias: int, ajenas: int, valida: bool
+) -> None:
+    cuentas = iter([propias, ajenas])
+    conn = SimpleNamespace(
+        execute=lambda _: SimpleNamespace(scalar_one=lambda: next(cuentas))
+    )
+    motor = SimpleNamespace(connect=lambda: nullcontext(conn))
+    monkeypatch.setattr(d, "get_engine", lambda _: motor)
+    if valida:
+        d.verificar_politicas()
+    else:
+        with pytest.raises(ErrorDatos):
+            d.verificar_politicas()
+
+
+def test_sin_politicas_no_se_escribe(monkeypatch: pytest.MonkeyPatch) -> None:
+    def negar() -> None:
+        raise ErrorDatos("no")
+
+    monkeypatch.setattr(d, "verificar_destino", lambda _: None)
+    monkeypatch.setattr(d, "verificar_politicas", negar)
+    for nombre in ("registrar_entidad_b", "sembrar", "poblar"):
+        monkeypatch.setattr(d, nombre, lambda *_, **__: pytest.fail("escribe"))
+    with pytest.raises(ErrorDatos):
+        d.generar(CONFIRMADO)
