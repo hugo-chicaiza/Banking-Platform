@@ -56,12 +56,12 @@ def _comprobar(conn: pyodbc.Connection, nombre: str) -> None:
     conn.execute(_base()["00_base.up.sql"])
     archivos = politicas(
         [
-            dict(
-                esquema="Canal",
-                tabla="OtraConfiguracion",
-                grupo="Propia",
-                tipo="smallint",
-            )
+            {
+                "esquema": "Canal",
+                "tabla": "OtraConfiguracion",
+                "grupo": "Propia",
+                "tipo": "smallint",
+            }
         ]
     )
     conn.execute(archivos["10_politica_Canal.up.sql"])
