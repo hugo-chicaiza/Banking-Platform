@@ -175,6 +175,13 @@ class WorkOSInvitaciones:
         self.fallar_al_invitar = False
         self.conocidos: dict[str, str] = {}
         self.miembros: set[str] = set()
+        self.estado_miembro = "active"
+        self.rol_miembro = "org-admin"
+        self.correo_verificado = True
+        self.roles_asignados: list[tuple[str, str]] = []
+
+    def pendientes(self) -> list[SimpleNamespace]:
+        return [inv for inv in self.invitaciones if inv.state == "pending"]
 
     def list_invitations(
         self, *, email: str, organization_id: str
@@ -217,12 +224,30 @@ class WorkOSInvitaciones:
     def list_users(self, *, email: str, limit: int = 1) -> list[SimpleNamespace]:
         if email not in self.conocidos:
             return []
-        return [SimpleNamespace(id=self.conocidos[email], email_verified=True)]
+        return [
+            SimpleNamespace(
+                id=self.conocidos[email], email_verified=self.correo_verificado
+            )
+        ]
 
     def list_organization_memberships(
         self, *, user_id: str, **_filtros: object
-    ) -> list[str]:
-        return [user_id] if user_id in self.miembros else []
+    ) -> list[SimpleNamespace]:
+        if user_id not in self.miembros:
+            return []
+        return [
+            SimpleNamespace(
+                id=f"om_{user_id}",
+                status=self.estado_miembro,
+                roles=None,
+                role={"slug": self.rol_miembro},
+            )
+        ]
+
+    def update_organization_membership(
+        self, *, organization_membership_id: str, role_slug: str
+    ) -> None:
+        self.roles_asignados.append((organization_membership_id, role_slug))
 
 
 @dataclass
@@ -282,6 +307,19 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
         return False
 
     monkeypatch.setattr(auth_repository, "vincular_por_id", vincular)
+
+    def corregir(_conn: object, id_usuario: int, **datos: str) -> None:
+        for fila in base.usuarios[entidad_actual.id_actual()]:
+            if fila["UsuarioID"] == id_usuario and fila["KeyUsuario"] is None:
+                fila.update(
+                    NombreUsuario=datos["username"],
+                    Nombres=datos["nombres"],
+                    Apellidos=datos["apellidos"],
+                    Email=datos["email"],
+                    Cedula=datos["cedula"],
+                )
+
+    monkeypatch.setattr(repository, "corregir_administrador_sin_vinculo", corregir)
     monkeypatch.setattr(
         auth_service,
         "get_workos",
@@ -309,7 +347,8 @@ def cliente() -> Iterator[TestClient]:
 
 @pytest.fixture
 def concedido(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
+    solicitante = usuario_con_roles("ADMIN").interno()
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == solicitante)
 
 
 def test_usuario_cooperativa_es_rechazado_403(
@@ -397,7 +436,7 @@ def test_reintento_completo_no_duplica_usuario_ni_invitacion(
     assert primera.status_code == 200
     assert segunda.status_code == 200
     assert len(base.usuarios[2]) == 1
-    assert len(workos.invitaciones) == 1
+    assert len(workos.pendientes()) == 1
     assert (
         primera.json()["administrador"]["idUsuario"]
         == segunda.json()["administrador"]["idUsuario"]
@@ -455,7 +494,7 @@ def test_quien_ya_esta_en_workos_sin_ser_miembro_tambien_se_invita(
     for _ in range(2):
         respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
         assert respuesta.status_code == 200, respuesta.text
-    assert len(entorno.workos.invitaciones) == 1
+    assert len(entorno.workos.pendientes()) == 1
 
 
 def test_reintento_cuando_usuario_sql_ya_existe_sin_invitacion(
@@ -497,7 +536,7 @@ def test_reintento_cuando_invitacion_ya_existia_sin_usuario_sql(
     respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
     assert respuesta.status_code == 200
     assert len(base.usuarios[2]) == 1
-    assert len(workos.invitaciones) == 1
+    assert len(workos.pendientes()) == 1
 
 
 def test_quien_ya_es_miembro_se_vincula_sin_invitar(
@@ -514,14 +553,119 @@ def test_quien_ya_es_miembro_se_vincula_sin_invitar(
     assert entorno.workos.invitaciones == []
 
 
-def test_rechaza_segundo_admin_distinto_en_la_entidad(
+def test_entidad_activa_se_rechaza_sin_sembrar_ni_crear(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    entorno.base.entidades[2]["Estado"] = "A"
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    assert respuesta.status_code == 409
+    assert respuesta.json()["code"] == "ENTIDAD_YA_ACTIVA"
+    assert entorno.siembras == []
+    assert entorno.base.usuarios == {}
+    assert entorno.workos.invitaciones == []
+
+
+OTRO = PRIMER_ADMIN | {
+    "username": "otro.admin",
+    "email": "otro.admin@ejemplo.invalid",
+}
+
+
+def test_datos_mal_escritos_se_corrigen_si_nunca_ingreso(
     cliente: TestClient, entorno: Entorno, concedido: None
 ) -> None:
     assert cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN).status_code == 200
-    otro = PRIMER_ADMIN | {
-        "username": "otro.admin",
-        "email": "otro.admin@ejemplo.invalid",
-    }
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=otro)
+
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=OTRO)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert respuesta.json()["administrador"]["email"] == OTRO["email"]
+    assert len(entorno.base.usuarios[2]) == 1
+    assert [i.email for i in entorno.workos.pendientes()] == [OTRO["email"]]
+    corregido = [
+        e for e in entorno.eventos if e.accion == "PLATAFORMA_PRIMER_ADMIN_CREADO"
+    ][-1]
+    assert corregido.cambios is not None
+    assert corregido.cambios["despues"]["camposCorregidos"] == ["username", "email"]
+
+
+def test_no_se_corrige_el_correo_de_una_invitacion_ya_aceptada(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    assert cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN).status_code == 200
+    entorno.workos.conocidos[PRIMER_ADMIN["email"]] = "user_aceptado"
+    entorno.workos.miembros.add("user_aceptado")
+
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=OTRO)
+
+    assert respuesta.status_code == 409
+    assert respuesta.json()["code"] == "PRIMER_ADMIN_YA_ACEPTO"
+    assert entorno.base.usuarios[2][0]["Email"] == PRIMER_ADMIN["email"]
+
+
+def test_rechaza_segundo_admin_distinto_de_quien_ya_ingreso(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    assert cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN).status_code == 200
+    entorno.base.usuarios[2][0]["KeyUsuario"] = "user_admin"
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=OTRO)
     assert respuesta.status_code == 409
     assert respuesta.json()["code"] == "PRIMER_ADMIN_YA_EXISTE"
+
+
+@pytest.mark.parametrize(
+    "estado,verificado,codigo",
+    [
+        ("inactive", True, "ADMIN_INACTIVO_EN_WORKOS"),
+        ("active", False, "EMAIL_SIN_VERIFICAR"),
+    ],
+)
+def test_miembro_que_no_puede_entrar_no_da_200(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    estado: str,
+    verificado: bool,
+    codigo: str,
+) -> None:
+    workos = entorno.workos
+    workos.conocidos[PRIMER_ADMIN["email"]] = "user_miembro"
+    workos.miembros.add("user_miembro")
+    workos.estado_miembro = estado
+    workos.correo_verificado = verificado
+
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+
+    assert respuesta.status_code == 409
+    assert respuesta.json()["code"] == codigo
+    assert entorno.base.usuarios[2][0]["KeyUsuario"] is None
+
+
+def test_miembro_sin_rol_admin_lo_recibe(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    workos = entorno.workos
+    workos.conocidos[PRIMER_ADMIN["email"]] = "user_miembro"
+    workos.miembros.add("user_miembro")
+    workos.rol_miembro = "org-cajero"
+
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert workos.roles_asignados == [("om_user_miembro", "org-admin")]
+
+
+def test_invitacion_pendiente_con_otro_rol_se_reemplaza(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    vieja = entorno.workos.send_invitation(
+        email=PRIMER_ADMIN["email"],
+        organization_id="org_coop_2",
+        role_slug="org-cajero",
+    )
+
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+
+    assert respuesta.status_code == 200, respuesta.text
+    assert vieja.state == "revoked"
+    assert [i.role_slug for i in entorno.workos.pendientes()] == ["org-admin"]

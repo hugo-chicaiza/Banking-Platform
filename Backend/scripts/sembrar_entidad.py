@@ -3,8 +3,10 @@
 Desde Backend: python -m scripts.sembrar_entidad <id_entidad> [--plantilla 1] [--usuario N]
 Es repetible: no duplica filas ni modifica lo que la entidad ya tiene.
 
-Se ejecuta con login administrativo (no con el usuario de la aplicación) y con las
-políticas de aislamiento activas: cada conexión fija la entidad en la que lee o escribe.
+Este script se ejecuta con login administrativo y con las políticas de aislamiento
+activas: cada conexión fija la entidad en la que lee o escribe. La ruta de inicialización
+de plataforma hace la misma siembra con el usuario de la aplicación, cuyo rol recibe los
+permisos que deriva scripts/generar_aislamiento.py de las listas de semillas.
 """
 
 import argparse

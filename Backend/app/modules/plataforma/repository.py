@@ -120,6 +120,36 @@ def matriz_activa(conn: Connection) -> str | None:
     return str(valor) if valor else None
 
 
+def corregir_administrador_sin_vinculo(
+    conn: Connection,
+    id_usuario: int,
+    *,
+    username: str,
+    nombres: str,
+    apellidos: str,
+    email: str,
+    cedula: str,
+) -> None:
+    """Solo mientras nunca haya ingresado (KeyUsuario nulo)."""
+    conn.execute(
+        text(
+            "UPDATE Organizacion.Usuarios "
+            "SET NombreUsuario = :username, Nombres = :nombres, "
+            "    Apellidos = :apellidos, Email = :email, Cedula = :cedula "
+            "WHERE UsuarioID = :id AND KeyUsuario IS NULL "
+            f"  AND IdEntidad = {ENTIDAD_SQL}"  # nosec B608
+        ),
+        {
+            "id": id_usuario,
+            "username": username,
+            "nombres": nombres,
+            "apellidos": apellidos,
+            "email": email,
+            "cedula": cedula,
+        },
+    )
+
+
 def primer_administrador_id(conn: Connection) -> int | None:
     """UsuarioID del primer administrador existente en la entidad en curso."""
     valor = conn.scalar(
