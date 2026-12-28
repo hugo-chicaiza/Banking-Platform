@@ -147,6 +147,8 @@ entidad DELETE /api/v1/catalogos/administracion/{clave}/{id_registro}
 entidad PATCH /api/v1/catalogos/administracion/{clave}/{id_registro}
 entidad GET /api/v1/catalogos/agencias
 entidad GET /api/v1/catalogos/canales
+entidad GET /api/v1/catalogos/cantones
+entidad GET /api/v1/catalogos/cantones/{canton}/parroquias
 entidad GET /api/v1/catalogos/ciiu/homologaciones/{actividad}
 entidad POST /api/v1/catalogos/ciiu/homologaciones/{actividad}
 plataforma POST /api/v1/catalogos/ciiu/importaciones

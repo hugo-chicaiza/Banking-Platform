@@ -324,6 +324,8 @@ COMPARTIDAS = (
         for nombre in (
             "paises",
             "paises/{codigo_pais}/ciudades",
+            "cantones",
+            "cantones/{canton}/parroquias",
             "denominaciones",
             "tipos-movimiento-caja",
             "canales",

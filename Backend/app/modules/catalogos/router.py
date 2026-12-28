@@ -25,6 +25,7 @@ from app.modules.catalogos import (
     administracion,
     aprobacion,
     confirmacion,
+    geografia_ec,
     homologacion_ciiu,
     importaciones_ciiu,
     repository,
@@ -75,6 +76,7 @@ router = APIRouter(
 router.include_router(importaciones_ciiu.router)
 
 Db = Annotated[Connection, Depends(cooperativa)]
+router.include_router(geografia_ec.router)
 
 
 @router.get("/paises", response_model=list[Pais])

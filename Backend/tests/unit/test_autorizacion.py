@@ -231,6 +231,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         for ruta in (
             "paises",
             "paises/{codigo_pais}/ciudades",
+            "cantones",
+            "cantones/{canton}/parroquias",
             "redes",
             "sistemas-amortizacion",
             "tasas-interes",
