@@ -12,7 +12,12 @@ from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
-from app.core.documentos.servicio import ErrorDocumento, obtener_servicio
+from app.core.documentos import (
+    EntidadNoResuelta,
+    ErrorDocumento,
+    obtener_servicio,
+    problema_documento,
+)
 from app.core.pdf import Institucion, respuesta_pdf
 from app.core.security.auth import UsuarioActual, require_permiso, require_roles
 from app.core.security.operador import (
@@ -220,6 +225,8 @@ def generar(
                     version_plantilla=existente["VersionPlantilla"],
                     sha256=digest.hex(),
                 )
+        except EntidadNoResuelta as exc:
+            raise problema_documento(exc) from None
         except ErrorDocumento as exc:
             raise problema(
                 503, "DOCUMENTO_NO_DISPONIBLE", "No se pudo verificar el documento."
@@ -260,6 +267,8 @@ def descargar(
             pdf = leer_plan_pdf(
                 obtener_servicio(), fila["ClaveDocumento"], bytes(fila["HashSha256"])
             )
+        except EntidadNoResuelta as exc:
+            raise problema_documento(exc) from None
         except ErrorDocumento as exc:
             raise problema(
                 503, "DOCUMENTO_NO_DISPONIBLE", "No se pudo verificar el documento."
