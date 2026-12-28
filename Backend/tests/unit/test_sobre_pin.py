@@ -1,7 +1,9 @@
 """Sobre de PIN (TAR-07): PDF, cifrado, almacenes (disco y MongoDB) y configuración."""
 
+import json
 import re
 import zlib
+from base64 import b64decode
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -233,8 +235,17 @@ def test_disco_guarda_el_contenido_cifrado(tmp_path: Path):
 
     servicio.preparar(301, SecretStr("4821"), "Aprobacion")
 
-    archivo = (tmp_path / "301.json").read_text(encoding="utf-8")
-    assert "4821" not in archivo and "JVBERi" not in archivo  # "%PDF" en base64
+    archivo = json.loads((tmp_path / "301.json").read_text(encoding="utf-8"))
+    assert set(archivo) == {
+        "idSobre",
+        "idEntidad",
+        "estado",
+        "origen",
+        "contenido",
+        "creadoEn",
+        "expiraEn",
+    }
+    assert not b64decode(archivo["contenido"], validate=True).startswith(b"%PDF")
     pdf = servicio.entregar(301, 7)
     assert "(4 8 2 1)" in texto_pdf(pdf)
     # Entregado: el sobre cifrado ya no existe; solo queda quién y cuándo

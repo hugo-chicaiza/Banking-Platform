@@ -15,6 +15,7 @@ from pymongo import MongoClient
 from sqlalchemy import URL, Engine, create_engine, text
 from sqlalchemy.exc import OperationalError
 
+from app.core.database import entidad
 from app.core.documentos import ServicioDocumentos
 from app.core.documentos.almacen import AlmacenMongo
 from app.core.pdf import Institucion
@@ -147,7 +148,10 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
             assert conn.execute(
                 text("SELECT EstadoNuevo FROM Credito.CreditoSolicitudHistorialEstado")
             ).scalars().all() == ["RECHAZADA"]
-        _probar_recuperacion_real(motor, monkeypatch, fecha)
+        cooperativa_qa = entidad.Entidad(1, "org-e906-qa")
+        monkeypatch.setattr(entidad, "registro", lambda: [cooperativa_qa])
+        with entidad.en_entidad(cooperativa_qa):
+            _probar_recuperacion_real(motor, monkeypatch, fecha)
     finally:
         motor.dispose()
 
