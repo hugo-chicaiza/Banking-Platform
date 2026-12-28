@@ -303,6 +303,7 @@ def test_concesion_y_retirada_confirman_base_y_quedan_en_bitacora(guion, evento)
 # --- Activación de una cooperativa adicional ----------------------------------------
 
 APTA = {
+    "Motor": 3,
     "Base": "Coop_desechable",
     "Marca": "1",
     "Exento": 0,
@@ -406,6 +407,9 @@ def test_activa_la_segunda_cooperativa_completa(cliente, base, activable):
     [
         ({"matriz": None}, "sembrar"),
         ({"admin": None}, "administrador"),
+        ({"cooperativa": APTA | {"Motor": 5}}, "Azure"),
+        ({"seguridad": APTA | {"Motor": 8}}, "Azure"),
+        ({"seguridad": APTA | {"Motor": None}}, "Azure"),
         ({"accesos": {"Funciones": 4, "Pestanas": 0}}, "sembrar"),
         ({"accesos": {"Funciones": 0, "Pestanas": 2}}, "sembrar"),
         ({"cooperativa": APTA | {"Marca": None}}, "desechables"),
@@ -464,3 +468,43 @@ def test_solo_cuenta_un_administrador_que_pueda_entrar(monkeypatch, estado, entr
         habilitado = repository.primer_administrador_id(conn, habilitado=True)
         assert habilitado == (7 if entra else None)
     motor.dispose()
+
+
+def test_comprueba_y_activa_con_la_fila_bloqueada(
+    cliente, base, activable, monkeypatch
+):
+    pasos = []
+
+    @contextmanager
+    def transaccion():
+        pasos.append("abre")
+        yield MagicMock()
+        pasos.append("cierra")
+
+    def obtener(conn, id_, *, bloquear=False):
+        if bloquear:
+            pasos.append("bloquea")
+        return base.obtener(conn, id_)
+
+    def aislamiento(nombre):
+        pasos.append("comprueba")
+        return getattr(activable, nombre)
+
+    def actualizar(*args, **campos):
+        pasos.append("actualiza")
+        base.actualizar(*args, **campos)
+
+    monkeypatch.setattr(service, "_transaccion", transaccion)
+    monkeypatch.setattr(repository, "obtener", obtener)
+    monkeypatch.setattr(repository, "aislamiento", aislamiento)
+    monkeypatch.setattr(repository, "actualizar", actualizar)
+
+    assert cliente.patch(f"{URL}/2", json={"estado": "A"}).status_code == 200
+    assert pasos == [
+        "abre",
+        "bloquea",
+        "comprueba",
+        "comprueba",
+        "actualiza",
+        "cierra",
+    ]

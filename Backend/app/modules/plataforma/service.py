@@ -228,6 +228,14 @@ def crear_organizacion(id_entidad: int, actor: dict[str, Any]) -> EntidadPlatafo
     return _salida(fila)
 
 
+# EngineEdition de Azure SQL Database y Managed Instance
+_MOTORES_AZURE = frozenset({5, 8})
+
+
+def _motor_local(estado: repository.Fila) -> bool:
+    return estado["Motor"] is not None and estado["Motor"] not in _MOTORES_AZURE
+
+
 def _base_apta(estado: repository.Fila) -> bool:
     return str(estado["Base"]).endswith("_desechable") and estado["Marca"] == "1"
 
@@ -236,13 +244,10 @@ def _aislada(estado: repository.Fila) -> bool:
     return estado["Exento"] != 1 and estado["Propias"] > 0 and estado["SinAislar"] == 0
 
 
-def _comprobar_activacion(id_entidad: int, actor: dict[str, Any]) -> None:
+def _comprobar_activacion(fila: repository.Fila, actor: dict[str, Any]) -> None:
     """409 con lo que falta para activar una cooperativa adicional. Lee con conexiones
-    nuevas en la entidad destino. No modifica nada."""
-    with _transaccion() as conn:
-        fila = _existente(conn, id_entidad)
-    if fila["Estado"] == "A":
-        return
+    nuevas en la entidad destino, con la fila del registro ya bloqueada por quien llama."""
+    id_entidad = fila["IdEntidad"]
     organizacion = fila["IdOrganizacionWorkOS"]
     destino = entidad_actual.Entidad(id_entidad, organizacion, activa=False)
     try:
@@ -280,6 +285,7 @@ def _comprobar_activacion(id_entidad: int, actor: dict[str, Any]) -> None:
         motivo
         for motivo, cumple in (
             ("la organización en WorkOS", organizacion is not None),
+            ("un SQL Server que no sea Azure", all(map(_motor_local, bases))),
             ("sembrar los datos iniciales", matriz is not None and not sin_accesos),
             ("un administrador habilitado", administrador is not None),
             ("marcar las bases como desechables", all(map(_base_apta, bases))),
@@ -305,9 +311,6 @@ def _comprobar_activacion(id_entidad: int, actor: dict[str, Any]) -> None:
 def editar(
     id_entidad: int, datos: EntidadCambio, actor: dict[str, Any]
 ) -> EntidadPlataforma:
-    activable = get_settings().permite_activar_entidades
-    if activable and datos.estado == "A" and id_entidad != _PRINCIPAL:
-        _comprobar_activacion(id_entidad, actor)
     cambios = datos.model_dump(exclude_none=True)
     try:
         with _transaccion() as conn:
@@ -326,12 +329,14 @@ def editar(
                             "ENTIDAD_PRINCIPAL",
                             "La entidad principal no se puede desactivar.",
                         )
-                elif despues["estado"] == "A" and not activable:
-                    raise problema(
-                        409,
-                        "ACTIVACION_NO_DISPONIBLE",
-                        "Todavía no se pueden activar entidades adicionales.",
-                    )
+                elif despues["estado"] == "A":
+                    if not get_settings().permite_activar_entidades:
+                        raise problema(
+                            409,
+                            "ACTIVACION_NO_DISPONIBLE",
+                            "Todavía no se pueden activar entidades adicionales.",
+                        )
+                    _comprobar_activacion(fila, actor)
             if despues != antes:
                 if "ruc" in cambios and repository.ruc_en_uso(
                     conn, cambios["ruc"], id_entidad

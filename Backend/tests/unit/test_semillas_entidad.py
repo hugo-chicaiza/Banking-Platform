@@ -304,6 +304,7 @@ def bases(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_Bd, _Bd]]:
 
     monkeypatch.setattr(semillas, "get_engine", _motor)
     monkeypatch.setattr(semillas, "_leer_metadatos", _leer)
+    monkeypatch.setattr(semillas, "_con_permiso", lambda _conn, _clave: True)
     coop.accesos.clear()
     seg.accesos.clear()
     yield coop, seg
@@ -779,3 +780,43 @@ def test_personalizacion_retirada_por_la_entidad_no_vuelve(
     semillas.sembrar(2)
     coop.sql("DELETE FROM Parametros.CampoRol WHERE IdEntidad = 2 AND Rol = 'CAJERO'")
     assert sum(semillas.sembrar(2).insertadas.values()) == 0
+
+
+@pytest.mark.parametrize(
+    "causa", ["CampoAdicional", "CampoRol", "Etiqueta", "Ayuda", "permisos"]
+)
+def test_sin_personalizacion_se_siembra_lo_demas(
+    bases: tuple[_Bd, _Bd], monkeypatch: pytest.MonkeyPatch, causa: str
+) -> None:
+    coop, _ = bases
+    _personalizar(coop)
+    if causa == "permisos":
+        monkeypatch.setattr(semillas, "_con_permiso", lambda _c, t: t[1] != "Ayuda")
+    else:
+        del coop.meta[f"Parametros.{causa}"]
+
+    resumen = semillas.sembrar(2)
+
+    omitidas = {f"Parametros.{t}" for t in ("CampoAdicional", "CampoRol")}
+    omitidas |= {"Parametros.Etiqueta", "Parametros.Ayuda"}
+    assert omitidas <= resumen.excluidas.keys()
+    assert not omitidas & resumen.insertadas.keys()
+    for nombre in omitidas & coop.meta.keys():
+        assert coop.filas(nombre) == []
+    assert _uno(coop, "Organizacion.Agencia")
+    assert resumen.insertadas["Transacciones.SecuenciaComprobante"] == 1
+
+
+def test_el_permiso_se_consulta_para_leer_e_insertar() -> None:
+    class _Conexion:
+        def __init__(self) -> None:
+            self.consultas: list[str] = []
+
+        def scalar(self, sentencia: Any) -> int:
+            compilada = sentencia.compile(dialect=mssql.dialect())
+            self.consultas.append(str(compilada.params))
+            return 1
+
+    conn = _Conexion()
+    assert semillas._con_permiso(conn, ("Parametros", "Ayuda"))  # type: ignore[arg-type]
+    assert "SELECT" in conn.consultas[0] and "INSERT" in conn.consultas[1]

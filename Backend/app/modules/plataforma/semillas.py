@@ -404,6 +404,12 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
     ),
 )
 
+# De la migración PAR-I07, que un ambiente puede no tener aún: sin ellas se siembra
+# todo lo demás
+_PERSONALIZACION: frozenset[Clave] = frozenset(
+    ("Parametros", t) for t in ("CampoAdicional", "CampoRol", "Etiqueta", "Ayuda")
+)
+
 # Exigen un usuario de la propia entidad nueva (FK a Organizacion.Usuarios)
 TABLAS_CON_USUARIO: frozenset[Clave] = frozenset(
     {("Seguridad", "AccesoFuncionRol"), ("Seguridad", "PestanaRol")}
@@ -898,6 +904,31 @@ def _tarifas_vigentes(base: _Base, conn: Connection, plantilla: int) -> None:
             fila["VigenciaHasta"] = None if None in fines else max(fines)
 
 
+def _con_permiso(conn: Connection, clave: Clave) -> bool:
+    nombre = ".".join(clave)
+    return all(
+        conn.scalar(select(func.has_perms_by_name(nombre, "OBJECT", p))) == 1
+        for p in ("SELECT", "INSERT")
+    )
+
+
+def _sin_personalizacion(
+    conn: Connection, specs: tuple[TablaSemilla, ...], resumen: Resumen
+) -> tuple[TablaSemilla, ...]:
+    """Quita las cuatro de personalización si alguna falta, no se ve o no se puede
+    leer y escribir."""
+    if all(
+        _leer_metadatos(conn, *clave) is not None and _con_permiso(conn, clave)
+        for clave in sorted(_PERSONALIZACION)
+    ):
+        return specs
+    for clave in _PERSONALIZACION:
+        resumen.excluidas[".".join(clave)] = (
+            "falta la migración de personalización o sus permisos; repita después"
+        )
+    return tuple(s for s in specs if s.clave not in _PERSONALIZACION)
+
+
 def _cargar(conn: Connection, specs: tuple[TablaSemilla, ...], plantilla: int) -> _Base:
     base = _Base(conn, specs)
     for spec in specs:
@@ -1039,6 +1070,7 @@ def sembrar(
 
     with en_entidad(origen):
         with get_engine(cooperativa).connect() as conn:
+            specs_cooperativa = _sin_personalizacion(conn, specs_cooperativa, resumen)
             base_coop = _cargar(conn, specs_cooperativa, plantilla)
         with get_engine(seguridad).connect() as conn:
             base_seg = _cargar(conn, specs_seguridad, plantilla)

@@ -230,6 +230,7 @@ def accesos_por_rol(conn: Connection) -> Fila:
 # Si el login no ve las definiciones, ninguna cuenta: falla cerrado
 _AISLAMIENTO = text("""
     SELECT DB_NAME() AS Base,
+           CONVERT(int, SERVERPROPERTY('EngineEdition')) AS Motor,
            (SELECT CONVERT(nvarchar(10), value) FROM sys.extended_properties
             WHERE class = 0 AND name = N'multientidad_desechable') AS Marca,
            IS_ROLEMEMBER(N'multientidad_lectura_total') AS Exento,
@@ -252,5 +253,5 @@ _AISLAMIENTO = text("""
 
 
 def aislamiento(conn: Connection) -> Fila:
-    """Nombre y marca de la base de `conn` y cobertura de sus políticas."""
+    """Motor, nombre y marca de la base de `conn` y cobertura de sus políticas."""
     return dict(conn.execute(_AISLAMIENTO).mappings().one())
