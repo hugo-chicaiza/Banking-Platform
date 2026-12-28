@@ -73,7 +73,8 @@ def historial(
         .mappings()
         .all()
     )
-    return [dict(f) for f in filas]
+    # IdEntidad queda fuera: no debe alterar huellas, auditoría ni respuestas
+    return [{k: v for k, v in f.items() if k != "IdEntidad"} for f in filas]
 
 
 def valor(

@@ -11,7 +11,10 @@
 1. 02:00 (Ecuador) cada día, o a mano (*Actions → Respaldo de bases de datos → Run workflow*).
 2. Abre una regla temporal en el firewall de `enquohub` solo para la IP del runner (se borra al final aunque falle).
 3. Exporta CooperativaDB y SeguridadDB (BACPAC) con el login **`AdminRespaldos`** (solo lectura de datos y
-   definiciones; `dbmanager` en master para poder restaurar a una base nueva; no es dueño de ninguna base).
+   definiciones; `dbmanager` en master para poder restaurar a una base nueva; no es dueño de ninguna base). La fase 4 de
+   multientidad le añade `db_ddladmin` con su DDL negado (`ALTER`, `ALTER ANY SECURITY POLICY` y el resto de lo que aporta el rol; `00_base`): con políticas RLS,
+   exportar exige `DBCC SHOW_STATISTICS`, que solo admite ese rol o superiores. El rol aún le deja ejecutar
+   `DBCC CHECKIDENT`. Tras aplicar la fase 4, y antes de activar ninguna política, comprobar que un respaldo termina bien.
 4. Comprime (gzip) y **cifra** con AES-256 (`openssl enc -aes-256-cbc -pbkdf2 -iter 600000`, frase `BACKUP_PASSPHRASE`).
 5. Sube el archivo y su SHA-256 a **Backblaze B2** (`enquo-respaldos-coop`, privado, cifrado del lado del servidor),
    en `<Base>/<Base>_<AAAAMMDDTHHMMSSZ>.bacpac.gz.enc`. El bucket oculta cada respaldo a los **14 días** y lo borra al día
@@ -27,6 +30,11 @@
 - `modo=azure`: restaura en una **base nueva** de `enquohub` (nombre en `destino`, escribir `RESTAURAR` en `confirmar`).
   Nunca encima de `CooperativaDB` ni `SeguridadDB`, y no sobrescribe una base que ya existe. Se crea en el nivel Basic:
   **tiene costo; bórrela al terminar**.
+- `modo=ensayo`: restaura el último respaldo de **las dos** bases como `*_desechable` en el SQL Server temporal y
+  ensaya la multientidad (`Backend/scripts/ensayo_multientidad.py`): migraciones y fase 3 de ida y vuelta, políticas de
+  la fase 4, fuga entre entidades y respaldo (sin políticas, apagadas y activas; con el `AdminRespaldos` de la copia, que
+  además no puede crear, cambiar ni borrar objetos ni apagar políticas). El resumen trae los tiempos y los fallos; de los
+  errores solo salen números y nombres de objetos. No toca Azure.
 
 ### Restauración de la base compartida tras un desastre
 
@@ -36,12 +44,11 @@
    (o apuntar `COOPERATIVA_DB_NAME`/`SEGURIDAD_DB_NAME` del App Service a la restaurada) y reiniciar el backend.
 4. Registrar fecha, respaldo usado y tiempo empleado en el issue del incidente.
 
-**Prueba única del procedimiento (criterio 4):** se registra aquí con fecha, respaldo y tiempo después de la primera
-ejecución de `modo=verificar`.
+**Evidencia del procedimiento (criterio 4).** El tiempo corresponde al paso que restaura y cuenta filas.
 
 | Fecha | Respaldo | Modo | Tiempo | Resultado |
 |---|---|---|---|---|
-| | | | | |
+| 2026-12-12 | `CooperativaDB_20261206T160644Z.bacpac.gz.enc` | `verificar` en `develop` | 28 s | Restauración y conteo de filas exitosos en SQL Server temporal. [GitHub Actions](https://github.com/hugo-chicaiza/Banking-Platform/actions/runs/48998318439/job/150708733812) |
 
 ## Ensayo de migraciones (apagado)
 

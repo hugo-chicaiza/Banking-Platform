@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
 
+from app.core.database.entidad import declarar_recurso
 from app.core.database.procedimientos import ejecutar_con_salidas
 
 
@@ -1038,10 +1039,11 @@ def bloquear_contabilizacion(conn: Connection) -> None:
     # Bóveda y el motor automático deben entrar antes de bloquear numeración,
     # asientos o cuentas. La transacción conserva el bloqueo entre ambos tramos.
     conn.execute(
-        text("""
+        text(f"""
+        {declarar_recurso("N'Contabilidad.ContabilizarAsiento'")}
         DECLARE @Resultado int;
         EXEC @Resultado = sys.sp_getapplock
-            @Resource = N'Contabilidad.ContabilizarAsiento',
+            @Resource = @recurso,
             @LockMode = 'Exclusive',
             @LockOwner = 'Transaction',
             @LockTimeout = 10000;

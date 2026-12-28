@@ -509,7 +509,7 @@ def cambiar_estado_boveda_agencia(
     ],
 )
 def obtener_entidad(conn: Db) -> Entidad:
-    """Devuelve la entidad con IdEntidad = 1, incluso si está inactiva.
+    """Devuelve la entidad en curso, incluso si está inactiva.
 
     Requiere sesión y rol ASESOR o ADMIN. Si falta el registro, responde
     404 ENTIDAD_NO_ENCONTRADA.
@@ -534,7 +534,7 @@ def crear_entidad(
     modificado_por: UsuarioAuditoria,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
 ) -> Entidad:
-    """Crea el registro inicial con IdEntidad = 1. Requiere ADMIN.
+    """Crea el registro de la entidad en curso. Requiere ADMIN.
 
     Devuelve 201 con la entidad persistida. Si el registro ya existe, responde
     409 ENTIDAD_YA_EXISTE. Los campos idEntidad, fechaRegistro y modificadoPor
@@ -574,7 +574,7 @@ def editar_entidad(
     modificado_por: UsuarioAuditoria,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
 ) -> Entidad:
-    """Actualiza IdEntidad = 1 y devuelve todos sus datos persistidos.
+    """Actualiza la entidad en curso y devuelve todos sus datos persistidos.
 
     Requiere ADMIN. Envíe al menos un campo editable. Omitir un campo conserva
     su valor y null vacía los campos anulables. Los campos idEntidad,

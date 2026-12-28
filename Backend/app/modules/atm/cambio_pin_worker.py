@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config.settings import Settings, get_settings
 from app.core.database.db import get_engine
+from app.core.database.entidad import declarar_recurso
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.core.database.session_scope import ERRORES_SQL, sesion_sql_acotada
 from app.core.security import audit
@@ -79,9 +80,10 @@ def lease() -> Iterator[Connection | None]:
             with conn.begin():
                 resultado = ejecutar_con_salidas(
                     conn,
-                    """
+                    declarar_recurso("?")
+                    + """
                 DECLARE @r int;
-                EXEC @r=sys.sp_getapplock @Resource=?, @LockMode='Exclusive',
+                EXEC @r=sys.sp_getapplock @Resource=@recurso, @LockMode='Exclusive',
                     @LockOwner='Session', @LockTimeout=0, @DbPrincipal='public';
                 SELECT @r AS Resultado;
             """,
@@ -110,9 +112,10 @@ def lease() -> Iterator[Connection | None]:
                     with conn.begin():
                         liberado = ejecutar_con_salidas(
                             conn,
-                            """
+                            declarar_recurso("?")
+                            + """
                             DECLARE @r int;
-                            EXEC @r=sys.sp_releaseapplock @Resource=?,
+                            EXEC @r=sys.sp_releaseapplock @Resource=@recurso,
                                 @LockOwner='Session', @DbPrincipal='public';
                             SELECT @r AS Resultado;
                         """,
@@ -131,7 +134,10 @@ def comprobar_lease(conn: Connection) -> None:
         raise LeasePerdida()
     try:
         modo = conn.scalar(
-            text("SELECT APPLOCK_MODE('public', :recurso, 'Session')"),
+            text(
+                declarar_recurso(":recurso")
+                + " SELECT APPLOCK_MODE('public', @recurso, 'Session')"
+            ),
             {"recurso": RECURSO},
         )
     finally:

@@ -6,7 +6,9 @@ hallazgo del INFORME_AUDITORIA_CAJA_TRX.md que protege.
 
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import date
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
 
@@ -14,6 +16,7 @@ import pytest
 
 from app.core.security.operador import auditar
 from app.modules.caja import repository as caja_repo
+from app.modules.caja import service as caja
 from app.modules.caja.router import router as caja_router
 from app.modules.caja.schemas import Desglose, Jornada
 from app.modules.transacciones import repository as trx_repo
@@ -293,11 +296,18 @@ def test_e602_deposito_rechazado_por_autorizador_no_mueve_dinero(ctx: Contexto) 
 def test_e602_retiro_de_menor_sin_tutor(
     ctx: Contexto, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from datetime import date
-
     from app.modules.cuentas import service as cuentas
 
     preparar_ventanilla(ctx, "Retiro")
+    ctx.fake(
+        "bloquear_cliente",
+        {
+            "estado": "Activo",
+            "tipo_cliente": "Natural",
+            "fecha_nacimiento": date(2016, 11, 24),
+        },
+        caja.clientes_repo,
+    )
     monkeypatch.setattr(cuentas, "hoy", lambda: date(2026, 11, 24))
     monkeypatch.setattr(cuentas, "edad_mayoria", lambda *_: 18)
     monkeypatch.setattr(cuentas, "relacion_vigente", lambda *_: None)
@@ -319,6 +329,156 @@ def test_e602_retiro_de_menor_sin_tutor(
     assert respuesta.status_code == 409
     assert code(respuesta) == "MENOR_SIN_TUTOR"
     solo_rechazos(ctx)
+
+
+@pytest.mark.parametrize(
+    "tipo,nacimiento,presentante,minimo",
+    [
+        ("Natural", date(2016, 1, 1), 125, None),
+        ("Natural", date(2016, 1, 1), 128, None),
+        ("Natural", None, 125, None),
+        ("Juridico", None, 125, 1),
+        ("Juridico", None, 127, 2),
+    ],
+)
+def test_retiro_no_admite_titular_sin_capacidad_ni_firma_insuficiente(
+    ctx, monkeypatch, tipo, nacimiento, presentante, minimo
+):
+    preparar_ventanilla(ctx, "Retiro")
+    ctx.fake(
+        "bloquear_cliente",
+        {"estado": "Activo", "tipo_cliente": tipo, "fecha_nacimiento": nacimiento},
+        caja.clientes_repo,
+    )
+    monkeypatch.setattr(
+        caja.representacion_empresarial,
+        "regla_empresarial_vigente",
+        lambda *_: (9, minimo),
+    )
+    monkeypatch.setattr(
+        caja.relaciones,
+        "relacion_vigente",
+        lambda *_: {"IdClienteRelacionado": 127, "IdRelacion": 8},
+    )
+    respuesta = ctx.cliente.post(
+        f"{BASE}/jornadas/55/retiros",
+        json={**CUERPO_DEPOSITO, **PRESENTANTE, "idClientePresentante": presentante},
+    )
+    assert respuesta.status_code == 422
+    assert code(respuesta) == "PERSONA_NO_AUTORIZADA"
+    solo_rechazos(ctx)
+
+
+@pytest.mark.parametrize(
+    "rol,version",
+    [
+        ("Tutor", None),
+        ("RepresentanteLegal", None),
+        ("RepresentanteLegal", 9),
+        ("Firmante", None),
+    ],
+)
+def test_retiro_acredita_vinculo_de_la_cuenta_y_vigencia(
+    ctx, monkeypatch, rol, version
+):
+    preparar_ventanilla(ctx, "Retiro")
+    fecha = date(2026, 11, 24)
+    monkeypatch.setattr(caja, "hoy", lambda: fecha)
+    empresa = rol == "RepresentanteLegal"
+    ctx.fake(
+        "bloquear_cliente",
+        {
+            "estado": "Activo",
+            "tipo_cliente": "Juridico" if empresa else "Natural",
+            "fecha_nacimiento": None
+            if empresa
+            else date(2016 if rol == "Tutor" else 1990, 1, 1),
+        },
+        caja.clientes_repo,
+    )
+    monkeypatch.setattr(
+        caja.representacion_empresarial,
+        "regla_empresarial_vigente",
+        lambda *_: (version, 1) if version else None,
+    )
+    validar = MagicMock()
+    monkeypatch.setattr(
+        caja.representacion_empresarial, "validar_firmante_apertura", validar
+    )
+    monkeypatch.setattr(caja.relaciones, "validar_persona_relacionada", MagicMock())
+    monkeypatch.setattr(
+        caja.relaciones,
+        "relacion_vigente",
+        lambda *_: {"IdClienteRelacionado": 127, "IdRelacion": 8},
+    )
+    permiso = SimpleNamespace(id_cliente_autorizado=127, vigente=True, rol=rol)
+    monkeypatch.setattr(
+        caja.cuentas_service, "listar_autorizados", lambda *_: [permiso]
+    )
+    vigente = MagicMock(return_value=True)
+    monkeypatch.setattr(caja_repo, "autorizacion_retiro_vigente", vigente)
+    cuenta = {"IdCuenta": 501, "IdAgencia": "001"}
+    ctx.fake("calcular_totales", TOTALES)
+    ctx.fake(
+        "restricciones_cuenta",
+        {
+            "IdCliente": 125,
+            "EstadoCuenta": "Activa",
+            "EstadoCliente": "Activo",
+            "TipoCliente": "Juridico" if empresa else "Natural",
+            "FechaNacimiento": None
+            if empresa
+            else date(2016 if rol == "Tutor" else 1990, 1, 1),
+            "PermiteOperacionesPresenciales": True,
+        },
+        trx_repo,
+    )
+    monkeypatch.setattr(caja.cuentas_service, "hoy", lambda: fecha)
+    monkeypatch.setattr(
+        caja.cuentas_service, "relacion_vigente", caja.relaciones.relacion_vigente
+    )
+    monkeypatch.setattr(
+        caja.persona_ventanilla,
+        "presentante_retiro",
+        MagicMock(
+            return_value=caja.persona_ventanilla.PersonaVentanilla(
+                "Autorizado", 127, "C", None, None, True, None
+            )
+        ),
+    )
+    respuesta = ctx.cliente.post(
+        f"{BASE}/jornadas/55/retiros",
+        json={
+            **CUERPO_DEPOSITO,
+            **PRESENTANTE,
+            "idClientePresentante": 127,
+            "monto": 100.0,
+            "desglose": [{"idDenominacion": 1, "cantidad": 2}],
+        },
+    )
+    assert respuesta.status_code == 201, respuesta.text
+    assert len(ctx.llamadas["aplicar_movimiento_cuenta"]) == 1
+    assert ctx.llamadas["aplicar_movimiento_cuenta"][0][2] == "D"
+    assert ctx.llamadas["id_tipo_movimiento_caja"] == [("RET_E", "E")]
+    vigente.assert_called_once_with(
+        ctx.conn,
+        501,
+        127,
+        rol,
+        fecha,
+        None if version or rol == "Firmante" else 8,
+        version,
+    )
+    if version:
+        validar.assert_called_once_with(ctx.conn, version, 127, fecha)
+    vigente.return_value = False
+    assert not caja._puede_retirar(ctx.conn, cuenta, 125, 127)
+    vigente.return_value = True
+    permiso.vigente = False
+    assert not caja._puede_retirar(ctx.conn, cuenta, 125, 127)
+    permiso.vigente = True
+    permiso.rol = "Tutor" if rol == "Firmante" else "Firmante"
+    assert not caja._puede_retirar(ctx.conn, cuenta, 125, 127)
 
 
 # --- H-06 · CAJ-16 reescribía el conteo sin rastro -----------------------------------
