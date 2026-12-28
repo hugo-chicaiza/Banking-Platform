@@ -812,7 +812,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
         if ruta == "POST /api/v1/catalogos/propios/{id_catalogo}/versiones":
-            carga = {"codigo": "SINT", "nombre": "Valor QA", "vigenciaDesde": "2030-01-01"}
+            carga = {
+                "codigo": "SINT",
+                "nombre": "Valor QA",
+                "vigenciaDesde": "2030-01-01",
+            }
         motor.sentencias.clear()
         contador.reiniciar()
         respuesta = pedir(A, metodo, camino, json=carga)
