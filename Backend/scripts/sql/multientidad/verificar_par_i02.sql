@@ -13,7 +13,10 @@ WITH Inventario AS (
         (N'HomologacionCiiu',N'Propia'),
         (N'ImportacionGeografia',N'Propia'),
         (N'DefinicionEntidad',N'Propia'),
-        (N'ValorEntidad',N'Propia')
+        (N'ValorEntidad',N'Propia'),
+        (N'EdicionOficial',N'Común'),
+        (N'ValorOficial',N'Común'),
+        (N'ImportacionOficial',N'Propia')
     ) AS t(Tabla,Grupo)
 )
 SELECT i.Tabla, i.Grupo AS GrupoEsperado, CONVERT(nvarchar(20),e.value) AS GrupoReal,

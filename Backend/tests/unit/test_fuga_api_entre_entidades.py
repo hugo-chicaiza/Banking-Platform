@@ -812,6 +812,15 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
+        if ruta in {
+            "GET /api/v1/catalogos/oficiales/{catalogo}/ediciones",
+            "GET /api/v1/catalogos/oficiales/{catalogo}/valores",
+        }:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{catalogo}", "ciiu")
+            )
         if ruta == "POST /api/v1/catalogos/propios/{id_catalogo}/versiones":
             carga = {
                 "codigo": "SINT",

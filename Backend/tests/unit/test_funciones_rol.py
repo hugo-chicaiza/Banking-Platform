@@ -167,6 +167,11 @@ def test_valores_iniciales_preservan_la_matriz_de_operaciones_del_equipo():
                 ("POST", "/api/v1/catalogos/ciiu/importaciones"),
                 ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
                 ("POST", "/api/v1/catalogos/geografia/importaciones"),
+                ("POST", "/api/v1/catalogos/oficiales/{catalogo}/importaciones"),
+                (
+                    "POST",
+                    "/api/v1/catalogos/oficiales/importaciones/{id_carga}/aplicar",
+                ),
                 (
                     "POST",
                     "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar",

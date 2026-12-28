@@ -29,6 +29,7 @@ from app.modules.catalogos import (
     homologacion_ciiu,
     importaciones_ciiu,
     importaciones_geografia,
+    oficiales,
     propios,
     repository,
     service,
@@ -79,6 +80,7 @@ router.include_router(importaciones_ciiu.router)
 
 Db = Annotated[Connection, Depends(cooperativa)]
 router.include_router(importaciones_geografia.router)
+router.include_router(oficiales.router)
 router.include_router(propios.router)
 router.include_router(geografia_ec.router)
 

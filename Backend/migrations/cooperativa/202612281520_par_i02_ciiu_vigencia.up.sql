@@ -8,12 +8,16 @@ IF NOT EXISTS (
       AND name=N'multientidad' AND CONVERT(nvarchar(30),value)=N'Común'
 )
     THROW 57970, N'ActividadEconomica debe ser un catálogo común de AIS-I02.', 1;
-IF NOT EXISTS (
+IF OBJECT_ID(N'Aislamiento.fn_Filtro',N'IF') IS NULL
+    OR OBJECT_ID(N'Aislamiento.fn_Bloqueo',N'IF') IS NULL
+    THROW 57970, N'Faltan los predicados oficiales de AIS-I02.', 1;
+IF EXISTS (
     SELECT 1 FROM sys.security_policies
-    WHERE object_id=OBJECT_ID(N'Aislamiento.Entidad_Catalogo') AND is_enabled=1
+    WHERE object_id=OBJECT_ID(N'Aislamiento.Entidad_Catalogo') AND is_enabled=0
 )
-    THROW 57970, N'Se requiere la política activa de Catalogo.', 1;
+    THROW 57970, N'La política de Catalogo existe y está deshabilitada. Revise AIS-I02.', 1;
 
+BEGIN TRY
 BEGIN TRANSACTION;
 IF COL_LENGTH(N'Catalogo.ActividadEconomica', N'VigenciaDesde') IS NULL
     ALTER TABLE Catalogo.ActividadEconomica ADD
@@ -38,15 +42,26 @@ BEGIN
     );
     EXEC sys.sp_addextendedproperty @name=N'multientidad',@value=N'Propia',
         @level0type=N'SCHEMA',@level0name=N'Catalogo',@level1type=N'TABLE',@level1name=N'ImportacionCiiu';
-    EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Catalogo
-        ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Catalogo.ImportacionCiiu,
-        ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Catalogo.ImportacionCiiu;');
-    IF DATABASE_PRINCIPAL_ID(N'multientidad_aplicacion') IS NOT NULL
-        GRANT SELECT,INSERT,UPDATE ON OBJECT::Catalogo.ImportacionCiiu TO multientidad_aplicacion;
+    IF OBJECT_ID(N'Aislamiento.Entidad_Catalogo') IS NULL
+        EXEC(N'CREATE SECURITY POLICY Aislamiento.Entidad_Catalogo
+            ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Catalogo.ImportacionCiiu,
+            ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Catalogo.ImportacionCiiu
+            WITH (STATE=ON);');
+    ELSE
+        EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Catalogo
+            ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Catalogo.ImportacionCiiu,
+            ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Catalogo.ImportacionCiiu;');
 END;
+IF DATABASE_PRINCIPAL_ID(N'multientidad_aplicacion') IS NOT NULL
+    GRANT SELECT,INSERT,UPDATE ON OBJECT::Catalogo.ImportacionCiiu TO multientidad_aplicacion;
 IF (SELECT COUNT(*) FROM sys.security_predicates
     WHERE object_id=OBJECT_ID(N'Aislamiento.Entidad_Catalogo')
       AND target_object_id=OBJECT_ID(N'Catalogo.ImportacionCiiu')
       AND operation IS NULL AND predicate_type_desc IN ('FILTER','BLOCK')) <> 2
     THROW 57970, N'El aislamiento de las cargas CIIU está incompleto.', 1;
 COMMIT TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT>0 ROLLBACK TRANSACTION;
+    THROW;
+END CATCH;

@@ -56,6 +56,8 @@ _PLATAFORMA = {
     ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
     ("POST", "/api/v1/catalogos/geografia/importaciones"),
     ("POST", "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar"),
+    ("POST", "/api/v1/catalogos/oficiales/{catalogo}/importaciones"),
+    ("POST", "/api/v1/catalogos/oficiales/importaciones/{id_carga}/aplicar"),
     ("GET", "/api/v1/plataforma/entidades"),
     ("POST", "/api/v1/plataforma/entidades"),
     ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),
@@ -1068,6 +1070,17 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("POST", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/propios"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("GET", "/api/v1/catalogos/oficiales"): ("ADMIN", "ASESOR", "SUPERVISOR"),
+    ("GET", "/api/v1/catalogos/oficiales/{catalogo}/ediciones"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
+    ("GET", "/api/v1/catalogos/oficiales/{catalogo}/valores"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
     ("POST", "/api/v1/catalogos/propios"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/propios/{id_catalogo}/vigentes"): (
         "ADMIN",

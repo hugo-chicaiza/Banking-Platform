@@ -141,6 +141,11 @@ SIN_POLITICA: dict[tuple[str, str], str] = {
 NO_PROPIAS: dict[tuple[str, str], str] = {
     ("Catalogo", "Canton"): "códigos oficiales INEC comunes a todas las entidades",
     ("Catalogo", "Parroquia"): "códigos oficiales INEC comunes a todas las entidades",
+    (
+        "Catalogo",
+        "EdicionOficial",
+    ): "ediciones oficiales comunes publicadas por plataforma",
+    ("Catalogo", "ValorOficial"): "códigos oficiales comunes publicados por plataforma",
     ("Organizacion", "Entidad"): "registro de entidades: se lee para resolverla",
     ("Organizacion", "EntidadModulo"): "módulos contratados, parte del registro",
     ("Seguridad", "AdministradorPlataforma"): (
