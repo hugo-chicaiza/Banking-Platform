@@ -108,6 +108,7 @@ class Peticion:
     id_fecha_contable: int | None = None
     id_titular: int | None = None
     cuenta: Fila = field(default_factory=dict)
+    cuentas_antes: dict[int, Fila] = field(default_factory=dict)
     # Canal resuelto tras las banderas; con él se registran también los rechazos.
     id_canal: int | None = None
 
@@ -746,6 +747,9 @@ def _validar(
             problema(422, "CUENTA_NO_ENCONTRADA", "La cuenta no existe."), "14"
         )
     peticion.cuenta = fila_cuenta
+    peticion.cuentas_antes = {
+        id_: dict(fila) for id_, fila in bloqueadas.items() if fila is not None
+    }
     if diferido is not None:
         raise Rechazo(diferido, "05")
 
@@ -943,7 +947,25 @@ def ejecutar_operacion(
                     peticion.huella,
                     adaptador.escribir_resultado(resultado),
                 )
-                _confirmar_auditoria(registro, conn, peticion.cambios_auditoria)
+                cambios = dict(peticion.cambios_auditoria or {})
+                antes = dict(cambios.get("antes") or {})
+                despues = dict(cambios.get("despues") or {})
+                for id_cuenta, cuenta_antes in peticion.cuentas_antes.items():
+                    cuenta_despues = repository.obtener_cuenta(conn, id_cuenta)
+                    if cuenta_despues is None:
+                        raise RuntimeError("Falta la cuenta al confirmar su auditoría.")
+                    antes[f"saldoCuenta{id_cuenta}"] = str(cuenta_antes["Saldo"])
+                    despues[f"saldoCuenta{id_cuenta}"] = str(cuenta_despues["Saldo"])
+                equipo = {
+                    "canal": adaptador.codigo_canal,
+                    "origen": peticion.ip or None,
+                }
+                if fila.get("IdTerminal") is not None:
+                    equipo["idTerminal"] = fila["IdTerminal"]
+                if fila.get("IdJornadaCaja") is not None:
+                    equipo["idJornada"] = fila["IdJornadaCaja"]
+                cambios.update(antes=antes, despues=despues, equipo=equipo)
+                _confirmar_auditoria(registro, conn, cambios)
                 return resultado
 
             resultado = registrar_operacion(

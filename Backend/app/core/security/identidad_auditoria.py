@@ -17,6 +17,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import EntidadNoResuelta, RegistroNoDisponible, id_actual
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 # (Organizacion.Usuarios, Inactivo, sin sesión) y su agencia, la Matriz
 SUJETO_SISTEMA = "sys"
 _VIGENCIA_MATRIZ = 300.0
-_matriz: tuple[float, str | None] | None = None
+_matrices: dict[int, tuple[float, str | None]] = {}
 
 
 def _codigo(agencia_id: object) -> str | None:
@@ -37,25 +38,31 @@ def _codigo(agencia_id: object) -> str | None:
 def codigo_matriz() -> str | None:
     """Código de la Matriz activa. Se guarda unos minutos: casi nunca cambia y se pide
     en cada evento sin agencia."""
-    global _matriz
+    try:
+        id_entidad = id_actual()
+    except (EntidadNoResuelta, RegistroNoDisponible):
+        return None
     ahora = time.monotonic()
-    if _matriz is not None and ahora - _matriz[0] < _VIGENCIA_MATRIZ:
-        return _matriz[1]
+    anterior = _matrices.get(id_entidad)
+    if anterior is not None and ahora - anterior[0] < _VIGENCIA_MATRIZ:
+        return anterior[1]
     try:
         with get_engine("cooperativa").connect() as conn:
             valor = conn.execute(
                 text(
                     "SELECT TOP 1 RTRIM(IdAgencia) FROM Organizacion.Agencia "
-                    "WHERE TipoAgencia = 'Matriz' AND Estado = 'A' ORDER BY IdAgencia"
-                )
+                    "WHERE IdEntidad = :entidad AND TipoAgencia = 'Matriz' "
+                    "AND Estado = 'A' ORDER BY IdAgencia"
+                ),
+                {"entidad": id_entidad},
             ).scalar()
     except SQLAlchemyError as exc:
         logger.warning(
             "auditoria: no se pudo leer la matriz tipo=%s", type(exc).__name__
         )
-        return _matriz[1] if _matriz else None
+        return anterior[1] if anterior else None
     codigo = str(valor) if valor else None
-    _matriz = (ahora, codigo)
+    _matrices[id_entidad] = (ahora, codigo)
     return codigo
 
 
@@ -71,8 +78,7 @@ def _hash_sesion(sesion: str | None) -> bytes | None:
 
 def _olvidar_matriz() -> None:
     """Para las pruebas."""
-    global _matriz
-    _matriz = None
+    _matrices.clear()
 
 
 def completar(

@@ -6,10 +6,13 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config.logs import trace_id_actual
 from app.core.security import operador
 from app.core.security.auth import Usuario
+from app.modules.transacciones.nucleo import _confirmar_auditoria
 
 BACKEND = Path(__file__).resolve().parents[2]
 SERVICIOS_DINERO = [
@@ -159,6 +162,53 @@ def test_evento_de_intereses_conserva_el_actor_interno():
         id_interno=7,
     )
     assert json.loads(conn.params["contenido"])["idInterno"] == 7
+
+
+def test_escritor_no_disponible_impide_confirmar_una_transferencia(monkeypatch):
+    def no_disponible():
+        raise SQLAlchemyError("detalle interno que no debe salir")
+
+    monkeypatch.setattr(operador.audit, "exigir_escritor_disponible", no_disponible)
+    conn = _Conn()
+    with (
+        pytest.raises(HTTPException) as error,
+        operador.auditar(
+            "REGISTRAR_TRANSFERENCIA",
+            "Transacciones.Transaccion",
+            _usuario(),
+            "ip",
+            "transferencia",
+        ) as registro,
+    ):
+        _confirmar_auditoria(registro, conn)  # type: ignore[arg-type]
+    assert error.value.status_code == 503
+    assert error.value.detail["code"] == "AUDITORIA_OPERACION_NO_DISPONIBLE"
+    assert "detalle interno" not in str(error.value.detail)
+    assert not conn.sql
+
+
+def test_equipo_y_cambios_quedan_en_la_bandeja_sin_secretos():
+    conn = _Conn()
+    with operador.auditar(
+        "REGISTRAR_TRANSFERENCIA",
+        "Transacciones.Transaccion",
+        _usuario(),
+        "ip",
+        "transferencia",
+    ) as registro:
+        registro.confirmar(
+            conn,  # type: ignore[arg-type]
+            cambios={
+                "equipo": {"canal": "VENT", "idJornada": 8},
+                "antes": {"saldo": "250.00", "pin": "1234"},
+                "despues": {"saldo": "100.00", "clave": "secreto"},
+            },
+        )
+    assert json.loads(conn.params["contenido"])["cambios"] == {
+        "equipo": {"canal": "VENT", "idJornada": 8},
+        "antes": {"saldo": "250.00"},
+        "despues": {"saldo": "100.00"},
+    }
 
 
 def test_confirmar_apunta_a_la_tabla_de_movimiento():

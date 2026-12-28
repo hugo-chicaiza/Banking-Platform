@@ -152,6 +152,7 @@ def encolar_evento(
     Lo usan RegistroAuditado.confirmar (operadores) y atm.auditoria (terminales)."""
     if not conn.in_transaction():
         raise RuntimeError("el evento exige la transacción abierta de la operación")
+    audit.exigir_escritor_disponible()
     # Importación diferida: aprobaciones depende de core, no al revés en la carga
     from app.modules.aprobaciones.congelacion import congelar
 
@@ -175,7 +176,10 @@ def encolar_evento(
             "idObjetivo": id_objetivo,
             "resultado": "Exitoso",
             "descripcion": audit.texto_seguro(descripcion),
-            "cambios": {**montos(conn, tabla, id_objetivo), **(cambios or {})},
+            "cambios": audit.cambios_filtrados(
+                {**montos(conn, tabla, id_objetivo), **(cambios or {})},
+                omitir_secretos=True,
+            ),
         }
     ).texto
     conn.execute(

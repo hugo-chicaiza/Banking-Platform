@@ -39,6 +39,7 @@ def eventos_auditados(monkeypatch) -> list[audit.EventoAuditoria]:
     """Evita escribir auditoría real; los eventos quedan en esta lista."""
     eventos: list[audit.EventoAuditoria] = []
     monkeypatch.setattr(audit, "_persistir", eventos.append)
+    monkeypatch.setattr(audit, "exigir_escritor_disponible", lambda: None)
     return eventos
 
 

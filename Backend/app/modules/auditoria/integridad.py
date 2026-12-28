@@ -81,26 +81,8 @@ _CONTAR = text(
     "SELECT COUNT(*) FROM Auditoria.VerificacionIntegridad "
     f"WHERE IdEntidad = {ENTIDAD_SQL}"  # nosec B608 - solo constantes del codigo
 )
-# Copia idéntica y luego salida de la tabla activa (los disparadores lo comprueban)
-_ARCHIVAR = text("""
-    SET NOCOUNT ON; SET XACT_ABORT ON;
-    DECLARE @ids TABLE (AuditoriaID int PRIMARY KEY);
-    INSERT @ids SELECT TOP (:lote) AuditoriaID FROM Auditoria.Auditoria
-    WHERE COALESCE(FechaHoraUTC, DATEADD(hour, 5, CONVERT(datetime2, FechaHora))) < :corte
-    ORDER BY AuditoriaID;
-    EXEC sys.sp_set_session_context @key = N'auditoria_archivo', @value = 1;
-    INSERT Auditoria.AuditoriaArchivo (IdEntidad, AuditoriaID, UsuarioID, NombreAccion, TablaAfectada, IDRegistro, FechaHora, DireccionIP,
-    Descripcion, Resultado, RolesWorkOS, IdEvento, CodigoEvento, FechaHoraUTC, IdAgencia, IdSesion, Canal,
-    IdCorrelacion, TipoObjetivo, IdObjetivo, Cambios, FormatoAnterior, Secuencia, HashAnterior, Hash)
-    SELECT a.IdEntidad, a.AuditoriaID, a.UsuarioID, a.NombreAccion, a.TablaAfectada, a.IDRegistro, a.FechaHora, a.DireccionIP, a.Descripcion, a.Resultado, a.RolesWorkOS, a.IdEvento, a.CodigoEvento, a.FechaHoraUTC, a.IdAgencia, a.IdSesion, a.Canal, a.IdCorrelacion, a.TipoObjetivo, a.IdObjetivo, a.Cambios, a.FormatoAnterior, a.Secuencia, a.HashAnterior, a.Hash
-    FROM Auditoria.Auditoria AS a JOIN @ids AS i ON i.AuditoriaID = a.AuditoriaID;
-    INSERT Auditoria.EventoDetalleArchivo (IdEntidad, IdEvento, AuditoriaID, CodigoEvento, Contenido, FechaHoraUTC)
-    SELECT d.IdEntidad, d.IdEvento, d.AuditoriaID, d.CodigoEvento, d.Contenido, d.FechaHoraUTC
-    FROM Auditoria.EventoDetalle AS d JOIN @ids AS i ON i.AuditoriaID = d.AuditoriaID;
-    DELETE d FROM Auditoria.EventoDetalle AS d JOIN @ids AS i ON i.AuditoriaID = d.AuditoriaID;
-    DELETE a FROM Auditoria.Auditoria AS a JOIN @ids AS i ON i.AuditoriaID = a.AuditoriaID;
-    EXEC sys.sp_set_session_context @key = N'auditoria_archivo', @value = NULL;
-    SELECT COUNT(*) FROM @ids;""")
+# El procedimiento copia y verifica cada fila antes de retirarla de la tabla activa.
+_ARCHIVAR = text("EXEC Auditoria.usp_ArchivarLote @Lote=:lote, @Corte=:corte")
 
 
 @dataclass(frozen=True)

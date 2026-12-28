@@ -71,6 +71,8 @@ _PALABRAS_SENSIBLES = frozenset(
         "secreto",
         "invitacion",
         "apikey",
+        "authorization",
+        "otp",
     }
 )
 
@@ -79,7 +81,12 @@ def _es_sensible(clave: str) -> bool:
     """Por palabras del nombre (camelCase o snake_case): `pinOffset` sí, `compania` no."""
     separado = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", clave).lower().replace("ñ", "n")
     palabras = set(re.split(r"[^a-z0-9]+", separado))
-    return bool(palabras & _PALABRAS_SENSIBLES) or "apikey" in separado.replace("_", "")
+    compacto = separado.replace("_", "").replace("-", "")
+    return (
+        bool(palabras & _PALABRAS_SENSIBLES)
+        or compacto in {"numerotarjeta", "accesstoken", "refreshtoken"}
+        or "apikey" in compacto
+    )
 
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -91,14 +98,11 @@ def texto_seguro(texto: str) -> str:
     return _CONTROL.sub(lambda m: f"\\x{ord(m.group(0)):02x}", enmascarar(texto))
 
 
-def _filtrar(valor: Any) -> Any:
+def _filtrar(valor: Any, *, omitir_secretos: bool) -> Any:
     if isinstance(valor, dict):
-        return {
-            str(k): "[filtrado]" if _es_sensible(str(k)) else _filtrar(v)
-            for k, v in valor.items()
-        }
+        return cambios_filtrados(valor, omitir_secretos=omitir_secretos)
     if isinstance(valor, (list, tuple)):
-        return [_filtrar(v) for v in valor]
+        return [_filtrar(v, omitir_secretos=omitir_secretos) for v in valor]
     if isinstance(valor, str):
         return texto_seguro(valor)
     return valor
@@ -108,7 +112,22 @@ def cambios_json(cambios: dict[str, Any] | None) -> str | None:
     """Antes/después en JSON, sin campos sensibles (se reemplazan por [filtrado])."""
     if not cambios:
         return None
-    return json.dumps(_filtrar(cambios), ensure_ascii=False, default=str)
+    return json.dumps(cambios_filtrados(cambios), ensure_ascii=False, default=str)
+
+
+def cambios_filtrados(
+    cambios: dict[str, Any], *, omitir_secretos: bool = False
+) -> dict[str, Any]:
+    """Filtra los cambios antes de conservarlos en una bandeja o en la bitácora."""
+    return {
+        str(clave): (
+            "[filtrado]"
+            if _es_sensible(str(clave))
+            else _filtrar(valor, omitir_secretos=omitir_secretos)
+        )
+        for clave, valor in cambios.items()
+        if not omitir_secretos or not _es_sensible(str(clave))
+    }
 
 
 def _insertar(conn: Connection, evento: EventoAuditoria) -> None:
@@ -150,6 +169,27 @@ def _insertar(conn: Connection, evento: EventoAuditoria) -> None:
 def _persistir(evento: EventoAuditoria) -> None:
     with get_engine("seguridad").begin() as conn:
         _insertar(conn, evento)
+
+
+def exigir_escritor_disponible() -> None:
+    """Comprueba el destino antes de confirmar una operación con auditoría obligatoria."""
+    try:
+        with get_engine("seguridad").connect() as conn:
+            disponible = conn.scalar(
+                text("""
+                    SELECT CASE WHEN
+                        DATABASEPROPERTYEX(DB_NAME(), 'Updateability') = 'READ_WRITE'
+                        AND HAS_PERMS_BY_NAME(
+                            N'Auditoria.usp_RegistrarEvento', 'OBJECT', 'EXECUTE'
+                        ) = 1
+                        THEN 1 ELSE 0 END
+                """)
+            )
+        if disponible != 1:
+            raise SQLAlchemyError("El escritor de bitácora no está disponible.")
+    except SQLAlchemyError:
+        logger.error("auditoria: escritor no disponible para una operación obligatoria")
+        raise
 
 
 def registrar_en_transaccion(conn: Connection, evento: EventoAuditoria) -> None:
