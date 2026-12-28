@@ -1,12 +1,15 @@
 """Generador de datos sintéticos (AIS-I08.1), sin SQL Server."""
 
 from contextlib import nullcontext
+from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
-from sqlalchemy import create_engine, event, select, text
+from fastapi import HTTPException
+from sqlalchemy import TextClause, create_engine, event, select, text
 
 from app.modules.clientes.service import validar_cedula_ecuatoriana
 from app.modules.productos.numeracion_formato import formar_numero
@@ -466,3 +469,88 @@ def test_asientos_contra_movimientos(alterar: str | None, cuadra: bool) -> None:
         else:
             with pytest.raises(ErrorDatos):
                 d.verificar_asientos(conn, 2)
+
+
+def test_abre_la_cuenta_con_el_contrato_real(monkeypatch: pytest.MonkeyPatch) -> None:
+    """El esquema solo admite los nombres del JSON."""
+    abrir = MagicMock()
+    abrir.return_value.id_cuenta = 4
+    abrir.return_value.numero_cuenta = "220000001"
+    monkeypatch.setattr(d.cuentas_service, "abrir_cuenta_pendiente", abrir)
+    monkeypatch.setattr(d, "_cuenta_de", lambda *_: None)
+    assert d.asegurar_cuenta(MagicMock(), 1, 9, 3, "001", 5, None) == (4, "220000001")
+    payload = abrir.call_args.args[1]
+    assert (payload.id_cliente, payload.id_sub_producto) == (9, 3)
+
+
+@pytest.mark.parametrize("apto", [True, False])
+def test_elige_un_subproducto_que_pueda_abrir_y_contabilizar(
+    monkeypatch: pytest.MonkeyPatch, apto: bool
+) -> None:
+    monkeypatch.setattr(d, "_cuenta_de", lambda *_: None)
+    monkeypatch.setattr(d.numeracion, "vigente", lambda *_: {})
+    monkeypatch.setattr(
+        d.productos_service, "condiciones_vigentes", lambda *_: {"x": 1}
+    )
+    monkeypatch.setattr(d.productos_service, "cliente_elegible", lambda *_: (True, []))
+
+    def cuenta(conn, id_sub, rol, fecha):
+        if id_sub == 1 or not apto:
+            raise HTTPException(422, {"code": "ROL_SIN_CUENTA", "message": "no"})
+        return 7
+
+    monkeypatch.setattr(d, "cuenta_contable", cuenta)
+    conn = MagicMock()
+    conn.execute.return_value = [(1, "A", "Ahorro"), (2, "B", "Ahorro")]
+    if apto:
+        assert d.elegir_subproducto(conn, 1, 9, None) == (2, "B")
+        return
+    with pytest.raises(d.ErrorDatos, match="subproducto 2: ROL_SIN_CUENTA"):
+        d.elegir_subproducto(conn, 1, 9, None)
+
+
+@pytest.mark.parametrize(
+    "tipo,naturaleza,evento",
+    [("Deposito", "C", "CAJA_DEPOSITO"), ("Retiro", "D", "RET_EFECTIVO_CAJA")],
+)
+def test_un_movimiento_enlaza_todos_los_parametros(
+    monkeypatch: pytest.MonkeyPatch, tipo: str, naturaleza: str, evento: str
+) -> None:
+    """Con el insert, el núcleo y la contabilización reales: solo se simulan las
+    lecturas, el procedimiento de saldo y el motor de asientos."""
+    ventanilla = d.contabilidad_ventanilla
+    monkeypatch.setattr(d.catalogo_operacion, "id_canal", lambda *_: 3)
+    catalogo = ventanilla.ConfiguracionCanal("210000", "A", "B", "VEN")
+    for objeto, nombre, valor in (
+        (d.transacciones_repo, "buscar_por_clave", None),
+        (ventanilla, "configuracion_canal", catalogo),
+        (d, "resolver_id_fecha_contable", 8),
+        (d, "bloquear_numeracion", True),
+        (d, "numerar_transaccion", MagicMock()),
+        (d.cuentas_service, "activar_si_corresponde", True),
+        (d.transacciones_repo, "aplicar_movimiento_cuenta", 1),
+        (ventanilla, "obtener_por_id", {"fecha": date(2026, 12, 28)}),
+        (ventanilla, "cuenta_contable", 7),
+    ):
+        falso = create_autospec(getattr(objeto, nombre), return_value=valor)
+        monkeypatch.setattr(objeto, nombre, falso)
+    asiento = create_autospec(ventanilla.generar_asiento, return_value=5)
+    monkeypatch.setattr(ventanilla, "generar_asiento", asiento)
+    sentencias: list[str] = []
+
+    def execute(sentencia: Any, parametros: Any = None) -> Any:
+        if isinstance(sentencia, TextClause):
+            faltan = set(sentencia.compile().params) - set(parametros or {})
+            assert not faltan, faltan
+        sentencias.append(str(sentencia))
+        resultado = MagicMock()
+        resultado.first.return_value = (11,)
+        return resultado
+
+    conn = MagicMock()
+    conn.execute.side_effect = execute
+    movimiento = d.Movimiento("sint:e1:s01:1", tipo, naturaleza, Decimal("25.00"))
+    assert d.registrar_movimiento(conn, movimiento, 4, ("001", 1, "ECU"), 5)
+    assert any("INSERT INTO Transacciones.Transaccion" in s for s in sentencias)
+    operacion = asiento.call_args.args[1]
+    assert (operacion.codigo_plantilla, operacion.id_transaccion) == (evento, 11)
