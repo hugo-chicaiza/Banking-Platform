@@ -14,6 +14,7 @@ from app.core.api.errors import (
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
+from app.core.security.modulos import require_modulo
 from app.core.security.operador import (
     IdInterno,
     auditar,
@@ -53,7 +54,8 @@ def _exigir_lector_control(usuario: UsuarioActual) -> None:
 router_contabilidad = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
-    dependencies=[Depends(solo_parametros())],
+    # Cuelga de contabilidad: además necesita cuentas
+    dependencies=[Depends(solo_parametros()), Depends(require_modulo("cuentas"))],
 )
 Db = Annotated[Connection, Depends(cooperativa)]
 IdCuenta = Annotated[int, Path(gt=0, le=2147483647)]

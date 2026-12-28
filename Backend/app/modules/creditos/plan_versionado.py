@@ -10,7 +10,13 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
-from app.core.documentos.servicio import Documento, ErrorDocumento, obtener_servicio
+from app.core.documentos import (
+    Documento,
+    EntidadNoResuelta,
+    ErrorDocumento,
+    obtener_servicio,
+    problema_documento,
+)
 from app.core.pdf.institucion import institucion_actual
 from app.modules.creditos import plan_pdf
 from app.modules.creditos.schemas import Simulacion
@@ -82,6 +88,8 @@ def guardar_plan(
             plan_pdf.leer_plan_pdf(documentos, ref.clave, hash_)
         else:
             hash_ = sha256(contenido).digest()
+    except EntidadNoResuelta as exc:
+        raise problema_documento(exc) from None
     except ErrorDocumento as exc:
         logger.warning(
             "plan de crédito: error documental tipo=%s",

@@ -201,7 +201,10 @@ def test_aprobacion_requiere_cuenta_transito_comun(ctx, monkeypatch):
     assert etapa(ctx, "aprobacion").json()["code"] == "CUENTA_TRANSITO_INCONSISTENTE"
 
 
-def test_traslado_conserva_plantillas_versionadas_en_ambas_etapas(ctx, monkeypatch):
+@pytest.mark.parametrize("cantidad", [1, 2, 3])
+def test_traslado_conserva_plantillas_versionadas_en_ambas_etapas(
+    ctx, monkeypatch, cantidad
+):
     repo = service.contable_repo
     monkeypatch.setattr(
         repo, "obtener_por_id", lambda *args: {"fecha": date(2026, 11, 27)}
@@ -210,13 +213,18 @@ def test_traslado_conserva_plantillas_versionadas_en_ambas_etapas(ctx, monkeypat
         repo,
         "obtener_plantilla",
         lambda conn, codigo, fecha: {
-            "IdPlantillaAsiento": 1 if codigo.endswith("_E") else 2,
+            "IdPlantillaAsiento": codigo.split("_", 2)[2],
         },
     )
 
     def lineas(conn, plantilla, *, para_imputacion):
         assert para_imputacion
-        debe, haber = (6, 1) if plantilla == 1 else (1, 6)
+        debe, haber = {
+            "TRASLADO_E": (6, 1),
+            "TRASLADO_I": (1, 6),
+            "FALTANTETRANSITO_E": (2, 6),
+            "SOBRANTETRANSITO_I": (6, 3),
+        }[plantilla]
         return [
             {
                 "IdCuentaContable": cuenta,
@@ -234,7 +242,13 @@ def test_traslado_conserva_plantillas_versionadas_en_ambas_etapas(ctx, monkeypat
     assert ctx.state["solicitudes"][1]["usa_plantilla_versionada"] is True
     assert etapa(ctx, "despacho", datos={}).status_code == 200
     ctx.como("SUPERVISOR", actor=10, agencia="002")
-    assert etapa(ctx, "recepcion", datos=CONTEO).status_code == 200
+    datos: dict[str, object] = {
+        "desglose": [{"idDenominacion": 1, "cantidad": cantidad}]
+    }
+    if cantidad != 2:
+        datos["actaNovedad"] = "ACTA-123"
+    assert etapa(ctx, "recepcion", datos=datos).status_code == 200
+    assert len(ctx.state["asientos"]) == (2 if cantidad == 2 else 3)
     assert all(asiento["usar_version"] for asiento in ctx.state["asientos"])
 
 

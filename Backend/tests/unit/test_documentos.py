@@ -48,7 +48,9 @@ def almacen() -> AlmacenMemoria:
 
 @pytest.fixture
 def servicio(almacen: AlmacenMemoria) -> ServicioDocumentos:
-    return ServicioDocumentos(almacen, os.urandom(32), max_bytes=5 * 1024 * 1024)
+    return ServicioDocumentos(
+        almacen, os.urandom(32), max_bytes=5 * 1024 * 1024, id_entidad=1
+    )
 
 
 def test_pdf_del_sistema_se_guarda_cifrado_y_se_lee(servicio, almacen):
@@ -84,7 +86,7 @@ def test_tipo_por_contenido_y_tamano(servicio, almacen):
         servicio.guardar(b"MZ\x90\x00" + os.urandom(32), origen="clientes")
     with pytest.raises(TipoNoPermitido):  # el módulo solo acepta PDF
         servicio.guardar(PNG, origen="creditos", tipos=("application/pdf",))
-    pequeno = ServicioDocumentos(almacen, os.urandom(32), max_bytes=10)
+    pequeno = ServicioDocumentos(almacen, os.urandom(32), max_bytes=10, id_entidad=1)
     antes = len(almacen.documentos)
     with pytest.raises(ArchivoMuyGrande):
         pequeno.guardar(PDF, origen="clientes")
@@ -132,8 +134,8 @@ def test_almacen_caido_es_503(servicio, monkeypatch):
 def test_sin_configuracion_no_hay_servicio(monkeypatch):
     configurar = modulo_servicio._servicio_configurado.__wrapped__
     monkeypatch.setattr(modulo_servicio, "coleccion", lambda _n: None)
-    assert configurar(os.urandom(32).hex(), 100) is None  # sin MONGO_URI
-    assert configurar("corta", 100) is None  # clave que no es AES-256
+    assert configurar(os.urandom(32).hex(), 100, 1) is None  # sin MONGO_URI
+    assert configurar("corta", 100, 1) is None  # clave que no es AES-256
 
 
 def test_coleccion_compartida_sin_uri_no_conecta(monkeypatch):

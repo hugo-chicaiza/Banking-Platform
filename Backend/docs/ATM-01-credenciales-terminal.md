@@ -130,3 +130,7 @@ Se cubren credenciales inválidas/duplicadas/caducadas/revocadas, HTTP y suplant
 de protocolo, asociación con terminal, revocación durante el PIN, falta de clave
 JWT, ISO-4/offset/custodia, intentos y errores internos. No se ejecutan pruebas de
 integración SQL ni E2E contra Azure.
+
+## Entidad del terminal
+
+Cada credencial indica su cooperativa con `--entidad <IdEntidad>`; la rotación la conserva. Una credencial sin entidad solo se acepta mientras haya una única entidad activa.
