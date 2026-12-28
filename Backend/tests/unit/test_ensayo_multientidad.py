@@ -750,7 +750,17 @@ def test_los_documentos_sinteticos_detectan_una_restauracion_mala():
     assert "cambiaron los de la entidad 1" in documentos.comprobar()
 
 
-@pytest.mark.parametrize("uri", ["", "mongodb://mongo.example.com:27017"])
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "",
+        "mongodb://mongo.example.com:27017",
+        "mongodb://localhost:27017,mongo.example.com:27017",
+        "mongodb://mongo.example.com:27017,localhost:27017",
+        "mongodb://localhost:27018",
+        "mongodb://usuario@localhost:27017",
+    ],
+)
 def test_los_documentos_del_ensayo_solo_van_a_un_mongo_local(
     tmp_path, monkeypatch, uri
 ):
