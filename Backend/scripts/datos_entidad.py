@@ -53,6 +53,7 @@ from sqlalchemy import (
     Numeric,
     String,
     Table,
+    Unicode,
     cast,
     create_engine,
     delete,
@@ -84,9 +85,9 @@ _BINARIOS = frozenset({"binary", "varbinary", "image"})
 _FECHAS_NATIVAS = frozenset({"datetime", "smalldatetime"})
 # Se leen como texto: `datetime` de Python pierde el séptimo decimal
 _FECHAS_TEXTO = frozenset({"date", "time", "datetime2", "datetimeoffset"})
-_CADENAS = frozenset(
-    {"char", "varchar", "nchar", "nvarchar", "text", "ntext", "xml", "uniqueidentifier"}
-)
+# Sin esto el dialecto enlaza como VARCHAR y se pierden caracteres
+_UNICODE = frozenset({"nchar", "nvarchar", "ntext", "xml"})
+_CADENAS = _UNICODE | {"char", "varchar", "text", "uniqueidentifier"}
 _SOPORTADOS = (
     _ENTEROS
     | _DECIMALES
@@ -99,6 +100,7 @@ _SOPORTADOS = (
 )
 
 Tabla = tuple[str, str]
+_TABLA_ENTIDAD: Tabla = ("Organizacion", "Entidad")
 
 
 class ErrorDatos(RuntimeError):
@@ -226,6 +228,7 @@ _SECUENCIAS = text("""
 
 # El DDL se arma en el servidor con QUOTENAME a partir del propio catálogo
 _DESACTIVAR_DISPARADOR = text("""
+    SET NOCOUNT ON;
     DECLARE @sql nvarchar(max) = (
         SELECT N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name)
              + N' DISABLE TRIGGER ' + QUOTENAME(tr.name)
@@ -238,6 +241,7 @@ _DESACTIVAR_DISPARADOR = text("""
 """)
 
 _ACTIVAR_DISPARADOR = text("""
+    SET NOCOUNT ON;
     DECLARE @sql nvarchar(max) = (
         SELECT N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name)
              + N' ENABLE TRIGGER ' + QUOTENAME(tr.name)
@@ -250,6 +254,7 @@ _ACTIVAR_DISPARADOR = text("""
 """)
 
 _CAMBIAR_FORANEA = text("""
+    SET NOCOUNT ON;
     DECLARE @accion nvarchar(40) = CASE :modo
         WHEN 'quitar' THEN N' NOCHECK CONSTRAINT '
         WHEN 'validar' THEN N' WITH CHECK CHECK CONSTRAINT '
@@ -266,6 +271,7 @@ _CAMBIAR_FORANEA = text("""
 """)
 
 _AVANZAR_SECUENCIA = text("""
+    SET NOCOUNT ON;
     DECLARE @sql nvarchar(max) = (
         SELECT N'ALTER SEQUENCE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(q.name)
              + N' RESTART WITH ' + CONVERT(nvarchar(20), CONVERT(bigint, :siguiente))
@@ -408,7 +414,7 @@ def _tipo(columna: Columna) -> Any:
     if t in _FECHAS_NATIVAS:
         # `DateTime` de SQLite rechaza texto; el motor SQL Server recibe un datetime
         return None
-    return String()
+    return Unicode() if t in _UNICODE else String()
 
 
 def tabla_core(tabla: Tabla, columnas: Sequence[Columna]) -> Table:
@@ -647,7 +653,8 @@ def importar_base(
         if fk.padre in propias and fk.hija in propias and not fk.por_entidad:
             raise ErrorDatos(f"Clave foránea sin {ENT}: {fk.nombre}")
         if (
-            fk.padre in propias
+            reemplazar
+            and fk.padre in propias
             and fk.hija not in propias
             and fk.al_borrar != "NO_ACTION"
         ):
@@ -657,6 +664,13 @@ def importar_base(
         datos.meta["comunes"], _huellas_comunes(conn, cat, propias)
     ):
         raise ErrorDatos(f"Catálogos comunes distintos: {', '.join(distintas[:10])}")
+
+    # El registro no se exporta: la fila de la entidad tiene que existir en el destino
+    if any(
+        fk.padre == _TABLA_ENTIDAD and fk.hija in propias and datos.filas[_n(fk.hija)]
+        for fk in cat.foraneas
+    ) and id_entidad not in motor.entidades(conn):
+        raise ErrorDatos(f"Falta la entidad en {_n(_TABLA_ENTIDAD)} de {nombre}.")
 
     antes = {}
     for otra in otras:

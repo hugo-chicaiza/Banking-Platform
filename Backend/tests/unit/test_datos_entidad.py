@@ -443,6 +443,50 @@ def test_sql_server_nulo_binario_identidad_y_fecha_como_texto():
     assert d.deserializar(d.serializar(valor, columna), columna) == valor
 
 
+def test_sql_server_enlaza_nvarchar_como_unicode():
+    class Dbapi:
+        SQL_VARCHAR, SQL_WVARCHAR = "varchar", "wvarchar"
+
+    dialecto = mssql.pyodbc.dialect()
+    columnas = (d.Columna("n", "nvarchar"), d.Columna("v", "varchar"))
+    tabla = d.tabla_core(TIPO, columnas)
+    enlaces = [
+        c.type.dialect_impl(dialecto).get_dbapi_type(Dbapi)  # type: ignore[attr-defined]
+        for c in tabla.columns
+    ]
+    assert enlaces == [("wvarchar", 0, 0), ("varchar", 0, 0)]
+
+
+def test_cascada_fuera_de_la_entidad_solo_impide_reemplazar(mundo, tmp_path):
+    motor, _, archivo, _ = mundo
+    motor.catalogo.foraneas.append(
+        d.Foranea("FK_cascada", TIPO, CUENTA, al_borrar="CASCADE")
+    )
+    with pytest.raises(d.ErrorDatos, match="FK_cascada"):
+        _importar(
+            motor,
+            _destino(tmp_path),
+            archivo,
+            None,
+            sin_documentos=True,
+            reemplazar=True,
+        )
+    otro = tmp_path / "vacia"
+    otro.mkdir()
+    _importar(motor, _destino(otro), archivo, None, sin_documentos=True)
+
+
+def test_exige_la_fila_de_la_entidad_en_la_base(mundo, tmp_path):
+    motor, _, archivo, _ = mundo
+    motor.catalogo.grupos[("Organizacion", "Entidad")] = "Registro de entidades"
+    motor.catalogo.foraneas.append(
+        d.Foranea("FK_entidad", CUENTA, ("Organizacion", "Entidad"))
+    )
+    motor.entidades = lambda conn: [1]  # type: ignore[method-assign]
+    with pytest.raises(d.ErrorDatos, match="Falta la entidad"):
+        _importar(motor, _destino(tmp_path), archivo, None, sin_documentos=True)
+
+
 def test_el_ddl_es_texto_constante_con_quotename():
     ejecutado: list[tuple[Any, Any]] = []
 
