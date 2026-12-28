@@ -227,7 +227,8 @@ def describir_datos(exc: BaseException) -> str:
         if exc.__cause__ is not None:
             texto += f" ({describir_datos(exc.__cause__)})"
     else:
-        original = getattr(exc, "orig", None)
+        # pyodbc directo (BACKUP, RESTORE, cambios en B) no trae `orig`
+        original = getattr(exc, "orig", exc if isinstance(exc, pyodbc.Error) else None)
         texto = type(exc).__name__
         if original is not None:
             texto += f": {resumir(str(original))}"
@@ -1148,7 +1149,8 @@ class Ensayo:
     def datos_en_b(self) -> bool:
         """False: la copia no volvió a su estado previo y no se puede revertir."""
         if self.b_es_real():
-            self.aviso("datos en B: la copia ya trae otra cooperativa 2; no se ensaya")
+            # Fallo y no aviso: un ensayo sin esta parte no puede quedar en verde
+            self.fallo("datos en B: NO ENSAYADO, la copia ya trae otra cooperativa 2")
             return True
         try:
             with self.paso("datos en B: guardar la copia"):

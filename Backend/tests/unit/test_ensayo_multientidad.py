@@ -603,8 +603,8 @@ def test_los_modulos_se_importan_en_cualquier_orden(modulos):
 def test_con_otra_cooperativa_2_no_se_escribe_y_se_sigue(tmp_path, monkeypatch):
     monkeypatch.setattr(Falso, "b_real", True)
     f = correr(tmp_path, (APLICADA, APLICADA))
-    assert not f.fallos
-    assert any("otra cooperativa 2" in a for a in f.avisos)
+    assert len(f.fallos) == 1 and "NO ENSAYADO" in f.fallos[0]
+    assert "CON FALLOS" in f.resumen() and "NO ENSAYADO" in f.resumen()
     assert not any(r.startswith(("guardar", "preparar datos")) for r in f.registro)
     assert (
         "fuga seguridad" in f.registro and "cooperativa desactivar_A.sql" in f.registro
@@ -669,3 +669,14 @@ def test_datos_sinteticos_dos_veces(
     monkeypatch.setattr(f, "contar", lambda *a, **k: {"Clientes.Cliente": socios})
     e.Ensayo.sinteticos_dos_veces(f)
     assert len(f.fallos) == esperado
+
+
+def test_el_error_directo_de_pyodbc_conserva_el_numero_sin_valores():
+    exc = e.pyodbc.ProgrammingError(
+        "42000",
+        "[42000] [Microsoft][ODBC Driver 18 for SQL Server][SQL Server]"
+        "Valor 'Secreto 0102030405' no válido. (3101) (SQLExecDirectW)",
+    )
+    texto = e.describir_datos(exc)
+    assert "3101" in texto
+    assert "Secreto" not in texto and "0102" not in texto
