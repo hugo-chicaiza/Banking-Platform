@@ -37,6 +37,7 @@ GET /api/v1/creditos/{idCredito}/pagos/abono/previsualizacion
 GET /api/v1/creditos/{idCredito}/pagos/cancelacion/previsualizacion
 GET /api/v1/creditos/{idCredito}/pagos/previsualizacion
 GET /api/v1/cuentas/{idCuenta}/movimientos
+GET /api/v1/institucion/sesion
 GET /api/v1/organizacion/agencias/{id_agencia}
 GET /api/v1/organizacion/agencias/{id_agencia}/bovedas
 GET /api/v1/parametros/comisiones/{idComision}/tarifa
