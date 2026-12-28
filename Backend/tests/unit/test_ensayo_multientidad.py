@@ -680,3 +680,22 @@ def test_el_error_directo_de_pyodbc_conserva_el_numero_sin_valores():
     texto = e.describir_datos(exc)
     assert "3101" in texto
     assert "Secreto" not in texto and "0102" not in texto
+
+
+def test_la_validacion_dice_modelo_y_campo_sin_valores():
+    from app.modules.cuentas.schemas import CuentaPendienteCreate
+
+    with pytest.raises(ValueError) as error:
+        CuentaPendienteCreate.model_validate({"idCliente": "Secreto 0102"})
+    texto = e.describir_datos(error.value)
+    assert "CuentaPendienteCreate: idCliente int_parsing" in texto
+    assert "idSubProducto missing" in texto
+    assert "Secreto" not in texto and "0102" not in texto
+
+
+def test_el_rechazo_contable_dice_su_causa():
+    from app.modules.contabilidad.asientos import ErrorContable
+
+    exc = HTTPException(409, {"code": "CONTABILIZACION_DEPOSITO_RECHAZADA"})
+    exc.__cause__ = ErrorContable("La fecha contable debe ser de un período abierto.")
+    assert "período abierto" in e.describir_datos(exc)

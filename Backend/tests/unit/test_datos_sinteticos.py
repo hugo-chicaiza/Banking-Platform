@@ -4,8 +4,10 @@ from contextlib import nullcontext
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine, event, select, text
 
 from app.modules.clientes.service import validar_cedula_ecuatoriana
@@ -466,3 +468,41 @@ def test_asientos_contra_movimientos(alterar: str | None, cuadra: bool) -> None:
         else:
             with pytest.raises(ErrorDatos):
                 d.verificar_asientos(conn, 2)
+
+
+def test_abre_la_cuenta_con_el_contrato_real(monkeypatch: pytest.MonkeyPatch) -> None:
+    """El esquema solo admite los nombres del JSON."""
+    abrir = MagicMock()
+    abrir.return_value.id_cuenta = 4
+    abrir.return_value.numero_cuenta = "220000001"
+    monkeypatch.setattr(d.cuentas_service, "abrir_cuenta_pendiente", abrir)
+    monkeypatch.setattr(d, "_cuenta_de", lambda *_: None)
+    assert d.asegurar_cuenta(MagicMock(), 1, 9, 3, "001", 5, None) == (4, "220000001")
+    payload = abrir.call_args.args[1]
+    assert (payload.id_cliente, payload.id_sub_producto) == (9, 3)
+
+
+@pytest.mark.parametrize("apto", [True, False])
+def test_elige_un_subproducto_que_pueda_abrir_y_contabilizar(
+    monkeypatch: pytest.MonkeyPatch, apto: bool
+) -> None:
+    monkeypatch.setattr(d, "_cuenta_de", lambda *_: None)
+    monkeypatch.setattr(d.numeracion, "vigente", lambda *_: {})
+    monkeypatch.setattr(
+        d.productos_service, "condiciones_vigentes", lambda *_: {"x": 1}
+    )
+    monkeypatch.setattr(d.productos_service, "cliente_elegible", lambda *_: (True, []))
+
+    def cuenta(conn, id_sub, rol, fecha):
+        if id_sub == 1 or not apto:
+            raise HTTPException(422, {"code": "ROL_SIN_CUENTA", "message": "no"})
+        return 7
+
+    monkeypatch.setattr(d, "cuenta_contable", cuenta)
+    conn = MagicMock()
+    conn.execute.return_value = [(1, "A", "Ahorro"), (2, "B", "Ahorro")]
+    if apto:
+        assert d.elegir_subproducto(conn, 1, 9, None) == (2, "B")
+        return
+    with pytest.raises(d.ErrorDatos, match="subproducto 2: ROL_SIN_CUENTA"):
+        d.elegir_subproducto(conn, 1, 9, None)

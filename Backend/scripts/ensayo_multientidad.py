@@ -36,6 +36,7 @@ from typing import Any
 
 import pyodbc
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.core.config.settings import get_settings
 from app.core.database import entidad as entidades
@@ -78,7 +79,13 @@ MIGRACIONES_DATOS: tuple[tuple[DbName, str], ...] = (
 _GUARDADO = "/var/opt/mssql/data"
 ENTIDAD_B = 2
 # Errores propios: su texto solo lleva nombres de objetos e identificadores técnicos
-_PROPIOS = {"FalloEnsayo", "ErrorDatos", "SemillaError"}
+_PROPIOS = {
+    "FalloEnsayo",
+    "ErrorDatos",
+    "SemillaError",
+    "ErrorContable",
+    "ControlDescuadre",
+}
 _CODIGO_NEGOCIO = re.compile(r"[A-Z][A-Z0-9_]{2,60}(?::[A-Z0-9_]{1,60})?")
 
 # Usuario de prueba de la copia
@@ -222,6 +229,19 @@ def describir_datos(exc: BaseException) -> str:
         texto = f"HTTPException {exc.status_code}: " + ", ".join(
             c for c in codigos if isinstance(c, str) and _CODIGO_NEGOCIO.fullmatch(c)
         )
+        if exc.__cause__ is not None:
+            texto += f" ({describir_datos(exc.__cause__)})"
+    elif isinstance(exc, ValidationError):
+        # Modelo, campo y tipo de error: ni el mensaje ni el valor recibido
+        campos = [
+            ".".join(
+                str(p) if isinstance(p, int) or str(p).isidentifier() else "?"
+                for p in e["loc"]
+            )
+            + f" {e['type']}"
+            for e in exc.errors(include_input=False, include_context=False)
+        ]
+        texto = f"ValidationError {exc.title}: {', '.join(campos[:8])}"
     elif type(exc).__name__ in _PROPIOS:
         texto = f"{type(exc).__name__}: {exc}"
         if exc.__cause__ is not None:
@@ -1059,20 +1079,17 @@ class Ensayo:
                 self.fallo(f"datos sintéticos: la entidad {entidad} ve {socios} socios")
 
     def alterar_b(self) -> None:
-        """Un cambio en cada base de la cooperativa 2, para que restaurar tenga qué hacer."""
+        """Un cambio en cada base de la cooperativa 2, para que restaurar tenga qué hacer.
+        Sobre filas de la siembra: no depende de que los datos sintéticos salieran."""
         with self.conexion("cooperativa") as cursor:
             cursor.execute(
                 "DECLARE @e smallint = 2; "
                 "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e"
             )
-            for sql in (
-                "DISABLE TRIGGER ALL ON Cuentas.Cuenta",
-                "UPDATE Cuentas.Cuenta SET Saldo = Saldo + 1 WHERE Estado = 'Activa'",
-                "ENABLE TRIGGER ALL ON Cuentas.Cuenta",
-            ):
-                cursor.execute(sql)
-                while cursor.nextset():
-                    pass
+            cursor.execute(
+                "UPDATE Organizacion.Agencia SET Telefono = '000000000' "
+                "WHERE TipoAgencia = 'Matriz'"
+            )
         self.orden(
             "seguridad",
             "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "
