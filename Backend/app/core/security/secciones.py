@@ -42,6 +42,7 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
             "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}",
         ),
         ("GET", "/api/v1/parametros/limites-operacion"),
+        ("GET", "/api/v1/parametros/limites-operacion/acumulado"),
         ("GET", "/api/v1/parametros/limites-operacion/grupos"),
         ("POST", "/api/v1/parametros/limites-operacion"),
         ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"),

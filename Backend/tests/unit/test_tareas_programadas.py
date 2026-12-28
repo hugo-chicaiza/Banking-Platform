@@ -211,5 +211,5 @@ def test_cli_recorre_las_entidades_y_sigue_tras_un_fallo(monkeypatch, capsys):
     assert len(llamadas) == 2 and "secreto" not in salida.err
     assert json.loads(salida.out)["entidad"] == 2
     llamadas.clear()
-    assert cli.main(["ejecutar", "SES_CIERRE_VENCIDAS", "--entidad", "2"]) == 1
+    assert cli.main(["ejecutar", "CLI_ARCHIVOS_HUERFANOS", "--entidad", "2"]) == 1
     assert llamadas == []

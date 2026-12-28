@@ -1,14 +1,16 @@
-"""Cierra localmente las sesiones sin actividad o con vida m?xima agotada."""
+"""Cierra las sesiones de la cooperativa en curso que agotaron sus límites."""
 
 from sqlalchemy import text
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import id_actual
 from app.core.tareas.ejecutor import Conteo
 from app.modules.auth.sesiones import limites_sesion
 
 
 def ejecutar() -> Conteo:
     minutos, horas = limites_sesion()
+    entidad = id_actual()
     modificados = 0
     for _ in range(10):
         with get_engine("seguridad").begin() as conn:
@@ -26,6 +28,7 @@ def ejecutar() -> Conteo:
                         SELECT TOP (100) HuellaSesion, InicioUTC, MotivoVencimiento
                         FROM Seguridad.SesionActividad WITH (UPDLOCK)
                         WHERE MotivoVencimiento IS NULL
+                          AND IdEntidad = :entidad
                           AND (InicioUTC <= @inicio OR UltimaActividadUTC <= @actividad)
                         ORDER BY InicioUTC, HuellaSesion
                     )
@@ -43,7 +46,7 @@ def ejecutar() -> Conteo:
 
                     SELECT COUNT(*) FROM @cerradas;
                 """),
-                {"minutos": minutos, "horas": horas},
+                {"minutos": minutos, "horas": horas, "entidad": entidad},
             ).scalar_one()
         modificados += lote
         if lote < 100:

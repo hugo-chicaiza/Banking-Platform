@@ -75,6 +75,19 @@ def consultar_institucion(response: Response) -> PresentacionInstitucion:
     return service.obtener_presentacion()
 
 
+@router_publico.get(
+    "/sesion",
+    response_model=PresentacionInstitucion,
+    operation_id="InstitucionConsultarSesion",
+    dependencies=[Depends(require_auth)],
+    responses={**RESPUESTAS_ERROR, 503: RESPUESTAS_ERROR[503]},
+)
+def consultar_institucion_sesion(response: Response) -> PresentacionInstitucion:
+    """Presentación de la cooperativa de la sesión, para sus pantallas."""
+    response.headers["Cache-Control"] = "no-store"
+    return service.obtener_presentacion()
+
+
 _ACEPTADA: dict[int | str, dict[str, Any]] = {
     202: {"model": SolicitudAceptada, "description": "Solicitud pendiente"}
 }

@@ -8,6 +8,7 @@ hashes en descripcion.
 import json
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -19,6 +20,11 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from app.core.api.middleware import ip_cliente, obtener_trace_id, ruta_para_registro
 from app.core.config.logs import enmascarar, trace_id_actual
 from app.core.database.db import get_engine
+from app.core.database.entidad import (
+    EntidadNoResuelta,
+    RegistroNoDisponible,
+    id_actual,
+)
 from app.core.security.identidad_auditoria import completar
 
 logger = logging.getLogger(__name__)
@@ -152,17 +158,35 @@ def _persistir(evento: EventoAuditoria) -> None:
         _insertar(conn, evento)
 
 
+def _persistir_sin_entidad(evento: EventoAuditoria) -> None:
+    with get_engine("seguridad").begin() as conn:
+        conn.execute(
+            text("""
+                INSERT Auditoria.AccesoSinEntidad (DireccionIP, Descripcion, IdCorrelacion)
+                VALUES (:ip, :descripcion, :correlacion)
+            """),
+            {
+                "ip": evento.ip,
+                "descripcion": texto_seguro(evento.descripcion)[:_MAX_DESCRIPCION],
+                "correlacion": (evento.correlacion or trace_id_actual.get())[:64],
+            },
+        )
+
+
 def registrar_en_transaccion(conn: Connection, evento: EventoAuditoria) -> None:
     """Cambios administrativos SQL que deben revertirse si falla su auditoría."""
     _insertar(conn, evento)
 
 
-def registrar(evento: EventoAuditoria) -> None:
+def registrar(
+    evento: EventoAuditoria,
+    persistir: Callable[[EventoAuditoria], None] | None = None,
+) -> None:
     """Si falla, solo queda en el log: la operación auditada ya terminó y devolver un
     error haría creer al usuario que no se hizo.
     """
     try:
-        _persistir(evento)
+        (persistir or _persistir)(evento)
     except SQLAlchemyError as exc:
         # Solo el tipo: str(exc) trae los parámetros de la consulta
         logger.error(
@@ -206,6 +230,19 @@ def evento_acceso_denegado(scope: Scope, status: int) -> EventoAuditoria:
     )
 
 
+def registrar_denegado(evento: EventoAuditoria) -> None:
+    """Sin cooperativa resuelta (varias activas y petición sin entidad) el rechazo va a
+    la bitácora de plataforma; nunca a la de una cooperativa."""
+    try:
+        id_actual()
+    except EntidadNoResuelta:
+        registrar(evento, _persistir_sin_entidad)
+        return
+    except RegistroNoDisponible:
+        pass
+    registrar(evento)
+
+
 class AccesoDenegadoMiddleware:
     """ASVS 16.3.2: registra en Auditoria.Auditoria cada 401 y 403 de la API.
 
@@ -230,4 +267,6 @@ class AccesoDenegadoMiddleware:
 
         await self.app(scope, receive, enviar)
         if status in _ESTADOS_DENEGADOS:
-            await run_in_threadpool(registrar, evento_acceso_denegado(scope, status))
+            await run_in_threadpool(
+                registrar_denegado, evento_acceso_denegado(scope, status)
+            )
