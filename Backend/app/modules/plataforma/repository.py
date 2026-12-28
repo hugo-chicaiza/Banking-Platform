@@ -2,7 +2,18 @@
 
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import (
+    Connection,
+    column,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    table,
+    text,
+    update,
+)
 
 from app.core.database.entidad import ENTIDAD_SQL
 
@@ -13,6 +24,30 @@ _PROYECCION = (
 _LISTAR = text(_PROYECCION + " ORDER BY IdEntidad")
 _OBTENER = text(_PROYECCION + " WHERE IdEntidad = :id")
 _BLOQUEAR = text(_PROYECCION + " WITH (UPDLOCK, HOLDLOCK) WHERE IdEntidad = :id")
+
+_AGENCIA = table(
+    "Agencia",
+    column("IdAgencia"),
+    column("TipoAgencia"),
+    column("Estado"),
+    column("IdEntidad"),
+    schema="Organizacion",
+)
+_USUARIOS = table(
+    "Usuarios",
+    column("UsuarioID"),
+    column("KeyUsuario"),
+    column("NombreUsuario"),
+    column("Nombres"),
+    column("Apellidos"),
+    column("Email"),
+    column("Cedula"),
+    column("RolesWorkOS"),
+    column("IdEntidad"),
+    schema="Organizacion",
+)
+# Predicado explícito además de la política de filas
+_EN_CURSO = literal_column(ENTIDAD_SQL)
 
 Fila = dict[str, Any]
 
@@ -111,11 +146,14 @@ def modulos_contratados(conn: Connection, id_entidad: int) -> set[str]:
 def matriz_activa(conn: Connection) -> str | None:
     """Código de la agencia matriz activa de la entidad en curso."""
     valor = conn.scalar(
-        text(
-            "SELECT TOP (1) RTRIM(IdAgencia) FROM Organizacion.Agencia "
-            "WHERE TipoAgencia = 'Matriz' AND Estado = 'A' "
-            f"AND IdEntidad = {ENTIDAD_SQL} ORDER BY IdAgencia"  # nosec B608
+        select(func.rtrim(_AGENCIA.c.IdAgencia))
+        .where(
+            _AGENCIA.c.TipoAgencia == "Matriz",
+            _AGENCIA.c.Estado == "A",
+            _AGENCIA.c.IdEntidad == _EN_CURSO,
         )
+        .order_by(_AGENCIA.c.IdAgencia)
+        .limit(1)
     )
     return str(valor) if valor else None
 
@@ -132,34 +170,33 @@ def corregir_administrador_sin_vinculo(
 ) -> None:
     """Solo mientras nunca haya ingresado (KeyUsuario nulo)."""
     conn.execute(
-        text(
-            "UPDATE Organizacion.Usuarios "
-            "SET NombreUsuario = :username, Nombres = :nombres, "
-            "    Apellidos = :apellidos, Email = :email, Cedula = :cedula "
-            "WHERE UsuarioID = :id AND KeyUsuario IS NULL "
-            f"  AND IdEntidad = {ENTIDAD_SQL}"  # nosec B608
-        ),
-        {
-            "id": id_usuario,
-            "username": username,
-            "nombres": nombres,
-            "apellidos": apellidos,
-            "email": email,
-            "cedula": cedula,
-        },
+        update(_USUARIOS)
+        .where(
+            _USUARIOS.c.UsuarioID == id_usuario,
+            _USUARIOS.c.KeyUsuario.is_(None),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
+        )
+        .values(
+            NombreUsuario=username,
+            Nombres=nombres,
+            Apellidos=apellidos,
+            Email=email,
+            Cedula=cedula,
+        )
     )
 
 
 def primer_administrador_id(conn: Connection) -> int | None:
     """UsuarioID del primer administrador existente en la entidad en curso."""
+    roles = literal(",") + func.coalesce(_USUARIOS.c.RolesWorkOS, "") + literal(",")
     valor = conn.scalar(
-        text(
-            "SELECT TOP (1) UsuarioID "
-            "FROM Organizacion.Usuarios "
-            "WHERE (KeyUsuario IS NULL OR KeyUsuario <> 'sys') "
-            "  AND ',' + COALESCE(RolesWorkOS, '') + ',' LIKE '%,ADMIN,%' "
-            f"  AND IdEntidad = {ENTIDAD_SQL} "  # nosec B608
-            "ORDER BY UsuarioID"
+        select(_USUARIOS.c.UsuarioID)
+        .where(
+            or_(_USUARIOS.c.KeyUsuario.is_(None), _USUARIOS.c.KeyUsuario != "sys"),
+            roles.like("%,ADMIN,%"),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
         )
+        .order_by(_USUARIOS.c.UsuarioID)
+        .limit(1)
     )
     return int(valor) if valor is not None else None
