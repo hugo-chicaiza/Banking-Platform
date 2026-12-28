@@ -293,6 +293,24 @@ def cambios_de_huella(antes: dict[str, Any], despues: dict[str, Any]) -> list[st
     )
 
 
+# Filas que siembra una migración: si queda aplicada (no estaba y no se revierte al
+# final), la tabla termina con exactamente esas filas de más
+SIEMBRA = {"202612281100_plataforma_alta_eventos": {"Auditoria.TipoEvento": 2}}
+
+
+def filas_distintas(
+    antes: dict[str, int], despues: dict[str, int], quedan: Sequence[str]
+) -> list[str]:
+    """Tablas cuyas filas no son las de antes más lo sembrado por las que `quedan`."""
+    salida = []
+    for tabla, n in antes.items():
+        esperadas = n + sum(SIEMBRA.get(m, {}).get(tabla, 0) for m in quedan)
+        # probar_fuga agrega la segunda entidad al registro
+        if despues.get(tabla) != esperadas and tabla != "Organizacion.Entidad":
+            salida.append(f"{tabla} pasó de {n} a {despues.get(tabla)}")
+    return salida
+
+
 def exigir_desechable(servidores: list[str], nombres: list[str]) -> None:
     if any(s not in {"localhost", "127.0.0.1"} for s in servidores) or any(
         not n.endswith(SUFIJO) for n in nombres
@@ -1390,12 +1408,9 @@ class Ensayo:
                     for cambio in diferencias(inicial[base], self.esquema(base)):
                         self.fallo(f"reversión completa, {base}: {cambio}")
                 despues = self.particiones(base)
-                for tabla, n in filas[base].items():
-                    # probar_fuga agrega la segunda entidad al registro
-                    if despues.get(tabla) != n and tabla != "Organizacion.Entidad":
-                        self.fallo(
-                            f"{base}: {tabla} pasó de {n} a {despues.get(tabla)}"
-                        )
+                quedan = sin_aplicar.get(base, [])
+                for cambio in filas_distintas(filas[base], despues, quedan):
+                    self.fallo(f"{base}: {cambio}")
 
         return revertir
 

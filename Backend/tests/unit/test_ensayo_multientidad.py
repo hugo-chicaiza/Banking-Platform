@@ -739,3 +739,17 @@ def test_el_rechazo_contable_dice_su_causa():
     exc = HTTPException(409, {"code": "CONTABILIZACION_DEPOSITO_RECHAZADA"})
     exc.__cause__ = ErrorContable("La fecha contable debe ser de un período abierto.")
     assert "período abierto" in e.describir_datos(exc)
+
+
+def test_solo_se_admiten_las_filas_que_siembran_las_migraciones_que_quedan():
+    antes = {"Auditoria.TipoEvento": 230, "Auditoria.Auditoria": 5}
+    despues = {"Auditoria.TipoEvento": 232, "Auditoria.Auditoria": 5}
+    quedan = ["202612281100_plataforma_alta_eventos"]
+    assert e.filas_distintas(antes, despues, quedan) == []
+    assert e.filas_distintas(antes, despues, [])
+    for otras in (
+        {"Auditoria.TipoEvento": 233},
+        {"Auditoria.TipoEvento": 230},
+        {"Auditoria.Auditoria": 7},
+    ):
+        assert len(e.filas_distintas(antes, despues | otras, quedan)) == 1
