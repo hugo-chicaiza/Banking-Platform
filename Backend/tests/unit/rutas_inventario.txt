@@ -397,6 +397,7 @@ plataforma GET /api/v1/plataforma/entidades
 plataforma POST /api/v1/plataforma/entidades
 plataforma PATCH /api/v1/plataforma/entidades/{idEntidad}
 plataforma GET /api/v1/plataforma/entidades/{idEntidad}/modulos
+plataforma POST /api/v1/plataforma/entidades/{idEntidad}/inicializacion
 plataforma PUT /api/v1/plataforma/entidades/{idEntidad}/modulos
 plataforma POST /api/v1/plataforma/entidades/{idEntidad}/organizacion
 plataforma GET /api/v1/plataforma/modulos

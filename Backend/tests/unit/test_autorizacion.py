@@ -55,6 +55,7 @@ _PLATAFORMA = {
     ("POST", "/api/v1/plataforma/entidades"),
     ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),
     ("POST", "/api/v1/plataforma/entidades/{idEntidad}/organizacion"),
+    ("POST", "/api/v1/plataforma/entidades/{idEntidad}/inicializacion"),
     ("GET", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
     ("PUT", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
     ("GET", "/api/v1/plataforma/modulos"),
