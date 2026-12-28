@@ -445,6 +445,7 @@ EXCLUIDAS = {
     ),
     "Parametros.CampoValor": "son valores de los registros de cada entidad",
     "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
+    "Canal.HorarioAtencion": "cada entidad define su horario de atención",
 }
 
 # Propias que nunca se siembran: datos de socios, operación, historial o estructura
