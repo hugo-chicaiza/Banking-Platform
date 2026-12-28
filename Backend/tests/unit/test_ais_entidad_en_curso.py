@@ -32,6 +32,7 @@ from app.modules.atm.service import AccesoATMValidado
 from app.modules.auth import politica_roles
 from app.modules.organizacion import repository as org_repo
 from app.modules.organizacion import service as org_service
+from scripts.atm_terminal_credentials import actualizar_registro
 
 
 def _codigo(error: pytest.ExceptionInfo[HTTPException]) -> str:
@@ -190,7 +191,7 @@ def test_registro_credencial_entidad_por_defecto_y_validacion():
         "expiresAt": (ahora + timedelta(hours=1)).isoformat(),
         "auditUserId": 1,
     }
-    assert terminal_auth.RegistroCredencial.model_validate(base).entidad == 1
+    assert terminal_auth.RegistroCredencial.model_validate(base).entidad is None
     assert (
         terminal_auth.RegistroCredencial.model_validate({**base, "entidad": 2}).entidad
         == 2
@@ -623,3 +624,39 @@ def test_presentacion_publica_varias_entidades_y_registro_no_disponible(monkeypa
         org_service.obtener_presentacion()
     assert exc.value.status_code == 503
     assert _codigo(exc) == "INSTITUCION_NO_DISPONIBLE"
+
+
+def test_credencial_sin_entidad_se_rechaza_con_varias_activas(tmp_path, monkeypatch):
+    _, credencial, _, _ = _crear_registro_terminal(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        entidad,
+        "entidades_activas",
+        lambda: [entidad.Entidad(1), entidad.Entidad(2)],
+    )
+    with pytest.raises(HTTPException) as exc:
+        terminal_auth.autenticar_credencial(credencial)
+    assert _codigo(exc) == "TERMINAL_NO_AUTORIZADO"
+
+
+def test_herramienta_de_credenciales_separa_por_entidad_y_la_conserva(tmp_path):
+    ruta = tmp_path / "registro.json"
+    vence = datetime.now(UTC) + timedelta(days=1)
+
+    def operar(accion: str, numero: int, ent: int | None = None) -> None:
+        actualizar_registro(
+            ruta,
+            accion,
+            codigo="ATM00001",
+            usuario=1,
+            vence=vence,
+            entrega=tmp_path / f"entrega{numero}",
+            entidad=ent,
+        )
+
+    operar("issue", 1)
+    operar("issue", 2, 2)
+    with pytest.raises(ValueError):
+        operar("rotate", 3)
+    operar("rotate", 4, 2)
+    registros = terminal_auth.validar_registro(ruta.read_bytes()).values()
+    assert sorted(r.entidad or 1 for r in registros) == [1, 2, 2]
