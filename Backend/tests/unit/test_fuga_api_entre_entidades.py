@@ -749,9 +749,12 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
             continue
         metodo, camino = ruta.split(" ", 1)
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
+        carga = {} if metodo != "GET" else None
+        if ruta == "PUT /api/v1/productos/{id_producto}/campos-adicionales":
+            carga = {"valores": {}}
         motor.sentencias.clear()
         contador.reiniciar()
-        respuesta = pedir(A, metodo, camino, json={} if metodo != "GET" else None)
+        respuesta = pedir(A, metodo, camino, json=carga)
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
         fuera += [

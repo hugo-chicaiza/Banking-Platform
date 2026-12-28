@@ -592,6 +592,7 @@ FUNCIONES = (
                 "/tipos",
                 "/{id_producto}",
                 "/{id_producto}/historial",
+                "/{id_producto}/campos-adicionales",
                 "/{id_producto}/vinculos",
                 "/subproductos/{id_sub_producto}/ficha",
                 "/subproductos/{id_sub_producto}/historial",
@@ -614,6 +615,7 @@ FUNCIONES = (
         (
             ("POST", P),
             ("PATCH", P + "/{id_producto}"),
+            ("PUT", P + "/{id_producto}/campos-adicionales"),
             ("POST", P + "/{id_producto}/subproductos"),
             ("PATCH", P + "/subproductos/{id_sub_producto}"),
         ),

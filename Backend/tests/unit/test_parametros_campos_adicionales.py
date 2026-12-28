@@ -1,0 +1,94 @@
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+from fastapi import HTTPException
+
+from app.modules.parametros.campos_adicionales import (
+    Campo,
+    validar_guardado,
+    valores_visibles,
+)
+
+ADMIN = frozenset({"ADMIN"})
+LECTOR = frozenset({"ASESOR"})
+CAMPO = Campo("registro", "TEXTO", True, ADMIN | LECTOR, ADMIN, longitud_maxima=4)
+PRIVADO = replace(CAMPO, clave="dato_privado", roles_lectura=ADMIN)
+
+
+def test_oculta_campos_sin_visibilidad_y_rechaza_escritura_sin_permiso():
+    datos = {"registro": "AB", "dato_privado": "CD"}
+    assert valores_visibles([PRIVADO, CAMPO], LECTOR, datos) == {"registro": "AB"}
+    assert valores_visibles([PRIVADO, CAMPO], frozenset(), datos) == {}
+    with pytest.raises(HTTPException, match="CAMPO_NO_HABILITADO"):
+        validar_guardado([PRIVADO, CAMPO], LECTOR, {"registro": "XY"}, datos)
+    with pytest.raises(HTTPException, match="CAMPO_NO_HABILITADO"):
+        validar_guardado([CAMPO], ADMIN, {"no_configurado": "XY"}, datos)
+
+
+def test_obligatorio_respeta_visibilidad_y_distingue_omision_de_borrado():
+    assert validar_guardado([PRIVADO], LECTOR, {}, {}) == {}
+    with pytest.raises(HTTPException, match="CAMPO_ADICIONAL_REQUERIDO"):
+        validar_guardado([CAMPO], ADMIN, {}, {})
+    assert validar_guardado([CAMPO], ADMIN, {}, {"registro": "AB"}) == {}
+    with pytest.raises(HTTPException, match="CAMPO_ADICIONAL_REQUERIDO"):
+        validar_guardado([CAMPO], ADMIN, {"registro": None}, {"registro": "AB"})
+    opcional = replace(CAMPO, obligatorio=False)
+    assert validar_guardado(
+        [opcional], ADMIN, {"registro": None}, {"registro": "AB"}
+    ) == {"registro": None}
+
+
+@pytest.mark.parametrize(
+    ("tipo", "valor", "esperado"),
+    [
+        ("TEXTO", "  a  ", "a"),
+        ("TEXTO", "😀😀", "😀😀"),
+        ("DECIMAL", "12.3750", "12.375"),
+        ("DECIMAL", "-0.00", "0"),
+        ("ENTERO", -12, "-12"),
+        ("FECHA", "2028-02-29", "2028-02-29"),
+        ("BOOLEANO", False, "false"),
+    ],
+)
+def test_valores_canonicos(tipo, valor, esperado):
+    campo = replace(CAMPO, tipo=tipo)
+    assert validar_guardado([campo], ADMIN, {"registro": valor}, {}) == {
+        "registro": esperado
+    }
+
+
+@pytest.mark.parametrize(
+    ("tipo", "valor"),
+    [
+        ("TEXTO", "😀😀😀"),
+        ("TEXTO", "a\tb"),
+        ("TEXTO", 10),
+        ("TEXTO", "\ud800"),
+        ("BOOLEANO", "true"),
+        ("ENTERO", True),
+        ("ENTERO", "1.0"),
+        ("DECIMAL", "1e-2"),
+        ("DECIMAL", "1.23456"),
+        ("DECIMAL", "0" * 10_000),
+        ("FECHA", "2027-02-29"),
+        ("FECHA", "20261228"),
+    ],
+)
+def test_rechaza_tipos_longitudes_y_formatos_invalidos(tipo, valor):
+    campo = replace(CAMPO, tipo=tipo)
+    with pytest.raises(HTTPException, match="VALOR_ADICIONAL_INVALIDO"):
+        validar_guardado([campo], ADMIN, {"registro": valor}, {})
+
+
+def test_limites_numericos_son_inclusivos_y_no_redondean():
+    campo = replace(
+        CAMPO, tipo="DECIMAL", minimo=Decimal("-1.25"), maximo=Decimal("0.3125")
+    )
+    for valor in ("-1.25", "0.3125"):
+        assert validar_guardado([campo], ADMIN, {"registro": valor}, {}) == {
+            "registro": valor
+        }
+    for valor in ("-1.2501", "0.3126"):
+        with pytest.raises(HTTPException, match="VALOR_ADICIONAL_INVALIDO"):
+            validar_guardado([campo], ADMIN, {"registro": valor}, {})

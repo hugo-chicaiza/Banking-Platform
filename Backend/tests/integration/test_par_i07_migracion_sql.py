@@ -7,8 +7,15 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
+from fastapi import HTTPException, Response
+from sqlalchemy import URL, create_engine
+from sqlalchemy.pool import NullPool
+from starlette.requests import Request
 
+from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
+from app.modules.productos import campos_adicionales_api
 from scripts.generar_aislamiento import _base, politicas
+from tests.sesion import usuario_con_roles
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("PAR_I07_SQL_LOCAL") != "1",
@@ -178,3 +185,93 @@ def test_migracion_repetible_tablas_propias_y_reversion_con_datos(laboratorio):
         assert (
             conn.execute("SELECT Dato FROM Parametros.Preexistente").fetchval() == dato
         )
+
+
+def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
+    conn = laboratorio
+    conn.execute(_sql("up"))
+    conn.execute("CREATE SCHEMA ProductosFinancieros")
+    conn.execute("CREATE SCHEMA Auditoria")
+    conn.execute("""
+        CREATE TABLE ProductosFinancieros.Producto (
+            IdEntidad smallint NOT NULL,
+            IdProducto int NOT NULL,
+            EstadoProducto varchar(12) NOT NULL,
+            PRIMARY KEY(IdEntidad,IdProducto)
+        );
+        INSERT ProductosFinancieros.Producto VALUES (41,5,'Borrador'),(42,5,'Borrador');
+        CREATE TABLE Auditoria.EventoPendiente (
+            IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
+            CodigoEvento varchar(60) NOT NULL,
+            Contenido nvarchar(max) NOT NULL
+        );
+        CREATE ROLE multientidad_aplicacion;
+        CREATE USER prueba_campos WITHOUT LOGIN;
+        ALTER ROLE multientidad_aplicacion ADD MEMBER prueba_campos;
+    """)
+    permisos = (
+        BACKEND / "migrations/cooperativa/202612281630_par_i07_permisos_campos.up.sql"
+    )
+    conn.execute(permisos.read_text(encoding="utf-8"))
+    conn.execute(permisos.read_text(encoding="utf-8"))
+    autorizados = conn.execute("""
+        EXECUTE AS USER = 'prueba_campos';
+        SELECT HAS_PERMS_BY_NAME('Parametros.CampoAdicional','OBJECT','SELECT'),
+               HAS_PERMS_BY_NAME('Parametros.CampoAdicional','OBJECT','INSERT'),
+               HAS_PERMS_BY_NAME('Parametros.CampoValor','OBJECT','UPDATE');
+        REVERT;
+    """).fetchone()
+    assert tuple(autorizados) == (1, 0, 1)
+
+    _entidad(conn, 41)
+    conn.execute("""
+        INSERT Parametros.CampoAdicional (Ambito,Clave,Etiqueta,Tipo,Obligatorio,EsPersonal)
+        VALUES ('PRODUCTO','control','Control adicional','TEXTO',1,0);
+        INSERT Parametros.CampoRol (IdCampo,Rol,PuedeEditar)
+        SELECT IdCampo,'ADMIN',1 FROM Parametros.CampoAdicional WHERE Clave='control';
+    """)
+
+    base = conn.execute("SELECT DB_NAME()").fetchval()
+    clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
+    cadena = (
+        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,11435;"
+        f"DATABASE={base};UID=sa;PWD={{{clave}}};Encrypt=yes;TrustServerCertificate=yes;"
+    )
+    motor = create_engine(
+        URL.create("mssql+pyodbc", query={"odbc_connect": cadena}), poolclass=NullPool
+    )
+    instalar_contexto(motor)
+    admin = usuario_con_roles("ADMIN")
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    entrada = campos_adicionales_api.CamposProductoEntrada
+    try:
+        with en_entidad(Entidad(41)):
+            with (
+                motor.connect() as api,
+                pytest.raises(HTTPException, match="CAMPO_ADICIONAL_REQUERIDO"),
+            ):
+                campos_adicionales_api.guardar(
+                    5, entrada(valores={}), request, admin, api
+                )
+            with motor.connect() as api:
+                escrito = campos_adicionales_api.guardar(
+                    5, entrada(valores={"control": "QA-A"}), request, admin, api
+                )
+                assert escrito.status_code == 204
+            with motor.connect() as api:
+                vista = campos_adicionales_api.consultar(5, admin, api, Response())
+                assert [(c.clave, c.valor) for c in vista] == [("control", "QA-A")]
+                assert (
+                    campos_adicionales_api.consultar(
+                        5, usuario_con_roles("ASESOR"), api, Response()
+                    )
+                    == []
+                )
+        with en_entidad(Entidad(42)), motor.connect() as api:
+            assert campos_adicionales_api.consultar(5, admin, api, Response()) == []
+        assert (
+            conn.execute("SELECT COUNT(*) FROM Auditoria.EventoPendiente").fetchval()
+            == 1
+        )
+    finally:
+        motor.dispose()
