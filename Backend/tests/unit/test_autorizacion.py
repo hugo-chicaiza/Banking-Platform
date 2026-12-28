@@ -84,6 +84,17 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/parametros/limites-operacion"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/limites-operacion/{id_limite}"): ("ADMIN",),
     ("GET", "/api/v1/parametros/tema"): AUTH,
+    ("GET", "/api/v1/parametros/personalizacion/etiquetas/{idioma}"): AUTH,
+    (
+        "GET",
+        "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}",
+    ): AUTH,
+    ("PUT", "/api/v1/parametros/personalizacion/etiquetas/{clave}/{idioma}"): (
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}"): (
+        "ADMIN",
+    ),
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
     ("POST", "/api/v1/parametros/{clave}/valores"): AUTH,

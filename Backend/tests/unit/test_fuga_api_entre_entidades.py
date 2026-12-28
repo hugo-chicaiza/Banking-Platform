@@ -750,6 +750,14 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
         metodo, camino = ruta.split(" ", 1)
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
         carga = {} if metodo != "GET" else None
+        if "/parametros/personalizacion/" in ruta:
+            camino = ruta.split(" ", 1)[1].removeprefix("/api/v1")
+            camino = camino.replace("{idioma}", "es").replace("{version}", "1.0")
+            camino = camino.replace("{pantalla}", "productos").replace(
+                "{clave}", "cliente"
+            )
+            if metodo == "PUT":
+                carga = {"texto": "Contenido de prueba"}
         if ruta == "PUT /api/v1/productos/{id_producto}/campos-adicionales":
             carga = {"valores": {}}
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":

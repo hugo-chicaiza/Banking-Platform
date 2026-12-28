@@ -13,7 +13,7 @@ from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
-from app.modules.parametros import campos_definicion_api
+from app.modules.parametros import campos_definicion_api, personalizacion_api
 from app.modules.productos import campos_adicionales_api
 from scripts.generar_aislamiento import _base, politicas
 from tests.sesion import usuario_con_roles
@@ -288,5 +288,147 @@ def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
             conn.execute("SELECT COUNT(*) FROM Auditoria.EventoPendiente").fetchval()
             == 2
         )
+    finally:
+        motor.dispose()
+
+
+def test_etiquetas_y_ayuda_con_edicion_auditada_y_dos_entidades(laboratorio):
+    conn = laboratorio
+    conn.execute(_sql("up"))
+    conn.execute("CREATE SCHEMA Auditoria")
+    conn.execute("""
+        CREATE TABLE Auditoria.EventoPendiente (
+            IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
+            CodigoEvento varchar(60) NOT NULL,
+            Contenido nvarchar(max) NOT NULL
+        );
+        CREATE ROLE multientidad_aplicacion;
+        CREATE USER prueba_ayuda WITHOUT LOGIN;
+        ALTER ROLE multientidad_aplicacion ADD MEMBER prueba_ayuda;
+    """)
+    permisos = BACKEND / "migrations/cooperativa/202612281725_par_i07_permisos_ayuda"
+    for _ in range(2):
+        conn.execute(permisos.with_suffix(".up.sql").read_text(encoding="utf-8"))
+    autorizados = conn.execute("""
+        EXECUTE AS USER = 'prueba_ayuda';
+        SELECT HAS_PERMS_BY_NAME('Parametros.Etiqueta','OBJECT','INSERT'),
+               HAS_PERMS_BY_NAME('Parametros.Ayuda','OBJECT','UPDATE'),
+               HAS_PERMS_BY_NAME('Parametros.Ayuda','OBJECT','DELETE');
+        REVERT;
+    """).fetchone()
+    assert tuple(autorizados) == (1, 1, 0)
+
+    base = conn.execute("SELECT DB_NAME()").fetchval()
+    clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
+    cadena = (
+        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,11435;"
+        f"DATABASE={base};UID=sa;PWD={{{clave}}};Encrypt=yes;TrustServerCertificate=yes;"
+    )
+    motor = create_engine(
+        URL.create("mssql+pyodbc", query={"odbc_connect": cadena}), poolclass=NullPool
+    )
+    instalar_contexto(motor)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    admin = usuario_con_roles("ADMIN")
+    try:
+        with en_entidad(Entidad(41)), motor.connect() as api:
+            personalizacion_api.guardar_etiqueta(
+                "cliente",
+                "es",
+                personalizacion_api.TextoEtiqueta(texto="Socio A"),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            personalizacion_api.guardar_etiqueta(
+                "cliente",
+                "es-EC",
+                personalizacion_api.TextoEtiqueta(texto="Asociado A"),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            personalizacion_api.guardar_ayuda(
+                "socios",
+                "1.0",
+                "es",
+                personalizacion_api.TextoAyuda(
+                    texto="Texto A", manualClave="manual_a_1"
+                ),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            personalizacion_api.guardar_ayuda(
+                "socios",
+                "1.0",
+                "es",
+                personalizacion_api.TextoAyuda(
+                    texto="Ayuda A", manualClave="manual_a_1"
+                ),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+
+        with en_entidad(Entidad(42)), motor.connect() as api:
+            assert (
+                personalizacion_api.consultar_etiquetas("es-EC", api, Response()) == []
+            )
+            with pytest.raises(HTTPException, match="AYUDA_NO_CONFIGURADA"):
+                personalizacion_api.consultar_ayuda(
+                    "socios", "1.0", "es", api, Response()
+                )
+            api.rollback()
+            personalizacion_api.guardar_etiqueta(
+                "cliente",
+                "es",
+                personalizacion_api.TextoEtiqueta(texto="Cliente B"),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            assert (
+                personalizacion_api.consultar_etiquetas("es-EC", api, Response())[
+                    0
+                ].texto
+                == "Cliente B"
+            )
+
+        with en_entidad(Entidad(41)), motor.connect() as api:
+            respuesta = Response()
+            assert (
+                personalizacion_api.consultar_etiquetas("es-EC", api, respuesta)[
+                    0
+                ].texto
+                == "Asociado A"
+            )
+            assert respuesta.headers["Cache-Control"] == "no-store"
+            ayuda = personalizacion_api.consultar_ayuda(
+                "socios", "1.0", "es-EC", api, Response()
+            )
+            assert (ayuda.texto, ayuda.manual_clave, ayuda.version_app) == (
+                "Ayuda A",
+                "manual_a_1",
+                "1.0",
+            )
+            with pytest.raises(HTTPException, match="AYUDA_NO_CONFIGURADA"):
+                personalizacion_api.consultar_ayuda(
+                    "socios", "2.0", "es", api, Response()
+                )
+
+        assert (
+            conn.execute("SELECT COUNT(*) FROM Auditoria.EventoPendiente").fetchval()
+            == 5
+        )
+        conn.execute(permisos.with_suffix(".down.sql").read_text(encoding="utf-8"))
+        _entidad(conn, 41)
+        assert conn.execute("SELECT COUNT(*) FROM Parametros.Etiqueta").fetchval() == 2
+        assert conn.execute("SELECT COUNT(*) FROM Parametros.Ayuda").fetchval() == 1
     finally:
         motor.dispose()

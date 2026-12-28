@@ -36,6 +36,11 @@ RUTAS_SECCION = {
 RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "parametros.consultar": (
         ("POST", "/api/v1/parametros/campos-adicionales/{ambito}"),
+        ("PUT", "/api/v1/parametros/personalizacion/etiquetas/{clave}/{idioma}"),
+        (
+            "PUT",
+            "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}",
+        ),
         ("GET", "/api/v1/parametros/limites-operacion"),
         ("GET", "/api/v1/parametros/limites-operacion/grupos"),
         ("POST", "/api/v1/parametros/limites-operacion"),
@@ -341,6 +346,8 @@ COMPARTIDAS = (
         )
     ),
     ("GET", "/api/v1/parametros/tema"),
+    ("GET", "/api/v1/parametros/personalizacion/etiquetas/{idioma}"),
+    ("GET", "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}"),
 )
 
 # Sin sección equivalente en el editor actual. No se inventa una asignación;

@@ -392,6 +392,10 @@ entidad POST /api/v1/parametros/limites-operacion
 entidad GET /api/v1/parametros/limites-operacion/grupos
 entidad PATCH /api/v1/parametros/limites-operacion/{id_limite}
 entidad GET /api/v1/parametros/tema
+entidad GET /api/v1/parametros/personalizacion/etiquetas/{idioma}
+entidad GET /api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}
+entidad PUT /api/v1/parametros/personalizacion/etiquetas/{clave}/{idioma}
+entidad PUT /api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}
 entidad GET /api/v1/parametros/{clave}
 entidad POST /api/v1/parametros/{clave}/valores
 entidad DELETE /api/v1/parametros/{clave}/valores/{id_valor}

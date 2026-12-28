@@ -31,6 +31,7 @@ from app.modules.parametros import (
     impuesto_comision,
     limites_api,
     mantenimiento,
+    personalizacion_api,
     repository,
     service,
 )
@@ -56,6 +57,7 @@ router = APIRouter(
 )
 Db = Annotated[Connection, Depends(cooperativa)]
 router.include_router(campos_definicion_api.router)
+router.include_router(personalizacion_api.router)
 IdComision = Annotated[int, Path(alias="idComision", ge=1, le=2_147_483_647)]
 IdExoneracion = Annotated[int, Path(alias="idExoneracion", ge=1, le=2_147_483_647)]
 _LECTURA = ("ADMIN", "SUPERVISOR", "ASESOR")
