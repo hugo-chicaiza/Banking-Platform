@@ -21,6 +21,7 @@ from app.modules.catalogos import (
     administracion,
     aprobacion,
     confirmacion,
+    importaciones_ciiu,
     repository,
     service,
     tipos_direccion,
@@ -65,6 +66,8 @@ router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
 )
+router.include_router(importaciones_ciiu.router)
+
 Db = Annotated[Connection, Depends(cooperativa)]
 
 

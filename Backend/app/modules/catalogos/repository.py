@@ -4,6 +4,7 @@ from typing import Any
 from sqlalchemy import Connection, text
 
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
+from app.modules.parametros.service import hoy
 
 
 def _rows(
@@ -68,8 +69,13 @@ def listar_actividades_economicas(conn: Connection) -> list[dict[str, Any]]:
         LEFT JOIN Catalogo.ActividadEconomica AS s
             ON s.IdActividadEconomica = a.IdActividadPadre
         WHERE a.Estado = 'A' AND (a.Nivel = 2 OR a.Nivel IS NULL)
+          AND a.VigenciaDesde <= :fecha
+          AND (a.VigenciaHasta IS NULL OR a.VigenciaHasta >= :fecha)
+          AND (a.Nivel IS NULL OR (s.Estado = 'A' AND s.VigenciaDesde <= :fecha
+               AND (s.VigenciaHasta IS NULL OR s.VigenciaHasta >= :fecha)))
         ORDER BY s.CodigoCIIU, a.CodigoCIIU, a.Descripcion
         """,
+        {"fecha": hoy()},
     )
 
 
