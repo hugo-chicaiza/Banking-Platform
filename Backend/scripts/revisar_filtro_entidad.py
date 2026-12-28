@@ -53,9 +53,8 @@ def _nombre(nodo: ast.expr, alias: Mapping[str, str]) -> str:
 
 
 def _es_apertura(nombre: str) -> bool:
-    return nombre in _DRIVERS or (
-        nombre.startswith("sqlalchemy.") and nombre.rsplit(".", 1)[1] in _APERTURAS
-    )
+    # Por el último nombre: también si llega reexportada por un módulo propio
+    return nombre in _DRIVERS or nombre.rsplit(".", 1)[-1] in _APERTURAS
 
 
 def aperturas(fuente: str) -> Iterator[tuple[str, int, bool]]:
@@ -202,25 +201,61 @@ def revisar_tablas(
         elif grupo == "Propia" and origen[:12] >= DESDE and origen[:12].isdigit():
             columna = (
                 r"\bIdEntidad\s+smallint\s+NOT\s+NULL\s+CONSTRAINT\s+"
-                rf"\[?DF_{tabla}_IdEntidad\]?\s+DEFAULT"
+                rf"\[?DF_{tabla}_IdEntidad\]?\s+DEFAULT\s*\(\s*(?:ISNULL\s*\(\s*)?"
+                r"CONVERT\s*\(\s*smallint\s*,\s*SESSION_CONTEXT\s*\("
             )
             if not re.search(columna, todo, re.IGNORECASE):
-                fallos.append(f"{donde} sin IdEntidad smallint NOT NULL con DEFAULT")
+                fallos.append(
+                    f"{donde} sin IdEntidad smallint NOT NULL con DEFAULT del contexto"
+                )
             if (esquema, tabla) in SIN_POLITICA:
                 continue
-            for clase, funcion in (("FILTER", "fn_Filtro"), ("BLOCK", "fn_Bloqueo")):
-                patron = _predicado(clase, funcion, esquema, tabla)
-                if not re.search(patron, todo, re.IGNORECASE):
-                    fallos.append(f"{donde} sin predicado {clase} de entidad")
+            fallos += [
+                f"{donde} sin predicado {clase} de entidad"
+                for clase in _faltan(todo, esquema, tabla)
+            ]
     return fallos
+
+
+def _faltan(sql: str, esquema: str, tabla: str) -> list[str]:
+    return [
+        clase
+        for clase, funcion in (("FILTER", "fn_Filtro"), ("BLOCK", "fn_Bloqueo"))
+        if not re.search(_predicado(clase, funcion, esquema, tabla), sql, re.IGNORECASE)
+    ]
+
+
+def excepciones_obsoletas(
+    archivos: list[tuple[str, str]],
+    excepciones: Mapping[tuple[str, str], str] = SIN_POLITICA,
+) -> list[str]:
+    """Excepciones de `SIN_POLITICA` que no corresponden a una tabla Propia nueva a la
+    que le falte algún predicado."""
+    grupos: dict[tuple[str, str], str] = {}
+    nuevas: set[tuple[str, str]] = set()
+    limpios = [(nombre, _COMENTARIO.sub(" ", sql)) for nombre, sql in archivos]
+    for nombre, sql in limpios:
+        if nombre[:12] >= DESDE:
+            nuevas |= {(m[1] or "dbo", m[2]) for m in _CREATE.finditer(sql)}
+        grupos |= clasificacion(sql)
+    todo = "\n".join(sql for _, sql in limpios)
+    return [
+        f"excepción sin uso: {e}.{t}"
+        for e, t in sorted(excepciones)
+        if (e, t) not in nuevas
+        or grupos.get((e, t)) != "Propia"
+        or not _faltan(todo, e, t)
+    ]
 
 
 def revisar_migraciones(carpeta: Path = _BACKEND / "migrations") -> list[str]:
     fallos: list[str] = []
     clasificadas: dict[tuple[str, str], str] = {}
+    versionadas: list[tuple[str, str]] = []
     for base in ("cooperativa", "seguridad"):
         archivos = [(m.archivo, m.contenido) for m in descubrir(carpeta / base)]
         fallos += revisar_tablas(archivos)
+        versionadas += archivos
         for _, sql in archivos:
             clasificadas |= clasificacion(_COMENTARIO.sub(" ", sql))
     # Guiones anteriores al ejecutor, sueltos en la raíz: su grupo está en una base
@@ -229,7 +264,8 @@ def revisar_migraciones(carpeta: Path = _BACKEND / "migrations") -> list[str]:
         for r in sorted(carpeta.glob("*"))
         if r.suffix in (".sql", ".tsql") and ".down." not in r.name
     ]
-    return fallos + revisar_tablas(sueltos, clasificadas)
+    fallos += revisar_tablas(sueltos, clasificadas)
+    return fallos + excepciones_obsoletas(sorted(versionadas))
 
 
 def main() -> int:

@@ -122,7 +122,7 @@ migraciones exige que cada pendiente declare `-- multientidad: una-vez` o `por-e
 | Tabla nueva sin clasificar o sin política | El mismo control sobre las migraciones; verificadores sobre la base |
 | Referencias entre datos de dos entidades | Claves foráneas compuestas con `IdEntidad` |
 | Proceso sin usuario que no sabe su entidad | Recorre las entidades activas; con varias, sin entidad no ve filas |
-| Cambios de una política o de sus permisos | Rol de aplicación sin `db_owner`; `verificar_aislamiento` |
+| Cambios de una política o de sus permisos | Rol de aplicación sin `db_owner`, definido por el generador y que se asigna al activar el aislamiento; `verificar_aislamiento` |
 | Carga de una entidad que afecta a las demás | Recursos compartidos: se vigila la capacidad de las bases y de la aplicación |
 
 ## 7. Defensa en profundidad
@@ -132,7 +132,7 @@ migraciones exige que cada pendiente declare `-- multientidad: una-vez` o `por-e
 3. **Conexión:** contexto de sesión por préstamo del pool.
 4. **Base:** predicados de filtro y de bloqueo.
 5. **Integridad:** claves compuestas por entidad.
-6. **Privilegios:** rol de aplicación con lo mínimo.
+6. **Privilegios:** rol de aplicación con lo mínimo, parte de la puesta en marcha (sección 4).
 7. **Archivos:** filtro por entidad y clave de cifrado derivada.
 8. **Revisión:** controles automáticos sobre código y bases.
 
