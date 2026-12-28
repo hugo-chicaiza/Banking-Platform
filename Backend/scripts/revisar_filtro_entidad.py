@@ -2,9 +2,12 @@
 
 Desde Backend: python -m scripts.revisar_filtro_entidad
 Sale con código 1 si `app/` abre un motor o una conexión SQL fuera de `get_engine` sin una
-excepción justificada, o si una migración crea una tabla sin grupo `multientidad` o, siendo
-Propia y nueva, sin columna o política de entidad. Lo ya aplicado en una base lo
-comprueban `verificar_multientidad` y `verificar_aislamiento`.
+excepción justificada, o según el estado que declaran las migraciones de cada base,
+evaluadas en orden (los `.down.sql` son reversiones y no cuentan): una tabla sin grupo
+`multientidad`; una Propia nueva sin columna o política de entidad; una nueva de otro
+grupo sin motivo en `NO_PROPIAS`; o una sentencia que retira la columna, el DEFAULT, un
+predicado o una política sin reponerlos. El estado de una base lo comprueban
+`verificar_multientidad` y `verificar_aislamiento`.
 """
 
 import ast
@@ -66,9 +69,18 @@ def aperturas(fuente: str) -> Iterator[tuple[str, int, bool]]:
             for a in nodo.names:
                 raiz = a.name.split(".")[0]
                 alias[a.asname or raiz] = a.name if a.asname else raiz
-        elif isinstance(nodo, ast.ImportFrom) and nodo.module:
+        elif isinstance(nodo, ast.ImportFrom):
+            # `from . import db` no trae módulo: se conservan los puntos
+            modulo = "." * nodo.level + (nodo.module or "")
             for a in nodo.names:
-                alias[a.asname or a.name] = f"{nodo.module}.{a.name}"
+                if a.name != "*":
+                    alias[a.asname or a.name] = f"{modulo}.{a.name}"
+                    continue
+                # `import *` puede traer cualquiera de las aperturas
+                nombres = set(_APERTURAS)
+                nombres |= {d.split(".")[1] for d in _DRIVERS if d.startswith(modulo)}
+                for nombre in nombres:
+                    alias.setdefault(nombre, f"{modulo}.{nombre}")
 
     def visitar(nodo: ast.AST, ruta: tuple[str, ...], contexto: bool):
         if isinstance(nodo, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
@@ -124,11 +136,73 @@ SIN_POLITICA: dict[tuple[str, str], str] = {
         "su política la emite scripts.generar_aislamiento a partir del catálogo"
     ),
 }
+# Creada desde entonces fuera del grupo Propia -> motivo
+NO_PROPIAS: dict[tuple[str, str], str] = {
+    ("Organizacion", "Entidad"): "registro de entidades: se lee para resolverla",
+    ("Organizacion", "EntidadModulo"): "módulos contratados, parte del registro",
+    ("Seguridad", "AdministradorPlataforma"): (
+        "administra el registro, por encima de las entidades"
+    ),
+}
 
 _COMENTARIO = re.compile(r"--[^\n]*|/\*.*?\*/", re.DOTALL)
-_CREATE = re.compile(
-    r"\bCREATE\s+TABLE\s+(?![#@\[]*[#@])(?:\[?(\w+)\]?\.)?\[?(\w+)\]?", re.IGNORECASE
+# Identificador simple, entre corchetes o entre comillas
+_ID = r"""(?:\[[^\]]+\]|"[^"]+"|\w+)"""
+_NOMBRE = rf"(?:({_ID})\s*\.\s*)?({_ID})"
+# Sin las tablas temporales ni las variables de tabla
+_TABLA = rf"""(?![#@\["]*[#@]){_NOMBRE}"""
+_CREATE = re.compile(rf"\bCREATE\s+TABLE\s+{_TABLA}", re.IGNORECASE)
+_INTO = re.compile(rf"\bINTO\s+{_TABLA}", re.IGNORECASE)
+# Quién usa un `INTO`: solo con SELECT crea la tabla
+_VERBO = re.compile(r"\b(SELECT|INSERT|MERGE|OUTPUT|FETCH)\b", re.IGNORECASE)
+_DROP_TABLE = re.compile(
+    rf"\bDROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?({_NOMBRE}(?:\s*,\s*{_NOMBRE})*)",
+    re.IGNORECASE,
 )
+_ITEM = rf"(?:(?:CONSTRAINT|COLUMN)\s+(?:IF\s+EXISTS\s+)?)?{_ID}"
+_ALTER_DROP = re.compile(
+    rf"\bALTER\s+TABLE\s+{_NOMBRE}\s+DROP\s+({_ITEM}(?:\s*,\s*{_ITEM})*)",
+    re.IGNORECASE,
+)
+# Hasta el fin de la sentencia, que puede no llevar `;`
+_ALTER_ADD = re.compile(
+    rf"\bALTER\s+TABLE\s+{_NOMBRE}\s+(?:WITH\s+(?:NO)?CHECK\s+)?ADD\b(.*?)"
+    r"(?=;|\b(?:ALTER|CREATE|DROP|EXEC|UPDATE|INSERT|DELETE|IF|GO)\b|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+_POLITICA = re.compile(
+    rf"\b(CREATE|ALTER|DROP)\s+SECURITY\s+POLICY\s+(?:IF\s+EXISTS\s+)?{_NOMBRE}",
+    re.IGNORECASE,
+)
+_ESTADO = re.compile(r"\bSTATE\s*=\s*(ON|OFF)\b", re.IGNORECASE)
+_PONE = re.compile(
+    rf"\b(ADD|ALTER)\s+(FILTER|BLOCK)\s+PREDICATE\s+{_NOMBRE}"
+    rf"\s*\(\s*([^)]*?)\s*\)\s*ON\s+{_NOMBRE}"
+    # Limitado a una operación (`AFTER INSERT`), no cubre la tabla
+    r"(\s+(?:AFTER|BEFORE)\s+(?:INSERT|UPDATE|DELETE)\b)?",
+    re.IGNORECASE,
+)
+_QUITA = re.compile(
+    rf"\bDROP\s+(FILTER|BLOCK)\s+PREDICATE\s+ON\s+{_NOMBRE}", re.IGNORECASE
+)
+_COLUMNA = re.compile(
+    r"""(?<!\w)[\["]?IdEntidad[\]"]?\s+[\["]?smallint[\]"]?\s+NOT\s+NULL\b""",
+    re.IGNORECASE,
+)
+_CONTEXTO = (
+    r"DEFAULT\s*\(\s*(?:ISNULL\s*\(\s*)?"
+    r"CONVERT\s*\(\s*smallint\s*,\s*SESSION_CONTEXT\s*\("
+)
+_FUNCIONES = {"FILTER": "fn_filtro", "BLOCK": "fn_bloqueo"}
+_REQUERIDO = {
+    "columna": "IdEntidad smallint NOT NULL",
+    "defecto": "DEFAULT del contexto en IdEntidad",
+    "FILTER": "predicado FILTER de entidad",
+    "BLOCK": "predicado BLOCK de entidad",
+}
+
+Clave = tuple[str, str]
+
 # Las comillas van dobladas dentro de un EXEC(N'...')
 _TEXTO = r"N'{1,2}[^']*'{1,2}"
 _VALOR = rf"(?:{_TEXTO}(?:\s*\+\s*(?:NCHAR\(\d+\)|{_TEXTO}))*|@\w+)"
@@ -168,94 +242,268 @@ def clasificacion(sql: str) -> dict[tuple[str, str], str]:
     return grupos
 
 
-def _predicado(clase: str, funcion: str, esquema: str, tabla: str) -> str:
-    return (
-        rf"ADD\s+{clase}\s+PREDICATE\s+Aislamiento\.{funcion}\s*\(\s*IdEntidad\s*\)"
-        rf"\s+ON\s+\[?{esquema}\]?\.\[?{tabla}\]?(?!\w)"
-    )
+def _limpio(identificador: str | None) -> str:
+    return (identificador or "dbo").strip('[]"')
+
+
+def _clave(esquema: str | None, tabla: str) -> Clave:
+    # SQL Server no distingue mayúsculas en los nombres
+    return _limpio(esquema).casefold(), _limpio(tabla).casefold()
+
+
+def _claves(mapa: Mapping[Clave, str]) -> dict[Clave, str]:
+    return {_clave(*k): v for k, v in mapa.items()}
+
+
+def _cuerpo(sql: str, desde: int) -> str:
+    """El paréntesis de un CREATE TABLE, con los anidados."""
+    abre = re.compile(r"\s*\(").match(sql, desde)
+    if not abre:
+        return ""
+    nivel = 0
+    for i in range(abre.end() - 1, len(sql)):
+        nivel += {"(": 1, ")": -1}.get(sql[i], 0)
+        if not nivel:
+            return sql[abre.end() : i]
+    return sql[abre.end() :]
+
+
+class _Estado:
+    """Lo que dejan las migraciones de una base, aplicadas en orden."""
+
+    def __init__(self, previas: Mapping[Clave, str]) -> None:
+        self.grupos = _claves(previas)
+        # clave -> (nombre tal como se creó, migración que la creó)
+        self.creadas: dict[Clave, tuple[str, str]] = {}
+        self.tiene: dict[Clave, set[str]] = {}
+        # clave -> lo retirado y no repuesto -> migración que lo retiró
+        self.quitado: dict[Clave, dict[str, str]] = {}
+        self.degradadas: dict[Clave, str] = {}
+        self.apagadas: dict[str, str] = {}
+
+    def pone(self, clave: Clave, *cosas: str) -> None:
+        self.tiene.setdefault(clave, set()).update(cosas)
+        for cosa in cosas:
+            self.quitado.get(clave, {}).pop(cosa, None)
+
+    def quita(self, clave: Clave, origen: str, *cosas: str) -> None:
+        self.tiene.setdefault(clave, set()).difference_update(cosas)
+        self.quitado.setdefault(clave, {}).update(dict.fromkeys(cosas, origen))
+
+    def crear(self, origen: str, m: re.Match[str], cuerpo: str) -> None:
+        clave = _clave(m[1], m[2])
+        # Un segundo CREATE sin DROP es el patrón repetible: no cambia el origen
+        nombre = f"{_limpio(m[1])}.{_limpio(m[2])}"
+        self.creadas.setdefault(clave, (nombre, origen))
+        self.definir(clave, cuerpo)
+
+    def definir(self, clave: Clave, texto: str) -> None:
+        """Lo que añade un CREATE TABLE o un ALTER TABLE ... ADD."""
+        restriccion = rf"""CONSTRAINT\s+[\["]?DF_{clave[1]}_IdEntidad[\]"]?\s+"""
+        if _COLUMNA.search(texto):
+            self.pone(clave, "columna")
+        if re.search(
+            rf"{_COLUMNA.pattern}\s+{restriccion}{_CONTEXTO}", texto, re.IGNORECASE
+        ) or re.search(
+            rf"{restriccion}{_CONTEXTO}.{{0,80}}?\bFOR\s+\[?IdEntidad\b",
+            texto,
+            re.IGNORECASE | re.DOTALL,
+        ):
+            self.pone(clave, "defecto")
+
+    def borrar(self, clave: Clave) -> None:
+        for mapa in (self.creadas, self.tiene, self.quitado, self.grupos):
+            mapa.pop(clave, None)
+        self.degradadas.pop(clave, None)
+
+    def clasificar(self, origen: str, nuevos: Mapping[Clave, str]) -> None:
+        for clave, grupo in _claves(nuevos).items():
+            if grupo == "Propia":
+                self.degradadas.pop(clave, None)
+            elif self.grupos.get(clave) == "Propia":
+                self.degradadas[clave] = origen
+            self.grupos[clave] = grupo
+
+    def aplicar(self, origen: str, sql: str) -> None:
+        """Las sentencias de un archivo (sin comentarios), por su posición."""
+        hechos = []
+        for tipo, patron in (
+            ("crear", _CREATE),
+            ("select", _INTO),
+            ("borrar", _DROP_TABLE),
+            ("retirar", _ALTER_DROP),
+            ("agregar", _ALTER_ADD),
+            ("politica", _POLITICA),
+            ("estado", _ESTADO),
+            ("pone", _PONE),
+            ("quita", _QUITA),
+        ):
+            hechos += [(m.start(), tipo, m) for m in patron.finditer(sql)]
+        politica = ""
+        for posicion, tipo, m in sorted(hechos, key=lambda h: h[0]):
+            if tipo == "crear":
+                self.crear(origen, m, _cuerpo(sql, m.end()))
+            elif tipo == "select":
+                verbos = _VERBO.findall(sql, 0, posicion)
+                if verbos and verbos[-1].upper() == "SELECT":
+                    self.crear(origen, m, "")
+            elif tipo == "borrar":
+                for esquema, tabla in re.findall(_NOMBRE, m[1]):
+                    self.borrar(_clave(esquema, tabla))
+            elif tipo == "retirar":
+                self._retirar(origen, _clave(m[1], m[2]), m[3])
+            elif tipo == "agregar":
+                self.definir(_clave(m[1], m[2]), m[3])
+            elif tipo == "politica":
+                politica = _limpio(m[3])
+                self._politica(origen, m[1].upper(), politica)
+            elif tipo == "estado" and politica:
+                if m[1].upper() == "OFF":
+                    self.apagadas[politica] = origen
+                else:
+                    self.apagadas.pop(politica, None)
+            elif tipo == "pone":
+                clase, clave = m[2].upper(), _clave(m[6], m[7])
+                correcta = (
+                    _clave(m[3], m[4]) == ("aislamiento", _FUNCIONES[clase])
+                    and _limpio(m[5]).casefold() == "identidad"
+                    and not m[8]
+                )
+                if correcta:
+                    self.pone(clave, clase)
+                elif m[1].upper() == "ALTER":
+                    self.quita(clave, origen, clase)
+            elif tipo == "quita":
+                self.quita(_clave(m[2], m[3]), origen, m[1].upper())
+
+    def _retirar(self, origen: str, clave: Clave, lista: str) -> None:
+        nombres = {_limpio(n).casefold() for n in re.findall(_ID, lista)}
+        if "identidad" in nombres:
+            self.quita(clave, origen, "columna")
+        if f"df_{clave[1]}_identidad" in nombres:
+            self.quita(clave, origen, "defecto")
+
+    def _politica(self, origen: str, verbo: str, politica: str) -> None:
+        if verbo == "CREATE":
+            self.apagadas.pop(politica, None)
+        elif verbo == "DROP":
+            self.apagadas[politica] = origen
+            # `Entidad_<Esquema>`, la que emite el generador: cubre todo su esquema
+            esquema = politica.casefold().removeprefix("entidad_")
+            for clave in set(self.grupos) | set(self.tiene):
+                if clave[0] == esquema:
+                    self.quita(clave, origen, "FILTER", "BLOCK")
+
+
+def _evaluar(
+    archivos: list[tuple[str, str]], previas: Mapping[Clave, str] | None = None
+) -> _Estado:
+    estado = _Estado(previas or {})
+    for nombre, sql in archivos:
+        limpio = _COMENTARIO.sub(" ", sql)
+        estado.aplicar(nombre, limpio)
+        estado.clasificar(nombre, clasificacion(limpio))
+    return estado
+
+
+def _es_nueva(origen: str) -> bool:
+    # Los guiones sueltos fechan solo con el día; sin fecha cuenta como nueva
+    fecha = re.match(r"\d*", origen)[0]  # type: ignore[index]
+    return not fecha or fecha[:12].ljust(12, "0") >= DESDE
 
 
 def revisar_tablas(
     archivos: list[tuple[str, str]],
-    previas: Mapping[tuple[str, str], str] | None = None,
+    previas: Mapping[Clave, str] | None = None,
+    sin_politica: Mapping[Clave, str] = SIN_POLITICA,
+    no_propias: Mapping[Clave, str] = NO_PROPIAS,
 ) -> list[str]:
     """`archivos`: (nombre, SQL) en orden de aplicación, de una base. La clasificación
     se acumula: puede llegar en una migración posterior y vale la última."""
-    grupos = dict(previas or {})
-    creadas: dict[tuple[str, str], str] = {}
-    limpios = [(nombre, _COMENTARIO.sub(" ", sql)) for nombre, sql in archivos]
-    for nombre, sql in limpios:
-        for m in _CREATE.finditer(sql):
-            creadas.setdefault((m[1] or "dbo", m[2]), nombre)
-        grupos |= clasificacion(sql)
-    todo = "\n".join(sql for _, sql in limpios)
-
+    estado = _evaluar(archivos, previas)
+    sin_politica, no_propias = _claves(sin_politica), _claves(no_propias)
+    exentas = {_clave(*t) for t in EXENTAS}
     fallos = []
-    for (esquema, tabla), origen in creadas.items():
-        if (esquema, tabla) in EXENTAS:
+    for clave, (nombre, origen) in estado.creadas.items():
+        if clave in exentas:
             continue
-        donde = f"{origen}: {esquema}.{tabla}"
-        grupo = grupos.get((esquema, tabla))
+        donde = f"{origen}: {nombre}"
+        grupo = estado.grupos.get(clave)
         if grupo not in GRUPOS:
             fallos.append(f"{donde} sin grupo multientidad válido")
-        elif grupo == "Propia" and origen[:12] >= DESDE and origen[:12].isdigit():
-            columna = (
-                r"\bIdEntidad\s+smallint\s+NOT\s+NULL\s+CONSTRAINT\s+"
-                rf"\[?DF_{tabla}_IdEntidad\]?\s+DEFAULT\s*\(\s*(?:ISNULL\s*\(\s*)?"
-                r"CONVERT\s*\(\s*smallint\s*,\s*SESSION_CONTEXT\s*\("
-            )
-            if not re.search(columna, todo, re.IGNORECASE):
-                fallos.append(
-                    f"{donde} sin IdEntidad smallint NOT NULL con DEFAULT del contexto"
-                )
-            if (esquema, tabla) in SIN_POLITICA:
-                continue
+        elif not _es_nueva(origen):
+            continue
+        elif grupo != "Propia":
+            if not no_propias.get(clave, "").strip():
+                fallos.append(f"{donde} es {grupo} y no tiene motivo en NO_PROPIAS")
+        else:
+            requerido = ["columna", "defecto"]
+            if not sin_politica.get(clave, "").strip():
+                requerido += ["FILTER", "BLOCK"]
+            # Lo retirado se informa abajo, con la migración que lo retira
             fallos += [
-                f"{donde} sin predicado {clase} de entidad"
-                for clase in _faltan(todo, esquema, tabla)
+                f"{donde} sin {_REQUERIDO[cosa]}"
+                for cosa in requerido
+                if cosa not in estado.tiene.get(clave, set())
+                and cosa not in estado.quitado.get(clave, {})
             ]
+    for clave, cosas in estado.quitado.items():
+        if estado.grupos.get(clave) == "Propia":
+            fallos += [
+                f"{origen}: retira de {'.'.join(clave)} el {_REQUERIDO[cosa]}"
+                for cosa, origen in cosas.items()
+            ]
+    fallos += [
+        f"{origen}: {'.'.join(clave)} deja de ser Propia"
+        for clave, origen in estado.degradadas.items()
+        if not no_propias.get(clave, "").strip()
+    ]
+    fallos += [
+        f"{origen}: elimina o apaga la política {politica}"
+        for politica, origen in estado.apagadas.items()
+    ]
     return fallos
 
 
-def _faltan(sql: str, esquema: str, tabla: str) -> list[str]:
-    return [
-        clase
-        for clase, funcion in (("FILTER", "fn_Filtro"), ("BLOCK", "fn_Bloqueo"))
-        if not re.search(_predicado(clase, funcion, esquema, tabla), sql, re.IGNORECASE)
-    ]
-
-
 def excepciones_obsoletas(
-    archivos: list[tuple[str, str]],
-    excepciones: Mapping[tuple[str, str], str] = SIN_POLITICA,
+    bases: list[list[tuple[str, str]]],
+    sin_politica: Mapping[Clave, str] = SIN_POLITICA,
+    no_propias: Mapping[Clave, str] = NO_PROPIAS,
 ) -> list[str]:
-    """Excepciones de `SIN_POLITICA` que no corresponden a una tabla Propia nueva a la
-    que le falte algún predicado."""
-    grupos: dict[tuple[str, str], str] = {}
-    nuevas: set[tuple[str, str]] = set()
-    limpios = [(nombre, _COMENTARIO.sub(" ", sql)) for nombre, sql in archivos]
-    for nombre, sql in limpios:
-        if nombre[:12] >= DESDE:
-            nuevas |= {(m[1] or "dbo", m[2]) for m in _CREATE.finditer(sql)}
-        grupos |= clasificacion(sql)
-    todo = "\n".join(sql for _, sql in limpios)
+    """Entradas de `SIN_POLITICA` o `NO_PROPIAS` que ninguna base necesita."""
+    sin_usar = {_clave(*k): f"{k[0]}.{k[1]}" for k in sin_politica}
+    otras = {_clave(*k): f"{k[0]}.{k[1]}" for k in no_propias}
+    for archivos in bases:
+        estado = _evaluar(archivos)
+        for clave in estado.degradadas:
+            otras.pop(clave, None)
+        for clave, (_, origen) in estado.creadas.items():
+            if not _es_nueva(origen):
+                continue
+            if estado.grupos.get(clave) != "Propia":
+                otras.pop(clave, None)
+            elif {"FILTER", "BLOCK"} - estado.tiene.get(clave, set()):
+                sin_usar.pop(clave, None)
     return [
-        f"excepción sin uso: {e}.{t}"
-        for e, t in sorted(excepciones)
-        if (e, t) not in nuevas
-        or grupos.get((e, t)) != "Propia"
-        or not _faltan(todo, e, t)
+        f"excepción sin uso: {nombre}"
+        for nombre in sorted([*sin_usar.values(), *otras.values()])
     ]
 
 
-def revisar_migraciones(carpeta: Path = _BACKEND / "migrations") -> list[str]:
+def revisar_migraciones(
+    carpeta: Path = _BACKEND / "migrations",
+    sin_politica: Mapping[Clave, str] = SIN_POLITICA,
+    no_propias: Mapping[Clave, str] = NO_PROPIAS,
+) -> list[str]:
     fallos: list[str] = []
-    clasificadas: dict[tuple[str, str], str] = {}
-    versionadas: list[tuple[str, str]] = []
+    clasificadas: dict[Clave, str] = {}
+    bases = []
     for base in ("cooperativa", "seguridad"):
         archivos = [(m.archivo, m.contenido) for m in descubrir(carpeta / base)]
-        fallos += revisar_tablas(archivos)
-        versionadas += archivos
+        fallos += revisar_tablas(
+            archivos, sin_politica=sin_politica, no_propias=no_propias
+        )
+        bases.append(archivos)
         for _, sql in archivos:
             clasificadas |= clasificacion(_COMENTARIO.sub(" ", sql))
     # Guiones anteriores al ejecutor, sueltos en la raíz: su grupo está en una base
@@ -264,8 +512,8 @@ def revisar_migraciones(carpeta: Path = _BACKEND / "migrations") -> list[str]:
         for r in sorted(carpeta.glob("*"))
         if r.suffix in (".sql", ".tsql") and ".down." not in r.name
     ]
-    fallos += revisar_tablas(sueltos, clasificadas)
-    return fallos + excepciones_obsoletas(sorted(versionadas))
+    fallos += revisar_tablas(sueltos, clasificadas, sin_politica, no_propias)
+    return fallos + excepciones_obsoletas([*bases, sueltos], sin_politica, no_propias)
 
 
 def main() -> int:
