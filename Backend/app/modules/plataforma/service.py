@@ -46,7 +46,7 @@ from app.modules.plataforma.schemas import (
     ModulosEntrada,
     PrimerAdministradorEntrada,
 )
-from app.modules.plataforma.semillas import sembrar_entidad
+from app.modules.plataforma.semillas import PLANTILLA_POR_DEFECTO, sembrar_entidad
 
 logger = logging.getLogger(__name__)
 
@@ -255,6 +255,14 @@ def _comprobar_activacion(id_entidad: int, actor: dict[str, Any]) -> None:
                     conn, habilitado=True
                 )
                 seguridad = repository.aislamiento(conn)
+                accesos = repository.accesos_por_rol(conn)
+        # La matriz y el administrador existen aunque fallara el segundo paso de la
+        # siembra: los accesos por rol se comparan con los de la plantilla
+        with (
+            entidad_actual.en_entidad(entidad_actual.Entidad(PLANTILLA_POR_DEFECTO)),
+            _transaccion_entidad_seguridad() as conn,
+        ):
+            plantilla = repository.accesos_por_rol(conn)
     except (SQLAlchemyError, RuntimeError) as exc:
         logger.warning(
             "plataforma: activación sin comprobar entidad=%s tipo=%s",
@@ -267,11 +275,12 @@ def _comprobar_activacion(id_entidad: int, actor: dict[str, Any]) -> None:
             "No se pudo comprobar la entidad. Intente de nuevo.",
         ) from None
     bases = (cooperativa, seguridad)
+    sin_accesos = any(plantilla[c] and not accesos[c] for c in plantilla)
     faltan = [
         motivo
         for motivo, cumple in (
             ("la organización en WorkOS", organizacion is not None),
-            ("sembrar los datos iniciales", matriz is not None),
+            ("sembrar los datos iniciales", matriz is not None and not sin_accesos),
             ("un administrador habilitado", administrador is not None),
             ("marcar las bases como desechables", all(map(_base_apta, bases))),
             ("activar las políticas de aislamiento", all(map(_aislada, bases))),

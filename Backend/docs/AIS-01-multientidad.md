@@ -36,6 +36,9 @@ cooperativa.
   datos sembrados, un administrador `Invitado` o `Activo`, marca `multientidad_desechable`=1 y políticas
   de aislamiento encendidas en todas las tablas `Propia` de las dos bases, con un login sin exención que
   vea sus definiciones (`VIEW DEFINITION`). Si falta algo responde 409 `ACTIVACION_INCOMPLETA`.
+  Activar solo después de que `inicializacion` responda con éxito: la invitación no se puede comprobar
+  en la base. Una entidad nueva tiene únicamente los módulos base: para ver socios hay que contratarle
+  `clientes` (y sus dependencias) con `PUT .../modulos`.
 - Toda tabla `Propia` tiene decisión de siembra: se copia, va en `EXCLUIDAS` o en `SIN_SIEMBRA`
   (`app/modules/plataforma/semillas.py`); lo exige `scripts.revisar_filtro_entidad`.
 - Los módulos contratados de cada entidad se guardan en `Organizacion.EntidadModulo`.

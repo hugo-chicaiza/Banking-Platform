@@ -350,8 +350,14 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
     """Entidad 2 registrada con todo lo que la activación pide; cada prueba lo daña."""
     cliente.post(URL, json=ALTA)
     estado = SimpleNamespace(
-        matriz="001", admin=7, cooperativa=dict(APTA), seguridad=dict(APTA), leidas=[]
+        matriz="001",
+        admin=7,
+        cooperativa=dict(APTA),
+        seguridad=dict(APTA),
+        accesos={"Funciones": 4, "Pestanas": 2},
+        leidas=[],
     )
+    plantilla = {"Funciones": 4, "Pestanas": 2}
 
     @contextmanager
     def conexion(nombre):
@@ -375,6 +381,11 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
     monkeypatch.setattr(repository, "matriz_activa", matriz)
     monkeypatch.setattr(repository, "primer_administrador_id", admin)
     monkeypatch.setattr(repository, "aislamiento", lambda c: getattr(estado, c))
+    monkeypatch.setattr(
+        repository,
+        "accesos_por_rol",
+        lambda _c: estado.accesos if entidad_actual.id_actual() == 2 else plantilla,
+    )
     return estado
 
 
@@ -382,7 +393,8 @@ def test_activa_la_segunda_cooperativa_completa(cliente, base, activable):
     respuesta = cliente.patch(f"{URL}/2", json={"estado": "A"})
     assert respuesta.status_code == 200, respuesta.text
     assert base.filas[2]["Estado"] == "A"
-    assert {e.id for e in activable.leidas} == {2}
+    # Todo se lee en la entidad destino, salvo la referencia de la plantilla
+    assert [e.id for e in activable.leidas] == [2, 2, 1]
     assert eventos[-1].accion == "PLATAFORMA_ENTIDAD_EDITADA"
     # Repetir no vuelve a comprobar
     activable.matriz = None
@@ -394,6 +406,8 @@ def test_activa_la_segunda_cooperativa_completa(cliente, base, activable):
     [
         ({"matriz": None}, "sembrar"),
         ({"admin": None}, "administrador"),
+        ({"accesos": {"Funciones": 4, "Pestanas": 0}}, "sembrar"),
+        ({"accesos": {"Funciones": 0, "Pestanas": 2}}, "sembrar"),
         ({"cooperativa": APTA | {"Marca": None}}, "desechables"),
         ({"seguridad": APTA | {"Base": "SeguridadDB"}}, "desechables"),
         ({"cooperativa": APTA | {"SinAislar": 1}}, "aislamiento"),

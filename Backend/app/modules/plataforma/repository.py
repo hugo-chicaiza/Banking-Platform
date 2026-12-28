@@ -211,6 +211,21 @@ def primer_administrador_id(
     return int(valor) if valor is not None else None
 
 
+_ACCESOS_POR_ROL = text("""
+    SELECT (SELECT COUNT(*) FROM Seguridad.AccesoFuncionRol
+            WHERE IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+               AS Funciones,
+           (SELECT COUNT(*) FROM Seguridad.PestanaRol
+            WHERE IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+               AS Pestanas
+""")
+
+
+def accesos_por_rol(conn: Connection) -> Fila:
+    """Cuántos accesos por función y por pestaña tiene la entidad en curso."""
+    return dict(conn.execute(_ACCESOS_POR_ROL).mappings().one())
+
+
 # Una tabla Propia cuenta como aislada con FILTER y BLOCK de una política encendida.
 # Si el login no ve las definiciones, ninguna cuenta: falla cerrado
 _AISLAMIENTO = text("""
