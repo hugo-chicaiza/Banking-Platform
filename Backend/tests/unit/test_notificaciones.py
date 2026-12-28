@@ -224,6 +224,7 @@ def base(monkeypatch):
 
 def _correr(base: Falsa, veces: int = 1):
     """`veces` ciclos de la tarea; entre uno y otro pasan 60 s."""
+    conteo = service.Conteo()
     for n in range(veces):
         if n:
             base.reloj += timedelta(seconds=60)

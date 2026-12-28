@@ -133,7 +133,9 @@ def siguiente_paso(
     if len(entregados) >= vias:
         return Paso(estado="Entregado")
     faltan = vias - len(entregados)
-    candidatos = [c for c in orden if c in con_contacto and c not in entregados]
+    candidatos: list[Canal] = [
+        c for c in orden if c in con_contacto and c not in entregados
+    ]
     if not candidatos:
         return (
             Paso(estado="Parcial", motivo="SIN_CANAL_ALTERNO")
@@ -145,7 +147,9 @@ def siguiente_paso(
         c: [i.fin for i in intentos if i.canal == c and i.resultado == "Fallido"]
         for c in candidatos
     }
-    vivos = [c for c in candidatos if len(fallos[c]) < por_ronda * (rondas + 1)]
+    vivos: list[Canal] = [
+        c for c in candidatos if len(fallos[c]) < por_ronda * (rondas + 1)
+    ]
     if not vivos:
         if rondas < len(ESPERAS_RONDA):
             return Paso(

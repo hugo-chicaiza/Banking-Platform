@@ -8,12 +8,13 @@ IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'')
 BEGIN TRANSACTION;
 -- Sin la política se ven las filas de todas las entidades; si hay alguna, todo se revierte.
 DROP SECURITY POLICY IF EXISTS Aislamiento.Entidad_Notificaciones;
+-- El IF va anidado: en una sola condición SQL Server exige que la tabla exista.
 IF OBJECT_ID(N'Notificaciones.Envio', N'U') IS NOT NULL
-   AND EXISTS (SELECT 1 FROM Notificaciones.Envio WITH (TABLOCKX, HOLDLOCK))
-    THROW 57952, N'No se pueden descartar avisos registrados.', 1;
+    IF EXISTS (SELECT 1 FROM Notificaciones.Envio WITH (TABLOCKX, HOLDLOCK))
+        THROW 57952, N'No se pueden descartar avisos registrados.', 1;
 IF OBJECT_ID(N'Notificaciones.OrdenCanal', N'U') IS NOT NULL
-   AND EXISTS (SELECT 1 FROM Notificaciones.OrdenCanal WITH (TABLOCKX, HOLDLOCK))
-    THROW 57952, N'No se puede descartar el orden de canales registrado.', 1;
+    IF EXISTS (SELECT 1 FROM Notificaciones.OrdenCanal WITH (TABLOCKX, HOLDLOCK))
+        THROW 57952, N'No se puede descartar el orden de canales registrado.', 1;
 DROP TABLE IF EXISTS Notificaciones.Intento;
 DROP TABLE IF EXISTS Notificaciones.OrdenCanal;
 DROP TABLE IF EXISTS Notificaciones.Envio;

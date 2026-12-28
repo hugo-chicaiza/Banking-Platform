@@ -115,7 +115,7 @@ def _despachar(
     conteo = Conteo()
     limite = reloj() + _PRESUPUESTO_S
     while reloj() < limite:
-        token = str(uuid4())
+        token, falta = str(uuid4()), None
         with get_engine("cooperativa").begin() as conn:
             envio = repository.tomar(conn, token, _RESERVA_S, id_envio)
             if envio is not None:
@@ -214,7 +214,7 @@ def _decidir(
     guardado = repository.orden(conn, envio["IdCliente"], envio["Evento"])
     base = ORDEN_USUARIO if envio["IdCliente"] is None else ORDEN_SOCIO
     # Los que la preferencia no nombra quedan al final, como alternos
-    orden = [*guardado, *(c for c in base if c not in guardado)]
+    orden: list[Canal] = [*guardado, *(c for c in base if c not in guardado)]
     paso = siguiente_paso(
         orden,
         repository.intentos(conn, int(envio["IdEnvio"])),
