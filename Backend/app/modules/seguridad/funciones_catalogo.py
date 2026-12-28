@@ -717,6 +717,8 @@ FUNCIONES = (
         "Catálogos",
         ("ADMIN",),
         (
+            ("POST", G + "/ciiu/importaciones"),
+            ("POST", G + "/ciiu/importaciones/{id_carga}/aplicar"),
             ("POST", G + "/administracion/{clave}"),
             ("POST", G + "/tasas-interes"),
             ("POST", G + "/tipos-documento"),

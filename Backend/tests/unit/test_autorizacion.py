@@ -51,6 +51,8 @@ _VALORES_PATH = {
 # Ningún rol las abre: exigen la concesión de administrador de plataforma
 # (tests/unit/test_plataforma_entidades.py)
 _PLATAFORMA = {
+    ("POST", "/api/v1/catalogos/ciiu/importaciones"),
+    ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
     ("GET", "/api/v1/plataforma/entidades"),
     ("POST", "/api/v1/plataforma/entidades"),
     ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),

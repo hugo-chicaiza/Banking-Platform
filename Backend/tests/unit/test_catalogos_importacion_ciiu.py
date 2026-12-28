@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
 from app.core.security import plataforma
+from app.core.security.secciones import seccion_api
 from app.modules.catalogos import importaciones_ciiu as carga
+from app.modules.seguridad.funciones_catalogo import funcion_api
 from tests.sesion import simular_sesion, usuario_con_roles
 
 CABECERA = b"Codigo,Descripcion,Seccion,Version,Desde,Hasta\r\n"
@@ -65,6 +67,9 @@ def test_revision_conserva_fecha_futura_y_rechaza_formula_y_duplicado() -> None:
 # REQ asvs 8.3.1
 @pytest.mark.parametrize("ruta", ["", "/1/aplicar"])
 def test_admin_de_cooperativa_no_publica_catalogo_compartido(monkeypatch, ruta):
+    ruta_api = "/api/v1/catalogos/ciiu/importaciones" + ruta
+    assert funcion_api("POST", ruta_api) == "catalogos.crear"
+    assert seccion_api("POST", ruta_api) == "catalogos.consultar"
     app = FastAPI()
     app.include_router(carga.router)
     simular_sesion(app, usuario_con_roles("ADMIN"))
