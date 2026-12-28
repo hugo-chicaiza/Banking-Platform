@@ -177,7 +177,9 @@ _POLITICA = re.compile(
 _ESTADO = re.compile(r"\bSTATE\s*=\s*(ON|OFF)\b", re.IGNORECASE)
 _PONE = re.compile(
     rf"\b(ADD|ALTER)\s+(FILTER|BLOCK)\s+PREDICATE\s+{_NOMBRE}"
-    rf"\s*\(\s*([^)]*?)\s*\)\s*ON\s+{_NOMBRE}",
+    rf"\s*\(\s*([^)]*?)\s*\)\s*ON\s+{_NOMBRE}"
+    # Limitado a una operación (`AFTER INSERT`), no cubre la tabla
+    r"(\s+(?:AFTER|BEFORE)\s+(?:INSERT|UPDATE|DELETE)\b)?",
     re.IGNORECASE,
 )
 _QUITA = re.compile(
@@ -365,6 +367,7 @@ class _Estado:
                 correcta = (
                     _clave(m[3], m[4]) == ("aislamiento", _FUNCIONES[clase])
                     and _limpio(m[5]).casefold() == "identidad"
+                    and not m[8]
                 )
                 if correcta:
                     self.pone(clave, clase)
@@ -404,7 +407,9 @@ def _evaluar(
 
 
 def _es_nueva(origen: str) -> bool:
-    return origen[:12].isdigit() and origen[:12] >= DESDE
+    # Los guiones sueltos fechan solo con el día; sin fecha cuenta como nueva
+    fecha = re.match(r"\d*", origen)[0]  # type: ignore[index]
+    return not fecha or fecha[:12].ljust(12, "0") >= DESDE
 
 
 def revisar_tablas(
@@ -508,7 +513,7 @@ def revisar_migraciones(
         if r.suffix in (".sql", ".tsql") and ".down." not in r.name
     ]
     fallos += revisar_tablas(sueltos, clasificadas, sin_politica, no_propias)
-    return fallos + excepciones_obsoletas(bases, sin_politica, no_propias)
+    return fallos + excepciones_obsoletas([*bases, sueltos], sin_politica, no_propias)
 
 
 def main() -> int:

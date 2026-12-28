@@ -43,6 +43,9 @@ lo decide la política de fila. La correspondencia la aplica el código:
 - Antes de aplicar una aprobación diferida se vuelve a validar, contra la organización de la solicitud, a
   quien la pidió y a quien la resolvió.
 - Las tareas de aprobaciones corren dentro de cada entidad con la organización registrada para ella.
+- El procesamiento de trabajos interbancarios toma solo los de la organización indicada y, antes de
+  publicar o cancelar una solicitud, revalida al autor de la intención contra esa organización, que debe
+  ser la de la entidad en curso.
 
 ## 3. Tablas propias y comunes
 
@@ -110,7 +113,7 @@ Orden de una puesta en marcha:
 1. Migraciones de estructura: registro, grupo de cada tabla e `IdEntidad`.
 2. Código que resuelve la entidad y fija el contexto; `DEFAULT` por contexto.
 3. Claves compuestas.
-4. Políticas y rol de aplicación; después se activan.
+4. Políticas, su activación y rol de aplicación.
 
 Con una política activa, lo que no fije el contexto no ve filas: por eso el código va antes que las
 políticas y, al revertir, se desactivan las políticas primero. Los guiones manuales confirman la base
@@ -144,7 +147,7 @@ migraciones exige que cada pendiente declare `-- multientidad: una-vez` o `por-e
 3. **Conexión:** contexto de sesión por préstamo del pool.
 4. **Base:** predicados de filtro y de bloqueo.
 5. **Integridad:** claves compuestas por entidad.
-6. **Privilegios:** rol de aplicación con lo mínimo, parte de la puesta en marcha (sección 4).
+6. **Privilegios:** rol de aplicación con permisos por objeto (sección 4).
 7. **Archivos:** filtro por entidad y clave de cifrado derivada.
 8. **Revisión:** controles automáticos sobre código y bases.
 
@@ -156,7 +159,7 @@ migraciones exige que cada pendiente declare `-- multientidad: una-vez` o `por-e
 | API y tareas → bases | Contexto de entidad por préstamo del pool y políticas de fila |
 | Registro de entidades | Se lee para resolver la entidad; lo cambia el administrador de plataforma |
 | Alta de una entidad | Las semillas copian de una entidad plantilla catálogos, parámetros, plan de cuentas, agencia matriz y numeraciones; no socios, cuentas, tarjetas ni movimientos |
-| Tareas programadas | Corren dentro de cada entidad activa; las de recursos que no separan entidad (archivos huérfanos, sesiones vencidas) corren una vez, en la principal |
+| Tareas programadas | Corren dentro de cada entidad activa; las de mantenimiento común corren una vez, en la principal |
 | Respaldos | Lectura de todas las entidades mediante el rol de solo lectura |
 | Documentos | Consulta por `idEntidad` y cifrado con clave por entidad |
 | Análisis de archivos | A VirusTotal, si está configurado, solo viaja el hash del archivo |

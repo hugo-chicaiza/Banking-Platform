@@ -106,6 +106,7 @@ def test_una_tabla_bien_declarada_pasa(sql):
         _TABLA + _PROPIA,
         _TABLA + _PROPIA + _FILTRO,
         _TABLA + _PROPIA + _BLOQUEO,
+        _TABLA + _PROPIA + _FILTRO + _BLOQUEO.replace(";", " AFTER INSERT;"),
         "CREATE TABLE Caja.Nueva (IdEntidad smallint NOT NULL CONSTRAINT "
         "DF_Nueva_IdEntidad DEFAULT (1));" + _PROPIA + _FILTRO + _BLOQUEO,
         "CREATE TABLE Caja.Nueva (x int);" + _PROPIA + _FILTRO + _BLOQUEO,
@@ -237,6 +238,16 @@ def test_una_migracion_posterior_que_retira_el_aislamiento_falla(sql):
 )
 def test_una_migracion_posterior_que_repone_o_no_retira_pasa(sql):
     assert _tras_las_reales(sql) == []
+
+
+@pytest.mark.parametrize("nombre", ["20270101_x.sql", "sin_fecha.tsql"])
+def test_un_guion_suelto_nuevo_tambien_exige_motivo(tmp_path, nombre):
+    for base in ("cooperativa", "seguridad"):
+        (tmp_path / base).mkdir()
+    sql = "CREATE TABLE Caja.Nueva (x int);" + _GRUPO.format(valor="N'Decidir'")
+    (tmp_path / nombre).write_text(sql, encoding="utf-8")
+    assert r.revisar_migraciones(tmp_path, {}, {})
+    assert r.revisar_migraciones(tmp_path, {}, _MOTIVO) == []
 
 
 def test_las_reversiones_no_cuentan(tmp_path):
