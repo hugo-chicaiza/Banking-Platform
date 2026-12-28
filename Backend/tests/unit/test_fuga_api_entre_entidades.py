@@ -1,8 +1,8 @@
 """Cooperativa A contra datos de B por la API publicada (AIS-I09.1 y I09.2).
 
 Reales: la aplicación (`app.main`), la sesión, la resolución de la entidad, los eventos
-del pool que la fijan en cada conexión y el servicio de documentos. Dobles: WorkOS, el
-controlador SQL y MongoDB. El controlador doble entrega a cada conexión solo las filas
+del pool que la fijan en cada conexión y el servicio de documentos. Dobles: WorkOS (sesión e
+identidad), el controlador SQL y MongoDB. El controlador doble entrega a cada conexión solo las filas
 de la entidad que el pool le fijó.
 
 Alcance: prueban que cada petición trabaja en la entidad de su sesión, también con ids
@@ -36,8 +36,10 @@ from app.core.security import auth
 from app.core.security.auth import usuario_actual
 from app.core.security.permisos import PERMISOS
 from app.main import app
+from app.modules.aprobaciones import identidad
 from app.modules.auditoria import repository as auditoria_repo
 from app.modules.auditoria import service as auditoria_service
+from app.modules.auth import agencias, agencias_repository
 from app.modules.clientes import archivos
 from app.modules.contabilidad import exportacion_libros, exportacion_libros_api
 from app.modules.reportes import definicion
@@ -192,6 +194,9 @@ class _Motor:
     def connect(self) -> _Conexion:
         return _Conexion(self)
 
+    def execution_options(self, **_: Any) -> "_Motor":
+        return self
+
     @contextmanager
     def begin(self) -> Iterator[_Conexion]:
         with self.connect() as conn:
@@ -266,6 +271,18 @@ def filas_de(
 ) -> list[dict[str, Any]]:
     """Lo que la entidad `e` puede ver. Lo que no reconoce no devuelve filas."""
     propio = IDS[e]
+    if "UsuarioID,Estado,Nombres,Apellidos,RolesWorkOS" in sql:
+        return [
+            {
+                "UsuarioID": USUARIO_INTERNO,
+                "Estado": "Activo",
+                "Nombres": "Operador",
+                "Apellidos": "Prueba",
+                "RolesWorkOS": ",".join(auth.ROLES),
+            }
+        ]
+    if sentencia is agencias_repository._ASIGNACIONES:
+        return [{"IdAgencia": AGENCIA}]
     if "WITH Filtrados AS" in sql and "FROM Clientes.Cliente" in sql:
         coincide = p["id_cliente"] in (None, propio) and (
             p["nombre_inicio"] is None
@@ -371,6 +388,9 @@ def filas_de(
         return [{"resultado": 0}]
     if "OUTPUT inserted.IdEjecucion" in sql:
         return [{"IdEjecucion": propio}]
+    # Listados sin filas propias en este doble: el total es cero
+    if sql.lstrip().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
+        return [{"total": 0}]
     return []
 
 
@@ -397,6 +417,24 @@ class _Sesion:
             role=None,
             permissions=[*PERMISOS, csv.PERMISO_EXPORTAR],
         )
+
+
+class _Identidad:
+    """WorkOS para la revalidación de la identidad: membresía activa con todos los
+    roles, solo en una organización de las dos cooperativas."""
+
+    def __init__(self) -> None:
+        self.user_management = self.authorization = self
+
+    def list_organization_memberships(
+        self, *, organization_id: str, **_: Any
+    ) -> list[SimpleNamespace]:
+        assert organization_id == ORGANIZACIONES[entidad.id_actual()]
+        roles = [{"slug": rol} for rol in auth.ROLES]
+        return [SimpleNamespace(roles=roles, role=None)]
+
+    def get_organization_role(self, *_: Any) -> SimpleNamespace:
+        return SimpleNamespace(permissions=[*PERMISOS, csv.PERMISO_EXPORTAR])
 
 
 def _cookie_de_prueba(request: Request) -> str | None:
@@ -433,6 +471,7 @@ def motor(monkeypatch) -> Iterator[_Motor]:
     monkeypatch.setattr(
         auth, "get_workos", lambda: SimpleNamespace(user_management=cargar)
     )
+    monkeypatch.setattr(identidad, "get_workos", _Identidad)
     monkeypatch.setattr(auth, "get_cookie_password", lambda: "x")
     monkeypatch.setattr(auth, "_no_revocada", lambda valida: valida)
     monkeypatch.setattr(auth, "verificar_origen", lambda _: None)
@@ -721,6 +760,7 @@ def test_una_tarea_manual_corre_en_la_entidad_de_quien_la_pide(motor, monkeypatc
 
 # Rutas `entidad` que el barrido no ejerce, anotadas a mano
 _SIN_EJERCER = Path(__file__).with_name("rutas_sin_ejercer.txt")
+_ACUMULADO_RETIROS = "GET /api/v1/parametros/limites-operacion/acumulado"
 
 
 def _sin_ejercer() -> set[str]:
@@ -728,15 +768,18 @@ def _sin_ejercer() -> set[str]:
     return {linea for linea in lineas if linea and not linea.startswith("#")}
 
 
-def _rechazada_por_validacion(respuesta: Any) -> bool:
-    return respuesta.status_code == 422 or (
+def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
+    """Llegó a SQL y no terminó en un rechazo de validación ni en un error 5xx."""
+    if not motor.sentencias or respuesta.status_code >= 500:
+        return False
+    return respuesta.status_code != 422 and not (
         respuesta.status_code == 400 and b'"DATOS_INVALIDOS"' in respuesta.content
     )
 
 
-def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
-    """Cada ruta `entidad` del inventario, pedida por A con un id de B. Una ruta nueva
-    que no llegue a SQL falla aquí hasta que se la ejerza o se la anote."""
+def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatch):
+    """Cada ruta `entidad` del inventario, pedida por A con un id de B. La lista de las
+    no ejercidas es exacta: falla si falta una ruta y si sobra."""
     clases = _inventario()
     fuera: list[str] = []
     no_ejercidas: set[str] = set()
@@ -751,18 +794,32 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
         motor.sentencias.clear()
         contador.reiniciar()
-        respuesta = pedir(A, metodo, camino, json={} if metodo != "GET" else None)
+        if ruta == _ACUMULADO_RETIROS:
+            with monkeypatch.context() as contexto:
+                contexto.setattr(
+                    agencias, "es_matriz_activa", lambda agencia: agencia == AGENCIA
+                )
+                respuesta = pedir(
+                    A,
+                    metodo,
+                    camino,
+                    params={"idCuenta": IDS[B], "fecha": HOY.isoformat()},
+                )
+            assert respuesta.status_code == 404, respuesta.text
+            assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
+        else:
+            respuesta = pedir(A, metodo, camino, json={} if metodo != "GET" else None)
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
         fuera += [
             f"{ruta}: entidad {s.entidad}" for s in motor.sentencias if s.entidad != A
         ]
-        if not motor.sentencias or _rechazada_por_validacion(respuesta):
+        if not _cuenta_como_ejercida(motor, respuesta):
             no_ejercidas.add(ruta)
     assert fuera == []
     anotadas = _sin_ejercer()
-    assert sorted(no_ejercidas - anotadas) == [], f"ver {_SIN_EJERCER.name}"
-    assert sorted(anotadas - set(clases)) == [], "ya no se publican"
+    assert sorted(no_ejercidas - anotadas) == [], f"sin anotar: {_SIN_EJERCER.name}"
+    assert sorted(anotadas - no_ejercidas) == [], f"sobran: {_SIN_EJERCER.name}"
 
 
 # --- La batería detecta -----------------------------------------------------------------

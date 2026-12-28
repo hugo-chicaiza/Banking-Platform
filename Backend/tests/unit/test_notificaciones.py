@@ -633,7 +633,7 @@ def test_la_tarea_y_el_modulo_estan_en_todas_las_entidades():
 
 def test_la_tarea_nace_inactiva():
     sql = (
-        MIGRACIONES / "seguridad/202612281201_notificaciones_tarea.up.sql"
+        MIGRACIONES / "seguridad/202612281202_notificaciones_tarea.up.sql"
     ).read_text(encoding="utf-8")
     assert "v.VentanaEsperadaMin, 'I'" in sql
 

@@ -6,6 +6,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config.settings import Settings
+from app.core.database import entidad
+from app.core.security.auth import require_auth
 from app.modules.organizacion import service as institucion
 from app.modules.organizacion.router import router_publico
 
@@ -171,3 +173,29 @@ def test_referencia_generada_cubre_settings_sin_valores_del_entorno(monkeypatch)
     assert set(nombres) == {nombre.upper() for nombre in Settings.model_fields}
     assert len(nombres) == len(Settings.model_fields)
     assert "secreto-ficticio-no-publicar" not in referencia
+
+
+def test_con_sesion_muestra_el_nombre_de_su_cooperativa(monkeypatch):
+    nombres = {1: "Cooperativa Uno", 2: "Cooperativa Dos"}
+    monkeypatch.setattr(
+        institucion,
+        "get_settings",
+        lambda: config(cooperativa_db_server="s", cooperativa_db_name="d"),
+    )
+    monkeypatch.setattr(institucion, "get_engine", lambda _: MagicMock())
+    monkeypatch.setattr(
+        institucion.repo,
+        "obtener_presentacion_entidad",
+        lambda _: {"razon_social": nombres[entidad.id_actual()]},
+    )
+
+    def sesion_de_la_segunda():
+        entidad.fijar(entidad.Entidad(2))
+
+    app = FastAPI()
+    app.include_router(router_publico, prefix="/api/v1")
+    with TestClient(app) as cliente:
+        ruta = "/api/v1/institucion/sesion"
+        assert cliente.get(ruta).status_code == 401
+        app.dependency_overrides[require_auth] = sesion_de_la_segunda
+        assert cliente.get(ruta).json()["nombre"] == "Cooperativa Dos"

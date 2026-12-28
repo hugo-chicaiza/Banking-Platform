@@ -10,9 +10,8 @@ from app.core.database.entidad import ENTIDAD_SQL, Entidad, entidades_activas
 
 PRINCIPAL = 1
 # Trabajan sobre recursos que no separan entidad: corren una sola vez, en la principal.
-# CLI_ARCHIVOS_HUERFANOS: un solo almacén de documentos. SES_CIERRE_VENCIDAS: la
-# actividad de sesión es técnica (sin IdEntidad).
-GLOBALES = ("CLI_ARCHIVOS_HUERFANOS", "SES_CIERRE_VENCIDAS")
+# CLI_ARCHIVOS_HUERFANOS: un solo almacén de documentos.
+GLOBALES = ("CLI_ARCHIVOS_HUERFANOS",)
 
 _EN_LISTA = ", ".join(f"'{c}'" for c in GLOBALES)
 

@@ -70,15 +70,43 @@ BASES: tuple[DbName, ...] = ("cooperativa", "seguridad")
 SUFIJO = "_desechable"
 # Base de documentos del ensayo: solo lleva los sintéticos que él mismo crea
 BASE_DOCUMENTOS = "ensayo" + SUFIJO
+# Exacto: una lista de servidores o cualquier otro destino se rechaza
+SERVIDOR_DOCUMENTOS = "localhost:27017"
 
 MIGRACIONES: dict[str, tuple[str, ...]] = {
     "cooperativa": (
         "202612251200_multientidad_reclasificar",
         "202612251201_multientidad_default_contexto",
+        "202612281000_multientidad_entidad_varias_filas",
     ),
     "seguridad": (
         "202612251201_multientidad_default_contexto",
         "202612251430_multientidad_tarea_entidad",
+        "202612281100_plataforma_alta_eventos",
+        "202612281200_sesion_actividad_entidad",
+        "202612281201_acceso_sin_entidad",
+    ),
+}
+
+# Las posteriores a la multientidad: una copia puede traer las demás y no estas. 1 si ya
+# la trae; si no, se ensaya también su reversión
+YA_APLICADA = {
+    "202612281000_multientidad_entidad_varias_filas": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.check_constraints "
+        "WHERE name = N'CK_Entidad_UnaFila') THEN 0 ELSE 1 END"
+    ),
+    "202612281100_plataforma_alta_eventos": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Auditoria.TipoEvento "
+        "WHERE CodigoEvento = 'PLATAFORMA_ENTIDAD_SEMBRADA' AND Estado = 'A') "
+        "THEN 1 ELSE 0 END"
+    ),
+    "202612281200_sesion_actividad_entidad": (
+        "SELECT CASE WHEN COL_LENGTH(N'Seguridad.SesionActividad', N'IdEntidad') "
+        "IS NULL THEN 0 ELSE 1 END"
+    ),
+    "202612281201_acceso_sin_entidad": (
+        "SELECT CASE WHEN OBJECT_ID(N'Auditoria.AccesoSinEntidad') IS NULL "
+        "THEN 0 ELSE 1 END"
     ),
 }
 
@@ -278,6 +306,24 @@ def cambios_de_huella(antes: dict[str, Any], despues: dict[str, Any]) -> list[st
     return sorted(
         t for t in set(antes) | set(despues) if antes.get(t) != despues.get(t)
     )
+
+
+# Filas que siembra una migración: si queda aplicada (no estaba y no se revierte al
+# final), la tabla termina con exactamente esas filas de más
+SIEMBRA = {"202612281100_plataforma_alta_eventos": {"Auditoria.TipoEvento": 2}}
+
+
+def filas_distintas(
+    antes: dict[str, int], despues: dict[str, int], quedan: Sequence[str]
+) -> list[str]:
+    """Tablas cuyas filas no son las de antes más lo sembrado por las que `quedan`."""
+    salida = []
+    for tabla, n in antes.items():
+        esperadas = n + sum(SIEMBRA.get(m, {}).get(tabla, 0) for m in quedan)
+        # probar_fuga agrega la segunda entidad al registro
+        if despues.get(tabla) != esperadas and tabla != "Organizacion.Entidad":
+            salida.append(f"{tabla} pasó de {n} a {despues.get(tabla)}")
+    return salida
 
 
 def exigir_desechable(servidores: list[str], nombres: list[str]) -> None:
@@ -641,9 +687,22 @@ class Ensayo:
                 self.orden(base, f"DROP SECURITY POLICY {politica}")
         self.fase4(carpeta, "20_rol.down.sql", "00_base.down.sql", bases=bases)
 
-    def migraciones(self, sentido: str, bases: Sequence[DbName] = BASES) -> None:
+    def pendientes(self, base: DbName) -> list[str]:
+        """Las de `YA_APLICADA` que la copia todavía no trae."""
+        return [
+            n
+            for n in MIGRACIONES[base]
+            if n in YA_APLICADA and not self.filas(base, YA_APLICADA[n])[0][0]
+        ]
+
+    def migraciones(
+        self,
+        sentido: str,
+        bases: Sequence[DbName] = BASES,
+        solo: dict[DbName, list[str]] | None = None,
+    ) -> None:
         for base in bases:
-            nombres = MIGRACIONES[base]
+            nombres = MIGRACIONES[base] if solo is None else solo[base]
             if sentido == "down":
                 nombres = nombres[::-1]
             carpeta = _BACKEND / "migrations" / base
@@ -1209,12 +1268,11 @@ class Ensayo:
         from scripts import datos_entidad
 
         uri = os.environ.get("ENSAYO_MONGO_URI", "")
-        servidor = urlsplit(uri).netloc
-        if urlsplit(uri).hostname != "localhost":
-            raise FalloEnsayo("ENSAYO_MONGO_URI: falta o no es un MongoDB local")
+        if urlsplit(uri).netloc != SERVIDOR_DOCUMENTOS:
+            raise FalloEnsayo("ENSAYO_MONGO_URI: falta o no es el MongoDB del ensayo")
         coleccion = datos_entidad.coleccion_desde(
             {"DATOS_ENTIDAD_MONGO_URI": uri, "DATOS_ENTIDAD_MONGO_DB": BASE_DOCUMENTOS},
-            (servidor, BASE_DOCUMENTOS),
+            (SERVIDOR_DOCUMENTOS, BASE_DOCUMENTOS),
         )
         if coleccion is None:
             raise FalloEnsayo("sin colección de documentos")
@@ -1375,6 +1433,9 @@ class Ensayo:
             self.aviso(
                 f"{base}: la copia ya trae las migraciones; no se ensaya su reversión"
             )
+        sin_aplicar: dict[DbName, list[str]] = {
+            b: nombres for b in previas if (nombres := self.pendientes(b))
+        }
         with self.paso("migraciones: up"):
             self.migraciones("up")
         if nuevas:
@@ -1384,6 +1445,10 @@ class Ensayo:
         elif previas:
             with self.paso("migraciones: up repetido"):
                 self.migraciones("up")
+        # En una copia que ya trae las demás, las pendientes se bajan y vuelven a subir
+        for sentido in ("down", "up") if sin_aplicar else ():
+            with self.paso(f"migraciones pendientes: {sentido}"):
+                self.migraciones(sentido, list(sin_aplicar), sin_aplicar)
 
         # Sin políticas, dbo ve todas las filas
         propias = {b: self.propias(b) for b in BASES}
@@ -1494,12 +1559,9 @@ class Ensayo:
                     for cambio in diferencias(inicial[base], self.esquema(base)):
                         self.fallo(f"reversión completa, {base}: {cambio}")
                 despues = self.particiones(base)
-                for tabla, n in filas[base].items():
-                    # probar_fuga agrega la segunda entidad al registro
-                    if despues.get(tabla) != n and tabla != "Organizacion.Entidad":
-                        self.fallo(
-                            f"{base}: {tabla} pasó de {n} a {despues.get(tabla)}"
-                        )
+                quedan = sin_aplicar.get(base, [])
+                for cambio in filas_distintas(filas[base], despues, quedan):
+                    self.fallo(f"{base}: {cambio}")
 
         return revertir
 

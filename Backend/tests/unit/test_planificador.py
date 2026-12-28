@@ -197,6 +197,7 @@ def test_cada_tarea_tiene_modulo_o_es_base():
                 "APR_",
                 "AUD_",
                 "NOT_",
+                "SES_",
                 "SIS_",
             )
         else:
