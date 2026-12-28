@@ -70,6 +70,8 @@ BASES: tuple[DbName, ...] = ("cooperativa", "seguridad")
 SUFIJO = "_desechable"
 # Base de documentos del ensayo: solo lleva los sintéticos que él mismo crea
 BASE_DOCUMENTOS = "ensayo" + SUFIJO
+# Exacto: una lista de servidores o cualquier otro destino se rechaza
+SERVIDOR_DOCUMENTOS = "localhost:27017"
 
 MIGRACIONES: dict[str, tuple[str, ...]] = {
     "cooperativa": (
@@ -1209,12 +1211,11 @@ class Ensayo:
         from scripts import datos_entidad
 
         uri = os.environ.get("ENSAYO_MONGO_URI", "")
-        servidor = urlsplit(uri).netloc
-        if urlsplit(uri).hostname != "localhost":
-            raise FalloEnsayo("ENSAYO_MONGO_URI: falta o no es un MongoDB local")
+        if urlsplit(uri).netloc != SERVIDOR_DOCUMENTOS:
+            raise FalloEnsayo("ENSAYO_MONGO_URI: falta o no es el MongoDB del ensayo")
         coleccion = datos_entidad.coleccion_desde(
             {"DATOS_ENTIDAD_MONGO_URI": uri, "DATOS_ENTIDAD_MONGO_DB": BASE_DOCUMENTOS},
-            (servidor, BASE_DOCUMENTOS),
+            (SERVIDOR_DOCUMENTOS, BASE_DOCUMENTOS),
         )
         if coleccion is None:
             raise FalloEnsayo("sin colección de documentos")
