@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date
 from typing import Any
 
@@ -40,7 +41,7 @@ COOPERATIVA = {
     "ProductosFinancieros.Red": "IdRed# CodigoRed",
     "Tarjeta.BIN": "IdBIN# CodigoBIN IdRed",
     "Credito.TipoCredito": "IdTipoCredito# CodigoTipoCredito",
-    "Credito.TasaInteres": "IdTasaInteres# TipoTasa IdTipoCredito? PlazoMaximoMeses? MontoMinimo? VigenciaDesde",
+    "Credito.TasaInteres": "IdTasaInteres# TipoTasa IdTipoCredito? PlazoMaximoMeses? MontoMinimo? MontoMaximo? TasaNominalAnual VigenciaDesde",
     "Credito.Seguro": "IdSeguro# CodigoSeguro IdGrupoProducto? IdCuentaContable?",
     "Credito.Impuesto": "IdImpuesto# CodigoImpuesto IdCuentaContable?",
     "Credito.TipoCreditoImpuesto": "IdTipoCredito IdImpuesto",
@@ -59,7 +60,7 @@ COOPERATIVA = {
     "ProductosFinancieros.ReglaNumeracion": "IdReglaNumeracion# IdSubProducto Prefijo LongitudSecuencia VigenciaDesde Estado Usada IdReglaSecuencia?",
     "ProductosFinancieros.SecuenciaCuenta": "IdReglaNumeracion UltimoNumero",
     "Transacciones.CategoriaServicio": "Codigo IdCuentaContable?",
-    "Transacciones.Comisiones": "IdComision# CodigoComision Categoria Valor VigenciaDesde IdGrupoProducto?",
+    "Transacciones.Comisiones": "IdComision# CodigoComision Categoria Valor VigenciaDesde VigenciaHasta? IdGrupoProducto?",
     "Transacciones.ComisionValor": "IdComisionValor# IdComision Valor VigenciaDesde VigenciaHasta?",
     "Transacciones.ComisionTipoTransaccion": "CodigoTipoTransaccion IdCanal IdComision VigenciaDesde Estado RegistradoPor",
     "Transacciones.ExoneracionComision": "IdExoneracion# IdComision IdProducto? IdSubProducto? TipoCliente? VigenciaDesde Estado",
@@ -75,7 +76,19 @@ SEGURIDAD = {
     "Sistema.TareaEntidad": "Codigo Estado",
 }
 _SIN_ENTIDAD = {"Organizacion.Entidad"}
-_NUMERICAS = ("Id", "Saldo", "Valor", "Orden", "Version", "Ultimo", "Alcance", "Usada")
+_NUMERICAS = (
+    "Id",
+    "Saldo",
+    "Valor",
+    "Orden",
+    "Version",
+    "Ultimo",
+    "Alcance",
+    "Usada",
+    "Tasa",
+    "Monto",
+    "Plazo",
+)
 _USUARIOS = ("AsignadoPor", "ModificadoPor", "RegistradoPor")
 
 
@@ -197,7 +210,7 @@ def _plantilla(coop: _Bd, seg: _Bd) -> None:
     c(
         "Credito.TasaInteres",
         {"IdTasaInteres": 21, "TipoTasa": "CREDITO", "IdTipoCredito": 20}
-        | {"VigenciaDesde": AYER},
+        | {"TasaNominalAnual": 10, "VigenciaDesde": AYER},
     )
     c("Credito.Seguro", {"IdSeguro": 22, "CodigoSeguro": "S", "IdCuentaContable": 10})
     c(
@@ -542,7 +555,8 @@ class _Inspector:
             col("Id", identity={"start": 1}),
             col("IdEntidad"),
             col("IdPadre"),
-            col("Calculada", computed={"sqltext": "1"}),
+            col("Calculada"),
+            col("Generada"),
             col("Version", mssql.TIMESTAMP()),
         ]
 
@@ -559,6 +573,7 @@ class _Inspector:
 
 def test_metadatos_e_insercion_sin_output(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(semillas, "inspect", lambda conn: _Inspector())
+    monkeypatch.setattr(semillas, "_generadas", lambda *args: {"Calculada", "Generada"})
     assert semillas._leer_metadatos(None, "E", "No") is None  # type: ignore[arg-type]
     meta = semillas._leer_metadatos(None, "E", "T")  # type: ignore[arg-type]
     assert meta is not None and meta.propia
@@ -568,3 +583,116 @@ def test_metadatos_e_insercion_sin_output(monkeypatch: pytest.MonkeyPatch) -> No
     sentencia = insert(meta.sql()).values(IdPadre=1)
     assert "OUTPUT" not in str(sentencia.compile(dialect=mssql.dialect()))
     assert meta.sql().implicit_returning is False
+
+
+def test_las_calculadas_se_leen_del_catalogo_sin_depender_del_inspector() -> None:
+    class _Conexion:
+        sql = ""
+
+        def execute(self, sentencia: Any) -> Any:
+            self.sql = str(sentencia.compile(dialect=mssql.dialect()))
+            return type("R", (), {"scalars": lambda _: ["Calculada"]})()
+
+    conn = _Conexion()
+    assert semillas._generadas(conn, "E", "T") == {"Calculada"}  # type: ignore[arg-type]
+    assert "sys.columns" in conn.sql and "generated_always_type" in conn.sql
+
+
+def test_fk_compuesta_solo_remapea_la_columna_del_id(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    nombre = "Transacciones.ComisionTipoTransaccion"
+    padre = ("Transacciones", "Comisiones")
+    coop.meta[nombre] = replace(
+        coop.meta[nombre],
+        foraneas=(("IdComision", padre, "IdComision"), ("IdCanal", padre, "IdCanal")),
+    )
+    coop.poner(
+        nombre,
+        {"CodigoTipoTransaccion": "RET", "IdCanal": 7, "IdComision": 30}
+        | {"VigenciaDesde": AYER, "Estado": "A", "RegistradoPor": 1},
+    )
+    semillas.sembrar(2)
+    fila = _uno(coop, nombre)
+    assert fila["IdCanal"] == 7
+    assert fila["IdComision"] == _uno(coop, "Transacciones.Comisiones")["IdComision"]
+
+
+def test_tasas_de_igual_fecha_no_se_cruzan_al_repetir(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    coop.poner(
+        "ProductosFinancieros.SubProducto",
+        {"IdSubProducto": 61, "IdProducto": 50, "CodigoSubProducto": "W"},
+    )
+    for id_tasa, valor, sub in ((23, 3, 60), (24, 4, 61)):
+        coop.poner(
+            "Credito.TasaInteres",
+            {"IdTasaInteres": id_tasa, "TipoTasa": "AHORRO"}
+            | {"TasaNominalAnual": valor, "VigenciaDesde": AYER},
+        )
+        coop.poner(
+            "ProductosFinancieros.ProductoTasaInteres",
+            {"IdTasaInteres": id_tasa, "IdSubProducto": sub},
+        )
+    semillas.sembrar(2)
+    antes = coop.todo()
+    assert sum(semillas.sembrar(2).insertadas.values()) == 0
+    assert coop.todo() == antes
+
+
+def test_no_completa_una_plantilla_de_asiento_de_la_entidad(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    coop.poner(
+        "Contabilidad.ConceptoContable",
+        {"IdConceptoContable": 80, "CodigoConcepto": "C"},
+    )
+    coop.poner(
+        "Contabilidad.PlantillaAsiento",
+        {"IdPlantillaAsiento": 81, "CodigoPlantilla": "P", "Version": 1}
+        | {"IdConceptoContable": 80},
+    )
+    detalle = {"IdPlantillaAsiento": 81, "IdCuentaContable": 10}
+    coop.poner("Contabilidad.PlantillaAsientoDetalle", {**detalle, "Orden": 1})
+    semillas.sembrar(2)
+    # La plantilla suma una línea a la versión que la entidad ya tiene
+    coop.poner("Contabilidad.PlantillaAsientoDetalle", {**detalle, "Orden": 2})
+    semillas.sembrar(2)
+    assert len(coop.filas("Contabilidad.PlantillaAsientoDetalle")) == 1
+
+
+def test_no_restaura_lo_que_la_entidad_borro_o_movio(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, seg = bases
+    seg.poner(
+        "Seguridad.AccesoFuncionRol",
+        {"Funcion": "g", "Rol": "ADMIN", "ModificadoPor": 1},
+    )
+    coop.poner(
+        "Contabilidad.Feriado",
+        {"IdFeriado": 90, "FechaDesde": AYER, "RegistradoPor": 1},
+    )
+    semillas.sembrar(2, id_usuario=USUARIO)
+    seg.sql(
+        "DELETE FROM Seguridad.AccesoFuncionRol WHERE IdEntidad = 2 AND Funcion = 'g'"
+    )
+    coop.sql(
+        "UPDATE Contabilidad.Feriado SET FechaDesde = '2000-01-02' WHERE IdEntidad = 2"
+    )
+    assert sum(semillas.sembrar(2, id_usuario=USUARIO).insertadas.values()) == 0
+    assert len(seg.filas("Seguridad.AccesoFuncionRol")) == 1
+    assert len(coop.filas("Contabilidad.Feriado")) == 1
+
+
+def test_la_comision_no_hereda_el_fin_de_su_primera_version(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    coop.sql("UPDATE Transacciones.Comisiones SET VigenciaHasta = '2020-01-01'")
+    semillas.sembrar(2)
+    assert _uno(coop, "Transacciones.Comisiones")["VigenciaHasta"] is None

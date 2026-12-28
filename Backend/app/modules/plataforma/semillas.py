@@ -26,6 +26,7 @@ from sqlalchemy import (
     MetaData,
     Table,
     column,
+    func,
     insert,
     inspect,
     select,
@@ -130,11 +131,18 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         sobreescrituras=(("Saldo", 0),),
     ),
     TablaSemilla(*_CONCEPTO, ("CodigoConcepto",), id="IdConceptoContable"),
-    TablaSemilla(*_FERIADO, ("FechaDesde", "IdCiudad"), id="IdFeriado"),
+    # Lo que la entidad puede borrar o mover solo se siembra si no tiene nada
+    TablaSemilla(
+        *_FERIADO,
+        ("FechaDesde", "IdCiudad"),
+        id="IdFeriado",
+        alcance=("IdEntidad",),
+    ),
     TablaSemilla(
         "Contabilidad",
         "FechaContable",
         ("Fecha",),
+        alcance=("IdEntidad",),
         referencias=(("IdFeriado", _FERIADO),),
     ),
     TablaSemilla(
@@ -148,6 +156,7 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         "Contabilidad",
         "PlantillaAsientoDetalle",
         ("IdPlantillaAsiento", "Orden"),
+        alcance=("IdPlantillaAsiento",),
         referencias=(
             ("IdPlantillaAsiento", _PLANTILLA),
             ("IdCuentaContable", _CUENTA),
@@ -193,8 +202,15 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
     ),
     TablaSemilla(
         *_TASA,
-        ("TipoTasa", "IdTipoCredito", "PlazoMaximoMeses", "MontoMinimo")
-        + ("VigenciaDesde",),
+        (
+            "TipoTasa",
+            "IdTipoCredito",
+            "PlazoMaximoMeses",
+            "MontoMinimo",
+            "MontoMaximo",
+            "TasaNominalAnual",
+            "VigenciaDesde",
+        ),
         id="IdTasaInteres",
         alcance=("TipoTasa", "IdTipoCredito"),
         referencias=(("IdTipoCredito", _TIPO_CREDITO),),
@@ -376,8 +392,10 @@ TABLAS_CON_USUARIO: frozenset[Clave] = frozenset(
 )
 
 TABLAS_SEGURIDAD: tuple[TablaSemilla, ...] = (
-    TablaSemilla("Seguridad", "AccesoFuncionRol", ("Funcion", "Rol")),
-    TablaSemilla("Seguridad", "PestanaRol", ("Pestana",)),
+    TablaSemilla(
+        "Seguridad", "AccesoFuncionRol", ("Funcion", "Rol"), alcance=("IdEntidad",)
+    ),
+    TablaSemilla("Seguridad", "PestanaRol", ("Pestana",), alcance=("IdEntidad",)),
     TablaSemilla("Auditoria", "ReglaAlerta", ("Codigo",)),
     TablaSemilla("Sistema", "TareaEntidad", ("Codigo",)),
 )
@@ -439,14 +457,36 @@ class _Metadatos:
         )
 
 
+_COLUMNAS_SQL = table(
+    "columns",
+    *(column(c) for c in ("object_id", "name", "is_computed", "generated_always_type")),
+    schema="sys",
+)
+
+
+def _generadas(conn: Connection, esquema: str, tabla: str) -> set[str]:
+    """Calculadas y GENERATED ALWAYS. El inspector omite las calculadas si no puede
+    ver su definición."""
+    c = _COLUMNAS_SQL.c
+    return set(
+        conn.execute(
+            select(c.name).where(
+                c.object_id == func.object_id(f"[{esquema}].[{tabla}]"),
+                (c.is_computed == 1) | (c.generated_always_type != 0),
+            )
+        ).scalars()
+    )
+
+
 def _leer_metadatos(conn: Connection, esquema: str, tabla: str) -> _Metadatos | None:
     inspector = inspect(conn)
     if not inspector.has_table(tabla, schema=esquema):
         return None
     columnas: list[tuple[str, Any, bool]] = []
     identidad = None
+    generadas = _generadas(conn, esquema, tabla)
     for c in inspector.get_columns(tabla, schema=esquema):
-        if c.get("computed") or isinstance(c["type"], (TIMESTAMP, ROWVERSION)):
+        if c["name"] in generadas or isinstance(c["type"], (TIMESTAMP, ROWVERSION)):
             continue
         columnas.append((c["name"], c["type"], bool(c["nullable"])))
         if c.get("identity") or c.get("autoincrement") is True:
@@ -483,7 +523,7 @@ class _Base:
         meta = self.meta(spec.clave)
         if not meta.propia:
             return
-        pedidas = {*spec.clave_natural, *(c for c, _ in spec.filtros)}
+        pedidas = {*spec.clave_natural, *spec.alcance, *(c for c, _ in spec.filtros)}
         if spec.id:
             pedidas.add(spec.id)
         faltan = sorted(pedidas - meta.nombres)
@@ -636,13 +676,15 @@ class _Siembra:
         id_col = spec.id or meta.identidad
         # Se lee una vez, antes de insertar: varias versiones de la plantilla entran juntas
         claves: dict[tuple[Any, ...], Any] = {}
+        repetidas: set[tuple[Any, ...]] = set()
         alcances: set[tuple[Any, ...]] = set()
         for f in conn.execute(
             select(*t.c).where(t.c.IdEntidad == self.nueva)
         ).mappings():
-            claves[tuple(f[c] for c in spec.clave_natural)] = (
-                f[id_col] if id_col else None
-            )
+            clave = tuple(f[c] for c in spec.clave_natural)
+            if clave in claves:
+                repetidas.add(clave)
+            claves[clave] = f[id_col] if id_col else None
             if spec.alcance:
                 alcances.add(tuple(f[c] for c in spec.alcance))
 
@@ -658,6 +700,9 @@ class _Siembra:
                 continue
             clave = tuple(fila[c] for c in spec.clave_natural)
             if clave in claves:
+                if id_col and clave in repetidas:
+                    descartados.add(origen[id_col])
+                    continue
                 nuevo_id = claves[clave]
             elif spec.alcance and tuple(fila[c] for c in spec.alcance) in alcances:
                 if id_col:
@@ -686,23 +731,27 @@ def _hoy() -> date:
 
 
 def _tarifas_vigentes(base: _Base, conn: Connection, plantilla: int) -> None:
-    """La comisión nueva nace con la tarifa vigente hoy en la plantilla."""
+    """La comisión nueva nace con la tarifa vigente hoy en la plantilla y con la
+    vigencia abierta o el último fin de sus versiones."""
     if not base.meta(_COMISION).propia:
         return
     t = base.meta(_COMISION_VALOR).sql()
     hoy = _hoy()
-    vigentes = {
-        f["IdComision"]: f["Valor"]
-        for f in conn.execute(
-            select(t.c.IdComision, t.c.Valor).where(
-                t.c.IdEntidad == plantilla,
-                t.c.VigenciaDesde <= hoy,
-                t.c.VigenciaHasta.is_(None) | (t.c.VigenciaHasta > hoy),
-            )
-        ).mappings()
-    }
+    versiones: dict[Any, list[Fila]] = {}
+    for f in conn.execute(select(*t.c).where(t.c.IdEntidad == plantilla)).mappings():
+        versiones.setdefault(f["IdComision"], []).append(dict(f))
     for fila in base.origen[_COMISION]:
-        fila["Valor"] = vigentes.get(fila["IdComision"], fila["Valor"])
+        propias = versiones.get(fila["IdComision"])
+        if not propias:
+            continue
+        for v in propias:
+            if v["VigenciaDesde"] <= hoy and (
+                v["VigenciaHasta"] is None or v["VigenciaHasta"] > hoy
+            ):
+                fila["Valor"] = v["Valor"]
+        if "VigenciaHasta" in fila:
+            fines = [v["VigenciaHasta"] for v in propias]
+            fila["VigenciaHasta"] = None if None in fines else max(fines)
 
 
 def _cargar(conn: Connection, specs: tuple[TablaSemilla, ...], plantilla: int) -> _Base:
