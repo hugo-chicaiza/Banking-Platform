@@ -6,15 +6,20 @@ Desde Backend:
         --confirmar-base-cooperativa <base> --confirmar-base-seguridad <base>
 
 Exporta las tablas del grupo `Propia` (propiedad extendida `multientidad`) de las dos
-bases y los documentos de la entidad. Reglas de la restauración:
+bases, el perfil de la entidad en CooperativaDB, sus módulos y sus documentos.
 
-- Destino explícito: `DATOS_ENTIDAD_{COOPERATIVA,SEGURIDAD}_ODBC` y, para documentos,
-  `DATOS_ENTIDAD_MONGO_URI` y `DATOS_ENTIDAD_MONGO_DB`. Los nombres de las bases se
-  escriben en la orden. Nunca toma la configuración de la aplicación.
-- La entidad debe existir en el registro del destino y estar sin datos. Solo en una base
-  `*_desechable` marcada, y con `--reemplazar`, se borran antes los datos de ESA entidad.
+Las variables `DATOS_ENTIDAD_{COOPERATIVA,SEGURIDAD}_ODBC` y
+`DATOS_ENTIDAD_MONGO_{URI,DB}` van todas o ninguna (sin ninguna, solo para exportar,
+vale la configuración de la aplicación). Reglas de la restauración:
+
+- Destino explícito y desechable: bases `*_desechable` marcadas y base de documentos
+  `*_desechable`. Servidor y nombre de cada una se escriben en la orden, igual que la
+  entidad. Nunca toma la configuración de la aplicación.
+- La entidad debe existir en el registro del destino y estar sin datos; con
+  `--reemplazar` se borran antes los de ESA entidad.
 - Una transacción por base; se confirman solo cuando las dos están verificadas. Los
-  documentos solo se insertan, nunca se sobrescriben.
+  documentos solo se insertan, nunca se sobrescriben. Si la confirmación queda a
+  medias, repetir la orden: la base que ya coincide con el archivo no se toca.
 - Cada tabla se concilia (filas, sumas y huella); las demás entidades no deben cambiar.
 
 El archivo contiene datos personales sin cifrar: guardarlo y borrarlo como tal. No
@@ -32,12 +37,13 @@ import os
 import sys
 import zipfile
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sqlalchemy import (
     URL,
@@ -60,20 +66,21 @@ from sqlalchemy import (
     insert,
     select,
     text,
+    update,
 )
 from sqlalchemy.pool import NullPool
 
 from app.core.config.settings import get_settings
 from app.core.documentos.almacen import COLECCION
 from scripts.ensayo_multientidad import resumir
-from scripts.probar_fuga import es_desechable
+from scripts.probar_fuga import SUFIJO, es_desechable
 from scripts.verificar_multientidad import EXENTAS, GRUPOS
 
 BASES = ("cooperativa", "seguridad")
 PROPIA = "Propia"
 REGISTRO = "Registro de entidades"
 ENT = "IdEntidad"
-FORMATO = 2
+FORMATO = 3
 LOTE = 500
 
 _RAIZ_REPO = Path(__file__).resolve().parents[2]
@@ -101,6 +108,14 @@ _SOPORTADOS = (
 
 Tabla = tuple[str, str]
 _TABLA_ENTIDAD: Tabla = ("Organizacion", "Entidad")
+# Del grupo registro, lo que sí es de la cooperativa. El registro de SeguridadDB no se
+# restaura: decide a qué entidad entra cada organización
+_PERFIL: dict[str, Tabla] = {
+    "cooperativa": _TABLA_ENTIDAD,
+    "seguridad": ("Organizacion", "EntidadModulo"),
+}
+_SQL = ("DATOS_ENTIDAD_COOPERATIVA_ODBC", "DATOS_ENTIDAD_SEGURIDAD_ODBC")
+_MONGO = ("DATOS_ENTIDAD_MONGO_URI", "DATOS_ENTIDAD_MONGO_DB")
 
 
 class ErrorDatos(RuntimeError):
@@ -287,7 +302,21 @@ _FIJAR = text(
     "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e"
 )
 _LEER_CONTEXTO = text("SELECT CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))")
-_NOMBRE_BASE = text("SELECT DB_NAME()")
+_NOMBRE_BASE = text(
+    "SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ServerName')), DB_NAME()"
+)
+# Sin permiso el catálogo oculta tablas y la copia saldría incompleta sin error
+_PERMISOS = text("""
+    SELECT CASE WHEN
+        HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') = 1
+        AND HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'SELECT') = 1
+        AND NOT EXISTS (
+            SELECT 1 FROM sys.database_permissions AS p
+            JOIN sys.user_token AS u ON u.principal_id = p.grantee_principal_id
+            WHERE p.state = 'D'
+              AND p.permission_name IN ('SELECT', 'VIEW DEFINITION', 'CONTROL'))
+    THEN 1 ELSE 0 END
+""")
 _MARCA = text(
     "SELECT CONVERT(nvarchar(10), value) FROM sys.extended_properties "
     "WHERE class = 0 AND name = N'multientidad_desechable'"
@@ -351,10 +380,18 @@ class MotorSql:
         if conn.execute(_LEER_CONTEXTO).scalar_one() != id_entidad:
             raise ErrorDatos("No se pudo fijar la entidad en la sesión.")
 
-    def base(self, conn: Connection) -> tuple[str, bool]:
-        """Nombre de la base y si está marcada como desechable."""
-        nombre = str(conn.execute(_NOMBRE_BASE).scalar_one())
-        return nombre, es_desechable(nombre, conn.execute(_MARCA).scalar())
+    def base(self, conn: Connection) -> tuple[str, str, bool]:
+        """Servidor, base y si está marcada como desechable."""
+        servidor, nombre = conn.execute(_NOMBRE_BASE).one()
+        marca = conn.execute(_MARCA).scalar()
+        return str(servidor), str(nombre), es_desechable(str(nombre), marca)
+
+    def comprobar_permisos(self, conn: Connection) -> None:
+        if conn.execute(_PERMISOS).scalar_one() != 1:
+            raise ErrorDatos(
+                "Permiso insuficiente: se exige SELECT y VIEW DEFINITION sobre toda "
+                "la base, sin denegaciones."
+            )
 
     def entidades(self, conn: Connection) -> list[int]:
         return sorted(int(x) for x in conn.execute(_ENTIDADES).scalars())
@@ -384,6 +421,12 @@ class MotorSql:
                 "nombre": fk.nombre,
             },
         )
+
+    def secuencia_actual(self, conn: Connection, secuencia: Tabla) -> int:
+        for f in conn.execute(_SECUENCIAS).mappings():
+            if (f["esquema"], f["nombre"]) == secuencia:
+                return int(f["actual"])
+        raise ErrorDatos(f"Secuencia inexistente: {_n(secuencia)}")
 
     def avanzar_secuencia(
         self, conn: Connection, secuencia: Tabla, siguiente: int
@@ -590,38 +633,53 @@ class DatosBase:
     filas: dict[str, list[list[Any]]]
 
 
-def exportar_base(motor: MotorSql, conn: Connection, id_entidad: int) -> DatosBase:
+def _perfil(cat: Catalogo, base: str) -> list[Tabla]:
+    tabla = _PERFIL[base]
+    if tabla not in cat.columnas:
+        return []
+    if any(c.tipo not in _SOPORTADOS for c in cat.columnas[tabla]):
+        raise ErrorDatos(f"Tipo no soportado: {_n(tabla)}")
+    return [tabla]
+
+
+def exportar_base(
+    motor: MotorSql, conn: Connection, id_entidad: int, base: str
+) -> DatosBase:
+    motor.comprobar_permisos(conn)
     cat = motor.leer_catalogo(conn)
     propias = cat.propias()
+    tablas = propias + _perfil(cat, base)
     motor.fijar_entidad(conn, id_entidad)
-    filas = {_n(t): leer_filas(conn, t, cat.columnas[t], id_entidad) for t in propias}
+    filas = {_n(t): leer_filas(conn, t, cat.columnas[t], id_entidad) for t in tablas}
     meta = {
         "tablas": {
             _n(t): {
                 "columnas": [asdict(c) for c in cat.columnas[t]],
                 "huella": huella(filas[_n(t)], cat.columnas[t]),
             }
-            for t in propias
+            for t in tablas
         },
         "comunes": _huellas_comunes(conn, cat, propias),
         "secuencias": {_n(s): list(v) for s, v in cat.secuencias.items()},
         "no_exportadas": sorted(
-            _n(t) for t, g in cat.grupos.items() if g not in (PROPIA, None)
+            _n(t)
+            for t, g in cat.grupos.items()
+            if g not in (PROPIA, None) and t not in tablas
         ),
     }
     return DatosBase(meta, filas)
 
 
 def _comprobar_archivo(
-    cat: Catalogo, propias: Sequence[Tabla], datos: DatosBase, id_entidad: int
+    cat: Catalogo, tablas_destino: Sequence[Tabla], datos: DatosBase, id_entidad: int
 ) -> None:
     tablas = datos.meta["tablas"]
     if distintas := _diferencias(
-        {_n(t): [asdict(c) for c in cat.columnas[t]] for t in propias},
+        {_n(t): [asdict(c) for c in cat.columnas[t]] for t in tablas_destino},
         {nombre: v["columnas"] for nombre, v in tablas.items()},
     ):
         raise ErrorDatos(f"El esquema no coincide: {', '.join(distintas[:10])}")
-    for t in propias:
+    for t in tablas_destino:
         columnas, filas = cat.columnas[t], datos.filas[_n(t)]
         posicion = [c.nombre for c in columnas].index(ENT)
         if any(f[posicion] != id_entidad for f in filas):
@@ -630,25 +688,88 @@ def _comprobar_archivo(
             raise ErrorDatos(f"Archivo alterado o dañado: {_n(t)}")
 
 
+def _insertar(
+    conn: Connection,
+    modelo: Table,
+    columnas: Sequence[Columna],
+    filas: Sequence[Sequence[Any]],
+) -> None:
+    for inicio in range(0, len(filas), LOTE):
+        conn.execute(
+            insert(modelo),
+            [
+                {
+                    c.nombre: deserializar(v, c)
+                    for c, v in zip(columnas, fila, strict=True)
+                }
+                for fila in filas[inicio : inicio + LOTE]
+            ],
+        )
+
+
+def _misma_cooperativa(
+    columnas: Sequence[Columna],
+    previas: Sequence[Sequence[Any]],
+    nuevas: Sequence[Sequence[Any]],
+) -> bool:
+    """El perfil del destino y el del archivo no pueden contradecirse."""
+    for i, c in enumerate(columnas):
+        if c.nombre in ("RUC", "IdOrganizacionWorkOS") and previas and nuevas:
+            a, b = previas[0][i], nuevas[0][i]
+            if a is not None and b is not None and a.strip() != b.strip():
+                return False
+    return True
+
+
+def _restaurar_perfil(
+    conn: Connection,
+    tabla: Tabla,
+    columnas: Sequence[Columna],
+    filas: Sequence[Sequence[Any]],
+    id_entidad: int,
+) -> None:
+    t = tabla_core(tabla, columnas)
+    propia = t.c[ENT] == id_entidad
+    if tabla != _TABLA_ENTIDAD:
+        conn.execute(delete(t).where(propia))
+    elif leer_filas(conn, tabla, columnas, id_entidad):
+        # Otras tablas apuntan a la fila: se actualiza, no se borra
+        if filas:
+            valores = {
+                c.nombre: deserializar(v, c)
+                for c, v in zip(columnas, filas[0], strict=True)
+                if c.nombre != ENT
+            }
+            conn.execute(update(t).where(propia).values(valores))
+        return
+    _insertar(conn, t, columnas, filas)
+
+
 def importar_base(
     motor: MotorSql,
     conn: Connection,
     datos: DatosBase,
     id_entidad: int,
     *,
+    base: str,
     otras: Sequence[int],
-    confirmar: str,
+    confirmar: tuple[str, str],
     reemplazar: bool,
-) -> int:
-    """Restaura dentro de la transacción de `conn`; quien llama confirma o revierte."""
-    nombre, desechable = motor.base(conn)
-    if confirmar != nombre:
-        raise ErrorDatos("El nombre confirmado no es el de la base conectada.")
-    if reemplazar and not desechable:
+) -> tuple[int | None, list[str]]:
+    """Restaura dentro de la transacción de `conn`; quien llama confirma o revierte.
+
+    Devuelve las filas escritas (nulo si la base ya coincidía) y los avisos."""
+    servidor, nombre, desechable = motor.base(conn)
+    if (confirmar[0].casefold(), confirmar[1]) != (servidor.casefold(), nombre):
+        raise ErrorDatos("El servidor o la base confirmados no son los conectados.")
+    if not desechable:
         raise ErrorDatos(f"Negado: {nombre} no está marcada como base desechable.")
 
+    motor.comprobar_permisos(conn)
     cat = motor.leer_catalogo(conn)
     propias = cat.propias()
+    perfil = _perfil(cat, base)
+    tablas = propias + perfil
     for fk in cat.foraneas:
         if fk.padre in propias and fk.hija in propias and not fk.por_entidad:
             raise ErrorDatos(f"Clave foránea sin {ENT}: {fk.nombre}")
@@ -659,33 +780,41 @@ def importar_base(
             and fk.al_borrar != "NO_ACTION"
         ):
             raise ErrorDatos(f"Borrado en cascada fuera de la entidad: {fk.nombre}")
-    _comprobar_archivo(cat, propias, datos, id_entidad)
+    _comprobar_archivo(cat, tablas, datos, id_entidad)
     if distintas := _diferencias(
         datos.meta["comunes"], _huellas_comunes(conn, cat, propias)
     ):
         raise ErrorDatos(f"Catálogos comunes distintos: {', '.join(distintas[:10])}")
 
-    # El registro no se exporta: la fila de la entidad tiene que existir en el destino
-    if any(
-        fk.padre == _TABLA_ENTIDAD and fk.hija in propias and datos.filas[_n(fk.hija)]
-        for fk in cat.foraneas
-    ) and id_entidad not in motor.entidades(conn):
-        raise ErrorDatos(f"Falta la entidad en {_n(_TABLA_ENTIDAD)} de {nombre}.")
+    motor.fijar_entidad(conn, id_entidad)
+    previas = {t: leer_filas(conn, t, cat.columnas[t], id_entidad) for t in tablas}
+    if _TABLA_ENTIDAD in perfil and not _misma_cooperativa(
+        cat.columnas[_TABLA_ENTIDAD],
+        previas[_TABLA_ENTIDAD],
+        datos.filas[_n(_TABLA_ENTIDAD)],
+    ):
+        raise ErrorDatos(f"El perfil en {nombre} es de otra cooperativa.")
+    esperado = {n: v["huella"] for n, v in datos.meta["tablas"].items()}
+    actual = {_n(t): huella(previas[t], cat.columnas[t]) for t in tablas}
+    distintas = _diferencias(esperado, actual)
+    if not distintas:
+        return None, []
+    ocupadas = [_n(t) for t in tablas if previas[t] and _n(t) in distintas]
+    ocupadas += [_n(t) for t in propias if previas[t] and _n(t) not in distintas]
+    if ocupadas and not reemplazar:
+        raise ErrorDatos(
+            f"Negado: la entidad ya tiene datos en {', '.join(ocupadas[:10])}"
+        )
 
     antes = {}
     for otra in otras:
         motor.fijar_entidad(conn, otra)
-        antes[otra] = huellas_entidad(conn, cat, propias, otra)
+        antes[otra] = huellas_entidad(conn, cat, tablas, otra)
 
     motor.fijar_entidad(conn, id_entidad)
     orden, suspender = ordenar_tablas(propias, cat.foraneas)
     modelos = {t: tabla_core(t, cat.columnas[t]) for t in propias}
-    con_datos = [t for t in propias if leer_filas(conn, t, cat.columnas[t], id_entidad)]
-    if con_datos and not reemplazar:
-        nombres = ", ".join(_n(t) for t in con_datos[:10])
-        raise ErrorDatos(f"Negado: la entidad ya tiene datos en {nombres}")
-
-    apagados = [(t, d) for t in propias for d in cat.disparadores.get(t, ())]
+    apagados = [(t, d) for t in tablas for d in cat.disparadores.get(t, ())]
     for tabla, disparador in apagados:
         motor.disparador(conn, tabla, disparador, False)
     for fk in suspender:
@@ -697,19 +826,15 @@ def importar_base(
             conn.execute(delete(t).where(t.c[ENT] == id_entidad))
 
     total = 0
+    # Primero el perfil: hay tablas propias que apuntan a él
+    for tabla in perfil:
+        if _n(tabla) in distintas:
+            filas = datos.filas[_n(tabla)]
+            _restaurar_perfil(conn, tabla, cat.columnas[tabla], filas, id_entidad)
+            total += len(filas)
     for tabla in orden:
-        columnas, filas = cat.columnas[tabla], datos.filas[_n(tabla)]
-        for inicio in range(0, len(filas), LOTE):
-            conn.execute(
-                insert(modelos[tabla]),
-                [
-                    {
-                        c.nombre: deserializar(v, c)
-                        for c, v in zip(columnas, fila, strict=True)
-                    }
-                    for fila in filas[inicio : inicio + LOTE]
-                ],
-            )
+        filas = datos.filas[_n(tabla)]
+        _insertar(conn, modelos[tabla], cat.columnas[tabla], filas)
         total += len(filas)
 
     for fk in suspender:
@@ -717,26 +842,36 @@ def importar_base(
     for tabla, disparador in apagados:
         motor.disparador(conn, tabla, disparador, True)
 
-    for secuencia, (actual, incremento) in cat.secuencias.items():
+    avisos = []
+    for secuencia, (_, incremento) in cat.secuencias.items():
         origen = datos.meta["secuencias"].get(_n(secuencia))
-        # Solo hacia adelante
-        if origen and incremento > 0 and origen[0] > actual:
+        if not origen or incremento <= 0:
+            continue
+        # Se relee: otros pueden haberla usado desde que se leyó el catálogo
+        if motor.secuencia_actual(conn, secuencia) >= origen[0]:
+            continue
+        if otras:
+            # Compartida: reiniciarla podría hacerla retroceder
+            avisos.append(
+                f"{nombre}: secuencia {_n(secuencia)} atrasada, no se tocó; "
+                f"ajustar en ventana de mantenimiento a {origen[0] + incremento}"
+            )
+        else:
             motor.avanzar_secuencia(conn, secuencia, origen[0] + incremento)
 
     if distintas := _diferencias(
-        {n: v["huella"] for n, v in datos.meta["tablas"].items()},
-        huellas_entidad(conn, cat, propias, id_entidad),
+        esperado, huellas_entidad(conn, cat, tablas, id_entidad)
     ):
         raise ErrorDatos(f"Conciliación fallida: {', '.join(distintas[:10])}")
     for otra in otras:
         motor.fijar_entidad(conn, otra)
         if distintas := _diferencias(
-            antes[otra], huellas_entidad(conn, cat, propias, otra)
+            antes[otra], huellas_entidad(conn, cat, tablas, otra)
         ):
             raise ErrorDatos(
                 f"Cambiaron datos de otra entidad: {', '.join(distintas[:10])}"
             )
-    return total
+    return total, avisos
 
 
 # --- Documentos ------------------------------------------------------------------------
@@ -875,7 +1010,7 @@ def exportar(
     archivo: Path,
     id_entidad: int,
     coleccion: Any | None,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """`coleccion` nula: sin documentos."""
     destino = validar_ruta_fuera_repo(archivo)
     bases: dict[str, DatosBase] = {}
@@ -888,17 +1023,25 @@ def exportar(
                 identidad = motor.identidad_entidad(conn, id_entidad)
                 if identidad is None:
                     raise ErrorDatos("La entidad no está en el registro.")
-            bases[base] = exportar_base(motor, conn, id_entidad)
+            bases[base] = exportar_base(motor, conn, id_entidad, base)
             conn.rollback()
     documentos = (
         None if coleccion is None else exportar_documentos(coleccion, id_entidad)
     )
     escribir_paquete(destino, id_entidad, identidad or {}, bases, documentos)
-    resumen = {
+    resumen: dict[str, Any] = {
         b: sum(len(f) for f in datos.filas.values()) for b, datos in bases.items()
     }
     resumen["documentos"] = len(documentos or ())
+    resumen["avisos"] = _no_exportadas(bases)
     return resumen
+
+
+def _no_exportadas(bases: Mapping[str, DatosBase]) -> list[str]:
+    return [
+        f"{b}: no exportadas: {', '.join(d.meta['no_exportadas']) or 'ninguna'}"
+        for b, d in bases.items()
+    ]
 
 
 def importar(
@@ -907,12 +1050,15 @@ def importar(
     archivo: Path,
     coleccion: Any | None,
     *,
-    confirmar: Mapping[str, str],
+    id_entidad: int,
+    confirmar: Mapping[str, tuple[str, str]],
     reemplazar: bool = False,
     sin_documentos: bool = False,
-) -> dict[str, int]:
+) -> dict[str, Any]:
+    """`confirmar`: (servidor, base) escritos para cada base."""
     manifiesto, bases, documentos = leer_paquete(archivo.resolve())
-    id_entidad = int(manifiesto["id_entidad"])
+    if int(manifiesto["id_entidad"]) != id_entidad:
+        raise ErrorDatos("El archivo es de otra entidad que la indicada.")
     if sin_documentos:
         documentos = None
     elif documentos is None:
@@ -920,9 +1066,11 @@ def importar(
     elif coleccion is None:
         raise ErrorDatos("Falta el destino de documentos (o use --sin-documentos).")
 
-    resumen: dict[str, int] = {}
+    resumen: dict[str, Any] = {}
+    avisos = _no_exportadas(bases)
     insertados: list[Any] = []
     confirmadas: list[str] = []
+    confirmando = False
     with _conexiones(motores) as conexiones:
         try:
             seguridad = conexiones["seguridad"]
@@ -935,33 +1083,41 @@ def importar(
                 raise ErrorDatos("La entidad del destino no es la misma cooperativa.")
             otras = [e for e in motor.entidades(seguridad) if e != id_entidad]
             for base in BASES:
-                resumen[base] = importar_base(
+                total, propios = importar_base(
                     motor,
                     conexiones[base],
                     bases[base],
                     id_entidad,
+                    base=base,
                     otras=otras,
                     confirmar=confirmar[base],
                     reemplazar=reemplazar,
                 )
+                resumen[base] = "ya restaurada" if total is None else total
+                avisos += propios
             if coleccion is not None and documentos is not None:
                 insertar_documentos(coleccion, documentos, id_entidad, insertados)
             resumen["documentos"] = len(documentos or ())
+            confirmando = True
             for base in BASES:
                 conexiones[base].commit()
                 confirmadas.append(base)
         except BaseException as exc:
             for conn in conexiones.values():
-                conn.rollback()
-            if confirmadas:
-                # Los documentos se conservan: la base ya confirmada apunta a ellos
+                with suppress(Exception):
+                    conn.rollback()
+            if confirmando:
+                # Una confirmación fallida pudo aplicarse: los documentos se conservan
                 raise ErrorDatos(
-                    f"Restauración parcial, solo quedó confirmada: {confirmadas[0]}"
+                    "Restauración parcial o incierta; confirmadas: "
+                    f"{', '.join(confirmadas) or 'ninguna segura'}. No se borraron "
+                    "documentos: repita la misma orden."
                 ) from exc
             if coleccion is not None:
                 for clave in insertados:
                     coleccion.delete_one({"_id": clave})
             raise
+    resumen["avisos"] = avisos
     return resumen
 
 
@@ -979,32 +1135,54 @@ def _motor_odbc(odbc: str) -> Engine:
     return create_engine(url, poolclass=NullPool, hide_parameters=True)
 
 
-def motores_desde_entorno(para_importar: bool) -> dict[str, Engine]:
-    """Las cadenas van por entorno, no por argumentos. Para importar son obligatorias."""
-    motores = {}
-    for base in BASES:
-        variable = f"DATOS_ENTIDAD_{base.upper()}_ODBC"
-        odbc = os.environ.get(variable)
-        if not odbc:
-            if para_importar:
-                raise ErrorDatos(f"Falta la variable {variable}.")
-            odbc = get_settings().odbc_connection_string(
-                "cooperativa" if base == "cooperativa" else "seguridad"
-            )
-        motores[base] = _motor_odbc(odbc)
-    return motores
+def leer_entorno(para_importar: bool, sin_documentos: bool) -> dict[str, str] | None:
+    """Todas las variables o ninguna: mezclar orígenes mezcla ambientes. Nulo:
+    la configuración de la aplicación (solo para exportar)."""
+    valores = {v: os.environ[v] for v in _SQL + _MONGO if os.environ.get(v)}
+    if not valores and not para_importar:
+        return None
+    exigidas = _SQL if sin_documentos else _SQL + _MONGO
+    if faltan := [v for v in exigidas if v not in valores]:
+        raise ErrorDatos(f"Faltan variables: {', '.join(faltan)}")
+    return valores
 
 
-def coleccion_desde_entorno(confirmar: str | None, para_importar: bool) -> Any | None:
-    uri = os.environ.get("DATOS_ENTIDAD_MONGO_URI", "")
-    base = os.environ.get("DATOS_ENTIDAD_MONGO_DB", "")
-    if not para_importar and not uri:
+def motores_desde(entorno: Mapping[str, str] | None) -> dict[str, Engine]:
+    """Las cadenas van por entorno, no por argumentos."""
+    if entorno is None:
+        ajustes = get_settings()
+        return {
+            "cooperativa": _motor_odbc(ajustes.odbc_connection_string("cooperativa")),
+            "seguridad": _motor_odbc(ajustes.odbc_connection_string("seguridad")),
+        }
+    return {
+        base: _motor_odbc(entorno[variable])
+        for base, variable in zip(BASES, _SQL, strict=True)
+    }
+
+
+def coleccion_desde(
+    entorno: Mapping[str, str] | None,
+    confirmar: tuple[str | None, str | None] | None = None,
+) -> Any | None:
+    """`confirmar`: (servidor, base), obligatorio para importar, y base desechable."""
+    if entorno is None:
         ajustes = get_settings()
         uri, base = ajustes.mongo_uri.get_secret_value(), ajustes.mongo_db
+    else:
+        uri, base = (entorno.get(v, "") for v in _MONGO)
     if not uri or not base:
         return None
-    if para_importar and confirmar != base:
-        raise ErrorDatos("Confirme la base de documentos con --confirmar-mongo.")
+    if confirmar is not None:
+        servidor = urlsplit(uri).netloc.rpartition("@")[2]
+        if confirmar != (servidor, base):
+            raise ErrorDatos(
+                "Confirme --confirmar-servidor-mongo y --confirmar-mongo del destino."
+            )
+        if not base.lower().endswith(SUFIJO):
+            raise ErrorDatos(
+                f"Negado: la base de documentos debe terminar en {SUFIJO}."
+            )
     from pymongo import MongoClient
 
     return MongoClient(uri, serverSelectionTimeoutMS=5000, tz_aware=True)[base][
@@ -1021,14 +1199,17 @@ def _parser() -> argparse.ArgumentParser:
     exp.add_argument("--sin-documentos", action="store_true")
     imp = sub.add_parser("importar")
     imp.add_argument("--archivo", type=Path, required=True)
-    imp.add_argument("--confirmar-base-cooperativa", required=True)
-    imp.add_argument("--confirmar-base-seguridad", required=True)
+    imp.add_argument("--entidad", type=int, required=True)
+    for base in BASES:
+        imp.add_argument(f"--confirmar-servidor-{base}", required=True)
+        imp.add_argument(f"--confirmar-base-{base}", required=True)
+    imp.add_argument("--confirmar-servidor-mongo")
     imp.add_argument("--confirmar-mongo")
     imp.add_argument("--sin-documentos", action="store_true")
     imp.add_argument(
         "--reemplazar",
         action="store_true",
-        help="Borra antes los datos de la entidad. Solo en base desechable marcada.",
+        help="Borra antes los datos de la entidad.",
     )
     return parser
 
@@ -1045,13 +1226,15 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     importando = args.comando == "importar"
     try:
-        motores = motores_desde_entorno(importando)
+        entorno = leer_entorno(importando, args.sin_documentos)
+        motores = motores_desde(entorno)
+        confirmar_mongo = (
+            (args.confirmar_servidor_mongo, args.confirmar_mongo)
+            if importando
+            else None
+        )
         coleccion = (
-            None
-            if args.sin_documentos
-            else coleccion_desde_entorno(
-                getattr(args, "confirmar_mongo", None), importando
-            )
+            None if args.sin_documentos else coleccion_desde(entorno, confirmar_mongo)
         )
         if importando:
             resumen = importar(
@@ -1059,9 +1242,16 @@ def main(argv: list[str] | None = None) -> int:
                 motores,
                 args.archivo,
                 coleccion,
+                id_entidad=args.entidad,
                 confirmar={
-                    "cooperativa": args.confirmar_base_cooperativa,
-                    "seguridad": args.confirmar_base_seguridad,
+                    "cooperativa": (
+                        args.confirmar_servidor_cooperativa,
+                        args.confirmar_base_cooperativa,
+                    ),
+                    "seguridad": (
+                        args.confirmar_servidor_seguridad,
+                        args.confirmar_base_seguridad,
+                    ),
                 },
                 reemplazar=args.reemplazar,
                 sin_documentos=args.sin_documentos,
@@ -1075,7 +1265,10 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:  # noqa: BLE001 - nada del motor sale sin resumir
         print(f"Error: {describir(exc)}", file=sys.stderr)
         return 2
+    avisos = resumen.pop("avisos")
     print(", ".join(f"{k}: {v}" for k, v in resumen.items()))
+    for aviso in avisos:
+        print(aviso)
     return 0
 
 

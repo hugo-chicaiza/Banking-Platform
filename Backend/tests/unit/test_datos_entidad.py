@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import Engine, create_engine, event, insert, text
+from sqlalchemy import Connection, Engine, create_engine, event, insert, text
 from sqlalchemy.dialects import mssql
 from sqlalchemy.exc import IntegrityError
 
@@ -19,6 +19,8 @@ from scripts import datos_entidad as d
 PERSONA = ("Clientes", "Persona")
 CUENTA = ("Clientes", "Cuenta")
 TIPO = ("Clientes", "Tipo")
+PERFIL = ("Organizacion", "Entidad")
+MODULO = ("Organizacion", "EntidadModulo")
 
 ENTIDAD = d.Columna("IdEntidad", "smallint")
 COLUMNAS = {
@@ -39,6 +41,14 @@ COLUMNAS = {
         d.Columna("Saldo", "decimal", precision=18, escala=2),
     ),
 }
+COLUMNAS_PERFIL = {
+    PERFIL: (
+        ENTIDAD,
+        d.Columna("RUC", "char"),
+        d.Columna("RazonSocial", "varchar"),
+    ),
+    MODULO: (ENTIDAD, d.Columna("Modulo", "varchar")),
+}
 FORANEAS = [
     d.Foranea("FK_Persona_Tipo", PERSONA, TIPO, por_entidad=False),
     d.Foranea("FK_Persona_Referido", PERSONA, PERSONA),
@@ -52,6 +62,8 @@ class MotorFalso(d.MotorSql):
     def __init__(self) -> None:
         self.nombres = {"cooperativa": "coop_desechable", "seguridad": "seg_desechable"}
         self.desechable = True
+        self.permiso = True
+        self.actual_ahora = 0
         self.identidad: dict[int, dict[str, str | None]] = {
             1: {"organizacion": "org-a", "ruc": None},
             2: {"organizacion": "org-b", "ruc": None},
@@ -69,13 +81,24 @@ class MotorFalso(d.MotorSql):
         return conn.engine.url.database.rsplit("/", 1)[-1].split(".")[0]
 
     def leer_catalogo(self, conn):
-        return copy.deepcopy(self.catalogo)
+        cat = copy.deepcopy(self.catalogo)
+        tabla = PERFIL if self._base(conn).startswith("cooperativa") else MODULO
+        cat.grupos[tabla] = "Registro de entidades"
+        cat.columnas[tabla] = COLUMNAS_PERFIL[tabla]
+        return cat
+
+    def comprobar_permisos(self, conn):
+        if not self.permiso:
+            raise d.ErrorDatos("Permiso insuficiente")
+
+    def secuencia_actual(self, conn, secuencia):
+        return self.actual_ahora or self.catalogo.secuencias[secuencia][0]
 
     def fijar_entidad(self, conn, id_entidad):
         pass
 
     def base(self, conn):
-        return self.nombres[self._base(conn)], self.desechable
+        return "srv", self.nombres[self._base(conn)], self.desechable
 
     def entidades(self, conn):
         return sorted(self.identidad)
@@ -98,9 +121,9 @@ def _motor_sqlite(carpeta: Path, base: str) -> Engine:
 
     @event.listens_for(motor, "connect")
     def adjuntar(conexion, _registro):
-        conexion.execute(
-            f"ATTACH '{(carpeta / f'{base}_clientes.db').as_posix()}' AS Clientes"
-        )
+        for esquema in ("Clientes", "Organizacion"):
+            ruta = (carpeta / f"{base}_{esquema}.db").as_posix()
+            conexion.execute(f"ATTACH '{ruta}' AS {esquema}")
 
     with motor.begin() as conn:
         conn.execute(
@@ -119,6 +142,15 @@ def _motor_sqlite(carpeta: Path, base: str) -> Engine:
             )
         )
         conn.execute(text("INSERT INTO Clientes.Tipo VALUES (1, 'Natural')"))
+        conn.execute(
+            text(
+                "CREATE TABLE Organizacion.Entidad (IdEntidad int PRIMARY KEY,"
+                " RUC text, RazonSocial text)"
+            )
+        )
+        conn.execute(
+            text("CREATE TABLE Organizacion.EntidadModulo (IdEntidad int, Modulo text)")
+        )
     return motor
 
 
@@ -144,6 +176,14 @@ def _sembrar(conn: Any, entidad: int, desde: int) -> None:
         insert(cuenta),
         [{"Id": desde, "IdEntidad": entidad, "IdPersona": desde, "Saldo": "10.25"}],
     )
+    base = conn.engine.url.database.rsplit("/", 1)[-1].split(".")[0]
+    tabla = PERFIL if base.startswith(("cooperativa", "origen_coop")) else MODULO
+    valores = (
+        {"IdEntidad": entidad, "RUC": f"ruc{entidad}", "RazonSocial": f"C{entidad}"}
+        if tabla == PERFIL
+        else {"IdEntidad": entidad, "Modulo": f"caja{entidad}"}
+    )
+    conn.execute(insert(d.tabla_core(tabla, COLUMNAS_PERFIL[tabla])), [valores])
 
 
 class Documentos:
@@ -211,11 +251,21 @@ def _contenido(motor: Engine, entidad: int) -> dict[tuple[str, str], Any]:
 
 
 def _importar(motor, destino, archivo, documentos, **opciones):
+    opciones.setdefault("id_entidad", 2)
     opciones.setdefault(
         "confirmar",
-        {"cooperativa": "coop_desechable", "seguridad": "seg_desechable"},
+        {
+            "cooperativa": ("SRV", "coop_desechable"),
+            "seguridad": ("srv", "seg_desechable"),
+        },
     )
     return d.importar(motor, destino, archivo, documentos, **opciones)
+
+
+def _perfil(destino, base="cooperativa", entidad=2):
+    tabla = PERFIL if base == "cooperativa" else MODULO
+    with destino[base].connect() as conn:
+        return d.leer_filas(conn, tabla, COLUMNAS_PERFIL[tabla], entidad)
 
 
 def test_restaura_una_entidad_sin_tocar_la_otra(mundo, tmp_path):
@@ -226,7 +276,11 @@ def test_restaura_una_entidad_sin_tocar_la_otra(mundo, tmp_path):
 
     resumen = _importar(motor, destino, archivo, documentos)
 
-    assert resumen == {"cooperativa": 3, "seguridad": 3, "documentos": 1}
+    assert resumen.pop("avisos")[0].startswith("cooperativa: no exportadas")
+    assert resumen == {"cooperativa": 4, "seguridad": 4, "documentos": 1}
+    assert _perfil(destino) == [[2, "ruc2", "C2"]]
+    assert _perfil(destino, "seguridad") == [[2, "caja2"]]
+    assert _perfil(destino, entidad=1) == [[1, "ruc1", "C1"]]
     for base in d.BASES:
         assert _contenido(destino[base], 1) == antes[base]
         assert _contenido(destino[base], 2) == _contenido(origen[base], 2)
@@ -252,6 +306,8 @@ def test_respeta_disparadores_y_claves(mundo, tmp_path):
 def test_se_niega_si_la_entidad_tiene_datos(mundo, tmp_path):
     motor, _, archivo, documentos = mundo
     destino = _destino(tmp_path, con=(1, 2))
+    with destino["cooperativa"].begin() as conn:
+        conn.execute(text("UPDATE Clientes.Cuenta SET Saldo = 0 WHERE IdEntidad = 2"))
     antes = _contenido(destino["cooperativa"], 2)
     with pytest.raises(d.ErrorDatos, match="ya tiene datos"):
         _importar(motor, destino, archivo, documentos)
@@ -259,23 +315,104 @@ def test_se_niega_si_la_entidad_tiene_datos(mundo, tmp_path):
     assert motor.llamadas == []
 
 
-def test_reemplaza_solo_en_base_desechable(mundo, tmp_path):
+def test_exige_base_desechable_siempre(mundo, tmp_path):
     motor, _, archivo, documentos = mundo
+    motor.desechable = False
+    destino = _destino(tmp_path)
+    with pytest.raises(d.ErrorDatos, match="desechable"):
+        _importar(motor, destino, archivo, documentos)
+    assert _contenido(destino["cooperativa"], 2)[PERSONA]["filas"] == 0
+
+
+def test_reemplaza_los_datos_de_la_entidad(mundo, tmp_path):
+    motor, origen, archivo, documentos = mundo
     destino = _destino(tmp_path, con=(1, 2))
     with destino["cooperativa"].begin() as conn:
         conn.execute(text("UPDATE Clientes.Cuenta SET Saldo = 0 WHERE IdEntidad = 2"))
-
-    motor.desechable = False
-    with pytest.raises(d.ErrorDatos, match="desechable"):
-        _importar(motor, destino, archivo, documentos, reemplazar=True)
-
-    motor.desechable = True
+        conn.execute(
+            text(
+                "UPDATE Organizacion.Entidad SET RazonSocial = 'x' WHERE IdEntidad = 2"
+            )
+        )
     antes = _contenido(destino["cooperativa"], 1)
     _importar(motor, destino, archivo, documentos, reemplazar=True)
     assert _contenido(destino["cooperativa"], 1) == antes
-    assert _contenido(destino["cooperativa"], 2)[CUENTA]["sumas"]["Saldo"] == str(
-        _contenido(destino["seguridad"], 2)[CUENTA]["sumas"]["Saldo"]
-    )
+    assert _contenido(destino["cooperativa"], 2) == _contenido(origen["cooperativa"], 2)
+    assert _perfil(destino) == [[2, "ruc2", "C2"]]
+
+
+def test_no_reemplaza_el_perfil_de_otra_cooperativa(mundo, tmp_path):
+    motor, _, archivo, documentos = mundo
+    destino = _destino(tmp_path, con=(1, 2))
+    with destino["cooperativa"].begin() as conn:
+        conn.execute(
+            text("UPDATE Organizacion.Entidad SET RUC = 'z' WHERE IdEntidad = 2")
+        )
+    with pytest.raises(d.ErrorDatos, match="otra cooperativa"):
+        _importar(motor, destino, archivo, documentos, reemplazar=True)
+
+
+def test_entidad_indicada_distinta_del_archivo(mundo, tmp_path):
+    motor, _, archivo, documentos = mundo
+    with pytest.raises(d.ErrorDatos, match="otra entidad"):
+        _importar(motor, _destino(tmp_path), archivo, documentos, id_entidad=1)
+
+
+def test_confirma_tambien_el_servidor(mundo, tmp_path):
+    motor, _, archivo, documentos = mundo
+    confirmar = {
+        "cooperativa": ("otro", "coop_desechable"),
+        "seguridad": ("srv", "seg_desechable"),
+    }
+    with pytest.raises(d.ErrorDatos, match="servidor"):
+        _importar(motor, _destino(tmp_path), archivo, documentos, confirmar=confirmar)
+
+
+def test_sin_permiso_no_exporta(mundo, tmp_path):
+    motor, origen, _, documentos = mundo
+    motor.permiso = False
+    archivo = tmp_path / "incompleta.zip"
+    with pytest.raises(d.ErrorDatos, match="Permiso"):
+        d.exportar(motor, origen, archivo, 2, documentos)
+    assert not archivo.exists()
+
+
+def test_confirmacion_parcial_se_puede_reintentar(mundo, tmp_path, monkeypatch):
+    motor, origen, archivo, _ = mundo
+    destino = _destino(tmp_path)
+    documentos = Documentos()
+    original = Connection.commit
+
+    def fallar(conn):
+        if "seguridad" in str(conn.engine.url):
+            raise OSError("corte")
+        original(conn)
+
+    monkeypatch.setattr(Connection, "commit", fallar)
+    with pytest.raises(d.ErrorDatos, match="confirmadas: cooperativa"):
+        _importar(motor, destino, archivo, documentos)
+    assert set(documentos.docs) == {"b"}
+
+    monkeypatch.setattr(Connection, "commit", original)
+    resumen = _importar(motor, destino, archivo, documentos)
+    assert resumen["cooperativa"] == "ya restaurada"
+    assert resumen["seguridad"] == 4
+    for base in d.BASES:
+        assert _contenido(destino[base], 2) == _contenido(origen[base], 2)
+
+
+def test_confirmacion_incierta_conserva_documentos(mundo, tmp_path, monkeypatch):
+    motor, _, archivo, _ = mundo
+    documentos = Documentos()
+
+    def fallar(conn):
+        raise OSError("sin respuesta")
+
+    destino = _destino(tmp_path)
+    monkeypatch.setattr(Connection, "commit", fallar)
+    with pytest.raises(d.ErrorDatos, match="ninguna segura"):
+        _importar(motor, destino, archivo, documentos)
+    assert set(documentos.docs) == {"b"}
 
 
 def _cambiar_identidad(motor):
@@ -312,7 +449,7 @@ def _otro_nombre(motor):
         (_fk_sin_entidad, "FK_mala"),
         (_sin_clasificar, "sin clasificar"),
         (_esquema_distinto, "esquema"),
-        (_otro_nombre, "nombre confirmado"),
+        (_otro_nombre, "base confirmados"),
     ],
 )
 def test_negativas_no_cambian_nada(mundo, tmp_path, alterar, mensaje):
@@ -366,13 +503,12 @@ def test_documento_distinto_con_la_misma_clave(mundo, tmp_path):
 def test_detecta_cambios_en_otra_entidad(mundo, tmp_path):
     motor, _, archivo, _ = mundo
     destino = _destino(tmp_path)
-    original = motor.avanzar_secuencia
 
-    def estropear(conn, secuencia, siguiente):
+    def estropear(conn, secuencia):
         conn.execute(text("UPDATE Clientes.Cuenta SET Saldo = 0 WHERE IdEntidad = 1"))
-        original(conn, secuencia, siguiente)
+        return 100
 
-    motor.avanzar_secuencia = estropear  # type: ignore[method-assign]
+    motor.secuencia_actual = estropear  # type: ignore[method-assign]
     motor.catalogo.secuencias = {("Clientes", "Seq"): (1, 1)}
     antes = _contenido(destino["cooperativa"], 1)
     with pytest.raises(d.ErrorDatos, match="otra entidad"):
@@ -380,11 +516,22 @@ def test_detecta_cambios_en_otra_entidad(mundo, tmp_path):
     assert _contenido(destino["cooperativa"], 1) == antes
 
 
-def test_secuencias_solo_hacia_adelante(mundo, tmp_path):
+def test_secuencia_compartida_no_se_toca(mundo, tmp_path):
     motor, _, archivo, _ = mundo
     motor.catalogo.secuencias = {("Clientes", "Seq"): (2, 1)}
-    _importar(motor, _destino(tmp_path), archivo, None, sin_documentos=True)
-    assert ("secuencia", 6) in motor.llamadas
+    resumen = _importar(motor, _destino(tmp_path), archivo, None, sin_documentos=True)
+    assert not [x for x in motor.llamadas if x[0] == "secuencia"]
+    assert any("Clientes.Seq atrasada" in a for a in resumen["avisos"])
+
+
+@pytest.mark.parametrize(("releida", "esperadas"), [(0, [6, 6]), (9, [])])
+def test_secuencia_sola_se_relee_antes_de_avanzar(mundo, tmp_path, releida, esperadas):
+    motor, _, archivo, _ = mundo
+    motor.catalogo.secuencias = {("Clientes", "Seq"): (2, 1)}
+    motor.identidad = {2: motor.identidad[2]}
+    motor.actual_ahora = releida
+    _importar(motor, _destino(tmp_path, con=()), archivo, None, sin_documentos=True)
+    assert [x[1] for x in motor.llamadas if x[0] == "secuencia"] == esperadas
 
 
 def test_archivo_con_filas_de_otra_entidad(mundo, tmp_path):
@@ -476,17 +623,6 @@ def test_cascada_fuera_de_la_entidad_solo_impide_reemplazar(mundo, tmp_path):
     _importar(motor, _destino(otro), archivo, None, sin_documentos=True)
 
 
-def test_exige_la_fila_de_la_entidad_en_la_base(mundo, tmp_path):
-    motor, _, archivo, _ = mundo
-    motor.catalogo.grupos[("Organizacion", "Entidad")] = "Registro de entidades"
-    motor.catalogo.foraneas.append(
-        d.Foranea("FK_entidad", CUENTA, ("Organizacion", "Entidad"))
-    )
-    motor.entidades = lambda conn: [1]  # type: ignore[method-assign]
-    with pytest.raises(d.ErrorDatos, match="Falta la entidad"):
-        _importar(motor, _destino(tmp_path), archivo, None, sin_documentos=True)
-
-
 def test_el_ddl_es_texto_constante_con_quotename():
     ejecutado: list[tuple[Any, Any]] = []
 
@@ -503,18 +639,39 @@ def test_el_ddl_es_texto_constante_con_quotename():
         assert parametros["tabla"] in ("Cuenta", "Persona")
 
 
+def _limpiar_entorno(monkeypatch):
+    for variable in d._SQL + d._MONGO:
+        monkeypatch.delenv(variable, raising=False)
+
+
 def test_importar_exige_destino_explicito(monkeypatch, capsys):
-    monkeypatch.delenv("DATOS_ENTIDAD_COOPERATIVA_ODBC", raising=False)
-    codigo = d.main(
-        [
-            "importar",
-            "--archivo",
-            "x.zip",
-            "--confirmar-base-cooperativa",
-            "a",
-            "--confirmar-base-seguridad",
-            "b",
-        ]
-    )
-    assert codigo == 2
-    assert "DATOS_ENTIDAD_COOPERATIVA_ODBC" in capsys.readouterr().err
+    _limpiar_entorno(monkeypatch)
+    argumentos = ["importar", "--archivo", "x.zip", "--entidad", "2"]
+    for base in d.BASES:
+        argumentos += [f"--confirmar-servidor-{base}", "s"]
+        argumentos += [f"--confirmar-base-{base}", "b"]
+    assert d.main(argumentos) == 2
+    assert "DATOS_ENTIDAD_MONGO_URI" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("variable", [*d._SQL, *d._MONGO])
+def test_exportar_no_mezcla_entorno_y_aplicacion(monkeypatch, variable):
+    _limpiar_entorno(monkeypatch)
+    assert d.leer_entorno(False, False) is None
+    monkeypatch.setenv(variable, "x")
+    with pytest.raises(d.ErrorDatos, match="Faltan variables"):
+        d.leer_entorno(False, False)
+
+
+@pytest.mark.parametrize(
+    ("confirmar", "base", "mensaje"),
+    [
+        (("otro:1", "x_desechable"), "x_desechable", "Confirme"),
+        (("h:1", "real"), "real", "desechable"),
+    ],
+)
+def test_destino_de_documentos(confirmar, base, mensaje):
+    uri = "mongodb://u:p@h:1/"
+    entorno: dict[str, str] = {d._MONGO[0]: uri, d._MONGO[1]: base}
+    with pytest.raises(d.ErrorDatos, match=mensaje):
+        d.coleccion_desde(entorno, confirmar)
