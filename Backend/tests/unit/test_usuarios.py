@@ -15,14 +15,14 @@ from typing import Any
 import pytest
 from fastapi import Response
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError, SQLAlchemyError
 from workos.exceptions import BadRequestException, ServerException
 
 from app.core import csv as exportacion
 from app.core.config.settings import get_settings
 from app.core.csv import exportacion as csv_backend
 from app.core.database.db import cooperativa, seguridad
-from app.core.security import audit, auth
+from app.core.security import audit, auth, plataforma
 from app.main import app
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
@@ -537,6 +537,13 @@ def client(monkeypatch, conn, workos) -> Iterator[TestClient]:
         activa=False, permiso="", recuperar_correo=False, politica=politica
     )
     monkeypatch.setattr(service.politica_roles, "institucional", lambda: cfg)
+    # Revocar sesiones se guarda en la base antes de cerrarlas en WorkOS
+    monkeypatch.setattr(
+        service,
+        "get_engine",
+        lambda _base: SimpleNamespace(begin=lambda: nullcontext(conn)),
+    )
+    monkeypatch.setattr(service.repository, "invalidar_sesion", lambda *_: None)
     get_settings.cache_clear()
     simular_sesion(app, ADMIN)
     app.dependency_overrides[seguridad] = lambda: conn
@@ -1455,8 +1462,8 @@ def test_si_workos_falla_al_editar_se_revierte_todo(client, base, workos):
     assert r.status_code == 503
     assert base.usuarios[2]["Estado"] == "Activo"
     assert base.bloqueos == []
-    # La membresía que ya se había desactivado se reactiva
-    assert workos.nombres()[-1] == "reactivate"
+    # Sin cerrar las sesiones no se llega a desactivar la membresía
+    assert "deactivate" not in workos.nombres()
     assert workos.membresias["user_2"].status == "active"
 
 
@@ -1877,3 +1884,46 @@ def test_listar_usa_parametros_y_no_concatena(monkeypatch):
     assert parametros["q"] == "%o'brien%"
     assert (parametros["vinculado"], parametros["offset"]) == (1, 20)
     assert parametros["orden"] == "email,desc"
+
+
+@pytest.mark.parametrize(
+    "id_usuario,cambios",
+    [
+        (2, {"email": "atacante@correo.ec"}),
+        (3, {"email": "atacante@correo.ec"}),
+        (2, {"estado": "Inactivo"}),
+        (2, {"estado": "Bloqueado", "motivo": "x"}),
+    ],
+)
+def test_el_admin_no_cambia_correo_ni_estado_del_administrador_de_plataforma(
+    client, base, workos, monkeypatch, id_usuario, cambios
+):
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == id_usuario)
+    antes = dict(base.usuarios[id_usuario])
+
+    r = client.patch(f"{BASE}/{id_usuario}", json=cambios)
+
+    assert r.status_code == 403
+    assert r.json()["code"] == "ADMINISTRADOR_PLATAFORMA_PROTEGIDO"
+    assert base.usuarios[id_usuario] == antes
+    assert workos.llamadas == []
+
+
+def test_sin_poder_comprobar_la_concesion_no_cambia_el_correo(
+    client, base, workos, monkeypatch
+):
+    def caida(_id):
+        raise SQLAlchemyError
+
+    monkeypatch.setattr(plataforma, "_consultar", caida)
+    r = client.patch(f"{BASE}/2", json={"email": "nuevo@correo.ec"})
+
+    assert r.status_code == 503
+    assert workos.llamadas == []
+
+
+def test_el_admin_si_cambia_el_nombre_del_administrador_de_plataforma(
+    client, base, workos, monkeypatch
+):
+    monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
+    assert client.patch(f"{BASE}/2", json={"nombres": "Ana"}).status_code == 200

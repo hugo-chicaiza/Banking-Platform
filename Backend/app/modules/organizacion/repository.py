@@ -9,14 +9,17 @@ from typing import Any
 from sqlalchemy import Connection, column, insert, select, table, text, update
 
 from app.core.api.errors import problema
+from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
+from app.core.database.entidad import id_actual as id_entidad_actual
 
 
 def bloquear_corte_asignaciones(conn: Connection) -> None:
     """Serializa las asignaciones y bajas durante el corte, sin esperar con otros locks."""
     resultado = conn.scalar(
-        text("""
+        text(f"""
+        {declarar_recurso("'E104_CORTE_ASIGNACIONES'")}
         DECLARE @r int;
-        EXEC @r=sys.sp_getapplock @Resource='E104_CORTE_ASIGNACIONES',
+        EXEC @r=sys.sp_getapplock @Resource=@recurso,
              @LockMode='Exclusive', @LockOwner='Transaction', @LockTimeout=0;
         SELECT @r;
     """)
@@ -187,8 +190,24 @@ def conflictos_de_unicidad(
 def insertar_agencia(conn: Connection, datos: dict[str, Any]) -> str:
     """Genera un ID secuencial y crea la agencia en la transacción actual."""
 
+    # La entidad 1 sigue con su secuencia; las demás, MAX + 1 con bloqueo de rango
+    # hasta el commit (las agencias no se borran). El código tiene tres dígitos.
+    # Sin SET NOCOUNT: en un lote sin parámetros quedaría activo en la conexión del pool
     numero = conn.execute(
-        text("SELECT NEXT VALUE FOR Organizacion.SeqAgenciaId")
+        text(f"""
+        DECLARE @entidad smallint = {ENTIDAD_SQL}, @numero int;
+        IF @entidad = 1
+            SET @numero = NEXT VALUE FOR Organizacion.SeqAgenciaId;
+        ELSE
+            SET @numero = (
+                SELECT COALESCE(MAX(TRY_CONVERT(int, IdAgencia)), 0) + 1
+                FROM Organizacion.Agencia WITH (UPDLOCK, HOLDLOCK)
+                WHERE IdEntidad = @entidad
+            );
+        IF @numero > 999
+            THROW 57980, 'No hay identificadores numericos disponibles.', 1;
+        SELECT @numero;
+        """)  # nosec B608 - solo constantes del codigo
     ).scalar_one()
 
     id_agencia = f"{int(numero):03d}"
@@ -337,7 +356,7 @@ def obtener_presentacion_entidad(conn: Connection) -> dict[str, Any] | None:
                 _TABLA_ENTIDAD.c.NombreComercial.label("nombre_comercial"),
                 _TABLA_ENTIDAD.c.RazonSocial.label("razon_social"),
                 _TABLA_ENTIDAD.c.SitioWeb.label("sitio_web"),
-            ).where(_TABLA_ENTIDAD.c.IdEntidad == 1)
+            ).where(_TABLA_ENTIDAD.c.IdEntidad == id_entidad_actual())
         )
         .mappings()
         .one_or_none()
@@ -353,7 +372,7 @@ def obtener_entidad(
             _TABLA_ENTIDAD.c[nombre].label(campo)
             for campo, nombre in _COLUMNAS_ENTIDAD.items()
         )
-    ).where(_TABLA_ENTIDAD.c.IdEntidad == 1)
+    ).where(_TABLA_ENTIDAD.c.IdEntidad == id_entidad_actual())
     if bloquear:
         consulta = consulta.with_hint(
             _TABLA_ENTIDAD, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql"
@@ -373,19 +392,21 @@ def actualizar_entidad(
     }
     valores["ModificadoPor"] = modificado_por
     conn.execute(
-        update(_TABLA_ENTIDAD).where(_TABLA_ENTIDAD.c.IdEntidad == 1).values(valores)
+        update(_TABLA_ENTIDAD)
+        .where(_TABLA_ENTIDAD.c.IdEntidad == id_entidad_actual())
+        .values(valores)
     )
 
 
 def insertar_entidad(
     conn: Connection, datos: dict[str, Any], modificado_por: int
 ) -> None:
-    """El ID es fijo y FechaRegistro se obtiene del DEFAULT de SQL Server."""
+    """El ID es el de la entidad en curso y FechaRegistro viene del DEFAULT de SQL Server."""
     valores = {
         _COLUMNAS_ENTIDAD[campo]: valor
         for campo, valor in datos.items()
         if campo in _CAMPOS_EDITABLES_ENTIDAD
     }
-    valores["IdEntidad"] = 1
+    valores["IdEntidad"] = id_entidad_actual()
     valores["ModificadoPor"] = modificado_por
     conn.execute(insert(_TABLA_ENTIDAD).values(valores))

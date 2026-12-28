@@ -5,6 +5,7 @@ from hashlib import sha256
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
+from app.core.database.entidad import declarar_recurso
 from app.modules.clientes import repository, service
 from app.modules.clientes.schemas import (
     ConsultaDocumentoBody,
@@ -223,10 +224,11 @@ def bloquear_identidad(conn: Connection, consulta: ConsultaDocumentoBody) -> Non
         clave = f"{tipo}:{emisor}:{numero}"
     recurso = "clientes-documento:" + sha256(clave.encode()).hexdigest()
     resultado = conn.execute(
-        text("""
+        text(f"""
             SET NOCOUNT ON;
+            {declarar_recurso(":recurso")}
             DECLARE @resultado int;
-            EXEC @resultado = sys.sp_getapplock @Resource=:recurso, @LockMode='Exclusive',
+            EXEC @resultado = sys.sp_getapplock @Resource=@recurso, @LockMode='Exclusive',
                 @LockOwner='Transaction', @LockTimeout=5000;
             SELECT @resultado;
         """),

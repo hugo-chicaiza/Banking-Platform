@@ -48,12 +48,28 @@ _VALORES_PATH = {
 }
 
 # Roles de cada tarea (GitHubProject_Files)
+# Ningún rol las abre: exigen la concesión de administrador de plataforma
+# (tests/unit/test_plataforma_entidades.py)
+_PLATAFORMA = {
+    ("GET", "/api/v1/plataforma/entidades"),
+    ("POST", "/api/v1/plataforma/entidades"),
+    ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),
+    ("POST", "/api/v1/plataforma/entidades/{idEntidad}/organizacion"),
+    ("POST", "/api/v1/plataforma/entidades/{idEntidad}/inicializacion"),
+    ("GET", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
+    ("PUT", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
+    ("GET", "/api/v1/plataforma/modulos"),
+}
 LECTURA_CONTABLE = ("CONTADOR", "AUDITOR", "ADMIN", "SUPERVISOR")
 EDICION_PLANTILLAS = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ESCRITURA_CONTABLE = ("CONTADOR", "ADMIN", "SUPERVISOR")
 ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     # La sesión común se valida primero. La agencia y los permisos efectivos
     # interbancarios se comprueban mediante E0-08 y el servicio del módulo.
+    ("POST", "/api/v1/caja/ficha-socio/consulta"): ("CAJERO",),
+    ("POST", "/api/v1/caja/ficha-socio/finalizar"): ("CAJERO",),
+    ("POST", "/api/v1/caja/ficha-socio/revelacion/desafio"): ("CAJERO",),
+    ("POST", "/api/v1/caja/ficha-socio/revelacion"): ("CAJERO",),
     ("POST", "/api/v1/caja/cuentas-destino/consulta"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/transferencias"): ("CAJERO",),
     ("POST", "/api/v1/caja/jornadas/{idJornada}/aportes"): ("CAJERO",),
@@ -1266,7 +1282,11 @@ def _code(respuesta) -> str:
 
 def test_tabla_de_roles_cubre_todas_las_rutas_protegidas():
     protegidas = (
-        set(_rutas_api()) - _PUBLICAS - _TERMINALES - {("POST", "/api/v1/auth/refresh")}
+        set(_rutas_api())
+        - _PUBLICAS
+        - _TERMINALES
+        - _PLATAFORMA
+        - {("POST", "/api/v1/auth/refresh")}
     )
     assert protegidas == set(ROLES_POR_RUTA)
 

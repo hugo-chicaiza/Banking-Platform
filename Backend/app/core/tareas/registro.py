@@ -99,13 +99,14 @@ def _devengar_mora_credito() -> Conteo:
     from sqlalchemy import text
 
     from app.core.database.db import get_engine
+    from app.core.tareas.catalogo import TAREAS_SQL
     from app.core.tareas.ejecutor import ejecutar as ejecutar_tarea
     from app.modules.creditos.mora import ejecutar
 
     with get_engine("seguridad").connect() as conn:
         activo = conn.execute(
             text(
-                "SELECT 1 FROM Sistema.Tarea WHERE Codigo='CRE_DEBITO_AUTOMATICO' AND Estado='A'"
+                f"SELECT 1 FROM {TAREAS_SQL} WHERE Codigo='CRE_DEBITO_AUTOMATICO' AND Estado='A'"  # nosec B608
             )
         ).scalar_one_or_none()
     if activo and ejecutar_tarea(TAREAS["CRE_DEBITO_AUTOMATICO"]).errores:

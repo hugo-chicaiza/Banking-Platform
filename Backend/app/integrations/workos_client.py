@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 from workos import WorkOSClient
 
 from app.core.config.settings import get_settings
+from app.core.database import entidad
 
 # Segundos de tolerancia de reloj al validar el access token (iat y exp). Con 0, un
 # reloj local apenas atrasado respecto a WorkOS rechaza el token recién emitido
@@ -54,8 +55,14 @@ def get_frontend_url() -> str:
 
 
 def get_organizacion_id() -> str:
-    """Organización de la cooperativa (EnquoCoop) en WorkOS."""
+    """Organización de WorkOS de la entidad en curso. WORKOS_ORGANIZATION_ID solo vale
+    para la entidad 1 (o fuera de una petición) mientras no esté en el registro."""
+    actual = entidad.actual()
+    if actual is not None and actual.organizacion:
+        return actual.organizacion
     organizacion = get_settings().workos_organization_id
+    if actual is not None and actual.id != 1:
+        raise RuntimeError("La entidad no tiene organización en WorkOS")
     if not organizacion:
         raise RuntimeError("Falta WORKOS_ORGANIZATION_ID en la configuración")
     return organizacion
