@@ -45,7 +45,9 @@ def convertir(origen: Path, destino: Path) -> None:
     pagina_11 = pdf.pages[10].extract_text(extraction_mode="layout")
     pagina_12 = pdf.pages[11].extract_text(extraction_mode="layout")
     t01_final, t02_t03 = pagina_12.split("TABLA 02: TIPO DE IDENTIFICACIÓN", 1)
-    t02, t03_final = t02_t03.split("TABLA 03: TIPO DE CUENTA", 1)
+    t02, t03_final = re.split(
+        r"\n[ \t]*5\.3[ \t]+TABLA 03: TIPO DE CUENTA", t02_t03, maxsplit=1
+    )
     t03, _ = t03_final.split("TABLA 04: ESTADO DE LA OPERACIÓN", 1)
     tablas = {
         "t01": extraer_filas(
