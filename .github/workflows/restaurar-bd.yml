@@ -8,7 +8,8 @@
 # al terminar. Procedimiento: Backend/docs/E0-02-respaldos.md
 # modo=ensayo: restaura el último respaldo de las DOS bases como *_desechable en el SQL
 # Server temporal y ensaya las migraciones y las fases 3 y 4 de multientidad (subida y
-# reversión, fuga entre entidades y respaldo con las políticas activas). No usa Azure.
+# reversión, fuga entre entidades y respaldo con las políticas activas). Los documentos van a
+# un MongoDB temporal, solo con sintéticos. No usa Azure.
 # `base`, `archivo` y los demás datos se ignoran. Lanzar desde una rama:
 #   gh workflow run restaurar-bd.yml --ref <rama> -f modo=ensayo -f base=CooperativaDB
 name: Restaurar respaldo de base de datos
@@ -240,6 +241,13 @@ jobs:
           ACCEPT_EULA: "Y"
           MSSQL_SA_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
         ports: ["1433:1433"]
+      # Sin clave: vive solo durante la ejecución y guarda únicamente documentos sintéticos
+      mongo:
+        image: mongo:8.0@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+        ports: ["27017:27017"]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'db.runCommand({ping:1}).ok'"
+          --health-interval 10s --health-timeout 5s --health-retries 10
     env:
       # Contraseña de un contenedor que vive solo durante esta ejecución
       SQLCMDPASSWORD: Tmp-${{ github.run_id }}-Aa1!
@@ -323,13 +331,15 @@ jobs:
           SEGURIDAD_DB_USER: sa
           SEGURIDAD_DB_PASSWORD: Tmp-${{ github.run_id }}-Aa1!
           SQL_CONTAINER: ${{ job.services.sql.id }}
+          ENSAYO_MONGO_URI: mongodb://localhost:27017
         run: python -m scripts.ensayo_multientidad
 
       - name: Limpiar
         if: always()
         env:
           SQL_CONTAINER: ${{ job.services.sql.id }}
+          MONGO_CONTAINER: ${{ job.services.mongo.id }}
         # Se borra el contenedor para que el runner no vuelque su ERRORLOG al log público
         run: |
-          docker rm -f "$SQL_CONTAINER" >/dev/null 2>&1 || true
+          docker rm -f "$SQL_CONTAINER" "$MONGO_CONTAINER" >/dev/null 2>&1 || true
           rm -rf entrada
