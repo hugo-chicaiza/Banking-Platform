@@ -355,7 +355,7 @@ def test_etiquetas_y_ayuda_con_edicion_auditada_y_dos_entidades(laboratorio):
                 "1.0",
                 "es",
                 personalizacion_api.TextoAyuda(
-                    texto="Texto A", manualClave="manual_a_1"
+                    texto="Texto A", manual_clave="manual_a_1"
                 ),
                 admin,
                 api,
@@ -367,7 +367,7 @@ def test_etiquetas_y_ayuda_con_edicion_auditada_y_dos_entidades(laboratorio):
                 "1.0",
                 "es",
                 personalizacion_api.TextoAyuda(
-                    texto="Ayuda A", manualClave="manual_a_1"
+                    texto="Ayuda A", manual_clave="manual_a_1"
                 ),
                 admin,
                 api,
