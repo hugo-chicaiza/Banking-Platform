@@ -388,6 +388,7 @@ entidad DELETE /api/v1/parametros/feriados/{id_feriado}
 entidad PATCH /api/v1/parametros/feriados/{id_feriado}
 entidad GET /api/v1/parametros/limites-operacion
 entidad POST /api/v1/parametros/limites-operacion
+entidad GET /api/v1/parametros/limites-operacion/acumulado
 entidad GET /api/v1/parametros/limites-operacion/grupos
 entidad PATCH /api/v1/parametros/limites-operacion/{id_limite}
 entidad GET /api/v1/parametros/tema

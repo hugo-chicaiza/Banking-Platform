@@ -90,6 +90,8 @@ def preparar_ventanilla(ctx: Contexto, tipo: str = "Deposito") -> DependenciasFa
     # Reloj SQL del núcleo: en pruebas, el reloj de caja (que algunas pruebas fijan).
     mp.setattr(nucleo, "reloj", lambda conn: caja_service.ahora_ecuador())
     mp.setattr(caja_service, "verificar_funcion", Mock())
+    # Por defecto la ventanilla simulada no tiene tope diario entre canales.
+    mp.setattr(nucleo.limites_retiro, "supera_limite", Mock(return_value=False))
     # Comisiones E7-05: sin tarifas; las pruebas que cobran fijan sus cobros.
     mp.setattr(nucleo, "calcular_comisiones", Mock(return_value=[]))
     mp.setattr(nucleo.cobro_ventanilla, "registrar", Mock())
