@@ -8,11 +8,21 @@ from decimal import Decimal
 from typing import Literal
 
 from app.core.api.errors import problema
+from app.core.database.entidad import actual
 
 Tipo = Literal["TEXTO", "ENTERO", "DECIMAL", "FECHA", "BOOLEANO"]
 Entrada = str | int | bool | None
 _NUMERO = re.compile(r"-?(?:0|[1-9][0-9]{0,13})(?:\.[0-9]{1,4})?")
 _FECHA = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def entidad_sesion() -> int:
+    entidad = actual()
+    if entidad is None:
+        raise problema(
+            403, "ENTIDAD_NO_RESUELTA", "La sesión no tiene una entidad válida."
+        )
+    return entidad.id
 
 
 @dataclass(frozen=True, slots=True)

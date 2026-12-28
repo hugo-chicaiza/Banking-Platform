@@ -17,8 +17,8 @@ IF NOT EXISTS (
 
 BEGIN TRY
     BEGIN TRANSACTION;
-    GRANT SELECT ON OBJECT::Parametros.CampoAdicional TO multientidad_aplicacion;
-    GRANT SELECT ON OBJECT::Parametros.CampoRol TO multientidad_aplicacion;
+    GRANT SELECT, INSERT ON OBJECT::Parametros.CampoAdicional TO multientidad_aplicacion;
+    GRANT SELECT, INSERT ON OBJECT::Parametros.CampoRol TO multientidad_aplicacion;
     GRANT SELECT, INSERT, UPDATE, DELETE ON OBJECT::Parametros.CampoValor TO multientidad_aplicacion;
     COMMIT TRANSACTION;
 END TRY

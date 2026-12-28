@@ -13,6 +13,7 @@ from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
+from app.modules.parametros import campos_definicion_api
 from app.modules.productos import campos_adicionales_api
 from scripts.generar_aislamiento import _base, politicas
 from tests.sesion import usuario_con_roles
@@ -217,19 +218,11 @@ def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
     autorizados = conn.execute("""
         EXECUTE AS USER = 'prueba_campos';
         SELECT HAS_PERMS_BY_NAME('Parametros.CampoAdicional','OBJECT','SELECT'),
-               HAS_PERMS_BY_NAME('Parametros.CampoAdicional','OBJECT','INSERT'),
+               HAS_PERMS_BY_NAME('Parametros.CampoAdicional','OBJECT','UPDATE'),
                HAS_PERMS_BY_NAME('Parametros.CampoValor','OBJECT','UPDATE');
         REVERT;
     """).fetchone()
     assert tuple(autorizados) == (1, 0, 1)
-
-    _entidad(conn, 41)
-    conn.execute("""
-        INSERT Parametros.CampoAdicional (Ambito,Clave,Etiqueta,Tipo,Obligatorio,EsPersonal)
-        VALUES ('PRODUCTO','control','Control adicional','TEXTO',1,0);
-        INSERT Parametros.CampoRol (IdCampo,Rol,PuedeEditar)
-        SELECT IdCampo,'ADMIN',1 FROM Parametros.CampoAdicional WHERE Clave='control';
-    """)
 
     base = conn.execute("SELECT DB_NAME()").fetchval()
     clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
@@ -246,6 +239,28 @@ def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
     entrada = campos_adicionales_api.CamposProductoEntrada
     try:
         with en_entidad(Entidad(41)):
+            with motor.connect() as api:
+                datos = campos_definicion_api.NuevaDefinicionCampo(
+                    clave="control",
+                    etiqueta="Control adicional",
+                    tipo="TEXTO",
+                    obligatorio=True,
+                    es_personal=False,
+                    roles=[
+                        campos_definicion_api.AccesoCampo(
+                            rol="ADMIN", puede_editar=True
+                        )
+                    ],
+                )
+                creado = campos_definicion_api.crear(
+                    "PRODUCTO", datos, admin, api, request
+                )
+                assert creado.id_campo > 0
+            with (
+                motor.connect() as api,
+                pytest.raises(HTTPException, match="CAMPO_YA_DEFINIDO"),
+            ):
+                campos_definicion_api.crear("PRODUCTO", datos, admin, api, request)
             with (
                 motor.connect() as api,
                 pytest.raises(HTTPException, match="CAMPO_ADICIONAL_REQUERIDO"),
@@ -271,7 +286,7 @@ def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
             assert campos_adicionales_api.consultar(5, admin, api, Response()) == []
         assert (
             conn.execute("SELECT COUNT(*) FROM Auditoria.EventoPendiente").fetchval()
-            == 1
+            == 2
         )
     finally:
         motor.dispose()

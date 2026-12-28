@@ -373,6 +373,7 @@ entidad GET /api/v1/organizacion/entidad
 entidad PATCH /api/v1/organizacion/entidad
 entidad POST /api/v1/organizacion/entidad
 entidad GET /api/v1/parametros
+entidad POST /api/v1/parametros/campos-adicionales/{ambito}
 entidad GET /api/v1/parametros/comisiones
 entidad POST /api/v1/parametros/comisiones
 entidad PATCH /api/v1/parametros/comisiones/{idComision}

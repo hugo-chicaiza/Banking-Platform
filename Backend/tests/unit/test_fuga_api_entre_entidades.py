@@ -752,6 +752,15 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
         carga = {} if metodo != "GET" else None
         if ruta == "PUT /api/v1/productos/{id_producto}/campos-adicionales":
             carga = {"valores": {}}
+        if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
+            camino = "/parametros/campos-adicionales/PRODUCTO"
+            carga = {
+                "clave": "campo_qa",
+                "etiqueta": "Campo QA",
+                "tipo": "TEXTO",
+                "esPersonal": False,
+                "roles": [{"rol": "ADMIN"}],
+            }
         motor.sentencias.clear()
         contador.reiniciar()
         respuesta = pedir(A, metodo, camino, json=carga)

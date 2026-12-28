@@ -3,12 +3,14 @@ from decimal import Decimal
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.modules.parametros.campos_adicionales import (
     Campo,
     validar_guardado,
     valores_visibles,
 )
+from app.modules.parametros.campos_definicion_api import NuevaDefinicionCampo
 
 ADMIN = frozenset({"ADMIN"})
 LECTOR = frozenset({"ASESOR"})
@@ -92,3 +94,29 @@ def test_limites_numericos_son_inclusivos_y_no_redondean():
     for valor in ("-1.2501", "0.3126"):
         with pytest.raises(HTTPException, match="VALOR_ADICIONAL_INVALIDO"):
             validar_guardado([campo], ADMIN, {"registro": valor}, {})
+
+
+@pytest.mark.parametrize(
+    "alteracion",
+    [
+        {"idEntidad": 42},
+        {"patron": "(a+)+"},
+        {"esPersonal": True},
+        {"esPersonal": False, "finalidad": "Aplicación"},
+        {"roles": [{"rol": "ADMIN"}, {"rol": "ADMIN", "puedeEditar": True}]},
+        {"obligatorio": True, "roles": [{"rol": "ASESOR"}]},
+        {"tipo": "ENTERO", "minimo": "0.5000"},
+        {"tipo": "DECIMAL", "minimo": "3.0", "maximo": "2.0"},
+        {"etiqueta": "   "},
+    ],
+)
+def test_definicion_rechaza_reglas_no_admitidas(alteracion):
+    configuracion = {
+        "clave": "campo",
+        "etiqueta": "Campo",
+        "tipo": "TEXTO",
+        "esPersonal": False,
+        "roles": [{"rol": "ADMIN", "puedeEditar": True}],
+    }
+    with pytest.raises(ValidationError):
+        NuevaDefinicionCampo.model_validate({**configuracion, **alteracion})

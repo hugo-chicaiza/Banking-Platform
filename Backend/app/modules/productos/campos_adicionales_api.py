@@ -12,13 +12,13 @@ from app.core.api.errors import problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
-from app.core.database.entidad import actual
 from app.core.security.auth import Usuario, require_permiso
 from app.core.security.operador import auditar
 from app.modules.parametros.campos_adicionales import (
     Campo,
     Entrada,
     Tipo,
+    entidad_sesion,
     validar_guardado,
     valores_visibles,
 )
@@ -86,13 +86,8 @@ class Vinculo:
 
 
 def _contexto(id_producto: int) -> dict[str, Any]:
-    entidad = actual()
-    if entidad is None:
-        raise problema(
-            403, "ENTIDAD_NO_RESUELTA", "La sesión no tiene una entidad válida."
-        )
     return {
-        "entidad": entidad.id,
+        "entidad": entidad_sesion(),
         "producto": id_producto,
         "recurso": str(id_producto),
     }

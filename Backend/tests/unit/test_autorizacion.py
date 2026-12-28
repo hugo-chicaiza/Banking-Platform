@@ -1016,6 +1016,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/productos/{id_producto}"): CONSULTA_PRODUCTOS,
     ("GET", "/api/v1/productos/{id_producto}/campos-adicionales"): CONSULTA_PRODUCTOS,
     ("PUT", "/api/v1/productos/{id_producto}/campos-adicionales"): ("ADMIN",),
+    ("POST", "/api/v1/parametros/campos-adicionales/{ambito}"): ("ADMIN",),
     (
         "GET",
         "/api/v1/productos/subproductos/{id_sub_producto}/ficha/imprimible",
@@ -1431,9 +1432,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     usuario = usuario_con_roles(*roles)
     if ruta[1] == "/api/v1/productos/{id_producto}/campos-adicionales":
         from app.core.database.entidad import Entidad
-        from app.modules.productos import campos_adicionales_api
+        from app.modules.parametros import campos_adicionales
 
-        monkeypatch.setattr(campos_adicionales_api, "actual", lambda: Entidad(41))
+        monkeypatch.setattr(campos_adicionales, "actual", lambda: Entidad(41))
     if ruta in _ESCRIBEN_COMUNES:
         monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:
