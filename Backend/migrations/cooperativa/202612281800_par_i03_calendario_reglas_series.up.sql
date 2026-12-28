@@ -117,7 +117,8 @@ BEGIN TRY
     IF @existentes=0
     BEGIN
         -- Sin fila rige lo de siempre: 360 días, meses completos y sin mover fechas.
-        -- Vale la última regla iniciada; las anteriores quedan como historial
+        -- Vale la última regla iniciada y, si se corrige la de una misma fecha, la revisión
+        -- más alta; las anteriores quedan como historial
         CREATE TABLE ProductosFinancieros.SubProductoCalendario (
             IdEntidad smallint NOT NULL CONSTRAINT DF_SubProductoCalendario_IdEntidad
                 DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
@@ -129,16 +130,19 @@ BEGIN TRY
             ConteoMeses varchar(10) COLLATE Latin1_General_100_BIN2 NOT NULL
                 CONSTRAINT DF_SubProductoCalendario_ConteoMeses DEFAULT ('COMPLETOS'),
             VigenciaDesde date NOT NULL,
+            Revision smallint NOT NULL CONSTRAINT DF_SubProductoCalendario_Revision DEFAULT (1),
             IdSolicitud bigint NULL,
             CreadoPor varchar(64) COLLATE Latin1_General_100_BIN2 NULL,
             FechaCreacion datetime2(3) NOT NULL
                 CONSTRAINT DF_SubProductoCalendario_FechaCreacion DEFAULT (SYSUTCDATETIME()),
             CONSTRAINT PK_SubProductoCalendario PRIMARY KEY (IdEntidad, IdSubProductoCalendario),
-            CONSTRAINT UQ_SubProductoCalendario_Vigencia UNIQUE (IdEntidad, IdSubProducto, VigenciaDesde),
+            CONSTRAINT UQ_SubProductoCalendario_Vigencia UNIQUE
+                (IdEntidad, IdSubProducto, VigenciaDesde, Revision),
             CONSTRAINT FK_SubProductoCalendario_SubProducto FOREIGN KEY (IdSubProducto, IdEntidad)
                 REFERENCES ProductosFinancieros.SubProducto (IdSubProducto, IdEntidad),
             CONSTRAINT CK_SubProductoCalendario_Desplazamiento
                 CHECK (Desplazamiento IN ('NINGUNO','SIGUIENTE','ANTERIOR')),
+            CONSTRAINT CK_SubProductoCalendario_Revision CHECK (Revision > 0),
             CONSTRAINT CK_SubProductoCalendario_BaseDias CHECK (BaseDias IN (360,365)),
             CONSTRAINT CK_SubProductoCalendario_ConteoMeses CHECK (ConteoMeses IN ('COMPLETOS','REALES'))
         );

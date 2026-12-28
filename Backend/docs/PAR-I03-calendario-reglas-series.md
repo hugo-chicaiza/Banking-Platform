@@ -11,14 +11,15 @@ Estructura de datos de PAR-I03 (#865), parte 1 (#866). El cálculo va en #867, e
 | Tabla | Guarda | Única por entidad y |
 |---|---|---|
 | `Contabilidad.Feriado` (existente) | Feriados nacionales (sin ciudad) o locales (con ciudad) | nombre, fecha inicial y ciudad |
-| `ProductosFinancieros.SubProductoCalendario` | Regla de calendario de un subproducto desde una fecha | subproducto y `VigenciaDesde` |
+| `ProductosFinancieros.SubProductoCalendario` | Regla de calendario de un subproducto desde una fecha | subproducto, `VigenciaDesde` y revisión |
 | `Parametros.SerieIndice` | Definición de la serie: código, nombre, unidad, periodicidad y fuente | código |
 | `Parametros.SerieIndiceValor` | Valor de la serie en una fecha | serie, fecha y revisión |
 
 Las tres nuevas son `Propia`: cada entidad ve y carga lo suyo.
 
 **Regla del subproducto.** Vale la última con `VigenciaDesde` igual o anterior a la fecha; las
-anteriores quedan como historial.
+anteriores quedan como historial. No se modifica: para corregir la regla de una fecha se agrega
+otra con `Revision` mayor, y vale la más alta.
 
 | Columna | Valores | Sin regla |
 |---|---|---|

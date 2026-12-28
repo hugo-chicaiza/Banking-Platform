@@ -306,7 +306,7 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
     TablaSemilla(
         "ProductosFinancieros",
         "SubProductoCalendario",
-        ("IdSubProducto", "VigenciaDesde"),
+        ("IdSubProducto", "VigenciaDesde", "Revision"),
         alcance=("IdSubProducto",),
         referencias=(("IdSubProducto", _SUBPRODUCTO),),
     ),

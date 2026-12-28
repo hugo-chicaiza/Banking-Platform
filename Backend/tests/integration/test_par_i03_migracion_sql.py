@@ -290,6 +290,15 @@ def test_reglas_de_datos_y_separacion_por_entidad(laboratorio):
     ):
         with pytest.raises(pyodbc.IntegrityError, match=restriccion):
             conn.execute(regla, *valores)
+    # Corregir la regla de una fecha también agrega otra revisión
+    revision = (
+        "INSERT ProductosFinancieros.SubProductoCalendario "
+        "(IdSubProducto, VigenciaDesde, Revision) VALUES (1, '20261228', ?)"
+    )
+    conn.execute(revision, 2)
+    assert _contar(conn, "ProductosFinancieros.SubProductoCalendario") == 3
+    with pytest.raises(pyodbc.IntegrityError, match="CK_SubProductoCalendario_Rev"):
+        conn.execute(revision, 0)
 
     _entidad(conn, 42)
     assert [_contar(conn, t) for t in NUEVAS] == [0, 0, 0]

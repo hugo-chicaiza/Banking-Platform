@@ -59,7 +59,7 @@ COOPERATIVA = {
     "Credito.Configuracion": "IdConfiguracion# Clase Alcance VigenciaDesde Filas IdSolicitud? CreadoPor?",
     "ProductosFinancieros.Producto": "IdProducto# CodigoProducto IdRed? IdTipoCredito? IdGrupoProducto? ModificadoPor?",
     "ProductosFinancieros.SubProducto": "IdSubProducto# IdProducto CodigoSubProducto IdBIN?",
-    "ProductosFinancieros.SubProductoCalendario": "IdSubProductoCalendario# IdSubProducto Desplazamiento VigenciaDesde IdSolicitud? CreadoPor?",
+    "ProductosFinancieros.SubProductoCalendario": "IdSubProductoCalendario# IdSubProducto Desplazamiento VigenciaDesde Revision IdSolicitud? CreadoPor?",
     "ProductosFinancieros.SubProductoCondicion": "IdCondicion# IdSubProducto VigenciaDesde Estado",
     "ProductosFinancieros.ProductoCanalCupo": "IdProductoCanalCupo# IdSubProducto IdCanal VigenciaDesde EstadoCupo",
     "ProductosFinancieros.ProductoRestriccion": "IdRestriccion# IdSubProducto TipoRestriccion VigenciaDesde Estado RegistradoPor",
@@ -833,9 +833,12 @@ def test_personalizacion_retirada_por_la_entidad_no_vuelve(
 def _calendario(coop: _Bd) -> None:
     coop.poner(
         "ProductosFinancieros.SubProductoCalendario",
-        {"IdSubProducto": 60, "Desplazamiento": "NINGUNO", "VigenciaDesde": AYER},
-        {"IdSubProducto": 60, "Desplazamiento": "SIGUIENTE", "VigenciaDesde": HOY}
-        | {"IdSolicitud": 9, "CreadoPor": "user_uno"},
+        {"IdSubProducto": 60, "VigenciaDesde": AYER, "Revision": 1}
+        | {"Desplazamiento": "NINGUNO"},
+        {"IdSubProducto": 60, "VigenciaDesde": HOY, "Revision": 1}
+        | {"Desplazamiento": "ANTERIOR"},
+        {"IdSubProducto": 60, "VigenciaDesde": HOY, "Revision": 2}
+        | {"Desplazamiento": "SIGUIENTE", "IdSolicitud": 9, "CreadoPor": "user_uno"},
     )
     coop.poner(
         "Parametros.SerieIndice", {"IdSerie": 80, "Codigo": "TPR", "Nombre": "T"}
@@ -858,10 +861,9 @@ def test_reglas_y_series_se_copian_con_su_historial_y_no_se_completan(
 
     sub = _uno(coop, "ProductosFinancieros.SubProducto")["IdSubProducto"]
     reglas = coop.filas("ProductosFinancieros.SubProductoCalendario")
-    assert [(r["IdSubProducto"], r["Desplazamiento"]) for r in reglas] == [
-        (sub, "NINGUNO"),
-        (sub, "SIGUIENTE"),
-    ]
+    assert [
+        (r["IdSubProducto"], r["Revision"], r["Desplazamiento"]) for r in reglas
+    ] == [(sub, 1, "NINGUNO"), (sub, 1, "ANTERIOR"), (sub, 2, "SIGUIENTE")]
     assert all(r["IdSolicitud"] is None and r["CreadoPor"] is None for r in reglas)
     serie = _uno(coop, "Parametros.SerieIndice")["IdSerie"]
     valores = coop.filas("Parametros.SerieIndiceValor")
