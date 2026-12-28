@@ -191,4 +191,5 @@ OPERACION_CATALOGO_DOCUMENTOS = Operacion(
     Catalogo(),
     tabla_auditada="Catalogo.TipoDocumentoIdentidad",
     solicitud_directa=False,
+    solo_plataforma=True,
 )

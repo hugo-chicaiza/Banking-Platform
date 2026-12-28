@@ -138,7 +138,9 @@ def test_admin_respeta_permisos_sensibles():
         op.codigo for op in operaciones
     }
     for op in operaciones:
-        assert op.permite_aprobar(admin) == (op.codigo not in sensibles)
+        # Las de catálogo común piden además la concesión de plataforma (aquí, ninguna)
+        esperado = op.codigo not in sensibles and not op.solo_plataforma
+        assert op.permite_aprobar(admin) == esperado
         if op.codigo in sensibles:
             autorizado = _actor(["ADMIN"], [op.permiso_aprobacion])
             assert op.permite_aprobar(autorizado) == (op.codigo != "CON-CORTE-E201")
