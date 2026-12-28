@@ -671,12 +671,25 @@ def _generar_offset_y_sobre(
     """Débito: el PIN sale del HSM solo para armar el sobre de PIN (TAR-07), que se
     guarda antes de confirmar el Offset. Sin almacén configurado no hay sobre.
     """
-    servicio = sobre_pin.obtener_servicio()
+    try:
+        servicio = sobre_pin.obtener_servicio()
+    except sobre_pin.EntidadNoResuelta:
+        raise problema(
+            403,
+            "ENTIDAD_NO_RESUELTA",
+            "No se pudo determinar la entidad de la sesión.",
+        ) from None
     if servicio is None:
         raise _sobre_no_guardado()
     offset, referencia_pvk, pin = hsm.generar_pin_para_sobre(pan)
     try:
         id_sobre = servicio.preparar(id_tarjeta, pin, origen)
+    except sobre_pin.EntidadNoResuelta:
+        raise problema(
+            403,
+            "ENTIDAD_NO_RESUELTA",
+            "No se pudo determinar la entidad de la sesión.",
+        ) from None
     except sobre_pin.AlmacenNoDisponible as exc:
         logger.error(
             "tarjetas: no se pudo guardar el sobre de PIN id_tarjeta=%s error=%s",
@@ -1154,7 +1167,14 @@ def entregar_sobre_pin(
             raise problema(
                 404, "SOBRE_PIN_NO_DISPONIBLE", "La tarjeta no tiene un sobre vigente."
             )
-        servicio = sobre_pin.obtener_servicio()
+        try:
+            servicio = sobre_pin.obtener_servicio()
+        except sobre_pin.EntidadNoResuelta:
+            raise problema(
+                403,
+                "ENTIDAD_NO_RESUELTA",
+                "No se pudo determinar la entidad de la sesión.",
+            ) from None
         if servicio is None:
             raise problema(
                 503,
@@ -1163,6 +1183,12 @@ def entregar_sobre_pin(
             )
         try:
             pdf = servicio.entregar(id_tarjeta, usuario)
+        except sobre_pin.EntidadNoResuelta:
+            raise problema(
+                403,
+                "ENTIDAD_NO_RESUELTA",
+                "No se pudo determinar la entidad de la sesión.",
+            ) from None
         except sobre_pin.SobreYaEntregado:
             raise problema(
                 409,
