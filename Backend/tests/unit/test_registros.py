@@ -97,11 +97,21 @@ def _rutas(entorno: str) -> dict:
         "import json, sys; sys.path.insert(0, '.')\n"
         "from fastapi.testclient import TestClient\n"
         "from app.main import app\n"
-        "r = TestClient(app).post('/api/v1/pruebas/pin-block', json={})\n"
+        "from app.core.security import audit\n"
+        "from tests.sesion import simular_sesion\n"
+        "audit.registrar = lambda evento: None\n"
+        "client = TestClient(app)\n"
+        "r = client.post('/api/v1/pruebas/pin-block', json={})\n"
+        "docs = ('/api/docs', '/api/openapi.json')\n"
+        "anonimos = [client.get(path).status_code for path in docs]\n"
+        "simular_sesion(app)\n"
+        "autenticados = [client.get(path) for path in docs]\n"
         "print(json.dumps({'rutas': [getattr(x, 'path', '') for x in app.routes],"
-        " 'pin_pad': r.status_code}))"
+        " 'pin_pad': r.status_code, 'anonimos': anonimos,"
+        " 'autenticados': [[x.status_code, x.headers.get('Cache-Control')]"
+        " for x in autenticados]}))"
     )
-    env = {**os.environ, "APP_ENV": entorno}
+    env = {**os.environ, "APP_ENV": entorno, "PROXY_EXIGIDO": "false"}
     salida = subprocess.run(
         [sys.executable, "-I", "-c", codigo],
         cwd=BACKEND,
@@ -109,6 +119,7 @@ def _rutas(entorno: str) -> dict:
         capture_output=True,
         text=True,
         check=True,
+        timeout=45,
     )
     return json.loads(salida.stdout.strip().splitlines()[-1])
 
@@ -117,8 +128,13 @@ def test_produccion_sin_documentacion_y_sin_la_ruta_de_prueba_del_pin_pad():
     prod = _rutas("production")
     assert not [r for r in prod["rutas"] if "docs" in r or "openapi" in r]
     assert prod["pin_pad"] == 404  # la ruta de prueba no responde en producción
+    assert prod["anonimos"] == [404, 404]
     # En staging tampoco responde; en development la ruta existe pero exige autenticación.
-    assert _rutas("staging")["pin_pad"] == 404
+    staging = _rutas("staging")
+    assert staging["pin_pad"] == 404
     desarrollo = _rutas("development")
     assert "/api/docs" in desarrollo["rutas"]
     assert desarrollo["pin_pad"] != 404
+    for entorno in (desarrollo, staging):
+        assert entorno["anonimos"] == [401, 401]
+        assert entorno["autenticados"] == [[200, "no-store"], [200, "no-store"]]
