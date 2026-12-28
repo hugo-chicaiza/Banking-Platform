@@ -32,3 +32,19 @@ La disposición final de **SEPS 2026-0157** establece vigencia desde la suscripc
 | Transitoria Octava | Las compañías de servicios auxiliares quedan sujetas a las disposiciones aplicables a su servicio mientras no exista una norma específica. | Identificar por contrato el alcance del servicio, la normativa aplicable y la evidencia que entrega el proveedor. |
 
 La fila cruzada K-CAN-70 queda documentada por estas cinco transitorias. La comprobación institucional depende del plan de cada entidad, la revisión de Cumplimiento y los controles técnicos del canal. La ficha no reproduce texto ISO ni asigna numerales ISO sin contrastarlos con una copia licenciada.
+
+## Consulta por módulo
+
+| Módulo | Punto de entrada en el índice | Evidencia que conserva el módulo |
+| --- | --- | --- |
+| Canales | SEPS 2026-0157 arts. 8, 9 y 11 y transición K-CAN-70 | Inventario de canales y cambios, pruebas de límites y disponible, gestión de incidentes y resolución que aprueba el plan. |
+| Fraude | SEPS 2026-0157 art. 8, nums. 7 y 8 | Resultado del control, decisión de bloqueo, aviso y registro de seguimiento. |
+| Seguridad | SEPS 2026-0157 arts. 8 y 11 y SEPS 2026-0159 art. 18. ISO/IEC 27001 queda como referencia de gestión. | Responsable y revisión de los controles, bitácora correlacionada y excepciones aprobadas. |
+| Riesgos | SEPS 2026-0159 arts. 5, 17 y 18 y criterios de adecuación de SEPS 2026-0157 | Inventario de riesgos y procesos críticos, dependencias, prioridades del plan y evaluación de resultados. |
+| Operación y continuidad | SEPS 2026-0157 arts. 9 y 11, SEPS 2026-0159 art. 17 e ISO 22301 | Informe de simulacro, tiempos y alcance de la recuperación y acciones de mejora. Operación y Continuidad deben cotejar los controles ISO con la edición licenciada. |
+
+## Evidencia de aceptación del índice
+
+- Buscar `canales` permite localizar los artículos 8, 9 y 11 de SEPS 2026-0157, los módulos responsables y la evidencia exigida. La disposición transitoria aplicable queda vinculada a K-CAN-70.
+- Buscar `continuidad` devuelve SEPS 2026-0159 art. 17 e ISO 22301 vinculadas con Operación. Las dos fichas ISO identifican edición, enmienda y responsable. El texto completo es de acceso licenciado y el cotejo de controles queda registrado como pendiente.
+- [STD-I02 #903](https://github.com/hugo-chicaiza/Banking-Platform/issues/903) conserva la evidencia del pipeline. Este índice describe las fuentes, su alcance y las comprobaciones que deberá aportar cada módulo.
