@@ -217,7 +217,7 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
     TablaSemilla(
         "Parametros",
         "SerieIndiceValor",
-        ("IdSerie", "Fecha"),
+        ("IdSerie", "Fecha", "Revision"),
         alcance=("IdSerie",),
         referencias=(("IdSerie", _SERIE),),
     ),

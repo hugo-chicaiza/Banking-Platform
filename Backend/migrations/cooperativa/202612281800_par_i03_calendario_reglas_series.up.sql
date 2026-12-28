@@ -165,16 +165,19 @@ BEGIN TRY
                 CHECK (Periodicidad IN ('DIARIA','SEMANAL','MENSUAL','TRIMESTRAL','SEMESTRAL','ANUAL'))
         );
 
+        -- Corregir un valor agrega otra revisión de la misma fecha; vale la más alta
         CREATE TABLE Parametros.SerieIndiceValor (
             IdEntidad smallint NOT NULL CONSTRAINT DF_SerieIndiceValor_IdEntidad
                 DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
             IdSerie int NOT NULL,
             Fecha date NOT NULL,
+            Revision smallint NOT NULL CONSTRAINT DF_SerieIndiceValor_Revision DEFAULT (1),
             Valor decimal(18,8) NOT NULL,
             CreadoPor varchar(64) COLLATE Latin1_General_100_BIN2 NULL,
             FechaCreacion datetime2(3) NOT NULL
                 CONSTRAINT DF_SerieIndiceValor_FechaCreacion DEFAULT (SYSUTCDATETIME()),
-            CONSTRAINT PK_SerieIndiceValor PRIMARY KEY (IdEntidad, IdSerie, Fecha),
+            CONSTRAINT PK_SerieIndiceValor PRIMARY KEY (IdEntidad, IdSerie, Fecha, Revision),
+            CONSTRAINT CK_SerieIndiceValor_Revision CHECK (Revision > 0),
             CONSTRAINT FK_SerieIndiceValor_Serie FOREIGN KEY (IdEntidad, IdSerie)
                 REFERENCES Parametros.SerieIndice (IdEntidad, IdSerie)
         );

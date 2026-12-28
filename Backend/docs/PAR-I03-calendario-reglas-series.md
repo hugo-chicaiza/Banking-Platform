@@ -13,7 +13,7 @@ Estructura de datos de PAR-I03 (#865), parte 1 (#866). El cálculo va en #867, e
 | `Contabilidad.Feriado` (existente) | Feriados nacionales (sin ciudad) o locales (con ciudad) | nombre, fecha inicial y ciudad |
 | `ProductosFinancieros.SubProductoCalendario` | Regla de calendario de un subproducto desde una fecha | subproducto y `VigenciaDesde` |
 | `Parametros.SerieIndice` | Definición de la serie: código, nombre, unidad, periodicidad y fuente | código |
-| `Parametros.SerieIndiceValor` | Valor de la serie en una fecha | serie y fecha |
+| `Parametros.SerieIndiceValor` | Valor de la serie en una fecha | serie, fecha y revisión |
 
 Las tres nuevas son `Propia`: cada entidad ve y carga lo suyo.
 
@@ -28,6 +28,9 @@ anteriores quedan como historial.
 
 La base 365 en créditos se bloqueará en la aplicación (#867) hasta confirmar la norma que pide
 360 (#1586). La base de datos la admite porque la tabla también sirve a las cuentas.
+
+**Valor de un índice.** No se modifica. Corregirlo agrega otra revisión de la misma fecha con
+`Revision` mayor: vale la más alta y las anteriores quedan como historial.
 
 **Feriado local.** Se asocia a la ciudad (`IdCiudad`) y rige para las agencias de esa ciudad
 (`Organizacion.Agencia.IdCiudad`). El mismo feriado puede registrarse en varias ciudades. No

@@ -265,6 +265,15 @@ def test_reglas_de_datos_y_separacion_por_entidad(laboratorio):
             "VALUES (?, '20261201', 9)",
             serie,
         )
+    # Una corrección es otra revisión de la misma fecha; el valor anterior se conserva
+    revision = (
+        "INSERT Parametros.SerieIndiceValor (IdSerie, Fecha, Revision, Valor) "
+        "VALUES (?, '20261201', ?, 7.45)"
+    )
+    conn.execute(revision, serie, 2)
+    assert _contar(conn, "Parametros.SerieIndiceValor") == 4
+    with pytest.raises(pyodbc.IntegrityError, match="CK_SerieIndiceValor_Revision"):
+        conn.execute(revision, serie, 0)
     regla = (
         "INSERT ProductosFinancieros.SubProductoCalendario "
         "(IdSubProducto, VigenciaDesde, Desplazamiento, BaseDias, ConteoMeses) "

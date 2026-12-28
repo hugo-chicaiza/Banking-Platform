@@ -39,7 +39,7 @@ COOPERATIVA = {
     "Parametros.ParametroValor": "IdParametroValor# IdParametro IdAgencia? Valor VigenciaDesde VigenciaHasta? Estado IdSolicitud? CreadoPor? IdValorAnterior?",
     "Parametros.LimiteOperacion": "IdLimiteOperacion# CodigoTipoTransaccion IdCanal GrupoID? IdAgencia? VigenciaDesde Estado",
     "Parametros.SerieIndice": "IdSerie# Codigo Nombre CreadoPor?",
-    "Parametros.SerieIndiceValor": "IdSerie Fecha Valor CreadoPor?",
+    "Parametros.SerieIndiceValor": "IdSerie Fecha Revision Valor CreadoPor?",
     "Parametros.CampoAdicional": "IdCampo# Ambito Clave Etiqueta",
     "Parametros.CampoRol": "IdCampo Rol PuedeEditar",
     "Parametros.CampoValor": "IdCampo ClaveRecurso Valor",
@@ -92,6 +92,7 @@ _NUMERICAS = (
     "Saldo",
     "Valor",
     "Orden",
+    "Revision",
     "Version",
     "Ultimo",
     "Alcance",
@@ -841,8 +842,10 @@ def _calendario(coop: _Bd) -> None:
     )
     coop.poner(
         "Parametros.SerieIndiceValor",
-        {"IdSerie": 80, "Fecha": AYER, "Valor": 7},
-        {"IdSerie": 80, "Fecha": HOY, "Valor": 8, "CreadoPor": "user_uno"},
+        {"IdSerie": 80, "Fecha": AYER, "Revision": 1, "Valor": 7},
+        {"IdSerie": 80, "Fecha": HOY, "Revision": 1, "Valor": 80},
+        {"IdSerie": 80, "Fecha": HOY, "Revision": 2, "Valor": 8}
+        | {"CreadoPor": "user_uno"},
     )
 
 
@@ -863,15 +866,14 @@ def test_reglas_y_series_se_copian_con_su_historial_y_no_se_completan(
     serie = _uno(coop, "Parametros.SerieIndice")["IdSerie"]
     valores = coop.filas("Parametros.SerieIndiceValor")
     assert serie != 80
-    assert [(v["IdSerie"], v["Valor"], v["CreadoPor"]) for v in valores] == [
-        (serie, 7, None),
-        (serie, 8, None),
-    ]
+    assert [
+        (v["IdSerie"], v["Revision"], v["Valor"], v["CreadoPor"]) for v in valores
+    ] == [(serie, 1, 7, None), (serie, 1, 80, None), (serie, 2, 8, None)]
 
     # La plantilla carga un valor más: la entidad ya lleva su propia serie
     coop.poner(
         "Parametros.SerieIndiceValor",
-        {"IdSerie": 80, "Fecha": date(2021, 1, 1), "Valor": 9},
+        {"IdSerie": 80, "Fecha": date(2021, 1, 1), "Revision": 1, "Valor": 9},
     )
     assert sum(semillas.sembrar(2).insertadas.values()) == 0
 
