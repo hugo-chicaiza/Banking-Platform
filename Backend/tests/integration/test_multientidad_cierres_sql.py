@@ -1,4 +1,5 @@
-"""Cierre diario y mensual con dos cooperativas en SQL Server y las políticas activas.
+"""Cierres de caja, bóveda y contables con dos cooperativas en SQL Server y las políticas
+activas.
 
 Laboratorio desechable, solo instancia local y autenticación integrada: crea su base,
 usa el generador de políticas, el procedimiento y el disparador del cierre mensual y las
@@ -16,6 +17,7 @@ from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
 
 from app.core.database import entidad
+from app.modules.caja import fin_de_dia
 from app.modules.contabilidad import cierre_diario_repository as diario
 from app.modules.contabilidad import cierre_mensual_repository as mensual
 from app.modules.contabilidad import repository as contabilidad
@@ -46,7 +48,8 @@ def _motor(base: str):
 
 
 def _preparar(conn) -> None:
-    conn.exec_driver_sql("CREATE SCHEMA Contabilidad")
+    for esquema in ("Contabilidad", "Caja", "Boveda", "Catalogo"):
+        conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
     conn.exec_driver_sql(f"""
         CREATE TABLE Contabilidad.FechaContable(
             IdFechaContable int NOT NULL, IdEntidad smallint NOT NULL {_DEFECTO},
@@ -70,21 +73,46 @@ def _preparar(conn) -> None:
         CREATE TABLE Contabilidad.MovimientosContables(
             IdEntidad smallint NOT NULL {_DEFECTO}, IdAsientoContable int,
             TipoMovimiento varchar(10), Monto decimal(18,2));
+        CREATE TABLE Caja.JornadasCaja(
+            IdJornadaCaja int NOT NULL, IdEntidad smallint NOT NULL {_DEFECTO},
+            Estado varchar(10), FechaHoraApertura datetime,
+            PRIMARY KEY(IdEntidad, IdJornadaCaja));
+        CREATE TABLE Boveda.Boveda(
+            IdBoveda int NOT NULL, IdEntidad smallint NOT NULL {_DEFECTO},
+            IdAgencia char(3), SaldoActual decimal(18,2),
+            PRIMARY KEY(IdEntidad, IdBoveda));
+        CREATE TABLE Boveda.BovedaDenominacion(
+            IdBoveda int, IdEntidad smallint NOT NULL {_DEFECTO},
+            IdDenominacion int, CantidadActual int);
+        CREATE TABLE Catalogo.Denominacion(IdDenominacion int, Valor decimal(18,2));
     """)
+    conn.exec_driver_sql(
+        "CREATE FUNCTION Contabilidad.fn_IdFechaContable(@momento datetime) RETURNS int"
+        " AS BEGIN RETURN (SELECT IdFechaContable FROM Contabilidad.FechaContable"
+        " WHERE Fecha = CAST(@momento AS date)) END"
+    )
     for nombre in ("e407_usp_CerrarPeriodo.sql", "e407_trg_PeriodoContable_Cierre.sql"):
         conn.exec_driver_sql((_SQL / nombre).read_text(encoding="utf-8-sig"))
-    for tabla in (
-        "FechaContable",
-        "PeriodoContable",
-        "CierreDiario",
-        "AsientoContable",
-        "MovimientosContables",
+    for esquema, tabla in (
+        ("Contabilidad", "FechaContable"),
+        ("Contabilidad", "PeriodoContable"),
+        ("Contabilidad", "CierreDiario"),
+        ("Contabilidad", "AsientoContable"),
+        ("Contabilidad", "MovimientosContables"),
+        ("Caja", "JornadasCaja"),
+        ("Boveda", "Boveda"),
+        ("Boveda", "BovedaDenominacion"),
     ):
         conn.exec_driver_sql(
             "EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Propia',"
-            " @level0type=N'SCHEMA', @level0name=N'Contabilidad',"
+            f" @level0type=N'SCHEMA', @level0name=N'{esquema}',"
             f" @level1type=N'TABLE', @level1name=N'{tabla}'"
         )
+    # El SQL generado exige confirmar la base destino
+    conn.exec_driver_sql(
+        "DECLARE @db sysname=DB_NAME();"
+        " EXEC sys.sp_set_session_context N'migration_database',@db;"
+    )
     conn.exec_driver_sql(rls._base()["00_base.up.sql"])
     politicas = rls.politicas(conn.execute(rls.TABLAS_SQL).mappings().all())
     for nombre, sql in sorted(politicas.items()):
@@ -129,12 +157,31 @@ def motor():
                         "INSERT Contabilidad.PeriodoContable(Anio,Mes,Estado)"
                         " VALUES(2026,1,'ABIERTO')"
                     )
+            # Solo B tiene una caja abierta y una bóveda descuadrada, en la agencia 001
+            with _en(motor, 2) as conn:
+                conn.exec_driver_sql(
+                    "INSERT Caja.JornadasCaja(IdJornadaCaja,Estado,FechaHoraApertura)"
+                    " VALUES(1,'ABIERTA','2026-01-30T09:00:00')"
+                )
+                conn.exec_driver_sql(
+                    "INSERT Boveda.Boveda(IdBoveda,IdAgencia,SaldoActual)"
+                    " VALUES(1,'001',100)"
+                )
             yield motor
         finally:
             admin.exec_driver_sql(
                 f"ALTER DATABASE [{base}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
             )
             admin.exec_driver_sql(f"DROP DATABASE [{base}]")
+
+
+def test_la_caja_y_la_boveda_de_b_no_cuentan_en_el_cierre_de_a(motor):
+    with _en(motor, 1) as a:
+        assert diario.jornadas_abiertas(a, _DIA) == 0
+        assert fin_de_dia.bovedas_descuadradas(a, "001") == []
+    with _en(motor, 2) as b:
+        assert diario.jornadas_abiertas(b, _DIA) == 1
+        assert fin_de_dia.bovedas_descuadradas(b, "001") == [{"Id": 1}]
 
 
 def test_cerrar_el_dia_y_el_mes_de_a_no_cambia_nada_de_b(motor):
@@ -154,6 +201,7 @@ def test_cerrar_el_dia_y_el_mes_de_a_no_cambia_nada_de_b(motor):
         with _en(motor, 2) as b:
             b.exec_driver_sql("SET LOCK_TIMEOUT 2000")
             contabilidad.bloquear_contabilizacion(b)
+            assert not contabilidad.dia_cerrado(b, 1)
             assert contabilidad.periodo_abierto(b, _DIA)
     with _en(motor, 1) as a:
         mensual.cerrar_periodo(a, 2026, 1, 7)

@@ -237,6 +237,8 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
         )
     # Opcionales que no están en la base: la de demostración y una previa a la línea base
     clasificadas |= {"CreditoInstrumentoDemo", "SubProductoComision"}
+    # Técnica, sin política: bitácora de plataforma
+    clasificadas.add("AccesoSinEntidad")
     _, escrituras = g.uso_del_codigo()
     assert {t for _, _, t in escrituras} - clasificadas == set()
 
