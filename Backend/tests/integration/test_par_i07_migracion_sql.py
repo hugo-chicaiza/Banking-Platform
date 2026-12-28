@@ -1,0 +1,180 @@
+"""Migración y aislamiento en una base desechable de SQL Server local."""
+
+import os
+from contextlib import closing
+from pathlib import Path
+from uuid import uuid4
+
+import pyodbc
+import pytest
+
+from scripts.generar_aislamiento import _base, politicas
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("PAR_I07_SQL_LOCAL") != "1",
+    reason="Requiere el SQL Server aislado en 127.0.0.1:11435",
+)
+
+BACKEND = Path(__file__).resolve().parents[2]
+MIGRACION = BACKEND / "migrations/cooperativa/202612281310_par_i07_personalizacion"
+
+
+def _sql(extension: str) -> str:
+    return MIGRACION.with_suffix(f".{extension}.sql").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def laboratorio():
+    nombre = "BankingPARI07_" + uuid4().hex
+    clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
+    cadena = (
+        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,11435;"
+        f"UID=sa;PWD={{{clave}}};Encrypt=yes;TrustServerCertificate=yes;"
+    )
+    with closing(
+        pyodbc.connect(cadena + "DATABASE=master", timeout=8, autocommit=True)
+    ) as admin:
+        era = admin.execute(
+            "SELECT CONVERT(int,SERVERPROPERTY('EngineEdition'))"
+        ).fetchval()
+        assert era in (2, 3, 4, 9)
+        admin.execute(f"CREATE DATABASE [{nombre}]")
+        try:
+            with closing(
+                pyodbc.connect(
+                    cadena + f"DATABASE={nombre}", timeout=8, autocommit=True
+                )
+            ) as conn:
+                assert conn.execute("SELECT DB_NAME()").fetchval() == nombre
+                conn.execute(
+                    "EXEC sys.sp_set_session_context @key=N'migration_database',@value=?",
+                    nombre,
+                )
+                conn.execute("CREATE SCHEMA Parametros")
+                conn.execute("""
+                    CREATE TABLE Parametros.Preexistente(
+                      IdEntidad smallint NOT NULL, Dato int NOT NULL
+                    );
+                    INSERT Parametros.Preexistente VALUES (41, 670), (42, 680);
+                """)
+                conn.execute(_base()["00_base.up.sql"])
+                archivos = politicas(
+                    [
+                        {
+                            "esquema": "Parametros",
+                            "tabla": "Preexistente",
+                            "grupo": "Propia",
+                            "tipo": "smallint",
+                        }
+                    ]
+                )
+                conn.execute(archivos["10_politica_Parametros.up.sql"])
+                conn.execute(archivos["activar_Parametros.sql"])
+                yield conn
+        finally:
+            assert (
+                nombre.startswith("BankingPARI07_")
+                and len(nombre) == len("BankingPARI07_") + 32
+            )
+            admin.execute(
+                f"ALTER DATABASE [{nombre}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE"
+            )
+            admin.execute(f"DROP DATABASE [{nombre}]")
+
+
+def _entidad(conn: pyodbc.Connection, id_entidad: int | None) -> None:
+    conn.execute(
+        "EXEC sys.sp_set_session_context @key=N'IdEntidad',@value=?", id_entidad
+    )
+
+
+def _campo(conn: pyodbc.Connection, nombre: str) -> int:
+    return conn.execute(
+        """
+        INSERT Parametros.CampoAdicional (Ambito, Clave, Etiqueta, Tipo, EsPersonal, Finalidad)
+        OUTPUT inserted.IdCampo
+        VALUES ('CLIENTE', 'numero_gremial', ?, 'TEXTO', 1, N'Identificar la afiliación declarada')
+        """,
+        nombre,
+    ).fetchval()
+
+
+def test_migracion_repetible_tablas_propias_y_reversion_con_datos(laboratorio):
+    conn = laboratorio
+    conn.execute(_sql("up"))
+    conn.execute(_sql("up"))
+    verificador = BACKEND / "scripts/sql/multientidad/verificar_par_i07.sql"
+    metadatos = conn.execute(verificador.read_text(encoding="utf-8")).fetchall()
+    assert len(metadatos) == 6
+    for fila in metadatos:
+        assert (fila.Grupo, fila.TipoIdEntidad, fila.IdEntidadAnulable) == (
+            "Propia",
+            "smallint",
+            False,
+        )
+        assert "session_context" in fila.IdEntidadDesde.lower()
+        assert (fila.Filtros, fila.Bloqueos) == (1, 1)
+
+    _entidad(conn, 41)
+    campo_a = _campo(conn, "Número gremial A")
+    assert conn.execute("SELECT COUNT(*) FROM Parametros.CampoRol").fetchval() == 0
+    conn.execute(
+        "INSERT Parametros.CampoValor(IdCampo, ClaveRecurso, Valor) VALUES (?, 's-1', N'A')",
+        campo_a,
+    )
+    with pytest.raises(pyodbc.IntegrityError, match="CK_CampoAdicional_Personal"):
+        conn.execute("""
+            INSERT Parametros.CampoAdicional (Ambito, Clave, Etiqueta, Tipo, EsPersonal)
+            VALUES ('CLIENTE', 'personal_sin_finalidad', N'Campo', 'TEXTO', 1)
+        """)
+    with pytest.raises(pyodbc.Error, match="33504"):
+        conn.execute("""
+            INSERT Parametros.Etiqueta (IdEntidad, Clave, Idioma, Texto)
+            VALUES (42, 'cliente', 'es', N'No autorizada')
+        """)
+    conn.execute("""
+        INSERT Parametros.Etiqueta (Clave, Idioma, Texto) VALUES ('cliente', 'es', N'Socio A')
+    """)
+
+    _entidad(conn, 42)
+    campo_b = _campo(conn, "Número gremial B")
+    assert conn.execute("SELECT Valor FROM Parametros.CampoValor").fetchone() is None
+    assert conn.execute("SELECT Texto FROM Parametros.Etiqueta").fetchone() is None
+    assert (
+        conn.execute("SELECT IdCampo FROM Parametros.CampoAdicional").fetchval()
+        == campo_b
+    )
+    with pytest.raises(pyodbc.IntegrityError, match="FK_CampoValor_Campo"):
+        conn.execute(
+            "INSERT Parametros.CampoValor(IdCampo, ClaveRecurso, Valor) VALUES (?, 's-1', N'B')",
+            campo_a,
+        )
+
+    _entidad(conn, None)
+    assert (
+        conn.execute("SELECT COUNT(*) FROM Parametros.CampoAdicional").fetchval() == 0
+    )
+    with pytest.raises(pyodbc.Error, match="57952"):
+        conn.execute(_sql("down"))
+
+    _entidad(conn, 42)
+    conn.execute("DELETE FROM Parametros.CampoAdicional")
+    _entidad(conn, 41)
+    assert conn.execute("SELECT Valor FROM Parametros.CampoValor").fetchval() == "A"
+    assert conn.execute("SELECT Texto FROM Parametros.Etiqueta").fetchval() == "Socio A"
+    conn.execute("""
+        DELETE FROM Parametros.CampoValor;
+        DELETE FROM Parametros.CampoAdicional;
+        DELETE FROM Parametros.Etiqueta;
+    """)
+    conn.execute(_sql("down"))
+    conn.execute(_sql("down"))
+    assert (
+        conn.execute("SELECT OBJECT_ID(N'Parametros.CampoAdicional')").fetchval()
+        is None
+    )
+    for entidad, dato in ((41, 670), (42, 680)):
+        _entidad(conn, entidad)
+        assert (
+            conn.execute("SELECT Dato FROM Parametros.Preexistente").fetchval() == dato
+        )
