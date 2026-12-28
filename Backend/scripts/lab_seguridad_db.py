@@ -31,7 +31,12 @@ def crear_base(prefijo):
     conn = conectar("master", autocommit=True)
     try:
         # El nombre no procede del usuario y solo contiene letras, números y guiones bajos.
-        conn.execute(f"CREATE DATABASE [{nombre}]")
+        conn.execute(
+            "DECLARE @nombre sysname = ?; "
+            "DECLARE @ddl nvarchar(300) = N'CREATE DATABASE ' + QUOTENAME(@nombre); "
+            "EXEC sys.sp_executesql @ddl;",
+            nombre,
+        )
     finally:
         conn.close()
     return nombre

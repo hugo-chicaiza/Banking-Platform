@@ -4,6 +4,7 @@ transacción (ninguno de los dos queda sin el otro)."""
 import ast
 import json
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi import HTTPException
@@ -182,7 +183,9 @@ def test_escritor_no_disponible_impide_confirmar_una_transferencia(monkeypatch):
     ):
         _confirmar_auditoria(registro, conn)  # type: ignore[arg-type]
     assert error.value.status_code == 503
-    assert error.value.detail["code"] == "AUDITORIA_OPERACION_NO_DISPONIBLE"
+    detalle = cast(object, error.value.detail)
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "AUDITORIA_OPERACION_NO_DISPONIBLE"
     assert "detalle interno" not in str(error.value.detail)
     assert not conn.sql
 

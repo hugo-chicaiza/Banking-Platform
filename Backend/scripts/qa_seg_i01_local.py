@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from scripts.lab_seguridad_db import crear_base, entidad, migrar, motor
 
@@ -142,8 +142,9 @@ def probar_bitacora():
                 try:
                     try:
                         conn.exec_driver_sql(sentencia)
-                    except SQLAlchemyError as error:
-                        assert "(229)" in str(error.orig), error
+                    except DBAPIError as error:
+                        if "(229)" not in str(error.orig):
+                            raise
                     else:
                         raise AssertionError(
                             "La cuenta de aplicación pudo modificar la bitácora."
@@ -160,22 +161,25 @@ def probar_bitacora():
                     DECLARE @corte datetime2 = DATEADD(year, -1, SYSUTCDATETIME());
                     EXEC Auditoria.usp_ArchivarLote @Lote=10, @Corte=@corte;
                 """).scalar_one()
-                assert movidos == 1
+                if movidos != 1:
+                    raise AssertionError(
+                        f"Se archivaron {movidos} eventos en vez de uno."
+                    )
             finally:
                 conn.exec_driver_sql("REVERT")
-            assert (
-                conn.exec_driver_sql(
-                    "SELECT IdEntidad FROM Auditoria.AuditoriaArchivo"
-                ).scalar_one()
-                == 1
-            )
+            archivada = conn.exec_driver_sql(
+                "SELECT IdEntidad FROM Auditoria.AuditoriaArchivo"
+            ).scalar_one()
+            if archivada != 1:
+                raise AssertionError(
+                    f"Se archivó un evento de la cooperativa {archivada}."
+                )
             entidad(conn, 2)
-            assert (
-                conn.exec_driver_sql(
-                    "SELECT COUNT(*) FROM Auditoria.Auditoria"
-                ).scalar_one()
-                == 1
-            )
+            restantes = conn.exec_driver_sql(
+                "SELECT COUNT(*) FROM Auditoria.Auditoria"
+            ).scalar_one()
+            if restantes != 1:
+                raise AssertionError("El archivo afectó a la segunda cooperativa.")
 
         def registrar(indice):
             with db.begin() as conn:
@@ -206,8 +210,14 @@ def probar_bitacora():
                     .scalars()
                     .all()
                 )
-                assert secuencias == list(range(1, 51)), secuencias
-                assert integridad.primera_rota(conn, 1, 50) is None
+                if secuencias != list(range(1, 51)):
+                    raise AssertionError(
+                        f"Secuencias inesperadas para la cooperativa {numero}."
+                    )
+                if integridad.primera_rota(conn, 1, 50) is not None:
+                    raise AssertionError(
+                        f"Se rompió la cadena de la cooperativa {numero}."
+                    )
         print(
             f"SQL {nombre}: permisos, escritor inaccesible, archivo y 100 eventos "
             "concurrentes con cadena íntegra en dos entidades verificados."
