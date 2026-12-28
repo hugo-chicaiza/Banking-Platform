@@ -8,10 +8,11 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Request, Response
 from sqlalchemy import create_engine, text
 
-from app.modules.catalogos import geografia_ec
+from app.core.database.entidad import Entidad, en_entidad
+from app.modules.catalogos import geografia_ec, propios
 from app.modules.catalogos import importaciones_geografia as cargas
 from scripts.generar_aislamiento import _base, politicas
 from tests.sesion import usuario_con_roles
@@ -131,6 +132,15 @@ def test_vigencia_del_canton_y_parroquia_en_sql(
                 conn.execute(retirar)
                 conn.execute(publicar)
                 conn.execute(publicar)
+                cat = (
+                    BACKEND
+                    / "migrations/cooperativa/202612281710_par_i02_catalogos_propios"
+                )
+                propios_up = cat.with_suffix(".up.sql").read_text(encoding="utf-8")
+                conn.execute(propios_up)
+                conn.execute(cat.with_suffix(".down.sql").read_text(encoding="utf-8"))
+                conn.execute(propios_up)
+                conn.execute(propios_up)
 
             engine = create_engine(
                 "mssql+pyodbc://", creator=lambda: pyodbc.connect(destino, timeout=8)
@@ -159,6 +169,7 @@ def test_vigencia_del_canton_y_parroquia_en_sql(
                         for f in geografia_ec.listar_parroquias("0101", consulta)
                     ] == ["010151"]
                 _comprobar_publicacion(engine, monkeypatch)
+                _comprobar_catalogos_propios(engine, monkeypatch)
             finally:
                 engine.dispose()
         finally:
@@ -220,3 +231,54 @@ def _entidad(conn, id_: int) -> None:
         {"id": id_},
     )
     conn.commit()
+
+
+# REQ asvs 8.2.2
+def _comprobar_catalogos_propios(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(propios, "hoy", lambda: date(2026, 12, 28))
+    admin = usuario_con_roles("ADMIN")
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    datos = propios.NuevoCatalogoPropio(
+        codigo="referencias", nombre="Referencias sintéticas"
+    )
+    with engine.connect() as conn:
+        _entidad(conn, 41)
+        with en_entidad(Entidad(41)):
+            a = propios.crear(datos, admin, conn, request)
+            for nombre, inicio in (
+                ("Hoy", date(2026, 12, 28)),
+                ("Mañana", date(2026, 12, 29)),
+            ):
+                propio = propios.NuevoValorPropio(
+                    codigo="AAA", nombre=nombre, vigencia_desde=inicio
+                )
+                propios.versionar(a.id_catalogo, propio, admin, conn, request)
+            with pytest.raises(HTTPException, match="VIGENCIA_SOLAPADA"):
+                propios.versionar(a.id_catalogo, propio, admin, conn, request)
+            assert [
+                v.nombre
+                for v in propios.vigentes(a.id_catalogo, admin, conn, Response())
+            ] == ["Hoy"]
+            assert [
+                v.nombre
+                for v in propios.versiones(a.id_catalogo, admin, conn, Response())
+            ] == ["Mañana", "Hoy"]
+        _entidad(conn, 42)
+        with en_entidad(Entidad(42)):
+            b = propios.crear(datos, admin, conn, request)
+            assert a.id_catalogo != b.id_catalogo
+            assert [
+                c.id_catalogo for c in propios.catalogos(admin, conn, Response())
+            ] == [b.id_catalogo]
+            with pytest.raises(HTTPException, match="CATALOGO_PROPIO_NO_ENCONTRADO"):
+                propios.vigentes(a.id_catalogo, admin, conn, Response())
+            conn.rollback()
+            with pytest.raises(HTTPException, match="CATALOGO_PROPIO_NO_ENCONTRADO"):
+                propios.versionar(a.id_catalogo, propio, admin, conn, request)
+        _entidad(conn, 41)
+        with en_entidad(Entidad(41)):
+            monkeypatch.setattr(propios, "hoy", lambda: date(2026, 12, 29))
+            assert [
+                v.nombre
+                for v in propios.vigentes(a.id_catalogo, admin, conn, Response())
+            ] == ["Mañana"]

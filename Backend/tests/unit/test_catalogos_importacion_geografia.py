@@ -14,6 +14,7 @@ CANTON = b"0101,Canton QA,2027,2027-01-01,\n"
 CABECERA_CANTON = b"010150,Cabecera QA,2027,2027-01-01,\n"
 
 
+# REQ asvs 5.2.2
 @pytest.mark.parametrize(
     ("nombre", "cuerpo"),
     [
@@ -38,6 +39,7 @@ def test_conserva_ceros_y_rechaza_formula_y_padre_ausente():
     assert filas[0].error == "CANTON_GEOGRAFIA_FALTANTE"
 
 
+# REQ asvs 8.3.1
 @pytest.mark.parametrize("sufijo", ["", "/1/aplicar"])
 def test_exige_concesion_de_plataforma_antes_de_abrir_bd(monkeypatch, sufijo):
     app = FastAPI()
@@ -48,3 +50,24 @@ def test_exige_concesion_de_plataforma_antes_de_abrir_bd(monkeypatch, sufijo):
     app.dependency_overrides[cooperativa] = conexion
     assert TestClient(app).post("/geografia/importaciones" + sufijo).status_code == 403
     conexion.assert_not_called()
+
+
+# REQ asvs 5.2.1
+def test_limita_tamano_del_csv_antes_de_persistir(monkeypatch):
+    app = FastAPI()
+    app.include_router(cargas.router)
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    monkeypatch.setattr(plataforma, "_consultar", lambda _: True)
+    persistir = Mock(
+        side_effect=AssertionError("un archivo excesivo no debe persistir")
+    )
+    monkeypatch.setattr(cargas, "_guardar_revision", persistir)
+    app.dependency_overrides[cooperativa] = lambda: Mock()
+    respuesta = TestClient(app).post(
+        "/geografia/importaciones",
+        headers={"Content-Type": "text/csv", "X-Nombre-Archivo": "qa.csv"},
+        content=b"a" * (512 * 1024 + 1),
+    )
+    assert respuesta.status_code == 422
+    assert respuesta.json()["code"] == "ARCHIVO_GEOGRAFIA_INVALIDO"
+    persistir.assert_not_called()

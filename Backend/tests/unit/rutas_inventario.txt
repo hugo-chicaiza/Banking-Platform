@@ -160,6 +160,11 @@ plataforma POST /api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar
 entidad GET /api/v1/catalogos/paises
 entidad GET /api/v1/catalogos/paises/{codigo_pais}/ciudades
 entidad GET /api/v1/catalogos/productos
+entidad GET /api/v1/catalogos/propios
+entidad POST /api/v1/catalogos/propios
+entidad GET /api/v1/catalogos/propios/{id_catalogo}/vigentes
+entidad GET /api/v1/catalogos/propios/{id_catalogo}/versiones
+entidad POST /api/v1/catalogos/propios/{id_catalogo}/versiones
 entidad GET /api/v1/catalogos/redes
 entidad GET /api/v1/catalogos/seguros
 entidad GET /api/v1/catalogos/sistemas-amortizacion

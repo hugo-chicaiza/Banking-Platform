@@ -144,6 +144,7 @@ class _Conexion:
         self.motor = motor
         self.connection = motor.pool.connect()
         self.dialect = SimpleNamespace(name="mssql")
+        self._transacciones = 0
 
     def execute(self, sentencia: Any, params: Any = None) -> _Resultado:
         actual = self.connection.dbapi_connection.entidad  # type: ignore[union-attr]
@@ -160,8 +161,13 @@ class _Conexion:
     def scalars(self, sentencia: Any, params: Any = None) -> _Resultado:
         return self.execute(sentencia, params).scalars()
 
-    def begin(self) -> Any:
-        return nullcontext(self)
+    @contextmanager
+    def begin(self) -> Iterator["_Conexion"]:
+        self._transacciones += 1
+        try:
+            yield self
+        finally:
+            self._transacciones -= 1
 
     begin_nested = begin
 
@@ -171,7 +177,7 @@ class _Conexion:
     rollback = commit
 
     def in_transaction(self) -> bool:
-        return False
+        return self._transacciones > 0
 
     def execution_options(self, **_: Any) -> "_Conexion":
         return self
@@ -283,6 +289,8 @@ def filas_de(
         ]
     if sentencia is agencias_repository._ASIGNACIONES:
         return [{"IdAgencia": AGENCIA}]
+    if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
+        return [{"IdCatalogo": propio}]
     if "WITH Filtrados AS" in sql and "FROM Clientes.Cliente" in sql:
         coincide = p["id_cliente"] in (None, propio) and (
             p["nombre_inicio"] is None
@@ -801,9 +809,15 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen):
                 "codigoExterno": "PRUEBA-01",
                 "vigenciaDesde": HOY.isoformat(),
             }
+        if ruta == "POST /api/v1/catalogos/propios":
+            carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
+        if ruta == "POST /api/v1/catalogos/propios/{id_catalogo}/versiones":
+            carga = {"codigo": "SINT", "nombre": "Valor QA", "vigenciaDesde": "2030-01-01"}
         motor.sentencias.clear()
         contador.reiniciar()
         respuesta = pedir(A, metodo, camino, json=carga)
+        if ruta == "POST /api/v1/catalogos/propios":
+            assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
         fuera += [

@@ -1065,6 +1065,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
     ),
     ("POST", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): ("ADMIN",),
+    ("GET", "/api/v1/catalogos/propios"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("POST", "/api/v1/catalogos/propios"): ("ADMIN",),
+    ("GET", "/api/v1/catalogos/propios/{id_catalogo}/vigentes"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("GET", "/api/v1/catalogos/propios/{id_catalogo}/versiones"): ("ADMIN",),
+    ("POST", "/api/v1/catalogos/propios/{id_catalogo}/versiones"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/administracion/{clave}"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1444,6 +1449,11 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import homologacion_ciiu
 
         monkeypatch.setattr(homologacion_ciiu, "actual", lambda: Entidad(41))
+    if ruta[1].startswith("/api/v1/catalogos/propios"):
+        from app.core.database.entidad import Entidad
+        from app.modules.catalogos import propios
+
+        monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
     if ruta in _ESCRIBEN_COMUNES:
         monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:
