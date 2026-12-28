@@ -59,6 +59,15 @@ Cada tabla declara su grupo en la propiedad extendida `multientidad`, en su migr
 | `Registro de entidades` | El registro y los módulos contratados | Sin política: se leen para resolver la entidad |
 | `Decidir` | Grupo que `verificar_aislamiento` lista aparte | No |
 
+La aplicación solo deja escribir las tablas `Común` a un administrador de plataforma
+(`Seguridad.AdministradorPlataforma`), además del rol que ya pide cada ruta; la lectura no cambia:
+
+- `/catalogos/administracion/{clave}` en los catálogos que se describen con `soloPlataforma`.
+- `POST` y `PATCH /catalogos/tipos-documento` y `PATCH /contabilidad/tipos-asiento/{idTipoAsiento}`.
+- La aprobación de `CAT-CANAL`, `CAT-DENOMINACION` y `CAT-EDITAR-DOCUMENTO`: quien resuelve también
+  debe serlo. Como nadie aprueba lo propio, hacen falta dos administradores de plataforma en la misma
+  entidad.
+
 Las claves únicas y las claves foráneas entre tablas propias incluyen `IdEntidad`, de modo que una fila no
 puede referenciar datos de otra entidad. Ese SQL lo genera `scripts/multientidad_fase3.py`. La numeración
 y los bloqueos de aplicación (`sp_getapplock`) también se separan por entidad.

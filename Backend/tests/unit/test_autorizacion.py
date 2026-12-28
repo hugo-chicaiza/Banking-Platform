@@ -13,6 +13,7 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
+from app.core.security import plataforma
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.core.security.permisos import PERMISOS
 from app.main import app
@@ -1422,6 +1423,14 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
     assert _code(r) == "SIN_PERMISO"
 
 
+# Escriben un catálogo común: además del rol, administrador de plataforma
+_ESCRIBEN_COMUNES = {
+    ("POST", "/api/v1/catalogos/tipos-documento"),
+    ("PATCH", "/api/v1/catalogos/tipos-documento/{codigo}"),
+    ("PATCH", "/api/v1/contabilidad/tipos-asiento/{idTipoAsiento}"),
+}
+
+
 @pytest.mark.parametrize("ruta", list(ROLES_POR_RUTA), ids=" ".join)
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
@@ -1431,6 +1440,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import homologacion_ciiu
 
         monkeypatch.setattr(homologacion_ciiu, "actual", lambda: Entidad(41))
+    if ruta in _ESCRIBEN_COMUNES:
+        monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:
         usuario = replace(
             usuario,

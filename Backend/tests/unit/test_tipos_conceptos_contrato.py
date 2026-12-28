@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
+from app.core.security import plataforma
 from app.main import app
 from app.modules.contabilidad import tipos_conceptos
 from tests.sesion import simular_sesion, usuario_con_roles
@@ -57,6 +58,12 @@ _CONCEPTO_RESPUESTA = {
     "tiene_asientos": False,
 }
 _EXITO = {"GET": 200, "PATCH": 200, "POST": 201}
+
+
+@pytest.fixture(autouse=True)
+def _administrador_de_plataforma(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Varios catálogos de estas pruebas son comunes: los escribe plataforma."""
+    monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
 
 
 @pytest.fixture

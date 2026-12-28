@@ -1,4 +1,6 @@
 """Administración de catálogos: ADMIN edita y activa o desactiva; ADMIN y ASESOR consultan.
+Los catálogos comunes a todas las cooperativas (`comun`) solo los escribe un ADMIN que
+además sea administrador de plataforma.
 
 Cada catálogo declara sus campos aquí (una sola fuente: el frontend dibuja la tabla y el
 formulario con esta descripción). Los campos que cambian reglas de negocio quedan de solo
@@ -70,6 +72,8 @@ class Catalogo:
     # "productos": se administra en la pestaña de cada producto (no en Catálogos, que
     # guarda solo datos externos a la organización)
     ambito: Literal["general", "productos", "cajas"] = "general"
+    # Tabla del grupo multientidad «Común»: la comparten todas las cooperativas
+    comun: bool = False
     editables: frozenset[str] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -254,6 +258,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Sistemas de amortización",
             descripcion="Tablas de amortización que puede ofrecer un subproducto de crédito.",
             tabla="Catalogo.SistemaAmortizacion",
+            comun=True,
             id_texto=True,
             ambito="productos",
             campos=(
@@ -371,6 +376,7 @@ CATALOGOS: dict[str, Catalogo] = {
                 "fija sus cuentas y no cambia después de crearlo."
             ),
             tabla="Credito.SegmentoCredito",
+            comun=True,
             ambito="productos",
             id_texto=True,
             campos=(
@@ -427,6 +433,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Canales",
             descripcion="Ventanilla, cajero, banca web… Sus requisitos de seguridad no se editan aquí.",
             tabla="Canal.Canal",
+            comun=True,
             campos=(
                 Campo("codigo", "Código"),
                 Campo("nombre", "Nombre", editable=True, maximo=50),
@@ -456,6 +463,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Denominaciones",
             descripcion="Billetes y monedas que se cuentan en caja y bóveda.",
             tabla="Catalogo.Denominacion",
+            comun=True,
             campos=(
                 Campo("tipoPieza", "Tipo"),
                 Campo("valor", "Valor", "dinero"),
@@ -479,6 +487,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Tipos de movimiento de caja",
             descripcion="Motivos de ingreso y egreso de efectivo. La naturaleza no se edita.",
             tabla="Caja.TipoMovimientoCaja",
+            comun=True,
             # Dato interno de caja: se administra en Tesorería, no en Catálogos
             ambito="cajas",
             campos=(
@@ -508,6 +517,7 @@ CATALOGOS: dict[str, Catalogo] = {
                 "registra con una división."
             ),
             tabla="Catalogo.ActividadEconomica",
+            comun=True,
             campos=(
                 Campo("codigoCiiu", "Código CIIU"),
                 Campo("nivel", "Nivel"),
@@ -550,6 +560,7 @@ CATALOGOS: dict[str, Catalogo] = {
                 "categoría no se edita."
             ),
             tabla="Catalogo.TipoAntecedente",
+            comun=True,
             campos=(
                 Campo(
                     "grupoCoip", "Grupo del COIP", editable=True, nulo=True, maximo=200
@@ -583,6 +594,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Tipos de dirección",
             descripcion="Tipos de ubicación del cliente. Retirar un tipo conserva las direcciones existentes.",
             tabla="Catalogo.TipoDireccion",
+            comun=True,
             id_texto=True,
             campos=(
                 Campo("codigo", "Código"),
@@ -604,6 +616,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Países",
             descripcion="Nacionalidad y país de residencia de los clientes (ISO 3166-1).",
             tabla="Catalogo.Paises",
+            comun=True,
             id_texto=True,
             campos=(
                 Campo("codigoPais", "Código"),
@@ -628,6 +641,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Ciudades",
             descripcion="Ciudades y provincias de direcciones y agencias.",
             tabla="Catalogo.Ciudad",
+            comun=True,
             campos=(
                 Campo("codigoPais", "País"),
                 Campo("provincia", "Provincia", editable=True, maximo=80),
@@ -718,6 +732,8 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
                 # Alta, edición y baja quedan pendientes de otra persona (aprobacion.py)
                 "requiereAprobacion": c.clave in CATALOGOS_CON_APROBACION,
                 "ambito": c.ambito,
+                # Alta, edición y baja solo para el administrador de plataforma
+                "soloPlataforma": c.comun,
             }
         )
     return salida
