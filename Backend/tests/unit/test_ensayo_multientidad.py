@@ -1,9 +1,13 @@
 """Ensayo de multientidad: lo que se puede probar sin motor SQL."""
 
+import subprocess
+import sys
 from contextlib import contextmanager
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+from fastapi import HTTPException
 
 from scripts import ensayo_multientidad as e
 from scripts import multientidad_fase3 as g
@@ -214,6 +218,7 @@ class Falso(e.Ensayo):
         self.otra_entidad = otra_entidad
         self.fallos, self.avisos, self.tiempos = [], [], []
         self.fase4_puesta = False
+        self.nombres = {b: f"{b}_desechable" for b in e.BASES}
         self.registro: list[str] = []
         self.sueltas: list[tuple[str, bool]] = []
 
@@ -311,6 +316,24 @@ class Falso(e.Ensayo):
 
     def fuga(self, base):
         self.anotar(f"fuga {base}")
+
+    def guardar(self, base):
+        self.anotar(f"guardar {base}")
+
+    def devolver(self, base):
+        self.anotar(f"devolver {base}")
+
+    def preparar_datos(self):
+        self.anotar("preparar datos")
+
+    def semillas_dos_veces(self):
+        self.anotar("semillas")
+
+    def sinteticos_dos_veces(self):
+        self.anotar("sinteticos")
+
+    def restaurar_b(self):
+        self.anotar("restaurar b")
 
 
 def correr(tmp_path, estados, **opciones) -> Falso:
@@ -439,3 +462,134 @@ def test_fase3_completa_solo_si_no_queda_nada_que_cambiar(monkeypatch):
 
     assert e.fase3_completa(catalogo("Id", "IdEntidad"))
     assert not e.fase3_completa(catalogo("Id"))
+
+
+# --- Cooperativa 2 con datos -------------------------------------------------------
+
+_DATOS = ["preparar datos", "semillas", "sinteticos"]
+_DATOS += ["fuga cooperativa", "fuga seguridad", "restaurar b"]
+
+
+@pytest.fixture(autouse=True)
+def _sin_motor(monkeypatch):
+    monkeypatch.setattr(e.entidades, "reiniciar_registro", lambda: None)
+
+
+def test_los_datos_van_antes_de_revertir_y_la_copia_vuelve(tmp_path):
+    f = correr(tmp_path, (LIMPIA, LIMPIA))
+    assert not f.fallos
+    inicio = f.registro.index("guardar cooperativa")
+    assert f.registro.index("aislamiento") < inicio
+    esperado = ["guardar cooperativa", "guardar seguridad", *_DATOS]
+    esperado += ["devolver cooperativa", "devolver seguridad"]
+    # Devuelta la copia, la prueba de fuga de siempre y las reversiones
+    esperado += ["fuga cooperativa", "fuga seguridad", "cooperativa desactivar_A.sql"]
+    assert f.registro[inicio : inicio + len(esperado)] == esperado
+
+
+@pytest.mark.parametrize("rompe", _DATOS[:3] + ["restaurar b"])
+def test_una_parte_rota_no_salta_las_demas_ni_la_devolucion(tmp_path, rompe):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe=rompe)
+    assert len(f.fallos) == 1 and f.fallos[0].startswith("datos en B, ")
+    inicio = f.registro.index("preparar datos")
+    assert f.registro[inicio : inicio + len(_DATOS)] == _DATOS
+    assert "devolver seguridad" in f.registro
+    assert "cooperativa desactivar_A.sql" in f.registro
+
+
+def test_sin_devolver_la_copia_no_se_revierte(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe="devolver cooperativa")
+    assert any("devolver cooperativa" in x for x in f.fallos)
+    assert "devolver seguridad" in f.registro
+    assert not any("desactivar" in x for x in f.registro)
+
+
+def test_sin_guardar_la_copia_no_se_escribe(tmp_path):
+    f = correr(tmp_path, (APLICADA, APLICADA), rompe="guardar seguridad")
+    assert any("guardar la copia" in x for x in f.fallos)
+    assert "preparar datos" not in f.registro
+    assert "cooperativa desactivar_A.sql" in f.registro
+
+
+def test_devolver_deja_la_base_multiusuario_aunque_falle(tmp_path, monkeypatch):
+    motor = MagicMock()
+    monkeypatch.setattr(e, "get_engine", motor)
+    f = Falso(tmp_path, {})
+    sentencias: list[str] = []
+
+    def orden(base, *sql, nombre=""):
+        sentencias.extend(sql)
+        assert nombre == "master"
+        if len(sql) > 1:
+            raise e.FalloEnsayo("roto")
+
+    monkeypatch.setattr(f, "orden", orden)
+    with pytest.raises(e.FalloEnsayo):
+        e.Ensayo.devolver(f, "cooperativa")
+    assert "SINGLE_USER" in sentencias[0] and "WITH REPLACE" in sentencias[1]
+    assert sentencias[-1].endswith("SET MULTI_USER")
+    motor.return_value.dispose.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        HTTPException(422, {"code": "DOCUMENTO_INVALIDO", "message": "Secreto 0102"}),
+        HTTPException(409, "Secreto 0102030405"),
+        ValueError("invalid literal: 'Secreto 0102030405'"),
+        RuntimeError("Secreto 0102030405"),
+    ],
+)
+def test_el_ensayo_con_datos_no_publica_valores(exc):
+    texto = e.describir_datos(exc)
+    assert "Secreto" not in texto and "0102" not in texto
+
+
+def test_el_error_con_datos_dice_el_codigo_y_donde_fallo():
+    exc = HTTPException(
+        409,
+        {"code": "CLIENTE_NO_HABILITADO", "bloqueos": ["ARCHIVO_OBLIGATORIO:FOTO"]},
+    )
+    try:
+        e.exigir_desechable(["prod"], ["x"])
+    except e.FalloEnsayo as propio:
+        assert "scripts/ensayo_multientidad.py:" in e.describir_datos(propio)
+    texto = e.describir_datos(exc)
+    assert "CLIENTE_NO_HABILITADO, ARCHIVO_OBLIGATORIO:FOTO" in texto
+
+
+def test_restaurar_que_no_restaura_nada_es_un_fallo(tmp_path, monkeypatch):
+    from scripts import datos_entidad
+
+    (tmp_path / "entidad_2.zip").touch()
+    monkeypatch.setattr(datos_entidad, "motores_desde", lambda _: {})
+    monkeypatch.setattr(datos_entidad, "exportar", MagicMock())
+    importar = MagicMock(return_value={"cooperativa": 9, "seguridad": "ya restaurada"})
+    monkeypatch.setattr(datos_entidad, "importar", importar)
+    f = Falso(tmp_path, {})
+    huella = {"cooperativa.a": 1, "seguridad.b": 1}
+    alterada = dict.fromkeys(huella, 2)
+    # a y b antes, b alterada, b y a después
+    vistas = iter([huella, huella, alterada, huella, huella])
+    monkeypatch.setattr(f, "huellas", lambda _: next(vistas))
+    for nombre in ("alterar_b", "destinos"):
+        monkeypatch.setattr(f, nombre, dict)
+    e.Ensayo.restaurar_b(f)
+    assert f.fallos == ["restaurar la entidad 2: seguridad no restauró nada"]
+    assert importar.call_args.kwargs["reemplazar"] is True
+    assert not (tmp_path / "entidad_2.zip").exists()
+
+
+@pytest.mark.parametrize(
+    "modulos",
+    [
+        "scripts.ensayo_multientidad, scripts.datos_sinteticos",
+        "scripts.datos_sinteticos, scripts.ensayo_multientidad",
+        "scripts.datos_entidad",
+    ],
+)
+def test_los_modulos_se_importan_en_cualquier_orden(modulos):
+    r = subprocess.run(
+        [sys.executable, "-c", f"import {modulos}"], cwd=_RAIZ, check=False
+    )
+    assert r.returncode == 0
