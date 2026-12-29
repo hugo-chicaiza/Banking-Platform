@@ -486,7 +486,9 @@ def listar_movimientos(
 
 
 _revelacion_router = APIRouter(
-    dependencies=[Depends(require_roles("SUPERVISOR", "CUMPLIMIENTO"))]
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_roles("SUPERVISOR", "CUMPLIMIENTO"))],
 )
 
 
