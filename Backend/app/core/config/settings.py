@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     limite_peticiones_activo: bool = True
     editor_accesos_activo: bool = False
     editor_funciones_activo: bool = False
+    # SEG-I03: valida incompatibilidades por entidad una vez aplicada su migración.
+    segregacion_funciones_activa: bool = False
     # Activar una segunda cooperativa. Solo development: con bases locales
     # `*_desechable`; en Azure sigue bloqueada aunque se encienda.
     activacion_entidades_habilitada: bool = False
@@ -216,6 +218,7 @@ class Settings(BaseSettings):
     # WorkOS AuthKit (F-03), patrón BFF: el navegador solo recibe una cookie cifrada
     workos_api_key: SecretStr = SecretStr("")
     workos_client_id: str = ""
+    workos_issuer: str = ""
     # Clave Fernet con la que se cifra la cookie de sesión
     workos_cookie_password: SecretStr = SecretStr("")
     # URL de GET /api/v1/auth/callback tal como la ve el navegador

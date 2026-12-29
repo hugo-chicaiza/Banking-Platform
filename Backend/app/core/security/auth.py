@@ -150,7 +150,7 @@ class Usuario:
     cargar_interno: Callable[[], int | None] | None = field(
         default=None, repr=False, compare=False
     )
-    _leidos: dict[str, str | int | None] = field(
+    _leidos: dict[str, Any] = field(
         default_factory=dict, init=False, repr=False, compare=False
     )
 
@@ -627,12 +627,21 @@ def sesion_invalidada(sid: str, *, conexion: Connection | None = None) -> bool:
         raise _no_disponible() from None
 
 
+def _personal(resultado: Exito, sellada: str, nueva: str | None) -> SesionValida | None:
+    from app.modules.auth.personal import verificar
+
+    usuario = _usuario(resultado)
+    if not verificar(usuario, sellada):
+        return None
+    return _no_revocada(SesionValida(usuario, nueva))
+
+
 def renovar_sesion(sellada: str) -> SesionValida | None:
     """Pide a WorkOS un access token nuevo. None si la sesión ya no sirve."""
     resultado = _renovar(sellada)
     if not isinstance(resultado, RefreshWithSessionCookieSuccessResponse):
         return None
-    return _no_revocada(SesionValida(_usuario(resultado), resultado.sealed_session))
+    return _personal(resultado, resultado.sealed_session, resultado.sealed_session)
 
 
 def validar_sesion(sellada: str) -> SesionValida | None:
@@ -658,7 +667,7 @@ def validar_sesion(sellada: str) -> SesionValida | None:
         if resultado.reason != AuthenticateWithSessionCookieFailureReason.INVALID_JWT:
             return None
         return renovar_sesion(sellada)
-    return _no_revocada(SesionValida(_usuario(resultado), None))
+    return _personal(resultado, sellada, None)
 
 
 # --- Dependencias ----------------------------------------------------------------
@@ -748,13 +757,26 @@ def require_auth(request: Request, usuario: UsuarioActual) -> Usuario:
         )
     from app.modules.seguridad import funciones
 
-    if funciones.activa():
-        funciones.verificar_peticion(request, usuario)
-    else:
-        from app.core.security.secciones import verificar_seccion
+    try:
+        if funciones.activa():
+            funciones.verificar_peticion(request, usuario)
+        else:
+            from app.core.security.secciones import verificar_seccion
 
-        verificar_seccion(request, usuario)
+            verificar_seccion(request, usuario)
+    except HTTPException as error:
+        _exigir_encargo(error, request, usuario)
     return usuario
+
+
+def _exigir_encargo(error: HTTPException, request: Request, usuario: Usuario) -> None:
+    """Relanza el rechazo salvo que un encargo vigente cubra la ruta (PAR-I06)."""
+    if error.status_code == 403 and request is not _SIN_PETICION:
+        from app.modules.aprobaciones import reemplazo
+
+        if reemplazo.aplica(request, usuario):
+            return
+    raise error
 
 
 def require_roles(*permitidos: str) -> Callable[..., Usuario]:
@@ -770,7 +792,11 @@ def require_roles(*permitidos: str) -> Callable[..., Usuario]:
     def verificar(usuario: UsuarioActual, request: Request = _SIN_PETICION) -> Usuario:
         from app.modules.seguridad import funciones
 
-        if request is not None and funciones.autorizar_operacion(request, usuario):
+        try:
+            if request is not None and funciones.autorizar_operacion(request, usuario):
+                return usuario
+        except HTTPException as error:
+            _exigir_encargo(error, request, usuario)
             return usuario
         if not set(usuario.roles) & set(permitidos):
             logger.warning(
@@ -779,13 +805,14 @@ def require_roles(*permitidos: str) -> Callable[..., Usuario]:
                 ",".join(usuario.roles),
                 ",".join(permitidos),
             )
-            raise HTTPException(
+            error = HTTPException(
                 status_code=403,
                 detail={
                     "code": "SIN_PERMISO",
                     "message": "No tiene permiso para esta operación.",
                 },
             )
+            _exigir_encargo(error, request, usuario)
         return usuario
 
     return verificar
@@ -803,7 +830,11 @@ def require_permiso(*permitidos: str) -> Callable[..., Usuario]:
     def verificar(usuario: UsuarioActual, request: Request = _SIN_PETICION) -> Usuario:
         from app.modules.seguridad import funciones
 
-        if request is not None and funciones.autorizar_operacion(request, usuario):
+        try:
+            if request is not None and funciones.autorizar_operacion(request, usuario):
+                return usuario
+        except HTTPException as error:
+            _exigir_encargo(error, request, usuario)
             return usuario
         if not set(usuario.permisos) & set(permitidos):
             logger.warning(
@@ -812,13 +843,14 @@ def require_permiso(*permitidos: str) -> Callable[..., Usuario]:
                 ",".join(usuario.permisos),
                 ",".join(permitidos),
             )
-            raise HTTPException(
+            error = HTTPException(
                 status_code=403,
                 detail={
                     "code": "SIN_PERMISO",
                     "message": "No tiene permiso para esta operación.",
                 },
             )
+            _exigir_encargo(error, request, usuario)
         return usuario
 
     return verificar

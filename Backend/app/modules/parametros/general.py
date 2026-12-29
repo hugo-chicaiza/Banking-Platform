@@ -15,7 +15,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema
-from app.modules.parametros import denominaciones_serie, minimo_apertura
+from app.modules.parametros import denominaciones_serie, minimo_apertura, personal
 from app.modules.parametros.tipos import convertir
 
 
@@ -163,6 +163,14 @@ def validar(
                 422, "POLITICA_INVALIDA", "Revise la política institucional."
             ) from None
     convertido = convertir(p, valor_)
+    if clave in personal.LIMITES:
+        if not p["EsSensible"] or agencia is not None or hasta is not None:
+            raise problema(
+                422,
+                "POLITICA_PERSONAL_INVALIDA",
+                "La política requiere aprobación por entidad y no admite agencia ni caducidad.",
+            )
+        personal.validar(clave, convertido)
     if clave == denominaciones_serie.CLAVE and denominaciones_serie.faltantes(
         conn, denominaciones_serie.leer(convertido)
     ):
@@ -208,7 +216,9 @@ def registrar(
     actor: str,
     solicitud: int | None = None,
 ) -> int:
-    if clave == "SEG_POLITICA_ROLES" and solicitud is None:
+    if (
+        clave == "SEG_POLITICA_ROLES" or clave in personal.LIMITES
+    ) and solicitud is None:
         raise problema(403, "APROBACION_REQUERIDA", "Se requiere aprobación.")
     p = validar(conn, clave, valor_, desde, hasta, agencia)
     if not re.fullmatch(r"user_[A-Za-z0-9_-]{1,59}", actor):
@@ -316,7 +326,9 @@ def programar(
             "ACTOR_INVALIDO",
             "Se requiere el sujeto WorkOS validado por el servidor.",
         )
-    if clave == "SEG_POLITICA_ROLES" and solicitud is None:
+    if (
+        clave == "SEG_POLITICA_ROLES" or clave in personal.LIMITES
+    ) and solicitud is None:
         raise problema(403, "APROBACION_REQUERIDA", "Se requiere aprobación.")
     p = validar(conn, clave, valor_, desde, None, agencia)
     if solicitud is not None:

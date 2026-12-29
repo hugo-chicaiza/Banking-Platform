@@ -1,13 +1,20 @@
 """Decisión de refinanciación separada de su eventual aplicación financiera."""
 
+import logging
 from datetime import date
 from typing import Annotated, Literal
 
+from fastapi import HTTPException
 from pydantic import ConfigDict, StringConstraints
 from sqlalchemy import Connection, text
+from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
+from app.core.security.auth import Usuario
+from app.modules.aprobaciones import reemplazo
+from app.modules.aprobaciones.servicio import Delegacion
 from app.modules.creditos import refinanciacion, resolucion
 
 
@@ -23,6 +30,51 @@ class ResultadoDecision(refinanciacion.RecepcionRevision):
     aprobaciones: int
 
 
+logger = logging.getLogger(__name__)
+_VOTOS_REVISION = text("""
+    SELECT UsuarioID,IdDelegante FROM Credito.CreditoRevisionVoto
+    WHERE IdRevision=:revision
+""")
+
+
+def puede_decidir(
+    conn: Connection,
+    fila: RowMapping,
+    *,
+    agencia: str,
+    usuario: Usuario,
+    delegaciones: list[Delegacion] | None,
+    nivel: int,
+    fecha: date,
+) -> bool:
+    """PAR-I06: lo que respondería `decidir` a este usuario sobre esta revisión."""
+    if delegaciones is None or fila["estado"] != "PENDIENTE":
+        return False
+    try:
+        minimo, _ = resolucion.regla(
+            conn, fila["capital"] + fila["interes_capitalizado"], fecha, agencia
+        )
+        votos = conn.execute(_VOTOS_REVISION, {"revision": fila["id_revision"]}).all()
+        ocupados = {v.UsuarioID for v in votos} | {
+            v.IdDelegante for v in votos if v.IdDelegante is not None
+        }
+        resolucion.admite_voto(
+            conn,
+            fila,
+            usuario,
+            delegaciones,
+            nivel,
+            max(fila["NivelRequerido"], minimo),
+            ocupados,
+        )
+    except HTTPException:
+        return False
+    except SQLAlchemyError:
+        logger.warning("credito: no se pudo comprobar puedeDecidir", exc_info=True)
+        return False
+    return True
+
+
 def decidir(
     conn: Connection,
     *,
@@ -33,6 +85,7 @@ def decidir(
     nivel: int,
     fecha: date,
     datos: DecisionRevision,
+    usuario: Usuario | None = None,
 ) -> ResultadoDecision:
     # El orden de bloqueo coincide con la solicitud y con los pagos del crédito.
     refinanciacion._bloquear_credito(conn, credito, agencia)
@@ -65,7 +118,7 @@ def decidir(
             "La propuesta corresponde a otra fecha contable. Solicite una nueva revisi?n.",
         )
 
-    resolucion._excluir_participantes(conn, fila, actor)
+    resolucion._excluir_participantes(conn, fila, actor, usuario)
     minimo_vigente, votos_vigentes = resolucion.regla(
         conn, fila["Capital"] + fila["InteresCapitalizado"], fecha, agencia
     )
@@ -78,13 +131,19 @@ def decidir(
 
     votos = conn.execute(
         text("""
-        SELECT UsuarioID,Decision,NivelJerarquia
+        SELECT UsuarioID,Decision,NivelJerarquia,IdDelegante
         FROM Credito.CreditoRevisionVoto WITH (UPDLOCK,HOLDLOCK)
         WHERE IdRevision=:revision
         """),
         {"revision": revision},
     ).all()
-    if any(v.UsuarioID == actor for v in votos):
+    ocupados = {v.UsuarioID for v in votos} | {
+        v.IdDelegante for v in votos if v.IdDelegante is not None
+    }
+    delegante = None
+    if usuario is not None:
+        delegante = reemplazo.puesto_libre(usuario, actor, ocupados)
+    elif actor in ocupados:
         raise problema(
             409, "DECISION_DUPLICADA", "El aprobador ya emitió una decisión."
         )
@@ -107,8 +166,9 @@ def decidir(
 
     conn.execute(
         text("""
-        INSERT Credito.CreditoRevisionVoto(IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion)
-        VALUES(:revision,:actor,:nivel,:decision,:observacion)
+        INSERT Credito.CreditoRevisionVoto
+            (IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante)
+        VALUES(:revision,:actor,:nivel,:decision,:observacion,:delegante)
         """),
         {
             "revision": revision,
@@ -116,6 +176,7 @@ def decidir(
             "nivel": nivel,
             "decision": datos.decision,
             "observacion": datos.observacion,
+            "delegante": delegante,
         },
     )
     estado = "PENDIENTE"

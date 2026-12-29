@@ -1,0 +1,268 @@
+"""SEG-011/012. El bloqueo temporal es independiente del estado administrativo."""
+
+from datetime import UTC, datetime
+from hashlib import sha256
+from uuid import uuid4
+
+import httpx
+from sqlalchemy import Connection, text
+from sqlalchemy.exc import SQLAlchemyError
+from workos.exceptions import BaseRequestException
+
+from app.core.config.settings import get_settings
+from app.core.database import entidad
+from app.core.database.db import get_engine
+from app.core.security.auth import Usuario, revocar_sesion_local
+from app.core.tareas.ejecutor import Conteo
+from app.integrations.workos_client import get_workos
+from app.modules.auth import repository
+from app.modules.parametros import personal as politica
+
+
+def vigente(u: Usuario, inicio: int) -> bool:
+    with get_engine("seguridad").connect() as conn:
+        roles = conn.scalar(
+            text(
+                """
+            SELECT RolesWorkOS FROM Organizacion.Usuarios WHERE IdEntidad=:e
+              AND ((KeyUsuario=:k AND Estado='Activo') OR
+                   (KeyUsuario IS NULL AND Email=:correo AND Estado IN ('Activo','Invitado')))
+              AND (CortePersonalUTC IS NULL OR CortePersonalUTC<:inicio)
+              AND BajaPersonalUTC IS NULL
+              AND (BloqueoPersonalHasta IS NULL OR BloqueoPersonalHasta<=SYSUTCDATETIME())
+              AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<=SYSUTCDATETIME())
+              AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>SYSUTCDATETIME())
+              AND (SoporteTemporal=0 OR (VigenteDesdeUTC IS NOT NULL AND VigenteHastaUTC IS NOT NULL))
+              AND COALESCE(UltimoAcceso,FechaCreacion)>DATEADD(day,-COALESCE(:dias,DiasSinUso),GETDATE())
+        """
+            ),
+            {
+                "e": entidad.id_actual(),
+                "k": u.id_usuario,
+                "correo": u.email,
+                "dias": politica.leer(politica.DESUSO)[0],
+                "inicio": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
+            },
+        )
+        return bool(roles) and set(roles.split(",")) == set(u.roles)
+
+
+def registrar_ingreso(u: Usuario) -> bool:
+    try:
+        with get_engine("seguridad").begin() as conn:
+            params = {
+                "e": entidad.id_actual(),
+                "k": u.id_usuario,
+                "dias": politica.leer(politica.DESUSO)[0],
+                "h": sha256(u.id_sesion.encode()).digest(),
+            }
+            usuario = conn.scalar(
+                text(
+                    """
+                UPDATE Organizacion.Usuarios SET IntentosFallidos=0,BloqueoPersonalHasta=NULL,UltimoAcceso=GETDATE(),IngresoPersonalUTC=SYSUTCDATETIME()
+                OUTPUT INSERTED.UsuarioID WHERE IdEntidad=:e AND KeyUsuario=:k AND Estado='Activo'
+                  AND BajaPersonalUTC IS NULL
+                  AND (BloqueoPersonalHasta IS NULL OR BloqueoPersonalHasta<=SYSUTCDATETIME())
+                  AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<=SYSUTCDATETIME())
+                  AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>SYSUTCDATETIME())
+                  AND (SoporteTemporal=0 OR (VigenteDesdeUTC IS NOT NULL AND VigenteHastaUTC IS NOT NULL))
+                  AND COALESCE(UltimoAcceso,FechaCreacion)>DATEADD(day,-COALESCE(:dias,DiasSinUso),GETDATE())
+            """
+                ),
+                params,
+            )
+            if usuario is None:
+                return False
+            conn.execute(
+                text("""
+                IF NOT EXISTS(SELECT 1 FROM Seguridad.SesionPersonal WITH(UPDLOCK,HOLDLOCK)
+                    WHERE IdEntidad=:e AND Huella=:h)
+                INSERT Seguridad.SesionPersonal(IdEntidad,UsuarioID,Huella) VALUES(:e,:u,:h)
+            """),
+                {**params, "u": usuario},
+            )
+            return True
+    except SQLAlchemyError:
+        return False
+
+
+def evento(
+    conn: Connection,
+    usuario: int,
+    tipo: str,
+    revocar: bool,
+    clave: str | None = None,
+    origen: datetime | None = None,
+) -> None:
+    params = {
+        "e": entidad.id_actual(),
+        "u": usuario,
+        "t": tipo,
+        "r": int(revocar),
+        "id": clave or uuid4().hex,
+        "origen": origen,
+    }
+    conn.execute(
+        text("""
+        INSERT Seguridad.EventoPersonal(IdEntidad,UsuarioID,Evento,Tipo,Revocar,OrigenUTC)
+        VALUES(:e,:u,:id,:t,:r,:origen)
+    """),
+        params,
+    )
+    if revocar:
+        conn.execute(
+            text("""
+            UPDATE Organizacion.Usuarios SET CortePersonalUTC=SYSUTCDATETIME()
+            WHERE IdEntidad=:e AND UsuarioID=:u
+        """),
+            params,
+        )
+        for huella in conn.scalars(
+            text("""
+            DELETE Seguridad.SesionPersonal OUTPUT deleted.Huella WHERE IdEntidad=:e AND UsuarioID=:u
+        """),
+            params,
+        ).all():
+            repository.invalidar_sesion(conn, huella, "Administrador")
+
+
+def procesar(
+    conn: Connection,
+    clave: str,
+    key: str,
+    fallo: bool,
+    factor: bool = False,
+    origen: datetime | None = None,
+) -> bool:
+    params = {"e": entidad.id_actual(), "k": key, "id": clave}
+    fila = conn.execute(
+        text("""
+        SELECT UsuarioID,Estado,IngresoPersonalUTC FROM Organizacion.Usuarios WITH(UPDLOCK,HOLDLOCK)
+        WHERE IdEntidad=:e AND KeyUsuario COLLATE Latin1_General_100_BIN2=:k
+    """),
+        params,
+    ).one_or_none()
+    if not fila or conn.scalar(
+        text(
+            "SELECT 1 FROM Seguridad.EventoPersonal WHERE IdEntidad=:e AND Evento=:id"
+        ),
+        params,
+    ):
+        return False
+    bloquear = False
+    if fallo and (
+        origen is None
+        or fila.IngresoPersonalUTC is None
+        or origen > fila.IngresoPersonalUTC
+    ):
+        umbral, minutos = politica.leer(politica.INTENTOS, politica.BLOQUEO)
+        bloquear = bool(
+            conn.scalar(
+                text("""
+            UPDATE Organizacion.Usuarios SET
+              IntentosFallidos=CASE WHEN BloqueoPersonalHasta IS NOT NULL THEN 1 ELSE ISNULL(IntentosFallidos,0)+1 END,
+              BloqueoPersonalHasta=CASE WHEN (CASE WHEN BloqueoPersonalHasta IS NOT NULL THEN 1
+                  ELSE ISNULL(IntentosFallidos,0)+1 END)>=COALESCE(:umbral,UmbralPersonal)
+                  THEN DATEADD(minute,COALESCE(:minutos,MinutosBloqueo),SYSUTCDATETIME()) END
+            OUTPUT INSERTED.BloqueoPersonalHasta
+            WHERE IdEntidad=:e AND UsuarioID=:usuario AND Estado='Activo'
+              AND (BloqueoPersonalHasta IS NULL OR BloqueoPersonalHasta<=SYSUTCDATETIME())
+        """),
+                {
+                    **params,
+                    "usuario": fila.UsuarioID,
+                    "umbral": umbral,
+                    "minutos": minutos,
+                },
+            )
+        )
+    tipo = (
+        ("Bloqueo" if bloquear else "Intento")
+        if fallo
+        else ("Factor" if factor else "Datos")
+    )
+    evento(conn, fila.UsuarioID, tipo, bloquear or factor, clave, origen)
+    return True
+
+
+def despachar() -> int:
+    """Reintentar cierres tras el commit local."""
+    cfg = get_settings()
+    e = entidad.id_actual()
+    org = next((x.organizacion for x in entidad.entidades_activas() if x.id == e), None)
+    if e == 1 and not org:
+        org = cfg.workos_organization_id
+    with get_engine("seguridad").connect() as conn:
+        filas = conn.execute(
+            text("""
+            SELECT TOP(100) p.Evento,p.Tipo,p.UsuarioID,p.Revocar,p.HuellaObjetivo,u.KeyUsuario
+            FROM Seguridad.EventoPersonal p JOIN Organizacion.Usuarios u
+            ON u.IdEntidad=p.IdEntidad AND u.UsuarioID=p.UsuarioID
+            WHERE p.IdEntidad=:e AND p.Revocar=1
+            ORDER BY p.Revocar DESC,p.CreadoUTC
+        """),
+            {"e": e},
+        ).all()
+    errores = 0
+    for f in filas:
+        revocar = bool(f.Revocar and f.KeyUsuario)
+        if revocar and org:
+            try:
+                gestion = get_workos().user_management
+                for sesion in gestion.list_sessions(user_id=f.KeyUsuario):
+                    if (
+                        f.HuellaObjetivo is not None
+                        and sha256(sesion.id.encode()).digest() != f.HuellaObjetivo
+                    ):
+                        continue
+                    if sesion.organization_id == org and sesion.status == "active":
+                        gestion.revoke_session(session_id=sesion.id)
+                        revocar_sesion_local(sesion.id)
+                revocar = False
+            except (RuntimeError, BaseRequestException, httpx.HTTPError):
+                revocar = True
+        errores += int(revocar)
+        with get_engine("seguridad").begin() as conn:
+            conn.execute(
+                text("""
+                UPDATE Seguridad.EventoPersonal SET Revocar=CASE WHEN :r=0 THEN 0 ELSE Revocar END WHERE IdEntidad=:e AND Evento=:id
+            """),
+                {"e": e, "id": f.Evento, "r": int(revocar)},
+            )
+    return errores
+
+
+def ejecutar() -> Conteo:
+    with get_engine("seguridad").begin() as conn:
+        ids = conn.scalars(
+            text("""
+            UPDATE Organizacion.Usuarios SET Estado='Inactivo'
+            OUTPUT inserted.UsuarioID WHERE IdEntidad=:e AND Estado IN ('Activo','Invitado')
+              AND (KeyUsuario IS NULL OR KeyUsuario<>'sys') AND (
+                VigenteHastaUTC<=SYSUTCDATETIME() OR BajaPersonalUTC IS NOT NULL
+                OR (SoporteTemporal=1 AND (VigenteDesdeUTC IS NULL OR VigenteHastaUTC IS NULL))
+                OR COALESCE(UltimoAcceso,FechaCreacion)<=DATEADD(day,-COALESCE(:dias,DiasSinUso),GETDATE()))
+        """),
+            {"e": entidad.id_actual(), "dias": politica.leer(politica.DESUSO)[0]},
+        ).all()
+        for usuario in ids:
+            evento(conn, usuario, "InactividadOVencimiento", True)
+        # SES_CIERRE_VENCIDAS y comprobar_actividad invalidan localmente. Solo
+        # reenviar a WorkOS el cierre de ese sid, incluso tras un nuevo ingreso.
+        conn.execute(
+            text("""
+            INSERT Seguridad.EventoPersonal
+                (IdEntidad,UsuarioID,Evento,Tipo,Revocar,Avisado,HuellaObjetivo)
+            SELECT s.IdEntidad,s.UsuarioID,CONCAT('cierre-',CONVERT(varchar(64),s.Huella,2)),
+                i.Motivo,1,1,s.Huella
+            FROM Seguridad.SesionPersonal s
+            JOIN Seguridad.SesionInvalidada i ON i.HuellaSesion=s.Huella
+            WHERE s.IdEntidad=:e AND i.Motivo IN ('Inactividad','Maximo')
+            AND NOT EXISTS (SELECT 1 FROM Seguridad.EventoPersonal p WITH (UPDLOCK,HOLDLOCK)
+                WHERE p.IdEntidad=s.IdEntidad AND p.Evento=CONCAT('cierre-',CONVERT(varchar(64),s.Huella,2)))
+        """),
+            {"e": entidad.id_actual()},
+        )
+    from app.modules.auth.avisos_personal import enviar_pendientes
+
+    return Conteo(len(ids), len(ids), despachar() + enviar_pendientes())

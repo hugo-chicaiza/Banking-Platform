@@ -85,6 +85,8 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612281100_plataforma_alta_eventos",
         "202612281200_sesion_actividad_entidad",
         "202612281201_acceso_sin_entidad",
+        "202612291000_par_i06_organigrama",
+        "202612291100_par_i06_eventos",
     ),
 }
 
@@ -108,7 +110,43 @@ YA_APLICADA = {
         "SELECT CASE WHEN OBJECT_ID(N'Auditoria.AccesoSinEntidad') IS NULL "
         "THEN 0 ELSE 1 END"
     ),
+    "202612291000_par_i06_organigrama": (
+        "SELECT CASE WHEN OBJECT_ID(N'Organizacion.Encargo') IS NULL THEN 0 ELSE 1 END"
+    ),
+    "202612291100_par_i06_eventos": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Sistema.Tarea "
+        "WHERE Codigo = 'ORG_ENCARGO_FIN' AND Estado = 'A') THEN 1 ELSE 0 END"
+    ),
 }
+
+# Exigen las claves de la fase 3 y la política de la fase 4: se ensayan con ellas puestas.
+# Cada una con la consulta que dice (1) si la copia ya la trae, y entonces no se revierte
+POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
+    (
+        "cooperativa",
+        "202612291200_par_i01_oficinas",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Organizacion.ActividadOficina') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612291400_par_i06_voto_delegado",
+        (
+            "SELECT CASE WHEN COL_LENGTH(N'Credito.CreditoAprobacion', N'IdDelegante') "
+            "IS NULL THEN 0 ELSE 1 END"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612291500_par_i01_autorizaciones",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Organizacion.AutorizacionOperacion') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
+    ),
+)
 
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles
 MIGRACIONES_DATOS: tuple[tuple[DbName, str], ...] = (
@@ -310,7 +348,14 @@ def cambios_de_huella(antes: dict[str, Any], despues: dict[str, Any]) -> list[st
 
 # Filas que siembra una migración: si queda aplicada (no estaba y no se revierte al
 # final), la tabla termina con exactamente esas filas de más
-SIEMBRA = {"202612281100_plataforma_alta_eventos": {"Auditoria.TipoEvento": 2}}
+SIEMBRA = {
+    "202612281100_plataforma_alta_eventos": {"Auditoria.TipoEvento": 2},
+    "202612291100_par_i06_eventos": {
+        "Auditoria.TipoEvento": 12,
+        "Sistema.Tarea": 1,
+        "Seguridad.TransaccionesInterfaz": 1,
+    },
+}
 
 
 def filas_distintas(
@@ -1523,6 +1568,17 @@ class Ensayo:
             self.fase4(fase4, "activar_*.sql")
             self.fase4_puesta = True
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
+        posteriores: list[tuple[DbName, str]] = []
+        with self.paso("migraciones posteriores a la fase 4"):
+            for base, nombre, ya_aplicada in POSTERIORES:
+                nueva = not self.filas(base, ya_aplicada)[0][0]
+                carpeta_base = _BACKEND / "migrations" / base
+                up = carpeta_base / f"{nombre}.up.sql"
+                self.aplicar(base, up)
+                if nueva:
+                    posteriores.append((base, nombre))
+                    self.aplicar(base, carpeta_base / f"{nombre}.down.sql")
+                    self.aplicar(base, up)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales, por_entidad)
         with self.paso("fase 4: INSERT sin IdEntidad con contexto 2"):
@@ -1537,6 +1593,10 @@ class Ensayo:
                 self.fallo(f"respaldo {base}: {describir(exc)}")
 
         def revertir() -> None:
+            with self.paso("migraciones posteriores a la fase 4: down"):
+                for base, nombre in posteriores[::-1]:
+                    carpeta_base = _BACKEND / "migrations" / base
+                    self.aplicar(base, carpeta_base / f"{nombre}.down.sql")
             with self.paso("fase 4: desactivar y bajar"):
                 self.fase4(
                     fase4,

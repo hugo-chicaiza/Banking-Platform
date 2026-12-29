@@ -24,6 +24,7 @@ from app.modules.auth import (
 )
 from app.modules.auth.schemas import RolUpdate
 from app.modules.caja.repository import jornada_abierta_de_usuario
+from app.modules.seguridad import segregacion
 
 CODIGO = "SEG-USUARIO-ROLES"
 TIPO = "UsuarioRoles"
@@ -99,6 +100,7 @@ class CambioRoles:
         fila = self._fila(conn, objetivo)
         datos = RolUpdate.model_validate(contenido)
         nuevos = normalizar_roles(datos.roles, datos.rol)
+        segregacion.validar_asignacion(conn, nuevos)
         membresia = service._membresia(fila["KeyUsuario"])
         anteriores = service._roles(fila)
         if (
@@ -141,6 +143,7 @@ class CambioRoles:
             )
         anteriores = tuple(contenido["anteriores"])
         nuevos = normalizar_roles(contenido["roles"], None)
+        segregacion.validar_asignacion(conn, nuevos)
         if not politica_roles.vigente().requiere_aprobacion(
             actor.roles, anteriores, nuevos
         ):

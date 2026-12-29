@@ -38,6 +38,7 @@ CATALOGO: tuple[Modulo, ...] = (
     Modulo("catalogos", "Catálogos", base=True),
     Modulo("parametros", "Parámetros", base=True),
     Modulo("sistema", "Sistema y tareas", base=True),
+    Modulo("notificaciones", "Notificaciones", base=True),
     Modulo("clientes", "Clientes"),
     Modulo("contabilidad", "Contabilidad"),
     Modulo("productos", "Productos", dependencias=("contabilidad",)),

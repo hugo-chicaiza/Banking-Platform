@@ -1,6 +1,7 @@
 """BOV-01..06: contrato HTTP, permisos y consistencia financiera con rollback."""
 
 from copy import deepcopy
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -499,3 +500,20 @@ def test_contador_solo_consulta_agencias_asignadas(ctx):
     ctx.usuario = replace(ctx.usuario, id_agencias=("001", "002"))
     assert ctx.client.get(f"{BASE}/bovedas?idAgencia=002").json()[0]["idBoveda"] == 2
     assert ctx.client.get(f"{BASE}/bovedas/2").status_code == 200
+
+
+def test_el_responsable_de_la_novedad_no_aprueba_el_arqueo(ctx):
+    ctx.arqueo_historico()
+    ctx.crear_novedad(
+        ctx.conn,
+        {
+            "arqueo": 1,
+            "responsable": 9,
+            "monto": Decimal(20),
+            "vence": datetime(2027, 1, 30),
+            "asiento": None,
+        },
+    )
+    ctx.como("SUPERVISOR", actor=9)
+    r = ctx.client.post(f"{BASE}/arqueos/1/aprobacion")
+    assert r.json()["code"] == "RESPONSABLE_NO_RESUELVE_NOVEDAD"

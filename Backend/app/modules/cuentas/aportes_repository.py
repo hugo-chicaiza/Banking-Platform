@@ -11,6 +11,7 @@ from app.core.database.entidad import declarar_recurso
 from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad import cuentas_producto
 from app.modules.contabilidad.asientos import cuenta_imputable_ordinaria
+from app.modules.organizacion import segmento
 from app.modules.organizacion.repository import obtener_entidad
 
 
@@ -86,7 +87,10 @@ def grupo_capital(
 ) -> int | None:
     """Resuelve CAPITAL en el cat?logo institucional del segmento configurado."""
     entidad = obtener_entidad(conn)
-    if entidad is None or entidad["segmento"] not in (1, 2, 3, 4, 5):
+    # El historial manda sobre la ficha y se mira a la fecha del corte
+    if entidad is None or (
+        segmento.vigente(conn, fecha) or entidad["segmento"]
+    ) not in (1, 2, 3, 4, 5):
         return None
     subproducto = conn.scalar(
         text("""
