@@ -749,6 +749,16 @@ def _validar(
     if diferido is not None:
         raise Rechazo(diferido, "05")
 
+    if repository.canal_fuera_de_horario(conn, canal, peticion.fecha_hora):
+        raise Rechazo(
+            problema(
+                409,
+                "CANAL_FUERA_DE_HORARIO",
+                "El canal está fuera de su horario de atención.",
+            ),
+            "05",
+        )
+
     try:
         adaptador.validar(conn, peticion, ingreso)
         if fila_cuenta["Estado"] not in ESTADOS_ADMITIDOS[naturaleza]:
