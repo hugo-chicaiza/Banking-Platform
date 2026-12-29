@@ -23,6 +23,7 @@ from app.modules.clientes.schemas import (
     ContenidoEdicion,
     DocumentoPrincipal,
 )
+from app.modules.notificaciones import eventos
 from app.modules.parametros.service import hoy
 
 CODIGO_EDICION = "CLI-EDITAR"
@@ -119,6 +120,7 @@ class EdicionCliente:
             )
         service.validar_cambios_sensibles(conn, fila, cambios, hoy())
         motivo = f"Cambio aprobado (solicitud {id_solicitud})"
+        cambiados = set(cambios)  # un solo aviso por solicitud
         if {"identificacion", "tipo_documento"} & cambios.keys():
             finales = fila | cambios
             tipo_documento = finales["tipo_documento"]
@@ -202,6 +204,7 @@ class EdicionCliente:
                 if k not in {"identificacion", "tipo_documento"}
             }
             if not cambios:
+                eventos.datos_cambiados(conn, fila["id_cliente"], cambiados)
                 return
 
         historial = [
@@ -232,6 +235,7 @@ class EdicionCliente:
                 valor_nuevo=nuevo,
                 id_solicitud=id_solicitud,
             )
+        eventos.datos_cambiados(conn, fila["id_cliente"], cambiados)
 
 
 OPERACION_EDICION = Operacion(

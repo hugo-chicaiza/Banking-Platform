@@ -17,6 +17,7 @@ from app.core.security import plataforma
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.core.security.permisos import PERMISOS
 from app.main import app
+from app.modules.tarjetas import pruebas_router as tarjetas_pruebas
 from app.modules.tarjetas import router as tarjetas_router
 from tests.sesion import USUARIO, simular_sesion, usuario_con_roles
 
@@ -1392,7 +1393,7 @@ def _pin_pad_simulado_habilitado(monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        tarjetas_router, "get_settings", lambda: SimpleNamespace(app_env="development")
+        tarjetas_pruebas, "get_settings", lambda: SimpleNamespace(app_env="development")
     )
 
 

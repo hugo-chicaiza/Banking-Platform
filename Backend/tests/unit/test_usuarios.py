@@ -29,6 +29,7 @@ from app.modules.auth import agencias_repository as agencias_repo
 from app.modules.auth import repository, service
 from app.modules.caja import repository as caja_repo
 from app.modules.organizacion import repository as org_repo
+from app.modules.seguridad import segregacion
 from tests.sesion import ID_AUDITORIA, simular_sesion, usuario_con_roles
 
 ORG = "org_enquocoop"
@@ -1599,6 +1600,27 @@ def test_usuario_vinculado_puede_tener_varios_roles(client, base, workos):
     assert set(r.json()["roles"]) == {"CAJERO", "AUDITOR"}
     assert set(base.usuarios[2]["RolesWorkOS"].split(",")) == {"CAJERO", "AUDITOR"}
     assert service._slugs(workos.membresias["user_2"]) == {"org-cajero", "org-auditor"}
+
+
+def test_asignacion_rechaza_permisos_incompatibles_de_distintos_roles(
+    client, base, workos, monkeypatch
+):
+    monkeypatch.setattr(segregacion, "activa", lambda: True)
+    monkeypatch.setattr(
+        segregacion,
+        "_pares",
+        lambda conn: [("tarjetas.aprobarSolicitud", "tarjetas.emitir")],
+    )
+    anteriores = base.usuarios[2]["RolesWorkOS"]
+    roles_workos = service._slugs(workos.membresias["user_2"])
+
+    respuesta = client.put(f"{BASE}/2/roles", json={"roles": ["ASESOR", "SUPERVISOR"]})
+
+    assert respuesta.status_code == 422, respuesta.text
+    assert respuesta.json()["code"] == "PERMISOS_INCOMPATIBLES"
+    assert base.usuarios[2]["RolesWorkOS"] == anteriores
+    assert service._slugs(workos.membresias["user_2"]) == roles_workos
+    assert "update_organization_membership" not in workos.nombres()
 
 
 def test_multirrol_pendiente_exige_vinculo(client, base, workos):

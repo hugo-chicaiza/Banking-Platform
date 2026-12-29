@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     limite_peticiones_activo: bool = True
     editor_accesos_activo: bool = False
     editor_funciones_activo: bool = False
+    # SEG-I03: valida incompatibilidades por entidad una vez aplicada su migración.
+    segregacion_funciones_activa: bool = False
     # Activar una segunda cooperativa. Solo development: con bases locales
     # `*_desechable`; en Azure sigue bloqueada aunque se encienda.
     activacion_entidades_habilitada: bool = False
