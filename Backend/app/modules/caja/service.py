@@ -146,10 +146,6 @@ def listar_cajas_fisicas(
         id_agencia,
         frozenset({"ADMIN"}),
     )
-    # PAR-I06: por encargo, solo la agencia en la que se reemplaza
-    if reemplazo.usadas(usuario) and agencia != exigir_agencia(usuario):
-        raise problema(403, "SIN_ACCESO_AGENCIA", "No tiene acceso a esa agencia.")
-
     filas = repo.listar_cajas_fisicas(
         conn,
         agencia,

@@ -221,6 +221,52 @@ def test_movimiento_de_boveda_por_encargo(motor, dia, monkeypatch):
     assert ctx.state["solicitudes"][2]["estado"] == "PENDIENTE"
 
 
+def _dos_agencias():
+    """Autorizado además en la 002; el jefe reemplazado solo cubre la 001."""
+    return replace(usuario(), id_agencias=("001", "002"))
+
+
+@pytest.mark.parametrize(
+    "ruta",
+    [
+        f"{BOVEDA}/bovedas?idAgencia=002",
+        f"{BOVEDA}/bovedas/2",
+        f"{BOVEDA}/bovedas/2/arqueos",
+        f"{BOVEDA}/solicitudes-movimiento?idAgencia=002",
+        f"{BOVEDA}/solicitudes-movimiento/1",
+        f"{CAJA_BASE}/jornadas?idAgencia=002",
+        f"{CAJA_BASE}/jornadas/55",
+        f"{CAJA_BASE}/cajas-fisicas?idAgencia=002",
+    ],
+)
+def test_el_encargo_no_abre_otra_agencia(motor, dia, monkeypatch, ruta):
+    monkeypatch.setitem(
+        ACTORES, "user_jefe", replace(ACTORES["user_jefe"], agencias=("001",))
+    )
+    encargar(motor)
+    if ruta.startswith(BOVEDA):
+        ctx = BovedaContexto(monkeypatch)
+        ctx.como("CAJERO", actor=CAJERO_VENTANILLA, agencia="002")
+        # Sin bóveda destino en la 001, que sí la haría visible
+        creada = ctx.client.post(
+            f"{BOVEDA}/bovedas/2/solicitudes-movimiento",
+            json=ctx.movimiento(tipo="ProvisionExterna"),
+        )
+        assert creada.status_code == 201, creada.text
+        aplicacion, cliente = ctx.app, ctx.client
+    else:
+        ctx = crear_contexto(monkeypatch, caja_router)
+        ctx.id_interno = REEMPLAZO
+        ctx.app.dependency_overrides[resolver_id_interno] = lambda: REEMPLAZO
+        ctx.fake("obtener_jornada", {**JORNADA, "IdAgencia": "002"})
+        aplicacion, cliente = ctx.app, ctx.cliente
+    aplicacion.dependency_overrides[usuario_actual] = _dos_agencias
+    r = cliente.get(ruta)
+    assert r.status_code in (403, 404), r.text
+    if ruta.endswith("/solicitudes-movimiento/1"):
+        assert cliente.post(f"{ruta}/aprobacion").status_code == 403
+
+
 # --- Crédito ----------------------------------------------------------------
 
 
