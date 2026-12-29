@@ -287,7 +287,9 @@ def test_el_reemplazo_ve_las_solicitudes_de_credito(
         solicitudes_api.expediente, "documento_operador", lambda _: "QA"
     )
     monkeypatch.setattr(
-        solicitudes_api.politica_roles, "vigente", lambda: MagicMock(niveles={})
+        solicitudes_api.politica_roles,
+        "vigente",
+        lambda: MagicMock(niveles={"APROBADOR_CREDITO": 3}),
     )
     monkeypatch.setattr(solicitudes_api.registro, "hoy", lambda: DESDE)
     conn = MagicMock()
@@ -295,3 +297,4 @@ def test_el_reemplazo_ve_las_solicitudes_de_credito(
     solicitudes_api._buscar(conn, usuario(roles=roles), None, 1, 25)
     enviados = conn.execute.call_args.args[1]
     assert (enviados["propias"], enviados["revisor"]) == esperado
+    assert enviados["nivel"] == (3 if esperado[1] else 0)

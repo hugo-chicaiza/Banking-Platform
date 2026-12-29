@@ -132,15 +132,15 @@ def _buscar(
     visor = exigir_id_interno(usuario.interno())
     actor = visor if "ASESOR" in usuario.roles else None
     revisor = "APROBADOR_CREDITO" in usuario.roles and actor is None
-    nivel = (
-        politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0) if revisor else 0
-    )
     # PAR-I06: el reemplazo ve además lo que puede decidir, sin perder lo propio
     delegado = not revisor and bool(
         reemplazo.jefes_de_credito(usuario, reemplazo.VER_SOLICITUDES)
     )
     propias = not revisor and bool(set(ROLES_LECTURA) & set(usuario.roles))
     revisor = revisor or delegado
+    nivel = (
+        politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0) if revisor else 0
+    )
     documento = expediente.documento_operador(visor) if revisor else None
     if revisor and not propias:
         agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
