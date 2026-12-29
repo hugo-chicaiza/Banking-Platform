@@ -38,7 +38,7 @@ SEGUNDO = {
     "nombres": "Berta",
     "apellidos": "Prueba",
     "email": "segunda.admin@ejemplo.invalid",
-    "cedula": "0926687856",
+    "cedula": "0926687856",  # dato-sintetico
 }
 
 
@@ -748,7 +748,7 @@ TERCERA = {
     "nombres": "Carla",
     "apellidos": "Prueba",
     "email": "tercera.admin@ejemplo.invalid",
-    "cedula": "1104680135",
+    "cedula": "1104680135",  # dato-sintetico
 }
 
 
