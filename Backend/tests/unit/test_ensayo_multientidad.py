@@ -248,7 +248,7 @@ class Falso(e.Ensayo):
     def politicas(self, base):
         return self.sueltas
 
-    def filas(self, base, sql):
+    def filas(self, base, sql, *params, nombre=""):
         # La copia que trae las migraciones trae también las posteriores
         return [(int(self.estados[base][0]),)]
 
