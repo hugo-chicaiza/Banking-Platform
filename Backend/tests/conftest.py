@@ -43,6 +43,15 @@ def eventos_auditados(monkeypatch) -> list[audit.EventoAuditoria]:
 
 
 @pytest.fixture(autouse=True)
+def _sin_encargos(monkeypatch):
+    """Nadie tiene encargos (PAR-I06) salvo que la prueba instale otra lectura."""
+    from app.modules.aprobaciones import reemplazo
+
+    monkeypatch.setattr(reemplazo, "_encargos_de", lambda *_: [])
+    monkeypatch.setattr(reemplazo, "_reemplazaba", lambda *_: False)
+
+
+@pytest.fixture(autouse=True)
 def _sin_sobres_de_pin(monkeypatch):
     """Sin almacén de sobres de PIN salvo que la prueba instale uno: ninguna prueba
     escribe en disco ni conecta a MongoDB por la configuración local (.env).

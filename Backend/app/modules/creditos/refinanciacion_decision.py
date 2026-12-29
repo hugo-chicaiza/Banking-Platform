@@ -8,6 +8,8 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
+from app.core.security.auth import Usuario
+from app.modules.aprobaciones import reemplazo
 from app.modules.creditos import refinanciacion, resolucion
 
 
@@ -33,6 +35,7 @@ def decidir(
     nivel: int,
     fecha: date,
     datos: DecisionRevision,
+    usuario: Usuario | None = None,
 ) -> ResultadoDecision:
     # El orden de bloqueo coincide con la solicitud y con los pagos del crédito.
     refinanciacion._bloquear_credito(conn, credito, agencia)
@@ -65,7 +68,7 @@ def decidir(
             "La propuesta corresponde a otra fecha contable. Solicite una nueva revisi?n.",
         )
 
-    resolucion._excluir_participantes(conn, fila, actor)
+    resolucion._excluir_participantes(conn, fila, actor, usuario)
     minimo_vigente, votos_vigentes = resolucion.regla(
         conn, fila["Capital"] + fila["InteresCapitalizado"], fecha, agencia
     )
@@ -78,13 +81,19 @@ def decidir(
 
     votos = conn.execute(
         text("""
-        SELECT UsuarioID,Decision,NivelJerarquia
+        SELECT UsuarioID,Decision,NivelJerarquia,IdDelegante
         FROM Credito.CreditoRevisionVoto WITH (UPDLOCK,HOLDLOCK)
         WHERE IdRevision=:revision
         """),
         {"revision": revision},
     ).all()
-    if any(v.UsuarioID == actor for v in votos):
+    ocupados = {v.UsuarioID for v in votos} | {
+        v.IdDelegante for v in votos if v.IdDelegante is not None
+    }
+    delegante = None
+    if usuario is not None:
+        delegante = reemplazo.puesto_libre(usuario, actor, ocupados)
+    elif actor in ocupados:
         raise problema(
             409, "DECISION_DUPLICADA", "El aprobador ya emitió una decisión."
         )
@@ -107,8 +116,9 @@ def decidir(
 
     conn.execute(
         text("""
-        INSERT Credito.CreditoRevisionVoto(IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion)
-        VALUES(:revision,:actor,:nivel,:decision,:observacion)
+        INSERT Credito.CreditoRevisionVoto
+            (IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante)
+        VALUES(:revision,:actor,:nivel,:decision,:observacion,:delegante)
         """),
         {
             "revision": revision,
@@ -116,6 +126,7 @@ def decidir(
             "nivel": nivel,
             "decision": datos.decision,
             "observacion": datos.observacion,
+            "delegante": delegante,
         },
     )
     estado = "PENDIENTE"

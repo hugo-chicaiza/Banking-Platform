@@ -232,9 +232,19 @@ class RegistroAuditado:
             tabla=objetivo or e["tabla"],
             id_objetivo=id_objetivo or self.id_registro or "",
             descripcion=_descripcion(usuario, e["detalle"], self),
-            cambios=cambios,
+            cambios=_con_encargo(usuario, cambios),
         )
         self._confirmado = True
+
+
+def _con_encargo(
+    usuario: Usuario, cambios: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """PAR-I06: el reemplazo actúa con su identidad y queda el delegante."""
+    from app.modules.aprobaciones import reemplazo
+
+    constancia = reemplazo.confirmar(usuario)
+    return {**(cambios or {}), "encargos": constancia} if constancia else cambios
 
 
 def _agencia_leida(usuario: Usuario) -> str | None:

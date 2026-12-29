@@ -544,7 +544,7 @@ def test_los_datos_van_antes_de_revertir_y_la_copia_vuelve(tmp_path):
     # Devuelta la copia, la prueba de fuga de siempre y las reversiones
     esperado += ["fuga cooperativa", "fuga seguridad"]
     # Las posteriores a la fase 4 bajan antes que sus políticas
-    esperado += [f"{base} {n}.down.sql" for base, n, _ in e.POSTERIORES]
+    esperado += [f"{base} {n}.down.sql" for base, n, _ in e.POSTERIORES[::-1]]
     esperado += ["cooperativa desactivar_A.sql"]
     assert f.registro[inicio : inicio + len(esperado)] == esperado
 

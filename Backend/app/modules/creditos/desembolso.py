@@ -36,7 +36,8 @@ _SOLICITUD = text("""
 """)
 _APROBADOR = text("""
     SELECT 1 FROM Credito.CreditoAprobacion WITH (HOLDLOCK)
-    WHERE IdSolicitud=:id AND UsuarioID=:actor AND Decision='APROBAR'
+    WHERE IdSolicitud=:id AND (UsuarioID=:actor OR IdDelegante=:actor)
+      AND Decision='APROBAR'
 """)
 _CUENTA = """
     SELECT 1
