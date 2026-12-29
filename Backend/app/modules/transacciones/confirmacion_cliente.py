@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, CursorResult, text
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
@@ -125,23 +125,38 @@ def vencer_pendientes() -> Conteo:
 # --- Comunes -----------------------------------------------------------------------
 
 
-def _leer(conn: Connection, id_operacion: int, *, bloquear: bool = False) -> Fila:
-    bloqueo = "WITH (UPDLOCK, HOLDLOCK)" if bloquear else ""
-    fila = (
+def _identificar(conn: Connection, id_operacion: int) -> Fila:
+    """Lo que hace falta para saber qué bloquear; no cambia después de crearse."""
+    return _una(
         conn.execute(
-            text(f"""
+            text("""
+            SELECT IdCliente, IdCuenta, IdCuentaDestino, IdCanal, ClaveIdempotencia
+            FROM Transacciones.OperacionInusual
+            WHERE IdOperacion = :id
+        """),
+            {"id": id_operacion},
+        )
+    )
+
+
+def _bloquear(conn: Connection, id_operacion: int) -> Fila:
+    return _una(
+        conn.execute(
+            text("""
             SELECT IdOperacion, IdCliente, IdCuenta, IdCuentaDestino, IdCanal,
                    TipoTransaccion, Monto, ComisionReservada, ClaveIdempotencia, Huella,
                    Contenido, HashContenido, IdCajero, IdJornadaCaja, IdAgencia,
                    IdSolicitud, Estado, Vence, IdRetencion, IdTransaccion
-            FROM Transacciones.OperacionInusual {bloqueo}
+            FROM Transacciones.OperacionInusual WITH (UPDLOCK, HOLDLOCK)
             WHERE IdOperacion = :id
-        """),  # nosec B608 - solo constantes del codigo
+        """),
             {"id": id_operacion},
         )
-        .mappings()
-        .one_or_none()
     )
+
+
+def _una(resultado: CursorResult[Any]) -> Fila:
+    fila = resultado.mappings().one_or_none()
     if fila is None:
         raise _no_encontrada()
     return dict(fila)
@@ -162,7 +177,7 @@ def _tomar(
 
     La de otro cliente responde igual que una que no existe.
     """
-    previa = _leer(conn, id_operacion)
+    previa = _identificar(conn, id_operacion)
     if id_cliente is not None and previa["IdCliente"] != id_cliente:
         raise _no_encontrada()
     if confirma:
@@ -177,7 +192,7 @@ def _tomar(
         clientes_repo.bloquear_cliente(conn, titular)
     for id_ in cuentas:
         repository.obtener_cuenta(conn, id_)
-    return _leer(conn, id_operacion, bloquear=True), nucleo.reloj(conn)
+    return _bloquear(conn, id_operacion), nucleo.reloj(conn)
 
 
 def _ejecutar(
