@@ -242,6 +242,8 @@ def expediente_aprobacion(
     actor = exigir_id_interno(usuario.interno())
     agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     nivel = politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0)
+    # Antes de la transacción: puede consultar al proveedor de identidad
+    delegaciones = reemplazo.acceso_de_credito(usuario, "creditos.solicitud.resolver")
     with (
         auditar(
             "CRE_EXPEDIENTE_CONSULTADO",
@@ -262,6 +264,11 @@ def expediente_aprobacion(
             ver_financiero=situacion.VER_FINANCIERO in usuario.permisos,
         )
         evento.confirmar(conn)
+    # Fuera de la transacción anterior: el bloqueo de lectura ya se soltó y pedir el de
+    # actualización no se cruza con una decisión en curso
+    resultado.puede_decidir = resolucion.puede_decidir(
+        conn, idSolicitud, agencia, usuario, delegaciones, nivel, registro.hoy()
+    )
     response.headers["Cache-Control"] = "no-store"
     return resultado
 
