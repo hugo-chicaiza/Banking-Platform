@@ -10,7 +10,8 @@ BEGIN TRY
 BEGIN TRANSACTION;
 IF COL_LENGTH(N'Credito.CreditoAprobacion', N'IdDelegante') IS NULL
     ALTER TABLE Credito.CreditoAprobacion ADD IdDelegante int NULL;
-IF COL_LENGTH(N'Credito.CreditoRevisionVoto', N'IdDelegante') IS NULL
+IF OBJECT_ID(N'Credito.CreditoRevisionVoto') IS NOT NULL
+   AND COL_LENGTH(N'Credito.CreditoRevisionVoto', N'IdDelegante') IS NULL
     ALTER TABLE Credito.CreditoRevisionVoto ADD IdDelegante int NULL;
 COMMIT TRANSACTION;
 END TRY

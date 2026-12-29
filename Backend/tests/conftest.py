@@ -48,6 +48,7 @@ def _sin_encargos(monkeypatch):
     from app.modules.aprobaciones import reemplazo
 
     monkeypatch.setattr(reemplazo, "_encargos_de", lambda *_: [])
+    monkeypatch.setattr(reemplazo, "_reemplazaba", lambda *_: False)
 
 
 @pytest.fixture(autouse=True)

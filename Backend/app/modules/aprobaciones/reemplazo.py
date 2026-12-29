@@ -6,7 +6,7 @@ consultan para no dejarle decidir sobre lo del delegante o de quien encargó.
 """
 
 from collections.abc import Iterable
-from datetime import date
+from datetime import date, datetime
 from typing import cast
 
 from fastapi import HTTPException, Request
@@ -28,6 +28,10 @@ _DE_SUPERVISION = (
     ("GET", "/boveda/bovedas/{b}/arqueos"),
     ("POST", "/boveda/arqueos/{a}/aprobacion"),
     ("POST", "/boveda/arqueos/{a}/resolucion-novedad"),
+    ("GET", "/boveda/bovedas"),
+    ("GET", "/boveda/bovedas/{b}"),
+    ("GET", "/caja/jornadas"),
+    ("GET", "/caja/jornadas/{j}"),
     ("GET", "/boveda/solicitudes-movimiento"),
     ("GET", "/boveda/solicitudes-movimiento/{s}"),
     ("POST", "/boveda/solicitudes-movimiento/{s}/aprobacion"),
@@ -41,6 +45,8 @@ _DE_SUPERVISION = (
     ("POST", "/caja/jornadas/{j}/devoluciones"),
 )
 _DE_CREDITO = (
+    ("GET", "/creditos/solicitudes"),
+    ("GET", "/creditos/solicitudes/{s}"),
     ("GET", "/creditos/solicitudes/{s}/expediente-aprobacion"),
     ("POST", "/creditos/solicitudes/{s}/resolucion"),
     ("GET", "/creditos/refinanciaciones/pendientes"),
@@ -61,6 +67,8 @@ _MARCA, _JEFES = "encargo", "jefes"
 Ruta = tuple[str, str]
 CONFIRMAR_DOTACION: Ruta = ("POST", "/api/v1/caja/solicitudes-dotacion/0/confirmacion")
 CONFIRMAR_DEVOLUCION: Ruta = ("POST", "/api/v1/caja/jornadas/0/devoluciones")
+VER_JORNADA: Ruta = ("GET", "/api/v1/caja/jornadas/0")
+VER_SOLICITUDES: Ruta = ("GET", "/api/v1/creditos/solicitudes")
 VER_CUADRE: Ruta = ("GET", "/api/v1/caja/jornadas/0/cuadre")
 VER_DOTACIONES: Ruta = ("GET", "/api/v1/caja/jornadas/0/solicitudes-dotacion")
 VER_DEVOLUCIONES: Ruta = ("GET", "/api/v1/caja/jornadas/0/solicitudes-devolucion")
@@ -140,8 +148,25 @@ def jefes(usuario: Usuario, ruta: Ruta) -> list[Delegacion]:
     if usadas(usuario):
         return usadas(usuario)
     if _JEFES not in usuario._leidos:
-        usuario._leidos[_JEFES] = _vigentes(usuario, _SUPERVISION, None, ruta)
+        usuario._leidos[_JEFES] = _sin_bloquear(usuario, _SUPERVISION, None, ruta)
     return usuario._leidos[_JEFES]
+
+
+def jefes_de_credito(usuario: Usuario, ruta: Ruta) -> list[Delegacion]:
+    return usadas(usuario) or _sin_bloquear(usuario, _CREDITO, _PERMISO_CREDITO, ruta)
+
+
+def _sin_bloquear(
+    usuario: Usuario, roles: frozenset[str], permiso: str | None, ruta: Ruta
+) -> list[Delegacion]:
+    """El usuario ya entra con su acceso: si el proveedor de identidad falla, el
+    encargo no cuenta y conserva lo propio."""
+    try:
+        return _vigentes(usuario, roles, permiso, ruta)
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        return []
 
 
 def de(usuario: Usuario, id_delegante: int, ruta: Ruta) -> Delegacion | None:
@@ -184,6 +209,26 @@ def puesto_libre(usuario: Usuario, actor: int, ocupados: set[int]) -> int | None
         return None
     usar(usuario, libres[:1])
     return libres[0].delegante.id_interno
+
+
+def _reemplazaba(delegante: int, sustituto: int, fecha: date) -> bool:
+    from app.modules.aprobaciones.router import servicio
+
+    return encargos.reemplazaba(servicio().seguridad, delegante, sustituto, fecha)
+
+
+def exigir_otro_custodio(
+    actor: int, aprobador: int | None, aprobado: datetime | None
+) -> None:
+    """Lo que aprobó su reemplazo no lo entrega ni lo recibe el delegante."""
+    if aprobador is None or aprobado is None or aprobador == actor:
+        return
+    if _reemplazaba(actor, aprobador, aprobado.date()):
+        raise problema(
+            403,
+            "SEPARACION_FUNCIONES_ENCARGO",
+            "Lo aprobó quien le reemplazaba: debe entregarlo o recibirlo otra persona.",
+        )
 
 
 def confirmar(usuario: Usuario) -> list[dict[str, object]]:

@@ -194,6 +194,8 @@ def decidir(
             datos=payload,
             usuario=usuario,
         )
+        # PAR-I06: revocado o vencido no decide; el delegante queda en el evento
+        encargo = reemplazo.confirmar(usuario)
         encolar_evento(
             conn,
             codigo="CRE_REFINANCIACION_DECISION",
@@ -213,6 +215,7 @@ def decidir(
                 "decision": payload.decision,
                 "nivel": nivel,
                 "idUsuarioInterno": vigente.id_interno,
+                **({"encargos": encargo} if encargo else {}),
             },
         )
     response.headers["Cache-Control"] = "no-store"

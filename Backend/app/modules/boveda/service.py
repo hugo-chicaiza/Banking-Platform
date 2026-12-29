@@ -687,7 +687,17 @@ def aprobar_arqueo(
                     "APROBADOR_IGUAL_ARQUEADOR",
                     "El aprobador debe ser distinto del arqueador.",
                 )
-            reemplazo.exigir_ajeno(usuario, [fila["id_usuario_arqueador"]])
+            novedad = repo.novedades_arqueos(
+                conn, [id_arqueo], contabilidad.ahora_ecuador()
+            ).get(id_arqueo)
+            responsable = novedad["id_usuario_responsable"] if novedad else None
+            if actor == responsable:
+                raise problema(
+                    409,
+                    "RESPONSABLE_NO_RESUELVE_NOVEDAD",
+                    "El responsable no puede aprobar el arqueo de su novedad.",
+                )
+            reemplazo.exigir_ajeno(usuario, [fila["id_usuario_arqueador"], responsable])
             detalle = repo.detalle_arqueo(conn, id_arqueo)
             if (
                 fila["saldo_teorico"] is None

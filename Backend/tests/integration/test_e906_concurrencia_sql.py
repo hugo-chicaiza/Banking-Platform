@@ -96,6 +96,16 @@ def test_dos_conexiones_resuelven_la_solicitud_una_sola_vez(monkeypatch):
                 );
             """)
             )
+            conn.exec_driver_sql(
+                "EXEC sys.sp_set_session_context @key=N'migration_database', "
+                "@value=N'tempdb'"
+            )
+            conn.exec_driver_sql(
+                (
+                    Path(__file__).resolve().parents[2]
+                    / "migrations/cooperativa/202612291400_par_i06_voto_delegado.up.sql"
+                ).read_text(encoding="utf-8-sig")
+            )
         # The authorization and policy fixtures are tested separately; contention,
         # row locks, status, vote and history below are real SQL Server operations.
         monkeypatch.setattr(resolucion, "_excluir_participantes", lambda *_: None)

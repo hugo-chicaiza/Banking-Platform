@@ -77,9 +77,9 @@ _SOLICITUDES = text("""
         Estado AS estado, FechaSolicitud AS fecha_solicitud
     FROM Credito.CreditoSolicitud AS s
     WHERE (CAST(:agencia AS char(3)) IS NULL OR IdAgencia=:agencia)
-      AND (CAST(:actor AS int) IS NULL OR CreadoPor=:actor)
       AND (
-        (CAST(:revisor AS int)=0 AND (Estado<>'REVISION_MANUAL' OR CreadoPor=CAST(:visor AS int)))
+        (CAST(:propias AS int)=1 AND (CAST(:actor AS int) IS NULL OR CreadoPor=:actor)
+          AND (Estado<>'REVISION_MANUAL' OR CreadoPor=CAST(:visor AS int)))
         OR (CAST(:revisor AS int)=1 AND Estado='REVISION_MANUAL' AND CreadoPor<>CAST(:visor AS int)
                 AND EXISTS (
           SELECT 1 FROM Clientes.Cliente deudor WHERE deudor.IdCliente=s.IdCliente
@@ -135,8 +135,14 @@ def _buscar(
     nivel = (
         politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0) if revisor else 0
     )
+    # PAR-I06: el reemplazo ve además lo que puede decidir, sin perder lo propio
+    delegado = not revisor and bool(
+        reemplazo.jefes_de_credito(usuario, reemplazo.VER_SOLICITUDES)
+    )
+    propias = not revisor and bool(set(ROLES_LECTURA) & set(usuario.roles))
+    revisor = revisor or delegado
     documento = expediente.documento_operador(visor) if revisor else None
-    if revisor:
+    if revisor and not propias:
         agencia = exigir_agencia_autorizada(usuario, exigir_agencia(usuario))
     filas = conn.execute(
         _SOLICITUDES,
@@ -148,6 +154,7 @@ def _buscar(
             "visor": visor,
             "documento": documento,
             "revisor": int(revisor),
+            "propias": int(propias),
             "nivel": nivel,
             "dia": registro.hoy(),
             "desplazamiento": (pagina - 1) * limite,

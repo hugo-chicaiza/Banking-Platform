@@ -411,6 +411,7 @@ def obtener_jornada(
     id_interno: int | None,
     id_jornada: int,
 ) -> Jornada:
+    reemplazo.para_leer(usuario, reemplazo.VER_JORNADA)
     return _jornada(jornada_visible(conn, usuario, id_interno, id_jornada))
 
 
@@ -1456,6 +1457,8 @@ def registrar_devolucion(
                 if encargo is not None:
                     reemplazo.usar(usuario, [encargo])
                     asignado = solicitud["AutorizadoPor"]
+            # Nadie confirma su propia devolución, tampoco por encargo
+            validar_custodia("SUPERVISOR", actor, actor, jornada["IdUsuario"])
             reemplazo.exigir_ajeno(usuario, [jornada["IdUsuario"]])
             if (
                 solicitud["SolicitadoPor"] != jornada["IdUsuario"]

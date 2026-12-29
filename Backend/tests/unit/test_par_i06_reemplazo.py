@@ -1,9 +1,10 @@
 """PAR-I06: el reemplazo también decide fuera del motor de aprobaciones."""
 
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException, Request
@@ -15,6 +16,7 @@ from app.modules.aprobaciones import encargos, identidad, reemplazo, router, ser
 from app.modules.aprobaciones.registro import Registro
 from app.modules.boveda import service as boveda
 from app.modules.caja import dotaciones
+from app.modules.creditos import refinanciacion_api, solicitudes_api
 from app.modules.parametros import service as parametros
 from app.modules.seguridad import funciones, funciones_catalogo
 from tests.sesion import simular_sesion, usuario_con_roles
@@ -33,6 +35,8 @@ from tests.unit.test_par_i06_encargos import (
 
 __all__ = ["motor"]
 APROBACION = "/api/v1/boveda/arqueos/1/aprobacion"
+# Antes de que conftest la sustituya en cada prueba
+_REEMPLAZABA = reemplazo._reemplazaba
 
 
 @pytest.fixture
@@ -200,3 +204,94 @@ def test_confirma_la_dotacion_asignada_al_jefe(motor, dia, monkeypatch):
         dotaciones._supervisor(
             usuario(roles=("SUPERVISOR",)), REEMPLAZO, _solicitud(solicitante=SEGUNDO)
         )
+
+
+def test_el_delegante_no_recibe_lo_que_aprobo_su_reemplazo(motor, dia, monkeypatch):
+    monkeypatch.setattr(reemplazo, "_reemplazaba", _REEMPLAZABA)
+    aprobado = datetime.combine(DESDE, datetime.min.time())
+    reemplazo.exigir_otro_custodio(JEFE, REEMPLAZO, aprobado)  # sin encargo
+    encargar(motor)
+    with pytest.raises(HTTPException, match="SEPARACION_FUNCIONES_ENCARGO"):
+        reemplazo.exigir_otro_custodio(JEFE, REEMPLAZO, aprobado)
+    # Otra persona sí, y también el jefe fuera de las fechas del encargo
+    reemplazo.exigir_otro_custodio(CAJERO, REEMPLAZO, aprobado)
+    reemplazo.exigir_otro_custodio(
+        JEFE, REEMPLAZO, aprobado + (HASTA - DESDE) + timedelta(days=1)
+    )
+
+
+def test_sin_proveedor_de_identidad_conserva_sus_lecturas(motor, dia, monkeypatch):
+    encargar(motor)
+
+    def caido(*_):
+        raise HTTPException(503, {"code": "IDENTIDAD_NO_DISPONIBLE"})
+
+    monkeypatch.setattr(identidad, "vigente", caido)
+    quien = usuario(roles=("CAJERO",))
+    reemplazo.para_leer(quien, reemplazo.VER_CUADRE)
+    assert not reemplazo.usadas(quien)
+    assert reemplazo.jefes(quien, reemplazo.VER_DOTACIONES) == []
+
+
+@pytest.mark.parametrize("ruta", ["/api/v1/caja/jornadas", "/api/v1/boveda/bovedas"])
+def test_el_reemplazo_lista_lo_que_puede_decidir(motor, dia, ruta):
+    encargar(motor)
+    assert reemplazo.aplica(peticion(ruta, "GET"), usuario())
+
+
+def test_la_decision_de_refinanciacion_deja_el_delegante(monkeypatch):
+    eventos = []
+    monkeypatch.setattr(
+        refinanciacion_api.identidad, "vigente", lambda *_: MagicMock(id_interno=1)
+    )
+    monkeypatch.setattr(refinanciacion_api.reemplazo, "usadas", lambda _: [object()])
+    monkeypatch.setattr(
+        refinanciacion_api.reemplazo, "confirmar", lambda _: [{"idEncargo": 1}]
+    )
+    monkeypatch.setattr(
+        refinanciacion_api.politica_roles, "vigente", lambda: MagicMock(niveles={})
+    )
+    monkeypatch.setattr(
+        refinanciacion_api.configuracion, "fecha_contable", lambda _: DESDE
+    )
+    monkeypatch.setattr(
+        refinanciacion_api.refinanciacion_decision,
+        "decidir",
+        lambda *_, **__: MagicMock(estado="APROBADA"),
+    )
+    monkeypatch.setattr(
+        refinanciacion_api, "encolar_evento", lambda *_, **kw: eventos.append(kw)
+    )
+    monkeypatch.setattr(refinanciacion_api, "ip_cliente", lambda _: "")
+    refinanciacion_api.decidir(
+        7, 41, MagicMock(), MagicMock(), usuario(), MagicMock(), MagicMock()
+    )
+    assert eventos[0]["cambios"]["encargos"] == [{"idEncargo": 1}]
+
+
+@pytest.mark.parametrize(
+    "roles,delegaciones,esperado",
+    [
+        (("ASESOR",), [], (1, 0)),
+        (("ASESOR",), [object()], (1, 1)),  # suma lo del jefe sin perder lo suyo
+        (("CAJERO",), [object()], (0, 1)),
+    ],
+)
+def test_el_reemplazo_ve_las_solicitudes_de_credito(
+    monkeypatch, roles, delegaciones, esperado
+):
+    monkeypatch.setattr(
+        solicitudes_api.reemplazo, "jefes_de_credito", lambda *_: delegaciones
+    )
+    monkeypatch.setattr(
+        solicitudes_api.expediente, "documento_operador", lambda _: "QA"
+    )
+    monkeypatch.setattr(
+        solicitudes_api.politica_roles, "vigente", lambda: MagicMock(niveles={})
+    )
+    monkeypatch.setattr(solicitudes_api.registro, "hoy", lambda: DESDE)
+    conn = MagicMock()
+    conn.execute.return_value.mappings.return_value = []
+    solicitudes_api._buscar(conn, usuario(roles=roles), None, 1, 25)
+    enviados = conn.execute.call_args.args[1]
+    assert (enviados["propias"], enviados["revisor"]) == esperado

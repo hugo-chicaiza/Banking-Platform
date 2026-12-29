@@ -217,6 +217,12 @@ def _vigencia(bovedas: dict[int, Fila], fila: Fila) -> None:
         )
 
 
+def _custodia_ajena(fila: Fila, actor: int) -> None:
+    reemplazo.exigir_otro_custodio(
+        actor, fila.get("id_usuario_resolucion"), fila.get("fecha_resolucion")
+    )
+
+
 def _bloquear(conn: Connection, solicitud: int) -> tuple[Fila, dict[int, Fila]]:
     # Todas las mutaciones bloquean bóvedas en orden de id antes de la solicitud.
     inicial = _exigir(repo.obtener(conn, solicitud))
@@ -718,6 +724,7 @@ def despachar(
                 "CONFIRMADOR_IGUAL_SOLICITANTE",
                 "El despacho requiere un usuario distinto del solicitante.",
             )
+            _custodia_ajena(fila, actor)
             tipo = fila["tipo_movimiento"]
             if tipo == "ProvisionExterna":
                 raise problema(
@@ -871,6 +878,7 @@ def recibir(
         with conn.begin():
             fila, bovedas = _bloquear(conn, solicitud)
             provision = _preparar_recepcion(fila, usuario, actor, devolver)
+            _custodia_ajena(fila, actor)
             _vigencia(bovedas, fila)
             id_vault = (
                 fila["id_boveda"]
@@ -1019,6 +1027,7 @@ def cerrar_excedente(
                     "ETAPA_NO_APLICA",
                     "Solo el excedente se cierra con comprobante bancario.",
                 )
+            _custodia_ajena(fila, actor)
             salida = repo.movimientos(conn, [solicitud])[solicitud][0]
             contable_repo.bloquear_contabilizacion(conn)
             ahora = contabilidad.ahora_ecuador()
