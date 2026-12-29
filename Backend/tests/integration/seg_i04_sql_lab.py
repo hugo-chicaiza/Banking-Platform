@@ -166,12 +166,12 @@ def lab(monkeypatch, request):
         monkeypatch.setattr(acceso, "get_engine", lambda _: motor)
         monkeypatch.setattr(acceso, "despachar", lambda: 0)
         from app.modules.auth import avisos_personal
-        from app.modules.notificaciones import service as notificaciones
 
         # El laboratorio no tiene proveedores externos ni una cola NOT de producción.
         monkeypatch.setattr(avisos_personal, "get_engine", lambda _: motor)
-        monkeypatch.setattr(notificaciones, "encolar", lambda conn, aviso: 1)
-        monkeypatch.setattr(notificaciones, "despachar", lambda destino, envio: None)
+        monkeypatch.setattr(
+            avisos_personal.eventos, "acceso_personal", lambda *_datos: None
+        )
         yield motor
     finally:
         motor.dispose()

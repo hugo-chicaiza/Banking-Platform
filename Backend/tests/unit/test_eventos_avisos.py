@@ -377,8 +377,10 @@ def test_las_alertas_van_solo_a_los_administradores(monkeypatch):
     seguridad = MagicMock()
     consultas = MagicMock()
     consultas.all.return_value = [(3, "Intentos fallidos")]
+    afectados = MagicMock()
+    afectados.all.return_value = [(3, "LOGIN", 9, 4, datetime(2026, 12, 29, 15, 5))]
     usuarios = [(1, "ADMIN"), (2, "ADMINISTRATIVO"), (3, "CAJERO, ADMIN"), (4, None)]
-    seguridad.execute.side_effect = [consultas, usuarios]
+    seguridad.execute.side_effect = [consultas, afectados, usuarios]
     cooperativa = MagicMock()
 
     class Motor:
@@ -400,5 +402,28 @@ def test_las_alertas_van_solo_a_los_administradores(monkeypatch):
     monkeypatch.setattr(
         alertas.eventos, "alerta", lambda _c, *datos: enviados.append(datos)
     )
+    propios: list[tuple] = []
+    monkeypatch.setattr(
+        alertas.eventos, "acceso_personal", lambda _c, *datos: propios.append(datos)
+    )
     alertas._avisar_alertas()
     assert enviados == [(3, "Intentos fallidos", 1), (3, "Intentos fallidos", 3)]
+    # También a la persona dueña de la cuenta (ASVS 6.3.5)
+    ((clave, hecho, usuario),) = propios
+    assert (clave, usuario) == ("SOSPECHA:3:9", 9)
+    assert "intentos fallidos de acceso a su cuenta: 4" in hecho
+    assert "29/12/2026 a las 10:05" in hecho
+
+
+# REQ asvs 6.3.5
+def test_el_aviso_de_acceso_dice_como_desconocerlo(guardados):
+    eventos.acceso_personal(MagicMock(), "SEG:1:x", "Se cambió la clave.", 7)
+    (aviso,) = guardados.avisos
+    assert (aviso.id_usuario, aviso.categoria, aviso.vias) == (7, "SEGURIDAD", 2)
+    assert "Si no reconoce esta actividad" in aviso.texto
+    assert "Cooperativa de prueba" in aviso.texto
+    # K-SEG-162
+    assert "Nunca le pediremos sus claves" in service.texto_del_sistema(aviso)
+    guardados.existentes.add("SEG:1:x")
+    eventos.acceso_personal(MagicMock(), "SEG:1:x", "Se cambió la clave.", 7)
+    assert len(guardados.avisos) == 1

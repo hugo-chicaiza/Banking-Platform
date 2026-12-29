@@ -25,6 +25,9 @@ on:
       - "Backend/app/modules/clientes/tareas.py"
       - "Backend/app/modules/tarjetas/tareas.py"
       - "Backend/app/modules/auditoria/alertas.py"
+      - "Backend/app/modules/auth/avisos_personal.py"
+      - "Backend/app/modules/auth/eventos_proveedor.py"
+      - "Backend/migrations/seguridad/202612291900_seg_eventos_proveedor.*"
       - "Backend/scripts/sql/restaurar_objetos_e7_laboratorio.sql"
       - ".github/workflows/e6-concurrencia-sql.yml"
 

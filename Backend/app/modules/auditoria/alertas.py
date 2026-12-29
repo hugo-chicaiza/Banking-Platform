@@ -9,7 +9,15 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from pydantic import ValidationError
-from sqlalchemy import Connection, text
+from sqlalchemy import (
+    Connection,
+    column,
+    func,
+    literal_column,
+    select,
+    text,
+)
+from sqlalchemy.sql.expression import TableClause
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
@@ -24,6 +32,7 @@ from app.modules.auditoria.schemas import (
 )
 from app.modules.auditoria.service import _item as evento_item
 from app.modules.notificaciones import eventos
+from app.modules.notificaciones.modelos import DESFASE
 
 CODIGO_OPERACION_REGLA = "AUD-REGLA-ALERTA"
 TIPO_OBJETIVO_REGLA = "ReglaAlerta"
@@ -228,6 +237,58 @@ _ALERTAS_POR_AVISAR = text(
       AND a.FechaCreacionUTC >= DATEADD(hour, -24, SYSUTCDATETIME())
     ORDER BY a.IdAlerta"""
 )
+# Hechos sobre la cuenta de una persona: se le avisan también a ella. Las demás reglas
+# (reversos, autoaprobación) vigilan lo que hizo el usuario y solo van al administrador.
+_SOBRE_LA_CUENTA = {
+    "LOGIN": "intentos fallidos de acceso a su cuenta",
+    "ACCESO_DENEGADO": "solicitudes rechazadas hechas con su cuenta",
+}
+# TableClause y no table(): generar_aislamiento.py da permiso de escritura a lo declarado
+# con table(), y aquí solo se lee.
+_ALERTA = TableClause(
+    "Alerta",
+    column("IdAlerta"),
+    column("CodigoRegla"),
+    column("FechaCreacionUTC"),
+    schema="Auditoria",
+)
+_REGLA = TableClause(
+    "ReglaAlerta", column("Codigo"), column("CodigoEvento"), schema="Auditoria"
+)
+_ALERTA_EVENTO = TableClause(
+    "AlertaEvento", column("IdAlerta"), column("AuditoriaID"), schema="Auditoria"
+)
+_BITACORA = TableClause(
+    "vw_Bitacora",
+    column("AuditoriaID"),
+    column("UsuarioID"),
+    column("Resultado"),
+    column("FechaHoraUTC"),
+    schema="Auditoria",
+)
+# Sin mirar si el administrador ya la revisó: a la persona se le avisa igual
+_AFECTADOS = (
+    select(
+        _ALERTA.c.IdAlerta,
+        _REGLA.c.CodigoEvento,
+        _BITACORA.c.UsuarioID,
+        func.count().label("Cantidad"),
+        func.max(_BITACORA.c.FechaHoraUTC).label("Ultimo"),
+    )
+    .select_from(_ALERTA)
+    .join(_REGLA, _REGLA.c.Codigo == _ALERTA.c.CodigoRegla)
+    .join(_ALERTA_EVENTO, _ALERTA_EVENTO.c.IdAlerta == _ALERTA.c.IdAlerta)
+    .join(_BITACORA, _BITACORA.c.AuditoriaID == _ALERTA_EVENTO.c.AuditoriaID)
+    .where(
+        _REGLA.c.CodigoEvento.in_(_SOBRE_LA_CUENTA),
+        _BITACORA.c.Resultado == "Fallido",
+        _BITACORA.c.UsuarioID.is_not(None),
+        _ALERTA.c.FechaCreacionUTC
+        >= func.dateadd(literal_column("hour"), -24, func.sysutcdatetime()),
+    )
+    .group_by(_ALERTA.c.IdAlerta, _REGLA.c.CodigoEvento, _BITACORA.c.UsuarioID)
+    .order_by(_ALERTA.c.IdAlerta, _BITACORA.c.UsuarioID)
+)
 _USUARIOS_ACTIVOS = text(
     "SELECT UsuarioID, RolesWorkOS FROM Organizacion.Usuarios WHERE Estado = 'Activo'"
 )
@@ -319,11 +380,13 @@ def tarea_evaluar() -> Conteo:
 
 
 def _avisar_alertas() -> None:
-    """Un aviso por alerta reciente sin revisar y usuario ADMIN, el único rol que las ve.
+    """Un aviso por alerta reciente sin revisar y usuario ADMIN, el único rol que las ve, y
+    otro a cada persona cuya cuenta la provocó (ASVS 6.3.5).
     Las dos bases no comparten transacción: se repasa en cada corrida."""
     with get_engine("seguridad").connect() as conn:
         alertas = conn.execute(_ALERTAS_POR_AVISAR).all()
-        if not alertas:
+        afectados = conn.execute(_AFECTADOS).all()
+        if not alertas and not afectados:
             return
         administradores = [
             int(usuario)
@@ -334,6 +397,14 @@ def _avisar_alertas() -> None:
         for id_alerta, regla in alertas:
             for usuario in administradores:
                 eventos.alerta(conn, id_alerta, regla, usuario)
+        for id_alerta, codigo, usuario, cantidad, ultimo in afectados:
+            eventos.acceso_personal(
+                conn,
+                f"SOSPECHA:{id_alerta}:{usuario}",
+                f"Se detectaron {_SOBRE_LA_CUENTA[codigo]}: {cantidad}. "
+                f"Última vez: {ultimo - DESFASE:%d/%m/%Y a las %H:%M}.",
+                int(usuario),
+            )
 
 
 def listar_alertas(

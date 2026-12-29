@@ -1,10 +1,9 @@
 """Salida transaccional para NOT #836, #837 y #844. Solo referencias locales."""
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
-from importlib import import_module
-from importlib.util import find_spec
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
@@ -12,6 +11,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database.db import get_engine
 from app.core.database.entidad import actual, id_actual
+from app.core.trazabilidad import log_evento
+from app.modules.notificaciones import eventos
+from app.modules.notificaciones.modelos import DESFASE
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -54,21 +58,33 @@ def confirmar_encolado(conn: Connection, aviso: AvisoPersonal) -> bool:
 
 
 _MENSAJES = {
-    "Bloqueo": "Tu cuenta se ha bloqueado temporalmente por intentos fallidos.",
-    "Intento": "Se detectó un intento fallido de acceso a tu cuenta.",
-    "Factor": "Se registró un cambio en tus factores de autenticación.",
-    "Baja": "Se desactivó tu acceso.",
-    "InactividadOVencimiento": "Tu acceso ha caducado o se desactivó por inactividad.",
+    "Bloqueo": "Su cuenta se bloqueó temporalmente por intentos fallidos.",
+    "Intento": "Se detectó un intento fallido de acceso a su cuenta.",
+    "SegundoFactor": (
+        "Alguien superó el primer paso del acceso a su cuenta, pero falló la "
+        "verificación en dos pasos."
+    ),
+    "AccesoInusual": "Se detectó un acceso inusual a su cuenta.",
+    "Factor": "Se registró un cambio en su verificación en dos pasos.",
+    "FactorAgregado": "Se agregó un método de verificación en dos pasos a su cuenta.",
+    "FactorRetirado": "Se quitó un método de verificación en dos pasos de su cuenta.",
+    "ClaveCambiada": "Se cambió la clave de su cuenta.",
+    "Baja": "Se desactivó su acceso.",
+    "InactividadOVencimiento": "Su acceso caducó o se desactivó por inactividad.",
 }
 
 
+def _hecho(aviso: AvisoPersonal) -> str:
+    mensaje = _MENSAJES.get(aviso.tipo, "Se actualizaron los datos de su cuenta.")
+    return f"{mensaje} Fecha: {aviso.ocurrido_utc - DESFASE:%d/%m/%Y a las %H:%M}."
+
+
 def enviar_pendientes(evento: str | None = None) -> int:
-    """Conserva pendientes si NOT no está disponible. Devuelve fallos de encolado."""
+    """Guarda en la cola de avisos lo pendiente, que sale al confirmar. Devuelve cuántos
+    fallaron: siguen pendientes y la próxima corrida los recupera con la misma clave."""
     destino = actual()
-    if destino is None or find_spec("app.modules.notificaciones") is None:
+    if destino is None:
         return 0
-    servicio = import_module("app.modules.notificaciones.service")
-    modelo = import_module("app.modules.notificaciones.modelos")
     with get_engine("seguridad").connect() as conn:
         lote = pendientes(conn, evento)
     errores = 0
@@ -76,24 +92,20 @@ def enviar_pendientes(evento: str | None = None) -> int:
         if aviso.entidad != destino.id:
             raise ValueError("Aviso de otra entidad")
         clave = sha256(aviso.evento.encode()).hexdigest()
-        mensaje = modelo.Aviso(
-            clave=f"SEG:{aviso.entidad}:{clave}",
-            evento="SEG_PERSONAL",
-            categoria="SEGURIDAD",
-            id_usuario=aviso.usuario,
-            asunto="Seguridad de tu cuenta",
-            texto=_MENSAJES.get(aviso.tipo, "Se actualizaron los datos de tu cuenta.")
-            + " Si no lo reconoces, contacta con soporte.",
-        )
         try:
             with get_engine("cooperativa").begin() as coop:
-                envio = servicio.encolar(coop, mensaje)
-            # Si falla esta segunda transacción, la misma clave recupera el envío.
+                eventos.acceso_personal(
+                    coop, f"SEG:{aviso.entidad}:{clave}", _hecho(aviso), aviso.usuario
+                )
             with get_engine("seguridad").begin() as seg:
-                confirmado = confirmar_encolado(seg, aviso)
-        except (SQLAlchemyError, HTTPException):
+                confirmar_encolado(seg, aviso)
+        except (SQLAlchemyError, HTTPException) as exc:
             errores += 1
-            continue
-        if confirmado:
-            servicio.despachar(destino, envio)
+            log_evento(
+                logger,
+                "SEG_AVISO_SIN_GUARDAR",
+                nivel=logging.ERROR,
+                usuario=aviso.usuario,
+                tipo=type(exc).__name__,
+            )
     return errores
