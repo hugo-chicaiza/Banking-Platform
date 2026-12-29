@@ -76,7 +76,7 @@ Decisiones y coberturas parciales que el responsable de seguridad acepta a sabie
   correos ni teléfonos.
 - La búsqueda de código temporal o sospechoso antes de entregar solo aplica si la institución contrata el servicio
   de tarjetas.
-- La aprobación de cada alta de acceso a los repositorios se registra fuera del repositorio.
+- Por activar: registrar, fuera del repositorio, la aprobación de cada alta de acceso a los repositorios.
 
 ### Excepciones
 
