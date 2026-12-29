@@ -280,7 +280,7 @@ class PagoRetencion:
             }
         )
         ahora = nucleo.reloj(conn)
-        dia, fecha = retenciones.fecha_contable(conn, ahora)
+        dia, fecha = retenciones.fijar_fecha(conn, ahora)
         if bloquear_dia(conn, dia) is not None or not contabilidad.periodo_abierto(
             conn, fecha
         ):

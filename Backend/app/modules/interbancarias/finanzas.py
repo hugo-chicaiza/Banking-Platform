@@ -78,7 +78,7 @@ def contexto_registro(
 
 def fecha_operacion(conn: Connection) -> FechaOperacion:
     ahora = nucleo.reloj(conn)
-    id_dia = nucleo.fecha_contable(conn, ahora)
+    id_dia = nucleo.fijar_fecha_contable(conn, ahora)
     dia = contabilidad.obtener_por_id(conn, id_dia)
     if dia is None or not contabilidad.periodo_abierto(conn, dia["fecha"]):
         raise problema(

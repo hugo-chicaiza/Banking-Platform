@@ -33,6 +33,7 @@ def test_fuera_de_horario_no_aplica_activacion_ni_autorizacion(
     peticion = nucleo.Peticion(Mock(), 7, "ip", "clave", b"huella")
     peticion.fecha_hora = datetime(2026, 12, 28, 18)
     monkeypatch.setattr(nucleo, "fecha_contable", lambda *_: 7)
+    monkeypatch.setattr(nucleo, "fijar_fecha_contable", lambda *_: 7)
     monkeypatch.setattr(nucleo, "tipo_configurado", lambda *_: {"Naturaleza": "C"})
     monkeypatch.setattr(nucleo.cuentas_repo, "obtener_titular_cuenta", lambda *_: None)
     monkeypatch.setattr(
