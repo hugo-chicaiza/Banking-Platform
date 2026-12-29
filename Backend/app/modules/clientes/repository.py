@@ -9,6 +9,7 @@ from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.modules.clientes.schemas import ClienteCreate
+from app.modules.parametros.service import hoy
 
 if TYPE_CHECKING:
     from app.modules.clientes.tutores import ClienteAlta, ClienteAltaEmpresarial
@@ -145,10 +146,17 @@ def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
             conn,
             """
             SELECT 1 AS existe
-            FROM Catalogo.ActividadEconomica
-            WHERE IdActividadEconomica = :id_actividad AND (Nivel = 2 OR Nivel IS NULL)
+            FROM Catalogo.ActividadEconomica AS a
+            LEFT JOIN Catalogo.ActividadEconomica AS s
+                ON s.IdActividadEconomica = a.IdActividadPadre
+            WHERE a.IdActividadEconomica = :id_actividad
+              AND a.Estado = 'A' AND (a.Nivel = 2 OR a.Nivel IS NULL)
+              AND a.VigenciaDesde <= :fecha
+              AND (a.VigenciaHasta IS NULL OR a.VigenciaHasta >= :fecha)
+              AND (a.Nivel IS NULL OR (s.Estado = 'A' AND s.VigenciaDesde <= :fecha
+                   AND (s.VigenciaHasta IS NULL OR s.VigenciaHasta >= :fecha)))
             """,
-            {"id_actividad": id_actividad},
+            {"id_actividad": id_actividad, "fecha": hoy()},
         )
         is not None
     )
