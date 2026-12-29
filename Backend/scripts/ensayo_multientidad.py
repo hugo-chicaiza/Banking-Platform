@@ -366,6 +366,7 @@ SIEMBRA = {
         "Sistema.Tarea": 1,
         "Seguridad.TransaccionesInterfaz": 1,
     },
+    "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
 }
 
 

@@ -445,6 +445,14 @@ def test_el_traslado_de_politica_se_puede_bajar_y_subir():
             assert (carpeta / base / f"{nombre}.{sentido}.sql").is_file()
 
 
+def test_las_filas_que_siembra_la_aprobacion_de_administrador_se_esperan():
+    migracion = "202612291600_admin_segundo_aprobador"
+    antes = {"Seguridad.TransaccionesInterfaz": 44}
+    despues = {"Seguridad.TransaccionesInterfaz": 46}
+    assert not e.filas_distintas(antes, despues, [migracion])
+    assert e.filas_distintas(antes, despues, [])
+
+
 def test_las_posteriores_a_la_multientidad_se_ensayan():
     ensayadas = {n for nombres in e.MIGRACIONES.values() for n in nombres}
     assert set(e.YA_APLICADA) <= ensayadas
