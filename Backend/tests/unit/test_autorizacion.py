@@ -971,6 +971,14 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "AUDITOR",
     ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"): (
+        "ADMIN",
+    ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
@@ -1513,6 +1521,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     if ruta[1] in {
         "/api/v1/productos/{id_producto}/campos-adicionales",
         "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+        "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
     }:
         from app.core.database.entidad import Entidad
         from app.modules.parametros import campos_adicionales
