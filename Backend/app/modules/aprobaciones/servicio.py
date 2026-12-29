@@ -38,9 +38,11 @@ _ESTADOS_DEFINITIVOS = frozenset({400, 403, 404, 409, 422})
 # Rechazos que no prueban que la operacion no se aplico: nunca cierran como Fallida.
 _INCIERTOS = frozenset({"CONTENIDO_ALTERADO"})
 _CODIGO = re.compile(r"[A-Z0-9_]{1,60}")
-# No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, y
-# el alta de encargos no se encadena
-NO_DELEGABLES = frozenset({"CON-CORTE-E201", "ORG-ENCARGO"})
+# No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, el
+# alta de encargos no se encadena y Administrador lo aprueba otro administrador
+NO_DELEGABLES = frozenset(
+    {"CON-CORTE-E201", "ORG-ENCARGO", "SEG-ADMIN-ROL", "SEG-ADMIN-ALTA"}
+)
 
 
 @dataclass(frozen=True)

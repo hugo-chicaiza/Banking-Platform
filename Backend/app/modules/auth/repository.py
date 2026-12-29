@@ -77,7 +77,8 @@ def cambio_roles_en_recuperacion(
             text("""
             SELECT TOP (1) 1
             FROM Seguridad.SolicitudAprobacion
-            WHERE IdOrganizacion = :org AND CodigoTransaccion = 'SEG-USUARIO-ROLES'
+            WHERE IdOrganizacion = :org
+              AND CodigoTransaccion IN ('SEG-USUARIO-ROLES','SEG-ADMIN-ROL')
               AND TipoObjetivo = 'UsuarioRoles' AND IdObjetivo = :id
               AND Estado = 'Aprobada'
         """),

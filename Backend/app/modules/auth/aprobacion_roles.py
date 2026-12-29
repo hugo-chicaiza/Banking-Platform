@@ -27,6 +27,9 @@ from app.modules.caja.repository import jornada_abierta_de_usuario
 from app.modules.seguridad import segregacion
 
 CODIGO = "SEG-USUARIO-ROLES"
+# Otorgar Administrador exige un segundo administrador, con o sin política institucional
+CODIGO_ADMINISTRADOR = "SEG-ADMIN-ROL"
+PERMISO_ADMINISTRADOR = "seg:admin:aprobar"
 TIPO = "UsuarioRoles"
 
 
@@ -41,6 +44,26 @@ def validar_aprobador(objetivo: Objetivo, id_aprobador: int) -> None:
     if int(objetivo.id) == id_aprobador:
         raise problema(
             403, "AUTOGESTION_NO_PERMITIDA", "No puede aprobar sus propios roles."
+        )
+
+
+def exigir_alta_de_administrador(
+    anteriores: tuple[str, ...], nuevos: tuple[str, ...]
+) -> None:
+    if "ADMIN" not in nuevos or "ADMIN" in anteriores:
+        raise problema(
+            409,
+            "ROLES_DESINCRONIZADOS",
+            "La solicitud ya no agrega el rol Administrador.",
+        )
+    politica = politica_roles.para_operaciones()
+    if politica is not None and politica.privilegiados & (
+        set(nuevos) - set(anteriores) - {"ADMIN"}
+    ):
+        raise problema(
+            422,
+            "ADMIN_POR_SEPARADO",
+            "Solicite el rol Administrador por separado de otros roles privilegiados.",
         )
 
 
@@ -63,6 +86,9 @@ def confirmar_sin_efecto(
 
 
 class CambioRoles:
+    def __init__(self, administrador: bool = False) -> None:
+        self.administrador = administrador
+
     def _fila(self, conn: Connection, objetivo: Objetivo) -> repository.Fila:
         service._serializar_cambios_administrativos(conn)
         fila = service._cargar(conn, int(objetivo.id), bloquear=True)
@@ -100,6 +126,8 @@ class CambioRoles:
         fila = self._fila(conn, objetivo)
         datos = RolUpdate.model_validate(contenido)
         nuevos = normalizar_roles(datos.roles, datos.rol)
+        if self.administrador:
+            exigir_alta_de_administrador(service._roles(fila), nuevos)
         segregacion.validar_asignacion(conn, nuevos)
         membresia = service._membresia(fila["KeyUsuario"])
         anteriores = service._roles(fila)
@@ -128,7 +156,7 @@ class CambioRoles:
         solicitante: str,
         id_solicitud: int,
     ) -> None:
-        if not get_settings().e104_politica_roles_activa:
+        if not self.administrador and not get_settings().e104_politica_roles_activa:
             raise problema(
                 503,
                 "OPERACION_NO_CONFIGURADA",
@@ -137,14 +165,23 @@ class CambioRoles:
         fila = self._fila(conn, objetivo)
         id_usuario = int(objetivo.id)
         actor = identidad.vigente(solicitante, get_organizacion_id())
-        if not actor.global_admin or actor.id_interno == id_usuario:
+        # Administrador lo pide cualquier administrador, también el que opera en caja
+        autorizado = (
+            "ADMIN" in actor.roles if self.administrador else actor.global_admin
+        )
+        if not autorizado or actor.id_interno == id_usuario:
             raise problema(
                 403, "SIN_PERMISO", "El solicitante carece de autorización vigente."
             )
         anteriores = tuple(contenido["anteriores"])
         nuevos = normalizar_roles(contenido["roles"], None)
         segregacion.validar_asignacion(conn, nuevos)
-        if not politica_roles.vigente().requiere_aprobacion(
+        if self.administrador:
+            exigir_alta_de_administrador(anteriores, nuevos)
+            politica = politica_roles.para_operaciones()
+            if politica is not None:
+                politica.requiere_aprobacion(actor.roles, anteriores, nuevos)
+        elif not politica_roles.vigente().requiere_aprobacion(
             actor.roles, anteriores, nuevos
         ):
             raise problema(409, "POLITICA_ROLES_CAMBIO", "La política de roles cambió.")
@@ -196,18 +233,14 @@ class CambioRoles:
         repository.actualizar_rol(conn, id_usuario, ",".join(nuevos))
 
 
-def operacion() -> Operacion | None:
-    settings = get_settings()
-    permiso = settings.e104_permiso_aprobar_roles.strip()
-    if not settings.e104_politica_roles_activa or not permiso:
-        return None
+def _operacion(codigo: str, permiso: str, manejador: CambioRoles) -> Operacion:
     return Operacion(
-        CODIGO,
+        codigo,
         TIPO,
         "seguridad",
         frozenset({"ADMIN"}),
         permiso,
-        CambioRoles(),
+        manejador,
         solicitud_directa=False,
         aplicar_diferido=True,
         validar_aprobador=validar_aprobador,
@@ -215,4 +248,23 @@ def operacion() -> Operacion | None:
         # La sincronizacion pendiente la resuelve la conciliacion de E1-04.
         rechazos_transitorios=frozenset({"USUARIO_EN_CONCILIACION"}),
         confirmar_sin_efecto=confirmar_sin_efecto,
+        codigos_excluyentes=frozenset({CODIGO, CODIGO_ADMINISTRADOR}) - {codigo},
+        # Cualquier otro administrador aprueba; nadie sin ese rol
+        roles_aprobacion=(
+            frozenset({"ADMIN"}) if codigo == CODIGO_ADMINISTRADOR else None
+        ),
     )
+
+
+def operacion_administrador() -> Operacion:
+    return _operacion(
+        CODIGO_ADMINISTRADOR, PERMISO_ADMINISTRADOR, CambioRoles(administrador=True)
+    )
+
+
+def operacion() -> Operacion | None:
+    settings = get_settings()
+    permiso = settings.e104_permiso_aprobar_roles.strip()
+    if not settings.e104_politica_roles_activa or not permiso:
+        return None
+    return _operacion(CODIGO, permiso, CambioRoles())

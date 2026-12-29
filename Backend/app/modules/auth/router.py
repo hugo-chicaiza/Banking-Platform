@@ -465,13 +465,16 @@ def crear_usuario(
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.auth import aprobacion_alta
 
-    if aprobacion_alta.requiere_aprobacion(datos, admin.roles):
+    de_admin = datos.rol == "ADMIN"
+    if de_admin or aprobacion_alta.requiere_aprobacion(datos, admin.roles):
         actor = aprobaciones.actual(admin)
-        if not actor.global_admin:
+        # Para Administrador basta el rol, aunque opere además con caja o asesoría
+        autorizado = "ADMIN" in actor.roles if de_admin else actor.global_admin
+        if not autorizado:
             raise problema(
                 403, "SIN_PERMISO", "El alta requiere administración institucional."
             )
-        if aprobacion_alta.operacion() is None:
+        if not de_admin and aprobacion_alta.operacion() is None:
             raise problema(
                 503,
                 "OPERACION_NO_CONFIGURADA",
@@ -479,7 +482,9 @@ def crear_usuario(
             )
         solicitud = aprobaciones.servicio().solicitar(
             actor,
-            aprobacion_alta.CODIGO,
+            aprobacion_alta.CODIGO_ADMINISTRADOR
+            if de_admin
+            else aprobacion_alta.CODIGO,
             aprobacion_alta.objetivo(datos),
             datos.model_dump(mode="json", by_alias=True),
             datetime.now(ZoneInfo("America/Guayaquil")).date(),
@@ -629,8 +634,9 @@ def cambiar_rol(
             ip_cliente(request.scope),
         )
     except HTTPException as error:
+        de_admin = isinstance(error, service.AdministradorRequiereAprobacion)
         detalle: Any = error.detail
-        if not (
+        if not de_admin and not (
             isinstance(detalle, dict)
             and detalle.get("code") == "APROBACION_REQUERIDA"
             and get_settings().e104_politica_roles_activa
@@ -639,16 +645,17 @@ def cambiar_rol(
             raise
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.aprobaciones.registro import Objetivo
-    from app.modules.auth.aprobacion_roles import CODIGO, TIPO
+    from app.modules.auth.aprobacion_roles import CODIGO, CODIGO_ADMINISTRADOR, TIPO
 
     actor = aprobaciones.actual(admin)
-    if not actor.global_admin or actor.id_interno == id_usuario:
+    autorizado = "ADMIN" in actor.roles if de_admin else actor.global_admin
+    if not autorizado or actor.id_interno == id_usuario:
         raise problema(
             403, "SIN_PERMISO", "El solicitante carece de autorización vigente."
         )
     solicitud = aprobaciones.servicio().solicitar(
         actor,
-        CODIGO,
+        CODIGO_ADMINISTRADOR if de_admin else CODIGO,
         Objetivo(TIPO, str(id_usuario), None),
         datos.model_dump(mode="json", by_alias=True),
         datetime.now(ZoneInfo("America/Guayaquil")).date(),

@@ -87,6 +87,7 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612281201_acceso_sin_entidad",
         "202612291000_par_i06_organigrama",
         "202612291100_par_i06_eventos",
+        "202612291600_admin_segundo_aprobador",
     ),
 }
 
@@ -116,6 +117,11 @@ YA_APLICADA = {
     "202612291100_par_i06_eventos": (
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM Sistema.Tarea "
         "WHERE Codigo = 'ORG_ENCARGO_FIN' AND Estado = 'A') THEN 1 ELSE 0 END"
+    ),
+    "202612291600_admin_segundo_aprobador": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Seguridad.TransaccionesInterfaz "
+        "WHERE CodigoTransaccion = 'SEG-ADMIN-ROL' AND Estado = 'A') "
+        "THEN 1 ELSE 0 END"
     ),
 }
 

@@ -1070,12 +1070,7 @@ def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None
             "USUARIO_EN_CONCILIACION",
             "El usuario tiene una sincronización pendiente.",
         )
-    if (
-        get_settings().e104_permiso_aprobar_roles.strip()
-        and repository.cambio_roles_en_recuperacion(
-            conn, usuario, get_organizacion_id()
-        )
-    ):
+    if repository.cambio_roles_en_recuperacion(conn, usuario, get_organizacion_id()):
         raise problema(
             409,
             "USUARIO_EN_CONCILIACION",
@@ -1427,6 +1422,13 @@ def actualizar_usuario(
                     nuevo_estado or nuevo_email or cambios.nombres or cambios.apellidos
                 ):
                     key = _resolver_sin_vinculo(conn, fila)
+                # La invitación a otro correo entregaría Administrador a otra persona
+                if nuevo_email and not key and "ADMIN" in _roles(fila):
+                    raise problema(
+                        409,
+                        "CORREO_DE_ADMINISTRADOR_PENDIENTE",
+                        "Quite el rol Administrador, cambie el correo y solicítelo de nuevo.",
+                    )
 
                 diario = None
                 if nuevo_email and get_settings().e104_recuperar_correo:
@@ -1593,12 +1595,40 @@ def _validar_cambio_directo_roles(
     actuales: tuple[str, ...],
     nuevos: tuple[str, ...],
 ) -> None:
-    if politica is not None and politica.requiere_aprobacion(actor, actuales, nuevos):
-        raise problema(
-            409,
-            "APROBACION_REQUERIDA",
-            "El cambio requiere aprobación de otra persona.",
-        )
+    # Primero la política: sus niveles e incompatibilidades rechazan sin solicitud
+    requiere = politica is not None and politica.requiere_aprobacion(
+        actor, actuales, nuevos
+    )
+    otorga_admin = "ADMIN" in nuevos and "ADMIN" not in actuales
+    if not (requiere or otorga_admin):
+        return
+    error = AdministradorRequiereAprobacion if otorga_admin else HTTPException
+    raise error(
+        status_code=409,
+        detail={
+            "code": "APROBACION_REQUERIDA",
+            "message": "El cambio requiere aprobación de otra persona.",
+        },
+    )
+
+
+class AdministradorRequiereAprobacion(HTTPException):
+    """El cambio otorga Administrador: solo lo aplica la cola de aprobaciones."""
+
+
+def _exigir_administrador_en_proveedor(
+    key: str | None, nuevos: tuple[str, ...]
+) -> None:
+    """La copia local no basta: un cambio directo tampoco otorga Administrador a una
+    membresía que no lo tiene."""
+    if key and "ADMIN" in nuevos:
+        membresia = _membresia(key)
+        if membresia is None or _SLUG_ADMIN not in _slugs(membresia):
+            raise problema(
+                409,
+                "ROLES_DESINCRONIZADOS",
+                "La membresía no tiene el rol Administrador. Quítelo y solicítelo de nuevo.",
+            )
 
 
 def cambiar_rol(
@@ -1676,6 +1706,7 @@ def cambiar_rol(
                             "USUARIO_PENDIENTE_DE_VINCULO",
                             "El usuario debe aceptar su invitación antes de recibir varios roles.",
                         )
+                    _exigir_administrador_en_proveedor(key, nuevos)
                     ids = agencias_repo.asignaciones(conn, id_usuario)
                     multiagencia.validar_matriz(
                         nuevos, ids, codigo_agencia(fila["AgenciaID"])

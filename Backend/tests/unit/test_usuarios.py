@@ -388,6 +388,7 @@ def base(monkeypatch) -> _Base:
         "vincular_por_id": vincular_por_id,
         "contar_activos_vinculados": contar_activos_vinculados,
         "bloquear_cambios_administrativos": lambda _conn: True,
+        "cambio_roles_en_recuperacion": lambda *_: False,
         "bloqueo_vigente": bloqueo_vigente,
         "abrir_bloqueo": abrir_bloqueo,
         "cerrar_bloqueos": cerrar_bloqueos,
