@@ -388,6 +388,7 @@ entidad GET /api/v1/institucion/sesion
 entidad GET /api/v1/notificaciones/envios
 entidad GET /api/v1/notificaciones/envios/{idEnvio}
 entidad GET /api/v1/organizacion/actividades-oficina
+entidad GET /api/v1/organizacion/actividades-oficina/transacciones-interbancarias
 entidad PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}
 entidad GET /api/v1/organizacion/agencias
 entidad POST /api/v1/organizacion/agencias
@@ -403,6 +404,8 @@ entidad POST /api/v1/organizacion/agencias/{id_agencia}/cierre
 entidad POST /api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion
 entidad PATCH /api/v1/organizacion/agencias/{id_agencia}/estado
 entidad POST /api/v1/organizacion/agencias/{id_agencia}/restauracion
+entidad GET /api/v1/organizacion/autorizaciones-operacion
+entidad POST /api/v1/organizacion/autorizaciones-operacion
 entidad POST /api/v1/organizacion/cargos
 entidad PUT /api/v1/organizacion/cargos/{id_cargo}
 entidad GET /api/v1/organizacion/encargos

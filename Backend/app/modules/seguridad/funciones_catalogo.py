@@ -546,6 +546,11 @@ FUNCIONES = (
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"),
             ("GET", "/api/v1/organizacion/actividades-oficina"),
+            (
+                "GET",
+                "/api/v1/organizacion/actividades-oficina/transacciones-interbancarias",
+            ),
+            ("GET", "/api/v1/organizacion/autorizaciones-operacion"),
         ),
         "/organizacion/agencias",
     ),
@@ -573,6 +578,7 @@ FUNCIONES = (
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"),
             ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"),
+            ("POST", "/api/v1/organizacion/autorizaciones-operacion"),
             (
                 "PATCH",
                 "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",

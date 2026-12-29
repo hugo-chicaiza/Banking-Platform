@@ -78,6 +78,7 @@ class ContabilidadDesembolso(sistema.DependenciasSistema):
 
 class AdaptadorDesembolso(sistema.AdaptadorSistema):
     aplica_matriz = True
+    exige_socio = True
     persiste_rechazo_matriz = False
 
     def __init__(self, deps: ContabilidadDesembolso) -> None:

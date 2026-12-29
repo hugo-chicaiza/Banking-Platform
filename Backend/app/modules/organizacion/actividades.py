@@ -6,10 +6,12 @@ La comprobación la llama el servicio que mueve dinero, nunca la pantalla.
 """
 
 from collections.abc import Callable
+from datetime import date
 
-from sqlalchemy import Connection, column, delete, insert, select, table
+from sqlalchemy import Connection, column, delete, insert, select, table, text
 
 from app.core.api.errors import problema
+from app.modules.organizacion import autorizaciones
 
 _AGENCIA = table(
     "Agencia",
@@ -37,6 +39,16 @@ _CUENTA = table("Cuenta", column("IdCuenta"), column("IdSubProducto"), schema="C
 _CREDITO = table(
     "Credito", column("IdCredito"), column("IdSubProducto"), schema="Credito"
 )
+
+
+_SALIDA_INTERBANCARIA = text("""
+    SELECT DISTINCT v.CodigoTipo FROM (
+        SELECT CodigoTipo, ROW_NUMBER() OVER(
+            PARTITION BY IdAgencia ORDER BY VigenciaDesde DESC) AS orden
+        FROM Transacciones.InterbancariaConfiguracion
+        WHERE IdOrganizacion=:org AND Hito='I01' AND VigenciaDesde<=:fecha
+    ) AS v WHERE v.orden=1 ORDER BY v.CodigoTipo
+""")
 
 
 def subproducto_de_cuenta(conn: Connection, id_cuenta: int) -> int | None:
@@ -90,7 +102,8 @@ def verificar(
     transaccion: str,
     id_subproducto: Callable[[], int | None],
 ) -> None:
-    """409 ACTIVIDAD_NO_PERMITIDA_EN_OFICINA con el motivo."""
+    """409 OPERACION_NO_AUTORIZADA o ACTIVIDAD_NO_PERMITIDA_EN_OFICINA con el motivo."""
+    autorizaciones.exigir(conn, transaccion)
     reglas = _reglas(conn, id_agencia, transaccion)
     if not reglas:
         return
@@ -109,6 +122,17 @@ def verificar(
         409,
         "ACTIVIDAD_NO_PERMITIDA_EN_OFICINA",
         f"La oficina {oficina} no tiene permitida la transacción {transaccion}.",
+    )
+
+
+def transferencias_interbancarias(
+    conn: Connection, organizacion: str, fecha: date
+) -> list[str]:
+    """Códigos de salida (hito I01) vigentes en alguna agencia de la institución."""
+    return list(
+        conn.execute(
+            _SALIDA_INTERBANCARIA, {"org": organizacion, "fecha": fecha}
+        ).scalars()
     )
 
 

@@ -23,6 +23,7 @@ from app.modules.creditos import (
 )
 from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import SimulacionRequest, SistemaAmortizacion
+from app.modules.organizacion import socios
 from app.modules.parametros.service import hoy
 
 Id = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
@@ -160,6 +161,7 @@ def registrar(
             403, "SOLICITUD_PROPIA", "No puede registrar su propia solicitud."
         )
 
+    socios.exigir(conn, cliente)
     fecha = hoy()
     if not cliente_habilitado(conn, cliente, fecha).habilitado:
         raise problema(

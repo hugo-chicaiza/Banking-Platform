@@ -26,7 +26,9 @@ from app.modules.contabilidad.asientos import (
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.repository import obtener_por_id
+from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
+from app.modules.organizacion import socios
 from app.modules.parametros.general import verificar_funcion
 from app.modules.parametros.schemas import CobroComision
 from app.modules.transacciones import cobro_ventanilla, nucleo, repository
@@ -189,6 +191,10 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
             or not cuenta_operable(conn, destino, "C", "VENT")[0]
         ):
             raise _destino_invalido()
+        # PAR-I01: abonar a otra persona es intermediación con ella
+        titular = cuentas_repo.obtener_titular_cuenta(conn, destino)
+        if titular != peticion.id_titular:
+            socios.exigir_por_cuenta(conn, destino, titular)
 
     def validar_efectivo(self, conn: Connection, ingreso: bool) -> None:
         """La transferencia acredita una cuenta y no entrega piezas."""

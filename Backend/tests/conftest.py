@@ -43,6 +43,15 @@ def eventos_auditados(monkeypatch) -> list[audit.EventoAuditoria]:
 
 
 @pytest.fixture(autouse=True)
+def _sin_reglas_de_la_cooperativa(monkeypatch):
+    """Sin tipo de cooperativa ni autorizaciones por segmento (PAR-I01)."""
+    from app.modules.organizacion import autorizaciones, socios
+
+    monkeypatch.setattr(socios, "_regla", lambda _conn: (None, None))
+    monkeypatch.setattr(autorizaciones, "_permitida", lambda *_: None)
+
+
+@pytest.fixture(autouse=True)
 def _sin_sobres_de_pin(monkeypatch):
     """Sin almacén de sobres de PIN salvo que la prueba instale uno: ninguna prueba
     escribe en disco ni conecta a MongoDB por la configuración local (.env).
