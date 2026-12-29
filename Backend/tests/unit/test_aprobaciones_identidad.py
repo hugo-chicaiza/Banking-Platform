@@ -124,6 +124,7 @@ def test_admin_respeta_permisos_sensibles():
     assert operaciones
     admin = _actor(["ADMIN"])
     sensibles = {
+        "SEG-EXPORTAR",
         "CTA-RETENCION",
         "CTA-LIBERACION",
         "RET-EJECUTAR",

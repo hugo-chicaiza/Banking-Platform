@@ -99,6 +99,9 @@ class Settings(BaseSettings):
     # E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente.
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
     revelacion_exige_mfa: bool = True
+    exportacion_pausa_segundos: int = Field(default=1, ge=1, le=60)
+    exportacion_umbral: int = Field(default=1000, ge=1, le=1000000)
+    exportacion_ventana_minutos: int = Field(default=1440, ge=1, le=10080)
 
     @property
     def e104_politica_roles_activa(self) -> bool:
