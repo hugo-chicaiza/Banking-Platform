@@ -41,16 +41,24 @@ _BIENES = text("""
            OR COALESCE(g.IdAgenciaRegistro,c.IdAgenciaRegistro)=:agencia)
     ORDER BY b.IdGaranteBien DESC
 """)
-_BIEN = """
+_CONSULTAR = text("""
+    SELECT 1 FROM Credito.GaranteBien b WITH (HOLDLOCK)
     JOIN Credito.Garante g WITH (HOLDLOCK) ON g.IdEntidad=b.IdEntidad AND g.IdGarante=b.IdGarante
     LEFT JOIN Clientes.Cliente c WITH (HOLDLOCK)
         ON c.IdEntidad=g.IdEntidad AND c.IdCliente=g.IdCliente
     WHERE b.IdEntidad=:entidad AND b.IdGaranteBien=:bien
       AND (CAST(:agencia AS char(3)) IS NULL
            OR COALESCE(g.IdAgenciaRegistro,c.IdAgenciaRegistro)=:agencia)
-"""
-_CONSULTAR = text("SELECT 1 FROM Credito.GaranteBien b WITH (HOLDLOCK) " + _BIEN)
-_BLOQUEAR = text("SELECT 1 FROM Credito.GaranteBien b WITH (UPDLOCK,HOLDLOCK) " + _BIEN)
+""")
+_BLOQUEAR = text("""
+    SELECT 1 FROM Credito.GaranteBien b WITH (UPDLOCK,HOLDLOCK)
+    JOIN Credito.Garante g WITH (HOLDLOCK) ON g.IdEntidad=b.IdEntidad AND g.IdGarante=b.IdGarante
+    LEFT JOIN Clientes.Cliente c WITH (HOLDLOCK)
+        ON c.IdEntidad=g.IdEntidad AND c.IdCliente=g.IdCliente
+    WHERE b.IdEntidad=:entidad AND b.IdGaranteBien=:bien
+      AND (CAST(:agencia AS char(3)) IS NULL
+           OR COALESCE(g.IdAgenciaRegistro,c.IdAgenciaRegistro)=:agencia)
+""")
 
 
 def _contexto(
