@@ -20,7 +20,7 @@ Los adaptadores aportan solo lo propio del canal:
 | Habilitación | Llama al adaptador | Bandera `FUNCION_CAJA_*` | Catálogo SIS |
 | Idempotencia | Clave por (canal, clave), huella y resultado; tipo, cuenta y monto (`validar_repeticion`) | + jornada y cajero | — |
 | Bloqueos | Contexto → cliente titular → cuenta → contadores → cuentas contables | Jornada y alcance (rol, dueño) | Ninguno propio |
-| Fecha contable | `fecha_contable`: una vez, con `resolver_id_fecha_contable` | — | — |
+| Fecha contable | `fijar_fecha_contable`: una vez; si el día se está cerrando, da el siguiente (#868). `prevalidar` solo la consulta | — | — |
 | Validaciones comunes | Tipo, estado de cuenta, `cuenta_operable`, permitido en el canal, activación (servicio E6 sin cambios) | Desglose, persona presente (E6-01) | — |
 | Tres capas y autorización | `usp_AutorizarOperacion` con fecha contable, institución (E1-11), subproducto y cuenta, cliente presente, fondos, saldo mínimo, comisiones | Efectivo de la caja | Sin cupos (exención en el SP) |
 | Segunda persona | `RequiereAprobacion` del autorizador → el adaptador solicita (202) | Solicitud E0-08 | No admite |

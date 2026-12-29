@@ -1,8 +1,11 @@
 """SQL parametrizado ATM-02. Una única transacción del llamador; sin movimientos."""
 
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Connection, text
+
+from app.modules.contabilidad import repository as contabilidad
 
 
 def bloquear_contexto(conn: Connection, id_atm: int, id_tarjeta: int) -> None:
@@ -61,10 +64,9 @@ def leer_cuenta(conn: Connection, id_cuenta: int) -> dict[str, Any] | None:
     return dict(fila) if fila is not None else None
 
 
-def fecha_contable(conn: Connection, ahora) -> int | None:
-    return conn.execute(
-        text("SELECT Contabilidad.fn_IdFechaContable(:ahora)"), {"ahora": ahora}
-    ).scalar_one_or_none()
+def fijar_fecha_contable(conn: Connection, ahora: datetime) -> int | None:
+    """La consulta también es una transacción: no entra en un día que se cierra."""
+    return contabilidad.fijar_dia_contable(conn, ahora)
 
 
 def insertar_consulta(conn: Connection, datos: dict[str, Any]) -> int:
