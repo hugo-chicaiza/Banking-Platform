@@ -11,6 +11,16 @@ from app.modules.auth import fallos_personal as fallos
 from app.modules.parametros import personal
 
 
+def test_intentos_y_bloqueo_1069():
+    assert personal.LIMITES[personal.INTENTOS] == (1, 3, 3)
+    assert personal.LIMITES[personal.BLOQUEO][:1] == (30,)
+    assert control._limites((None, None, None, None)).intentos == 3
+    for valor in (4, 5, 6):
+        with pytest.raises(HTTPException) as error:
+            personal.validar(personal.INTENTOS, valor)
+        assert error.value.status_code == 422
+
+
 @pytest.mark.parametrize("clave", personal.LIMITES)
 def test_limites(clave):
     bajo, alto, normal = personal.LIMITES[clave]

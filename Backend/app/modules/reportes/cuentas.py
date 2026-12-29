@@ -9,6 +9,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
+from app.core.security.cuentas import enmascarar_cuenta
 from app.core.security.operador import agencia_de_consulta
 from app.modules.cuentas import service as cuentas_service
 from app.modules.parametros import general
@@ -202,7 +203,7 @@ def fuente_estado_cuenta(
         saldo_inicial = _dinero(previo["Saldo"]) if previo is not None else _CERO
 
     titular = getattr(cuenta, "titular", None)
-    desc_inicial = f"Saldo inicial · Cuenta {cuenta.numero_cuenta}"
+    desc_inicial = f"Saldo inicial · Cuenta {enmascarar_cuenta(cuenta.numero_cuenta)}"
     if titular:
         desc_inicial = f"{desc_inicial} · {titular}"
 
@@ -326,7 +327,7 @@ def fuente_saldos_inmovilizados(
 
         resultado.append(
             {
-                "cuenta": str(fila["NumeroCuenta"]),
+                "cuenta": enmascarar_cuenta(str(fila["NumeroCuenta"])),
                 "cliente": str(fila["Cliente"] or ""),
                 "identificacion": fila["Identificacion"],
                 "agencia": str(fila["IdAgencia"] or "").strip(),

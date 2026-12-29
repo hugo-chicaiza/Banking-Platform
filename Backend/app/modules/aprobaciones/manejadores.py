@@ -217,6 +217,9 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_ASIENTO_MANUAL)
     registro.agregar(OPERACION_REVERSO)
     registro.agregar(OPERACION_CIERRE_MENSUAL)
+    from app.core.security.exportaciones import OPERACION
+
+    registro.agregar(OPERACION)
     registro.agregar(cambio_subproducto)
     registro.agregar(reverso_desembolso)
     registro.agregar(cierre_cuenta)
