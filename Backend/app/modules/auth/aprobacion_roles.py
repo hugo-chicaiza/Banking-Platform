@@ -85,6 +85,15 @@ def confirmar_sin_efecto(
     }
 
 
+def confirmar_sin_administrador(
+    conn: Connection, objetivo: Objetivo, contenido: dict[str, Any]
+) -> bool:
+    """La solicitud solo agrega Administrador: si ni SQL ni WorkOS lo tienen, no
+    hubo efecto, aunque los demás roles hayan cambiado desde que se pidió."""
+    fila = service._cargar(conn, int(objetivo.id), bloquear=True)
+    return not service.tiene_administrador(fila, fila["KeyUsuario"])
+
+
 class CambioRoles:
     def __init__(self, administrador: bool = False) -> None:
         self.administrador = administrador
@@ -109,13 +118,15 @@ class CambioRoles:
         return fila
 
     def _version(self, fila: repository.Fila) -> str:
-        return congelar(
-            {
-                "vinculo": fila["KeyUsuario"],
-                "agencia": fila["AgenciaID"],
-                "estado": fila["Estado"],
-            }
-        ).huella.hex()
+        datos = {
+            "vinculo": fila["KeyUsuario"],
+            "agencia": fila["AgenciaID"],
+            "estado": fila["Estado"],
+        }
+        # Quien aprueba Administrador aprueba también a qué correo se le entrega
+        if self.administrador:
+            datos["correo"] = (fila["Email"] or "").strip().lower()
+        return congelar(datos).huella.hex()
 
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
         return self._version(self._fila(conn, objetivo))
@@ -247,7 +258,11 @@ def _operacion(codigo: str, permiso: str, manejador: CambioRoles) -> Operacion:
         contexto_aplicacion=corte_protegido,
         # La sincronizacion pendiente la resuelve la conciliacion de E1-04.
         rechazos_transitorios=frozenset({"USUARIO_EN_CONCILIACION"}),
-        confirmar_sin_efecto=confirmar_sin_efecto,
+        confirmar_sin_efecto=(
+            confirmar_sin_administrador
+            if codigo == CODIGO_ADMINISTRADOR
+            else confirmar_sin_efecto
+        ),
         codigos_excluyentes=frozenset({CODIGO, CODIGO_ADMINISTRADOR}) - {codigo},
         # Cualquier otro administrador aprueba; nadie sin ese rol
         roles_aprobacion=(

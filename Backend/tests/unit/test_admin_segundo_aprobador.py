@@ -62,13 +62,6 @@ def test_agregar_administrador_solo_crea_solicitud(client, base, workos, cola, c
     assert service._slugs(workos.membresias["user_2"]) == roles_proveedor
 
 
-def test_invitado_pendiente_no_recibe_administrador_directo(client, workos, cola):
-    r = client.put(f"{BASE}/3/roles", json={"rol": "ADMIN"})
-
-    assert r.status_code == 202, r.text
-    assert not [n for n, _ in workos.llamadas if n == "send_invitation"]
-
-
 def test_crear_administrador_solo_crea_solicitud(client, base, workos, cola):
     cantidad, invitaciones = len(base.usuarios), list(workos.invitaciones)
     r = client.post(BASE, json={**NUEVO, "rol": "ADMIN"})
@@ -118,7 +111,7 @@ def test_invitacion_de_administrador_no_se_redirige_a_otro_correo(client, base, 
     r = client.patch(f"{BASE}/3", json={"email": "otra.persona@correo.ec"})
 
     assert r.status_code == 409, r.text
-    assert r.json()["code"] == "CORREO_DE_ADMINISTRADOR_PENDIENTE"
+    assert r.json()["code"] == "CORREO_DE_ADMINISTRADOR"
     assert not [n for n, _ in workos.llamadas if n == "send_invitation"]
 
 

@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import Connection, bindparam
 
 from app.core.api.errors import problema
+from app.core.csv.exportacion import enmascarar_documento
 from app.core.database.entidad import id_actual
 from app.core.security.auth import Usuario
 from app.modules.aprobaciones.congelacion import verificar
@@ -22,6 +23,7 @@ from app.modules.aprobaciones.contratos import (
     HistorialItem,
     IndicadoresAprobacion,
     IndicadorOperacion,
+    PersonaSolicitada,
     Responsable,
     SolicitudDetalle,
     SolicitudResumen,
@@ -140,7 +142,15 @@ def resumen(
         and operacion is not None
         and puede_decidir(servicio, actor, operacion, fila, delegaciones)
     )
+    # Para decidir un alta hay que saber de quién es; los demás no reciben sus datos
+    ve_persona = fila["TipoObjetivo"] == "AltaUsuario" and (
+        not ajena
+        or puede_resolver
+        or fila.get("ResueltoPor") == actor.sujeto
+        or (operacion is not None and operacion.permite_aprobar(actor))
+    )
     return SolicitudResumen(
+        persona=_persona(fila) if ve_persona else None,
         id_solicitud=fila["IdSolicitud"],
         codigo_transaccion=fila["CodigoTransaccion"],
         tipo_objetivo=fila["TipoObjetivo"],
@@ -169,6 +179,16 @@ def resumen(
         and not ajena
         and (operacion is None or operacion.cancelable_por_solicitante),
         id_encargo=fila.get("IdEncargo"),
+    )
+
+
+def _persona(fila: dict[str, Any]) -> PersonaSolicitada:
+    datos = verificar(fila["Contenido"], bytes(fila["HashContenido"]))["cambio"]
+    return PersonaSolicitada(
+        nombre=f"{datos['nombres']} {datos['apellidos']}",
+        username=datos["username"],
+        email=datos["email"],
+        identificacion=enmascarar_documento(datos["cedula"]),
     )
 
 

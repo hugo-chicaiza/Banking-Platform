@@ -466,7 +466,9 @@ def crear_usuario(
     from app.modules.auth import aprobacion_alta
 
     de_admin = datos.rol == "ADMIN"
-    if de_admin or aprobacion_alta.requiere_aprobacion(datos, admin.roles):
+    # Siempre primero: sus niveles e incompatibilidades rechazan sin solicitud
+    privilegiada = aprobacion_alta.requiere_aprobacion(datos, admin.roles)
+    if de_admin or privilegiada:
         actor = aprobaciones.actual(admin)
         # Para Administrador basta el rol, aunque opere además con caja o asesoría
         autorizado = "ADMIN" in actor.roles if de_admin else actor.global_admin

@@ -1,5 +1,7 @@
 -- multientidad: una-vez
 /* Reversion: lo ya usado no se borra, se desactiva. Repetible. */
+/* Antes de revertir: rechazar o cancelar las solicitudes abiertas de SEG-ADMIN-ROL y
+   SEG-ADMIN-ALTA y esperar el cierre de las aprobadas. Sin la operacion activa no se resuelven. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 SET QUOTED_IDENTIFIER ON;

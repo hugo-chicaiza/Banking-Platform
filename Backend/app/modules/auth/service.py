@@ -1062,7 +1062,10 @@ def _serializar_cambios_administrativos(conn: Connection) -> None:
         )
 
 
-def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None:
+def impedir_edicion_durante_recuperacion(
+    conn: Connection, usuario: int, *, solo_baja: bool = False
+) -> None:
+    """solo_baja: quitar el acceso nunca espera por una solicitud de roles."""
     if get_settings().e104_recuperar_correo and repository.sincronizacion_pendiente(
         conn, usuario
     ):
@@ -1071,14 +1074,26 @@ def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None
             "USUARIO_EN_CONCILIACION",
             "El usuario tiene una sincronización pendiente.",
         )
-    if not organizacion_sin_configurar() and repository.cambio_roles_en_recuperacion(
-        conn, usuario, get_organizacion_id()
+    if (
+        not solo_baja
+        and not organizacion_sin_configurar()
+        and repository.cambio_roles_en_recuperacion(
+            conn, usuario, get_organizacion_id()
+        )
     ):
         raise problema(
             409,
             "USUARIO_EN_CONCILIACION",
             "Hay un cambio de roles aprobado en recuperación.",
         )
+
+
+def tiene_administrador(fila: repository.Fila, key: str | None) -> bool:
+    """En la copia local o en la membresía del proveedor."""
+    if "ADMIN" in _roles(fila):
+        return True
+    membresia = _membresia(key) if key else None
+    return membresia is not None and _SLUG_ADMIN in _slugs(membresia)
 
 
 def _validar_ultimo_admin(conn: Connection, fila: repository.Fila) -> None:
@@ -1368,7 +1383,20 @@ def actualizar_usuario(
                 if cambios.estado is not None or get_settings().e104_recuperar_correo:
                     _serializar_cambios_administrativos(conn)
                 fila = _cargar(conn, id_usuario, bloquear=True)
-                impedir_edicion_durante_recuperacion(conn, id_usuario)
+                impedir_edicion_durante_recuperacion(
+                    conn,
+                    id_usuario,
+                    solo_baja=cambios.estado in ("Inactivo", "Bloqueado")
+                    and all(
+                        valor is None
+                        for valor in (
+                            cambios.email,
+                            cambios.nombres,
+                            cambios.apellidos,
+                            cambios.id_agencia,
+                        )
+                    ),
+                )
                 nuevo_estado = (
                     cambios.estado if cambios.estado != fila["Estado"] else None
                 )
@@ -1425,12 +1453,23 @@ def actualizar_usuario(
                     nuevo_estado or nuevo_email or cambios.nombres or cambios.apellidos
                 ):
                     key = _resolver_sin_vinculo(conn, fila)
-                # La invitación a otro correo entregaría Administrador a otra persona
-                if nuevo_email and not key and "ADMIN" in _roles(fila):
+                # Administrador no pasa a otro correo ni vuelve por una sola persona:
+                # se quita, se hace el cambio y se solicita de nuevo
+                if (
+                    nuevo_email
+                    and id_usuario != id_admin
+                    and tiene_administrador(fila, key)
+                ):
                     raise problema(
                         409,
-                        "CORREO_DE_ADMINISTRADOR_PENDIENTE",
+                        "CORREO_DE_ADMINISTRADOR",
                         "Quite el rol Administrador, cambie el correo y solicítelo de nuevo.",
+                    )
+                if nuevo_estado == "Activo" and tiene_administrador(fila, key):
+                    raise problema(
+                        409,
+                        "REACTIVACION_DE_ADMINISTRADOR",
+                        "Quite el rol Administrador, reactive al usuario y solicítelo de nuevo.",
                     )
 
                 diario = None

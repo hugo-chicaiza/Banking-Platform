@@ -57,13 +57,8 @@ def contexto_aplicacion() -> Iterator[None]:
                         text("""
                             SELECT 1 FROM Seguridad.AprobacionAplicada
                             WHERE IdSolicitud=:id AND IdOrganizacion=:org
-                              AND CodigoTransaccion=:codigo
                         """),
-                        {
-                            "id": efecto.solicitud,
-                            "org": efecto.organizacion,
-                            "codigo": CODIGO,
-                        },
+                        {"id": efecto.solicitud, "org": efecto.organizacion},
                     ).scalar()
             except SQLAlchemyError:
                 # Si el commit es incierto, la cola conserva la solicitud en recuperación.
