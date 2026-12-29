@@ -130,10 +130,16 @@ def dependencias_e610(monkeypatch):
         lambda *_a: {"realizado_por": 2, "bloqueo_pin": False},
     )
     monkeypatch.setattr(repository, "marcar_sobre_descargado", lambda *_a: None)
+    # El aviso del PIN se prueba en test_eventos_avisos.py
+    avisos: list[int] = []
+    monkeypatch.setattr(
+        service.eventos, "pin_cambiado", lambda _c, tarjeta: avisos.append(tarjeta)
+    )
     sobre = SimpleNamespace(
         preparar=lambda *_a: "sobre-prueba", descartar=lambda *_a: None
     )
     monkeypatch.setattr(service.sobre_pin, "obtener_servicio", lambda: sobre)
+    return SimpleNamespace(avisos=avisos)
 
 
 @pytest.fixture()
@@ -1202,7 +1208,7 @@ def _pin(monkeypatch, seg, fila=None, custodiar=True):
 
 @pytest.mark.parametrize(("tipo", "temporal"), [("Debito", True), ("Credito", False)])
 def test_regenerar_pin_204_reemplaza_offset_y_desbloquea(
-    client, conns, monkeypatch, seg, tipo, temporal
+    client, conns, monkeypatch, seg, tipo, temporal, dependencias_e610
 ):
     capturado = _pin(monkeypatch, seg, {"tipo_tarjeta": tipo})
     seg.pines[301] = {
@@ -1224,6 +1230,7 @@ def test_regenerar_pin_204_reemplaza_offset_y_desbloquea(
     assert capturado["historial"][2] == "CambioPin"
     assert capturado["historial"][5] == "Regeneración de PIN"
     assert conns.seg.commits == 1 and conns.coop.commits == 1
+    assert dependencias_e610.avisos == [301]
 
 
 @pytest.mark.parametrize(
@@ -1238,13 +1245,16 @@ def test_regenerar_pin_en_estados_permitidos(client, monkeypatch, seg, estado):
 @pytest.mark.parametrize(
     "estado", ["Solicitada", "Cancelada", "Anulada", "Vencida", "Cerrada"]
 )
-def test_regenerar_pin_estado_no_permitido_409(client, conns, monkeypatch, seg, estado):
+def test_regenerar_pin_estado_no_permitido_409(
+    client, conns, monkeypatch, seg, estado, dependencias_e610
+):
     _pin(monkeypatch, seg, {"estado_actual": estado})
 
     r = client.post(f"{BASE}/301/pin")
 
     assert r.status_code == 409 and _code(r) == "PIN_NO_PERMITIDO"
     assert seg.pines == {} and conns.coop.commits == 0
+    assert not dependencias_e610.avisos
 
 
 def test_regenerar_pin_tarjeta_inexistente_404(client, monkeypatch, seg):
