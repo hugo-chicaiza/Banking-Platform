@@ -1061,6 +1061,8 @@ FUNCIONES = (
             ("DELETE", "/api/v1/seguridad/sesiones/{huella}"),
             ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
             ("PUT", U + "/{idUsuario}/roles"),
+            ("POST", U + "/directorio/movimientos"),
+            ("POST", U + "/directorio/sincronizar"),
             ("PUT", U + "/{idUsuario}/agencias"),
             ("PUT", U + "/{idUsuario}/agencia"),
         ),
