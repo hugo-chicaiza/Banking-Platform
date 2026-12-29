@@ -1,0 +1,580 @@
+"""NOT-I03.1 · Los hechos del negocio dejan su aviso en la misma transacción, en SQL Server real.
+
+Base desechable con las tablas ajenas que leen los avisos, el procedimiento real
+`usp_AplicarMovimientoCuenta` del guion del laboratorio E7 y las migraciones de avisos.
+Corre igual que test_notificaciones_sql.py: workflow "SQL aislado E6" o NOT_SQL_LOCAL=1.
+"""
+
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from time import monotonic, sleep
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from app.core.database import entidad, tras_confirmar
+from app.modules.auditoria import alertas
+from app.modules.clientes import repository as clientes
+from app.modules.clientes import tareas as clientes_tareas
+from app.modules.notificaciones import canales, eventos, service
+from app.modules.organizacion import repository as org_repo
+from app.modules.tarjetas import tareas as tarjetas_tareas
+from app.modules.transacciones import repository as trx
+from scripts import generar_aislamiento as rls
+from tests.integration.test_notificaciones_sql import (
+    _AJENAS,
+    _ANTERIOR,
+    _EN_CI,
+    _ENVIOS,
+    _PLANTILLAS,
+    _TAREA,
+    _admin,
+    _canal_apagado,
+    _migrar,
+    _motor,
+    pytestmark,
+)
+
+__all__ = ["_EN_CI", "pytestmark"]
+
+_BACKEND = Path(__file__).resolve().parents[2]
+_ENTIDAD = (
+    "IdEntidad smallint NOT NULL DEFAULT "
+    "(ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1))"
+)
+
+
+def _bloque(ruta: str, inicio: str, fin: str) -> str:
+    sql = (_BACKEND / ruta).read_text(encoding="utf-8")
+    desde = sql.index(inicio)
+    return sql[desde : sql.index(fin, desde)]
+
+
+def _tabla(nombre: str) -> str:
+    return (
+        _bloque("tests/sql/e303_cooperativa.sql", f"CREATE TABLE {nombre} (", ");")
+        + ")"
+    )
+
+
+_OTRAS = f"""
+    ALTER TABLE Cuentas.Cuenta ADD PRIMARY KEY (IdCuenta);
+    ALTER TABLE Cuentas.MovimientoTransaccion ADD PRIMARY KEY (IdMovimiento);
+    ALTER TABLE Transacciones.Transaccion ADD PRIMARY KEY (IdTransaccion);
+    CREATE TABLE Transacciones.TipoTransaccion(
+        CodigoTipo varchar(30) PRIMARY KEY, Nombre nvarchar(80));
+    INSERT Transacciones.TipoTransaccion VALUES
+        ('Deposito', N'Depósito'), ('Transferencia_Enviada', N'Transferencia'),
+        ('Cobro_Comision', N'Cobro de comisión');
+    CREATE TABLE Cuentas.CuentaAutorizado(
+        IdCuentaAutorizado int PRIMARY KEY, IdCuenta int);
+    CREATE TABLE Clientes.ClienteDocumento(
+        IdDocumento int PRIMARY KEY, IdCliente int, TipoDocumento varchar(10),
+        Principal bit, FechaVencimiento date, Estado varchar(12));
+    CREATE TABLE Catalogo.TipoDocumentoIdentidad(
+        Codigo varchar(10) PRIMARY KEY, Nombre nvarchar(60), AccionAlVencer varchar(12));
+    CREATE TABLE Clientes.SeguimientoTarea(
+        Evento varchar(40), IdReferencia int, FechaHito date, IdCliente int);
+    CREATE TABLE Tarjeta.Tarjeta(
+        IdTarjeta int PRIMARY KEY, IdCliente int, NumeroEnmascarado varchar(20),
+        TipoTarjeta varchar(10), Estado varchar(20), FechaExpiracion date);
+    CREATE TABLE Tarjeta.TarjetaHis(
+        IdHistorial int IDENTITY PRIMARY KEY, IdTarjeta int, TipoEvento varchar(20),
+        EstadoAnterior varchar(20), EstadoActual varchar(20), Descripcion nvarchar(100),
+        RealizadoPor int);
+    CREATE TABLE Auditoria.ReglaAlerta(Codigo varchar(20) PRIMARY KEY, Nombre nvarchar(80));
+    CREATE TABLE Auditoria.Alerta(
+        IdAlerta int PRIMARY KEY, CodigoRegla varchar(20), Estado varchar(10),
+        FechaCreacionUTC datetime2 DEFAULT SYSUTCDATETIME(), {_ENTIDAD});
+    CREATE TABLE Organizacion.Usuarios(
+        UsuarioID int PRIMARY KEY, Email varchar(100), Estado varchar(10),
+        RolesWorkOS varchar(200));
+    INSERT Auditoria.ReglaAlerta VALUES ('R1', N'Intentos fallidos de acceso');
+    INSERT Organizacion.Usuarios VALUES
+        (1, 'admin@example.com', 'Activo', 'CAJERO,ADMIN'),
+        (2, 'baja@example.com', 'Inactivo', 'ADMIN'),
+        (3, 'caja@example.com', 'Activo', 'CAJERO'),
+        (4, 'otro@example.com', 'Activo', 'ADMINISTRATIVO');
+    INSERT Clientes.Cliente(IdCliente, IdEntidad, Nombres, Apellidos, RazonSocial,
+        Estado, TelefonoCelular, Email, EmailVerificadoPor) VALUES
+        (13, 1, 'Tres', 'Prueba', NULL, 'Activo', '0990000013', 'tres@example.com', NULL);
+    INSERT ProductosFinancieros.Producto(CodigoProducto, NombreProducto, TipoProducto)
+        VALUES ('AH', 'Ahorro a la vista', 'Cuenta');
+    INSERT Cuentas.Cuenta
+        (NumeroCuenta, IdCliente, IdAgencia, IdProducto, Saldo, CreadoPor, IdSubProducto)
+    VALUES ('4010000000001111', 11, '001', 1, 1000, 1, 1),
+           ('4010000000003333', 13, '001', 1, 1000, 1, 1),
+           ('4010000000002222', 22, '001', 1, 1000, 1, 1);
+"""
+# IdCuenta de cada cliente
+_CUENTA = {11: 1, 13: 2, 22: 3}
+
+
+@pytest.fixture(scope="module")
+def motor():
+    base = "LabEVT_" + uuid4().hex
+    with entidad.en_entidad(entidad.Entidad(1)), _admin() as admin:
+        admin.exec_driver_sql(f"CREATE DATABASE [{base}]")
+        try:
+            motor = _motor(base)
+            entidad.instalar_contexto(motor)
+            tras_confirmar.instalar(motor)
+            with motor.begin() as conn:
+                for esquema in [
+                    "Clientes",
+                    "Parametros",
+                    "Contabilidad",
+                    "Auditoria",
+                    "Sistema",
+                    "Cuentas",
+                    "Transacciones",
+                    "ProductosFinancieros",
+                    "Catalogo",
+                    "Tarjeta",
+                    "Organizacion",
+                ]:
+                    conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
+                conn.exec_driver_sql(_AJENAS)
+                for tabla in (
+                    "Cuentas.Cuenta",
+                    "Cuentas.MovimientoTransaccion",
+                    "Transacciones.Transaccion",
+                    "ProductosFinancieros.Producto",
+                ):
+                    conn.exec_driver_sql(_tabla(tabla))
+                conn.exec_driver_sql(_OTRAS)
+                columnas = ", ".join(
+                    f"[{c}] nvarchar(200)"
+                    for c in org_repo._COLUMNAS_ENTIDAD.values()
+                    if c != "IdEntidad"
+                )
+                conn.exec_driver_sql(
+                    f"CREATE TABLE Organizacion.Entidad(IdEntidad smallint PRIMARY KEY, {columnas});"
+                    "INSERT Organizacion.Entidad(IdEntidad, RazonSocial) VALUES "
+                    "(1, N'Cooperativa de prueba'), (2, N'Otra cooperativa');"
+                )
+                conn.exec_driver_sql(
+                    "CREATE VIEW Auditoria.vw_Bitacora AS "
+                    "SELECT CodigoEvento, NombreAccion FROM Auditoria.Bitacora"
+                )
+                conn.exec_driver_sql(
+                    _bloque(
+                        "scripts/sql/restaurar_objetos_e7_laboratorio.sql",
+                        "CREATE OR ALTER PROCEDURE Cuentas.usp_AplicarMovimientoCuenta",
+                        "\nGO",
+                    )
+                )
+                conn.exec_driver_sql(
+                    "DECLARE @db sysname = DB_NAME(); "
+                    "EXEC sys.sp_set_session_context N'migration_database', @db;"
+                )
+                conn.exec_driver_sql(rls._base()["00_base.up.sql"])
+            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS)
+            # Repetible, y la reversa deja la base como estaba
+            for paso in ("up", "up", "down", "down", "up"):
+                for ruta in reversed(orden) if paso == "down" else orden:
+                    _migrar(motor, ruta, paso)
+            yield motor
+            motor.dispose()
+        finally:
+            admin.exec_driver_sql(
+                f"ALTER DATABASE [{base}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
+                f"DROP DATABASE [{base}]"
+            )
+
+
+def _esperar_despachos() -> None:
+    tras_confirmar._ejecutor().shutdown(wait=True)
+    tras_confirmar._ejecutor.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _servicio(motor, monkeypatch):
+    ajustes = SimpleNamespace(app_env="development")
+    monkeypatch.setattr(canales, "get_settings", lambda: ajustes)
+    monkeypatch.setattr(service, "get_engine", lambda _db: motor)
+    monkeypatch.setattr(alertas, "get_engine", lambda _db: motor)
+    monkeypatch.setattr(tarjetas_tareas, "get_engine", lambda _db: motor)
+    monkeypatch.setattr(tarjetas_tareas.audit, "registrar", lambda *_: None)
+    with entidad.en_entidad(entidad.Entidad(1)):
+        yield
+        # Antes de retirar los reemplazos: ningún hilo queda enviando
+        _esperar_despachos()
+
+
+def _filas(motor, sql: str, numero: int = 1, **params):
+    with entidad.en_entidad(entidad.Entidad(numero)), motor.connect() as conn:
+        return conn.execute(text(sql), params).all()
+
+
+def _uno(motor, sql: str, **params):
+    return _filas(motor, sql, **params)[0][0]
+
+
+def _avisos(motor, clave: str, numero: int = 1):
+    return _filas(
+        motor,
+        "SELECT IdEnvio, ClaveIdempotencia, Evento, Categoria, IdCliente, IdUsuario, "
+        "Asunto, Texto, Estado FROM Notificaciones.Envio "
+        "WHERE ClaveIdempotencia LIKE :clave ORDER BY IdEnvio",
+        numero,
+        clave=clave,
+    )
+
+
+def _intentos(motor, id_envio: int):
+    return _filas(
+        motor,
+        "SELECT Canal, Resultado, DestinoEnmascarado FROM Notificaciones.Intento "
+        "WHERE IdEnvio = :id ORDER BY IdIntento",
+        id=id_envio,
+    )
+
+
+def _terminado(motor, clave: str, limite: float = 60):
+    """Los avisos de la clave, cuando el despacho automático los cerró."""
+    fin = monotonic() + limite
+    while True:
+        filas = _avisos(motor, clave)
+        if filas and all(f.Estado not in ("Pendiente", "EnCurso") for f in filas):
+            return filas
+        assert monotonic() < fin, f"sin entregar: {filas}"
+        sleep(0.05)
+
+
+def _transaccion(conn, cuenta: int, tipo: str, monto: int, codigo: str = "00") -> int:
+    ahora = datetime(2026, 12, 28, 10, 15)
+    return trx.insertar_transaccion(
+        conn,
+        {
+            "numero_comprobante": f"CMP-{uuid4().hex[:12]}",
+            "secuencial": "000001",
+            "registro_unico": uuid4().hex[:12].upper(),
+            "numero_autorizacion": "000001",
+            "mti": "0200",
+            "codigo_procesamiento": "000000",
+            "stan": "000001",
+            "rrn": "000000000001",
+            "tipo_operacion": "Normal",
+            "tipo_transaccion": tipo,
+            "id_cuenta": cuenta,
+            "id_cuenta_destino": None,
+            "id_canal": 1,
+            "id_agencia": "001",
+            "id_jornada": None,
+            "id_relacionada": None,
+            "monto": monto,
+            "codigo_pais": "ECU",
+            "codigo_respuesta": codigo,
+            "ip": "192.0.2.10",
+            "estado": "Completada" if codigo == "00" else "Rechazada",
+            "creado_por": 1,
+            "id_fecha_contable": 1,
+            "fecha_hora": ahora,
+        },
+    )
+
+
+def _deposito(conn, cliente: int = 11, monto: int = 50) -> int:
+    cuenta = _CUENTA[cliente]
+    tx = _transaccion(conn, cuenta, "Deposito", monto)
+    return trx.aplicar_movimiento_cuenta(conn, tx, cuenta, "C", None, Decimal(monto), 1)
+
+
+def _saldo(motor, cliente: int = 11):
+    return _uno(
+        motor, "SELECT Saldo FROM Cuentas.Cuenta WHERE IdCuenta=:c", c=_CUENTA[cliente]
+    )
+
+
+def test_el_deposito_confirmado_avisa_solo_en_menos_de_un_minuto(motor):
+    saldo = _saldo(motor)
+    with motor.begin() as conn:
+        id_movimiento = _deposito(conn)
+    confirmado = monotonic()
+    (aviso,) = _terminado(motor, f"MOV:{id_movimiento}")
+    demora = monotonic() - confirmado
+    print(f"\nTIEMPO confirmacion-entrega: {demora:.3f} s")
+    assert demora < 60
+    assert _saldo(motor) == saldo + 50
+    assert (aviso.Estado, aviso.Categoria, aviso.IdCliente) == (
+        "Entregado",
+        "OPERACION",
+        11,
+    )
+    assert "$50.00" in aviso.Texto and "terminada en 1111" in aviso.Texto
+    assert "4010000000001111" not in aviso.Texto
+    assert [i.Resultado for i in _intentos(motor, aviso.IdEnvio)] == ["Entregado"] * 2
+
+
+def test_si_se_revierte_no_hay_aviso_ni_envio(motor):
+    saldo = _saldo(motor)
+    intentos = "SELECT COUNT(*) FROM Notificaciones.Intento"
+    antes = _uno(motor, intentos)
+    with motor.connect() as conn:
+        id_movimiento = _deposito(conn)
+        conn.rollback()
+    _esperar_despachos()
+    assert not _avisos(motor, f"MOV:{id_movimiento}")
+    assert _uno(motor, intentos) == antes and _saldo(motor) == saldo
+
+
+def test_reprocesar_no_vuelve_a_enviar(motor):
+    with motor.begin() as conn:
+        id_movimiento = _deposito(conn)
+    (aviso,) = _terminado(motor, f"MOV:{id_movimiento}")
+    enviados = _intentos(motor, aviso.IdEnvio)
+    service.despachar(entidad.Entidad(1), aviso.IdEnvio)
+    service.ejecutar()
+    assert _intentos(motor, aviso.IdEnvio) == enviados
+    with pytest.raises(DBAPIError), motor.begin() as conn:
+        eventos.movimiento(conn, id_movimiento)
+    assert len(_avisos(motor, f"MOV:{id_movimiento}")) == 1
+
+
+def test_un_interbloqueo_al_componer_el_aviso_no_deja_un_aviso_falso(motor):
+    """La otra sesión edita la cooperativa y después pide la cuenta del depósito."""
+    saldo, avisos = _saldo(motor), "SELECT COUNT(*) FROM Notificaciones.Envio"
+    antes = _uno(motor, avisos)
+    with motor.connect() as otra, ThreadPoolExecutor(1) as hilo:
+        otra.exec_driver_sql(
+            "UPDATE Organizacion.Entidad SET RazonSocial = RazonSocial WHERE IdEntidad = 1"
+        )
+
+        def depositar() -> None:
+            with entidad.en_entidad(entidad.Entidad(1)), motor.begin() as conn:
+                conn.exec_driver_sql("SET DEADLOCK_PRIORITY LOW")
+                _deposito(conn)
+
+        futuro = hilo.submit(depositar)
+        sleep(1)
+        assert not futuro.done()
+        otra.exec_driver_sql(
+            "UPDATE Cuentas.Cuenta SET Saldo = Saldo WHERE IdCuenta = 1"
+        )
+        with pytest.raises(DBAPIError, match="1205"):
+            futuro.result(timeout=20)
+        otra.rollback()
+    assert _saldo(motor) == saldo and _uno(motor, avisos) == antes
+
+
+def test_con_un_canal_caido_muchos_avisos_salen_en_menos_de_un_minuto(motor):
+    with _canal_apagado(motor, "SMS"):
+        inicio, claves = monotonic(), []
+        for _ in range(60):
+            with motor.begin() as conn:
+                claves.append(f"MOV:{_deposito(conn)}")
+        for clave in claves:
+            (aviso,) = _terminado(motor, clave, 60 - (monotonic() - inicio))
+            assert aviso.Estado == "Entregado"
+        print(f"\nTIEMPO 60 avisos con SMS caido: {monotonic() - inicio:.1f} s")
+
+
+def test_si_el_aviso_no_se_puede_guardar_el_saldo_no_cambia(motor):
+    saldo = _saldo(motor)
+    movimientos = "SELECT COUNT(*) FROM Cuentas.MovimientoTransaccion"
+    antes = _uno(motor, movimientos)
+    with motor.begin() as conn:
+        conn.exec_driver_sql(
+            "ALTER TABLE Notificaciones.Envio WITH NOCHECK "
+            "ADD CONSTRAINT CK_Falla CHECK (1 = 0)"
+        )
+    try:
+        with pytest.raises(DBAPIError, match="CK_Falla"), motor.begin() as conn:
+            _deposito(conn)
+    finally:
+        with motor.begin() as conn:
+            conn.exec_driver_sql(
+                "ALTER TABLE Notificaciones.Envio DROP CONSTRAINT CK_Falla"
+            )
+    assert _saldo(motor) == saldo and _uno(motor, movimientos) == antes
+
+
+def test_cada_entidad_ve_solo_sus_avisos(motor):
+    with entidad.en_entidad(entidad.Entidad(2)), motor.begin() as conn:
+        ajeno = _deposito(conn, 22)
+    with motor.begin() as conn:
+        propio = _deposito(conn)
+    assert not _avisos(motor, f"MOV:{ajeno}")
+    assert [f.IdCliente for f in _avisos(motor, f"MOV:{ajeno}", 2)] == [22]
+    assert not _avisos(motor, f"MOV:{propio}", 2)
+
+
+def test_transferencia_avisa_a_cada_titular_y_la_comision_aparte(motor):
+    with motor.begin() as conn:
+        tx = _transaccion(conn, 1, "Transferencia_Enviada", 20)
+        debito = trx.aplicar_movimiento_cuenta(
+            conn, tx, 1, "D", "Origen", Decimal(20), 1
+        )
+        credito = trx.aplicar_movimiento_cuenta(
+            conn, tx, 2, "C", "Destino", Decimal(20), 1
+        )
+        cobro = _transaccion(conn, 1, "Cobro_Comision", 1)
+        comision = trx.aplicar_movimiento_cuenta(
+            conn, cobro, 1, "D", None, Decimal(1), 1
+        )
+    filas = [_terminado(motor, f"MOV:{m}")[0] for m in (debito, credito, comision)]
+    assert [(f.IdCliente, f.Evento) for f in filas] == [
+        (11, "MOVIMIENTO_DEBITO"),
+        (13, "MOVIMIENTO_CREDITO"),
+        (11, "MOVIMIENTO_DEBITO"),
+    ]
+    assert "Cobro de comisión" in filas[2].Texto
+
+
+def test_dos_cuentas_distintas_no_se_esperan(motor):
+    with motor.connect() as uno:
+        primero = _deposito(uno, 11)  # sin confirmar
+        with motor.connect() as dos:
+            dos.exec_driver_sql("SET LOCK_TIMEOUT 3000")
+            segundo = _deposito(dos, 13)
+            dos.commit()
+        uno.commit()
+    assert _terminado(motor, f"MOV:{primero}") and _terminado(motor, f"MOV:{segundo}")
+
+
+def test_el_rechazo_registrado_avisa(motor):
+    with motor.begin() as conn:
+        tx = _transaccion(conn, 1, "Deposito", 30, "51")
+        eventos.rechazo(conn, tx)
+    (aviso,) = _terminado(motor, f"RECHAZO:{tx}")
+    assert aviso.Categoria == "OPERACION" and "rechazó" in aviso.Texto
+
+
+def test_cambio_de_correo_avisa_al_nuevo_y_al_anterior(motor):
+    anterior, nuevo = "uno@example.com", "cambiado@example.com"
+    with motor.begin() as conn:
+        conn.execute(
+            text("UPDATE Clientes.Cliente SET Email=:e WHERE IdCliente=11"),
+            {"e": nuevo},
+        )
+        clientes.insertar_historial_cliente(
+            conn,
+            id_cliente=11,
+            tipo_operacion="U",
+            campo="Email",
+            modificado_por=1,
+            direccion_ip="192.0.2.10",
+            observaciones="prueba",
+            valor_anterior=anterior,
+            valor_nuevo=nuevo,
+        )
+        eventos.datos_cambiados(conn, 11, ["email"])
+    ultimo = _uno(motor, "SELECT MAX(IdHistorial) FROM Clientes.ClientesHis")
+    filas = _terminado(motor, f"DATOS:{ultimo}%")
+    assert [f.ClaveIdempotencia for f in filas] == [
+        f"DATOS:{ultimo}",
+        f"DATOS:{ultimo}:ANTERIOR",
+    ]
+    destinos = [
+        {i.Canal: i.DestinoEnmascarado for i in _intentos(motor, f.IdEnvio)}
+        for f in filas
+    ]
+    assert destinos[0]["CORREO"].startswith("c") and set(destinos[0]) == {
+        "SMS",
+        "CORREO",
+    }
+    assert destinos[1]["CORREO"].startswith("u") and set(destinos[1]) == {
+        "CORREO",
+        "APP",
+    }
+    # Ni en el aviso ni en los intentos queda un correo en claro
+    guardado = str(filas) + str([_intentos(motor, f.IdEnvio) for f in filas])
+    assert anterior not in guardado and nuevo not in guardado
+    assert not re.search(r"0991234567", guardado)
+    with pytest.raises(DBAPIError, match="no se modifica"), motor.begin() as conn:
+        conn.exec_driver_sql("DELETE Notificaciones.EnvioContactoAnterior")
+    # La otra entidad no ve a qué apunta
+    assert not _filas(motor, "SELECT * FROM Notificaciones.EnvioContactoAnterior", 2)
+
+
+def test_pin_y_autorizados_avisan_al_titular(motor):
+    with motor.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT Tarjeta.Tarjeta VALUES "
+            "(9, 11, '411111******4444', 'Debito', 'Activa', '2030-01-01'); "
+            "INSERT Tarjeta.TarjetaHis (IdTarjeta, TipoEvento) VALUES (9, 'CambioPin'); "
+            "INSERT Cuentas.CuentaAutorizado VALUES (7, 1);"
+        )
+        eventos.pin_cambiado(conn, 9)
+        eventos.autorizado(conn, 11, 7, alta=True)
+        eventos.autorizado(conn, 11, 7, alta=False)
+    (pin,) = _terminado(motor, "PIN_HIS:%")
+    assert pin.Categoria == "SEGURIDAD" and "terminada en 4444" in pin.Texto
+    filas = _terminado(motor, "AUT:7:%")
+    assert [f.ClaveIdempotencia for f in filas] == ["AUT:7:ALTA", "AUT:7:FIN"]
+    assert all("terminada en 1111" in f.Texto for f in filas)
+
+
+def test_documento_y_tarjeta_vencidos_no_se_duplican(motor, monkeypatch):
+    hoy = date(2026, 12, 28)
+    monkeypatch.setattr(tarjetas_tareas.ciclo, "hoy", lambda: hoy)
+    with motor.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT Catalogo.TipoDocumentoIdentidad VALUES ('C', N'Cédula', 'Avisar'); "
+            "INSERT Clientes.ClienteDocumento VALUES "
+            "(5, 13, 'C', 0, '2026-12-01', 'REGISTRADO'); "
+            "INSERT Tarjeta.Tarjeta VALUES "
+            "(10, 13, '411111******5555', 'Debito', 'Activa', '2026-12-01');"
+        )
+    cambios = []
+    for _ in range(2):
+        with motor.begin() as conn:
+            documentos = clientes_tareas._documentos(conn, hoy)
+        cambios.append(
+            (
+                documentos["CLI_DOCUMENTO_VENCIDO"].modificados,
+                tarjetas_tareas.vencer().modificados,
+            )
+        )
+    assert cambios == [(1, 1), (0, 0)]
+    (documento,) = _terminado(motor, "DOC:5:%")
+    (tarjeta,) = _terminado(motor, "TARVENCE:10")
+    assert documento.Categoria == tarjeta.Categoria == "INFORMATIVO"
+
+
+def test_la_alerta_llega_a_los_administradores_y_se_recupera(motor, monkeypatch):
+    monkeypatch.setattr(alertas, "evaluar_alertas", lambda _c: alertas.Conteo())
+    with motor.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT Auditoria.Alerta (IdAlerta, CodigoRegla, Estado) "
+            "VALUES (3, 'R1', 'Nueva')"
+        )
+
+    # La base de avisos falla después de confirmadas las alertas
+    def caido(_c):
+        raise RuntimeError("sin cooperativa")
+
+    with monkeypatch.context() as caida:
+        caida.setattr(service, "remitente", caido)
+        with pytest.raises(RuntimeError, match="sin cooperativa"):
+            alertas.tarea_evaluar()
+    assert _uno(motor, "SELECT COUNT(*) FROM Auditoria.Alerta") == 1
+    assert not _avisos(motor, "ALERTA:%")
+    alertas.tarea_evaluar()
+    alertas.tarea_evaluar()
+    (aviso,) = _terminado(motor, "ALERTA:%")
+    assert (aviso.ClaveIdempotencia, aviso.IdUsuario, aviso.Categoria) == (
+        "ALERTA:3:1",
+        1,
+        "SEGURIDAD",
+    )
+    assert "Intentos fallidos de acceso" in aviso.Texto
+    assert "192.0.2" not in aviso.Texto
+
+
+def test_la_reversa_del_contacto_anterior_se_niega_con_datos(motor):
+    assert _uno(motor, "SELECT COUNT(*) FROM Notificaciones.EnvioContactoAnterior")
+    with pytest.raises(DBAPIError, match="avisos registrados"):
+        _migrar(motor, _ANTERIOR, "down")
+    predicados = (
+        "SELECT COUNT(*) FROM sys.security_predicates WHERE target_object_id = "
+        "OBJECT_ID(N'Notificaciones.EnvioContactoAnterior')"
+    )
+    assert _uno(motor, predicados) == 2

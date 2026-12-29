@@ -68,6 +68,12 @@ class _Entorno:
             lambda conn, **kw: self.historial.append(kw),
         )
         mp.setattr(general, "valor", lambda conn, clave, fecha: self.maximo)
+        self.avisos: list[tuple] = []
+        mp.setattr(
+            correos.eventos,
+            "datos_cambiados",
+            lambda conn, cid, campos: self.avisos.append((cid, campos)),
+        )
         mp.setattr(correos, "listar_activos", lambda conn, cid: self.activos)
         mp.setattr(correos, "leer_principal", lambda conn, cid: self.principal)
         mp.setattr(correos, "obtener_activo", self._activo)
@@ -154,6 +160,7 @@ def test_alta_ok_en_minusculas_con_historial_y_auditoria(entorno, eventos_audita
     assert his["tipo_operacion"] == "I" and his["campo"] == "EMAIL_SECUNDARIO"
     assert his["valor_anterior"] is None
     assert his["valor_nuevo"] == "nuevo.correo@example.com"
+    assert entorno.avisos == [(10, ("correo_secundario",))]
     assert json.loads(his["observaciones"])["v"] == 1
     (evento,) = eventos_auditados
     assert evento.accion == "CLI_EDITADO" and evento.tabla == "Clientes.ClienteEmail"
@@ -188,6 +195,7 @@ def test_escrituras_validan_cliente(
     assert respuesta.status_code == status and _code(respuesta) == code
     assert entorno.conn.commits == 0 and entorno.conn.rollbacks == 1
     assert not entorno.historial and not eventos_auditados
+    assert not entorno.avisos
 
 
 def test_listar_cliente_inexistente(entorno):
@@ -236,6 +244,7 @@ def test_baja_ok_y_repetida_404_sin_segunda_auditoria(entorno, eventos_auditados
     respuesta = _llamar(entorno, "DELETE", "/10/emails/7")
     assert respuesta.status_code == 404 and _code(respuesta) == "EMAIL_NO_ENCONTRADO"
     assert len(eventos_auditados) == 1 and len(entorno.historial) == 1
+    assert entorno.avisos == [(10, ("correo_secundario",))]
 
 
 def test_verificar_secundario_inexistente(entorno):

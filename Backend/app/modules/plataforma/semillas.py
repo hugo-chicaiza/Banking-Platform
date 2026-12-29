@@ -536,8 +536,8 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "RedencionAportes Retencion"
         ),
         "Notificaciones": (
-            "Aplazamiento Envio EnvioComposicion EnvioContenido Intento OrdenCanal "
-            "PreferenciaAviso Suscripcion"
+            "Aplazamiento Envio EnvioComposicion EnvioContactoAnterior EnvioContenido "
+            "Intento OrdenCanal PreferenciaAviso Suscripcion"
         ),
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada",

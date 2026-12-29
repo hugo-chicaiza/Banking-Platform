@@ -10,6 +10,7 @@ from sqlalchemy import Connection, text
 
 from app.core.database.procedimientos import ejecutar_con_salidas
 from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.notificaciones import eventos
 
 Fila = dict[str, Any]
 
@@ -616,7 +617,10 @@ def aplicar_movimiento_cuenta(
         ),
     )
 
-    return int(salida["IdMovimiento"])
+    id_movimiento = int(salida["IdMovimiento"])
+    # Único punto por el que pasa todo movimiento: el aviso va en su transacción
+    eventos.movimiento(conn, id_movimiento)
+    return id_movimiento
 
 
 def tipo_transaccion(conn: Connection, codigo: str) -> dict | None:

@@ -1,6 +1,7 @@
 """E5-04: cambios sensibles del cliente con aprobación de otra persona (CLI-EDITAR)."""
 
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
 
@@ -349,6 +350,8 @@ def bd(monkeypatch):
     monkeypatch.setattr(repository, "actualizar_cliente_sensible", estado["actualizar"])
     monkeypatch.setattr(repository, "insertar_historial_cliente", estado["historial"])
     monkeypatch.setattr(aprobacion, "hoy", lambda: HOY)
+    estado["aviso"] = MagicMock()
+    monkeypatch.setattr(aprobacion.eventos, "datos_cambiados", estado["aviso"])
     return estado
 
 
@@ -477,6 +480,7 @@ def test_aplicar_actualiza_e_historial_enlaza_la_solicitud(bd):
     bd["actualizar"].assert_called_once_with(
         conn, 10, {"apellidos": "López Andrade", "email": "nuevo@correo.ec"}
     )
+    bd["aviso"].assert_called_once_with(conn, 10, {"apellidos", "email"})
     filas = [c.kwargs for c in bd["historial"].call_args_list]
     assert {f["campo"] for f in filas} == {"Apellidos", "Email"}
     for fila in filas:
@@ -526,3 +530,28 @@ def test_sql_sensible_exige_una_fila():
     conn.execute.return_value.rowcount = 0
     with pytest.raises(RuntimeError):
         repository.actualizar_cliente_sensible(conn, 10, {"nombres": "X"})
+
+
+def test_una_solicitud_antigua_de_documento_tambien_avisa(bd, monkeypatch):
+    """Solo cambia el documento: sale antes de escribir el resto, pero avisa igual."""
+    identidad, gestion = aprobacion.documentos_identidad, aprobacion.gestion_documentos
+    regla = {"Activo": True, "PermitePrincipal": True, "RequiereVencimiento": False}
+    documento = {
+        "id_documento": 3,
+        "tipo_documento": "CED",
+        "numero": "1713175071",
+        "version": "0" * 16,
+    }
+    monkeypatch.setattr(identidad, "validar", lambda *_: regla)
+    monkeypatch.setattr(identidad, "bloquear_identidad", lambda *_: None)
+    monkeypatch.setattr(
+        identidad, "buscar", lambda *_, **__: SimpleNamespace(existe=False)
+    )
+    monkeypatch.setattr(gestion, "_documentos", lambda *_: [documento])
+    monkeypatch.setattr(gestion, "_leer", lambda *_: documento)
+    monkeypatch.setattr(gestion, "aplicar_principal", lambda *_: None)
+    conn = MagicMock()
+    MANEJADOR.aplicar(
+        conn, OBJETIVO, _contenido(identificacion="1713175071"), "user_x", 5
+    )
+    bd["aviso"].assert_called_once_with(conn, 10, {"identificacion"})

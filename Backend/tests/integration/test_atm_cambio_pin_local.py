@@ -271,6 +271,12 @@ def lab(monkeypatch):
         lab.coop["marcador"] = {**op, "IdTarjeta": 1, "VersionPIN": op["VersionNueva"]}
 
     monkeypatch.setattr(r, "aplicar_cooperativa", aplicar)
+    # El aviso va en la misma transacción: si cooperativa revierte, también se va
+    monkeypatch.setattr(
+        svc.eventos,
+        "pin_cambiado",
+        lambda _c, _tarjeta, clave: lab.coop.setdefault("avisos", []).append(clave),
+    )
     monkeypatch.setattr(
         r, "avanzar", lambda *a: lab.seg["op"].update(Estado="COOP_CONFIRMADA")
     )
@@ -385,6 +391,7 @@ def test_fallos_y_commit_ambiguo_recuperables(lab, base, numero, modo):
     lab.recuperar()
     assert lab.seg["op"]["Estado"] == "COMPLETADA"
     assert lab.coop["historial"] == ["CambioPin"]
+    assert lab.coop["avisos"] == [f"PIN:{lab.seg['op']['IdOperacion']}"]
     assert lab.hsm_calls == 1
 
 

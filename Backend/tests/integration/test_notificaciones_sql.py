@@ -1,7 +1,7 @@
 """NOT-I01 · Migraciones, aislamiento y despacho de avisos en SQL Server real.
 
 Crea una base desechable con las tablas ajenas que usa el módulo y aplica las migraciones
-202612281200, 202612281202, 202612291600 y 202612291601. Corre en el workflow "SQL aislado E6" (SQL Server temporal)
+202612281200, 202612281202, 202612290001, 202612291600 y 202612291601. Corre en el workflow "SQL aislado E6" (SQL Server temporal)
 o en local con NOT_SQL_LOCAL=1 (instancia por defecto, autenticación de Windows).
 """
 
@@ -34,6 +34,7 @@ _ENVIOS = "cooperativa/202612281200_notificaciones_envios"
 _TAREA = "seguridad/202612281202_notificaciones_tarea"
 _PLANTILLAS = "cooperativa/202612291600_notificaciones_plantillas"
 _APROBACION = "seguridad/202612291601_notificaciones_plantillas"
+_ANTERIOR = "cooperativa/202612290001_notificaciones_contacto_anterior"
 
 _AJENAS = """
     CREATE TABLE Clientes.Cliente(
@@ -47,6 +48,13 @@ _AJENAS = """
         Estado, TelefonoCelular, Email, EmailVerificadoPor) VALUES
         (11, 1, 'Uno', 'Prueba', NULL, 'Activo', '0991234567', 'uno@example.com', 7),
         (22, 2, 'Dos', 'Prueba', NULL, 'Activo', '0997654321', 'dos@example.com', NULL);
+    CREATE TABLE Clientes.ClientesHis(
+        IdHistorial int IDENTITY PRIMARY KEY, IdCliente int NOT NULL,
+        TipoOperacion char(1), CampoModificado varchar(100), ModificadoPor int,
+        DireccionIP varchar(45), FechaModificacion datetime2, Observaciones varchar(500),
+        ValorAnterior varchar(500), ValorNuevo varchar(500), IdSolicitud bigint,
+        IdEntidad smallint NOT NULL
+            DEFAULT (ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1)));
     CREATE TABLE Parametros.Parametro(
         IdParametro int IDENTITY PRIMARY KEY,
         Clave varchar(60) COLLATE Latin1_General_100_BIN2 NOT NULL UNIQUE,
@@ -157,11 +165,9 @@ def motor():
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
-                _migrar(motor, _ENVIOS, paso)
-                _migrar(motor, _TAREA, paso)
-            for paso in ("up", "up", "down", "down", "up"):
-                _migrar(motor, _PLANTILLAS, paso)
-                _migrar(motor, _APROBACION, paso)
+                orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS, _APROBACION)
+                for ruta in reversed(orden) if paso == "down" else orden:
+                    _migrar(motor, ruta, paso)
             yield motor
         finally:
             admin.exec_driver_sql(
@@ -173,10 +179,9 @@ def motor():
 @pytest.fixture(autouse=True)
 def _servicio(motor, monkeypatch):
     ajustes = type("A", (), {"app_env": "development"})()
-    institucion = type("I", (), {"nombre": "Cooperativa de prueba"})()
     monkeypatch.setattr(canales, "get_settings", lambda: ajustes)
     monkeypatch.setattr(service, "get_engine", lambda _db: motor)
-    monkeypatch.setattr(service, "institucion_actual", lambda _c: institucion)
+    monkeypatch.setattr(service, "remitente", lambda _c: "Cooperativa de prueba")
     monkeypatch.setattr(
         service.plantillas_service.organizacion,
         "obtener_entidad",
