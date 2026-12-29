@@ -323,6 +323,26 @@ def operacion_permitida_en_canal(conn: Connection, tipo: str, id_canal: int) -> 
     )
 
 
+def canal_fuera_de_horario(conn: Connection, id_canal: int, ahora: datetime) -> bool:
+    """Un día sin configuración conserva la disponibilidad anterior del canal."""
+    return (
+        conn.execute(
+            text("""
+                SELECT 1 FROM Canal.HorarioAtencion WITH (HOLDLOCK)
+                WHERE IdEntidad=CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad'))
+                  AND IdCanal=:canal AND DiaISO=:dia
+                  AND (AbreMinuto IS NULL OR :minuto<AbreMinuto OR :minuto>=CierraMinuto)
+            """),
+            {
+                "canal": id_canal,
+                "dia": ahora.isoweekday(),
+                "minuto": ahora.hour * 60 + ahora.minute,
+            },
+        ).scalar_one_or_none()
+        == 1
+    )
+
+
 def vincular_solicitud(
     conn: Connection, id_transaccion: int, id_solicitud: int
 ) -> None:

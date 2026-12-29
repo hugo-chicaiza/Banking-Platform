@@ -35,6 +35,12 @@ RUTAS_SECCION = {
 
 RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "parametros.consultar": (
+        ("POST", "/api/v1/parametros/campos-adicionales/{ambito}"),
+        ("PUT", "/api/v1/parametros/personalizacion/etiquetas/{clave}/{idioma}"),
+        (
+            "PUT",
+            "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}",
+        ),
         ("GET", "/api/v1/parametros/limites-operacion"),
         ("GET", "/api/v1/parametros/limites-operacion/acumulado"),
         ("GET", "/api/v1/parametros/limites-operacion/grupos"),
@@ -176,6 +182,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ),
     ),
     "productos.consultar": (
+        ("GET", "/api/v1/productos/{id_producto}/campos-adicionales"),
+        ("PUT", "/api/v1/productos/{id_producto}/campos-adicionales"),
         ("GET", "/api/v1/contabilidad/cuentas-producto/subproductos/{id_sub}"),
         ("GET", "/api/v1/productos/subproductos/{id_sub}/vigencias"),
         ("GET", "/api/v1/productos/subproductos/{id_sub}/activacion"),
@@ -228,10 +236,30 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PUT", "/api/v1/productos/subproductos/{id_sub_producto}/restricciones"),
     ),
     "catalogos.consultar": (
+        ("POST", "/api/v1/catalogos/ciiu/importaciones"),
+        ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
+        ("POST", "/api/v1/catalogos/geografia/importaciones"),
+        ("POST", "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar"),
+        ("GET", "/api/v1/catalogos/oficiales"),
+        ("GET", "/api/v1/catalogos/oficiales/{catalogo}/ediciones"),
+        ("GET", "/api/v1/catalogos/oficiales/{catalogo}/valores"),
+        ("POST", "/api/v1/catalogos/oficiales/{catalogo}/importaciones"),
+        ("POST", "/api/v1/catalogos/oficiales/importaciones/{id_carga}/aplicar"),
+        ("GET", "/api/v1/catalogos/propios"),
+        ("POST", "/api/v1/catalogos/propios"),
+        ("GET", "/api/v1/catalogos/propios/{id_catalogo}/vigentes"),
+        ("GET", "/api/v1/catalogos/propios/{id_catalogo}/versiones"),
+        ("POST", "/api/v1/catalogos/propios/{id_catalogo}/versiones"),
         ("POST", "/api/v1/catalogos/tipos-documento"),
         ("PATCH", "/api/v1/catalogos/tipos-documento/{codigo}"),
         ("GET", "/api/v1/catalogos/administracion"),
         ("GET", "/api/v1/catalogos/administracion/{clave}"),
+        ("GET", "/api/v1/catalogos/canales/{id_canal}/horario"),
+        ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"),
+        ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"),
+        ("PUT", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"),
+        ("GET", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"),
+        ("POST", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"),
         ("POST", "/api/v1/catalogos/administracion/{clave}"),
         ("POST", "/api/v1/catalogos/administracion/{clave}/confirmacion"),
         ("PATCH", "/api/v1/catalogos/administracion/{clave}/{id_registro}"),
@@ -321,6 +349,8 @@ COMPARTIDAS = (
         for nombre in (
             "paises",
             "paises/{codigo_pais}/ciudades",
+            "cantones",
+            "cantones/{canton}/parroquias",
             "denominaciones",
             "tipos-movimiento-caja",
             "canales",
@@ -339,6 +369,8 @@ COMPARTIDAS = (
         )
     ),
     ("GET", "/api/v1/parametros/tema"),
+    ("GET", "/api/v1/parametros/personalizacion/etiquetas/{idioma}"),
+    ("GET", "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}"),
 )
 
 # Sin sección equivalente en el editor actual. No se inventa una asignación;
