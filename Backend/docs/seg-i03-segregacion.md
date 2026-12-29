@@ -5,7 +5,7 @@ La política impide asignar a un perfil operativo dos funciones incompatibles, i
 ## Cómo se aplica la política
 
 - Cada cooperativa guarda sus pares en `Seguridad.PermisoIncompatible`. El backend obtiene la entidad de la sesión y SQL Server aplica también la política de aislamiento por filas. Cada par admite un único orden y se puede configurar de forma independiente por cooperativa.
-- Los pares de este incremento usan identificadores del catálogo de funciones de la plataforma. La migración incluye un ejemplo de separar el registro y la autorización de una operación.
+- Los pares de este incremento usan identificadores del catálogo de funciones de la plataforma. La migración incluye un ejemplo de separar el registro y la autorización de una operación en las cooperativas activas. Las nuevas cooperativas configuran su política sin copiar la de una entidad plantilla.
 - La validación combina los roles del usuario y verifica el acceso efectivo a cada función, con sus dependencias. Si el editor por funciones está activo, usa sus ajustes vigentes. Con el editor apagado, usa los roles iniciales del catálogo.
 - Las altas, las asignaciones de roles y sus caminos de aprobación comprueban el perfil resultante antes de aplicarlo. Una edición de la matriz verifica los roles editados y las combinaciones de los usuarios activos de la cooperativa. Ambas escrituras se coordinan con el mismo bloqueo de cambios administrativos.
 - Un conflicto nuevo devuelve HTTP 422 con `PERMISOS_INCOMPATIBLES` y los dos identificadores. La matriz permite retirar permisos para corregir conflictos preexistentes. Una política inaccesible o una función desconocida devuelven 503.

@@ -17,7 +17,8 @@ BEGIN TRANSACTION;
 IF OBJECT_ID(N'Seguridad.PermisoIncompatible', N'U') IS NULL
 BEGIN
     CREATE TABLE Seguridad.PermisoIncompatible (
-        IdEntidad smallint NOT NULL DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdEntidad smallint NOT NULL CONSTRAINT DF_PermisoIncompatible_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
         PermisoA varchar(100) COLLATE Latin1_General_100_BIN2 NOT NULL,
         PermisoB varchar(100) COLLATE Latin1_General_100_BIN2 NOT NULL,
         Motivo nvarchar(300) NOT NULL,
@@ -28,7 +29,8 @@ BEGIN
         CONSTRAINT CK_PermisoIncompatible_Motivo CHECK (LEN(TRIM(Motivo)) > 0)
     );
     CREATE TABLE Seguridad.HorarioRolPermiso (
-        IdEntidad smallint NOT NULL DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdEntidad smallint NOT NULL CONSTRAINT DF_HorarioRolPermiso_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
         Rol varchar(64) NOT NULL,
         Permiso varchar(100) NOT NULL,
         DiaSemana tinyint NOT NULL, -- ISO: lunes = 1
@@ -43,7 +45,8 @@ BEGIN
         CONSTRAINT CK_HorarioRolPermiso_Claves CHECK (LEN(TRIM(Rol)) > 0 AND LEN(TRIM(Permiso)) > 0)
     );
     CREATE TABLE Seguridad.PermisoCampoRol (
-        IdEntidad smallint NOT NULL DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdEntidad smallint NOT NULL CONSTRAINT DF_PermisoCampoRol_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
         Rol varchar(64) NOT NULL,
         Recurso varchar(100) NOT NULL,
         Campo varchar(100) NOT NULL,
@@ -58,7 +61,8 @@ BEGIN
         )
     );
     CREATE TABLE Seguridad.RolCritico (
-        IdEntidad smallint NOT NULL DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdEntidad smallint NOT NULL CONSTRAINT DF_RolCritico_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
         Rol varchar(64) NOT NULL,
         Motivo nvarchar(300) NOT NULL,
         CONSTRAINT PK_RolCritico PRIMARY KEY (IdEntidad, Rol),
