@@ -45,9 +45,15 @@ def seleccionar(
     clave: str,
     *,
     leer_valor: bool,
+    id_campo: int | None = None,
 ) -> Vinculo:
     campos = cargar_campos(
-        conn, datos, solo_personales=True, leer_valores=leer_valor, clave=clave
+        conn,
+        datos,
+        solo_personales=True,
+        leer_valores=leer_valor,
+        clave=clave,
+        id_campo=id_campo,
     )
     roles = frozenset(usuario.roles)
     campo = next((c for c in campos if c.regla.visible(roles)), None)
@@ -106,7 +112,6 @@ def verificar(
         raise problema(
             422, "MFA_INVALIDO", "El código no es válido o venció; pide uno nuevo."
         )
-    campo = seleccionar(conn, datos, usuario, solicitud.clave, leer_valor=True)
-    if recurso(datos, campo) != objetivo:
-        raise problema(404, "CAMPO_NO_DISPONIBLE", "El campo no está disponible.")
-    return campo
+    return seleccionar(
+        conn, datos, usuario, solicitud.clave, leer_valor=True, id_campo=campo.id_campo
+    )

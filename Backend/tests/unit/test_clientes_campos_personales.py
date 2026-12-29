@@ -112,6 +112,7 @@ def test_verifica_mfa_antes_de_leer_y_audita_sin_valor(entorno, monkeypatch):
     response = Response()
     resultado = api.revelar_personal(5, solicitud, REQUEST, asesor, conn, response)
     assert resultado.valor == "dato reservado"
+    assert cargar.call_args.kwargs["id_campo"] == PERSONAL.id_campo
     assert response.headers["cache-control"] == "no-store"
     assert confirmar.call_args.kwargs["cambios"] == {"idCampo": 17}
     assert confirmar.call_args.kwargs["codigo"] == "CLI_DATO_REVELADO"
