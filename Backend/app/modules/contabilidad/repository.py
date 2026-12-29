@@ -1050,6 +1050,18 @@ def insertar_lineas_manuales(conn: Connection, lineas: list[dict[str, Any]]) -> 
 # por día y entidad: cerrar D no detiene a quien ya registra en D+1. Solo el cierre
 # espera por el día, y lo hace antes de pedir ningún otro bloqueo.
 _RECURSO_DIA = declarar_recurso("N'Contabilidad.DiaContable'")
+_BLOQUEAR_DIA = f"""
+    {_RECURSO_DIA}
+    DECLARE @clave nvarchar(255) = CONCAT(@recurso, N':', CAST(:id AS int));
+    DECLARE @bloqueo int;
+    EXEC @bloqueo = sys.sp_getapplock
+        @Resource = @clave,
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 10000;
+    IF @bloqueo < 0
+        THROW 56106, N'No se pudo obtener el bloqueo del día contable.', 1;
+"""
 
 
 def fijar_dia_contable(conn: Connection, fecha_hora: datetime) -> int | None:
@@ -1111,21 +1123,7 @@ def bloquear_dia_contable(conn: Connection, id_fecha_contable: int) -> None:
     el fin de la transacción, las nuevas pasan al siguiente. Va antes de
     `bloquear_contabilizacion`; al revés, esperaría a quien necesita ese bloqueo.
     """
-    conn.execute(
-        text(f"""
-        {_RECURSO_DIA}
-        DECLARE @clave nvarchar(255) = CONCAT(@recurso, N':', CAST(:id AS int));
-        DECLARE @bloqueo int;
-        EXEC @bloqueo = sys.sp_getapplock
-            @Resource = @clave,
-            @LockMode = 'Exclusive',
-            @LockOwner = 'Transaction',
-            @LockTimeout = 10000;
-        IF @bloqueo < 0
-            THROW 56106, N'No se pudo obtener el bloqueo del día contable.', 1;
-    """),
-        {"id": id_fecha_contable},
-    )
+    conn.execute(text(_BLOQUEAR_DIA), {"id": id_fecha_contable})
 
 
 def bloquear_contabilizacion(conn: Connection) -> None:
