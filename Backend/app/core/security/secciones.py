@@ -441,6 +441,7 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/organizacion/encargos"),
     ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"),
     ("GET", "/api/v1/organizacion/encargos/avisos"),
+    ("GET", "/api/v1/organizacion/encargos/mios-vigentes"),
 )
 
 AMBITOS = (

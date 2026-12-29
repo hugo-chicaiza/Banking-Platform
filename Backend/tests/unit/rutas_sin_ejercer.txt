@@ -12,6 +12,7 @@ POST /api/v1/atm/reversos
 POST /api/v1/atm/transferencias
 
 # La petición genérica no llega a SQL
+GET /api/v1/organizacion/encargos/mios-vigentes
 PATCH /api/v1/organizacion/ocupaciones/{id_ocupacion}
 POST /api/v1/organizacion/cargos
 POST /api/v1/organizacion/encargos
