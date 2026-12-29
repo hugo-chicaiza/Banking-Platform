@@ -29,6 +29,7 @@ from app.modules.interbancarias.configuracion import (
     verificar_alta,
 )
 from app.modules.interbancarias.contratos import AltaOrden
+from app.modules.organizacion import actividades
 from app.modules.transacciones import nucleo, repository
 from app.modules.transacciones.catalogo_operacion import pais_agencia
 from app.modules.transacciones.contabilidad_ventanilla import (
@@ -183,6 +184,12 @@ def preparar_debito(
             404, "CUENTA_NO_ENCONTRADA", "La cuenta no pertenece a esta agencia."
         )
     nucleo.verificar_operable(conn, datos.id_cuenta_origen, "D", alta.canal)
+    actividades.verificar(
+        conn,
+        agencia,
+        alta.tipo,
+        lambda: actividades.subproducto_de_cuenta(conn, datos.id_cuenta_origen),
+    )
     tipo = nucleo.tipo_configurado(conn, alta.tipo)
     abono = nucleo.tipo_configurado(conn, reintegro.tipo)
     if (

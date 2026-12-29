@@ -94,6 +94,7 @@ class DependenciasSistema(DependenciasNoConfiguradas):
 class AdaptadorSistema(nucleo.AdaptadorCanal[ResultadoSistema]):
     codigo_canal = CODIGO_CANAL
     aplica_cupos = False
+    aplica_matriz = False
 
     def __init__(
         self, deps: DependenciasSistema, proceso: str, id_cuenta: int, monto: Decimal
