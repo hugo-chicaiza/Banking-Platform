@@ -18,6 +18,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.parametros.personalizacion_api import rotulo_cliente_para_comprobante
 from app.modules.transacciones.recibo_pdf import generar_recibo
 from app.modules.transacciones.repository import comision_de
 from app.modules.transacciones.service import transaccion_no_encontrada
@@ -287,7 +288,18 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
             lineas = _lineas(
                 conn, fila, id_transaccion, numero, agencia, usuario, reimpresion
             )
-            contenido = generar_recibo(institucion, lineas, fila["Estado"], reimpresion)
+            rotulo = (
+                rotulo_cliente_para_comprobante(conn)
+                if fila["RolPersona"] == "Titular" and not _es_reverso(fila)
+                else None
+            )
+            contenido = generar_recibo(
+                institucion,
+                lineas,
+                fila["Estado"],
+                reimpresion,
+                rotulo_persona=rotulo or "En ventanilla",
+            )
             conn.execute(
                 text("""
                     INSERT Transacciones.ComprobanteImpresion (IdTransaccion, Tipo, ImpresoPor)

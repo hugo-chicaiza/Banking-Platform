@@ -1,22 +1,27 @@
 """Publicación y permisos HTTP con SQL Server en una base local desechable."""
 
+import json
 import os
-from contextlib import closing
+from contextlib import closing, nullcontext
+from csv import DictReader
 from dataclasses import replace
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from uuid import uuid4
 
 import pyodbc
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.exc import DBAPIError
 
 from app.core.database.db import cooperativa
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
-from app.core.security import plataforma
-from app.modules.catalogos import oficiales
+from app.core.security import audit, plataforma
+from app.modules.catalogos import administracion, oficiales, tipos_direccion
+from app.modules.catalogos.router import router as catalogos_router
 from scripts.generar_aislamiento import _base, politicas
 from scripts.preparar_profesiones_par_i02 import FUENTE as FUENTE_CES
 from scripts.preparar_profesiones_par_i02 import TOTAL_TITULACIONES, preparar
@@ -117,6 +122,121 @@ def _cliente(motor: Engine, entidad: int, actor: int) -> TestClient:
     return TestClient(app)
 
 
+def test_tipos_direccion_programados_conservan_historia_y_controles(
+    motor_oficial, monkeypatch
+):
+    migracion = MIGRACION.with_name("202612291610_par_i02_vigencia_tipo_direccion")
+    up = migracion.with_suffix(".up.sql").read_text(encoding="utf-8")
+    down = migracion.with_suffix(".down.sql").read_text(encoding="utf-8")
+    with motor_oficial.connect() as conn:
+        conn.execute(
+            text("""
+            CREATE TABLE Catalogo.TipoDireccion (
+                Codigo varchar(15) PRIMARY KEY, Nombre nvarchar(60) NOT NULL, Estado char(1) NOT NULL
+            );
+            INSERT Catalogo.TipoDireccion VALUES ('Domicilio',N'Domicilio previo','A'),('Temporal',N'Temporal','A');
+            EXEC sys.sp_addextendedproperty @name=N'multientidad',@value=N'Común',
+                @level0type=N'SCHEMA',@level0name=N'Catalogo',@level1type=N'TABLE',@level1name=N'TipoDireccion';
+            DECLARE @destino sysname=DB_NAME();
+            EXEC sys.sp_set_session_context @key=N'migration_database',@value=@destino;
+        """)
+        )
+        conn.commit()
+        assert not tipos_direccion.tiene_vigencia(conn)
+        assert {t.estado for t in tipos_direccion.listar(conn)} == {"A"}
+        for sql in (up, up, down, down, up):
+            conn.exec_driver_sql(sql)
+            conn.commit()
+        assert tipos_direccion.tiene_vigencia(conn)
+
+    # Este laboratorio sustituye la cookie y usa la API de administración real.
+    app = FastAPI()
+    app.include_router(catalogos_router)
+
+    @app.middleware("http")
+    async def fijar_entidad(request: Request, call_next):
+        with en_entidad(Entidad(41)):
+            return await call_next(request)
+
+    def conexion():
+        with motor_oficial.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    monkeypatch.setattr(administracion, "funcion_pendiente", lambda *_: nullcontext())
+    monkeypatch.setattr(administracion, "_opciones_dinamicas", lambda *_: [])
+    monkeypatch.setattr(audit, "registrar", lambda *_: None)
+    monkeypatch.setattr(tipos_direccion, "hoy", lambda: date(2026, 12, 29))
+    simular_sesion(app, replace(usuario_con_roles("ADMIN"), id_interno=2))
+    with TestClient(app) as http:
+        ruta = "/catalogos/administracion/tipos-direccion/Temporal"
+        limites = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
+        # REQ cruce K-ACC-47
+        assert http.patch(ruta, json=limites).status_code == 403
+        simular_sesion(app, replace(usuario_con_roles("ADMIN"), id_interno=1))
+        # REQ cruce K-DES-10
+        assert http.patch(ruta, json={**limites, "codigo": "Ajeno"}).status_code == 400
+        assert (
+            http.patch(
+                ruta, json={**limites, "vigenciaHasta": "2026-12-29"}
+            ).status_code
+            == 422
+        )
+        resultado = http.patch(ruta, json=limites)
+        assert resultado.status_code == 200, resultado.json()
+        assert resultado.json()["vigenciaDesde"] == limites["vigenciaDesde"]
+        descriptor = http.get("/catalogos/administracion")
+        assert descriptor.status_code == 200, descriptor.json()
+        administracion_tipo = next(
+            c for c in descriptor.json() if c["clave"] == "tipos-direccion"
+        )
+        assert all(
+            c["tipo"] == "fecha" and c["editable"]
+            for c in administracion_tipo["campos"][-2:]
+        )
+        for fecha, estado in ((29, "I"), (30, "A"), (31, "I")):
+            monkeypatch.setattr(
+                tipos_direccion, "hoy", lambda dia=fecha: date(2026, 12, dia)
+            )
+            consultados = {
+                t["codigo"]: t for t in http.get("/catalogos/tipos-direccion").json()
+            }
+            assert consultados["Temporal"]["estado"] == estado
+            assert consultados["Temporal"]["nombre"] == "Temporal"
+            assert consultados["Domicilio"]["estado"] == "A"
+            with motor_oficial.connect() as conn:
+                if estado == "A":
+                    tipos_direccion.validar_activo(conn, "Temporal")
+                else:
+                    with pytest.raises(HTTPException, match="TIPO_DIRECCION_INVALIDO"):
+                        tipos_direccion.validar_activo(conn, "Temporal")
+    with motor_oficial.connect() as conn:
+        with pytest.raises(DBAPIError, match="Existen vigencias configuradas"):
+            conn.exec_driver_sql(down)
+        conn.rollback()
+        assert conn.scalar(text("SELECT COUNT(*) FROM Catalogo.TipoDireccion")) == 2
+        evento = json.loads(
+            conn.execute(
+                text("SELECT Contenido FROM Auditoria.EventoPendiente")
+            ).scalar_one()
+        )
+        assert evento["idObjetivo"] == "Temporal"
+        assert evento["resultado"] == "Exitoso"
+        assert evento["cambios"] == {
+            "antes": dict.fromkeys(limites),
+            "despues": limites,
+        }
+        verificador = (
+            MIGRACION.parents[2]
+            / "scripts/sql/multientidad/verificar_par_i02_tipo_direccion.sql"
+        )
+        assert {
+            fila.Codigo
+            for fila in conn.exec_driver_sql(verificador.read_text(encoding="utf-8"))
+        } == {"Domicilio", "Temporal"}
+
+
 def _cargar(
     cliente: TestClient,
     csv: bytes,
@@ -213,6 +333,11 @@ def test_http_titulaciones_del_corte_ces(motor_oficial, monkeypatch):
     csv_datos, manifiesto = preparar(pdf.read_bytes())
     assert manifiesto["ultima_resolucion_incorporada"] == "RPC-SO-50-No.860-2026"
     monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    monkeypatch.setattr(oficiales, "hoy", lambda: date(2026, 12, 29))
+    esperados = {
+        fila["Codigo"]: fila["Nombre"]
+        for fila in DictReader(StringIO(csv_datos.decode("utf-8-sig")))
+    }
     version = "ces-20261216"
     with (
         _cliente(motor_oficial, 41, 1) as operador,
@@ -234,6 +359,29 @@ def test_http_titulaciones_del_corte_ces(motor_oficial, monkeypatch):
         valores = consulta.json()["valores"]
         assert len(valores) == 1
         assert valores[0]["nombre"] == "Magíster en Criminología y Perfilación Criminal"
+
+        ediciones = lector.get("/oficiales/profesiones/ediciones")
+        assert ediciones.status_code == 200
+        assert [edicion["version"] for edicion in ediciones.json()] == [version]
+
+        # Recorre la selección que usa «Vigente hoy» en lugar de pedir cada código por separado.
+        cursor = ""
+        recorridos: dict[str, str] = {}
+        for _ in range((TOTAL_TITULACIONES + 99) // 100):
+            respuesta = lector.get(
+                "/oficiales/profesiones/valores", params={"despues": cursor}
+            )
+            assert respuesta.status_code == 200
+            pagina = respuesta.json()
+            assert 0 < len(pagina["valores"]) <= 100
+            for valor in pagina["valores"]:
+                assert valor["codigo"] not in recorridos
+                recorridos[valor["codigo"]] = valor["nombre"]
+            cursor = pagina["siguiente"]
+            if cursor is None:
+                break
+        assert cursor is None
+        assert recorridos == esperados
     with motor_oficial.connect() as conn:
         assert (
             conn.execute(
