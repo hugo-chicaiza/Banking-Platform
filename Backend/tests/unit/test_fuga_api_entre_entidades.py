@@ -289,6 +289,14 @@ def filas_de(
         ]
     if sentencia is agencias_repository._ASIGNACIONES:
         return [{"IdAgencia": AGENCIA}]
+    if sql in {
+        "SELECT OBJECT_ID(N'Parametros.CampoAdicional',N'U')",
+        "SELECT OBJECT_ID(N'Parametros.Etiqueta',N'U')",
+        "SELECT OBJECT_ID(N'Parametros.Ayuda',N'U')",
+    }:
+        return [{"objeto": 1}]
+    if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
+        return [{"IdCampo": propio}]
     if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
         return [{"IdCatalogo": propio}]
     if sql == "SELECT 1 FROM Canal.Canal WHERE IdCanal=:canal AND Estado='A'":
@@ -802,10 +810,29 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             continue
         metodo, camino = ruta.split(" ", 1)
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
+        carga = {} if metodo != "GET" else None
+        if "/parametros/personalizacion/" in ruta:
+            camino = ruta.split(" ", 1)[1].removeprefix("/api/v1")
+            camino = camino.replace("{idioma}", "es").replace("{version}", "1.0")
+            camino = camino.replace("{pantalla}", "productos").replace(
+                "{clave}", "cliente"
+            )
+            if metodo == "PUT":
+                carga = {"texto": "Contenido de prueba"}
+        if ruta == "PUT /api/v1/productos/{id_producto}/campos-adicionales":
+            carga = {"valores": {}}
+        if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
+            camino = "/parametros/campos-adicionales/PRODUCTO"
+            carga = {
+                "clave": "campo_qa",
+                "etiqueta": "Campo QA",
+                "tipo": "TEXTO",
+                "esPersonal": False,
+                "roles": [{"rol": "ADMIN"}],
+            }
         # La geografía usa códigos de cuatro dígitos, no identificadores internos.
         if ruta == "GET /api/v1/catalogos/cantones/{canton}/parroquias":
             camino = "/catalogos/cantones/0101/parroquias"
-        carga = {} if metodo != "GET" else None
         if ruta == "PUT /api/v1/catalogos/canales/{id_canal}/horario/{dia}":
             camino = f"/catalogos/canales/{IDS[B]}/horario/1"
             carga = {"abreMinuto": 480, "cierraMinuto": 1020}

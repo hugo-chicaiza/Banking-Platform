@@ -28,6 +28,7 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.parametros.service import hoy
 from app.modules.productos import (
     activacion,
+    campos_adicionales_api,
     estado_aprobacion,
     numeracion_api,
     programacion_api,
@@ -515,3 +516,4 @@ def eliminar_producto(
 router.include_router(programacion_api.router)
 router.include_router(numeracion_api.router)
 router.include_router(activacion.router)
+router.include_router(campos_adicionales_api.router)
