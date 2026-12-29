@@ -10,10 +10,12 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
+from app.core.config.logs import _AgregarTraceId
 from app.core.database import entidad
 from app.core.database.db import cooperativa
 from app.core.security import modulos
 from app.core.tareas import catalogo, registro
+from app.core.trazabilidad import en_traza, trace_id
 from app.main import app
 from app.modules.notificaciones import (
     canales,
@@ -70,6 +72,7 @@ class Falsa:
         # NOT-I02: versiones de plantilla, contenido compuesto y preferencias
         self.plantillas: list[dict] = []
         self.compuestos: dict[int, tuple] = {}
+        self.trazas: dict[int, str] = {}
         self.preferencias_: dict[str, dict] = {}
         self.acciones: dict[str, str] = {}
 
@@ -226,8 +229,12 @@ class Falsa:
         vigentes = [f for f in filas if f["Estado"] == "Aprobada"]
         return vigentes, len(vigentes) < len(filas)
 
-    def guardar_composicion(self, _conn, id_, monto, motivo, contenidos):
+    def guardar_composicion(self, _conn, id_, monto, motivo, contenidos, traza):
         self.compuestos[id_] = (monto, motivo, dict(contenidos))
+        self.trazas[id_] = traza
+
+    def traza(self, _conn, id_):
+        return self.trazas.get(id_)
 
     def leer_composicion(self, _conn, id_):
         return self.compuestos.get(id_, (None, None, {}))
@@ -262,7 +269,12 @@ def base(monkeypatch):
         "obtener_entidad",
         lambda _c: {"razon_social": "Coop", "telefono": "022345678"},
     )
-    for nombre in ("utilizables", "guardar_composicion", "leer_composicion"):
+    for nombre in (
+        "utilizables",
+        "guardar_composicion",
+        "leer_composicion",
+        "traza",
+    ):
         monkeypatch.setattr(plantillas_repository, nombre, getattr(falsa, nombre))
     monkeypatch.setattr(plantillas_repository, "persona", lambda _c, _id: falsa.persona)
     monkeypatch.setattr(plantillas_repository, "adjuntos", lambda _c, _ids: [])
@@ -439,6 +451,31 @@ def test_un_conector_que_lanza_es_un_intento_fallido_sin_transaccion_abierta(
     # Misma clave en cada reintento: el proveedor descarta el duplicado
     assert claves == ["1:SMS"] * 4 + ["1:CORREO"]
     assert "0991234567" not in caplog.text
+
+
+def test_el_envio_y_sus_reintentos_llevan_la_traza_de_la_operacion(base, caplog):
+    caplog.handler.addFilter(_AgregarTraceId())
+    base.parametros["NOT_SIMULADOR_SMS_DISPONIBLE"] = False
+    with en_traza("operacion-1"):
+        service.encolar(base, _aviso())
+    with en_traza("tarea-programada"):
+        _correr(base)
+        assert trace_id() == "tarea-programada"
+    assert base.trazas == {1: "operacion-1"}
+    fallos = [r for r in caplog.records if "NOT_INTENTO_FALLIDO" in r.getMessage()]
+    assert [r.__dict__["trace_id"] for r in fallos] == ["operacion-1"] * 4
+    assert "envio=1 canal=SMS motivo=CANAL_NO_DISPONIBLE" in fallos[0].getMessage()
+    assert "0991234567" not in caplog.text
+
+
+def test_un_aviso_anterior_sin_traza_abre_una_propia(base, caplog):
+    caplog.handler.addFilter(_AgregarTraceId())
+    base.parametros["NOT_SIMULADOR_SMS_DISPONIBLE"] = False
+    service.encolar(base, _aviso())
+    base.trazas.clear()
+    _correr(base)
+    fallos = [r for r in caplog.records if "NOT_INTENTO_FALLIDO" in r.getMessage()]
+    assert fallos and all(r.__dict__["trace_id"] not in ("-", "") for r in fallos)
 
 
 def test_un_proceso_que_muere_a_mitad_no_deja_el_aviso_perdido(base):

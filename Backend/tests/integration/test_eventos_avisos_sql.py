@@ -18,7 +18,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.config.logs import _AgregarTraceId
 from app.core.database import entidad, tras_confirmar
+from app.core.trazabilidad import en_traza
 from app.modules.auditoria import alertas
 from app.modules.clientes import repository as clientes
 from app.modules.clientes import tareas as clientes_tareas
@@ -374,6 +376,23 @@ def test_con_un_canal_caido_muchos_avisos_salen_en_menos_de_un_minuto(motor):
             (aviso,) = _terminado(motor, clave, 60 - (monotonic() - inicio))
             assert aviso.Estado == "Entregado"
         print(f"\nTIEMPO 60 avisos con SMS caido: {monotonic() - inicio:.1f} s")
+
+
+def test_el_fallo_de_un_canal_lleva_la_traza_del_deposito(motor, caplog):
+    caplog.handler.addFilter(_AgregarTraceId())
+    traza = f"deposito-{uuid4().hex}"
+    with _canal_apagado(motor, "SMS"):
+        with en_traza(traza), motor.begin() as conn:
+            clave = f"MOV:{_deposito(conn)}"
+        (aviso,) = _terminado(motor, clave)
+    donde = "FROM Notificaciones.EnvioComposicion WHERE IdEnvio = :id"
+    assert _uno(motor, f"SELECT Traza {donde}", id=aviso.IdEnvio) == traza
+    fallos = [
+        r
+        for r in caplog.records
+        if f"NOT_INTENTO_FALLIDO envio={aviso.IdEnvio} canal=SMS" in r.getMessage()
+    ]
+    assert fallos and {r.__dict__["trace_id"] for r in fallos} == {traza}
 
 
 def test_si_el_aviso_no_se_puede_guardar_el_saldo_no_cambia(motor):

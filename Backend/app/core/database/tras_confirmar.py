@@ -16,6 +16,8 @@ from typing import Any
 from sqlalchemy import Connection, Engine, event
 from sqlalchemy.pool import Pool
 
+from app.core.trazabilidad import en_traza_vigente
+
 logger = logging.getLogger(__name__)
 
 _CLAVE = "tras_confirmar"
@@ -59,6 +61,7 @@ def _al_devolver(_dbapi_conn: Any, registro: Any) -> None:
         entregar(clave, funcion)
 
 
+@en_traza_vigente()
 def _ejecutar(clave: Hashable, funcion: Callable[[], object]) -> None:
     # Antes de empezar: lo que se confirme desde aquí necesita otro trabajo
     with _candado:

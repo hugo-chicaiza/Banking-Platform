@@ -27,6 +27,7 @@ from app.core.database.db import get_engine
 from app.core.database.entidad import Entidad, en_entidad
 from app.core.documentos import ErrorDocumento, obtener_servicio
 from app.core.tareas.ejecutor import Conteo
+from app.core.trazabilidad import en_traza, log_evento
 from app.modules.clientes.visibilidad import enmascarar_email, enmascarar_telefono
 from app.modules.notificaciones import (
     plantillas_repository,
@@ -193,12 +194,13 @@ def _despachar(
     conteo = Conteo()
     limite = reloj() + _PRESUPUESTO_S
     while reloj() < limite:
-        token, falta = str(uuid4()), None
+        token, falta, traza = str(uuid4()), None, None
         with get_engine("cooperativa").begin() as conn:
             envio = repository.tomar(conn, token, _RESERVA_S, id_envio)
             if envio is not None:
                 # Lo abierto es de un proceso que murió: no se sabe si llegó
                 repository.cerrar_huerfanos(conn, envio["IdEnvio"])
+                traza = plantillas_repository.traza(conn, envio["IdEnvio"])
             else:
                 falta = repository.milisegundos_para_el_proximo(conn, id_envio)
         if envio is None:
@@ -207,17 +209,19 @@ def _despachar(
             dormir(max(falta / 1000, 0.05))
             continue
         conteo.procesados += 1
-        try:
-            if _avanzar(envio, token):
-                conteo.modificados += 1
-        except (SQLAlchemyError, HTTPException) as exc:
-            # La reserva vence y se reintenta; los demás avisos siguen
-            conteo.errores += 1
-            logger.error(
-                "notificaciones: envio=%s sin avanzar tipo=%s",
-                envio["IdEnvio"],
-                type(exc).__name__,
-            )
+        # La traza de la operación que lo originó, también en los reintentos de la tarea
+        with en_traza(traza):
+            try:
+                if _avanzar(envio, token):
+                    conteo.modificados += 1
+            except (SQLAlchemyError, HTTPException) as exc:
+                # La reserva vence y se reintenta; los demás avisos siguen
+                conteo.errores += 1
+                logger.error(
+                    "notificaciones: envio=%s sin avanzar tipo=%s",
+                    envio["IdEnvio"],
+                    type(exc).__name__,
+                )
     return conteo
 
 
@@ -269,6 +273,15 @@ def _avanzar(envio: Mapping[str, Any], token: str) -> bool:
         with motor.begin() as conn:
             repository.cerrar_intento(
                 conn, id_intento, respuesta.entregado, respuesta.detalle
+            )
+        if not respuesta.entregado:
+            log_evento(
+                logger,
+                "NOT_INTENTO_FALLIDO",
+                nivel=logging.WARNING,
+                envio=id_envio,
+                canal=canal,
+                motivo=respuesta.detalle,
             )
     with motor.begin() as conn:
         if paso.canales:

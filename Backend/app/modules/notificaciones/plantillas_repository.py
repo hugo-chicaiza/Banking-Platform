@@ -81,6 +81,7 @@ _COMPOSICION = table(
     column("IdEnvio"),
     column("Monto"),
     column("MotivoSinPlantilla", String),
+    column("Traza", String),
     schema="Notificaciones",
 )
 _CONTENIDO = table(
@@ -169,13 +170,13 @@ def guardar_composicion(
     monto: Decimal | None,
     motivo: str | None,
     contenidos: Mapping[Canal, Contenido],
+    traza: str,
 ) -> None:
-    if monto is not None or motivo is not None:
-        conn.execute(
-            insert(_COMPOSICION).values(
-                IdEnvio=id_envio, Monto=monto, MotivoSinPlantilla=motivo
-            )
+    conn.execute(
+        insert(_COMPOSICION).values(
+            IdEnvio=id_envio, Monto=monto, MotivoSinPlantilla=motivo, Traza=traza
         )
+    )
     for canal, contenido in contenidos.items():
         conn.execute(
             insert(_CONTENIDO).values(
@@ -186,6 +187,14 @@ def guardar_composicion(
                 Texto=contenido.texto,
             )
         )
+
+
+def traza(conn: Connection, id_envio: int) -> str | None:
+    """El trace ID de la operación que originó el aviso; None en los anteriores a NOT-I02."""
+    k = _COMPOSICION.c
+    return conn.execute(
+        select(k.Traza).where(k.IdEntidad == _EN_CURSO, k.IdEnvio == id_envio)
+    ).scalar_one_or_none()
 
 
 def leer_composicion(

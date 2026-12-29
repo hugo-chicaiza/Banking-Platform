@@ -13,6 +13,7 @@ from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.core.documentos import ErrorDocumento, obtener_servicio, problema_documento
 from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
+from app.core.trazabilidad import en_traza_vigente
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.notificaciones import plantillas_repository as datos
 from app.modules.notificaciones.adjuntos import MAX_ADJUNTOS, Archivo
@@ -68,7 +69,10 @@ def componer_aviso(
         motivo = "PLANTILLA_DE_OTRA_CATEGORIA"
         if evento.categoria == aviso.categoria:
             contenidos, motivo = _componer(conn, aviso, institucion)
-    datos.guardar_composicion(conn, id_envio, aviso.monto, motivo, contenidos)
+    with en_traza_vigente() as traza:
+        datos.guardar_composicion(
+            conn, id_envio, aviso.monto, motivo, contenidos, traza[:64]
+        )
 
 
 def _componer(

@@ -112,13 +112,15 @@ END;
 
 IF OBJECT_ID(N'Notificaciones.EnvioComposicion', N'U') IS NULL
 BEGIN
-    -- Monto del hecho (lo compara el mínimo del cliente) y por qué no se usó una plantilla.
+    -- Monto del hecho (lo compara el mínimo del cliente), por qué no se usó una plantilla y
+    -- el trace ID de la operación que lo originó: el envío ocurre después, en otro hilo.
     CREATE TABLE Notificaciones.EnvioComposicion (
         IdEntidad smallint NOT NULL CONSTRAINT DF_EnvioComposicion_IdEntidad
             DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
         IdEnvio bigint NOT NULL,
         Monto decimal(18,2) NULL,
         MotivoSinPlantilla varchar(40) COLLATE Latin1_General_100_BIN2 NULL,
+        Traza varchar(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
         CONSTRAINT PK_EnvioComposicion PRIMARY KEY (IdEntidad, IdEnvio),
         CONSTRAINT FK_EnvioComposicion_Envio FOREIGN KEY (IdEntidad, IdEnvio)
             REFERENCES Notificaciones.Envio(IdEntidad, IdEnvio),
