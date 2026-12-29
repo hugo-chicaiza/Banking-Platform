@@ -26,6 +26,13 @@ El módulo que consulta recibe un `Conector` y depende solo de `contrato.py`:
 
 Los fallos heredan de `ErrorConector` y traen un `codigo` estable.
 
+## Rastreo
+
+Cada llamada deja una línea `evento=INT_CONECTOR_LLAMADA` con el conector, la entidad, el resultado y la duración, también
+cuando falla. Lleva el `traceId` de la petición, el mismo de `X-Request-Id` y de los errores; en una tarea sin petición, la
+llamada abre uno. Un destino fuera de la lista deja `evento=INT_DESTINO_RECHAZADO`. Ninguna incluye datos de la solicitud
+ni de la respuesta.
+
 ## Agregar un conector
 
 1. Definir la solicitud, la respuesta y su `Operacion`, como en `identidad.py`.

@@ -10,7 +10,9 @@ from typing import Any
 import httpx
 import pytest
 
+from app.core.config.logs import _AgregarTraceId
 from app.core.database.entidad import Entidad, en_entidad
+from app.core.trazabilidad import SIN_TRAZA, en_traza
 from app.integrations.conectores import http, mensajes, simulador
 from app.integrations.conectores.contrato import (
     Aceptada,
@@ -164,6 +166,57 @@ def test_en_produccion_ningun_simulador_responde(ambiente, ejemplo):
     for caso in Caso:
         with pytest.raises(ConectorNoDisponible):
             ejemplo.simulado(lambda caso=caso: caso).ejecutar(ejemplo.solicitud)
+
+
+@pytest.fixture
+def registros(caplog):
+    """Registros con el traceId que les pone la aplicación."""
+    filtro = _AgregarTraceId()
+    caplog.handler.addFilter(filtro)
+    caplog.set_level(logging.INFO)
+    yield caplog
+    caplog.handler.removeFilter(filtro)
+
+
+def _ejecutar_caso(ejemplo: Ejemplo, caso: Caso) -> str:
+    """Ejecuta el caso y devuelve el resultado que se debe registrar."""
+    try:
+        respuesta = ejemplo.simulado(lambda: caso).ejecutar(ejemplo.solicitud)
+    except ErrorConector as exc:
+        return exc.codigo
+    return "RECHAZADA" if isinstance(respuesta, Rechazada) else "ACEPTADA"
+
+
+@pytest.mark.parametrize("caso", list(Caso))
+def test_cada_llamada_queda_con_el_trace_id_de_la_peticion(registros, ejemplo, caso):
+    with en_traza("traza-1"):
+        resultado = _ejecutar_caso(ejemplo, caso)
+
+    (registro,) = registros.records
+    assert registro.trace_id == "traza-1"
+    assert "evento=INT_CONECTOR_LLAMADA" in registro.getMessage()
+    assert f"resultado={resultado} " in registro.getMessage()
+
+
+def test_fuera_de_una_peticion_cada_llamada_abre_su_trace_id(registros):
+    with en_traza(SIN_TRAZA):
+        _ejecutar_caso(EJEMPLOS["SRI"], Caso.EXITO)
+        _ejecutar_caso(EJEMPLOS["SRI"], Caso.TIEMPO_AGOTADO)
+
+    trazas = {registro.trace_id for registro in registros.records}
+    assert len(trazas) == 2
+    assert SIN_TRAZA not in trazas
+
+
+def test_destino_rechazado_queda_registrado_sin_la_url(registros):
+    with en_traza("traza-2"), pytest.raises(DestinoNoPermitido):
+        TransporteHttp("https://usuario:secreto@otro.example/", PERMITIDOS)
+
+    (registro,) = registros.records
+    assert registro.trace_id == "traza-2"
+    assert "evento=INT_DESTINO_RECHAZADO" in registro.getMessage()
+    assert "otro.example" not in registro.getMessage()
+    assert "secreto" not in registro.getMessage()
 
 
 # --- Respuestas en las que no se puede confiar ---------------------------------------

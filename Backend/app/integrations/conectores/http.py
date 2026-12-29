@@ -4,6 +4,7 @@ Solo llama a destinos de su lista permitida, nunca a una red interna, y no sigue
 redirecciones ni reintenta: los reintentos los decide quien encola la operación (INT-I01).
 """
 
+import logging
 import socket
 import time
 from collections.abc import Collection
@@ -13,12 +14,15 @@ from ipaddress import ip_address
 
 import httpx
 
+from app.core.trazabilidad import en_traza_vigente, log_evento
 from app.integrations.conectores.contrato import (
     ConectorNoDisponible,
     DestinoNoPermitido,
     RespuestaMalFormada,
     TiempoAgotado,
 )
+
+logger = logging.getLogger(__name__)
 
 PLAZO_SEGUNDOS = 10.0
 CONEXIONES_MAXIMAS = 10
@@ -45,7 +49,13 @@ class TransporteHttp:
         *,
         transporte: httpx.BaseTransport | None = None,
     ) -> None:
-        self._url = _validar(url, permitidos)
+        try:
+            self._url = _validar(url, permitidos)
+        except DestinoNoPermitido:
+            # Sin la URL: puede traer credenciales o datos
+            with en_traza_vigente():
+                log_evento(logger, "INT_DESTINO_RECHAZADO", nivel=logging.WARNING)
+            raise
         self._cliente = httpx.Client(
             follow_redirects=False,
             # Un proxy del ambiente podría desviar la llamada

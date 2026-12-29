@@ -9,6 +9,7 @@ from typing import Annotated, Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.database import entidad
+from app.core.trazabilidad import en_traza_vigente, log_evento
 from app.integrations.conectores import mensajes
 from app.integrations.conectores.contrato import (
     Aceptada,
@@ -61,31 +62,38 @@ class ConectorProveedor[S, R: BaseModel]:
         return self.operacion.codigo
 
     def ejecutar(self, solicitud: S) -> Aceptada[R] | Rechazada:
-        inicio = time.monotonic()
-        resultado = "ERROR_INTERNO"
-        try:
-            cuerpo = mensajes.escribir("solicitud", self.operacion.codificar(solicitud))
-            campos = mensajes.leer("respuesta", self.transporte.enviar(cuerpo))
-            respuesta = self._interpretar(solicitud, campos, inicio)
-            resultado = "RECHAZADA" if isinstance(respuesta, Rechazada) else "ACEPTADA"
-            return respuesta
-        except ErrorConector as exc:
-            resultado = exc.codigo
-            raise
-        finally:
-            actual = entidad.actual()
-            # Sin solicitud, respuesta ni motivo: pueden traer datos personales
-            logger.log(
-                logging.INFO
-                if resultado in ("ACEPTADA", "RECHAZADA")
-                else logging.WARNING,
-                "conectores: conector=%s entidad=%s simulado=%s resultado=%s ms=%d",
-                self.codigo,
-                actual.id if actual else None,
-                self.transporte.simulado,
-                resultado,
-                _ms(inicio),
-            )
+        # Conserva el traceId de la petición; en una tarea sin petición abre uno
+        with en_traza_vigente():
+            inicio = time.monotonic()
+            resultado = "ERROR_INTERNO"
+            try:
+                respuesta = self._consultar(solicitud, inicio)
+                resultado = (
+                    "RECHAZADA" if isinstance(respuesta, Rechazada) else "ACEPTADA"
+                )
+                return respuesta
+            except ErrorConector as exc:
+                resultado = exc.codigo
+                raise
+            finally:
+                actual = entidad.actual()
+                respondio = resultado in ("ACEPTADA", "RECHAZADA")
+                # Sin solicitud, respuesta ni motivo: pueden traer datos personales
+                log_evento(
+                    logger,
+                    "INT_CONECTOR_LLAMADA",
+                    nivel=logging.INFO if respondio else logging.WARNING,
+                    conector=self.codigo,
+                    entidad=actual.id if actual else None,
+                    simulado=self.transporte.simulado,
+                    resultado=resultado,
+                    ms=_ms(inicio),
+                )
+
+    def _consultar(self, solicitud: S, inicio: float) -> Aceptada[R] | Rechazada:
+        cuerpo = mensajes.escribir("solicitud", self.operacion.codificar(solicitud))
+        campos = mensajes.leer("respuesta", self.transporte.enviar(cuerpo))
+        return self._interpretar(solicitud, campos, inicio)
 
     def _interpretar(
         self, solicitud: S, campos: dict[str, Any], inicio: float
