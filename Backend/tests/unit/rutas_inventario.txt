@@ -549,4 +549,7 @@ entidad GET /api/v1/usuarios/{idUsuario}/historial
 entidad PUT /api/v1/usuarios/{idUsuario}/roles
 entidad POST /api/v1/usuarios/directorio/sincronizar
 entidad POST /api/v1/usuarios/directorio/movimientos
+entidad GET /api/v1/usuarios/acceso/politica
+entidad GET /api/v1/usuarios/{idUsuario}/acceso
+entidad POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear
 entidad DELETE /api/v1/usuarios/{idUsuario}/sesiones

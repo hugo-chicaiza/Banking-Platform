@@ -21,6 +21,7 @@ def motor(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
 
+    monkeypatch.setattr(acceso.politica, "leer", lambda *claves: (None,) * len(claves))
     motor = MagicMock()
     conn = motor.begin.return_value.__enter__.return_value
     motor.connect.return_value.__enter__.return_value = conn

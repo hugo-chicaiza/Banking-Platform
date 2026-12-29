@@ -16,6 +16,7 @@ from app.core.security.auth import Usuario, revocar_sesion_local
 from app.core.tareas.ejecutor import Conteo
 from app.integrations.workos_client import get_workos
 from app.modules.auth import repository
+from app.modules.parametros import personal as politica
 
 
 def vigente(u: Usuario, inicio: int) -> bool:
@@ -32,13 +33,14 @@ def vigente(u: Usuario, inicio: int) -> bool:
               AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<=SYSUTCDATETIME())
               AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>SYSUTCDATETIME())
               AND (SoporteTemporal=0 OR (VigenteDesdeUTC IS NOT NULL AND VigenteHastaUTC IS NOT NULL))
-              AND COALESCE(UltimoAcceso,FechaCreacion)>DATEADD(day,-DiasSinUso,GETDATE())
+              AND COALESCE(UltimoAcceso,FechaCreacion)>DATEADD(day,-COALESCE(:dias,DiasSinUso),GETDATE())
         """
             ),
             {
                 "e": entidad.id_actual(),
                 "k": u.id_usuario,
                 "correo": u.email,
+                "dias": politica.leer(politica.DESUSO)[0],
                 "inicio": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
             },
         )
@@ -51,6 +53,7 @@ def registrar_ingreso(u: Usuario) -> bool:
             params = {
                 "e": entidad.id_actual(),
                 "k": u.id_usuario,
+                "dias": politica.leer(politica.DESUSO)[0],
                 "h": sha256(u.id_sesion.encode()).digest(),
             }
             usuario = conn.scalar(
@@ -63,7 +66,7 @@ def registrar_ingreso(u: Usuario) -> bool:
                   AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<=SYSUTCDATETIME())
                   AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>SYSUTCDATETIME())
                   AND (SoporteTemporal=0 OR (VigenteDesdeUTC IS NOT NULL AND VigenteHastaUTC IS NOT NULL))
-                  AND COALESCE(UltimoAcceso,FechaCreacion)>DATEADD(day,-DiasSinUso,GETDATE())
+                  AND COALESCE(UltimoAcceso,FechaCreacion)>DATEADD(day,-COALESCE(:dias,DiasSinUso),GETDATE())
             """
                 ),
                 params,
@@ -135,7 +138,7 @@ def procesar(
     fila = conn.execute(
         text("""
         SELECT UsuarioID,Estado,IngresoPersonalUTC FROM Organizacion.Usuarios WITH(UPDLOCK,HOLDLOCK)
-        WHERE IdEntidad=:e AND KeyUsuario=:k
+        WHERE IdEntidad=:e AND KeyUsuario COLLATE Latin1_General_100_BIN2=:k
     """),
         params,
     ).one_or_none()
@@ -152,19 +155,25 @@ def procesar(
         or fila.IngresoPersonalUTC is None
         or origen > fila.IngresoPersonalUTC
     ):
+        umbral, minutos = politica.leer(politica.INTENTOS, politica.BLOQUEO)
         bloquear = bool(
             conn.scalar(
                 text("""
             UPDATE Organizacion.Usuarios SET
               IntentosFallidos=CASE WHEN BloqueoPersonalHasta IS NOT NULL THEN 1 ELSE ISNULL(IntentosFallidos,0)+1 END,
               BloqueoPersonalHasta=CASE WHEN (CASE WHEN BloqueoPersonalHasta IS NOT NULL THEN 1
-                  ELSE ISNULL(IntentosFallidos,0)+1 END)>=UmbralPersonal
-                  THEN DATEADD(minute,MinutosBloqueo,SYSUTCDATETIME()) END
+                  ELSE ISNULL(IntentosFallidos,0)+1 END)>=COALESCE(:umbral,UmbralPersonal)
+                  THEN DATEADD(minute,COALESCE(:minutos,MinutosBloqueo),SYSUTCDATETIME()) END
             OUTPUT INSERTED.BloqueoPersonalHasta
-            WHERE IdEntidad=:e AND KeyUsuario=:k AND Estado='Activo'
+            WHERE IdEntidad=:e AND UsuarioID=:usuario AND Estado='Activo'
               AND (BloqueoPersonalHasta IS NULL OR BloqueoPersonalHasta<=SYSUTCDATETIME())
         """),
-                params,
+                {
+                    **params,
+                    "usuario": fila.UsuarioID,
+                    "umbral": umbral,
+                    "minutos": minutos,
+                },
             )
         )
     tipo = (
@@ -232,9 +241,9 @@ def ejecutar() -> Conteo:
               AND (KeyUsuario IS NULL OR KeyUsuario<>'sys') AND (
                 VigenteHastaUTC<=SYSUTCDATETIME() OR BajaPersonalUTC IS NOT NULL
                 OR (SoporteTemporal=1 AND (VigenteDesdeUTC IS NULL OR VigenteHastaUTC IS NULL))
-                OR COALESCE(UltimoAcceso,FechaCreacion)<=DATEADD(day,-DiasSinUso,GETDATE()))
+                OR COALESCE(UltimoAcceso,FechaCreacion)<=DATEADD(day,-COALESCE(:dias,DiasSinUso),GETDATE()))
         """),
-            {"e": entidad.id_actual()},
+            {"e": entidad.id_actual(), "dias": politica.leer(politica.DESUSO)[0]},
         ).all()
         for usuario in ids:
             evento(conn, usuario, "InactividadOVencimiento", True)
@@ -254,4 +263,6 @@ def ejecutar() -> Conteo:
         """),
             {"e": entidad.id_actual()},
         )
-    return Conteo(len(ids), len(ids), despachar())
+    from app.modules.auth.avisos_personal import enviar_pendientes
+
+    return Conteo(len(ids), len(ids), despachar() + enviar_pendientes())
