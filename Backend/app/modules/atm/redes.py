@@ -47,7 +47,7 @@ from app.modules.contabilidad.cierre_diario import Resultado
 from app.modules.contabilidad.repository import cuenta_para_plantilla
 from app.modules.contabilidad.service import (
     ahora_ecuador,
-    obtener_fecha_contable_actual,
+    fijar_fecha_contable_actual,
 )
 
 COLUMNAS = ("Sentido", "Referencia", "Monto", "Fecha")
@@ -502,7 +502,7 @@ def aplicar_liquidacion(conn: Connection, objetivo: Objetivo, aprobador: int) ->
     id_liquidacion = int(fila["IdLiquidacionRed"])
     lineas = emparejar(conn, fila["IdRed"], json.loads(fila["Lineas"]), bloquear=True)
     emparejadas = [x for x in lineas if x["resultado"] == "Emparejada"]
-    fecha = obtener_fecha_contable_actual(conn)
+    fecha = fijar_fecha_contable_actual(conn)
     id_asiento = None
     if emparejadas:
         totales = _totales(lineas)

@@ -9,6 +9,27 @@ Estado: cambio para revisión. Azure no se modificó; la migración compartida s
 - Verificar antes y desde el corte, viernes tarde, fines de semana, feriado y calendario agotado.
 - Usar la hora de Ecuador continental (UTC-5) independientemente de la zona del servidor.
 
+## Consultar la fecha o registrar con ella (PAR-I03, #868)
+
+`app/modules/contabilidad/service.py` la da de dos formas, con la misma regla de calendario
+y hora de corte:
+
+| Función | Para qué | Si el día se está cerrando o ya se cerró |
+|---|---|---|
+| `resolver_id_fecha_contable` y `obtener_fecha_contable_actual` | Consultar: pantallas, listados, prevalidaciones | Devuelven ese mismo día |
+| `fijar_fecha_contable` y `fijar_fecha_contable_actual` | Registrar una transacción, un movimiento o un asiento | Devuelven el siguiente día contable abierto |
+
+Quien registra llama a `fijar_…` **una vez por operación, dentro de su transacción**, y pasa
+el resultado a todo lo que escribe. El día queda retenido hasta el fin de la transacción: el
+cierre diario espera a la operación y la operación no se rechaza por el cierre. Fuera de una
+transacción falla con `RuntimeError`, porque el día se soltaría en seguida.
+
+`tests/unit/test_par_i03_fecha_durante_cierre.py` revisa todos los módulos y falla si una
+función registra con una fecha solo consultada. El cierre está en
+[E4-06-cierre-diario.md](E4-06-cierre-diario.md).
+
+## Hora de corte
+
 El backend normaliza entradas con zona horaria antes de consultar SQL. Caja utiliza el mismo resolutor. Ventanilla y reversos comparten un único instante para resolver la fecha contable y guardar la transacción; el movimiento de caja conserva la hora de su transacción. Las operaciones configuradas de consulta ATM ya utilizan la función SQL y no se reemplazan.
 
 La función actual redondea `CAST(@FechaHora AS time(0))`: 18:59:59.500 pasa a 19:00. La migración cambia esa comparación a `time(7)`. Antes de las 19:00 permanece el día actual; desde las 19:00 se busca el siguiente día contable. Se mantienen calendario, feriados y retorno NULL cuando el calendario se agota; el backend conserva el error CALENDARIO_SIN_FECHA (HTTP 500, equivalente operativo al error DB 51016).

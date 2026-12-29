@@ -492,7 +492,7 @@ def _ajustar_conteo(
 
     valores = {d["id_denominacion"]: d["valor"] for d in detalle}
     ahora = contabilidad.ahora_ecuador()
-    fecha = contabilidad.resolver_id_fecha_contable(conn, ahora)
+    fecha = contabilidad.fijar_fecha_contable(conn, ahora)
     ajustes = []
     for ingreso, tipo in ((False, "AjusteFaltante"), (True, "AjusteSobrante")):
         piezas = {i: abs(n) for i, n in cambios.items() if n and (n > 0) == ingreso}
@@ -758,7 +758,7 @@ def aprobar_arqueo(
                 }
                 if piezas:
                     if fecha_contable is None:
-                        fecha_contable = contabilidad.resolver_id_fecha_contable(
+                        fecha_contable = contabilidad.fijar_fecha_contable(
                             conn, contabilidad.ahora_ecuador()
                         )
                     ajustes.append(
@@ -807,7 +807,7 @@ def _resolucion_contable(
     actor: int,
 ) -> tuple[int, int | None]:
     ahora = contabilidad.ahora_ecuador()
-    fecha = contabilidad.resolver_id_fecha_contable(conn, ahora)
+    fecha = contabilidad.fijar_fecha_contable(conn, ahora)
     monto = novedad["monto"]
     cuenta_por_cobrar = _cuenta_neta(
         conn, novedad["id_asiento_contable"], "DEBITO", monto

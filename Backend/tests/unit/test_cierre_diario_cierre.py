@@ -148,10 +148,14 @@ def cal(monkeypatch):
         estado["cerrados"].add(datos["id"])
         return {"fecha_cierre": datetime(2026, 12, 2, 0, 30)}
 
+    def _reservar(conn, id_):
+        estado["orden"].append(f"reservar:{id_}")
+
     def _applock(conn):
         estado["orden"].append("applock")
 
     monkeypatch.setattr(cierre_diario, "_fecha_vigente", lambda conn: _VIGENTE)
+    monkeypatch.setattr(repository, "bloquear_dia_contable", _reservar)
     monkeypatch.setattr(repository, "bloquear_contabilizacion", _applock)
     monkeypatch.setattr(repo, "dia_por_fecha", _dia_por_fecha)
     monkeypatch.setattr(repo, "ultimo_cerrado", _ultimo_cerrado)
@@ -270,12 +274,15 @@ def test_cierre_no_confirma_si_falla_la_evidencia(conn, cal, monkeypatch):
     conn.commit.assert_not_called()
 
 
-def test_toma_el_applock_antes_de_leer_el_dia_y_registra_al_final(client, cal):
-    """El applock exclusivo de contabilización serializa el cierre con el motor,
-    bóveda y las aprobaciones de asientos; el día se bloquea antes de verificar."""
+def test_reserva_el_dia_antes_del_applock_y_registra_al_final(client, cal):
+    """El día se reserva primero: espera a las operaciones que ya lo fijaron, y ellas
+    necesitan el applock de contabilización para terminar. Con el applock, que serializa
+    el cierre con el motor, bóveda y las aprobaciones, se vuelve a leer y se verifica."""
     assert _cerrar(client, "2026-11-30").status_code == 201
 
     assert cal["orden"] == [
+        "dia_por_fecha",
+        "reservar:330",
         "applock",
         "dia_por_fecha",
         "bloquear_dia",

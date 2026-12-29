@@ -420,6 +420,11 @@ def jornada_tiene_actividad(
                 FROM Transacciones.Transaccion
                 WHERE IdJornadaCaja = :id
             )
+            OR EXISTS (
+                SELECT 1
+                FROM Transacciones.OperacionInusual
+                WHERE IdJornadaCaja = :id
+            )
         THEN 1 ELSE 0 END AS Actividad
         """,
         {"id": id_jornada},

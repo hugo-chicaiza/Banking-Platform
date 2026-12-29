@@ -142,7 +142,7 @@ def test_nucleo_bloquea_cuentas_en_el_mismo_orden(monkeypatch, origen, destino):
     peticion = nucleo.Peticion(usuario_con_roles("CAJERO"), 1, "", "clave", b"")
     peticion.fecha_hora = datetime(2026, 12, 3, 12)
     locks = []
-    monkeypatch.setattr(nucleo, "fecha_contable", lambda *_: 1)
+    monkeypatch.setattr(nucleo, "fijar_fecha_contable", lambda *_: 1)
     monkeypatch.setattr(nucleo, "tipo_configurado", lambda *_: {"Naturaleza": "D"})
     monkeypatch.setattr(
         nucleo.cuentas_repo, "obtener_titular_cuenta", lambda _, id_: id_ + 10
