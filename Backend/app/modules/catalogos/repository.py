@@ -3,7 +3,7 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
-from app.modules.catalogos import vigencia_ubicaciones
+from app.modules.catalogos import vigencia_ubicaciones, vigencias
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.parametros.service import hoy
 
@@ -22,7 +22,7 @@ def listar_paises(conn: Connection) -> list[dict[str, Any]]:
         WHERE Estado = 'A'
     """
     params = {}
-    if vigencia_ubicaciones.instalada(conn, "Catalogo.Paises"):
+    if vigencias.instalada(conn, "Catalogo.Paises"):
         sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
                    AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
         params["fecha"] = vigencia_ubicaciones.hoy()
@@ -81,19 +81,23 @@ def listar_actividades_economicas(conn: Connection) -> list[dict[str, Any]]:
     )
 
 
-def listar_tipos_antecedente(conn: Connection) -> list[dict[str, Any]]:
+def listar_tipos_antecedente(
+    conn: Connection, *, incluir_historicos: bool = False
+) -> list[dict[str, Any]]:
     # CAT-04: puede_impedir_vinculacion solo informa; la regla que bloquea vive en C-08
-    return _rows(
-        conn,
-        """
+    sql = """
         SELECT IdTipoAntecedente AS id_tipo_antecedente, Nombre AS nombre,
                Categoria AS categoria, GrupoCOIP AS grupo_coip,
                PuedeImpedirVinculacion AS puede_impedir_vinculacion
         FROM Catalogo.TipoAntecedente
-        WHERE Estado = 'Activo'
-        ORDER BY GrupoCOIP, Nombre
-        """,
-    )
+        WHERE (:historicos=1 OR Estado = 'Activo')
+    """
+    params: dict[str, Any] = {"historicos": incluir_historicos}
+    if vigencias.instalada(conn, "Catalogo.TipoAntecedente"):
+        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+                   AND (:historicos=1 OR VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
+        params["fecha"] = hoy()
+    return _rows(conn, sql + " ORDER BY GrupoCOIP, Nombre", params)
 
 
 # Edad mínima que rige para un subproducto `s` de un producto `p` (la más alta de):
@@ -407,7 +411,7 @@ def listar_ciudades(
         WHERE CodigoPais = :codigo AND Estado = 'A'
     """
     params: dict[str, Any] = {"codigo": codigo_pais}
-    if vigencia_ubicaciones.instalada(conn, "Catalogo.Ciudad"):
+    if vigencias.instalada(conn, "Catalogo.Ciudad"):
         sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
                    AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
         params["fecha"] = vigencia_ubicaciones.hoy()

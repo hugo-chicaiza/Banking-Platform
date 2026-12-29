@@ -154,6 +154,15 @@ NO_PROPIAS: dict[tuple[str, str], str] = {
         "EdicionOficial",
     ): "ediciones oficiales comunes publicadas por plataforma",
     ("Catalogo", "ValorOficial"): "códigos oficiales comunes publicados por plataforma",
+    ("Contabilidad", "FeriadoNacional"): (
+        "feriados nacionales comunes: los registra plataforma"
+    ),
+    ("Parametros", "SerieOficial"): (
+        "índices oficiales comunes: los publica plataforma"
+    ),
+    ("Parametros", "SerieOficialValor"): (
+        "índices oficiales comunes: los publica plataforma"
+    ),
     ("Organizacion", "Entidad"): "registro de entidades: se lee para resolverla",
     ("Organizacion", "EntidadModulo"): "módulos contratados, parte del registro",
     ("Seguridad", "AdministradorPlataforma"): (

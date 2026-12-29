@@ -448,6 +448,7 @@ def liberar_retencion(
     conn.execute(
         text("""
         UPDATE Cuentas.Retencion SET Estado=:estado,IdSolicitudLiberacion=:solicitud,ClaveLiberacion=:clave,
+            MontoPagado=CASE WHEN :estado='Ejecutada' THEN Monto ELSE MontoPagado END,
             IdAsientoLiberacion=:asiento,MotivoLiberacion=:motivo WHERE IdRetencion=:id;
         UPDATE Cuentas.Cuenta SET SaldoRetenido=SaldoRetenido-:monto WHERE IdCuenta=:cuenta;
     """),

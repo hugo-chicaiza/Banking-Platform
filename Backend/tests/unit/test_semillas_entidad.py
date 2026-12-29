@@ -28,7 +28,9 @@ COOPERATIVA = {
     "Organizacion.Agencia": "IdAgencia Codigo TipoAgencia Telefono? Direccion?",
     "Contabilidad.CuentasContables": "IdCuentaContable# CodigoCuenta IdCuentaSuperior? Saldo CreadoPor?",
     "Contabilidad.ConceptoContable": "IdConceptoContable# CodigoConcepto",
-    "Contabilidad.Feriado": "IdFeriado# FechaDesde IdCiudad? RegistradoPor",
+    "Contabilidad.Feriado": (
+        "IdFeriado# FechaDesde IdCiudad? IdFeriadoNacional? RegistradoPor"
+    ),
     "Contabilidad.FechaContable": "IdFechaContable# Fecha IdFeriado?",
     "Contabilidad.PeriodoContable": "IdPeriodoContable# Anio Mes Estado FechaCierre? CerradoPor?",
     "Contabilidad.PlantillaAsiento": "IdPlantillaAsiento# CodigoPlantilla Version IdConceptoContable CreadoPor? AprobadoPor?",
@@ -737,6 +739,26 @@ def test_no_restaura_lo_que_la_entidad_borro_o_movio(
     assert len(coop.filas("Contabilidad.Feriado")) == 1
 
 
+def test_los_nacionales_siguen_enlazados_en_la_entidad_nueva(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    feriado = {"IdFeriado": 90, "FechaDesde": AYER, "IdFeriadoNacional": 7}
+    coop.poner("Contabilidad.Feriado", feriado | {"RegistradoPor": 1})
+    coop.poner(
+        "Contabilidad.FechaContable",
+        {"IdFechaContable": 91, "Fecha": AYER, "IdFeriado": 90},
+    )
+    semillas.sembrar(2, id_usuario=USUARIO)
+
+    copia = _uno(coop, "Contabilidad.Feriado")
+    assert (copia["IdFeriadoNacional"], copia["RegistradoPor"]) == (7, USUARIO)
+    dias = {
+        f["Fecha"]: f["IdFeriado"] for f in coop.filas("Contabilidad.FechaContable")
+    }
+    assert dias[AYER] == copia["IdFeriado"] != 90
+
+
 def test_la_comision_no_hereda_el_fin_de_su_primera_version(
     bases: tuple[_Bd, _Bd],
 ) -> None:
@@ -952,11 +974,12 @@ def test_el_permiso_se_consulta_para_leer_e_insertar() -> None:
     assert "SELECT" in conn.consultas[0] and "INSERT" in conn.consultas[1]
 
 
-def test_politicas_no_heredan_aprobacion(bases: tuple[_Bd, _Bd]) -> None:
+@pytest.mark.parametrize("clave", ["SEG_INTENTOS_MAX", "FUNCION_TRANSACCION_INUSUAL"])
+def test_politicas_no_heredan_aprobacion(bases: tuple[_Bd, _Bd], clave: str) -> None:
     coop, _ = bases
     with coop.motor.begin() as conn:
         conn.exec_driver_sql(
-            "INSERT INTO Parametros.Parametro VALUES(5,'SEG_INTENTOS_MAX'),(6,'SES_INACTIVIDAD_MIN')"
+            f"INSERT INTO Parametros.Parametro VALUES(5,'{clave}'),(6,'SES_INACTIVIDAD_MIN')"
         )
     semillas.sembrar(2)
     filas = coop.filas("Parametros.ParametroValor")

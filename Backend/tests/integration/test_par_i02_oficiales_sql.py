@@ -27,6 +27,9 @@ from app.modules.catalogos import (
     tipos_direccion,
     vigencia_ubicaciones,
 )
+from app.modules.catalogos import (
+    repository as catalogos_repository,
+)
 from app.modules.catalogos.router import router as catalogos_router
 from app.modules.clientes import repository as clientes_repository
 from app.modules.organizacion import repository as organizacion_repository
@@ -290,6 +293,91 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
             for e in auditados
             if e["idObjetivo"] in trazas
         } == trazas
+
+
+def test_vigencia_tipos_antecedente_controla_altas_y_preserva_referencias(
+    motor_oficial, monkeypatch
+):
+    migracion = MIGRACION.with_name("202612291650_par_i02_vigencia_tipo_antecedente")
+    up = migracion.with_suffix(".up.sql").read_text(encoding="utf-8")
+    down = migracion.with_suffix(".down.sql").read_text(encoding="utf-8")
+    app = FastAPI()
+    app.include_router(catalogos_router)
+    app.add_middleware(TraceIdMiddleware)
+
+    def conexion():
+        with motor_oficial.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    monkeypatch.setattr(audit, "registrar", lambda *_: None)
+    with motor_oficial.connect() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.TipoAntecedente (
+              IdTipoAntecedente int IDENTITY PRIMARY KEY, Nombre varchar(150) NOT NULL,
+              Categoria varchar(20) NOT NULL, PuedeImpedirVinculacion bit NOT NULL,
+              Estado varchar(12) NOT NULL DEFAULT 'Activo', GrupoCOIP varchar(200) NULL
+            );
+            INSERT Catalogo.TipoAntecedente (Nombre,Categoria,PuedeImpedirVinculacion)
+            VALUES ('Referencia del laboratorio','Critico',1);
+            EXEC sys.sp_addextendedproperty N'multientidad',N'Común',
+                N'SCHEMA',N'Catalogo',N'TABLE',N'TipoAntecedente';
+            DECLARE @base sysname=DB_NAME();
+            EXEC sys.sp_set_session_context N'migration_database',@base;
+        """)
+        conn.commit()
+        for sql in (up, up, down, down, up):
+            conn.exec_driver_sql(sql)
+            conn.commit()
+
+    ruta = "/catalogos/administracion/tipos-antecedente"
+    selector = "/catalogos/tipos-antecedente"
+    nuevo = {
+        "nombre": "Caso temporal",
+        "categoria": "Alto",
+        "vigenciaDesde": "2026-12-30",
+        "vigenciaHasta": "2026-12-30",
+    }
+    with TestClient(app) as http, en_entidad(Entidad(41)):
+        simular_sesion(app, replace(usuario_con_roles("ADMIN"), id_interno=2))
+        assert http.post(ruta, json=nuevo).status_code == 403
+        simular_sesion(app, replace(usuario_con_roles("ADMIN"), id_interno=1))
+        alta = http.post(ruta, json=nuevo)
+        assert alta.status_code == 201, alta.json()
+        assert alta.json()["categoria"] == "Alto"
+        for dia in (29, 30, 31):
+            fecha = date(2026, 12, dia)
+            monkeypatch.setattr(catalogos_repository, "hoy", lambda f=fecha: f)
+            monkeypatch.setattr(clientes_repository, "hoy", lambda f=fecha: f)
+            seleccion = http.get(selector)
+            assert seleccion.status_code == 200, seleccion.json()
+            visibles = {1, 2} if dia == 30 else {1}
+            assert {r["idTipoAntecedente"] for r in seleccion.json()} == visibles
+            historicos = http.get(selector, params={"incluirHistoricos": True})
+            assert historicos.status_code == 200, historicos.json()
+            assert {r["idTipoAntecedente"] for r in historicos.json()} == (
+                {1} if dia == 29 else {1, 2}
+            )
+            with motor_oficial.connect() as conn:
+                assert (
+                    clientes_repository.tipo_antecedente_activo(conn, 2) is not None
+                ) == (dia == 30)
+                assert {
+                    r["id_tipo_antecedente"]
+                    for r in clientes_repository.tipos_antecedente_activos(conn, [1, 2])
+                } == visibles
+                assert (
+                    clientes_repository.nombres_antecedentes(conn, [1, 2])[2]
+                    == "Caso temporal"
+                )
+        with motor_oficial.connect() as conn:
+            evento = json.loads(
+                conn.scalar(text("SELECT Contenido FROM Auditoria.EventoPendiente"))
+            )
+            assert evento["correlacion"] == alta.headers["X-Request-Id"]
+            with pytest.raises(DBAPIError, match="Existen vigencias configuradas"):
+                conn.exec_driver_sql(down)
 
 
 def test_tipos_direccion_programados_conservan_historia_y_controles(
