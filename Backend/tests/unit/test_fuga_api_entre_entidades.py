@@ -872,8 +872,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         if ruta in {
             "PUT /api/v1/productos/{id_producto}/campos-adicionales",
             "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+            "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
         }:
             carga = {"valores": {}}
+        if ruta.endswith("/organizacion/agencias/{id_agencia}/campos-adicionales"):
+            camino = f"/organizacion/agencias/{AGENCIA}/campos-adicionales"
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
             camino = "/parametros/campos-adicionales/PRODUCTO"
             carga = {
