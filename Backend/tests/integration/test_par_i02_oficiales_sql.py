@@ -23,6 +23,7 @@ from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import audit, plataforma
 from app.modules.catalogos import (
     administracion,
+    instituciones_financieras,
     oficiales,
     tipos_direccion,
     vigencia_ubicaciones,
@@ -293,6 +294,89 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
             for e in auditados
             if e["idObjetivo"] in trazas
         } == trazas
+
+
+def test_vigencia_de_instituciones_en_ordenes_nuevas(motor_oficial, monkeypatch):
+    archivos = MIGRACION.with_name("202612292010_par_i02_vigencia_instituciones")
+    up = archivos.with_suffix(".up.sql").read_text(encoding="utf-8")
+    down = archivos.with_suffix(".down.sql").read_text(encoding="utf-8")
+    app = FastAPI()
+    app.include_router(catalogos_router)
+    app.add_middleware(TraceIdMiddleware)
+
+    def conexion():
+        with motor_oficial.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    monkeypatch.setattr(audit, "registrar", lambda *_: None)
+    with motor_oficial.connect() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.InstitucionFinanciera (
+                IdInstitucion int NOT NULL PRIMARY KEY, Codigo varchar(20) NOT NULL UNIQUE,
+                Nombre nvarchar(150) NOT NULL, Activa bit NOT NULL DEFAULT 1
+            );
+            EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Común',
+                @level0type=N'SCHEMA', @level0name=N'Catalogo',
+                @level1type=N'TABLE', @level1name=N'InstitucionFinanciera';
+            INSERT Catalogo.InstitucionFinanciera VALUES
+                (1,'QA-1',N'Institución QA',1),(2,'QA-2',N'Institución QA futura',1),
+                (3,'QA-3',N'Institución QA inactiva',0);
+        """)
+        assert instituciones_financieras.disponible(conn, 2)
+        conn.exec_driver_sql(
+            "DECLARE @base sysname=DB_NAME(); EXEC sys.sp_set_session_context N'migration_database', @base"
+        )
+        conn.exec_driver_sql(up)
+        conn.exec_driver_sql(down)
+        conn.exec_driver_sql(up)
+        conn.exec_driver_sql(up)
+        conn.commit()
+
+    usuario = usuario_con_roles("ADMIN")
+    fechas = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
+    ruta = "/catalogos/administracion/instituciones-financieras"
+    with TestClient(app) as http:
+        simular_sesion(app, replace(usuario, id_interno=2))
+        assert http.patch(f"{ruta}/2", json=fechas).status_code == 403
+        simular_sesion(app, replace(usuario, id_interno=1))
+        invalida = http.patch(
+            f"{ruta}/2", json={**fechas, "vigenciaHasta": "2026-12-29"}
+        )
+        assert invalida.status_code == 422
+        editada = http.patch(f"{ruta}/2", json=fechas)
+        assert editada.status_code == 200, editada.text
+        assert editada.json()["vigenciaHasta"] == "2026-12-30"
+        assert {i["id"] for i in http.get(ruta).json()} == {"1", "2", "3"}
+
+    for dia in (29, 30, 31):
+        monkeypatch.setattr(
+            instituciones_financieras, "hoy", lambda d=dia: date(2026, 12, d)
+        )
+        for entidad in (41, 42):
+            with en_entidad(Entidad(entidad)), motor_oficial.connect() as conn:
+                visibles = {
+                    i["id_institucion"]
+                    for i in instituciones_financieras.seleccionables(conn)
+                }
+                assert visibles == ({1, 2} if dia == 30 else {1})
+                assert instituciones_financieras.disponible(conn, 2) == (dia == 30)
+                assert not instituciones_financieras.disponible(conn, 3)
+    with motor_oficial.connect() as conn:
+        with pytest.raises(DBAPIError, match="eliminaría vigencias configuradas"):
+            conn.exec_driver_sql(down)
+        conn.rollback()
+        compania = conn.exec_driver_sql(
+            "SELECT Codigo,Nombre FROM Catalogo.InstitucionFinanciera WHERE IdInstitucion=2"
+        ).one()
+        assert tuple(compania) == ("QA-2", "Institución QA futura")
+        evento = json.loads(
+            conn.exec_driver_sql(
+                "SELECT Contenido FROM Auditoria.EventoPendiente"
+            ).scalar_one()
+        )
+        assert evento["correlacion"] == editada.headers["x-request-id"]
 
 
 def test_vigencia_tipos_antecedente_controla_altas_y_preserva_referencias(
