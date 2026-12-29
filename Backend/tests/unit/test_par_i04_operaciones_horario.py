@@ -1,5 +1,6 @@
 from datetime import datetime
 from decimal import Decimal
+from typing import cast
 from unittest.mock import Mock
 
 import pytest
@@ -55,7 +56,9 @@ def test_fuera_de_horario_no_aplica_activacion_ni_autorizacion(
         )
 
     assert rechazo.value.error.status_code == 409
-    assert rechazo.value.error.detail["code"] == "CANAL_FUERA_DE_HORARIO"
+    detalle = cast(object, rechazo.value.error.detail)
+    assert isinstance(detalle, dict)
+    assert detalle["code"] == "CANAL_FUERA_DE_HORARIO"
     assert rechazo.value.codigo == "05"
     adaptador.validar.assert_not_called()
     activar.assert_not_called()
