@@ -24,6 +24,9 @@ from app.modules.contabilidad.plantillas import (
 def test_solicitud_version_reutiliza_estado_y_acciones_de_e008():
     cola = MagicMock()
     cola.registro.obtener.return_value = OPERACION_PLANTILLA
+    # Sin encargos: el acceso es solo el propio
+    cola.delegaciones.return_value = []
+    cola.delegacion_para.return_value = None
     consulta = cola.seguridad.connect.return_value.__enter__.return_value.execute
     fila = consulta.return_value.mappings.return_value
     fila.first.return_value = {
