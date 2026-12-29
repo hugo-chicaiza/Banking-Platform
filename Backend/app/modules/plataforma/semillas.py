@@ -146,6 +146,17 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         alcance=("IdEntidad",),
         referencias=(("IdFeriado", _FERIADO),),
     ),
+    # Cada entidad abre y cierra sus meses: la nueva los recibe todos abiertos
+    TablaSemilla(
+        "Contabilidad",
+        "PeriodoContable",
+        ("Anio", "Mes"),
+        sobreescrituras=(
+            ("Estado", "ABIERTO"),
+            ("FechaCierre", None),
+            ("CerradoPor", None),
+        ),
+    ),
     TablaSemilla(
         *_PLANTILLA,
         ("CodigoPlantilla", "Version"),
@@ -427,6 +438,12 @@ TABLAS_SEGURIDAD: tuple[TablaSemilla, ...] = (
 TABLAS_SOLO_LEIDAS: tuple[Clave, ...] = (_COMISION_VALOR,)
 
 EXCLUIDAS = {
+    "Catalogo.HomologacionCiiu": "equivalencias aprobadas para el integrador de cada entidad",
+    "Catalogo.ImportacionCiiu": "archivos revisados por un usuario y una entidad concretos",
+    "Catalogo.ImportacionGeografia": "historial de publicación de la entidad y su operador",
+    "Catalogo.ImportacionOficial": "historial de publicación de la entidad y su operador",
+    "Catalogo.DefinicionEntidad": "catálogos que cada entidad administra por separado",
+    "Catalogo.ValorEntidad": "vigencias aprobadas de los catálogos de cada entidad",
     "Sistema.TareaEntidad": "solo guarda cambios; sin fila vale el catálogo",
     "Credito.ParametroPolitica": "es de solo lectura; la política va en Parametros",
     "Transacciones.ComisionImpuesto": (
@@ -434,6 +451,7 @@ EXCLUIDAS = {
     ),
     "Parametros.CampoValor": "son valores de los registros de cada entidad",
     "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
+    "Canal.HorarioAtencion": "cada entidad define su horario de atención",
 }
 
 # Propias que nunca se siembran: datos de socios, operación, historial o estructura
@@ -471,7 +489,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         "Contabilidad": (
             "AprobacionEstados AsientoContable AsientoDocumentoSoporte "
             "AsientoManualAnulacion AsientoManualLinea CierreDiario "
-            "ImportacionCatalogo MovimientosContables PeriodoContable"
+            "ImportacionCatalogo MovimientosContables"
         ),
         "Credito": (
             "ConsentimientoSeguroPlan ConsentimientoSeguroSolicitud Credito "

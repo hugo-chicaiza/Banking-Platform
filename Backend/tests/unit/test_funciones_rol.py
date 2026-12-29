@@ -163,6 +163,24 @@ def test_parametros_conserva_guardas_del_equipo(entorno, monkeypatch):
 def test_valores_iniciales_preservan_la_matriz_de_operaciones_del_equipo():
     for funcion in FUNCIONES:
         for operacion in funcion.operaciones:
+            if operacion in {
+                ("POST", "/api/v1/catalogos/ciiu/importaciones"),
+                ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
+                ("POST", "/api/v1/catalogos/geografia/importaciones"),
+                ("POST", "/api/v1/catalogos/oficiales/{catalogo}/importaciones"),
+                (
+                    "POST",
+                    "/api/v1/catalogos/oficiales/importaciones/{id_carga}/aplicar",
+                ),
+                (
+                    "POST",
+                    "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar",
+                ),
+            }:
+                # La función no suplanta la concesión del proveedor de plataforma.
+                assert funcion.id == "catalogos.crear"
+                assert funcion.roles_iniciales == ("ADMIN",)
+                continue
             permitidos = set(ROLES_POR_RUTA[operacion]) or set(ROLES)
             if operacion in {
                 ("GET", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),

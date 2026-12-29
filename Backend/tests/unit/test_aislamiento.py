@@ -230,13 +230,15 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
         ddl = ruta.read_text(encoding="utf-8")
         clasificadas.update(
             re.findall(
-                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'Propia',"
+                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'(?:Propia|Común)',"
                 r"[^;]+@level1type=N'TABLE',\s*@level1name=N'(\w+)'",
                 ddl,
             )
         )
     # Opcionales que no están en la base: la de demostración y una previa a la línea base
     clasificadas |= {"CreditoInstrumentoDemo", "SubProductoComision"}
+    # Técnica, sin política: bitácora de plataforma
+    clasificadas.add("AccesoSinEntidad")
     _, escrituras = g.uso_del_codigo()
     assert {t for _, _, t in escrituras} - clasificadas == set()
 

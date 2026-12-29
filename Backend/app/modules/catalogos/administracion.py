@@ -513,7 +513,7 @@ CATALOGOS: dict[str, Catalogo] = {
             clave="actividades-economicas",
             nombre="Actividades económicas",
             descripcion=(
-                "Clasificación CIIU 4.0: secciones (A-U) y sus divisiones (01-99). El cliente se "
+                "Clasificación CIIU: secciones (A-U) y sus divisiones (01-99). El cliente se "
                 "registra con una división."
             ),
             tabla="Catalogo.ActividadEconomica",
@@ -523,6 +523,9 @@ CATALOGOS: dict[str, Catalogo] = {
                 Campo("nivel", "Nivel"),
                 Campo("seccion", "Sección"),
                 Campo("descripcion", "Descripción", editable=True, maximo=200),
+                Campo("versionCiiu", "Versión"),
+                Campo("vigenciaDesde", "Vigente desde"),
+                Campo("vigenciaHasta", "Vigente hasta"),
             ),
             # Sección primero y sus divisiones debajo; las anteriores sin código al final
             listar="""
@@ -532,7 +535,9 @@ CATALOGOS: dict[str, Catalogo] = {
                             ELSE 'Anterior' END AS nivel,
                        COALESCE(s.CodigoCIIU + ' · ' + s.Descripcion,
                                 a.CodigoCIIU + ' · ' + a.Descripcion, a.AreaActividad) AS seccion,
-                       a.Descripcion AS descripcion
+                       a.Descripcion AS descripcion, a.VersionCIIU AS versionCiiu,
+                       CONVERT(varchar(10),NULLIF(a.VigenciaDesde,CONVERT(date,'00010101',112)),23) AS vigenciaDesde,
+                       CONVERT(varchar(10),a.VigenciaHasta,23) AS vigenciaHasta
                 FROM Catalogo.ActividadEconomica AS a
                 LEFT JOIN Catalogo.ActividadEconomica AS s
                     ON s.IdActividadEconomica = a.IdActividadPadre
