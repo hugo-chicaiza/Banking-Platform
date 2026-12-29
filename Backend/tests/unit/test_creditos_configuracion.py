@@ -1,7 +1,7 @@
 import json
 from datetime import date
 from decimal import Decimal
-from typing import cast
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
@@ -540,7 +540,7 @@ def test_simulacion_respeta_tasa_y_condiciones_aprobadas(
         "monto_maximo": None,
     }
 
-    def ejecutar(query, params=None):
+    def ejecutar(query, params: Any = None):
         sql = str(query)
         if "FROM Credito.fn_TasasConfiguradas" in sql:
             assert params == {"id": 7, "tipo": 3, "fecha": HOY, "producto": 0}
