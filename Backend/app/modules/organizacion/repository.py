@@ -21,7 +21,7 @@ from sqlalchemy import (
 from app.core.api.errors import problema
 from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
 from app.core.database.entidad import id_actual as id_entidad_actual
-from app.modules.catalogos import vigencia_ubicaciones
+from app.modules.catalogos import vigencia_ubicaciones, vigencias
 
 
 def bloquear_corte_asignaciones(conn: Connection) -> None:
@@ -231,7 +231,7 @@ def version_agencia(conn: Connection, id_agencia: str) -> str | None:
 
 def existe_ciudad(conn: Connection, id_ciudad: int) -> bool:
     """Valida la ciudad que se va a asignar a una oficina."""
-    if vigencia_ubicaciones.instalada(conn, "Catalogo.Ciudad"):
+    if vigencias.instalada(conn, "Catalogo.Ciudad"):
         return vigencia_ubicaciones.ciudad_seleccionable(conn, id_ciudad)
     return (
         conn.execute(
