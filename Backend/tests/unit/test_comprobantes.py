@@ -8,9 +8,11 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 from pypdf import PdfReader
+from pypdf.generic import ArrayObject
 from sqlalchemy.exc import OperationalError
 
 from app.core.pdf.institucion import Institucion
+from app.modules.parametros.diseno_comprobante import DisenoComprobante
 from app.modules.transacciones import comprobantes
 from app.modules.transacciones.recibo_pdf import generar_recibo
 from tests.caja_contexto import usuario
@@ -76,6 +78,7 @@ def test_pdf_registra_impresion_y_auditoria(
     monkeypatch.setattr(
         comprobantes, "rotulo_cliente_para_comprobante", lambda _: "<Socio>"
     )
+    monkeypatch.setattr(comprobantes.diseno_comprobante, "leer", lambda _: None)
     nombres: list[object] = []
     monkeypatch.setattr(
         comprobantes,
@@ -241,6 +244,22 @@ def test_recibo_de_80_mm_crece_con_sus_campos_y_conserva_los_importes() -> None:
         assert importe in texto
         assert importe in corta.extract_text()
     assert "TERMINA" in texto and "REIMPRESIÓN" in texto
+
+    # REQ asvs 1.3.7
+    # REQ cruce K-SEG-04
+    titulo = "{{ 7 * 7 }} <svg/onload=alert(1)>"
+    pie = "<script>alert(2)</script>"
+    diseno = DisenoComprobante(titulo=titulo, pie=pie, formato="COMPACTO")
+    configurado = PdfReader(
+        BytesIO(generar_recibo(entidad, campos, "Completada", False, diseno=diseno))
+    )
+    texto = " ".join(configurado.pages[0].extract_text().split())
+    assert titulo in texto and pie in texto
+    raiz = configurado.root_object
+    accion_apertura = raiz["/OpenAction"]
+    assert isinstance(accion_apertura, ArrayObject) and accion_apertura[1] == "/FitH"
+    assert "/Names" not in raiz and "/AA" not in raiz
+    assert "/Annots" not in configurado.pages[0]
 
 
 @pytest.mark.parametrize(("columna", "esperado"), [(None, 0), (9, Decimal("0.07"))])
