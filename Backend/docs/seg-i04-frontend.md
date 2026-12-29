@@ -52,12 +52,14 @@ Usar `GET /api/v1/usuarios/acceso/politica` con el rol ADMIN y acceso a la admin
 
 | Campo de respuesta | Clave de la solicitud | Valores enteros | Inicial |
 |---|---|---|---|
-| intentos | SEG_INTENTOS_MAX | 1 a 6 | 5 |
+| intentos | SEG_INTENTOS_MAX | 1 a 3 | 3 |
 | minutosBloqueo | SEG_BLOQUEO_MIN | 30 a 32767 | 30 |
 | diasSinUso | SEG_DESUSO_DIAS | 1 a 90 | 90 |
 | minutosInactividad | SES_INACTIVIDAD_MIN | 5 a 15 | 15 |
 
-Panel de parámetros — consultar `GET /api/v1/parametros/{clave}` para ver el historial y las vigencias. Para proponer un cambio desde el panel usar `POST /api/v1/parametros/{clave}/valores` con `{"valor":"5","vigenciaDesde":"2026-12-29"}` para SEG_INTENTOS_MAX. Las cuatro claves devuelven 202. No duplicar la propuesta en la bandeja. El contrato modular está en [parámetros](../contract/parametros.json) y la consulta efectiva en [usuarios](../contract/usuarios.json).
+Validar enteros de 1 a 3 en el editor, inicializar con 3 si falta valor y mantener el mínimo de 30 minutos. Leer el umbral efectivo para los mensajes. No limitar el contador histórico. Corregir propuestas pendientes superiores a 3 antes de reenviar.
+
+Panel de parámetros — consultar `GET /api/v1/parametros/{clave}` para ver el historial y las vigencias. Para proponer un cambio desde el panel usar `POST /api/v1/parametros/{clave}/valores` con `{"valor":"3","vigenciaDesde":"2026-12-29"}` para SEG_INTENTOS_MAX. Las cuatro claves devuelven 202. No duplicar la propuesta en la bandeja. El contrato modular está en [parámetros](../contract/parametros.json) y la consulta efectiva en [usuarios](../contract/usuarios.json).
 
 Si el cliente utiliza directamente la bandeja, enviar una solicitud por clave mediante `POST /api/v1/aprobaciones`. Sustituir la fecha del ejemplo por la fecha local elegida, hoy o posterior y posterior al último inicio registrado. Enviar valor como cadena. Omitir agencia y fecha final.
 
@@ -66,7 +68,7 @@ Si el cliente utiliza directamente la bandeja, enviar una solicitud por clave me
   "codigoTransaccion": "PAR-EDITAR",
   "tipoObjetivo": "Parametro",
   "idObjetivo": "SEG_INTENTOS_MAX",
-  "contenido": {"valor": "5", "vigenciaDesde": "2026-12-29"}
+  "contenido": {"valor": "3", "vigenciaDesde": "2026-12-29"}
 }
 ```
 
@@ -80,10 +82,10 @@ HTTP 202 devuelve `idSolicitud`. Mostrar pendiente y conservar el valor vigente.
 {
   "idUsuario": 7, "estado": "Activo", "vigenteDesde": null,
   "vigenteHasta": null, "baja": null, "soporteTemporal": false,
-  "intentosFallidos": 5, "bloqueoHasta": "2026-12-29T17:30:00Z",
+  "intentosFallidos": 3, "bloqueoHasta": "2026-12-29T17:30:00Z",
   "bloqueoTemporal": true, "identidadVerificada": false,
   "fueraDeVigencia": false, "inactivoPorDesuso": false,
-  "politica": {"intentos": 5, "minutosBloqueo": 30, "diasSinUso": 90, "minutosInactividad": 15}
+  "politica": {"intentos": 3, "minutosBloqueo": 30, "diasSinUso": 90, "minutosInactividad": 15}
 }
 ```
 
