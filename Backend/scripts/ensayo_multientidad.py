@@ -157,6 +157,13 @@ MIGRACIONES_DATOS: tuple[tuple[DbName, str], ...] = (
 # Carpeta del contenedor donde se guarda la copia mientras dura el ensayo con datos
 _GUARDADO = "/var/opt/mssql/data"
 ENTIDAD_B = 2
+# Avisos que el despacho en segundo plano aún va a tocar: los reservados y los que vencen
+# dentro de su presupuesto de 20 s. Los aplazados a más tarde no cambian nada solos.
+_AVISOS_SIN_DESPACHAR = (
+    " WHERE Estado = 'EnCurso' OR (Estado = 'Pendiente' "
+    "AND ProximoUtc <= DATEADD(second, 20, SYSUTCDATETIME()))"
+)
+ESPERA_AVISOS_S = 120
 # Errores propios: su texto solo lleva nombres de objetos e identificadores técnicos
 _PROPIOS = {
     "FalloEnsayo",
@@ -1219,13 +1226,40 @@ class Ensayo:
         self.sin_cambios("semillas repetidas, entidad 2", b, self.huellas(ENTIDAD_B))
         self.sin_cambios("semillas, entidad 1", a, self.huellas(1))
 
+    def esperar_avisos(self) -> None:
+        """Los avisos se envían en otro hilo al confirmar cada operación: sus intentos
+        siguen entrando después de generar. Se espera antes de contar filas."""
+
+        def quedan() -> int:
+            return sum(
+                self.contar(
+                    "cooperativa",
+                    ["Notificaciones.Envio"],
+                    entidad,
+                    donde=_AVISOS_SIN_DESPACHAR,
+                )["Notificaciones.Envio"]
+                for entidad in (1, ENTIDAD_B)
+            )
+
+        limite = time.monotonic() + ESPERA_AVISOS_S
+        pendientes = quedan()
+        print(f"   avisos sin despachar: {pendientes}")
+        while pendientes:
+            if time.monotonic() >= limite:
+                self.fallo(f"avisos sin despachar tras la espera: {pendientes}")
+                return
+            time.sleep(0.5)
+            pendientes = quedan()
+
     def sinteticos_dos_veces(self) -> None:
         from scripts import datos_sinteticos
 
         confirmar = self.destinos()
         datos_sinteticos.generar(confirmar)
+        self.esperar_avisos()
         filas = self.particiones("cooperativa")
         segunda = datos_sinteticos.generar(confirmar)
+        self.esperar_avisos()
         if nuevos := sum(r.movimientos_nuevos for r in segunda):
             self.fallo(f"datos sintéticos repetidos: {nuevos} movimientos nuevos")
         despues = self.particiones("cooperativa")
