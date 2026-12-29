@@ -34,6 +34,7 @@ def limpia(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setattr(repo, "tiene_creditos_vigentes", lambda *_: False)
     monkeypatch.setattr(service, "_cajeros_vigentes", lambda _: False)
     monkeypatch.setattr(repo, "operaciones_en_curso", lambda *_: [])
+    monkeypatch.setattr(service.traspaso, "creditos", lambda *_: [])
     return monkeypatch
 
 

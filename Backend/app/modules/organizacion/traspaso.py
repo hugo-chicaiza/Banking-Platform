@@ -9,9 +9,8 @@ Cada oficina recibe un asiento de la plantilla `ORG_TRASPASO_OFICINA`, que cuadr
 su cuenta puente; el puente neto de las dos es cero. No hay cuentas fijas en el código.
 
 El mayor se lleva por la oficina donde se opera: un depósito hecho en una oficina distinta
-de la cuenta ya deja diferencias entre oficinas. El traspaso las conserva tal cual, se
-informan a quien aprueba y el cierre se bloquea mientras la oficina de origen no quede en
-cero.
+de la cuenta ya deja diferencias entre oficinas. El traspaso las conserva tal cual y la
+oficina de origen puede quedar con ese saldo: se informa a quien aprueba y no bloquea.
 """
 
 from collections import defaultdict
@@ -21,6 +20,7 @@ from typing import Any
 
 from sqlalchemy import (
     Connection,
+    Date,
     and_,
     case,
     column,
@@ -54,6 +54,7 @@ _ROLES_CREDITO = (
     "CONTRA_INTERES_SUSPENSO",
 )
 _CERO = Decimal(0)
+_SIN_CORTE = "corte de cartera del mes anterior pendiente"
 
 _CUENTA = table(
     "Cuenta",
@@ -89,6 +90,7 @@ _RETENCION = table(
 _CREDITO = table(
     "Credito",
     column("IdCredito"),
+    column("IdSolicitud"),
     column("IdAgencia"),
     column("IdCuentaDesembolso"),
     column("CapitalPendiente"),
@@ -104,11 +106,32 @@ _EVENTO_CREDITO = table(
     column("UsuarioID"),
     schema="Credito",
 )
+_FECHA = table(
+    "FechaContable",
+    column("IdFechaContable"),
+    column("Fecha", Date),
+    schema="Contabilidad",
+)
+_TARJETA = table(
+    "Tarjeta",
+    column("IdCuenta"),
+    column("IdAgencia"),
+    schema="Tarjeta",
+)
+_SOLICITUD = table(
+    "CreditoSolicitud",
+    column("IdSolicitud"),
+    column("IdAgencia"),
+    schema="Credito",
+)
+_CORTE = table("CreditoCorteMensual", column("Anio"), column("Mes"), schema="Credito")
 _CLASIFICACION = table(
     "CreditoClasificacion",
     column("IdCredito"),
     column("Anio"),
     column("Mes"),
+    column("ProvisionEjercicio"),
+    column("ProvisionAnteriores"),
     schema="Credito",
 )
 _ASIENTO = table(
@@ -167,10 +190,28 @@ def _cuentas_de(origen: str) -> tuple[Any, ...]:
     return (_CUENTA.c.IdAgencia == origen, _CUENTA.c.Estado != "Cerrada")
 
 
+def _con_provision() -> Any:
+    """Créditos cuya última calificación mantiene provisión, aunque ya estén cancelados:
+    el corte mensual la concilia contra el mayor por la oficina actual del crédito."""
+    ultima = _CLASIFICACION.alias("ultima")
+    posterior = _CLASIFICACION.alias("posterior")
+    hay_posterior = select(posterior.c.IdCredito).where(
+        posterior.c.IdCredito == ultima.c.IdCredito,
+        posterior.c.Anio * 12 + posterior.c.Mes > ultima.c.Anio * 12 + ultima.c.Mes,
+    )
+    return select(ultima.c.IdCredito).where(
+        ultima.c.ProvisionEjercicio + ultima.c.ProvisionAnteriores != 0,
+        ~hay_posterior.exists(),
+    )
+
+
 def _creditos_de(origen: str) -> tuple[Any, ...]:
     return (
         _CREDITO.c.IdAgencia == origen,
-        _CREDITO.c.Estado.in_(("Vigente", "Vencido")),
+        or_(
+            _CREDITO.c.Estado.in_(("Vigente", "Vencido")),
+            _CREDITO.c.IdCredito.in_(_con_provision()),
+        ),
     )
 
 
@@ -220,21 +261,27 @@ def _cruzados(conn: Connection, origen: str) -> int:
     return int(conn.execute(consulta).scalar_one())
 
 
-def _calificacion_pendiente(conn: Connection, origen: str, hoy: date) -> bool:
-    """La calificación del mes anterior compara el mayor de entonces con la oficina
-    actual del crédito: hay que correrla antes de moverlo."""
-    corte = hoy.replace(day=1) - timedelta(days=1)
-    calificado = select(_CLASIFICACION.c.IdCredito).where(
-        _CLASIFICACION.c.IdCredito == _CREDITO.c.IdCredito,
-        _CLASIFICACION.c.Anio == corte.year,
-        _CLASIFICACION.c.Mes == corte.month,
+def _fecha_contable(conn: Connection) -> date:
+    """Día al que se contabiliza el traspaso: puede ir por delante del calendario."""
+    id_fecha = resolver_id_fecha_contable(conn, ahora_ecuador())
+    consulta = select(_FECHA.c.Fecha).where(_FECHA.c.IdFechaContable == id_fecha)
+    return conn.execute(consulta).scalar_one()
+
+
+def _corte_pendiente(conn: Connection, origen: str) -> bool:
+    """El corte del mes anterior al del asiento compara el mayor de entonces con la
+    oficina actual del crédito, también el de los que se cancelaron después: hay que
+    correrlo antes de mover nada."""
+    corte = _fecha_contable(conn).replace(day=1) - timedelta(days=1)
+    desembolsados = select(func.count()).where(
+        _CREDITO.c.IdAgencia == origen, _CREDITO.c.FechaDesembolso <= corte
     )
-    consulta = select(func.count()).where(
-        *_creditos_de(origen),
-        _CREDITO.c.FechaDesembolso <= corte,
-        ~calificado.exists(),
+    if not conn.execute(desembolsados).scalar_one():
+        return False
+    hecho = select(func.count()).where(
+        _CORTE.c.Anio == corte.year, _CORTE.c.Mes == corte.month
     )
-    return int(conn.execute(consulta).scalar_one()) > 0
+    return not conn.execute(hecho).scalar_one()
 
 
 def bloqueos(conn: Connection, origen: str) -> list[str]:
@@ -242,8 +289,8 @@ def bloqueos(conn: Connection, origen: str) -> list[str]:
     pendientes = []
     if _cruzados(conn, origen):
         pendientes.append("créditos con la cuenta de débito en otra oficina")
-    if _calificacion_pendiente(conn, origen, ahora_ecuador().date()):
-        pendientes.append("calificación de cartera del mes anterior pendiente")
+    if _corte_pendiente(conn, origen):
+        pendientes.append(_SIN_CORTE)
     return pendientes
 
 
@@ -460,6 +507,12 @@ def ejecutar(
     """Asientos, eventos por elemento y cambio de oficina, en la transacción abierta."""
     filas = cuentas(conn, origen, bloquear=True)
     vigentes = creditos(conn, origen, bloquear=True)
+    # Nadie contabiliza entre la lectura del mayor y los asientos (devengo, cobros, corte)
+    contabilidad.bloquear_contabilizacion(conn)
+    if _corte_pendiente(conn, origen):
+        raise problema(
+            409, "AGENCIA_CON_OPERACION", f"No se puede reasignar: {_SIN_CORTE}."
+        )
     neto = posicion(conn, origen, filas, vigentes)
 
     clave = f"ORG-TRASPASO:{id_solicitud}"
@@ -486,6 +539,17 @@ def ejecutar(
                 for f in filas
             ],
         )
+        # Antes de mover las cuentas: las tarjetas se localizan por ellas
+        conn.execute(
+            update(_TARJETA)
+            .where(
+                _TARJETA.c.IdAgencia == origen,
+                _TARJETA.c.IdCuenta.in_(
+                    select(_CUENTA.c.IdCuenta).where(*_cuentas_de(origen))
+                ),
+            )
+            .values(IdAgencia=destino)
+        )
         conn.execute(
             update(_CUENTA).where(*_cuentas_de(origen)).values(IdAgencia=destino)
         )
@@ -502,6 +566,15 @@ def ejecutar(
                 }
                 for f in vigentes
             ],
+        )
+        conn.execute(
+            update(_SOLICITUD)
+            .where(
+                _SOLICITUD.c.IdSolicitud.in_(
+                    select(_CREDITO.c.IdSolicitud).where(*_creditos_de(origen))
+                )
+            )
+            .values(IdAgencia=destino)
         )
         conn.execute(
             update(_CREDITO).where(*_creditos_de(origen)).values(IdAgencia=destino)

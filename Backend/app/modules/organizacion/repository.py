@@ -128,6 +128,12 @@ _CUENTA = table(
     schema="Cuentas",
 )
 _CREDITO = table("Credito", column("IdAgencia"), column("Estado"), schema="Credito")
+_APROBACION_TARJETA = table(
+    "SolicitudAprobacionPendiente",
+    column("IdAgencia"),
+    column("Conciliada"),
+    schema="Tarjeta",
+)
 _SOLICITUD, _ORDEN, _RECIBIDA, _ASIENTO = (
     table(nombre, column("IdAgencia"), column("Estado"), schema=esquema)
     for nombre, esquema in (
@@ -371,7 +377,16 @@ def operaciones_en_curso(conn: Connection, id_agencia: str) -> list[str]:
             ("BORRADOR", "PENDIENTE_APROBACION"),
         ),
     }
-    return [
+    tarjetas = (
+        select(_APROBACION_TARJETA.c.IdAgencia)
+        .where(
+            _APROBACION_TARJETA.c.IdAgencia == id_agencia,
+            _APROBACION_TARJETA.c.Conciliada == 0,
+        )
+        .limit(1)
+        .with_hint(_APROBACION_TARJETA, "WITH (HOLDLOCK)", dialect_name="mssql")
+    )
+    pendientes = [
         nombre
         for nombre, (tabla, estados) in consultas.items()
         if conn.execute(
@@ -382,6 +397,10 @@ def operaciones_en_curso(conn: Connection, id_agencia: str) -> list[str]:
         ).first()
         is not None
     ]
+    # La aprobación compara la oficina guardada con la de la cola: no se mueve a medias
+    if conn.execute(tarjetas).first() is not None:
+        pendientes.append("solicitudes de tarjeta pendientes")
+    return pendientes
 
 
 # --- Dependencias que impiden desactivar ------------------------------------------

@@ -18,6 +18,7 @@ from sqlalchemy.dialects import mssql
 
 from app.modules.contabilidad.asientos import ErrorContable, resolver_lineas
 from app.modules.contabilidad.plantillas import _validar_lineas_traspaso
+from app.modules.creditos import cartera_mensual
 from app.modules.organizacion import traspaso
 
 CAPITAL, RETENIDO, INTERES, CARTERA, POR_COBRAR, PROVISION = 1, 2, 3, 4, 5, 6
@@ -60,9 +61,15 @@ CREATE TABLE Cuentas.CuentaEvento (IdCuenta, TipoEvento, EstadoAnterior, EstadoA
 CREATE TABLE Cuentas.Retencion (IdRetencion, IdCuenta, Monto, MontoPagado, Estado,
     IdAsiento);
 CREATE TABLE Credito.Credito (IdCredito, IdAgencia, IdCuentaDesembolso,
-    CapitalPendiente, Estado, FechaDesembolso);
+    CapitalPendiente, Estado, FechaDesembolso, IdSolicitud);
+CREATE TABLE Credito.CreditoSolicitud (IdSolicitud, IdAgencia);
+ATTACH DATABASE ':memory:' AS Tarjeta;
+CREATE TABLE Tarjeta.Tarjeta (IdCuenta, IdAgencia);
+CREATE TABLE Contabilidad.FechaContable (IdFechaContable, Fecha);
+CREATE TABLE Credito.CreditoCorteMensual (Anio, Mes);
 CREATE TABLE Credito.CreditoEvento (IdCredito, TipoEvento, Detalle, UsuarioID);
-CREATE TABLE Credito.CreditoClasificacion (IdCredito, Anio, Mes);
+CREATE TABLE Credito.CreditoClasificacion (IdCredito, Anio, Mes,
+    ProvisionEjercicio, ProvisionAnteriores);
 CREATE TABLE Contabilidad.AsientoContable (IdAsientoContable INTEGER PRIMARY KEY,
     IdAgencia, Estado, IdTransaccion, FechaSistema, Clave);
 CREATE TABLE Contabilidad.MovimientosContables (IdAsientoContable, IdCuentaContable,
@@ -126,8 +133,12 @@ def base(monkeypatch: pytest.MonkeyPatch):
         _sql(conn, "INSERT INTO Cuentas.Retencion VALUES (1,1,20,0,'Activa',99)")
         _sql(
             conn,
-            "INSERT INTO Credito.Credito VALUES (7,'001',1,500,'Vigente','2026-12-10')",
+            "INSERT INTO Credito.Credito VALUES"
+            " (7,'001',1,500,'Vigente','2026-12-10',70)",
         )
+        _sql(conn, "INSERT INTO Credito.CreditoSolicitud VALUES (70,'001')")
+        _sql(conn, "INSERT INTO Tarjeta.Tarjeta VALUES (1,'001'), (3,'002')")
+        _sql(conn, "INSERT INTO Contabilidad.FechaContable VALUES (1,'2026-12-28')")
         for contable, rol in ROLES.items():
             _sql(
                 conn,
@@ -179,6 +190,9 @@ def base(monkeypatch: pytest.MonkeyPatch):
             )
 
         monkeypatch.setattr(traspaso, "generar_asiento", generar)
+        monkeypatch.setattr(
+            traspaso.contabilidad, "bloquear_contabilizacion", lambda _: None
+        )
         monkeypatch.setattr(
             "app.modules.contabilidad.repository.cuenta_para_plantilla",
             lambda *_: {"Estado": True, "EsImputable": True, "CodigoCuenta": "2101"},
@@ -277,6 +291,127 @@ def test_traspaso_cuadra_por_oficina_antes_despues_y_tras_un_retiro(
     _sql(base, "UPDATE Cuentas.Cuenta SET Saldo=Saldo-30 WHERE IdCuenta=1")
     _asiento(base, "002", [(CAPITAL, "DEBITO", 30), (CAJA, "CREDITO", 30)])
     assert _sin_caja(_mayor(base, "002")) == _operativo(base, "002")
+
+
+def test_tarjetas_y_solicitudes_siguen_a_lo_reasignado(base: Connection) -> None:
+    _mover(base)
+    tarjetas = _sql(base, "SELECT IdAgencia FROM Tarjeta.Tarjeta").all()
+    assert [a for (a,) in tarjetas] == ["002", "002"]
+    solicitud = _sql(base, "SELECT IdAgencia FROM Credito.CreditoSolicitud").scalar()
+    assert solicitud == "002"
+
+
+def test_cancelado_con_provision_viaja_y_el_corte_sigue_conciliando(
+    base: Connection,
+) -> None:
+    """Crédito 8 pagado este mes: su provisión sigue hasta el cierre de mes. El 9 ya
+    la liberó y se queda."""
+    for credito in (8, 9):
+        _sql(
+            base,
+            "INSERT INTO Credito.Credito VALUES"
+            " (:c,'001',1,0,'Cancelado','2026-12-01',:c)",
+            c=credito,
+        )
+    for credito, mes, saldo in ((7, 11, 5), (8, 11, 4), (9, 10, 6), (9, 11, 0)):
+        _sql(
+            base,
+            "INSERT INTO Credito.CreditoClasificacion VALUES (:c,2026,:m,:s,0)",
+            c=credito,
+            m=mes,
+            s=saldo,
+        )
+    _asiento(base, "001", [(CAJA, "DEBITO", 4), (PROVISION, "CREDITO", 4)])
+    _conciliar(base, {7: 5, 8: 4})
+
+    assert _mover(base) == (2, 2)
+
+    _conciliar(base, {7: 5, 8: 4})
+    oficinas = _sql(base, "SELECT IdCredito, IdAgencia FROM Credito.Credito").all()
+    assert dict(oficinas) == {7: "002", 8: "002", 9: "001"}
+
+
+def _conciliar(conn: Connection, subledger: dict[int, int]) -> None:
+    """El `_conciliar_provision` real del corte mensual, sobre el mayor en memoria."""
+    agencias = dict(
+        _sql(conn, "SELECT IdCredito, IdAgencia FROM Credito.Credito").all()
+    )
+    por_oficina: dict[str, Decimal] = defaultdict(Decimal)
+    for credito, saldo in subledger.items():
+        por_oficina[agencias[credito]] += saldo
+    reporte = [
+        SimpleNamespace(IdCuentaProvision=PROVISION, Agencia=a, Saldo=s)
+        for a, s in por_oficina.items()
+    ]
+    libros = [
+        SimpleNamespace(IdCuentaContable=PROVISION, Agencia=a, Saldo=-v)
+        for a in ("001", "002")
+        for c, v in _mayor(conn, a).items()
+        if c == PROVISION
+    ]
+    respuestas = iter([reporte, libros])
+    falso = MagicMock()
+    falso.execute.return_value.all.side_effect = lambda: next(respuestas)
+    cartera_mensual._conciliar_provision(falso, date(2026, 12, 31))
+
+
+def test_el_mayor_se_lee_con_la_contabilizacion_ya_bloqueada(
+    base: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Un devengo que entra justo antes del bloqueo se traslada; después del bloqueo
+    no puede entrar ninguno."""
+    orden: list[str] = []
+    cuentas, creditos = traspaso.cuentas, traspaso.creditos
+    posicion = traspaso.posicion
+
+    def bloquear(conn: Connection) -> None:
+        orden.append("contabilidad")
+        _asiento(conn, "001", [(POR_COBRAR, "DEBITO", 2), (CAJA, "CREDITO", 2)])
+
+    def anotar(nombre: str, funcion: Any) -> Any:
+        def envuelta(*args: Any, **kwargs: Any) -> Any:
+            orden.append(nombre)
+            return funcion(*args, **kwargs)
+
+        return envuelta
+
+    monkeypatch.setattr(traspaso.contabilidad, "bloquear_contabilizacion", bloquear)
+    monkeypatch.setattr(traspaso, "cuentas", anotar("cuentas", cuentas))
+    monkeypatch.setattr(traspaso, "creditos", anotar("creditos", creditos))
+    monkeypatch.setattr(traspaso, "posicion", anotar("posicion", posicion))
+    _mover(base)
+    assert orden == ["cuentas", "creditos", "contabilidad", "posicion"]
+    assert _sin_caja(_mayor(base, "001")) == {}
+
+
+def test_el_corte_se_exige_segun_la_fecha_contable(base: Connection) -> None:
+    """Calendario en diciembre pero el asiento cae en enero: falta el corte de
+    diciembre, aunque el de noviembre exista."""
+    _sql(base, "INSERT INTO Credito.CreditoCorteMensual VALUES (2026,11)")
+    assert traspaso.bloqueos(base, "001") == []
+    _sql(base, "UPDATE Contabilidad.FechaContable SET Fecha='2027-01-02'")
+    assert traspaso.bloqueos(base, "001") == [
+        "corte de cartera del mes anterior pendiente"
+    ]
+    with pytest.raises(HTTPException) as error:
+        _mover(base)
+    assert _codigo(error) == "AGENCIA_CON_OPERACION"
+
+
+def test_cancelado_despues_del_cierre_sin_corte_tambien_detiene(
+    base: Connection,
+) -> None:
+    """Tenía capital al 30/11, se pagó en diciembre y nunca se calificó: el corte
+    pendiente le crearía provisión en la oficina donde quede."""
+    _sql(base, "DELETE FROM Credito.Credito")
+    _sql(
+        base,
+        "INSERT INTO Credito.Credito VALUES (8,'001',1,0,'Cancelado','2026-11-02',80)",
+    )
+    assert traspaso.creditos(base, "001") == []
+    with pytest.raises(HTTPException) as error:
+        _mover(base)
+    assert _codigo(error) == "AGENCIA_CON_OPERACION"
 
 
 def test_reintento_no_duplica(base: Connection) -> None:
@@ -404,6 +539,37 @@ def test_plantilla_de_traspaso_exige_una_sola_cuenta_puente() -> None:
     assert _codigo(error) == "MATRIZ_TRASPASO_INVALIDA"
 
 
+def test_las_escrituras_del_traspaso_son_tsql(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentencias: list[str] = []
+    conn = MagicMock()
+    conn.execute = lambda s, *_: sentencias.append(
+        str(s.compile(dialect=mssql.dialect()))
+    )
+    monkeypatch.setattr(
+        traspaso,
+        "cuentas",
+        lambda *_, **__: [{"IdCuenta": 1, "Estado": "Activa", "Saldo": 1}],
+    )
+    monkeypatch.setattr(
+        traspaso,
+        "creditos",
+        lambda *_, **__: [{"IdCredito": 7, "CapitalPendiente": 1}],
+    )
+    monkeypatch.setattr(traspaso.contabilidad, "bloquear_contabilizacion", len)
+    monkeypatch.setattr(traspaso, "_corte_pendiente", lambda *_: False)
+    monkeypatch.setattr(traspaso, "posicion", lambda *_: {})
+    traspaso.ejecutar(conn, "001", "002", actor=4, id_solicitud=31)
+    cambios = [s.split(" SET ")[0] for s in sentencias if s.startswith("UPDATE")]
+    assert cambios == [
+        "UPDATE [Tarjeta].[Tarjeta]",
+        "UPDATE [Cuentas].[Cuenta]",
+        "UPDATE [Credito].[CreditoSolicitud]",
+        "UPDATE [Credito].[Credito]",
+    ]
+
+
 def test_las_consultas_son_tsql_y_no_listan_ids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -429,6 +595,7 @@ def test_las_consultas_son_tsql_y_no_listan_ids(
     conn.execute = ejecutar
     monkeypatch.setattr(traspaso, "cuenta_contable", lambda *_: CAPITAL)
     monkeypatch.setattr(traspaso.intereses_repository, "instalado", lambda _: False)
+    monkeypatch.setattr(traspaso, "_fecha_contable", lambda _: date(2026, 12, 28))
     traspaso._posicion_depositos(conn, "001", filas, date(2026, 12, 28))
     traspaso.bloqueos(conn, "001")
     traspaso.cuentas(conn, "001")

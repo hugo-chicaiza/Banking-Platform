@@ -476,7 +476,10 @@ def validar_desactivacion(
 
 
 def validar_cierre(conn: Connection, id_agencia: str, actual: dict[str, Any]) -> None:
-    """PAR-005: primero pide reasignar; luego, sin operación y con el mayor en cero."""
+    """PAR-005: primero pide reasignar cuentas y créditos; luego, sin operación en curso.
+
+    El saldo contable que dejen las operaciones hechas en otras oficinas no bloquea.
+    """
     _exigir_oficina_cerrable(actual)
     repo.bloquear_corte_asignaciones(conn)
     total, _ = repo.cuentas_asignadas(conn, id_agencia)
@@ -488,6 +491,14 @@ def validar_cierre(conn: Connection, id_agencia: str, actual: dict[str, Any]) ->
             bloqueos=["cuentas sin reasignar"],
         )
     _exigir_sin_bloqueos(bloqueos_cierre(conn, id_agencia))
+    # Quedan los cancelados con provisión: se trasladan con la reasignación
+    if traspaso.creditos(conn, id_agencia):
+        raise problema(
+            409,
+            "AGENCIA_CON_OPERACION",
+            "Reasigne los créditos con provisión antes de cerrar la oficina.",
+            bloqueos=["créditos con provisión"],
+        )
 
 
 def _exigir_oficina_cerrable(actual: dict[str, Any]) -> None:
@@ -555,16 +566,21 @@ def bloqueos_cierre(conn: Connection, id_agencia: str) -> list[str]:
 def situacion_cierre(conn: Connection, id_agencia: str) -> SituacionCierre:
     obtener_agencia(conn, id_agencia)
     total, cuentas = repo.cuentas_asignadas(conn, id_agencia)
+    creditos = traspaso.creditos(conn, id_agencia)
+    pendientes = bloqueos_cierre(conn, id_agencia)
+    # Impide cerrar, no reasignar: es lo que la reasignación resuelve
+    if creditos and "créditos vigentes" not in pendientes:
+        pendientes.append("créditos con provisión")
     return SituacionCierre(
         id_agencia=id_agencia,
         total_cuentas=total,
         cuentas=[CuentaAsignada(**c) for c in cuentas],
-        total_creditos=len(traspaso.creditos(conn, id_agencia)),
+        total_creditos=len(creditos),
         diferencias_saldo=[
             DiferenciaSaldo(**d) for d in traspaso.diferencias(conn, id_agencia)
         ],
         bloqueos=[
-            *bloqueos_cierre(conn, id_agencia),
+            *pendientes,
             *traspaso.bloqueos(conn, id_agencia),
         ],
     )
