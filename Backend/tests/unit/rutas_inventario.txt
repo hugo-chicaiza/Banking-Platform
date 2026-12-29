@@ -392,6 +392,8 @@ entidad GET /api/v1/cuentas/{idCuenta}/retenciones
 entidad POST /api/v1/cuentas/{idCuenta}/retenciones
 entidad POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion
 entidad POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/liberacion
+entidad POST /api/v1/cuentas/{idCuenta}/revelacion
+entidad POST /api/v1/cuentas/{idCuenta}/revelacion/desafio
 entidad GET /api/v1/cuentas/{idCuenta}/saldo
 entidad POST /api/v1/cuentas/{idCuenta}/subproducto
 entidad GET /api/v1/cuentas/{idCuenta}/subproductos-destino
@@ -454,11 +456,17 @@ entidad POST /api/v1/parametros/limites-operacion
 entidad GET /api/v1/parametros/limites-operacion/acumulado
 entidad GET /api/v1/parametros/limites-operacion/grupos
 entidad PATCH /api/v1/parametros/limites-operacion/{id_limite}
+entidad GET /api/v1/parametros/series-indices
+entidad POST /api/v1/parametros/series-indices
+entidad GET /api/v1/parametros/series-indices/{codigo}/valores
+entidad POST /api/v1/parametros/series-indices/{codigo}/valores
 entidad GET /api/v1/parametros/tema
 entidad GET /api/v1/parametros/personalizacion/etiquetas/{idioma}
 entidad GET /api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}
 entidad PUT /api/v1/parametros/personalizacion/etiquetas/{clave}/{idioma}
 entidad PUT /api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}
+entidad GET /api/v1/parametros/personalizacion/comprobantes/ventanilla
+entidad PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla
 entidad GET /api/v1/parametros/{clave}
 entidad POST /api/v1/parametros/{clave}/valores
 entidad DELETE /api/v1/parametros/{clave}/valores/{id_valor}
@@ -496,6 +504,8 @@ entidad PATCH /api/v1/productos/subproductos/{id_sub}/cupos/{id_registro}
 entidad GET /api/v1/productos/subproductos/{id_sub}/numeracion
 entidad PUT /api/v1/productos/subproductos/{id_sub}/numeracion
 entidad POST /api/v1/productos/subproductos/{id_sub}/numeracion/ejemplo
+entidad GET /api/v1/productos/subproductos/{id_sub}/regla-calendario
+entidad PUT /api/v1/productos/subproductos/{id_sub}/regla-calendario
 entidad POST /api/v1/productos/subproductos/{id_sub}/restricciones
 entidad DELETE /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}
 entidad PATCH /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}
@@ -557,6 +567,8 @@ entidad GET /api/v1/transacciones
 entidad GET /api/v1/transacciones/motivos-reverso
 entidad GET /api/v1/transacciones/{idTransaccion}
 entidad GET /api/v1/transacciones/{idTransaccion}/comprobante
+entidad POST /api/v1/transacciones/comprobantes/verificar
+entidad POST /api/v1/transacciones/{idTransaccion}/comprobante/envio-simulado
 entidad POST /api/v1/transacciones/{idTransaccion}/reverso
 entidad GET /api/v1/usuarios
 entidad POST /api/v1/usuarios

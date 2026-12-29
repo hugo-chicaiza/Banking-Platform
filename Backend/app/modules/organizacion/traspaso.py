@@ -14,7 +14,7 @@ oficina de origen puede quedar con ese saldo: se informa a quien aprueba y no bl
 """
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -40,7 +40,11 @@ from app.modules.contabilidad.asientos import (
     generar_asiento,
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
-from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
+from app.modules.contabilidad.service import (
+    ahora_ecuador,
+    fijar_fecha_contable,
+    resolver_id_fecha_contable,
+)
 from app.modules.cuentas import intereses_repository, retenciones
 
 PLANTILLA = "ORG_TRASPASO_OFICINA"
@@ -446,13 +450,14 @@ def _asentar(
     agencia: str,
     clave: str,
     actor: int,
+    ahora: datetime,
+    id_fecha: int,
 ) -> int | None:
     """`posicion` es el neto deudor que entra en la oficina; negativo sale."""
     debitar = {c: v for c, v in posicion.items() if v > 0}
     acreditar = {c: -v for c, v in posicion.items() if v < 0}
     if not debitar and not acreditar:
         return None
-    ahora = ahora_ecuador()
     distribuciones: dict[tuple[str, str | None, str], dict[int, Decimal]] = {}
     if debitar:
         distribuciones["PRODUCTO", "CAPITAL", "PRINCIPAL"] = debitar
@@ -465,7 +470,7 @@ def _asentar(
                 PLANTILLA,
                 clave,
                 agencia,
-                resolver_id_fecha_contable(conn, ahora),
+                id_fecha,
                 actor,
                 ahora,
                 {
@@ -516,10 +521,19 @@ def ejecutar(
     neto = posicion(conn, origen, filas, vigentes)
 
     clave = f"ORG-TRASPASO:{id_solicitud}"
+    # Los dos asientos se compensan: van con la misma hora y el mismo día contable
+    ahora = ahora_ecuador()
+    id_fecha = fijar_fecha_contable(conn, ahora)
     salida = _asentar(
-        conn, {c: -v for c, v in neto.items()}, origen, f"{clave}:O", actor
+        conn,
+        {c: -v for c, v in neto.items()},
+        origen,
+        f"{clave}:O",
+        actor,
+        ahora,
+        id_fecha,
     )
-    entrada = _asentar(conn, neto, destino, f"{clave}:D", actor)
+    entrada = _asentar(conn, neto, destino, f"{clave}:D", actor, ahora, id_fecha)
 
     referencia = f"solicitud {id_solicitud}, asientos {salida or '-'}/{entrada or '-'}"
     if filas:

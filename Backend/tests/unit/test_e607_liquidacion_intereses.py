@@ -51,7 +51,7 @@ def _preparar_aplicacion(monkeypatch, bruto: str):
     monkeypatch.setattr(servicio, "_liquidacion", revisar)
     monkeypatch.setattr(
         servicio,
-        "obtener_fecha_contable_actual",
+        "fijar_fecha_contable_actual",
         lambda _: {"fecha": FECHA, "id_fecha_contable": 8},
     )
     monkeypatch.setattr(servicio.repo, "cuenta", Mock())

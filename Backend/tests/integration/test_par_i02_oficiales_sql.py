@@ -17,11 +17,20 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.api.middleware import TraceIdMiddleware
 from app.core.database.db import cooperativa
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import audit, plataforma
-from app.modules.catalogos import administracion, oficiales, tipos_direccion
+from app.modules.catalogos import (
+    administracion,
+    oficiales,
+    tipos_direccion,
+    vigencia_ubicaciones,
+)
 from app.modules.catalogos.router import router as catalogos_router
+from app.modules.clientes import repository as clientes_repository
+from app.modules.organizacion import repository as organizacion_repository
+from app.modules.tarjetas import repository as tarjetas_repository
 from scripts.generar_aislamiento import _base, politicas
 from scripts.preparar_profesiones_par_i02 import FUENTE as FUENTE_CES
 from scripts.preparar_profesiones_par_i02 import TOTAL_TITULACIONES, preparar
@@ -120,6 +129,167 @@ def _cliente(motor: Engine, entidad: int, actor: int) -> TestClient:
 
     app.dependency_overrides[cooperativa] = conexion
     return TestClient(app)
+
+
+def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
+    motor_oficial, monkeypatch
+):
+    migracion = MIGRACION.with_name("202612291620_par_i02_vigencia_ubicaciones")
+    up = migracion.with_suffix(".up.sql").read_text(encoding="utf-8")
+    down = migracion.with_suffix(".down.sql").read_text(encoding="utf-8")
+    with motor_oficial.connect() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.Paises (
+                CodigoPais char(3) PRIMARY KEY, CodigoNumerico char(3) NOT NULL,
+                NombrePais varchar(100) NOT NULL, Estado char(1) NOT NULL DEFAULT 'A'
+            );
+            CREATE TABLE Catalogo.Ciudad (
+                IdCiudad int IDENTITY PRIMARY KEY, CodigoPais char(3) NOT NULL REFERENCES Catalogo.Paises(CodigoPais),
+                Nombre varchar(80) NOT NULL, Provincia varchar(80) NOT NULL, Estado char(1) NOT NULL DEFAULT 'A'
+            );
+            INSERT Catalogo.Paises VALUES ('AAA','101','País de referencia','A'),
+                                          ('BBB','102','País programado','A');
+            INSERT Catalogo.Ciudad (CodigoPais,Nombre,Provincia,Estado)
+            VALUES ('AAA','Ciudad de referencia','Provincia','A'),
+                   ('AAA','Ciudad programada','Provincia','A'),
+                   ('BBB','Ciudad del país programado','Provincia','A');
+            EXEC sys.sp_addextendedproperty @name=N'multientidad',@value=N'Común',
+                @level0type=N'SCHEMA',@level0name=N'Catalogo',@level1type=N'TABLE',@level1name=N'Paises';
+            EXEC sys.sp_addextendedproperty @name=N'multientidad',@value=N'Común',
+                @level0type=N'SCHEMA',@level0name=N'Catalogo',@level1type=N'TABLE',@level1name=N'Ciudad';
+            DECLARE @destino sysname=DB_NAME();
+            EXEC sys.sp_set_session_context @key=N'migration_database',@value=@destino;
+        """)
+        conn.commit()
+        for sql in (up, up, down, down, up):
+            conn.exec_driver_sql(sql)
+            conn.commit()
+
+    app = FastAPI()
+    app.include_router(catalogos_router)
+    app.add_middleware(TraceIdMiddleware)
+
+    def conexion():
+        with motor_oficial.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    monkeypatch.setattr(administracion, "funcion_pendiente", lambda *_: nullcontext())
+    monkeypatch.setattr(administracion, "_opciones_dinamicas", lambda *_: [])
+    monkeypatch.setattr(audit, "registrar", lambda *_: None)
+    usuario = usuario_con_roles("ADMIN")
+    cuerpo = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
+    trazas = {}
+    with TestClient(app) as http:
+        with en_entidad(Entidad(42)):
+            simular_sesion(app, replace(usuario, id_interno=2))
+            assert (
+                http.patch(
+                    "/catalogos/administracion/paises/BBB", json=cuerpo
+                ).status_code
+                == 403
+            )
+            assert (
+                http.patch(
+                    "/catalogos/administracion/ciudades/2", json=cuerpo
+                ).status_code
+                == 403
+            )
+        with en_entidad(Entidad(41)):
+            simular_sesion(app, replace(usuario, id_interno=1))
+            invalido = http.patch(
+                "/catalogos/administracion/ciudades/2",
+                json={**cuerpo, "vigenciaHasta": "2026-12-29"},
+            )
+            assert invalido.status_code == 422, invalido.json()
+            assert invalido.json()["traceId"] == invalido.headers["X-Request-Id"]
+            for camino in (
+                "/catalogos/administracion/paises/BBB",
+                "/catalogos/administracion/ciudades/2",
+            ):
+                editado = http.patch(camino, json=cuerpo)
+                assert editado.status_code == 200, editado.json()
+                assert editado.json()["vigenciaHasta"] == cuerpo["vigenciaHasta"]
+                trazas[camino.rsplit("/", 1)[1]] = editado.headers["X-Request-Id"]
+
+        simular_sesion(app, replace(usuario, id_interno=2))
+        for dia in (29, 30, 31):
+            monkeypatch.setattr(
+                vigencia_ubicaciones, "hoy", lambda d=dia: date(2026, 12, d)
+            )
+            diario = dia == 30
+            for entidad in (41, 42):
+                with en_entidad(Entidad(entidad)):
+                    paises = http.get("/catalogos/paises")
+                    assert paises.status_code == 200, paises.json()
+                    assert {f["codigoPais"] for f in paises.json()} == (
+                        {"AAA", "BBB"} if diario else {"AAA"}
+                    )
+                    ciudades = http.get("/catalogos/paises/AAA/ciudades?q=CIUDAD")
+                    assert ciudades.status_code == 200, ciudades.json()
+                    assert {f["idCiudad"] for f in ciudades.json()} == (
+                        {1, 2} if diario else {1}
+                    )
+                    assert http.get("/catalogos/paises/BBB/ciudades").status_code == (
+                        200 if diario else 404
+                    )
+                with motor_oficial.connect() as conn:
+                    assert clientes_repository.existe_pais(conn, "BBB") == diario
+                    assert clientes_repository.existe_ciudad(conn, 2, "AAA") == diario
+                    assert organizacion_repository.existe_ciudad(conn, 2) == diario
+                    assert tarjetas_repository.existe_ciudad(conn, 3) == diario
+        historico = http.get("/catalogos/administracion/ciudades")
+        assert historico.status_code == 200, historico.json()
+        assert {f["id"] for f in historico.json()} == {"1", "2", "3"}
+
+        simular_sesion(app, replace(usuario, id_interno=1))
+        alta_pais = http.post(
+            "/catalogos/administracion/paises",
+            json={
+                "codigoPais": "CCC",
+                "codigoNumerico": "103",
+                "nombrePais": "País nuevo",
+                **cuerpo,
+            },
+        )
+        assert alta_pais.status_code == 201, alta_pais.json()
+        assert alta_pais.json()["vigenciaDesde"] == cuerpo["vigenciaDesde"]
+        alta_ciudad = http.post(
+            "/catalogos/administracion/ciudades",
+            json={
+                "codigoPais": "AAA",
+                "provincia": "Provincia",
+                "nombre": "Ciudad nueva",
+                **cuerpo,
+            },
+        )
+        assert alta_ciudad.status_code == 201, alta_ciudad.json()
+        assert alta_ciudad.json()["vigenciaHasta"] == cuerpo["vigenciaHasta"]
+        assert "CCC" not in {
+            f["codigoPais"] for f in http.get("/catalogos/paises").json()
+        }
+        assert 4 not in {
+            f["idCiudad"] for f in http.get("/catalogos/paises/AAA/ciudades").json()
+        }
+
+    with motor_oficial.connect() as conn:
+        with pytest.raises(
+            DBAPIError, match="Existen vigencias de países configuradas"
+        ):
+            conn.exec_driver_sql(down)
+        conn.rollback()
+        eventos = conn.execute(
+            text("SELECT Contenido FROM Auditoria.EventoPendiente")
+        ).scalars()
+        auditados = [json.loads(e) for e in eventos]
+        assert {e["idObjetivo"] for e in auditados} == {"2", "4", "BBB", "CCC"}
+        assert all(e["resultado"] == "Exitoso" for e in auditados)
+        assert {
+            e["idObjetivo"]: e["correlacion"]
+            for e in auditados
+            if e["idObjetivo"] in trazas
+        } == trazas
 
 
 def test_tipos_direccion_programados_conservan_historia_y_controles(

@@ -195,7 +195,7 @@ def cotizar(
             "sistemaAmortizacion": fila.SistemaAmortizacion,
         }
     )
-    plan = service.simular(conn, datos, fecha)
+    plan = service.simular(conn, datos, fecha, agencia=agencia)
     if interes_previo:
         primera, *resto = plan.plan
         primera = primera.model_copy(

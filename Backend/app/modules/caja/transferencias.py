@@ -31,7 +31,12 @@ from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
 from app.modules.organizacion import socios
 from app.modules.parametros.general import verificar_funcion
 from app.modules.parametros.schemas import CobroComision
-from app.modules.transacciones import cobro_ventanilla, nucleo, repository
+from app.modules.transacciones import (
+    cobro_ventanilla,
+    inusuales,
+    nucleo,
+    repository,
+)
 from app.modules.transacciones.contabilidad_ventanilla import (
     ConfiguracionCanal,
     configuracion_canal,
@@ -99,7 +104,7 @@ def _destino_invalido() -> HTTPException:
     )
 
 
-class AdaptadorTransferencia(service.AdaptadorVentanilla):
+class AdaptadorTransferencia(service.AdaptadorVentanilla[inusuales.OperacionPendiente]):
     codigos_rechazo = service.AdaptadorVentanilla.codigos_rechazo | {
         "CUENTA_DESTINO_INVALIDA",
         "OPERACION_SOLO_SOCIOS",
@@ -125,6 +130,7 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
         self.configuracion: ConfiguracionCanal | None = None
         self.cobros_recepcion: list[CobroComision] = []
         self.aprobacion_recepcion = False
+        self.activa_destino = False
 
     def evento(self, tipo: str) -> str:
         return "CAJ_TRANSFERENCIA"
@@ -134,6 +140,19 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
         # D10: solo la agencia de origen (la del cajero). La cuenta destinataria conserva
         # sus validaciones (cuenta operable, recepción VENT permitida, autorización).
         verificar_funcion(conn, FUNCION, fecha_hora.date(), self.usuario.agencia())
+
+    def recuperar_sin_fila(
+        self, conn: Connection
+    ) -> inusuales.OperacionPendiente | None:
+        super().recuperar_sin_fila(conn)
+        return inusuales.recuperar(
+            conn,
+            self.deps.id_canal_ventanilla,
+            self.datos.registro_unico,
+            self.huella,
+            self.cajero,
+            self.id_jornada,
+        )
 
     def bloquear_contexto(
         self,
@@ -231,7 +250,7 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
             capas=repository.CapasAutorizacion(
                 id_fecha_contable=peticion.id_fecha_contable,
                 aplicar_limite_institucional=True,
-                grupos_limite=nucleo.grupos_limite(peticion.usuario.roles),
+                grupos_limite=nucleo.grupos_limite(self.roles_cupo(peticion)),
                 id_agencia_limite=self.agencia,
             ),
         )
@@ -239,7 +258,55 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
             raise _destino_invalido()
         self.aprobacion_recepcion = bool(autorizacion.get("RequiereAprobacion"))
         self.cobros_recepcion = cobros or []
-        activar_si_corresponde(conn, self.destino, monto, peticion.id_usuario)
+        # Se valida sin activar: la operación todavía puede quedar pendiente del cliente.
+        punto = conn.begin_nested()
+        try:
+            self.activa_destino = activar_si_corresponde(
+                conn, self.destino, monto, peticion.id_usuario
+            )
+        finally:
+            punto.rollback()
+
+    def retener(
+        self,
+        conn: Connection,
+        peticion: nucleo.Peticion,
+        tipo: str,
+        monto: Decimal,
+        comision: Decimal,
+    ) -> inusuales.OperacionPendiente | None:
+        if (
+            peticion.fecha_hora is None
+            or peticion.id_titular is None
+            or self.destino is None
+            or self.persona is None
+        ):
+            raise RuntimeError("Estado interno incompleto de la transferencia.")
+        return inusuales.retener(
+            conn,
+            inusuales.Orden(
+                id_cliente=peticion.id_titular,
+                id_cuenta=self.datos.id_cuenta,
+                id_cuenta_destino=self.destino,
+                id_canal=self.deps.id_canal_ventanilla,
+                tipo=tipo,
+                monto=monto,
+                comision=comision,
+                clave=peticion.clave,
+                huella=self.huella,
+                # Sin el número de la cuenta destino ni el del documento revisado.
+                contenido={
+                    "presentante": self.persona.id_cliente,
+                    "tipo_documento": self.persona.tipo_documento,
+                    "roles": list(self.roles_cupo(peticion)),
+                },
+                id_cajero=self.cajero,
+                id_jornada=self.id_jornada,
+                agencia=self.agencia,
+                id_solicitud=peticion.id_solicitud_aprobada,
+                fecha_hora=peticion.fecha_hora,
+            ),
+        )
 
     def _catalogo(
         self, conn: Connection, *, exigir_permitido: bool
@@ -265,6 +332,8 @@ class AdaptadorTransferencia(service.AdaptadorVentanilla):
 
     def catalogar(self, conn: Connection) -> None:
         self.configuracion = self._catalogo(conn, exigir_permitido=True)
+        if self.activa_destino and self.destino is not None:
+            activar_si_corresponde(conn, self.destino, self.datos.monto, self.cajero)
 
     def numerar(
         self, conn: Connection, peticion: nucleo.Peticion, tipo: str
@@ -439,7 +508,7 @@ def transferir(
     *,
     id_solicitud_aprobada: int | None = None,
     destino_aprobado: int | None = None,
-) -> tuple[Comprobante, bool]:
+) -> tuple[Comprobante | inusuales.OperacionPendiente, bool]:
     cajero = exigir_id_interno(id_interno)
     contenido = peticion_estable(datos)
     del contenido["registro_unico"]

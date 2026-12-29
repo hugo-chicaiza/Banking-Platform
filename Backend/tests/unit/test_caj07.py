@@ -179,6 +179,7 @@ def preparar_confirmacion(ctx: Contexto, fila: dict[str, Any] | None = None) -> 
     ctx.fake("_valores", {"1": "10.05"}, dotaciones)
     ctx.fake("obtener_jornada", JORNADA)
     ctx.fake("id_fecha_contable", 20261104)
+    ctx.fake("fijar_fecha_contable", 20261104, dotaciones)
     ctx.fake("obtener_dotacion", DOTACION)
     ctx.fake("obtener_cuadre_de_jornada", None)
     ctx.fake(
@@ -243,7 +244,7 @@ def test_confirmacion_conserva_reglas_sql(
 
 def test_confirmacion_caduca_al_cambiar_dia(ctx: Contexto) -> None:
     preparar_confirmacion(ctx)
-    ctx.fake("id_fecha_contable", 20261105)
+    ctx.fake("fijar_fecha_contable", 20261105, dotaciones)
     r = ctx.cliente.post(RUTA)
     assert r.status_code == 409
     assert code(r) == "SOLICITUD_DOTACION_CADUCADA"

@@ -17,7 +17,8 @@ auxiliar y de sus ascendientes. Ante un error el llamador debe hacer rollback.
 `reversar(conn, id_asiento, motivo, actor=...)` genera el espejo y conserva
 las líneas originales. En un asiento asociado a una transacción, el adaptador
 de la operación debe pasar el ID de la transacción original y del reverso como
-parte de esa misma transacción. Se usa la fecha contable vigente de Ecuador.
+parte de esa misma transacción. El espejo lleva la fecha contable de la transacción
+del reverso; sin ella, se fija la vigente de Ecuador.
 
 ## Matriz y consumidores
 
@@ -30,8 +31,8 @@ parte de esa misma transacción. Se usa la fecha contable vigente de Ecuador.
 
 La matriz del depósito incluye la comisión definida en #380: débito CAPITAL
 y crédito a la cuenta de ingreso de la comisión. Una comisión cero omite esas
-dos líneas y no requiere resolver la cuenta de comisión. Consulte el día
-contable en la misma conexión del módulo. CAJ-07 usa el ID de la dotación,
+dos líneas y no requiere resolver la cuenta de comisión. Fije el día
+contable con `fijar_fecha_contable`, en la misma transacción del módulo. CAJ-07 usa el ID de la dotación,
 CAJ-15 el ID de la devolución, con los prefijos DOTACION_CAJA y DEVOLUCION_CAJA.
 La integración conserva la autorización y el movimiento de efectivo existentes.
 

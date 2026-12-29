@@ -596,7 +596,9 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch, ambit
             )
             entidad_activa = 42
             simular_sesion(app, replace(asesor, id_organizacion="entidad_42"))
-            assert http.post(revelar, json=prueba).status_code == 422
+            ajeno = http.post(revelar, json=prueba)
+            assert ajeno.status_code == 422
+            assert ajeno.json()["traceId"] == ajeno.headers["X-Request-Id"]
             assert workos.mfa.verify_challenge.call_count == 0
             assert (
                 http.put(
