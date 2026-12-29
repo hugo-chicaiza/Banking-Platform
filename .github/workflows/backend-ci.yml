@@ -131,7 +131,7 @@ jobs:
           sudo chown -R 1000:1000 "$ZAP"
           docker run --rm --network host -v "$ZAP:/zap/wrk:rw" \
             ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af \
-            zap-api-scan.py -t openapi.json -f openapi -O http://localhost:8471 -J zap-report.json -I -T 15 | tee "$RUNNER_TEMP/zap.log"
+            zap-api-scan.py -t openapi.json -f openapi -O http://localhost:8471 -J zap-report.json -I -T 15 2>&1 | tee "$RUNNER_TEMP/zap.log"
           IMPORTADAS=$(grep -oP 'Number of Imported URLs: \K\d+' "$RUNNER_TEMP/zap.log")
           [ "$IMPORTADAS" -ge 100 ] || { echo "::error::ZAP solo importó $IMPORTADAS rutas"; exit 1; }
           python .github/verificar_zap.py "$ZAP/zap-report.json" http://localhost:8471
