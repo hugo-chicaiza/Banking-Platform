@@ -231,6 +231,28 @@ def buscar_eventos(
     return [dict(f) for f in filas], int(total)
 
 
+_CORTE = text(
+    "SELECT"
+    + _COLUMNAS
+    + _ORIGEN
+    + " WHERE a.AuditoriaID IN :ids AND "
+    + _ALCANCE
+    + _PAGINA
+).bindparams(bindparam("ids", expanding=True), _AGENCIAS)
+
+
+def eventos_corte(
+    conn: Connection, ids: list[int], agencias: tuple[str, ...] | None
+) -> list[dict[str, Any]]:
+    """La misma vista con RLS, alcance y orden de la búsqueda, sin ampliar el conjunto."""
+    if not ids:
+        return []
+    filas = conn.execute(
+        _CORTE, {**_alcance(agencias), "ids": ids, "offset": 0, "page_size": len(ids)}
+    ).mappings()
+    return [dict(f) for f in filas]
+
+
 def opciones_filtros(
     conn: Connection,
     filtros: dict[str, Any],
