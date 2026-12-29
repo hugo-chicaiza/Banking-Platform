@@ -28,17 +28,27 @@ from app.core.security.audit import (
     registrar,
     registrar_en_transaccion,
 )
-from app.core.security.auth import Usuario, slug_rol
+from app.core.security.auth import (
+    Usuario,
+    codigo_agencia,
+    normalizar_roles,
+    slug_rol,
+)
 from app.core.security.operador import exigir_id_interno
 from app.core.security.plataforma import impedir_cambio_de_administrador
-from app.integrations.workos_client import get_workos
+from app.integrations.workos_client import get_organizacion_id, get_workos
+from app.modules.auth import agencias, agencias_repository
 from app.modules.auth import repository as auth_repository
 from app.modules.auth import service as auth_service
 from app.modules.auth.schemas import UsuarioCreate, UsuarioDetalle
 from app.modules.plataforma import repository
 from app.modules.plataforma.schemas import (
+    ADMINISTRADORES_REQUERIDOS,
+    AdministradorAgregado,
+    AdministradoresEntidad,
     EntidadAlta,
     EntidadCambio,
+    EntidadInicializacion,
     EntidadInicializada,
     EntidadPlataforma,
     ModuloCatalogo,
@@ -47,6 +57,7 @@ from app.modules.plataforma.schemas import (
     PrimerAdministradorEntrada,
 )
 from app.modules.plataforma.semillas import PLANTILLA_POR_DEFECTO, sembrar_entidad
+from app.modules.seguridad import segregacion
 
 logger = logging.getLogger(__name__)
 
@@ -256,9 +267,7 @@ def _comprobar_activacion(fila: repository.Fila, actor: dict[str, Any]) -> None:
                 matriz = repository.matriz_activa(conn)
                 cooperativa = repository.aislamiento(conn)
             with _transaccion_entidad_seguridad() as conn:
-                administrador = repository.primer_administrador_id(
-                    conn, habilitado=True
-                )
+                administradores = repository.administradores(conn, habilitado=True)
                 seguridad = repository.aislamiento(conn)
                 accesos = repository.accesos_por_rol(conn)
         # La matriz y el administrador existen aunque fallara el segundo paso de la
@@ -287,7 +296,10 @@ def _comprobar_activacion(fila: repository.Fila, actor: dict[str, Any]) -> None:
             ("la organización en WorkOS", organizacion is not None),
             ("un SQL Server que no sea Azure", all(map(_motor_local, bases))),
             ("sembrar los datos iniciales", matriz is not None and not sin_accesos),
-            ("un administrador habilitado", administrador is not None),
+            (
+                "dos administradores habilitados",
+                len(administradores) >= ADMINISTRADORES_REQUERIDOS,
+            ),
             ("marcar las bases como desechables", all(map(_base_apta, bases))),
             ("activar las políticas de aislamiento", all(map(_aislada, bases))),
         )
@@ -511,17 +523,66 @@ def _en_la_entidad(
         ) from None
 
 
-def _primer_admin_existente(
-    conn: Connection, datos: PrimerAdministradorEntrada, usuario: Usuario
-) -> tuple[int | None, list[str]]:
-    """(UsuarioID del administrador ya registrado, campos corregidos ahora).
+def _emparejar(
+    conn: Connection, entradas: list[PrimerAdministradorEntrada]
+) -> list[int | None]:
+    """Qué administrador ya registrado corresponde a cada entrada: el que coincide en
+    usuario, correo o cédula y, si no hay, el que quede sin pareja (se corrige)."""
+    registrados = [
+        auth_service._cargar(conn, id_, bloquear=True)
+        for id_ in repository.administradores(conn)
+    ]
+    parejas: list[int | None] = []
+    for datos in entradas:
+        pareja = next(
+            (
+                fila
+                for fila in registrados
+                if fila["NombreUsuario"] == datos.username
+                or str(fila["Email"]).lower() == datos.email
+                or fila["Cedula"] == datos.cedula
+            ),
+            None,
+        )
+        if pareja is not None:
+            registrados.remove(pareja)
+        parejas.append(pareja["UsuarioID"] if pareja is not None else None)
+    return [
+        id_ if id_ is not None or not registrados else registrados.pop(0)["UsuarioID"]
+        for id_ in parejas
+    ]
 
-    Sus datos solo se corrigen mientras nunca se haya vinculado a WorkOS; después,
-    otro usuario, correo o cédula es 409.
-    """
-    id_existente = repository.primer_administrador_id(conn)
-    if id_existente is None:
-        return None, []
+
+def _ya_ingreso() -> HTTPException:
+    return problema(
+        409,
+        "PRIMER_ADMIN_YA_EXISTE",
+        "La entidad ya tiene un administrador que ingresó; sus datos se "
+        "cambian desde la administración de usuarios de la cooperativa.",
+    )
+
+
+def _exigir_corregible(
+    conn: Connection, id_existente: int, datos: PrimerAdministradorEntrada
+) -> None:
+    """Sin efectos: rechaza antes de sembrar un cambio a quien ya ingresó."""
+    fila = auth_service._cargar(conn, id_existente)
+    if fila["KeyUsuario"] is not None and (
+        fila["NombreUsuario"],
+        str(fila["Email"]).lower(),
+        fila["Cedula"],
+    ) != (datos.username, datos.email, datos.cedula):
+        raise _ya_ingreso()
+
+
+def _corregir_admin(
+    conn: Connection,
+    id_existente: int,
+    datos: PrimerAdministradorEntrada,
+    usuario: Usuario,
+) -> list[str]:
+    """Campos corregidos ahora. Los datos solo se corrigen mientras nunca se haya
+    vinculado a WorkOS; después, otro usuario, correo o cédula es 409."""
     fila = auth_service._cargar(conn, id_existente, bloquear=True)
     correo = str(fila["Email"]).lower()
     distintos = [
@@ -537,15 +598,10 @@ def _primer_admin_existente(
     ]
     if fila["KeyUsuario"] is not None:
         if {"username", "email", "cedula"} & set(distintos):
-            raise problema(
-                409,
-                "PRIMER_ADMIN_YA_EXISTE",
-                "La entidad ya tiene un administrador que ingresó; sus datos se "
-                "cambian desde la administración de usuarios de la cooperativa.",
-            )
-        return id_existente, []
+            raise _ya_ingreso()
+        return []
     if not distintos:
-        return id_existente, []
+        return []
 
     # La concesión de plataforma va con el UsuarioID: no se le cambia el titular
     impedir_cambio_de_administrador(id_existente, exigir_id_interno(usuario.interno()))
@@ -577,7 +633,7 @@ def _primer_admin_existente(
         email=datos.email,
         cedula=datos.cedula,
     )
-    return id_existente, distintos
+    return distintos
 
 
 def _resolver_agencia_primer_admin(id_agencia: str | None) -> str:
@@ -593,11 +649,8 @@ def _resolver_agencia_primer_admin(id_agencia: str | None) -> str:
         return agencia
 
 
-def _crear_primer_admin(
-    datos: PrimerAdministradorEntrada, usuario: Usuario
-) -> tuple[int, bool, list[str]]:
-    """(UsuarioID, si se creó ahora, campos corregidos). Todavía sin invitación."""
-    alta = UsuarioCreate(
+def _alta_de_administrador(datos: PrimerAdministradorEntrada) -> UsuarioCreate:
+    return UsuarioCreate(
         username=datos.username,
         nombres=datos.nombres,
         apellidos=datos.apellidos,
@@ -606,20 +659,37 @@ def _crear_primer_admin(
         id_agencia=_resolver_agencia_primer_admin(datos.id_agencia),
         rol="ADMIN",
     )
+
+
+def _insertar_administrador(
+    conn: Connection, alta: UsuarioCreate, usuario: Usuario
+) -> int:
+    auth_service.comprobar_alta_disponible(conn, alta)
+    # El solicitante es de otra entidad: no puede figurar como autor aquí
+    return auth_service.insertar_alta(conn, alta, usuario, autoasignado=True)
+
+
+def _completar_administradores(
+    entradas: list[PrimerAdministradorEntrada], usuario: Usuario
+) -> list[tuple[int, bool, list[str]]]:
+    """Por cada entrada (UsuarioID, si se creó ahora, campos corregidos). Los dos
+    quedan en la misma transacción; todavía sin invitación."""
+    altas = [_alta_de_administrador(datos) for datos in entradas]
     try:
         with _transaccion_entidad_seguridad() as conn:
-            # Dos peticiones a la vez no crean dos administradores
+            # Dos peticiones a la vez no crean administradores de más
             auth_service._serializar_cambios_administrativos(conn)
-            existente, corregidos = _primer_admin_existente(conn, datos, usuario)
-            if existente is not None:
-                return existente, False, corregidos
-            auth_service.comprobar_alta_disponible(conn, alta)
-            # El solicitante es de otra entidad: no puede figurar como autor aquí
-            return (
-                auth_service.insertar_alta(conn, alta, usuario, autoasignado=True),
-                True,
-                [],
-            )
+            resultado: list[tuple[int, bool, list[str]]] = []
+            for datos, alta, existente in zip(
+                entradas, altas, _emparejar(conn, entradas), strict=True
+            ):
+                if existente is None:
+                    nuevo = _insertar_administrador(conn, alta, usuario)
+                    resultado.append((nuevo, True, []))
+                else:
+                    corregidos = _corregir_admin(conn, existente, datos, usuario)
+                    resultado.append((existente, False, corregidos))
+            return resultado
     except IntegrityError:
         raise auth_service._duplicado() from None
 
@@ -683,11 +753,11 @@ def _invitar_primer_admin(id_usuario: int, usuario: Usuario) -> UsuarioDetalle:
 
 def inicializar_entidad(
     id_entidad: int,
-    datos: PrimerAdministradorEntrada,
+    datos: EntidadInicializacion,
     usuario: Usuario,
     actor: dict[str, Any],
 ) -> EntidadInicializada:
-    """Siembra datos iniciales y crea o completa el primer administrador de la entidad.
+    """Siembra datos iniciales y crea o completa los dos administradores de la entidad.
 
     Puede reintentarse tras una interrupción sin duplicar datos; la invitación pendiente
     se reemplaza. Solo para entidades inactivas; activarlas es un paso aparte (`editar`).
@@ -717,32 +787,31 @@ def inicializar_entidad(
         id=id_entidad, organizacion=organizacion, activa=False
     )
 
-    # Un administrador distinto se rechaza (o corrige) antes de sembrar
+    entradas = datos.administradores
+    # Un administrador distinto se rechaza antes de sembrar
     with _en_la_entidad(destino, actor), _transaccion_entidad_seguridad() as conn:
         auth_service._serializar_cambios_administrativos(conn)
-        id_admin, corregidos = _primer_admin_existente(conn, datos, usuario)
-    creado = False
-    if id_admin is None:
+        parejas = _emparejar(conn, entradas)
+        for entrada, existente in zip(entradas, parejas, strict=True):
+            if existente is not None:
+                _exigir_corregible(conn, existente, entrada)
+    if all(existente is None for existente in parejas):
         _sembrar_datos_iniciales(id_entidad, actor)
-        with _en_la_entidad(destino, actor):
-            id_admin, creado, corregidos = _crear_primer_admin(datos, usuario)
-    if creado or corregidos:
-        # Sin datos personales: solo qué campos se corrigieron
-        despues: dict[str, Any] = {"idUsuario": id_admin, "rol": "ADMIN"}
-        if corregidos:
-            despues["camposCorregidos"] = corregidos
-        registrar(
-            _evento(
-                _EVENTO_PLATAFORMA["primer_admin"],
+    with _en_la_entidad(destino, actor):
+        completados = _completar_administradores(entradas, usuario)
+    for id_admin, creado, corregidos in completados:
+        if creado or corregidos:
+            accion = "creado" if creado else "corregido"
+            _auditar_concesion(
                 id_entidad,
                 actor,
-                "Primer administrador de la entidad "
-                + ("creado" if creado else "corregido"),
-                {"despues": despues},
+                id_admin,
+                f"Administrador de la entidad {accion}",
+                corregidos,
             )
-        )
 
-    _sembrar_datos_iniciales(id_entidad, actor, id_usuario=id_admin)
+    ids = [id_admin for id_admin, _, _ in completados]
+    _sembrar_datos_iniciales(id_entidad, actor, id_usuario=ids[0])
     registrar(
         _evento(
             _EVENTO_PLATAFORMA["siembra"],
@@ -752,7 +821,201 @@ def inicializar_entidad(
         )
     )
     with _en_la_entidad(destino, actor):
-        administrador = _invitar_primer_admin(id_admin, usuario)
+        invitados = [_invitar_primer_admin(id_admin, usuario) for id_admin in ids]
     return EntidadInicializada(
-        entidad=_salida(fila), sembrada=True, administrador=administrador
+        entidad=_salida(fila), sembrada=True, administradores=invitados
     )
+
+
+def _auditar_concesion(
+    id_entidad: int,
+    actor: dict[str, Any],
+    id_usuario: int,
+    descripcion: str,
+    corregidos: list[str] | None = None,
+) -> None:
+    # Sin datos personales: solo quién (id) y qué campos se corrigieron
+    despues: dict[str, Any] = {"idUsuario": id_usuario, "rol": "ADMIN"}
+    if corregidos:
+        despues["camposCorregidos"] = corregidos
+    registrar(
+        _evento(
+            _EVENTO_PLATAFORMA["primer_admin"],
+            id_entidad,
+            actor,
+            descripcion,
+            {"despues": despues},
+        )
+    )
+
+
+def _destino_con_organizacion(id_entidad: int) -> entidad_actual.Entidad:
+    """Cualquier entidad, activa o no, también la principal."""
+    with _transaccion() as conn:
+        fila = _existente(conn, id_entidad)
+    organizacion = fila["IdOrganizacionWorkOS"]
+    if organizacion is None and id_entidad != _PRINCIPAL:
+        raise problema(
+            409,
+            "ORGANIZACION_PENDIENTE",
+            "La entidad aún no tiene organización en WorkOS.",
+        )
+    return entidad_actual.Entidad(
+        id=id_entidad, organizacion=organizacion, activa=fila["Estado"] == "A"
+    )
+
+
+def _administradores_vigentes(conn: Connection) -> list[int]:
+    """Activos o invitados con el rol, en la copia local o en el proveedor. Si WorkOS
+    no responde no se concede nada."""
+    with auth_service._workos("list_organization_memberships"):
+        gestion = auth_service.get_workos().user_management
+        con_rol = {
+            m.user_id
+            for m in gestion.list_organization_memberships(
+                organization_id=get_organizacion_id(), statuses=["active"]
+            )
+            if slug_rol("ADMIN") in auth_service._slugs(m)
+        }
+    return repository.administradores(conn, habilitado=True, vinculados=con_rol)
+
+
+def contar_administradores(
+    id_entidad: int, actor: dict[str, Any]
+) -> AdministradoresEntidad:
+    destino = _destino_con_organizacion(id_entidad)
+    with _en_la_entidad(destino, actor), _transaccion_entidad_seguridad() as conn:
+        return AdministradoresEntidad(vigentes=len(_administradores_vigentes(conn)))
+
+
+def _completos() -> HTTPException:
+    return problema(
+        409,
+        "ADMINISTRADORES_COMPLETOS",
+        "La entidad ya tiene dos administradores. Desde el tercero, un administrador "
+        "de la cooperativa lo solicita y otro lo aprueba.",
+    )
+
+
+def _promover_vinculado(conn: Connection, fila: repository.Fila) -> None:
+    """Suma Administrador a quien ya ingresó, conservando sus demás roles."""
+    anteriores = auth_service._roles(fila)
+    nuevos = normalizar_roles([*anteriores, "ADMIN"], None)
+    key = fila["KeyUsuario"]
+    membresia = auth_service._membresia(key)
+    if membresia is None or membresia.status != "active":
+        raise problema(409, "USUARIO_NO_HABILITADO", "La membresía no está activa.")
+    if auth_service._slugs(membresia) != {slug_rol(rol) for rol in anteriores}:
+        raise problema(
+            409, "ROLES_DESINCRONIZADOS", "La membresía no coincide con SQL."
+        )
+    auth_repository.actualizar_rol(conn, fila["UsuarioID"], ",".join(nuevos))
+    seleccion = auth_service._parametros_roles_workos(
+        sorted(slug_rol(rol) for rol in nuevos)
+    )
+    with auth_service._workos("update_organization_membership"):
+        auth_service.get_workos().user_management.update_organization_membership(
+            organization_membership_id=membresia.id, **seleccion
+        )
+    auth_service._revocar_sesiones(key)
+
+
+def _conceder_administrador(
+    conn: Connection,
+    datos: PrimerAdministradorEntrada,
+    alta: UsuarioCreate,
+    usuario: Usuario,
+    misma_entidad: bool,
+) -> tuple[int, str | None]:
+    """(UsuarioID, qué se concedió). Sin concesión cuando es la invitación pendiente
+    de la misma persona, que solo se reenvía."""
+    vigentes = _administradores_vigentes(conn)
+    completos = len(vigentes) >= ADMINISTRADORES_REQUERIDOS
+    ids = repository.usuarios_por_identidad(
+        conn, username=datos.username, email=datos.email, cedula=datos.cedula
+    )
+    if not ids:
+        if completos:
+            raise _completos()
+        return _insertar_administrador(conn, alta, usuario), "creado"
+    fila = auth_service._cargar(conn, ids[0], bloquear=True)
+    registrado = (
+        fila["NombreUsuario"].casefold(),
+        str(fila["Email"]).casefold(),
+        fila["Cedula"],
+    )
+    pedido = (datos.username.casefold(), datos.email.casefold(), datos.cedula)
+    if len(ids) > 1 or registrado != pedido:
+        raise auth_service._duplicado()
+    id_usuario = fila["UsuarioID"]
+    if id_usuario in vigentes and fila["KeyUsuario"] is None:
+        return id_usuario, None
+    if completos:
+        raise _completos()
+    if id_usuario in vigentes:
+        raise problema(409, "YA_ES_ADMINISTRADOR", "Ese usuario ya es administrador.")
+    if fila["Estado"] not in ("Activo", "Invitado") or fila["KeyUsuario"] == "sys":
+        raise problema(
+            409,
+            "USUARIO_NO_HABILITADO",
+            "El usuario está inactivo o bloqueado; reactívelo antes.",
+        )
+    if misma_entidad and id_usuario == usuario.interno():
+        raise problema(403, "SIN_PERMISO", "No puede concederse el rol a sí mismo.")
+    # La invitación lleva un solo rol; quien ya ingresó conserva los suyos
+    nuevos = normalizar_roles(
+        ["ADMIN"]
+        if fila["KeyUsuario"] is None
+        else [*auth_service._roles(fila), "ADMIN"],
+        None,
+    )
+    segregacion.validar_asignacion(conn, nuevos)
+    agencias.validar_matriz(
+        nuevos,
+        agencias_repository.asignaciones(conn, id_usuario),
+        codigo_agencia(fila["AgenciaID"]),
+    )
+    if fila["KeyUsuario"] is None:
+        auth_repository.actualizar_rol(conn, id_usuario, ",".join(nuevos))
+    else:
+        _promover_vinculado(conn, fila)
+    return id_usuario, "concedido"
+
+
+def agregar_administrador(
+    id_entidad: int,
+    datos: PrimerAdministradorEntrada,
+    usuario: Usuario,
+    actor: dict[str, Any],
+) -> AdministradorAgregado:
+    """Completa los dos administradores de una entidad, activa o no. Con dos, los
+    siguientes se piden y aprueban dentro de la cooperativa."""
+    misma_entidad = id_entidad == entidad_actual.id_actual()
+    destino = _destino_con_organizacion(id_entidad)
+    with _en_la_entidad(destino, actor):
+        alta = _alta_de_administrador(datos)
+        try:
+            with _transaccion_entidad_seguridad() as conn:
+                auth_service._serializar_cambios_administrativos(conn)
+                id_admin, concedido = _conceder_administrador(
+                    conn, datos, alta, usuario, misma_entidad
+                )
+        except IntegrityError:
+            raise auth_service._duplicado() from None
+    if concedido:
+        _auditar_concesion(
+            id_entidad, actor, id_admin, f"Administrador de la entidad {concedido}"
+        )
+    with _en_la_entidad(destino, actor):
+        with _transaccion_entidad_seguridad() as conn:
+            fila = auth_service._cargar(conn, id_admin)
+            detalle = (
+                auth_service._detalle(conn, fila)
+                if fila["KeyUsuario"] is not None
+                else None
+            )
+        if detalle is None:
+            detalle = _invitar_primer_admin(id_admin, usuario)
+        with _transaccion_entidad_seguridad() as conn:
+            vigentes = len(_administradores_vigentes(conn))
+    return AdministradorAgregado(vigentes=vigentes, administrador=detalle)

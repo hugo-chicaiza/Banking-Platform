@@ -352,7 +352,7 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
     cliente.post(URL, json=ALTA)
     estado = SimpleNamespace(
         matriz="001",
-        admin=7,
+        admin=[7, 8],
         cooperativa=dict(APTA),
         seguridad=dict(APTA),
         accesos={"Funciones": 4, "Pestanas": 2},
@@ -368,7 +368,7 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
     def matriz(_conn):
         return estado.matriz
 
-    def admin(_conn, *, habilitado=False):
+    def admin(_conn, *, habilitado=False, vinculados=()):
         assert habilitado
         return estado.admin
 
@@ -380,7 +380,7 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
         service, "_transaccion_entidad_seguridad", lambda: conexion("seguridad")
     )
     monkeypatch.setattr(repository, "matriz_activa", matriz)
-    monkeypatch.setattr(repository, "primer_administrador_id", admin)
+    monkeypatch.setattr(repository, "administradores", admin)
     monkeypatch.setattr(repository, "aislamiento", lambda c: getattr(estado, c))
     monkeypatch.setattr(
         repository,
@@ -406,7 +406,8 @@ def test_activa_la_segunda_cooperativa_completa(cliente, base, activable):
     "dano,falta",
     [
         ({"matriz": None}, "sembrar"),
-        ({"admin": None}, "administrador"),
+        ({"admin": []}, "dos administradores"),
+        ({"admin": [7]}, "dos administradores"),
         ({"cooperativa": APTA | {"Motor": 5}}, "Azure"),
         ({"seguridad": APTA | {"Motor": 8}}, "Azure"),
         ({"seguridad": APTA | {"Motor": None}}, "Azure"),
@@ -464,9 +465,9 @@ def test_solo_cuenta_un_administrador_que_pueda_entrar(monkeypatch, estado, entr
             text("INSERT INTO Organizacion.Usuarios VALUES (7, NULL, 'ADMIN', :e, 2)"),
             {"e": estado},
         )
-        assert repository.primer_administrador_id(conn) == 7
-        habilitado = repository.primer_administrador_id(conn, habilitado=True)
-        assert habilitado == (7 if entra else None)
+        assert repository.administradores(conn) == [7]
+        habilitado = repository.administradores(conn, habilitado=True)
+        assert habilitado == ([7] if entra else [])
     motor.dispose()
 
 

@@ -1,6 +1,9 @@
 """Pruebas unitarias del alta completa de cooperativa (siembra y primer admin)."""
 
+import threading
+import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -30,6 +33,19 @@ PRIMER_ADMIN = {
     "email": "admin.coop@ejemplo.invalid",
     "cedula": CEDULA_VALIDA,
 }
+SEGUNDO = {
+    "username": "segunda.admin",
+    "nombres": "Berta",
+    "apellidos": "Prueba",
+    "email": "segunda.admin@ejemplo.invalid",
+    "cedula": "0926687856",
+}
+
+
+def par(
+    primero: dict[str, str], segundo: dict[str, str] = SEGUNDO
+) -> dict[str, object]:
+    return {"administradores": [primero, segundo]}
 
 
 class BasePlataforma:
@@ -72,15 +88,35 @@ class BasePlataforma:
             return None
         return self.matrices.get(actual.id)
 
-    def primer_administrador_id(self, _conn: object) -> int | None:
-        actual = entidad_actual.actual()
-        if actual is None:
-            return None
-        for fila in self.usuarios.get(actual.id, []):
+    def administradores(
+        self,
+        _conn: object,
+        *,
+        habilitado: bool = False,
+        vinculados: object = (),
+    ) -> list[int]:
+        ids = []
+        for fila in self.usuarios.get(entidad_actual.id_actual(), []):
             roles = str(fila.get("RolesWorkOS") or "").split(",")
-            if "ADMIN" in roles and fila.get("KeyUsuario") != "sys":
-                return int(fila["UsuarioID"])  # type: ignore[arg-type]
-        return None
+            if fila.get("KeyUsuario") == "sys":
+                continue
+            if "ADMIN" not in roles and fila.get("KeyUsuario") not in vinculados:  # type: ignore[operator]
+                continue
+            if habilitado and fila["Estado"] not in ("Invitado", "Activo"):
+                continue
+            ids.append(int(fila["UsuarioID"]))  # type: ignore[call-overload]
+        return ids
+
+    def usuarios_por_identidad(
+        self, _conn: object, *, username: str, email: str, cedula: str
+    ) -> list[int]:
+        return [
+            int(f["UsuarioID"])  # type: ignore[call-overload]
+            for f in self.usuarios.get(entidad_actual.id_actual(), [])
+            if f["NombreUsuario"] == username
+            or f["Email"] == email
+            or f["Cedula"] == cedula
+        ]
 
     def existe_duplicado(
         self,
@@ -231,8 +267,13 @@ class WorkOSInvitaciones:
         ]
 
     def list_organization_memberships(
-        self, *, user_id: str, **_filtros: object
+        self, *, user_id: str | None = None, **_filtros: object
     ) -> list[SimpleNamespace]:
+        if user_id is None:
+            return [
+                SimpleNamespace(user_id=u, roles=None, role={"slug": self.rol_miembro})
+                for u in sorted(self.miembros)
+            ]
         if user_id not in self.miembros:
             return []
         return [
@@ -267,8 +308,9 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
 
     monkeypatch.setattr(repository, "obtener", base.obtener)
     monkeypatch.setattr(repository, "matriz_activa", base.matriz_activa)
+    monkeypatch.setattr(repository, "administradores", base.administradores)
     monkeypatch.setattr(
-        repository, "primer_administrador_id", base.primer_administrador_id
+        repository, "usuarios_por_identidad", base.usuarios_por_identidad
     )
     monkeypatch.setattr(auth_repository, "existe_duplicado", base.existe_duplicado)
     monkeypatch.setattr(auth_repository, "insertar_usuario", base.insertar_usuario)
@@ -354,7 +396,7 @@ def concedido(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_usuario_cooperativa_es_rechazado_403(
     cliente: TestClient, entorno: Entorno
 ) -> None:
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert respuesta.status_code == 403
     assert entorno.siembras == []
 
@@ -371,15 +413,15 @@ def test_rechaza_entidad_principal_inexistente_y_sin_organizacion(
         "Referencia": "ref-3",
     }
 
-    r_principal = cliente.post(f"{URL}/1/inicializacion", json=PRIMER_ADMIN)
+    r_principal = cliente.post(f"{URL}/1/inicializacion", json=par(PRIMER_ADMIN))
     assert r_principal.status_code == 409
     assert r_principal.json()["code"] == "ENTIDAD_PRINCIPAL"
 
-    r_inexistente = cliente.post(f"{URL}/99/inicializacion", json=PRIMER_ADMIN)
+    r_inexistente = cliente.post(f"{URL}/99/inicializacion", json=par(PRIMER_ADMIN))
     assert r_inexistente.status_code == 404
     assert r_inexistente.json()["code"] == "ENTIDAD_NO_ENCONTRADA"
 
-    r_sin_org = cliente.post(f"{URL}/3/inicializacion", json=PRIMER_ADMIN)
+    r_sin_org = cliente.post(f"{URL}/3/inicializacion", json=par(PRIMER_ADMIN))
     assert r_sin_org.status_code == 409
     assert r_sin_org.json()["code"] == "ORGANIZACION_PENDIENTE"
     assert entorno.siembras == []
@@ -392,26 +434,33 @@ def test_alta_completa_siembra_invita_en_su_organizacion_y_audita(
     workos = entorno.workos
     eventos = entorno.eventos
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert respuesta.status_code == 200, respuesta.text
     cuerpo = respuesta.json()
     assert cuerpo["sembrada"] is True
     assert cuerpo["entidad"]["idEntidad"] == 2
     assert cuerpo["entidad"]["estado"] == "I"
-    assert cuerpo["administrador"]["username"] == "admin.coop"
-    assert cuerpo["administrador"]["rol"] == "ADMIN"
-    assert cuerpo["administrador"]["idAgencia"] == "001"
-    assert cuerpo["administrador"]["estado"] == "Invitado"
-    assert cuerpo["administrador"]["estadoInvitacion"] == "pending"
+    assert cuerpo["administradores"][0]["username"] == "admin.coop"
+    assert cuerpo["administradores"][0]["rol"] == "ADMIN"
+    assert cuerpo["administradores"][0]["idAgencia"] == "001"
+    assert cuerpo["administradores"][0]["estado"] == "Invitado"
+    assert cuerpo["administradores"][0]["estadoInvitacion"] == "pending"
 
     uid = base.usuarios[2][0]["UsuarioID"]
     assert entorno.siembras == [(2, None), (2, uid)]
-    assert len(base.usuarios[2]) == 1
+    otro = base.usuarios[2][1]["UsuarioID"]
+    assert len(base.usuarios[2]) == 2
     assert 1 not in base.usuarios
     # El solicitante es de otra entidad: el autor es el propio administrador nuevo
-    assert base.asignaciones == [(2, uid, "001", uid, None)]
+    assert base.asignaciones == [
+        (2, uid, "001", uid, None),
+        (2, otro, "001", otro, None),
+    ]
 
-    assert len(workos.invitaciones) == 1
+    assert [i.email for i in workos.invitaciones] == [
+        PRIMER_ADMIN["email"],
+        SEGUNDO["email"],
+    ]
     inv = workos.invitaciones[0]
     assert inv.organization_id == "org_coop_2"
     assert inv.email == "admin.coop@ejemplo.invalid"
@@ -419,6 +468,7 @@ def test_alta_completa_siembra_invita_en_su_organizacion_y_audita(
     assert inv.inviter_user_id is None
 
     assert [(e.accion, e.resultado) for e in eventos] == [
+        ("PLATAFORMA_PRIMER_ADMIN_CREADO", "Exitoso"),
         ("PLATAFORMA_PRIMER_ADMIN_CREADO", "Exitoso"),
         ("PLATAFORMA_ENTIDAD_SEMBRADA", "Exitoso"),
     ]
@@ -430,16 +480,16 @@ def test_reintento_completo_no_duplica_usuario_ni_invitacion(
     base = entorno.base
     workos = entorno.workos
 
-    primera = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
-    segunda = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    primera = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
+    segunda = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
 
     assert primera.status_code == 200
     assert segunda.status_code == 200
-    assert len(base.usuarios[2]) == 1
-    assert len(workos.pendientes()) == 1
+    assert len(base.usuarios[2]) == 2
+    assert len(workos.pendientes()) == 2
     assert (
-        primera.json()["administrador"]["idUsuario"]
-        == segunda.json()["administrador"]["idUsuario"]
+        primera.json()["administradores"][0]["idUsuario"]
+        == segunda.json()["administradores"][0]["idUsuario"]
     )
 
 
@@ -455,7 +505,7 @@ def test_reintento_tras_fallo_de_siembra(
         raise SQLAlchemyError("sin conexion")
 
     monkeypatch.setattr(service, "sembrar_entidad", sembrar_fallando)
-    fallo = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    fallo = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert fallo.status_code == 503
     assert fallo.json()["code"] == "SIEMBRA_NO_DISPONIBLE"
     assert [(e.accion, e.resultado) for e in entorno.eventos] == [
@@ -464,7 +514,7 @@ def test_reintento_tras_fallo_de_siembra(
     assert entorno.base.usuarios == {}
 
     monkeypatch.setattr(service, "sembrar_entidad", bueno)
-    exito = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    exito = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert exito.status_code == 200
 
 
@@ -472,19 +522,19 @@ def test_reintento_tras_fallo_de_la_invitacion(
     cliente: TestClient, entorno: Entorno, concedido: None
 ) -> None:
     entorno.workos.fallar_al_invitar = True
-    fallo = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    fallo = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert fallo.status_code == 503
-    assert len(entorno.base.usuarios[2]) == 1
+    assert len(entorno.base.usuarios[2]) == 2
 
     entorno.workos.fallar_al_invitar = False
-    exito = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    exito = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert exito.status_code == 200, exito.text
-    assert len(entorno.base.usuarios[2]) == 1
-    assert len(entorno.workos.invitaciones) == 1
+    assert len(entorno.base.usuarios[2]) == 2
+    assert len(entorno.workos.invitaciones) == 2
     creados = [
         e for e in entorno.eventos if e.accion == "PLATAFORMA_PRIMER_ADMIN_CREADO"
     ]
-    assert [e.resultado for e in creados] == ["Exitoso", "Fallido"]
+    assert [e.resultado for e in creados] == ["Exitoso", "Exitoso", "Fallido"]
 
 
 def test_quien_ya_esta_en_workos_sin_ser_miembro_tambien_se_invita(
@@ -492,9 +542,9 @@ def test_quien_ya_esta_en_workos_sin_ser_miembro_tambien_se_invita(
 ) -> None:
     entorno.workos.conocidos[PRIMER_ADMIN["email"]] = "user_de_otra"
     for _ in range(2):
-        respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+        respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
         assert respuesta.status_code == 200, respuesta.text
-    assert len(entorno.workos.pendientes()) == 1
+    assert len(entorno.workos.pendientes()) == 2
 
 
 def test_reintento_cuando_usuario_sql_ya_existe_sin_invitacion(
@@ -515,10 +565,10 @@ def test_reintento_cuando_usuario_sql_ya_existe_sin_invitacion(
             rol="ADMIN",
         )
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert respuesta.status_code == 200
-    assert len(base.usuarios[2]) == 1
-    assert len(workos.invitaciones) == 1
+    assert len(base.usuarios[2]) == 2
+    assert len(workos.invitaciones) == 2
     assert workos.invitaciones[0].organization_id == "org_coop_2"
 
 
@@ -533,10 +583,10 @@ def test_reintento_cuando_invitacion_ya_existia_sin_usuario_sql(
         role_slug="org-admin",
     )
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert respuesta.status_code == 200
-    assert len(base.usuarios[2]) == 1
-    assert len(workos.pendientes()) == 1
+    assert len(base.usuarios[2]) == 2
+    assert len(workos.pendientes()) == 2
 
 
 def test_quien_ya_es_miembro_se_vincula_sin_invitar(
@@ -545,19 +595,19 @@ def test_quien_ya_es_miembro_se_vincula_sin_invitar(
     entorno.workos.conocidos[PRIMER_ADMIN["email"]] = "user_miembro"
     entorno.workos.miembros.add("user_miembro")
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
 
     assert respuesta.status_code == 200, respuesta.text
-    assert respuesta.json()["administrador"]["vinculado"] is True
+    assert respuesta.json()["administradores"][0]["vinculado"] is True
     assert entorno.base.usuarios[2][0]["KeyUsuario"] == "user_miembro"
-    assert entorno.workos.invitaciones == []
+    assert [i.email for i in entorno.workos.invitaciones] == [SEGUNDO["email"]]
 
 
 def test_entidad_activa_se_rechaza_sin_sembrar_ni_crear(
     cliente: TestClient, entorno: Entorno, concedido: None
 ) -> None:
     entorno.base.entidades[2]["Estado"] = "A"
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
     assert respuesta.status_code == 409
     assert respuesta.json()["code"] == "ENTIDAD_YA_ACTIVA"
     assert entorno.siembras == []
@@ -574,14 +624,20 @@ OTRO = PRIMER_ADMIN | {
 def test_datos_mal_escritos_se_corrigen_si_nunca_ingreso(
     cliente: TestClient, entorno: Entorno, concedido: None
 ) -> None:
-    assert cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN).status_code == 200
+    assert (
+        cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN)).status_code
+        == 200
+    )
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=OTRO)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(OTRO))
 
     assert respuesta.status_code == 200, respuesta.text
-    assert respuesta.json()["administrador"]["email"] == OTRO["email"]
-    assert len(entorno.base.usuarios[2]) == 1
-    assert [i.email for i in entorno.workos.pendientes()] == [OTRO["email"]]
+    assert respuesta.json()["administradores"][0]["email"] == OTRO["email"]
+    assert len(entorno.base.usuarios[2]) == 2
+    assert [i.email for i in entorno.workos.pendientes()] == [
+        OTRO["email"],
+        SEGUNDO["email"],
+    ]
     corregido = [
         e for e in entorno.eventos if e.accion == "PLATAFORMA_PRIMER_ADMIN_CREADO"
     ][-1]
@@ -592,11 +648,14 @@ def test_datos_mal_escritos_se_corrigen_si_nunca_ingreso(
 def test_no_se_corrige_el_correo_de_una_invitacion_ya_aceptada(
     cliente: TestClient, entorno: Entorno, concedido: None
 ) -> None:
-    assert cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN).status_code == 200
+    assert (
+        cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN)).status_code
+        == 200
+    )
     entorno.workos.conocidos[PRIMER_ADMIN["email"]] = "user_aceptado"
     entorno.workos.miembros.add("user_aceptado")
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=OTRO)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(OTRO))
 
     assert respuesta.status_code == 409
     assert respuesta.json()["code"] == "PRIMER_ADMIN_YA_ACEPTO"
@@ -606,9 +665,12 @@ def test_no_se_corrige_el_correo_de_una_invitacion_ya_aceptada(
 def test_rechaza_segundo_admin_distinto_de_quien_ya_ingreso(
     cliente: TestClient, entorno: Entorno, concedido: None
 ) -> None:
-    assert cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN).status_code == 200
+    assert (
+        cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN)).status_code
+        == 200
+    )
     entorno.base.usuarios[2][0]["KeyUsuario"] = "user_admin"
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=OTRO)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(OTRO))
     assert respuesta.status_code == 409
     assert respuesta.json()["code"] == "PRIMER_ADMIN_YA_EXISTE"
 
@@ -634,7 +696,7 @@ def test_miembro_que_no_puede_entrar_no_da_200(
     workos.estado_miembro = estado
     workos.correo_verificado = verificado
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
 
     assert respuesta.status_code == 409
     assert respuesta.json()["code"] == codigo
@@ -649,7 +711,7 @@ def test_miembro_sin_rol_admin_lo_recibe(
     workos.miembros.add("user_miembro")
     workos.rol_miembro = "org-cajero"
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
 
     assert respuesta.status_code == 200, respuesta.text
     assert workos.roles_asignados == [("om_user_miembro", "org-admin")]
@@ -664,8 +726,245 @@ def test_invitacion_pendiente_con_otro_rol_se_reemplaza(
         role_slug="org-cajero",
     )
 
-    respuesta = cliente.post(f"{URL}/2/inicializacion", json=PRIMER_ADMIN)
+    respuesta = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
 
     assert respuesta.status_code == 200, respuesta.text
     assert vieja.state == "revoked"
-    assert [i.role_slug for i in entorno.workos.pendientes()] == ["org-admin"]
+    assert [i.role_slug for i in entorno.workos.pendientes()] == [
+        "org-admin",
+        "org-admin",
+    ]
+
+
+# --- Dos administradores ---------------------------------------------------------
+
+
+def _agregar(cliente: TestClient, persona: dict[str, str], entidad: int = 2):
+    return cliente.post(f"{URL}/{entidad}/administradores", json=persona)
+
+
+TERCERA = {
+    "username": "tercera.admin",
+    "nombres": "Carla",
+    "apellidos": "Prueba",
+    "email": "tercera.admin@ejemplo.invalid",
+    "cedula": "1104680135",
+}
+
+
+def _con_uno(entorno: Entorno, *, estado: str = "A") -> None:
+    """Entidad que ya opera con un solo administrador que ingresó."""
+    entorno.base.entidades[2]["Estado"] = estado
+    with entidad_actual.en_entidad(entidad_actual.Entidad(2, "org_coop_2")):
+        entorno.base.insertar_usuario(
+            None,
+            username=PRIMER_ADMIN["username"],
+            nombres="Ana",
+            apellidos="Prueba",
+            email=PRIMER_ADMIN["email"],
+            cedula=PRIMER_ADMIN["cedula"],
+            agencia_id=1,
+            rol="ADMIN",
+        )
+    fila = entorno.base.usuarios[2][0]
+    fila.update(KeyUsuario="user_a", Estado="Activo")
+    entorno.workos.miembros.add("user_a")
+
+
+@pytest.mark.parametrize("campo", ["username", "email", "cedula"])
+def test_el_alta_exige_dos_personas_distintas(
+    cliente: TestClient, entorno: Entorno, concedido: None, campo: str
+) -> None:
+    repetida = SEGUNDO | {campo: PRIMER_ADMIN[campo].upper()}
+
+    r = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN, repetida))
+
+    assert r.status_code == 400
+    assert entorno.base.usuarios == {}
+    assert entorno.siembras == []
+
+
+def test_el_alta_con_una_sola_persona_se_rechaza(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    for cuerpo in (PRIMER_ADMIN, {"administradores": [PRIMER_ADMIN]}):
+        r = cliente.post(f"{URL}/2/inicializacion", json=cuerpo)
+        assert r.status_code == 400
+    assert entorno.base.usuarios == {}
+
+
+def test_reintento_cuando_solo_quedo_el_primero(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    _con_uno(entorno, estado="I")
+
+    r = cliente.post(f"{URL}/2/inicializacion", json=par(PRIMER_ADMIN))
+
+    assert r.status_code == 200, r.text
+    assert [f["NombreUsuario"] for f in entorno.base.usuarios[2]] == [
+        PRIMER_ADMIN["username"],
+        SEGUNDO["username"],
+    ]
+
+
+@pytest.mark.parametrize("estado", ["A", "I"])
+def test_la_plataforma_agrega_el_que_falta_y_rechaza_el_tercero(
+    cliente: TestClient, entorno: Entorno, concedido: None, estado: str
+) -> None:
+    _con_uno(entorno, estado=estado)
+    antes = cliente.get(f"{URL}/2/administradores")
+    assert antes.json() == {"vigentes": 1, "requeridos": 2}
+
+    r = _agregar(cliente, SEGUNDO)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["vigentes"] == 2
+    assert entorno.siembras == []
+    concesion = entorno.eventos[-1]
+    assert concesion.accion == "PLATAFORMA_PRIMER_ADMIN_CREADO"
+    assert concesion.id_registro == "2"
+    assert concesion.usuario is not None
+    assert concesion.cambios == {
+        "despues": {"idUsuario": r.json()["administrador"]["idUsuario"], "rol": "ADMIN"}
+    }
+
+    tercero = _agregar(cliente, TERCERA)
+    assert tercero.status_code == 409
+    assert tercero.json()["code"] == "ADMINISTRADORES_COMPLETOS"
+    assert len(entorno.base.usuarios[2]) == 2
+
+
+def test_reenviar_la_invitacion_pendiente_no_concede_de_nuevo(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    _con_uno(entorno)
+    assert _agregar(cliente, SEGUNDO).status_code == 200
+    eventos = len(entorno.eventos)
+
+    r = _agregar(cliente, SEGUNDO)
+
+    assert r.status_code == 200, r.text
+    assert len(entorno.workos.pendientes()) == 1
+    assert len(entorno.eventos) == eventos
+
+
+def test_los_administradores_de_otra_entidad_no_cuentan(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    with entidad_actual.en_entidad(entidad_actual.Entidad(3, "org_3")):
+        for n in ("x", "y"):
+            entorno.base.insertar_usuario(
+                None,
+                username=n,
+                nombres=n,
+                apellidos=n,
+                email=f"{n}@ejemplo.invalid",
+                cedula=n,
+                agencia_id=1,
+                rol="ADMIN",
+            )
+    _con_uno(entorno)
+
+    assert _agregar(cliente, SEGUNDO).status_code == 200
+
+
+def test_promueve_a_un_usuario_activo_conservando_sus_roles(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Quitar el rol, cambiar el correo y devolverlo cuando queda un administrador."""
+    _con_uno(entorno)
+    assert _agregar(cliente, SEGUNDO).status_code == 200
+    fila = entorno.base.usuarios[2][1]
+    cambiado = SEGUNDO | {"email": "nuevo.correo@ejemplo.invalid"}
+    fila.update(
+        KeyUsuario="user_b",
+        Estado="Activo",
+        RolesWorkOS="CAJERO",
+        Email=cambiado["email"],
+    )
+    workos = entorno.workos
+    workos.miembros.add("user_b")
+    roles = {"user_a": "org-admin", "user_b": "org-cajero"}
+    cambios: list[dict[str, object]] = []
+
+    def membresias(*, user_id: str | None = None, **_: object):
+        return [
+            SimpleNamespace(
+                id=f"om_{u}",
+                user_id=u,
+                status="active",
+                roles=[{"slug": slug} for slug in rol.split(",")],
+                role=None,
+            )
+            for u, rol in roles.items()
+            if user_id in (None, u)
+        ]
+
+    def actualizar(*, organization_membership_id: str, **datos: object) -> None:
+        cambios.append(datos)
+        roles["user_b"] = ",".join(datos["role_slugs"])  # type: ignore[arg-type]
+
+    monkeypatch.setattr(workos, "list_organization_memberships", membresias)
+    monkeypatch.setattr(workos, "update_organization_membership", actualizar)
+    monkeypatch.setattr(auth_service, "_revocar_sesiones", lambda _key: None)
+    monkeypatch.setattr(
+        auth_repository,
+        "actualizar_rol",
+        lambda _conn, _id, rol: fila.update(RolesWorkOS=rol),
+    )
+    monkeypatch.setattr(agencias_repository, "asignaciones", lambda _conn, _id: ["001"])
+
+    parcial = _agregar(cliente, cambiado | {"cedula": TERCERA["cedula"]})
+    assert parcial.json()["code"] == "USUARIO_DUPLICADO"
+
+    r = _agregar(cliente, cambiado)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["vigentes"] == 2
+    assert sorted(fila["RolesWorkOS"].split(",")) == ["ADMIN", "CAJERO"]  # type: ignore[union-attr]
+    assert sorted(cambios[0]["role_slugs"]) == ["org-admin", "org-cajero"]  # type: ignore[arg-type]
+    assert _agregar(cliente, TERCERA).json()["code"] == "ADMINISTRADORES_COMPLETOS"
+
+
+def test_dos_peticiones_a_la_vez_no_crean_dos(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _con_uno(entorno)
+    cerrojo, propio = threading.Lock(), threading.local()
+
+    @contextmanager
+    def tx():
+        try:
+            yield MagicMock()
+        finally:
+            # Como sp_getapplock de la transacción: se suelta al cerrarla
+            if getattr(propio, "tomado", False):
+                propio.tomado = False
+                cerrojo.release()
+
+    def bloquear(_conn: object) -> bool:
+        cerrojo.acquire(timeout=10)
+        propio.tomado = True
+        return True
+
+    lenta = entorno.base.insertar_usuario
+
+    def insertar(conn: object, **datos: object) -> int:
+        time.sleep(0.3)  # la otra petición llega mientras tanto
+        return lenta(conn, **datos)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(service, "_transaccion_entidad_seguridad", tx)
+    monkeypatch.setattr(auth_repository, "bloquear_cambios_administrativos", bloquear)
+    monkeypatch.setattr(auth_repository, "insertar_usuario", insertar)
+
+    with ThreadPoolExecutor(2) as hilos:
+        respuestas = list(hilos.map(lambda p: _agregar(cliente, p), (SEGUNDO, TERCERA)))
+
+    assert sorted(r.status_code for r in respuestas) == [200, 409]
+    assert len(entorno.base.usuarios[2]) == 2
