@@ -57,6 +57,7 @@ from app.modules.clientes.schemas import (
 )
 from app.modules.contabilidad.service import ZONA_ECUADOR
 from app.modules.cuentas.schemas import ID_MONEDA_USD
+from app.modules.notificaciones import eventos
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 
@@ -228,6 +229,8 @@ def _guardar_cambios_cliente(
             valor_nuevo=nuevo,
         )
     resultado = obtener_cliente(conn, actual.id_cliente)
+    if "estado" not in cambios:
+        eventos.datos_cambiados(conn, actual.id_cliente, cambios)
     conn.commit()
     return resultado
 
@@ -1311,6 +1314,7 @@ def agregar_direccion(
             direccion_ip=direccion_ip,
         )
         resultado = Direccion(**row)
+        eventos.datos_cambiados(conn, id_cliente, ("direccion",))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1389,6 +1393,7 @@ def editar_direccion(
             valores_anteriores=actual,
         )
         resultado = Direccion(**row)
+        eventos.datos_cambiados(conn, id_cliente, ("direccion",))
         conn.commit()
     except Exception:
         conn.rollback()
@@ -1438,6 +1443,7 @@ def eliminar_direccion(
             direccion_ip=direccion_ip,
             estado_anterior=actual["estado"],
         )
+        eventos.datos_cambiados(conn, id_cliente, ("direccion",))
         conn.commit()
     except Exception:
         conn.rollback()

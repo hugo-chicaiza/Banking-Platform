@@ -5,6 +5,7 @@ from typing import Literal
 from sqlalchemy import URL, Connection, Engine, create_engine
 
 from app.core.config.settings import get_settings
+from app.core.database import tras_confirmar
 from app.core.database.entidad import instalar_contexto
 
 DbName = Literal["cooperativa", "seguridad"]
@@ -18,6 +19,7 @@ def get_engine(db: DbName) -> Engine:
     )
     engine = create_engine(url, pool_pre_ping=True)
     instalar_contexto(engine)
+    tras_confirmar.instalar(engine)
     return engine
 
 

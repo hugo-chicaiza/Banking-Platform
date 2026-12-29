@@ -23,6 +23,7 @@ from app.modules.auditoria.schemas import (
     ReglaAlertaItem,
 )
 from app.modules.auditoria.service import _item as evento_item
+from app.modules.notificaciones import eventos
 
 CODIGO_OPERACION_REGLA = "AUD-REGLA-ALERTA"
 TIPO_OBJETIVO_REGLA = "ReglaAlerta"
@@ -218,6 +219,20 @@ def _valor_grupo(agrupar_por: str, evento: Mapping[str, Any]) -> str | None:
     return None
 
 
+_ALERTAS_POR_AVISAR = text(
+    """
+    SELECT a.IdAlerta, r.Nombre
+    FROM Auditoria.Alerta AS a
+    JOIN Auditoria.ReglaAlerta AS r ON r.Codigo = a.CodigoRegla
+    WHERE a.Estado = 'Nueva'
+      AND a.FechaCreacionUTC >= DATEADD(hour, -24, SYSUTCDATETIME())
+    ORDER BY a.IdAlerta"""
+)
+_USUARIOS_ACTIVOS = text(
+    "SELECT UsuarioID, RolesWorkOS FROM Organizacion.Usuarios WHERE Estado = 'Activo'"
+)
+
+
 def evaluar_regla(
     conn: Connection, regla: Mapping[str, Any], ahora_utc: datetime
 ) -> tuple[int, int]:
@@ -297,7 +312,28 @@ def evaluar_alertas(conn: Connection, ahora_utc: datetime | None = None) -> Cont
 def tarea_evaluar() -> Conteo:
     """Punto de entrada de la tarea programada AUD_EVALUAR_ALERTAS."""
     with get_engine("seguridad").begin() as conn:
-        return evaluar_alertas(conn)
+        conteo = evaluar_alertas(conn)
+    # Ya confirmadas: si avisar falla, la tarea queda con error y la siguiente completa
+    _avisar_alertas()
+    return conteo
+
+
+def _avisar_alertas() -> None:
+    """Un aviso por alerta reciente sin revisar y usuario ADMIN, el único rol que las ve.
+    Las dos bases no comparten transacción: se repasa en cada corrida."""
+    with get_engine("seguridad").connect() as conn:
+        alertas = conn.execute(_ALERTAS_POR_AVISAR).all()
+        if not alertas:
+            return
+        administradores = [
+            int(usuario)
+            for usuario, roles in conn.execute(_USUARIOS_ACTIVOS)
+            if "ADMIN" in {r.strip() for r in (roles or "").split(",")}
+        ]
+    with get_engine("cooperativa").begin() as conn:
+        for id_alerta, regla in alertas:
+            for usuario in administradores:
+                eventos.alerta(conn, id_alerta, regla, usuario)
 
 
 def listar_alertas(
