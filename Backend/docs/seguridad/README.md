@@ -16,6 +16,8 @@ Responsable de la evidencia: `hugo-chicaiza` (decisión P4-5).
 | [requisitos-socios-caja.md](requisitos-socios-caja.md) | Requisitos comprobables de Socios y Caja | STD-I03.1 |
 | [requisitos-productos-integraciones-garantias.md](requisitos-productos-integraciones-garantias.md) | Requisitos comprobables de Productos, Integraciones y Garantías | STD-I03.2 |
 | [indice-canales-riesgo-continuidad.md](indice-canales-riesgo-continuidad.md) | Requisitos trazables de canales, seguridad, fraude, riesgo, operación y continuidad | STD-I04 |
+| [controles-comunes-modulos.md](controles-comunes-modulos.md) | Comprobaciones transversales y evaluación por tratamiento | STD-I06.2 |
+| [matriz-modulos-normas.md](matriz-modulos-normas.md) | Módulos por arranque, controles y alcance PCI de planificación | STD-I06 |
 
 Relacionado: [inventario de registros](../inventario-registros.md) (E0-13).
 
