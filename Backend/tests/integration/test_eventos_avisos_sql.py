@@ -140,6 +140,7 @@ def motor():
                     "Catalogo",
                     "Tarjeta",
                     "Organizacion",
+                    "Seguridad",
                 ]:
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(_AJENAS)
