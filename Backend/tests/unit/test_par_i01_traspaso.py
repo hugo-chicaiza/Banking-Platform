@@ -499,6 +499,7 @@ def test_reverso_anterior_al_traspaso_se_rechaza(base: Connection) -> None:
             a=agencia,
             n=numero,
         )
+    base.connection.dbapi_connection.create_function("object_id", 2, lambda *_: 1)
     traspaso.exigir_reverso_sin_traspaso(base, 1)
     _sql(
         base,
@@ -517,6 +518,8 @@ def _fechas(conn: Connection, transaccion: int) -> None:
     ejecutar = conn.execute
 
     def con_fechas(sentencia: Any, *args: Any) -> Any:
+        if "object_id" in str(sentencia):
+            return ejecutar(sentencia, *args)
         filas = [
             tuple(datetime.fromisoformat(v) for v in fila)
             for fila in ejecutar(sentencia, *args)
@@ -604,3 +607,13 @@ def test_las_consultas_son_tsql_y_no_listan_ids(
     assert "UPDLOCK" in consultas[-1]
     assert max(parametros) < 20
     assert not any(") != (" in c or ") = (" in c for c in consultas)
+
+
+def test_reverso_en_base_sin_historial_de_cuentas_no_consulta_nada_mas() -> None:
+    """La base parcial de la matriz E4-01 no tiene Cuentas.CuentaEvento."""
+    conn = MagicMock()
+    conn.execute.return_value.scalar.return_value = None
+    traspaso.exigir_reverso_sin_traspaso(conn, 1)
+    assert conn.execute.call_count == 1
+    sentencia = conn.execute.call_args.args[0]
+    assert "object_id(" in str(sentencia.compile(dialect=mssql.dialect())).lower()

@@ -134,14 +134,20 @@ _APROBACION_TARJETA = table(
     column("Conciliada"),
     schema="Tarjeta",
 )
-_SOLICITUD, _ORDEN, _RECIBIDA, _ASIENTO = (
-    table(nombre, column("IdAgencia"), column("Estado"), schema=esquema)
-    for nombre, esquema in (
-        ("CreditoSolicitud", "Credito"),
-        ("OrdenInterbancaria", "Transacciones"),
-        ("TransferenciaRecibida", "Transacciones"),
-        ("AsientoContable", "Contabilidad"),
-    )
+_SOLICITUD = table(
+    "CreditoSolicitud", column("IdAgencia"), column("Estado"), schema="Credito"
+)
+_ORDEN = table(
+    "OrdenInterbancaria", column("IdAgencia"), column("Estado"), schema="Transacciones"
+)
+_RECIBIDA = table(
+    "TransferenciaRecibida",
+    column("IdAgencia"),
+    column("Estado"),
+    schema="Transacciones",
+)
+_ASIENTO = table(
+    "AsientoContable", column("IdAgencia"), column("Estado"), schema="Contabilidad"
 )
 
 

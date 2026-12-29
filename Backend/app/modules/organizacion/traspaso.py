@@ -585,6 +585,10 @@ def ejecutar(
 def exigir_reverso_sin_traspaso(conn: Connection, id_transaccion: int) -> None:
     """Un reverso posterior al traspaso caería en la oficina de origen y la cuenta ya
     está en otra: descuadraría ambas."""
+    # Sin historial de cuentas no pudo haber traslado (bases parciales de integración)
+    historial = select(func.object_id("Cuentas.CuentaEvento", "U"))
+    if conn.execute(historial).scalar() is None:
+        return
     consulta = (
         select(_EVENTO_CUENTA.c.FechaEvento, _ASIENTO.c.FechaSistema)
         .select_from(
