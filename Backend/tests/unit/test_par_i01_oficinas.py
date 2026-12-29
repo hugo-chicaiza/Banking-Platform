@@ -34,7 +34,6 @@ def limpia(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setattr(repo, "tiene_creditos_vigentes", lambda *_: False)
     monkeypatch.setattr(service, "_cajeros_vigentes", lambda _: False)
     monkeypatch.setattr(repo, "operaciones_en_curso", lambda *_: [])
-    monkeypatch.setattr(service.traspaso, "diferencias", lambda *_: [])
     return monkeypatch
 
 
@@ -137,15 +136,7 @@ def test_matriz_vacia_o_repetida_se_rechaza() -> None:
             MatrizOficina.model_validate({"actividades": actividades, "motivo": "Alta"})
 
 
-def test_cierre_con_saldo_sin_regularizar_u_operaciones_en_curso(
-    limpia: pytest.MonkeyPatch,
-) -> None:
-    saldo = {"codigo_cuenta": "210135", "importe": Decimal("-10.00")}
-    limpia.setattr(service.traspaso, "diferencias", lambda *_: [saldo])
-    with pytest.raises(HTTPException) as error:
-        service.validar_cierre(MagicMock(), "005", VENTANILLA)
-    assert _codigo(error) == "AGENCIA_CON_SALDOS"
-    assert "210135" in str(error.value.detail)
+def test_cierre_con_operaciones_en_curso(limpia: pytest.MonkeyPatch) -> None:
     limpia.setattr(
         repo, "operaciones_en_curso", lambda *_: ["órdenes interbancarias en curso"]
     )

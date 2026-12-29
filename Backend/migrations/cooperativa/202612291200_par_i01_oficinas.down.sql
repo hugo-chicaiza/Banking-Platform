@@ -65,6 +65,13 @@ BEGIN
     ALTER TABLE Organizacion.Entidad DROP COLUMN CodigoInterno, Direccion, CodigosControl,
         DatosAdicionales, TipoCooperativa, ReferenciaAutorizacionTerceros;
 END;
+-- El tipo de asiento se retira solo si ninguna plantilla ni asiento lo usa
+DELETE t FROM Contabilidad.TiposAsiento AS t
+WHERE t.Codigo = 'ORG_TRASPASO_OFICINA'
+  AND NOT EXISTS (SELECT 1 FROM Contabilidad.PlantillaAsiento p
+                  WHERE p.IdTipoAsiento = t.IdTipoAsiento)
+  AND NOT EXISTS (SELECT 1 FROM Contabilidad.AsientoContable a
+                  WHERE a.IdTipoAsiento = t.IdTipoAsiento);
 ALTER SECURITY POLICY Aislamiento.Entidad_Organizacion WITH (STATE = ON);
 -- CK_CuentaEvento_Tipo conserva ReasignacionOficina: la historia ya puede usarlo.
 COMMIT TRANSACTION;

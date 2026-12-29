@@ -488,15 +488,6 @@ def validar_cierre(conn: Connection, id_agencia: str, actual: dict[str, Any]) ->
             bloqueos=["cuentas sin reasignar"],
         )
     _exigir_sin_bloqueos(bloqueos_cierre(conn, id_agencia))
-    saldos = traspaso.diferencias(conn, id_agencia)
-    if saldos:
-        detalle = ", ".join(f"{d['codigo_cuenta']}: {d['importe']}" for d in saldos)
-        raise problema(
-            409,
-            "AGENCIA_CON_SALDOS",
-            "Regularice con un asiento los saldos que quedan en la oficina: " + detalle,
-            bloqueos=[d["codigo_cuenta"] for d in saldos],
-        )
 
 
 def _exigir_oficina_cerrable(actual: dict[str, Any]) -> None:
@@ -689,6 +680,7 @@ def actualizar_agencia(
                     )
                 if solicitar_baja is None:
                     raise _aprobacion_requerida()
+                validar_cambio_tipo(conn, id_agencia, actual, cambios["tipo_agencia"])
                 conn.rollback()
                 return solicitar_baja(datos.motivo)
         if estado_actual == "A" and any(

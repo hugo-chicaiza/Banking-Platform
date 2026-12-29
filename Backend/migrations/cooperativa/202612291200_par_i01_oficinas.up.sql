@@ -146,6 +146,14 @@ BEGIN
         CHECK (' + @tipos + N' OR TipoEvento = ''ReasignacionOficina'');');
 END;
 
+-- Los tipos de asiento los entrega el software (no hay API para crearlos). El concepto,
+-- la cuenta puente y la plantilla los da de alta contabilidad.
+IF NOT EXISTS (SELECT 1 FROM Contabilidad.TiposAsiento WITH (UPDLOCK,HOLDLOCK)
+               WHERE Codigo='ORG_TRASPASO_OFICINA')
+    EXEC(N'INSERT Contabilidad.TiposAsiento(Codigo,Nombre,Descripcion,EsManual,Estado,Modulo)
+        VALUES (''ORG_TRASPASO_OFICINA'',N''Traspaso de saldos entre oficinas'',
+                N''Traspaso de saldos entre oficinas'',0,''A'',''Cuentas'');');
+
 IF (SELECT COUNT(*) FROM sys.security_predicates
     WHERE object_id=OBJECT_ID(N'Aislamiento.Entidad_Organizacion') AND operation IS NULL
       AND target_object_id IN (OBJECT_ID(N'Organizacion.ActividadOficina'),

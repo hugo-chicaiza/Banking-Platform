@@ -91,6 +91,9 @@ class BajaAgencia:
         if isinstance(datos, PropuestaCierreAgencia):
             _exigir_fecha_cierre(datos.fecha_cierre, fila, hoy)
         antes = service.a_respuesta(fila).model_dump(mode="json", by_alias=True)
+        if isinstance(datos, PropuestaCierreAgencia):
+            # Aviso al aprobador: saldo contable que quedará en la oficina cerrada
+            antes["diferenciasSaldo"] = _diferencias(conn, objetivo.id)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
             antes,
@@ -104,11 +107,13 @@ class BajaAgencia:
         objetivo: Objetivo,
         contenido: dict[str, Any],
         fila: dict[str, Any],
+        *,
+        bloquear: bool = False,
     ) -> tuple[PropuestaReasignacion, int, int]:
         datos = _validar(PropuestaReasignacion, contenido)
         service.validar_reasignacion(conn, objetivo.id, fila, datos.id_agencia_destino)
-        total_cuentas = len(traspaso.cuentas(conn, objetivo.id))
-        total_creditos = len(traspaso.creditos(conn, objetivo.id))
+        total_cuentas = len(traspaso.cuentas(conn, objetivo.id, bloquear=bloquear))
+        total_creditos = len(traspaso.creditos(conn, objetivo.id, bloquear=bloquear))
         if not total_cuentas and not total_creditos:
             raise problema(
                 409, "NADA_QUE_REASIGNAR", "La oficina no tiene cuentas ni créditos."
@@ -132,15 +137,18 @@ class BajaAgencia:
                 "total_creditos": total_creditos,
             }
         )
-        previas = [
-            {"codigoCuenta": d["codigo_cuenta"], "importe": str(d["importe"])}
-            for d in traspaso.diferencias(conn, objetivo.id)
-        ]
+        # Calcula el traspaso sin asentarlo: un descuadre se conoce antes de aprobar
+        traspaso.posicion(
+            conn,
+            objetivo.id,
+            traspaso.cuentas(conn, objetivo.id),
+            traspaso.creditos(conn, objetivo.id),
+        )
         antes = {
             "idAgencia": objetivo.id,
             "totalCuentas": total_cuentas,
             "totalCreditos": total_creditos,
-            "diferenciasSaldo": previas,
+            "diferenciasSaldo": _diferencias(conn, objetivo.id),
         }
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
@@ -177,7 +185,7 @@ class BajaAgencia:
         fila = self._leer(conn, objetivo)
         if contenido.get("estado") == "R":
             datos_r, cuentas, creditos = self._reasignacion(
-                conn, objetivo, contenido, fila
+                conn, objetivo, contenido, fila, bloquear=True
             )
             if (cuentas, creditos) != (datos_r.total_cuentas, datos_r.total_creditos):
                 raise problema(
@@ -264,6 +272,13 @@ class MatrizActividades:
             [a.model_dump() for a in datos.actividades],
             datos.actor,
         )
+
+
+def _diferencias(conn: Connection, id_agencia: str) -> list[dict[str, str]]:
+    return [
+        {"codigoCuenta": d["codigo_cuenta"], "importe": str(d["importe"])}
+        for d in traspaso.diferencias(conn, id_agencia)
+    ]
 
 
 def _validar[T: BaseModel](modelo: type[T], contenido: dict[str, Any]) -> T:

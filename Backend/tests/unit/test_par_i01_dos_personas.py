@@ -38,9 +38,10 @@ def manejador(monkeypatch: pytest.MonkeyPatch) -> aprobacion.BajaAgencia:
     monkeypatch.setattr(propio, "version", lambda *_: "v1")
     monkeypatch.setattr(service, "validar_reasignacion", lambda *_: None)
     monkeypatch.setattr(service, "validar_cambio_tipo", lambda *_: None)
-    monkeypatch.setattr(traspaso, "cuentas", lambda *_: [{}, {}])
-    monkeypatch.setattr(traspaso, "creditos", lambda *_: [{}])
+    monkeypatch.setattr(traspaso, "cuentas", lambda *_, **__: [{}, {}])
+    monkeypatch.setattr(traspaso, "creditos", lambda *_, **__: [{}])
     monkeypatch.setattr(traspaso, "exigir_plantilla", lambda *_: None)
+    monkeypatch.setattr(traspaso, "posicion", lambda *_: {})
     monkeypatch.setattr(
         traspaso,
         "diferencias",
@@ -64,7 +65,7 @@ def test_reasignacion_congela_lo_aprobado_y_avisa_diferencias(
     assert ejecutar.call_args.kwargs == {"actor": 4, "id_solicitud": 31}
 
     ejecutar.reset_mock()
-    monkeypatch.setattr(traspaso, "cuentas", lambda *_: [{}, {}, {}])
+    monkeypatch.setattr(traspaso, "cuentas", lambda *_, **__: [{}, {}, {}])
     with pytest.raises(HTTPException) as error:
         manejador.aplicar(MagicMock(), OFICINA, plan.contenido, "solicitante", 31)
     assert _codigo(error) == "SOLICITUD_DESACTUALIZADA"
@@ -74,8 +75,8 @@ def test_reasignacion_congela_lo_aprobado_y_avisa_diferencias(
 def test_reasignacion_sin_nada_que_mover(
     manejador: aprobacion.BajaAgencia, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(traspaso, "cuentas", lambda *_: [])
-    monkeypatch.setattr(traspaso, "creditos", lambda *_: [])
+    monkeypatch.setattr(traspaso, "cuentas", lambda *_, **__: [])
+    monkeypatch.setattr(traspaso, "creditos", lambda *_, **__: [])
     with pytest.raises(HTTPException) as error:
         manejador.preparar(MagicMock(), OFICINA, REASIGNAR, date(2026, 12, 28))
     assert _codigo(error) == "NADA_QUE_REASIGNAR"
@@ -127,3 +128,24 @@ def test_las_dos_operaciones_usan_el_codigo_ya_catalogado() -> None:
     assert callable(baja.evento_ejecucion)
     assert baja.evento_ejecucion({"motivo": "Baja"}) == "ORG_AGENCIA_ESTADO"
     assert baja.evento_ejecucion({"estado": "R"}) == "ORG_AGENCIA_EDITADA"
+
+
+def test_el_cierre_avisa_el_saldo_que_quedara_en_la_oficina(
+    manejador: aprobacion.BajaAgencia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Depósitos en otra oficina dejan saldo en cuentas de uso automático, que no
+    admiten asiento manual: se avisa al aprobador, no se bloquea."""
+    cierre = aprobacion.PropuestaCierreAgencia.model_construct(
+        fecha_cierre=date(2026, 12, 28)
+    )
+    monkeypatch.setattr(manejador, "_cambio", lambda *_: (cierre, None, "C"))
+    monkeypatch.setattr(
+        service,
+        "a_respuesta",
+        lambda _: MagicMock(model_dump=lambda **__: {"estado": "A"}),
+    )
+    monkeypatch.setattr(cierre.__class__, "model_dump", lambda *_, **__: {})
+    plan = manejador.preparar(MagicMock(), OFICINA, {}, date(2026, 12, 28))
+    assert plan.antes["diferenciasSaldo"] == [
+        {"codigoCuenta": "2101", "importe": "10.00"}
+    ]

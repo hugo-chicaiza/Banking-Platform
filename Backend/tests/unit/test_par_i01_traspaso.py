@@ -9,10 +9,12 @@ from datetime import date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import Connection, create_engine, text
+from sqlalchemy.dialects import mssql
 
 from app.modules.contabilidad.asientos import ErrorContable, resolver_lineas
 from app.modules.contabilidad.plantillas import _validar_lineas_traspaso
@@ -335,20 +337,11 @@ def test_cartera_que_no_concilia_se_rechaza(base: Connection) -> None:
 
 
 def test_bloqueos_por_credito_cruzado_y_calificacion_pendiente(
-    base: Connection, monkeypatch: pytest.MonkeyPatch
+    base: Connection,
 ) -> None:
-    creditos = traspaso.creditos
-    monkeypatch.setattr(
-        traspaso,
-        "creditos",
-        lambda *a: [
-            {**f, "FechaDesembolso": date.fromisoformat(str(f["FechaDesembolso"]))}
-            for f in creditos(*a)
-        ],
-    )
     assert traspaso.bloqueos(base, "001") == []
     _sql(base, "UPDATE Credito.Credito SET IdCuentaDesembolso=3")
-    _sql(base, "UPDATE Credito.Credito SET FechaDesembolso=:f", f=date(2026, 11, 2))
+    _sql(base, "UPDATE Credito.Credito SET FechaDesembolso='2026-11-02'")
     assert len(traspaso.bloqueos(base, "001")) == 2
 
 
@@ -409,3 +402,38 @@ def test_plantilla_de_traspaso_exige_una_sola_cuenta_puente() -> None:
     with pytest.raises(HTTPException) as error:
         _validar_lineas_traspaso(otra)
     assert _codigo(error) == "MATRIZ_TRASPASO_INVALIDA"
+
+
+def test_las_consultas_son_tsql_y_no_listan_ids(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Miles de cuentas: ningún parámetro por fila (límite de 2100) ni comparación
+    de booleanos, que SQL Server no admite."""
+    filas = [{"IdCuenta": n, "IdSubProducto": 10, "Saldo": 1} for n in range(3000)]
+    consultas: list[str] = []
+    parametros: list[int] = []
+
+    def ejecutar(sentencia: Any, *args: Any) -> MagicMock:
+        compilada = sentencia.compile(
+            dialect=mssql.dialect(), compile_kwargs={"render_postcompile": True}
+        )
+        consultas.append(str(compilada))
+        parametros.append(len(compilada.params))
+        respuesta = MagicMock()
+        respuesta.mappings.return_value = []
+        respuesta.all.return_value = []
+        respuesta.scalar_one.return_value = 0
+        return respuesta
+
+    conn = MagicMock()
+    conn.execute = ejecutar
+    monkeypatch.setattr(traspaso, "cuenta_contable", lambda *_: CAPITAL)
+    monkeypatch.setattr(traspaso.intereses_repository, "instalado", lambda _: False)
+    traspaso._posicion_depositos(conn, "001", filas, date(2026, 12, 28))
+    traspaso.bloqueos(conn, "001")
+    traspaso.cuentas(conn, "001")
+    assert "UPDLOCK" not in consultas[-1]
+    traspaso.cuentas(conn, "001", bloquear=True)
+    assert "UPDLOCK" in consultas[-1]
+    assert max(parametros) < 20
+    assert not any(") != (" in c or ") = (" in c for c in consultas)

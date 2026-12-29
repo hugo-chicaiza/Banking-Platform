@@ -19,9 +19,11 @@ from sqlalchemy.exc import DBAPIError
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.organizacion import bovedas_agencia, service
 from app.modules.organizacion import repository as repo
+from app.modules.organizacion import router as organizacion_router
 from app.modules.organizacion.router import router
 from tests.sesion import ID_AUDITORIA, USUARIO, simular_sesion, usuario_con_roles
 
@@ -598,20 +600,35 @@ def test_patch_agencia_inexistente_404(cliente, bd) -> None:
     ],
 )
 def test_patch_unicidad_409(cliente, bd, cambios, codigo) -> None:
-    r = _patch(cliente, "002", cambios)
+    r = _patch(cliente, "002", {**cambios, **_motivo(cambios)})
 
     assert r.status_code == 409
     assert r.json()["code"] == codigo
     assert bd.actualizaciones == []
 
 
-def test_sucursal_pasa_a_matriz_si_no_hay_otra(cliente, bd) -> None:
+def test_tipo_de_oficina_activa_pide_segunda_persona(
+    cliente, bd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PAR-I01: no se aplica al guardar; queda la solicitud."""
     bd.agencias["001"]["TipoAgencia"] = "Sucursal"
+    pedidas: list[dict] = []
 
-    r = _patch(cliente, "002", {"tipoAgencia": "Matriz"})
+    def solicitar(*args, **kwargs):
+        pedidas.append(kwargs["cambios"])
+        return lambda _: SolicitudAceptada(id_solicitud=7)
 
-    assert r.status_code == 200
-    assert r.json()["tipoAgencia"] == "Matriz"
+    monkeypatch.setattr(organizacion_router, "_solicitar_baja", solicitar)
+
+    r = _patch(cliente, "002", {"tipoAgencia": "Matriz", "motivo": "Traslado"})
+
+    assert r.status_code == 202
+    assert pedidas == [{"estado": "T", "tipoAgencia": "Matriz"}]
+    assert bd.actualizaciones == []
+
+
+def _motivo(cambios: dict) -> dict:
+    return {"motivo": "Cambio"} if "tipoAgencia" in cambios else {}
 
 
 @pytest.mark.parametrize(

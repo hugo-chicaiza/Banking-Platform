@@ -19,7 +19,18 @@ from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Connection, case, column, func, insert, select, table, update
+from sqlalchemy import (
+    Connection,
+    and_,
+    case,
+    column,
+    func,
+    insert,
+    or_,
+    select,
+    table,
+    update,
+)
 
 from app.core.api.errors import problema
 from app.modules.contabilidad import repository as contabilidad
@@ -150,27 +161,45 @@ def _bloquear(consulta: Any, tabla: Any) -> Any:
     return consulta.with_hint(tabla, "WITH (UPDLOCK, HOLDLOCK)", dialect_name="mssql")
 
 
-def cuentas(conn: Connection, origen: str) -> list[dict[str, Any]]:
+def _cuentas_de(origen: str) -> tuple[Any, ...]:
+    """Cuentas que se trasladan. Se filtra por oficina y no por lista de ids: SQL Server
+    admite 2100 parámetros y una oficina tiene miles de cuentas."""
+    return (_CUENTA.c.IdAgencia == origen, _CUENTA.c.Estado != "Cerrada")
+
+
+def _creditos_de(origen: str) -> tuple[Any, ...]:
+    return (
+        _CREDITO.c.IdAgencia == origen,
+        _CREDITO.c.Estado.in_(("Vigente", "Vencido")),
+    )
+
+
+def cuentas(
+    conn: Connection, origen: str, *, bloquear: bool = False
+) -> list[dict[str, Any]]:
     consulta = (
         select(_CUENTA.c.IdCuenta, _CUENTA.c.IdSubProducto, _CUENTA.c.Estado)
         .add_columns(_CUENTA.c.Saldo)
-        .where(_CUENTA.c.IdAgencia == origen, _CUENTA.c.Estado != "Cerrada")
+        .where(*_cuentas_de(origen))
         .order_by(_CUENTA.c.IdCuenta)
     )
-    return [dict(f) for f in conn.execute(_bloquear(consulta, _CUENTA)).mappings()]
+    if bloquear:
+        consulta = _bloquear(consulta, _CUENTA)
+    return [dict(f) for f in conn.execute(consulta).mappings()]
 
 
-def creditos(conn: Connection, origen: str) -> list[dict[str, Any]]:
+def creditos(
+    conn: Connection, origen: str, *, bloquear: bool = False
+) -> list[dict[str, Any]]:
     consulta = (
         select(_CREDITO.c.IdCredito, _CREDITO.c.IdCuentaDesembolso)
         .add_columns(_CREDITO.c.CapitalPendiente, _CREDITO.c.FechaDesembolso)
-        .where(
-            _CREDITO.c.IdAgencia == origen,
-            _CREDITO.c.Estado.in_(("Vigente", "Vencido")),
-        )
+        .where(*_creditos_de(origen))
         .order_by(_CREDITO.c.IdCredito)
     )
-    return [dict(f) for f in conn.execute(_bloquear(consulta, _CREDITO)).mappings()]
+    if bloquear:
+        consulta = _bloquear(consulta, _CREDITO)
+    return [dict(f) for f in conn.execute(consulta).mappings()]
 
 
 def _cruzados(conn: Connection, origen: str) -> int:
@@ -182,27 +211,30 @@ def _cruzados(conn: Connection, origen: str) -> int:
         )
         .where(
             _CREDITO.c.Estado.in_(("Vigente", "Vencido")),
-            (_CREDITO.c.IdAgencia == origen) != (_CUENTA.c.IdAgencia == origen),
+            or_(
+                and_(_CREDITO.c.IdAgencia == origen, _CUENTA.c.IdAgencia != origen),
+                and_(_CREDITO.c.IdAgencia != origen, _CUENTA.c.IdAgencia == origen),
+            ),
         )
     )
     return int(conn.execute(consulta).scalar_one())
 
 
-def _calificacion_pendiente(
-    conn: Connection, vigentes: list[dict[str, Any]], hoy: date
-) -> bool:
+def _calificacion_pendiente(conn: Connection, origen: str, hoy: date) -> bool:
     """La calificación del mes anterior compara el mayor de entonces con la oficina
     actual del crédito: hay que correrla antes de moverlo."""
     corte = hoy.replace(day=1) - timedelta(days=1)
-    anteriores = [f["IdCredito"] for f in vigentes if f["FechaDesembolso"] <= corte]
-    if not anteriores:
-        return False
-    consulta = select(func.count(_CLASIFICACION.c.IdCredito.distinct())).where(
+    calificado = select(_CLASIFICACION.c.IdCredito).where(
+        _CLASIFICACION.c.IdCredito == _CREDITO.c.IdCredito,
         _CLASIFICACION.c.Anio == corte.year,
         _CLASIFICACION.c.Mes == corte.month,
-        _CLASIFICACION.c.IdCredito.in_(anteriores),
     )
-    return int(conn.execute(consulta).scalar_one()) < len(anteriores)
+    consulta = select(func.count()).where(
+        *_creditos_de(origen),
+        _CREDITO.c.FechaDesembolso <= corte,
+        ~calificado.exists(),
+    )
+    return int(conn.execute(consulta).scalar_one()) > 0
 
 
 def bloqueos(conn: Connection, origen: str) -> list[str]:
@@ -210,7 +242,7 @@ def bloqueos(conn: Connection, origen: str) -> list[str]:
     pendientes = []
     if _cruzados(conn, origen):
         pendientes.append("créditos con la cuenta de débito en otra oficina")
-    if _calificacion_pendiente(conn, creditos(conn, origen), ahora_ecuador().date()):
+    if _calificacion_pendiente(conn, origen, ahora_ecuador().date()):
         pendientes.append("calificación de cartera del mes anterior pendiente")
     return pendientes
 
@@ -254,7 +286,7 @@ def _mayor(conn: Connection, agencia: str, ids: list[int]) -> dict[int, Decimal]
 
 
 def _posicion_depositos(
-    conn: Connection, filas: list[dict[str, Any]], fecha: date
+    conn: Connection, origen: str, filas: list[dict[str, Any]], fecha: date
 ) -> dict[int, Decimal]:
     """Neto deudor (negativo: son pasivos) que las cuentas aportan a cada contable."""
     posicion: dict[int, Decimal] = defaultdict(Decimal)
@@ -269,8 +301,11 @@ def _posicion_depositos(
     retenidas = conn.execute(
         select(_RETENCION.c.IdCuenta, _RETENCION.c.IdAsiento, _RETENCION.c.Monto)
         .add_columns(_RETENCION.c.MontoPagado)
+        .select_from(
+            _RETENCION.join(_CUENTA, _CUENTA.c.IdCuenta == _RETENCION.c.IdCuenta)
+        )
         .where(
-            _RETENCION.c.IdCuenta.in_(list(subproducto)),
+            *_cuentas_de(origen),
             _RETENCION.c.Estado == "Activa",
             _RETENCION.c.IdAsiento.is_not(None),
         )
@@ -329,7 +364,7 @@ def diferencias(conn: Connection, origen: str) -> list[dict[str, Any]]:
     credito = _cuentas_de_rol(conn, _ROLES_CREDITO)
     mayor = _mayor(conn, origen, sorted({*deposito, *credito}))
     hoy = ahora_ecuador().date()
-    operativo = dict(_posicion_depositos(conn, cuentas(conn, origen), hoy))
+    operativo = dict(_posicion_depositos(conn, origen, cuentas(conn, origen), hoy))
     if creditos(conn, origen):
         operativo.update({c: v for c, v in mayor.items() if c in set(credito)})
     resto = {
@@ -396,6 +431,23 @@ def _asentar(
         raise problema(409, "CONTABILIZACION_TRASPASO_RECHAZADA", str(error)) from error
 
 
+def posicion(
+    conn: Connection,
+    origen: str,
+    filas: list[dict[str, Any]],
+    vigentes: list[dict[str, Any]],
+) -> dict[int, Decimal]:
+    """Neto deudor que se traslada. Falla si la cartera no concilia o falta una cuenta
+    contable: se calcula también al solicitar, para no aprobar lo que no se aplicará."""
+    total: dict[int, Decimal] = defaultdict(Decimal)
+    hoy = ahora_ecuador().date()
+    for cuenta, valor in _posicion_depositos(conn, origen, filas, hoy).items():
+        total[cuenta] += valor
+    for cuenta, valor in _posicion_creditos(conn, origen, vigentes).items():
+        total[cuenta] += valor
+    return {c: v for c, v in total.items() if v}
+
+
 def ejecutar(
     conn: Connection,
     origen: str,
@@ -405,21 +457,15 @@ def ejecutar(
     id_solicitud: int,
 ) -> tuple[int, int]:
     """Asientos, eventos por elemento y cambio de oficina, en la transacción abierta."""
-    filas = cuentas(conn, origen)
-    vigentes = creditos(conn, origen)
-    hoy = ahora_ecuador().date()
-    posicion: dict[int, Decimal] = defaultdict(Decimal)
-    for cuenta, valor in _posicion_depositos(conn, filas, hoy).items():
-        posicion[cuenta] += valor
-    for cuenta, valor in _posicion_creditos(conn, origen, vigentes).items():
-        posicion[cuenta] += valor
-    posicion = {c: v for c, v in posicion.items() if v}
+    filas = cuentas(conn, origen, bloquear=True)
+    vigentes = creditos(conn, origen, bloquear=True)
+    neto = posicion(conn, origen, filas, vigentes)
 
     clave = f"ORG-TRASPASO:{id_solicitud}"
     salida = _asentar(
-        conn, {c: -v for c, v in posicion.items()}, origen, f"{clave}:O", actor
+        conn, {c: -v for c, v in neto.items()}, origen, f"{clave}:O", actor
     )
-    entrada = _asentar(conn, posicion, destino, f"{clave}:D", actor)
+    entrada = _asentar(conn, neto, destino, f"{clave}:D", actor)
 
     referencia = f"solicitud {id_solicitud}, asientos {salida or '-'}/{entrada or '-'}"
     if filas:
@@ -440,9 +486,7 @@ def ejecutar(
             ],
         )
         conn.execute(
-            update(_CUENTA)
-            .where(_CUENTA.c.IdAgencia == origen, _CUENTA.c.Estado != "Cerrada")
-            .values(IdAgencia=destino)
+            update(_CUENTA).where(*_cuentas_de(origen)).values(IdAgencia=destino)
         )
     if vigentes:
         conn.execute(
@@ -459,9 +503,7 @@ def ejecutar(
             ],
         )
         conn.execute(
-            update(_CREDITO)
-            .where(_CREDITO.c.IdCredito.in_([f["IdCredito"] for f in vigentes]))
-            .values(IdAgencia=destino)
+            update(_CREDITO).where(*_creditos_de(origen)).values(IdAgencia=destino)
         )
     return len(filas), len(vigentes)
 

@@ -128,11 +128,12 @@ _CUENTA = table(
     schema="Cuentas",
 )
 _CREDITO = table("Credito", column("IdAgencia"), column("Estado"), schema="Credito")
-_SOLICITUD, _ORDEN, _ASIENTO = (
+_SOLICITUD, _ORDEN, _RECIBIDA, _ASIENTO = (
     table(nombre, column("IdAgencia"), column("Estado"), schema=esquema)
     for nombre, esquema in (
         ("CreditoSolicitud", "Credito"),
         ("OrdenInterbancaria", "Transacciones"),
+        ("TransferenciaRecibida", "Transacciones"),
         ("AsientoContable", "Contabilidad"),
     )
 )
@@ -361,6 +362,10 @@ def operaciones_en_curso(conn: Connection, id_agencia: str) -> list[str]:
             ("REGISTRADA", "REVISION_MANUAL", "APROBADA"),
         ),
         "órdenes interbancarias en curso": (_ORDEN, ("Creada", "Aprobada", "Enviada")),
+        "interbancarias recibidas sin aplicar": (
+            _RECIBIDA,
+            ("Pendiente", "EnTransito"),
+        ),
         "asientos manuales pendientes": (
             _ASIENTO,
             ("BORRADOR", "PENDIENTE_APROBACION"),
