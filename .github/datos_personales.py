@@ -103,7 +103,9 @@ NO_PERSONAL = re.compile(
 
 # Dominios de los datos de prueba anteriores a la regla: se admiten solo en archivos de pruebas
 DOMINIOS_DE_PRUEBAS = {"correo.ec", "correo.com", "ejemplo.com"}
-ARCHIVO_DE_PRUEBAS = re.compile(r"(^|/)(tests?|e2e|__tests__)/|\.(test|spec)\.[jt]sx?$")
+ARCHIVO_DE_PRUEBAS = re.compile(
+    r"(?:(?:^|/)(?:tests?|e2e|__tests__)/)|(?:\.(?:test|spec)\.[jt]sx?$)"
+)
 
 
 def admitido_en_pruebas(archivo: str, valor: str) -> bool:
