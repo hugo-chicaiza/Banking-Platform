@@ -24,7 +24,15 @@ from app.core.security.hsm import HsmNoDisponible, es_pin_debil
 from app.main import app
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.identidad import Actor
-from app.modules.tarjetas import aprobacion, ciclo, repository, router, schemas, service
+from app.modules.tarjetas import (
+    aprobacion,
+    ciclo,
+    pruebas_router,
+    repository,
+    router,
+    schemas,
+    service,
+)
 from tests.pin_version import DriverLimitesSQL
 from tests.sesion import USUARIO, simular_sesion, usuario_con_roles
 from tests.tarjetas_hsm import HSM, PAN, instalar, pin_generado, pin_valido
@@ -107,7 +115,7 @@ def fuera_de_produccion(monkeypatch):
     prueba como en development.
     """
     monkeypatch.setattr(
-        router, "get_settings", lambda: SimpleNamespace(app_env="development")
+        pruebas_router, "get_settings", lambda: SimpleNamespace(app_env="development")
     )
 
 
@@ -1474,7 +1482,7 @@ def test_pin_block_prueba_body_invalido_400_sin_repetir_el_pin(client, seg, body
 
 def test_pin_block_prueba_no_existe_en_produccion(client, monkeypatch, seg):
     monkeypatch.setattr(
-        router, "get_settings", lambda: SimpleNamespace(app_env="production")
+        pruebas_router, "get_settings", lambda: SimpleNamespace(app_env="production")
     )
 
     r = client.post(PIN_BLOCK, json={"idTarjeta": 301, "pin": "7392"})

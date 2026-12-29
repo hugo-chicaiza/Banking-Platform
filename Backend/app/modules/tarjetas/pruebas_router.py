@@ -12,11 +12,16 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.config.settings import get_settings
-from app.core.database.db import seguridad
 from app.core.security.auth import require_auth, require_roles
 from app.core.security.modulos import require_modulo
 from app.modules.tarjetas import service
-from app.modules.tarjetas.router import MAX_INT, Db, _leer_json, _sin_cache
+from app.modules.tarjetas.router import (
+    MAX_INT,
+    Db,
+    _leer_json,
+    _sin_cache,
+    seguridad,
+)
 from app.modules.tarjetas.schemas import PinBlockPrueba, PinBlockPruebaEntrada
 
 
