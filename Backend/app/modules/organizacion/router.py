@@ -42,7 +42,7 @@ from app.modules.organizacion import (
     segmento,
     service,
 )
-from app.modules.organizacion.aprobacion import CODIGO_BAJA, TIPO_OBJETIVO
+from app.modules.organizacion.aprobacion import CODIGO_BAJA, TIPO_MATRIZ, TIPO_OBJETIVO
 from app.modules.organizacion.schemas import (
     ActividadConfigurada,
     Agencia,
@@ -64,7 +64,6 @@ from app.modules.organizacion.schemas import (
     PropuestaCierreAgencia,
     PropuestaEliminacionAgencia,
     ReasignacionCuentas,
-    ReasignacionResultado,
     RestauracionAgencia,
     SegmentoRegistro,
     SegmentoVigencia,
@@ -117,6 +116,7 @@ def _solicitar_baja(
     *,
     confirmacion: Literal["ELIMINAR"] | None = None,
     cierre: PropuestaCierreAgencia | None = None,
+    cambios: dict[str, Any] | None = None,
 ) -> service.SolicitarBaja:
     def solicitar(motivo: str | None) -> SolicitudAceptada:
         actor = aprobaciones.actual(usuario)
@@ -126,6 +126,8 @@ def _solicitar_baja(
             contenido.update(estado="E", confirmacion=confirmacion)
         if cierre is not None:
             contenido = cierre.model_dump(mode="json", by_alias=True)
+        if cambios is not None:
+            contenido = {**cambios, "motivo": motivo}
         id_solicitud = aprobaciones.servicio().solicitar(
             actor,
             CODIGO_BAJA,
@@ -328,7 +330,14 @@ def actualizar_agencia(
         ip_cliente(request.scope),
         obtener_trace_id(request.scope),
         usuario,
-        _solicitar_baja(request, usuario, id_agencia),
+        _solicitar_baja(
+            request,
+            usuario,
+            id_agencia,
+            cambios={"estado": "T", "tipoAgencia": payload.tipo_agencia}
+            if payload.tipo_agencia is not None and payload.estado != "I"
+            else None,
+        ),
     )
     return _respuesta_estado(resultado, response)
 
@@ -667,7 +676,8 @@ def situacion_cierre(
 
 @router.post(
     "/organizacion/agencias/{id_agencia}/cierre/reasignacion",
-    response_model=ReasignacionResultado,
+    response_model=SolicitudAceptada,
+    status_code=202,
     tags=["organizacion"],
     operation_id="OrganizacionAgenciaReasignarCuentas",
     dependencies=_ESCRITURA,
@@ -678,19 +688,23 @@ def reasignar_cuentas(
     datos: ReasignacionCuentas,
     request: Request,
     usuario: UsuarioActual,
-    modificado_por: UsuarioAuditoria,
-    conn: Db,
-) -> ReasignacionResultado:
-    aprobaciones.alcance_operativo(aprobaciones.actual(usuario), usuario, id_agencia)
-    return service.reasignar_cuentas(
-        conn,
-        id_agencia,
-        datos,
-        modificado_por,
+) -> SolicitudAceptada:
+    """Pide mover cuentas y créditos a otra oficina; lo aprueba una segunda persona.
+
+    Al aprobarse se contabiliza el traspaso de saldos entre las dos oficinas.
+    """
+    actor = aprobaciones.actual(usuario)
+    solicitar = _solicitar_baja(
+        request,
         usuario,
-        ip_cliente(request.scope),
-        obtener_trace_id(request.scope),
+        id_agencia,
+        cambios={
+            "estado": "R",
+            "idAgenciaDestino": datos.id_agencia_destino,
+            "actor": actor.id_interno,
+        },
     )
+    return solicitar(datos.motivo)
 
 
 @router.post(
@@ -747,7 +761,8 @@ def listar_actividades(
 
 @router.put(
     "/organizacion/actividades-oficina/{tipoAgencia}",
-    response_model=list[ActividadConfigurada],
+    response_model=SolicitudAceptada,
+    status_code=202,
     tags=["organizacion"],
     operation_id="OrganizacionActividadOficinaGuardar",
     dependencies=_ESCRITURA,
@@ -758,18 +773,18 @@ def guardar_actividades(
     datos: MatrizOficina,
     request: Request,
     usuario: UsuarioActual,
-    modificado_por: UsuarioAuditoria,
-    conn: Db,
-) -> list[ActividadConfigurada]:
-    return service.guardar_matriz(
-        conn,
-        tipo_agencia,
-        datos,
-        modificado_por,
-        usuario,
-        ip_cliente(request.scope),
-        obtener_trace_id(request.scope),
+) -> SolicitudAceptada:
+    """La matriz rige cuando la aprueba una segunda persona."""
+    actor = aprobaciones.actual(usuario)
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        CODIGO_BAJA,
+        Objetivo(TIPO_MATRIZ, tipo_agencia, None),
+        {**datos.model_dump(mode="json", by_alias=True), "actor": actor.id_interno},
+        datetime.now(ZoneInfo("America/Guayaquil")).date(),
+        aprobaciones.contexto(request, usuario),
     )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
 
 
 @router.get(

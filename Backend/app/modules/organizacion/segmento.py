@@ -53,7 +53,7 @@ def vigente(conn: Connection, fecha: date) -> int | None:
             (_HISTORIAL.c.VigenteHasta.is_(None))
             | (_HISTORIAL.c.VigenteHasta >= fecha),
         )
-        .order_by(_HISTORIAL.c.VigenteDesde.desc())
+        .order_by(_HISTORIAL.c.VigenteDesde.desc(), _HISTORIAL.c.Anio.desc())
         .limit(1)
     ).scalar_one_or_none()
 
@@ -120,7 +120,12 @@ def registrar(
     conn.execute(
         update(_HISTORIAL)
         .where(_HISTORIAL.c.VigenteHasta.is_(None))
-        .values(VigenteHasta=desde - timedelta(days=1))
+        # Un año que nunca llegó a regir queda superado el mismo día, no invertido
+        .values(
+            VigenteHasta=max(
+                desde - timedelta(days=1), ultimo["vigente_desde"] if ultimo else desde
+            )
+        )
     )
     fila = {
         "anio": anio,

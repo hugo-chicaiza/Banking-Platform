@@ -128,6 +128,14 @@ _CUENTA = table(
     schema="Cuentas",
 )
 _CREDITO = table("Credito", column("IdAgencia"), column("Estado"), schema="Credito")
+_SOLICITUD, _ORDEN, _ASIENTO = (
+    table(nombre, column("IdAgencia"), column("Estado"), schema=esquema)
+    for nombre, esquema in (
+        ("CreditoSolicitud", "Credito"),
+        ("OrdenInterbancaria", "Transacciones"),
+        ("AsientoContable", "Contabilidad"),
+    )
+)
 
 
 def _fila(conn: Connection, sql: str, parametros: dict[str, Any]) -> Fila | None:
@@ -332,11 +340,6 @@ def cuentas_asignadas(conn: Connection, id_agencia: str) -> tuple[int, list[Fila
     return int(total), [dict(f) for f in filas]
 
 
-def reasignar_cuentas(conn: Connection, origen: str, destino: str) -> int:
-    sentencia = update(_CUENTA).where(_sin_cerrar(origen)).values(IdAgencia=destino)
-    return int(conn.execute(sentencia).rowcount)
-
-
 def tiene_creditos_vigentes(conn: Connection, id_agencia: str) -> bool:
     consulta = (
         select(_CREDITO.c.IdAgencia)
@@ -348,6 +351,32 @@ def tiene_creditos_vigentes(conn: Connection, id_agencia: str) -> bool:
         .with_hint(_CREDITO, "WITH (HOLDLOCK)", dialect_name="mssql")
     )
     return conn.execute(consulta).first() is not None
+
+
+# --- Operaciones en curso que impiden cerrar (no la desactivacion) ----------------
+def operaciones_en_curso(conn: Connection, id_agencia: str) -> list[str]:
+    consultas = {
+        "solicitudes de crédito pendientes": (
+            _SOLICITUD,
+            ("REGISTRADA", "REVISION_MANUAL", "APROBADA"),
+        ),
+        "órdenes interbancarias en curso": (_ORDEN, ("Creada", "Aprobada", "Enviada")),
+        "asientos manuales pendientes": (
+            _ASIENTO,
+            ("BORRADOR", "PENDIENTE_APROBACION"),
+        ),
+    }
+    return [
+        nombre
+        for nombre, (tabla, estados) in consultas.items()
+        if conn.execute(
+            select(tabla.c.IdAgencia)
+            .where(tabla.c.IdAgencia == id_agencia, tabla.c.Estado.in_(estados))
+            .limit(1)
+            .with_hint(tabla, "WITH (HOLDLOCK)", dialect_name="mssql")
+        ).first()
+        is not None
+    ]
 
 
 # --- Dependencias que impiden desactivar ------------------------------------------

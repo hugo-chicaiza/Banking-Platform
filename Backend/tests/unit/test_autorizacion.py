@@ -1653,6 +1653,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
         "/api/v1/organizacion/agencias/{id_agencia}/cierre",
         "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion",
+        "/api/v1/organizacion/actividades-oficina/{tipoAgencia}",
         "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
         "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso",
         "/api/v1/creditos/solicitudes/desembolsos/pendientes",

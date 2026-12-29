@@ -1,0 +1,411 @@
+"""PAR-I01: traspaso contable al reasignar una oficina, sobre un mayor en memoria.
+
+No sustituye la prueba en SQL Server: aquí se comprueba qué líneas genera el traspaso y
+que el mayor de cada oficina siga cuadrando con sus cuentas y créditos.
+"""
+
+from collections import defaultdict
+from datetime import date, datetime
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import Connection, create_engine, text
+
+from app.modules.contabilidad.asientos import ErrorContable, resolver_lineas
+from app.modules.contabilidad.plantillas import _validar_lineas_traspaso
+from app.modules.organizacion import traspaso
+
+CAPITAL, RETENIDO, INTERES, CARTERA, POR_COBRAR, PROVISION = 1, 2, 3, 4, 5, 6
+CAJA, PUENTE = 8, 9
+CONTABLES_DE_CUENTAS = {CAPITAL, RETENIDO, INTERES}
+ROLES = {
+    CAPITAL: "CAPITAL",
+    RETENIDO: "RESTRINGIDO",
+    INTERES: "INTERES_POR_PAGAR",
+    CARTERA: "CARTERA",
+    POR_COBRAR: "INTERES_POR_COBRAR",
+    PROVISION: "PROVISION",
+}
+PLANTILLA = [
+    {
+        "TipoMovimiento": lado,
+        "OrigenCuenta": origen,
+        "CodigoRol": None if origen == "FIJA" else "CAPITAL",
+        "ComponenteImporte": base,
+        "IdCuentaContable": PUENTE if origen == "FIJA" else None,
+        "Estado": True,
+        "EsImputable": True,
+        "CodigoCuenta": "1990",
+    }
+    for lado, origen, base in (
+        ("DEBITO", "PRODUCTO", "PRINCIPAL"),
+        ("CREDITO", "FIJA", "PRINCIPAL"),
+        ("DEBITO", "FIJA", "TOTAL"),
+        ("CREDITO", "CONTRAPRODUCTO", "TOTAL"),
+    )
+]
+ESQUEMA = """
+ATTACH DATABASE ':memory:' AS Cuentas;
+ATTACH DATABASE ':memory:' AS Credito;
+ATTACH DATABASE ':memory:' AS Contabilidad;
+ATTACH DATABASE ':memory:' AS Transacciones;
+CREATE TABLE Cuentas.Cuenta (IdCuenta, IdSubProducto, IdAgencia, Estado, Saldo);
+CREATE TABLE Cuentas.CuentaEvento (IdCuenta, TipoEvento, EstadoAnterior, EstadoActual,
+    Detalle, RealizadoPor, IdAgencia, FechaEvento);
+CREATE TABLE Cuentas.Retencion (IdRetencion, IdCuenta, Monto, MontoPagado, Estado,
+    IdAsiento);
+CREATE TABLE Credito.Credito (IdCredito, IdAgencia, IdCuentaDesembolso,
+    CapitalPendiente, Estado, FechaDesembolso);
+CREATE TABLE Credito.CreditoEvento (IdCredito, TipoEvento, Detalle, UsuarioID);
+CREATE TABLE Credito.CreditoClasificacion (IdCredito, Anio, Mes);
+CREATE TABLE Contabilidad.AsientoContable (IdAsientoContable INTEGER PRIMARY KEY,
+    IdAgencia, Estado, IdTransaccion, FechaSistema, Clave);
+CREATE TABLE Contabilidad.MovimientosContables (IdAsientoContable, IdCuentaContable,
+    IdAgencia, TipoMovimiento, Monto);
+CREATE TABLE Contabilidad.CuentaProducto (IdClase, IdCuentaContable);
+CREATE TABLE Contabilidad.ClaseCuentaProducto (IdClase, CodigoRol);
+CREATE TABLE Contabilidad.CuentasContables (IdCuentaContable, CodigoCuenta);
+"""
+
+
+def _sql(conn: Connection, sql: str, **valores: Any) -> Any:
+    return conn.execute(text(sql), valores)
+
+
+def _asiento(
+    conn: Connection,
+    agencia: str,
+    lineas: list[tuple[int, str, Any]],
+    clave: str = "",
+) -> int:
+    numero = _sql(
+        conn,
+        "INSERT INTO Contabilidad.AsientoContable (IdAgencia, Estado, Clave)"
+        " VALUES (:a, 'CONTABILIZADO', :c)",
+        a=agencia,
+        c=clave,
+    ).lastrowid
+    for cuenta, lado, monto in lineas:
+        _sql(
+            conn,
+            "INSERT INTO Contabilidad.MovimientosContables VALUES (:n,:c,:a,:l,:m)",
+            n=numero,
+            c=cuenta,
+            a=agencia,
+            l=lado,
+            m=float(monto),
+        )
+    return int(numero)
+
+
+@pytest.fixture
+def base(monkeypatch: pytest.MonkeyPatch):
+    """Oficina 001: cuentas 1 y 2 y un crédito; oficina 002: cuenta 3."""
+    motor = create_engine("sqlite:///:memory:")
+    with motor.connect() as conn:
+        for sentencia in ESQUEMA.split(";"):
+            if sentencia.strip():
+                _sql(conn, sentencia)
+        for cuenta, agencia, saldo in (
+            (1, "001", 100),
+            (2, "001", 50),
+            (3, "002", 200),
+        ):
+            _sql(
+                conn,
+                "INSERT INTO Cuentas.Cuenta VALUES (:c, 10, :a, 'Activa', :s)",
+                c=cuenta,
+                a=agencia,
+                s=saldo,
+            )
+        _sql(conn, "INSERT INTO Cuentas.Retencion VALUES (1,1,20,0,'Activa',99)")
+        _sql(
+            conn,
+            "INSERT INTO Credito.Credito VALUES (7,'001',1,500,'Vigente','2026-12-10')",
+        )
+        for contable, rol in ROLES.items():
+            _sql(
+                conn,
+                "INSERT INTO Contabilidad.ClaseCuentaProducto VALUES (:c, :r)",
+                c=contable,
+                r=rol,
+            )
+            _sql(
+                conn,
+                "INSERT INTO Contabilidad.CuentaProducto VALUES (:c, :c)",
+                c=contable,
+            )
+        for contable in (*ROLES, CAJA, PUENTE):
+            _sql(
+                conn,
+                "INSERT INTO Contabilidad.CuentasContables VALUES (:c, :n)",
+                c=contable,
+                n=f"C{contable}",
+            )
+        _asiento(conn, "001", [(CAJA, "DEBITO", 150), (CAPITAL, "CREDITO", 150)])
+        _asiento(conn, "001", [(CAPITAL, "DEBITO", 20), (RETENIDO, "CREDITO", 20)])
+        _asiento(conn, "001", [(CAJA, "DEBITO", 3), (INTERES, "CREDITO", 3)])
+        _asiento(conn, "001", [(CARTERA, "DEBITO", 500), (CAJA, "CREDITO", 500)])
+        _asiento(conn, "001", [(POR_COBRAR, "DEBITO", 7), (CAJA, "CREDITO", 7)])
+        _asiento(conn, "001", [(CAJA, "DEBITO", 5), (PROVISION, "CREDITO", 5)])
+        _asiento(conn, "002", [(CAJA, "DEBITO", 200), (CAPITAL, "CREDITO", 200)])
+        conn.commit()
+
+        def generar(conexion: Connection, operacion: Any) -> int:
+            previo = _sql(
+                conexion,
+                "SELECT IdAsientoContable FROM Contabilidad.AsientoContable"
+                " WHERE Clave=:c",
+                c=operacion.clave_evento,
+            ).scalar()
+            if previo:
+                return previo
+            lineas = resolver_lineas(
+                PLANTILLA,
+                operacion.importes,
+                conn=conexion,
+                distribuciones=operacion.distribuciones,
+            )
+            return _asiento(
+                conexion,
+                operacion.id_agencia,
+                [(l["cuenta"], l["lado"], l["monto"]) for l in lineas],
+                operacion.clave_evento,
+            )
+
+        monkeypatch.setattr(traspaso, "generar_asiento", generar)
+        monkeypatch.setattr(
+            "app.modules.contabilidad.repository.cuenta_para_plantilla",
+            lambda *_: {"Estado": True, "EsImputable": True, "CodigoCuenta": "2101"},
+        )
+        monkeypatch.setattr(traspaso, "resolver_id_fecha_contable", lambda *_: 1)
+        monkeypatch.setattr(
+            traspaso, "ahora_ecuador", lambda: datetime(2026, 12, 28, 10)
+        )
+        monkeypatch.setattr(traspaso, "cuenta_contable", lambda *_: CAPITAL)
+        monkeypatch.setattr(
+            traspaso.retenciones, "_roles_originales", lambda *_: (CAPITAL, RETENIDO)
+        )
+        monkeypatch.setattr(traspaso.intereses_repository, "instalado", lambda _: True)
+        monkeypatch.setattr(
+            traspaso.intereses_repository,
+            "pendientes",
+            lambda *_: [SimpleNamespace(IdCuenta=2, IdPasivo=INTERES, Contabilizado=3)],
+        )
+        yield conn
+
+
+def _mayor(conn: Connection, agencia: str) -> dict[int, Decimal]:
+    filas = _sql(
+        conn,
+        "SELECT IdCuentaContable, SUM(CASE TipoMovimiento WHEN 'DEBITO' THEN Monto"
+        " ELSE -Monto END) FROM Contabilidad.MovimientosContables"
+        " WHERE IdAgencia=:a GROUP BY IdCuentaContable",
+        a=agencia,
+    )
+    return {c: Decimal(str(round(v, 2))) for c, v in filas if round(v, 2)}
+
+
+def _operativo(conn: Connection, agencia: str) -> dict[int, Decimal]:
+    """Saldo deudor que las cuentas y créditos de la oficina exigen en el mayor."""
+    saldos: dict[int, Decimal] = defaultdict(Decimal)
+    for cuenta, saldo in _sql(
+        conn,
+        "SELECT IdCuenta, Saldo FROM Cuentas.Cuenta WHERE IdAgencia=:a",
+        a=agencia,
+    ).all():
+        retenido = 20 if cuenta == 1 else 0
+        saldos[CAPITAL] -= Decimal(saldo) - retenido
+        saldos[RETENIDO] -= retenido
+        saldos[INTERES] -= 3 if cuenta == 2 else 0
+    for (capital,) in _sql(
+        conn,
+        "SELECT CapitalPendiente FROM Credito.Credito WHERE IdAgencia=:a",
+        a=agencia,
+    ):
+        saldos[CARTERA] += Decimal(capital)
+        saldos[POR_COBRAR] += 7
+        saldos[PROVISION] -= 5
+    return {c: v for c, v in saldos.items() if v}
+
+
+def _sin_caja(mayor: dict[int, Decimal]) -> dict[int, Decimal]:
+    return {c: v for c, v in mayor.items() if c not in (CAJA, PUENTE)}
+
+
+def _codigo(error: pytest.ExceptionInfo[HTTPException]) -> str:
+    detalle: Any = error.value.detail
+    return str(detalle["code"])
+
+
+def _mover(conn: Connection) -> tuple[int, int]:
+    return traspaso.ejecutar(conn, "001", "002", actor=4, id_solicitud=31)
+
+
+def test_traspaso_cuadra_por_oficina_antes_despues_y_tras_un_retiro(
+    base: Connection,
+) -> None:
+    for agencia in ("001", "002"):
+        assert _sin_caja(_mayor(base, agencia)) == _operativo(base, agencia)
+    assert traspaso.diferencias(base, "001") == []
+
+    assert _mover(base) == (2, 1)
+
+    assert _sin_caja(_mayor(base, "001")) == _operativo(base, "001") == {}
+    assert _sin_caja(_mayor(base, "002")) == _operativo(base, "002")
+    puente = _mayor(base, "001").get(PUENTE, 0) + _mayor(base, "002").get(PUENTE, 0)
+    assert puente == 0
+    for numero, debe, haber in _sql(
+        base,
+        "SELECT IdAsientoContable,"
+        " SUM(CASE TipoMovimiento WHEN 'DEBITO' THEN Monto ELSE 0 END),"
+        " SUM(CASE TipoMovimiento WHEN 'CREDITO' THEN Monto ELSE 0 END)"
+        " FROM Contabilidad.MovimientosContables GROUP BY IdAsientoContable",
+    ):
+        assert round(debe, 2) == round(haber, 2), numero
+    eventos = _sql(base, "SELECT IdCuenta, IdAgencia FROM Cuentas.CuentaEvento")
+    assert eventos.all() == [(1, "001"), (2, "001")]
+    creditos = _sql(base, "SELECT IdCredito, TipoEvento FROM Credito.CreditoEvento")
+    assert creditos.all() == [(7, "CRE_REASIGNACION")]
+
+    # Retiro de 30 de una cuenta trasladada, ya en la oficina de destino
+    _sql(base, "UPDATE Cuentas.Cuenta SET Saldo=Saldo-30 WHERE IdCuenta=1")
+    _asiento(base, "002", [(CAPITAL, "DEBITO", 30), (CAJA, "CREDITO", 30)])
+    assert _sin_caja(_mayor(base, "002")) == _operativo(base, "002")
+
+
+def test_reintento_no_duplica(base: Connection) -> None:
+    _mover(base)
+    antes = _mayor(base, "002")
+    assert _mover(base) == (0, 0)
+    assert _mayor(base, "002") == antes
+
+
+def test_la_diferencia_por_otra_oficina_se_conserva_y_se_informa(
+    base: Connection,
+) -> None:
+    """Depósito de 10 en la oficina 002 para una cuenta de la 001."""
+    _sql(base, "UPDATE Cuentas.Cuenta SET Saldo=Saldo+10 WHERE IdCuenta=1")
+    _asiento(base, "002", [(CAJA, "DEBITO", 10), (CAPITAL, "CREDITO", 10)])
+    previa = [{"codigo_cuenta": "C1", "importe": Decimal(10)}]
+    assert traspaso.diferencias(base, "001") == previa
+    _mover(base)
+    assert traspaso.diferencias(base, "001") == previa
+    total = _sin_caja(_mayor(base, "001"))[CAPITAL] + _mayor(base, "002")[CAPITAL]
+    assert total == sum(
+        _operativo(base, a).get(CAPITAL, Decimal(0)) for a in ("001", "002")
+    )
+
+
+@pytest.mark.parametrize(
+    ("fallo", "codigo"),
+    [
+        (ErrorContable("Período cerrado."), "CONTABILIZACION_TRASPASO_RECHAZADA"),
+        (
+            HTTPException(409, {"code": "PLANTILLA_NO_DEFINIDA"}),
+            "PLANTILLA_NO_DEFINIDA",
+        ),
+    ],
+)
+def test_sin_contabilidad_no_se_mueve_nada(
+    base: Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    fallo: Exception,
+    codigo: str,
+) -> None:
+    def rechazar(*_: Any) -> int:
+        raise fallo
+
+    monkeypatch.setattr(traspaso, "generar_asiento", rechazar)
+    with pytest.raises(HTTPException) as error:
+        _mover(base)
+    assert _codigo(error) == codigo
+    base.rollback()
+    assert _operativo(base, "001")[CARTERA] == 500
+
+
+def test_cartera_que_no_concilia_se_rechaza(base: Connection) -> None:
+    _sql(base, "UPDATE Credito.Credito SET CapitalPendiente=499")
+    with pytest.raises(HTTPException) as error:
+        _mover(base)
+    assert _codigo(error) == "CARTERA_NO_CONCILIADA"
+
+
+def test_bloqueos_por_credito_cruzado_y_calificacion_pendiente(
+    base: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    creditos = traspaso.creditos
+    monkeypatch.setattr(
+        traspaso,
+        "creditos",
+        lambda *a: [
+            {**f, "FechaDesembolso": date.fromisoformat(str(f["FechaDesembolso"]))}
+            for f in creditos(*a)
+        ],
+    )
+    assert traspaso.bloqueos(base, "001") == []
+    _sql(base, "UPDATE Credito.Credito SET IdCuentaDesembolso=3")
+    _sql(base, "UPDATE Credito.Credito SET FechaDesembolso=:f", f=date(2026, 11, 2))
+    assert len(traspaso.bloqueos(base, "001")) == 2
+
+
+def test_reverso_anterior_al_traspaso_se_rechaza(base: Connection) -> None:
+    _sql(
+        base,
+        "CREATE TABLE Transacciones.Transaccion (IdTransaccion, IdCuenta,"
+        " IdCuentaDestino)",
+    )
+    for numero, agencia in ((1, "001"), (2, "003")):
+        _sql(
+            base,
+            "INSERT INTO Transacciones.Transaccion VALUES (:n, 1, NULL)",
+            n=numero,
+        )
+        _sql(
+            base,
+            "INSERT INTO Contabilidad.AsientoContable (IdAgencia, IdTransaccion,"
+            " FechaSistema) VALUES (:a, :n, '2026-12-28 09:00:00.000000')",
+            a=agencia,
+            n=numero,
+        )
+    traspaso.exigir_reverso_sin_traspaso(base, 1)
+    _sql(
+        base,
+        "INSERT INTO Cuentas.CuentaEvento (IdCuenta, TipoEvento, IdAgencia,"
+        " FechaEvento) VALUES (1, :t, '001', '2026-12-28 15:00:00.000000')",
+        t=traspaso.TIPO_EVENTO_CUENTA,
+    )
+    with pytest.raises(HTTPException) as error:
+        _fechas(base, 1)
+    assert _codigo(error) == "OPERACION_DE_OFICINA_TRASPASADA"
+    _fechas(base, 2)  # hecha en una tercera oficina: se permite
+
+
+def _fechas(conn: Connection, transaccion: int) -> None:
+    """SQLite devuelve las fechas como texto: se convierten antes de comparar."""
+    ejecutar = conn.execute
+
+    def con_fechas(sentencia: Any, *args: Any) -> Any:
+        filas = [
+            tuple(datetime.fromisoformat(v) for v in fila)
+            for fila in ejecutar(sentencia, *args)
+        ]
+        return SimpleNamespace(all=lambda: filas)
+
+    conn.execute = con_fechas  # type: ignore[method-assign]
+    try:
+        traspaso.exigir_reverso_sin_traspaso(conn, transaccion)
+    finally:
+        conn.execute = ejecutar  # type: ignore[method-assign]
+
+
+def test_plantilla_de_traspaso_exige_una_sola_cuenta_puente() -> None:
+    _validar_lineas_traspaso(PLANTILLA)
+    otra = [dict(l) for l in PLANTILLA]
+    otra[2]["IdCuentaContable"] = CAJA
+    with pytest.raises(HTTPException) as error:
+        _validar_lineas_traspaso(otra)
+    assert _codigo(error) == "MATRIZ_TRASPASO_INVALIDA"

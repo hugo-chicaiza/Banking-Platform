@@ -24,6 +24,15 @@ from app.modules.transacciones.contabilidad_ventanilla import ConfiguracionCanal
 from app.modules.transacciones.dependencias import Numeracion
 from tests.sesion import usuario_con_roles
 
+
+@pytest.fixture(autouse=True)
+def sin_matriz_de_oficina(monkeypatch: pytest.MonkeyPatch) -> None:
+    """La matriz por oficina (PAR-I01) se prueba en test_par_i01_actividades."""
+    monkeypatch.setattr(
+        "app.modules.organizacion.actividades.verificar", lambda *_: None
+    )
+
+
 FECHA = date(2026, 12, 8)
 OBJETIVO = Objetivo("Cuenta", "501", "001")
 

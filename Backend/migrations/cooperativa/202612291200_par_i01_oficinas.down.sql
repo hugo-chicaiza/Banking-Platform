@@ -66,6 +66,7 @@ BEGIN
         DatosAdicionales, TipoCooperativa, ReferenciaAutorizacionTerceros;
 END;
 ALTER SECURITY POLICY Aislamiento.Entidad_Organizacion WITH (STATE = ON);
+-- CK_CuentaEvento_Tipo conserva ReasignacionOficina: la historia ya puede usarlo.
 COMMIT TRANSACTION;
 END TRY
 BEGIN CATCH

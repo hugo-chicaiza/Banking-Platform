@@ -1,0 +1,129 @@
+"""PAR-I01: reasignación, tipo de oficina y matriz se aplican con una segunda persona."""
+
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+from unittest.mock import MagicMock
+
+import pytest
+from fastapi import HTTPException
+
+from app.modules.aprobaciones.manejadores import registro_inicial
+from app.modules.aprobaciones.registro import Objetivo
+from app.modules.organizacion import actividades, aprobacion, service, traspaso
+
+OFICINA = Objetivo("Agencia", "005", "005")
+REASIGNAR = {
+    "estado": "R",
+    "idAgenciaDestino": "002",
+    "motivo": "Cierre",
+    "actor": 4,
+}
+FILA = {
+    "TipoAgencia": "Ventanilla",
+    "Estado": "A",
+    "FechaCreacion": datetime(2020, 1, 1),
+}
+
+
+def _codigo(error: pytest.ExceptionInfo[HTTPException]) -> str:
+    detalle: Any = error.value.detail
+    return str(detalle["code"])
+
+
+@pytest.fixture
+def manejador(monkeypatch: pytest.MonkeyPatch) -> aprobacion.BajaAgencia:
+    propio = aprobacion.BajaAgencia()
+    monkeypatch.setattr(propio, "_leer", lambda *_: FILA)
+    monkeypatch.setattr(propio, "version", lambda *_: "v1")
+    monkeypatch.setattr(service, "validar_reasignacion", lambda *_: None)
+    monkeypatch.setattr(service, "validar_cambio_tipo", lambda *_: None)
+    monkeypatch.setattr(traspaso, "cuentas", lambda *_: [{}, {}])
+    monkeypatch.setattr(traspaso, "creditos", lambda *_: [{}])
+    monkeypatch.setattr(traspaso, "exigir_plantilla", lambda *_: None)
+    monkeypatch.setattr(
+        traspaso,
+        "diferencias",
+        lambda *_: [{"codigo_cuenta": "2101", "importe": Decimal("10.00")}],
+    )
+    return propio
+
+
+def test_reasignacion_congela_lo_aprobado_y_avisa_diferencias(
+    manejador: aprobacion.BajaAgencia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan = manejador.preparar(MagicMock(), OFICINA, REASIGNAR, date(2026, 12, 28))
+    assert (plan.contenido["totalCuentas"], plan.contenido["totalCreditos"]) == (2, 1)
+    assert plan.antes["diferenciasSaldo"] == [
+        {"codigoCuenta": "2101", "importe": "10.00"}
+    ]
+    ejecutar = MagicMock()
+    monkeypatch.setattr(traspaso, "ejecutar", ejecutar)
+    manejador.aplicar(MagicMock(), OFICINA, plan.contenido, "solicitante", 31)
+    assert ejecutar.call_args.args[1:] == ("005", "002")
+    assert ejecutar.call_args.kwargs == {"actor": 4, "id_solicitud": 31}
+
+    ejecutar.reset_mock()
+    monkeypatch.setattr(traspaso, "cuentas", lambda *_: [{}, {}, {}])
+    with pytest.raises(HTTPException) as error:
+        manejador.aplicar(MagicMock(), OFICINA, plan.contenido, "solicitante", 31)
+    assert _codigo(error) == "SOLICITUD_DESACTUALIZADA"
+    ejecutar.assert_not_called()
+
+
+def test_reasignacion_sin_nada_que_mover(
+    manejador: aprobacion.BajaAgencia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(traspaso, "cuentas", lambda *_: [])
+    monkeypatch.setattr(traspaso, "creditos", lambda *_: [])
+    with pytest.raises(HTTPException) as error:
+        manejador.preparar(MagicMock(), OFICINA, REASIGNAR, date(2026, 12, 28))
+    assert _codigo(error) == "NADA_QUE_REASIGNAR"
+
+
+def test_cambio_de_tipo_se_aplica_al_aprobar(
+    manejador: aprobacion.BajaAgencia, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contenido = {"estado": "T", "tipoAgencia": "Agencia", "motivo": "Crece"}
+    monkeypatch.setattr(
+        service,
+        "a_respuesta",
+        lambda _: MagicMock(model_dump=lambda **__: {"tipoAgencia": "Ventanilla"}),
+    )
+    plan = manejador.preparar(MagicMock(), OFICINA, contenido, date(2026, 12, 28))
+    assert plan.despues == {"tipoAgencia": "Agencia"}
+    actualizar = MagicMock()
+    monkeypatch.setattr(aprobacion.repository, "actualizar_agencia", actualizar)
+    manejador.aplicar(MagicMock(), OFICINA, plan.contenido, "solicitante", 1)
+    assert actualizar.call_args.args[1:] == ("005", {"tipo_agencia": "Agencia"})
+
+
+def test_matriz_se_valida_al_pedirla_y_solo_se_guarda_al_aprobar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(actividades, "listar", lambda *_: [])
+    reemplazar = MagicMock()
+    monkeypatch.setattr(actividades, "reemplazar", reemplazar)
+    objetivo = Objetivo("MatrizOficina", "CNB", None)
+    contenido = {
+        "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
+        "motivo": "Alta",
+        "actor": 4,
+    }
+    conn = MagicMock()
+    matriz = aprobacion.MatrizActividades()
+    plan = matriz.preparar(conn, objetivo, contenido, date(2026, 12, 28))
+    conn.begin_nested.return_value.rollback.assert_called_once()
+    matriz.aplicar(conn, objetivo, plan.contenido, "solicitante", 2)
+    assert reemplazar.call_count == 2
+
+
+def test_las_dos_operaciones_usan_el_codigo_ya_catalogado() -> None:
+    registro = registro_inicial()
+    for tipo in ("Agencia", "MatrizOficina"):
+        operacion = registro.obtener("ORG-AGENCIA-EDITAR", tipo)
+        assert operacion.permiso_aprobacion == "agencias:aprobar"
+    baja = registro.obtener("ORG-AGENCIA-EDITAR", "Agencia")
+    assert callable(baja.evento_ejecucion)
+    assert baja.evento_ejecucion({"motivo": "Baja"}) == "ORG_AGENCIA_ESTADO"
+    assert baja.evento_ejecucion({"estado": "R"}) == "ORG_AGENCIA_EDITADA"

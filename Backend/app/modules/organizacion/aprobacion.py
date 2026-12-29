@@ -1,23 +1,32 @@
 """Baja de agencias con el registro de operaciones de E0-08."""
 
+import hashlib
+import json
 import re
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import Connection
+from sqlalchemy.exc import IntegrityError
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
-from app.modules.organizacion import repository, service
+from app.modules.organizacion import actividades, repository, service, traspaso
 from app.modules.organizacion.schemas import (
     PropuestaBajaAgencia,
     PropuestaCierreAgencia,
     PropuestaEliminacionAgencia,
+    PropuestaMatriz,
+    PropuestaReasignacion,
+    PropuestaTipoOficina,
 )
 
 CODIGO_BAJA = "ORG-AGENCIA-EDITAR"
 TIPO_OBJETIVO = "Agencia"
+TIPO_MATRIZ = "MatrizOficina"
+# Cuánto puede tardar en registrarse el cierre de una oficina que ya dejó de atender
+DIAS_REGISTRO_CIERRE = 30
 
 
 class BajaAgencia:
@@ -67,13 +76,20 @@ class BajaAgencia:
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         fila = self._leer(conn, objetivo)
-        datos, _, destino = self._cambio(conn, objetivo, contenido, fila)
-        if isinstance(datos, PropuestaCierreAgencia) and datos.fecha_cierre > hoy:
-            raise problema(
-                422,
-                "FECHA_CIERRE_FUTURA",
-                "Solicite el cierre en la fecha en que la oficina deja de atender.",
+        if contenido.get("estado") == "R":
+            return self._preparar_reasignacion(conn, objetivo, contenido, fila)
+        if contenido.get("estado") == "T":
+            tipo = self._cambio_tipo(conn, objetivo, contenido, fila)
+            actual = service.a_respuesta(fila).model_dump(mode="json", by_alias=True)
+            return Plan(
+                tipo.model_dump(mode="json", by_alias=True),
+                actual,
+                {**actual, "tipoAgencia": tipo.tipo_agencia},
+                self.version(conn, objetivo),
             )
+        datos, _, destino = self._cambio(conn, objetivo, contenido, fila)
+        if isinstance(datos, PropuestaCierreAgencia):
+            _exigir_fecha_cierre(datos.fecha_cierre, fila, hoy)
         antes = service.a_respuesta(fila).model_dump(mode="json", by_alias=True)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
@@ -81,6 +97,68 @@ class BajaAgencia:
             {**antes, "estado": destino},
             self.version(conn, objetivo),
         )
+
+    def _reasignacion(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        fila: dict[str, Any],
+    ) -> tuple[PropuestaReasignacion, int, int]:
+        datos = _validar(PropuestaReasignacion, contenido)
+        service.validar_reasignacion(conn, objetivo.id, fila, datos.id_agencia_destino)
+        total_cuentas = len(traspaso.cuentas(conn, objetivo.id))
+        total_creditos = len(traspaso.creditos(conn, objetivo.id))
+        if not total_cuentas and not total_creditos:
+            raise problema(
+                409, "NADA_QUE_REASIGNAR", "La oficina no tiene cuentas ni créditos."
+            )
+        traspaso.exigir_plantilla(conn)
+        return datos, total_cuentas, total_creditos
+
+    def _preparar_reasignacion(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        fila: dict[str, Any],
+    ) -> Plan:
+        datos, total_cuentas, total_creditos = self._reasignacion(
+            conn, objetivo, contenido, fila
+        )
+        datos = datos.model_copy(
+            update={
+                "total_cuentas": total_cuentas,
+                "total_creditos": total_creditos,
+            }
+        )
+        previas = [
+            {"codigoCuenta": d["codigo_cuenta"], "importe": str(d["importe"])}
+            for d in traspaso.diferencias(conn, objetivo.id)
+        ]
+        antes = {
+            "idAgencia": objetivo.id,
+            "totalCuentas": total_cuentas,
+            "totalCreditos": total_creditos,
+            "diferenciasSaldo": previas,
+        }
+        return Plan(
+            datos.model_dump(mode="json", by_alias=True),
+            antes,
+            {**antes, "idAgencia": datos.id_agencia_destino},
+            self.version(conn, objetivo),
+        )
+
+    def _cambio_tipo(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        fila: dict[str, Any],
+    ) -> PropuestaTipoOficina:
+        datos = _validar(PropuestaTipoOficina, contenido)
+        service.validar_cambio_tipo(conn, objetivo.id, fila, datos.tipo_agencia)
+        return datos
 
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
         version = repository.version_agencia(conn, objetivo.id)
@@ -97,6 +175,30 @@ class BajaAgencia:
         id_solicitud: int,
     ) -> None:
         fila = self._leer(conn, objetivo)
+        if contenido.get("estado") == "R":
+            datos_r, cuentas, creditos = self._reasignacion(
+                conn, objetivo, contenido, fila
+            )
+            if (cuentas, creditos) != (datos_r.total_cuentas, datos_r.total_creditos):
+                raise problema(
+                    409,
+                    "SOLICITUD_DESACTUALIZADA",
+                    "Cambiaron las cuentas o los créditos de la oficina.",
+                )
+            traspaso.ejecutar(
+                conn,
+                objetivo.id,
+                datos_r.id_agencia_destino,
+                actor=datos_r.actor,
+                id_solicitud=id_solicitud,
+            )
+            return
+        if contenido.get("estado") == "T":
+            tipo = self._cambio_tipo(conn, objetivo, contenido, fila)
+            repository.actualizar_agencia(
+                conn, objetivo.id, {"tipo_agencia": tipo.tipo_agencia}
+            )
+            return
         datos, anterior, destino = self._cambio(conn, objetivo, contenido, fila)
         if isinstance(datos, PropuestaCierreAgencia):
             aplicado = repository.cerrar_agencia(
@@ -112,6 +214,104 @@ class BajaAgencia:
             )
 
 
+class MatrizActividades:
+    """La matriz decide qué se puede operar en cada oficina: la aprueban dos personas."""
+
+    def preparar(
+        self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
+    ) -> Plan:
+        datos = _validar(PropuestaMatriz, contenido)
+        antes = actividades.listar(conn, objetivo.id)
+        # Las transacciones y productos se comprueban al pedirlo, sin guardar nada
+        punto = conn.begin_nested()
+        try:
+            actividades.reemplazar(
+                conn,
+                objetivo.id,
+                [a.model_dump() for a in datos.actividades],
+                datos.actor,
+            )
+        except IntegrityError:
+            raise problema(
+                422, "ACTIVIDAD_INVALIDA", "Alguna transacción o producto no existe."
+            ) from None
+        finally:
+            punto.rollback()
+        cambio = datos.model_dump(mode="json", by_alias=True)
+        return Plan(
+            cambio,
+            {"tipoAgencia": objetivo.id, "actividades": antes},
+            {"tipoAgencia": objetivo.id, "actividades": cambio["actividades"]},
+            self.version(conn, objetivo),
+        )
+
+    def version(self, conn: Connection, objetivo: Objetivo) -> str:
+        filas = actividades.listar(conn, objetivo.id)
+        return hashlib.sha256(json.dumps(filas).encode()).hexdigest()[:32]
+
+    def aplicar(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        solicitante: str,
+        id_solicitud: int,
+    ) -> None:
+        datos = _validar(PropuestaMatriz, contenido)
+        actividades.reemplazar(
+            conn,
+            objetivo.id,
+            [a.model_dump() for a in datos.actividades],
+            datos.actor,
+        )
+
+
+def _validar[T: BaseModel](modelo: type[T], contenido: dict[str, Any]) -> T:
+    try:
+        return modelo.model_validate(contenido)
+    except ValidationError:
+        raise problema(
+            422, "CONTENIDO_INVALIDO", "La solicitud no cumple el contrato."
+        ) from None
+
+
+def _exigir_fecha_cierre(fecha: date, fila: dict[str, Any], hoy: date) -> None:
+    if fecha > hoy:
+        raise problema(
+            422,
+            "FECHA_CIERRE_FUTURA",
+            "Solicite el cierre en la fecha en que la oficina deja de atender.",
+        )
+    minima = max(
+        hoy - timedelta(days=DIAS_REGISTRO_CIERRE), fila["FechaCreacion"].date()
+    )
+    if fecha < minima:
+        raise problema(
+            422,
+            "FECHA_CIERRE_ANTIGUA",
+            f"La fecha de cierre no puede ser anterior al {minima.isoformat()}.",
+        )
+
+
+def _evento(cambio: dict[str, Any]) -> str:
+    if cambio.get("estado") in ("R", "T"):
+        return "ORG_AGENCIA_EDITADA"
+    return "ORG_AGENCIA_ESTADO"
+
+
+OPERACION_MATRIZ = Operacion(
+    CODIGO_BAJA,
+    TIPO_MATRIZ,
+    "cooperativa",
+    frozenset({"ADMIN"}),
+    "agencias:aprobar",
+    MatrizActividades(),
+    tabla_auditada="Organizacion.ActividadOficina",
+    evento_ejecucion="ORG_AGENCIA_EDITADA",
+    solicitud_directa=False,
+)
+
+
 OPERACION_BAJA = Operacion(
     CODIGO_BAJA,
     TIPO_OBJETIVO,
@@ -120,6 +320,6 @@ OPERACION_BAJA = Operacion(
     "agencias:aprobar",
     BajaAgencia(),
     tabla_auditada=service.TABLA,
-    evento_ejecucion="ORG_AGENCIA_ESTADO",
+    evento_ejecucion=_evento,
     solicitud_directa=False,
 )

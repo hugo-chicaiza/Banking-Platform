@@ -1,6 +1,7 @@
 """PAR-I01: cierre con reasignación, apertura autorizada y segmento con vigencia."""
 
-from datetime import date
+import sqlite3
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
 from unittest.mock import MagicMock
@@ -8,11 +9,14 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import create_engine, select, text
+from sqlalchemy.dialects import mssql
 
+from app.modules.organizacion import aprobacion, segmento, service
 from app.modules.organizacion import repository as repo
-from app.modules.organizacion import segmento, service
 from app.modules.organizacion.schemas import MatrizOficina, PropuestaCierreAgencia
 
+sqlite3.register_adapter(Decimal, str)
 VENTANILLA = {"TipoAgencia": "Ventanilla", "Estado": "A"}
 
 
@@ -29,6 +33,8 @@ def limpia(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setattr(repo, "dependencias_activas", lambda *_: [])
     monkeypatch.setattr(repo, "tiene_creditos_vigentes", lambda *_: False)
     monkeypatch.setattr(service, "_cajeros_vigentes", lambda _: False)
+    monkeypatch.setattr(repo, "operaciones_en_curso", lambda *_: [])
+    monkeypatch.setattr(service.traspaso, "diferencias", lambda *_: [])
     return monkeypatch
 
 
@@ -129,3 +135,113 @@ def test_matriz_vacia_o_repetida_se_rechaza() -> None:
     for actividades in ([], [fila, fila]):
         with pytest.raises(ValidationError):
             MatrizOficina.model_validate({"actividades": actividades, "motivo": "Alta"})
+
+
+def test_cierre_con_saldo_sin_regularizar_u_operaciones_en_curso(
+    limpia: pytest.MonkeyPatch,
+) -> None:
+    saldo = {"codigo_cuenta": "210135", "importe": Decimal("-10.00")}
+    limpia.setattr(service.traspaso, "diferencias", lambda *_: [saldo])
+    with pytest.raises(HTTPException) as error:
+        service.validar_cierre(MagicMock(), "005", VENTANILLA)
+    assert _codigo(error) == "AGENCIA_CON_SALDOS"
+    assert "210135" in str(error.value.detail)
+    limpia.setattr(
+        repo, "operaciones_en_curso", lambda *_: ["órdenes interbancarias en curso"]
+    )
+    with pytest.raises(HTTPException) as error:
+        service.validar_cierre(MagicMock(), "005", VENTANILLA)
+    assert _codigo(error) == "AGENCIA_CON_OPERACION"
+
+
+@pytest.mark.parametrize(
+    ("cierre", "codigo"),
+    [
+        (date(2026, 12, 28), None),
+        (date(2026, 12, 29), "FECHA_CIERRE_FUTURA"),
+        (date(2026, 11, 27), "FECHA_CIERRE_ANTIGUA"),
+        (date(2026, 11, 28), None),
+    ],
+)
+def test_fecha_de_cierre_acotada(cierre: date, codigo: str | None) -> None:
+    fila = {"FechaCreacion": datetime(2020, 1, 1)}
+    if codigo is None:
+        aprobacion._exigir_fecha_cierre(cierre, fila, date(2026, 12, 28))
+        return
+    with pytest.raises(HTTPException) as error:
+        aprobacion._exigir_fecha_cierre(cierre, fila, date(2026, 12, 28))
+    assert _codigo(error) == codigo
+
+
+@pytest.mark.parametrize("nuevo", [2, 1])
+def test_segmento_que_no_llego_a_regir_no_invierte_vigencias(nuevo: int) -> None:
+    """Baja que regía desde 2027-06 y al año siguiente se mantiene o sube."""
+    motor = create_engine("sqlite:///:memory:")
+    limites = {1: 80_000_000, 2: 20_000_000, 5: 0}
+    with motor.begin() as conn:
+        conn.execute(text("ATTACH DATABASE ':memory:' AS Organizacion"))
+        conn.execute(
+            text(
+                "CREATE TABLE Organizacion.SegmentoEntidad (Anio, FechaCorte,"
+                " ActivosCorte, Segmento, VigenteDesde, VigenteHasta, RegistradoPor)"
+            )
+        )
+        conn.execute(
+            text(
+                "CREATE TABLE Organizacion.LimiteSegmento"
+                " (VigenteDesde, Segmento, ActivosDesde)"
+            )
+        )
+        for numero, desde in limites.items():
+            conn.execute(
+                text(
+                    "INSERT INTO Organizacion.LimiteSegmento"
+                    " VALUES ('2019-08-02', :s, :d)"
+                ),
+                {"s": numero, "d": desde},
+            )
+        conn.execute(
+            text(
+                "INSERT INTO Organizacion.SegmentoEntidad VALUES"
+                " (2026, '2025-12-31', 1, 2, '2027-06-01', NULL, 1)"
+            )
+        )
+        activos = Decimal(90_000_000 if nuevo == 1 else 30_000_000)
+        tabla = segmento._HISTORIAL
+        previo = {"anio": 2026, "segmento": 2, "vigente_desde": date(2027, 6, 1)}
+        consulta = MagicMock()
+        consulta.mappings.return_value.one_or_none.return_value = previo
+        ejecutar = conn.execute
+        conn.execute = lambda s, *a: (  # type: ignore[method-assign]
+            consulta
+            if "UPDLOCK" in str(s.compile(dialect=mssql.dialect()))
+            else _limites(s, ejecutar, *a)
+        )
+        fila = segmento.registrar(
+            conn,
+            anio=2027,
+            fecha_corte=date(2026, 12, 31),
+            activos=activos,
+            segmento_ficha=None,
+            usuario=1,
+        )
+        conn.execute = ejecutar  # type: ignore[method-assign]
+        anterior = conn.execute(
+            select(tabla.c.VigenteHasta).where(tabla.c.Anio == 2026)
+        ).scalar_one()
+    assert fila["vigente_desde"] == date(2027, 6, 1)
+    assert str(anterior) == "2027-06-01"
+
+
+def _limites(sentencia: Any, ejecutar: Any, *args: Any) -> Any:
+    """SQLite devuelve las fechas como texto: los límites se leen como date."""
+    resultado = ejecutar(sentencia, *args)
+    if "LimiteSegmento" not in str(sentencia):
+        return resultado
+    filas = [
+        {**f, "VigenteDesde": date.fromisoformat(f["VigenteDesde"])}
+        for f in resultado.mappings()
+    ]
+    falso = MagicMock()
+    falso.mappings.return_value = filas
+    return falso

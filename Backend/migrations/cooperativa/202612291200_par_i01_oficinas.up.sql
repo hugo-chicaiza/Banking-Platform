@@ -127,11 +127,23 @@ BEGIN
     EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Común',
         @level0type=N'SCHEMA', @level0name=N'Organizacion',
         @level1type=N'TABLE', @level1name=N'LimiteSegmento';
-    -- Cuadro de la Res. 521-2019 (RO 10, 02/08/2019). El de 80 millones se actualiza cada
+    -- Cuadro del art. 1, sustituido por la Res. JPRF 74-2023 (RO 363 S, 28/07/2023); sus
+    -- valores son los de la Res. 521-2019. Comprobado en la Codificacion del 23/12/2026. El de 80 millones se actualiza cada
     -- año por IPC (COMF art. 447): cada actualización entra como una vigencia nueva
     EXEC(N'INSERT Organizacion.LimiteSegmento (VigenteDesde, Segmento, ActivosDesde)
         VALUES (''20190802'',1,80000000),(''20190802'',2,20000000),(''20190802'',3,5000000),
                (''20190802'',4,1000000),(''20190802'',5,0);');
+END;
+
+-- La reasignacion de oficina deja un evento por cuenta: se admite su tipo sin tocar
+-- los ya admitidos. CreditoEvento no restringe el tipo.
+DECLARE @tipos nvarchar(max) =
+    OBJECT_DEFINITION(OBJECT_ID(N'Cuentas.CK_CuentaEvento_Tipo', N'C'));
+IF @tipos IS NOT NULL AND @tipos NOT LIKE N'%ReasignacionOficina%'
+BEGIN
+    ALTER TABLE Cuentas.CuentaEvento DROP CONSTRAINT CK_CuentaEvento_Tipo;
+    EXEC(N'ALTER TABLE Cuentas.CuentaEvento WITH CHECK ADD CONSTRAINT CK_CuentaEvento_Tipo
+        CHECK (' + @tipos + N' OR TipoEvento = ''ReasignacionOficina'');');
 END;
 
 IF (SELECT COUNT(*) FROM sys.security_predicates

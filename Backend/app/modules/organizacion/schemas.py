@@ -227,11 +227,19 @@ class CuentaAsignada(CamelModel):
     estado: str
 
 
+class DiferenciaSaldo(CamelModel):
+    codigo_cuenta: str
+    # Neto deudor del mayor que no corresponde a cuentas ni créditos de la oficina
+    importe: Money
+
+
 class SituacionCierre(CamelModel):
     id_agencia: str
     total_cuentas: int
     # Las primeras 200; total_cuentas cuenta todas
     cuentas: list[CuentaAsignada]
+    total_creditos: int
+    diferencias_saldo: list[DiferenciaSaldo]
     bloqueos: list[str]
 
 
@@ -240,10 +248,17 @@ class ReasignacionCuentas(_Entrada):
     motivo: Motivo
 
 
-class ReasignacionResultado(CamelModel):
-    id_agencia: str
-    id_agencia_destino: str
-    cuentas_reasignadas: int
+class PropuestaReasignacion(ReasignacionCuentas):
+    estado: Literal["R"]
+    actor: int
+    total_cuentas: int | None = None
+    total_creditos: int | None = None
+
+
+class PropuestaTipoOficina(_Entrada):
+    estado: Literal["T"]
+    tipo_agencia: TipoAgencia
+    motivo: Motivo
 
 
 class ActividadOficina(_Entrada):
@@ -265,6 +280,10 @@ class MatrizOficina(_Entrada):
         if len(set(claves)) != len(claves):
             raise ValueError("Hay actividades repetidas.")
         return self
+
+
+class PropuestaMatriz(MatrizOficina):
+    actor: int
 
 
 class ActividadConfigurada(CamelModel):
