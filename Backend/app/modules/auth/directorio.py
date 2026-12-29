@@ -30,6 +30,7 @@ from app.modules.auth import (
 )
 from app.modules.auth.schemas import UsuarioCreate
 from app.modules.caja.repository import jornada_abierta_de_usuario
+from app.modules.seguridad import segregacion
 
 CODIGO = "SEG-DIRECTORIO"
 PERMISO = "seg:directorio:solicitar"
@@ -129,6 +130,9 @@ class Directorio:
             raise problema(409, "OBJETIVO_INVALIDO", "El destino no coincide.")
         if m.alta:
             service.comprobar_alta_disponible(conn, m.alta)
+            segregacion.validar_asignacion(conn, (m.alta.rol,))
+        elif m.roles:
+            segregacion.validar_asignacion(conn, m.roles)
         return Plan(
             contenido,
             {},
@@ -293,6 +297,7 @@ def _sincronizar(solicitud: int) -> bool:
                 politica.requiere_aprobacion(
                     actor.roles, service._roles(actual), m.roles
                 )
+                segregacion.validar_asignacion(conn, m.roles)
                 agencias.validar_matriz(
                     m.roles,
                     agencias_repository.asignaciones(conn, usuario),
