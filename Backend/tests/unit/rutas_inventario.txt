@@ -198,6 +198,8 @@ entidad GET /api/v1/clientes/registro/tutores/{idTutor}/correo
 entidad POST /api/v1/clientes/reincorporaciones
 entidad POST /api/v1/clientes/validaciones/documento
 entidad GET /api/v1/clientes/{idCliente}
+entidad GET /api/v1/clientes/{idCliente}/campos-adicionales
+entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales
 entidad PATCH /api/v1/clientes/{idCliente}
 entidad GET /api/v1/clientes/{idCliente}/archivos
 entidad POST /api/v1/clientes/{idCliente}/archivos

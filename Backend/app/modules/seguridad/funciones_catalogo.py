@@ -91,6 +91,7 @@ FUNCIONES = (
         (
             ("POST", C + "/busqueda"),
             ("GET", C + "/{idCliente}"),
+            ("GET", C + "/{idCliente}/campos-adicionales"),
             ("GET", C + "/{idCliente}/documentos"),
             ("GET", C + "/{idCliente}/relaciones/firmantes"),
             ("GET", C + "/{idCliente}/relaciones/personales"),
@@ -128,6 +129,7 @@ FUNCIONES = (
         REGISTRO,
         (
             ("PATCH", C + "/{idCliente}"),
+            ("PUT", C + "/{idCliente}/campos-adicionales"),
             ("POST", C + "/{idCliente}/documentos"),
             ("PATCH", C + "/{idCliente}/documentos/{idDocumento}"),
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),
