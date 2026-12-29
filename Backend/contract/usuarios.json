@@ -682,7 +682,7 @@
             "type": "integer"
           },
           "intentos": {
-            "maximum": 6.0,
+            "maximum": 3.0,
             "minimum": 1.0,
             "title": "Intentos",
             "type": "integer"

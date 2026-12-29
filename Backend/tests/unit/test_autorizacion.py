@@ -17,6 +17,7 @@ from app.core.security import plataforma
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.core.security.permisos import PERMISOS
 from app.main import app
+from app.modules.tarjetas import pruebas_router as tarjetas_pruebas
 from app.modules.tarjetas import router as tarjetas_router
 from tests.sesion import USUARIO, simular_sesion, usuario_con_roles
 
@@ -763,6 +764,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
         "CUMPLIMIENTO",
     ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/revelacion/desafio"): (
+        "SUPERVISOR",
+        "CUMPLIMIENTO",
+    ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/revelacion"): ("SUPERVISOR", "CUMPLIMIENTO"),
     ("POST", "/api/v1/cuentas/busqueda"): (
         "ASESOR",
         "CAJERO",
@@ -1396,7 +1402,7 @@ def _pin_pad_simulado_habilitado(monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        tarjetas_router, "get_settings", lambda: SimpleNamespace(app_env="development")
+        tarjetas_pruebas, "get_settings", lambda: SimpleNamespace(app_env="development")
     )
 
 
@@ -1581,6 +1587,8 @@ _ESCRIBEN_COMUNES = {
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1].startswith("/api/v1/cuentas/{idCuenta}/revelacion"):
+        usuario = replace(usuario, permisos=("cuentas-ver-numero",))
     if ruta == ("GET", "/api/v1/transacciones/motivos-reverso"):
         from app.core.database.entidad import Entidad
         from app.modules.catalogos import motivos_reverso

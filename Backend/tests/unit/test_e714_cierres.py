@@ -256,7 +256,12 @@ def test_descarga_preserva_bytes_y_metadatos_de_seguridad(monkeypatch):
     metadata = lotes.formatear(META)
     descarga = Mock(return_value=(metadata, META["Archivo"]))
     monkeypatch.setattr(lotes, "descargar", descarga)
-    respuesta = api.archivo_lote(12, usuario, ACTOR, cola)
+    from fastapi import Request
+
+    respuesta = api.archivo_lote(
+        Request({"type": "http", "headers": []}), 12, usuario, ACTOR, cola
+    )
+    assert respuesta.headers["X-Export-Trace"] == metadata.sha256
     assert respuesta.body == META["Archivo"]
     assert respuesta.headers["X-Content-SHA256"] == metadata.sha256
     assert respuesta.headers["Content-Type"] == "text/csv; charset=utf-8"

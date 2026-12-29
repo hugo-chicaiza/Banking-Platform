@@ -384,6 +384,8 @@ entidad GET /api/v1/cuentas/{idCuenta}/retenciones
 entidad POST /api/v1/cuentas/{idCuenta}/retenciones
 entidad POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion
 entidad POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/liberacion
+entidad POST /api/v1/cuentas/{idCuenta}/revelacion
+entidad POST /api/v1/cuentas/{idCuenta}/revelacion/desafio
 entidad GET /api/v1/cuentas/{idCuenta}/saldo
 entidad POST /api/v1/cuentas/{idCuenta}/subproducto
 entidad GET /api/v1/cuentas/{idCuenta}/subproductos-destino
