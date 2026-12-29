@@ -9,6 +9,7 @@ from fpdf.enums import XPos, YPos
 
 from app.core.pdf.documento import MAX_VALOR, Alineacion, texto_pdf
 from app.core.pdf.institucion import Institucion
+from app.modules.parametros.diseno_comprobante import DisenoComprobante
 
 _ANCHO = 80
 _MARGEN = 4
@@ -51,7 +52,13 @@ def _bloque(
         )
         return
     pdf.multi_cell(
-        ancho, alto, texto, align=alineacion, new_x=XPos.LMARGIN, new_y=YPos.NEXT
+        ancho,
+        alto,
+        texto,
+        align=alineacion,
+        new_x=XPos.LMARGIN,
+        new_y=YPos.NEXT,
+        markdown=False,
     )
 
 
@@ -72,11 +79,11 @@ def _fila(pdf: FPDF, etiqueta: str, valor: object, *, fuerte: bool = False) -> N
     pdf.set_y(max(fin_etiqueta, pdf.get_y()) + 0.6)
 
 
-def _separador(pdf: FPDF) -> None:
-    pdf.ln(1.2)
+def _separador(pdf: FPDF, compacto: bool) -> None:
+    pdf.ln(0.5 if compacto else 1.2)
     y = pdf.get_y()
     pdf.line(pdf.l_margin, y, pdf.w - pdf.r_margin, y)
-    pdf.ln(2)
+    pdf.ln(0.8 if compacto else 2)
 
 
 def _dibujar(
@@ -86,8 +93,10 @@ def _dibujar(
     estado: str,
     reimpresion: bool,
     rotulo_persona: str,
+    diseno: DisenoComprobante | None,
 ) -> None:
     datos = dict(campos)
+    compacto = diseno is not None and diseno.formato == "COMPACTO"
     pdf.set_margins(_MARGEN, _MARGEN, _MARGEN)
     pdf.set_auto_page_break(False)
     pdf.set_line_width(0.22)
@@ -99,7 +108,9 @@ def _dibujar(
         _bloque(pdf, institucion.nombre, puntos=9, alto=4, alineacion="C")
     if institucion.ruc:
         _bloque(pdf, f"RUC {institucion.ruc}", puntos=8, alto=3.5, alineacion="C")
-    _separador(pdf)
+    if diseno:
+        _bloque(pdf, diseno.titulo, puntos=11, alto=5.5, negrita=True, alineacion="C")
+    _separador(pdf, compacto)
     _bloque(pdf, datos["Operación"], puntos=15, alto=7.6, negrita=True, alineacion="C")
     if reimpresion:
         pdf.ln(2.2)
@@ -111,7 +122,7 @@ def _dibujar(
     _fila(pdf, "Cajero", datos["Cajero"])
     _fila(pdf, "Estado", estado)
 
-    _separador(pdf)
+    _separador(pdf, compacto)
     for etiqueta in (
         "Comprobante reversado",
         "Cuenta",
@@ -125,17 +136,24 @@ def _dibujar(
                 datos[etiqueta],
             )
 
-    _separador(pdf)
+    _separador(pdf, compacto)
     for etiqueta, valor in campos:
         if isinstance(valor, Decimal):
             destacado = etiqueta == "Monto" or etiqueta.startswith("Total ")
             if etiqueta.startswith("Total "):
-                _separador(pdf)
+                _separador(pdf, compacto)
             _fila(pdf, etiqueta, valor, fuerte=destacado)
 
-    _separador(pdf)
+    _separador(pdf, compacto)
     for etiqueta in ("Fecha contable", "Generado por", "Generado el"):
         _fila(pdf, etiqueta, datos[etiqueta])
+    if codigo := datos.get("Código de verificación"):
+        _separador(pdf, compacto)
+        _bloque(pdf, "Código de verificación", puntos=8, alto=4, alineacion="C")
+        _bloque(pdf, codigo, puntos=9, alto=4.6, alineacion="C")
+    if diseno and diseno.pie:
+        _separador(pdf, compacto)
+        _bloque(pdf, diseno.pie, puntos=8, alto=3.8, alineacion="C")
 
 
 def generar_recibo(
@@ -145,12 +163,13 @@ def generar_recibo(
     reimpresion: bool,
     *,
     rotulo_persona: str = "En ventanilla",
+    diseno: DisenoComprobante | None = None,
 ) -> bytes:
     # Medir con el mismo ancho, fuente y saltos que se usarán para imprimir.
     medida = FPDF(unit="mm", format=(_ANCHO, 297))
-    _dibujar(medida, institucion, campos, estado, reimpresion, rotulo_persona)
+    _dibujar(medida, institucion, campos, estado, reimpresion, rotulo_persona, diseno)
     pdf = FPDF(unit="mm", format=(_ANCHO, medida.get_y() + _MARGEN))
     pdf.set_title("Comprobante de ventanilla")
     pdf.viewer_preferences = ViewerPreferences(print_scaling="None")
-    _dibujar(pdf, institucion, campos, estado, reimpresion, rotulo_persona)
+    _dibujar(pdf, institucion, campos, estado, reimpresion, rotulo_persona, diseno)
     return bytes(pdf.output())
