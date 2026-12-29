@@ -776,7 +776,11 @@ def recibo(monkeypatch) -> None:
 
 def test_el_comprobante_de_b_no_se_imprime_desde_a(motor, recibo):
     def impresiones() -> list[Sentencia]:
-        return [s for s in motor.sentencias if "ComprobanteImpresion (" in s.sql]
+        return [
+            s
+            for s in motor.sentencias
+            if s.sql.lstrip().startswith("INSERT Transacciones.ComprobanteImpresion")
+        ]
 
     respuesta = pedir(A, "GET", f"/transacciones/{IDS[B]}/comprobante")
     assert respuesta.status_code == 404, respuesta.text
