@@ -483,6 +483,7 @@ class _Sesion:
             permissions=[
                 *PERMISOS,
                 csv.PERMISO_EXPORTAR,
+                "cuentas-ver-numero",
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
@@ -509,6 +510,7 @@ class _Identidad:
             permissions=[
                 *PERMISOS,
                 csv.PERMISO_EXPORTAR,
+                "cuentas-ver-numero",
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
@@ -1024,6 +1026,25 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         elif camino == "/usuarios/directorio/sincronizar":
             respuesta = pedir(A, metodo, camino)
             assert respuesta.status_code == 200, respuesta.text
+        elif ruta.startswith("POST /api/v1/cuentas/{idCuenta}/revelacion"):
+            from app.modules.seguridad import funciones
+
+            with monkeypatch.context() as ctx:
+                ctx.setattr(
+                    funciones,
+                    "efectivos",
+                    lambda _: SimpleNamespace(
+                        funciones={"cuentas.consultar", "cuentas.verNumero"}
+                    ),
+                )
+                if camino.endswith("/revelacion"):
+                    carga = {
+                        "idDesafio": "reto",
+                        "codigo": "123456",
+                        "comprobante": "prueba",
+                    }
+                respuesta = pedir(A, metodo, camino, json=carga)
+            assert respuesta.status_code == 404, respuesta.text
         elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(

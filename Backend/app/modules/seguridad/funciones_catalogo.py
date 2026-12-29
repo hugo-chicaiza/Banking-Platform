@@ -315,6 +315,19 @@ FUNCIONES = (
         "/cuentas",
     ),
     _f(
+        "cuentas.verNumero",
+        "Revelar número de cuenta",
+        "Cuentas",
+        ("SUPERVISOR", "CUMPLIMIENTO"),
+        (
+            ("POST", Q + "/{idCuenta}/revelacion/desafio"),
+            ("POST", Q + "/{idCuenta}/revelacion"),
+        ),
+        "/cuentas",
+        ("cuentas.consultar",),
+        delegable=False,
+    ),
+    _f(
         "cuentas.cierre.consultar",
         "Consultar requisitos y certificado de cierre",
         "Cuentas",
