@@ -88,6 +88,9 @@ transacción. El detalle lleva `accion=alta|edicion|baja` y `dias_marcados=` o
   registra el evento. Tiene la misma definición que la migración de E1-11 de la rama de
   Eli, que no está aplicada. No usa tablas variables.
 - **CooperativaDB:** nada. Se usa la tabla `Contabilidad.Feriado` tal como está en dev.
+- **Después (PAR-I03):** `202612281800_par_i03_calendario_reglas_series` prepara la tabla para
+  feriados por ciudad. Hasta #867 la API sigue aceptando solo nacionales. Ver
+  [PAR-I03](PAR-I03-calendario-reglas-series.md).
 
 ## Diferencias con la rama de E1-11 y lo que queda fuera
 
