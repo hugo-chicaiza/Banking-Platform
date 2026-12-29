@@ -11,11 +11,12 @@ from fastapi.testclient import TestClient
 
 from app.core.database.db import cooperativa
 from app.main import app
-from app.modules.aprobaciones import identidad, reemplazo, router, servicio
+from app.modules.aprobaciones import encargos, identidad, reemplazo, router, servicio
 from app.modules.aprobaciones.registro import Registro
 from app.modules.boveda import service as boveda
 from app.modules.caja import dotaciones
 from app.modules.parametros import service as parametros
+from app.modules.seguridad import funciones, funciones_catalogo
 from tests.sesion import simular_sesion, usuario_con_roles
 from tests.unit.test_par_i06_encargos import (
     ACTORES,
@@ -45,6 +46,7 @@ def dia(motor, monkeypatch):
         reloj=lambda: reloj["hoy"],
     )
     monkeypatch.setattr(router, "servicio", lambda: cola)
+    monkeypatch.setattr(reemplazo, "_encargos_de", encargos.vigentes)
     monkeypatch.setattr(identidad, "vigente", lambda sujeto, _: ACTORES[sujeto])
     monkeypatch.setattr(parametros, "hoy", lambda: reloj["hoy"])
     return reloj
@@ -114,15 +116,40 @@ def test_no_decide_sobre_lo_del_delegante_ni_de_quien_encargo(motor, dia, partic
 def test_un_puesto_no_vota_dos_veces(motor, dia):
     encargar(motor)
     quien = usuario()
-    encargo = reemplazo.de(quien, JEFE)
-    assert encargo is not None
-    reemplazo.usar(quien, [encargo])
-    # El jefe ya votó: su reemplazo no suma otro voto
-    assert reemplazo.ya_votaron_por(quien, REEMPLAZO, {JEFE})
-    # El reemplazo ya votó: el jefe, con su propio acceso, tampoco
-    jefe = usuario(roles=("APROBADOR_CREDITO",), interno=JEFE)
-    assert reemplazo.ya_votaron_por(jefe, JEFE, {REEMPLAZO})
-    assert not reemplazo.ya_votaron_por(jefe, JEFE, {CAJERO})
+    assert reemplazo.aplica(peticion(), quien)
+    assert reemplazo.puesto_libre(quien, REEMPLAZO, {CAJERO}) == JEFE
+    # El jefe ya votó, o alguien ya votó por él: el reemplazo no suma otro voto
+    with pytest.raises(HTTPException, match="DECISION_DUPLICADA"):
+        reemplazo.puesto_libre(quien, REEMPLAZO, {JEFE})
+    # Con su propio acceso vota una vez y sin delegante
+    propio = usuario(roles=("APROBADOR_CREDITO",))
+    assert reemplazo.puesto_libre(propio, REEMPLAZO, {JEFE}) is None
+    with pytest.raises(HTTPException, match="DECISION_DUPLICADA"):
+        reemplazo.puesto_libre(propio, REEMPLAZO, {REEMPLAZO})
+
+
+def test_no_recibe_una_funcion_retirada_al_jefe(motor, dia, monkeypatch):
+    encargar(motor)
+    habilitadas: set[str] = set()
+    monkeypatch.setattr(funciones, "activa", lambda: True)
+    monkeypatch.setattr(
+        funciones, "efectivos", lambda _: SimpleNamespace(funciones=habilitadas)
+    )
+    # Hoy ninguna ruta delegable está en el catálogo de funciones: se simula una
+    monkeypatch.setattr(funciones_catalogo, "funcion_api", lambda *_: "boveda")
+    assert not reemplazo.aplica(peticion(), usuario())
+    habilitadas.add("boveda")
+    assert reemplazo.aplica(peticion(), usuario())
+
+
+def test_un_reemplazo_cajero_lee_lo_que_debe_decidir(motor, dia):
+    quien = usuario(roles=("CAJERO",))
+    reemplazo.para_leer(quien, reemplazo.VER_CUADRE)
+    assert not reemplazo.usadas(quien)
+    encargar(motor)
+    quien = usuario(roles=("CAJERO",))
+    reemplazo.para_leer(quien, reemplazo.VER_CUADRE)
+    assert reemplazo.usadas(quien)
 
 
 def test_el_reemplazo_aprueba_el_arqueo_por_la_api(motor, dia, monkeypatch):

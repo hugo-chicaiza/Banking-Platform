@@ -80,7 +80,7 @@ _CONDICIONES = text("""
     FROM Credito.CreditoCondicionesAprobacion WHERE IdSolicitud=:id
 """)
 _VOTOS = text("""
-    SELECT UsuarioID, Decision FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
+    SELECT UsuarioID, Decision, IdDelegante FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
 """)
 
 
@@ -307,10 +307,13 @@ def decidir(
         cantidad = condiciones["VotosRequeridos"]
     if nivel < requerido:
         raise problema(403, "NIVEL_INSUFICIENTE", "El nivel no cubre el monto.")
-    votantes = {v["UsuarioID"] for v in existentes}
-    if actor in votantes or (
-        usuario is not None and reemplazo.ya_votaron_por(usuario, actor, votantes)
-    ):
+    ocupados = {v["UsuarioID"] for v in existentes} | {
+        v["IdDelegante"] for v in existentes if v["IdDelegante"] is not None
+    }
+    delegante = None
+    if usuario is not None:
+        delegante = reemplazo.puesto_libre(usuario, actor, ocupados)
+    elif actor in ocupados:
         raise problema(
             409, "DECISION_DUPLICADA", "El aprobador ya emitio una decision."
         )
@@ -385,8 +388,9 @@ def decidir(
             condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one()
     conn.execute(
         text("""
-        INSERT Credito.CreditoAprobacion(IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion)
-        VALUES(:id,:actor,:nivel,:decision,:observacion)
+        INSERT Credito.CreditoAprobacion
+            (IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante)
+        VALUES(:id,:actor,:nivel,:decision,:observacion,:delegante)
     """),
         {
             "id": id_,
@@ -394,6 +398,7 @@ def decidir(
             "nivel": nivel,
             "decision": datos.decision,
             "observacion": datos.observacion,
+            "delegante": delegante,
         },
     )
     if datos.decision == "RECHAZAR":

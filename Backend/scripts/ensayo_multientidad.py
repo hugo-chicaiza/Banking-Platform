@@ -130,6 +130,14 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
             "THEN 0 ELSE 1 END"
         ),
     ),
+    (
+        "cooperativa",
+        "202612291400_par_i06_voto_delegado",
+        (
+            "SELECT CASE WHEN COL_LENGTH(N'Credito.CreditoAprobacion', N'IdDelegante') "
+            "IS NULL THEN 0 ELSE 1 END"
+        ),
+    ),
 )
 
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles

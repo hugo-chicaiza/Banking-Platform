@@ -59,7 +59,9 @@ def _supervisor(usuario: Usuario, actor: int, fila: Fila) -> None:
     # PAR-I06: el reemplazo decide lo asignado al jefe que sustituye
     asignado = actor
     if actor != fila["AutorizadoPor"]:
-        encargo = reemplazo.de(usuario, fila["AutorizadoPor"])
+        encargo = reemplazo.de(
+            usuario, fila["AutorizadoPor"], reemplazo.CONFIRMAR_DOTACION
+        )
         if encargo is not None:
             reemplazo.usar(usuario, [encargo])
             asignado = fila["AutorizadoPor"]
@@ -345,6 +347,7 @@ def consultar(
     id_jornada: int,
     antes_de: int | None,
 ) -> list[SolicitudDotacion]:
+    reemplazo.para_leer(usuario, reemplazo.VER_DOTACIONES)
     jornada = repo.obtener_jornada(conn, id_jornada)
     if jornada is None:
         raise service.jornada_no_encontrada()
@@ -361,7 +364,10 @@ def consultar(
     """),
         {"id": id_jornada, "antes": antes_de},
     ).mappings()
-    jefes = frozenset(d.delegante.id_interno for d in reemplazo.jefes(usuario))
+    jefes = frozenset(
+        d.delegante.id_interno
+        for d in reemplazo.jefes(usuario, reemplazo.VER_DOTACIONES)
+    )
     return [_respuesta(dict(fila), fecha, usuario, actor, jefes) for fila in filas]
 
 
@@ -386,6 +392,7 @@ def confirmar(
     id_solicitud: int,
     ip: str,
 ) -> tuple[Dotacion, bool]:
+    reemplazo.jefes(usuario, reemplazo.CONFIRMAR_DOTACION)
     with (
         auditar(
             "REGISTRAR_DOTACION",
@@ -535,6 +542,7 @@ def rechazar(
     motivo: str,
     ip: str = "",
 ) -> SolicitudDotacion:
+    reemplazo.jefes(usuario, reemplazo.CONFIRMAR_DOTACION)
     with (
         auditar(
             "RECHAZAR_DOTACION",

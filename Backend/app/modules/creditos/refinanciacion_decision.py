@@ -81,16 +81,19 @@ def decidir(
 
     votos = conn.execute(
         text("""
-        SELECT UsuarioID,Decision,NivelJerarquia
+        SELECT UsuarioID,Decision,NivelJerarquia,IdDelegante
         FROM Credito.CreditoRevisionVoto WITH (UPDLOCK,HOLDLOCK)
         WHERE IdRevision=:revision
         """),
         {"revision": revision},
     ).all()
-    votantes = {v.UsuarioID for v in votos}
-    if actor in votantes or (
-        usuario is not None and reemplazo.ya_votaron_por(usuario, actor, votantes)
-    ):
+    ocupados = {v.UsuarioID for v in votos} | {
+        v.IdDelegante for v in votos if v.IdDelegante is not None
+    }
+    delegante = None
+    if usuario is not None:
+        delegante = reemplazo.puesto_libre(usuario, actor, ocupados)
+    elif actor in ocupados:
         raise problema(
             409, "DECISION_DUPLICADA", "El aprobador ya emitió una decisión."
         )
@@ -113,8 +116,9 @@ def decidir(
 
     conn.execute(
         text("""
-        INSERT Credito.CreditoRevisionVoto(IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion)
-        VALUES(:revision,:actor,:nivel,:decision,:observacion)
+        INSERT Credito.CreditoRevisionVoto
+            (IdRevision,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante)
+        VALUES(:revision,:actor,:nivel,:decision,:observacion,:delegante)
         """),
         {
             "revision": revision,
@@ -122,6 +126,7 @@ def decidir(
             "nivel": nivel,
             "decision": datos.decision,
             "observacion": datos.observacion,
+            "delegante": delegante,
         },
     )
     estado = "PENDIENTE"

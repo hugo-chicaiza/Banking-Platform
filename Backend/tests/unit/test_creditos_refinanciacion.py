@@ -377,7 +377,9 @@ def test_nivel_y_segunda_aprobacion_no_aplican_el_credito(monkeypatch):
     conn = _contexto_comite(
         monkeypatch,
         votos=[
-            SimpleNamespace(UsuarioID=10, Decision="APROBAR", NivelJerarquia=3),
+            SimpleNamespace(
+                UsuarioID=10, Decision="APROBAR", NivelJerarquia=3, IdDelegante=None
+            ),
         ],
     )
     segundo = _decidir(conn)
@@ -405,7 +407,12 @@ def test_rechaza_solicitante_y_nivel_insuficiente(monkeypatch):
 @pytest.mark.parametrize(
     ("votos", "version", "saldo", "codigo"),
     [
-        ([SimpleNamespace(UsuarioID=9)], 2, Decimal(100), "DECISION_DUPLICADA"),
+        (
+            [SimpleNamespace(UsuarioID=9, IdDelegante=None)],
+            2,
+            Decimal(100),
+            "DECISION_DUPLICADA",
+        ),
         ([], 3, Decimal(100), "PLAN_REVISION_DESACTUALIZADO"),
         ([], 2, Decimal(99), "PLAN_REVISION_DESACTUALIZADO"),
     ],

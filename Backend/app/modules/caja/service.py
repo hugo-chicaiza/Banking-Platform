@@ -605,6 +605,7 @@ def obtener_cuadre(
     id_interno: int | None,
     id_jornada: int,
 ) -> CuadreCaja:
+    reemplazo.para_leer(usuario, reemplazo.VER_CUADRE)
     jornada_visible(
         conn,
         usuario,
@@ -1343,12 +1344,19 @@ def consultar_solicitudes_devolucion(
     id_jornada: int,
 ) -> list[SolicitudDevolucion]:
     actor = exigir_id_interno(id_interno)
+    reemplazo.para_leer(usuario, reemplazo.VER_DEVOLUCIONES)
     jornada = repo.obtener_jornada(conn, id_jornada)
     if jornada is None:
         raise jornada_no_encontrada()
     verificar_alcance(usuario, actor, jornada, ("CAJERO", "SUPERVISOR", "ADMIN"))
     # PAR-I06: el reemplazo ve además lo asignado al jefe que sustituye
-    custodios = [actor, *(d.delegante.id_interno for d in reemplazo.jefes(usuario))]
+    custodios = [
+        actor,
+        *(
+            d.delegante.id_interno
+            for d in reemplazo.jefes(usuario, reemplazo.VER_DEVOLUCIONES)
+        ),
+    ]
     filas = {
         fila["Clave"]: fila
         for custodio in custodios
@@ -1419,6 +1427,7 @@ def registrar_devolucion(
     ) as registro:
         actor = exigir_id_interno(id_interno)
 
+        reemplazo.jefes(usuario, reemplazo.CONFIRMAR_DEVOLUCION)
         with conn.begin():
             jornada = jornada_bloqueada(conn, id_jornada)
 
@@ -1439,7 +1448,11 @@ def registrar_devolucion(
             # PAR-I06: el reemplazo confirma lo asignado al jefe que sustituye
             asignado = actor
             if solicitud["AutorizadoPor"] != actor:
-                encargo = reemplazo.de(usuario, solicitud["AutorizadoPor"])
+                encargo = reemplazo.de(
+                    usuario,
+                    solicitud["AutorizadoPor"],
+                    reemplazo.CONFIRMAR_DEVOLUCION,
+                )
                 if encargo is not None:
                     reemplazo.usar(usuario, [encargo])
                     asignado = solicitud["AutorizadoPor"]

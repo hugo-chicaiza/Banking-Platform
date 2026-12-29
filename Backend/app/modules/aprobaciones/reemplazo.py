@@ -6,13 +6,17 @@ consultan para no dejarle decidir sobre lo del delegante o de quien encargó.
 """
 
 from collections.abc import Iterable
+from datetime import date
+from typing import cast
 
 from fastapi import HTTPException, Request
+from sqlalchemy import Engine
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.secciones import _patron
 from app.modules.aprobaciones import encargos
+from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.servicio import Delegacion
 
 _SUPERVISION = frozenset({"SUPERVISOR", "ADMIN"})
@@ -51,31 +55,56 @@ RUTAS = tuple(
     for metodo, ruta in rutas
 )
 
-_MARCA = "encargo"
+_MARCA, _JEFES = "encargo", "jefes"
+
+# Lo que un servicio consulta sin tener la petición (el id de la ruta no importa)
+Ruta = tuple[str, str]
+CONFIRMAR_DOTACION: Ruta = ("POST", "/api/v1/caja/solicitudes-dotacion/0/confirmacion")
+CONFIRMAR_DEVOLUCION: Ruta = ("POST", "/api/v1/caja/jornadas/0/devoluciones")
+VER_CUADRE: Ruta = ("GET", "/api/v1/caja/jornadas/0/cuadre")
+VER_DOTACIONES: Ruta = ("GET", "/api/v1/caja/jornadas/0/solicitudes-dotacion")
+VER_DEVOLUCIONES: Ruta = ("GET", "/api/v1/caja/jornadas/0/solicitudes-devolucion")
+
+
+def _encargos_de(
+    seguridad: Engine, interno: int, fecha: date
+) -> list[encargos.Encargo]:
+    return encargos.vigentes(seguridad, interno, fecha)
 
 
 def _vigentes(
-    usuario: Usuario, roles: frozenset[str], permiso: str | None
+    usuario: Usuario, roles: frozenset[str], permiso: str | None, ruta: Ruta
 ) -> list[Delegacion]:
     """Encargos de hoy cuyo delegante puede hacer esto en la agencia del reemplazo."""
     from app.modules.aprobaciones import identidad
     from app.modules.aprobaciones.router import servicio
     from app.modules.parametros.service import hoy
+    from app.modules.seguridad import funciones
+    from app.modules.seguridad.funciones_catalogo import funcion_api
 
     interno = usuario.interno()
     if interno is None or usuario.id_organizacion is None:
         return []
     cola = servicio()
     # La base primero: sin encargo no se consulta al proveedor de identidad
-    if not encargos.vigentes(cola.seguridad, interno, hoy()):
+    if not _encargos_de(cola.seguridad, interno, hoy()):
         return []
     actor = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
     agencia = usuario.agencia()
+    funcion = funcion_api(*ruta) if funciones.activa() else None
+
+    def puede(delegante: Actor) -> bool:
+        # Con el modelo de funciones, manda lo que hoy tenga habilitado el jefe
+        if funcion is not None:
+            return funcion in funciones.efectivos(cast("Usuario", delegante)).funciones
+        return bool(roles & set(delegante.roles)) and (
+            permiso is None or permiso in delegante.permisos
+        )
+
     return [
         d
         for d in cola.delegaciones(actor, tolerante=True)
-        if roles & set(d.delegante.roles)
-        and (permiso is None or permiso in d.delegante.permisos)
+        if puede(d.delegante)
         and (d.delegante.global_admin or agencia in d.delegante.agencias)
     ]
 
@@ -87,7 +116,8 @@ def aplica(request: Request, usuario: Usuario) -> bool:
         return True
     for metodo, patron, roles, permiso in RUTAS:
         if metodo == request.method and patron.fullmatch(request.url.path):
-            return usar(usuario, _vigentes(usuario, roles, permiso))
+            ruta = (request.method, request.url.path)
+            return usar(usuario, _vigentes(usuario, roles, permiso, ruta))
     return False
 
 
@@ -102,15 +132,29 @@ def usadas(usuario: Usuario) -> list[Delegacion]:
     return usuario._leidos.get(_MARCA) or []
 
 
-def jefes(usuario: Usuario) -> list[Delegacion]:
-    """Encargos de supervisión, para lo que está asignado a la persona del jefe."""
-    return usadas(usuario) or _vigentes(usuario, _SUPERVISION, None)
+def jefes(usuario: Usuario, ruta: Ruta) -> list[Delegacion]:
+    """Encargos de supervisión, para lo que está asignado a la persona del jefe.
+
+    Consulta al proveedor de identidad: se llama antes de abrir la transacción.
+    """
+    if usadas(usuario):
+        return usadas(usuario)
+    if _JEFES not in usuario._leidos:
+        usuario._leidos[_JEFES] = _vigentes(usuario, _SUPERVISION, None, ruta)
+    return usuario._leidos[_JEFES]
 
 
-def de(usuario: Usuario, id_delegante: int) -> Delegacion | None:
+def de(usuario: Usuario, id_delegante: int, ruta: Ruta) -> Delegacion | None:
     return next(
-        (d for d in jefes(usuario) if d.delegante.id_interno == id_delegante), None
+        (d for d in jefes(usuario, ruta) if d.delegante.id_interno == id_delegante),
+        None,
     )
+
+
+def para_leer(usuario: Usuario, ruta: Ruta) -> None:
+    """Quien tiene acceso de cajero pero reemplaza al jefe lee como supervisor."""
+    if not {"SUPERVISOR", "ADMIN"} & set(usuario.roles):
+        usar(usuario, jefes(usuario, ruta))
 
 
 def exigir_ajeno(usuario: Usuario, participantes: Iterable[int | None]) -> None:
@@ -128,18 +172,18 @@ def exigir_ajeno(usuario: Usuario, participantes: Iterable[int | None]) -> None:
         )
 
 
-def ya_votaron_por(usuario: Usuario, actor: int, votantes: set[int]) -> bool:
-    """Un puesto no vota dos veces: ni el reemplazo tras el jefe ni al revés."""
-    delegantes = {d.delegante.id_interno for d in usadas(usuario)}
-    if delegantes & votantes:
-        return True
-    if not votantes:
-        return False
-    from app.modules.aprobaciones.router import servicio
-    from app.modules.parametros.service import hoy
-
-    sustitutos = encargos.sustitutos_de(servicio().seguridad, actor, hoy())
-    return bool(sustitutos & votantes)
+def puesto_libre(usuario: Usuario, actor: int, ocupados: set[int]) -> int | None:
+    """Un puesto no vota dos veces. Devuelve el delegante por el que se vota (None:
+    voto propio); 409 si la persona o el puesto ya decidieron."""
+    libres = [d for d in usadas(usuario) if d.delegante.id_interno not in ocupados]
+    if actor in ocupados or (usadas(usuario) and not libres):
+        raise problema(
+            409, "DECISION_DUPLICADA", "El aprobador ya emitio una decision."
+        )
+    if not libres:
+        return None
+    usar(usuario, libres[:1])
+    return libres[0].delegante.id_interno
 
 
 def confirmar(usuario: Usuario) -> list[dict[str, object]]:
