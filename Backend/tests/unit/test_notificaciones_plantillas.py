@@ -598,7 +598,11 @@ def cliente(monkeypatch):
 
 def test_crear_editar_y_descartar_un_borrador(cliente, tabla):
     datos = {"asunto": "Aviso", "cuerpo": CUOTA}
-    combinacion = {"evento": "CUOTA_POR_VENCER", "canal": "CORREO", "segmento": "TODOS"}
+    combinacion = {
+        "evento": "CUOTA_POR_VENCER",
+        "canal": "CORREO",
+        "tipoCliente": "TODOS",
+    }
     assert (
         cliente.post(f"{URL}/versiones", json=datos | combinacion).json()["code"]
         == "BORRADOR_EXISTENTE"

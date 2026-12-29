@@ -87,7 +87,7 @@ def _columnas(datos: VersionNueva | VersionEdicion) -> dict[str, Any]:
     **_LEER,
 )
 def obtener_catalogo() -> dict[str, Any]:
-    """Los eventos con sus variables, los canales y los segmentos disponibles."""
+    """Los eventos con sus variables, los canales y los tipos de cliente disponibles."""
     return service.catalogo()
 
 
@@ -141,7 +141,9 @@ def crear_version(
 ) -> dict[str, Any]:
     """Un borrador nuevo. No se usa en ningún aviso hasta que otra persona lo apruebe."""
     autor = exigir_id_interno(id_interno)
-    detalle = f"evento={datos.evento} canal={datos.canal} segmento={datos.segmento}"
+    detalle = (
+        f"evento={datos.evento} canal={datos.canal} tipo_cliente={datos.tipo_cliente}"
+    )
     with (
         auditar(
             "NOT_PLANTILLA_CREADA", _TABLA, usuario, ip_cliente(request.scope), detalle
@@ -152,7 +154,7 @@ def crear_version(
             conn,
             evento=datos.evento,
             canal=datos.canal,
-            segmento=datos.segmento,
+            segmento=datos.tipo_cliente,
             contenido=_columnas(datos),
             por=autor,
             hoy=hoy(),

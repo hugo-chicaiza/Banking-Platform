@@ -98,7 +98,7 @@
             "title": "Maxsms",
             "type": "integer"
           },
-          "segmentos": {
+          "tiposCliente": {
             "items": {
               "enum": [
                 "TODOS",
@@ -107,14 +107,14 @@
               ],
               "type": "string"
             },
-            "title": "Segmentos",
+            "title": "Tiposcliente",
             "type": "array"
           }
         },
         "required": [
           "eventos",
           "canales",
-          "segmentos",
+          "tiposCliente",
           "maxSms",
           "maxAdjuntos"
         ],
@@ -655,13 +655,13 @@
             "title": "Idplantilla",
             "type": "integer"
           },
-          "segmento": {
+          "tipoCliente": {
             "enum": [
               "TODOS",
               "NATURAL",
               "JURIDICO"
             ],
-            "title": "Segmento",
+            "title": "Tipocliente",
             "type": "string"
           },
           "versionAbierta": {
@@ -698,7 +698,7 @@
           "idPlantilla",
           "evento",
           "canal",
-          "segmento",
+          "tipoCliente",
           "versionVigente",
           "versionAbierta",
           "estadoAbierta",
@@ -744,13 +744,13 @@
             "title": "Idplantilla",
             "type": "integer"
           },
-          "segmento": {
+          "tipoCliente": {
             "enum": [
               "TODOS",
               "NATURAL",
               "JURIDICO"
             ],
-            "title": "Segmento",
+            "title": "Tipocliente",
             "type": "string"
           },
           "versionAbierta": {
@@ -780,7 +780,7 @@
           "idPlantilla",
           "evento",
           "canal",
-          "segmento",
+          "tipoCliente",
           "versionVigente",
           "versionAbierta",
           "estadoAbierta"
@@ -1493,13 +1493,13 @@
             "title": "Evento",
             "type": "string"
           },
-          "segmento": {
+          "tipoCliente": {
             "enum": [
               "TODOS",
               "NATURAL",
               "JURIDICO"
             ],
-            "title": "Segmento",
+            "title": "Tipocliente",
             "type": "string"
           },
           "vigenciaDesde": {
@@ -1532,7 +1532,7 @@
           "cuerpo",
           "evento",
           "canal",
-          "segmento"
+          "tipoCliente"
         ],
         "title": "VersionNueva",
         "type": "object"
@@ -5713,7 +5713,7 @@
     },
     "/api/v1/notificaciones/plantillas/catalogo": {
       "get": {
-        "description": "Los eventos con sus variables, los canales y los segmentos disponibles.",
+        "description": "Los eventos con sus variables, los canales y los tipos de cliente disponibles.",
         "operationId": "NOTPlantillasCatalogo",
         "responses": {
           "200": {

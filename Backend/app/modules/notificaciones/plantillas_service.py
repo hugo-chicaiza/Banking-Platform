@@ -128,7 +128,7 @@ def catalogo() -> dict[str, Any]:
             for e in EVENTOS.values()
         ],
         "canales": list(CANALES),
-        "segmentos": list(SEGMENTOS),
+        "tipos_cliente": list(SEGMENTOS),
         "max_sms": MAX_SMS,
         "max_adjuntos": MAX_ADJUNTOS,
     }
@@ -166,7 +166,7 @@ def _resumen(filas: list[dict[str, Any]]) -> dict[str, Any]:
         "id_plantilla": filas[0]["IdPlantilla"],
         "evento": filas[0]["Evento"],
         "canal": filas[0]["Canal"],
-        "segmento": filas[0]["Segmento"],
+        "tipo_cliente": filas[0]["Segmento"],
         "version_vigente": vigente["Numero"] if vigente else None,
         "version_abierta": abierta["Numero"] if abierta else None,
         "estado_abierta": abierta["Estado"] if abierta else None,
@@ -309,7 +309,7 @@ def crear(
     raise problema(
         409,
         "BORRADOR_EXISTENTE",
-        "Ya hay una versión en preparación para ese evento, canal y segmento.",
+        "Ya hay una versión en preparación para ese evento, canal y tipo de cliente.",
     )
 
 
@@ -422,7 +422,7 @@ def _publica(fila: Mapping[str, Any], nombres: list[str]) -> dict[str, Any]:
     return {
         "evento": fila["Evento"],
         "canal": fila["Canal"],
-        "segmento": fila["Segmento"],
+        "tipoCliente": fila["Segmento"],
         "version": fila["Numero"],
         "asunto": fila["Asunto"],
         "cuerpo": fila["Cuerpo"],

@@ -55,7 +55,7 @@ class EventoPlantilla(CamelModel):
 class CatalogoPlantillas(CamelModel):
     eventos: list[EventoPlantilla]
     canales: list[Canal]
-    segmentos: list[Segmento]
+    tipos_cliente: list[Segmento]
     max_sms: int
     max_adjuntos: int
 
@@ -92,7 +92,7 @@ class PlantillaItem(CamelModel):
     id_plantilla: int
     evento: str
     canal: Canal
-    segmento: Segmento
+    tipo_cliente: Segmento
     # Lo que rige ahora y lo que está en preparación
     version_vigente: int | None
     version_abierta: int | None
@@ -128,7 +128,7 @@ class _Contenido(_Texto):
 class VersionNueva(_Contenido):
     evento: CodigoEvento
     canal: Canal
-    segmento: Segmento
+    tipo_cliente: Segmento
 
 
 class VersionEdicion(_Contenido):
