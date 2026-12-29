@@ -8,6 +8,7 @@ from datetime import UTC, date, datetime
 from sqlalchemy import or_, select, update
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import id_actual
 from app.core.security import audit
 from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
@@ -25,6 +26,7 @@ def avisar_fin(fecha: date | None = None) -> Conteo:
                 select(ENCARGO.c.IdEncargo)
                 .with_hint(ENCARGO, "WITH (UPDLOCK, ROWLOCK)", "mssql")
                 .where(
+                    ENCARGO.c.IdEntidad == id_actual(),
                     ENCARGO.c.FechaAvisoFinUTC.is_(None),
                     or_(
                         ENCARGO.c.Hasta < corte,

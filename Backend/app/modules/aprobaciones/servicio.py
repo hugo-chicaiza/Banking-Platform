@@ -38,8 +38,9 @@ _ESTADOS_DEFINITIVOS = frozenset({400, 403, 404, 409, 422})
 # Rechazos que no prueban que la operacion no se aplico: nunca cierran como Fallida.
 _INCIERTOS = frozenset({"CONTENIDO_ALTERADO"})
 _CODIGO = re.compile(r"[A-Z0-9_]{1,60}")
-# No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador
-NO_DELEGABLES = frozenset({"CON-CORTE-E201"})
+# No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, y
+# el alta de encargos no se encadena
+NO_DELEGABLES = frozenset({"CON-CORTE-E201", "ORG-ENCARGO"})
 
 
 @dataclass(frozen=True)
@@ -48,9 +49,16 @@ class Delegacion:
 
     id_encargo: int
     delegante: Actor
+    # Quienes registraron y aprobaron el encargo
+    autores: frozenset[int]
 
     def constancia(self) -> dict[str, Any]:
         return {"idEncargo": self.id_encargo, "enNombreDe": self.delegante.sujeto}
+
+
+def _delegacion(encargo: encargos.Encargo, delegante: Actor) -> Delegacion:
+    autores = frozenset({encargo.creado_por, encargo.aprobado_por})
+    return Delegacion(encargo.id_encargo, delegante, autores)
 
 
 def delegable(operacion: Operacion) -> bool:
@@ -126,7 +134,7 @@ class Servicio:
                 if error.status_code not in omitidos:
                     raise
                 continue
-            resultado.append(Delegacion(encargo.id_encargo, delegante))
+            resultado.append(_delegacion(encargo, delegante))
         return resultado
 
     @staticmethod
@@ -136,8 +144,9 @@ class Servicio:
         operacion: Operacion,
         fila: dict[str, Any],
     ) -> Delegacion | None:
-        """El primer encargo que permite decidir esta solicitud. Nunca la propia
-        ni la del delegante, y solo dentro de las agencias de ambos."""
+        """El primer encargo que permite decidir esta solicitud. Nunca la propia,
+        la del delegante ni la de quien registró o aprobó el encargo, y solo
+        dentro de las agencias de ambos."""
         if not delegable(operacion):
             return None
         agencia = fila["IdAgencia"]
@@ -148,6 +157,7 @@ class Servicio:
             if (
                 delegante.sujeto != fila["SolicitadoPor"]
                 and delegante.id_interno != fila["IdInternoSolicitante"]
+                and fila["IdInternoSolicitante"] not in delegacion.autores
                 and _cubre(delegante, operacion, agencia)
                 and operacion.permite_aprobar(delegante)
             ):
@@ -169,6 +179,12 @@ class Servicio:
         )
         if delegacion is None:
             raise problema(403, "SIN_PERMISO", mensaje)
+        # Las segundas personas del objetivo valen también para el delegante, antes
+        # de registrar la decisión
+        if operacion.validar_aprobador is not None:
+            operacion.validar_aprobador(
+                self._objetivo(fila), delegacion.delegante.id_interno
+            )
         return delegacion
 
     def _confirmar_delegacion(self, conn, delegacion: Delegacion | None) -> None:
@@ -196,15 +212,17 @@ class Servicio:
         id_encargo = fila.get("IdEncargo")
         if id_encargo is None:
             return False
-        sujeto = encargos.delegante_de_decision(
+        encargo = encargos.delegante_de_decision(
             self.seguridad, id_encargo, resolutor.id_interno
         )
-        if sujeto is None:
+        if encargo is None:
             return False
-        delegante = self.identidad_vigente(sujeto, fila["IdOrganizacion"])
+        delegante = self.identidad_vigente(
+            encargo.sujeto_delegante, fila["IdOrganizacion"]
+        )
         return (
             self.delegacion_para(
-                [Delegacion(id_encargo, delegante)], resolutor, operacion, fila
+                [_delegacion(encargo, delegante)], resolutor, operacion, fila
             )
             is not None
         )
@@ -424,10 +442,6 @@ class Servicio:
         )
         if operacion.validar_aprobador is not None:
             operacion.validar_aprobador(self._objetivo(fila), actor.id_interno)
-            if delegacion is not None:
-                operacion.validar_aprobador(
-                    self._objetivo(fila), delegacion.delegante.id_interno
-                )
         constancia = delegacion.constancia() if delegacion else {}
         try:
             solicitante = self.identidad_vigente(
@@ -937,6 +951,9 @@ class Servicio:
             "resolucion": resolucion,
             **(delegacion.constancia() if delegacion else {}),
         }
+        # El encargo de la aprobación sigue en la solicitud; el cierre no lo pisa
+        if actual.get("IdEncargo") is not None:
+            cambios["idEncargoAprobacion"] = actual["IdEncargo"]
         if resolucion == "Automatica" and motivo:
             # Mensaje fijo del rechazo; la justificacion administrativa queda solo en
             # el historial inmutable de la solicitud.

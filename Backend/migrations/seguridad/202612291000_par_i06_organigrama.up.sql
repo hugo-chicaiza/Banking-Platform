@@ -106,6 +106,7 @@ BEGIN
         Hasta date NOT NULL,
         Motivo nvarchar(300) NOT NULL,
         CreadoPor int NOT NULL,
+        AprobadoPor int NOT NULL,
         FechaCreacionUTC datetime2(3) NOT NULL CONSTRAINT DF_Encargo_Creacion DEFAULT SYSUTCDATETIME(),
         RevocadoPor int NULL,
         FechaRevocacionUTC datetime2(3) NULL,
@@ -117,9 +118,12 @@ BEGIN
             REFERENCES Organizacion.Usuarios(IdEntidad, UsuarioID),
         CONSTRAINT FK_Encargo_Creador FOREIGN KEY (IdEntidad, CreadoPor)
             REFERENCES Organizacion.Usuarios(IdEntidad, UsuarioID),
+        CONSTRAINT FK_Encargo_Aprobador FOREIGN KEY (IdEntidad, AprobadoPor)
+            REFERENCES Organizacion.Usuarios(IdEntidad, UsuarioID),
         CONSTRAINT FK_Encargo_Revocador FOREIGN KEY (IdEntidad, RevocadoPor)
             REFERENCES Organizacion.Usuarios(IdEntidad, UsuarioID),
-        CONSTRAINT CK_Encargo_Personas CHECK (IdDelegante <> IdSustituto AND CreadoPor <> IdSustituto),
+        CONSTRAINT CK_Encargo_Personas CHECK (IdDelegante <> IdSustituto AND CreadoPor <> IdSustituto
+            AND AprobadoPor NOT IN (CreadoPor, IdDelegante, IdSustituto)),
         CONSTRAINT CK_Encargo_Rango CHECK (Hasta >= Desde),
         CONSTRAINT CK_Encargo_Motivo CHECK (LEN(TRIM(Motivo)) > 0),
         CONSTRAINT CK_Encargo_Revocacion CHECK (

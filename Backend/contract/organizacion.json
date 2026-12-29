@@ -8532,7 +8532,8 @@
         ]
       },
       "post": {
-        "operationId": "crear_encargo_api_v1_organizacion_encargos_post",
+        "description": "El encargo se registra al aprobarlo otro administrador (ORG-ENCARGO) que no\nsea el delegante ni el reemplazo; hasta entonces no surte efecto.",
+        "operationId": "solicitar_encargo_api_v1_organizacion_encargos_post",
         "requestBody": {
           "content": {
             "application/json": {
@@ -8544,11 +8545,11 @@
           "required": true
         },
         "responses": {
-          "201": {
+          "202": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Encargo"
+                  "$ref": "#/components/schemas/SolicitudAceptada"
                 }
               }
             },
@@ -9082,7 +9083,7 @@
             "APIKeyCookie": []
           }
         ],
-        "summary": "Crear Encargo",
+        "summary": "Solicitar Encargo",
         "tags": [
           "organizacion"
         ]

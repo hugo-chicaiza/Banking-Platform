@@ -8,32 +8,41 @@ from typing import Any
 from sqlalchemy import Connection, Engine, text
 from sqlalchemy.exc import ProgrammingError
 
+from app.core.database.entidad import id_actual
+
 
 @dataclass(frozen=True)
 class Encargo:
     id_encargo: int
     sujeto_delegante: str
+    creado_por: int
+    aprobado_por: int
 
 
 _VIGENTES = text(
-    """SELECT e.IdEncargo, u.KeyUsuario
+    """SELECT e.IdEncargo, u.KeyUsuario, e.CreadoPor, e.AprobadoPor
     FROM Organizacion.Encargo AS e
-    JOIN Organizacion.Usuarios AS u ON u.UsuarioID = e.IdDelegante
-    WHERE e.IdSustituto = :sustituto AND e.FechaRevocacionUTC IS NULL
+    JOIN Organizacion.Usuarios AS u
+      ON u.IdEntidad = e.IdEntidad AND u.UsuarioID = e.IdDelegante
+    WHERE e.IdEntidad = :entidad
+      AND e.IdSustituto = :sustituto AND e.FechaRevocacionUTC IS NULL
       AND e.Desde <= :fecha AND e.Hasta >= :fecha
       AND u.Estado = 'Activo' AND u.KeyUsuario IS NOT NULL
     ORDER BY e.IdEncargo"""
 )
 _BLOQUEAR = text(
     """SELECT 1 FROM Organizacion.Encargo WITH (UPDLOCK, HOLDLOCK)
-    WHERE IdEncargo = :encargo AND FechaRevocacionUTC IS NULL
+    WHERE IdEntidad = :entidad AND IdEncargo = :encargo
+      AND FechaRevocacionUTC IS NULL
       AND Desde <= :fecha AND Hasta >= :fecha"""
 )
 _DE_DECISION = text(
-    """SELECT u.KeyUsuario
+    """SELECT u.KeyUsuario, e.CreadoPor, e.AprobadoPor
     FROM Organizacion.Encargo AS e
-    JOIN Organizacion.Usuarios AS u ON u.UsuarioID = e.IdDelegante
-    WHERE e.IdEncargo = :encargo AND e.IdSustituto = :sustituto"""
+    JOIN Organizacion.Usuarios AS u
+      ON u.IdEntidad = e.IdEntidad AND u.UsuarioID = e.IdDelegante
+    WHERE e.IdEntidad = :entidad
+      AND e.IdEncargo = :encargo AND e.IdSustituto = :sustituto"""
 )
 
 
@@ -41,29 +50,34 @@ def vigentes(seguridad: Engine, sustituto: int, fecha: date) -> list[Encargo]:
     try:
         with seguridad.connect() as conn:
             filas: Any = conn.execute(
-                _VIGENTES, {"sustituto": sustituto, "fecha": fecha}
+                _VIGENTES,
+                {"entidad": id_actual(), "sustituto": sustituto, "fecha": fecha},
             ).all()
     except ProgrammingError as error:
         # 42S02: la migración de PAR-I06 aún no está aplicada
         if "42S02" not in str(error.orig):
             raise
         return []
-    return [Encargo(f[0], f[1]) for f in filas]
+    return [Encargo(*f) for f in filas]
 
 
 def sigue_vigente(conn: Connection, id_encargo: int, fecha: date) -> bool:
     """Bloquea el encargo dentro de la transacción que registra la decisión."""
-    return (
-        conn.execute(_BLOQUEAR, {"encargo": id_encargo, "fecha": fecha}).scalar()
-        is not None
-    )
+    parametros = {"entidad": id_actual(), "encargo": id_encargo, "fecha": fecha}
+    return conn.execute(_BLOQUEAR, parametros).scalar() is not None
 
 
 def delegante_de_decision(
     seguridad: Engine, id_encargo: int, sustituto: int
-) -> str | None:
-    """Delegante de una decisión ya registrada, para terminar de aplicarla."""
+) -> Encargo | None:
+    """El encargo de una decisión ya registrada, para terminar de aplicarla."""
+    parametros = {
+        "entidad": id_actual(),
+        "encargo": id_encargo,
+        "sustituto": sustituto,
+    }
     with seguridad.connect() as conn:
-        return conn.execute(
-            _DE_DECISION, {"encargo": id_encargo, "sustituto": sustituto}
-        ).scalar()
+        fila = conn.execute(_DE_DECISION, parametros).first()
+    if fila is None or fila[0] is None:
+        return None
+    return Encargo(id_encargo, *fila)

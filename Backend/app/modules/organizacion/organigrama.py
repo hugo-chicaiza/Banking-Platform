@@ -29,12 +29,17 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import seguridad
+from app.core.database.entidad import id_actual
 from app.core.security.auth import ROLES, Usuario, require_auth, require_roles
 from app.core.security.operador import auditar, exigir_id_interno
+from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada
+from app.modules.aprobaciones.registro import Objetivo
 from app.modules.parametros.service import hoy
 
 _UNIDAD = table(
     "Unidad",
+    column("IdEntidad"),
     column("IdUnidad"),
     column("Codigo"),
     column("Nombre"),
@@ -44,6 +49,7 @@ _UNIDAD = table(
 )
 _CARGO = table(
     "Cargo",
+    column("IdEntidad"),
     column("IdCargo"),
     column("IdUnidad"),
     column("Codigo"),
@@ -59,6 +65,7 @@ _CARGO = table(
 )
 _OCUPACION = table(
     "Ocupacion",
+    column("IdEntidad"),
     column("IdOcupacion"),
     column("IdCargo"),
     column("UsuarioID"),
@@ -68,6 +75,7 @@ _OCUPACION = table(
 )
 ENCARGO = table(
     "Encargo",
+    column("IdEntidad"),
     column("IdEncargo"),
     column("IdDelegante"),
     column("IdSustituto"),
@@ -75,6 +83,7 @@ ENCARGO = table(
     column("Hasta", Date),
     column("Motivo"),
     column("CreadoPor"),
+    column("AprobadoPor"),
     column("RevocadoPor"),
     column("FechaRevocacionUTC", DateTime),
     column("FechaAvisoFinUTC", DateTime),
@@ -82,6 +91,7 @@ ENCARGO = table(
 )
 _USUARIO = table(
     "Usuarios",
+    column("IdEntidad"),
     column("UsuarioID"),
     column("Nombres"),
     column("Apellidos"),
@@ -100,11 +110,15 @@ _ERRORES_BD = {
         "Un ausente no puede reemplazar ni encadenar encargos.",
     ),
     "58065": ("ORGANIGRAMA_OCUPADO", "Otro cambio está en curso; reintente."),
+    # Interbloqueo: dos altas solapadas a la vez
+    "1205": ("ORGANIGRAMA_OCUPADO", "Otro cambio está en curso; reintente."),
     "2627": ("CODIGO_DUPLICADO", "Ya existe un registro con ese código."),
     "2601": ("CODIGO_DUPLICADO", "Ya existe un registro con ese código."),
     "547": ("DATOS_INCOMPATIBLES", "Las referencias o fechas no son válidas."),
 }
 _DIAS_AVISO = 30
+CODIGO_ENCARGO, TIPO_ENCARGO = "ORG-ENCARGO", "Encargo"
+MAX_DIAS_ENCARGO = 90  # plazo máximo de un encargo, contando ambos extremos
 
 Codigo = Annotated[
     str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Z0-9_-]{1,20}$")
@@ -234,6 +248,8 @@ class EncargoAlta(_Entrada):
             raise ValueError("El reemplazo debe ser otra persona.")
         if self.hasta < self.desde:
             raise ValueError("El rango termina antes de empezar.")
+        if (self.hasta - self.desde).days >= MAX_DIAS_ENCARGO:
+            raise ValueError(f"El encargo no puede superar {MAX_DIAS_ENCARGO} días.")
         return self
 
 
@@ -264,6 +280,19 @@ Id = Annotated[int, Path(gt=0, le=2147483647)]
 
 
 @contextmanager
+def traducir_rechazos() -> Iterator[None]:
+    """Los rechazos de la base salen como 409 con su código."""
+    try:
+        yield
+    except DBAPIError as error:
+        texto = str(error.orig)
+        for numero, (codigo, mensaje) in _ERRORES_BD.items():
+            if f"({numero})" in texto:
+                raise problema(409, codigo, mensaje) from None
+        raise
+
+
+@contextmanager
 def _operacion(
     accion: str,
     tabla: str,
@@ -273,23 +302,35 @@ def _operacion(
     id_registro: str | None = None,
 ) -> Iterator[Any]:
     """Transacción auditada; los rechazos de la base salen como 409 con su código."""
-    with auditar(
-        accion,
-        tabla,
-        usuario,
-        ip_cliente(request.scope),
-        "PAR-I06",
-        id_registro,
-    ) as registro:
-        try:
-            with conn.begin():
-                yield registro
-        except DBAPIError as error:
-            texto = str(error.orig)
-            for numero, (codigo, mensaje) in _ERRORES_BD.items():
-                if f"({numero})" in texto:
-                    raise problema(409, codigo, mensaje) from None
-            raise
+    with (
+        auditar(
+            accion,
+            tabla,
+            usuario,
+            ip_cliente(request.scope),
+            "PAR-I06",
+            id_registro,
+        ) as registro,
+        traducir_rechazos(),
+        conn.begin(),
+    ):
+        yield registro
+
+
+def _de_la_entidad(tabla_o_alias: Any) -> Any:
+    """Además del aislamiento de la base, cada lectura filtra su entidad."""
+    return tabla_o_alias.c.IdEntidad == id_actual()
+
+
+def _cargo_bloqueado(conn: Connection, id_: int) -> Any:
+    """Serializa los cambios de vigencia del cargo y de sus ocupaciones."""
+    return _fila(
+        conn,
+        select(_CARGO)
+        .with_hint(_CARGO, "WITH (UPDLOCK, HOLDLOCK)", "mssql")
+        .where(_de_la_entidad(_CARGO), _CARGO.c.IdCargo == id_),
+        "CARGO_NO_ENCONTRADO",
+    )
 
 
 def _confirmar(
@@ -314,10 +355,14 @@ def _nombre(fila: Any) -> str:
     ).strip()
 
 
-def _exigir_usuario(conn: Connection, id_: int) -> Any:
+def exigir_usuario(conn: Connection, id_: int) -> Any:
     """Solo ve usuarios de su entidad (aislamiento): otro id no existe."""
     fila = (
-        conn.execute(select(_USUARIO).where(_USUARIO.c.UsuarioID == id_))
+        conn.execute(
+            select(_USUARIO).where(
+                _de_la_entidad(_USUARIO), _USUARIO.c.UsuarioID == id_
+            )
+        )
         .mappings()
         .first()
     )
@@ -336,7 +381,7 @@ def _fila(conn: Connection, consulta: Any, codigo: str) -> Any:
 def _unidad(conn: Connection, id_: int) -> Unidad:
     f = _fila(
         conn,
-        select(_UNIDAD).where(_UNIDAD.c.IdUnidad == id_),
+        select(_UNIDAD).where(_de_la_entidad(_UNIDAD), _UNIDAD.c.IdUnidad == id_),
         "UNIDAD_NO_ENCONTRADA",
     )
     return Unidad(
@@ -402,7 +447,7 @@ def consultar_organigrama(
         unidades = (
             conn.execute(
                 select(_UNIDAD)
-                .where(_UNIDAD.c.Estado == "A")
+                .where(_de_la_entidad(_UNIDAD), _UNIDAD.c.Estado == "A")
                 .order_by(_UNIDAD.c.Codigo)
             )
             .mappings()
@@ -412,6 +457,7 @@ def consultar_organigrama(
             conn.execute(
                 select(_CARGO)
                 .where(
+                    _de_la_entidad(_CARGO),
                     _CARGO.c.VigenciaDesde <= corte,
                     or_(
                         _CARGO.c.VigenciaHasta.is_(None),
@@ -432,6 +478,8 @@ def consultar_organigrama(
                     _USUARIO.c.UsuarioID == _OCUPACION.c.UsuarioID,
                 )
                 .where(
+                    _de_la_entidad(_OCUPACION),
+                    _de_la_entidad(_USUARIO),
                     _OCUPACION.c.Desde <= corte,
                     or_(_OCUPACION.c.Hasta.is_(None), _OCUPACION.c.Hasta >= corte),
                 )
@@ -477,7 +525,9 @@ def crear_unidad(
             insert(_UNIDAD).values(Codigo=datos.codigo, **_valores_unidad(datos))
         )
         id_ = conn.execute(
-            select(_UNIDAD.c.IdUnidad).where(_UNIDAD.c.Codigo == datos.codigo)
+            select(_UNIDAD.c.IdUnidad).where(
+                _de_la_entidad(_UNIDAD), _UNIDAD.c.Codigo == datos.codigo
+            )
         ).scalar_one()
         registro.id_registro = str(id_)
         creada = _unidad(conn, id_)
@@ -525,7 +575,9 @@ def crear_cargo(
         )
         fila = _fila(
             conn,
-            select(_CARGO).where(_CARGO.c.Codigo == datos.codigo),
+            select(_CARGO).where(
+                _de_la_entidad(_CARGO), _CARGO.c.Codigo == datos.codigo
+            ),
             "CARGO_NO_ENCONTRADO",
         )
         registro.id_registro = str(fila["IdCargo"])
@@ -542,7 +594,9 @@ def editar_cargo(
     usuario: Administra,
     conn: Db,
 ) -> Cargo:
-    consulta = select(_CARGO).where(_CARGO.c.IdCargo == id_cargo)
+    consulta = select(_CARGO).where(
+        _de_la_entidad(_CARGO), _CARGO.c.IdCargo == id_cargo
+    )
     with _operacion(
         "ORG_CARGO_EDITADO",
         "Organizacion.Cargo",
@@ -551,8 +605,24 @@ def editar_cargo(
         conn,
         str(id_cargo),
     ) as registro:
-        antes = _cargo(_fila(conn, consulta, "CARGO_NO_ENCONTRADO"))
+        antes = _cargo(_cargo_bloqueado(conn, id_cargo))
         _unidad(conn, datos.id_unidad)
+        fin = datos.vigencia_hasta
+        fuera = [_OCUPACION.c.Desde < datos.vigencia_desde]
+        if fin:
+            fuera += [_OCUPACION.c.Hasta.is_(None), _OCUPACION.c.Hasta > fin]
+        if conn.execute(
+            select(_OCUPACION.c.IdOcupacion).where(
+                _de_la_entidad(_OCUPACION),
+                _OCUPACION.c.IdCargo == id_cargo,
+                or_(*fuera),
+            )
+        ).first():
+            raise problema(
+                409,
+                "OCUPACIONES_FUERA_DE_VIGENCIA",
+                "Cierre o ajuste antes las ocupaciones fuera de esa vigencia.",
+            )
         conn.execute(
             update(_CARGO)
             .where(_CARGO.c.IdCargo == id_cargo)
@@ -580,11 +650,7 @@ def crear_ocupacion(
     with _operacion(
         "ORG_OCUPACION_CREADA", "Organizacion.Ocupacion", usuario, request, conn
     ) as registro:
-        cargo = _fila(
-            conn,
-            select(_CARGO).where(_CARGO.c.IdCargo == datos.id_cargo),
-            "CARGO_NO_ENCONTRADO",
-        )
+        cargo = _cargo_bloqueado(conn, datos.id_cargo)
         fin = cargo["VigenciaHasta"]
         if datos.desde < cargo["VigenciaDesde"] or (
             fin and (datos.hasta is None or datos.hasta > fin)
@@ -592,7 +658,7 @@ def crear_ocupacion(
             raise problema(
                 422, "CARGO_NO_VIGENTE", "El cargo no está vigente en ese rango."
             )
-        _exigir_usuario(conn, datos.usuario_id)
+        exigir_usuario(conn, datos.usuario_id)
         conn.execute(
             insert(_OCUPACION).values(
                 IdCargo=datos.id_cargo,
@@ -604,6 +670,7 @@ def crear_ocupacion(
         fila = _fila(
             conn,
             select(_OCUPACION).where(
+                _de_la_entidad(_OCUPACION),
                 _OCUPACION.c.UsuarioID == datos.usuario_id,
                 _OCUPACION.c.Desde == datos.desde,
             ),
@@ -623,7 +690,9 @@ def cerrar_ocupacion(
     usuario: Administra,
     conn: Db,
 ) -> Ocupacion:
-    consulta = select(_OCUPACION).where(_OCUPACION.c.IdOcupacion == id_ocupacion)
+    consulta = select(_OCUPACION).where(
+        _de_la_entidad(_OCUPACION), _OCUPACION.c.IdOcupacion == id_ocupacion
+    )
     with _operacion(
         "ORG_OCUPACION_CERRADA",
         "Organizacion.Ocupacion",
@@ -633,8 +702,21 @@ def cerrar_ocupacion(
         str(id_ocupacion),
     ) as registro:
         fila = _fila(conn, consulta, "OCUPACION_NO_ENCONTRADA")
+        cargo = _cargo_bloqueado(conn, fila["IdCargo"])
+        # Releída con el cargo ya bloqueado: otro cierre pudo adelantarse
+        fila = _fila(conn, consulta, "OCUPACION_NO_ENCONTRADA")
         if datos.hasta < fila["Desde"]:
             raise problema(422, "RANGO_INVALIDO", "El rango termina antes de empezar.")
+        if fila["Hasta"] is not None and datos.hasta > fila["Hasta"]:
+            raise problema(
+                409,
+                "OCUPACION_CERRADA",
+                "Una ocupación cerrada no se reabre; registre otra.",
+            )
+        if cargo["VigenciaHasta"] and datos.hasta > cargo["VigenciaHasta"]:
+            raise problema(
+                422, "CARGO_NO_VIGENTE", "El cargo no está vigente en ese rango."
+            )
         conn.execute(
             update(_OCUPACION)
             .where(_OCUPACION.c.IdOcupacion == id_ocupacion)
@@ -672,7 +754,12 @@ def _encargos(conn: Connection, *condiciones: Any) -> list[Encargo]:
                 ENCARGO, delegante, delegante.c.UsuarioID == ENCARGO.c.IdDelegante
             )
             .join(sustituto, sustituto.c.UsuarioID == ENCARGO.c.IdSustituto)
-            .where(*condiciones)
+            .where(
+                _de_la_entidad(ENCARGO),
+                _de_la_entidad(delegante),
+                _de_la_entidad(sustituto),
+                *condiciones,
+            )
             .order_by(ENCARGO.c.Desde.desc(), ENCARGO.c.IdEncargo.desc())
         )
         .mappings()
@@ -723,54 +810,31 @@ def avisos_de_fin(request: Request, usuario: CualquierRol, conn: Db) -> list[Enc
         )
 
 
-@router.post("/encargos", status_code=201, response_model=Encargo)
-def crear_encargo(
-    datos: EncargoAlta, request: Request, usuario: Administra, conn: Db
-) -> Encargo:
-    creador = exigir_id_interno(usuario.interno())
-    with _operacion(
-        "ORG_ENCARGO_CREADO", "Organizacion.Encargo", usuario, request, conn
-    ) as registro:
-        # Nadie se entrega a sí mismo las aprobaciones de otro
-        if datos.id_sustituto == creador:
-            raise problema(
-                403,
-                "AUTOASIGNACION_NO_PERMITIDA",
-                "Otra persona debe registrar su encargo.",
-            )
-        if datos.desde < hoy():
-            raise problema(422, "RANGO_PASADO", "El encargo no puede ser retroactivo.")
-        _exigir_usuario(conn, datos.id_delegante)
-        sustituto = _exigir_usuario(conn, datos.id_sustituto)
-        if "AUDITOR" in (sustituto["RolesWorkOS"] or "").split(","):
-            raise problema(
-                422,
-                "REEMPLAZO_INCOMPATIBLE",
-                "Quien audita no puede reemplazar en aprobaciones.",
-            )
-        conn.execute(
-            insert(ENCARGO).values(
-                IdDelegante=datos.id_delegante,
-                IdSustituto=datos.id_sustituto,
-                Desde=datos.desde,
-                Hasta=datos.hasta,
-                Motivo=datos.motivo,
-                CreadoPor=creador,
-            )
+@router.post("/encargos", status_code=202, response_model=SolicitudAceptada)
+def solicitar_encargo(
+    datos: EncargoAlta,
+    request: Request,
+    usuario: Administra,
+    actor: aprobaciones.Actual,
+    cola: aprobaciones.Cola,
+) -> SolicitudAceptada:
+    """El encargo se registra al aprobarlo otro administrador (ORG-ENCARGO) que no
+    sea el delegante ni el reemplazo; hasta entonces no surte efecto."""
+    if datos.id_sustituto == actor.id_interno:
+        raise problema(
+            403,
+            "AUTOASIGNACION_NO_PERMITIDA",
+            "Otra persona debe registrar su encargo.",
         )
-        creado = _encargos(
-            conn,
-            ENCARGO.c.IdDelegante == datos.id_delegante,
-            ENCARGO.c.Desde == datos.desde,
-            ENCARGO.c.FechaRevocacionUTC.is_(None),
-        )[0]
-        registro.id_registro = str(creado.id_encargo)
-        registro.detalle = (
-            f"delegante={datos.id_delegante} reemplazo={datos.id_sustituto} "
-            f"desde={datos.desde} hasta={datos.hasta}"
-        )
-        _confirmar(registro, conn, creado)
-        return creado
+    id_solicitud = cola.solicitar(
+        actor,
+        CODIGO_ENCARGO,
+        Objetivo(TIPO_ENCARGO, f"{datos.id_delegante}-{datos.id_sustituto}", None),
+        datos.model_dump(mode="json", by_alias=True),
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
 
 
 @router.post("/encargos/{id_encargo}/revocar", response_model=Encargo)

@@ -26,6 +26,7 @@ FROM (VALUES ('ORG_ORGANIGRAMA_CONSULTA', 'seguridad', 'Informativo', 0),
              ('ORG_OCUPACION_CREADA', 'seguridad', 'Sensible', 1),
              ('ORG_OCUPACION_CERRADA', 'seguridad', 'Sensible', 1),
              ('ORG_ENCARGO_CONSULTA', 'seguridad', 'Informativo', 0),
+             ('ORG_ENCARGO_SOLICITADO', 'seguridad', 'Seguridad', 1),
              ('ORG_ENCARGO_CREADO', 'seguridad', 'Seguridad', 1),
              ('ORG_ENCARGO_REVOCADO', 'seguridad', 'Seguridad', 1),
              ('ORG_ENCARGO_FINALIZADO', 'seguridad', 'Seguridad', 0))
@@ -36,6 +37,15 @@ WHERE NOT EXISTS (SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK, HOLDLOCK)
 IF NOT EXISTS (SELECT 1 FROM Sistema.Tarea WITH (UPDLOCK, HOLDLOCK) WHERE Codigo = 'ORG_ENCARGO_FIN')
     INSERT Sistema.Tarea (Codigo, Descripcion, Modulo, Programacion, PermiteManual, VentanaEsperadaMin)
     VALUES ('ORG_ENCARGO_FIN', N'Aviso de encargos temporales terminados', 'Organizacion', 'diaria', 1, 1500);
+/* Alta de encargos por la cola E0-08: la aprueba un segundo administrador */
+IF NOT EXISTS (SELECT 1 FROM Seguridad.TransaccionesInterfaz WITH (UPDLOCK, HOLDLOCK)
+               WHERE CodigoTransaccion = 'ORG-ENCARGO')
+    INSERT Seguridad.TransaccionesInterfaz
+        (CodigoTransaccion, NombreTransaccion, Modulo, BaseObjetivo, RolesEjecucion, PermisoAprobacion, EsSensible, Estado)
+    VALUES ('ORG-ENCARGO', N'Registrar un encargo temporal', 'Organizacion', 'seguridad',
+            N'["ADMIN"]', 'encargos:aprobar', 1, 'A');
+UPDATE Seguridad.TransaccionesInterfaz SET Estado = 'A' WHERE CodigoTransaccion = 'ORG-ENCARGO' AND Estado <> 'A';
+
 /* Tras una reversion con uso quedaron desactivados */
 UPDATE Auditoria.TipoEvento SET Estado = 'A'
 WHERE (CodigoEvento LIKE 'ORG[_]ENCARGO[_]%' OR CodigoEvento LIKE 'ORG[_]UNIDAD[_]%'

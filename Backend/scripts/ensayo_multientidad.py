@@ -321,7 +321,11 @@ def cambios_de_huella(antes: dict[str, Any], despues: dict[str, Any]) -> list[st
 # final), la tabla termina con exactamente esas filas de más
 SIEMBRA = {
     "202612281100_plataforma_alta_eventos": {"Auditoria.TipoEvento": 2},
-    "202612291100_par_i06_eventos": {"Auditoria.TipoEvento": 11, "Sistema.Tarea": 1},
+    "202612291100_par_i06_eventos": {
+        "Auditoria.TipoEvento": 12,
+        "Sistema.Tarea": 1,
+        "Seguridad.TransaccionesInterfaz": 1,
+    },
 }
 
 

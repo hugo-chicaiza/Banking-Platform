@@ -16,7 +16,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, text
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import DBAPIError, ProgrammingError
 from sqlalchemy.pool import StaticPool
 
 from app.core.api.errors import problema
@@ -29,13 +29,14 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.congelacion import congelar
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Operacion, Registro
-from app.modules.organizacion import organigrama, tareas
+from app.modules.organizacion import aprobacion_encargo, organigrama, tareas
 from app.modules.parametros.service import hoy
+from app.modules.tarjetas import aprobacion as tarjetas
 
 HOY = hoy()
 DESDE = HOY + timedelta(days=10)
 HASTA = HOY + timedelta(days=12)
-JEFE, REEMPLAZO, CAJERO, ADMINISTRADOR = 1, 2, 3, 4
+JEFE, REEMPLAZO, CAJERO, ADMINISTRADOR, SEGUNDO = 1, 2, 3, 4, 5
 
 # SQLite guarda fechas como texto; SQLAlchemy convierte las columnas tipadas
 for _tipo in ("DATE", "TIMESTAMP"):
@@ -46,25 +47,30 @@ sqlite3.register_converter(
 
 _ESQUEMA = (
     """CREATE TABLE Organizacion.Usuarios (UsuarioID INTEGER PRIMARY KEY, KeyUsuario TEXT,
-    Nombres TEXT, Apellidos TEXT, Estado TEXT, RolesWorkOS TEXT)""",
-    """CREATE TABLE Organizacion.Encargo (IdEncargo INTEGER PRIMARY KEY, IdDelegante INT,
-    IdSustituto INT, Desde DATE, Hasta DATE, Motivo TEXT, CreadoPor INT, RevocadoPor INT,
+    Nombres TEXT, Apellidos TEXT, Estado TEXT, RolesWorkOS TEXT,
+    IdEntidad INT DEFAULT 1)""",
+    """CREATE TABLE Organizacion.Encargo (IdEntidad INT DEFAULT 1, IdEncargo INTEGER PRIMARY KEY, IdDelegante INT,
+    IdSustituto INT, Desde DATE, Hasta DATE, Motivo TEXT, CreadoPor INT, AprobadoPor INT,
+    RevocadoPor INT,
     FechaRevocacionUTC TIMESTAMP, FechaAvisoFinUTC TIMESTAMP)""",
-    """CREATE TABLE Organizacion.Unidad (IdUnidad INTEGER PRIMARY KEY, Codigo TEXT UNIQUE,
+    """CREATE TABLE Organizacion.Unidad (IdEntidad INT DEFAULT 1, IdUnidad INTEGER PRIMARY KEY, Codigo TEXT UNIQUE,
     Nombre TEXT, IdUnidadSuperior INT, Estado TEXT)""",
-    """CREATE TABLE Organizacion.Cargo (IdCargo INTEGER PRIMARY KEY, IdUnidad INT,
+    """CREATE TABLE Organizacion.Cargo (IdEntidad INT DEFAULT 1, IdCargo INTEGER PRIMARY KEY, IdUnidad INT,
     Codigo TEXT UNIQUE, Nombre TEXT, Funciones TEXT, Responsabilidades TEXT,
     PerfilRequerido TEXT, EsCritico INT, IdCargoSubrogante INT, VigenciaDesde DATE,
     VigenciaHasta DATE)""",
-    """CREATE TABLE Organizacion.Ocupacion (IdOcupacion INTEGER PRIMARY KEY, IdCargo INT,
+    """CREATE TABLE Organizacion.Ocupacion (IdEntidad INT DEFAULT 1, IdOcupacion INTEGER PRIMARY KEY, IdCargo INT,
     UsuarioID INT, Desde DATE, Hasta DATE)""",
     """CREATE TABLE Seguridad.SolicitudAprobacion (IdSolicitud INTEGER PRIMARY KEY,
     IdOrganizacion TEXT, CodigoTransaccion TEXT, TipoObjetivo TEXT, IdObjetivo TEXT,
-    IdAgencia TEXT, Estado TEXT, EnCurso INT, Contenido TEXT, HashContenido BLOB,
+    IdAgencia TEXT, Estado TEXT DEFAULT 'Pendiente', EnCurso INT DEFAULT 1, Contenido TEXT, HashContenido BLOB,
     SolicitadoPor TEXT, NombreSolicitante TEXT, IdInternoSolicitante INT,
-    FechaSolicitud DATETIME2, ResueltoPor TEXT, NombreResolutor TEXT,
+    FechaSolicitud DATETIME2 DEFAULT CURRENT_TIMESTAMP, ResueltoPor TEXT, NombreResolutor TEXT,
     IdInternoResolutor INT, FechaResolucion DATETIME2, Comentario TEXT,
-    CodigoError TEXT, IdEncargo INT)""",
+    CodigoError TEXT, IdEncargo INT, Antes TEXT, Despues TEXT, VersionObjetivo TEXT,
+    Intentos INT DEFAULT 0)""",
+    """CREATE TABLE Seguridad.AprobacionAplicada (IdOrganizacion TEXT, IdSolicitud INT,
+    HashContenido BLOB, CodigoTransaccion TEXT)""",
     """CREATE TABLE Seguridad.SolicitudAprobacionEvento (IdEvento INTEGER PRIMARY KEY,
     IdSolicitud INT, EstadoAnterior TEXT, EstadoNuevo TEXT, Sujeto TEXT, Nombre TEXT,
     IdInterno INT, Comentario TEXT, FechaEvento DATETIME2)""",
@@ -94,7 +100,12 @@ def motor():
 
     @event.listens_for(engine, "before_cursor_execute", retval=True)
     def sin_bloqueos(conn, cursor, sql, params, context, executemany):
-        sql = sql.replace("INSERT Auditoria.", "INSERT INTO Auditoria.")
+        sql = re.sub(r"INSERT (?=(Auditoria|Seguridad)\.)", "INSERT INTO ", sql)
+        if "OUTPUT inserted.IdSolicitud" in sql:
+            sql = (
+                sql.replace("OUTPUT inserted.IdSolicitud", "")
+                + " RETURNING IdSolicitud"
+            )
         return re.sub(r"WITH ?\((?:UPD|HOLD|ROW)[A-Z, ]*\)", "", sql), params
 
     with engine.begin() as conn:
@@ -105,10 +116,13 @@ def motor():
             (REEMPLAZO, "user_reemplazo", "ASESOR"),
             (CAJERO, "user_cajero", "AUDITOR"),
             (ADMINISTRADOR, "user_admin", "ADMIN"),
+            (SEGUNDO, "user_segundo", "ADMIN"),
         ):
             conn.execute(
                 text(
-                    "INSERT INTO Organizacion.Usuarios VALUES(:id,:s,:s,'Prueba','Activo',:r)"
+                    """INSERT INTO Organizacion.Usuarios
+                    (UsuarioID,KeyUsuario,Nombres,Apellidos,Estado,RolesWorkOS)
+                    VALUES(:id,:s,:s,'Prueba','Activo',:r)"""
                 ),
                 {"id": id_, "s": sujeto, "r": roles},
             )
@@ -126,6 +140,7 @@ def encargar(motor, delegante=JEFE, sustituto=REEMPLAZO, desde=DESDE, hasta=HAST
                 Hasta=hasta,
                 Motivo="Vacaciones",
                 CreadoPor=ADMINISTRADOR,
+                AprobadoPor=SEGUNDO,
             )
         )
 
@@ -143,6 +158,8 @@ ACTORES = {
     "user_reemplazo": actor("user_reemplazo", REEMPLAZO, ["ASESOR"]),
     "user_cajero": actor("user_cajero", CAJERO, ["AUDITOR"]),
     "user_asesor": actor("user_asesor", 9, ["ASESOR"]),
+    "user_admin": actor("user_admin", ADMINISTRADOR, ["ADMIN"]),
+    "user_segundo": actor("user_segundo", SEGUNDO, ["ADMIN"]),
 }
 
 
@@ -181,6 +198,7 @@ def cola(motor, monkeypatch):
             manejador=None,  # type: ignore[arg-type]
         )
     )
+    registro.agregar(aprobacion_encargo.OPERACION)
     reloj = {"hoy": DESDE}
     c = servicio.Servicio(
         motor,
@@ -192,6 +210,7 @@ def cola(motor, monkeypatch):
     c.reloj_de_prueba = reloj  # type: ignore[attr-defined]
     c.eventos = []  # type: ignore[attr-defined]
     monkeypatch.setattr(c, "_catalogo", lambda *a: None)
+    monkeypatch.setattr(c, "_bloquear", lambda *a: None)
     monkeypatch.setattr(
         c, "ejecutar", lambda id_, *a: {"idSolicitud": id_, "estado": "Ejecutada"}
     )
@@ -365,7 +384,7 @@ def test_sin_la_migracion_no_hay_encargos():
 
 
 @pytest.fixture
-def api(motor):
+def api(motor, cola):
     usuario = Usuario(
         "user_admin",
         "sesion",
@@ -386,6 +405,8 @@ def api(motor):
         require_auth: lambda: usuario,
         usuario_actual: lambda: usuario,
         seguridad: conexion,
+        cola_api.actual: lambda: ACTORES["user_admin"],
+        cola_api.servicio: lambda: cola,
     }
     try:
         yield TestClient(app)
@@ -421,26 +442,155 @@ def test_encargo_rechazado(api, cambios, codigo):
     assert respuesta.json()["code"] == codigo, respuesta.text
 
 
-def test_encargo_se_registra_se_consulta_se_revoca_y_avisa(api, motor, monkeypatch):
-    creado = api.post(f"{BASE}/encargos", json=_encargo())
-    assert creado.status_code == 201, creado.text
-    assert creado.json()["estado"] == "Programado"
-    assert api.get(f"{BASE}/encargos").json()[0]["sustituto"] == (
-        "user_reemplazo Prueba"
-    )
+def pedir(api, **cambios):
+    respuesta = api.post(f"{BASE}/encargos", json=_encargo(**cambios))
+    assert respuesta.status_code == 202, respuesta.text
+    assert respuesta.json() == {
+        "idSolicitud": respuesta.json()["idSolicitud"],
+        "estado": "Pendiente",
+        "requiereAprobacion": True,
+    }
+    return respuesta.json()["idSolicitud"]
+
+
+def test_el_encargo_no_vale_hasta_que_lo_aprueba_otro_administrador(api, motor, cola):
+    id_ = pedir(api)
+    assert api.get(f"{BASE}/encargos").json() == []
+    assert cola.delegaciones(ACTORES["user_reemplazo"]) == []
+    for quien, motivo in (
+        (ACTORES["user_admin"], "APROBADOR_ES_SOLICITANTE"),
+        (actor("user_jefe", JEFE, ["ADMIN"]), "APROBADOR_ES_PARTE"),
+        (actor("user_reemplazo", REEMPLAZO, ["ADMIN"]), "APROBADOR_ES_PARTE"),
+        (ACTORES["user_jefe"], "SIN_PERMISO"),
+    ):
+        with pytest.raises(HTTPException, match=motivo):
+            cola.aprobar(quien, id_, None, ContextoAuditoria())
+    assert api.get(f"{BASE}/encargos").json() == []
+    assert aprobar(cola, "user_segundo", id_)["estado"] == "Ejecutada"
+    encargo = api.get(f"{BASE}/encargos").json()[0]
+    assert encargo["sustituto"] == "user_reemplazo Prueba"
+    with motor.connect() as conn:
+        autores = conn.execute(
+            text("SELECT CreadoPor, AprobadoPor FROM Organizacion.Encargo")
+        ).one()
+    assert tuple(autores) == (ADMINISTRADOR, SEGUNDO)
+    assert len(cola.delegaciones(ACTORES["user_reemplazo"])) == 1
+
+
+def test_el_encargo_se_revoca_de_inmediato_y_avisa(api, motor, cola, monkeypatch):
+    aprobar(cola, "user_segundo", pedir(api))
     revocado = api.post(f"{BASE}/encargos/1/revocar")
     assert revocado.json()["estado"] == "Revocado", revocado.text
+    assert cola.delegaciones(ACTORES["user_reemplazo"]) == []
     assert api.post(f"{BASE}/encargos/1/revocar").status_code == 409
-    # Cada escritura deja su evento, con el antes, en la misma transacción
     with motor.connect() as conn:
         eventos = conn.execute(
             text("SELECT CodigoEvento, Contenido FROM Auditoria.EventoPendiente")
         ).all()
-    assert [e[0] for e in eventos] == ["ORG_ENCARGO_CREADO", "ORG_ENCARGO_REVOCADO"]
-    assert json.loads(eventos[1][1])["cambios"]["antes"]["estado"] == "Programado"
+    assert [e[0] for e in eventos] == ["ORG_ENCARGO_REVOCADO"]
+    assert json.loads(eventos[0][1])["cambios"]["antes"]["estado"] == "Programado"
+    assert {"ORG_ENCARGO_SOLICITADO", "ORG_ENCARGO_CREADO"} <= {
+        e[0] for e in cola.eventos
+    }
     monkeypatch.setattr(tareas, "get_engine", lambda _: motor)
     assert tareas.avisar_fin().modificados == 1
     assert tareas.avisar_fin().modificados == 0
+
+
+def test_plazo_maximo_de_noventa_dias(api):
+    ultimo = DESDE + timedelta(days=organigrama.MAX_DIAS_ENCARGO - 1)
+    pedir(api, hasta=ultimo.isoformat())
+    largo = _encargo(hasta=(ultimo + timedelta(days=1)).isoformat())
+    assert api.post(f"{BASE}/encargos", json=largo).json()["code"] == "DATOS_INVALIDOS"
+
+
+@pytest.mark.parametrize("autor", ["user_admin", "user_segundo"])
+def test_quien_registro_o_aprobo_el_encargo_no_se_sirve_de_el(motor, cola, autor):
+    encargar(motor)
+    solicitud(motor, solicitante=autor)
+    with pytest.raises(HTTPException, match="SIN_PERMISO"):
+        aprobar(cola)
+    quien = ACTORES["user_reemplazo"]
+    assert lecturas._delegadas(cola, quien, cola.delegaciones(quien)) == "[]"
+
+
+def test_una_operacion_de_aprobacion_explicita_si_se_delega(motor, cola):
+    encargar(motor)
+    explicita = replace(cola.registro.obtener("PRUEBA", "Cosa"), codigo="PAR-EDITAR")
+    fila = {"IdAgencia": "001", "SolicitadoPor": "x", "IdInternoSolicitante": 9}
+    quien = ACTORES["user_reemplazo"]
+    assert cola.delegacion_para(cola.delegaciones(quien), quien, explicita, fila)
+
+
+def test_las_lecturas_filtran_la_entidad(api, motor, cola):
+    encargar(motor)
+    with motor.begin() as conn:
+        conn.execute(text("UPDATE Organizacion.Encargo SET IdEntidad=2"))
+        conn.execute(
+            text(
+                """INSERT INTO Organizacion.Unidad (IdEntidad,Codigo,Nombre,Estado)
+                VALUES (2,'AJENA','Otra cooperativa','A')"""
+            )
+        )
+    assert cola.delegaciones(ACTORES["user_reemplazo"]) == []
+    assert api.get(f"{BASE}/encargos").json() == []
+    assert api.get(f"{BASE}/organigrama").json()["unidades"] == []
+
+
+@pytest.mark.parametrize("delegada", [False, True])
+def test_el_cierre_fallido_conserva_el_encargo(motor, cola, delegada):
+    encargar(motor)
+    solicitud(motor)
+    with motor.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE Seguridad.SolicitudAprobacion SET Estado='Aprobada', IdEncargo=1"
+            )
+        )
+    cierre = None
+    if delegada:
+        cierre = cola.delegaciones(ACTORES["user_reemplazo"])[0]
+    with motor.begin() as conn:
+        fila = {"IdSolicitud": 1, "IdOrganizacion": "org_1", "IdAgencia": "001"}
+        cola._marcar_fallida(
+            conn,
+            fila,
+            "ERROR",
+            None,
+            ACTORES["user_reemplazo"],
+            ContextoAuditoria(),
+            "Automatica",
+            cierre,
+        )
+    assert guardada(motor)["IdEncargo"] == 1
+    assert cola.eventos[-1][2]["idEncargoAprobacion"] == 1
+
+
+def test_la_tarjeta_exige_segunda_persona_tambien_al_delegante(
+    motor, cola, monkeypatch
+):
+    encargar(motor)
+    solicitud(motor)
+    original = cola.registro.obtener("PRUEBA", "Cosa")
+    registro = Registro()
+    registro.agregar(
+        replace(original, validar_aprobador=tarjetas.OPERACION.validar_aprobador)
+    )
+    cola.registro = registro
+    monkeypatch.setattr(tarjetas, "get_engine", lambda _: MagicMock())
+    monkeypatch.setattr(
+        tarjetas.service.repository,
+        "obtener_tarjeta",
+        lambda *a, **k: {"creado_por": JEFE},
+    )
+    quien = ACTORES["user_reemplazo"]
+    for decidir in (
+        lambda: aprobar(cola),
+        lambda: cola.resolver(quien, 1, "Rechazada", "No", ContextoAuditoria()),
+    ):
+        with pytest.raises(HTTPException, match="AUTOAPROBACION_NO_PERMITIDA"):
+            decidir()
+    assert guardada(motor)["Estado"] == "Pendiente"
 
 
 def test_la_tarea_avisa_al_terminar_el_rango(motor, monkeypatch):
@@ -536,5 +686,65 @@ def test_la_migracion_separa_entidades():
                 rf"ADD {predicado} PREDICATE \S+ ON Organizacion\.{tabla}\b", sql
             )
     referencias = re.findall(r"FOREIGN KEY \(([^)]*)\)", sql)
-    assert len(referencias) == 10
+    assert len(referencias) == 11
     assert all(r.startswith("IdEntidad,") for r in referencias)
+
+
+def _cargo(codigo="GTE", **cambios):
+    return {
+        "idUnidad": 1,
+        "codigo": codigo,
+        "nombre": "Gerente",
+        "funciones": "Funciones",
+        "responsabilidades": "Responsabilidades",
+        "perfilRequerido": "Perfil",
+        "esCritico": False,
+        "vigenciaDesde": HOY.isoformat(),
+    } | cambios
+
+
+def test_las_vigencias_no_dejan_ocupaciones_fuera_ni_reabren(api):
+    api.post(f"{BASE}/unidades", json={"codigo": "GER", "nombre": "Gerencia"})
+    assert api.post(f"{BASE}/cargos", json=_cargo()).status_code == 201
+    ocupacion = {"idCargo": 1, "usuarioId": JEFE, "desde": HOY.isoformat()}
+    assert api.post(f"{BASE}/ocupaciones", json=ocupacion).status_code == 201
+    cambio = _cargo(vigenciaHasta=DESDE.isoformat())
+    del cambio["codigo"]
+    abierta = api.put(f"{BASE}/cargos/1", json=cambio)
+    assert abierta.json()["code"] == "OCUPACIONES_FUERA_DE_VIGENCIA", abierta.text
+    ruta = f"{BASE}/ocupaciones/1"
+    assert api.patch(ruta, json={"hasta": DESDE.isoformat()}).status_code == 200
+    assert api.put(f"{BASE}/cargos/1", json=cambio).status_code == 200
+    reabrir = api.patch(ruta, json={"hasta": HASTA.isoformat()})
+    assert reabrir.json()["code"] == "OCUPACION_CERRADA", reabrir.text
+
+
+def test_una_ocupacion_abierta_no_se_cierra_fuera_del_cargo(api, motor):
+    api.post(f"{BASE}/unidades", json={"codigo": "GER", "nombre": "Gerencia"})
+    api.post(f"{BASE}/cargos", json=_cargo(vigenciaHasta=DESDE.isoformat()))
+    with motor.begin() as conn:
+        conn.execute(
+            organigrama._OCUPACION.insert().values(
+                IdCargo=1, UsuarioID=JEFE, Desde=HOY, Hasta=None
+            )
+        )
+    tarde = api.patch(f"{BASE}/ocupaciones/1", json={"hasta": HASTA.isoformat()})
+    assert tarde.json()["code"] == "CARGO_NO_VIGENTE", tarde.text
+
+
+def test_un_interbloqueo_de_solapes_es_un_409():
+    error = DBAPIError("INSERT", {}, Exception("Transaction deadlocked (1205)"))
+    with pytest.raises(HTTPException) as rechazo, organigrama.traducir_rechazos():
+        raise error
+    assert rechazo.value.status_code == 409
+    assert "ORGANIGRAMA_OCUPADO" in str(rechazo.value.detail)
+
+
+def test_la_reversion_no_borra_tipos_con_el_aislamiento_activo():
+    sql = (
+        Path(__file__).parents[2]
+        / "migrations/seguridad/202612291100_par_i06_eventos.down.sql"
+    ).read_text(encoding="utf-8")
+    guarda = sql.index("IF NOT EXISTS (SELECT 1 FROM sys.security_policies")
+    cierre = sql.index("END;", guarda)
+    assert all(guarda < m.start() < cierre for m in re.finditer(r"\bDELETE\b", sql))

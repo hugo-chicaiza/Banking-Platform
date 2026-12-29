@@ -11,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import Connection, bindparam
 
 from app.core.api.errors import problema
+from app.core.database.entidad import id_actual
 from app.core.security.auth import Usuario
 from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.contratos import (
@@ -444,13 +445,18 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
 
 _DELEGANTE = consulta("""SELECT u.UsuarioID, u.KeyUsuario, u.Nombres, u.Apellidos
     FROM Organizacion.Encargo AS e
-    JOIN Organizacion.Usuarios AS u ON u.UsuarioID=e.IdDelegante
-    WHERE e.IdEncargo=:id""")
+    JOIN Organizacion.Usuarios AS u
+      ON u.IdEntidad=e.IdEntidad AND u.UsuarioID=e.IdDelegante
+    WHERE e.IdEntidad=:entidad AND e.IdEncargo=:id""")
 
 
 def _delegante(servicio: Servicio, id_encargo: int) -> Responsable | None:
     with servicio.seguridad.connect() as seg:
-        fila = seg.execute(_DELEGANTE, {"id": id_encargo}).mappings().first()
+        fila = (
+            seg.execute(_DELEGANTE, {"entidad": id_actual(), "id": id_encargo})
+            .mappings()
+            .first()
+        )
     if fila is None:
         return None
     return Responsable(
