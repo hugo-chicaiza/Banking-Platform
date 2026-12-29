@@ -338,6 +338,8 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Parametros.ParametroValor",
             "Parametros.SerieIndice",
             "Parametros.SerieIndiceValor",
+            "Parametros.SerieOficial",
+            "Parametros.SerieOficialValor",
         ),
     ),
     "agencia": (
