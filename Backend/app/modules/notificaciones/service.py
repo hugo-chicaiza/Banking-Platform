@@ -8,7 +8,7 @@ que quede. Un fallo de envío nunca toca la operación, que ya terminó.
 
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as hora
@@ -22,18 +22,27 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.core.database.entidad import Entidad, en_entidad
+from app.core.documentos import ErrorDocumento, obtener_servicio
 from app.core.pdf.institucion import institucion_actual
 from app.core.tareas.ejecutor import Conteo
 from app.modules.clientes.visibilidad import enmascarar_email, enmascarar_telefono
-from app.modules.notificaciones import repository
+from app.modules.notificaciones import (
+    plantillas_repository,
+    plantillas_service,
+    preferencias,
+    repository,
+)
 from app.modules.notificaciones.canales import (
     CANALES,
+    Adjunto,
     Conector,
     Mensaje,
+    Respuesta,
     Simulador,
     enviar,
 )
 from app.modules.notificaciones.modelos import (
+    DESFASE,
     ORDEN_SOCIO,
     ORDEN_USUARIO,
     Aviso,
@@ -44,6 +53,7 @@ from app.modules.notificaciones.modelos import (
 )
 from app.modules.notificaciones.schemas import (
     AplazamientoItem,
+    ContenidoCanal,
     EnvioDetalle,
     EnvioItem,
     FiltrosEnvios,
@@ -54,8 +64,6 @@ from app.modules.parametros import feriados, general
 
 logger = logging.getLogger(__name__)
 
-# Ecuador continental: UTC-5 todo el año
-_DESFASE = timedelta(hours=5)
 # Cobranza: de 07h00 a 20h00 en días hábiles (LODC, art. 49)
 _ABRE, _CIERRA = hora(7), hora(20)
 
@@ -74,6 +82,8 @@ class Contacto:
 def encolar(conn: Connection, aviso: Aviso) -> int:
     """Guarda el aviso en la transacción de quien llama, sin commit. Devuelve su id.
 
+    Si el evento tiene plantillas aprobadas, guarda el texto de cada canal ya compuesto: lo
+    que cambie después en la plantilla no altera este aviso. Si no, sale el texto del aviso.
     Con la misma clave devuelve el envío que ya existe; si el contenido cambió, 409.
     """
     previo = repository.previo(conn, aviso.clave)
@@ -85,7 +95,9 @@ def encolar(conn: Connection, aviso: Aviso) -> int:
             )
         return id_envio
     remitente = en_una_linea(institucion_actual(conn).nombre)[:150]
-    return repository.insertar(conn, aviso, remitente)
+    id_envio = repository.insertar(conn, aviso, remitente)
+    plantillas_service.componer_aviso(conn, id_envio, aviso, remitente)
+    return id_envio
 
 
 # --- Despacho ----------------------------------------------------------------------
@@ -151,6 +163,8 @@ def _avanzar(envio: Mapping[str, Any], token: str) -> bool:
     id_envio = int(envio["IdEnvio"])
     motor = get_engine("cooperativa")
     with motor.begin() as conn:
+        monto, _, contenidos = plantillas_repository.leer_composicion(conn, id_envio)
+        envio = {**envio, "Monto": monto, "Contenidos": contenidos}
         paso, contactos = _decidir(conn, envio, envio["Ahora"])
         conectores = _conectores(conn, envio["Ahora"]) if paso.canales else {}
     for canal in paso.canales:
@@ -159,20 +173,35 @@ def _avanzar(envio: Mapping[str, Any], token: str) -> bool:
             # Antes que el envío: dos cobros al mismo cliente esperan sin bloquearse entre sí
             if not _cobranza_permitida(conn, envio, canal):
                 continue
+            # Una baja recién registrada vale desde ya, no desde el próximo aviso
+            if canal not in _filtro(conn, envio, repository.ahora(conn)).canales:
+                continue
             if not repository.renovar(conn, id_envio, token, _RESERVA_S):
                 return False  # otro proceso tomó el envío
             id_intento = repository.abrir_intento(
                 conn, id_envio, canal, conector.proveedor, contacto.enmascarado
             )
-        respuesta = enviar(
-            conector,
-            Mensaje(
-                clave=f"{id_envio}:{canal}",
-                destino=contacto.destino,
-                remitente=envio["Remitente"],
-                asunto=envio["Asunto"],
-                texto=envio["Texto"],
-            ),
+            contenido = contenidos.get(canal)
+            referencias = (
+                plantillas_repository.adjuntos(conn, [contenido.id_version])
+                if contenido is not None and canal == "CORREO"
+                else []
+            )
+        adjuntos = _adjuntos(referencias)
+        respuesta = (
+            Respuesta(False, "ADJUNTO_NO_DISPONIBLE")
+            if adjuntos is None
+            else enviar(
+                conector,
+                Mensaje(
+                    clave=f"{id_envio}:{canal}",
+                    destino=contacto.destino,
+                    remitente=envio["Remitente"],
+                    asunto=contenido.asunto if contenido else envio["Asunto"],
+                    texto=contenido.texto if contenido else envio["Texto"],
+                    adjuntos=adjuntos,
+                ),
+            )
         )
         with motor.begin() as conn:
             repository.cerrar_intento(
@@ -199,14 +228,26 @@ def _avanzar(envio: Mapping[str, Any], token: str) -> bool:
 def _decidir(
     conn: Connection, envio: Mapping[str, Any], ahora: datetime
 ) -> tuple[Paso, dict[Canal, Contacto]]:
-    if envio["Categoria"] == "COMERCIAL":
-        # Sin registro de autorización expresa del socio (NOT-I02) no sale ninguno
-        return Paso(estado="Omitido", motivo="SIN_AUTORIZACION"), {}
+    intentos = repository.intentos(conn, int(envio["IdEnvio"]))
+    filtro = preferencias.Filtro()
+    # Lo que ya se entregó no cambia por una preferencia posterior
+    if not any(i.resultado == "Entregado" for i in intentos):
+        filtro = _filtro(conn, envio, ahora)
+    if filtro.proximo is not None:
+        return Paso(proximo=filtro.proximo, motivo=filtro.motivo), {}
+    if filtro.motivo is not None:
+        return Paso(estado="Omitido", motivo=filtro.motivo), {}
+    comercial = envio["Categoria"] == "COMERCIAL"
+    if comercial and not envio["Contenidos"]:
+        return Paso(estado="Omitido", motivo="SIN_PLANTILLA_APROBADA"), {}
     cobranza = envio["Categoria"] == "COBRANZA"
     if cobranza and not _en_horario(conn, ahora):
         return Paso(proximo=_apertura(conn, ahora), motivo="FUERA_DE_HORARIO"), {}
     contactos = _contactos(conn, envio)
-    disponibles = set(contactos)
+    disponibles = set(contactos) & filtro.canales
+    if comercial:
+        # Una promoción solo sale con un texto aprobado para ese canal
+        disponibles &= envio["Contenidos"].keys()
     if cobranza:
         usados = _cobrados_hoy(conn, envio, ahora)
         disponibles -= usados
@@ -221,7 +262,7 @@ def _decidir(
     orden: list[Canal] = [*guardado, *(c for c in base if c not in guardado)]
     paso = siguiente_paso(
         orden,
-        repository.intentos(conn, int(envio["IdEnvio"])),
+        intentos,
         vias=int(envio["ViasMinimas"]),
         reintentos=_reintentos(conn, ahora),
         rondas=int(envio["Rondas"]),
@@ -229,6 +270,30 @@ def _decidir(
         con_contacto=disponibles,
     )
     return paso, contactos
+
+
+def _filtro(
+    conn: Connection, envio: Mapping[str, Any], ahora: datetime
+) -> preferencias.Filtro:
+    return preferencias.para_envio(
+        conn,
+        evento=envio["Evento"],
+        categoria=envio["Categoria"],
+        id_cliente=envio["IdCliente"],
+        monto=envio["Monto"],
+        ahora=ahora,
+    )
+
+
+def _adjuntos(referencias: Sequence[Mapping[str, Any]]) -> tuple[Adjunto, ...] | None:
+    """Fuera de toda transacción. None si alguno no se pudo leer."""
+    try:
+        return tuple(
+            Adjunto(r["Nombre"], obtener_servicio().leer(r["Clave"]).contenido)
+            for r in referencias
+        )
+    except ErrorDocumento:
+        return None
 
 
 def _contactos(conn: Connection, envio: Mapping[str, Any]) -> dict[Canal, Contacto]:
@@ -270,12 +335,12 @@ def _correo(valor: str) -> Contacto:
 
 
 def _local(utc: datetime) -> datetime:
-    return utc - _DESFASE
+    return utc - DESFASE
 
 
 def _inicio_del_dia(utc: datetime) -> datetime:
     """La medianoche de Ecuador de ese instante, en UTC."""
-    return datetime.combine(_local(utc).date(), hora.min) + _DESFASE
+    return datetime.combine(_local(utc).date(), hora.min) + DESFASE
 
 
 def _en_horario(conn: Connection, ahora: datetime) -> bool:
@@ -295,8 +360,8 @@ def _apertura(conn: Connection, desde: datetime) -> datetime:
     for dias in range(15):
         fecha = primero + timedelta(days=dias)
         if feriados.es_habil(conn, fecha) is True:
-            return datetime.combine(fecha, _ABRE) + _DESFASE
-    return datetime.combine(primero, _ABRE) + _DESFASE
+            return datetime.combine(fecha, _ABRE) + DESFASE
+    return datetime.combine(primero, _ABRE) + DESFASE
 
 
 def _cobrados_hoy(
@@ -388,9 +453,9 @@ def listar(
         conn,
         {
             # Días de Ecuador
-            "desde": datetime.combine(filtros.desde, hora.min) + _DESFASE,
+            "desde": datetime.combine(filtros.desde, hora.min) + DESFASE,
             "hasta": datetime.combine(filtros.hasta, hora.min)
-            + _DESFASE
+            + DESFASE
             + timedelta(days=1),
             "cliente": filtros.id_cliente,
             "evento": filtros.evento,
@@ -413,6 +478,7 @@ def obtener(conn: Connection, id_envio: int) -> EnvioDetalle:
     if encontrado is None:
         raise problema(404, "ENVIO_NO_ENCONTRADO", "El envío no existe.")
     fila, intentos, aplazamientos = encontrado
+    monto, motivo, contenidos = plantillas_repository.leer_composicion(conn, id_envio)
     return EnvioDetalle(
         **_item(fila),
         remitente=fila["Remitente"],
@@ -421,6 +487,17 @@ def obtener(conn: Connection, id_envio: int) -> EnvioDetalle:
         version_plantilla=fila["VersionPlantilla"],
         vias_minimas=fila["ViasMinimas"],
         proximo_utc=_utc(fila["ProximoUtc"]),
+        monto=monto,
+        motivo_sin_plantilla=motivo,
+        contenidos=[
+            ContenidoCanal(
+                canal=canal,
+                asunto=c.asunto,
+                texto=c.texto,
+                version=plantillas_service.numero_version(conn, c.id_version),
+            )
+            for canal, c in contenidos.items()
+        ],
         intentos=[
             IntentoItem(
                 canal=i["Canal"],

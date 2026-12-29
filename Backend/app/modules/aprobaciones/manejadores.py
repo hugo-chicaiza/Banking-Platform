@@ -174,6 +174,9 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
+    from app.modules.notificaciones.plantillas_service import (
+        OPERACION as plantilla_aviso,
+    )
     from app.modules.organizacion.aprobacion_encargo import (
         OPERACION as alta_encargo,
     )
@@ -188,6 +191,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_DIRECTORIO)
     registro.agregar(operacion_limites)
     registro.agregar(alta_encargo)
+    registro.agregar(plantilla_aviso)
     registro.agregar(
         Operacion(
             "PAR-EDITAR",
