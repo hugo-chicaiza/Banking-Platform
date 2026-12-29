@@ -596,6 +596,9 @@ def test_consultas_contrato_openapi_sin_sockets():
     assert set(esquemas["Cuenta"]["properties"]) == set(
         Cuenta(**_cuenta_row()).model_dump(by_alias=True)
     )
+    assert {
+        r.path for r in router._revelacion_router.routes if isinstance(r, APIRoute)
+    } == {"/{idCuenta}/revelacion", "/{idCuenta}/revelacion/desafio"}
     consultas = router._consultas_router.routes
     assert {r.path for r in consultas if isinstance(r, APIRoute)} == {
         "",
@@ -2121,6 +2124,32 @@ def test_cta09_openapi_no_publica_columnas_retiradas():
         "fechaVigenciaNueva",
     ):
         assert nombre not in propiedades
+
+
+def test_seg030_cajero_recibe_solo_terminacion(sesion_cuentas, monkeypatch):
+    # REQ cruce K-DAT-06
+    # REQ asvs 14.2.6
+    from app.modules.cuentas.schemas import CuentaResumen
+
+    _, dependencia = sesion_cuentas
+    app.dependency_overrides[dependencia] = lambda: usuario_con_roles("CAJERO")
+    cuenta = CuentaResumen.model_validate(_cuenta_row(numero_cuenta="0012345678"))
+    consulta = Mock(
+        return_value=service.PageCuenta(items=[cuenta], page=1, page_size=20, total=1)
+    )
+    monkeypatch.setattr(service, "listar_cuentas", consulta)
+    respuesta = asyncio.run(
+        _http_cuentas(
+            "POST", "/api/v1/cuentas/busqueda", {"numeroCuenta": "0012345678"}
+        )
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    item = respuesta.json()["items"][0]
+    assert item["numeroCuenta"] == "******5678"
+    assert item["idCuenta"] == cuenta.id_cuenta
+    assert "0012345678" not in respuesta.text
+    assert consulta.call_args.kwargs["numero_cuenta"] == "0012345678"
+    assert respuesta.headers["cache-control"] == "no-store"
 
 
 def test_cta02_rechaza_numero_en_la_url(sesion_cuentas, monkeypatch):

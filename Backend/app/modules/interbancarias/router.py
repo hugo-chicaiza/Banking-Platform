@@ -8,6 +8,8 @@ from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.middleware import ip_cliente
+from app.core.security import exportaciones
 from app.core.security.auth import UsuarioActual, require_auth
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.router import Actual, Cola
@@ -153,24 +155,39 @@ def generar_lote(
     "/lotes/{idLote}/archivo",
     response_class=Response,
     responses={
+        202: exportaciones.PENDIENTE,
         200: {
             "description": "Bytes inmutables de TIB-SIM-1",
             "content": {"text/csv": {"schema": {"type": "string", "format": "binary"}}},
-            "headers": {"X-Content-SHA256": {"schema": {"type": "string"}}},
-        }
+            "headers": {
+                "X-Export-Trace": {"schema": {"type": "string"}},
+                "X-Content-SHA256": {"schema": {"type": "string"}},
+            },
+        },
     },
 )
 def archivo_lote(
-    id_lote: IdLote, usuario: UsuarioActual, actor: Actual, cola: Cola
+    request: Request, id_lote: IdLote, usuario: UsuarioActual, actor: Actual, cola: Cola
 ) -> Response:
     with cola.cooperativa.begin() as conn:
         lote, archivo = lotes.descargar(conn, actor, _agencia(usuario, actor), id_lote)
+    marca = exportaciones.controlar(
+        usuario,
+        ip_cliente(request.scope),
+        f"tib-{id_lote}",
+        "CSV",
+        lote.cantidad,
+        lote.sha256,
+    )
+    if isinstance(marca, Response):
+        return marca
     return Response(
         archivo,
         media_type="text/csv",
         headers={
             "Content-Disposition": f'attachment; filename="tib-sim-1-{id_lote}.csv"',
             "X-Content-SHA256": lote.sha256,
+            "X-Export-Trace": marca or lote.sha256,
             "X-Content-Type-Options": "nosniff",
             "Cache-Control": "no-store",
         },

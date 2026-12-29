@@ -17,6 +17,7 @@ ROL_ADMIN = "ADMIN"
 # conservan su permiso explícito también durante una recuperación.
 APROBACION_EXPLICITA = frozenset(
     {
+        "SEG-EXPORTAR",
         "CTA-RETENCION",
         "CTA-LIBERACION",
         "RET-EJECUTAR",
