@@ -234,10 +234,15 @@ def test_un_correo_que_contiene_noreply_no_es_de_no_respuesta():
 
 
 def test_los_dominios_de_datos_de_prueba_solo_se_admiten_en_pruebas():
-    correo = f"u3{_ARROBA}correo.ec"
-    assert control.admitido_en_pruebas("Backend/tests/unit/test_x.py", correo)
-    assert control.admitido_en_pruebas("src/features/x/x.test.tsx", correo)
-    assert not control.admitido_en_pruebas("Backend/app/x.py", correo)
+    correo, clase = f"u3{_ARROBA}correo.ec", "correo de una persona"
+    assert control.admitido_en_pruebas("Backend/tests/unit/test_x.py", correo, clase)
+    assert control.admitido_en_pruebas("src/features/x/x.test.tsx", correo, clase)
+    assert not control.admitido_en_pruebas("Backend/app/x.py", correo, clase)
     assert not control.admitido_en_pruebas(
-        "Backend/tests/unit/test_x.py", f"ana{_ARROBA}empresa.com.ec"
+        "Backend/tests/unit/test_x.py", f"ana{_ARROBA}empresa.com.ec", clase
+    )
+    assert not control.admitido_en_pruebas(
+        "Backend/tests/unit/test_x.py",
+        f"{_MONGO}{_CLAVE}{_ARROBA}correo.ec",
+        "contraseña escrita",
     )

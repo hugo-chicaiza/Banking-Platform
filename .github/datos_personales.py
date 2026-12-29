@@ -108,9 +108,14 @@ ARCHIVO_DE_PRUEBAS = re.compile(
 )
 
 
-def admitido_en_pruebas(archivo: str, valor: str) -> bool:
+def admitido_en_pruebas(archivo: str, valor: str, clase: str) -> bool:
+    # Solo correos: una contraseña que termine en uno de esos dominios no se esconde
     dominio = valor.rpartition("@")[2].lower()
-    return bool(ARCHIVO_DE_PRUEBAS.search(archivo)) and dominio in DOMINIOS_DE_PRUEBAS
+    return (
+        clase == "correo de una persona"
+        and bool(ARCHIVO_DE_PRUEBAS.search(archivo))
+        and dominio in DOMINIOS_DE_PRUEBAS
+    )
 
 
 def luhn(numero: str) -> bool:
@@ -195,7 +200,7 @@ def main() -> None:
     total = 0
     for archivo, n, texto in agregadas(diff.stdout.replace("\x00", "")):
         for valor, clase in hallazgos(texto):
-            if admitido_en_pruebas(archivo, valor):
+            if admitido_en_pruebas(archivo, valor, clase):
                 continue
             if git("grep", "-qF", "-e", valor, BASE).returncode == 0:
                 continue
