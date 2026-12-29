@@ -200,6 +200,10 @@ entidad POST /api/v1/clientes/validaciones/documento
 entidad GET /api/v1/clientes/{idCliente}
 entidad GET /api/v1/clientes/{idCliente}/campos-adicionales
 entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales
+entidad GET /api/v1/clientes/{idCliente}/campos-adicionales/personales
+entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales/personales
+entidad POST /api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion
+entidad POST /api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion/desafio
 entidad PATCH /api/v1/clientes/{idCliente}
 entidad GET /api/v1/clientes/{idCliente}/archivos
 entidad POST /api/v1/clientes/{idCliente}/archivos
