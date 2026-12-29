@@ -8,11 +8,12 @@ from app.core.database.db import get_engine
 from app.core.security import audit
 from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo
+from app.modules.notificaciones import eventos
 from app.modules.tarjetas import ciclo
 
 
-def vencer_tarjetas(conn: Connection, fecha: date) -> int:
-    return int(
+def vencer_tarjetas(conn: Connection, fecha: date) -> list[int]:
+    return list(
         conn.execute(
             text("""
         SET NOCOUNT ON;
@@ -26,10 +27,10 @@ def vencer_tarjetas(conn: Connection, fecha: date) -> int:
             (IdTarjeta,TipoEvento,EstadoAnterior,EstadoActual,Descripcion,RealizadoPor)
         SELECT IdTarjeta,'CambioEstado',EstadoAnterior,'Vencida',N'TAR_VENCIDA',0
         FROM @cambios;
-        SELECT COUNT(*) FROM @cambios;
+        SELECT IdTarjeta FROM @cambios;
     """),
             {"fecha": fecha},
-        ).scalar_one()
+        ).scalars()
     )
 
 
@@ -77,8 +78,10 @@ def _resultado(evento: str, cambios: int) -> Conteo:
 
 def vencer() -> Conteo:
     with get_engine("cooperativa").begin() as conn:
-        cambios = vencer_tarjetas(conn, ciclo.hoy())
-    return _resultado("TAR_VENCIDA", cambios)
+        vencidas = vencer_tarjetas(conn, ciclo.hoy())
+        for id_tarjeta in vencidas:
+            eventos.tarjeta_vencida(conn, id_tarjeta)
+    return _resultado("TAR_VENCIDA", len(vencidas))
 
 
 def anular_no_retiradas() -> Conteo:

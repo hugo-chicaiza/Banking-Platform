@@ -17,12 +17,14 @@ from fastapi import Response
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
+from app.core.security import exportaciones
 from app.core.security.audit import EventoAuditoria, registrar_en_transaccion
 from app.core.security.auth import Usuario
 from app.core.security.operador import exigir_id_interno
 
 RESPUESTA_CSV: dict[int | str, dict[str, Any]] = {
-    200: {"content": {"text/csv": {"schema": {"type": "string"}}}}
+    202: exportaciones.PENDIENTE,
+    200: {"content": {"text/csv": {"schema": {"type": "string"}}}},
 }
 PERMISO_EXPORTAR = "org-exportar"
 EVENTO_EXPORTACION = "ORG_EXPORTACION"
@@ -86,6 +88,13 @@ def responder_csv(
             )
         csv_writer.writerow(celda_csv(celda) for celda in fila)
         cantidad += 1
+    marca = exportaciones.controlar(
+        usuario, ip, listado, "CSV", cantidad, salida.getvalue()
+    )
+    if isinstance(marca, Response):
+        return marca
+    if marca:
+        csv_writer.writerow(["SEG-" + marca])
     registro = EventoAuditoria(
         accion=evento,
         tabla=tabla,

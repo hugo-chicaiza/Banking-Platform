@@ -75,7 +75,7 @@ def test_eventos_de_auditoria_sql() -> None:
             master.execute(f"DROP DATABASE [{base}]")
 
 
-def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
+def test_original_reimpresion_auditoria_y_alcance_sql(monkeypatch) -> None:
     base = "E707_Test_" + uuid4().hex
     with closing(conectar("master")) as master:
         assert (
@@ -174,6 +174,9 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                 engine = create_engine(
                     "mssql+pyodbc://", creator=abrir, poolclass=NullPool
                 )
+                from app.modules.transacciones import comprobantes
+
+                monkeypatch.setattr(comprobantes, "get_engine", lambda _: engine)
                 app = FastAPI()
                 app.include_router(router)
 
@@ -201,22 +204,22 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                             assert respuesta.content.startswith(b"%PDF")
                             contenido = _texto(respuesta.content)
                             assert b"Tercero Prueba" in contenido
-                            assert b"****1234" in contenido
+                            assert b"********1234" in contenido
                             assert b"987654321234" not in contenido
                             assert b"Saldo" not in contenido
                             assert (b"REIMPRESI" in contenido) == reimpresion
                         retiro = _texto(cliente.get(ruta.format(4)).content)
                         assert b"Luz Prueba" in retiro
-                        assert b"Saldo posterior: 899.50" in retiro
+                        assert b"Saldo posterior" in retiro and b"$899,50" in retiro
                         copia = _texto(cliente.get(ruta.format(4)).content)
                         assert b"REIMPRESI" in copia
                         assert b"Saldo" not in copia
                         envio = _texto(cliente.get(ruta.format(6)).content)
-                        assert b"****9876" in envio
+                        assert b"********9876" in envio
                         assert b"987654329876" not in envio
-                        assert b"n: 0.25" in envio
-                        assert b"Saldo posterior: 859.25" in envio
-                        assert b"5039.25" not in envio
+                        assert b"$0,25" in envio
+                        assert b"Saldo posterior" in envio and b"$859,25" in envio
+                        assert b"$5.039,25" not in envio
                         # El cobro de comisión no tiene comprobante propio
                         assert cliente.get(ruta.format(5)).status_code == 404
                         # Con la migración de E7-05; la recepción la paga el destinatario
@@ -229,10 +232,10 @@ def test_original_reimpresion_auditoria_y_alcance_sql() -> None:
                             " WHERE IdTransaccionCobro IN (5,8)"
                         )
                         gravado = _texto(cliente.get(ruta.format(4)).content)
-                        assert b"n: 0.45" in gravado
-                        assert b"n: 0.05" in gravado
+                        assert b"$0,45" in gravado
+                        assert b"$0,05" in gravado
                         envio = _texto(cliente.get(ruta.format(6)).content)
-                        assert b"n: 0.25" in envio
+                        assert b"$0,25" in envio
                         assert b"Impuesto" not in envio
                         db.execute("""
                             CREATE TRIGGER Auditoria.trg_FalloE707

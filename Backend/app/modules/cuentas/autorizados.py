@@ -6,6 +6,7 @@ from app.modules.clientes.representacion_empresarial import (
     regla_empresarial_vigente,
 )
 from app.modules.cuentas.schemas import AutorizadoCuenta, AutorizadoCuentaCreate
+from app.modules.notificaciones import eventos
 from app.modules.parametros.service import hoy
 
 
@@ -114,6 +115,7 @@ def agregar(
                 "actor": actor,
             },
         ).scalar_one()
+        eventos.autorizado(conn, titular, id_aut, alta=True)
         return AutorizadoCuenta(
             id_cuenta_autorizado=id_aut,
             id_cliente_autorizado=cliente,
@@ -126,7 +128,7 @@ def agregar(
 
 def finalizar(conn: Connection, cuenta: int, id_aut: int, agencia: str) -> None:
     with conn.begin():
-        _titular(conn, cuenta, agencia)
+        titular = _titular(conn, cuenta, agencia)
         parametros = {"cuenta": cuenta, "id": id_aut, "fecha": hoy()}
         fila = (
             conn.execute(
@@ -161,3 +163,4 @@ def finalizar(conn: Connection, cuenta: int, id_aut: int, agencia: str) -> None:
             """),
             parametros,
         )
+        eventos.autorizado(conn, titular, id_aut, alta=False)
