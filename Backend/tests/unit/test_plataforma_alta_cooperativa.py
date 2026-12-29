@@ -19,9 +19,10 @@ from app.core.security import plataforma
 from app.core.security.audit import EventoAuditoria
 from app.integrations import workos_client
 from app.main import app
-from app.modules.auth import agencias_repository
+from app.modules.auth import agencias_repository, aprobacion_alta
 from app.modules.auth import repository as auth_repository
 from app.modules.auth import service as auth_service
+from app.modules.auth.schemas import UsuarioCreate
 from app.modules.plataforma import repository, service
 from tests.sesion import simular_sesion, usuario_con_roles
 
@@ -308,8 +309,9 @@ class Entorno:
     eventos: list[EventoAuditoria]
     # Constancias escritas en la entidad destino, dentro de la transacción
     constancias: list[tuple[int, EventoAuditoria]]
-    # Objetivos con una solicitud de rol o de alta sin terminar
-    abiertas: set[tuple[str, str]]
+    # (tipo, objetivo) -> solicitudes sin terminar: [(IdSolicitud, Estado)]
+    abiertas: dict[tuple[str, str], list[tuple[int, str]]]
+    canceladas: list[tuple[int, str]]
 
 
 @pytest.fixture
@@ -326,7 +328,13 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
         repository, "administradores_sin_vinculo", base.administradores_sin_vinculo
     )
     constancias: list[tuple[int, EventoAuditoria]] = []
-    abiertas: set[tuple[str, str]] = set()
+    abiertas: dict[tuple[str, str], list[tuple[int, str]]] = {}
+    canceladas: list[tuple[int, str]] = []
+    monkeypatch.setattr(
+        service.Servicio,
+        "cancelar_en",
+        lambda _c, id_, org, *_: canceladas.append((id_, org)),
+    )
     monkeypatch.setattr(
         service,
         "registrar_en_transaccion",
@@ -334,8 +342,8 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
     )
     monkeypatch.setattr(
         repository,
-        "solicitud_abierta",
-        lambda _c, _org, tipo, objetivo: (tipo, objetivo) in abiertas,
+        "solicitudes_abiertas",
+        lambda _c, _org, tipo, objetivo: abiertas.get((tipo, objetivo), []),
     )
     monkeypatch.setattr(
         repository, "usuarios_por_identidad", base.usuarios_por_identidad
@@ -412,6 +420,7 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
         eventos=eventos,
         constancias=constancias,
         abiertas=abiertas,
+        canceladas=canceladas,
     )
 
 
@@ -1154,16 +1163,44 @@ def test_sin_registro_de_auditoria_no_hay_concesion(
     assert fila["RolesWorkOS"] == "CAJERO"
 
 
-def test_con_una_solicitud_de_la_cooperativa_abierta_no_se_concede(
+@pytest.mark.parametrize("estado", ["Pendiente", "Aprobada"])
+def test_la_concesion_reemplaza_la_solicitud_de_rol_pendiente(
     cliente: TestClient,
     entorno: Entorno,
     concedido: None,
     monkeypatch: pytest.MonkeyPatch,
+    estado: str,
 ) -> None:
     cambiado, fila, roles, _cambios = _sin_rol(cliente, entorno, monkeypatch)
-    entorno.abiertas.add(("UsuarioRoles", str(fila["UsuarioID"])))
+    entorno.abiertas[("UsuarioRoles", str(fila["UsuarioID"]))] = [(31, estado)]
 
     r = _agregar(cliente, cambiado)
 
-    assert r.json()["code"] == "SOLICITUD_DE_ROLES_EN_CURSO"
-    assert roles["user_b"] == "org-cajero"
+    if estado == "Pendiente":
+        assert r.status_code == 200, r.text
+        assert entorno.canceladas == [(31, "org_coop_2")]
+        assert "org-admin" in roles["user_b"]
+    else:
+        assert r.json()["code"] == "SOLICITUD_DE_ROLES_EN_CURSO"
+        assert entorno.canceladas == []
+        assert roles["user_b"] == "org-cajero"
+
+
+def test_la_concesion_reemplaza_el_alta_pendiente_del_mismo_correo(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    _con_uno(entorno)
+    alta = UsuarioCreate(
+        username=SEGUNDO["username"],
+        nombres=SEGUNDO["nombres"],
+        apellidos=SEGUNDO["apellidos"],
+        email=SEGUNDO["email"],
+        cedula=SEGUNDO["cedula"],
+        id_agencia="001",
+        rol="ADMIN",
+    )
+    objetivo = aprobacion_alta.objetivo(alta)
+    entorno.abiertas[(aprobacion_alta.TIPO, objetivo.id)] = [(32, "Pendiente")]
+
+    assert _agregar(cliente, SEGUNDO).status_code == 200
+    assert entorno.canceladas == [(32, "org_coop_2")]

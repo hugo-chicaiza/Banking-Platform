@@ -229,21 +229,19 @@ def administradores_sin_vinculo(conn: Connection) -> list[tuple[int, str, str]]:
     return [(int(i), str(n), str(e)) for i, n, e in conn.execute(consulta)]
 
 
-def solicitud_abierta(
+def solicitudes_abiertas(
     conn: Connection, organizacion: str, tipo: str, id_objetivo: str
-) -> bool:
-    """Solicitud de roles o de alta sin terminar (pendiente o aprobada)."""
-    return (
-        conn.scalar(
-            text("""
-            SELECT TOP (1) 1 FROM Seguridad.SolicitudAprobacion
+) -> list[tuple[int, str]]:
+    """(IdSolicitud, Estado) de las de roles o de alta sin terminar."""
+    filas = conn.execute(
+        text("""
+            SELECT IdSolicitud, Estado FROM Seguridad.SolicitudAprobacion
             WHERE IdOrganizacion = :org AND TipoObjetivo = :tipo
               AND IdObjetivo = :id AND EnCurso = 1
         """),
-            {"org": organizacion, "tipo": tipo, "id": id_objetivo},
-        )
-        == 1
+        {"org": organizacion, "tipo": tipo, "id": id_objetivo},
     )
+    return [(int(id_), str(estado)) for id_, estado in filas]
 
 
 def usuarios_por_identidad(

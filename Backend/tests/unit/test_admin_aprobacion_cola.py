@@ -216,9 +216,12 @@ def test_la_baja_no_espera_por_la_solicitud(client, base, monkeypatch, cola):
 
 
 def test_retirar_roles_no_espera_por_una_solicitud_de_administrador(
-    client, base, monkeypatch, cola
+    client, base, workos, monkeypatch, cola
 ):
     base.usuarios[2]["RolesWorkOS"] = "CAJERO,AUDITOR"
+    membresia = workos.membresias["user_2"]
+    membresia.roles = [{"slug": "org-cajero"}, {"slug": "org-auditor"}]
+    membresia.role = None
     monkeypatch.setattr(
         service.repository,
         "cambio_roles_en_recuperacion",
@@ -230,7 +233,9 @@ def test_retirar_roles_no_espera_por_una_solicitud_de_administrador(
     assert suma.json()["code"] == "USUARIO_EN_CONCILIACION"
 
     retiro = client.put(f"{BASE}/2/roles", json={"roles": ["CAJERO"]})
-    assert retiro.json().get("code") != "USUARIO_EN_CONCILIACION", retiro.text
+    assert retiro.status_code == 200, retiro.text
+    assert base.usuarios[2]["RolesWorkOS"] == "CAJERO"
+    assert service._slugs(workos.membresias["user_2"]) == {"org-cajero"}
 
 
 def test_correo_y_reactivacion_de_un_administrador(client, base, workos, cola):

@@ -37,6 +37,8 @@ from app.core.security.auth import (
 from app.core.security.operador import exigir_id_interno
 from app.core.security.plataforma import impedir_cambio_de_administrador
 from app.integrations.workos_client import get_organizacion_id, get_workos
+from app.modules.aprobaciones.auditoria import ContextoAuditoria
+from app.modules.aprobaciones.servicio import Servicio
 from app.modules.auth import agencias, agencias_repository, aprobacion_alta
 from app.modules.auth import repository as auth_repository
 from app.modules.auth import service as auth_service
@@ -1030,14 +1032,26 @@ def _promover_vinculado(
     auth_service._revocar_sesiones(key)
 
 
-def _exigir_sin_solicitud_abierta(conn: Connection, tipo: str, objetivo: str) -> None:
-    """Una solicitud de la cooperativa sobre la misma persona quedaría sin cierre."""
-    if repository.solicitud_abierta(conn, get_organizacion_id(), tipo, objetivo):
+def _reemplazar_solicitudes(conn: Connection, tipo: str, objetivo: str) -> None:
+    """La concesión deja sin objeto lo que la cooperativa tenga pendiente sobre la
+    misma persona: se cancela en esta transacción. Lo ya aprobado puede haber cambiado
+    sus accesos en el proveedor, así que eso se termina antes."""
+    organizacion = get_organizacion_id()
+    abiertas = repository.solicitudes_abiertas(conn, organizacion, tipo, objetivo)
+    if any(estado != "Pendiente" for _, estado in abiertas):
         raise problema(
             409,
             "SOLICITUD_DE_ROLES_EN_CURSO",
-            "La cooperativa tiene una solicitud pendiente sobre este usuario. "
-            "Debe resolverse antes.",
+            "Hay un cambio aprobado sobre este usuario que aún se está aplicando. "
+            "Complételo o ciérrelo antes.",
+        )
+    for id_solicitud, _ in abiertas:
+        Servicio.cancelar_en(
+            conn,
+            id_solicitud,
+            organizacion,
+            "CONCEDIDO_POR_PLATAFORMA",
+            ContextoAuditoria(canal="SISTEMA"),
         )
 
 
@@ -1056,7 +1070,7 @@ def _conceder_administrador(
         conn, username=datos.username, email=datos.email, cedula=datos.cedula
     )
     if not ids:
-        _exigir_sin_solicitud_abierta(
+        _reemplazar_solicitudes(
             conn, aprobacion_alta.TIPO, aprobacion_alta.objetivo(alta).id
         )
         return _insertar_administrador(conn, alta, usuario), "creado"
@@ -1082,7 +1096,7 @@ def _conceder_administrador(
         )
     if misma_entidad and id_usuario == usuario.interno():
         raise problema(403, "SIN_PERMISO", "No puede concederse el rol a sí mismo.")
-    _exigir_sin_solicitud_abierta(conn, _TIPO_ROLES, str(id_usuario))
+    _reemplazar_solicitudes(conn, _TIPO_ROLES, str(id_usuario))
     # La invitación lleva un solo rol; quien ya ingresó conserva los suyos
     nuevos = normalizar_roles(
         ["ADMIN"]
