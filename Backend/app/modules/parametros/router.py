@@ -26,10 +26,12 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.parametros import (
     apariencia,
+    campos_definicion_api,
     feriados_api,
     impuesto_comision,
     limites_api,
     mantenimiento,
+    personalizacion_api,
     repository,
     service,
 )
@@ -54,6 +56,8 @@ router = APIRouter(
     dependencies=[Depends(require_auth)],
 )
 Db = Annotated[Connection, Depends(cooperativa)]
+router.include_router(campos_definicion_api.router)
+router.include_router(personalizacion_api.router)
 IdComision = Annotated[int, Path(alias="idComision", ge=1, le=2_147_483_647)]
 IdExoneracion = Annotated[int, Path(alias="idExoneracion", ge=1, le=2_147_483_647)]
 _LECTURA = ("ADMIN", "SUPERVISOR", "ASESOR")
