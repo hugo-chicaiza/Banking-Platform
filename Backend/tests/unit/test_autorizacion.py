@@ -12,7 +12,7 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from app.core.database.db import cooperativa
+from app.core.database.db import cooperativa, seguridad
 from app.core.security import plataforma
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.core.security.permisos import PERMISOS
@@ -1438,6 +1438,7 @@ def _pin_pad_simulado_habilitado(monkeypatch):
 def client():
     # Sin BD real: lo que llegue al repositorio falla, pero el control de acceso ya pasó
     app.dependency_overrides[cooperativa] = lambda: None
+    app.dependency_overrides[seguridad] = lambda: None
     app.dependency_overrides[tarjetas_router.seguridad] = lambda: None
     yield TestClient(app, raise_server_exceptions=False)
     app.dependency_overrides.clear()
