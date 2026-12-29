@@ -196,6 +196,8 @@ def db(monkeypatch):
     monkeypatch.setattr(repo, "eliminar", _eliminar)
     monkeypatch.setattr(repo, "dias_del_calendario", _dias_calendario)
     monkeypatch.setattr(repo, "dias_marcados_por", _marcados_por)
+    # Los comunes (202612292000) tienen sus pruebas en test_feriados_comunes.py
+    monkeypatch.setattr(repo, "hay_nacionales_comunes", lambda conn: False)
     monkeypatch.setattr(repo, "marcar_dia", _marcar)
     monkeypatch.setattr(repo, "desmarcar_dia", _desmarcar)
 
@@ -272,7 +274,8 @@ def test_alta_registra_y_marca_el_dia(client, conn, db):
         "id_feriado": 50,
     }
     assert db["orden"] == ["applock", "insertar", "marcar:2026-12-28"]
-    conn.begin.assert_called_once()
+    # Una para saber si los nacionales son comunes y otra con toda la escritura
+    assert conn.begin.call_count == 2
     evento = _evento_encolado(conn)
     assert (evento["codigo"], evento["resultado"]) == ("PAR_FERIADO_EDITADO", "Exitoso")
     assert evento["tablaAfectada"] == "Contabilidad.Feriado"
@@ -683,7 +686,7 @@ def test_baja_desmarca_y_borra(client, conn, db):
         "id_feriado": None,
     }
     evento = _evento_encolado(conn)
-    assert "accion=baja dias_desmarcados=1" in evento["descripcion"]
+    assert "accion=baja dias_marcados=0 dias_desmarcados=1" in evento["descripcion"]
     assert evento["idObjetivo"] == "9"
 
 

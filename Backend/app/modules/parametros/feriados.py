@@ -16,6 +16,9 @@ es_habil y el evento PAR_FERIADO_EDITADO. Cambios frente a esa rama:
   guarda y lo aplicará la generación anual (E4-05). Un día igual o anterior al
   vigente es FECHA_EN_CURSO, tenga o no calendario.
 - Las reglas de los CHECK de la tabla se validan antes, con 422 claros.
+- Un feriado nacional es común a todas las cooperativas (PAR-I03, #865): lo cambia un
+  administrador de plataforma y queda en el calendario de todas o de ninguna. Mientras la
+  migración 202612292000 no esté aplicada, cada cooperativa registra los suyos.
 
 Como FechaContable.EsDiaContable es una columna calculada a partir de EsFeriado, el
 cambio mueve también la regla de fn_IdFechaContable; fn_FechaModificable garantiza que
@@ -23,6 +26,8 @@ solo cambian días posteriores al vigente, sin asientos ni operaciones, en un me
 abierto y sin cierre diario.
 """
 
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Annotated, Any
 
@@ -33,10 +38,13 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.api.schemas import CamelModel
+from app.core.database import entidad
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
+from app.core.security.plataforma import exigir_administrador_plataforma
 from app.modules.contabilidad import repository as contabilidad
 from app.modules.organizacion.repository import existe_ciudad
+from app.modules.parametros import comunes
 from app.modules.parametros import feriados_repository as repo
 
 _TABLA = "Contabilidad.Feriado"
@@ -294,35 +302,43 @@ def _sincronizar(
 
 def _error_bd(exc: DBAPIError) -> HTTPException:
     """UQ_Feriado_Nombre_Desde (mismo nombre y fecha inicial) es un duplicado."""
+    return _duplicado(exc) or traducir_error_bd(exc)
+
+
+def _duplicado(exc: DBAPIError) -> HTTPException | None:
     if any(numero in str(exc.orig) for numero in _DUPLICADO_BD):
         return problema(
             409, "FERIADO_DUPLICADO", "Ya existe un feriado con ese nombre y fecha."
         )
-    return traducir_error_bd(exc)
+    return None
+
+
+def _no_existe() -> HTTPException:
+    return problema(404, "FERIADO_NO_ENCONTRADO", "El feriado no existe.")
 
 
 def _bloquear(conn: Connection, id_feriado: int) -> dict[str, Any]:
     fila = repo.bloquear(conn, id_feriado)
     if fila is None:
-        raise problema(404, "FERIADO_NO_ENCONTRADO", "El feriado no existe.")
+        raise _no_existe()
     return fila
 
 
-def _verificar_ambito(
-    conn: Connection,
-    datos: dict[str, Any],
-    id_feriado: int | None = None,
-    anterior: dict[str, Any] | None = None,
-) -> None:
-    """La ciudad existe, el ámbito no cambia y no hay solape con otro feriado del mismo
-    ámbito. Un feriado local sí puede coincidir con uno nacional."""
-    ciudad = datos["id_ciudad"]
-    if anterior is not None and (ciudad is None) != (anterior["id_ciudad"] is None):
+def _verificar_inmutable(anterior: dict[str, Any], datos: dict[str, Any]) -> None:
+    if (datos["id_ciudad"] is None) != (anterior["id_ciudad"] is None):
         raise problema(
             422,
             "FERIADO_AMBITO_INMUTABLE",
             "Un feriado no pasa de nacional a local. Elimínelo y registre otro.",
         )
+
+
+def _verificar_ambito(
+    conn: Connection, datos: dict[str, Any], id_feriado: int | None = None
+) -> None:
+    """La ciudad existe y no hay solape con otro feriado del mismo ámbito. Un feriado
+    local sí puede coincidir con uno nacional."""
+    ciudad = datos["id_ciudad"]
     desde, hasta = datos["fecha_desde"], datos["fecha_hasta"]
     if ciudad is None:
         if repo.hay_solape_nacional(conn, desde, hasta, id_feriado):
@@ -387,27 +403,140 @@ def _json(datos: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+@dataclass(frozen=True)
+class _Hecho:
+    """Lo que cambió en una cooperativa."""
+
+    id_feriado: int
+    marcados: int = 0
+    desmarcados: int = 0
+
+
+def _alta(
+    conn: Connection, datos: dict[str, Any], insertar: Callable[[], int]
+) -> _Hecho:
+    _verificar_ambito(conn, datos)
+    id_feriado = insertar()
+    return _Hecho(id_feriado, *_aplicar_calendario(conn, id_feriado, None, datos))
+
+
+def _edicion(
+    conn: Connection, id_feriado: int, anterior: dict[str, Any], datos: dict[str, Any]
+) -> _Hecho:
+    _verificar_ambito(conn, datos, id_feriado)
+    repo.actualizar(conn, id_feriado, datos)
+    return _Hecho(id_feriado, *_aplicar_calendario(conn, id_feriado, anterior, datos))
+
+
+def _baja(conn: Connection, id_feriado: int, anterior: dict[str, Any]) -> _Hecho:
+    """Primero desmarca los días (FK de FechaContable) y luego borra la fila."""
+    hecho = _Hecho(id_feriado, *_aplicar_calendario(conn, id_feriado, anterior, None))
+    if repo.eliminar(conn, id_feriado) != 1:
+        raise _no_existe()
+    return hecho
+
+
+# --- Feriados nacionales comunes ---
+
+
+def _enlace(conn: Connection, id_feriado: int) -> int | None:
+    """El feriado nacional común del que este es la copia. No cambia mientras exista."""
+    with conn.begin():
+        if not repo.hay_nacionales_comunes(conn):
+            return None
+        return repo.enlace_nacional(conn, id_feriado)
+
+
+def _hay_comunes(conn: Connection) -> bool:
+    with conn.begin():
+        return repo.hay_nacionales_comunes(conn)
+
+
+def _llevar(
+    conn: Connection, id_nacional: int, datos: dict[str, Any] | None, *, propia: bool
+) -> _Hecho | None:
+    """Deja la copia de la cooperativa en curso, y su calendario, como el feriado
+    nacional; sin `datos`, la quita. None si no había nada que cambiar."""
+    contabilidad.bloquear_contabilizacion(conn)
+    id_copia = repo.id_de_la_copia(conn, id_nacional)
+    try:
+        if id_copia is not None:
+            anterior = _bloquear(conn, id_copia)
+            if datos is None:
+                return _baja(conn, id_copia, anterior)
+            return _edicion(conn, id_copia, anterior, datos)
+        # Una cooperativa aún sin calendario lo recibe con su siembra
+        if datos is None or not (propia or repo.hay_calendario(conn)):
+            return None
+        return _alta(conn, datos, lambda: repo.insertar_copia(conn, id_nacional))
+    except DBAPIError as exc:
+        # Como 409, el mensaje puede nombrar a la cooperativa que lo repite
+        raise _duplicado(exc) or exc from None
+
+
+def _llevar_a_todas(
+    conn: Connection, id_nacional: int, datos: dict[str, Any] | None
+) -> tuple[_Hecho | None, int]:
+    """Lo que cambió en la cooperativa en curso y en cuántas hubo cambios."""
+    propia = entidad.id_actual()
+    hechos: dict[int, _Hecho | None] = {}
+
+    def llevar(cooperativa: entidad.Entidad) -> None:
+        hechos[cooperativa.id] = _llevar(
+            conn, id_nacional, datos, propia=cooperativa.id == propia
+        )
+
+    comunes.en_cada_cooperativa(conn, llevar)
+    return hechos.get(propia), sum(h is not None for h in hechos.values())
+
+
+def _bloquear_nacional(conn: Connection, id_nacional: int) -> dict[str, Any]:
+    fila = repo.bloquear_nacional(conn, id_nacional)
+    if fila is None:
+        raise _no_existe()
+    return fila
+
+
+# --- Rutas ---
+
+
+def _detalle(hecho: _Hecho, cooperativas: int | None) -> str:
+    detalle = f"dias_marcados={hecho.marcados} dias_desmarcados={hecho.desmarcados}"
+    return detalle + (f" cooperativas={cooperativas}" if cooperativas else "")
+
+
 def crear(
     conn: Connection, usuario: Usuario, actor: int, ip: str, entrada: FeriadoEntrada
 ) -> dict[str, Any]:
-    """Registra un feriado; si es nacional, marca sus días en el calendario; 201."""
+    """Registra un feriado; si es nacional, en todas las cooperativas y con sus días
+    marcados en el calendario; 201."""
     datos = entrada.model_dump()
     _validar(datos)
+    fila = {**_campos(datos), "actor": actor}
     with auditar("PAR_FERIADO_EDITADO", _TABLA, usuario, ip, "accion=alta") as auditado:
+        comun = datos["id_ciudad"] is None and _hay_comunes(conn)
+        if comun:
+            exigir_administrador_plataforma(actor)
         try:
-            with conn.begin():
-                contabilidad.bloquear_contabilizacion(conn)
-                _verificar_ambito(conn, datos)
-                id_feriado = repo.insertar(conn, {**_campos(datos), "actor": actor})
-                marcados, _ = _aplicar_calendario(conn, id_feriado, None, datos)
-                auditado.id_registro = str(id_feriado)
-                auditado.detalle = f"dias_marcados={marcados}"
+            with comunes.transaccion(conn):
+                hecho: _Hecho | None
+                total = None
+                if comun:
+                    id_nacional = repo.insertar_nacional(conn, fila)
+                    hecho, total = _llevar_a_todas(conn, id_nacional, datos)
+                    if hecho is None:  # la cooperativa en curso siempre recibe su copia
+                        raise RuntimeError("feriado nacional sin copia propia")
+                else:
+                    contabilidad.bloquear_contabilizacion(conn)
+                    hecho = _alta(conn, datos, lambda: repo.insertar(conn, fila))
+                auditado.id_registro = str(hecho.id_feriado)
+                auditado.detalle = _detalle(hecho, total)
                 auditado.confirmar(
                     conn, cambios={"antes": None, "despues": _json(datos)}
                 )
         except DBAPIError as exc:
             raise _error_bd(exc) from None
-    return _respuesta(id_feriado, datos)
+    return _respuesta(hecho.id_feriado, datos)
 
 
 def editar(
@@ -417,10 +546,18 @@ def editar(
     id_feriado: int,
     parche: FeriadoParche,
 ) -> dict[str, Any]:
-    """Cambia un feriado; si es nacional y cambian sus fechas, mueve el calendario."""
+    """Cambia un feriado; si es nacional, en todas las cooperativas, y si cambian sus
+    fechas mueve el calendario."""
     cambios = parche.model_dump(exclude_unset=True)
     if not cambios:
         raise problema(422, "CAMBIO_VACIO", "Indique los campos por actualizar.")
+
+    def nuevos(anterior: dict[str, Any]) -> dict[str, Any]:
+        datos = {**_campos(anterior), **cambios}
+        _validar(datos)
+        _verificar_inmutable(anterior, datos)
+        return datos
+
     with auditar(
         "PAR_FERIADO_EDITADO",
         _TABLA,
@@ -429,20 +566,24 @@ def editar(
         "accion=edicion",
         id_registro=str(id_feriado),
     ) as auditado:
+        id_nacional = _enlace(conn, id_feriado)
+        if id_nacional is not None:
+            exigir_administrador_plataforma(usuario.interno())
         try:
-            with conn.begin():
-                contabilidad.bloquear_contabilizacion(conn)
-                anterior = _bloquear(conn, id_feriado)
-                datos = {**_campos(anterior), **cambios}
-                _validar(datos)
-                _verificar_ambito(conn, datos, id_feriado, anterior)
-                repo.actualizar(conn, id_feriado, datos)
-                marcados, desmarcados = _aplicar_calendario(
-                    conn, id_feriado, anterior, datos
-                )
-                auditado.detalle = (
-                    f"dias_marcados={marcados} dias_desmarcados={desmarcados}"
-                )
+            with comunes.transaccion(conn):
+                hecho: _Hecho | None
+                total = None
+                if id_nacional is not None:
+                    anterior = _bloquear_nacional(conn, id_nacional)
+                    datos = nuevos(anterior)
+                    repo.actualizar_nacional(conn, id_nacional, _campos(datos))
+                    hecho, total = _llevar_a_todas(conn, id_nacional, datos)
+                else:
+                    contabilidad.bloquear_contabilizacion(conn)
+                    anterior = _bloquear(conn, id_feriado)
+                    datos = nuevos(anterior)
+                    hecho = _edicion(conn, id_feriado, anterior, datos)
+                auditado.detalle = _detalle(hecho or _Hecho(id_feriado), total)
                 auditado.confirmar(
                     conn, cambios={"antes": _json(anterior), "despues": _json(datos)}
                 )
@@ -452,8 +593,8 @@ def editar(
 
 
 def eliminar(conn: Connection, usuario: Usuario, ip: str, id_feriado: int) -> None:
-    """Borra un feriado: si es nacional, primero desmarca sus días (FK de
-    FechaContable) y luego la fila; 204."""
+    """Borra un feriado; si es nacional, en todas las cooperativas y desmarcando sus
+    días; 204."""
     with auditar(
         "PAR_FERIADO_EDITADO",
         _TABLA,
@@ -462,16 +603,22 @@ def eliminar(conn: Connection, usuario: Usuario, ip: str, id_feriado: int) -> No
         "accion=baja",
         id_registro=str(id_feriado),
     ) as auditado:
+        id_nacional = _enlace(conn, id_feriado)
+        if id_nacional is not None:
+            exigir_administrador_plataforma(usuario.interno())
         try:
-            with conn.begin():
-                contabilidad.bloquear_contabilizacion(conn)
-                anterior = _bloquear(conn, id_feriado)
-                _, desmarcados = _aplicar_calendario(conn, id_feriado, anterior, None)
-                if repo.eliminar(conn, id_feriado) != 1:
-                    raise problema(
-                        404, "FERIADO_NO_ENCONTRADO", "El feriado no existe."
-                    )
-                auditado.detalle = f"dias_desmarcados={desmarcados}"
+            with comunes.transaccion(conn):
+                hecho: _Hecho | None
+                total = None
+                if id_nacional is not None:
+                    anterior = _bloquear_nacional(conn, id_nacional)
+                    hecho, total = _llevar_a_todas(conn, id_nacional, None)
+                    repo.eliminar_nacional(conn, id_nacional)
+                else:
+                    contabilidad.bloquear_contabilizacion(conn)
+                    anterior = _bloquear(conn, id_feriado)
+                    hecho = _baja(conn, id_feriado, anterior)
+                auditado.detalle = _detalle(hecho or _Hecho(id_feriado), total)
                 auditado.confirmar(
                     conn, cambios={"antes": _json(anterior), "despues": None}
                 )
