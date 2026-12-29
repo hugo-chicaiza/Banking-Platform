@@ -1741,6 +1741,11 @@
             "title": "Nombre",
             "type": "string"
           },
+          "oficial": {
+            "default": false,
+            "title": "Oficial",
+            "type": "boolean"
+          },
           "periodicidad": {
             "enum": [
               "DIARIA",
@@ -1814,6 +1819,11 @@
             "minLength": 1,
             "title": "Nombre",
             "type": "string"
+          },
+          "oficial": {
+            "default": false,
+            "title": "Oficial",
+            "type": "boolean"
           },
           "periodicidad": {
             "enum": [
@@ -9129,7 +9139,7 @@
         ]
       },
       "post": {
-        "description": "Registra un feriado. Sin `idCiudad` es nacional y marca sus días en el calendario\ncontable; con `idCiudad` es local y rige en las agencias de esa ciudad.",
+        "description": "Registra un feriado. Sin `idCiudad` es nacional: queda en todas las cooperativas y\nmarca sus días en el calendario contable de cada una. Con `idCiudad` es local y rige en\nlas agencias de esa ciudad.",
         "operationId": "PARFeriadoCrear",
         "requestBody": {
           "content": {
@@ -9324,7 +9334,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "SIN_PERMISO: un feriado nacional lo escribe un administrador de plataforma. ACCESO_EXCLUSIVO_MATRIZ: la agencia no es la matriz."
           },
           "404": {
             "content": {
@@ -9440,7 +9450,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna: si otra lo impide, el mensaje empieza con su nombre."
           },
           "422": {
             "content": {
@@ -9672,7 +9682,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "COOPERATIVAS_NO_DISPONIBLES: no se pudo leer el registro de cooperativas. AUTORIZACION_NO_DISPONIBLE: no se pudo comprobar el permiso de plataforma."
           }
         },
         "security": [
@@ -9693,7 +9703,7 @@
     },
     "/api/v1/parametros/feriados/{id_feriado}": {
       "delete": {
-        "description": "Borra un feriado (baja física); si es nacional, desmarca sus días en el\ncalendario.",
+        "description": "Borra un feriado (baja física); si es nacional, en todas las cooperativas, y\ndesmarca sus días en el calendario.",
         "operationId": "PARFeriadoEliminar",
         "parameters": [
           {
@@ -9884,7 +9894,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "SIN_PERMISO: un feriado nacional lo escribe un administrador de plataforma. ACCESO_EXCLUSIVO_MATRIZ: la agencia no es la matriz."
           },
           "404": {
             "content": {
@@ -10000,7 +10010,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna: si otra lo impide, el mensaje empieza con su nombre."
           },
           "422": {
             "content": {
@@ -10232,7 +10242,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "COOPERATIVAS_NO_DISPONIBLES: no se pudo leer el registro de cooperativas. AUTORIZACION_NO_DISPONIBLE: no se pudo comprobar el permiso de plataforma."
           }
         },
         "security": [
@@ -10251,7 +10261,7 @@
         ]
       },
       "patch": {
-        "description": "Cambia un feriado. Si es nacional y cambian sus fechas, mueve el calendario (los\ndías que se quitan y los que se agregan pasan por fn_FechaModificable).",
+        "description": "Cambia un feriado; si es nacional, en todas las cooperativas. Si cambian sus fechas,\nmueve el calendario (los días que se quitan y los que se agregan pasan por\nfn_FechaModificable).",
         "operationId": "PARFeriadoEditar",
         "parameters": [
           {
@@ -10459,7 +10469,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "SIN_PERMISO: un feriado nacional lo escribe un administrador de plataforma. ACCESO_EXCLUSIVO_MATRIZ: la agencia no es la matriz."
           },
           "404": {
             "content": {
@@ -10575,7 +10585,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna: si otra lo impide, el mensaje empieza con su nombre."
           },
           "422": {
             "content": {
@@ -10807,7 +10817,7 @@
                 }
               }
             },
-            "description": "Service Unavailable"
+            "description": "COOPERATIVAS_NO_DISPONIBLES: no se pudo leer el registro de cooperativas. AUTORIZACION_NO_DISPONIBLE: no se pudo comprobar el permiso de plataforma."
           }
         },
         "security": [
@@ -15990,7 +16000,7 @@
     },
     "/api/v1/parametros/series-indices": {
       "get": {
-        "description": "Series de la entidad, cada una con su último valor.",
+        "description": "Series de la entidad y oficiales, cada una con su último valor.",
         "operationId": "PARSeries",
         "responses": {
           "200": {
@@ -16541,6 +16551,7 @@
         ]
       },
       "post": {
+        "description": "Crea una serie propia. Con `oficial`, vale para todas las cooperativas.",
         "operationId": "PARSerieCrear",
         "requestBody": {
           "content": {
@@ -16735,7 +16746,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "SIN_PERMISO: el rol no escribe series, o la serie es oficial y el usuario no es administrador de plataforma. ACCESO_EXCLUSIVO_MATRIZ: la agencia no es la matriz."
           },
           "404": {
             "content": {
@@ -16851,7 +16862,7 @@
                 }
               }
             },
-            "description": "SERIE_DUPLICADA: ya hay una serie con ese código."
+            "description": "SERIE_DUPLICADA: ya hay una serie con ese código, propia u oficial. Si la tiene otra cooperativa, el mensaje la nombra."
           },
           "422": {
             "content": {
@@ -17933,7 +17944,7 @@
                 }
               }
             },
-            "description": "Forbidden"
+            "description": "SIN_PERMISO: el rol no escribe series, o la serie es oficial y el usuario no es administrador de plataforma. ACCESO_EXCLUSIVO_MATRIZ: la agencia no es la matriz."
           },
           "404": {
             "content": {
