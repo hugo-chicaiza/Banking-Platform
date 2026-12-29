@@ -1077,6 +1077,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/catalogos/tipos-documento"): ("ADMIN",),
     ("PATCH", "/api/v1/catalogos/tipos-documento/{codigo}"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/administracion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("GET", "/api/v1/catalogos/canales/{id_canal}/horario"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
+    ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): (
         "ADMIN",
         "ASESOR",
@@ -1484,6 +1490,11 @@ _ESCRIBEN_COMUNES = {
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1].startswith("/api/v1/catalogos/canales/{id_canal}/horario"):
+        from app.core.database.entidad import Entidad
+        from app.modules.catalogos import horario_canal
+
+        monkeypatch.setattr(horario_canal, "actual", lambda: Entidad(41))
     if ruta[1] == "/api/v1/productos/{id_producto}/campos-adicionales":
         from app.core.database.entidad import Entidad
         from app.modules.parametros import campos_adicionales

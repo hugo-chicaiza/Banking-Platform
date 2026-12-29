@@ -299,6 +299,8 @@ def filas_de(
         return [{"IdCampo": propio}]
     if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
         return [{"IdCatalogo": propio}]
+    if sql == "SELECT 1 FROM Canal.Canal WHERE IdCanal=:canal AND Estado='A'":
+        return [{"existe": 1}]
     if "WITH Filtrados AS" in sql and "FROM Clientes.Cliente" in sql:
         coincide = p["id_cliente"] in (None, propio) and (
             p["nombre_inicio"] is None
@@ -831,6 +833,9 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         # La geografía usa códigos de cuatro dígitos, no identificadores internos.
         if ruta == "GET /api/v1/catalogos/cantones/{canton}/parroquias":
             camino = "/catalogos/cantones/0101/parroquias"
+        if ruta == "PUT /api/v1/catalogos/canales/{id_canal}/horario/{dia}":
+            camino = f"/catalogos/canales/{IDS[B]}/horario/1"
+            carga = {"abreMinuto": 480, "cierraMinuto": 1020}
         if ruta == "POST /api/v1/catalogos/ciiu/homologaciones/{actividad}":
             carga = {
                 "sistema": "SEPS",
