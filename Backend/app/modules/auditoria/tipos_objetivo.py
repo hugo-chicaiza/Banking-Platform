@@ -345,6 +345,10 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Agencia",
             "Organizacion.Agencia",
             "Organizacion.Entidad",
+            "Organizacion.ActividadOficina",
+            "Organizacion.AutorizacionOperacion",
+            "Organizacion.LimiteSegmento",
+            "Organizacion.SegmentoEntidad",
         ),
     ),
     "tarea": (

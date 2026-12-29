@@ -11,6 +11,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money
+from app.core.security.cuentas import NumeroProtegido
 from app.modules.cuentas.schemas import EstadoCuenta, MonedaUsd
 from app.modules.tarjetas.schemas import Tarjeta
 
@@ -752,7 +753,7 @@ class PageClienteHistorial(CamelModel):
 
 class CuentaPerfil(CamelModel):
     id_cuenta: int
-    numero_cuenta: str
+    numero_cuenta: NumeroProtegido
     id_cliente: int
     id_agencia: str
     id_producto: int

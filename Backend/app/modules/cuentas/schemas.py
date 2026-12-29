@@ -10,6 +10,7 @@ from pydantic import (
 )
 
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
+from app.core.security.cuentas import NumeroProtegido
 
 TipoCuenta = Literal["Ahorro", "Corriente", "CERTIFICADO_APORTACION"]
 MonedaUsd = Literal[840]
@@ -31,7 +32,7 @@ class Cuenta(CamelModel):
     """Representación de una cuenta bancaria devuelta por el API."""
 
     id_cuenta: int
-    numero_cuenta: str
+    numero_cuenta: NumeroProtegido
     id_cliente: int
     id_producto: int
     id_agencia: str
@@ -103,7 +104,7 @@ class CuentaResumen(CamelModel):
     """Datos de identificación y estado del listado CTA-02."""
 
     id_cuenta: int
-    numero_cuenta: str
+    numero_cuenta: NumeroProtegido
     id_cliente: int
     id_producto: int
     id_agencia: str

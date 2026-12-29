@@ -17,6 +17,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.aprobaciones import reemplazo
 from app.modules.auth.service import validar_participante_boveda
 from app.modules.boveda import repository as repo
 from app.modules.boveda.repository import Fila
@@ -686,6 +687,17 @@ def aprobar_arqueo(
                     "APROBADOR_IGUAL_ARQUEADOR",
                     "El aprobador debe ser distinto del arqueador.",
                 )
+            novedad = repo.novedades_arqueos(
+                conn, [id_arqueo], contabilidad.ahora_ecuador()
+            ).get(id_arqueo)
+            responsable = novedad["id_usuario_responsable"] if novedad else None
+            if actor == responsable:
+                raise problema(
+                    409,
+                    "RESPONSABLE_NO_RESUELVE_NOVEDAD",
+                    "El responsable no puede aprobar el arqueo de su novedad.",
+                )
+            reemplazo.exigir_ajeno(usuario, [fila["id_usuario_arqueador"], responsable])
             detalle = repo.detalle_arqueo(conn, id_arqueo)
             if (
                 fila["saldo_teorico"] is None
@@ -909,6 +921,10 @@ def resolver_novedad(
                     "RESPONSABLE_NO_RESUELVE_NOVEDAD",
                     "El responsable no puede resolver su novedad.",
                 )
+            reemplazo.exigir_ajeno(
+                usuario,
+                [novedad["id_usuario_responsable"], fila["id_usuario_arqueador"]],
+            )
             if novedad["estado"] == "RESUELTA":
                 raise problema(
                     409, "NOVEDAD_YA_RESUELTA", "La novedad ya fue resuelta."

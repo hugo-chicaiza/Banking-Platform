@@ -316,7 +316,7 @@ def obtener_agencia(conn: Connection, id_agencia: str) -> dict[str, Any] | None:
         conn,
         """
         SELECT Estado AS estado
-        FROM Organizacion.Agencia
+        FROM Organizacion.Agencia WITH (UPDLOCK, HOLDLOCK)
         WHERE IdAgencia = :id_agencia
         """,
         {"id_agencia": id_agencia},

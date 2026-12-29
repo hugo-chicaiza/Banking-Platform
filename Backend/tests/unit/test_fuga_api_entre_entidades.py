@@ -182,6 +182,10 @@ class _Conexion:
     def execution_options(self, **_: Any) -> "_Conexion":
         return self
 
+    @property
+    def info(self) -> Any:
+        return self.connection.info
+
     def close(self) -> None:
         self.connection.close()
 
@@ -329,6 +333,8 @@ def filas_de(
         "SELECT OBJECT_ID(N'Parametros.Ayuda',N'U')",
     }:
         return [{"objeto": 1}]
+    if "SELECT TOP (1) Texto FROM Parametros.Etiqueta" in sql:
+        return [{"texto": f"Socio {NOMBRE[e]}"}] if p["entidad"] == e else []
     if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
         return [{"IdCampo": propio}]
     if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
@@ -373,6 +379,7 @@ def filas_de(
                 "Reimpresion": 0,
                 "Estado": "Completada",
                 "Persona": NOMBRE[e],
+                "RolPersona": "Titular",
             }
         ]
     if "lin.IdMovimientoContable" in sql:
@@ -477,6 +484,7 @@ class _Sesion:
             permissions=[
                 *PERMISOS,
                 csv.PERMISO_EXPORTAR,
+                "cuentas-ver-numero",
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
@@ -503,6 +511,7 @@ class _Identidad:
             permissions=[
                 *PERMISOS,
                 csv.PERMISO_EXPORTAR,
+                "cuentas-ver-numero",
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
@@ -534,6 +543,8 @@ def motor(monkeypatch) -> Iterator[_Motor]:
     monkeypatch.setattr(mongo, "_cliente", _sin_red)
     instalar = db.instalar_contexto
     monkeypatch.setattr(db, "instalar_contexto", lambda m: instalar(m.pool))
+    despacho = db.tras_confirmar.instalar
+    monkeypatch.setattr(db.tras_confirmar, "instalar", lambda m: despacho(m.pool))
     db.get_engine.cache_clear()
 
     cargar = SimpleNamespace(
@@ -765,7 +776,9 @@ def recibo(monkeypatch) -> None:
     monkeypatch.setattr(
         comprobantes,
         "generar_recibo",
-        lambda _i, lineas, *_: b"%PDF " + repr(lineas).encode(),
+        lambda _i, lineas, *_, rotulo_persona: (
+            b"%PDF " + repr((lineas, rotulo_persona)).encode()
+        ),
     )
 
 
@@ -780,7 +793,8 @@ def test_el_comprobante_de_b_no_se_imprime_desde_a(motor, recibo):
     solo_en(motor, A)
     propio = pedir(B, "GET", f"/transacciones/{IDS[B]}/comprobante")
     assert propio.status_code == 200, propio.text
-    assert NOMBRE[B].encode() in propio.content
+    assert f"Socio {NOMBRE[B]}".encode() in propio.content
+    assert NOMBRE[A].encode() not in propio.content
     assert [s.entidad for s in impresiones()] == [B]
 
 
@@ -921,6 +935,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 carga = {"texto": "Contenido de prueba"}
         if ruta in {
             "PUT /api/v1/productos/{id_producto}/campos-adicionales",
+            "PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
             "PUT /api/v1/clientes/{idCliente}/campos-adicionales",
             "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
             "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
@@ -966,6 +981,34 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "nombre": "Valor QA",
                 "vigenciaDesde": "2030-01-01",
             }
+        # PAR-I01: la oficina va como idAgencia de tres posiciones
+        if "/organizacion/agencias/{id_agencia}/cierre" in ruta:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{id_agencia}", f"0{IDS[B]}")
+            )
+            if ruta.endswith("/reasignacion"):
+                carga = {"idAgenciaDestino": AGENCIA, "motivo": "QA"}
+            elif metodo == "POST":
+                carga = {
+                    "fechaCierre": HOY.isoformat(),
+                    "resolucionCierre": "CA-QA",
+                    "motivo": "QA",
+                    "cierreDispuestoPorControl": True,
+                }
+        if ruta == "PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}":
+            camino = "/organizacion/actividades-oficina/Ventanilla"
+            carga = {
+                "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
+                "motivo": "QA",
+            }
+        if ruta == "POST /api/v1/organizacion/entidad/segmentos":
+            carga = {
+                "anio": 2026,
+                "fechaCorte": "2025-12-31",
+                "activosCorte": "100.00",
+            }
         motor.sentencias.clear()
         contador.reiniciar()
         if (
@@ -999,6 +1042,25 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         elif camino == "/usuarios/directorio/sincronizar":
             respuesta = pedir(A, metodo, camino)
             assert respuesta.status_code == 200, respuesta.text
+        elif ruta.startswith("POST /api/v1/cuentas/{idCuenta}/revelacion"):
+            from app.modules.seguridad import funciones
+
+            with monkeypatch.context() as ctx:
+                ctx.setattr(
+                    funciones,
+                    "efectivos",
+                    lambda _: SimpleNamespace(
+                        funciones={"cuentas.consultar", "cuentas.verNumero"}
+                    ),
+                )
+                if camino.endswith("/revelacion"):
+                    carga = {
+                        "idDesafio": "reto",
+                        "codigo": "123456",
+                        "comprobante": "prueba",
+                    }
+                respuesta = pedir(A, metodo, camino, json=carga)
+            assert respuesta.status_code == 404, respuesta.text
         elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(

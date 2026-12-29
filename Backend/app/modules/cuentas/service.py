@@ -48,6 +48,7 @@ from app.modules.cuentas.schemas import (
     PageMovimientoCuenta,
     SaldoCuenta,
 )
+from app.modules.organizacion import socios
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 from app.modules.productos import service as productos_service
@@ -491,6 +492,9 @@ def abrir_cuenta_pendiente(
                 "SUBPRODUCTO_NO_ELEGIBLE",
                 "Seleccione el subproducto de certificados de aportación.",
             )
+        # PAR-I01: la cuenta de certificados es la que hace socio
+        if not es_cuenta_certificado(producto.get("codigo_tipo_producto")):
+            socios.exigir(conn, payload.id_cliente)
         elegible, motivos = productos_service.cliente_elegible(
             conn, payload.id_cliente, payload.id_sub_producto, fecha
         )
@@ -830,8 +834,10 @@ def _cupos_efectivos(
     ]
 
 
-def obtener_cupos(conn: Connection, id_cuenta: int) -> list[CupoEfectivo]:
-    obtener_cuenta(conn, id_cuenta)
+def obtener_cupos(
+    conn: Connection, id_cuenta: int, agencia: str | None = None
+) -> list[CupoEfectivo]:
+    obtener_cuenta(conn, id_cuenta, agencia=agencia)
     return _cupos_efectivos(conn, id_cuenta)
 
 

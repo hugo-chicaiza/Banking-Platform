@@ -103,6 +103,22 @@ _CLIENTE = table(
     column("EmailVerificadoPor"),
     schema="Clientes",
 )
+_CONTACTO_ANTERIOR = table(
+    "EnvioContactoAnterior",
+    column("IdEntidad"),
+    column("IdEnvio"),
+    column("IdHistorial"),
+    schema="Notificaciones",
+)
+_HISTORIAL = table(
+    "ClientesHis",
+    column("IdEntidad"),
+    column("IdHistorial"),
+    column("IdCliente"),
+    column("CampoModificado", String),
+    column("ValorAnterior", String),
+    schema="Clientes",
+)
 _USUARIOS = table(
     "Usuarios",
     column("UsuarioID"),
@@ -148,6 +164,47 @@ def insertar(conn: Connection, aviso: Aviso, remitente: str) -> int:
             .returning(_ENVIO.c.IdEnvio)
         ).scalar_one()
     )
+
+
+def existe(conn: Connection, clave: str) -> bool:
+    """Sin bloqueos de rango: para tareas que ya corren de una en una."""
+    return (
+        conn.execute(
+            select(_ENVIO.c.IdEnvio).where(
+                _ENVIO.c.IdEntidad == _EN_CURSO, _ENVIO.c.ClaveIdempotencia == clave
+            )
+        ).first()
+        is not None
+    )
+
+
+def vincular_contacto_anterior(
+    conn: Connection, id_envio: int, id_historial: int
+) -> None:
+    conn.execute(
+        insert(_CONTACTO_ANTERIOR).values(IdEnvio=id_envio, IdHistorial=id_historial)
+    )
+
+
+def contacto_anterior(
+    conn: Connection, id_envio: int
+) -> tuple[int | None, str, str | None] | None:
+    """(cliente, campo, valor reemplazado) si el envío va al contacto anterior. Sin el
+    historial al que apunta, el cliente sale nulo."""
+    a, h = _CONTACTO_ANTERIOR.c, _HISTORIAL.c
+    fila = conn.execute(
+        select(h.IdCliente, h.CampoModificado, h.ValorAnterior)
+        .select_from(
+            _CONTACTO_ANTERIOR.outerjoin(
+                _HISTORIAL,
+                and_(h.IdEntidad == a.IdEntidad, h.IdHistorial == a.IdHistorial),
+            )
+        )
+        .where(a.IdEntidad == _EN_CURSO, a.IdEnvio == id_envio)
+    ).one_or_none()
+    if fila is None:
+        return None
+    return fila.IdCliente, fila.CampoModificado or "", fila.ValorAnterior
 
 
 def previo(conn: Connection, clave: str) -> tuple[int, bytes] | None:
@@ -210,7 +267,12 @@ def milisegundos_para_el_proximo(
         func.datediff_big(
             literal_column("millisecond"), _AHORA, func.min(_ENVIO.c.ProximoUtc)
         )
-    ).where(_ENVIO.c.IdEntidad == _EN_CURSO, _ENVIO.c.Estado == "Pendiente")
+    )
+    # No espera a los avisos que otra transacción larga aún no confirma
+    consulta = consulta.with_hint(_ENVIO, "WITH (READPAST, READCOMMITTEDLOCK)")
+    consulta = consulta.where(
+        _ENVIO.c.IdEntidad == _EN_CURSO, _ENVIO.c.Estado == "Pendiente"
+    )
     if id_envio is not None:
         consulta = consulta.where(_ENVIO.c.IdEnvio == id_envio)
     valor = conn.execute(consulta).scalar()

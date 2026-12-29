@@ -22,6 +22,7 @@ from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.firmas import Requisito, evaluar_requisitos
 from app.modules.creditos.schemas import Simulacion
 from app.modules.cuentas import retenciones
+from app.modules.organizacion import socios
 from app.modules.parametros import general
 
 _SOLICITUD = text("""
@@ -36,7 +37,8 @@ _SOLICITUD = text("""
 """)
 _APROBADOR = text("""
     SELECT 1 FROM Credito.CreditoAprobacion WITH (HOLDLOCK)
-    WHERE IdSolicitud=:id AND UsuarioID=:actor AND Decision='APROBAR'
+    WHERE IdSolicitud=:id AND (UsuarioID=:actor OR IdDelegante=:actor)
+      AND Decision='APROBAR'
 """)
 _CUENTA = """
     SELECT 1
@@ -90,6 +92,7 @@ def validar_desembolso(
         raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
     if participa_en_solicitud(conn, id_solicitud, solicitud, actor):
         raise problema(403, "SEGREGACION_DESEMBOLSO", "Otra persona debe desembolsar.")
+    socios.exigir(conn, solicitud["IdCliente"])
 
     requisitos = requisitos_desembolso(
         conn, id_solicitud, solicitud, fecha, confirmar=True

@@ -47,6 +47,7 @@ def test_pdf_registra_impresion_y_auditoria(
     actor = replace(usuario("CAJERO"), id_interno=7)
     conn = MagicMock()
     instante = datetime(2026, 11, 30, 12)
+    personalizable = tipo == "Deposito" and not reimpresion
     conn.execute.return_value.mappings.return_value.one_or_none.return_value = {
         "NumeroComprobante": "COMP-001",
         "TipoTransaccion": tipo,
@@ -59,9 +60,9 @@ def test_pdf_registra_impresion_y_auditoria(
         "FechaContable": date(2026, 11, 30),
         "Terminacion": "1234",
         "TerminacionDestino": None,
-        "RolPersona": None,
-        "DocumentoVerificado": None,
-        "Persona": None,
+        "RolPersona": "Titular" if personalizable else "Autorizado",
+        "DocumentoVerificado": False,
+        "Persona": "Cliente QA",
         "CreadoPor": 7,
         "Reimpresion": reimpresion,
         "ImpresoEn": instante,
@@ -72,6 +73,9 @@ def test_pdf_registra_impresion_y_auditoria(
         comprobantes, "institucion_actual", lambda _: Institucion("Lab")
     )
     monkeypatch.setattr(comprobantes, "comision_de", lambda *_: Decimal("0.00"))
+    monkeypatch.setattr(
+        comprobantes, "rotulo_cliente_para_comprobante", lambda _: "<Socio>"
+    )
     nombres: list[object] = []
     monkeypatch.setattr(
         comprobantes,
@@ -90,6 +94,8 @@ def test_pdf_registra_impresion_y_auditoria(
     assert titulo in " ".join(texto.split())
     assert total in texto
     assert "****1234" in texto
+    assert ("<Socio>" in texto) is personalizable
+    assert ("En ventanilla" in texto) is (not personalizable and operacion != "Reverso")
     assert ("APO-001" in texto) is (operacion == "Reverso")
     assert "$100,00" in texto and "$0,00" in texto
     assert "30/11/2026 12:00:00" in texto

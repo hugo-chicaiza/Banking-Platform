@@ -17,10 +17,11 @@ class Encargo:
     sujeto_delegante: str
     creado_por: int
     aprobado_por: int
+    hasta: date | None = None
 
 
 _VIGENTES = text(
-    """SELECT e.IdEncargo, u.KeyUsuario, e.CreadoPor, e.AprobadoPor
+    """SELECT e.IdEncargo, u.KeyUsuario, e.CreadoPor, e.AprobadoPor, e.Hasta
     FROM Organizacion.Encargo AS e
     JOIN Organizacion.Usuarios AS u
       ON u.IdEntidad = e.IdEntidad AND u.UsuarioID = e.IdDelegante
@@ -44,6 +45,31 @@ _DE_DECISION = text(
     WHERE e.IdEntidad = :entidad
       AND e.IdEncargo = :encargo AND e.IdSustituto = :sustituto"""
 )
+
+
+_REEMPLAZABA = text(
+    """SELECT 1 FROM Organizacion.Encargo
+    WHERE IdEntidad = :entidad AND IdDelegante = :delegante
+      AND IdSustituto = :sustituto AND Desde <= :fecha AND Hasta >= :fecha
+      AND (FechaRevocacionUTC IS NULL OR CAST(FechaRevocacionUTC AS date) >= :fecha)"""
+)
+
+
+def reemplazaba(seguridad: Engine, delegante: int, sustituto: int, fecha: date) -> bool:
+    """¿`sustituto` estaba a cargo de lo de `delegante` en esa fecha?"""
+    parametros = {
+        "entidad": id_actual(),
+        "delegante": delegante,
+        "sustituto": sustituto,
+        "fecha": fecha,
+    }
+    try:
+        with seguridad.connect() as conn:
+            return conn.execute(_REEMPLAZABA, parametros).first() is not None
+    except ProgrammingError as error:
+        if "42S02" not in str(error.orig):
+            raise
+        return False
 
 
 def vigentes(seguridad: Engine, sustituto: int, fecha: date) -> list[Encargo]:

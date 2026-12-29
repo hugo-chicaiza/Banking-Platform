@@ -11,6 +11,20 @@
             "title": "Codigo",
             "type": "string"
           },
+          "codigoSeps": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[A-Z0-9-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigoseps"
+          },
           "direccion": {
             "anyOf": [
               {
@@ -25,11 +39,65 @@
             ],
             "title": "Direccion"
           },
+          "fechaInformeAsambleaApertura": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechainformeasambleaapertura"
+          },
           "idCiudad": {
             "maximum": 2147483647.0,
             "minimum": 1.0,
             "title": "Idciudad",
             "type": "integer"
+          },
+          "permisoFuncionamiento": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permisofuncionamiento"
+          },
+          "resolucionApertura": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolucionapertura"
+          },
+          "responsable": {
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responsable"
           },
           "telefono": {
             "anyOf": [
@@ -48,7 +116,11 @@
           "tipoAgencia": {
             "enum": [
               "Matriz",
-              "Sucursal"
+              "Sucursal",
+              "Agencia",
+              "Ventanilla",
+              "Movil",
+              "CNB"
             ],
             "title": "Tipoagencia",
             "type": "string"
@@ -89,6 +161,11 @@
       "AgenciaEstadoUpdate": {
         "additionalProperties": false,
         "properties": {
+          "cierreDispuestoPorControl": {
+            "default": false,
+            "title": "Cierredispuestoporcontrol",
+            "type": "boolean"
+          },
           "estado": {
             "enum": [
               "A",
@@ -97,6 +174,18 @@
             ],
             "title": "Estado",
             "type": "string"
+          },
+          "fechaAvisoCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechaavisocierre"
           },
           "motivo": {
             "anyOf": [
@@ -123,6 +212,11 @@
         "additionalProperties": false,
         "description": "PATCH parcial: solo se cambian los campos presentes. null borra un opcional.",
         "properties": {
+          "cierreDispuestoPorControl": {
+            "default": false,
+            "title": "Cierredispuestoporcontrol",
+            "type": "boolean"
+          },
           "codigo": {
             "anyOf": [
               {
@@ -136,6 +230,20 @@
               }
             ],
             "title": "Codigo"
+          },
+          "codigoSeps": {
+            "anyOf": [
+              {
+                "maxLength": 20,
+                "minLength": 1,
+                "pattern": "^[A-Z0-9-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigoseps"
           },
           "direccion": {
             "anyOf": [
@@ -166,6 +274,42 @@
             ],
             "title": "Estado"
           },
+          "fechaAvisoCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechaavisocierre"
+          },
+          "fechaInformeAsambleaApertura": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechainformeasambleaapertura"
+          },
+          "fechaInformeAsambleaCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechainformeasambleacierre"
+          },
           "idCiudad": {
             "anyOf": [
               {
@@ -193,6 +337,48 @@
             ],
             "title": "Motivo"
           },
+          "permisoFuncionamiento": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permisofuncionamiento"
+          },
+          "resolucionApertura": {
+            "anyOf": [
+              {
+                "maxLength": 100,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolucionapertura"
+          },
+          "responsable": {
+            "anyOf": [
+              {
+                "maxLength": 150,
+                "minLength": 1,
+                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responsable"
+          },
           "telefono": {
             "anyOf": [
               {
@@ -212,7 +398,11 @@
               {
                 "enum": [
                   "Matriz",
-                  "Sucursal"
+                  "Sucursal",
+                  "Agencia",
+                  "Ventanilla",
+                  "Movil",
+                  "CNB"
                 ],
                 "type": "string"
               },
@@ -284,9 +474,31 @@
       },
       "app__modules__organizacion__schemas__Agencia": {
         "properties": {
+          "cierreDispuestoPorControl": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cierredispuestoporcontrol"
+          },
           "codigo": {
             "title": "Codigo",
             "type": "string"
+          },
+          "codigoSeps": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigoseps"
           },
           "direccion": {
             "anyOf": [
@@ -309,10 +521,58 @@
             "title": "Estado",
             "type": "string"
           },
+          "fechaAvisoCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechaavisocierre"
+          },
+          "fechaCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechacierre"
+          },
           "fechaCreacion": {
             "format": "date-time",
             "title": "Fechacreacion",
             "type": "string"
+          },
+          "fechaInformeAsambleaApertura": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechainformeasambleaapertura"
+          },
+          "fechaInformeAsambleaCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechainformeasambleacierre"
           },
           "idAgencia": {
             "title": "Idagencia",
@@ -321,6 +581,50 @@
           "idCiudad": {
             "title": "Idciudad",
             "type": "integer"
+          },
+          "permisoFuncionamiento": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permisofuncionamiento"
+          },
+          "resolucionApertura": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolucionapertura"
+          },
+          "resolucionCierre": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolucioncierre"
+          },
+          "responsable": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Responsable"
           },
           "telefono": {
             "anyOf": [
@@ -336,7 +640,11 @@
           "tipoAgencia": {
             "enum": [
               "Matriz",
-              "Sucursal"
+              "Sucursal",
+              "Agencia",
+              "Ventanilla",
+              "Movil",
+              "CNB"
             ],
             "title": "Tipoagencia",
             "type": "string"
@@ -1482,7 +1790,9 @@
           "organizacion"
         ],
         "x-roles": [
-          "ADMIN"
+          "ADMIN",
+          "SUPERVISOR",
+          "AUDITOR"
         ]
       },
       "patch": {

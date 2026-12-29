@@ -119,6 +119,35 @@ YA_APLICADA = {
     ),
 }
 
+# Exigen las claves de la fase 3 y la política de la fase 4: se ensayan con ellas puestas.
+# Cada una con la consulta que dice (1) si la copia ya la trae, y entonces no se revierte
+POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
+    (
+        "cooperativa",
+        "202612291200_par_i01_oficinas",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Organizacion.ActividadOficina') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612291400_par_i06_voto_delegado",
+        (
+            "SELECT CASE WHEN COL_LENGTH(N'Credito.CreditoAprobacion', N'IdDelegante') "
+            "IS NULL THEN 0 ELSE 1 END"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612291500_par_i01_autorizaciones",
+        (
+            "SELECT CASE WHEN OBJECT_ID(N'Organizacion.AutorizacionOperacion') IS NULL "
+            "THEN 0 ELSE 1 END"
+        ),
+    ),
+)
+
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles
 MIGRACIONES_DATOS: tuple[tuple[DbName, str], ...] = (
     ("cooperativa", "202612281000_multientidad_entidad_varias_filas"),
@@ -1539,6 +1568,17 @@ class Ensayo:
             self.fase4(fase4, "activar_*.sql")
             self.fase4_puesta = True
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
+        posteriores: list[tuple[DbName, str]] = []
+        with self.paso("migraciones posteriores a la fase 4"):
+            for base, nombre, ya_aplicada in POSTERIORES:
+                nueva = not self.filas(base, ya_aplicada)[0][0]
+                carpeta_base = _BACKEND / "migrations" / base
+                up = carpeta_base / f"{nombre}.up.sql"
+                self.aplicar(base, up)
+                if nueva:
+                    posteriores.append((base, nombre))
+                    self.aplicar(base, carpeta_base / f"{nombre}.down.sql")
+                    self.aplicar(base, up)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales, por_entidad)
         with self.paso("fase 4: INSERT sin IdEntidad con contexto 2"):
@@ -1553,6 +1593,10 @@ class Ensayo:
                 self.fallo(f"respaldo {base}: {describir(exc)}")
 
         def revertir() -> None:
+            with self.paso("migraciones posteriores a la fase 4: down"):
+                for base, nombre in posteriores[::-1]:
+                    carpeta_base = _BACKEND / "migrations" / base
+                    self.aplicar(base, carpeta_base / f"{nombre}.down.sql")
             with self.paso("fase 4: desactivar y bajar"):
                 self.fase4(
                     fase4,

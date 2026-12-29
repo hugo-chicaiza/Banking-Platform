@@ -123,7 +123,21 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         ("TipoAgencia",),
         id="IdAgencia",
         filtros=(("TipoAgencia", ("Matriz",)),),
-        sobreescrituras=(("Telefono", None), ("Direccion", None)),
+        # Datos de la oficina de la plantilla: la cooperativa nueva registra los suyos
+        sobreescrituras=(
+            ("Telefono", None),
+            ("Direccion", None),
+            ("CodigoSeps", None),
+            ("Responsable", None),
+            ("ResolucionApertura", None),
+            ("FechaInformeAsambleaApertura", None),
+            ("PermisoFuncionamiento", None),
+            ("FechaCierre", None),
+            ("ResolucionCierre", None),
+            ("FechaAvisoCierre", None),
+            ("CierreDispuestoPorControl", None),
+            ("FechaInformeAsambleaCierre", None),
+        ),
     ),
     TablaSemilla(
         *_CUENTA,
@@ -485,6 +499,9 @@ EXCLUIDAS = {
     "Parametros.CampoValor": "son valores de los registros de cada entidad",
     "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
     "Canal.HorarioAtencion": "cada entidad define su horario de atención",
+    "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
+    "Organizacion.AutorizacionOperacion": "depende de la autorización de cada entidad",
+    "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
 }
 
 # Propias que nunca se siembran: datos de socios, operación, historial o estructura
@@ -548,7 +565,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
             "RedencionAportes Retencion"
         ),
-        "Notificaciones": "Aplazamiento Envio Intento OrdenCanal",
+        "Notificaciones": "Aplazamiento Envio EnvioContactoAnterior Intento OrdenCanal",
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada",
         "Tarjeta": (
@@ -575,10 +592,12 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "Cargo Encargo Ocupacion Unidad "
             "UsuarioAgencia UsuarioAgenciaHistorial UsuarioAtajoInicio Usuarios"
         ),
+        # Cada cooperativa configura su propia política de segregación.
         "Seguridad": (
             "AprobacionAplicada Bloqueos ContextoAgenciaSesion "
-            "DirectorioPersonal EventoPersonal SesionPersonal "
-            "InterbancariaCorrelacion LogTransacciones Sesiones "
+            "DirectorioPersonal EventoPersonal HorarioRolPermiso "
+            "InterbancariaCorrelacion LogTransacciones PermisoCampoRol "
+            "PermisoIncompatible RolCritico SesionPersonal Sesiones "
             "SincronizacionProveedor SolicitudAprobacion "
             "SolicitudAprobacionEvento"
         ),

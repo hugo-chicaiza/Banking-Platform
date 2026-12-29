@@ -6,6 +6,7 @@ from sqlalchemy import Connection
 
 from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_parametros
 from app.core.api.schemas import ValidarDecimal
+from app.core.config.opcionales import si_viene
 from app.core.database.db import cooperativa
 from app.core.security.auth import UsuarioActual, require_auth, require_roles
 from app.modules.creditos import (
@@ -22,9 +23,6 @@ from app.modules.creditos.desembolso_consulta import (
     router as desembolso_consulta_router,
 )
 from app.modules.creditos.garantes_api import router as garantes_router
-from app.modules.creditos.instrumentos_demo_api import (
-    router as instrumentos_demo_router,
-)
 from app.modules.creditos.pagos_api import router as pagos_router
 from app.modules.creditos.schemas import (
     CondicionesCredito,
@@ -111,7 +109,9 @@ router.include_router(desembolso_consulta_router)
 router.include_router(firmas.router)
 
 router.include_router(firmas.router_validacion)
-router.include_router(instrumentos_demo_router)
+# Laboratorio: no viene en el artefacto de producción
+if demo := si_viene("app.modules.creditos.instrumentos_demo_api"):
+    router.include_router(demo.router)
 router.include_router(pagos_router)
 router.include_router(seguimiento_api.router)
 router.include_router(debito_automatico_api.router)

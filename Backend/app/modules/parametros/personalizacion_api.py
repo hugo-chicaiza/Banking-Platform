@@ -102,6 +102,21 @@ _TABLAS = {
     "ayuda": text("SELECT OBJECT_ID(N'Parametros.Ayuda',N'U')"),
 }
 
+_ROTULO_CLIENTE = text("""
+    SELECT TOP (1) Texto FROM Parametros.Etiqueta
+    WHERE IdEntidad=:entidad AND Clave='cliente' AND Idioma IN ('es-EC','es')
+    ORDER BY CASE WHEN Idioma='es-EC' THEN 0 ELSE 1 END
+""")
+
+
+def rotulo_cliente_para_comprobante(conn: Connection) -> str | None:
+    """La plantilla de ventanilla está en español ecuatoriano."""
+    if conn.execute(_TABLAS["etiquetas"]).scalar() is None:
+        return None
+    return conn.execute(
+        _ROTULO_CLIENTE, {"entidad": entidad_sesion()}
+    ).scalar_one_or_none()
+
 
 def _asegurar_instalacion(
     conn: Connection, tabla: Literal["etiquetas", "ayuda"]

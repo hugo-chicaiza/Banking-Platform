@@ -19444,7 +19444,7 @@
     },
     "/api/v1/parametros/{clave}/valores": {
       "post": {
-        "description": "Programa un valor. Las políticas de acceso son sensibles y devuelven 202 con idSolicitud para aprobación independiente PAR-EDITAR. Omitir idAgencia y enviar valor como cadena entera. SEG_INTENTOS_MAX admite 1 a 6, SEG_BLOQUEO_MIN 30 a 32767, SEG_DESUSO_DIAS 1 a 90 y SES_INACTIVIDAD_MIN 5 a 15. Consultar la política efectiva en GET /api/v1/usuarios/acceso/politica.",
+        "description": "Programa un valor. Las políticas de acceso son sensibles y devuelven 202 con idSolicitud para aprobación independiente PAR-EDITAR. Omitir idAgencia y enviar valor como cadena entera. SEG_INTENTOS_MAX admite 1 a 3 (inicial 3), SEG_BLOQUEO_MIN 30 a 32767, SEG_DESUSO_DIAS 1 a 90 y SES_INACTIVIDAD_MIN 5 a 15. Consultar la política efectiva en GET /api/v1/usuarios/acceso/politica.",
         "operationId": "programar_api_v1_parametros__clave__valores_post",
         "parameters": [
           {
