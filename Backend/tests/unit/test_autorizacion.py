@@ -243,6 +243,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PATCH", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PUT", "/api/v1/usuarios/{idUsuario}/roles"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/directorio/sincronizar"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/directorio/movimientos"): ("ADMIN",),
     **{
         ("GET", f"/api/v1/catalogos/{ruta}"): AUTH
         for ruta in (
@@ -1503,6 +1505,13 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import propios
 
         monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
+    if ruta[1].endswith("/directorio/sincronizar"):
+        from app.core.tareas.ejecutor import Conteo
+
+        usuario = replace(
+            usuario, permisos=(*usuario.permisos, "seg:directorio:sincronizar")
+        )
+        monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
     if ruta in _ESCRIBEN_COMUNES:
         monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:
