@@ -190,6 +190,9 @@ BEGIN
         Accion varchar(12) COLLATE Latin1_General_100_BIN2 NOT NULL,
         Medio varchar(10) COLLATE Latin1_General_100_BIN2 NOT NULL,
         Referencia nvarchar(100) NULL,
+        VersionTexto nvarchar(80) NULL,
+        Otorgante varchar(13) COLLATE Latin1_General_100_BIN2 NULL,
+        IdRepresentante int NULL,
         RegistradoPor int NOT NULL,
         RegistradoUtc datetime2(3) NOT NULL
             CONSTRAINT DF_Suscripcion_Registrado DEFAULT SYSUTCDATETIME(),
@@ -199,7 +202,17 @@ BEGIN
         CONSTRAINT CK_Suscripcion_Tipo CHECK (TipoEnvio IN ('INFORMATIVO','COMERCIAL')),
         CONSTRAINT CK_Suscripcion_Accion CHECK (Accion IN ('ALTA','CONFIRMACION','BAJA','OPOSICION')),
         CONSTRAINT CK_Suscripcion_Medio CHECK (
-            Medio IN ('OFICINA','TELEFONO','CORREO','APP','WHATSAPP','SMS'))
+            Medio IN ('OFICINA','TELEFONO','CORREO','APP','WHATSAPP','SMS')),
+        CONSTRAINT FK_Suscripcion_Representante FOREIGN KEY (IdRepresentante, IdEntidad)
+            REFERENCES Clientes.Cliente(IdCliente, IdEntidad),
+        CONSTRAINT CK_Suscripcion_Otorgante CHECK (Otorgante IN ('TITULAR','REPRESENTANTE')),
+        CONSTRAINT CK_Suscripcion_Representante CHECK (
+            IdRepresentante IS NULL
+            OR (Otorgante IS NOT NULL AND Otorgante = 'REPRESENTANTE' AND IdRepresentante <> IdCliente)),
+        -- Una autorizacion comercial guarda que texto se acepto y quien lo acepto
+        CONSTRAINT CK_Suscripcion_Autorizacion CHECK (
+            TipoEnvio <> 'COMERCIAL' OR Accion NOT IN ('ALTA','CONFIRMACION')
+            OR (Referencia IS NOT NULL AND VersionTexto IS NOT NULL AND Otorgante IS NOT NULL))
     );
     CREATE INDEX IX_Suscripcion_Cliente
         ON Notificaciones.Suscripcion(IdEntidad, IdCliente, TipoEnvio, IdSuscripcion);
