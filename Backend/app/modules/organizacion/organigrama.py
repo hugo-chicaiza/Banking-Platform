@@ -8,9 +8,9 @@ vigencia o se revoca un encargo.
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, cast
 
-from fastapi import APIRouter, Depends, Path, Query, Request
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import (
     Connection,
@@ -32,6 +32,7 @@ from app.core.database.db import seguridad
 from app.core.database.entidad import id_actual
 from app.core.security.auth import ROLES, Usuario, require_auth, require_roles
 from app.core.security.operador import auditar, exigir_id_interno
+from app.modules.aprobaciones import reemplazo
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
@@ -263,6 +264,14 @@ class Encargo(CamelModel):
     hasta: date
     motivo: str
     estado: Literal["Programado", "Vigente", "Terminado", "Revocado"]
+
+
+class MiEncargoVigente(CamelModel):
+    id_encargo: int
+    id_delegante: int
+    delegante: str
+    hasta: date
+    acciones: list[str]
 
 
 router = APIRouter(
@@ -793,6 +802,24 @@ def listar_encargos(request: Request, usuario: Consulta, conn: Db) -> list[Encar
         "ORG_ENCARGO_CONSULTA", "Organizacion.Encargo", usuario, request, conn
     ):
         return _encargos(conn)
+
+
+@router.get("/encargos/mios-vigentes", response_model=list[MiEncargoVigente])
+def mis_encargos_vigentes(
+    usuario: CualquierRol, response: Response
+) -> list[MiEncargoVigente]:
+    """Lo que el usuario puede decidir hoy como reemplazo, en su agencia operativa."""
+    response.headers["Cache-Control"] = "no-store"
+    return [
+        MiEncargoVigente(
+            id_encargo=d.id_encargo,
+            id_delegante=d.delegante.id_interno,
+            delegante=d.delegante.nombre or "",
+            hasta=cast("date", d.hasta),
+            acciones=acciones,
+        )
+        for d, acciones in reemplazo.mios(usuario)
+    ]
 
 
 @router.get("/encargos/avisos", response_model=list[Encargo])

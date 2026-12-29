@@ -411,6 +411,7 @@ entidad PUT /api/v1/organizacion/cargos/{id_cargo}
 entidad GET /api/v1/organizacion/encargos
 entidad POST /api/v1/organizacion/encargos
 entidad GET /api/v1/organizacion/encargos/avisos
+entidad GET /api/v1/organizacion/encargos/mios-vigentes
 entidad POST /api/v1/organizacion/encargos/{id_encargo}/revocar
 entidad GET /api/v1/organizacion/entidad
 entidad PATCH /api/v1/organizacion/entidad
