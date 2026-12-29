@@ -1,6 +1,6 @@
-# E1-11 (#368) · Feriados nacionales y calendario contable (alcance mínimo)
+# E1-11 (#368) · Feriados nacionales y locales, y calendario contable
 
-Registrar un feriado actualiza `Contabilidad.FechaContable`, no solo el catálogo. El
+Registrar un feriado nacional actualiza `Contabilidad.FechaContable`, no solo el catálogo. El
 cálculo del día contable (`fn_IdFechaContable`) y las verificaciones del cierre usan la
 columna calculada `EsDiaContable`, que depende de `EsFeriado`; por eso marcar un feriado
 mueve el calendario.
@@ -19,13 +19,17 @@ validaciones, `FERIADO_DUPLICADO` por solape de rangos nacionales, `es_habil` y 
 | Ruta | Éxito | Qué hace |
 |---|---|---|
 | `GET /feriados?anio=` | 200 `Feriado[]` | Feriados nacionales y locales cuyo rango toca el año, por fecha. |
-| `POST /feriados` | 201 `Feriado` | Registra un feriado nacional y marca sus días. |
-| `PATCH /feriados/{id_feriado}` | 200 `Feriado` | Cambia un feriado nacional. Si cambian sus fechas, desmarca los días que salen y marca los que entran. |
-| `DELETE /feriados/{id_feriado}` | 204 | Desmarca sus días y borra la fila (baja física). |
+| `POST /feriados` | 201 `Feriado` | Sin `idCiudad`, registra un feriado nacional y marca sus días. Con `idCiudad`, uno local. |
+| `PATCH /feriados/{id_feriado}` | 200 `Feriado` | Cambia un feriado. Si es nacional y cambian sus fechas, desmarca los días que salen y marca los que entran. |
+| `DELETE /feriados/{id_feriado}` | 204 | Borra la fila (baja física). Si es nacional, antes desmarca sus días. |
 
 **Cuerpo:** `nombre` (hasta 150), `fechaDesde`, `fechaHasta`, y para un traslado
 `fechaOriginal` y `motivoTraslado` (hasta 200). El rango es el descanso efectivo.
-`idCiudad` está en el contrato, pero por ahora responde 422.
+
+**Feriado local (PAR-I03, #867):** rige en las agencias de su ciudad, para la atención en caja y
+los vencimientos de los créditos ([PAR-I03](PAR-I03-calendario-reglas-series.md)). No toca
+`FechaContable`, que es una sola por entidad. Puede coincidir con uno nacional y registrarse en
+varias ciudades. Igual que los nacionales, solo cambia días posteriores a la fecha contable vigente.
 
 **Servicio para otros módulos:** `feriados.es_habil(conn, fecha)` lee
 `FechaContable.EsDiaContable`, sin ciudad. Devuelve `None` si la fecha no está en el
@@ -37,18 +41,19 @@ Las previas reflejan los CHECK de la tabla, para no llegar a errores de la base:
 
 | Código | Cuándo |
 |---|---|
-| 422 `FERIADO_LOCAL_NO_SOPORTADO` | Viene `idCiudad`, o se intenta editar o borrar un feriado local (`CK_Feriado_Ambito`). |
+| 422 `CIUDAD_NO_ENCONTRADA` | `idCiudad` no existe. |
+| 422 `FERIADO_AMBITO_INMUTABLE` | Un `PATCH` pasa un feriado de nacional a local, o al revés (`CK_Feriado_Ambito`). |
 | 422 `RANGO_INVALIDO` | `fechaHasta < fechaDesde` (`CK_Feriado_Rango`). |
 | 422 `RANGO_DEMASIADO_LARGO` | Más de 15 días. Acota el recorrido día por día dentro de la transacción. |
 | 422 `TRASLADO_INCOMPLETO` | `fechaOriginal` sin `motivoTraslado`, o al revés (`CK_Feriado_Traslado`). |
 | 422 `TRASLADO_INVALIDO` | La fecha original cae dentro del descanso trasladado. |
 | 422 `CAMBIO_VACIO` | Un `PATCH` sin campos. |
 | 404 `FERIADO_NO_ENCONTRADO` | El feriado no existe. |
-| 409 `FERIADO_DUPLICADO` | Se solapa con otro feriado nacional, un día del rango ya lo marca otro feriado, o se repiten nombre y fecha inicial (`UQ_Feriado_Nombre_Desde`). |
+| 409 `FERIADO_DUPLICADO` | Se solapa con otro feriado nacional (o de la misma ciudad, si es local), un día del rango ya lo marca otro feriado, o se repiten nombre y fecha inicial (`UQ_Feriado_Nombre_Desde`). |
 
 ## Calendario
 
-Todo ocurre en una transacción, con el applock de contabilización tomado. Es el mismo
+Estos pasos son de los feriados nacionales. Todo ocurre en una transacción, con el applock de contabilización tomado. Es el mismo
 applock del motor, bóveda y el cierre diario.
 
 1. Se bloquea el feriado y se comprueba el solape con otros nacionales con
@@ -89,7 +94,7 @@ transacción. El detalle lleva `accion=alta|edicion|baja` y `dias_marcados=` o
   Eli, que no está aplicada. No usa tablas variables.
 - **CooperativaDB:** nada. Se usa la tabla `Contabilidad.Feriado` tal como está en dev.
 - **Después (PAR-I03):** `202612281800_par_i03_calendario_reglas_series` prepara la tabla para
-  feriados por ciudad. Hasta #867 la API sigue aceptando solo nacionales. Ver
+  feriados por ciudad. Sin ella, la base rechaza los locales. Ver
   [PAR-I03](PAR-I03-calendario-reglas-series.md).
 
 ## Diferencias con la rama de E1-11 y lo que queda fuera
@@ -98,8 +103,8 @@ transacción. El detalle lleva `accion=alta|edicion|baja` y `dias_marcados=` o
   no está aplicada.
 - **Roles:** ADMIN, SUPERVISOR y CONTADOR, en vez de solo ADMIN. Lectura sin exigir la
   matriz.
-- **Solo feriados nacionales.** Los de ciudad y `es_habil` con ciudad quedan para
-  después.
+- **Los feriados de ciudad llegaron con PAR-I03 (#867).** `es_habil` sigue sin ciudad: responde
+  por el calendario contable.
 - **El calendario se actualiza** en lugar de `CALENDARIO_BLOQUEO_NO_COORDINADO`.
 - **Fuera de este PR:**
   - `CoberturaFeriado` y `feriados_efectivos` (el puerto de E4-05);
