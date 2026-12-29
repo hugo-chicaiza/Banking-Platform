@@ -382,6 +382,14 @@ def test_contrato_en_openapi():
     mayor = rutas[f"{_BASE}/cuentas-contables/{{idCuentaContable}}/mayor/export"]["get"]
 
     for operacion in (diario, mayor):
+        pendiente = operacion["responses"]["202"]["content"]["application/json"][
+            "schema"
+        ]
+        assert set(pendiente["properties"]) == {
+            "idSolicitud",
+            "estado",
+            "requiereAprobacion",
+        }
         assert set(operacion["responses"]["200"]["content"]) == {
             "text/csv",
             "application/pdf",
@@ -391,3 +399,31 @@ def test_contrato_en_openapi():
     consulta = rutas[f"{_BASE}/asientos"]["get"]["parameters"]
     filtros = {p["name"] for p in consulta} - {"page", "pageSize", "sort"}
     assert {p["name"] for p in diario["parameters"]} == filtros | {"formato"}
+
+
+@pytest.mark.parametrize("formato", ["csv", "pdf"])
+def test_masiva_no_entrega_hasta_aprobacion_y_lleva_marca(
+    client, monkeypatch, reserva_exportacion_local, formato
+):
+    from app.core.security import exportaciones
+
+    escribir = MagicMock()
+    monkeypatch.setattr(exportaciones, "registrar_en_transaccion", escribir)
+    solicitar = MagicMock(return_value=31)
+    monkeypatch.setattr(exportaciones, "_solicitar", solicitar)
+    consulta = reserva_exportacion_local.execute.return_value
+    consulta.one.return_value = (998, False)
+    params = {"formato": formato, **_RANGO}
+    pendiente = client.get(_DIARIO, params=params)
+    assert pendiente.status_code == 202 and pendiente.json()["idSolicitud"] == 31
+    assert "content-disposition" not in pendiente.headers
+    consulta.mappings.return_value.first.return_value = {
+        "Estado": "Ejecutada",
+        "IdSolicitud": 31,
+    }
+    descarga = client.get(_DIARIO, params=params)
+    assert descarga.status_code == 200
+    marca = escribir.call_args.args[1].id_registro
+    assert "SEG-" + marca in (
+        _texto_pdf(descarga) if formato == "pdf" else descarga.text
+    )

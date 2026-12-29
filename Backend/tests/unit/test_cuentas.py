@@ -36,6 +36,7 @@ from app.modules.cuentas.service import actualizar_cupo as _actualizar_cupo_serv
 from tests.sesion import usuario_con_roles
 
 _OBTENER_CUENTA_REAL = service.obtener_cuenta
+_OBTENER_CUPOS_REAL = service.obtener_cupos
 
 
 class _Result:
@@ -596,6 +597,9 @@ def test_consultas_contrato_openapi_sin_sockets():
     assert set(esquemas["Cuenta"]["properties"]) == set(
         Cuenta(**_cuenta_row()).model_dump(by_alias=True)
     )
+    assert {
+        r.path for r in router._revelacion_router.routes if isinstance(r, APIRoute)
+    } == {"/{idCuenta}/revelacion", "/{idCuenta}/revelacion/desafio"}
     consultas = router._consultas_router.routes
     assert {r.path for r in consultas if isinstance(r, APIRoute)} == {
         "",
@@ -2123,6 +2127,32 @@ def test_cta09_openapi_no_publica_columnas_retiradas():
         assert nombre not in propiedades
 
 
+def test_seg030_cajero_recibe_solo_terminacion(sesion_cuentas, monkeypatch):
+    # REQ cruce K-DAT-06
+    # REQ asvs 14.2.6
+    from app.modules.cuentas.schemas import CuentaResumen
+
+    _, dependencia = sesion_cuentas
+    app.dependency_overrides[dependencia] = lambda: usuario_con_roles("CAJERO")
+    cuenta = CuentaResumen.model_validate(_cuenta_row(numero_cuenta="0012345678"))
+    consulta = Mock(
+        return_value=service.PageCuenta(items=[cuenta], page=1, page_size=20, total=1)
+    )
+    monkeypatch.setattr(service, "listar_cuentas", consulta)
+    respuesta = asyncio.run(
+        _http_cuentas(
+            "POST", "/api/v1/cuentas/busqueda", {"numeroCuenta": "0012345678"}
+        )
+    )
+    assert respuesta.status_code == 200, respuesta.text
+    item = respuesta.json()["items"][0]
+    assert item["numeroCuenta"] == "******5678"
+    assert item["idCuenta"] == cuenta.id_cuenta
+    assert "0012345678" not in respuesta.text
+    assert consulta.call_args.kwargs["numero_cuenta"] == "0012345678"
+    assert respuesta.headers["cache-control"] == "no-store"
+
+
 def test_cta02_rechaza_numero_en_la_url(sesion_cuentas, monkeypatch):
     usuario, dependencia = sesion_cuentas
     app.dependency_overrides[dependencia] = lambda: usuario
@@ -2177,7 +2207,7 @@ def test_cta02_post_limita_agencia_y_audita_sin_numero(sesion_cuentas, monkeypat
 
 
 @pytest.mark.parametrize(
-    "sufijo", ["", "/saldo", "/movimientos?desde=2026-11-09&hasta=2026-11-09"]
+    "sufijo", ["", "/saldo", "/cupos", "/movimientos?desde=2026-11-09&hasta=2026-11-09"]
 )
 def test_cta_recurso_fuera_de_agencia_no_devuelve_datos(
     sesion_cuentas, monkeypatch, sufijo
@@ -2187,12 +2217,45 @@ def test_cta_recurso_fuera_de_agencia_no_devuelve_datos(
     _, dependencia = sesion_cuentas
     app.dependency_overrides[dependencia] = lambda: usuario_con_roles("ASESOR")
     monkeypatch.setattr(service, "obtener_cuenta", _OBTENER_CUENTA_REAL)
+    monkeypatch.setattr(service, "obtener_cupos", _OBTENER_CUPOS_REAL)
     db = _fake_conn([])
     app.dependency_overrides[cooperativa] = lambda: db
     respuesta = asyncio.run(_http_cuentas("GET", f"/api/v1/cuentas/501{sufijo}"))
     assert respuesta.status_code == 404
     assert db.consultas[0][1] == {"id_cuenta": 501, "agencia": "001"}
     assert "c.IdAgencia = :agencia" in db.consultas[0][0]
+
+
+@pytest.mark.parametrize(
+    ("rol", "agencia"), [("ASESOR", "001"), ("SUPERVISOR", None), ("ADMIN", None)]
+)
+def test_cta07_y_cta08_usan_el_mismo_alcance_de_agencia(
+    sesion_cuentas, monkeypatch, rol, agencia
+):
+    _, dependencia = sesion_cuentas
+    app.dependency_overrides[dependencia] = lambda: usuario_con_roles(rol)
+    cupo = service.CupoEfectivo(**_cupo_row())
+    consulta, cambio = Mock(return_value=[cupo]), Mock(return_value=cupo)
+    monkeypatch.setattr(service, "obtener_cupos", consulta)
+    monkeypatch.setattr(service, "actualizar_cupo", cambio)
+    ruta = "/api/v1/cuentas/501/cupos"
+    leida = asyncio.run(_http_cuentas("GET", ruta))
+    cambiada = asyncio.run(_http_cuentas("PUT", f"{ruta}/1", _CUPO_SOLICITADO))
+    assert leida.status_code == cambiada.status_code == 200
+    assert consulta.call_args.args[1:] == (501, agencia)
+    assert cambio.call_args.kwargs["agencia"] == agencia
+
+
+def test_cta07_asesor_sin_agencia_activa(sesion_cuentas):
+    from dataclasses import replace
+
+    usuario, dependencia = sesion_cuentas
+    app.dependency_overrides[dependencia] = lambda: replace(
+        usuario, roles=("ASESOR",), id_agencia=None
+    )
+    respuesta = asyncio.run(_http_cuentas("GET", "/api/v1/cuentas/501/cupos"))
+    assert respuesta.status_code == 403
+    assert respuesta.json()["code"] == "AGENCIA_REQUERIDA"
 
 
 def test_e601_anulacion_revierte_si_no_se_puede_encolar(monkeypatch):
