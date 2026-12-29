@@ -433,7 +433,7 @@ class _Sesion:
             organization_id=self.organizacion,
             roles=list(auth.ROLES),
             role=None,
-            permissions=[*PERMISOS, csv.PERMISO_EXPORTAR],
+            permissions=[*PERMISOS, csv.PERMISO_EXPORTAR, "trx-reversar"],
         )
 
 
@@ -452,7 +452,9 @@ class _Identidad:
         return [SimpleNamespace(roles=roles, role=None)]
 
     def get_organization_role(self, *_: Any) -> SimpleNamespace:
-        return SimpleNamespace(permissions=[*PERMISOS, csv.PERMISO_EXPORTAR])
+        return SimpleNamespace(
+            permissions=[*PERMISOS, csv.PERMISO_EXPORTAR, "trx-reversar"]
+        )
 
 
 def _cookie_de_prueba(request: Request) -> str | None:
