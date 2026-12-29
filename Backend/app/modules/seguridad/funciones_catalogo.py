@@ -109,6 +109,12 @@ FUNCIONES = (
         (
             ("POST", C + "/{idCliente}/revelacion/desafio"),
             ("POST", C + "/{idCliente}/revelacion"),
+            ("GET", C + "/{idCliente}/campos-adicionales/personales"),
+            (
+                "POST",
+                C + "/{idCliente}/campos-adicionales/personales/revelacion/desafio",
+            ),
+            ("POST", C + "/{idCliente}/campos-adicionales/personales/revelacion"),
         ),
         "/clientes-busqueda",
         ("clientes.consultar",),
@@ -130,6 +136,7 @@ FUNCIONES = (
         (
             ("PATCH", C + "/{idCliente}"),
             ("PUT", C + "/{idCliente}/campos-adicionales"),
+            ("PUT", C + "/{idCliente}/campos-adicionales/personales"),
             ("POST", C + "/{idCliente}/documentos"),
             ("PATCH", C + "/{idCliente}/documentos/{idDocumento}"),
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),

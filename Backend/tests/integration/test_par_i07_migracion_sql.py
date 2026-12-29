@@ -2,17 +2,22 @@
 
 import os
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pyodbc
 import pytest
-from fastapi import HTTPException, Response
+from fastapi import FastAPI, HTTPException, Response
+from fastapi.testclient import TestClient
 from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
+from app.core.security import mfa
 from app.modules.catalogos import campos_canal
 from app.modules.clientes import campos_cliente
 from app.modules.creditos import garantias_campos
@@ -21,7 +26,7 @@ from app.modules.parametros import campos_definicion_api, personalizacion_api
 from app.modules.parametros.campos_valores import CamposEntrada
 from app.modules.productos import campos_adicionales_api
 from scripts.generar_aislamiento import _base, politicas
-from tests.sesion import usuario_con_roles
+from tests.sesion import simular_sesion, usuario_con_roles
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("PAR_I07_SQL_LOCAL") != "1",
@@ -427,6 +432,173 @@ def test_campos_con_roles_y_persistencia_aislada(
         assert conn.execute(
             "SELECT COUNT(*) FROM Auditoria.EventoPendiente"
         ).fetchval() == (3 if ambito == "CLIENTE" else 2)
+    finally:
+        motor.dispose()
+
+
+def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch):
+    conn = laboratorio
+    conn.execute(_sql("up"))
+    conn.execute("CREATE SCHEMA Clientes")
+    conn.execute("CREATE SCHEMA Auditoria")
+    conn.execute("""
+        CREATE TABLE Clientes.Cliente (
+            IdEntidad smallint NOT NULL, IdCliente int NOT NULL, Estado varchar(15) NOT NULL,
+            IdAgenciaRegistro char(3) NOT NULL, PRIMARY KEY (IdEntidad,IdCliente)
+        );
+        INSERT Clientes.Cliente VALUES
+            (41,5,'Activo','001'),(41,7,'Activo','001'),(41,8,'Activo','002'),
+            (42,5,'Activo','001');
+        CREATE TABLE Auditoria.EventoPendiente (
+            IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
+            CodigoEvento varchar(60) NOT NULL,
+            Contenido nvarchar(max) NOT NULL
+        );
+    """)
+    for entidad in (41, 42):
+        _entidad(conn, entidad)
+        id_campo = _campo(conn, "Dato sintético protegido")
+        conn.execute(
+            "UPDATE Parametros.CampoAdicional SET Obligatorio=1 WHERE IdCampo=?",
+            id_campo,
+        )
+        conn.execute(
+            "INSERT Parametros.CampoRol(IdCampo,Rol,PuedeEditar) VALUES(?,'ASESOR',1)",
+            id_campo,
+        )
+    base = conn.execute("SELECT DB_NAME()").fetchval()
+    clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
+    cadena = (
+        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,11435;"
+        f"DATABASE={base};UID=sa;PWD={{{clave}}};Encrypt=yes;TrustServerCertificate=yes;"
+    )
+    motor = create_engine(
+        URL.create("mssql+pyodbc", query={"odbc_connect": cadena}), poolclass=NullPool
+    )
+    instalar_contexto(motor)
+
+    usados = set()
+
+    def verificar_workos(*, authentication_challenge_id, code):
+        valido = code == "123456" and authentication_challenge_id not in usados
+        if valido:
+            usados.add(authentication_challenge_id)
+        return SimpleNamespace(
+            valid=valido, challenge=SimpleNamespace(authentication_factor_id="factor")
+        )
+
+    workos = Mock()
+    workos.mfa.challenge_factor.side_effect = lambda **_: SimpleNamespace(
+        id=f"challenge_{uuid4().hex}"
+    )
+    workos.mfa.verify_challenge.side_effect = verificar_workos
+    monkeypatch.setattr(mfa, "_factores", lambda _: ["factor"])
+    monkeypatch.setattr(mfa, "_clave", lambda: b"clave_sintetica_de_prueba")
+    monkeypatch.setattr(mfa, "get_workos", lambda: workos)
+    monkeypatch.setattr(campos_cliente.funciones, "activa", lambda: False)
+    auditar_directo = Mock()
+    monkeypatch.setattr("app.core.security.audit.registrar", auditar_directo)
+    app = FastAPI()
+    app.include_router(campos_cliente.router, prefix="/clientes")
+    entidad_activa = 41
+
+    async def conexion():
+        with en_entidad(Entidad(entidad_activa)), motor.connect() as api:
+            yield api
+
+    app.dependency_overrides[campos_cliente.cooperativa] = conexion
+    asesor = replace(usuario_con_roles("ASESOR"), id_organizacion="entidad_41")
+    simular_sesion(app, asesor)
+    ruta = "/clientes/5/campos-adicionales/personales"
+    revelar = ruta + "/revelacion"
+    campo = {"clave": "numero_gremial"}
+    try:
+        with TestClient(app) as http:
+            metadatos = http.get(ruta)
+            assert metadatos.status_code == 200, metadatos.text
+            assert metadatos.headers["cache-control"] == "no-store"
+            assert metadatos.json()[0]["valor"] is None
+            assert metadatos.json()[0]["obligatorio"] is True
+            assert http.put(ruta, json={"valores": {}}).json()["code"] == (
+                "CAMPO_ADICIONAL_REQUERIDO"
+            )
+            assert http.put(ruta, json={"valores": {"ajeno": "QA"}}).json()["code"] == (
+                "CAMPO_NO_HABILITADO"
+            )
+            assert (
+                http.put(
+                    ruta, json={"valores": {"numero_gremial": "privado-entidad-41"}}
+                ).status_code
+                == 204
+            )
+            assert http.get(ruta).json()[0]["valor"] is None
+            assert http.get(ruta.removesuffix("/personales")).json() == []
+
+            simular_sesion(app, usuario_con_roles("SUPERVISOR"))
+            assert http.get(ruta).json() == []
+            assert http.post(revelar + "/desafio", json=campo).status_code == 404
+            assert http.put(ruta, json={"valores": {}}).status_code == 403
+            assert workos.mfa.challenge_factor.call_count == 0
+            simular_sesion(app, asesor)
+            assert (
+                http.post(
+                    revelar.replace("/5/", "/8/") + "/desafio", json=campo
+                ).status_code
+                == 404
+            )
+            assert (
+                http.post(revelar, json={**campo, "idEntidad": 42}).status_code == 400
+            )
+
+            reto = http.post(revelar + "/desafio", json=campo)
+            assert reto.status_code == 200, reto.text
+            assert reto.headers["cache-control"] == "no-store"
+            assert reto.json()["requiereCodigo"] is True
+            prueba = {
+                **campo,
+                **{k: reto.json()[k] for k in ("idDesafio", "comprobante")},
+                "codigo": "123456",
+            }
+            assert (
+                http.post(revelar.replace("/5/", "/7/"), json=prueba).status_code == 422
+            )
+            entidad_activa = 42
+            simular_sesion(app, replace(asesor, id_organizacion="entidad_42"))
+            assert http.post(revelar, json=prueba).status_code == 422
+            assert workos.mfa.verify_challenge.call_count == 0
+            assert (
+                http.put(
+                    ruta, json={"valores": {"numero_gremial": "privado-entidad-42"}}
+                ).status_code
+                == 204
+            )
+
+            entidad_activa = 41
+            simular_sesion(app, asesor)
+            resultado = http.post(revelar, json=prueba)
+            assert resultado.status_code == 200, resultado.text
+            assert resultado.json() == {"valor": "privado-entidad-41"}
+            assert resultado.headers["cache-control"] == "no-store"
+            assert http.post(revelar, json=prueba).status_code == 422
+            assert auditar_directo.call_count >= 3
+
+        assert sorted(
+            tuple(fila)
+            for fila in conn.execute(
+                "SELECT IdEntidad,Valor FROM Parametros.CampoValor"
+            ).fetchall()
+        ) == [(42, "privado-entidad-42")]
+        _entidad(conn, 41)
+        assert (
+            conn.execute("SELECT Valor FROM Parametros.CampoValor").fetchval()
+            == "privado-entidad-41"
+        )
+        eventos = conn.execute(
+            "SELECT Contenido FROM Auditoria.EventoPendiente WHERE CodigoEvento='CLI_DATO_REVELADO'"
+        ).fetchall()
+        assert len(eventos) == 1
+        assert "idCampo" in eventos[0][0] and "entidad_41" in eventos[0][0]
+        assert "privado-entidad" not in eventos[0][0] and "123456" not in eventos[0][0]
     finally:
         motor.dispose()
 

@@ -907,10 +907,19 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             "PUT /api/v1/productos/{id_producto}/campos-adicionales",
             "PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
             "PUT /api/v1/clientes/{idCliente}/campos-adicionales",
+            "PUT /api/v1/clientes/{idCliente}/campos-adicionales/personales",
             "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
             "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
         }:
             carga = {"valores": {}}
+        if "/campos-adicionales/personales/revelacion" in ruta:
+            carga = {"clave": "personal_qa"}
+            if ruta.endswith("/revelacion"):
+                carga.update(
+                    idDesafio="challenge_qa",
+                    comprobante="1700000000.aaaaaaaaaaaaaaaaaaaa",
+                    codigo="123456",
+                )
         if ruta.endswith("/organizacion/agencias/{id_agencia}/campos-adicionales"):
             camino = f"/organizacion/agencias/{AGENCIA}/campos-adicionales"
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
