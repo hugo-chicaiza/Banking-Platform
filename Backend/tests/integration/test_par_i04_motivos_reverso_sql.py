@@ -11,6 +11,8 @@ from starlette.requests import Request
 
 from app.core.database.entidad import Entidad, en_entidad
 from app.modules.catalogos import motivos_reverso, propios
+from app.modules.reportes.caja import fuente_listado_transacciones
+from app.modules.transacciones.repository import registrar_motivo_reverso
 from tests.integration.test_par_i02_oficiales_sql import motor_oficial  # noqa: F401
 from tests.sesion import usuario_con_roles
 
@@ -85,3 +87,42 @@ def test_motivos_configurados_vigentes_y_protegidos(motor_oficial: Engine, monke
             ).scalar_one()
             == 4
         )
+
+
+def test_trx01_lee_el_motivo_persistido_en_sql_server(motor_oficial: Engine):  # noqa: F811
+    with en_entidad(Entidad(41)), motor_oficial.begin() as conn:
+        for esquema in ("Contabilidad", "Canal", "Cuentas", "Transacciones"):
+            conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
+        conn.exec_driver_sql("""
+            CREATE TABLE Contabilidad.FechaContable (IdFechaContable int, Fecha date);
+            CREATE TABLE Contabilidad.AsientoContable (
+                IdAsientoContable int, IdFechaContable int, IdTransaccion int,
+                TotalDebito decimal(18,2), Estado varchar(20));
+            CREATE TABLE Contabilidad.MovimientosContables (IdAsientoContable int, IdTransaccion int);
+            CREATE TABLE Canal.Canal (IdCanal int, CodigoCanal varchar(10));
+            CREATE TABLE Cuentas.Cuenta (IdCuenta int, IdAgencia char(3), NumeroCuenta varchar(30));
+            CREATE TABLE Transacciones.Transaccion (
+                IdTransaccion int, IdFechaContable int, FechaHoraSistema datetime2, IdAgencia char(3),
+                IdCuenta int, IdCanal int, CreadoPor int, TipoTransaccion varchar(30),
+                TipoOperacion varchar(12), Estado varchar(12), NumeroComprobante varchar(30),
+                CodigoRespuesta char(2), MotivoReverso nvarchar(300), Monto decimal(18,2),
+                IdTransaccionRelacionada int);
+            CREATE TABLE Transacciones.RechazoVentanillaSinCuenta (
+                IdRechazo int, FechaHora datetime2, IdAgencia char(3), IdCajero int, TipoTransaccion varchar(30),
+                CuentaSolicitada varchar(30), CodigoRespuesta char(2), Monto decimal(18,2));
+            INSERT Contabilidad.FechaContable VALUES (1,'20261228');
+            INSERT Canal.Canal VALUES (1,'VENT');
+            INSERT Transacciones.Transaccion VALUES
+                (1,1,'20261228','001',NULL,1,1,'Deposito','Reverso','Completada','REV-QA','00',NULL,25,NULL);
+            INSERT Transacciones.RechazoVentanillaSinCuenta VALUES
+                (1,'20261228','001',1,'Deposito',NULL,'51',30);
+        """)
+        registrar_motivo_reverso(conn, 1, "Corrección de importe")
+        corte = date(2026, 12, 28)
+        filas = fuente_listado_transacciones(
+            conn, {"desde": corte, "hasta": corte}, usuario_con_roles("AUDITOR")
+        )
+        assert {f["comprobante"]: f["motivoReverso"] for f in filas} == {
+            "REV-QA": "Corrección de importe",
+            None: None,
+        }
