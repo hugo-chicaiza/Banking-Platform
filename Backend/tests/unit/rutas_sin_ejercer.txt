@@ -47,6 +47,14 @@ GET /api/v1/creditos/{idCredito}/pagos/previsualizacion
 GET /api/v1/cuentas/{idCuenta}/movimientos
 GET /api/v1/institucion/sesion
 GET /api/v1/notificaciones/envios
+GET /api/v1/notificaciones/plantillas/catalogo
+POST /api/v1/notificaciones/clientes/{idCliente}/preferencias/simulacion
+POST /api/v1/notificaciones/clientes/{idCliente}/suscripciones
+POST /api/v1/notificaciones/plantillas/versiones
+POST /api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos
+POST /api/v1/notificaciones/plantillas/vista-previa
+PUT /api/v1/notificaciones/clientes/{idCliente}/preferencias
+PUT /api/v1/notificaciones/plantillas/versiones/{idVersion}
 GET /api/v1/organizacion/agencias/{id_agencia}
 GET /api/v1/organizacion/agencias/{id_agencia}/bovedas
 GET /api/v1/parametros/comisiones/{idComision}/tarifa

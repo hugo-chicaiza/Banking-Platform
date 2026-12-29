@@ -1,7 +1,7 @@
 """NOT-I01 · Migraciones, aislamiento y despacho de avisos en SQL Server real.
 
 Crea una base desechable con las tablas ajenas que usa el módulo y aplica las migraciones
-202612281200 y 202612281202. Corre en el workflow "SQL aislado E6" (SQL Server temporal)
+202612281200, 202612281202, 202612291600 y 202612291601. Corre en el workflow "SQL aislado E6" (SQL Server temporal)
 o en local con NOT_SQL_LOCAL=1 (instancia por defecto, autenticación de Windows).
 """
 
@@ -32,14 +32,18 @@ pytestmark = pytest.mark.skipif(
 _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 _ENVIOS = "cooperativa/202612281200_notificaciones_envios"
 _TAREA = "seguridad/202612281202_notificaciones_tarea"
+_PLANTILLAS = "cooperativa/202612291600_notificaciones_plantillas"
+_APROBACION = "seguridad/202612291601_notificaciones_plantillas"
 
 _AJENAS = """
     CREATE TABLE Clientes.Cliente(
-        IdCliente int NOT NULL, IdEntidad smallint NOT NULL, Nombres varchar(50),
+        IdCliente int NOT NULL, IdEntidad smallint NOT NULL,
+        TipoCliente varchar(10) NOT NULL DEFAULT 'Natural', Nombres varchar(50),
         Apellidos varchar(50), RazonSocial varchar(50), Estado varchar(15),
         TelefonoCelular varchar(15), Email varchar(100), EmailVerificadoPor int,
         PRIMARY KEY(IdCliente, IdEntidad));
-    INSERT Clientes.Cliente VALUES
+    INSERT Clientes.Cliente(IdCliente, IdEntidad, Nombres, Apellidos, RazonSocial,
+        Estado, TelefonoCelular, Email, EmailVerificadoPor) VALUES
         (11, 1, 'Uno', 'Prueba', NULL, 'Activo', '0991234567', 'uno@example.com', 7),
         (22, 2, 'Dos', 'Prueba', NULL, 'Activo', '0997654321', 'dos@example.com', NULL);
     CREATE TABLE Parametros.Parametro(
@@ -63,6 +67,13 @@ _AJENAS = """
     CREATE TABLE Sistema.Tarea(
         Codigo varchar(40) PRIMARY KEY, Descripcion nvarchar(200), Modulo varchar(30),
         Programacion varchar(60), PermiteManual bit, VentanaEsperadaMin int, Estado char(1));
+    CREATE TABLE Seguridad.TransaccionesInterfaz(
+        CodigoTransaccion varchar(20) COLLATE Latin1_General_100_BIN2 PRIMARY KEY,
+        NombreTransaccion nvarchar(100) NOT NULL, Modulo varchar(30) NOT NULL,
+        BaseObjetivo varchar(12) NOT NULL, RolesEjecucion nvarchar(300) NOT NULL,
+        PermisoAprobacion varchar(100) NOT NULL, EsSensible bit NOT NULL,
+        Estado char(1) NOT NULL);
+    CREATE TABLE Seguridad.SolicitudAprobacion(CodigoTransaccion varchar(20));
     CREATE TABLE Sistema.TareaEjecucion(Codigo varchar(40));
     CREATE TABLE Sistema.TareaEntidad(Codigo varchar(40));
 """
@@ -130,6 +141,7 @@ def motor():
                     "Contabilidad",
                     "Auditoria",
                     "Sistema",
+                    "Seguridad",
                 ):
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(_AJENAS)
@@ -146,6 +158,9 @@ def motor():
             for paso in ("up", "up", "down", "down", "up"):
                 _migrar(motor, _ENVIOS, paso)
                 _migrar(motor, _TAREA, paso)
+            for paso in ("up", "up", "down", "down", "up"):
+                _migrar(motor, _PLANTILLAS, paso)
+                _migrar(motor, _APROBACION, paso)
             yield motor
         finally:
             admin.exec_driver_sql(
@@ -161,6 +176,11 @@ def _servicio(motor, monkeypatch):
     monkeypatch.setattr(canales, "get_settings", lambda: ajustes)
     monkeypatch.setattr(service, "get_engine", lambda _db: motor)
     monkeypatch.setattr(service, "institucion_actual", lambda _c: institucion)
+    monkeypatch.setattr(
+        service.plantillas_service.organizacion,
+        "obtener_entidad",
+        lambda _c: {"telefono": "022345678"},
+    )
 
 
 def _aviso(**cambios) -> Aviso:

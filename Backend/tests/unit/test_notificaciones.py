@@ -3,6 +3,7 @@ el SQL se prueba en tests/integration/test_notificaciones_sql.py."""
 
 from contextlib import contextmanager
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -14,9 +15,15 @@ from app.core.database.db import cooperativa
 from app.core.security import modulos
 from app.core.tareas import catalogo, registro
 from app.main import app
-from app.modules.notificaciones import canales, service
+from app.modules.notificaciones import (
+    canales,
+    plantillas_repository,
+    preferencias,
+    service,
+)
 from app.modules.notificaciones.canales import Mensaje, Respuesta, Simulador
 from app.modules.notificaciones.modelos import Aviso, Intento, siguiente_paso
+from app.modules.notificaciones.plantillas import Contenido
 from tests.sesion import simular_sesion, usuario_con_roles
 
 # Lunes 2026-12-28, 10h00 en Ecuador
@@ -53,6 +60,17 @@ class Falsa:
             "Email": "socio@example.com",
             "EmailVerificado": True,
         }
+        self.persona = {
+            "TipoCliente": "Natural",
+            "Nombres": "Ana",
+            "Apellidos": "Prueba",
+            "RazonSocial": None,
+        }
+        # NOT-I02: versiones de plantilla, contenido compuesto y preferencias
+        self.plantillas: list[dict] = []
+        self.compuestos: dict[int, tuple] = {}
+        self.preferencias_: dict[str, dict] = {}
+        self.acciones: dict[str, str] = {}
 
     # Motor
     @contextmanager
@@ -194,6 +212,21 @@ class Falsa:
     def correo_usuario(self, _conn, _id):
         return "cajera@example.com"
 
+    def utilizables(self, _conn, evento, segmento):
+        filas = [
+            f
+            for f in self.plantillas
+            if f["Evento"] == evento and f["Segmento"] in ("TODOS", segmento)
+        ]
+        vigentes = [f for f in filas if f["Estado"] == "Aprobada"]
+        return vigentes, len(vigentes) < len(filas)
+
+    def guardar_composicion(self, _conn, id_, monto, motivo, contenidos):
+        self.compuestos[id_] = (monto, motivo, dict(contenidos))
+
+    def leer_composicion(self, _conn, id_):
+        return self.compuestos.get(id_, (None, None, {}))
+
     # Atajos de las pruebas
     def historia(self, id_=1):
         return [
@@ -221,6 +254,23 @@ def base(monkeypatch):
     )
     monkeypatch.setattr(
         service, "institucion_actual", lambda _c: type("I", (), {"nombre": "Coop"})()
+    )
+    for nombre in ("utilizables", "guardar_composicion", "leer_composicion"):
+        monkeypatch.setattr(plantillas_repository, nombre, getattr(falsa, nombre))
+    monkeypatch.setattr(plantillas_repository, "persona", lambda _c, _id: falsa.persona)
+    monkeypatch.setattr(plantillas_repository, "adjuntos", lambda _c, _ids: [])
+    monkeypatch.setattr(
+        service.plantillas_service.organizacion,
+        "obtener_entidad",
+        lambda _c: {"telefono": "022345678"},
+    )
+    monkeypatch.setattr(
+        preferencias.datos, "preferencias", lambda _c, _id: falsa.preferencias_
+    )
+    monkeypatch.setattr(
+        preferencias.datos,
+        "ultima_accion",
+        lambda _c, _id, tipo: falsa.acciones.get(tipo),
     )
     return falsa
 
@@ -638,6 +688,13 @@ def test_el_detalle_muestra_intentos_y_deja_constancia(
         "detalle",
         lambda _c, i: (fila, [intento], [espera]) if i == 1 else None,
     )
+    contenido = Contenido(9, "Retiro", "Retiro de 20,00 dólares.")
+    monkeypatch.setattr(
+        plantillas_repository,
+        "leer_composicion",
+        lambda _c, _i: (Decimal(20), "PLANTILLA_SIN_APROBAR", {"SMS": contenido}),
+    )
+    monkeypatch.setattr(plantillas_repository, "version", lambda _c, _i: {"Numero": 3})
     datos = cliente.get(f"{URL}/1").json()
     assert datos["intentos"][0]["detalle"] == "CANAL_NO_DISPONIBLE"
     assert datos["intentos"][0]["destino"] == "******4567"
@@ -648,6 +705,18 @@ def test_el_detalle_muestra_intentos_y_deja_constancia(
             "hastaUtc": "2026-12-28T16:00:00Z",
         }
     ]
+    assert datos["contenidos"] == [
+        {
+            "canal": "SMS",
+            "asunto": "Retiro",
+            "texto": "Retiro de 20,00 dólares.",
+            "version": 3,
+        }
+    ]
+    assert (datos["monto"], datos["motivoSinPlantilla"]) == (
+        20,
+        "PLANTILLA_SIN_APROBAR",
+    )
     assert [e.accion for e in eventos_auditados] == ["NOT_ENVIO_CONSULTADO"]
     assert cliente.get(f"{URL}/2").status_code == 404
 

@@ -1308,6 +1308,73 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
             "AUDITOR",
         ),
+        # NOT-I02: plantillas de avisos y preferencias del cliente
+        ("GET", "/api/v1/notificaciones/plantillas/catalogo"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
+        ("GET", "/api/v1/notificaciones/plantillas"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
+        ("GET", "/api/v1/notificaciones/plantillas/{idPlantilla}"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
+        ("POST", "/api/v1/notificaciones/plantillas/vista-previa"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        ("POST", "/api/v1/notificaciones/plantillas/versiones"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        ("PUT", "/api/v1/notificaciones/plantillas/versiones/{idVersion}"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        ("POST", "/api/v1/notificaciones/plantillas/versiones/{idVersion}/descarte"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        ("POST", "/api/v1/notificaciones/plantillas/versiones/{idVersion}/solicitud"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        ("POST", "/api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        (
+            "DELETE",
+            "/api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos/{idAdjunto}",
+        ): ("ADMIN", "SUPERVISOR"),
+        (
+            "GET",
+            "/api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos/{idAdjunto}/contenido",
+        ): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+        ("GET", "/api/v1/notificaciones/clientes/{idCliente}/preferencias"): (
+            "ASESOR",
+            "SUPERVISOR",
+            "ADMIN",
+        ),
+        ("PUT", "/api/v1/notificaciones/clientes/{idCliente}/preferencias"): (
+            "ASESOR",
+            "SUPERVISOR",
+            "ADMIN",
+        ),
+        (
+            "POST",
+            "/api/v1/notificaciones/clientes/{idCliente}/preferencias/simulacion",
+        ): ("ASESOR", "SUPERVISOR", "ADMIN"),
+        ("POST", "/api/v1/notificaciones/clientes/{idCliente}/suscripciones"): (
+            "ASESOR",
+            "SUPERVISOR",
+            "ADMIN",
+        ),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
@@ -1724,6 +1791,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
         # PAR-I06: el alta de un encargo es una solicitud de E0-08
         "/api/v1/organizacion/encargos",
+        # NOT-I02: enviar una plantilla a aprobar
+        "/api/v1/notificaciones/plantillas/versiones/{idVersion}/solicitud",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
         "/api/v1/atm/cuadres/{idCuadreATM}/reingreso",
