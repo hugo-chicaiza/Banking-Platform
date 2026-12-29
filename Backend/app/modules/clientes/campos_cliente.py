@@ -50,7 +50,9 @@ def _contexto(
         _BLOQUEAR if bloquear else _CONSULTAR,
         {"entidad": entidad, "id": id_cliente},
     ).one_or_none()
-    admin_global = "ADMIN" in usuario.roles and "ASESOR" not in usuario.roles
+    admin_global = "ADMIN" in usuario.roles and not (
+        {"ASESOR", "CAJERO"} & set(usuario.roles)
+    )
     if (
         fila is None
         or fila.Estado == "Eliminado"

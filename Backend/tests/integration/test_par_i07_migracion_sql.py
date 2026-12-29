@@ -373,6 +373,13 @@ def test_campos_con_roles_y_persistencia_aislada(
                     api_campos.consultar(
                         8, usuario_con_roles("SUPERVISOR"), api, Response()
                     )
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CLIENTE_NO_ENCONTRADO"),
+                ):
+                    api_campos.consultar(
+                        8, usuario_con_roles("ADMIN", "CAJERO"), api, Response()
+                    )
         with en_entidad(Entidad(42)), motor.connect() as api:
             assert api_campos.consultar(recurso, admin, api, Response()) == []
         assert conn.execute(
