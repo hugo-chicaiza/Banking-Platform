@@ -300,6 +300,8 @@ class RevisionPendiente(CamelModel):
     cuota_propuesta: Decimal
     interes_capitalizado: Decimal
     motivo: str
+    # Falso si la decisión se rechazaría a quien consulta
+    puede_decidir: bool
 
 
 @router.get(
@@ -319,15 +321,21 @@ def listar_pendientes(
     actor = exigir_id_interno(usuario.interno())
     nivel = politica_roles.vigente().niveles.get("APROBADOR_CREDITO", 0)
     documento = expediente.documento_operador(actor)
-    filas = conn.execute(
-        text("""
+    delegaciones = reemplazo.acceso_de_credito(
+        usuario, "creditos.refinanciacion.decidir"
+    )
+    fecha = configuracion.fecha_contable(conn)
+    filas = (
+        conn.execute(
+            text("""
         SELECT TOP(100) c.IdCredito AS id_credito,r.IdRevision AS id_revision,
                c.NumeroCredito AS numero_credito,r.Tipo AS tipo,r.Estado AS estado,
                r.Capital AS capital,r.PlazoMeses AS plazo_meses,r.Motivo AS motivo,
                r.InteresCapitalizado AS interes_capitalizado,
                CAST(COALESCE(JSON_VALUE(r.PlanPropuesto,'$.cuotaReferencial'),
                              JSON_VALUE(r.PlanPropuesto,'$.cuota_referencial'))
-                    AS decimal(18,2)) AS cuota_propuesta
+                    AS decimal(18,2)) AS cuota_propuesta,
+               r.CreadoPor,r.IdSolicitud,r.NivelRequerido,s.IdGarante,titular.Identificacion
         FROM Credito.CreditoRevisionSolicitud r
         JOIN Credito.Credito c ON c.IdCredito=r.IdCredito
         JOIN Credito.CreditoSolicitud s ON s.IdSolicitud=r.IdSolicitud
@@ -348,13 +356,32 @@ def listar_pendientes(
              WHERE v.IdRevision=r.IdRevision AND v.UsuarioID=:actor)))
         ORDER BY r.FechaUTC,r.IdRevision
         """),
-        {
-            "agencia": agencia,
-            "actor": actor,
-            "nivel": nivel,
-            "doc": documento,
-            "fecha": configuracion.fecha_contable(conn),
-        },
-    ).mappings()
+            {
+                "agencia": agencia,
+                "actor": actor,
+                "nivel": nivel,
+                "doc": documento,
+                "fecha": fecha,
+            },
+        )
+        .mappings()
+        .all()
+    )
     response.headers["Cache-Control"] = "no-store"
-    return [RevisionPendiente.model_validate(fila) for fila in filas]
+    return [
+        RevisionPendiente.model_validate(
+            {
+                **fila,
+                "puede_decidir": refinanciacion_decision.puede_decidir(
+                    conn,
+                    fila,
+                    agencia=agencia,
+                    usuario=usuario,
+                    delegaciones=delegaciones,
+                    nivel=nivel,
+                    fecha=fecha,
+                ),
+            }
+        )
+        for fila in filas
+    ]
