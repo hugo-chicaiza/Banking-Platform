@@ -376,6 +376,27 @@
         "title": "CondicionesCredito",
         "type": "object"
       },
+      "CondicionesSeguro": {
+        "properties": {
+          "huella": {
+            "title": "Huella",
+            "type": "string"
+          },
+          "rubros": {
+            "items": {
+              "$ref": "#/components/schemas/RubroCredito"
+            },
+            "title": "Rubros",
+            "type": "array"
+          }
+        },
+        "required": [
+          "huella",
+          "rubros"
+        ],
+        "title": "CondicionesSeguro",
+        "type": "object"
+      },
       "Configuracion": {
         "properties": {
           "baseHeredada": {
@@ -440,6 +461,14 @@
         "title": "ConsultaBuro",
         "type": "object"
       },
+      "ConteoMeses": {
+        "enum": [
+          "COMPLETOS",
+          "REALES"
+        ],
+        "title": "ConteoMeses",
+        "type": "string"
+      },
       "CuotaSimulada": {
         "properties": {
           "capital": {
@@ -478,6 +507,18 @@
             "format": "date",
             "title": "Vencimiento",
             "type": "string"
+          },
+          "vencimientoOriginal": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vencimientooriginal"
           }
         },
         "required": [
@@ -642,6 +683,16 @@
         ],
         "title": "Desistimiento",
         "type": "object"
+      },
+      "Desplazamiento": {
+        "description": "Qué hace un vencimiento que cae en un día no hábil.",
+        "enum": [
+          "NINGUNO",
+          "SIGUIENTE",
+          "ANTERIOR"
+        ],
+        "title": "Desplazamiento",
+        "type": "string"
       },
       "Garante": {
         "properties": {
@@ -1231,6 +1282,38 @@
         "title": "Politica",
         "type": "object"
       },
+      "ReglaCalendarioPlan": {
+        "description": "Regla con la que se calculó el plan. Se guarda con él: un cambio posterior del\nproducto no altera un crédito ya otorgado.",
+        "properties": {
+          "baseDias": {
+            "enum": [
+              360,
+              365
+            ],
+            "title": "Basedias",
+            "type": "integer"
+          },
+          "conteoMeses": {
+            "$ref": "#/components/schemas/ConteoMeses"
+          },
+          "desplazamiento": {
+            "$ref": "#/components/schemas/Desplazamiento"
+          },
+          "inicio": {
+            "format": "date",
+            "title": "Inicio",
+            "type": "string"
+          }
+        },
+        "required": [
+          "desplazamiento",
+          "baseDias",
+          "conteoMeses",
+          "inicio"
+        ],
+        "title": "ReglaCalendarioPlan",
+        "type": "object"
+      },
       "ReporteBuro": {
         "properties": {
           "deudaSistema": {
@@ -1393,6 +1476,16 @@
       },
       "Simulacion-Output": {
         "properties": {
+          "condicionesSeguro": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CondicionesSeguro"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "costoTotal": {
             "title": "Costototal",
             "type": "number"
@@ -1401,12 +1494,33 @@
             "title": "Cuotareferencial",
             "type": "number"
           },
+          "interesPrevioRevision": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Interespreviorevision"
+          },
           "plan": {
             "items": {
               "$ref": "#/components/schemas/CuotaSimulada"
             },
             "title": "Plan",
             "type": "array"
+          },
+          "reglaCalendario": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReglaCalendarioPlan"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "tasaNominalAnual": {
             "title": "Tasanominalanual",

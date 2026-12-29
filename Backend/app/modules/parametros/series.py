@@ -45,7 +45,7 @@ class SerieNueva(Entrada):
     fuente: Annotated[str, Field(min_length=1, max_length=200)]
 
 
-class ValorNuevo(Entrada):
+class ValorSerieNuevo(Entrada):
     fecha: date
     valor: ValorIndice
 
@@ -53,7 +53,9 @@ class ValorNuevo(Entrada):
 class CargaValores(Entrada):
     """`corregir` confirma que un valor distinto reemplaza al ya registrado."""
 
-    valores: Annotated[list[ValorNuevo], Field(min_length=1, max_length=MAX_VALORES)]
+    valores: Annotated[
+        list[ValorSerieNuevo], Field(min_length=1, max_length=MAX_VALORES)
+    ]
     corregir: bool = False
 
 
@@ -299,7 +301,7 @@ def cargar(
 def _insertar(
     conn: Connection,
     id_serie: int,
-    nuevos: list[ValorNuevo],
+    nuevos: list[ValorSerieNuevo],
     actuales: dict[date, tuple[int, Decimal]],
     usuario: Usuario,
 ) -> None:
@@ -334,7 +336,7 @@ def _insertar(
 
 
 def _cambios(
-    nuevos: list[ValorNuevo], actuales: dict[date, tuple[int, Decimal]]
+    nuevos: list[ValorSerieNuevo], actuales: dict[date, tuple[int, Decimal]]
 ) -> dict[str, Any]:
     return {
         "antes": {
