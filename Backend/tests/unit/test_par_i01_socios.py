@@ -1,6 +1,7 @@
 """PAR-I01: intermediación solo con socios, operaciones autorizadas por segmento y lo
 que ve el aprobador."""
 
+import sqlite3
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -66,7 +67,12 @@ def test_el_aporte_que_hace_socio_no_se_bloquea(monkeypatch):
 
 @pytest.fixture
 def base(monkeypatch):
-    engine = create_engine("sqlite://")
+    # Como SQL Server, las columnas DATE vuelven como date
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"detect_types": sqlite3.PARSE_DECLTYPES},
+        native_datetime=True,
+    )
 
     @event.listens_for(engine, "before_cursor_execute", retval=True)
     def sin_bloqueos(conn, cursor, sql, params, context, executemany):
