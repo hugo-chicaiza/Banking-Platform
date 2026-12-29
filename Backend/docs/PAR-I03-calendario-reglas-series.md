@@ -182,9 +182,9 @@ repositorio.
 
 ## Migración `202612292000_par_i03_datos_comunes`
 
-- **Va después de desplegar esta versión.** La anterior no conoce el enlace: un nacional registrado
-  con ella después de migrar quedaría solo en su cooperativa. El código nuevo sí funciona sin la
-  migración.
+- **Va después de desplegar esta versión.** La anterior no conoce el enlace: con la migración
+  aplicada no podría registrar un nacional, y al editar o eliminar uno cambiaría solo la copia de su
+  cooperativa. El código nuevo sí funciona sin la migración.
 - Exige la `202612281800`. Se puede repetir.
 - Crea las tres tablas `Común` y el enlace `Feriado.IdFeriadoNacional`. Copia a `FeriadoNacional` los
   nacionales ya cargados y enlaza la copia de cada entidad. No mueve ningún día del calendario.
