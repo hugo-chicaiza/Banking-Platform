@@ -10,6 +10,7 @@ from app.modules.contabilidad.cierre_diario import ContextoCierre, Dia
 from app.modules.cuentas import intereses
 from app.modules.cuentas import intereses_pago as pago
 from app.modules.cuentas import intereses_repository as repo
+from app.modules.parametros.calendario import Regla
 from tests.sesion import USUARIO
 
 INICIO = date(2026, 12, 1)
@@ -84,6 +85,12 @@ def test_cero_no_genera_devengo_y_la_tasa_se_resuelve_por_fecha(monkeypatch):
         ],
     )
     monkeypatch.setattr(intereses, "condiciones_vigentes", condiciones)
+    # Desde el día 3 el subproducto se calcula con base de 365 días
+    monkeypatch.setattr(
+        intereses,
+        "regla_calendario_vigente",
+        lambda _, sub, fecha: Regla(base_dias=365 if fecha.day == 3 else 360),
+    )
     monkeypatch.setattr(intereses, "cuenta_contable", lambda *args: 25)
     guardar = Mock()
     monkeypatch.setattr(intereses, "_guardar_grupo", guardar)
@@ -94,7 +101,7 @@ def test_cero_no_genera_devengo_y_la_tasa_se_resuelve_por_fecha(monkeypatch):
     assert fechas == [(5, fecha, "SIS") for fecha in tasas]
     assert [llamada.args[-1][0]["interes"] for llamada in guardar.call_args_list] == [
         Decimal("0.041667"),
-        Decimal("0.083333"),
+        Decimal("0.082192"),
     ]
 
 

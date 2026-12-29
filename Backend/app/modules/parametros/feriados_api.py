@@ -37,7 +37,8 @@ def _error(status: int, descripcion: str) -> dict[str, Any]:
 
 _VALIDACIONES = _error(
     422,
-    "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). "
+    "CIUDAD_NO_ENCONTRADA: idCiudad no existe. FERIADO_AMBITO_INMUTABLE: un feriado no pasa "
+    "de nacional a local ni al revés. "
     "RANGO_INVALIDO: fechaHasta anterior a fechaDesde, o una fecha fuera de los años "
     "1900 a 9999. RANGO_DEMASIADO_LARGO: más de "
     "15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. "
@@ -46,11 +47,12 @@ _VALIDACIONES = _error(
 )
 _CALENDARIO = _error(
     409,
-    "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha "
-    "inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO "
+    "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es "
+    "local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO "
     "(no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o "
     "FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no "
-    "está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO.",
+    "está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado "
+    "local no toca el calendario contable: solo responde FECHA_EN_CURSO.",
 )
 _NO_EXISTE = _error(404, "FERIADO_NO_ENCONTRADO: el feriado no existe.")
 
@@ -86,7 +88,8 @@ def crear_feriado(
     usuario: UsuarioActual,
     request: Request,
 ) -> Any:
-    """Registra un feriado nacional y marca sus días en el calendario contable."""
+    """Registra un feriado. Sin `idCiudad` es nacional y marca sus días en el calendario
+    contable; con `idCiudad` es local y rige en las agencias de esa ciudad."""
     actor = exigir_id_interno(id_interno)
     return feriados.crear(conn, usuario, actor, ip_cliente(request.scope), datos)
 
@@ -107,7 +110,7 @@ def editar_feriado(
     usuario: UsuarioActual,
     request: Request,
 ) -> Any:
-    """Cambia un feriado nacional; si cambian sus fechas, mueve el calendario (los
+    """Cambia un feriado. Si es nacional y cambian sus fechas, mueve el calendario (los
     días que se quitan y los que se agregan pasan por fn_FechaModificable)."""
     exigir_id_interno(id_interno)
     return feriados.editar(conn, usuario, ip_cliente(request.scope), id_feriado, datos)
@@ -129,7 +132,8 @@ def eliminar_feriado(
     usuario: UsuarioActual,
     request: Request,
 ) -> Response:
-    """Borra un feriado nacional (baja física) y desmarca sus días en el calendario."""
+    """Borra un feriado (baja física); si es nacional, desmarca sus días en el
+    calendario."""
     exigir_id_interno(id_interno)
     feriados.eliminar(conn, usuario, ip_cliente(request.scope), id_feriado)
     return Response(status_code=204)

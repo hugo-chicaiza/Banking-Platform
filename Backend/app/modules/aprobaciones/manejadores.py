@@ -24,6 +24,9 @@ from app.modules.productos.numeracion_aprobacion import (
     operacion as operacion_numeracion,
 )
 from app.modules.productos.programacion import operacion as operacion_productos
+from app.modules.productos.regla_calendario import (
+    operacion as operacion_regla_calendario,
+)
 
 
 class PropuestaParametro(CamelModel):
@@ -218,6 +221,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_IMPUESTO)
     registro.agregar(OPERACION_DESBLOQUEO)
     registro.agregar(operacion_productos())
+    registro.agregar(operacion_regla_calendario())
     registro.agregar(operacion_numeracion())
     registro.agregar(credito.OPERACION)
     registro.agregar(OPERACION_CORTE)

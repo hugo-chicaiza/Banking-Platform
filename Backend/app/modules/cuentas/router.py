@@ -486,7 +486,9 @@ def listar_movimientos(
 
 
 _revelacion_router = APIRouter(
-    dependencies=[Depends(require_roles("SUPERVISOR", "CUMPLIMIENTO"))]
+    route_class=ProblemDetailsRoute,
+    responses=RESPUESTAS_ERROR,
+    dependencies=[Depends(require_roles("SUPERVISOR", "CUMPLIMIENTO"))],
 )
 
 
@@ -730,6 +732,16 @@ def motivos_bloqueo(usuario: GestorEstado, conn: Db) -> list[dict]:
     return estado_operativo.motivos_bloqueo(conn)
 
 
+def _agencia_de_cupos(usuario: Usuario) -> str | None:
+    """Supervisor y administrador trabajan con toda la cooperativa; el asesor, con su agencia."""
+    if {"SUPERVISOR", "ADMIN"}.intersection(usuario.roles):
+        return None
+    agencia = usuario.agencia()
+    if agencia is None:
+        raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
+    return agencia
+
+
 @_gestion_router.get(
     "/{idCuenta}/cupos",
     operation_id="CTA07",
@@ -741,7 +753,7 @@ def obtener_cupos(
     idCuenta: IdRecurso, usuario: LectorCupos, conn: Db
 ) -> list[CupoEfectivo]:
     """Cupos vigentes y consumo en Ecuador para los roles internos publicados."""
-    return service.obtener_cupos(conn, idCuenta)
+    return service.obtener_cupos(conn, idCuenta, _agencia_de_cupos(usuario))
 
 
 @_gestion_router.put(
@@ -761,18 +773,13 @@ def actualizar_cupo(
     conn: Db,
 ) -> CupoEfectivo:
     """Guarda cupo e historial en una transacción y devuelve el cupo vigente."""
-    agencia = None
-    if not {"SUPERVISOR", "ADMIN"}.intersection(usuario.roles):
-        agencia = usuario.agencia()
-        if agencia is None:
-            raise problema(403, "AGENCIA_REQUERIDA", "Seleccione una agencia activa.")
     return service.actualizar_cupo(
         conn,
         idCuenta,
         idCanal,
         payload,
         modificado_por,
-        agencia=agencia,
+        agencia=_agencia_de_cupos(usuario),
         usuario=usuario,
         ip=ip_cliente(request.scope),
     )
