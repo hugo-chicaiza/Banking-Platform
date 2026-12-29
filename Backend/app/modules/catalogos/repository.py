@@ -3,6 +3,7 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+from app.modules.catalogos import vigencia_ubicaciones
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.parametros.service import hoy
 
@@ -14,17 +15,18 @@ def _rows(
 
 
 def listar_paises(conn: Connection) -> list[dict[str, Any]]:
-    # CAT-01: solo activos (Estado desde la migración 20261116)
-    return _rows(
-        conn,
-        """
+    sql = """
         SELECT CodigoPais AS codigo_pais, CodigoNumerico AS codigo_numerico,
                NombrePais AS nombre_pais
         FROM Catalogo.Paises
         WHERE Estado = 'A'
-        ORDER BY NombrePais
-        """,
-    )
+    """
+    params = {}
+    if vigencia_ubicaciones.instalada(conn, "Catalogo.Paises"):
+        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+                   AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
+        params["fecha"] = vigencia_ubicaciones.hoy()
+    return _rows(conn, sql + " ORDER BY NombrePais", params)
 
 
 def listar_denominaciones(conn: Connection) -> list[dict[str, Any]]:
@@ -392,13 +394,7 @@ def _escapar_like(valor: str) -> str:
 
 
 def existe_pais(conn: Connection, codigo_pais: str) -> bool:
-    return bool(
-        _rows(
-            conn,
-            "SELECT 1 AS existe FROM Catalogo.Paises WHERE CodigoPais = :codigo",
-            {"codigo": codigo_pais},
-        )
-    )
+    return vigencia_ubicaciones.pais_seleccionable(conn, codigo_pais)
 
 
 def listar_ciudades(
@@ -411,6 +407,10 @@ def listar_ciudades(
         WHERE CodigoPais = :codigo AND Estado = 'A'
     """
     params: dict[str, Any] = {"codigo": codigo_pais}
+    if vigencia_ubicaciones.instalada(conn, "Catalogo.Ciudad"):
+        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+                   AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
+        params["fecha"] = vigencia_ubicaciones.hoy()
     if q:
         # Sin mayúsculas ni tildes: la colación de la tabla distingue tildes.
         sql += " AND Nombre COLLATE Latin1_General_CI_AI LIKE :patron ESCAPE '!'"
