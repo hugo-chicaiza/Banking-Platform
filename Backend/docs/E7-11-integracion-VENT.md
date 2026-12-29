@@ -17,3 +17,19 @@ El `down` del evento se ensaya únicamente en una copia local recién instalada,
 En la lectura de Dev, la plantilla versión 1 está activa desde el 27/11/2026 y la operación E0-08 existente exige `caja:aprobar-monetaria`. La consulta de E1-12 no encontró asociaciones para envío ni recepción y el evento `CAJ_TRANSFERENCIA` todavía no figura en SeguridadDB. El permiso `caj-transferir` se asigna al cajero en el catálogo de permisos de esta rama. Falta validar la asignación efectiva para las identidades que se habiliten y registrar la decisión institucional sobre cobro o exención de cada sentido. Los códigos de procesamiento, el cobro y la activación quedan sujetos a esa confirmación.
 
 El SQL de configuración pasó el ensayo local de reintento, ausencia de códigos y conflicto con una configuración preexistente. La suite integrada de 38 casos cubrió las dos rutas HTTP de transferencia (directa y con E0-08), su concurrencia, tarifas, rollback y reversos. OpenAPI expone `POST /api/v1/caja/cuentas-destino/consulta` y `POST /api/v1/caja/jornadas/{idJornada}/transferencias`. Para transferencia los estados `201`, `202` y `200` representan creación, aprobación pendiente y reintento aplicado, respectivamente.
+
+## Transferencias que esperan al cliente (#845)
+
+Una transferencia a terceros que supera el límite del perfil del cliente no se ejecuta: responde `202` con `estado: "PendienteCliente"`, reserva el monto y la comisión y avisa al cliente. El límite es el múltiplo del promedio de sus transferencias de la ventana, con un mínimo; sin historial suficiente rige un monto propio. Se compara con la orden, más lo enviado a terceros en 24 horas, más lo que espera confirmación. `confirmacion_cliente` confirma, rechaza o vence la operación y no tiene rutas HTTP: la confirmación depende de un canal propio del cliente.
+
+Las migraciones `202612291600` y `202612291601` van antes que el backend, porque toda transferencia consulta la tabla al buscar su clave; `202612291602` (eventos y tarea) va después de desplegarlo y antes de encender la función. La función `FUNCION_TRANSACCION_INUSUAL` y la tarea `TRX_VENCER_INUSUALES` nacen apagadas. No encender la función mientras el cliente no tenga cómo confirmar. Antes de encenderla, en este orden:
+
+1. Revisar los parámetros `TRX_INUSUAL_*` de la entidad. Un valor ausente o inválido detiene las transferencias a terceros con `CONFIGURACION_INCOMPLETA`.
+2. Registrar un teléfono válido de la entidad: el aviso lo exige.
+3. Comprobar que las retenciones de tipo Administrativa contabilizan (tipo activo, plantillas de retención y liberación, y cuenta del saldo restringido).
+4. Activar `NOT_DESPACHAR` y `TRX_VENCER_INUSUALES` **en cada entidad** y después la función. Sin la segunda, lo vencido sigue reservado hasta que alguien responda.
+5. Desplegar el frontend que distingue los dos `202`: `idSolicitud` espera a otro empleado e `idOperacion` espera al cliente.
+
+Una cooperativa nueva no hereda la función encendida de la plantilla.
+
+La operación confirmada conserva la jornada y el cajero que recibieron la orden, no mueve efectivo y lleva la fecha contable del día de la confirmación.

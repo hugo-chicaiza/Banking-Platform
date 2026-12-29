@@ -15,6 +15,7 @@ presente, efectivo de la caja). El núcleo controla, en este orden:
    en el canal, cupos institucionales (salvo canales sin cupos, como SIS), autorización con
    fondos, saldo mínimo, cupos de producto y cuenta y comisiones (`usp_AutorizarOperacion`).
 6. Umbral de segunda persona: E0-08 registra la solicitud y no se mueve nada (202).
+   Después, el canal puede retener la operación hasta que el cliente la confirme (202).
 7. Registro: numeración, transacción, movimiento de cuenta, comisiones, asiento, efectivo.
 8. Auditoría en la bandeja dentro de la misma transacción; si falla, nada ocurre.
 
@@ -28,7 +29,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from secrets import token_hex
-from typing import Any, Generic, NoReturn, TypeVar
+from typing import Any, Generic, Never, NoReturn, TypeVar
 
 from fastapi import HTTPException
 from sqlalchemy import Connection, text
@@ -51,6 +52,7 @@ from app.modules.transacciones import (
     cobro_ventanilla,
     idempotencia,
     impuesto_comision,
+    inusuales,
     repository,
 )
 from app.modules.transacciones.dependencias import (
@@ -62,6 +64,8 @@ from app.modules.transacciones.dependencias import (
 
 Fila = dict[str, Any]
 R = TypeVar("R")
+# Lo que devuelve un canal que puede retener la operación; los demás no declaran nada.
+P = TypeVar("P", bound=inusuales.OperacionPendiente, default=Never)
 
 # Validaciones de la cuenta que se registran como operación Rechazada (código 05).
 CODIGOS_RECHAZO_CUENTA = frozenset(
@@ -126,7 +130,7 @@ class Prevalidacion:
     denominaciones_con_serie: list[int] | None = None
 
 
-class AdaptadorCanal(Generic[R]):
+class AdaptadorCanal(Generic[R, P]):
     """Reglas propias de un canal. El núcleo decide cuándo se llama cada fase."""
 
     codigo_canal: str = ""
@@ -148,6 +152,8 @@ class AdaptadorCanal(Generic[R]):
     # Con clave de idempotencia fija (una por solicitud), guardar el rechazo impediría
     # reintentar cuando la oficina quede habilitada.
     persiste_rechazo_matriz: bool = True
+    # Falso solo si la orden ya se recibió dentro del horario del canal.
+    exige_horario: bool = True
 
     def __init__(self, deps: DependenciasOperacion) -> None:
         self.deps = deps
@@ -191,8 +197,9 @@ class AdaptadorCanal(Generic[R]):
     def escribir_resultado(self, resultado: R) -> str:
         raise NotImplementedError
 
-    def recuperar_sin_fila(self, conn: Connection) -> None:
-        """Repite el rechazo guardado de una clave que no llegó a tener transacción."""
+    def recuperar_sin_fila(self, conn: Connection) -> P | None:
+        """Repite el rechazo guardado de una clave que no llegó a tener transacción, o
+        devuelve la operación que espera la confirmación del cliente."""
 
     def bloquear_contexto(
         self, conn: Connection, peticion: Peticion, *, prevalidacion: bool
@@ -267,6 +274,18 @@ class AdaptadorCanal(Generic[R]):
 
     def requiere_aprobacion_adicional(self) -> bool:
         return False
+
+    def retener(
+        self,
+        conn: Connection,
+        peticion: Peticion,
+        tipo: str,
+        monto: Decimal,
+        comision: Decimal,
+    ) -> P | None:
+        """Operación ya validada y aprobada que debe esperar al cliente. Con un resultado,
+        el núcleo la confirma así y no mueve dinero."""
+        return None
 
     # --- registro --------------------------------------------------------------------
     def catalogar(self, conn: Connection) -> None:
@@ -390,7 +409,10 @@ def validar_repeticion(previa: Fila, tipo: str, cuenta: int, monto: Decimal) -> 
 
 
 def _canal_habilitado(
-    conn: Connection, adaptador: AdaptadorCanal[Any], peticion: Peticion, canal: int
+    conn: Connection,
+    adaptador: AdaptadorCanal[Any, Any],
+    peticion: Peticion,
+    canal: int,
 ) -> int:
     """Banderas del canal, luego su catálogo: Id resuelto y verificado contra el código."""
     if peticion.fecha_hora is None:
@@ -417,7 +439,7 @@ def _funcion_apagada(error: HTTPException) -> bool:
 
 def _canal_para_repeticion(
     conn: Connection,
-    adaptador: AdaptadorCanal[Any],
+    adaptador: AdaptadorCanal[Any, Any],
     peticion: Peticion,
     canal: int,
     apagada: HTTPException,
@@ -584,14 +606,14 @@ def registrar_operacion(
 
 
 @dataclass(frozen=True)
-class ContextoOperacion(Generic[R]):
-    adaptador: AdaptadorCanal[R]
+class ContextoOperacion(Generic[R, P]):
+    adaptador: AdaptadorCanal[R, P]
     peticion: Peticion
 
 
 def _insertar(
     conn: Connection,
-    adaptador: AdaptadorCanal[Any],
+    adaptador: AdaptadorCanal[Any, Any],
     peticion: Peticion,
     tipo: str,
     canal: int,
@@ -650,7 +672,7 @@ def _insertar(
 @contextmanager
 def _persistir_rechazo(
     conn: Connection,
-    adaptador: AdaptadorCanal[Any],
+    adaptador: AdaptadorCanal[Any, Any],
     peticion: Peticion,
     tipo: str,
     cuenta: int,
@@ -689,7 +711,8 @@ def _persistir_rechazo(
                 adaptador.validar_repeticion(conn, previa)
                 idempotencia.recuperar(conn, previa["IdTransaccion"], peticion.huella)
                 raise idempotencia.reutilizada()
-            adaptador.recuperar_sin_fila(conn)
+            if adaptador.recuperar_sin_fila(conn) is not None:
+                raise idempotencia.reutilizada()
             if rechazo.codigo == "14":
                 id_registro = adaptador.guardar_rechazo_sin_cuenta(
                     conn, peticion, tipo, rechazo
@@ -731,7 +754,7 @@ def _confirmar_auditoria(
 
 def _validar(
     conn: Connection,
-    adaptador: AdaptadorCanal[Any],
+    adaptador: AdaptadorCanal[Any, Any],
     peticion: Peticion,
     tipo: str,
     canal: int,
@@ -765,7 +788,9 @@ def _validar(
     if diferido is not None:
         raise Rechazo(diferido, "05")
 
-    if repository.canal_fuera_de_horario(conn, canal, peticion.fecha_hora):
+    if adaptador.exige_horario and repository.canal_fuera_de_horario(
+        conn, canal, peticion.fecha_hora
+    ):
         raise Rechazo(
             problema(
                 409,
@@ -891,11 +916,14 @@ def ejecutar_operacion(
     canal: int,
     cuenta: int,
     monto: Decimal,
-    contexto: ContextoOperacion[R],
+    contexto: ContextoOperacion[R, P],
     *,
     transaccion_compartida: bool = False,
-) -> tuple[R, bool]:
+) -> tuple[R | P, bool]:
     """Ejecuta la operación completa. Devuelve (resultado, es_repeticion).
+
+    Si el canal la retiene, el resultado es la operación pendiente del cliente: se
+    confirma la reserva y no hay movimiento.
 
     Con `id_solicitud_aprobada`, corre dentro de la transacción del ejecutor de E0-08;
     si no, abre y confirma la suya.
@@ -951,7 +979,10 @@ def ejecutar_operacion(
                 if guardado is not None:
                     return adaptador.leer_resultado(guardado), True
                 return adaptador.resultado_previo(conn, previa), True
-            adaptador.recuperar_sin_fila(conn)
+            pendiente = adaptador.recuperar_sin_fila(conn)
+            if pendiente is not None:
+                registro.sustituir(*inusuales.evento_retenida(pendiente))
+                return pendiente, True
             if apagada is not None:
                 raise apagada
 
@@ -974,8 +1005,13 @@ def ejecutar_operacion(
                     )
                 # E0-08 confirma la solicitud por su cuenta; aquí todo se revierte (202).
                 adaptador.solicitar_aprobacion(conn, peticion, tipo)
-            adaptador.catalogar(conn)
             comision = Decimal(str(autorizacion["Comision"] or 0))
+            pendiente = adaptador.retener(conn, peticion, tipo, monto, comision)
+            if pendiente is not None:
+                registro.sustituir(*inusuales.evento_retenida(pendiente))
+                _confirmar_auditoria(registro, conn)
+                return pendiente, False
+            adaptador.catalogar(conn)
             descripcion = str(autorizacion["Mensaje"] or "Aprobada")
 
             def registrar() -> tuple[int, int]:
@@ -1037,7 +1073,7 @@ def prevalidar(
     canal: int,
     cuenta: int,
     monto: Decimal,
-    contexto: ContextoOperacion[Any],
+    contexto: ContextoOperacion[Any, Any],
 ) -> Prevalidacion:
     """Las mismas validaciones que `ejecutar_operacion`, sin registrar nada.
 

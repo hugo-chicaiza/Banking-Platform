@@ -2133,7 +2133,7 @@ def _error_jornada_ventanilla(
     return None
 
 
-class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
+class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante, nucleo.P]):
     """Reglas de ventanilla sobre el núcleo E7-01.
 
     Propias del canal: jornada abierta del cajero, desglose de efectivo, persona presente
@@ -2242,7 +2242,7 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
     def escribir_resultado(self, resultado: Comprobante) -> str:
         return resultado.model_dump_json(round_trip=True)
 
-    def recuperar_sin_fila(self, conn: Connection) -> None:
+    def recuperar_sin_fila(self, conn: Connection) -> nucleo.P | None:
         reintentos.recuperar_sin_cuenta(
             conn,
             self.datos.registro_unico,
@@ -2346,9 +2346,17 @@ class AdaptadorVentanilla(nucleo.AdaptadorCanal[Comprobante]):
                 "PERSONA_NO_AUTORIZADA",
                 "Quien retira debe ser titular o autorizado vigente.",
             )
-        self.persona = persona_ventanilla.presentante_retiro(
+        self.persona = self.identificar_presentante(
+            conn, peticion.id_titular, presentante
+        )
+
+    def identificar_presentante(
+        self, conn: Connection, id_titular: int | None, presentante: int
+    ) -> persona_ventanilla.PersonaVentanilla:
+        retiro = self.datos if isinstance(self.datos, RetiroVentanilla) else None
+        return persona_ventanilla.presentante_retiro(
             conn,
-            peticion.id_titular,
+            id_titular,
             presentante,
             retiro.tipo_documento_verificado if retiro else None,
             retiro.numero_documento_verificado if retiro else None,

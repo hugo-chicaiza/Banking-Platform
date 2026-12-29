@@ -1965,6 +1965,38 @@
         "title": "MovimientoCaja",
         "type": "object"
       },
+      "OperacionPendiente": {
+        "description": "La orden se recibió y espera al cliente; todavía no hay transacción.",
+        "properties": {
+          "estado": {
+            "const": "PendienteCliente",
+            "default": "PendienteCliente",
+            "title": "Estado",
+            "type": "string"
+          },
+          "idOperacion": {
+            "title": "Idoperacion",
+            "type": "integer"
+          },
+          "requiereConfirmacionCliente": {
+            "const": true,
+            "default": true,
+            "title": "Requiereconfirmacioncliente",
+            "type": "boolean"
+          },
+          "vence": {
+            "format": "date-time",
+            "title": "Vence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "idOperacion",
+          "vence"
+        ],
+        "title": "OperacionPendiente",
+        "type": "object"
+      },
       "PageJornada": {
         "properties": {
           "items": {
@@ -25918,11 +25950,19 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SolicitudAceptada"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SolicitudAceptada"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OperacionPendiente"
+                    }
+                  ],
+                  "title": "Response 202 Cajtransferenciainterna"
                 }
               }
             },
-            "description": "Pendiente de segunda aprobación"
+            "description": "Pendiente de segunda aprobación o de que el cliente la confirme"
           },
           "400": {
             "content": {

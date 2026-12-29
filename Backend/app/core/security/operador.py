@@ -80,6 +80,11 @@ _MONTOS: dict[str, str] = {
         "LEFT JOIN Cuentas.MovimientoTransaccion m ON m.IdTransaccion = t.IdTransaccion "
         "WHERE t.IdTransaccion = :id"
     ),
+    "Transacciones.OperacionInusual": (
+        "SELECT Monto AS monto, ComisionReservada AS comisionReservada, Limite AS limite, "
+        "Acumulado AS acumulado, Estado AS estado "
+        "FROM Transacciones.OperacionInusual WHERE IdOperacion = :id"
+    ),
     "Boveda.MovimientoBoveda": (
         "SELECT Monto AS monto, TipoMovimiento AS tipo, SaldoAnterior AS saldoAnterior, "
         "SaldoPosterior AS saldoPosterior FROM Boveda.MovimientoBoveda WHERE IdMovimiento = :id"
@@ -200,6 +205,11 @@ class RegistroAuditado:
     # Lo llena auditar(); confirmar() lo usa para escribir el evento en la bandeja
     _evento: dict[str, Any] = field(default_factory=dict, repr=False)
     _confirmado: bool = field(default=False, repr=False)
+
+    def sustituir(self, accion: str, tabla: str, id_registro: str) -> None:
+        """La operación terminó en otro hecho: el evento de éxito es ese y no el de auditar()."""
+        self._evento |= {"accion": accion, "tabla": tabla}
+        self.id_registro = id_registro
 
     def confirmar(
         self,
@@ -326,8 +336,8 @@ def auditar(
         return  # E0-05 B: el evento ya quedó en la bandeja con la operación
     audit.registrar(
         audit.EventoAuditoria(
-            accion=accion,
-            tabla=tabla,
+            accion=registro._evento["accion"],
+            tabla=registro._evento["tabla"],
             id_registro=registro.id_registro,
             resultado="Exitoso",
             usuario=None,

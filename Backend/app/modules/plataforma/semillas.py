@@ -544,7 +544,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InterbancariaConciliacion InterbancariaEfecto InterbancariaEvento "
             "InterbancariaResolucion InterbancariaResultado InterbancariaTrabajo "
             "InterbancariaTransitoAuxiliar InterbancariaTransitoConciliacion "
-            "InterbancariaTransitoDiferencia LoteInterbancario OrdenInterbancaria "
+            "InterbancariaTransitoDiferencia LoteInterbancario OperacionInusual OrdenInterbancaria "
             "RechazoVentanillaSinCuenta ReintentoVentanilla SecuenciaDiaria "
             "Transaccion TransaccionComision TransaccionPersona "
             "TransferenciaRecibida"
@@ -705,6 +705,7 @@ class _Base:
         if spec.nombre_completo == "Parametros.ParametroValor":
             # Una aprobación de la plantilla no autoriza políticas en otra entidad.
             from app.modules.parametros.personal import INACTIVIDAD, LIMITES
+            from app.modules.transacciones.inusuales import FUNCION
 
             defs = table(
                 "Parametro", column("IdParametro"), column("Clave"), schema="Parametros"
@@ -712,7 +713,8 @@ class _Base:
             claves = dict(
                 self._conn.execute(
                     select(defs.c.Clave, defs.c.IdParametro).where(
-                        defs.c.Clave.in_(list(LIMITES))
+                        # Retener operaciones exige antes activar su tarea en la entidad.
+                        defs.c.Clave.in_([*LIMITES, FUNCION])
                     )
                 )
                 .tuples()
