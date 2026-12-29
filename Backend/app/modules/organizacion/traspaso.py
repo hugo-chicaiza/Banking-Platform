@@ -358,7 +358,8 @@ def _codigos(conn: Connection, ids: list[int]) -> dict[int, str]:
 def diferencias(conn: Connection, origen: str) -> list[dict[str, Any]]:
     """Mayor de la oficina menos lo que suman sus cuentas y créditos, por contable.
 
-    Tras reasignar es el saldo que queda en la oficina y debe regularizarse.
+    Tras reasignar es el saldo que queda en la oficina. Se informa al aprobador y no
+    bloquea: las cuentas de uso automático no admiten asiento manual.
     """
     deposito = _cuentas_de_rol(conn, _ROLES_DEPOSITO)
     credito = _cuentas_de_rol(conn, _ROLES_CREDITO)
