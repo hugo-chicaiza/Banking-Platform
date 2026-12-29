@@ -64,6 +64,7 @@ IdContable = Annotated[int, Path(ge=1, le=INT32_MAX)]
 IdCuenta = Annotated[int, Field(gt=0, le=INT32_MAX)]
 _PAGO_JUDICIAL = "CUENTAS_RETENCION_PAGO"
 _ORIGEN_NUEVA_FAMILIA = {
+    "ORG_TRASPASO_OFICINA": "AJUSTE",
     "RET_EFECTIVO_CAJA": "CAJA",
     "RET_EFECTIVO_ATM": "ATM",
     "DEV_ATM": "ATM",
@@ -269,6 +270,35 @@ def _validar_lineas_pago_judicial(lineas: list[dict[str, Any]]) -> None:
             "MATRIZ_PAGO_JUDICIAL_INVALIDA",
             "Use débito PRODUCTO/RESTRINGIDO y crédito CONTRAPRODUCTO/CAPITAL, ambos sobre PRINCIPAL y sin cuenta fija.",
         )
+
+
+def _validar_lineas_traspaso(lineas: list[dict[str, Any]]) -> None:
+    """Traspaso entre oficinas: dos líneas variables contra una misma cuenta puente."""
+    recibidas = sorted(
+        (
+            linea["TipoMovimiento"],
+            linea["OrigenCuenta"],
+            linea["CodigoRol"] or "",
+            linea["ComponenteImporte"],
+        )
+        for linea in lineas
+    )
+    puentes = {l["IdCuentaContable"] for l in lineas if l["OrigenCuenta"] == "FIJA"}
+    if recibidas != _LINEAS_TRASPASO or len(puentes) != 1:
+        raise problema(
+            422,
+            "MATRIZ_TRASPASO_INVALIDA",
+            "Use débito PRODUCTO/CAPITAL y crédito FIJA puente sobre PRINCIPAL, y "
+            "débito FIJA puente y crédito CONTRAPRODUCTO/CAPITAL sobre TOTAL.",
+        )
+
+
+_LINEAS_TRASPASO = [
+    ("CREDITO", "CONTRAPRODUCTO", "CAPITAL", "TOTAL"),
+    ("CREDITO", "FIJA", "", "PRINCIPAL"),
+    ("DEBITO", "FIJA", "", "TOTAL"),
+    ("DEBITO", "PRODUCTO", "CAPITAL", "PRINCIPAL"),
+]
 
 
 def _listar(
@@ -565,6 +595,8 @@ def crear(
             )
         if tipo["CodigoPlantilla"] == _PAGO_JUDICIAL:
             _validar_lineas_pago_judicial(lineas)
+        if tipo["CodigoPlantilla"] == "ORG_TRASPASO_OFICINA":
+            _validar_lineas_traspaso(lineas)
         familias = conn.execute(
             text("""
             SELECT COUNT(DISTINCT CodigoPlantilla) FROM Contabilidad.PlantillaAsiento
@@ -709,6 +741,8 @@ def confirmar_aprobacion(
         _validar_lineas_boveda(ambito, validadas)
     if fila["CodigoPlantilla"] == _PAGO_JUDICIAL:
         _validar_lineas_pago_judicial(validadas)
+    if fila["CodigoPlantilla"] == "ORG_TRASPASO_OFICINA":
+        _validar_lineas_traspaso(validadas)
     conn.execute(
         text("""
         UPDATE Contabilidad.PlantillaAsiento SET VigenciaHasta=DATEADD(day,-1,:desde)

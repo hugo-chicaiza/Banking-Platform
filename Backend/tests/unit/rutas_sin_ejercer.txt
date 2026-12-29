@@ -12,6 +12,7 @@ POST /api/v1/atm/reversos
 POST /api/v1/atm/transferencias
 
 # La petición genérica no llega a SQL
+GET /api/v1/organizacion/encargos/mios-vigentes
 PATCH /api/v1/organizacion/ocupaciones/{id_ocupacion}
 POST /api/v1/organizacion/cargos
 POST /api/v1/organizacion/encargos
@@ -283,3 +284,7 @@ POST /api/v1/contabilidad/redenciones-aportes/asignacion
 POST /api/v1/creditos/solicitudes/{idSolicitud}/desembolso
 POST /api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso
 POST /api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion
+
+# PAR-I01: pide aprobación; el doble no trae el catálogo de operaciones (SeguridadDB)
+POST /api/v1/organizacion/autorizaciones-operacion
+PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}

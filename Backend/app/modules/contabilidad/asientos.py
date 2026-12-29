@@ -357,7 +357,10 @@ def reversar_asientos_transaccion(
             "Falta la transacción espejo de origen.",
         )
 
+    from app.modules.organizacion import traspaso
+
     repository.bloquear_contabilizacion(conn)
+    traspaso.exigir_reverso_sin_traspaso(conn, id_original)
     asientos = conn.scalars(
         text("""
             SELECT IdAsientoContable FROM Contabilidad.AsientoContable

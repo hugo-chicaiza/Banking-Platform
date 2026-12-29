@@ -82,6 +82,10 @@ class ContabilidadDesembolso(sistema.DependenciasSistema):
 
 
 class AdaptadorDesembolso(sistema.AdaptadorSistema):
+    aplica_matriz = True
+    exige_socio = True
+    persiste_rechazo_matriz = False
+
     def __init__(self, deps: ContabilidadDesembolso) -> None:
         super().__init__(deps, "desembolso-credito", deps.orden.cuenta, deps.orden.neto)
         self.credito = deps
@@ -101,6 +105,12 @@ class AdaptadorDesembolso(sistema.AdaptadorSistema):
         if existe is None:
             raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
         return None
+
+    @override
+    def subproducto_operacion(
+        self, conn: Connection, peticion: nucleo.Peticion
+    ) -> int | None:
+        return self.credito.orden.subproducto_credito
 
     @override
     def validar_repeticion(self, conn: Connection, previa: nucleo.Fila) -> None:

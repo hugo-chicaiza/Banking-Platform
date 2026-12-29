@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
+from app.modules.catalogos import vigencia_ubicaciones
 from app.modules.clientes.schemas import ClienteCreate
 from app.modules.parametros.service import hoy
 
@@ -107,7 +108,9 @@ def obtener_cliente_tipos(conn: Connection, id_cliente: int) -> dict[str, Any] |
 
 
 def existe_pais(conn: Connection, codigo_pais: str) -> bool:
-    """Verifica si el código de país existe en Catalogo.Paises."""
+    """Valida el país que se va a asignar a un cliente o documento."""
+    if vigencia_ubicaciones.instalada(conn, "Catalogo.Paises"):
+        return vigencia_ubicaciones.pais_seleccionable(conn, codigo_pais)
     return (
         _one(
             conn,
@@ -123,7 +126,9 @@ def existe_pais(conn: Connection, codigo_pais: str) -> bool:
 
 
 def existe_ciudad(conn: Connection, id_ciudad: int, codigo_pais: str) -> bool:
-    """Verifica si la ciudad existe y pertenece al país indicado en Catalogo.Ciudad."""
+    """Valida la ciudad que se va a asignar a una dirección."""
+    if vigencia_ubicaciones.instalada(conn, "Catalogo.Ciudad"):
+        return vigencia_ubicaciones.ciudad_seleccionable(conn, id_ciudad, codigo_pais)
     return (
         _one(
             conn,

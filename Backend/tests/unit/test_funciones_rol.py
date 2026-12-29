@@ -3,6 +3,7 @@
 import re
 from dataclasses import replace
 from typing import cast
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import APIRouter, Depends, FastAPI, HTTPException
@@ -16,7 +17,7 @@ from app.core.security.secciones import RUTAS_POR_SECCION
 from app.main import app
 from app.modules.auth import service as sesion_service
 from app.modules.productos import service as productos_service
-from app.modules.seguridad import funciones, service
+from app.modules.seguridad import funciones, segregacion, service
 from app.modules.seguridad.funciones_catalogo import (
     APROBAR_DESBLOQUEO_TARJETA,
     APROBAR_SOLICITUD_TARJETA,
@@ -214,6 +215,55 @@ def test_valores_iniciales_preservan_la_matriz_de_operaciones_del_equipo():
                 assert permitidos <= set(funcion.roles_iniciales)
                 continue
             assert set(funcion.roles_iniciales) == permitidos, operacion
+
+
+def test_editor_rechaza_un_conflicto_entre_roles_del_mismo_usuario(
+    entorno, monkeypatch
+):
+    conexion = MagicMock(spec=Connection)
+    conexion.execute.return_value.scalar_one.return_value = 0
+    conexion.execute.return_value.scalars.return_value = ["CAJERO,SUPERVISOR"]
+    conexion.scalar.return_value = 0
+    escribir = MagicMock()
+    monkeypatch.setitem(app.dependency_overrides, seguridad, lambda: conexion)
+    monkeypatch.setattr(funciones, "_leer", lambda conn: entorno)
+    monkeypatch.setattr(funciones.repo, "escribir", escribir)
+    monkeypatch.setattr(segregacion, "activa", lambda: True)
+    monkeypatch.setattr(
+        segregacion,
+        "_pares",
+        lambda conn: [(APROBAR_SOLICITUD_TARJETA, "tarjetas.emitir")],
+    )
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+
+    with TestClient(app) as cliente:
+        respuesta = cliente.patch(
+            "/api/v1/seguridad/accesos/configuracion",
+            json={
+                "version": funciones.version(entorno),
+                "motivo": "Prueba de segregación de tarjetas",
+                "cambios": [
+                    {"funcion": "tarjetas.emitir", "rol": "CAJERO", "permitido": True}
+                ],
+            },
+        )
+
+    assert respuesta.status_code == 422, respuesta.text
+    assert respuesta.json()["code"] == "PERMISOS_INCOMPATIBLES"
+    escribir.assert_not_called()
+
+
+def test_admin_esta_exento_de_la_incompatibilidad_de_asignacion(monkeypatch):
+    leer_pares = MagicMock(
+        return_value=[(APROBAR_SOLICITUD_TARJETA, "tarjetas.emitir")]
+    )
+    monkeypatch.setattr(segregacion, "activa", lambda: True)
+    monkeypatch.setattr(segregacion, "_pares", leer_pares)
+    conexion = MagicMock(spec=Connection)
+
+    segregacion.validar_asignacion(conexion, ("ADMIN", "ASESOR", "SUPERVISOR"))
+
+    leer_pares.assert_not_called()
 
 
 def test_resolucion_grant_revoke_y_varios_roles(entorno):

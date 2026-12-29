@@ -1,0 +1,4 @@
+# SEG-030 · #1083
+Las respuestas ordinarias y documentos conservan idCuenta y muestran numeroCuenta como ******5678. No reutilizar la máscara como entrada de búsqueda o transferencia.
+La función cuentas.verNumero está protegida para SUPERVISOR y CUMPLIMIENTO, exige el permiso explícito cuentas-ver-numero y depende de cuentas.consultar. POST /api/v1/cuentas/{idCuenta}/revelacion/desafio sin cuerpo devuelve requiereCodigo, idDesafio, comprobante y expiraEn. POST al mismo recurso sin /desafio con {idDesafio, comprobante, codigo} devuelve {idCuenta, numeroCuenta} sin caché. No persistir el resultado. Un 403 impide la revelación. La escritura CTA_CONSULTA es obligatoria antes de entregar.
+SEG-L3 #2172 · K-DAT-06, K-DES-09, K-ACC-37, K-ACC-47, K-REG-04, K-REG-05 · ASVS 5.0 V8/V14/V16, PCI DSS 7 y 10, minimización LOPDP, COMF-L1 art. 353 y K-DAT-13. La cuenta bancaria es distinta del PAN.

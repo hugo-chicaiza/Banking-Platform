@@ -21,6 +21,7 @@ from app.modules.contabilidad.asientos import (
 from app.modules.contabilidad.cierre_diario_repository import bloquear_dia
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.cuentas import retenciones
+from app.modules.organizacion import actividades
 from app.modules.transacciones import nucleo, repository
 from app.modules.transacciones.catalogo_operacion import id_canal, pais_agencia
 from app.modules.transacciones.contabilidad_ventanilla import configuracion_canal
@@ -148,6 +149,12 @@ def preparar_pago_interno(
             "Se requiere una instrucción judicial vigente y no utilizada.",
         )
     nucleo.verificar_operable(conn, datos.id_cuenta_destino, "C", CODIGO_CANAL)
+    actividades.verificar(
+        conn,
+        agencia,
+        TIPO_TRANSACCION,
+        lambda: actividades.subproducto_de_cuenta(conn, id_cuenta),
+    )
     return Plan(
         {
             **datos.model_dump(mode="json", by_alias=True),

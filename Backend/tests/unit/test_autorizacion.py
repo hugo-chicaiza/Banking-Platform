@@ -17,6 +17,7 @@ from app.core.security import plataforma
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.core.security.permisos import PERMISOS
 from app.main import app
+from app.modules.tarjetas import pruebas_router as tarjetas_pruebas
 from app.modules.tarjetas import router as tarjetas_router
 from tests.sesion import USUARIO, simular_sesion, usuario_con_roles
 
@@ -582,6 +583,15 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes/{idGarante}/bienes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/garantes/{idGarante}/bienes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/garantes"): (
         "ASESOR",
         "ADMIN",
@@ -763,6 +773,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
         "CUMPLIMIENTO",
     ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/revelacion/desafio"): (
+        "SUPERVISOR",
+        "CUMPLIMIENTO",
+    ),
+    ("POST", "/api/v1/cuentas/{idCuenta}/revelacion"): ("SUPERVISOR", "CUMPLIMIENTO"),
     ("POST", "/api/v1/cuentas/busqueda"): (
         "ASESOR",
         "CAJERO",
@@ -987,6 +1002,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/organizacion/encargos"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/encargos/avisos"): ROLES,
+    ("GET", "/api/v1/organizacion/encargos/mios-vigentes"): ROLES,
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
@@ -1010,6 +1026,34 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"): (
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/organizacion/actividades-oficina"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/actividades-oficina/transacciones-interbancarias"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("GET", "/api/v1/organizacion/autorizaciones-operacion"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/organizacion/autorizaciones-operacion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/entidad/segmentos"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/organizacion/entidad/segmentos"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1363,7 +1407,7 @@ def _pin_pad_simulado_habilitado(monkeypatch):
     from types import SimpleNamespace
 
     monkeypatch.setattr(
-        tarjetas_router, "get_settings", lambda: SimpleNamespace(app_env="development")
+        tarjetas_pruebas, "get_settings", lambda: SimpleNamespace(app_env="development")
     )
 
 
@@ -1548,6 +1592,8 @@ _ESCRIBEN_COMUNES = {
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1].startswith("/api/v1/cuentas/{idCuenta}/revelacion"):
+        usuario = replace(usuario, permisos=("cuentas-ver-numero",))
     if ruta == ("GET", "/api/v1/transacciones/motivos-reverso"):
         from app.core.database.entidad import Entidad
         from app.modules.catalogos import motivos_reverso
@@ -1561,6 +1607,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(horario_canal, "actual", lambda: Entidad(41))
     if ruta[1] in {
         "/api/v1/productos/{id_producto}/campos-adicionales",
+        "/api/v1/creditos/garantes/{idGarante}/bienes",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
         "/api/v1/clientes/{idCliente}/campos-adicionales",
         "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
         "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
@@ -1677,6 +1725,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/contabilidad/cortes-e201/{id_plan}",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
+        "/api/v1/organizacion/agencias/{id_agencia}/cierre",
+        "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion",
+        "/api/v1/organizacion/actividades-oficina/{tipoAgencia}",
         "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
         "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso",
         "/api/v1/creditos/solicitudes/desembolsos/pendientes",

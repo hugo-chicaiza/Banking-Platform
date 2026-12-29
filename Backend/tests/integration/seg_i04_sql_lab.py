@@ -17,7 +17,7 @@ BASE = "mssql+pyodbc://@localhost/{}?driver=ODBC+Driver+18+for+SQL+Server&TrustS
 
 
 @pytest.fixture()
-def lab(monkeypatch):
+def lab(monkeypatch, request):
     nombre = "SegI04Lab_" + uuid4().hex
     master = create_engine(
         BASE.format("master"), isolation_level="AUTOCOMMIT", poolclass=NullPool
@@ -85,7 +85,8 @@ def lab(monkeypatch):
                 c.exec_driver_sql(lote)
             for _ in range(2):
                 for p in sorted(Path("migrations/seguridad").glob("*seg_i04*.up.sql")):
-                    c.exec_driver_sql(p.read_text(encoding="utf8"))
+                    if p.name.startswith("20261228"):
+                        c.exec_driver_sql(p.read_text(encoding="utf8"))
             from scripts.multientidad_fase3 import leer, revisar_claves
 
             assert not revisar_claves(leer(c, "seguridad"))[0]
@@ -123,6 +124,40 @@ def lab(monkeypatch):
                         "migrations/cooperativa/202612282100_seg_i04_politicas.up.sql"
                     ).read_text(encoding="utf8")
                 )
+            if getattr(request, "param", False):
+                for e in (1, 2):
+                    c.execute(
+                        text("EXEC sys.sp_set_session_context N'IdEntidad',:e"),
+                        {"e": e},
+                    )
+                    c.exec_driver_sql("""
+                        DECLARE @p int=(SELECT IdParametro FROM Parametros.Parametro WHERE Clave='SEG_INTENTOS_MAX');
+                        INSERT Parametros.ParametroValor(IdParametro,Valor,VigenciaDesde,VigenciaHasta)
+                        VALUES(@p,'5','20000101','20001231'),(@p,'6','20010101','20991231'),(@p,'4','21000101',NULL);
+                        IF CONVERT(int,SESSION_CONTEXT(N'IdEntidad'))=2
+                        BEGIN
+                          UPDATE Parametros.ParametroValor SET Valor='2' WHERE IdParametro=@p AND Valor='6';
+                          UPDATE Organizacion.Usuarios SET UmbralPersonal=2;
+                        END
+                    """)
+            for _ in range(2):
+                for e in (1, 2):
+                    c.execute(
+                        text("EXEC sys.sp_set_session_context N'IdEntidad',:e"),
+                        {"e": e},
+                    )
+                    for base in ("cooperativa", "seguridad"):
+                        p = next(
+                            Path("migrations", base).glob(
+                                "20261229180*_seg_i04_intentos.up.sql"
+                            )
+                        )
+                        c.exec_driver_sql(p.read_text(encoding="utf8"))
+                c.exec_driver_sql(
+                    Path(
+                        "migrations/seguridad/202612291803_seg_i04_tope.up.sql"
+                    ).read_text(encoding="utf8")
+                )
         entidad.instalar_contexto(motor)
         from app.modules.auth import control_personal
 
@@ -149,19 +184,19 @@ def lab(monkeypatch):
 
 # REQ asvs 6.3.1
 # REQ asvs 7.4.2
-def test_cinco_fallos_y_aislamiento(lab):
+def test_tres_fallos_y_aislamiento(lab):
     u = Usuario("user_1", "sesion", "org_1", "", "", (), ())
     with entidad.en_entidad(entidad.Entidad(1)):
         assert acceso.registrar_ingreso(u)
         with lab.begin() as c:
-            for i in range(5):
+            for i in range(3):
                 assert acceso.procesar(c, str(i), "user_1", True)
                 assert not acceso.procesar(c, str(i), "user_1", True)
                 assert bool(
                     c.scalar(
                         text("SELECT BloqueoPersonalHasta FROM Organizacion.Usuarios")
                     )
-                ) == (i == 4)
+                ) == (i == 2)
             assert (
                 c.scalar(text("SELECT COUNT(*) FROM Seguridad.SesionInvalidada")) == 1
             )
@@ -199,7 +234,7 @@ def test_limites_de_politica_y_soporte(lab):
     u = Usuario("user_1", "sesion_soporte", "org_1", "", "", ("ASESOR",), ())
     with entidad.en_entidad(entidad.Entidad(1)):
         for sql in (
-            "UPDATE Organizacion.Usuarios SET UmbralPersonal=7",
+            "UPDATE Organizacion.Usuarios SET UmbralPersonal=4",
             "UPDATE Organizacion.Usuarios SET DiasSinUso=91",
             "UPDATE Organizacion.Usuarios SET MinutosBloqueo=29",
         ):
@@ -372,11 +407,11 @@ def test_politicas_aprobadas_y_aisladas(lab):
     with entidad.en_entidad(entidad.Entidad(1)):
         with lab.begin() as c:
             with pytest.raises(HTTPException) as e:
-                general.programar(c, "SEG_INTENTOS_MAX", "6", hoy, actor="user_admin")
+                general.programar(c, "SEG_INTENTOS_MAX", "2", hoy, actor="user_admin")
             assert e.value.status_code == 403
             for n, (clave, valor) in enumerate(
                 [
-                    ("SEG_INTENTOS_MAX", "6"),
+                    ("SEG_INTENTOS_MAX", "2"),
                     ("SEG_BLOQUEO_MIN", "40"),
                     ("SES_INACTIVIDAD_MIN", "8"),
                     ("SEG_DESUSO_DIAS", "10"),
@@ -387,16 +422,15 @@ def test_politicas_aprobadas_y_aisladas(lab):
                 propuesta = {"valor": valor, "vigenciaDesde": hoy.isoformat()}
                 Parametro().preparar(c, obj, propuesta, hoy)
                 Parametro().aplicar(c, obj, propuesta, "user_admin", n)
-        assert control.limites().intentos == 6
+        assert control.limites().intentos == 2
         assert control.limites().minutos_inactividad == 8
         with lab.begin() as c:
-            for i in range(5):
-                assert acceso.procesar(c, str(i), "user_1", True)
+            assert acceso.procesar(c, "1", "user_1", True)
             assert (
                 c.scalar(text("SELECT BloqueoPersonalHasta FROM Organizacion.Usuarios"))
                 is None
             )
-            assert acceso.procesar(c, "6", "user_1", True)
+            assert acceso.procesar(c, "2", "user_1", True)
             assert (
                 c.scalar(
                     text(
@@ -407,14 +441,14 @@ def test_politicas_aprobadas_y_aisladas(lab):
             )
         with lab.connect() as c:
             estado = control.consultar(c, 7)
-            assert estado.bloqueo_temporal and estado.intentos_fallidos == 6
+            assert estado.bloqueo_temporal and estado.intentos_fallidos == 2
         with lab.begin() as c:
             c.exec_driver_sql(
                 "UPDATE Organizacion.Usuarios SET UltimoAcceso=DATEADD(day,-11,GETDATE())"
             )
         assert acceso.ejecutar().modificados == 1
     with entidad.en_entidad(entidad.Entidad(2)):
-        assert control.limites().intentos == 5
+        assert control.limites().intentos == 3
         assert control.limites().dias_sin_uso == 90
         with lab.connect() as c:
             assert not control.consultar(c, 7).bloqueo_temporal
@@ -467,7 +501,7 @@ def test_desbloqueo_auditado(lab, monkeypatch):
     monkeypatch.setattr(control.audit, "completar", lambda *a, **kw: (8, None))
     with entidad.en_entidad(entidad.Entidad(1)):
         with lab.begin() as c:
-            for i in range(5):
+            for i in range(3):
                 assert acceso.procesar(c, str(i), "user_1", True)
             c.exec_driver_sql(
                 "UPDATE Organizacion.Usuarios SET CortePersonalUTC=DATEADD(second,-10,SYSUTCDATETIME()) WHERE IdEntidad=1"
@@ -505,7 +539,7 @@ def test_desbloqueo_auditado(lab, monkeypatch):
 
 
 # REQ asvs 6.3.1
-def test_cinco_aprobados_eventos_y_ficha(lab, monkeypatch):
+def test_tres_aprobados_eventos_y_ficha(lab, monkeypatch):
     import time
     from datetime import UTC, datetime
     from types import SimpleNamespace
@@ -525,12 +559,12 @@ def test_cinco_aprobados_eventos_y_ficha(lab, monkeypatch):
         with lab.begin() as c:
             c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN'")
             obj = Objetivo("Parametro", "SEG_INTENTOS_MAX", None)
-            datos = {"valor": "5", "vigenciaDesde": hoy.isoformat()}
+            datos = {"valor": "3", "vigenciaDesde": hoy.isoformat()}
             Parametro().preparar(c, obj, datos, hoy)
             Parametro().aplicar(c, obj, datos, "user_admin", 1)
         assert acceso.vigente(u, int(time.time()))
         ev = None
-        for n in range(1, 6):
+        for n in range(1, 4):
             ev = fallos.EventoProveedor(
                 id=f"event_{n}",
                 created_at=datetime.now(UTC),
@@ -551,9 +585,9 @@ def test_cinco_aprobados_eventos_y_ficha(lab, monkeypatch):
                 assert not fallos.contabilizar(c, ev)
                 estado = control.consultar(c, 7)
                 assert estado.intentos_fallidos == n and estado.bloqueo_temporal == (
-                    n == 5
+                    n == 3
                 )
-            assert acceso.vigente(u, int(time.time())) == (n < 5)
+            assert acceso.vigente(u, int(time.time())) == (n < 3)
     with entidad.en_entidad(entidad.Entidad(2, "org_2")), lab.begin() as c:
         assert ev is not None and not fallos.contabilizar(c, ev)
         assert control.consultar(c, 7).intentos_fallidos == 0
@@ -565,3 +599,34 @@ def test_cinco_aprobados_eventos_y_ficha(lab, monkeypatch):
         assert not acceso.registrar_ingreso(
             Usuario("user_1", "sesion2", "org_2", "", "", ("ADMIN",), ())
         )
+
+
+@pytest.mark.parametrize("lab", [True], indirect=True)
+def test_migracion_intentos_por_entidad(lab):
+    for e, limite in ((1, 3), (2, 2)):
+        with entidad.en_entidad(entidad.Entidad(e)), lab.begin() as c:
+            assert (
+                c.scalar(text("SELECT UmbralPersonal FROM Organizacion.Usuarios"))
+                == limite
+            )
+            assert c.scalars(
+                text("""
+                SELECT v.Valor FROM Parametros.ParametroValor v JOIN Parametros.Parametro p
+                ON p.IdParametro=v.IdParametro WHERE p.Clave='SEG_INTENTOS_MAX' AND p.ValorMaximo=3
+                ORDER BY v.VigenciaDesde
+            """)
+            ).all() == ["5", str(limite), "3"]
+            c.execute(
+                text(
+                    "INSERT Organizacion.Usuarios(IdEntidad,UsuarioID,Estado) VALUES(:e,8,'Activo')"
+                ),
+                {"e": e},
+            )
+            assert (
+                c.scalar(
+                    text(
+                        "SELECT UmbralPersonal FROM Organizacion.Usuarios WHERE UsuarioID=8"
+                    )
+                )
+                == 3
+            )

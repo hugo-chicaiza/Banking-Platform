@@ -228,3 +228,13 @@ def test_caj15_rechaza_cuerpo_distinto_y_solicitud_inexistente(ctx):
     r = ctx.cliente.post(url, headers=CAB, json=CUERPO_DEVOLUCION)
     assert code(r) == "SOLICITUD_DEVOLUCION_REQUERIDA"
     assert not ctx.llamadas["registrar_devolucion"]
+
+
+def test_nadie_confirma_su_propia_devolucion(ctx: Contexto) -> None:
+    preparar_devolucion(ctx)
+    ctx.como("SUPERVISOR", id_interno=ID_CAJERO)
+    r = ctx.cliente.post(
+        f"{BASE}/jornadas/55/devoluciones", json=CUERPO_DEVOLUCION, headers=CAB
+    )
+    assert code(r) == "DOBLE_CUSTODIA_VIOLADA"
+    assert not ctx.llamadas["registrar_devolucion"]

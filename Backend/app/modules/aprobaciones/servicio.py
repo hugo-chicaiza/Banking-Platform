@@ -51,6 +51,7 @@ class Delegacion:
     delegante: Actor
     # Quienes registraron y aprobaron el encargo
     autores: frozenset[int]
+    hasta: date | None = None
 
     def constancia(self) -> dict[str, Any]:
         return {"idEncargo": self.id_encargo, "enNombreDe": self.delegante.sujeto}
@@ -58,7 +59,7 @@ class Delegacion:
 
 def _delegacion(encargo: encargos.Encargo, delegante: Actor) -> Delegacion:
     autores = frozenset({encargo.creado_por, encargo.aprobado_por})
-    return Delegacion(encargo.id_encargo, delegante, autores)
+    return Delegacion(encargo.id_encargo, delegante, autores, encargo.hasta)
 
 
 def delegable(operacion: Operacion) -> bool:
@@ -1172,6 +1173,17 @@ class Servicio:
                     **(delegacion.constancia() if delegacion else {}),
                 },
             )
+            if estado == "Rechazada" and fila["CodigoTransaccion"] == "SEG-EXPORTAR":
+                encolar(
+                    seg,
+                    "SEG_EXPORT_RECHAZADA",
+                    actor,
+                    id_,
+                    fila["IdAgencia"],
+                    contexto,
+                    {"solicitante": fila["IdInternoSolicitante"]},
+                    resultado="Fallido",
+                )
         if operacion is not None and operacion.aplicar_descarte is not None:
             try:
                 with self._motor(operacion).begin() as conn:

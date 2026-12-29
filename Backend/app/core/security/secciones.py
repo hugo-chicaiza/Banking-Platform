@@ -130,6 +130,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
     "cuentas.consultar": (
         ("GET", "/api/v1/cuentas"),
         ("POST", "/api/v1/cuentas/busqueda"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/revelacion"),
+        ("POST", "/api/v1/cuentas/{idCuenta}/revelacion/desafio"),
         ("GET", "/api/v1/cuentas/{idCuenta}"),
         ("GET", "/api/v1/cuentas/{idCuenta}/saldo"),
         ("GET", "/api/v1/cuentas/{idCuenta}/autorizados"),
@@ -166,8 +168,12 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("GET", "/api/v1/tarjetas/{idTarjeta}/sobre-pin"),
         ("GET", "/api/v1/tarjetas/{idTarjeta}/historial"),
     ),
-    "organizacion.entidad": tuple(
-        (metodo, "/api/v1/organizacion/entidad") for metodo in ("GET", "POST", "PATCH")
+    "organizacion.entidad": (
+        ("GET", "/api/v1/organizacion/entidad"),
+        ("POST", "/api/v1/organizacion/entidad"),
+        ("PATCH", "/api/v1/organizacion/entidad"),
+        ("GET", "/api/v1/organizacion/entidad/segmentos"),
+        ("POST", "/api/v1/organizacion/entidad/segmentos"),
     ),
     "organizacion.agencias": (
         ("POST", "/api/v1/agencias"),
@@ -182,6 +188,17 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
         ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"),
         ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"),
+        ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"),
+        ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre"),
+        ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"),
+        ("GET", "/api/v1/organizacion/actividades-oficina"),
+        ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"),
+        (
+            "GET",
+            "/api/v1/organizacion/actividades-oficina/transacciones-interbancarias",
+        ),
+        ("GET", "/api/v1/organizacion/autorizaciones-operacion"),
+        ("POST", "/api/v1/organizacion/autorizaciones-operacion"),
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         (
@@ -432,6 +449,7 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/organizacion/encargos"),
     ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"),
     ("GET", "/api/v1/organizacion/encargos/avisos"),
+    ("GET", "/api/v1/organizacion/encargos/mios-vigentes"),
 )
 
 AMBITOS = (

@@ -37,6 +37,7 @@ from app.modules.creditos.cartera_devengo import (
 from app.modules.creditos.configuracion_schemas import Banda
 from app.modules.creditos.liquidacion import LiquidacionFecha, calcular_liquidacion
 from app.modules.cuentas import retenciones
+from app.modules.organizacion import actividades
 from app.modules.transacciones import (
     nucleo,
     sistema,
@@ -1182,6 +1183,11 @@ class AdaptadorPago(sistema.AdaptadorSistema):
         self.opcion_abono = opcion_abono
         self.revision_abono: abono.RevisionAbono | None = None
 
+    def subproducto_operacion(
+        self, conn: Connection, peticion: nucleo.Peticion
+    ) -> int | None:
+        return actividades.subproducto_de_credito(conn, self.id_credito)
+
     def evento(self, tipo: str) -> str:
         if self.opcion_abono is not None:
             return "CRE_ABONO_CAPITAL"
@@ -1352,6 +1358,8 @@ def ejecutar_pago(
         cancelacion,
         opcion_abono,
     )
+    # El cobro que una persona pide en la oficina sigue la matriz; el automático, no.
+    adaptador.aplica_matriz = not debito_automatico
     clave_nucleo = f"CRE-PAGO:{id_credito}:{clave}"
     proceso = f"credito:{id_credito}" + (":cancelacion" if cancelacion else "")
     if opcion_abono:
