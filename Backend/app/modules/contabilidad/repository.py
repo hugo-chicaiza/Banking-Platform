@@ -69,6 +69,16 @@ def id_fecha_contable(conn: Connection, fecha_hora: datetime) -> int | None:
     return fila["id_fecha_contable"] if fila else None
 
 
+def fecha_de_transaccion(conn: Connection, id_transaccion: int) -> int:
+    """IdFechaContable con el que se registró la transacción."""
+    return conn.execute(
+        text(
+            "SELECT IdFechaContable FROM Transacciones.Transaccion WHERE IdTransaccion=:id"
+        ),
+        {"id": id_transaccion},
+    ).scalar_one()
+
+
 def listar_cuentas_contables(
     conn: Connection, q: str | None, imputable: bool | None
 ) -> list[dict[str, Any]]:
@@ -1033,6 +1043,88 @@ def insertar_lineas_manuales(conn: Connection, lineas: list[dict[str, Any]]) -> 
         ),
         lineas,
     )
+
+
+# PAR-I03 (#868) · Bloqueo del día contable
+# Cada operación toma el suyo en modo compartido y el cierre diario, en exclusivo. Va
+# por día y entidad: cerrar D no detiene a quien ya registra en D+1. Solo el cierre
+# espera por el día, y lo hace antes de pedir ningún otro bloqueo. Las dos consultas
+# arman la misma clave: `Contabilidad.DiaContable:<entidad>:<día>`.
+_BLOQUEAR_DIA = """
+    DECLARE @clave nvarchar(255) = CONCAT(N'Contabilidad.DiaContable:',
+        ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1), N':',
+        CAST(:id AS int));
+    DECLARE @bloqueo int;
+    EXEC @bloqueo = sys.sp_getapplock
+        @Resource = @clave,
+        @LockMode = 'Exclusive',
+        @LockOwner = 'Transaction',
+        @LockTimeout = 10000;
+    IF @bloqueo < 0
+        THROW 56106, N'No se pudo obtener el bloqueo del día contable.', 1;
+"""
+
+
+def fijar_dia_contable(conn: Connection, fecha_hora: datetime) -> int | None:
+    """Primer día contable abierto para `fecha_hora`, retenido hasta el fin de la
+    transacción; None si el calendario no cubre la fecha.
+
+    Lee el día y lo bloquea en un solo viaje. Si ese día se está cerrando o ya se
+    cerró, sigue con el próximo día contable. No espera nunca (`@LockTimeout = 0`): así
+    no puede formar un interbloqueo con el cierre. Mientras la migración 202611302100
+    no esté aplicada, no hay días cerrados.
+    """
+    fila = _one(
+        conn,
+        """
+        DECLARE @id int = Contabilidad.fn_IdFechaContable(
+            CAST(:fecha_hora AS datetime2));
+        DECLARE @clave nvarchar(255), @bloqueo int, @cerrado int;
+        WHILE @id IS NOT NULL
+        BEGIN
+            SET @clave = CONCAT(N'Contabilidad.DiaContable:',
+                ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1), N':', @id);
+            EXEC @bloqueo = sys.sp_getapplock
+                @Resource = @clave,
+                @LockMode = 'Shared',
+                @LockOwner = 'Transaction',
+                @LockTimeout = 0;
+            IF @bloqueo < -1
+                THROW 56106, N'No se pudo obtener el bloqueo del día contable.', 1;
+            IF @bloqueo >= 0
+            BEGIN
+                SET @cerrado = 0;
+                IF OBJECT_ID(N'Contabilidad.CierreDiario', N'U') IS NOT NULL
+                    SET @cerrado = (
+                        SELECT COUNT(*) FROM Contabilidad.CierreDiario
+                        WHERE IdFechaContable = @id
+                    );
+                IF @cerrado = 0 BREAK;
+            END;
+            SET @id = (
+                SELECT TOP (1) s.IdFechaContable
+                FROM Contabilidad.FechaContable AS s
+                WHERE s.EsDiaContable = 1
+                  AND s.Fecha > (
+                      SELECT d.Fecha FROM Contabilidad.FechaContable AS d
+                      WHERE d.IdFechaContable = @id
+                  )
+                ORDER BY s.Fecha
+            );
+        END;
+        SELECT @id AS id_fecha_contable;
+        """,
+        {"fecha_hora": fecha_hora},
+    )
+    return fila["id_fecha_contable"] if fila else None
+
+
+def bloquear_dia_contable(conn: Connection, id_fecha_contable: int) -> None:
+    """Reserva el día para cerrarlo: espera a las operaciones que ya lo fijaron y, hasta
+    el fin de la transacción, las nuevas pasan al siguiente. Va antes de
+    `bloquear_contabilizacion`; al revés, esperaría a quien necesita ese bloqueo.
+    """
+    conn.execute(text(_BLOQUEAR_DIA), {"id": id_fecha_contable})
 
 
 def bloquear_contabilizacion(conn: Connection) -> None:

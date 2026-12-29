@@ -121,6 +121,7 @@ def repo(monkeypatch):
     }
     monkeypatch.setattr(service, "ahora_ecuador", lambda: _AHORA)
     monkeypatch.setattr(repository, "id_fecha_contable", lambda c, f: 332)
+    monkeypatch.setattr(repository, "fijar_dia_contable", lambda c, f: 332)
     monkeypatch.setattr(
         repository, "bloquear_asiento", lambda c, i: estado["asientos"].get(i)
     )

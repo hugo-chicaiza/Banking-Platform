@@ -9,9 +9,10 @@ from hashlib import sha256
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
-from app.modules.creditos import amortizacion, plan_versionado
+from app.modules.creditos import amortizacion, calendario_plan, plan_versionado
 from app.modules.creditos.devengo_contractual import interes_del_periodo
 from app.modules.creditos.schemas import CuotaSimulada, Simulacion, SistemaAmortizacion
+from app.modules.parametros import calendario
 
 
 class ModalidadAbono(StrEnum):
@@ -140,7 +141,14 @@ def calcular(
         or datos.FechaDesembolso
     )
     # En un nuevo abono, el plan actual ya incorpora el interés del tramo anterior.
-    nuevo_mes = amortizacion.redondear((capital - monto) * datos.TasaNominalAnual / 12)
+    regla = calendario_plan.regla_pendiente(plan_documental, filas[0].Numero)
+    base_dias = regla.base_dias if regla else calendario.BASE_360
+    fechas = calendario_plan.periodos_pendientes(
+        plan_documental, regla, [(f.Numero, f.Vencimiento) for f in filas]
+    )
+    nuevo_mes = calendario.interes_simple(
+        capital - monto, datos.TasaNominalAnual, fechas[0].dias, base_dias
+    )
     vencimiento = filas[0].Vencimiento
     arrastre = filas[0].InteresDevengadoAlInicio
     inicio_actual = filas[0].VigenteDesde if arrastre is not None else inicio
@@ -169,6 +177,8 @@ def calcular(
             cuota_francesa_fija=cuota_fija,
             interes_primer_periodo=interes_inicial,
             seguros=seguros,
+            fechas=fechas,
+            base_dias=base_dias,
         )
     except ValueError as error:
         raise problema(422, "ABONO_MODALIDAD_NO_APLICABLE", str(error)) from error
@@ -183,7 +193,6 @@ def calcular(
             cuota.model_copy(
                 update={
                     "numero": filas[orden - 1].Numero,
-                    "vencimiento": filas[orden - 1].Vencimiento,
                     "total_impuestos": impuesto,
                     "valor": cuota.valor + impuesto,
                 }
@@ -210,6 +219,7 @@ def calcular(
         costo_total=sum((q.valor for q in cuotas), Decimal(0)),
         plan=cuotas,
         condiciones_seguro=plan_documental.condiciones_seguro,
+        regla_calendario=regla,
     )
     return RevisionAbono(
         datos.IdSolicitud,

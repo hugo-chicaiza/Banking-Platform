@@ -20,7 +20,7 @@ La aprobación de una versión cubre las líneas registradas. El productor prueb
 | --- | --- |
 | `codigo_plantilla` | Familia aprobada para el evento. El motor selecciona por fecha contable, estado del tipo y prioridad de versión. |
 | `clave_evento` | Identidad estable y única de hasta 100 caracteres, sin espacios iniciales o finales. Incluir etapa si una orden produce varios asientos. |
-| `id_agencia`, `id_fecha_contable` | Código de agencia de tres caracteres y fecha contable resuelta por calendario, en período abierto. |
+| `id_agencia`, `id_fecha_contable` | Código de agencia de tres caracteres y fecha contable en período abierto, obtenida con `fijar_fecha_contable` dentro de la transacción del módulo ([AC-02](Backend/docs/AC-02-fecha-contable.md)). |
 | `id_usuario`, `fecha_hora` | Identidad interna auditada y marca horaria del evento. Acordar identidad de tareas programadas. |
 | `importes` | Diccionario de bases de la versión vigente a `Decimal`, finitos, no negativos y con máximo dos decimales. Proveer una entrada por base, incluso cero para líneas opcionales. Cálculos de negocio de mayor precisión se redondean antes de invocar con política aprobada. |
 | `id_transaccion` | Identificador de la transacción financiera cuando corresponda. Conservar la referencia del hecho si se trata de custodia u otro módulo. |
@@ -40,12 +40,12 @@ Contabilidad simula las líneas y montos en E4-03, solicita versión mediante `P
 from decimal import Decimal
 from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
-from app.modules.contabilidad.service import resolver_id_fecha_contable
+from app.modules.contabilidad.service import fijar_fecha_contable
 from app.modules.contabilidad.repository import obtener_por_id
 
 # La transacción y el depósito confirmado pertenecen al módulo consumidor.
 with engine.begin() as conn:
-    id_dia = resolver_id_fecha_contable(conn, instante)
+    id_dia = fijar_fecha_contable(conn, instante)
     fecha = obtener_por_id(conn, id_dia)["fecha"]
     capital = cuenta_contable(conn, id_subproducto, "CAPITAL", fecha)
     # id_transaccion corresponde al depósito persistido en esta conexión.

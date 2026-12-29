@@ -4,7 +4,8 @@ GO
 CREATE TABLE Transacciones.Transaccion (
     IdTransaccion bigint NOT NULL PRIMARY KEY,
     TipoOperacion varchar(10) NOT NULL,
-    IdTransaccionRelacionada bigint NULL REFERENCES Transacciones.Transaccion(IdTransaccion)
+    IdTransaccionRelacionada bigint NULL REFERENCES Transacciones.Transaccion(IdTransaccion),
+    IdFechaContable int NULL REFERENCES Contabilidad.FechaContable(IdFechaContable)
 );
 CREATE TABLE Transacciones.Comisiones (
     IdComision int NOT NULL PRIMARY KEY,

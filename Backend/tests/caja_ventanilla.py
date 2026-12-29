@@ -123,8 +123,9 @@ def preparar_ventanilla(ctx: Contexto, tipo: str = "Deposito") -> DependenciasFa
     ctx.fake("vincular_solicitud", None, trx_repo)
     ctx.fake("operacion_permitida_en_canal", True, trx_repo)
     ctx.fake("codigo_canal", "VENT", trx_repo)
-    # Fecha contable: una sola resolución en el núcleo.
-    ctx.fake("resolver_id_fecha_contable", 20261104, nucleo)
+    # Fecha contable: la operación la fija una vez; la prevalidación solo la consulta.
+    ctx.fake("fijar_fecha_contable", 20261104, nucleo)
+    ctx.fake("fecha_contable", 20261104, nucleo)
     ctx.fake("registrar", None, persona_ventanilla)
     # Transacciones.TipoTransaccion: la naturaleza sale de la base, no del nombre
     ctx.fake(

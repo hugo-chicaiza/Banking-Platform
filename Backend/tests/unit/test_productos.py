@@ -115,6 +115,7 @@ class BdFalsa:
         }
     )
     en_uso: set[int] = field(default_factory=set)
+    con_reglas_calendario: set[int] = field(default_factory=set)
     siguiente: int = 10
 
     def _producto(self, id_: int) -> dict[str, Any] | None:
@@ -293,6 +294,7 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
         "segmento_activo": lambda _c, c: c in SEGMENTOS,
         "sincronizar_tipo_credito": falsa.sincronizar_tipo_credito,
         "producto_en_uso": lambda _c, i: i in falsa.en_uso,
+        "tiene_reglas_calendario": lambda _c, i: i in falsa.con_reglas_calendario,
         "eliminar_producto": lambda _c, i: falsa.productos.pop(i),
     }.items():
         monkeypatch.setattr(repo, nombre, funcion)
@@ -524,6 +526,10 @@ def test_eliminar_solo_en_borrador_sin_uso(bd, admin, asesor):
     r = admin.delete(f"{BASE}/{id_}")
     assert r.status_code == 409 and r.json()["code"] == "PRODUCTO_ACTIVO"
     bd.productos[id_]["estado"] = "I"
+    bd.con_reglas_calendario.add(id_)
+    r = admin.delete(f"{BASE}/{id_}")
+    assert r.status_code == 409 and r.json()["code"] == "PRODUCTO_EN_USO"
+    bd.con_reglas_calendario.clear()
     assert admin.delete(f"{BASE}/{id_}").status_code == 204
     assert id_ not in bd.productos
     assert admin.delete(f"{BASE}/{id_}").status_code == 404
