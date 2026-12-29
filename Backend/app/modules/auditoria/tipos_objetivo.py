@@ -135,6 +135,10 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
     "usuario": (
         "Usuario",
         (
+            "Organizacion.Cargo",
+            "Organizacion.Encargo",
+            "Organizacion.Ocupacion",
+            "Organizacion.Unidad",
             "Organizacion.UsuarioAgencia",
             "Organizacion.UsuarioAgenciaHistorial",
             "Organizacion.Usuarios",

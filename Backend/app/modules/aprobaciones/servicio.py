@@ -5,7 +5,7 @@ import logging
 import re
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date
 from hmac import compare_digest
 from typing import Any, cast
@@ -15,7 +15,7 @@ from sqlalchemy import Connection, Engine, bindparam
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
-from app.modules.aprobaciones import identidad
+from app.modules.aprobaciones import encargos, identidad
 from app.modules.aprobaciones import repositorio as repo
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.aprobaciones.congelacion import congelar, verificar
@@ -26,6 +26,7 @@ from app.modules.aprobaciones.registro import (
     Operacion,
     Registro,
 )
+from app.modules.parametros.service import hoy as hoy_ecuador
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,39 @@ _ESTADOS_DEFINITIVOS = frozenset({400, 403, 404, 409, 422})
 # Rechazos que no prueban que la operacion no se aplico: nunca cierran como Fallida.
 _INCIERTOS = frozenset({"CONTENIDO_ALTERADO"})
 _CODIGO = re.compile(r"[A-Z0-9_]{1,60}")
+# No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, y
+# el alta de encargos no se encadena
+NO_DELEGABLES = frozenset({"CON-CORTE-E201", "ORG-ENCARGO"})
+
+
+@dataclass(frozen=True)
+class Delegacion:
+    """El reemplazo decide con su identidad; el acceso es el del delegante."""
+
+    id_encargo: int
+    delegante: Actor
+    # Quienes registraron y aprobaron el encargo
+    autores: frozenset[int]
+
+    def constancia(self) -> dict[str, Any]:
+        return {"idEncargo": self.id_encargo, "enNombreDe": self.delegante.sujeto}
+
+
+def _delegacion(encargo: encargos.Encargo, delegante: Actor) -> Delegacion:
+    autores = frozenset({encargo.creado_por, encargo.aprobado_por})
+    return Delegacion(encargo.id_encargo, delegante, autores)
+
+
+def delegable(operacion: Operacion) -> bool:
+    return not operacion.solo_plataforma and operacion.codigo not in NO_DELEGABLES
+
+
+def _cubre(actor: Actor, operacion: Operacion, agencia: str | None) -> bool:
+    if agencia is None:
+        return not operacion.agencia_asignada
+    if operacion.agencia_asignada:
+        return agencia in actor.agencias
+    return actor.global_admin or agencia in actor.agencias
 
 
 def causa(error: HTTPException) -> tuple[str, str | None]:
@@ -68,11 +102,130 @@ class Servicio:
         cooperativa: Engine,
         registro: Registro,
         resolver: Callable[[str, str], Actor] = identidad.vigente,
+        reloj: Callable[[], date] = hoy_ecuador,
     ):
         self.seguridad = seguridad
         self.cooperativa = cooperativa
         self.registro = registro
         self.identidad_vigente = resolver
+        self.reloj = reloj
+
+    def delegaciones(
+        self, actor: Actor, *, tolerante: bool = False
+    ) -> list[Delegacion]:
+        """Encargos vigentes hoy a favor del actor, con el delegante revalidado.
+
+        `tolerante` (lecturas): si no se puede verificar a un delegante, su encargo
+        no cuenta y el actor conserva su propia bandeja. Al decidir, se informa.
+        """
+        # Separación de funciones: quien audita no decide por otro
+        if "AUDITOR" in actor.roles:
+            return []
+        resultado = []
+        for encargo in encargos.vigentes(
+            self.seguridad, actor.id_interno, self.reloj()
+        ):
+            try:
+                delegante = self.identidad_vigente(
+                    encargo.sujeto_delegante, actor.organizacion
+                )
+            except HTTPException as error:
+                omitidos = (403, 404, 503) if tolerante else (403, 404)
+                if error.status_code not in omitidos:
+                    raise
+                continue
+            resultado.append(_delegacion(encargo, delegante))
+        return resultado
+
+    @staticmethod
+    def delegacion_para(
+        delegaciones: list[Delegacion],
+        actor: Actor,
+        operacion: Operacion,
+        fila: dict[str, Any],
+    ) -> Delegacion | None:
+        """El primer encargo que permite decidir esta solicitud. Nunca la propia,
+        la del delegante ni la de quien registró o aprobó el encargo, y solo
+        dentro de las agencias de ambos."""
+        if not delegable(operacion):
+            return None
+        agencia = fila["IdAgencia"]
+        if not _cubre(actor, operacion, agencia):
+            return None
+        for delegacion in delegaciones:
+            delegante = delegacion.delegante
+            if (
+                delegante.sujeto != fila["SolicitadoPor"]
+                and delegante.id_interno != fila["IdInternoSolicitante"]
+                and fila["IdInternoSolicitante"] not in delegacion.autores
+                and _cubre(delegante, operacion, agencia)
+                and operacion.permite_aprobar(delegante)
+            ):
+                return delegacion
+        return None
+
+    def _autorizar_decision(
+        self,
+        actor: Actor,
+        operacion: Operacion,
+        fila: dict[str, Any],
+        mensaje: str,
+    ) -> Delegacion | None:
+        """None: acceso propio. 403 si no lo tiene ni por un encargo vigente."""
+        if operacion.permite_aprobar(actor):
+            return None
+        delegacion = self.delegacion_para(
+            self.delegaciones(actor), actor, operacion, fila
+        )
+        if delegacion is None:
+            raise problema(403, "SIN_PERMISO", mensaje)
+        # Las segundas personas del objetivo valen también para el delegante, antes
+        # de registrar la decisión
+        if operacion.validar_aprobador is not None:
+            operacion.validar_aprobador(
+                self._objetivo(fila), delegacion.delegante.id_interno
+            )
+        return delegacion
+
+    def _confirmar_delegacion(self, conn, delegacion: Delegacion | None) -> None:
+        """Revocado o vencido entre la comprobación y el registro: no decide."""
+        if delegacion is not None and not encargos.sigue_vigente(
+            conn, delegacion.id_encargo, self.reloj()
+        ):
+            raise problema(403, "SIN_PERMISO", "El encargo ya no está vigente.")
+
+    @staticmethod
+    def _anotar_encargo(conn, id_: int, delegacion: Delegacion | None) -> None:
+        if delegacion is not None:
+            conn.execute(
+                repo.consulta(
+                    "UPDATE Seguridad.SolicitudAprobacion SET IdEncargo=:encargo WHERE IdSolicitud=:id"
+                ),
+                {"encargo": delegacion.id_encargo, "id": id_},
+            )
+
+    def _resolutor_delegado(
+        self, resolutor: Actor, operacion: Operacion, fila: dict[str, Any]
+    ) -> bool:
+        """Para terminar de aplicar una decisión tomada con un encargo entonces
+        vigente: se revalida al delegante, no la fecha."""
+        id_encargo = fila.get("IdEncargo")
+        if id_encargo is None:
+            return False
+        encargo = encargos.delegante_de_decision(
+            self.seguridad, id_encargo, resolutor.id_interno
+        )
+        if encargo is None:
+            return False
+        delegante = self.identidad_vigente(
+            encargo.sujeto_delegante, fila["IdOrganizacion"]
+        )
+        return (
+            self.delegacion_para(
+                [_delegacion(encargo, delegante)], resolutor, operacion, fila
+            )
+            is not None
+        )
 
     @staticmethod
     def alcance(actor: Actor, operacion: Operacion, agencia: str | None) -> None:
@@ -284,12 +437,12 @@ class Servicio:
             fila["CodigoTransaccion"], fila["TipoObjetivo"]
         )
         self.alcance(actor, operacion, fila["IdAgencia"])
-        if not operacion.permite_aprobar(actor):
-            raise problema(
-                403, "SIN_PERMISO", "Falta el permiso efectivo de aprobacion."
-            )
+        delegacion = self._autorizar_decision(
+            actor, operacion, fila, "Falta el permiso efectivo de aprobacion."
+        )
         if operacion.validar_aprobador is not None:
             operacion.validar_aprobador(self._objetivo(fila), actor.id_interno)
+        constancia = delegacion.constancia() if delegacion else {}
         try:
             solicitante = self.identidad_vigente(
                 fila["SolicitadoPor"], actor.organizacion
@@ -338,6 +491,7 @@ class Servicio:
                 raise problema(
                     422, "HASH_INESPERADO", "La operación no admite hashPlan."
                 )
+            self._confirmar_delegacion(seg, delegacion)
             seg.execute(
                 repo.consulta("""UPDATE Seguridad.SolicitudAprobacion SET Estado='Aprobada',ResueltoPor=:actor,
                 NombreResolutor=:nombre,IdInternoResolutor=:interno,FechaResolucion=SYSUTCDATETIME(),Comentario=:comentario
@@ -350,6 +504,7 @@ class Servicio:
                     "comentario": comentario,
                 },
             )
+            self._anotar_encargo(seg, id_, delegacion)
             repo.evento(
                 seg,
                 id_,
@@ -372,6 +527,7 @@ class Servicio:
                     "estado": "Aprobada",
                     "idSolicitud": id_,
                     **({"hashPlan": hash_plan.upper()} if hash_plan else {}),
+                    **constancia,
                 },
             )
             if operacion.base == "seguridad" and not operacion.aplicar_diferido:
@@ -459,7 +615,10 @@ class Servicio:
             if (
                 resolutor.sujeto == solicitante.sujeto
                 or resolutor.id_interno == solicitante.id_interno
-                or not operacion.permite_aprobar(resolutor)
+                or not (
+                    operacion.permite_aprobar(resolutor)
+                    or self._resolutor_delegado(resolutor, operacion, fila)
+                )
             ):
                 raise problema(
                     403, "SIN_PERMISO", "La aprobación ya no está autorizada."
@@ -701,6 +860,7 @@ class Servicio:
         actor: Actor | None,
         contexto: ContextoAuditoria,
         resolucion: str,
+        delegacion: Delegacion | None = None,
     ) -> str:
         """Fallida solo si, bajo el bloqueo de aplicacion, no hay comprobante ni efecto.
 
@@ -728,14 +888,30 @@ class Servicio:
                 if not confirmado:
                     return "Incierta"
             if operacion.base == "seguridad":
+                self._confirmar_delegacion(conn, delegacion)
                 return self._marcar_fallida(
-                    conn, fila, codigo, motivo, actor, contexto, resolucion
+                    conn,
+                    fila,
+                    codigo,
+                    motivo,
+                    actor,
+                    contexto,
+                    resolucion,
+                    delegacion,
                 )
             # El cierre se confirma en SeguridadDB antes de soltar el bloqueo de la
             # base destino: ningun proceso puede aplicar una solicitud ya Fallida.
             with self.seguridad.begin() as seg:
+                self._confirmar_delegacion(seg, delegacion)
                 return self._marcar_fallida(
-                    seg, fila, codigo, motivo, actor, contexto, resolucion
+                    seg,
+                    fila,
+                    codigo,
+                    motivo,
+                    actor,
+                    contexto,
+                    resolucion,
+                    delegacion,
                 )
 
     @staticmethod
@@ -747,6 +923,7 @@ class Servicio:
         actor: Actor | None,
         contexto: ContextoAuditoria,
         resolucion: str,
+        delegacion: Delegacion | None = None,
     ) -> str:
         id_ = fila["IdSolicitud"]
         actual = repo.obtener(seg, id_, fila["IdOrganizacion"], True)
@@ -772,7 +949,11 @@ class Servicio:
             "estado": "Fallida",
             "codigo": codigo,
             "resolucion": resolucion,
+            **(delegacion.constancia() if delegacion else {}),
         }
+        # El encargo de la aprobación sigue en la solicitud; el cierre no lo pisa
+        if actual.get("IdEncargo") is not None:
+            cambios["idEncargoAprobacion"] = actual["IdEncargo"]
         if resolucion == "Automatica" and motivo:
             # Mensaje fijo del rechazo; la justificacion administrativa queda solo en
             # el historial inmutable de la solicitud.
@@ -837,13 +1018,18 @@ class Servicio:
         if (
             actor.sujeto == fila["SolicitadoPor"]
             or actor.id_interno == fila["IdInternoSolicitante"]
-            or not operacion.permite_aprobar(actor)
         ):
             raise problema(
                 403,
                 "SIN_PERMISO",
                 "Se requiere otra persona con acceso de aprobacion.",
             )
+        delegacion = self._autorizar_decision(
+            actor,
+            operacion,
+            fila,
+            "Se requiere otra persona con acceso de aprobacion.",
+        )
         justificacion = comentario.strip()
         if not justificacion:
             raise problema(422, "COMENTARIO_REQUERIDO", "El comentario es obligatorio.")
@@ -871,6 +1057,7 @@ class Servicio:
             actor,
             contexto,
             "Administrativa",
+            delegacion,
         )
         if resultado == "Aplicada":
             raise problema(
@@ -906,6 +1093,7 @@ class Servicio:
             fila = repo.obtener(seg, id_, actor.organizacion, True)
             actor.alcance(fila["IdAgencia"])
             repo.pendiente(fila)
+            delegacion = None
             if estado == "Cancelada":
                 operacion = self.registro.buscar(
                     fila["CodigoTransaccion"], fila["TipoObjetivo"]
@@ -929,18 +1117,24 @@ class Servicio:
                 if (
                     actor.sujeto == fila["SolicitadoPor"]
                     or actor.id_interno == fila["IdInternoSolicitante"]
-                    or not operacion.permite_aprobar(actor)
                 ):
                     raise problema(
                         403,
                         "SIN_PERMISO",
                         "Se requiere otra persona con acceso de aprobacion.",
                     )
+                delegacion = self._autorizar_decision(
+                    actor,
+                    operacion,
+                    fila,
+                    "Se requiere otra persona con acceso de aprobacion.",
+                )
                 if not comentario.strip():
                     raise problema(
                         422, "COMENTARIO_REQUERIDO", "El comentario es obligatorio."
                     )
                 resolutor = actor.sujeto
+            self._confirmar_delegacion(seg, delegacion)
             seg.execute(
                 repo.consulta("""UPDATE Seguridad.SolicitudAprobacion SET Estado=:estado,EnCurso=0,ResueltoPor=:resolutor,
                 NombreResolutor=:nombre,IdInternoResolutor=:interno,FechaResolucion=SYSUTCDATETIME(),Comentario=:comentario WHERE IdSolicitud=:id AND Estado='Pendiente'"""),
@@ -953,6 +1147,7 @@ class Servicio:
                     "comentario": comentario,
                 },
             )
+            self._anotar_encargo(seg, id_, delegacion)
             repo.evento(
                 seg,
                 id_,
@@ -972,7 +1167,10 @@ class Servicio:
                 id_,
                 fila["IdAgencia"],
                 contexto,
-                {"estado": estado},
+                {
+                    "estado": estado,
+                    **(delegacion.constancia() if delegacion else {}),
+                },
             )
         if operacion is not None and operacion.aplicar_descarte is not None:
             try:

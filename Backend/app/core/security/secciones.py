@@ -411,6 +411,18 @@ FUERA_DEL_EDITOR = (
     ("POST", "/api/v1/parametros/feriados"),
     ("PATCH", "/api/v1/parametros/feriados/{id_feriado}"),
     ("DELETE", "/api/v1/parametros/feriados/{id_feriado}"),
+    # PAR-I06: organigrama y encargos; se controlan por rol
+    ("GET", "/api/v1/organizacion/organigrama"),
+    ("POST", "/api/v1/organizacion/unidades"),
+    ("PUT", "/api/v1/organizacion/unidades/{id_unidad}"),
+    ("POST", "/api/v1/organizacion/cargos"),
+    ("PUT", "/api/v1/organizacion/cargos/{id_cargo}"),
+    ("POST", "/api/v1/organizacion/ocupaciones"),
+    ("PATCH", "/api/v1/organizacion/ocupaciones/{id_ocupacion}"),
+    ("GET", "/api/v1/organizacion/encargos"),
+    ("POST", "/api/v1/organizacion/encargos"),
+    ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"),
+    ("GET", "/api/v1/organizacion/encargos/avisos"),
 )
 
 AMBITOS = (
