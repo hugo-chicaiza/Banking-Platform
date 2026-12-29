@@ -140,9 +140,7 @@ def test_cambio_tras_liberacion_reclasifica_el_saldo_completo_o_falla_sin_cambia
         ]
     )
     monkeypatch.setattr(cambio, "movimientos_asiento", movimientos)
-    monkeypatch.setattr(
-        cambio, "resolver_id_fecha_contable", Mock(return_value=20261126)
-    )
+    monkeypatch.setattr(cambio, "fijar_fecha_contable", Mock(return_value=20261126))
     asiento = Mock(
         return_value=45,
         side_effect=cambio.ErrorContable("Período cerrado")
@@ -207,7 +205,7 @@ def test_liberacion_cta_reintenta_sin_duplicar_asiento_y_respeta_modulo(monkeypa
     ahora = datetime(2026, 11, 25, 19)
     fecha_operacion = (27, date(2026, 11, 26))
     monkeypatch.setattr(r, "ahora_ecuador", Mock(return_value=ahora))
-    monkeypatch.setattr(r, "fecha_contable", Mock(return_value=fecha_operacion))
+    monkeypatch.setattr(r, "fijar_fecha", Mock(return_value=fecha_operacion))
     contabilizar = Mock(return_value=11)
     monkeypatch.setattr(r, "_contabilizar", contabilizar)
     with pytest.raises(HTTPException) as error:
@@ -358,7 +356,9 @@ def test_rechaza_fecha_fin_anterior_al_dia_contable_tras_el_corte(monkeypatch, f
     ahora = datetime(2026, 11, 27, 19)
     monkeypatch.setattr(r, "ahora_ecuador", Mock(return_value=ahora))
     monkeypatch.setattr(aprobacion, "ahora_ecuador", Mock(return_value=ahora))
-    monkeypatch.setattr(r, "fecha_contable", Mock(return_value=(8, date(2026, 11, 30))))
+    dia = Mock(return_value=(8, date(2026, 11, 30)))
+    monkeypatch.setattr(r, "fecha_contable", dia)
+    monkeypatch.setattr(r, "fijar_fecha", dia)
     monkeypatch.setattr(
         r,
         "cuenta",
@@ -461,7 +461,7 @@ def test_liberacion_solo_por_lo_que_queda(monkeypatch):
     conn = Mock(spec=Connection)
     contabilizar = Mock(return_value=42)
     monkeypatch.setattr(r, "_contabilizar", contabilizar)
-    monkeypatch.setattr(r, "fecha_contable", lambda *_: (1, date.today()))
+    monkeypatch.setattr(r, "fijar_fecha", lambda *_: (1, date.today()))
     ret = {
         "Origen": "Manual",
         "ClaveLiberacion": None,

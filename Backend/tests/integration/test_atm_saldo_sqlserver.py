@@ -749,7 +749,7 @@ def test_numeracion_diaria_y_agotamiento_sql(lab):
         assert numeracion.bloquear_numeracion(c)
         assert numeracion.siguiente_secuencial(c, date(2050, 1, 3)) == 1
         ahora = datetime(2050, 1, 3, 12)
-        contable = saldo_repo.fecha_contable(c, ahora)
+        contable = saldo_repo.fijar_fecha_contable(c, ahora)
         datos = {
             "comprobante": "LAB-AGOTAMIENTO-" + uuid.uuid4().hex[:6],
             "secuencial": "999999",
@@ -995,7 +995,7 @@ def test_reutilizacion_stan_entre_fechas_con_inserciones_reales(lab):
                     "agencia": "L01",
                     "ahora": ahora,
                     "usuario": 900,
-                    "fecha_contable": saldo_repo.fecha_contable(c, ahora),
+                    "fecha_contable": saldo_repo.fijar_fecha_contable(c, ahora),
                     "ip": "127.0.0.1",
                     "respuesta": "00",
                     "estado": "Completada",

@@ -79,7 +79,7 @@ def test_excedente_en_el_nucleo_rechaza_cajero_y_pide_aprobacion_en_caja(
     peticion = nucleo.Peticion(Mock(), 7, "ip", "clave", b"huella")
     peticion.fecha_hora = datetime(2026, 12, 28, 10)
     conn = Mock()
-    monkeypatch.setattr(nucleo, "fecha_contable", lambda *_: 7)
+    monkeypatch.setattr(nucleo, "fijar_fecha_contable", lambda *_: 7)
     monkeypatch.setattr(nucleo, "tipo_configurado", lambda *_: {"Naturaleza": "D"})
     monkeypatch.setattr(nucleo, "grupos_limite", lambda *_: ())
     monkeypatch.setattr(nucleo, "verificar_operable", lambda *_, **__: None)

@@ -80,7 +80,7 @@ def entorno(monkeypatch):
     monkeypatch.setattr(aplicacion.resolucion, "regla", Mock(return_value=(3, 2)))
     monkeypatch.setattr(
         aplicacion,
-        "obtener_fecha_contable_actual",
+        "fijar_fecha_contable_actual",
         Mock(return_value={"fecha": FECHA, "id_fecha_contable": 9}),
     )
     monkeypatch.setattr(aplicacion.devengo_cierre, "_inicio", Mock(return_value=None))
