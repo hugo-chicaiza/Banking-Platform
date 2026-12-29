@@ -51,6 +51,7 @@ class Delegacion:
     delegante: Actor
     # Quienes registraron y aprobaron el encargo
     autores: frozenset[int]
+    hasta: date | None = None
 
     def constancia(self) -> dict[str, Any]:
         return {"idEncargo": self.id_encargo, "enNombreDe": self.delegante.sujeto}
@@ -58,7 +59,7 @@ class Delegacion:
 
 def _delegacion(encargo: encargos.Encargo, delegante: Actor) -> Delegacion:
     autores = frozenset({encargo.creado_por, encargo.aprobado_por})
-    return Delegacion(encargo.id_encargo, delegante, autores)
+    return Delegacion(encargo.id_encargo, delegante, autores, encargo.hasta)
 
 
 def delegable(operacion: Operacion) -> bool:
