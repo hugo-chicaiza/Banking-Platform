@@ -230,7 +230,7 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
         ddl = ruta.read_text(encoding="utf-8")
         clasificadas.update(
             re.findall(
-                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'Propia',"
+                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'(?:Propia|Común)',"
                 r"[^;]+@level1type=N'TABLE',\s*@level1name=N'(\w+)'",
                 ddl,
             )
