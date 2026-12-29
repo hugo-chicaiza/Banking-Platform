@@ -80,15 +80,11 @@ def _encargos_de(
     return encargos.vigentes(seguridad, interno, fecha)
 
 
-def _vigentes(
-    usuario: Usuario, roles: frozenset[str], permiso: str | None, ruta: Ruta
-) -> list[Delegacion]:
-    """Encargos de hoy cuyo delegante puede hacer esto en la agencia del reemplazo."""
+def _del_usuario(usuario: Usuario) -> list[Delegacion]:
+    """Encargos de hoy a favor del usuario cuyo delegante cubre su agencia."""
     from app.modules.aprobaciones import identidad
     from app.modules.aprobaciones.router import servicio
     from app.modules.parametros.service import hoy
-    from app.modules.seguridad import funciones
-    from app.modules.seguridad.funciones_catalogo import funcion_api
 
     interno = usuario.interno()
     if interno is None or usuario.id_organizacion is None:
@@ -99,22 +95,74 @@ def _vigentes(
         return []
     actor = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
     agencia = usuario.agencia()
-    funcion = funcion_api(*ruta) if funciones.activa() else None
-
-    def puede(delegante: Actor) -> bool:
-        # Con el modelo de funciones, manda lo que hoy tenga habilitado el jefe
-        if funcion is not None:
-            return funcion in funciones.efectivos(cast("Usuario", delegante)).funciones
-        return bool(roles & set(delegante.roles)) and (
-            permiso is None or permiso in delegante.permisos
-        )
-
     return [
         d
         for d in cola.delegaciones(actor, tolerante=True)
-        if puede(d.delegante)
-        and (d.delegante.global_admin or agencia in d.delegante.agencias)
+        if d.delegante.global_admin or agencia in d.delegante.agencias
     ]
+
+
+def _puede(
+    delegante: Actor, roles: frozenset[str], permiso: str | None, ruta: Ruta
+) -> bool:
+    from app.modules.seguridad import funciones
+    from app.modules.seguridad.funciones_catalogo import funcion_api
+
+    # Con el modelo de funciones, manda lo que hoy tenga habilitado el jefe
+    funcion = funcion_api(*ruta) if funciones.activa() else None
+    if funcion is not None:
+        return funcion in funciones.efectivos(cast("Usuario", delegante)).funciones
+    return bool(roles & set(delegante.roles)) and (
+        permiso is None or permiso in delegante.permisos
+    )
+
+
+def _vigentes(
+    usuario: Usuario, roles: frozenset[str], permiso: str | None, ruta: Ruta
+) -> list[Delegacion]:
+    """Encargos de hoy cuyo delegante puede hacer esto en la agencia del reemplazo."""
+    return [
+        d for d in _del_usuario(usuario) if _puede(d.delegante, roles, permiso, ruta)
+    ]
+
+
+# Decisiones que la pantalla puede ofrecer; el permiso de cada una sale de RUTAS
+ACCIONES: dict[str, Ruta] = {
+    clave: ("POST", "/api/v1" + ruta)
+    for clave, ruta in (
+        ("boveda.arqueo.aprobar", "/boveda/arqueos/0/aprobacion"),
+        ("boveda.novedad.resolver", "/boveda/arqueos/0/resolucion-novedad"),
+        ("boveda.movimiento.aprobar", "/boveda/solicitudes-movimiento/0/aprobacion"),
+        ("boveda.movimiento.rechazar", "/boveda/solicitudes-movimiento/0/rechazo"),
+        ("caja.cuadre.autorizar", "/caja/jornadas/0/cuadre/autorizacion"),
+        ("caja.dotacion.confirmar", "/caja/solicitudes-dotacion/0/confirmacion"),
+        ("caja.dotacion.rechazar", "/caja/solicitudes-dotacion/0/rechazo"),
+        ("caja.devolucion.confirmar", "/caja/jornadas/0/devoluciones"),
+        ("creditos.solicitud.resolver", "/creditos/solicitudes/0/resolucion"),
+        (
+            "creditos.refinanciacion.decidir",
+            "/creditos/0/refinanciaciones/0/decision",
+        ),
+    )
+}
+
+
+def mios(usuario: Usuario) -> list[tuple[Delegacion, list[str]]]:
+    """Qué puede decidir hoy por cada encargo, con las mismas reglas que `aplica`.
+    Se omiten los encargos que no delegan ninguna de estas acciones."""
+    resultado = []
+    for delegacion in _del_usuario(usuario):
+        acciones = [
+            clave
+            for clave, ruta in ACCIONES.items()
+            for metodo, patron, roles, permiso in RUTAS
+            if metodo == ruta[0]
+            and patron.fullmatch(ruta[1])
+            and _puede(delegacion.delegante, roles, permiso, ruta)
+        ]
+        if acciones:
+            resultado.append((delegacion, acciones))
+    return resultado
 
 
 def aplica(request: Request, usuario: Usuario) -> bool:
