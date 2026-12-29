@@ -392,6 +392,10 @@ entidad POST /api/v1/parametros/limites-operacion
 entidad GET /api/v1/parametros/limites-operacion/acumulado
 entidad GET /api/v1/parametros/limites-operacion/grupos
 entidad PATCH /api/v1/parametros/limites-operacion/{id_limite}
+entidad GET /api/v1/parametros/series-indices
+entidad POST /api/v1/parametros/series-indices
+entidad GET /api/v1/parametros/series-indices/{codigo}/valores
+entidad POST /api/v1/parametros/series-indices/{codigo}/valores
 entidad GET /api/v1/parametros/tema
 entidad GET /api/v1/parametros/{clave}
 entidad POST /api/v1/parametros/{clave}/valores

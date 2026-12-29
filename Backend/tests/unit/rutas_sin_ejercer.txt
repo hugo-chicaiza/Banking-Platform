@@ -181,6 +181,8 @@ POST /api/v1/parametros/comisiones/{idComision}/impuestos
 POST /api/v1/parametros/exoneraciones
 POST /api/v1/parametros/feriados
 POST /api/v1/parametros/limites-operacion
+POST /api/v1/parametros/series-indices
+POST /api/v1/parametros/series-indices/{codigo}/valores
 POST /api/v1/productos
 POST /api/v1/productos/{id_producto}/subproductos
 POST /api/v1/pruebas/pin-block

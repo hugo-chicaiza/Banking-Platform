@@ -31,6 +31,7 @@ from app.modules.parametros import (
     limites_api,
     mantenimiento,
     repository,
+    series_api,
     service,
 )
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
@@ -237,9 +238,10 @@ def consultar_tema(conn: Db, response: Response) -> AparienciaTema:
     return AparienciaTema(color_tema=color, origen=origen)
 
 
-# E1-11 (#368): feriados y límites operativos, rutas estáticas antes de /{clave}
+# E1-11 (#368) y PAR-I03 (#867): feriados, límites y series, antes de /{clave}
 router.include_router(feriados_api.router)
 router.include_router(limites_api.router)
+router.include_router(series_api.router)
 
 # Despues de las rutas estaticas E1-12 para evitar capturarlas con /{clave}.
 router_e112 = router
