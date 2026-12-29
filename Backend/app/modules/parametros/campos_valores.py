@@ -45,6 +45,7 @@ _CAMPOS = text("""
       AND (:incluir_personales=1 OR c.EsPersonal=0)
       AND (:solo_personales=0 OR c.EsPersonal=1)
       AND (:clave IS NULL OR c.Clave=:clave)
+      AND (:id_campo IS NULL OR c.IdCampo=:id_campo)
     ORDER BY c.Clave,r.Rol
 """)
 _GUARDAR = text("""
@@ -83,6 +84,7 @@ def cargar_campos(
     solo_personales: bool = False,
     leer_valores: bool = True,
     clave: str | None = None,
+    id_campo: int | None = None,
 ) -> list[Vinculo]:
     grupos: dict[int, list[RowMapping]] = {}
     for fila in conn.execute(
@@ -93,6 +95,7 @@ def cargar_campos(
             "solo_personales": solo_personales,
             "leer_valores": leer_valores,
             "clave": clave,
+            "id_campo": id_campo,
         },
     ).mappings():
         grupos.setdefault(fila["IdCampo"], []).append(fila)
