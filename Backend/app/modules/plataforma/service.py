@@ -898,7 +898,7 @@ def _completos() -> HTTPException:
 
 
 def _promover_vinculado(
-    conn: Connection, fila: repository.Fila, deshacer: auth_service.Deshacer
+    conn: Connection, fila: auth_repository.Fila, deshacer: auth_service.Deshacer
 ) -> None:
     """Suma Administrador a quien ya ingresó, conservando sus demás roles. En
     `deshacer` deja cómo devolver los roles del proveedor si la transacción no se
