@@ -22,6 +22,7 @@ from app.core.security.operador import IdInterno, exigir_agencia, exigir_id_inte
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.caja.schemas import INT32_MAX, Texto500
+from app.modules.catalogos import motivos_reverso
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.creditos import pagos as pagos_credito
 from app.modules.parametros.banderas import requiere_funcion
@@ -138,6 +139,27 @@ def listar_transacciones(
 
 
 # --- TRX-02: detalle de transacción ----------
+
+
+@router.get(
+    "/motivos-reverso",
+    operation_id="TRXMOTIVOSREVERSO",
+    openapi_extra={
+        "x-roles": ["CAJERO", "SUPERVISOR"],
+        "x-permissions": ["trx-reversar"],
+    },
+)
+def consultar_motivos_reverso(
+    usuario: Annotated[Usuario, Depends(require_roles("CAJERO", "SUPERVISOR"))],
+    conn: Conexion,
+) -> list[motivos_reverso.MotivoVigente]:
+    if "trx-reversar" not in usuario.permisos:
+        raise problema(
+            403,
+            "SIN_PERMISO",
+            "Falta el permiso efectivo para solicitar esta operación.",
+        )
+    return motivos_reverso.vigentes(conn, ahora_ecuador().date())
 
 
 @router.get(
@@ -269,6 +291,12 @@ def _reversar_pago_credito(
                 }
             ]
         )
+    if datos.codigo_motivo is not None:
+        raise problema(
+            400,
+            "DATOS_INVALIDOS",
+            "El código del motivo aplica al reverso de ventanilla.",
+        )
     with (
         funcion_pendiente("FUNCION_TRANSACCION_REVERSO", conn, usuario),
         conn.begin(),
@@ -316,16 +344,20 @@ def _solicitar_reverso(
     objetivo = Objetivo(reversos.OBJETIVO, str(id_transaccion), exigir_agencia(usuario))
     propuesta = reversos.PropuestaReverso(
         motivo=motivo.motivo,
+        codigo_motivo=motivo.codigo_motivo,
         desglose=motivo.desglose,
         id_solicitante=actor.id_interno,
         organizacion=actor.organizacion,
         ip=ip_cliente(request.scope) or "",
     )
+    contenido = propuesta.model_dump(mode="json", by_alias=True)
+    if propuesta.codigo_motivo is None:
+        contenido.pop("codigoMotivo")
     id_solicitud = aprobaciones.servicio().solicitar(
         actor,
         reversos.CODIGO,
         objetivo,
-        propuesta.model_dump(mode="json", by_alias=True),
+        contenido,
         ahora_ecuador().date(),
         aprobaciones.contexto(request, usuario),
         conexion_objetivo=conn,

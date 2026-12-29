@@ -35,7 +35,13 @@ from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.boveda.schemas import INT32_MAX
-from app.modules.organizacion import actividades, bovedas_agencia, segmento, service
+from app.modules.organizacion import (
+    actividades,
+    bovedas_agencia,
+    campos_oficina,
+    segmento,
+    service,
+)
 from app.modules.organizacion.aprobacion import CODIGO_BAJA, TIPO_OBJETIVO
 from app.modules.organizacion.schemas import (
     ActividadConfigurada,
@@ -141,6 +147,7 @@ router = APIRouter(
 
 Db = Annotated[Connection, Depends(cooperativa)]
 IdAgenciaPath = Annotated[str, Path(pattern=r"^[0-9A-Z]{3}$")]
+router.include_router(campos_oficina.router)
 IdBovedaPath = Annotated[int, Path(alias="idBoveda", gt=0, le=INT32_MAX)]
 
 

@@ -1,84 +1,6 @@
 {
   "components": {
     "schemas": {
-      "ActividadConfigurada": {
-        "properties": {
-          "codigoTransaccion": {
-            "title": "Codigotransaccion",
-            "type": "string"
-          },
-          "idProducto": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idproducto"
-          },
-          "permitida": {
-            "title": "Permitida",
-            "type": "boolean"
-          },
-          "tipoAgencia": {
-            "enum": [
-              "Matriz",
-              "Sucursal",
-              "Agencia",
-              "Ventanilla",
-              "Movil",
-              "CNB"
-            ],
-            "title": "Tipoagencia",
-            "type": "string"
-          }
-        },
-        "required": [
-          "tipoAgencia",
-          "codigoTransaccion",
-          "idProducto",
-          "permitida"
-        ],
-        "title": "ActividadConfigurada",
-        "type": "object"
-      },
-      "ActividadOficina": {
-        "additionalProperties": false,
-        "properties": {
-          "codigoTransaccion": {
-            "maxLength": 30,
-            "minLength": 1,
-            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-            "title": "Codigotransaccion",
-            "type": "string"
-          },
-          "idProducto": {
-            "anyOf": [
-              {
-                "maximum": 2147483647.0,
-                "minimum": 1.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Idproducto"
-          },
-          "permitida": {
-            "title": "Permitida",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "codigoTransaccion",
-          "permitida"
-        ],
-        "title": "ActividadOficina",
-        "type": "object"
-      },
       "AgenciaCreate": {
         "additionalProperties": false,
         "properties": {
@@ -88,20 +10,6 @@
             "pattern": "^[A-Z0-9-]+$",
             "title": "Codigo",
             "type": "string"
-          },
-          "codigoSeps": {
-            "anyOf": [
-              {
-                "maxLength": 20,
-                "minLength": 1,
-                "pattern": "^[A-Z0-9-]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigoseps"
           },
           "direccion": {
             "anyOf": [
@@ -117,65 +25,11 @@
             ],
             "title": "Direccion"
           },
-          "fechaInformeAsambleaApertura": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechainformeasambleaapertura"
-          },
           "idCiudad": {
             "maximum": 2147483647.0,
             "minimum": 1.0,
             "title": "Idciudad",
             "type": "integer"
-          },
-          "permisoFuncionamiento": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Permisofuncionamiento"
-          },
-          "resolucionApertura": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolucionapertura"
-          },
-          "responsable": {
-            "anyOf": [
-              {
-                "maxLength": 150,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Responsable"
           },
           "telefono": {
             "anyOf": [
@@ -194,11 +48,7 @@
           "tipoAgencia": {
             "enum": [
               "Matriz",
-              "Sucursal",
-              "Agencia",
-              "Ventanilla",
-              "Movil",
-              "CNB"
+              "Sucursal"
             ],
             "title": "Tipoagencia",
             "type": "string"
@@ -287,20 +137,6 @@
             ],
             "title": "Codigo"
           },
-          "codigoSeps": {
-            "anyOf": [
-              {
-                "maxLength": 20,
-                "minLength": 1,
-                "pattern": "^[A-Z0-9-]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigoseps"
-          },
           "direccion": {
             "anyOf": [
               {
@@ -330,30 +166,6 @@
             ],
             "title": "Estado"
           },
-          "fechaInformeAsambleaApertura": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechainformeasambleaapertura"
-          },
-          "fechaInformeAsambleaCierre": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechainformeasambleacierre"
-          },
           "idCiudad": {
             "anyOf": [
               {
@@ -381,48 +193,6 @@
             ],
             "title": "Motivo"
           },
-          "permisoFuncionamiento": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Permisofuncionamiento"
-          },
-          "resolucionApertura": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolucionapertura"
-          },
-          "responsable": {
-            "anyOf": [
-              {
-                "maxLength": 150,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Responsable"
-          },
           "telefono": {
             "anyOf": [
               {
@@ -442,11 +212,7 @@
               {
                 "enum": [
                   "Matriz",
-                  "Sucursal",
-                  "Agencia",
-                  "Ventanilla",
-                  "Movil",
-                  "CNB"
+                  "Sucursal"
                 ],
                 "type": "string"
               },
@@ -613,64 +379,87 @@
         "title": "BovedaEstadoUpdate",
         "type": "object"
       },
-      "CierreAgencia": {
-        "additionalProperties": false,
+      "CampoVista": {
         "properties": {
-          "cierreDispuestoPorControl": {
-            "default": false,
-            "title": "Cierredispuestoporcontrol",
+          "clave": {
+            "title": "Clave",
+            "type": "string"
+          },
+          "editable": {
+            "title": "Editable",
             "type": "boolean"
           },
-          "fechaAvisoCierre": {
+          "etiqueta": {
+            "title": "Etiqueta",
+            "type": "string"
+          },
+          "obligatorio": {
+            "title": "Obligatorio",
+            "type": "boolean"
+          },
+          "tipo": {
+            "enum": [
+              "TEXTO",
+              "ENTERO",
+              "DECIMAL",
+              "FECHA",
+              "BOOLEANO"
+            ],
+            "title": "Tipo",
+            "type": "string"
+          },
+          "valor": {
             "anyOf": [
               {
-                "format": "date",
                 "type": "string"
               },
               {
                 "type": "null"
               }
             ],
-            "title": "Fechaavisocierre"
-          },
-          "fechaCierre": {
-            "format": "date",
-            "title": "Fechacierre",
-            "type": "string"
-          },
-          "fechaInformeAsambleaCierre": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechainformeasambleacierre"
-          },
-          "motivo": {
-            "maxLength": 300,
-            "minLength": 1,
-            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-            "title": "Motivo",
-            "type": "string"
-          },
-          "resolucionCierre": {
-            "maxLength": 100,
-            "minLength": 1,
-            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-            "title": "Resolucioncierre",
-            "type": "string"
+            "title": "Valor"
           }
         },
         "required": [
-          "fechaCierre",
-          "resolucionCierre",
-          "motivo"
+          "clave",
+          "etiqueta",
+          "tipo",
+          "editable",
+          "obligatorio",
+          "valor"
         ],
-        "title": "CierreAgencia",
+        "title": "CampoVista",
+        "type": "object"
+      },
+      "CamposEntrada": {
+        "additionalProperties": false,
+        "properties": {
+          "valores": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "maxProperties": 100,
+            "title": "Valores",
+            "type": "object"
+          }
+        },
+        "required": [
+          "valores"
+        ],
+        "title": "CamposEntrada",
         "type": "object"
       },
       "ConfiguracionBovedasAgencia": {
@@ -705,82 +494,9 @@
         "title": "ConfiguracionBovedasAgencia",
         "type": "object"
       },
-      "CuentaAsignada": {
-        "properties": {
-          "estado": {
-            "title": "Estado",
-            "type": "string"
-          },
-          "idCuenta": {
-            "title": "Idcuenta",
-            "type": "integer"
-          },
-          "numeroCuenta": {
-            "title": "Numerocuenta",
-            "type": "string"
-          }
-        },
-        "required": [
-          "idCuenta",
-          "numeroCuenta",
-          "estado"
-        ],
-        "title": "CuentaAsignada",
-        "type": "object"
-      },
       "Entidad": {
         "description": "Datos persistidos de la única entidad, incluidos los campos de auditoría.",
         "properties": {
-          "codigoInterno": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigointerno"
-          },
-          "codigosControl": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigoscontrol"
-          },
-          "datosAdicionales": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Datosadicionales"
-          },
-          "direccion": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Direccion"
-          },
           "email": {
             "anyOf": [
               {
@@ -848,17 +564,6 @@
             "title": "Razonsocial",
             "type": "string"
           },
-          "referenciaAutorizacionTerceros": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Referenciaautorizacionterceros"
-          },
           "representanteLegal": {
             "title": "Representantelegal",
             "type": "string"
@@ -899,21 +604,6 @@
               }
             ],
             "title": "Telefono"
-          },
-          "tipoCooperativa": {
-            "anyOf": [
-              {
-                "enum": [
-                  "Abierta",
-                  "Cerrada"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tipocooperativa"
           },
           "tipoOrganizacion": {
             "title": "Tipoorganizacion",
@@ -947,89 +637,13 @@
         "examples": [
           {
             "fechaConstitucion": "2000-01-01",
-            "identificacionRepresentante": "1710034065",
+            "identificacionRepresentante": "AB12345",
             "razonSocial": "Cooperativa de prueba",
             "representanteLegal": "Representante de prueba",
             "ruc": "1790000000001"
           }
         ],
         "properties": {
-          "codigoInterno": {
-            "anyOf": [
-              {
-                "maxLength": 20,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigointerno"
-          },
-          "codigosControl": {
-            "anyOf": [
-              {
-                "maxProperties": 15,
-                "patternProperties": {
-                  "^[^\\x00-\\x1f\\x7f]+$": {
-                    "maxLength": 100,
-                    "minLength": 1,
-                    "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                    "type": "string"
-                  }
-                },
-                "propertyNames": {
-                  "maxLength": 40,
-                  "minLength": 1
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigoscontrol"
-          },
-          "datosAdicionales": {
-            "anyOf": [
-              {
-                "maxProperties": 15,
-                "patternProperties": {
-                  "^[^\\x00-\\x1f\\x7f]+$": {
-                    "maxLength": 100,
-                    "minLength": 1,
-                    "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                    "type": "string"
-                  }
-                },
-                "propertyNames": {
-                  "maxLength": 40,
-                  "minLength": 1
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Datosadicionales"
-          },
-          "direccion": {
-            "anyOf": [
-              {
-                "maxLength": 250,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Direccion"
-          },
           "email": {
             "anyOf": [
               {
@@ -1058,8 +672,8 @@
           },
           "identificacionRepresentante": {
             "maxLength": 13,
-            "minLength": 10,
-            "pattern": "^[0-9]{10}(001)?$",
+            "minLength": 5,
+            "pattern": "^[0-9A-Z]{5,13}$",
             "title": "Identificacionrepresentante",
             "type": "string"
           },
@@ -1093,20 +707,6 @@
             "pattern": "\\S",
             "title": "Razonsocial",
             "type": "string"
-          },
-          "referenciaAutorizacionTerceros": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Referenciaautorizacionterceros"
           },
           "representanteLegal": {
             "maxLength": 250,
@@ -1158,21 +758,6 @@
               }
             ],
             "title": "Telefono"
-          },
-          "tipoCooperativa": {
-            "anyOf": [
-              {
-                "enum": [
-                  "Abierta",
-                  "Cerrada"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tipocooperativa"
           },
           "tipoOrganizacion": {
             "default": "Cooperativa de Ahorro y Credito",
@@ -1204,82 +789,6 @@
         ],
         "minProperties": 1,
         "properties": {
-          "codigoInterno": {
-            "anyOf": [
-              {
-                "maxLength": 20,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigointerno"
-          },
-          "codigosControl": {
-            "anyOf": [
-              {
-                "maxProperties": 15,
-                "patternProperties": {
-                  "^[^\\x00-\\x1f\\x7f]+$": {
-                    "maxLength": 100,
-                    "minLength": 1,
-                    "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                    "type": "string"
-                  }
-                },
-                "propertyNames": {
-                  "maxLength": 40,
-                  "minLength": 1
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigoscontrol"
-          },
-          "datosAdicionales": {
-            "anyOf": [
-              {
-                "maxProperties": 15,
-                "patternProperties": {
-                  "^[^\\x00-\\x1f\\x7f]+$": {
-                    "maxLength": 100,
-                    "minLength": 1,
-                    "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                    "type": "string"
-                  }
-                },
-                "propertyNames": {
-                  "maxLength": 40,
-                  "minLength": 1
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Datosadicionales"
-          },
-          "direccion": {
-            "anyOf": [
-              {
-                "maxLength": 250,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Direccion"
-          },
           "email": {
             "anyOf": [
               {
@@ -1307,8 +816,8 @@
           },
           "identificacionRepresentante": {
             "maxLength": 13,
-            "minLength": 10,
-            "pattern": "^[0-9]{10}(001)?$",
+            "minLength": 5,
+            "pattern": "^[0-9A-Z]{5,13}$",
             "title": "Identificacionrepresentante",
             "type": "string"
           },
@@ -1342,20 +851,6 @@
             "pattern": "\\S",
             "title": "Razonsocial",
             "type": "string"
-          },
-          "referenciaAutorizacionTerceros": {
-            "anyOf": [
-              {
-                "maxLength": 100,
-                "minLength": 1,
-                "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Referenciaautorizacionterceros"
           },
           "representanteLegal": {
             "maxLength": 250,
@@ -1408,21 +903,6 @@
             ],
             "title": "Telefono"
           },
-          "tipoCooperativa": {
-            "anyOf": [
-              {
-                "enum": [
-                  "Abierta",
-                  "Cerrada"
-                ],
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Tipocooperativa"
-          },
           "tipoOrganizacion": {
             "maxLength": 60,
             "minLength": 1,
@@ -1432,34 +912,6 @@
           }
         },
         "title": "EntidadUpdate",
-        "type": "object"
-      },
-      "MatrizOficina": {
-        "additionalProperties": false,
-        "description": "Sustituye la matriz del tipo: lo que no figure queda sin permiso.",
-        "properties": {
-          "actividades": {
-            "items": {
-              "$ref": "#/components/schemas/ActividadOficina"
-            },
-            "maxItems": 500,
-            "minItems": 1,
-            "title": "Actividades",
-            "type": "array"
-          },
-          "motivo": {
-            "maxLength": 300,
-            "minLength": 1,
-            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-            "title": "Motivo",
-            "type": "string"
-          }
-        },
-        "required": [
-          "actividades",
-          "motivo"
-        ],
-        "title": "MatrizOficina",
         "type": "object"
       },
       "PropuestaEliminacionAgencia": {
@@ -1491,52 +943,6 @@
         "title": "PropuestaEliminacionAgencia",
         "type": "object"
       },
-      "ReasignacionCuentas": {
-        "additionalProperties": false,
-        "properties": {
-          "idAgenciaDestino": {
-            "pattern": "^[0-9A-Z]{3}$",
-            "title": "Idagenciadestino",
-            "type": "string"
-          },
-          "motivo": {
-            "maxLength": 300,
-            "minLength": 1,
-            "pattern": "^[^\\x00-\\x1f\\x7f]+$",
-            "title": "Motivo",
-            "type": "string"
-          }
-        },
-        "required": [
-          "idAgenciaDestino",
-          "motivo"
-        ],
-        "title": "ReasignacionCuentas",
-        "type": "object"
-      },
-      "ReasignacionResultado": {
-        "properties": {
-          "cuentasReasignadas": {
-            "title": "Cuentasreasignadas",
-            "type": "integer"
-          },
-          "idAgencia": {
-            "title": "Idagencia",
-            "type": "string"
-          },
-          "idAgenciaDestino": {
-            "title": "Idagenciadestino",
-            "type": "string"
-          }
-        },
-        "required": [
-          "idAgencia",
-          "idAgenciaDestino",
-          "cuentasReasignadas"
-        ],
-        "title": "ReasignacionResultado",
-        "type": "object"
-      },
       "RestauracionAgencia": {
         "additionalProperties": false,
         "properties": {
@@ -1552,125 +958,6 @@
           "motivo"
         ],
         "title": "RestauracionAgencia",
-        "type": "object"
-      },
-      "SegmentoRegistro": {
-        "additionalProperties": false,
-        "properties": {
-          "activosCorte": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "number"
-              },
-              {
-                "maxLength": 100,
-                "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
-                "type": "string"
-              }
-            ],
-            "title": "Activoscorte"
-          },
-          "anio": {
-            "maximum": 2100.0,
-            "minimum": 2020.0,
-            "title": "Anio",
-            "type": "integer"
-          },
-          "fechaCorte": {
-            "format": "date",
-            "title": "Fechacorte",
-            "type": "string"
-          }
-        },
-        "required": [
-          "anio",
-          "fechaCorte",
-          "activosCorte"
-        ],
-        "title": "SegmentoRegistro",
-        "type": "object"
-      },
-      "SegmentoVigencia": {
-        "properties": {
-          "activosCorte": {
-            "title": "Activoscorte",
-            "type": "number"
-          },
-          "anio": {
-            "title": "Anio",
-            "type": "integer"
-          },
-          "fechaCorte": {
-            "format": "date",
-            "title": "Fechacorte",
-            "type": "string"
-          },
-          "segmento": {
-            "title": "Segmento",
-            "type": "integer"
-          },
-          "vigenteDesde": {
-            "format": "date",
-            "title": "Vigentedesde",
-            "type": "string"
-          },
-          "vigenteHasta": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Vigentehasta"
-          }
-        },
-        "required": [
-          "anio",
-          "fechaCorte",
-          "activosCorte",
-          "segmento",
-          "vigenteDesde",
-          "vigenteHasta"
-        ],
-        "title": "SegmentoVigencia",
-        "type": "object"
-      },
-      "SituacionCierre": {
-        "properties": {
-          "bloqueos": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Bloqueos",
-            "type": "array"
-          },
-          "cuentas": {
-            "items": {
-              "$ref": "#/components/schemas/CuentaAsignada"
-            },
-            "title": "Cuentas",
-            "type": "array"
-          },
-          "idAgencia": {
-            "title": "Idagencia",
-            "type": "string"
-          },
-          "totalCuentas": {
-            "title": "Totalcuentas",
-            "type": "integer"
-          }
-        },
-        "required": [
-          "idAgencia",
-          "totalCuentas",
-          "cuentas",
-          "bloqueos"
-        ],
-        "title": "SituacionCierre",
         "type": "object"
       },
       "SolicitudAceptada": {
@@ -1702,31 +989,9 @@
       },
       "app__modules__organizacion__schemas__Agencia": {
         "properties": {
-          "cierreDispuestoPorControl": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Cierredispuestoporcontrol"
-          },
           "codigo": {
             "title": "Codigo",
             "type": "string"
-          },
-          "codigoSeps": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Codigoseps"
           },
           "direccion": {
             "anyOf": [
@@ -1749,58 +1014,10 @@
             "title": "Estado",
             "type": "string"
           },
-          "fechaAvisoCierre": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechaavisocierre"
-          },
-          "fechaCierre": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechacierre"
-          },
           "fechaCreacion": {
             "format": "date-time",
             "title": "Fechacreacion",
             "type": "string"
-          },
-          "fechaInformeAsambleaApertura": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechainformeasambleaapertura"
-          },
-          "fechaInformeAsambleaCierre": {
-            "anyOf": [
-              {
-                "format": "date",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Fechainformeasambleacierre"
           },
           "idAgencia": {
             "title": "Idagencia",
@@ -1809,50 +1026,6 @@
           "idCiudad": {
             "title": "Idciudad",
             "type": "integer"
-          },
-          "permisoFuncionamiento": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Permisofuncionamiento"
-          },
-          "resolucionApertura": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolucionapertura"
-          },
-          "resolucionCierre": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Resolucioncierre"
-          },
-          "responsable": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Responsable"
           },
           "telefono": {
             "anyOf": [
@@ -1868,11 +1041,7 @@
           "tipoAgencia": {
             "enum": [
               "Matriz",
-              "Sucursal",
-              "Agencia",
-              "Ventanilla",
-              "Movil",
-              "CNB"
+              "Sucursal"
             ],
             "title": "Tipoagencia",
             "type": "string"
@@ -1897,1174 +1066,6 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/api/v1/organizacion/actividades-oficina": {
-      "get": {
-        "description": "Un tipo de oficina que no figura no está configurado y admite todo.",
-        "operationId": "OrganizacionActividadOficinaListar",
-        "parameters": [
-          {
-            "in": "query",
-            "name": "tipoAgencia",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "enum": [
-                    "Matriz",
-                    "Sucursal",
-                    "Agencia",
-                    "Ventanilla",
-                    "Movil",
-                    "CNB"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "Tipoagencia"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/ActividadConfigurada"
-                  },
-                  "title": "Response Organizacionactividadoficinalistar",
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyCookie": []
-          }
-        ],
-        "summary": "Listar Actividades",
-        "tags": [
-          "organizacion"
-        ],
-        "x-roles": [
-          "ADMIN",
-          "SUPERVISOR",
-          "AUDITOR"
-        ]
-      }
-    },
-    "/api/v1/organizacion/actividades-oficina/{tipoAgencia}": {
-      "put": {
-        "operationId": "OrganizacionActividadOficinaGuardar",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "tipoAgencia",
-            "required": true,
-            "schema": {
-              "enum": [
-                "Matriz",
-                "Sucursal",
-                "Agencia",
-                "Ventanilla",
-                "Movil",
-                "CNB"
-              ],
-              "title": "Tipoagencia",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/MatrizOficina"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/ActividadConfigurada"
-                  },
-                  "title": "Response Organizacionactividadoficinaguardar",
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyCookie": []
-          }
-        ],
-        "summary": "Guardar Actividades",
-        "tags": [
-          "organizacion"
-        ],
-        "x-roles": [
-          "ADMIN"
-        ]
-      }
-    },
     "/api/v1/organizacion/agencias": {
       "get": {
         "operationId": "AgenciaListar",
@@ -4802,9 +2803,7 @@
           "organizacion"
         ],
         "x-roles": [
-          "ADMIN",
-          "SUPERVISOR",
-          "AUDITOR"
+          "ADMIN"
         ]
       },
       "patch": {
@@ -5949,9 +3948,7 @@
           "organizacion"
         ],
         "x-roles": [
-          "ADMIN",
-          "SUPERVISOR",
-          "AUDITOR"
+          "ADMIN"
         ]
       },
       "post": {
@@ -7110,10 +5107,9 @@
         ]
       }
     },
-    "/api/v1/organizacion/agencias/{id_agencia}/cierre": {
+    "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales": {
       "get": {
-        "description": "Cuentas por reasignar y lo demás que impide cerrar la oficina.",
-        "operationId": "OrganizacionAgenciaSituacionCierre",
+        "operationId": "consultar_api_v1_organizacion_agencias__id_agencia__campos_adicionales_get",
         "parameters": [
           {
             "in": "path",
@@ -7131,7 +5127,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SituacionCierre"
+                  "items": {
+                    "$ref": "#/components/schemas/CampoVista"
+                  },
+                  "title": "Response Consultar Api V1 Organizacion Agencias  Id Agencia  Campos Adicionales Get",
+                  "type": "array"
                 }
               }
             },
@@ -7483,7 +5483,7 @@
                 }
               }
             },
-            "description": "Unprocessable Content"
+            "description": "Unprocessable Entity"
           },
           "429": {
             "content": {
@@ -7665,19 +5665,15 @@
             "APIKeyCookie": []
           }
         ],
-        "summary": "Situacion Cierre",
-        "tags": [
-          "organizacion"
-        ],
+        "summary": "Consultar",
         "x-roles": [
           "ADMIN",
           "SUPERVISOR",
           "AUDITOR"
         ]
       },
-      "post": {
-        "description": "El cierre lo aprueba una segunda persona; exige resolución y aviso previo.",
-        "operationId": "OrganizacionAgenciaSolicitarCierre",
+      "put": {
+        "operationId": "guardar_api_v1_organizacion_agencias__id_agencia__campos_adicionales_put",
         "parameters": [
           {
             "in": "path",
@@ -7694,21 +5690,14 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CierreAgencia"
+                "$ref": "#/components/schemas/CamposEntrada"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SolicitudAceptada"
-                }
-              }
-            },
+          "204": {
             "description": "Successful Response"
           },
           "400": {
@@ -8057,7 +6046,7 @@
                 }
               }
             },
-            "description": "Unprocessable Content"
+            "description": "Unprocessable Entity"
           },
           "429": {
             "content": {
@@ -8239,583 +6228,7 @@
             "APIKeyCookie": []
           }
         ],
-        "summary": "Solicitar Cierre",
-        "tags": [
-          "organizacion"
-        ],
-        "x-roles": [
-          "ADMIN"
-        ]
-      }
-    },
-    "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion": {
-      "post": {
-        "operationId": "OrganizacionAgenciaReasignarCuentas",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "id_agencia",
-            "required": true,
-            "schema": {
-              "pattern": "^[0-9A-Z]{3}$",
-              "title": "Id Agencia",
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ReasignacionCuentas"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReasignacionResultado"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyCookie": []
-          }
-        ],
-        "summary": "Reasignar Cuentas",
-        "tags": [
-          "organizacion"
-        ],
+        "summary": "Guardar",
         "x-roles": [
           "ADMIN"
         ]
@@ -9999,7 +7412,7 @@
     },
     "/api/v1/organizacion/entidad": {
       "get": {
-        "description": "Devuelve la entidad en curso, incluso si está inactiva.\n\nRequiere sesión y rol ASESOR o ADMIN. Si falta el registro, responde\n404 ENTIDAD_NO_ENCONTRADA.",
+        "description": "Devuelve la entidad con IdEntidad = 1, incluso si está inactiva.\n\nRequiere sesión y rol ASESOR o ADMIN. Si falta el registro, responde\n404 ENTIDAD_NO_ENCONTRADA.",
         "operationId": "EntidadObtener",
         "responses": {
           "200": {
@@ -10550,7 +7963,7 @@
         ]
       },
       "patch": {
-        "description": "Actualiza la entidad en curso y devuelve todos sus datos persistidos.\n\nRequiere ADMIN. Envíe al menos un campo editable. Omitir un campo conserva\nsu valor y null vacía los campos anulables. Los campos idEntidad,\nfechaRegistro y modificadoPor son administrados por el backend.\nModificadoPor se obtiene de la sesión. Un cuerpo inválido responde\n400 DATOS_INVALIDOS. Una entidad inexistente responde\n404 ENTIDAD_NO_ENCONTRADA. Repetir los valores actuales devuelve 200\nsin otra escritura de auditoría. Los cambios efectivos se auditan\ndespués del commit mediante el mecanismo best-effort existente.",
+        "description": "Actualiza IdEntidad = 1 y devuelve todos sus datos persistidos.\n\nRequiere ADMIN. Envíe al menos un campo editable. Omitir un campo conserva\nsu valor y null vacía los campos anulables. Los campos idEntidad,\nfechaRegistro y modificadoPor son administrados por el backend.\nModificadoPor se obtiene de la sesión. Un cuerpo inválido responde\n400 DATOS_INVALIDOS. Una entidad inexistente responde\n404 ENTIDAD_NO_ENCONTRADA. Repetir los valores actuales devuelve 200\nsin otra escritura de auditoría. Los cambios efectivos se auditan\ndespués del commit mediante el mecanismo best-effort existente.",
         "operationId": "EntidadEditar",
         "requestBody": {
           "content": {
@@ -11110,7 +8523,7 @@
         ]
       },
       "post": {
-        "description": "Crea el registro de la entidad en curso. Requiere ADMIN.\n\nDevuelve 201 con la entidad persistida. Si el registro ya existe, responde\n409 ENTIDAD_YA_EXISTE. Los campos idEntidad, fechaRegistro y modificadoPor\nson administrados por el backend. SQL Server asigna FechaRegistro y\nModificadoPor se obtiene de la sesión. El contrato exige ruc, razonSocial,\nfechaConstitucion, representanteLegal e identificacionRepresentante.\nTipoOrganizacion toma 'Cooperativa de Ahorro y Credito' y Estado toma 'A'\ncuando se omiten. Los campos anulables omitidos se guardan como NULL.\nLa creación se audita después del commit.",
+        "description": "Crea el registro inicial con IdEntidad = 1. Requiere ADMIN.\n\nDevuelve 201 con la entidad persistida. Si el registro ya existe, responde\n409 ENTIDAD_YA_EXISTE. Los campos idEntidad, fechaRegistro y modificadoPor\nson administrados por el backend. SQL Server asigna FechaRegistro y\nModificadoPor se obtiene de la sesión. El contrato exige ruc, razonSocial,\nfechaConstitucion, representanteLegal e identificacionRepresentante.\nTipoOrganizacion toma 'Cooperativa de Ahorro y Credito' y Estado toma 'A'\ncuando se omiten. Los campos anulables omitidos se guardan como NULL.\nLa creación se audita después del commit.",
         "operationId": "EntidadCrear",
         "requestBody": {
           "content": {
@@ -11662,1121 +9075,6 @@
           }
         ],
         "summary": "Crear la entidad",
-        "tags": [
-          "Organización"
-        ],
-        "x-roles": [
-          "ADMIN"
-        ]
-      }
-    },
-    "/api/v1/organizacion/entidad/segmentos": {
-      "get": {
-        "operationId": "EntidadSegmentoListar",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/SegmentoVigencia"
-                  },
-                  "title": "Response Entidadsegmentolistar",
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyCookie": []
-          }
-        ],
-        "summary": "Listar Segmentos",
-        "tags": [
-          "Organización"
-        ],
-        "x-roles": [
-          "ASESOR",
-          "ADMIN"
-        ]
-      },
-      "post": {
-        "operationId": "EntidadSegmentoRegistrar",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SegmentoRegistro"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/SegmentoVigencia"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "400": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Bad Request"
-          },
-          "401": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unauthorized"
-          },
-          "403": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Forbidden"
-          },
-          "404": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Not Found"
-          },
-          "409": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Conflict"
-          },
-          "422": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Unprocessable Content"
-          },
-          "429": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Too Many Requests"
-          },
-          "500": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Internal Server Error"
-          },
-          "503": {
-            "content": {
-              "application/problem+json": {
-                "schema": {
-                  "properties": {
-                    "bloqueos": {
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    },
-                    "code": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    },
-                    "errors": {
-                      "items": {
-                        "properties": {
-                          "field": {
-                            "type": "string"
-                          },
-                          "message": {
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
-                      "type": "array"
-                    },
-                    "status": {
-                      "type": "integer"
-                    },
-                    "title": {
-                      "type": "string"
-                    },
-                    "traceId": {
-                      "type": "string"
-                    },
-                    "type": {
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "type",
-                    "title",
-                    "status",
-                    "code",
-                    "detail",
-                    "traceId"
-                  ],
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Service Unavailable"
-          }
-        },
-        "security": [
-          {
-            "APIKeyCookie": []
-          }
-        ],
-        "summary": "Registrar Segmento",
         "tags": [
           "Organización"
         ],

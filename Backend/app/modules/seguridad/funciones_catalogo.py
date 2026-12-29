@@ -540,6 +540,7 @@ FUNCIONES = (
             ("GET", "/api/v1/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"),
             ("GET", "/api/v1/organizacion/actividades-oficina"),
@@ -566,6 +567,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"),
             ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"),

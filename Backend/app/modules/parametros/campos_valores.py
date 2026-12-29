@@ -68,7 +68,7 @@ class Vinculo:
 def exigir_esquema(conn: Connection) -> None:
     if conn.execute(_DISPONIBLE).scalar() is None:
         raise problema(
-            503, "CAMPOS_NO_DISPONIBLES", "Los campos adicionales no est?n instalados."
+            503, "CAMPOS_NO_DISPONIBLES", "Los campos adicionales no están instalados."
         )
 
 
