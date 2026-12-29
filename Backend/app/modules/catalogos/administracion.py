@@ -779,7 +779,7 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
     salida = []
     for clave in CATALOGOS:
         c = _catalogo(clave, conn)
-        alta_baja = _ALTA_BAJA.get(c.clave, AltaBaja())
+        alta_baja = _configuracion_alta(c)
         campos_alta = []
         for f in alta_baja.campos:
             campo = _campo_json(f, editable=True)
@@ -972,6 +972,14 @@ def _validar_fila(final: dict[str, Any]) -> None:
         raise _invalido("Valor", "en porcentaje no puede pasar de 100.")
 
 
+def _validar_vigencia(datos: dict[str, Any]) -> None:
+    desde, hasta = datos.get("vigenciaDesde"), datos.get("vigenciaHasta")
+    if desde is not None and hasta is not None and hasta < desde:
+        raise _invalido(
+            "Vigente hasta", "debe ser igual o posterior a la fecha de inicio."
+        )
+
+
 def _validar_tasa(
     _conn: Connection, actual: dict[str, Any], cambios: dict[str, Any]
 ) -> None:
@@ -1048,12 +1056,7 @@ def actualizar(
                 )
             final = {**actual, **cambios}
             if catalogo.bloquear_vigencia is not None:
-                desde, hasta = final["vigenciaDesde"], final["vigenciaHasta"]
-                if desde is not None and hasta is not None and hasta < desde:
-                    raise _invalido(
-                        "Vigente hasta",
-                        "debe ser igual o posterior a la fecha de inicio.",
-                    )
+                _validar_vigencia(final)
             else:
                 _validar_fila(final)
             if clave == "tasas-interes":
@@ -1505,6 +1508,29 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
 _DUPLICADO = re.compile(r"\((2627|2601)\)")
 _REFERENCIA = re.compile(r"\(547\)")
 
+_ALTA_UBICACION = {
+    "paises": """
+        INSERT INTO Catalogo.Paises (CodigoPais,CodigoNumerico,NombrePais,VigenciaDesde,VigenciaHasta)
+        OUTPUT inserted.CodigoPais
+        VALUES (:codigoPais,:codigoNumerico,:nombrePais,:vigenciaDesde,:vigenciaHasta)
+    """,
+    "ciudades": """
+        INSERT INTO Catalogo.Ciudad (CodigoPais,Provincia,Nombre,VigenciaDesde,VigenciaHasta)
+        OUTPUT CAST(inserted.IdCiudad AS varchar(10))
+        VALUES (:codigoPais,:provincia,:nombre,:vigenciaDesde,:vigenciaHasta)
+    """,
+}
+
+
+def _configuracion_alta(catalogo: Catalogo) -> AltaBaja:
+    alta = _ALTA_BAJA.get(catalogo.clave, AltaBaja())
+    insertar_ubicacion = _ALTA_UBICACION.get(catalogo.clave)
+    if insertar_ubicacion and catalogo.bloquear_vigencia is not None:
+        return replace(
+            alta, campos=(*alta.campos, *_CAMPOS_VIGENCIA), insertar=insertar_ubicacion
+        )
+    return alta
+
 
 def _error_bd(exc: DBAPIError, *, borrando: bool = False) -> Exception:
     """Duplicados y referencias con su código del criterio; lo demás, al traductor común."""
@@ -1557,11 +1583,11 @@ def _validar_alta(clave: str, valores: dict[str, Any]) -> None:
 
 
 def validar_alta_completa(
-    clave: str, cuerpo: dict[str, Any]
+    clave: str, cuerpo: dict[str, Any], *, catalogo: Catalogo | None = None
 ) -> tuple[AltaBaja, dict[str, Any]]:
     """Campos del alta ya validados y listos para la base."""
-    alta = _ALTA_BAJA.get(clave)
-    if alta is None or not alta.campos or alta.insertar is None:
+    alta = _configuracion_alta(catalogo or _catalogo(clave))
+    if not alta.campos or alta.insertar is None:
         raise problema(
             422, "ALTA_NO_PERMITIDA", "Este catálogo no admite altas desde aquí."
         )
@@ -1578,6 +1604,8 @@ def validar_alta_completa(
         if c.patron and isinstance(valores[c.nombre], str):
             valores[c.nombre] = valores[c.nombre].upper()
     _validar_alta(clave, valores)
+    if clave in _ALTA_UBICACION:
+        _validar_vigencia(valores)
     return alta, valores
 
 
@@ -1599,8 +1627,8 @@ def insertar(conn: Connection, alta: AltaBaja, valores: dict[str, Any]) -> str:
 def crear(
     conn: Connection, clave: str, cuerpo: dict[str, Any], usuario: Usuario, ip: str
 ) -> dict[str, Any]:
-    catalogo = _catalogo(clave)
-    alta, valores = validar_alta_completa(clave, cuerpo)
+    catalogo = _catalogo(clave, conn)
+    alta, valores = validar_alta_completa(clave, cuerpo, catalogo=catalogo)
     with auditar(
         "CREAR",
         catalogo.tabla,
@@ -1612,6 +1640,16 @@ def crear(
         try:
             id_ = insertar(conn, alta, valores)
             registro.id_registro = id_
+            if (
+                any(
+                    valores.get(campo) is not None
+                    for campo in ("vigenciaDesde", "vigenciaHasta")
+                )
+                and clave in _ALTA_UBICACION
+            ):
+                registro.confirmar(
+                    conn, cambios={"despues": json.loads(_json(valores))}
+                )
             conn.commit()
         except DBAPIError as exc:
             conn.rollback()

@@ -140,17 +140,18 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
         conn.exec_driver_sql("""
             CREATE TABLE Catalogo.Paises (
                 CodigoPais char(3) PRIMARY KEY, CodigoNumerico char(3) NOT NULL,
-                NombrePais varchar(100) NOT NULL, Estado char(1) NOT NULL
+                NombrePais varchar(100) NOT NULL, Estado char(1) NOT NULL DEFAULT 'A'
             );
             CREATE TABLE Catalogo.Ciudad (
-                IdCiudad int PRIMARY KEY, CodigoPais char(3) NOT NULL REFERENCES Catalogo.Paises(CodigoPais),
-                Nombre varchar(80) NOT NULL, Provincia varchar(80) NOT NULL, Estado char(1) NOT NULL
+                IdCiudad int IDENTITY PRIMARY KEY, CodigoPais char(3) NOT NULL REFERENCES Catalogo.Paises(CodigoPais),
+                Nombre varchar(80) NOT NULL, Provincia varchar(80) NOT NULL, Estado char(1) NOT NULL DEFAULT 'A'
             );
             INSERT Catalogo.Paises VALUES ('AAA','101','País de referencia','A'),
                                           ('BBB','102','País programado','A');
-            INSERT Catalogo.Ciudad VALUES (1,'AAA','Ciudad de referencia','Provincia','A'),
-                                          (2,'AAA','Ciudad programada','Provincia','A'),
-                                          (3,'BBB','Ciudad del país programado','Provincia','A');
+            INSERT Catalogo.Ciudad (CodigoPais,Nombre,Provincia,Estado)
+            VALUES ('AAA','Ciudad de referencia','Provincia','A'),
+                   ('AAA','Ciudad programada','Provincia','A'),
+                   ('BBB','Ciudad del país programado','Provincia','A');
             EXEC sys.sp_addextendedproperty @name=N'multientidad',@value=N'Común',
                 @level0type=N'SCHEMA',@level0name=N'Catalogo',@level1type=N'TABLE',@level1name=N'Paises';
             EXEC sys.sp_addextendedproperty @name=N'multientidad',@value=N'Común',
@@ -237,6 +238,36 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
         assert historico.status_code == 200, historico.json()
         assert {f["id"] for f in historico.json()} == {"1", "2", "3"}
 
+        simular_sesion(app, replace(usuario, id_interno=1))
+        alta_pais = http.post(
+            "/catalogos/administracion/paises",
+            json={
+                "codigoPais": "CCC",
+                "codigoNumerico": "103",
+                "nombrePais": "País nuevo",
+                **cuerpo,
+            },
+        )
+        assert alta_pais.status_code == 201, alta_pais.json()
+        assert alta_pais.json()["vigenciaDesde"] == cuerpo["vigenciaDesde"]
+        alta_ciudad = http.post(
+            "/catalogos/administracion/ciudades",
+            json={
+                "codigoPais": "AAA",
+                "provincia": "Provincia",
+                "nombre": "Ciudad nueva",
+                **cuerpo,
+            },
+        )
+        assert alta_ciudad.status_code == 201, alta_ciudad.json()
+        assert alta_ciudad.json()["vigenciaHasta"] == cuerpo["vigenciaHasta"]
+        assert "CCC" not in {
+            f["codigoPais"] for f in http.get("/catalogos/paises").json()
+        }
+        assert 4 not in {
+            f["idCiudad"] for f in http.get("/catalogos/paises/AAA/ciudades").json()
+        }
+
     with motor_oficial.connect() as conn:
         with pytest.raises(
             DBAPIError, match="Existen vigencias de países configuradas"
@@ -247,7 +278,7 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
             text("SELECT Contenido FROM Auditoria.EventoPendiente")
         ).scalars()
         auditados = [json.loads(e) for e in eventos]
-        assert {e["idObjetivo"] for e in auditados} == {"2", "BBB"}
+        assert {e["idObjetivo"] for e in auditados} == {"2", "4", "BBB", "CCC"}
         assert all(e["resultado"] == "Exitoso" for e in auditados)
 
 
