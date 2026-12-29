@@ -119,6 +119,14 @@ class BasePlataforma:
             or f["Cedula"] == cedula
         ]
 
+    def administradores_sin_vinculo(self, _conn: object) -> list[tuple[int, str, str]]:
+        habilitados = self.administradores(_conn, habilitado=True)
+        return [
+            (int(f["UsuarioID"]), str(f["NombreUsuario"]), str(f["Email"]))  # type: ignore[call-overload]
+            for f in self.usuarios.get(entidad_actual.id_actual(), [])
+            if f["UsuarioID"] in habilitados and f["KeyUsuario"] is None
+        ]
+
     def existe_duplicado(
         self,
         _conn: object,
@@ -298,6 +306,10 @@ class Entorno:
     workos: WorkOSInvitaciones
     siembras: list[tuple[int, int | None]]
     eventos: list[EventoAuditoria]
+    # Constancias escritas en la entidad destino, dentro de la transacción
+    constancias: list[tuple[int, EventoAuditoria]]
+    # Objetivos con una solicitud de rol o de alta sin terminar
+    abiertas: set[tuple[str, str]]
 
 
 @pytest.fixture
@@ -310,6 +322,21 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
     monkeypatch.setattr(repository, "obtener", base.obtener)
     monkeypatch.setattr(repository, "matriz_activa", base.matriz_activa)
     monkeypatch.setattr(repository, "administradores", base.administradores)
+    monkeypatch.setattr(
+        repository, "administradores_sin_vinculo", base.administradores_sin_vinculo
+    )
+    constancias: list[tuple[int, EventoAuditoria]] = []
+    abiertas: set[tuple[str, str]] = set()
+    monkeypatch.setattr(
+        service,
+        "registrar_en_transaccion",
+        lambda _c, e: constancias.append((entidad_actual.id_actual(), e)),
+    )
+    monkeypatch.setattr(
+        repository,
+        "solicitud_abierta",
+        lambda _c, _org, tipo, objetivo: (tipo, objetivo) in abiertas,
+    )
     monkeypatch.setattr(
         repository, "usuarios_por_identidad", base.usuarios_por_identidad
     )
@@ -378,7 +405,14 @@ def entorno(monkeypatch: pytest.MonkeyPatch) -> Entorno:
 
     monkeypatch.setattr(service, "sembrar_entidad", sembrar)
 
-    return Entorno(base=base, workos=workos, siembras=siembras, eventos=eventos)
+    return Entorno(
+        base=base,
+        workos=workos,
+        siembras=siembras,
+        eventos=eventos,
+        constancias=constancias,
+        abiertas=abiertas,
+    )
 
 
 @pytest.fixture
@@ -809,12 +843,12 @@ def test_reintento_cuando_solo_quedo_el_primero(
 
 
 @pytest.mark.parametrize("estado", ["A", "I"])
-def test_la_plataforma_agrega_el_que_falta_y_rechaza_el_tercero(
+def test_la_plataforma_agrega_administradores_aunque_ya_haya_dos(
     cliente: TestClient, entorno: Entorno, concedido: None, estado: str
 ) -> None:
     _con_uno(entorno, estado=estado)
     antes = cliente.get(f"{URL}/2/administradores")
-    assert antes.json() == {"vigentes": 1, "requeridos": 2}
+    assert antes.json() == {"vigentes": 1, "requeridos": 2, "sinIngresar": []}
 
     r = _agregar(cliente, SEGUNDO)
 
@@ -830,9 +864,9 @@ def test_la_plataforma_agrega_el_que_falta_y_rechaza_el_tercero(
     }
 
     tercero = _agregar(cliente, TERCERA)
-    assert tercero.status_code == 409
-    assert tercero.json()["code"] == "ADMINISTRADORES_COMPLETOS"
-    assert len(entorno.base.usuarios[2]) == 2
+    assert tercero.status_code == 200, tercero.text
+    assert tercero.json()["vigentes"] == 3
+    assert len(entorno.base.usuarios[2]) == 3
 
 
 def test_reenviar_la_invitacion_pendiente_no_concede_de_nuevo(
@@ -935,7 +969,7 @@ def test_promueve_a_un_usuario_activo_conservando_sus_roles(
     assert r.json()["vigentes"] == 2
     assert sorted(fila["RolesWorkOS"].split(",")) == ["ADMIN", "CAJERO"]  # type: ignore[union-attr]
     assert sorted(cambios[0]["role_slugs"]) == ["org-admin", "org-cajero"]  # type: ignore[arg-type]
-    assert _agregar(cliente, TERCERA).json()["code"] == "ADMINISTRADORES_COMPLETOS"
+    assert _agregar(cliente, TERCERA).json()["vigentes"] == 3
 
 
 def test_una_promocion_a_medias_no_deja_el_rol_en_el_proveedor(
@@ -1001,11 +1035,10 @@ def test_la_entidad_principal_tambien_completa_hasta_dos(
 
     assert r.status_code == 200, r.text
     assert r.json()["vigentes"] == 2
-    tercero = _agregar(cliente, TERCERA, entidad=1)
-    assert tercero.json()["code"] == "ADMINISTRADORES_COMPLETOS"
+    assert _agregar(cliente, TERCERA, entidad=1).json()["vigentes"] == 3
 
 
-def test_dos_peticiones_a_la_vez_no_crean_dos(
+def test_dos_peticiones_a_la_vez_no_duplican_al_mismo(
     cliente: TestClient,
     entorno: Entorno,
     concedido: None,
@@ -1040,7 +1073,97 @@ def test_dos_peticiones_a_la_vez_no_crean_dos(
     monkeypatch.setattr(auth_repository, "insertar_usuario", insertar)
 
     with ThreadPoolExecutor(2) as hilos:
-        respuestas = list(hilos.map(lambda p: _agregar(cliente, p), (SEGUNDO, TERCERA)))
+        respuestas = list(hilos.map(lambda p: _agregar(cliente, p), (SEGUNDO, SEGUNDO)))
 
-    assert sorted(r.status_code for r in respuestas) == [200, 409]
+    assert [r.status_code for r in respuestas] == [200, 200]
     assert len(entorno.base.usuarios[2]) == 2
+    assert len(entorno.constancias) == 1
+
+
+def _reenviar(cliente: TestClient, id_usuario: object, entidad: int = 2):
+    return cliente.post(f"{URL}/{entidad}/administradores/{id_usuario}/invitacion")
+
+
+def test_una_invitacion_fallida_se_reenvia_desde_la_plataforma(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    _con_uno(entorno)
+    entorno.workos.fallar_al_invitar = True
+    assert _agregar(cliente, SEGUNDO).status_code == 503
+
+    estado = cliente.get(f"{URL}/2/administradores").json()
+    (pendiente,) = estado["sinIngresar"]
+    assert estado["vigentes"] == 2
+    assert pendiente["username"] == SEGUNDO["username"]
+    assert pendiente["invitacionVigente"] is False
+
+    entorno.workos.fallar_al_invitar = False
+    r = _reenviar(cliente, pendiente["idUsuario"])
+
+    assert r.status_code == 200, r.text
+    assert [i.email for i in entorno.workos.pendientes()] == [SEGUNDO["email"]]
+    (despues,) = cliente.get(f"{URL}/2/administradores").json()["sinIngresar"]
+    assert despues["invitacionVigente"] is True
+    # Quien ya ingresó, o no existe, no se invita
+    ingresado = entorno.base.usuarios[2][0]["UsuarioID"]
+    for otro in (ingresado, 999):
+        assert _reenviar(cliente, otro).json()["code"] == "INVITACION_NO_APLICA"
+
+
+def test_cada_concesion_queda_en_la_entidad_que_la_recibe(
+    cliente: TestClient, entorno: Entorno, concedido: None
+) -> None:
+    _con_uno(entorno)
+
+    assert _agregar(cliente, SEGUNDO).status_code == 200
+
+    ((entidad, constancia),) = entorno.constancias
+    assert entidad == 2
+    assert constancia.usuario is None
+    assert constancia.cambios is not None
+    assert constancia.cambios["despues"]["rol"] == "ADMIN"
+
+
+def test_sin_registro_de_auditoria_no_hay_concesion(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cambiado, fila, roles, _cambios = _sin_rol(cliente, entorno, monkeypatch)
+
+    @contextmanager
+    def tx():
+        antes = dict(fila)
+        try:
+            yield MagicMock()
+        except BaseException:
+            fila.update(antes)  # como el rollback
+            raise
+
+    def falla(_conn: object, _evento: EventoAuditoria) -> None:
+        raise SQLAlchemyError("sin auditoria")
+
+    monkeypatch.setattr(service, "_transaccion_entidad_seguridad", tx)
+    monkeypatch.setattr(service, "registrar_en_transaccion", falla)
+
+    r = _agregar(cliente, cambiado)
+
+    assert r.status_code == 503, r.text
+    assert roles["user_b"] == "org-cajero"
+    assert fila["RolesWorkOS"] == "CAJERO"
+
+
+def test_con_una_solicitud_de_la_cooperativa_abierta_no_se_concede(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cambiado, fila, roles, _cambios = _sin_rol(cliente, entorno, monkeypatch)
+    entorno.abiertas.add(("UsuarioRoles", str(fila["UsuarioID"])))
+
+    r = _agregar(cliente, cambiado)
+
+    assert r.json()["code"] == "SOLICITUD_DE_ROLES_EN_CURSO"
+    assert roles["user_b"] == "org-cajero"

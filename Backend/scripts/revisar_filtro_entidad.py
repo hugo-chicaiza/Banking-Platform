@@ -139,8 +139,10 @@ SIN_POLITICA: dict[tuple[str, str], str] = {
 }
 # Políticas que se eliminan porque sus predicados pasan a la del esquema, en el mismo
 # guion (las tablas se siguen exigiendo con FILTER y BLOCK) -> motivo
-POLITICAS_TRASLADADAS: dict[str, str] = {
-    "entidad_homologacionciiu": "Catalogo.HomologacionCiiu pasa a Entidad_Catalogo",
+# Política -> la tabla que cubría: al eliminarla pierde FILTER y BLOCK y la del esquema
+# tiene que reponerlos
+POLITICAS_TRASLADADAS: dict[str, tuple[str, str]] = {
+    "entidad_homologacionciiu": ("catalogo", "homologacionciiu"),
 }
 # Creada desde entonces fuera del grupo Propia -> motivo
 NO_PROPIAS: dict[tuple[str, str], str] = {
@@ -404,6 +406,10 @@ class _Estado:
         if verbo == "CREATE":
             self.apagadas.pop(politica, None)
         elif verbo == "DROP":
+            trasladada = POLITICAS_TRASLADADAS.get(politica.casefold())
+            if trasladada:
+                self.quita(trasladada, origen, "FILTER", "BLOCK")
+                return
             self.apagadas[politica] = origen
             # `Entidad_<Esquema>`, la que emite el generador: cubre todo su esquema
             esquema = politica.casefold().removeprefix("entidad_")
@@ -478,7 +484,6 @@ def revisar_tablas(
     fallos += [
         f"{origen}: elimina o apaga la política {politica}"
         for politica, origen in estado.apagadas.items()
-        if politica.casefold() not in POLITICAS_TRASLADADAS
     ]
     return fallos
 

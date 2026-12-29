@@ -1063,9 +1063,15 @@ def _serializar_cambios_administrativos(conn: Connection) -> None:
 
 
 def impedir_edicion_durante_recuperacion(
-    conn: Connection, usuario: int, *, solo_baja: bool = False
+    conn: Connection,
+    usuario: int,
+    *,
+    solo_baja: bool = False,
+    quita_roles: bool = False,
 ) -> None:
-    """solo_baja: quitar el acceso nunca espera por una solicitud de roles."""
+    """solo_baja: quitar el acceso nunca espera por una solicitud de roles.
+    quita_roles: retirar roles no espera por una de Administrador, que al reintentarse
+    se cierra sin efecto; una de otros roles sí."""
     if get_settings().e104_recuperar_correo and repository.sincronizacion_pendiente(
         conn, usuario
     ):
@@ -1078,7 +1084,7 @@ def impedir_edicion_durante_recuperacion(
         not solo_baja
         and not organizacion_sin_configurar()
         and repository.cambio_roles_en_recuperacion(
-            conn, usuario, get_organizacion_id()
+            conn, usuario, get_organizacion_id(), quita_roles
         )
     ):
         raise problema(
@@ -1704,8 +1710,10 @@ def cambiar_rol(
                 bloquear_corte_caja(conn_coop)
                 _serializar_cambios_administrativos(conn)
                 fila = _cargar(conn, id_usuario, bloquear=True)
-                impedir_edicion_durante_recuperacion(conn, id_usuario)
                 actuales = _roles(fila)
+                impedir_edicion_durante_recuperacion(
+                    conn, id_usuario, quita_roles=set(nuevos) < set(actuales)
+                )
                 if len(actuales) > 1 and datos.roles is None:
                     raise problema(
                         409,

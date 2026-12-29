@@ -468,6 +468,7 @@ plataforma GET /api/v1/plataforma/entidades/{idEntidad}/modulos
 plataforma POST /api/v1/plataforma/entidades/{idEntidad}/inicializacion
 plataforma GET /api/v1/plataforma/entidades/{idEntidad}/administradores
 plataforma POST /api/v1/plataforma/entidades/{idEntidad}/administradores
+plataforma POST /api/v1/plataforma/entidades/{idEntidad}/administradores/{idUsuario}/invitacion
 plataforma PUT /api/v1/plataforma/entidades/{idEntidad}/modulos
 plataforma POST /api/v1/plataforma/entidades/{idEntidad}/organizacion
 plataforma GET /api/v1/plataforma/modulos

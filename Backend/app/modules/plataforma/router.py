@@ -138,5 +138,19 @@ def agregar_administrador(
     usuario: Annotated[Usuario, Depends(require_auth)],
     actor: Actor,
 ) -> AdministradorAgregado:
-    """Completa los dos administradores de una entidad; con dos, lo rechaza."""
+    """Crea un administrador en la entidad, o suma el rol a un usuario suyo."""
     return service.agregar_administrador(id_entidad, datos, usuario, actor)
+
+
+@router.post(
+    "/{idEntidad}/administradores/{idUsuario}/invitacion",
+    response_model=AdministradorAgregado,
+)
+def reenviar_invitacion(
+    id_entidad: IdEntidad,
+    id_usuario: Annotated[int, Path(alias="idUsuario", ge=1)],
+    usuario: Annotated[Usuario, Depends(require_auth)],
+    actor: Actor,
+) -> AdministradorAgregado:
+    """Vuelve a invitar a un administrador que aún no ingresa; no concede roles."""
+    return service.reenviar_invitacion(id_entidad, id_usuario, usuario, actor)

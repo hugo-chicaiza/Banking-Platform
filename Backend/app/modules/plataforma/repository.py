@@ -215,6 +215,37 @@ def administradores(
     return [int(id_) for id_ in conn.scalars(consulta)]
 
 
+def administradores_sin_vinculo(conn: Connection) -> list[tuple[int, str, str]]:
+    """(UsuarioID, usuario, correo) de los administradores que aún no han ingresado."""
+    consulta = (
+        select(_USUARIOS.c.UsuarioID, _USUARIOS.c.NombreUsuario, _USUARIOS.c.Email)
+        .where(
+            _USUARIOS.c.UsuarioID.in_(administradores(conn, habilitado=True)),
+            _USUARIOS.c.KeyUsuario.is_(None),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
+        )
+        .order_by(_USUARIOS.c.UsuarioID)
+    )
+    return [(int(i), str(n), str(e)) for i, n, e in conn.execute(consulta)]
+
+
+def solicitud_abierta(
+    conn: Connection, organizacion: str, tipo: str, id_objetivo: str
+) -> bool:
+    """Solicitud de roles o de alta sin terminar (pendiente o aprobada)."""
+    return (
+        conn.scalar(
+            text("""
+            SELECT TOP (1) 1 FROM Seguridad.SolicitudAprobacion
+            WHERE IdOrganizacion = :org AND TipoObjetivo = :tipo
+              AND IdObjetivo = :id AND EnCurso = 1
+        """),
+            {"org": organizacion, "tipo": tipo, "id": id_objetivo},
+        )
+        == 1
+    )
+
+
 def usuarios_por_identidad(
     conn: Connection, *, username: str, email: str, cedula: str
 ) -> list[int]:

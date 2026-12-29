@@ -357,6 +357,8 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
         seguridad=dict(APTA),
         accesos={"Funciones": 4, "Pestanas": 2},
         leidas=[],
+        sin_vinculo=[],
+        invitados=set(),
     )
     plantilla = {"Funciones": 4, "Pestanas": 2}
 
@@ -381,6 +383,10 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
     )
     monkeypatch.setattr(repository, "matriz_activa", matriz)
     monkeypatch.setattr(repository, "administradores", admin)
+    monkeypatch.setattr(
+        repository, "administradores_sin_vinculo", lambda _c: estado.sin_vinculo
+    )
+    monkeypatch.setattr(service, "_puede_entrar", lambda e: e in estado.invitados)
     monkeypatch.setattr(repository, "aislamiento", lambda c: getattr(estado, c))
     monkeypatch.setattr(
         repository,
@@ -432,6 +438,19 @@ def test_cada_comprobacion_previa_impide_activar(
     assert eventos_auditados[-1].resultado == "Fallido"
 
 
+def test_un_administrador_nunca_invitado_no_cuenta_para_activar(
+    cliente, base, activable
+):
+    activable.sin_vinculo = [(8, "segunda", "segunda@ejemplo.invalid")]
+
+    rechazada = cliente.patch(f"{URL}/2", json={"estado": "A"})
+    assert rechazada.json()["code"] == "ACTIVACION_INCOMPLETA"
+    assert "dos administradores" in rechazada.json()["detail"]
+
+    activable.invitados.add("segunda@ejemplo.invalid")
+    assert cliente.patch(f"{URL}/2", json={"estado": "A"}).status_code == 200
+
+
 def test_sin_organizacion_no_se_activa(cliente, base, activable):
     base.filas[2]["IdOrganizacionWorkOS"] = None
     respuesta = cliente.patch(f"{URL}/2", json={"estado": "A"})
@@ -468,6 +487,14 @@ def test_solo_cuenta_un_administrador_que_pueda_entrar(monkeypatch, estado, entr
         assert repository.administradores(conn) == [7]
         habilitado = repository.administradores(conn, habilitado=True)
         assert habilitado == ([7] if entra else [])
+        conn.exec_driver_sql("ALTER TABLE Organizacion.Usuarios ADD NombreUsuario")
+        conn.exec_driver_sql("ALTER TABLE Organizacion.Usuarios ADD Email")
+        conn.exec_driver_sql(
+            "UPDATE Organizacion.Usuarios SET NombreUsuario='a', Email='a@x.invalid'"
+        )
+        assert repository.administradores_sin_vinculo(conn) == (
+            [(7, "a", "a@x.invalid")] if entra else []
+        )
     motor.dispose()
 
 

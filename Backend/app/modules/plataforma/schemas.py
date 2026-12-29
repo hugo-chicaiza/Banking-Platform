@@ -12,7 +12,7 @@ from app.modules.auth.schemas import (
 )
 from app.modules.organizacion.schemas import EstadoEntidad, RucEntidad, TextoEntidad
 
-# Desde el tercero, lo aprueba otro administrador dentro de la cooperativa
+# Mínimo para arrancar la cooperativa
 ADMINISTRADORES_REQUERIDOS = 2
 
 
@@ -117,12 +117,25 @@ class EntidadInicializada(CamelModel):
     administradores: list[UsuarioDetalle]
 
 
-class AdministradoresEntidad(CamelModel):
-    """Cuántos administradores tiene la entidad; sin datos de las personas."""
+class AdministradorSinIngresar(CamelModel):
+    """Administrador que todavía no ingresa: se le puede reenviar la invitación."""
 
+    id_usuario: int
+    username: str
+    email: str
+    invitacion_vigente: bool
+
+
+class ConteoAdministradores(CamelModel):
     vigentes: int
     requeridos: int = ADMINISTRADORES_REQUERIDOS
 
 
-class AdministradorAgregado(AdministradoresEntidad):
+class AdministradoresEntidad(ConteoAdministradores):
+    """Cuántos administradores tiene la entidad y quiénes aún no ingresan."""
+
+    sin_ingresar: list[AdministradorSinIngresar] = Field(default_factory=list)
+
+
+class AdministradorAgregado(ConteoAdministradores):
     administrador: UsuarioDetalle
