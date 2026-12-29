@@ -499,7 +499,9 @@ def test_reverso_anterior_al_traspaso_se_rechaza(base: Connection) -> None:
             a=agencia,
             n=numero,
         )
-    base.connection.dbapi_connection.create_function("object_id", 2, lambda *_: 1)
+    dbapi = base.connection.dbapi_connection
+    assert dbapi is not None
+    dbapi.create_function("object_id", 2, lambda *_: 1)
     traspaso.exigir_reverso_sin_traspaso(base, 1)
     _sql(
         base,
