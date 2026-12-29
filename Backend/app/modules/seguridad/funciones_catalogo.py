@@ -91,6 +91,7 @@ FUNCIONES = (
         (
             ("POST", C + "/busqueda"),
             ("GET", C + "/{idCliente}"),
+            ("GET", C + "/{idCliente}/campos-adicionales"),
             ("GET", C + "/{idCliente}/documentos"),
             ("GET", C + "/{idCliente}/relaciones/firmantes"),
             ("GET", C + "/{idCliente}/relaciones/personales"),
@@ -128,6 +129,7 @@ FUNCIONES = (
         REGISTRO,
         (
             ("PATCH", C + "/{idCliente}"),
+            ("PUT", C + "/{idCliente}/campos-adicionales"),
             ("POST", C + "/{idCliente}/documentos"),
             ("PATCH", C + "/{idCliente}/documentos/{idDocumento}"),
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),
@@ -534,6 +536,7 @@ FUNCIONES = (
             ("GET", "/api/v1/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ),
         "/organizacion/agencias",
@@ -558,6 +561,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             (
                 "PATCH",
@@ -1061,6 +1065,8 @@ FUNCIONES = (
             ("DELETE", "/api/v1/seguridad/sesiones/{huella}"),
             ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
             ("PUT", U + "/{idUsuario}/roles"),
+            ("POST", U + "/directorio/movimientos"),
+            ("POST", U + "/directorio/sincronizar"),
             ("PUT", U + "/{idUsuario}/agencias"),
             ("PUT", U + "/{idUsuario}/agencia"),
         ),

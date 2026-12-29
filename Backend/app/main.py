@@ -41,6 +41,7 @@ from app.modules.cuentas.cierre_api import router as cierre_cuentas_router
 from app.modules.cuentas.retenciones_api import router as retenciones_router
 from app.modules.cuentas.router import router as cuentas_router
 from app.modules.notificaciones.router import router as notificaciones_router
+from app.modules.organizacion.organigrama import router as organigrama_router
 from app.modules.organizacion.router import router as organizacion_router
 from app.modules.organizacion.router import router_publico as institucion_router
 from app.modules.parametros.mantenimiento import historial_auditoria_router
@@ -153,6 +154,7 @@ _incluir(cierre_cuentas_router, "cuentas")
 _incluir(aportes_router, "cuentas")
 _incluir(retenciones_router, "cuentas")
 app.include_router(organizacion_router, prefix=API_V1)
+app.include_router(organigrama_router, prefix=API_V1)
 app.include_router(institucion_router, prefix=API_V1)
 app.include_router(parametros_router, prefix=API_V1)
 app.include_router(plataforma_router, prefix=API_V1)

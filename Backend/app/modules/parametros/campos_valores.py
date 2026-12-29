@@ -42,6 +42,7 @@ _CAMPOS = text("""
     LEFT JOIN Parametros.CampoValor v ON v.IdEntidad=c.IdEntidad AND v.IdCampo=c.IdCampo
         AND v.ClaveRecurso=:recurso
     WHERE c.IdEntidad=:entidad AND c.Ambito=:ambito AND c.Activo=1
+      AND (:incluir_personales=1 OR c.EsPersonal=0)
     ORDER BY c.Clave,r.Rol
 """)
 _GUARDAR = text("""
@@ -68,13 +69,17 @@ class Vinculo:
 def exigir_esquema(conn: Connection) -> None:
     if conn.execute(_DISPONIBLE).scalar() is None:
         raise problema(
-            503, "CAMPOS_NO_DISPONIBLES", "Los campos adicionales no est?n instalados."
+            503, "CAMPOS_NO_DISPONIBLES", "Los campos adicionales no están instalados."
         )
 
 
-def cargar_campos(conn: Connection, datos: dict[str, Any]) -> list[Vinculo]:
+def cargar_campos(
+    conn: Connection, datos: dict[str, Any], *, incluir_personales: bool = True
+) -> list[Vinculo]:
     grupos: dict[int, list[RowMapping]] = {}
-    for fila in conn.execute(_CAMPOS, datos).mappings():
+    for fila in conn.execute(
+        _CAMPOS, {**datos, "incluir_personales": incluir_personales}
+    ).mappings():
         grupos.setdefault(fila["IdCampo"], []).append(fila)
     return [_vinculo(id_, filas) for id_, filas in grupos.items()]
 

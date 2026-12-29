@@ -65,6 +65,12 @@ def _evaluar_alertas() -> Conteo:
     return tarea_evaluar()
 
 
+def _avisar_fin_encargos() -> Conteo:
+    from app.modules.organizacion.tareas import avisar_fin
+
+    return avisar_fin()
+
+
 def _vencer_tarjetas() -> Conteo:
     from app.modules.tarjetas.tareas import vencer
 
@@ -140,8 +146,22 @@ def _despachar_avisos() -> Conteo:
     return ejecutar()
 
 
+def _inactivar_personal() -> Conteo:
+    from app.modules.auth.acceso_personal import ejecutar
+
+    return ejecutar()
+
+
+def _directorio_personal() -> Conteo:
+    from app.modules.auth.directorio import sincronizar
+
+    return sincronizar()
+
+
 TAREAS: dict[str, Tarea] = {
     "NOT_DESPACHAR": Tarea("NOT_DESPACHAR", _despachar_avisos),
+    "SEG_DIRECTORIO_PERSONAL": Tarea("SEG_DIRECTORIO_PERSONAL", _directorio_personal),
+    "SEG_INACTIVAR_PERSONAL": Tarea("SEG_INACTIVAR_PERSONAL", _inactivar_personal),
     "SES_CIERRE_VENCIDAS": Tarea("SES_CIERRE_VENCIDAS", _cerrar_sesiones_vencidas),
     **TAREAS_CLIENTES,
     "CRE_VENCER_APROBACIONES": Tarea(
@@ -163,6 +183,7 @@ TAREAS: dict[str, Tarea] = {
     "AUD_ARCHIVAR": Tarea("AUD_ARCHIVAR", _archivar_bitacora),
     "AUD_EVALUAR_ALERTAS": Tarea("AUD_EVALUAR_ALERTAS", _evaluar_alertas),
     "TAR_VENCER": Tarea("TAR_VENCER", _vencer_tarjetas),
+    "ORG_ENCARGO_FIN": Tarea("ORG_ENCARGO_FIN", _avisar_fin_encargos),
     "TAR_ANULAR_NO_RETIRADAS": Tarea(
         "TAR_ANULAR_NO_RETIRADAS", _anular_tarjetas_no_retiradas
     ),
@@ -178,10 +199,13 @@ def codigos() -> list[str]:
 CADENCIAS: dict[str, Cadencia] = {
     "NOT_DESPACHAR": cada(60),
     "SES_CIERRE_VENCIDAS": cada(60),
+    "SEG_DIRECTORIO_PERSONAL": cada(60),
+    "SEG_INACTIVAR_PERSONAL": cada(60),
     "APR_RECUPERACION": cada(60),
     "APR_AUD_RELEVO": cada(60),
     "APR_RESUMEN_ANTIGUAS": diaria("00:01"),
     "CTA_ANULAR_SIN_DEPOSITO": diaria("00:02"),
+    "ORG_ENCARGO_FIN": diaria("00:03"),
     "CTA_INACTIVIDAD": diaria("00:05"),
     "CTA_LIBERAR_RETENCIONES": diaria("00:05"),
     "ATM06_RECUPERACION": cada(60),

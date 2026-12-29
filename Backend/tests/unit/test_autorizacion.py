@@ -243,6 +243,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PATCH", "/api/v1/usuarios/{idUsuario}"): ("ADMIN",),
     ("PUT", "/api/v1/usuarios/{idUsuario}/roles"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/directorio/sincronizar"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/directorio/movimientos"): ("ADMIN",),
     **{
         ("GET", f"/api/v1/catalogos/{ruta}"): AUTH
         for ruta in (
@@ -393,6 +395,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("PATCH", "/api/v1/clientes/{idCliente}"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/campos-adicionales"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/clientes/{idCliente}/campos-adicionales"): ("ASESOR", "ADMIN"),
     ("PATCH", "/api/v1/clientes/{idCliente}/estado"): ("ASESOR", "SUPERVISOR", "ADMIN"),
     ("GET", "/api/v1/clientes/{idCliente}/historial"): (
         "SUPERVISOR",
@@ -953,8 +961,20 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     # TRX - 03
     ("POST", "/api/v1/transacciones/{idTransaccion}/reverso"): ("CAJERO", "SUPERVISOR"),
+    ("GET", "/api/v1/transacciones/motivos-reverso"): ("CAJERO", "SUPERVISOR"),
     # Agencias
     ("POST", "/api/v1/agencias"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/organigrama"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+    ("GET", "/api/v1/organizacion/encargos"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+    ("POST", "/api/v1/organizacion/unidades"): ("ADMIN",),
+    ("PUT", "/api/v1/organizacion/unidades/{id_unidad}"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/cargos"): ("ADMIN",),
+    ("PUT", "/api/v1/organizacion/cargos/{id_cargo}"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/ocupaciones"): ("ADMIN",),
+    ("PATCH", "/api/v1/organizacion/ocupaciones/{id_ocupacion}"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/encargos"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/encargos/avisos"): ROLES,
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
@@ -968,6 +988,14 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "AUDITOR",
     ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"): (
+        "ADMIN",
+    ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
@@ -1484,6 +1512,13 @@ def test_rol_fuera_de_la_tarea_recibe_403(client, ruta, roles):
     assert _code(r) == "SIN_PERMISO"
 
 
+def test_motivos_de_reverso_exigen_permiso_de_ejecucion(client):
+    simular_sesion(app, replace(usuario_con_roles("CAJERO"), permisos=()))
+    respuesta = _llamar(client, "GET", "/api/v1/transacciones/motivos-reverso")
+    assert respuesta.status_code == 403
+    assert _code(respuesta) == "SIN_PERMISO"
+
+
 # Escriben un catálogo común: además del rol, administrador de plataforma
 _ESCRIBEN_COMUNES = {
     ("POST", "/api/v1/catalogos/tipos-documento"),
@@ -1496,6 +1531,12 @@ _ESCRIBEN_COMUNES = {
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta == ("GET", "/api/v1/transacciones/motivos-reverso"):
+        from app.core.database.entidad import Entidad
+        from app.modules.catalogos import motivos_reverso
+
+        usuario = replace(usuario, permisos=("trx-reversar",))
+        monkeypatch.setattr(motivos_reverso, "actual", lambda: Entidad(41))
     if ruta[1].startswith("/api/v1/catalogos/canales/{id_canal}/horario"):
         from app.core.database.entidad import Entidad
         from app.modules.catalogos import horario_canal
@@ -1503,7 +1544,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(horario_canal, "actual", lambda: Entidad(41))
     if ruta[1] in {
         "/api/v1/productos/{id_producto}/campos-adicionales",
+        "/api/v1/clientes/{idCliente}/campos-adicionales",
         "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+        "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
     }:
         from app.core.database.entidad import Entidad
         from app.modules.parametros import campos_adicionales
@@ -1519,6 +1562,13 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import propios
 
         monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
+    if ruta[1].endswith("/directorio/sincronizar"):
+        from app.core.tareas.ejecutor import Conteo
+
+        usuario = replace(
+            usuario, permisos=(*usuario.permisos, "seg:directorio:sincronizar")
+        )
+        monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
     if ruta in _ESCRIBEN_COMUNES:
         monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:
@@ -1626,6 +1676,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
         # E10-04: aplicar una liquidación de red solicita aprobación (identidad WorkOS)
         "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
+        # PAR-I06: el alta de un encargo es una solicitud de E0-08
+        "/api/v1/organizacion/encargos",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
         "/api/v1/atm/cuadres/{idCuadreATM}/reingreso",
