@@ -1,0 +1,328 @@
+"""Avisos de los hechos del negocio (NOT-I03.1).
+
+Cada función compone el texto y lo guarda en la transacción de quien llama: si el aviso no
+se puede guardar, falla la operación entera. Se envía al devolver la conexión, ya
+confirmada. Los textos no llevan números completos, correos, teléfonos, claves ni IP.
+"""
+
+from collections.abc import Iterable
+from datetime import date
+from decimal import Decimal
+from functools import partial
+
+from sqlalchemy import Connection, text
+
+from app.core.database import entidad
+from app.modules.notificaciones.modelos import Aviso, Categoria, en_una_linea
+
+# `service` se importa dentro de las funciones: llega a clientes, que usa este módulo
+
+_CAMPOS = {
+    "nombres": "nombres",
+    "apellidos": "apellidos",
+    "razon_social": "razón social",
+    "nombre_comercial": "nombre comercial",
+    "id_actividad_economica": "actividad económica",
+    "estado_civil": "estado civil",
+    "telefono_convencional": "teléfono fijo",
+    "telefono_celular": "teléfono celular",
+    "email": "correo electrónico",
+    "fecha_nacimiento": "fecha de nacimiento",
+    "tipo_documento": "tipo de documento",
+    "identificacion": "número de identificación",
+    "direccion": "dirección",
+    "correo_secundario": "correo electrónico secundario",
+}
+# Campo del historial y sufijo de la clave del aviso al contacto reemplazado
+_CONTACTOS = (
+    ("email", "Email", ":ANTERIOR"),
+    ("telefono_celular", "TelefonoCelular", ":ANTERIOR_CELULAR"),
+)
+
+
+def movimiento(conn: Connection, id_movimiento: int) -> None:
+    fila = (
+        conn.execute(
+            text("""
+            SELECT c.IdCliente, c.NumeroCuenta, p.NombreProducto, t.TipoTransaccion,
+                   tt.Nombre, t.TipoOperacion, t.NumeroComprobante, t.RegistroUnico,
+                   m.TipoMovimiento, m.Monto, m.FechaHoraSistema
+            FROM Cuentas.MovimientoTransaccion m
+            JOIN Transacciones.Transaccion t ON t.IdTransaccion = m.IdTransaccion
+            JOIN Cuentas.Cuenta c ON c.IdCuenta = m.IdCuenta
+            LEFT JOIN Transacciones.TipoTransaccion tt
+              ON tt.CodigoTipo = t.TipoTransaccion
+            LEFT JOIN ProductosFinancieros.Producto p ON p.IdProducto = c.IdProducto
+            WHERE m.IdMovimiento = :id
+        """),
+            {"id": id_movimiento},
+        )
+        .mappings()
+        .one()
+    )
+    credito = str(fila["TipoMovimiento"]).strip() == "C"
+    reverso = str(fila["TipoOperacion"]).strip() == "Reverso"
+    if reverso:
+        evento, asunto = "MOVIMIENTO_REVERSO", "Reverso en su cuenta"
+    elif credito:
+        evento, asunto = "MOVIMIENTO_CREDITO", "Dinero recibido en su cuenta"
+    else:
+        evento, asunto = "MOVIMIENTO_DEBITO", "Dinero debitado de su cuenta"
+    tipo = _tipo(fila["Nombre"], fila["TipoTransaccion"])
+    producto = en_una_linea(fila["NombreProducto"] or "")
+    cuenta = _cuenta(fila["NumeroCuenta"]) + (f" ({producto})" if producto else "")
+    referencia = fila["NumeroComprobante"] or fila["RegistroUnico"]
+    _guardar(
+        conn,
+        clave=f"MOV:{id_movimiento}",
+        evento=evento,
+        categoria="OPERACION",
+        asunto=asunto,
+        hecho=(
+            f"{'Reverso de ' if reverso else ''}{tipo}: se "
+            f"{'acreditó' if credito else 'debitó'} {_dinero(fila['Monto'])} en su "
+            f"cuenta {cuenta} el {fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}. "
+            f"Referencia: {str(referencia).strip()}."
+        ),
+        id_cliente=fila["IdCliente"],
+    )
+
+
+def rechazo(conn: Connection, id_transaccion: int) -> None:
+    fila = (
+        conn.execute(
+            text("""
+            SELECT c.IdCliente, c.NumeroCuenta, t.TipoTransaccion, tt.Nombre,
+                   t.NumeroComprobante, t.RegistroUnico, t.Monto, t.FechaHoraSistema
+            FROM Transacciones.Transaccion t
+            JOIN Cuentas.Cuenta c ON c.IdCuenta = t.IdCuenta
+            LEFT JOIN Transacciones.TipoTransaccion tt
+              ON tt.CodigoTipo = t.TipoTransaccion
+            WHERE t.IdTransaccion = :id
+        """),
+            {"id": id_transaccion},
+        )
+        .mappings()
+        .one_or_none()
+    )
+    if fila is None:  # sin cuenta no hay a quién avisar
+        return
+    referencia = fila["NumeroComprobante"] or fila["RegistroUnico"]
+    _guardar(
+        conn,
+        clave=f"RECHAZO:{id_transaccion}",
+        evento="OPERACION_RECHAZADA",
+        categoria="OPERACION",
+        asunto="Operación rechazada en su cuenta",
+        hecho=(
+            f"Se rechazó la operación {_tipo(fila['Nombre'], fila['TipoTransaccion'])} "
+            f"por {_dinero(fila['Monto'])} en su cuenta {_cuenta(fila['NumeroCuenta'])} "
+            f"el {fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}. "
+            f"Referencia: {str(referencia).strip()}."
+        ),
+        id_cliente=fila["IdCliente"],
+    )
+
+
+def documento_vencido(
+    conn: Connection, id_cliente: int, id_documento: int, fecha: date
+) -> None:
+    _guardar(
+        conn,
+        clave=f"DOC:{id_documento}:{fecha:%Y%m%d}",
+        evento="DOCUMENTO_VENCIDO",
+        categoria="INFORMATIVO",
+        asunto="Su documento de identificación venció",
+        hecho=(
+            f"Su documento de identificación venció el {fecha:%d/%m/%Y}. "
+            "Acérquese a actualizarlo."
+        ),
+        id_cliente=id_cliente,
+        que="este aviso",
+        omitir_si_existe=True,
+    )
+
+
+def tarjeta_vencida(conn: Connection, id_tarjeta: int) -> None:
+    id_cliente, tarjeta = _tarjeta(conn, id_tarjeta)
+    _guardar(
+        conn,
+        clave=f"TARVENCE:{id_tarjeta}",
+        evento="TARJETA_VENCIDA",
+        categoria="INFORMATIVO",
+        asunto="Su tarjeta de débito venció",
+        hecho=f"Su tarjeta de débito {tarjeta} venció. Acérquese a renovarla.",
+        id_cliente=id_cliente,
+        que="este aviso",
+        omitir_si_existe=True,
+    )
+
+
+def pin_cambiado(conn: Connection, id_tarjeta: int, clave: str | None = None) -> None:
+    """Sin `clave`, la del cambio recién escrito en el historial de la tarjeta."""
+    if clave is None:
+        id_historial = conn.execute(
+            text("""
+            SELECT MAX(IdHistorial) FROM Tarjeta.TarjetaHis
+            WHERE IdTarjeta = :id AND TipoEvento = 'CambioPin'
+        """),
+            {"id": id_tarjeta},
+        ).scalar_one()
+        clave = f"PIN_HIS:{id_historial}"
+    id_cliente, tarjeta = _tarjeta(conn, id_tarjeta)
+    _guardar(
+        conn,
+        clave=clave,
+        evento="PIN_CAMBIADO",
+        categoria="SEGURIDAD",
+        asunto="Se cambió la clave de su tarjeta",
+        hecho=f"Se cambió la clave de su tarjeta {tarjeta}.",
+        id_cliente=id_cliente,
+        que="este cambio",
+    )
+
+
+def autorizado(conn: Connection, id_titular: int, id_aut: int, alta: bool) -> None:
+    numero = conn.execute(
+        text("""
+        SELECT c.NumeroCuenta FROM Cuentas.CuentaAutorizado a
+        JOIN Cuentas.Cuenta c ON c.IdCuenta = a.IdCuenta
+        WHERE a.IdCuentaAutorizado = :id
+    """),
+        {"id": id_aut},
+    ).scalar_one()
+    accion = "agregó" if alta else "retiró"
+    _guardar(
+        conn,
+        clave=f"AUT:{id_aut}:{'ALTA' if alta else 'FIN'}",
+        evento="AUTORIZADO_AGREGADO" if alta else "AUTORIZADO_RETIRADO",
+        categoria="SEGURIDAD",
+        asunto="Cambio en las personas autorizadas de su cuenta",
+        hecho=f"Se {accion} una persona autorizada en su cuenta {_cuenta(numero)}.",
+        id_cliente=id_titular,
+        que="este cambio",
+    )
+
+
+def datos_cambiados(conn: Connection, id_cliente: int, campos: Iterable[str]) -> None:
+    """Se llama después de escribir el historial: su identificador más alto es la clave.
+    Si cambió el correo o el celular, avisa además al que había antes."""
+    from app.modules.notificaciones import service
+
+    cambiados = set(campos)
+    ultimo = conn.execute(
+        text("SELECT MAX(IdHistorial) FROM Clientes.ClientesHis WHERE IdCliente = :id"),
+        {"id": id_cliente},
+    ).scalar_one()
+    nombres = ", ".join(sorted(_CAMPOS[c] for c in cambiados))
+    aviso = partial(
+        _guardar,
+        conn,
+        evento="DATOS_CAMBIADOS",
+        categoria="SEGURIDAD",
+        asunto="Se cambiaron sus datos",
+        hecho=f"Se actualizaron estos datos de su registro: {nombres}.",
+        id_cliente=id_cliente,
+        que="este cambio",
+    )
+    clave = f"DATOS:{ultimo}"
+    aviso(clave=clave)
+    for campo, columna, sufijo in _CONTACTOS:
+        if campo not in cambiados:
+            continue
+        anterior = conn.execute(
+            text("""
+            SELECT TOP (1) IdHistorial, ValorAnterior FROM Clientes.ClientesHis
+            WHERE IdCliente = :id AND CampoModificado = :campo
+            ORDER BY IdHistorial DESC
+        """),
+            {"id": id_cliente, "campo": columna},
+        ).one()
+        if not service.contactos_anteriores(columna, anterior.ValorAnterior):
+            continue
+        id_envio = aviso(clave=clave + sufijo)
+        if id_envio is not None:
+            service.vincular_contacto_anterior(conn, id_envio, anterior.IdHistorial)
+
+
+def alerta(conn: Connection, id_alerta: int, regla: str, id_usuario: int) -> None:
+    _guardar(
+        conn,
+        clave=f"ALERTA:{id_alerta}:{id_usuario}",
+        evento="ALERTA_SEGURIDAD",
+        categoria="SEGURIDAD",
+        asunto="Alerta de seguridad por revisar",
+        hecho=(
+            f"Se generó la alerta de seguridad número {id_alerta}: "
+            f"{en_una_linea(regla)}. Revísela en el sistema."
+        ),
+        id_usuario=id_usuario,
+        que="esta actividad",
+        omitir_si_existe=True,
+    )
+
+
+# --- Comunes -----------------------------------------------------------------------
+
+
+def _guardar(
+    conn: Connection,
+    *,
+    clave: str,
+    evento: str,
+    categoria: Categoria,
+    asunto: str,
+    hecho: str,
+    id_cliente: int | None = None,
+    id_usuario: int | None = None,
+    que: str = "esta operación",
+    omitir_si_existe: bool = False,
+) -> int | None:
+    from app.modules.notificaciones import repository, service
+
+    if omitir_si_existe and repository.existe(conn, clave):
+        return None
+    institucion = service.remitente(conn)
+    aviso = Aviso(
+        clave=clave,
+        evento=evento,
+        categoria=categoria,
+        asunto=asunto,
+        texto=(
+            f"{hecho} Si no reconoce {que}, comuníquese de inmediato con "
+            f"{institucion.rstrip('.')}."
+        ),
+        id_cliente=id_cliente,
+        id_usuario=id_usuario,
+    )
+    id_envio = service.encolar_nuevo(conn, aviso, institucion)
+    actual = entidad.actual() or entidad.Entidad(entidad.id_actual())
+    service.programar_despacho(conn, actual)
+    return id_envio
+
+
+def _tarjeta(conn: Connection, id_tarjeta: int) -> tuple[int, str]:
+    fila = conn.execute(
+        text(
+            "SELECT IdCliente, NumeroEnmascarado FROM Tarjeta.Tarjeta "
+            "WHERE IdTarjeta = :id"
+        ),
+        {"id": id_tarjeta},
+    ).one()
+    return fila.IdCliente, f"terminada en {_final(fila.NumeroEnmascarado)}"
+
+
+def _final(numero: object) -> str:
+    return str(numero or "").strip()[-4:]
+
+
+def _cuenta(numero: object) -> str:
+    return f"terminada en {_final(numero)}"
+
+
+def _tipo(nombre: str | None, codigo: str) -> str:
+    return en_una_linea(nombre or str(codigo).replace("_", " "))
+
+
+def _dinero(monto: Decimal) -> str:
+    return f"${monto:,.2f}"

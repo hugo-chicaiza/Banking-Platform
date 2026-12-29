@@ -11,7 +11,7 @@ from app.core.security import audit
 from app.main import app
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.identidad import Actor
-from app.modules.tarjetas import aprobacion, repository, router, sobre_pin
+from app.modules.tarjetas import aprobacion, repository, router, service, sobre_pin
 from tests.pin_version import DriverLimitesSQL
 from tests.sesion import ID_AUDITORIA, simular_sesion
 from tests.tarjetas_hsm import instalar
@@ -48,6 +48,7 @@ class _Conn:
 
 
 def _cliente(monkeypatch, conn: _Conn | None = None) -> TestClient:
+    monkeypatch.setattr(service.eventos, "pin_cambiado", lambda *_a: None)
     conn = conn if conn is not None else _Conn()
     app.dependency_overrides[cooperativa] = lambda: conn
     app.dependency_overrides[router.seguridad] = lambda: conn

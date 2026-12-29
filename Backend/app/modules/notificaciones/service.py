@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from datetime import time as hora
+from functools import partial
 from typing import Any
 from uuid import uuid4
 
@@ -20,9 +21,10 @@ from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
+from app.core.config.settings import get_settings
+from app.core.database import tras_confirmar
 from app.core.database.db import get_engine
 from app.core.database.entidad import Entidad, en_entidad
-from app.core.pdf.institucion import institucion_actual
 from app.core.tareas.ejecutor import Conteo
 from app.modules.clientes.visibilidad import enmascarar_email, enmascarar_telefono
 from app.modules.notificaciones import repository
@@ -84,8 +86,46 @@ def encolar(conn: Connection, aviso: Aviso) -> int:
                 409, "AVISO_INCOMPATIBLE", "El aviso ya existe con otro contenido."
             )
         return id_envio
-    remitente = en_una_linea(institucion_actual(conn).nombre)[:150]
-    return repository.insertar(conn, aviso, remitente)
+    return encolar_nuevo(conn, aviso)
+
+
+def remitente(conn: Connection) -> str:
+    """Nombre de la cooperativa. Un error SQL sale siempre: pudo revertir la transacción
+    (p. ej. un interbloqueo) y el aviso anunciaría algo que no ocurrió."""
+    # Evita el ciclo con organizacion
+    from app.modules.organizacion import repository as organizacion
+    from app.modules.organizacion.service import resolver_presentacion
+
+    perfil = organizacion.obtener_entidad(conn)
+    nombre = resolver_presentacion(perfil, get_settings()).nombre
+    return en_una_linea(nombre or "Sistema de gestión")[:150]
+
+
+def encolar_nuevo(conn: Connection, aviso: Aviso, firma: str | None = None) -> int:
+    """`encolar` para una clave que nace en esta transacción: inserta sin buscarla antes,
+    así no toma bloqueos de rango que pondrían en fila a las demás operaciones. Una clave
+    repetida la rechaza la restricción única."""
+    return repository.insertar(conn, aviso, firma or remitente(conn))
+
+
+def vincular_contacto_anterior(
+    conn: Connection, id_envio: int, id_historial: int
+) -> None:
+    """El aviso irá solo al contacto que ese cambio reemplazó, no al vigente."""
+    repository.vincular_contacto_anterior(conn, id_envio, id_historial)
+
+
+def contactos_anteriores(campo: str, valor: str | None) -> dict[Canal, Contacto]:
+    """Los destinos que da el valor reemplazado de un campo de contacto del cliente."""
+    valor = (valor or "").strip()
+    if campo.upper() == "EMAIL":
+        if not valor or valor.endswith("@anonimizado.invalid"):
+            return {}
+        return {"CORREO": _correo(valor)}
+    if campo.upper() == "TELEFONOCELULAR" and valor and set(valor) != {"0"}:
+        movil = _movil(valor)
+        return {"SMS": movil, "WHATSAPP": movil}
+    return {}
 
 
 # --- Despacho ----------------------------------------------------------------------
@@ -101,6 +141,27 @@ def despachar(entidad: Entidad, id_envio: int) -> None:
             _despachar(id_envio)
     except Exception as exc:  # noqa: BLE001 - la tarea lo reintenta
         logger.error("notificaciones: despacho diferido tipo=%s", type(exc).__name__)
+
+
+def programar_despacho(conn: Connection, entidad: Entidad) -> None:
+    """Al devolver la conexión se envía lo pendiente de la entidad."""
+    tras_confirmar.programar(
+        conn, ("avisos", entidad.id), partial(despachar_pendientes, entidad)
+    )
+
+
+def despachar_pendientes(entidad: Entidad) -> None:
+    """Envía juntos los avisos pendientes: mientras uno espera su reintento avanzan los
+    demás, así un canal caído no detiene la cola. Los que esperan más de una pasada
+    (rondas, horario de cobranza) quedan para la tarea o la siguiente operación."""
+    with en_entidad(entidad):
+        _despachar()
+        with get_engine("cooperativa").connect() as conn:
+            falta = repository.milisegundos_para_el_proximo(conn)
+    if falta is not None and falta <= _PRESUPUESTO_S * 1000:
+        tras_confirmar.entregar(
+            ("avisos", entidad.id), partial(despachar_pendientes, entidad)
+        )
 
 
 def ejecutar() -> Conteo:
@@ -251,15 +312,26 @@ def _contactos(conn: Connection, envio: Mapping[str, Any]) -> dict[Canal, Contac
     correo, telefono = cliente["Email"], (cliente["TelefonoCelular"] or "").strip()
     if (correo or "").endswith("@anonimizado.invalid"):
         return {}
+    anterior = repository.contacto_anterior(conn, int(envio["IdEnvio"]))
+    if anterior is not None:
+        # Aviso al contacto reemplazado: nunca cae en el nuevo
+        id_cliente, campo, valor = anterior
+        if id_cliente != envio["IdCliente"]:
+            return {}
+        previos = contactos_anteriores(campo, valor)
+        return {**previos, "APP": contactos["APP"]} if previos else {}
     # Cobranza: solo a contactos que el titular dio y validó. El celular aún no guarda
     # esa validación, así que no se usa.
     cobranza = envio["Categoria"] == "COBRANZA"
     if correo and (cliente["EmailVerificado"] or not cobranza):
         contactos["CORREO"] = _correo(correo)
     if telefono and set(telefono) != {"0"} and not cobranza:
-        movil = Contacto(telefono, enmascarar_telefono(telefono) or "***")
-        contactos["SMS"] = contactos["WHATSAPP"] = movil
+        contactos["SMS"] = contactos["WHATSAPP"] = _movil(telefono)
     return contactos
+
+
+def _movil(valor: str) -> Contacto:
+    return Contacto(valor, enmascarar_telefono(valor) or "***")
 
 
 def _correo(valor: str) -> Contacto:

@@ -12,7 +12,10 @@ from app.modules.cuentas.schemas import AutorizadoCuentaCreate
 def conn(monkeypatch):
     monkeypatch.setattr(autorizados, "hoy", lambda: date(2026, 11, 24))
     monkeypatch.setattr(autorizados, "edad_mayoria", lambda *_: 18)
-    return MagicMock()
+    conexion = MagicMock()
+    conexion.aviso = MagicMock()
+    monkeypatch.setattr(autorizados.eventos, "autorizado", conexion.aviso)
+    return conexion
 
 
 def _fila(datos):
@@ -67,6 +70,7 @@ def test_alta_asocia_relacion_vigente(conn, monkeypatch):
         12,
     )
     assert resultado.id_cuenta_autorizado == 55
+    conn.aviso.assert_called_once_with(conn, 7, 55, alta=True)
     assert resultado.vigente
     assert resultado.fecha_fin == date(2027, 1, 1)
     assert conn.execute.call_args.args[1]["relacion"] == 11
@@ -88,5 +92,7 @@ def test_fin_es_inmediato_e_idempotente(conn, revocado):
     ]
     autorizados.finalizar(conn, 501, 55, "001")
     assert conn.execute.call_count == (3 if revocado is None else 2)
+    # Un fin repetido no vuelve a avisar
+    assert conn.aviso.call_count == (1 if revocado is None else 0)
     if revocado is None:
         assert "RevocadoEn=SYSUTCDATETIME()" in str(conn.execute.call_args.args[0])
