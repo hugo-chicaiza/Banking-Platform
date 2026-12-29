@@ -1,0 +1,175 @@
+"""PAR-I06: el reemplazo también decide fuera del motor de aprobaciones."""
+
+from dataclasses import replace
+from datetime import timedelta
+from types import SimpleNamespace
+from typing import cast
+
+import pytest
+from fastapi import HTTPException, Request
+from fastapi.testclient import TestClient
+
+from app.core.database.db import cooperativa
+from app.main import app
+from app.modules.aprobaciones import identidad, reemplazo, router, servicio
+from app.modules.aprobaciones.registro import Registro
+from app.modules.boveda import service as boveda
+from app.modules.caja import dotaciones
+from app.modules.parametros import service as parametros
+from tests.sesion import simular_sesion, usuario_con_roles
+from tests.unit.test_par_i06_encargos import (
+    ACTORES,
+    ADMINISTRADOR,
+    CAJERO,
+    DESDE,
+    HASTA,
+    JEFE,
+    REEMPLAZO,
+    SEGUNDO,
+    encargar,
+    motor,
+)
+
+__all__ = ["motor"]
+APROBACION = "/api/v1/boveda/arqueos/1/aprobacion"
+
+
+@pytest.fixture
+def dia(motor, monkeypatch):
+    reloj = {"hoy": DESDE}
+    cola = servicio.Servicio(
+        motor,
+        motor,
+        Registro(),
+        lambda sujeto, _: ACTORES[sujeto],
+        reloj=lambda: reloj["hoy"],
+    )
+    monkeypatch.setattr(router, "servicio", lambda: cola)
+    monkeypatch.setattr(identidad, "vigente", lambda sujeto, _: ACTORES[sujeto])
+    monkeypatch.setattr(parametros, "hoy", lambda: reloj["hoy"])
+    return reloj
+
+
+def usuario(agencia="001", roles=("ASESOR",), interno=REEMPLAZO):
+    sujeto = "user_reemplazo" if interno == REEMPLAZO else "user_asesor"
+    return replace(
+        usuario_con_roles(*roles),
+        id_usuario=sujeto,
+        id_organizacion="org_1",
+        id_interno=interno,
+        id_agencia=agencia,
+    )
+
+
+def peticion(ruta=APROBACION, metodo="POST"):
+    return cast(
+        "Request", SimpleNamespace(method=metodo, url=SimpleNamespace(path=ruta))
+    )
+
+
+@pytest.mark.parametrize(
+    "cuando,puede",
+    [
+        (DESDE - timedelta(days=1), False),
+        (DESDE, True),
+        (HASTA, True),
+        (HASTA + timedelta(days=1), False),
+    ],
+)
+def test_solo_dentro_del_rango(motor, dia, cuando, puede):
+    encargar(motor)
+    dia["hoy"] = cuando
+    quien = usuario()
+    assert reemplazo.aplica(peticion(), quien) is puede
+    assert bool(reemplazo.confirmar(quien)) is puede
+    # No se le suman roles: actúa con su identidad
+    assert quien.roles == ("ASESOR",)
+
+
+@pytest.mark.parametrize(
+    "quien,ruta,delegante",
+    [
+        # Fuera de las rutas delegables, en otra agencia o sin el rol en el delegante
+        (usuario(), "/api/v1/boveda/solicitudes-movimiento/1/despacho", JEFE),
+        (usuario(agencia="009"), APROBACION, JEFE),
+        (usuario(), "/api/v1/creditos/solicitudes/1/resolucion", JEFE),
+        (usuario(), APROBACION, CAJERO),
+    ],
+)
+def test_no_concede_de_mas(motor, dia, quien, ruta, delegante):
+    encargar(motor, delegante=delegante)
+    assert not reemplazo.aplica(peticion(ruta), quien)
+
+
+@pytest.mark.parametrize("participante", [JEFE, ADMINISTRADOR, SEGUNDO])
+def test_no_decide_sobre_lo_del_delegante_ni_de_quien_encargo(motor, dia, participante):
+    encargar(motor)
+    quien = usuario()
+    assert reemplazo.aplica(peticion(), quien)
+    with pytest.raises(HTTPException, match="SEPARACION_FUNCIONES_ENCARGO"):
+        reemplazo.exigir_ajeno(quien, [participante])
+    reemplazo.exigir_ajeno(quien, [CAJERO, None])
+
+
+def test_un_puesto_no_vota_dos_veces(motor, dia):
+    encargar(motor)
+    quien = usuario()
+    encargo = reemplazo.de(quien, JEFE)
+    assert encargo is not None
+    reemplazo.usar(quien, [encargo])
+    # El jefe ya votó: su reemplazo no suma otro voto
+    assert reemplazo.ya_votaron_por(quien, REEMPLAZO, {JEFE})
+    # El reemplazo ya votó: el jefe, con su propio acceso, tampoco
+    jefe = usuario(roles=("APROBADOR_CREDITO",), interno=JEFE)
+    assert reemplazo.ya_votaron_por(jefe, JEFE, {REEMPLAZO})
+    assert not reemplazo.ya_votaron_por(jefe, JEFE, {CAJERO})
+
+
+def test_el_reemplazo_aprueba_el_arqueo_por_la_api(motor, dia, monkeypatch):
+    llamadas = []
+
+    def aprobar(conn, quien, *args):
+        llamadas.append(reemplazo.confirmar(quien))
+        raise HTTPException(418, {"code": "LLEGO", "message": "Llegó."})
+
+    monkeypatch.setattr(boveda, "aprobar_arqueo", aprobar)
+    app.dependency_overrides[cooperativa] = lambda: None
+    simular_sesion(app, usuario())
+    try:
+        with TestClient(app, raise_server_exceptions=False) as cliente:
+            assert cliente.post(APROBACION).status_code == 403
+            encargar(motor)
+            assert cliente.post(APROBACION).status_code == 418
+            dia["hoy"] = HASTA + timedelta(days=1)
+            assert cliente.post(APROBACION).status_code == 403
+    finally:
+        app.dependency_overrides.clear()
+    assert llamadas == [[{"idEncargo": 1, "enNombreDe": "user_jefe"}]]
+
+
+def _solicitud(solicitante=CAJERO, autorizador=JEFE):
+    return {
+        "SolicitadoPor": solicitante,
+        "AutorizadoPor": autorizador,
+        "IdAgencia": "001",
+    }
+
+
+def test_confirma_la_dotacion_asignada_al_jefe(motor, dia, monkeypatch):
+    habilitados = []
+    monkeypatch.setattr(
+        dotaciones.repo,
+        "autorizadores_dotacion",
+        lambda agencia, solicitante, autorizado: habilitados.append(autorizado) or [1],
+    )
+    # Un supervisor no basta: la solicitud es de otra persona
+    with pytest.raises(HTTPException, match="AUTORIZADOR_NO_ASIGNADO"):
+        dotaciones._supervisor(usuario(roles=("SUPERVISOR",)), REEMPLAZO, _solicitud())
+    encargar(motor)
+    dotaciones._supervisor(usuario(roles=("SUPERVISOR",)), REEMPLAZO, _solicitud())
+    assert habilitados == [JEFE]
+    # Lo que pidió quien aprobó el encargo no se decide por encargo
+    with pytest.raises(HTTPException, match="SEPARACION_FUNCIONES_ENCARGO"):
+        dotaciones._supervisor(
+            usuario(roles=("SUPERVISOR",)), REEMPLAZO, _solicitud(solicitante=SEGUNDO)
+        )

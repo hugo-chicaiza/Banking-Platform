@@ -19,7 +19,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
-from app.modules.aprobaciones import identidad
+from app.modules.aprobaciones import identidad, reemplazo
 from app.modules.auth import politica_roles
 from app.modules.creditos import (
     configuracion,
@@ -174,7 +174,7 @@ def decidir(
         )
     vigente = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
     vigente.alcance(agencia)
-    if (
+    if not reemplazo.usadas(usuario) and (
         "APROBADOR_CREDITO" not in vigente.roles
         or resolucion.PERMISO not in vigente.permisos
     ):
@@ -192,6 +192,7 @@ def decidir(
             nivel=nivel,
             fecha=configuracion.fecha_contable(conn),
             datos=payload,
+            usuario=usuario,
         )
         encolar_evento(
             conn,

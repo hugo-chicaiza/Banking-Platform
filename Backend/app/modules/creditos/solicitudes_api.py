@@ -26,7 +26,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
-from app.modules.aprobaciones import identidad
+from app.modules.aprobaciones import identidad, reemplazo
 from app.modules.auth import politica_roles
 from app.modules.creditos import expediente, plan_versionado, resolucion, situacion
 from app.modules.creditos import registro_solicitud as registro
@@ -294,7 +294,7 @@ def decidir_solicitud(
         )
     vigente = identidad.vigente(usuario.id_usuario, usuario.id_organizacion)
     vigente.alcance(agencia)
-    if (
+    if not reemplazo.usadas(usuario) and (
         "APROBADOR_CREDITO" not in vigente.roles
         or resolucion.PERMISO not in vigente.permisos
     ):
@@ -315,7 +315,14 @@ def decidir_solicitud(
         conn.begin(),
     ):
         resultado = resolucion.decidir(
-            conn, idSolicitud, agencia, actor, nivel, datos, registro.hoy()
+            conn,
+            idSolicitud,
+            agencia,
+            actor,
+            nivel,
+            datos,
+            registro.hoy(),
+            usuario=usuario,
         )
         id_voto = conn.execute(
             text("""

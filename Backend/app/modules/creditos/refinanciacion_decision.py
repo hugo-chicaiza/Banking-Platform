@@ -8,6 +8,8 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
+from app.core.security.auth import Usuario
+from app.modules.aprobaciones import reemplazo
 from app.modules.creditos import refinanciacion, resolucion
 
 
@@ -33,6 +35,7 @@ def decidir(
     nivel: int,
     fecha: date,
     datos: DecisionRevision,
+    usuario: Usuario | None = None,
 ) -> ResultadoDecision:
     # El orden de bloqueo coincide con la solicitud y con los pagos del crédito.
     refinanciacion._bloquear_credito(conn, credito, agencia)
@@ -65,7 +68,7 @@ def decidir(
             "La propuesta corresponde a otra fecha contable. Solicite una nueva revisi?n.",
         )
 
-    resolucion._excluir_participantes(conn, fila, actor)
+    resolucion._excluir_participantes(conn, fila, actor, usuario)
     minimo_vigente, votos_vigentes = resolucion.regla(
         conn, fila["Capital"] + fila["InteresCapitalizado"], fecha, agencia
     )
@@ -84,7 +87,10 @@ def decidir(
         """),
         {"revision": revision},
     ).all()
-    if any(v.UsuarioID == actor for v in votos):
+    votantes = {v.UsuarioID for v in votos}
+    if actor in votantes or (
+        usuario is not None and reemplazo.ya_votaron_por(usuario, actor, votantes)
+    ):
         raise problema(
             409, "DECISION_DUPLICADA", "El aprobador ya emitió una decisión."
         )

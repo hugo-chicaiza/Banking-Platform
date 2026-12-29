@@ -15,6 +15,7 @@ from app.core.security.operador import (
     exigir_agencia,
     exigir_agencia_autorizada,
 )
+from app.modules.aprobaciones import reemplazo
 from app.modules.boveda.repository import vincular_asiento
 from app.modules.caja import inventario, limite_efectivo, recuento, service
 from app.modules.caja import repository as repo
@@ -55,19 +56,29 @@ def _alcance(usuario: Usuario, agencia: str) -> None:
 def _supervisor(usuario: Usuario, actor: int, fila: Fila) -> None:
     if actor == fila["SolicitadoPor"]:
         raise problema(403, "DOBLE_CUSTODIA", "Debe confirmar otra persona.")
-    if not {"SUPERVISOR", "ADMIN"} & set(usuario.roles):
+    # PAR-I06: el reemplazo decide lo asignado al jefe que sustituye
+    asignado = actor
+    if actor != fila["AutorizadoPor"]:
+        encargo = reemplazo.de(usuario, fila["AutorizadoPor"])
+        if encargo is not None:
+            reemplazo.usar(usuario, [encargo])
+            asignado = fila["AutorizadoPor"]
+    if not reemplazo.usadas(usuario) and not {"SUPERVISOR", "ADMIN"} & set(
+        usuario.roles
+    ):
         raise problema(
             403, "SIN_PERMISO", "Se requiere un supervisor o administrador autorizado."
         )
+    reemplazo.exigir_ajeno(usuario, [fila["SolicitadoPor"]])
     agencia = fila["IdAgencia"].strip()
     _alcance(usuario, agencia)
-    if actor != fila["AutorizadoPor"]:
+    if asignado != fila["AutorizadoPor"]:
         raise problema(
             403,
             "AUTORIZADOR_NO_ASIGNADO",
             "La solicitud está asignada a otro autorizador.",
         )
-    if not repo.autorizadores_dotacion(agencia, fila["SolicitadoPor"], actor):
+    if not repo.autorizadores_dotacion(agencia, fila["SolicitadoPor"], asignado):
         raise problema(
             403,
             "AUTORIZADOR_NO_VALIDO",
@@ -125,7 +136,11 @@ def _desglose(fila: Fila) -> list[Desglose]:
 
 
 def _asignada_a_mi(
-    fila: Fila, estado: str, usuario: Usuario | None, actor: int | None
+    fila: Fila,
+    estado: str,
+    usuario: Usuario | None,
+    actor: int | None,
+    jefes: frozenset[int] = frozenset(),
 ) -> bool:
     """Indica si la sesión es el supervisor que el cajero eligió para una solicitud vigente.
 
@@ -136,8 +151,13 @@ def _asignada_a_mi(
         usuario is not None
         and actor is not None
         and estado == "PENDIENTE"
-        and bool({"SUPERVISOR", "ADMIN"} & set(usuario.roles))
-        and fila["AutorizadoPor"] == actor
+        and (
+            (
+                bool({"SUPERVISOR", "ADMIN"} & set(usuario.roles))
+                and fila["AutorizadoPor"] == actor
+            )
+            or fila["AutorizadoPor"] in jefes
+        )
         and fila["SolicitadoPor"] != actor
     )
 
@@ -147,6 +167,7 @@ def _respuesta(
     fecha: int,
     usuario: Usuario | None = None,
     actor: int | None = None,
+    jefes: frozenset[int] = frozenset(),
 ) -> SolicitudDotacion:
     estado = fila["Estado"]
     if estado == "PENDIENTE" and fila["IdFechaContable"] != fecha:
@@ -170,7 +191,7 @@ def _respuesta(
         fecha_resolucion=resuelta.replace(tzinfo=UTC) if resuelta else None,
         motivo=fila["Motivo"],
         id_dotacion_caja=fila["IdDotacionCaja"],
-        asignada_a_mi=_asignada_a_mi(fila, estado, usuario, actor),
+        asignada_a_mi=_asignada_a_mi(fila, estado, usuario, actor, jefes),
     )
 
 
@@ -340,7 +361,8 @@ def consultar(
     """),
         {"id": id_jornada, "antes": antes_de},
     ).mappings()
-    return [_respuesta(dict(fila), fecha, usuario, actor) for fila in filas]
+    jefes = frozenset(d.delegante.id_interno for d in reemplazo.jefes(usuario))
+    return [_respuesta(dict(fila), fecha, usuario, actor, jefes) for fila in filas]
 
 
 def _pendiente(fila: Fila) -> None:

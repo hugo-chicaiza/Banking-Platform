@@ -2,7 +2,7 @@
 o revocar un encargo surte efecto de inmediato."""
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import Connection, Engine, text
@@ -59,6 +59,31 @@ def vigentes(seguridad: Engine, sustituto: int, fecha: date) -> list[Encargo]:
             raise
         return []
     return [Encargo(*f) for f in filas]
+
+
+# ponytail: sin fecha de voto; cualquier encargo iniciado en el último año cuenta
+_SUSTITUTOS = text(
+    """SELECT IdSustituto FROM Organizacion.Encargo
+    WHERE IdEntidad = :entidad AND IdDelegante = :delegante
+      AND Desde <= :fecha AND Hasta >= :desde"""
+)
+
+
+def sustitutos_de(seguridad: Engine, delegante: int, fecha: date) -> set[int]:
+    """Quienes reemplazan o reemplazaron al delegante en el último año."""
+    parametros = {
+        "entidad": id_actual(),
+        "delegante": delegante,
+        "fecha": fecha,
+        "desde": fecha - timedelta(days=365),
+    }
+    try:
+        with seguridad.connect() as conn:
+            return set(conn.execute(_SUSTITUTOS, parametros).scalars())
+    except ProgrammingError as error:
+        if "42S02" not in str(error.orig):
+            raise
+        return set()
 
 
 def sigue_vigente(conn: Connection, id_encargo: int, fecha: date) -> bool:

@@ -10,6 +10,7 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar, exigir_agencia, exigir_id_interno
+from app.modules.aprobaciones import reemplazo
 from app.modules.boveda import repository as boveda_repo
 from app.modules.boveda import service as boveda
 from app.modules.boveda.solicitudes import repository as repo
@@ -546,6 +547,7 @@ def aprobar(
                 "APROBADOR_IGUAL_SOLICITANTE",
                 "El aprobador debe ser distinto del solicitante.",
             )
+            reemplazo.exigir_ajeno(usuario, [fila["id_usuario_solicitante"]])
             if (
                 fila["estado"]
                 in {"APROBADO", "DESPACHADO", "RECIBIDO", "DEVUELTO", "EJECUTADA"}
@@ -1078,6 +1080,7 @@ def resolver_sin_ejecucion(
         with conn.begin():
             fila, _ = _bloquear(conn, id_solicitud)
             _agencia_operativa(usuario, fila["id_agencia"])
+            reemplazo.exigir_ajeno(usuario, [fila["id_usuario_solicitante"]])
             ahora = contabilidad.ahora_ecuador()
             if estado == "RECHAZADA" and fila["estado"] == "APROBADO":
                 repo.anular(conn, id_solicitud, actor, ahora, motivo)
