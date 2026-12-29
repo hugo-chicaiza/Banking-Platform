@@ -52,6 +52,12 @@ _VALORES_PATH = {
 # Ningún rol las abre: exigen la concesión de administrador de plataforma
 # (tests/unit/test_plataforma_entidades.py)
 _PLATAFORMA = {
+    ("POST", "/api/v1/catalogos/ciiu/importaciones"),
+    ("POST", "/api/v1/catalogos/ciiu/importaciones/{id_carga}/aplicar"),
+    ("POST", "/api/v1/catalogos/geografia/importaciones"),
+    ("POST", "/api/v1/catalogos/geografia/importaciones/{id_carga}/aplicar"),
+    ("POST", "/api/v1/catalogos/oficiales/{catalogo}/importaciones"),
+    ("POST", "/api/v1/catalogos/oficiales/importaciones/{id_carga}/aplicar"),
     ("GET", "/api/v1/plataforma/entidades"),
     ("POST", "/api/v1/plataforma/entidades"),
     ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),
@@ -242,6 +248,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         for ruta in (
             "paises",
             "paises/{codigo_pais}/ciudades",
+            "cantones",
+            "cantones/{canton}/parroquias",
             "redes",
             "sistemas-amortizacion",
             "tasas-interes",
@@ -1069,6 +1077,32 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/catalogos/tipos-documento"): ("ADMIN",),
     ("PATCH", "/api/v1/catalogos/tipos-documento/{codigo}"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/administracion"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("GET", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
+    ("POST", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): ("ADMIN",),
+    ("GET", "/api/v1/catalogos/propios"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("GET", "/api/v1/catalogos/oficiales"): ("ADMIN", "ASESOR", "SUPERVISOR"),
+    ("GET", "/api/v1/catalogos/oficiales/{catalogo}/ediciones"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
+    ("GET", "/api/v1/catalogos/oficiales/{catalogo}/valores"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
+    ("POST", "/api/v1/catalogos/propios"): ("ADMIN",),
+    ("GET", "/api/v1/catalogos/propios/{id_catalogo}/vigentes"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "ASESOR",
+    ),
+    ("GET", "/api/v1/catalogos/propios/{id_catalogo}/versiones"): ("ADMIN",),
+    ("POST", "/api/v1/catalogos/propios/{id_catalogo}/versiones"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/administracion/{clave}"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1448,6 +1482,16 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.parametros import campos_adicionales
 
         monkeypatch.setattr(campos_adicionales, "actual", lambda: Entidad(41))
+    if ruta[1] == "/api/v1/catalogos/ciiu/homologaciones/{actividad}":
+        from app.core.database.entidad import Entidad
+        from app.modules.catalogos import homologacion_ciiu
+
+        monkeypatch.setattr(homologacion_ciiu, "actual", lambda: Entidad(41))
+    if ruta[1].startswith("/api/v1/catalogos/propios"):
+        from app.core.database.entidad import Entidad
+        from app.modules.catalogos import propios
+
+        monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
     if ruta in _ESCRIBEN_COMUNES:
         monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     if "/sesiones" in ruta[1]:

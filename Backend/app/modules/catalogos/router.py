@@ -25,6 +25,12 @@ from app.modules.catalogos import (
     administracion,
     aprobacion,
     confirmacion,
+    geografia_ec,
+    homologacion_ciiu,
+    importaciones_ciiu,
+    importaciones_geografia,
+    oficiales,
+    propios,
     repository,
     service,
     tipos_direccion,
@@ -70,7 +76,13 @@ router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
 )
+router.include_router(importaciones_ciiu.router)
+
 Db = Annotated[Connection, Depends(cooperativa)]
+router.include_router(importaciones_geografia.router)
+router.include_router(oficiales.router)
+router.include_router(propios.router)
+router.include_router(geografia_ec.router)
 
 
 @router.get("/paises", response_model=list[Pais])
@@ -492,3 +504,6 @@ def listar_ciudades(
     if not repository.existe_pais(conn, codigo_pais):
         raise problema(404, "PAIS_NO_ENCONTRADO", "El país no existe")
     return repository.listar_ciudades(conn, codigo_pais, q.strip() if q else None)
+
+
+router.include_router(homologacion_ciiu.router)
