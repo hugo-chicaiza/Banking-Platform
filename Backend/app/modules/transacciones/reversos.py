@@ -20,13 +20,12 @@ from app.modules.caja.schemas import DesgloseLista, sin_denominaciones_repetidas
 from app.modules.caja.service import (
     decimal,
     desglose_json,
-    fecha_contable,
     monto_de_desglose,
 )
 from app.modules.caja.transferencias import ENVIO as TRANSFERENCIA
 from app.modules.catalogos.motivos_reverso import nombre_vigente
 from app.modules.contabilidad.asientos import reversar_asientos_transaccion
-from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.contabilidad.service import ahora_ecuador, fijar_fecha_contable
 from app.modules.parametros.general import verificar_funcion
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones import service
@@ -497,23 +496,9 @@ def _invertir_partidas(
             decimal(movimiento["Monto"]),
             fecha,
         )
-    espejos = reversar_asientos_transaccion(
+    return reversar_asientos_transaccion(
         conn, original, espejo, f"Reverso de transacción {original}", actor=actor
-    )
-    for id_asiento in espejos:
-        calendario = conn.scalar(
-            text(
-                "SELECT IdFechaContable FROM Contabilidad.AsientoContable WHERE IdAsientoContable=:id"
-            ),
-            {"id": id_asiento},
-        )
-        if calendario != fecha:
-            raise problema(
-                409,
-                "FECHA_CONTABLE_CAMBIO",
-                "El día contable cambió durante el reverso.",
-            )
-    return espejos[0]
+    )[0]
 
 
 def _confirmar_estado_original(conn: Connection, id_original: int) -> None:
@@ -605,7 +590,7 @@ class Reverso:
         original, jornada, movimiento, cobros = _validar_reverso(conn, objetivo, datos)
         cuenta_activada = _cuenta_activada(conn, original)
         ahora = ahora_ecuador()
-        fecha = fecha_contable(conn, ahora)
+        fecha = fijar_fecha_contable(conn, ahora)
         if not bloquear_numeracion(conn):
             raise problema(
                 503, "NUMERACION_NO_DISPONIBLE", "No se pudo reservar la numeración."

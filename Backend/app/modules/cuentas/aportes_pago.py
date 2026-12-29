@@ -114,7 +114,7 @@ def pagar_en_ahorro(
         return RedencionPagada.model_validate_json(resultado)
 
     reloj = nucleo.reloj(conn)
-    id_fecha = nucleo.fecha_contable(conn, reloj)
+    id_fecha = nucleo.fijar_fecha_contable(conn, reloj)
     fila_fecha = contabilidad_repo.obtener_por_id(conn, id_fecha)
     if fila_fecha is None:
         raise problema(409, "FECHA_CONTABLE_NO_CONFIGURADA", "Falta la fecha contable.")

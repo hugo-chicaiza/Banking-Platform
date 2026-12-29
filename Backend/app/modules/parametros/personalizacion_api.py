@@ -12,6 +12,7 @@ from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_roles
 from app.core.security.operador import auditar
+from app.modules.parametros import diseno_comprobante
 from app.modules.parametros.campos_adicionales import entidad_sesion
 
 router = APIRouter(prefix="/personalizacion", dependencies=[Depends(solo_parametros())])
@@ -255,3 +256,38 @@ def guardar_ayuda(
     return AyudaVista(
         pantalla=pantalla, version_app=version, idioma=idioma, **datos.model_dump()
     )
+
+
+@router.get("/comprobantes/ventanilla", openapi_extra={"x-roles": ["ADMIN"]})
+def consultar_diseno_comprobante(
+    usuario: Admin, conn: Db, response: Response
+) -> diseno_comprobante.DisenoComprobante:
+    response.headers["Cache-Control"] = "no-store"
+    return diseno_comprobante.leer(conn) or diseno_comprobante.DisenoComprobante(
+        titulo=diseno_comprobante.DEFAULT_TITULO
+    )
+
+
+@router.put("/comprobantes/ventanilla", openapi_extra={"x-roles": ["ADMIN"]})
+def guardar_diseno_comprobante(
+    datos: diseno_comprobante.DisenoComprobante,
+    usuario: Admin,
+    conn: Db,
+    request: Request,
+    response: Response,
+) -> diseno_comprobante.DisenoComprobante:
+    with (
+        auditar(
+            "ACTUALIZAR",
+            "Parametros.DisenoComprobante",
+            usuario,
+            ip_cliente(request.scope),
+            "Diseño del comprobante de ventanilla",
+            "VENTANILLA",
+        ) as evento,
+        conn.begin(),
+    ):
+        diseno_comprobante.guardar(conn, datos)
+        evento.confirmar(conn, cambios={"formato": datos.formato})
+    response.headers["Cache-Control"] = "no-store"
+    return datos
