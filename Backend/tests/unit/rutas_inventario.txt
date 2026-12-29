@@ -198,6 +198,8 @@ entidad GET /api/v1/clientes/registro/tutores/{idTutor}/correo
 entidad POST /api/v1/clientes/reincorporaciones
 entidad POST /api/v1/clientes/validaciones/documento
 entidad GET /api/v1/clientes/{idCliente}
+entidad GET /api/v1/clientes/{idCliente}/campos-adicionales
+entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales
 entidad PATCH /api/v1/clientes/{idCliente}
 entidad GET /api/v1/clientes/{idCliente}/archivos
 entidad POST /api/v1/clientes/{idCliente}/archivos
@@ -389,6 +391,8 @@ entidad GET /api/v1/organizacion/agencias
 entidad POST /api/v1/organizacion/agencias
 entidad GET /api/v1/organizacion/agencias/{id_agencia}
 entidad PATCH /api/v1/organizacion/agencias/{id_agencia}
+entidad GET /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales
+entidad PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales
 entidad GET /api/v1/organizacion/agencias/{id_agencia}/bovedas
 entidad POST /api/v1/organizacion/agencias/{id_agencia}/bovedas
 entidad PATCH /api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado
@@ -517,6 +521,7 @@ entidad GET /api/v1/tarjetas/{idTarjeta}/historial
 entidad POST /api/v1/tarjetas/{idTarjeta}/pin
 entidad GET /api/v1/tarjetas/{idTarjeta}/sobre-pin
 entidad GET /api/v1/transacciones
+entidad GET /api/v1/transacciones/motivos-reverso
 entidad GET /api/v1/transacciones/{idTransaccion}
 entidad GET /api/v1/transacciones/{idTransaccion}/comprobante
 entidad POST /api/v1/transacciones/{idTransaccion}/reverso
@@ -531,4 +536,6 @@ entidad PUT /api/v1/usuarios/{idUsuario}/agencias
 entidad GET /api/v1/usuarios/{idUsuario}/agencias/historial
 entidad GET /api/v1/usuarios/{idUsuario}/historial
 entidad PUT /api/v1/usuarios/{idUsuario}/roles
+entidad POST /api/v1/usuarios/directorio/sincronizar
+entidad POST /api/v1/usuarios/directorio/movimientos
 entidad DELETE /api/v1/usuarios/{idUsuario}/sesiones

@@ -543,6 +543,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         ),
         "Seguridad": (
             "AprobacionAplicada Bloqueos ContextoAgenciaSesion "
+            "DirectorioPersonal EventoPersonal SesionPersonal "
             "InterbancariaCorrelacion LogTransacciones Sesiones "
             "SincronizacionProveedor SolicitudAprobacion "
             "SolicitudAprobacionEvento"
