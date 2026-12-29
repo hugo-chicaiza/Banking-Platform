@@ -1,7 +1,8 @@
 """Cálculo puro de la tabla de amortización (CRE-02). No toca la base de datos.
 
 Supuestos de negocio (confirmar con el equipo):
-- Tasa mensual = tasa nominal anual / 12, sobre el saldo pendiente.
+- Tasa mensual = tasa nominal anual / 12, sobre el saldo pendiente. Un subproducto con
+  días reales usa tasa × días del período / base (PAR-I03, `parametros/calendario.py`).
 - Seguro "Porcentaje": valor% del saldo inicial de cada cuota. "Fijo": valor por cuota.
 - Impuesto "Porcentaje": valor% del monto del crédito, cobrado una vez y repartido
   en partes iguales entre las cuotas. "Fijo": valor total repartido igual.
@@ -9,37 +10,45 @@ Supuestos de negocio (confirmar con el equipo):
   diferencia de redondeo para que el saldo final sea exactamente 0.
 """
 
-import calendar
 from collections.abc import Sequence
 from datetime import date
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 from typing import Any
 
 from app.modules.creditos.schemas import CuotaSimulada, SistemaAmortizacion
+from app.modules.parametros.calendario import (
+    BASE_360,
+    Periodo,
+    periodos,
+    redondear,
+    sumar_meses,
+    tasa_periodo,
+)
 
-_CENTAVO = Decimal("0.01")
+__all__ = [
+    "calcular_plan",
+    "recalcular_capital_interes_abono",
+    "redondear",
+    "sumar_meses",
+]
+
 _CIEN = Decimal(100)
-_MESES_ANIO = Decimal(12)
 _PORCENTAJE = "porcentaje"
 
 
-def redondear(valor: Decimal) -> Decimal:
-    return valor.quantize(_CENTAVO, rounding=ROUND_HALF_UP)
-
-
-def sumar_meses(base: date, meses: int) -> date:
-    """Suma meses calendario; si el día no existe, usa el último del mes (31-ene → 28-feb)."""
-    indice = base.month - 1 + meses
-    anio = base.year + indice // 12
-    mes = indice % 12 + 1
-    return date(anio, mes, min(base.day, calendar.monthrange(anio, mes)[1]))
-
-
-def _cuota_francesa(monto: Decimal, plazo: int, tasa_mensual: Decimal) -> Decimal:
-    if tasa_mensual == 0:
+def _cuota_francesa(monto: Decimal, tasas: Sequence[Decimal]) -> Decimal:
+    """Cuota igual en todos los períodos, aunque la tasa cambie con sus días."""
+    tasa, plazo = tasas[0], len(tasas)
+    if any(otra != tasa for otra in tasas):
+        factor, valor_presente = Decimal(1), Decimal(0)
+        for otra in tasas:
+            factor *= 1 + otra
+            valor_presente += 1 / factor
+        return monto / valor_presente
+    if tasa == 0:
         return monto / plazo
-    factor = (1 + tasa_mensual) ** plazo
-    return monto * tasa_mensual * factor / (factor - 1)
+    factor = (1 + tasa) ** plazo
+    return monto * tasa * factor / (factor - 1)
 
 
 def _es_porcentaje(rubro: dict[str, Any]) -> bool:
@@ -71,17 +80,20 @@ def calcular_plan(
     impuestos: Sequence[dict[str, Any]],
     cuota_francesa_fija: Decimal | None = None,
     interes_primer_periodo: Decimal | None = None,
+    fechas: Sequence[Periodo] | None = None,
+    base_dias: int = BASE_360,
 ) -> list[CuotaSimulada]:
-    tasa_mensual = tasa_nominal_anual / _MESES_ANIO
+    """Sin `fechas`, cada cuota es de un mes completo y vence en su día contractual."""
+    fechas = fechas or periodos(primer_vencimiento, primer_vencimiento, plazo_meses)
+    tasas = [
+        tasa_periodo(tasa_nominal_anual, periodo.dias, base_dias) for periodo in fechas
+    ]
     base_cuota = monto
     if interes_primer_periodo is not None:
-        diferencia = interes_primer_periodo - monto * tasa_mensual
-        base_cuota += diferencia / (1 + tasa_mensual)
+        diferencia = interes_primer_periodo - monto * tasas[0]
+        base_cuota += diferencia / (1 + tasas[0])
     cuota_francesa = (
-        (
-            cuota_francesa_fija
-            or redondear(_cuota_francesa(base_cuota, plazo_meses, tasa_mensual))
-        )
+        (cuota_francesa_fija or redondear(_cuota_francesa(base_cuota, tasas)))
         if sistema is SistemaAmortizacion.FRANCES
         else Decimal(0)
     )
@@ -93,12 +105,12 @@ def calcular_plan(
     plan: list[CuotaSimulada] = []
     saldo = monto
     impuesto_acumulado = Decimal(0)
-    for numero in range(1, plazo_meses + 1):
+    for numero, (periodo, tasa) in enumerate(zip(fechas, tasas, strict=True), start=1):
         ultima = numero == plazo_meses
         interes = (
             interes_primer_periodo
             if numero == 1 and interes_primer_periodo is not None
-            else redondear(saldo * tasa_mensual)
+            else redondear(saldo * tasa)
         )
         if ultima:
             capital = saldo
@@ -115,7 +127,12 @@ def calcular_plan(
         plan.append(
             CuotaSimulada(
                 numero=numero,
-                vencimiento=sumar_meses(primer_vencimiento, numero - 1),
+                vencimiento=periodo.vencimiento,
+                vencimiento_original=(
+                    periodo.contractual
+                    if periodo.contractual != periodo.vencimiento
+                    else None
+                ),
                 saldo_inicial=saldo,
                 capital=capital,
                 interes=interes,
@@ -140,6 +157,8 @@ def recalcular_capital_interes_abono(
     cuota_francesa_fija: Decimal | None = None,
     interes_primer_periodo: Decimal | None = None,
     seguros: Sequence[dict[str, Any]] = (),
+    fechas: Sequence[Periodo] | None = None,
+    base_dias: int = BASE_360,
 ) -> list[CuotaSimulada]:
     """Reamortiza capital e interes; los rubros pendientes se concilian aparte."""
     if (
@@ -155,6 +174,7 @@ def recalcular_capital_interes_abono(
         raise ValueError("Condiciones del abono a capital incompatibles.")
     saldo = capital_pendiente - abono_capital
     plazo = plazo_restante
+    fechas = fechas or periodos(primer_vencimiento, primer_vencimiento, plazo_restante)
     if cuota_francesa_fija is not None:
         if (
             sistema is not SistemaAmortizacion.FRANCES
@@ -166,12 +186,12 @@ def recalcular_capital_interes_abono(
                 "La cuota fija requiere un plan frances y un valor valido."
             )
         restante = saldo
-        tasa_mensual = tasa_nominal_anual / _MESES_ANIO
         for plazo in range(1, plazo_restante):
+            tasa = tasa_periodo(tasa_nominal_anual, fechas[plazo - 1].dias, base_dias)
             interes = (
                 interes_primer_periodo
                 if plazo == 1 and interes_primer_periodo is not None
-                else redondear(restante * tasa_mensual)
+                else redondear(restante * tasa)
             )
             capital = cuota_francesa_fija - interes
             if capital <= 0:
@@ -191,6 +211,8 @@ def recalcular_capital_interes_abono(
         impuestos=(),
         cuota_francesa_fija=cuota_francesa_fija,
         interes_primer_periodo=interes_primer_periodo,
+        fechas=fechas[:plazo],
+        base_dias=base_dias,
     )
     if any(cuota.capital <= 0 for cuota in plan):
         raise ValueError("El nuevo plan contiene cuotas sin amortizacion.")
