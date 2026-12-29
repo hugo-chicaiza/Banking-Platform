@@ -28,6 +28,7 @@ from app.core.security.pin_version import PinVersionNoDisponible
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.cuentas.certificados import es_cuenta_certificado
+from app.modules.notificaciones import eventos
 from app.modules.productos.service import cliente_elegible
 from app.modules.seguridad.funciones_catalogo import (
     APROBAR_DESBLOQUEO_TARJETA,
@@ -1133,6 +1134,7 @@ def regenerar_pin(
                 usuario,
                 ip,
             )
+            eventos.pin_cambiado(conn, id_tarjeta)
             conn.commit()
         except ERRORES_SQL:
             rollback_seguro(conn)

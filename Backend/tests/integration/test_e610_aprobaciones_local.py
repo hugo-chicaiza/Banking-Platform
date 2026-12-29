@@ -357,11 +357,11 @@ def test_e611_ventana_por_agencia_y_tareas_repetibles(bases, monkeypatch):
         assert primera.total == 1
         assert service.listar_por_renovar(conn, "001", 2, 20).total == 1
         assert service.listar_por_renovar(conn, "002", 1, 20).total == 0
-        assert tareas.vencer_tarjetas(conn, fecha) == 1
+        assert tareas.vencer_tarjetas(conn, fecha) == [322]
         assert tareas.anular_tarjetas_no_retiradas(conn, date(2026, 10, 28)) == 0
         conn.execute(text("DELETE FROM Tarjeta.EnviosTarjeta WHERE IdTarjeta=323"))
         assert tareas.anular_tarjetas_no_retiradas(conn, date(2026, 10, 28)) == 1
-        assert tareas.vencer_tarjetas(conn, fecha) == 0
+        assert tareas.vencer_tarjetas(conn, fecha) == []
         assert tareas.anular_tarjetas_no_retiradas(conn, date(2026, 10, 28)) == 0
         assert conn.execute(
             text(

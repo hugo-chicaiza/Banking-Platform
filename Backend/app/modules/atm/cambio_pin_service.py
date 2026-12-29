@@ -20,6 +20,7 @@ from app.modules.atm import repository, service
 from app.modules.atm.schemas import AtmCambioPinRequest
 from app.modules.atm.session import SesionATM, _sesion_invalida
 from app.modules.atm.terminal_auth import TerminalAutenticado, revalidar_terminal
+from app.modules.notificaciones import eventos
 from app.modules.tarjetas.repository import guardar_pin_generado
 from app.modules.tarjetas.service import _error_hsm
 
@@ -164,6 +165,7 @@ def recuperar_cambio_pin(
                 ):
                     raise no_confirmado()
                 repo.aplicar_cooperativa(coop, op)
+                eventos.pin_cambiado(coop, tarjeta, f"PIN:{op['IdOperacion']}")
                 marca = repo.leer_marcador(coop, operacion)
             _validar_evidencia(op, marca)
             # Mantener el bloqueo del PIN hasta confirmar CooperativaDB.
