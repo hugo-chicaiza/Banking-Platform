@@ -1,4 +1,5 @@
 import pytest
+from fastapi import HTTPException
 from pydantic import TypeAdapter, ValidationError
 
 from app.core.api import validaciones as v
@@ -78,6 +79,6 @@ def test_busqueda_y_cambios_congelados_no_se_endurecen():
 
 def test_edicion_revisa_solo_lo_que_cambia():
     v.exigir({"telefono": "1", "nombres": None}, nombres=v.DE_NOMBRE)
-    with pytest.raises(Exception) as error:
+    with pytest.raises(HTTPException) as error:
         v.exigir({"nombres": "A"}, nombres=v.DE_NOMBRE)
     assert error.value.status_code == 422

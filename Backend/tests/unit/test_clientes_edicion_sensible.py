@@ -555,3 +555,25 @@ def test_una_solicitud_antigua_de_documento_tambien_avisa(bd, monkeypatch):
         conn, OBJETIVO, _contenido(identificacion="1713175071"), "user_x", 5
     )
     bd["aviso"].assert_called_once_with(conn, 10, {"identificacion"})
+
+
+def test_datos_guardados_sin_la_forma_nueva_no_impiden_editar(conn_edicion):
+    conn, actual = conn_edicion
+    actual["cliente"] = _cliente(nombres="A", email="a@b.co")
+    solicitar = MagicMock(return_value=SolicitudAceptada(id_solicitud=1))
+    cambios = ClienteUpdate(nombres="A", email="a@b.co", apellidos="López Andrade")
+    service.editar_cliente(
+        cast(Connection, conn), 10, cambios, 12, "192.0.2.10", solicitar
+    )
+    assert solicitar.call_args.args[0]["cambios"] == {"apellidos": "López Andrade"}
+
+    with pytest.raises(HTTPException) as exc:
+        service.editar_cliente(
+            cast(Connection, conn),
+            10,
+            ClienteUpdate(nombres="B"),
+            12,
+            "192.0.2.10",
+            solicitar,
+        )
+    _assert_problema(exc, 422, "DATOS_INVALIDOS")

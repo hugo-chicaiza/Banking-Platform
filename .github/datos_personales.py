@@ -95,7 +95,7 @@ CORREO = re.compile(
 )
 # Dominios de ejemplo o reservados, y lo que tiene `@` sin ser un correo (logo@2x.png, git@servidor)
 NO_PERSONAL = re.compile(
-    r"(^git@|no-?reply|[@.](example\.(com|org|net)|test|invalid|local|localhost|example|png|jpe?g|gif|svg|webp)$)",
+    r"(?:(?:^git@)|(?:no-?reply)|(?:[@.](?:example\.(?:com|org|net)|test|invalid|local|localhost|example|png|jpe?g|gif|svg|webp)$))",
     re.IGNORECASE,
 )
 

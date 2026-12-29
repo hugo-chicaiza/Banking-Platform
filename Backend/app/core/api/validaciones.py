@@ -7,7 +7,7 @@ Los datos guardados no se validan con esto: al releer contenido congelado se pas
 import re
 import unicodedata
 from collections.abc import Callable, Mapping
-from typing import Any
+from typing import Any, LiteralString
 
 from pydantic import AfterValidator, ValidationInfo
 from pydantic_core import PydanticCustomError
@@ -47,7 +47,9 @@ def es_razon_social(valor: str) -> bool:
     return sum(c.isalnum() for c in valor) >= 2
 
 
-def _regla(cumple: Callable[[str], bool], tipo: str, mensaje: str) -> AfterValidator:
+def _regla(
+    cumple: Callable[[str], bool], tipo: LiteralString, mensaje: LiteralString
+) -> AfterValidator:
     def validar(valor: str, info: ValidationInfo) -> str:
         if not (info.context or {}).get("almacenado") and not cumple(valor):
             raise PydanticCustomError(tipo, mensaje)
@@ -64,6 +66,16 @@ CORREO_OPCIONAL = _regla(
     lambda v: not v or es_correo(v), "correo_invalido", MENSAJE_CORREO
 )
 
+_ETIQUETAS = {
+    "nombres": "Nombres",
+    "apellidos": "Apellidos",
+    "razon_social": "Razón social",
+    "nombre_comercial": "Nombre comercial",
+    "nombre": "Nombre",
+    "representante_legal": "Representante legal",
+    "email": "Correo",
+}
+
 DE_CORREO = (es_correo, MENSAJE_CORREO)
 DE_NOMBRE = (es_nombre, MENSAJE_NOMBRE)
 DE_RAZON_SOCIAL = (es_razon_social, MENSAJE_RAZON_SOCIAL)
@@ -76,4 +88,6 @@ def exigir(
     for campo, (cumple, mensaje) in reglas.items():
         valor = cambios.get(campo)
         if valor and not cumple(valor):
-            raise problema(422, "DATOS_INVALIDOS", f"{campo}: {mensaje}")
+            raise problema(
+                422, "DATOS_INVALIDOS", f"{_ETIQUETAS.get(campo, campo)}: {mensaje}"
+            )

@@ -533,3 +533,14 @@ def test_metodo_anterior_de_creacion_responde_405(ctx_creacion):
     assert r.status_code == 405
     ctx_creacion.leer.assert_not_called()
     ctx_creacion.insertar.assert_not_called()
+
+
+def test_datos_guardados_sin_la_forma_nueva_no_impiden_editar(ctx):
+    ctx.fila.update(representante_legal="R", email="a@b.co")
+    r = ctx.cliente.patch(
+        RUTA,
+        json={"representanteLegal": "R", "email": "a@b.co", "nombreComercial": "Otro"},
+    )
+    assert r.status_code == 200, r.text
+    r = ctx.cliente.patch(RUTA, json={"representanteLegal": "B"})
+    assert r.status_code == 422 and r.json()["code"] == "DATOS_INVALIDOS"
