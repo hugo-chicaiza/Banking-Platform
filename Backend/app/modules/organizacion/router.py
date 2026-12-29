@@ -109,6 +109,15 @@ _ACEPTADA: dict[int | str, dict[str, Any]] = {
 }
 
 
+def _aviso(datos: AgenciaUpdate | AgenciaEstadoUpdate) -> dict[str, Any]:
+    """Aviso de la suspensión, tal como lo aprueba la segunda persona."""
+    return datos.model_dump(
+        mode="json",
+        by_alias=True,
+        include={"fecha_aviso_cierre", "cierre_dispuesto_por_control"},
+    )
+
+
 def _solicitar_baja(
     request: Request,
     usuario: Usuario,
@@ -334,8 +343,10 @@ def actualizar_agencia(
             request,
             usuario,
             id_agencia,
-            cambios={"estado": "T", "tipoAgencia": payload.tipo_agencia}
-            if payload.tipo_agencia is not None and payload.estado != "I"
+            cambios=_aviso(payload)
+            if payload.estado == "I"
+            else {"estado": "T", "tipoAgencia": payload.tipo_agencia}
+            if payload.tipo_agencia is not None
             else None,
         ),
     )
@@ -410,7 +421,7 @@ def cambiar_estado(
             conn,
             id_agencia,
             datos.motivo,
-            _solicitar_baja(request, usuario, id_agencia),
+            _solicitar_baja(request, usuario, id_agencia, cambios=_aviso(datos)),
         )
         return _respuesta_estado(resultado, response)
     resultado, _ = service.cambiar_estado(

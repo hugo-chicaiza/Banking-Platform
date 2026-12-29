@@ -9,7 +9,9 @@ from fastapi.testclient import TestClient
 from app.core.database.db import cooperativa
 from app.core.security.auth import normalizar_roles
 from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.organizacion import repository, service
+from app.modules.organizacion import router as organizacion_router
 from app.modules.organizacion.router import router
 from tests.sesion import simular_sesion, usuario_con_roles
 
@@ -381,3 +383,25 @@ def test_no_desactivar_agencia_con_actividad(ctx, monkeypatch):
     assert respuesta.json()["bloqueos"] == ["Caja.JornadasCaja"]
     escribir.assert_not_called()
     auditoria.assert_not_called()
+
+
+def test_la_suspension_por_estado_lleva_el_aviso_a_la_segunda_persona(
+    ctx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, cliente, _, _, escribir, _ = ctx
+    pedidas: list[dict] = []
+
+    def solicitar(*args, **kwargs):
+        pedidas.append(kwargs["cambios"])
+        return lambda _: SolicitudAceptada(id_solicitud=7)
+
+    monkeypatch.setattr(organizacion_router, "_solicitar_baja", solicitar)
+
+    r = cliente.patch(
+        RUTA,
+        json={"estado": "I", "motivo": "Obras", "cierreDispuestoPorControl": True},
+    )
+
+    assert r.status_code == 202, r.text
+    assert pedidas == [{"fechaAvisoCierre": None, "cierreDispuestoPorControl": True}]
+    escribir.assert_not_called()

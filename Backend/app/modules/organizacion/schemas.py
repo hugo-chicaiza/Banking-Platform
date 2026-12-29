@@ -132,7 +132,18 @@ class AgenciaCreate(_DatosOficina):
     direccion: Direccion | None = None
 
 
-class AgenciaUpdate(_DatosOficina):
+class _AvisoSuspension(_Entrada):
+    """Constancia del aviso a la Superintendencia y al público (COMF arts. 200 y 201):
+    solo acompaña a la suspensión (estado I)."""
+
+    fecha_aviso_cierre: date | None = None
+    cierre_dispuesto_por_control: bool = False
+
+
+_AVISO = frozenset(_AvisoSuspension.model_fields)
+
+
+class AgenciaUpdate(_AvisoSuspension, _DatosOficina):
     """PATCH parcial: solo se cambian los campos presentes. null borra un opcional."""
 
     codigo: Codigo | None = None
@@ -148,7 +159,9 @@ class AgenciaUpdate(_DatosOficina):
 
     @model_validator(mode="after")
     def _validar(self) -> "AgenciaUpdate":
-        campos = self.model_fields_set - {"motivo"}
+        if self.model_fields_set & _AVISO and self.estado != "I":
+            raise ValueError("El aviso solo acompaña a la suspensión.")
+        campos = self.model_fields_set - {"motivo"} - _AVISO
         if not campos:
             raise ValueError("Envíe al menos un campo para actualizar.")
         for obligatorio in ("codigo", "tipo_agencia", "estado", "id_ciudad"):
@@ -180,7 +193,7 @@ class Agencia(CamelModel):
     fecha_informe_asamblea_cierre: date | None = None
 
 
-class PropuestaBajaAgencia(_Entrada):
+class PropuestaBajaAgencia(_AvisoSuspension):
     motivo: Motivo | None = None
 
 
@@ -365,9 +378,15 @@ class ConfiguracionBovedasAgencia(CamelModel):
 
 
 # Contratos heredados: endpoint PATCH /agencias/{id_agencia}/estado.
-class AgenciaEstadoUpdate(_Entrada):
+class AgenciaEstadoUpdate(_AvisoSuspension):
     estado: Literal["A", "I", "C"]
     motivo: Motivo | None = None
+
+    @model_validator(mode="after")
+    def _solo_suspension(self) -> Self:
+        if self.model_fields_set & _AVISO and self.estado != "I":
+            raise ValueError("El aviso solo acompaña a la suspensión.")
+        return self
 
 
 class AgenciaEstado(CamelModel):

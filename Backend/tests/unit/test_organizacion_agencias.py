@@ -1018,3 +1018,25 @@ def test_alta_propaga_el_trace_id_al_outbox(app, bd, bandeja):
     contexto = bandeja.call_args.args[5]
     assert contexto.correlacion == respuesta.headers["X-Request-Id"]
     assert contexto.correlacion
+
+
+def test_la_suspension_lleva_el_aviso_a_la_segunda_persona(
+    cliente, bd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pedidas: list[dict] = []
+
+    def solicitar(*args, **kwargs):
+        pedidas.append(kwargs["cambios"])
+        return lambda _: SolicitudAceptada(id_solicitud=7)
+
+    monkeypatch.setattr(organizacion_router, "_solicitar_baja", solicitar)
+
+    r = cliente.patch(
+        "/api/v1/organizacion/agencias/002",
+        json={"estado": "I", "motivo": "Obras", "fechaAvisoCierre": "2026-12-01"},
+    )
+
+    assert r.status_code == 202, r.text
+    assert pedidas == [
+        {"fechaAvisoCierre": "2026-12-01", "cierreDispuestoPorControl": False}
+    ]
