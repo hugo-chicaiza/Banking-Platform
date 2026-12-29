@@ -9346,6 +9346,24 @@
               "title": "Actividad",
               "type": "integer"
             }
+          },
+          {
+            "in": "query",
+            "name": "anio",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 9998,
+                  "minimum": 1900,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Anio"
+            }
           }
         ],
         "responses": {

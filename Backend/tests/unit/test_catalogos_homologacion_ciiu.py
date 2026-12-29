@@ -58,7 +58,42 @@ def test_listado_usa_entidad_de_sesion_y_prohibe_cache(conn, monkeypatch):
     assert conn.execute.call_args.args[1] == {
         "entidad": 42,
         "actividad": 31,
-        "fecha": HOY,
+        "desde": HOY,
+        "hasta": HOY,
+    }
+
+
+def test_consulta_de_historial_incluye_vigencias_anteriores_y_no_acepta_otra_entidad(
+    conn, monkeypatch
+):
+    monkeypatch.setattr(homologacion_ciiu, "hoy", lambda: HOY)
+    existe, lista = MagicMock(), MagicMock()
+    existe.scalar.return_value = 1
+    lista.mappings.return_value = [
+        {
+            "id_homologacion": 7,
+            "sistema": "SEPS",
+            "codigo_externo": "SEPS-ANTERIOR",
+            "vigencia_desde": date(2026, 1, 1),
+            "vigencia_hasta": date(2026, 12, 27),
+        }
+    ]
+    conn.execute.side_effect = [existe, lista]
+    cliente = _cliente(conn, "SUPERVISOR", 42)
+    manipulada = cliente.get(RUTA, params={"anio": 2026, "idEntidad": 41})
+    assert manipulada.status_code == 400
+    assert cliente.get(RUTA, params={"anio": 10000}).status_code == 422
+    conn.execute.assert_not_called()
+
+    resultado = cliente.get(RUTA, params={"anio": 2026})
+    assert resultado.status_code == 200
+    assert resultado.json()[0]["vigenciaHasta"] == "2026-12-27"
+    assert conn.execute.call_args_list[0].args[0] is homologacion_ciiu._EXISTE_DIVISION
+    assert conn.execute.call_args.args[1] == {
+        "entidad": 42,
+        "actividad": 31,
+        "desde": date(2026, 1, 1),
+        "hasta": date(2026, 12, 31),
     }
 
 
