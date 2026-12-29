@@ -12,12 +12,14 @@ from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.core.pdf.institucion import institucion_actual
 from app.core.security.auth import Usuario
+from app.core.security.cuentas import enmascarar_cuenta
 from app.core.security.operador import (
     auditar,
     exigir_agencia,
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.parametros.personalizacion_api import rotulo_cliente_para_comprobante
 from app.modules.transacciones.recibo_pdf import generar_recibo
 from app.modules.transacciones.repository import comision_de
 from app.modules.transacciones.service import transaccion_no_encontrada
@@ -67,10 +69,14 @@ def _nombre_cajero(creado_por: object, usuario: Usuario, actor: int) -> str:
     return usuario.nombre if id_cajero == actor and usuario.nombre else "No disponible"
 
 
-def _enmascarar(terminacion: object) -> str:
+def _enmascarar(terminacion: object, ocultos: int | None = 4) -> str:
     digitos = str(terminacion or "")
     valida = len(digitos) == 4 and digitos.isascii() and digitos.isdecimal()
-    return f"****{digitos}" if valida else "****"
+    return (
+        enmascarar_cuenta("*" * ocultos + digitos)
+        if valida and ocultos is not None
+        else "****"
+    )
 
 
 def _es_reverso(fila: Mapping[str, Any]) -> bool:
@@ -174,9 +180,14 @@ def _lineas(
         lineas.append(
             ("Comprobante reversado", str(fila["ComprobanteOriginal"] or "").strip())
         )
-    lineas.append(("Cuenta", _enmascarar(fila["Terminacion"])))
+    lineas.append(("Cuenta", _enmascarar(fila["Terminacion"], fila.get("Ocultos", 4))))
     if tipo == "Transferencia_Enviada":
-        lineas.append(("Cuenta destino", _enmascarar(fila["TerminacionDestino"])))
+        lineas.append(
+            (
+                "Cuenta destino",
+                _enmascarar(fila["TerminacionDestino"], fila.get("OcultosDestino", 4)),
+            )
+        )
     origen = int(fila["IdTransaccionRelacionada"]) if reverso else id_transaccion
     monto = Decimal(str(fila["Monto"]))
     comision = Decimal(str(_comision(conn, tipo, origen)))
@@ -224,8 +235,8 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                        t.TipoOperacion, t.IdTransaccionRelacionada,
                        o.NumeroComprobante AS ComprobanteOriginal,
                        t.FechaHoraSistema, f.Fecha AS FechaContable,
-                       RIGHT(RTRIM(c.NumeroCuenta), 4) AS Terminacion,
-                       RIGHT(RTRIM(d.NumeroCuenta), 4) AS TerminacionDestino,
+                       RIGHT(RTRIM(c.NumeroCuenta), 4) AS Terminacion, LEN(c.NumeroCuenta)-4 AS Ocultos,
+                       RIGHT(RTRIM(d.NumeroCuenta), 4) AS TerminacionDestino, LEN(d.NumeroCuenta)-4 AS OcultosDestino,
                        t.CreadoPor,
                        p.Rol AS RolPersona, p.DocumentoVerificado,
                        COALESCE(p.Nombre, NULLIF(TRIM(cl.RazonSocial), ''),
@@ -287,7 +298,18 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
             lineas = _lineas(
                 conn, fila, id_transaccion, numero, agencia, usuario, reimpresion
             )
-            contenido = generar_recibo(institucion, lineas, fila["Estado"], reimpresion)
+            rotulo = (
+                rotulo_cliente_para_comprobante(conn)
+                if fila["RolPersona"] == "Titular" and not _es_reverso(fila)
+                else None
+            )
+            contenido = generar_recibo(
+                institucion,
+                lineas,
+                fila["Estado"],
+                reimpresion,
+                rotulo_persona=rotulo or "En ventanilla",
+            )
             conn.execute(
                 text("""
                     INSERT Transacciones.ComprobanteImpresion (IdTransaccion, Tipo, ImpresoPor)

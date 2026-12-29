@@ -18,6 +18,7 @@ from app.core.api.middleware import (
 )
 from app.core.api.rate_limit import LimitePeticionesMiddleware
 from app.core.config.logs import configurar_logging
+from app.core.config.opcionales import si_viene
 from app.core.config.settings import get_settings
 from app.core.security.audit import AccesoDenegadoMiddleware
 from app.core.security.auth import require_auth
@@ -25,7 +26,6 @@ from app.core.security.modulos import require_modulo
 from app.modules.aprobaciones.router import router as aprobaciones_router
 from app.modules.atm.redes_router import router as atm_redes_router
 from app.modules.atm.router import router as atm_router
-from app.modules.atm.simulador_router import router as atm_simulador_router
 from app.modules.atm.terminales_router import router as atm_terminales_router
 from app.modules.auditoria.router import router as auditoria_router
 from app.modules.auth.router import directorio_router, router_usuarios
@@ -40,6 +40,8 @@ from app.modules.cuentas.aportes_api import router as aportes_router
 from app.modules.cuentas.cierre_api import router as cierre_cuentas_router
 from app.modules.cuentas.retenciones_api import router as retenciones_router
 from app.modules.cuentas.router import router as cuentas_router
+from app.modules.notificaciones.router import router as notificaciones_router
+from app.modules.organizacion.organigrama import router as organigrama_router
 from app.modules.organizacion.router import router as organizacion_router
 from app.modules.organizacion.router import router_publico as institucion_router
 from app.modules.parametros.mantenimiento import historial_auditoria_router
@@ -51,9 +53,7 @@ from app.modules.reportes.router import router as reportes_router
 from app.modules.seguridad.router import router as seguridad_router
 from app.modules.sistema.router import router as sistema_router
 from app.modules.tarjetas.router import router as tarjetas_router
-from app.modules.tarjetas.router import router_pruebas as tarjetas_pruebas_router
 from app.modules.transacciones.router import router as transacciones_router
-from app.smoke_test import router as smoke_test_router  # SMOKE-TEST: borrar
 
 settings = get_settings()
 is_prod = settings.app_env == "production"
@@ -152,6 +152,7 @@ _incluir(cierre_cuentas_router, "cuentas")
 _incluir(aportes_router, "cuentas")
 _incluir(retenciones_router, "cuentas")
 app.include_router(organizacion_router, prefix=API_V1)
+app.include_router(organigrama_router, prefix=API_V1)
 app.include_router(institucion_router, prefix=API_V1)
 app.include_router(parametros_router, prefix=API_V1)
 app.include_router(plataforma_router, prefix=API_V1)
@@ -166,13 +167,18 @@ _incluir(transacciones_router, "transacciones")
 # Sin sesión de WorkOS: el módulo se comprueba tras la credencial de la terminal
 app.include_router(atm_router, prefix=API_V1)
 _incluir(atm_terminales_router, "atm")
-_incluir(atm_simulador_router, "atm")
+# Solo desarrollo: el artefacto de producción no trae estos archivos (.github/empaquetar.py)
+if simulador := si_viene("app.modules.atm.simulador_router"):
+    _incluir(simulador.router, "atm")
 _incluir(atm_redes_router, "atm")
 app.include_router(auditoria_router, prefix=API_V1)
 _incluir(reportes_router, "reportes")
 app.include_router(sistema_router, prefix=API_V1)
+app.include_router(notificaciones_router, prefix=API_V1)
 # PIN pad simulado: su dependencia devuelve 404 fuera de development/test.
-app.include_router(tarjetas_pruebas_router, prefix=API_V1)
+if pruebas := si_viene("app.modules.tarjetas.pruebas_router"):
+    app.include_router(pruebas.router_pruebas, prefix=API_V1)
 
 # Público a propósito: verifica el despliegue sin sesión (fuera de /api, sin require_auth)
-app.include_router(smoke_test_router)  # SMOKE-TEST: borrar
+if smoke := si_viene("app.smoke_test"):  # SMOKE-TEST: borrar
+    app.include_router(smoke.router)

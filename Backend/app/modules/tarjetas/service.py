@@ -28,6 +28,7 @@ from app.core.security.pin_version import PinVersionNoDisponible
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.cuentas.certificados import es_cuenta_certificado
+from app.modules.notificaciones import eventos
 from app.modules.productos.service import cliente_elegible
 from app.modules.seguridad.funciones_catalogo import (
     APROBAR_DESBLOQUEO_TARJETA,
@@ -919,6 +920,15 @@ def aprobar_solicitud_en_cola(
         )
 
 
+def exigir_segunda_persona_de_tarjeta(
+    conn: Connection, id_tarjeta: int, usuario: int
+) -> None:
+    actual = repository.obtener_tarjeta(conn, id_tarjeta)
+    if actual is None:
+        raise _tarjeta_no_encontrada()
+    _exigir_segunda_persona(usuario, actual["creado_por"])
+
+
 def descartar_solicitud_en_cola(
     conn: Connection, id_tarjeta: int, actor: int, motivo: str
 ) -> None:
@@ -1124,6 +1134,7 @@ def regenerar_pin(
                 usuario,
                 ip,
             )
+            eventos.pin_cambiado(conn, id_tarjeta)
             conn.commit()
         except ERRORES_SQL:
             rollback_seguro(conn)

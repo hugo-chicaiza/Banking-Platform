@@ -61,10 +61,11 @@ from app.core.security.auth import (
 )
 from app.core.security.operador import agencia_de_consulta, exigir_id_interno
 from app.core.security.origen import resolver_origen_front
+from app.core.tareas.ejecutor import Conteo
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
-from app.modules.auth import atajos, repository, service
+from app.modules.auth import atajos, control_personal, repository, service
 from app.modules.auth.agencias_schemas import (
     AsignacionesEntrada,
     AsignacionesUsuario,
@@ -75,6 +76,7 @@ from app.modules.auth.agencias_schemas import (
     TrasladoUsuario,
 )
 from app.modules.auth.atajos import AtajosInicio, AtajosInicioUpdate
+from app.modules.auth.directorio import Movimiento
 from app.modules.auth.schemas import (
     BusquedaUsuarios,
     EstadoUsuario,
@@ -780,3 +782,70 @@ def guardar_atajos(
 ) -> AtajosInicio:
     """Reemplaza la lista ordenada de atajos de inicio del usuario autenticado."""
     return atajos.guardar(conn, exigir_id_interno(actor.interno()), datos)
+
+
+@router_usuarios.post(
+    "/directorio/movimientos", operation_id="SEG008Solicitud", status_code=202
+)
+def movimiento_directorio(
+    request: Request, admin: EditorUsuarios, datos: Movimiento
+) -> SolicitudAceptada:
+    """Propone un cambio para aprobación independiente. La baja corta el acceso al aprobar."""
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.auth.directorio import CODIGO, _independiente
+
+    actor = aprobaciones.actual(admin)
+    destino = datos.objetivo()
+    _independiente(destino, actor.id_interno)
+    return SolicitudAceptada(
+        id_solicitud=aprobaciones.servicio().solicitar(
+            actor,
+            CODIGO,
+            destino,
+            datos.model_dump(mode="json", by_alias=True),
+            datetime.now(ZoneInfo("America/Guayaquil")).date(),
+            aprobaciones.contexto(request, admin),
+        )
+    )
+
+
+@router_usuarios.post("/directorio/sincronizar", operation_id="SEG008Sincronizar")
+def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
+    """Procesa las decisiones de la entidad autenticada."""
+    from app.modules.auth.directorio import sincronizar
+
+    if "seg:directorio:sincronizar" not in admin.permisos:
+        raise problema(403, "SIN_PERMISO", "Falta permiso de sincronización.")
+    return sincronizar()
+
+
+@router_usuarios.get("/acceso/politica", operation_id="SEG011Politica")
+def politica_personal(_admin: Admin) -> control_personal.PoliticaPersonal:
+    """Consulta por entidad. Las propuestas se tramitan con PAR-EDITAR."""
+    return control_personal.limites()
+
+
+@router_usuarios.get("/{idUsuario}/acceso", operation_id="SEG011Estado")
+def estado_personal(
+    _admin: Admin, id_usuario: IdUsuario, conn: ConexionSeguridad
+) -> control_personal.EstadoPersonal:
+    """Vigencia y bloqueo temporal. No expone identificadores del proveedor."""
+    return control_personal.consultar(conn, id_usuario)
+
+
+@router_usuarios.post(
+    "/{idUsuario}/acceso/desbloquear", status_code=204, operation_id="SEG011Desbloquear"
+)
+def desbloquear_personal(
+    request: Request,
+    admin: EditorUsuarios,
+    id_usuario: IdUsuario,
+    datos: control_personal.DesbloqueoPersonal,
+) -> Response:
+    """Solo para un bloqueo por intentos. Requiere autenticación reciente del titular."""
+    from app.modules.aprobaciones.router import actual
+
+    control_personal.desbloquear(
+        actual(admin), id_usuario, datos, ip_cliente(request.scope)
+    )
+    return Response(status_code=204)

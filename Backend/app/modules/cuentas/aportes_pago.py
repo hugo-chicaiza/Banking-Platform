@@ -18,6 +18,7 @@ from app.modules.contabilidad.asientos import (
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.cuentas import aportes
+from app.modules.organizacion import actividades
 from app.modules.transacciones import idempotencia, nucleo, repository
 from app.modules.transacciones.contabilidad_ventanilla import configuracion_canal
 from app.modules.transacciones.numeracion import (
@@ -120,6 +121,12 @@ def pagar_en_ahorro(
     fecha = fila_fecha["fecha"]
     pago = aportes.preparar_pago(conn, id_cuenta, agencia, fecha)
     subproducto_destino = _destino(conn, destino, pago.cliente, agencia)
+    actividades.verificar(
+        conn,
+        agencia,
+        TIPO,
+        lambda: actividades.subproducto_de_cuenta(conn, id_cuenta),
+    )
     nucleo.verificar_operable(conn, destino, "C", "SIS")
     if nucleo.tipo_configurado(conn, TIPO)["Naturaleza"] != "D":
         raise problema(

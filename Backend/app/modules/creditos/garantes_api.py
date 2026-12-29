@@ -8,14 +8,14 @@ from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.security.auth import UsuarioActual, require_roles
 from app.core.security.operador import agencia_de_consulta, auditar, exigir_id_interno
-from app.modules.creditos import garantes, solicitudes_api
+from app.modules.creditos import garantes, garantias_campos, solicitudes_api
 from app.modules.creditos.garantes_schemas import (
     GaranteBienCreate,
     GaranteCreate,
     VincularGaranteRequest,
 )
 
-ROLES = ("ASESOR", "ADMIN")
+ROLES = garantias_campos.ROLES
 router = APIRouter(
     prefix="/creditos",
     route_class=ProblemDetailsRoute,
@@ -24,6 +24,7 @@ router = APIRouter(
 )
 Db = solicitudes_api.Db
 IdGarante = Annotated[int, Path(gt=0, le=2147483647)]
+router.include_router(garantias_campos.router)
 
 
 class Garante(CamelModel):

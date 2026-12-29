@@ -211,6 +211,9 @@ def test_el_codigo_actual_se_analiza_completo():
         ("DELETE", "Seguridad", "SesionInvalidada"),
     } <= escrituras
     assert ("Contabilidad", "usp_GenerarNumeroAsiento") in refs
+    # Tablas declaradas con table(): el analizador exige nombre y esquema literales
+    assert ("UPDATE", "Transacciones", "TransferenciaRecibida") in escrituras
+    assert ("UPDATE", "Credito", "CreditoSolicitud") in escrituras
     assert ("E201", "LineaReclasificacion") in refs
     # El corte E201 va por su propio principal
     assert not [r for r in refs if r[0] == "E201" and r[1].startswith("usp_")]
@@ -230,7 +233,7 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
         ddl = ruta.read_text(encoding="utf-8")
         clasificadas.update(
             re.findall(
-                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'Propia',"
+                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'(?:Propia|Común)',"
                 r"[^;]+@level1type=N'TABLE',\s*@level1name=N'(\w+)'",
                 ddl,
             )

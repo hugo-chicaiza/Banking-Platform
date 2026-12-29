@@ -9,6 +9,7 @@ on:
     branches: [develop]
     paths:
       - 'Backend/**'
+      - '.github/empaquetar.py'
       - '.github/workflows/develop_backend-dev2.yml'
   workflow_dispatch:
 
@@ -41,14 +42,15 @@ jobs:
           source antenv/bin/activate
           pip install --require-hashes --only-binary :all: -r requirements.txt
 
+      # Solo lo que la aplicación necesita (ASVS 15.2.3)
+      - name: Armar el paquete
+        run: python .github/empaquetar.py paquete
+
       - name: Subir paquete
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-app
-          path: |
-            Backend/
-            !Backend/antenv/
-            !Backend/tests/
+          path: paquete/
           retention-days: 1
 
   deploy:

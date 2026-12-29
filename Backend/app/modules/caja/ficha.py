@@ -16,6 +16,7 @@ from app.core.csv import enmascarar_documento
 from app.core.database import entidad
 from app.core.security import mfa
 from app.core.security.auth import Usuario
+from app.core.security.cuentas import enmascarar_cuenta
 from app.core.security.operador import (
     auditar,
     exigir_agencia,
@@ -26,6 +27,7 @@ from app.modules.clientes import repository as clientes
 from app.modules.clientes.schemas import DesafioRevelacion
 from app.modules.clientes.visibilidad import puede_consultar_ficha
 from app.modules.cuentas.service import alertas_operativas
+from app.modules.seguridad import funciones
 
 
 class BuscarSocio(Entrada):
@@ -218,7 +220,7 @@ def _resumen(c: dict, estado: str) -> CuentaFicha:
     if c["saldo_retenido"] > 0:
         alertas.append("SALDO_RETENIDO")
     return CuentaFicha(
-        numero_cuenta=enmascarar_documento(c["numero_cuenta"]),
+        numero_cuenta=enmascarar_cuenta(c["numero_cuenta"]),
         tipo_cuenta=c["tipo_cuenta"],
         estado=c["estado"],
         saldo=c["saldo"],
@@ -334,6 +336,11 @@ def identificador(
         recurso = f"{params['entidad']}:{datos.id_atencion}:{registro.id_registro}:{datos.campo}"
         valor = fila["Identificacion"]
         if datos.indice is not None:
+            if (
+                "cuentas-ver-numero" not in usuario.permisos
+                or "cuentas.verNumero" not in funciones.efectivos(usuario).funciones
+            ):
+                raise problema(403, "SIN_PERMISO", "No puede revelar este número.")
             cuentas = _cuentas(conn, fila["IdCliente"], params["agencia"])
             if datos.indice >= len(cuentas):
                 raise problema(404, "CUENTA_NO_ENCONTRADA", "Cuenta no disponible.")

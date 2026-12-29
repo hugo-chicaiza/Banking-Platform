@@ -249,7 +249,7 @@ def test_cta01_saldo_inicial_movimientos_final_y_retenciones(monkeypatch):
         items = cuerpo["items"]
         assert len(items) == 5
 
-        assert items[0]["descripcion"] == "Saldo inicial · Cuenta 1001000001"
+        assert items[0]["descripcion"] == "Saldo inicial · Cuenta ******0001"
         assert Decimal(str(items[0]["saldo"])) == Decimal("100.00")
         assert items[1]["comprobante"] == "DEP-001"
         assert Decimal(str(items[1]["credito"])) == Decimal("150.00")
@@ -373,7 +373,7 @@ def test_cta02_umbrales_exclusion_judicial_y_total_igual_detalle(monkeypatch):
             # 1) Saldo <= 115 (25% de 460) con > 5 años -> INCLUIDA
             {
                 "IdCuenta": 1,
-                "NumeroCuenta": "CTA-BAJA",
+                "NumeroCuenta": "0012345672",
                 "IdAgencia": "001",
                 "Saldo": Decimal("100.00"),
                 "Identificacion": "1712345678",
@@ -409,7 +409,7 @@ def test_cta02_umbrales_exclusion_judicial_y_total_igual_detalle(monkeypatch):
             # 4) Saldo > 115 con > 10 años -> INCLUIDA
             {
                 "IdCuenta": 4,
-                "NumeroCuenta": "CTA-ALTA",
+                "NumeroCuenta": "0012345670",
                 "IdAgencia": "001",
                 "Saldo": Decimal("250.00"),
                 "Identificacion": "1711112222",
@@ -421,7 +421,7 @@ def test_cta02_umbrales_exclusion_judicial_y_total_igual_detalle(monkeypatch):
             # 5) Saldo 150 - retención judicial 100 = 50 <= 115 con > 5 años -> INCLUIDA con 50.00
             {
                 "IdCuenta": 5,
-                "NumeroCuenta": "CTA-JUD-PARCIAL",
+                "NumeroCuenta": "0012345671",
                 "IdAgencia": "001",
                 "Saldo": Decimal("150.00"),
                 "Identificacion": "1733334444",
@@ -488,9 +488,9 @@ def test_cta02_umbrales_exclusion_judicial_y_total_igual_detalle(monkeypatch):
         cuerpo = r.json()
         items = cuerpo["items"]
         assert [i["cuenta"] for i in items] == [
-            "CTA-ALTA",
-            "CTA-JUD-PARCIAL",
-            "CTA-BAJA",
+            "******5670",
+            "******5671",
+            "******5672",
         ]
         assert items[0]["identificacion"] == "******2222"
         assert Decimal(str(items[1]["saldo"])) == Decimal("50.00")
@@ -521,11 +521,13 @@ def test_cta02_parametro_faltante_devuelve_503(monkeypatch):
 
 
 def test_cta01_y_cta02_exportacion_attachment_no_store(monkeypatch):
+    # REQ cruce K-DAT-06
+    # REQ asvs 14.2.6
     rep_conn = _FakeRepConn(
         cuentas_bd=[
             {
                 "id_cuenta": 10,
-                "numero_cuenta": "1001000001",
+                "numero_cuenta": "0012345678",
                 "id_cliente": 5,
                 "id_producto": 1,
                 "id_agencia": "001",
@@ -543,7 +545,7 @@ def test_cta01_y_cta02_exportacion_attachment_no_store(monkeypatch):
             app,
             replace(
                 USUARIO,
-                roles=("SUPERVISOR",),
+                roles=("CAJERO",),
                 permisos=("org-exportar",),
                 id_agencia="001",
             ),
@@ -559,11 +561,35 @@ def test_cta01_y_cta02_exportacion_attachment_no_store(monkeypatch):
             },
         )
         assert r_csv.status_code == 200
+        assert b"******5678" in r_csv.content and b"0012345678" not in r_csv.content
+        from io import BytesIO
+
+        from pypdf import PdfReader
+
+        estado = client.post(
+            "/api/v1/reportes/CTA-01/exportacion?formato=PDF",
+            json={
+                "filtros": {"cuenta": 10, "desde": "2026-11-01", "hasta": "2026-11-30"}
+            },
+        )
+        texto = "".join(
+            p.extract_text() for p in PdfReader(BytesIO(estado.content)).pages
+        )
+        assert "******5678" in texto and "0012345678" not in texto
         assert r_csv.headers["content-disposition"].startswith(
             'attachment; filename="CTA-01_'
         )
         assert r_csv.headers["cache-control"] == "no-store"
 
+        simular_sesion(
+            app,
+            replace(
+                USUARIO,
+                roles=("SUPERVISOR",),
+                permisos=("org-exportar",),
+                id_agencia="001",
+            ),
+        )
         r_pdf = client.post(
             "/api/v1/reportes/CTA-02/exportacion?formato=PDF",
             json={"filtros": {"corte": "2026-12-03"}},

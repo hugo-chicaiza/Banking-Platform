@@ -25,6 +25,7 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.aprobaciones import reemplazo
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.auth import agencias_repository
@@ -145,7 +146,6 @@ def listar_cajas_fisicas(
         id_agencia,
         frozenset({"ADMIN"}),
     )
-
     filas = repo.listar_cajas_fisicas(
         conn,
         agencia,
@@ -343,6 +343,9 @@ def verificar_alcance(
     """Comprueba acceso global, por agencia o por propiedad de jornada."""
 
     roles = set(usuario.roles) & set(permitidos)
+    # PAR-I06: quien llega por encargo entra como supervisor de su propia agencia
+    if "SUPERVISOR" in permitidos and reemplazo.usadas(usuario):
+        roles = {"SUPERVISOR"}
 
     if roles & ROLES_GLOBALES:
         try:
@@ -407,6 +410,7 @@ def obtener_jornada(
     id_interno: int | None,
     id_jornada: int,
 ) -> Jornada:
+    reemplazo.para_leer(usuario, reemplazo.VER_JORNADA)
     return _jornada(jornada_visible(conn, usuario, id_interno, id_jornada))
 
 
@@ -601,6 +605,7 @@ def obtener_cuadre(
     id_interno: int | None,
     id_jornada: int,
 ) -> CuadreCaja:
+    reemplazo.para_leer(usuario, reemplazo.VER_CUADRE)
     jornada_visible(
         conn,
         usuario,
@@ -1339,14 +1344,25 @@ def consultar_solicitudes_devolucion(
     id_jornada: int,
 ) -> list[SolicitudDevolucion]:
     actor = exigir_id_interno(id_interno)
+    reemplazo.para_leer(usuario, reemplazo.VER_DEVOLUCIONES)
     jornada = repo.obtener_jornada(conn, id_jornada)
     if jornada is None:
         raise jornada_no_encontrada()
     verificar_alcance(usuario, actor, jornada, ("CAJERO", "SUPERVISOR", "ADMIN"))
-    return [
-        _solicitud_devolucion(fila)
-        for fila in repo.solicitudes_devolucion(conn, id_jornada, actor)
+    # PAR-I06: el reemplazo ve además lo asignado al jefe que sustituye
+    custodios = [
+        actor,
+        *(
+            d.delegante.id_interno
+            for d in reemplazo.jefes(usuario, reemplazo.VER_DEVOLUCIONES)
+        ),
     ]
+    filas = {
+        fila["Clave"]: fila
+        for custodio in custodios
+        for fila in repo.solicitudes_devolucion(conn, id_jornada, custodio)
+    }
+    return [_solicitud_devolucion(fila) for _, fila in sorted(filas.items())]
 
 
 def cancelar_solicitud_devolucion(
@@ -1411,6 +1427,7 @@ def registrar_devolucion(
     ) as registro:
         actor = exigir_id_interno(id_interno)
 
+        reemplazo.jefes(usuario, reemplazo.CONFIRMAR_DEVOLUCION)
         with conn.begin():
             jornada = jornada_bloqueada(conn, id_jornada)
 
@@ -1428,11 +1445,25 @@ def registrar_devolucion(
                     "SOLICITUD_DEVOLUCION_REQUERIDA",
                     "El cajero debe solicitar la devolución primero.",
                 )
+            # PAR-I06: el reemplazo confirma lo asignado al jefe que sustituye
+            asignado = actor
+            if solicitud["AutorizadoPor"] != actor:
+                encargo = reemplazo.de(
+                    usuario,
+                    solicitud["AutorizadoPor"],
+                    reemplazo.CONFIRMAR_DEVOLUCION,
+                )
+                if encargo is not None:
+                    reemplazo.usar(usuario, [encargo])
+                    asignado = solicitud["AutorizadoPor"]
+            # Nadie confirma su propia devolución, tampoco por encargo
+            validar_custodia("SUPERVISOR", actor, actor, jornada["IdUsuario"])
+            reemplazo.exigir_ajeno(usuario, [jornada["IdUsuario"]])
             if (
                 solicitud["SolicitadoPor"] != jornada["IdUsuario"]
-                or solicitud["AutorizadoPor"] != actor
+                or solicitud["AutorizadoPor"] != asignado
                 or not repo.autorizadores_dotacion(
-                    jornada["IdAgencia"].strip(), jornada["IdUsuario"], actor
+                    jornada["IdAgencia"].strip(), jornada["IdUsuario"], asignado
                 )
             ):
                 raise problema(
@@ -1440,8 +1471,10 @@ def registrar_devolucion(
                     "CUSTODIO_NO_HABILITADO",
                     "La sesión no corresponde al custodio habilitado de la solicitud.",
                 )
-            autorizado = actor if datos.autorizado_por is None else datos.autorizado_por
-            validar_custodia("SUPERVISOR", actor, autorizado, jornada["IdUsuario"])
+            autorizado = (
+                asignado if datos.autorizado_por is None else datos.autorizado_por
+            )
+            validar_custodia("SUPERVISOR", asignado, autorizado, jornada["IdUsuario"])
             if solicitud["Datos"] != _datos_devolucion(datos, autorizado):
                 raise problema(
                     409,
@@ -1468,6 +1501,8 @@ def registrar_devolucion(
             desglose = desglose_json(
                 sorted(datos.desglose, key=lambda pieza: pieza.id_denominacion)
             )
+            # Recibe en bóveda quien actúa, no el delegante
+            autorizado = actor
             huella = None
             if parcial:
                 if inventario.existe(conn, id_jornada):
@@ -1656,6 +1691,7 @@ def autorizar_cuadre(
                 actor if datos.autorizado_por is None else datos.autorizado_por,
                 cuadre["IdUsuario"],
             )
+            reemplazo.exigir_ajeno(usuario, [cuadre["IdUsuario"]])
 
             if cuadre["SaldoFinalFisico"] is None:
                 raise problema(

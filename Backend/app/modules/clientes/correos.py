@@ -30,6 +30,7 @@ from app.modules.clientes.schemas import (
     VerificacionEmail,
 )
 from app.modules.clientes.visibilidad import enmascarar_email
+from app.modules.notificaciones import eventos
 from app.modules.parametros import general
 
 router = APIRouter(
@@ -333,6 +334,7 @@ def agregar_email(
             usuario=usuario,
             ip=ip,
         )
+        eventos.datos_cambiados(conn, id_cliente, ("correo_secundario",))
         return ClienteEmail(**fila)
 
     resultado = _en_transaccion(conn, operacion)
@@ -361,6 +363,7 @@ def eliminar_email(
             usuario=usuario,
             ip=ip,
         )
+        eventos.datos_cambiados(conn, id_cliente, ("correo_secundario",))
 
     _en_transaccion(conn, operacion)
     _auditar(

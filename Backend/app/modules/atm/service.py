@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
+from app.core.security.cuentas import enmascarar_cuenta
 from app.core.security.hsm import (
     LONGITUD_PIN,
     ClaveNoAutorizada,
@@ -121,8 +122,7 @@ async def validar_acceso_atm(
     cuentas = [
         CuentaATM(
             id_cuenta=fila["id_cuenta"],
-            numero_cuenta_enmascarado="*" * max(len(fila["numero_cuenta"]) - 4, 4)
-            + fila["numero_cuenta"][-4:],
+            numero_cuenta_enmascarado=enmascarar_cuenta(fila["numero_cuenta"]),
             tipo_cuenta=fila["tipo_cuenta"],
         )
         for fila in repository.obtener_cuentas_autorizadas(conn, id_tarjeta)

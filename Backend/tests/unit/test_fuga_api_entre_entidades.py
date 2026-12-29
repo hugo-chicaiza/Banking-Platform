@@ -144,6 +144,7 @@ class _Conexion:
         self.motor = motor
         self.connection = motor.pool.connect()
         self.dialect = SimpleNamespace(name="mssql")
+        self._transacciones = 0
 
     def execute(self, sentencia: Any, params: Any = None) -> _Resultado:
         actual = self.connection.dbapi_connection.entidad  # type: ignore[union-attr]
@@ -160,8 +161,13 @@ class _Conexion:
     def scalars(self, sentencia: Any, params: Any = None) -> _Resultado:
         return self.execute(sentencia, params).scalars()
 
-    def begin(self) -> Any:
-        return nullcontext(self)
+    @contextmanager
+    def begin(self) -> Iterator["_Conexion"]:
+        self._transacciones += 1
+        try:
+            yield self
+        finally:
+            self._transacciones -= 1
 
     begin_nested = begin
 
@@ -171,10 +177,14 @@ class _Conexion:
     rollback = commit
 
     def in_transaction(self) -> bool:
-        return False
+        return self._transacciones > 0
 
     def execution_options(self, **_: Any) -> "_Conexion":
         return self
+
+    @property
+    def info(self) -> Any:
+        return self.connection.info
 
     def close(self) -> None:
         self.connection.close()
@@ -271,6 +281,40 @@ def filas_de(
 ) -> list[dict[str, Any]]:
     """Lo que la entidad `e` puede ver. Lo que no reconoce no devuelve filas."""
     propio = IDS[e]
+    if (
+        "FROM Seguridad.TransaccionesInterfaz" in sql
+        and p.get("codigo") == "SEG-DIRECTORIO"
+    ):
+        return [
+            {
+                "BaseObjetivo": "seguridad",
+                "PermisoAprobacion": "seg:directorio:aprobar",
+                "RolesEjecucion": '["ADMIN"]',
+            }
+        ]
+    if "SELECT * FROM Parametros.Parametro WHERE Clave" in sql and p.get("clave") in {
+        "SEG_DESUSO_DIAS",
+        "SEG_INTENTOS_MAX",
+        "SEG_BLOQUEO_MIN",
+        "SES_INACTIVIDAD_MIN",
+    }:
+        return [
+            {
+                "IdParametro": 88001,
+                "Estado": "A",
+                "TipoDato": "Entero",
+                "Clave": p["clave"],
+            }
+        ]
+    if (
+        "SELECT TOP(1) IdParametroValor,Valor FROM Parametros.ParametroValor" in sql
+        and p.get("id") == 88001
+    ):
+        return []
+    if "SELECT RolesWorkOS FROM Organizacion.Usuarios" in sql:
+        if p.get("e") == e and p.get("k") == "user_prueba":
+            return [{"RolesWorkOS": ",".join(auth.ROLES)}]
+        return []
     if "UsuarioID,Estado,Nombres,Apellidos,RolesWorkOS" in sql:
         return [
             {
@@ -283,6 +327,20 @@ def filas_de(
         ]
     if sentencia is agencias_repository._ASIGNACIONES:
         return [{"IdAgencia": AGENCIA}]
+    if sql in {
+        "SELECT OBJECT_ID(N'Parametros.CampoAdicional',N'U')",
+        "SELECT OBJECT_ID(N'Parametros.Etiqueta',N'U')",
+        "SELECT OBJECT_ID(N'Parametros.Ayuda',N'U')",
+    }:
+        return [{"objeto": 1}]
+    if "SELECT TOP (1) Texto FROM Parametros.Etiqueta" in sql:
+        return [{"texto": f"Socio {NOMBRE[e]}"}] if p["entidad"] == e else []
+    if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
+        return [{"IdCampo": propio}]
+    if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
+        return [{"IdCatalogo": propio}]
+    if sql == "SELECT 1 FROM Canal.Canal WHERE IdCanal=:canal AND Estado='A'":
+        return [{"existe": 1}]
     if "WITH Filtrados AS" in sql and "FROM Clientes.Cliente" in sql:
         coincide = p["id_cliente"] in (None, propio) and (
             p["nombre_inicio"] is None
@@ -321,6 +379,7 @@ def filas_de(
                 "Reimpresion": 0,
                 "Estado": "Completada",
                 "Persona": NOMBRE[e],
+                "RolPersona": "Titular",
             }
         ]
     if "lin.IdMovimientoContable" in sql:
@@ -415,7 +474,14 @@ class _Sesion:
             organization_id=self.organizacion,
             roles=list(auth.ROLES),
             role=None,
-            permissions=[*PERMISOS, csv.PERMISO_EXPORTAR],
+            permissions=[
+                *PERMISOS,
+                csv.PERMISO_EXPORTAR,
+                "cuentas-ver-numero",
+                "trx-reversar",
+                "seg:directorio:solicitar",
+                "seg:directorio:sincronizar",
+            ],
         )
 
 
@@ -434,7 +500,16 @@ class _Identidad:
         return [SimpleNamespace(roles=roles, role=None)]
 
     def get_organization_role(self, *_: Any) -> SimpleNamespace:
-        return SimpleNamespace(permissions=[*PERMISOS, csv.PERMISO_EXPORTAR])
+        return SimpleNamespace(
+            permissions=[
+                *PERMISOS,
+                csv.PERMISO_EXPORTAR,
+                "cuentas-ver-numero",
+                "trx-reversar",
+                "seg:directorio:solicitar",
+                "seg:directorio:sincronizar",
+            ]
+        )
 
 
 def _cookie_de_prueba(request: Request) -> str | None:
@@ -461,6 +536,8 @@ def motor(monkeypatch) -> Iterator[_Motor]:
     monkeypatch.setattr(mongo, "_cliente", _sin_red)
     instalar = db.instalar_contexto
     monkeypatch.setattr(db, "instalar_contexto", lambda m: instalar(m.pool))
+    despacho = db.tras_confirmar.instalar
+    monkeypatch.setattr(db.tras_confirmar, "instalar", lambda m: despacho(m.pool))
     db.get_engine.cache_clear()
 
     cargar = SimpleNamespace(
@@ -470,6 +547,22 @@ def motor(monkeypatch) -> Iterator[_Motor]:
     )
     monkeypatch.setattr(
         auth, "get_workos", lambda: SimpleNamespace(user_management=cargar)
+    )
+    from time import time
+
+    from app.modules.auth import personal
+
+    # El doble de WorkOS entrega los mismos datos de la cookie ya validada.
+    monkeypatch.setattr(
+        personal,
+        "_token",
+        lambda org: {
+            "sid": f"sesion_{org}",
+            "org_id": org,
+            "sub": "user_prueba",
+            "auth_time": int(time()),
+            "client_id": personal.get_settings().workos_client_id,
+        },
     )
     monkeypatch.setattr(identidad, "get_workos", _Identidad)
     monkeypatch.setattr(auth, "get_cookie_password", lambda: "x")
@@ -661,7 +754,9 @@ def recibo(monkeypatch) -> None:
     monkeypatch.setattr(
         comprobantes,
         "generar_recibo",
-        lambda _i, lineas, *_: b"%PDF " + repr(lineas).encode(),
+        lambda _i, lineas, *_, rotulo_persona: (
+            b"%PDF " + repr((lineas, rotulo_persona)).encode()
+        ),
     )
 
 
@@ -676,7 +771,8 @@ def test_el_comprobante_de_b_no_se_imprime_desde_a(motor, recibo):
     solo_en(motor, A)
     propio = pedir(B, "GET", f"/transacciones/{IDS[B]}/comprobante")
     assert propio.status_code == 200, propio.text
-    assert NOMBRE[B].encode() in propio.content
+    assert f"Socio {NOMBRE[B]}".encode() in propio.content
+    assert NOMBRE[A].encode() not in propio.content
     assert [s.entidad for s in impresiones()] == [B]
 
 
@@ -770,7 +866,21 @@ def _sin_ejercer() -> set[str]:
 
 def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     """Llegó a SQL y no terminó en un rechazo de validación ni en un error 5xx."""
-    if not motor.sentencias or respuesta.status_code >= 500:
+    # La consulta de vigencia es común a toda sesión. La ruta debe llegar a su propio SQL.
+    if (
+        not any(
+            "SELECT RolesWorkOS FROM Organizacion.Usuarios" not in s.sql
+            and not (
+                "Parametros.Parametro" in s.sql
+                and (
+                    s.params.get("id") == 88001
+                    or s.params.get("clave") == "SEG_DESUSO_DIAS"
+                )
+            )
+            for s in motor.sentencias
+        )
+        or respuesta.status_code >= 500
+    ):
         return False
     return respuesta.status_code != 422 and not (
         respuesta.status_code == 400 and b'"DATOS_INVALIDOS"' in respuesta.content
@@ -792,9 +902,144 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             continue
         metodo, camino = ruta.split(" ", 1)
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
+        carga = {} if metodo != "GET" else None
+        if "/parametros/personalizacion/" in ruta:
+            camino = ruta.split(" ", 1)[1].removeprefix("/api/v1")
+            camino = camino.replace("{idioma}", "es").replace("{version}", "1.0")
+            camino = camino.replace("{pantalla}", "productos").replace(
+                "{clave}", "cliente"
+            )
+            if metodo == "PUT":
+                carga = {"texto": "Contenido de prueba"}
+        if ruta in {
+            "PUT /api/v1/productos/{id_producto}/campos-adicionales",
+            "PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
+            "PUT /api/v1/clientes/{idCliente}/campos-adicionales",
+            "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+            "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
+        }:
+            carga = {"valores": {}}
+        if ruta.endswith("/organizacion/agencias/{id_agencia}/campos-adicionales"):
+            camino = f"/organizacion/agencias/{AGENCIA}/campos-adicionales"
+        if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
+            camino = "/parametros/campos-adicionales/PRODUCTO"
+            carga = {
+                "clave": "campo_qa",
+                "etiqueta": "Campo QA",
+                "tipo": "TEXTO",
+                "esPersonal": False,
+                "roles": [{"rol": "ADMIN"}],
+            }
+        # La geografía usa códigos de cuatro dígitos, no identificadores internos.
+        if ruta == "GET /api/v1/catalogos/cantones/{canton}/parroquias":
+            camino = "/catalogos/cantones/0101/parroquias"
+        if ruta == "PUT /api/v1/catalogos/canales/{id_canal}/horario/{dia}":
+            camino = f"/catalogos/canales/{IDS[B]}/horario/1"
+            carga = {"abreMinuto": 480, "cierraMinuto": 1020}
+        if ruta == "POST /api/v1/catalogos/ciiu/homologaciones/{actividad}":
+            carga = {
+                "sistema": "SEPS",
+                "codigoExterno": "PRUEBA-01",
+                "vigenciaDesde": HOY.isoformat(),
+            }
+        if ruta == "POST /api/v1/catalogos/propios":
+            carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
+        if ruta in {
+            "GET /api/v1/catalogos/oficiales/{catalogo}/ediciones",
+            "GET /api/v1/catalogos/oficiales/{catalogo}/valores",
+        }:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{catalogo}", "ciiu")
+            )
+        if ruta == "POST /api/v1/catalogos/propios/{id_catalogo}/versiones":
+            carga = {
+                "codigo": "SINT",
+                "nombre": "Valor QA",
+                "vigenciaDesde": "2030-01-01",
+            }
+        # PAR-I01: la oficina va como idAgencia de tres posiciones
+        if "/organizacion/agencias/{id_agencia}/cierre" in ruta:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{id_agencia}", f"0{IDS[B]}")
+            )
+            if ruta.endswith("/reasignacion"):
+                carga = {"idAgenciaDestino": AGENCIA, "motivo": "QA"}
+            elif metodo == "POST":
+                carga = {
+                    "fechaCierre": HOY.isoformat(),
+                    "resolucionCierre": "CA-QA",
+                    "motivo": "QA",
+                    "cierreDispuestoPorControl": True,
+                }
+        if ruta == "PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}":
+            camino = "/organizacion/actividades-oficina/Ventanilla"
+            carga = {
+                "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
+                "motivo": "QA",
+            }
+        if ruta == "POST /api/v1/organizacion/entidad/segmentos":
+            carga = {
+                "anio": 2026,
+                "fechaCorte": "2025-12-31",
+                "activosCorte": "100.00",
+            }
         motor.sentencias.clear()
         contador.reiniciar()
-        if ruta == _ACUMULADO_RETIROS:
+        if (
+            camino == "/usuarios/acceso/politica"
+            or camino.endswith("/acceso")
+            and camino.startswith("/usuarios/")
+        ):
+            from app.modules.parametros import personal
+
+            with monkeypatch.context() as ctx:
+                original = personal.vigente
+
+                def con_sesion(conn, clave, original=original):
+                    return (
+                        15 if clave == personal.INACTIVIDAD else original(conn, clave)
+                    )
+
+                ctx.setattr(personal, "vigente", con_sesion)
+                respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == (
+                200 if camino.endswith("/politica") else 404
+            ), respuesta.text
+        elif camino.endswith("/acceso/desbloquear"):
+            respuesta = pedir(A, metodo, camino, json={"referencia": "CASO-100"})
+            assert respuesta.status_code in (403, 409), respuesta.text
+        elif camino == "/usuarios/directorio/movimientos":
+            respuesta = pedir(
+                A, metodo, camino, json={"accion": "Baja", "usuario": IDS[B]}
+            )
+            assert respuesta.status_code == 404, respuesta.text
+        elif camino == "/usuarios/directorio/sincronizar":
+            respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == 200, respuesta.text
+        elif ruta.startswith("POST /api/v1/cuentas/{idCuenta}/revelacion"):
+            from app.modules.seguridad import funciones
+
+            with monkeypatch.context() as ctx:
+                ctx.setattr(
+                    funciones,
+                    "efectivos",
+                    lambda _: SimpleNamespace(
+                        funciones={"cuentas.consultar", "cuentas.verNumero"}
+                    ),
+                )
+                if camino.endswith("/revelacion"):
+                    carga = {
+                        "idDesafio": "reto",
+                        "codigo": "123456",
+                        "comprobante": "prueba",
+                    }
+                respuesta = pedir(A, metodo, camino, json=carga)
+            assert respuesta.status_code == 404, respuesta.text
+        elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(
                     agencias, "es_matriz_activa", lambda agencia: agencia == AGENCIA
@@ -808,7 +1053,9 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.status_code == 404, respuesta.text
             assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
         else:
-            respuesta = pedir(A, metodo, camino, json={} if metodo != "GET" else None)
+            respuesta = pedir(A, metodo, camino, json=carga)
+            if ruta == "POST /api/v1/catalogos/propios":
+                assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
         fuera += [

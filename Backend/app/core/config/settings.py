@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     limite_peticiones_activo: bool = True
     editor_accesos_activo: bool = False
     editor_funciones_activo: bool = False
+    # SEG-I03: valida incompatibilidades por entidad una vez aplicada su migración.
+    segregacion_funciones_activa: bool = False
     # Activar una segunda cooperativa. Solo development: con bases locales
     # `*_desechable`; en Azure sigue bloqueada aunque se encienda.
     activacion_entidades_habilitada: bool = False
@@ -99,6 +101,9 @@ class Settings(BaseSettings):
     # E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente.
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
     revelacion_exige_mfa: bool = True
+    exportacion_pausa_segundos: int = Field(default=1, ge=1, le=60)
+    exportacion_umbral: int = Field(default=1000, ge=1, le=1000000)
+    exportacion_ventana_minutos: int = Field(default=1440, ge=1, le=10080)
 
     @property
     def e104_politica_roles_activa(self) -> bool:
@@ -216,6 +221,7 @@ class Settings(BaseSettings):
     # WorkOS AuthKit (F-03), patrón BFF: el navegador solo recibe una cookie cifrada
     workos_api_key: SecretStr = SecretStr("")
     workos_client_id: str = ""
+    workos_issuer: str = ""
     # Clave Fernet con la que se cifra la cookie de sesión
     workos_cookie_password: SecretStr = SecretStr("")
     # URL de GET /api/v1/auth/callback tal como la ve el navegador

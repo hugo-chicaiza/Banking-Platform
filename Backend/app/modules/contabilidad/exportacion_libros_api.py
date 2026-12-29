@@ -13,6 +13,7 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, solo_para
 from app.core.api.middleware import ip_cliente
 from app.core.csv import PERMISO_EXPORTAR
 from app.core.database.db import cooperativa
+from app.core.security import exportaciones
 from app.core.security.auth import UsuarioActual, require_roles
 from app.modules.auth.agencias import agencia_consulta_asientos
 from app.modules.contabilidad import exportacion_libros, libros, service
@@ -38,6 +39,7 @@ def _error(status: int, descripcion: str) -> dict[str, Any]:
 
 def _respuestas(archivo: str, error_400: str) -> dict[int | str, dict[str, Any]]:
     return {
+        202: exportaciones.PENDIENTE,
         200: {
             "description": archivo,
             "content": {

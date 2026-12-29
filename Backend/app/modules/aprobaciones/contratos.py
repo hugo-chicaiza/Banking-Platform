@@ -74,6 +74,8 @@ class SolicitudResumen(CamelModel):
     puede_aprobar: bool = False
     puede_rechazar: bool = False
     puede_cancelar: bool = False
+    # Se decidió por reemplazo temporal (PAR-I06)
+    id_encargo: int | None = None
 
 
 class EventoSolicitud(CamelModel):
@@ -88,6 +90,7 @@ class SolicitudDetalle(SolicitudResumen):
     antes: dict[str, Any]
     despues: dict[str, Any]
     eventos: list[EventoSolicitud]
+    delegante: Responsable | None = None
 
 
 class Bandeja(CamelModel):

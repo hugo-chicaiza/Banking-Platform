@@ -23,6 +23,8 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
+AVISO_DATOS = MagicMock()
+
 
 @pytest.fixture(autouse=True)
 def _catalogo_direcciones_aislado(monkeypatch):
@@ -31,6 +33,9 @@ def _catalogo_direcciones_aislado(monkeypatch):
 
     monkeypatch.setattr(service, "validar_tipo_direccion", lambda conn, codigo: None)
     monkeypatch.setattr(service, "activar_si_cumple", lambda *args, **kwargs: False)
+    # El aviso del cambio se prueba en test_eventos_avisos.py
+    AVISO_DATOS.reset_mock()
+    monkeypatch.setattr(service.eventos, "datos_cambiados", AVISO_DATOS)
 
 
 from fastapi import Response
@@ -805,6 +810,7 @@ def test_cli10_agregar_direccion_caso_feliz(monkeypatch):
 
     assert resultado.id_direccion == 10
     assert resultado.estado == "Activo"
+    AVISO_DATOS.assert_called_once_with(conn, 10, ("direccion",))
 
 
 def test_cli10_agregar_direccion_como_principal(monkeypatch):
@@ -881,6 +887,7 @@ def test_cli11_editar_direccion_caso_feliz(monkeypatch):
 
     assert resultado.id_direccion == 5
     assert resultado.sector == "Norte"
+    AVISO_DATOS.assert_called_once_with(conn, 10, ("direccion",))
 
 
 def test_cli11_editar_direccion_promover_principal(monkeypatch):
@@ -978,6 +985,7 @@ def test_cli12_eliminar_direccion_caso_feliz(monkeypatch):
 
     # No lanza excepción
     service.eliminar_direccion(conn, 10, 5, 12, "192.0.2.10")
+    AVISO_DATOS.assert_called_once_with(conn, 10, ("direccion",))
 
 
 def test_cli12_eliminar_direccion_principal_activa_409(monkeypatch):
@@ -2382,7 +2390,9 @@ def test_cli05_valida_persona_con_estado_final(tipo, cambios):
 
 
 @pytest.mark.parametrize("existe", [False, True])
-def test_cli05_valida_actividad_economica(existe):
+def test_cli05_valida_actividad_economica(existe, monkeypatch):
+    fecha = date(2026, 12, 28)
+    monkeypatch.setattr(repository, "hoy", lambda: fecha)
     db = _conn_escritura(
         cambios={"id_actividad_economica": 23},
         lecturas=[[{"existe": 1}] if existe else []],
@@ -2401,7 +2411,7 @@ def test_cli05_valida_actividad_economica(existe):
         _assert_http_error(exc, 422, "CATALOGO_INVALIDO")
         _assert_sin_escrituras(db)
         assert db.rollbacks == 1
-    assert db.consultas[3][1] == {"id_actividad": 23}
+    assert db.consultas[3][1] == {"id_actividad": 23, "fecha": fecha}
 
 
 @pytest.mark.parametrize("fallo", [0, 1, 2, 3, 4, 5, 6, "commit"])

@@ -69,6 +69,7 @@ from app.modules.auth.schemas import (
     UsuarioSesion,
     UsuarioUpdate,
 )
+from app.modules.seguridad import segregacion
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +145,7 @@ def _vincular(
     autorizar_invitado: Callable[[Connection, int], bool],
 ) -> bool:
     """Primer login de un usuario creado con AUT-06: guarda su KeyUsuario (mismo
-    email, verificado por WorkOS al aceptar la invitación) y su último acceso.
+    email, verificado por WorkOS al aceptar la invitación). El ingreso se registra después.
 
     Si la base falla el login sigue: las rutas protegidas responderán 403 hasta que
     el vínculo exista (fallan cerradas).
@@ -172,7 +173,7 @@ def _vincular(
                 vinculado = email_verificado and repository.vincular(
                     conn, id_workos, correo
                 )
-            repository.registrar_acceso(conn, id_workos)
+            # El acceso se registra solo tras completar todas las comprobaciones.
     except _InvitadoNoAutorizado:
         return False
     except SQLAlchemyError as exc:
@@ -425,6 +426,7 @@ def completar_login(
             return fallo("USUARIO_NO_HABILITADO", "organizacion")
         return _url_error("AUTENTICACION_NO_DISPONIBLE", origen), None
     if validada is None:
+        _descartar(sid_de_cookie(resultado.sealed_session))
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
     usuario = validada.usuario
     anteriores: list[str] = []
@@ -464,6 +466,11 @@ def completar_login(
     if codigo is not None:
         logger.info("auth: login rechazado usuario=%s", resultado.user.id)
         return fallo(codigo, "no_habilitado")
+    from app.modules.auth.acceso_personal import registrar_ingreso
+
+    if not registrar_ingreso(usuario):
+        _descartar(usuario.id_sesion)
+        return fallo("USUARIO_NO_HABILITADO", "vigencia")
     _auditar(
         "LOGIN",
         "Exitoso",
@@ -946,6 +953,7 @@ def _revocar_sesiones(id_workos: str) -> None:
             sesion.id
             for sesion in gestion.list_sessions(user_id=id_workos)
             if sesion.status == "active"
+            and sesion.organization_id == get_organizacion_id()
         ]
         if not activas:
             return
@@ -1216,6 +1224,9 @@ def insertar_alta(
 ) -> int:
     """`autoasignado`: el autor de las asignaciones es el propio usuario nuevo (primer
     administrador de una entidad, sin nadie más en ella)."""
+    if segregacion.activa() and datos.rol != "ADMIN":
+        _serializar_cambios_administrativos(conn)
+        segregacion.validar_asignacion(conn, (datos.rol,))
     id_nuevo = repository.insertar_usuario(
         conn,
         username=datos.username,
@@ -1454,6 +1465,8 @@ def actualizar_usuario(
                         correo_alterno=nuevo_email,
                     )
 
+                from app.modules.auth import acceso_personal
+
                 repository.actualizar_usuario(
                     conn,
                     id_usuario,
@@ -1462,6 +1475,12 @@ def actualizar_usuario(
                     email=nuevo_email,
                     estado=nuevo_estado,
                     agencia_id=int(agencia) if agencia else None,
+                )
+                acceso_personal.evento(
+                    conn,
+                    id_usuario,
+                    nuevo_estado or "Datos",
+                    nuevo_estado in ("Bloqueado", "Inactivo"),
                 )
                 if nuevo_estado:
                     if fila["Estado"] == "Bloqueado":
@@ -1502,6 +1521,7 @@ def actualizar_usuario(
         except Exception:
             _deshacer(deshacer)
             raise
+        acceso_personal.despachar()
         return _detalle(conn, _cargar(conn, id_usuario))
 
 
@@ -1648,6 +1668,7 @@ def cambiar_rol(
                     _validar_cambio_directo_roles(
                         politica, usuario.roles, actuales, nuevos
                     )
+                    segregacion.validar_asignacion(conn, nuevos)
                     key = fila["KeyUsuario"] or _resolver_sin_vinculo(conn, fila)
                     if len(nuevos) > 1 and not key:
                         raise problema(

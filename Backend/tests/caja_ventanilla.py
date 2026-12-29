@@ -119,6 +119,7 @@ def preparar_ventanilla(ctx: Contexto, tipo: str = "Deposito") -> DependenciasFa
     ctx.fake("buscar_por_registro_unico", None, trx_repo)
     ctx.fake("buscar_por_clave", None, trx_repo)
     ctx.fake("vincular_clave", None, trx_repo)
+    ctx.fake("rechazo", None, nucleo.eventos)  # el aviso tiene sus propias pruebas
     ctx.fake("vincular_solicitud", None, trx_repo)
     ctx.fake("operacion_permitida_en_canal", True, trx_repo)
     ctx.fake("codigo_canal", "VENT", trx_repo)
@@ -197,3 +198,6 @@ def solo_rechazos(ctx: Contexto) -> None:
     assert all(t["codigo_respuesta"] != "00" for t in insertadas), insertadas
     assert not ctx.llamadas.get("aplicar_movimiento_cuenta")
     assert not ctx.llamadas.get("insertar_movimiento_caja")
+    # Cada rechazo registrado sobre una cuenta deja su aviso (NOT-I03.1)
+    avisados = [args[0] for args in ctx.llamadas.get("rechazo", [])]
+    assert len(avisados) == len(insertadas), (avisados, insertadas)

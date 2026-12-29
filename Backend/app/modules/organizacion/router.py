@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Body, Depends, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import ValidationError
 from sqlalchemy import Connection
 
 from app.core import csv as exportacion
@@ -34,26 +35,50 @@ from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.boveda.schemas import INT32_MAX
-from app.modules.organizacion import bovedas_agencia, service
-from app.modules.organizacion.aprobacion import CODIGO_BAJA, TIPO_OBJETIVO
+from app.modules.organizacion import (
+    actividades,
+    autorizaciones,
+    bovedas_agencia,
+    campos_oficina,
+    segmento,
+    service,
+)
+from app.modules.organizacion.aprobacion import (
+    CODIGO_BAJA,
+    TIPO_AUTORIZACION,
+    TIPO_MATRIZ,
+    TIPO_OBJETIVO,
+)
 from app.modules.organizacion.schemas import (
+    ActividadConfigurada,
     Agencia,
     AgenciaCreate,
     AgenciaEstado,
     AgenciaEstadoUpdate,
     AgenciaUpdate,
+    AutorizacionOperacion,
+    AutorizacionRegistrada,
     BovedaAgencia,
     BovedaAgenciaCreate,
     BovedaEstadoUpdate,
+    CierreAgencia,
     ConfiguracionBovedasAgencia,
     Entidad,
     EntidadCreate,
     EntidadUpdate,
     EstadoAgencia,
+    MatrizOficina,
     PresentacionInstitucion,
+    PropuestaCierreAgencia,
     PropuestaEliminacionAgencia,
+    ReasignacionCuentas,
     RestauracionAgencia,
+    SegmentoRegistro,
+    SegmentoVigencia,
+    SituacionCierre,
+    TipoAgencia,
 )
+from app.modules.parametros.service import hoy
 
 _ROLES = ["ADMIN"]
 # Consultar agencias y sus bóvedas; escribir sigue siendo solo de ADMIN (2026-12-03)
@@ -93,12 +118,23 @@ _ACEPTADA: dict[int | str, dict[str, Any]] = {
 }
 
 
+def _aviso(datos: AgenciaUpdate | AgenciaEstadoUpdate) -> dict[str, Any]:
+    """Aviso de la suspensión, tal como lo aprueba la segunda persona."""
+    return datos.model_dump(
+        mode="json",
+        by_alias=True,
+        include={"fecha_aviso_cierre", "cierre_dispuesto_por_control"},
+    )
+
+
 def _solicitar_baja(
     request: Request,
     usuario: Usuario,
     id_agencia: str,
     *,
     confirmacion: Literal["ELIMINAR"] | None = None,
+    cierre: PropuestaCierreAgencia | None = None,
+    cambios: dict[str, Any] | None = None,
 ) -> service.SolicitarBaja:
     def solicitar(motivo: str | None) -> SolicitudAceptada:
         actor = aprobaciones.actual(usuario)
@@ -106,6 +142,10 @@ def _solicitar_baja(
         contenido: dict[str, Any] = {"motivo": motivo}
         if confirmacion is not None:
             contenido.update(estado="E", confirmacion=confirmacion)
+        if cierre is not None:
+            contenido = cierre.model_dump(mode="json", by_alias=True)
+        if cambios is not None:
+            contenido = {**cambios, "motivo": motivo}
         id_solicitud = aprobaciones.servicio().solicitar(
             actor,
             CODIGO_BAJA,
@@ -127,6 +167,7 @@ router = APIRouter(
 
 Db = Annotated[Connection, Depends(cooperativa)]
 IdAgenciaPath = Annotated[str, Path(pattern=r"^[0-9A-Z]{3}$")]
+router.include_router(campos_oficina.router)
 IdBovedaPath = Annotated[int, Path(alias="idBoveda", gt=0, le=INT32_MAX)]
 
 
@@ -173,7 +214,9 @@ def listar_agencias(
 ) -> list[Agencia] | Response:
     agencias = service.listar_agencias(conn, estado)
     if request.url.path.endswith("/organizacion/agencias"):
-        agencias = [agencia for agencia in agencias if agencia.estado in ("A", "I")]
+        # Las cerradas solo se listan cuando se piden
+        visibles = ("C",) if estado == "C" else ("A", "I")
+        agencias = [agencia for agencia in agencias if agencia.estado in visibles]
     if q:
         busqueda = q.strip().upper()
         agencias = [
@@ -305,7 +348,16 @@ def actualizar_agencia(
         ip_cliente(request.scope),
         obtener_trace_id(request.scope),
         usuario,
-        _solicitar_baja(request, usuario, id_agencia),
+        _solicitar_baja(
+            request,
+            usuario,
+            id_agencia,
+            cambios=_aviso(payload)
+            if payload.estado == "I"
+            else {"estado": "T", "tipoAgencia": payload.tipo_agencia}
+            if payload.tipo_agencia is not None
+            else None,
+        ),
     )
     return _respuesta_estado(resultado, response)
 
@@ -378,7 +430,7 @@ def cambiar_estado(
             conn,
             id_agencia,
             datos.motivo,
-            _solicitar_baja(request, usuario, id_agencia),
+            _solicitar_baja(request, usuario, id_agencia, cambios=_aviso(datos)),
         )
         return _respuesta_estado(resultado, response)
     resultado, _ = service.cambiar_estado(
@@ -609,4 +661,255 @@ def editar_entidad(
             str(resultado.id_entidad),
         ):
             pass
+    return resultado
+
+
+# --- PAR-I01: cierre con reasignación, actividades por oficina y segmento ---------
+
+_LECTURA = [
+    Depends(require_roles(*_CONSULTA)),
+    Depends(solo_parametros()),
+    Depends(_sin_cache),
+]
+_ESCRITURA = [
+    Depends(require_roles(*_ROLES)),
+    Depends(solo_parametros()),
+    Depends(_sin_cache),
+]
+
+
+@router.get(
+    "/organizacion/agencias/{id_agencia}/cierre",
+    response_model=SituacionCierre,
+    tags=["organizacion"],
+    operation_id="OrganizacionAgenciaSituacionCierre",
+    dependencies=_LECTURA,
+    openapi_extra={"x-roles": _CONSULTA},
+)
+def situacion_cierre(
+    id_agencia: IdAgenciaPath, usuario: UsuarioActual, conn: Db
+) -> SituacionCierre:
+    """Cuentas por reasignar y lo demás que impide cerrar la oficina."""
+    aprobaciones.alcance_operativo(aprobaciones.actual(usuario), usuario, id_agencia)
+    return service.situacion_cierre(conn, id_agencia)
+
+
+@router.post(
+    "/organizacion/agencias/{id_agencia}/cierre/reasignacion",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    tags=["organizacion"],
+    operation_id="OrganizacionAgenciaReasignarCuentas",
+    dependencies=_ESCRITURA,
+    openapi_extra={"x-roles": _ROLES},
+)
+def reasignar_cuentas(
+    id_agencia: IdAgenciaPath,
+    datos: ReasignacionCuentas,
+    request: Request,
+    usuario: UsuarioActual,
+) -> SolicitudAceptada:
+    """Pide mover cuentas y créditos a otra oficina; lo aprueba una segunda persona.
+
+    Al aprobarse se contabiliza el traspaso de saldos entre las dos oficinas.
+    """
+    actor = aprobaciones.actual(usuario)
+    solicitar = _solicitar_baja(
+        request,
+        usuario,
+        id_agencia,
+        cambios={
+            "estado": "R",
+            "idAgenciaDestino": datos.id_agencia_destino,
+            "actor": actor.id_interno,
+        },
+    )
+    return solicitar(datos.motivo)
+
+
+@router.post(
+    "/organizacion/agencias/{id_agencia}/cierre",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    tags=["organizacion"],
+    operation_id="OrganizacionAgenciaSolicitarCierre",
+    dependencies=_ESCRITURA,
+    openapi_extra={"x-roles": _ROLES},
+)
+def solicitar_cierre(
+    id_agencia: IdAgenciaPath,
+    datos: CierreAgencia,
+    request: Request,
+    usuario: UsuarioActual,
+) -> SolicitudAceptada:
+    """El cierre lo aprueba una segunda persona; exige resolución y aviso previo."""
+    try:
+        cierre = PropuestaCierreAgencia.model_validate(
+            {**datos.model_dump(by_alias=True), "estado": "C"}
+        )
+    except ValidationError:
+        raise problema(
+            422,
+            "AVISO_CIERRE_REQUERIDO",
+            "El aviso a la Superintendencia y al público exige 5 días de anticipación.",
+        ) from None
+    solicitar = _solicitar_baja(request, usuario, id_agencia, cierre=cierre)
+    return solicitar(datos.motivo)
+
+
+@router.get(
+    "/organizacion/actividades-oficina",
+    response_model=list[ActividadConfigurada],
+    tags=["organizacion"],
+    operation_id="OrganizacionActividadOficinaListar",
+    dependencies=[
+        Depends(require_roles(*_CONSULTA)),
+        Depends(solo_parametros("tipoAgencia")),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _CONSULTA},
+)
+def listar_actividades(
+    conn: Db,
+    tipo_agencia: Annotated[TipoAgencia | None, Query(alias="tipoAgencia")] = None,
+) -> list[ActividadConfigurada]:
+    """Un tipo de oficina que no figura no está configurado y admite todo."""
+    return [
+        ActividadConfigurada(**fila) for fila in actividades.listar(conn, tipo_agencia)
+    ]
+
+
+@router.get(
+    "/organizacion/actividades-oficina/transacciones-interbancarias",
+    response_model=list[str],
+    tags=["organizacion"],
+    operation_id="OrganizacionActividadOficinaInterbancarias",
+    dependencies=[
+        Depends(require_roles(*_CONSULTA)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _CONSULTA},
+)
+def transacciones_interbancarias(conn: Db, usuario: UsuarioActual) -> list[str]:
+    """Códigos con los que la institución envía transferencias; vacío si no hay."""
+    return actividades.transferencias_interbancarias(
+        conn, usuario.id_organizacion or "", hoy()
+    )
+
+
+@router.get(
+    "/organizacion/autorizaciones-operacion",
+    response_model=list[AutorizacionRegistrada],
+    tags=["organizacion"],
+    operation_id="OrganizacionAutorizacionOperacionListar",
+    dependencies=[
+        Depends(require_roles(*_CONSULTA)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _CONSULTA},
+)
+def listar_autorizaciones(conn: Db) -> list[AutorizacionRegistrada]:
+    """Operaciones autorizadas o suspendidas por segmento. Sin filas no se restringe."""
+    return [AutorizacionRegistrada(**f) for f in autorizaciones.listar(conn)]
+
+
+@router.post(
+    "/organizacion/autorizaciones-operacion",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    tags=["organizacion"],
+    operation_id="OrganizacionAutorizacionOperacionRegistrar",
+    dependencies=_ESCRITURA,
+    openapi_extra={"x-roles": _ROLES},
+)
+def registrar_autorizacion(
+    datos: AutorizacionOperacion, request: Request, usuario: UsuarioActual
+) -> SolicitudAceptada:
+    """Autoriza o suspende una operación; rige cuando la aprueba otra persona."""
+    actor = aprobaciones.actual(usuario)
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        CODIGO_BAJA,
+        Objetivo(
+            TIPO_AUTORIZACION, f"{datos.segmento}-{datos.codigo_transaccion}", None
+        ),
+        {**datos.model_dump(mode="json", by_alias=True), "actor": actor.id_interno},
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
+
+
+@router.put(
+    "/organizacion/actividades-oficina/{tipoAgencia}",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    tags=["organizacion"],
+    operation_id="OrganizacionActividadOficinaGuardar",
+    dependencies=_ESCRITURA,
+    openapi_extra={"x-roles": _ROLES},
+)
+def guardar_actividades(
+    tipo_agencia: Annotated[TipoAgencia, Path(alias="tipoAgencia")],
+    datos: MatrizOficina,
+    request: Request,
+    usuario: UsuarioActual,
+) -> SolicitudAceptada:
+    """La matriz rige cuando la aprueba una segunda persona."""
+    actor = aprobaciones.actual(usuario)
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        CODIGO_BAJA,
+        Objetivo(TIPO_MATRIZ, tipo_agencia, None),
+        {**datos.model_dump(mode="json", by_alias=True), "actor": actor.id_interno},
+        datetime.now(ZoneInfo("America/Guayaquil")).date(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
+
+
+@router.get(
+    "/organizacion/entidad/segmentos",
+    response_model=list[SegmentoVigencia],
+    tags=["Organización"],
+    operation_id="EntidadSegmentoListar",
+    dependencies=[
+        Depends(require_roles("ASESOR", "ADMIN")),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": ["ASESOR", "ADMIN"]},
+)
+def listar_segmentos(conn: Db) -> list[SegmentoVigencia]:
+    return [SegmentoVigencia(**fila) for fila in segmento.historial(conn)]
+
+
+@router.post(
+    "/organizacion/entidad/segmentos",
+    response_model=SegmentoVigencia,
+    status_code=201,
+    tags=["Organización"],
+    operation_id="EntidadSegmentoRegistrar",
+    dependencies=_ESCRITURA,
+    openapi_extra={"x-roles": _ROLES},
+)
+def registrar_segmento(
+    datos: SegmentoRegistro,
+    request: Request,
+    usuario: UsuarioActual,
+    modificado_por: UsuarioAuditoria,
+    conn: Db,
+) -> SegmentoVigencia:
+    resultado = service.registrar_segmento(conn, datos, modificado_por)
+    with auditar(
+        "EDITAR_ENTIDAD",
+        "Organizacion.SegmentoEntidad",
+        usuario,
+        ip_cliente(request.scope),
+        f"segmento anio={resultado.anio} segmento={resultado.segmento}",
+        str(resultado.anio),
+    ):
+        pass
     return resultado
