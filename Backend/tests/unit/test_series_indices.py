@@ -466,11 +466,21 @@ def test_solo_plataforma_escribe_una_oficial(
 
 @pytest.mark.usefixtures("plataforma", "tres_cooperativas")
 @pytest.mark.parametrize(
-    ("ajenas", "propias", "mensaje"),
+    ("ajenas", "propias", "codigo", "mensaje"),
     [
-        ({42: {"IPC"}}, set(), "Cooperativa 42: Ya hay una serie con ese código."),
+        (
+            {42: {"IPC"}},
+            set(),
+            "OTRA_COOPERATIVA_LO_IMPIDE",
+            "Cooperativa 42: Ya hay una serie con ese código.",
+        ),
         # Si también es suya, el mensaje no manda a mirar otra
-        ({41: {"IPC"}}, {"IPC"}, "Ya hay una serie con ese código."),
+        (
+            {41: {"IPC"}},
+            {"IPC"},
+            "SERIE_DUPLICADA",
+            "Ya hay una serie con ese código.",
+        ),
     ],
 )
 def test_una_oficial_no_repite_el_codigo_de_ninguna_cooperativa(
@@ -478,13 +488,14 @@ def test_una_oficial_no_repite_el_codigo_de_ninguna_cooperativa(
     base: Base,
     ajenas: dict[int, set[str]],
     propias: set[str],
+    codigo: str,
     mensaje: str,
 ) -> None:
     base.ajenas, base.series = {41: set(), 42: set()} | ajenas, propias
 
     r = client.post(BASE, json=OFICIAL)
 
-    assert (r.status_code, r.json()["code"]) == (409, "SERIE_DUPLICADA")
+    assert (r.status_code, r.json()["code"]) == (409, codigo)
     assert r.json()["detail"] == mensaje
     assert base.eventos == []
 

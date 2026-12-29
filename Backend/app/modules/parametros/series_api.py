@@ -100,8 +100,9 @@ def listar_series(conn: Db) -> Any:
         403: _PLATAFORMA,
         409: _error(
             409,
-            "SERIE_DUPLICADA: ya hay una serie con ese código, propia u oficial. Si la "
-            "tiene otra cooperativa, el mensaje la nombra.",
+            "SERIE_DUPLICADA: ya hay una serie con ese código, propia u oficial. "
+            "OTRA_COOPERATIVA_LO_IMPIDE: lo usa una propia de otra cooperativa; el mensaje la "
+            "nombra.",
         ),
     },
 )

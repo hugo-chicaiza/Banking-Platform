@@ -28,8 +28,8 @@ class _ImpideOtra(Exception):
 
 @contextmanager
 def transaccion(conn: Connection) -> Iterator[None]:
-    """`conn.begin()`; si otra cooperativa impide el cambio, revierte y responde su mismo
-    motivo con el nombre de ella."""
+    """`conn.begin()`; si otra cooperativa impide el cambio, revierte y responde el
+    motivo con el nombre de ella. El código es otro: el motivo no está en la propia."""
     try:
         with conn.begin():
             yield
@@ -37,7 +37,7 @@ def transaccion(conn: Connection) -> Iterator[None]:
         detalle: Any = exc.motivo.detail
         raise problema(
             exc.motivo.status_code,
-            detalle["code"],
+            "OTRA_COOPERATIVA_LO_IMPIDE",
             f"{_nombre(exc.id_entidad)}: {detalle['message']}",
         ) from None
 

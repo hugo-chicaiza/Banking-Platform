@@ -246,7 +246,7 @@ def test_un_nacional_queda_en_las_dos_o_en_ninguna(laboratorio):
     with _desde(admin, 41) as conn, pytest.raises(HTTPException) as error:
         feriados.crear(conn, USUARIO, 7, "127.0.0.1", FIN_DE_ANIO)
     estado, codigo, mensaje = _codigo(error)
-    assert (estado, codigo) == (409, "DIA_CERRADO")
+    assert (estado, codigo) == (409, "OTRA_COOPERATIVA_LO_IMPIDE")
     assert mensaje.startswith("Cooperativa 42: ")
     assert _foto(admin) == inicial
     assert base._contar(admin, "Contabilidad.FeriadoNacional") == 1
@@ -332,7 +332,7 @@ def test_una_serie_oficial_es_la_misma_para_las_dos(laboratorio):
         with pytest.raises(HTTPException) as error:
             repetida = IPC.model_copy(update={"codigo": "TASA_INTERNA"})
             series.crear(conn, USUARIO, "127.0.0.1", repetida)
-        assert _codigo(error)[:2] == (409, "SERIE_DUPLICADA")
+        assert _codigo(error)[:2] == (409, "OTRA_COOPERATIVA_LO_IMPIDE")
         assert _codigo(error)[2].startswith("Cooperativa 42: ")
 
     with _desde(admin, 42) as conn:

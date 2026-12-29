@@ -129,6 +129,7 @@ Leen ADMIN, SUPERVISOR y ASESOR. Escribe ADMIN desde la agencia matriz.
 | Código | Cuándo |
 |---|---|
 | 409 `SERIE_DUPLICADA` | Ya hay una serie con ese código |
+| 409 `OTRA_COOPERATIVA_LO_IMPIDE` | El código de la oficial lo usa una serie propia de otra cooperativa; el mensaje la nombra |
 | 409 `VALOR_YA_REGISTRADO` | Una fecha ya tiene otro valor y no se pidió corregir |
 | 404 `SERIE_NO_ENCONTRADA` | La serie no existe en la entidad |
 | 422 `FECHA_REPETIDA` | Dos valores para la misma fecha |

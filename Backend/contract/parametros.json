@@ -9450,7 +9450,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna: si otra lo impide, el mensaje empieza con su nombre."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna. OTRA_COOPERATIVA_LO_IMPIDE: no cabe en otra; el mensaje empieza con su nombre."
           },
           "422": {
             "content": {
@@ -10010,7 +10010,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna: si otra lo impide, el mensaje empieza con su nombre."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna. OTRA_COOPERATIVA_LO_IMPIDE: no cabe en otra; el mensaje empieza con su nombre."
           },
           "422": {
             "content": {
@@ -10585,7 +10585,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna: si otra lo impide, el mensaje empieza con su nombre."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional (o de la misma ciudad, si es local), o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado nacional se registra en todas las cooperativas o en ninguna. OTRA_COOPERATIVA_LO_IMPIDE: no cabe en otra; el mensaje empieza con su nombre."
           },
           "422": {
             "content": {
@@ -16862,7 +16862,7 @@
                 }
               }
             },
-            "description": "SERIE_DUPLICADA: ya hay una serie con ese código, propia u oficial. Si la tiene otra cooperativa, el mensaje la nombra."
+            "description": "SERIE_DUPLICADA: ya hay una serie con ese código, propia u oficial. OTRA_COOPERATIVA_LO_IMPIDE: lo usa una propia de otra cooperativa; el mensaje la nombra."
           },
           "422": {
             "content": {

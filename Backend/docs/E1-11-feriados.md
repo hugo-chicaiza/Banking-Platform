@@ -68,6 +68,7 @@ Las previas reflejan los CHECK de la tabla, para no llegar a errores de la base:
 | 422 `CAMBIO_VACIO` | Un `PATCH` sin campos. |
 | 404 `FERIADO_NO_ENCONTRADO` | El feriado no existe. |
 | 403 `SIN_PERMISO` | Escribir un nacional sin ser administrador de plataforma. |
+| 409 `OTRA_COOPERATIVA_LO_IMPIDE` | Un feriado nacional no cabe en otra cooperativa (día cerrado, con movimientos o repetido); el mensaje empieza con su nombre y sigue con el motivo. |
 | 503 `COOPERATIVAS_NO_DISPONIBLES` | No se pudo leer el registro de cooperativas; no se escribe nada. |
 | 409 `FERIADO_DUPLICADO` | Se solapa con otro feriado nacional (o de la misma ciudad, si es local), un día del rango ya lo marca otro feriado, o se repiten nombre y fecha inicial (`UQ_Feriado_Nombre_Desde`). |
 

@@ -28,6 +28,7 @@ from tests.sesion import USUARIO, simular_sesion, usuario_con_roles
 BASE = "/api/v1/parametros/feriados"
 PROPIA = entidad._UNICA.id
 OTRA, SIN_CALENDARIO = 41, 42
+AJENA = "OTRA_COOPERATIVA_LO_IMPIDE"
 DIA = date(2026, 12, 28)
 ALTA = {"nombre": "Feriado", "fechaDesde": "2026-12-28", "fechaHasta": "2026-12-28"}
 
@@ -257,8 +258,8 @@ def test_solo_plataforma_escribe_un_nacional(
 @pytest.mark.parametrize(
     ("cierra", "repite", "codigo", "inicio"),
     [
-        ([OTRA], [], "DIA_CERRADO", "Cooperativa 41: "),
-        ([], [OTRA], "FERIADO_DUPLICADO", "Cooperativa 41: Ya existe un feriado"),
+        ([OTRA], [], AJENA, "Cooperativa 41: "),
+        ([], [OTRA], AJENA, "Cooperativa 41: Ya existe un feriado"),
         # Si también lo impide la suya, se explica con la suya
         ([PROPIA, OTRA], [], "DIA_CERRADO", "El "),
         ([PROPIA], [], "DIA_CERRADO", "El "),

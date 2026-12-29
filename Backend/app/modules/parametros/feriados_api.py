@@ -54,8 +54,8 @@ _CALENDARIO = _error(
     "FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no "
     "está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO. Un feriado "
     "local no toca el calendario contable: solo responde FECHA_EN_CURSO. Un feriado "
-    "nacional se registra en todas las cooperativas o en ninguna: si otra lo impide, el "
-    "mensaje empieza con su nombre.",
+    "nacional se registra en todas las cooperativas o en ninguna. "
+    "OTRA_COOPERATIVA_LO_IMPIDE: no cabe en otra; el mensaje empieza con su nombre.",
 )
 _PLATAFORMA = _error(
     403,
