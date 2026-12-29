@@ -34,7 +34,7 @@ def limites_sesion() -> tuple[int, int]:
         raise problema(
             503, "PARAMETRO_INVALIDO", "No se pudo comprobar el límite de sesión."
         )
-    return minutos, horas
+    return min(minutos, 15), min(horas, 12)
 
 
 def comprobar_actividad(sid: str) -> MotivoLimite | None:
