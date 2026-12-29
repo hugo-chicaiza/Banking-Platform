@@ -1048,11 +1048,12 @@ def insertar_lineas_manuales(conn: Connection, lineas: list[dict[str, Any]]) -> 
 # PAR-I03 (#868) · Bloqueo del día contable
 # Cada operación toma el suyo en modo compartido y el cierre diario, en exclusivo. Va
 # por día y entidad: cerrar D no detiene a quien ya registra en D+1. Solo el cierre
-# espera por el día, y lo hace antes de pedir ningún otro bloqueo.
-_RECURSO_DIA = declarar_recurso("N'Contabilidad.DiaContable'")
-_BLOQUEAR_DIA = f"""
-    {_RECURSO_DIA}
-    DECLARE @clave nvarchar(255) = CONCAT(@recurso, N':', CAST(:id AS int));
+# espera por el día, y lo hace antes de pedir ningún otro bloqueo. Las dos consultas
+# arman la misma clave: `Contabilidad.DiaContable:<entidad>:<día>`.
+_BLOQUEAR_DIA = """
+    DECLARE @clave nvarchar(255) = CONCAT(N'Contabilidad.DiaContable:',
+        ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1), N':',
+        CAST(:id AS int));
     DECLARE @bloqueo int;
     EXEC @bloqueo = sys.sp_getapplock
         @Resource = @clave,
@@ -1075,14 +1076,14 @@ def fijar_dia_contable(conn: Connection, fecha_hora: datetime) -> int | None:
     """
     fila = _one(
         conn,
-        f"""
-        {_RECURSO_DIA}
+        """
         DECLARE @id int = Contabilidad.fn_IdFechaContable(
             CAST(:fecha_hora AS datetime2));
         DECLARE @clave nvarchar(255), @bloqueo int, @cerrado int;
         WHILE @id IS NOT NULL
         BEGIN
-            SET @clave = CONCAT(@recurso, N':', @id);
+            SET @clave = CONCAT(N'Contabilidad.DiaContable:',
+                ISNULL(CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), 1), N':', @id);
             EXEC @bloqueo = sys.sp_getapplock
                 @Resource = @clave,
                 @LockMode = 'Shared',
@@ -1112,7 +1113,7 @@ def fijar_dia_contable(conn: Connection, fecha_hora: datetime) -> int | None:
             );
         END;
         SELECT @id AS id_fecha_contable;
-        """,  # nosec B608 - solo se inserta el nombre constante del bloqueo
+        """,
         {"fecha_hora": fecha_hora},
     )
     return fila["id_fecha_contable"] if fila else None

@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from fastapi import HTTPException
 
+from app.core.database.entidad import ENTIDAD_SQL
 from app.modules.contabilidad import asientos, repository, service
 from app.modules.transacciones import nucleo
 
@@ -91,10 +92,9 @@ def test_la_operacion_y_el_cierre_bloquean_el_mismo_dia():
     assert "@LockTimeout = 0;" in _sql(operacion)
     assert "@LockMode = 'Exclusive'" in _sql(cierre)
     assert "@LockTimeout = 10000;" in _sql(cierre)
-    recurso = " ".join(repository._RECURSO_DIA.split())
+    clave = f"CONCAT(N'Contabilidad.DiaContable:', {ENTIDAD_SQL}, N':', @id);"
     for consulta in (_sql(operacion), _sql(cierre)):
-        assert recurso in consulta
-        assert "CONCAT(@recurso, N':'," in consulta
+        assert clave in consulta.replace("CAST(:id AS int)", "@id")
         assert "@LockOwner = 'Transaction'" in consulta
 
 
