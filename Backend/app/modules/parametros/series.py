@@ -25,6 +25,15 @@ _SERIE = "Parametros.SerieIndice"
 _VALOR = "Parametros.SerieIndiceValor"
 _EVENTO = "PAR_VALOR_REGISTRADO"
 # Un año diario cabe en una carga; el tope acota la transacción y el evento
+_LEER_SERIE = text(
+    "SELECT IdSerie AS id_serie, Unidad AS unidad "
+    "FROM Parametros.SerieIndice WHERE Codigo = :codigo"
+)
+_BLOQUEAR_SERIE = text(
+    "SELECT IdSerie AS id_serie, Unidad AS unidad "
+    "FROM Parametros.SerieIndice WITH (UPDLOCK, HOLDLOCK) WHERE Codigo = :codigo"
+)
+
 MAX_VALORES = 400
 FECHA_MINIMA = date(1900, 1, 1)
 _DUPLICADO_BD = ("(2627)", "(2601)")
@@ -113,11 +122,7 @@ def _serie(conn: Connection, codigo: str, *, bloquear: bool = False) -> dict[str
     """Con `bloquear`, las cargas de una misma serie van de una en una."""
     fila = (
         conn.execute(
-            text(
-                "SELECT IdSerie AS id_serie, Unidad AS unidad FROM Parametros.SerieIndice"
-                + (" WITH (UPDLOCK, HOLDLOCK)" if bloquear else "")
-                + " WHERE Codigo = :codigo"
-            ),
+            _BLOQUEAR_SERIE if bloquear else _LEER_SERIE,
             {"codigo": codigo},
         )
         .mappings()
