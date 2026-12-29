@@ -93,7 +93,7 @@ def test_retiro_comparte_instante_con_autorizacion_y_calendario(
     assert r.status_code == 201, r.text
     reloj.assert_called_once_with()
     assert autorizar.call_args.kwargs["fecha_hora"] == instante
-    assert ctx.llamadas["resolver_id_fecha_contable"] == [(instante,)]
+    assert ctx.llamadas["fijar_fecha_contable"] == [(instante,)]
     assert ctx.llamadas["insertar_transaccion"][0][0]["fecha_hora"] == instante
 
 

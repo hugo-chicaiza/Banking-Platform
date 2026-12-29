@@ -38,8 +38,8 @@ from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.operador import RegistroAuditado, auditar
 from app.modules.clientes import repository as clientes_repo
+from app.modules.contabilidad import service as contabilidad_service
 from app.modules.contabilidad.repository import obtener_por_id
-from app.modules.contabilidad.service import resolver_id_fecha_contable
 from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
 from app.modules.notificaciones import eventos
@@ -371,8 +371,13 @@ def grupos_limite(roles: tuple[str, ...]) -> tuple[int, ...]:
 
 
 def fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
-    """IdFechaContable de la operación (calendario y hora de corte de contabilidad)."""
-    return resolver_id_fecha_contable(conn, fecha_hora)
+    """IdFechaContable vigente (calendario y hora de corte), solo para consultar."""
+    return contabilidad_service.resolver_id_fecha_contable(conn, fecha_hora)
+
+
+def fijar_fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
+    """IdFechaContable en el que se registra la operación; el cierre la espera (#868)."""
+    return contabilidad_service.fijar_fecha_contable(conn, fecha_hora)
 
 
 def validar_repeticion(previa: Fila, tipo: str, cuenta: int, monto: Decimal) -> None:
@@ -690,6 +695,8 @@ def _persistir_rechazo(
                 idempotencia.recuperar(conn, previa["IdTransaccion"], peticion.huella)
                 raise idempotencia.reutilizada()
             adaptador.recuperar_sin_fila(conn)
+            # La operación se revirtió y soltó su día: el rechazo fija el suyo.
+            peticion.id_fecha_contable = fijar_fecha_contable(conn, peticion.fecha_hora)
             if rechazo.codigo == "14":
                 id_registro = adaptador.guardar_rechazo_sin_cuenta(
                     conn, peticion, tipo, rechazo
@@ -744,7 +751,8 @@ def _validar(
     diferido = adaptador.bloquear_contexto(conn, peticion, prevalidacion=prevalidacion)
     if peticion.fecha_hora is None:
         raise RuntimeError("Estado interno incompleto de la operación.")
-    peticion.id_fecha_contable = fecha_contable(conn, peticion.fecha_hora)
+    resolver = fecha_contable if prevalidacion else fijar_fecha_contable
+    peticion.id_fecha_contable = resolver(conn, peticion.fecha_hora)
     configurado = tipo_configurado(conn, tipo)
     naturaleza = configurado["Naturaleza"]
     ingreso = naturaleza == "C"
