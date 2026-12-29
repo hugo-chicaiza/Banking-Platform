@@ -49,18 +49,31 @@ _CAJEROS_VIGENTES = text(
     f" AND {PRINCIPAL_VIGENTE}"
     " AND ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,CAJERO,%'"
 )
-_SUPERVISORES_VIGENTES = text(
-    "SELECT u.UsuarioID FROM Organizacion.Usuarios u"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
-    " WHERE u.IdEntidad=:entidad AND u.Estado='Activo'"
-    " AND u.KeyUsuario IS NOT NULL AND u.KeyUsuario <> 'sys'"
-    " AND u.BajaPersonalUTC IS NULL"
-    " AND (u.VigenteDesdeUTC IS NULL OR u.VigenteDesdeUTC <= SYSUTCDATETIME())"
-    " AND (u.VigenteHastaUTC IS NULL OR u.VigenteHastaUTC > SYSUTCDATETIME())"
-    " AND (u.SoporteTemporal=0 OR (u.VigenteDesdeUTC IS NOT NULL AND u.VigenteHastaUTC IS NOT NULL))"
-    " AND ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,SUPERVISOR,%'"
-    f" AND {ASIGNADO_A_AGENCIA}"
-    " AND (:solo_principal=0 OR u.AgenciaID=TRY_CONVERT(int, :agencia))"
-)
+_SUPERVISORES_VIGENTES = text("""
+    SELECT u.UsuarioID FROM Organizacion.Usuarios u
+    WHERE u.IdEntidad=:entidad AND u.Estado='Activo'
+      AND u.KeyUsuario IS NOT NULL AND u.KeyUsuario <> 'sys'
+      AND u.BajaPersonalUTC IS NULL
+      AND (u.VigenteDesdeUTC IS NULL OR u.VigenteDesdeUTC <= SYSUTCDATETIME())
+      AND (u.VigenteHastaUTC IS NULL OR u.VigenteHastaUTC > SYSUTCDATETIME())
+      AND (u.SoporteTemporal=0 OR (u.VigenteDesdeUTC IS NOT NULL AND u.VigenteHastaUTC IS NOT NULL))
+      AND ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,SUPERVISOR,%'
+      AND (
+        EXISTS (
+          SELECT 1 FROM Organizacion.UsuarioAgencia a
+          WHERE a.IdEntidad=u.IdEntidad AND a.UsuarioID=u.UsuarioID
+            AND a.Activo=1 AND a.IdAgencia=:agencia
+        )
+        OR (
+          u.AgenciaID=TRY_CONVERT(int, :agencia)
+          AND NOT EXISTS (
+            SELECT 1 FROM Organizacion.UsuarioAgencia a
+            WHERE a.IdEntidad=u.IdEntidad AND a.UsuarioID=u.UsuarioID
+          )
+        )
+      )
+      AND (:solo_principal=0 OR u.AgenciaID=TRY_CONVERT(int, :agencia))
+""")
 _ASIGNACIONES = text(
     "SELECT RTRIM(IdAgencia) AS IdAgencia FROM Organizacion.UsuarioAgencia"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
     " WHERE UsuarioID=:id AND Activo=1"
