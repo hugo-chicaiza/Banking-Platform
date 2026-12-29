@@ -1,0 +1,96 @@
+# Directorio del personal · Integración de frontend #1071
+
+[OpenAPI de acceso y directorio](seg-i04.openapi.json) · Backend #1069 y #1070
+
+## DetalleUsuarioPage
+
+Enviar la cookie de sesión con el cliente habitual y conservar las protecciones de origen. La entidad se toma de la sesión. Nunca enviar IdEntidad, el identificador de WorkOS ni una contraseña. El identificador usuario es el entero institucional.
+
+El administrador con acceso a usuarios.administrar y permiso seg:directorio:solicitar propone cambios. Una persona distinta con seg:directorio:aprobar decide en la bandeja. La sincronización manual requiere seg:directorio:sincronizar. No ofrecer cambios sobre la cuenta propia.
+
+### Solicitar un cambio
+
+`POST /api/v1/usuarios/directorio/movimientos`
+
+Para una baja enviar únicamente la acción y el identificador.
+
+```json
+{"accion":"Baja","usuario":42}
+```
+
+Para cambiar vigencia enviar el conjunto completo de roles y ambas fechas que deban conservarse. Una fecha omitida se guarda sin límite. Las fechas requieren zona horaria. Desde es inclusiva y hasta es exclusiva. Soporte temporal requiere ambos extremos y desde debe ser anterior a hasta.
+
+```json
+{"accion":"Cambio","usuario":42,"roles":["CAJERO"],"desde":"2026-12-01T00:00:00-05:00","hasta":"2026-12-28T00:00:00-05:00","soporte":false}
+```
+
+Si la interfaz pide el último día autorizado, convertir al inicio del día siguiente en la zona de la entidad. Un fin ya transcurrido impide ingresar una vez aplicado el movimiento.
+
+Para Alta enviar accion igual a Alta y el objeto alta con username, nombres, apellidos, email, cedula, idAgencia y rol. El esquema UsuarioCreate describe el formato y las agencias adicionales. El alta usa invitación. No enviar usuario ni roles en la raíz para esta acción.
+
+### Confirmar y consultar
+
+Una respuesta HTTP 202 registra una solicitud. Mostrar el estado pendiente y conservar idSolicitud.
+
+```json
+{"idSolicitud":123,"estado":"Pendiente","requiereAprobacion":true}
+```
+
+Consultar `GET /api/v1/aprobaciones/{idSolicitud}`. Reutilizar la bandeja de aprobaciones y sus acciones aprobar y rechazar para SEG-DIRECTORIO. La baja corta el acceso al aprobarse. Altas y cambios se procesan en la siguiente sincronización de la entidad. Una solicitud aprobada puede seguir pendiente de sincronización.
+
+`POST /api/v1/usuarios/directorio/sincronizar` no lleva cuerpo y devuelve HTTP 200 con un resumen de la entidad.
+
+```json
+{"procesados":1,"modificados":1,"errores":0}
+```
+
+Si errores es positivo, informar del procesamiento parcial. No repetir la solicitud original. El conteo no identifica qué usuario cambió. Actualizar la ficha y la bandeja. Ante 401 volver al ingreso, 403 indicar falta de autorización, 404 informar que el usuario no está disponible y 409 refrescar antes de reintentar. Mostrar los errores de validación con el formato application/problem+json.
+
+## ParametrosPage
+
+Usar `GET /api/v1/usuarios/acceso/politica` con el rol ADMIN y acceso a la administración de usuarios. Es la política efectiva de la entidad en la fecha de Guayaquil. La ficha individual conserva los límites de 1002 hasta la primera configuración de cada clave.
+
+| Campo de respuesta | Clave de la solicitud | Valores enteros | Inicial |
+|---|---|---|---|
+| intentos | SEG_INTENTOS_MAX | 1 a 6 | 5 |
+| minutosBloqueo | SEG_BLOQUEO_MIN | 30 a 32767 | 30 |
+| diasSinUso | SEG_DESUSO_DIAS | 1 a 90 | 90 |
+| minutosInactividad | SES_INACTIVIDAD_MIN | 5 a 15 | 15 |
+
+Panel de parámetros — consultar `GET /api/v1/parametros/{clave}` para ver el historial y las vigencias. Para proponer un cambio desde el panel usar `POST /api/v1/parametros/{clave}/valores` con `{"valor":"5","vigenciaDesde":"2026-12-29"}` para SEG_INTENTOS_MAX. Las cuatro claves devuelven 202. No duplicar la propuesta en la bandeja. El contrato modular está en [parámetros](../contract/parametros.json) y la consulta efectiva en [usuarios](../contract/usuarios.json).
+
+Si el cliente utiliza directamente la bandeja, enviar una solicitud por clave mediante `POST /api/v1/aprobaciones`. Sustituir la fecha del ejemplo por la fecha local elegida, hoy o posterior y posterior al último inicio registrado. Enviar valor como cadena. Omitir agencia y fecha final.
+
+```json
+{
+  "codigoTransaccion": "PAR-EDITAR",
+  "tipoObjetivo": "Parametro",
+  "idObjetivo": "SEG_INTENTOS_MAX",
+  "contenido": {"valor": "5", "vigenciaDesde": "2026-12-29"}
+}
+```
+
+HTTP 202 devuelve `idSolicitud`. Mostrar pendiente y conservar el valor vigente. Otra persona autorizada con `parametros:aprobar` consulta `GET /api/v1/aprobaciones/{idSolicitud}` y decide en la bandeja habitual. Para aprobar usa `POST /api/v1/aprobaciones/{idSolicitud}/aprobar` con `{}` o un comentario. Consultar de nuevo al entrar en vigor. Si el servidor devuelve 422, revisar rango y fechas. Una propuesta futura no modifica la política actual.
+
+## Consulta y desbloqueo en DetalleUsuarioPage
+
+`GET /api/v1/usuarios/{idUsuario}/acceso` devuelve la política individual y el estado del usuario. Ejemplo durante un bloqueo temporal.
+
+```json
+{
+  "idUsuario": 7, "estado": "Activo", "vigenteDesde": null,
+  "vigenteHasta": null, "baja": null, "soporteTemporal": false,
+  "intentosFallidos": 5, "bloqueoHasta": "2026-12-29T17:30:00Z",
+  "bloqueoTemporal": true, "identidadVerificada": false,
+  "fueraDeVigencia": false, "inactivoPorDesuso": false,
+  "politica": {"intentos": 5, "minutosBloqueo": 30, "diasSinUso": 90, "minutosInactividad": 15}
+}
+```
+
+Mostrar las fechas en hora local. El inicio se incluye y el final se excluye. Un fin pasado impide ingresar tras aplicar el Cambio del directorio. Usar `bloqueoTemporal` para decidir si sigue bloqueado por intentos. El contador y la fecha del bloqueo anterior pueden persistir hasta el siguiente ingreso o intento. Mostrar por separado la baja, el estado administrativo, la vigencia y el desuso.
+
+El titular se autentica con el flujo habitual de AuthKit después del bloqueo. El backend deniega el acceso y registra la autenticación válida durante cinco minutos. Refrescar la ficha. Solo habilitar la acción si hay bloqueo temporal e identidad verificada, para otro ADMIN global con `seg:personal:desbloquear`. La decisión definitiva la toma el servidor.
+
+`POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear` recibe únicamente `{"referencia":"CASO-123"}`. Usar de 4 a 60 letras ASCII, números, guion o guion bajo, con inicio alfanumérico. Evitar datos personales y secretos. No enviar un indicador de identidad verificada. HTTP 204 consume la evidencia y exige nuevo ingreso. Un 409 requiere actualizar la ficha y comprobar la evidencia. La operación no reactiva cuentas, cambia fechas ni recupera sesiones antiguas.
+
+Mantener el MFA existente. Excepciones y factores por perfil siguen en #1068. El conteo automático de fallos reales de AuthKit requiere una fuente inequívoca habilitada. Para probar la ficha local usar el laboratorio SQL, sin añadir endpoints de simulación.

@@ -3,11 +3,11 @@
 from datetime import date
 from typing import Annotated, Literal, Self
 
-from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from pydantic import ConfigDict, Field, model_validator
 from sqlalchemy import Connection, text
 
-from app.core.api.errors import problema
+from app.core.api.errors import problema, solo_parametros
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
@@ -59,14 +59,18 @@ _VIGENTE = text("""
       AND a.VigenciaDesde<=:fecha AND (a.VigenciaHasta IS NULL OR a.VigenciaHasta>=:fecha)
       AND s.VigenciaDesde<=:fecha AND (s.VigenciaHasta IS NULL OR s.VigenciaHasta>=:fecha)
 """)
+_EXISTE_DIVISION = text("""
+    SELECT 1 FROM Catalogo.ActividadEconomica
+    WHERE IdActividadEconomica=:actividad AND Nivel=2
+""")
 _LISTAR = text("""
     SELECT IdHomologacion AS id_homologacion, Sistema AS sistema,
            CodigoExterno AS codigo_externo, VigenciaDesde AS vigencia_desde,
            VigenciaHasta AS vigencia_hasta
     FROM Catalogo.HomologacionCiiu
     WHERE IdEntidad=:entidad AND IdActividadEconomica=:actividad
-      AND VigenciaDesde<=:fecha AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)
-    ORDER BY Sistema, VigenciaDesde
+      AND VigenciaDesde<=:hasta AND (VigenciaHasta IS NULL OR VigenciaHasta>=:desde)
+    ORDER BY Sistema, VigenciaDesde DESC
 """)
 _SOLAPE = text("""
     SELECT TOP (1) 1 FROM Catalogo.HomologacionCiiu WITH (UPDLOCK,HOLDLOCK)
@@ -99,15 +103,34 @@ def _entidad_sesion() -> int:
     return entidad.id
 
 
-@router.get("/{actividad}", openapi_extra={"x-roles": list(_ROLES_LECTURA)})
+@router.get(
+    "/{actividad}",
+    dependencies=[Depends(solo_parametros("anio"))],
+    openapi_extra={"x-roles": list(_ROLES_LECTURA)},
+)
 def listar(
-    actividad: Actividad, _: Lector, conn: Db, response: Response
+    actividad: Actividad,
+    _: Lector,
+    conn: Db,
+    response: Response,
+    anio: Annotated[int | None, Query(ge=1900, le=9998)] = None,
 ) -> list[Homologacion]:
     entidad = _entidad_sesion()
-    fecha = hoy()
-    _exigir_actividad(conn, actividad, fecha)
+    if anio is None:
+        desde = hasta = hoy()
+        _exigir_actividad(conn, actividad, desde)
+    else:
+        if conn.execute(_EXISTE_DIVISION, {"actividad": actividad}).scalar() is None:
+            raise problema(404, "CIIU_NO_ENCONTRADO", "La división no existe.")
+        desde, hasta = date(anio, 1, 1), date(anio, 12, 31)
     resultado = conn.execute(
-        _LISTAR, {"entidad": entidad, "actividad": actividad, "fecha": fecha}
+        _LISTAR,
+        {
+            "entidad": entidad,
+            "actividad": actividad,
+            "desde": desde,
+            "hasta": hasta,
+        },
     ).mappings()
     response.headers["Cache-Control"] = "no-store"
     return [Homologacion.model_validate(fila) for fila in resultado]

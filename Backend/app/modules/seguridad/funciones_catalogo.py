@@ -91,6 +91,7 @@ FUNCIONES = (
         (
             ("POST", C + "/busqueda"),
             ("GET", C + "/{idCliente}"),
+            ("GET", C + "/{idCliente}/campos-adicionales"),
             ("GET", C + "/{idCliente}/documentos"),
             ("GET", C + "/{idCliente}/relaciones/firmantes"),
             ("GET", C + "/{idCliente}/relaciones/personales"),
@@ -128,6 +129,7 @@ FUNCIONES = (
         REGISTRO,
         (
             ("PATCH", C + "/{idCliente}"),
+            ("PUT", C + "/{idCliente}/campos-adicionales"),
             ("POST", C + "/{idCliente}/documentos"),
             ("PATCH", C + "/{idCliente}/documentos/{idDocumento}"),
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),
@@ -534,6 +536,7 @@ FUNCIONES = (
             ("GET", "/api/v1/agencias/{id_agencia}"),
             ("GET", "/api/v1/organizacion/agencias"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("GET", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
             ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ),
         "/organizacion/agencias",
@@ -558,6 +561,7 @@ FUNCIONES = (
         (
             ("PATCH", "/api/v1/agencias/{id_agencia}"),
             ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"),
+            ("PUT", "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales"),
             ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
             (
                 "PATCH",
@@ -592,6 +596,7 @@ FUNCIONES = (
                 "/tipos",
                 "/{id_producto}",
                 "/{id_producto}/historial",
+                "/{id_producto}/campos-adicionales",
                 "/{id_producto}/vinculos",
                 "/subproductos/{id_sub_producto}/ficha",
                 "/subproductos/{id_sub_producto}/historial",
@@ -615,6 +620,7 @@ FUNCIONES = (
         (
             ("POST", P),
             ("PATCH", P + "/{id_producto}"),
+            ("PUT", P + "/{id_producto}/campos-adicionales"),
             ("POST", P + "/{id_producto}/subproductos"),
             ("PATCH", P + "/subproductos/{id_sub_producto}"),
         ),
@@ -713,6 +719,8 @@ FUNCIONES = (
         (
             ("GET", G + "/administracion"),
             ("GET", G + "/administracion/{clave}"),
+            ("GET", G + "/canales/{id_canal}/horario"),
+            ("GET", G + "/canales/{id_canal}/campos-adicionales"),
             ("GET", G + "/ciiu/homologaciones/{actividad}"),
             ("GET", G + "/propios"),
             ("GET", G + "/oficiales"),
@@ -752,6 +760,8 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("PATCH", G + "/administracion/{clave}/{id_registro}"),
+            ("PUT", G + "/canales/{id_canal}/horario/{dia}"),
+            ("PUT", G + "/canales/{id_canal}/campos-adicionales"),
             ("PATCH", G + "/tipos-documento/{codigo}"),
         ),
         "/catalogos",
@@ -1057,6 +1067,11 @@ FUNCIONES = (
             ("DELETE", "/api/v1/seguridad/sesiones/{huella}"),
             ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
             ("PUT", U + "/{idUsuario}/roles"),
+            ("POST", U + "/directorio/movimientos"),
+            ("GET", U + "/acceso/politica"),
+            ("GET", U + "/{idUsuario}/acceso"),
+            ("POST", U + "/{idUsuario}/acceso/desbloquear"),
+            ("POST", U + "/directorio/sincronizar"),
             ("PUT", U + "/{idUsuario}/agencias"),
             ("PUT", U + "/{idUsuario}/agencia"),
         ),

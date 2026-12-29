@@ -7,8 +7,20 @@ from uuid import uuid4
 
 import pyodbc
 import pytest
+from fastapi import HTTPException, Response
+from sqlalchemy import URL, create_engine
+from sqlalchemy.pool import NullPool
+from starlette.requests import Request
 
+from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
+from app.modules.catalogos import campos_canal
+from app.modules.clientes import campos_cliente
+from app.modules.organizacion import campos_oficina
+from app.modules.parametros import campos_definicion_api, personalizacion_api
+from app.modules.parametros.campos_valores import CamposEntrada
+from app.modules.productos import campos_adicionales_api
 from scripts.generar_aislamiento import _base, politicas
+from tests.sesion import usuario_con_roles
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("PAR_I07_SQL_LOCAL") != "1",
@@ -178,3 +190,349 @@ def test_migracion_repetible_tablas_propias_y_reversion_con_datos(laboratorio):
         assert (
             conn.execute("SELECT Dato FROM Parametros.Preexistente").fetchval() == dato
         )
+
+
+@pytest.mark.parametrize(
+    ("ambito", "api_campos", "entrada", "recurso", "rol_lector"),
+    [
+        (
+            "PRODUCTO",
+            campos_adicionales_api,
+            campos_adicionales_api.CamposProductoEntrada,
+            5,
+            "ASESOR",
+        ),
+        ("CANAL", campos_canal, CamposEntrada, 5, "ASESOR"),
+        ("OFICINA", campos_oficina, CamposEntrada, "001", "SUPERVISOR"),
+        ("CLIENTE", campos_cliente, CamposEntrada, 5, "SUPERVISOR"),
+    ],
+)
+def test_campos_con_roles_y_persistencia_aislada(
+    laboratorio, ambito, api_campos, entrada, recurso, rol_lector
+):
+    conn = laboratorio
+    conn.execute(_sql("up"))
+    conn.execute("CREATE SCHEMA ProductosFinancieros")
+    conn.execute("CREATE SCHEMA Canal")
+    conn.execute("CREATE SCHEMA Organizacion")
+    conn.execute("CREATE SCHEMA Clientes")
+    conn.execute("CREATE SCHEMA Auditoria")
+    conn.execute("""
+        CREATE TABLE ProductosFinancieros.Producto (
+            IdEntidad smallint NOT NULL,
+            IdProducto int NOT NULL,
+            EstadoProducto varchar(12) NOT NULL,
+            PRIMARY KEY(IdEntidad,IdProducto)
+        );
+        INSERT ProductosFinancieros.Producto VALUES (41,5,'Borrador'),(42,5,'Borrador');
+        CREATE TABLE Canal.Canal (IdCanal int NOT NULL PRIMARY KEY, Estado char(1) NOT NULL);
+        INSERT Canal.Canal VALUES (5,'A'),(6,'I');
+        CREATE TABLE Organizacion.Agencia (
+            IdEntidad smallint NOT NULL, IdAgencia char(3) NOT NULL, Estado char(1) NOT NULL,
+            PRIMARY KEY (IdEntidad,IdAgencia)
+        );
+        INSERT Organizacion.Agencia VALUES (41,'001','A'),(42,'001','A'),(42,'002','A');
+        CREATE TABLE Clientes.Cliente (
+            IdEntidad smallint NOT NULL, IdCliente int NOT NULL, Estado varchar(15) NOT NULL,
+            IdAgenciaRegistro char(3) NOT NULL, PRIMARY KEY (IdEntidad,IdCliente)
+        );
+        INSERT Clientes.Cliente VALUES
+            (41,5,'Activo','001'),(41,6,'Bloqueado','001'),(42,5,'Activo','001'),
+            (42,7,'Activo','001'),(41,8,'Activo','002');
+        CREATE TABLE Auditoria.EventoPendiente (
+            IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
+            CodigoEvento varchar(60) NOT NULL,
+            Contenido nvarchar(max) NOT NULL
+        );
+        CREATE ROLE multientidad_aplicacion;
+        CREATE USER prueba_campos WITHOUT LOGIN;
+        ALTER ROLE multientidad_aplicacion ADD MEMBER prueba_campos;
+    """)
+    permisos = (
+        BACKEND / "migrations/cooperativa/202612281630_par_i07_permisos_campos.up.sql"
+    )
+    conn.execute(permisos.read_text(encoding="utf-8"))
+    conn.execute(permisos.read_text(encoding="utf-8"))
+    autorizados = conn.execute("""
+        EXECUTE AS USER = 'prueba_campos';
+        SELECT HAS_PERMS_BY_NAME('Parametros.CampoAdicional','OBJECT','SELECT'),
+               HAS_PERMS_BY_NAME('Parametros.CampoAdicional','OBJECT','UPDATE'),
+               HAS_PERMS_BY_NAME('Parametros.CampoValor','OBJECT','UPDATE');
+        REVERT;
+    """).fetchone()
+    assert tuple(autorizados) == (1, 0, 1)
+
+    base = conn.execute("SELECT DB_NAME()").fetchval()
+    clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
+    cadena = (
+        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,11435;"
+        f"DATABASE={base};UID=sa;PWD={{{clave}}};Encrypt=yes;TrustServerCertificate=yes;"
+    )
+    motor = create_engine(
+        URL.create("mssql+pyodbc", query={"odbc_connect": cadena}), poolclass=NullPool
+    )
+    instalar_contexto(motor)
+    admin = usuario_con_roles("ADMIN")
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    try:
+        with en_entidad(Entidad(41)):
+            with motor.connect() as api:
+                datos = campos_definicion_api.NuevaDefinicionCampo(
+                    clave="control",
+                    etiqueta="Control adicional",
+                    tipo="TEXTO",
+                    obligatorio=True,
+                    es_personal=False,
+                    roles=[
+                        campos_definicion_api.AccesoCampo(
+                            rol="ADMIN", puede_editar=True
+                        )
+                    ],
+                )
+                creado = campos_definicion_api.crear(ambito, datos, admin, api, request)
+                assert creado.id_campo > 0
+            with (
+                motor.connect() as api,
+                pytest.raises(HTTPException, match="CAMPO_YA_DEFINIDO"),
+            ):
+                campos_definicion_api.crear(ambito, datos, admin, api, request)
+            with (
+                motor.connect() as api,
+                pytest.raises(HTTPException, match="CAMPO_ADICIONAL_REQUERIDO"),
+            ):
+                api_campos.guardar(recurso, entrada(valores={}), request, admin, api)
+            with motor.connect() as api:
+                escrito = api_campos.guardar(
+                    recurso, entrada(valores={"control": "QA-A"}), request, admin, api
+                )
+                assert escrito.status_code == 204
+            with motor.connect() as api:
+                vista = api_campos.consultar(recurso, admin, api, Response())
+                assert [(c.clave, c.valor) for c in vista] == [("control", "QA-A")]
+                assert (
+                    api_campos.consultar(
+                        recurso, usuario_con_roles(rol_lector), api, Response()
+                    )
+                    == []
+                )
+            if ambito == "OFICINA":
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="SIN_ACCESO_AGENCIA"),
+                ):
+                    api_campos.consultar(
+                        "002", usuario_con_roles(rol_lector), api, Response()
+                    )
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="AGENCIA_NO_ENCONTRADA"),
+                ):
+                    api_campos.consultar("002", admin, api, Response())
+            if ambito == "CLIENTE":
+                with motor.connect() as api:
+                    campos_definicion_api.crear(
+                        ambito,
+                        datos.model_copy(
+                            update={
+                                "clave": "personal",
+                                "es_personal": True,
+                                "finalidad": "Propósito permitido para QA",
+                            }
+                        ),
+                        admin,
+                        api,
+                        request,
+                    )
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CAMPO_NO_HABILITADO"),
+                ):
+                    api_campos.guardar(
+                        5, entrada(valores={"personal": "privado"}), request, admin, api
+                    )
+                with motor.connect() as api:
+                    assert [
+                        c.clave for c in api_campos.consultar(5, admin, api, Response())
+                    ] == ["control"]
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CLIENTE_BLOQUEADO"),
+                ):
+                    api_campos.guardar(
+                        6, entrada(valores={"control": "QA"}), request, admin, api
+                    )
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CLIENTE_NO_ENCONTRADO"),
+                ):
+                    api_campos.consultar(7, admin, api, Response())
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CLIENTE_NO_ENCONTRADO"),
+                ):
+                    api_campos.consultar(
+                        8, usuario_con_roles("SUPERVISOR"), api, Response()
+                    )
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="CLIENTE_NO_ENCONTRADO"),
+                ):
+                    api_campos.consultar(
+                        8, usuario_con_roles("ADMIN", "CAJERO"), api, Response()
+                    )
+                with (
+                    motor.connect() as api,
+                    pytest.raises(HTTPException, match="SIN_PERMISO"),
+                ):
+                    api_campos.consultar(
+                        5, usuario_con_roles("CAJERO"), api, Response()
+                    )
+        with en_entidad(Entidad(42)), motor.connect() as api:
+            assert api_campos.consultar(recurso, admin, api, Response()) == []
+        assert conn.execute(
+            "SELECT COUNT(*) FROM Auditoria.EventoPendiente"
+        ).fetchval() == (3 if ambito == "CLIENTE" else 2)
+    finally:
+        motor.dispose()
+
+
+def test_etiquetas_y_ayuda_con_edicion_auditada_y_dos_entidades(laboratorio):
+    conn = laboratorio
+    conn.execute(_sql("up"))
+    conn.execute("CREATE SCHEMA Auditoria")
+    conn.execute("""
+        CREATE TABLE Auditoria.EventoPendiente (
+            IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
+            CodigoEvento varchar(60) NOT NULL,
+            Contenido nvarchar(max) NOT NULL
+        );
+        CREATE ROLE multientidad_aplicacion;
+        CREATE USER prueba_ayuda WITHOUT LOGIN;
+        ALTER ROLE multientidad_aplicacion ADD MEMBER prueba_ayuda;
+    """)
+    permisos = BACKEND / "migrations/cooperativa/202612281725_par_i07_permisos_ayuda"
+    for _ in range(2):
+        conn.execute(permisos.with_suffix(".up.sql").read_text(encoding="utf-8"))
+    autorizados = conn.execute("""
+        EXECUTE AS USER = 'prueba_ayuda';
+        SELECT HAS_PERMS_BY_NAME('Parametros.Etiqueta','OBJECT','INSERT'),
+               HAS_PERMS_BY_NAME('Parametros.Ayuda','OBJECT','UPDATE'),
+               HAS_PERMS_BY_NAME('Parametros.Ayuda','OBJECT','DELETE');
+        REVERT;
+    """).fetchone()
+    assert tuple(autorizados) == (1, 1, 0)
+
+    base = conn.execute("SELECT DB_NAME()").fetchval()
+    clave = os.environ["PAR_I07_SQL_PASSWORD"].replace("}", "}}")
+    cadena = (
+        "DRIVER={ODBC Driver 18 for SQL Server};SERVER=127.0.0.1,11435;"
+        f"DATABASE={base};UID=sa;PWD={{{clave}}};Encrypt=yes;TrustServerCertificate=yes;"
+    )
+    motor = create_engine(
+        URL.create("mssql+pyodbc", query={"odbc_connect": cadena}), poolclass=NullPool
+    )
+    instalar_contexto(motor)
+    request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    admin = usuario_con_roles("ADMIN")
+    try:
+        with en_entidad(Entidad(41)), motor.connect() as api:
+            personalizacion_api.guardar_etiqueta(
+                "cliente",
+                "es",
+                personalizacion_api.TextoEtiqueta(texto="Socio A"),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            personalizacion_api.guardar_etiqueta(
+                "cliente",
+                "es-EC",
+                personalizacion_api.TextoEtiqueta(texto="Asociado A"),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            personalizacion_api.guardar_ayuda(
+                "socios",
+                "1.0",
+                "es",
+                personalizacion_api.TextoAyuda(
+                    texto="Texto A", manual_clave="manual_a_1"
+                ),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            personalizacion_api.guardar_ayuda(
+                "socios",
+                "1.0",
+                "es",
+                personalizacion_api.TextoAyuda(
+                    texto="Ayuda A", manual_clave="manual_a_1"
+                ),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+
+        with en_entidad(Entidad(42)), motor.connect() as api:
+            assert (
+                personalizacion_api.consultar_etiquetas("es-EC", api, Response()) == []
+            )
+            with pytest.raises(HTTPException, match="AYUDA_NO_CONFIGURADA"):
+                personalizacion_api.consultar_ayuda(
+                    "socios", "1.0", "es", api, Response()
+                )
+            api.rollback()
+            personalizacion_api.guardar_etiqueta(
+                "cliente",
+                "es",
+                personalizacion_api.TextoEtiqueta(texto="Cliente B"),
+                admin,
+                api,
+                request,
+                Response(),
+            )
+            assert (
+                personalizacion_api.consultar_etiquetas("es-EC", api, Response())[
+                    0
+                ].texto
+                == "Cliente B"
+            )
+
+        with en_entidad(Entidad(41)), motor.connect() as api:
+            respuesta = Response()
+            assert (
+                personalizacion_api.consultar_etiquetas("es-EC", api, respuesta)[
+                    0
+                ].texto
+                == "Asociado A"
+            )
+            assert respuesta.headers["Cache-Control"] == "no-store"
+            ayuda = personalizacion_api.consultar_ayuda(
+                "socios", "1.0", "es-EC", api, Response()
+            )
+            assert (ayuda.texto, ayuda.manual_clave, ayuda.version_app) == (
+                "Ayuda A",
+                "manual_a_1",
+                "1.0",
+            )
+            with pytest.raises(HTTPException, match="AYUDA_NO_CONFIGURADA"):
+                personalizacion_api.consultar_ayuda(
+                    "socios", "2.0", "es", api, Response()
+                )
+
+        assert (
+            conn.execute("SELECT COUNT(*) FROM Auditoria.EventoPendiente").fetchval()
+            == 5
+        )
+        conn.execute(permisos.with_suffix(".down.sql").read_text(encoding="utf-8"))
+        _entidad(conn, 41)
+        assert conn.execute("SELECT COUNT(*) FROM Parametros.Etiqueta").fetchval() == 2
+        assert conn.execute("SELECT COUNT(*) FROM Parametros.Ayuda").fetchval() == 1
+    finally:
+        motor.dispose()

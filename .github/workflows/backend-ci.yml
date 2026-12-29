@@ -94,6 +94,7 @@ jobs:
           fi
 
       - name: Audit dependencies
+        if: ${{ !cancelled() }}
         # OSV audita también el binario de Pillow que el mantenedor todavía no publicó en PyPI.
         run: |
           pip-audit --strict --vulnerability-service osv -r Backend/requirements.txt
@@ -115,6 +116,7 @@ jobs:
           retention-days: 90
 
       - name: Scan for secrets
+        if: ${{ !cancelled() }}
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

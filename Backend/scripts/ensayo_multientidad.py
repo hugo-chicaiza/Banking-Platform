@@ -85,6 +85,8 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612281100_plataforma_alta_eventos",
         "202612281200_sesion_actividad_entidad",
         "202612281201_acceso_sin_entidad",
+        "202612291000_par_i06_organigrama",
+        "202612291100_par_i06_eventos",
     ),
 }
 
@@ -107,6 +109,13 @@ YA_APLICADA = {
     "202612281201_acceso_sin_entidad": (
         "SELECT CASE WHEN OBJECT_ID(N'Auditoria.AccesoSinEntidad') IS NULL "
         "THEN 0 ELSE 1 END"
+    ),
+    "202612291000_par_i06_organigrama": (
+        "SELECT CASE WHEN OBJECT_ID(N'Organizacion.Encargo') IS NULL THEN 0 ELSE 1 END"
+    ),
+    "202612291100_par_i06_eventos": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Sistema.Tarea "
+        "WHERE Codigo = 'ORG_ENCARGO_FIN' AND Estado = 'A') THEN 1 ELSE 0 END"
     ),
 }
 
@@ -310,7 +319,14 @@ def cambios_de_huella(antes: dict[str, Any], despues: dict[str, Any]) -> list[st
 
 # Filas que siembra una migración: si queda aplicada (no estaba y no se revierte al
 # final), la tabla termina con exactamente esas filas de más
-SIEMBRA = {"202612281100_plataforma_alta_eventos": {"Auditoria.TipoEvento": 2}}
+SIEMBRA = {
+    "202612281100_plataforma_alta_eventos": {"Auditoria.TipoEvento": 2},
+    "202612291100_par_i06_eventos": {
+        "Auditoria.TipoEvento": 12,
+        "Sistema.Tarea": 1,
+        "Seguridad.TransaccionesInterfaz": 1,
+    },
+}
 
 
 def filas_distintas(

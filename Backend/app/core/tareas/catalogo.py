@@ -29,7 +29,7 @@ TAREAS_SQL = f"""(
     WHERE {ENTIDAD_SQL} = {PRINCIPAL} OR t.Codigo NOT IN ({_EN_LISTA})
 ) AS t"""  # nosec B608 - solo constantes del codigo
 
-# Prefijo del código -> módulo contratable. Los demás (APR, AUD, SES, SIS) son base.
+# Prefijo del código -> módulo contratable. Los demás (APR, AUD, ORG, SEG, SES, SIS) son base.
 _MODULO_POR_PREFIJO = {
     "ATM06": "atm",
     "CLI": "clientes",

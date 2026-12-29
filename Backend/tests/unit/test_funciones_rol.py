@@ -183,13 +183,14 @@ def test_valores_iniciales_preservan_la_matriz_de_operaciones_del_equipo():
                 continue
             permitidos = set(ROLES_POR_RUTA[operacion]) or set(ROLES)
             if operacion in {
+                ("GET", "/api/v1/clientes/{idCliente}/campos-adicionales"),
                 ("GET", "/api/v1/clientes/{idCliente}/relaciones/firmantes"),
                 ("GET", "/api/v1/clientes/{idCliente}/relaciones/personales"),
                 ("GET", "/api/v1/clientes/{idCliente}/relaciones/tutor"),
                 ("GET", "/api/v1/clientes/{idCliente}/relaciones/representacion"),
                 ("GET", "/api/v1/clientes/{idCliente}/contacto-tutor"),
             }:
-                # La ficha reducida de CAJERO no incluye estos vínculos.
+                # La ficha reducida de CAJERO excluye estas operaciones.
                 assert set(funcion.roles_iniciales) - {"CAJERO"} == permitidos
                 continue
             if funcion.id == "contabilidad.plantillas.consultar":

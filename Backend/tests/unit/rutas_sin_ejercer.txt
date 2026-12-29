@@ -12,6 +12,13 @@ POST /api/v1/atm/reversos
 POST /api/v1/atm/transferencias
 
 # La petición genérica no llega a SQL
+PATCH /api/v1/organizacion/ocupaciones/{id_ocupacion}
+POST /api/v1/organizacion/cargos
+POST /api/v1/organizacion/encargos
+POST /api/v1/organizacion/ocupaciones
+POST /api/v1/organizacion/unidades
+PUT /api/v1/organizacion/cargos/{id_cargo}
+PUT /api/v1/organizacion/unidades/{id_unidad}
 DELETE /api/v1/catalogos/administracion/{clave}/{id_registro}
 DELETE /api/v1/seguridad/roles/{rol}/permisos/{permiso}
 DELETE /api/v1/seguridad/sesiones/{huella}
@@ -38,6 +45,7 @@ GET /api/v1/creditos/{idCredito}/pagos/cancelacion/previsualizacion
 GET /api/v1/creditos/{idCredito}/pagos/previsualizacion
 GET /api/v1/cuentas/{idCuenta}/movimientos
 GET /api/v1/institucion/sesion
+GET /api/v1/notificaciones/envios
 GET /api/v1/organizacion/agencias/{id_agencia}
 GET /api/v1/organizacion/agencias/{id_agencia}/bovedas
 GET /api/v1/parametros/comisiones/{idComision}/tarifa

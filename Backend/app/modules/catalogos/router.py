@@ -24,9 +24,11 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.catalogos import (
     administracion,
     aprobacion,
+    campos_canal,
     confirmacion,
     geografia_ec,
     homologacion_ciiu,
+    horario_canal,
     importaciones_ciiu,
     importaciones_geografia,
     oficiales,
@@ -507,3 +509,5 @@ def listar_ciudades(
 
 
 router.include_router(homologacion_ciiu.router)
+router.include_router(horario_canal.router)
+router.include_router(campos_canal.router)
