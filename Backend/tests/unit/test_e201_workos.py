@@ -147,7 +147,12 @@ def test_supervision_admin_lee_cortes_aprobados_sin_sumarlos_a_su_bandeja(monkey
     servicio = Servicio(seguridad, cooperativa, registro_inicial())
     monkeypatch.setattr(lecturas.general, "valor", lambda *_: 3)
     lecturas.listar(servicio, administrador, "aprobadas", 1, 20, ver_corte=True)
-    listado, pendientes = [llamada.args[1] for llamada in seg.execute.call_args_list]
+    # La primera consulta es la de encargos vigentes (PAR-I06)
+    listado, pendientes = [
+        llamada.args[1]
+        for llamada in seg.execute.call_args_list
+        if "bandeja" in llamada.args[1]
+    ]
     assert op.codigo in listado["codigos"]
     assert op.codigo not in pendientes["codigos"]
 

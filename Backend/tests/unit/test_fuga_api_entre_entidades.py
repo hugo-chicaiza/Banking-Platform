@@ -873,6 +873,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 carga = {"texto": "Contenido de prueba"}
         if ruta in {
             "PUT /api/v1/productos/{id_producto}/campos-adicionales",
+            "PUT /api/v1/clientes/{idCliente}/campos-adicionales",
             "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
             "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
         }:
