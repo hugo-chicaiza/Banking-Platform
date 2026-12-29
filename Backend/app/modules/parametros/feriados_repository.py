@@ -5,6 +5,10 @@ FechaDesde, FechaHasta, FechaOriginal, EsTrasladado, MotivoTraslado varchar(200)
 FestivaNacional, FestivaLocal, IdCiudad, FechaRegistro (default, hora de Ecuador) y
 RegistradoPor. Sin columna de estado: la baja es física. FechaContable.IdFeriado
 tiene FK a la tabla (FK_FechaContable_Feriado): se limpia antes de borrar.
+
+Desde la migración 202612292000 los nacionales viven en `Contabilidad.FeriadoNacional`,
+común a todas las cooperativas, y cada una tiene su copia enlazada (IdFeriadoNacional):
+el calendario contable, las consultas y la FK siguen siendo de cada cooperativa.
 """
 
 from datetime import date, timedelta
@@ -209,6 +213,140 @@ def eliminar(conn: Connection, id_feriado: int) -> int:
         text("DELETE FROM Contabilidad.Feriado WHERE IdFeriado = :id"),
         {"id": id_feriado},
     ).rowcount
+
+
+# ---------------------------------------------------------------------------
+# Feriados nacionales, comunes a todas las cooperativas
+# ---------------------------------------------------------------------------
+
+
+def hay_nacionales_comunes(conn: Connection) -> bool:
+    """Si la migración 202612292000 ya está aplicada."""
+    valor = conn.execute(
+        text("SELECT OBJECT_ID(N'Contabilidad.FeriadoNacional', N'U')")
+    ).scalar()
+    return valor is not None
+
+
+def enlace_nacional(conn: Connection, id_feriado: int) -> int | None:
+    """IdFeriadoNacional de un feriado; None si es local o no existe."""
+    return conn.execute(
+        text(
+            "SELECT IdFeriadoNacional FROM Contabilidad.Feriado WHERE IdFeriado = :id"
+        ),
+        {"id": id_feriado},
+    ).scalar()
+
+
+def bloquear_nacional(conn: Connection, id_nacional: int) -> dict[str, Any] | None:
+    """El feriado nacional, bloqueado hasta el fin de la transacción."""
+    fila = (
+        conn.execute(
+            text(
+                """
+                SELECT Nombre AS nombre, FechaDesde AS fecha_desde,
+                       FechaHasta AS fecha_hasta, FechaOriginal AS fecha_original,
+                       MotivoTraslado AS motivo_traslado
+                FROM Contabilidad.FeriadoNacional WITH (UPDLOCK, HOLDLOCK)
+                WHERE IdFeriadoNacional = :id
+                """
+            ),
+            {"id": id_nacional},
+        )
+        .mappings()
+        .first()
+    )
+    return {**fila, "id_ciudad": None} if fila else None
+
+
+def insertar_nacional(conn: Connection, datos: dict[str, Any]) -> int:
+    return int(
+        conn.execute(
+            text(
+                """
+                SET NOCOUNT ON;
+                INSERT INTO Contabilidad.FeriadoNacional
+                    (Nombre, FechaDesde, FechaHasta, FechaOriginal, MotivoTraslado,
+                     RegistradoPor)
+                OUTPUT INSERTED.IdFeriadoNacional
+                VALUES (:nombre, :fecha_desde, :fecha_hasta, :fecha_original,
+                        :motivo_traslado, :actor);
+                """
+            ),
+            datos,
+        ).scalar_one()
+    )
+
+
+def actualizar_nacional(
+    conn: Connection, id_nacional: int, datos: dict[str, Any]
+) -> None:
+    conn.execute(
+        text(
+            """
+            UPDATE Contabilidad.FeriadoNacional
+            SET Nombre = :nombre, FechaDesde = :fecha_desde, FechaHasta = :fecha_hasta,
+                FechaOriginal = :fecha_original, MotivoTraslado = :motivo_traslado
+            WHERE IdFeriadoNacional = :id
+            """
+        ),
+        {**datos, "id": id_nacional},
+    )
+
+
+def eliminar_nacional(conn: Connection, id_nacional: int) -> None:
+    """Después de quitar todas las copias (FK_Feriado_FeriadoNacional)."""
+    conn.execute(
+        text("DELETE FROM Contabilidad.FeriadoNacional WHERE IdFeriadoNacional = :id"),
+        {"id": id_nacional},
+    )
+
+
+def id_de_la_copia(conn: Connection, id_nacional: int) -> int | None:
+    """IdFeriado de la copia de un feriado nacional en la cooperativa en curso."""
+    return conn.execute(
+        text(
+            """
+            SELECT IdFeriado FROM Contabilidad.Feriado WITH (UPDLOCK, HOLDLOCK)
+            WHERE IdFeriadoNacional = :id
+            """
+        ),
+        {"id": id_nacional},
+    ).scalar()
+
+
+def insertar_copia(conn: Connection, id_nacional: int) -> int:
+    """Copia el feriado nacional a la cooperativa en curso; devuelve su IdFeriado."""
+    return int(
+        conn.execute(
+            text(
+                """
+                SET NOCOUNT ON;
+                DECLARE @ids TABLE (IdFeriado int);
+                INSERT INTO Contabilidad.Feriado
+                    (Nombre, FechaDesde, FechaHasta, FechaOriginal, EsTrasladado,
+                     MotivoTraslado, FestivaNacional, FestivaLocal, IdCiudad,
+                     RegistradoPor, IdFeriadoNacional)
+                OUTPUT INSERTED.IdFeriado INTO @ids
+                SELECT Nombre, FechaDesde, FechaHasta, FechaOriginal,
+                       CASE WHEN FechaOriginal IS NULL THEN 0 ELSE 1 END,
+                       MotivoTraslado, 1, 0, NULL, RegistradoPor, IdFeriadoNacional
+                FROM Contabilidad.FeriadoNacional
+                WHERE IdFeriadoNacional = :id;
+                SELECT IdFeriado FROM @ids;
+                """
+            ),
+            {"id": id_nacional},
+        ).scalar_one()
+    )
+
+
+def hay_calendario(conn: Connection) -> bool:
+    """Si la cooperativa en curso ya tiene calendario contable."""
+    valor = conn.execute(
+        text("SELECT TOP (1) 1 FROM Contabilidad.FechaContable")
+    ).scalar()
+    return valor is not None
 
 
 # ---------------------------------------------------------------------------

@@ -14,7 +14,17 @@ PAR-I03 (#865): datos (#866) y cálculo (#867). El cierre va en #868 y las panta
 | `Parametros.SerieIndice` | Definición de la serie: código, nombre, unidad, periodicidad y fuente | código |
 | `Parametros.SerieIndiceValor` | Valor de la serie en una fecha | serie, fecha y revisión |
 
-Las tres nuevas son `Propia`: cada entidad ve y carga lo suyo.
+Las tres nuevas son `Propia`: cada entidad ve y carga lo suyo. Lo que vale para todas va en tablas
+`Común`:
+
+| Tabla | Guarda | Única por |
+|---|---|---|
+| `Contabilidad.FeriadoNacional` | El feriado nacional; cada entidad tiene su copia en `Feriado`, con `IdFeriadoNacional` | nombre y fecha inicial |
+| `Parametros.SerieOficial` | Definición de un índice oficial, por ejemplo el IPC del INEC | código |
+| `Parametros.SerieOficialValor` | Valor del índice oficial en una fecha | serie, fecha y revisión |
+
+Las escribe solo un administrador de plataforma. Los feriados se detallan en
+[E1-11](E1-11-feriados.md).
 
 **Regla del subproducto.** Vale la última con `VigenciaDesde` igual o anterior a la fecha; las
 anteriores quedan como historial. No se modifica: para corregir la regla de una fecha se agrega
@@ -111,17 +121,24 @@ Leen ADMIN, SUPERVISOR y ASESOR. Escribe ADMIN desde la agencia matriz.
 - Si una fecha ya tiene otro valor, la carga se rechaza. Con `corregir: true` se agrega otra
   revisión de esa fecha.
 - No se aceptan fechas futuras: un valor registrado se corrige, pero no se retira.
+- **Series oficiales:** se crean con `oficial: true`, exigen un administrador de plataforma, también
+  para cargar valores, y las leen todas las entidades. La lista trae las oficiales y las propias.
+- Un código es de una serie oficial o de series propias, nunca de las dos: el alta se rechaza si ya
+  lo usa la otra clase, y en una oficial el mensaje nombra a la cooperativa que lo tiene.
 
 | Código | Cuándo |
 |---|---|
 | 409 `SERIE_DUPLICADA` | Ya hay una serie con ese código |
+| 409 `OTRA_COOPERATIVA_LO_IMPIDE` | El código de la oficial lo usa una serie propia de otra cooperativa; el mensaje la nombra |
 | 409 `VALOR_YA_REGISTRADO` | Una fecha ya tiene otro valor y no se pidió corregir |
 | 404 `SERIE_NO_ENCONTRADA` | La serie no existe en la entidad |
 | 422 `FECHA_REPETIDA` | Dos valores para la misma fecha |
 | 422 `FECHA_FUERA_DE_RANGO` | Antes de 1900 o después de hoy |
 | 422 `INDICE_NO_POSITIVO` | Un índice en cero o negativo; una tasa sí puede ser negativa |
 | 422 `RANGO_INVALIDO` | La consulta termina antes de empezar |
+| 403 `SIN_PERMISO` | Escribir una serie oficial sin ser administrador de plataforma |
 | 503 `SERIES_NO_DISPONIBLES` | Falta la migración |
+| 503 `COOPERATIVAS_NO_DISPONIBLES` | No se pudo leer el registro de cooperativas |
 
 Los feriados locales usan las rutas de [E1-11](E1-11-feriados.md).
 
@@ -163,14 +180,45 @@ repositorio.
 | 57976 | La estructura quedó incompleta o sin aislamiento |
 | 57977 | La reversión eliminaría datos |
 
+## Migración `202612292000_par_i03_datos_comunes`
+
+- **Va después de desplegar esta versión.** La anterior no conoce el enlace: con la migración
+  aplicada no podría registrar un nacional, y al editar o eliminar uno cambiaría solo la copia de su
+  cooperativa. El código nuevo sí funciona sin la migración.
+- Exige la `202612281800`. Se puede repetir.
+- Crea las tres tablas `Común` y el enlace `Feriado.IdFeriadoNacional`. Copia a `FeriadoNacional` los
+  nacionales ya cargados y enlaza la copia de cada entidad. No mueve ningún día del calendario.
+- Si dos entidades tienen un nacional que se cruza y no coincide, se detiene sin cambiar nada.
+- Mientras corre retira el filtro y el bloqueo de `Feriado`, y los repone en la misma transacción,
+  igual que la anterior.
+- El rol `multientidad_aplicacion` puede leer y agregar en las series, y además modificar y borrar
+  en `FeriadoNacional`.
+- **Reversión:** quita el enlace y las tablas; los feriados de cada entidad quedan. Se niega si hay
+  series oficiales o un nacional sin copia.
+
+**Después de aplicarla:** `scripts/sql/multientidad/verificar_par_i03_comunes.sql`, de solo lectura.
+La tercera consulta debe salir vacía: lista los nacionales sin copia, o con una copia distinta, en la
+entidad de la sesión.
+
+| Código | Motivo |
+|---|---|
+| 58071 | No se confirmó la base destino |
+| 58072 | Falta la migración anterior o el aislamiento de `Feriado` |
+| 58073 | Dos entidades tienen un nacional que se cruza con datos distintos |
+| 58074 | La estructura quedó incompleta |
+| 58075 | La reversión eliminaría datos |
+
 ## Siembra
+
+Los nacionales se copian enlazados. Las series oficiales no se copian: son las mismas para todas.
 
 Una entidad nueva copia de la plantilla las reglas, las series y sus valores. Si la migración o
 sus permisos faltan, la siembra omite las tres tablas, lo anota y sigue.
 
 ## Prueba en SQL Server
 
-`tests/integration/test_par_i03_migracion_sql.py` (estructura) y `test_par_i03_calculo_sql.py`
-(regla, feriado de la ciudad y series, con el rol de la aplicación) crean y borran su propia base en
-un SQL Server desechable de `127.0.0.1`. Variables: `PAR_I03_SQL_LOCAL=1`, `PAR_I03_SQL_PASSWORD` y, si no es
+`tests/integration/test_par_i03_migracion_sql.py` (estructura), `test_par_i03_calculo_sql.py`
+(regla, feriado de la ciudad y series, con el rol de la aplicación) y `test_par_i03_comunes_sql.py`
+(datos comunes con dos entidades) crean y borran su propia base en un SQL Server desechable de
+`127.0.0.1`. Variables: `PAR_I03_SQL_LOCAL=1`, `PAR_I03_SQL_PASSWORD` y, si no es
 11435, `PAR_I03_SQL_PORT`.
