@@ -146,7 +146,6 @@ def listar_cajas_fisicas(
         id_agencia,
         frozenset({"ADMIN"}),
     )
-
     filas = repo.listar_cajas_fisicas(
         conn,
         agencia,

@@ -16,7 +16,7 @@ El SQL de cada catálogo es fijo (sin armar nombres de tabla o columna con texto
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -27,6 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
+from app.modules.catalogos import tipos_direccion
 from app.modules.catalogos.confirmacion import (
     CATALOGOS_CON_APROBACION,
     CATALOGOS_CON_CONFIRMACION,
@@ -665,6 +666,35 @@ CATALOGOS: dict[str, Catalogo] = {
 }
 
 
+_TIPOS_DIRECCION_VIGENCIA = replace(
+    CATALOGOS["tipos-direccion"],
+    campos=(
+        *CATALOGOS["tipos-direccion"].campos,
+        Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
+        Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
+    ),
+    listar="""
+        SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoDireccion ORDER BY Nombre
+    """,
+    actualizar="""
+        UPDATE Catalogo.TipoDireccion SET
+            Nombre = CASE WHEN :c_nombre=1 THEN :nombre ELSE Nombre END,
+            Estado = CASE WHEN :c_estado=1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+)
+_BLOQUEAR_TIPO_DIRECCION = text("""
+    SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+           VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+    FROM Catalogo.TipoDireccion WITH (UPDLOCK,HOLDLOCK)
+    WHERE Codigo=:id
+""")
+
+
 def _campo_json(f: Campo, *, editable: bool | None = None) -> dict[str, Any]:
     return {
         "nombre": f.nombre,
@@ -709,7 +739,8 @@ def _opciones_dinamicas(conn: Connection | None, origen: str) -> list[str]:
 def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
     """Catálogos y sus campos: el frontend dibuja la tabla, la edición y el alta con esto."""
     salida = []
-    for c in CATALOGOS.values():
+    for clave in CATALOGOS:
+        c = _catalogo(clave, conn)
         alta_baja = _ALTA_BAJA.get(c.clave, AltaBaja())
         campos_alta = []
         for f in alta_baja.campos:
@@ -739,10 +770,16 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
     return salida
 
 
-def _catalogo(clave: str) -> Catalogo:
+def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     catalogo = CATALOGOS.get(clave)
     if catalogo is None:
         raise problema(404, "CATALOGO_NO_EXISTE", "Ese catálogo no existe.")
+    if (
+        clave == "tipos-direccion"
+        and conn is not None
+        and tipos_direccion.tiene_vigencia(conn)
+    ):
+        return _TIPOS_DIRECCION_VIGENCIA
     return catalogo
 
 
@@ -870,7 +907,7 @@ def _salida(fila: dict[str, Any]) -> dict[str, Any]:
 
 
 def listar(conn: Connection, clave: str) -> list[dict[str, Any]]:
-    return [_salida(_normalizar(f)) for f in _rows(conn, _catalogo(clave).listar)]
+    return [_salida(_normalizar(f)) for f in _rows(conn, _catalogo(clave, conn).listar)]
 
 
 def _fila(conn: Connection, catalogo: Catalogo, id_: str) -> dict[str, Any] | None:
@@ -921,9 +958,15 @@ def actualizar(
     usuario: Usuario,
     ip: str,
 ) -> dict[str, Any]:
-    catalogo = _catalogo(clave)
+    catalogo = _catalogo(clave, conn)
     cambios = _cambios(catalogo, cuerpo)
-    actual = _fila(conn, catalogo, id_)
+    if catalogo is _TIPOS_DIRECCION_VIGENCIA:
+        fila = (
+            conn.execute(_BLOQUEAR_TIPO_DIRECCION, {"id": id_}).mappings().one_or_none()
+        )
+        actual = _normalizar(dict(fila)) if fila is not None else None
+    else:
+        actual = _fila(conn, catalogo, id_)
     if actual is None:
         raise problema(404, "REGISTRO_NO_ENCONTRADO", "El registro no existe.")
     # E1-09 AC 5: antes y después de cada campo que cambia (lo demás no cambia)
@@ -942,7 +985,7 @@ def actualizar(
                 "antes": _salida(actual),
                 "despues": _salida({**actual, **cambios}),
             },
-        ),
+        ) as registro,
     ):
         try:
             if clave == "comisiones" and any(
@@ -954,10 +997,29 @@ def actualizar(
                     "APROBACION_PARAMETRO_NO_DISPONIBLE",
                     "Use el flujo de aprobación de tarifas de comisiones.",
                 )
-            _validar_fila({**actual, **cambios})
+            final = {**actual, **cambios}
+            if catalogo is _TIPOS_DIRECCION_VIGENCIA:
+                desde, hasta = final["vigenciaDesde"], final["vigenciaHasta"]
+                if desde is not None and hasta is not None and hasta < desde:
+                    raise _invalido(
+                        "Vigente hasta",
+                        "debe ser igual o posterior a la fecha de inicio.",
+                    )
+            else:
+                _validar_fila(final)
             if clave == "tasas-interes":
                 _validar_tasa(conn, actual, cambios)
             aplicar_cambios(conn, catalogo, id_, cambios)
+            if catalogo is _TIPOS_DIRECCION_VIGENCIA and (
+                "vigenciaDesde" in cambios or "vigenciaHasta" in cambios
+            ):
+                registro.confirmar(
+                    conn,
+                    cambios={
+                        "antes": json.loads(_json(antes)),
+                        "despues": json.loads(_json(despues)),
+                    },
+                )
             conn.commit()
         except DBAPIError as exc:
             conn.rollback()

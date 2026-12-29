@@ -559,10 +559,12 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "Cargo Encargo Ocupacion Unidad "
             "UsuarioAgencia UsuarioAgenciaHistorial UsuarioAtajoInicio Usuarios"
         ),
+        # Cada cooperativa configura su propia política de segregación.
         "Seguridad": (
             "AprobacionAplicada Bloqueos ContextoAgenciaSesion "
-            "DirectorioPersonal EventoPersonal SesionPersonal "
-            "InterbancariaCorrelacion LogTransacciones Sesiones "
+            "DirectorioPersonal EventoPersonal HorarioRolPermiso "
+            "InterbancariaCorrelacion LogTransacciones PermisoCampoRol "
+            "PermisoIncompatible RolCritico SesionPersonal Sesiones "
             "SincronizacionProveedor SolicitudAprobacion "
             "SolicitudAprobacionEvento"
         ),

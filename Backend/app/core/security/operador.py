@@ -54,6 +54,11 @@ def exigir_agencia(usuario: Usuario) -> str:
 
 
 def exigir_agencia_autorizada(usuario: Usuario, agencia: str) -> str:
+    from app.modules.aprobaciones import reemplazo
+
+    # PAR-I06: por encargo, solo la agencia en la que se reemplaza
+    if reemplazo.usadas(usuario) and agencia != usuario.agencia():
+        raise problema(403, "SIN_ACCESO_AGENCIA", "No tiene acceso a esa agencia.")
     admin_global = "ADMIN" in usuario.roles and not (
         {"CAJERO", "ASESOR"} & set(usuario.roles)
     )
