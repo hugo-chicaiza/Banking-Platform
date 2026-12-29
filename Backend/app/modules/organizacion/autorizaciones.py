@@ -63,8 +63,14 @@ def exigir(conn: Connection, transaccion: str, fecha: date | None = None) -> Non
         )
 
 
-def listar(conn: Connection) -> list[dict[str, Any]]:
+def listar(
+    conn: Connection, segmento: int | None = None, transaccion: str | None = None
+) -> list[dict[str, Any]]:
+    """Con segmento y transacción, solo la historia de esa operación."""
     c = _AUTORIZACION.c
+    filtros = [] if segmento is None else [c.Segmento == segmento]
+    if transaccion is not None:
+        filtros.append(c.CodigoTransaccion == transaccion)
     return [
         dict(f)
         for f in conn.execute(
@@ -74,7 +80,9 @@ def listar(conn: Connection) -> list[dict[str, Any]]:
                 c.Permitida.label("permitida"),
                 c.VigenteDesde.label("vigente_desde"),
                 c.Motivo.label("motivo"),
-            ).order_by(
+            )
+            .where(*filtros)
+            .order_by(
                 c.Segmento,
                 c.CodigoTransaccion,
                 c.VigenteDesde.desc(),

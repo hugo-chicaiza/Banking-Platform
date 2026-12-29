@@ -20,6 +20,7 @@ from app.modules.organizacion import (
     traspaso,
 )
 from app.modules.organizacion.schemas import (
+    AutorizacionRegistrada,
     PropuestaAutorizacion,
     PropuestaBajaAgencia,
     PropuestaCierreAgencia,
@@ -322,10 +323,22 @@ class AutorizacionSegmento:
             ) from None
         finally:
             punto.rollback()
-        return Plan(cambio, {}, cambio, self.version(conn, objetivo))
+        # El aprobador ve lo que rige hoy frente a lo que se pide
+        historia = autorizaciones.listar(conn, datos.segmento, datos.codigo_transaccion)
+        rige = next(
+            (f for f in historia if f["vigente_desde"] <= datos.vigente_desde), None
+        )
+        antes = (
+            AutorizacionRegistrada(**rige).model_dump(mode="json", by_alias=True)
+            if rige
+            else {}
+        )
+        return Plan(cambio, antes, cambio, self.version(conn, objetivo))
 
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
-        filas = autorizaciones.listar(conn)
+        # Solo esta operación: aprobar otra no desactualiza la solicitud
+        segmento_, codigo = objetivo.id.split("-", 1)
+        filas = autorizaciones.listar(conn, int(segmento_), codigo)
         return hashlib.sha256(json.dumps(filas, default=str).encode()).hexdigest()[:32]
 
     def aplicar(

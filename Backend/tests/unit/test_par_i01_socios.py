@@ -2,14 +2,17 @@
 que ve el aprobador."""
 
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, event, text
 
 from app.modules.aprobaciones.registro import Objetivo
+from app.modules.creditos.desembolso_sis import AdaptadorDesembolso
+from app.modules.cuentas import service as cuentas
 from app.modules.organizacion import (
     actividades,
     aprobacion,
@@ -18,9 +21,11 @@ from app.modules.organizacion import (
     socios,
 )
 from app.modules.parametros.service import hoy
+from app.modules.transacciones import nucleo
 
 # Antes de que conftest las sustituya en cada prueba
 _PERMITIDA = autorizaciones._permitida
+_SEGMENTO = autorizaciones._segmento
 
 
 def _codigo(error: pytest.ExceptionInfo[HTTPException]) -> str:
@@ -205,3 +210,144 @@ def test_codigos_de_transferencia_interbancaria_vigentes():
             conn, "org_2", date(2026, 12, 28)
         )
     engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "naturaleza,aportaciones,rechazo",
+    [
+        ("C", False, "OPERACION_SOLO_SOCIOS"),  # abono de quien no es socio
+        ("D", False, None),  # retirar lo suyo siempre se puede
+        ("C", True, None),  # el aporte que lo hace socio
+    ],
+)
+def test_la_operacion_de_cuenta_aplica_la_regla(
+    monkeypatch, naturaleza, aportaciones, rechazo
+):
+    monkeypatch.setattr(socios, "_regla", lambda _: ("Cerrada", None))
+    monkeypatch.setattr(socios, "es_cuenta_de_aportaciones", lambda *_: aportaciones)
+    adaptador = AdaptadorDesembolso(Mock())
+    adaptador.agencia = "005"
+    for nombre in ("bloquear_contexto", "validar", "verificar_custodio"):
+        monkeypatch.setattr(adaptador, nombre, lambda *_, **__: None)
+    monkeypatch.setattr(nucleo, "fecha_contable", lambda *_: 20261228)
+    monkeypatch.setattr(
+        nucleo, "tipo_configurado", lambda *_: {"Naturaleza": naturaleza}
+    )
+    monkeypatch.setattr(nucleo.cuentas_repo, "obtener_titular_cuenta", lambda *_: 9)
+    monkeypatch.setattr(nucleo.clientes_repo, "bloquear_cliente", lambda *_: None)
+    monkeypatch.setattr(
+        nucleo.repository,
+        "obtener_cuenta",
+        lambda _, id_: {"IdCuenta": id_, "Estado": "Activa"},
+    )
+    monkeypatch.setattr(nucleo.repository, "canal_fuera_de_horario", lambda *_: False)
+    monkeypatch.setattr(
+        nucleo.repository, "operacion_permitida_en_canal", lambda *_: True
+    )
+    monkeypatch.setattr(nucleo, "verificar_operable", lambda *_: None)
+    monkeypatch.setattr(actividades, "_reglas", lambda *_: [])
+    autorizar = Mock(return_value=({"CodigoRespuesta": "00"}, None))
+    monkeypatch.setattr(nucleo, "autorizar", autorizar)
+    conn = MagicMock()
+    conn.execute.return_value.scalar.return_value = 0
+    peticion = nucleo.Peticion(
+        usuario=Mock(roles=("SUPERVISOR",)),
+        id_usuario=1,
+        ip="",
+        clave="k",
+        huella=b"",
+        fecha_hora=datetime(2026, 12, 28, 10),
+    )
+
+    def validar() -> None:
+        nucleo._validar(
+            conn,
+            adaptador,
+            peticion,
+            "Deposito",
+            1,
+            10,
+            Decimal(100),
+            prevalidacion=False,
+        )
+
+    if rechazo is None:
+        validar()
+        autorizar.assert_called_once()
+        return
+    with pytest.raises(HTTPException) as error:
+        validar()
+    assert _codigo(error) == rechazo
+    autorizar.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "tipo,esperado",
+    [
+        ("AHORRO_VISTA", "OPERACION_SOLO_SOCIOS"),
+        # pasa la regla y sigue hasta la elegibilidad
+        ("CERTIFICADO_APORTACION", "SUBPRODUCTO_NO_ELEGIBLE"),
+    ],
+)
+def test_apertura_de_quien_no_es_socio(monkeypatch, tipo, esperado):
+    monkeypatch.setattr(socios, "_regla", lambda _: ("Cerrada", None))
+    monkeypatch.setattr(
+        cuentas.clientes_repository, "bloquear_cliente", lambda *_: {"a": 1}
+    )
+    monkeypatch.setattr(cuentas, "cliente_habilitado", lambda *_: Mock(habilitado=True))
+    monkeypatch.setattr(
+        cuentas.repository,
+        "obtener_subproducto",
+        lambda *_: {
+            "tipo_producto": "Cuenta",
+            "codigo_tipo_producto": tipo,
+            "codigo_subproducto": "APO001-STD",
+        },
+    )
+    monkeypatch.setattr(
+        cuentas.productos_service, "cliente_elegible", lambda *_: (False, [])
+    )
+    conn = MagicMock()
+    conn.execute.return_value.scalar.return_value = 0
+    with pytest.raises(HTTPException) as error:
+        cuentas.abrir_cuenta_pendiente(
+            conn, Mock(id_cliente=9, id_sub_producto=1), "001", 1
+        )
+    assert _codigo(error) == esperado
+
+
+@pytest.mark.parametrize("historial,ficha,esperado", [(2, 5, 2), (None, 4, 4)])
+def test_segmento_del_historial_y_si_no_el_de_la_ficha(
+    monkeypatch, historial, ficha, esperado
+):
+    monkeypatch.setattr(autorizaciones.segmento, "vigente", lambda *_: historial)
+    monkeypatch.setattr(
+        autorizaciones.repository, "obtener_entidad", lambda _: {"segmento": ficha}
+    )
+    assert _SEGMENTO(MagicMock(), hoy()) == esperado
+
+
+def test_aprobar_otra_operacion_no_desactualiza_la_solicitud(base, monkeypatch):
+    monkeypatch.setattr(autorizaciones, "_segmento", lambda *_: 3)
+    manejador = aprobacion.AutorizacionSegmento()
+    objetivo = Objetivo("AutorizacionOperacion", "3-Deposito", None)
+    _registrar(base, True, hoy())
+    antes = manejador.version(base, objetivo)
+    _registrar(base, False, hoy(), codigo="Retiro")
+    assert manejador.version(base, objetivo) == antes
+    _registrar(base, False, hoy())
+    assert manejador.version(base, objetivo) != antes
+    plan = manejador.preparar(
+        base,
+        objetivo,
+        {
+            "segmento": 3,
+            "codigoTransaccion": "Deposito",
+            "permitida": True,
+            "vigenteDesde": hoy().isoformat(),
+            "motivo": "Levantamiento",
+            "actor": 4,
+        },
+        hoy(),
+    )
+    assert (plan.antes["permitida"], plan.despues["permitida"]) == (False, True)

@@ -101,7 +101,9 @@ def _destino_invalido() -> HTTPException:
 
 class AdaptadorTransferencia(service.AdaptadorVentanilla):
     codigos_rechazo = service.AdaptadorVentanilla.codigos_rechazo | {
-        "CUENTA_DESTINO_INVALIDA"
+        "CUENTA_DESTINO_INVALIDA",
+        "OPERACION_SOLO_SOCIOS",
+        "AUTORIZACION_TERCEROS_REQUERIDA",
     }
 
     def __init__(
