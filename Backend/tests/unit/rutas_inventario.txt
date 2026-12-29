@@ -305,6 +305,9 @@ entidad PUT /api/v1/creditos/configuracion/{clase}
 entidad GET /api/v1/creditos/garantes
 entidad POST /api/v1/creditos/garantes
 entidad POST /api/v1/creditos/garantes/{idGarante}/bienes
+entidad GET /api/v1/creditos/garantes/{idGarante}/bienes
+entidad GET /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales
+entidad PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales
 entidad GET /api/v1/creditos/parametros-politica
 entidad PUT /api/v1/creditos/parametros-politica/{clave}
 entidad GET /api/v1/creditos/refinanciaciones/pendientes
@@ -411,6 +414,7 @@ entidad PUT /api/v1/organizacion/cargos/{id_cargo}
 entidad GET /api/v1/organizacion/encargos
 entidad POST /api/v1/organizacion/encargos
 entidad GET /api/v1/organizacion/encargos/avisos
+entidad GET /api/v1/organizacion/encargos/mios-vigentes
 entidad POST /api/v1/organizacion/encargos/{id_encargo}/revocar
 entidad GET /api/v1/organizacion/entidad
 entidad PATCH /api/v1/organizacion/entidad

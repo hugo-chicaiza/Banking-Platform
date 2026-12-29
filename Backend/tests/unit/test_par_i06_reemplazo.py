@@ -298,3 +298,73 @@ def test_el_reemplazo_ve_las_solicitudes_de_credito(
     enviados = conn.execute.call_args.args[1]
     assert (enviados["propias"], enviados["revisor"]) == esperado
     assert enviados["nivel"] == (3 if esperado[1] else 0)
+
+
+MIOS = "/api/v1/organizacion/encargos/mios-vigentes"
+
+
+def _mios(quien):
+    simular_sesion(app, quien)
+    try:
+        with TestClient(app) as cliente:
+            respuesta = cliente.get(MIOS)
+    finally:
+        app.dependency_overrides.clear()
+    assert respuesta.status_code == 200, respuesta.text
+    return respuesta.json()
+
+
+def test_mis_encargos_dicen_quien_hasta_cuando_y_que(motor, dia):
+    encargar(motor)
+    # El jefe supervisa: bóveda y caja, no crédito
+    assert _mios(usuario()) == [
+        {
+            "idEncargo": 1,
+            "idDelegante": JEFE,
+            "delegante": "user_jefe",
+            "hasta": HASTA.isoformat(),
+            "acciones": [a for a in reemplazo.ACCIONES if not a.startswith("cred")],
+        }
+    ]
+
+
+def test_el_encargo_de_un_aprobador_de_credito_solo_delega_credito(
+    motor, dia, monkeypatch
+):
+    aprobador = replace(
+        ACTORES["user_jefe"],
+        roles=("APROBADOR_CREDITO",),
+        permisos=frozenset({"cre-solicitar:aprobar"}),
+    )
+    monkeypatch.setitem(ACTORES, "user_jefe", aprobador)
+    encargar(motor)
+    assert _mios(usuario())[0]["acciones"] == [
+        "creditos.solicitud.resolver",
+        "creditos.refinanciacion.decidir",
+    ]
+
+
+@pytest.mark.parametrize(
+    "caso", ["ajeno", "vencido", "futuro", "otra_entidad", "otra_agencia"]
+)
+def test_mis_encargos_no_muestran_lo_que_no_rige(motor, dia, monkeypatch, caso):
+    encargar(motor)
+    quien = usuario()
+    if caso == "ajeno":
+        quien = usuario(interno=9)
+    elif caso == "vencido":
+        dia["hoy"] = HASTA + timedelta(days=1)
+    elif caso == "futuro":
+        dia["hoy"] = DESDE - timedelta(days=1)
+    elif caso == "otra_entidad":
+        monkeypatch.setattr(encargos, "id_actual", lambda: 2)
+    else:
+        quien = usuario(agencia="009")
+    assert _mios(quien) == []
+
+
+def test_cada_accion_es_una_ruta_delegable():
+    for metodo, ruta in reemplazo.ACCIONES.values():
+        assert any(
+            m == metodo and patron.fullmatch(ruta) for m, patron, *_ in reemplazo.RUTAS
+        )
