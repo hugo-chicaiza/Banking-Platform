@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections.abc import Collection
 
 from fastapi import Request
 from sqlalchemy import Connection, text
@@ -14,6 +15,7 @@ from app.core.database.entidad import declarar_recurso
 from app.core.security import audit
 from app.core.security.auth import ROLES, Usuario
 from app.modules.seguridad import funciones_repository as repo
+from app.modules.seguridad import segregacion
 from app.modules.seguridad.funciones_catalogo import (
     FUNCIONES,
     FUNCIONES_TARJETA_OPERATIVAS,
@@ -121,11 +123,10 @@ def configuracion(conn: Connection) -> ConfiguracionFunciones:
     return _configuracion(_leer(conn))
 
 
-def resolver(ajustes: repo.Ajustes, usuario: Usuario) -> AutorizacionFunciones:
+def habilitadas_por_roles(ajustes: repo.Ajustes, roles: Collection[str]) -> set[str]:
+    reconocidos = set(roles).intersection(ROLES)
     habilitadas = {
-        f.id
-        for f in FUNCIONES
-        if any(permitido(ajustes, f.id, r) for r in usuario.roles if r in ROLES)
+        f.id for f in FUNCIONES if any(permitido(ajustes, f.id, r) for r in reconocidos)
     }
     # Una configuración corrupta nunca concede una escritura sin sus prerequisitos.
     while True:
@@ -135,6 +136,11 @@ def resolver(ajustes: repo.Ajustes, usuario: Usuario) -> AutorizacionFunciones:
         if completas == habilitadas:
             break
         habilitadas = completas
+    return habilitadas
+
+
+def resolver(ajustes: repo.Ajustes, usuario: Usuario) -> AutorizacionFunciones:
+    habilitadas = habilitadas_por_roles(ajustes, usuario.roles)
     rutas = {ruta for id_ in habilitadas for ruta in POR_ID[id_].rutas}
     rutas.add("/")
     if "ADMIN" in usuario.roles:
@@ -280,6 +286,12 @@ def guardar(
                     "COORDINACION_NO_DISPONIBLE",
                     "No pudimos coordinar el guardado.",
                 )
+            if segregacion.activa():
+                # Comparte el bloqueo de altas y asignaciones para validar una sola
+                # versión de los roles de cada persona y del catálogo de funciones.
+                from app.modules.auth.service import _serializar_cambios_administrativos
+
+                _serializar_cambios_administrativos(conn)
             anteriores = _leer(conn)
             if datos.version != version(anteriores):
                 raise problema(
@@ -294,7 +306,9 @@ def guardar(
                     nuevas.pop(clave, None)
                 else:
                     nuevas[clave] = cambio.permitido
-            _validar_dependencias(nuevas, {c.rol for c in datos.cambios})
+            roles_editados = {c.rol for c in datos.cambios}
+            _validar_dependencias(nuevas, roles_editados)
+            segregacion.validar_edicion(conn, anteriores, nuevas, roles_editados)
             for cambio in datos.cambios:
                 clave = (cambio.funcion, cambio.rol)
                 antes, despues = anteriores.get(clave), nuevas.get(clave)
