@@ -37,12 +37,18 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.boveda.schemas import INT32_MAX
 from app.modules.organizacion import (
     actividades,
+    autorizaciones,
     bovedas_agencia,
     campos_oficina,
     segmento,
     service,
 )
-from app.modules.organizacion.aprobacion import CODIGO_BAJA, TIPO_MATRIZ, TIPO_OBJETIVO
+from app.modules.organizacion.aprobacion import (
+    CODIGO_BAJA,
+    TIPO_AUTORIZACION,
+    TIPO_MATRIZ,
+    TIPO_OBJETIVO,
+)
 from app.modules.organizacion.schemas import (
     ActividadConfigurada,
     Agencia,
@@ -50,6 +56,8 @@ from app.modules.organizacion.schemas import (
     AgenciaEstado,
     AgenciaEstadoUpdate,
     AgenciaUpdate,
+    AutorizacionOperacion,
+    AutorizacionRegistrada,
     BovedaAgencia,
     BovedaAgenciaCreate,
     BovedaEstadoUpdate,
@@ -70,6 +78,7 @@ from app.modules.organizacion.schemas import (
     SituacionCierre,
     TipoAgencia,
 )
+from app.modules.parametros.service import hoy
 
 _ROLES = ["ADMIN"]
 # Consultar agencias y sus bóvedas; escribir sigue siendo solo de ADMIN (2026-12-03)
@@ -768,6 +777,69 @@ def listar_actividades(
     return [
         ActividadConfigurada(**fila) for fila in actividades.listar(conn, tipo_agencia)
     ]
+
+
+@router.get(
+    "/organizacion/actividades-oficina/transacciones-interbancarias",
+    response_model=list[str],
+    tags=["organizacion"],
+    operation_id="OrganizacionActividadOficinaInterbancarias",
+    dependencies=[
+        Depends(require_roles(*_CONSULTA)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _CONSULTA},
+)
+def transacciones_interbancarias(conn: Db, usuario: UsuarioActual) -> list[str]:
+    """Códigos con los que la institución envía transferencias; vacío si no hay."""
+    return actividades.transferencias_interbancarias(
+        conn, usuario.id_organizacion or "", hoy()
+    )
+
+
+@router.get(
+    "/organizacion/autorizaciones-operacion",
+    response_model=list[AutorizacionRegistrada],
+    tags=["organizacion"],
+    operation_id="OrganizacionAutorizacionOperacionListar",
+    dependencies=[
+        Depends(require_roles(*_CONSULTA)),
+        Depends(solo_parametros()),
+        Depends(_sin_cache),
+    ],
+    openapi_extra={"x-roles": _CONSULTA},
+)
+def listar_autorizaciones(conn: Db) -> list[AutorizacionRegistrada]:
+    """Operaciones autorizadas o suspendidas por segmento. Sin filas no se restringe."""
+    return [AutorizacionRegistrada(**f) for f in autorizaciones.listar(conn)]
+
+
+@router.post(
+    "/organizacion/autorizaciones-operacion",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    tags=["organizacion"],
+    operation_id="OrganizacionAutorizacionOperacionRegistrar",
+    dependencies=_ESCRITURA,
+    openapi_extra={"x-roles": _ROLES},
+)
+def registrar_autorizacion(
+    datos: AutorizacionOperacion, request: Request, usuario: UsuarioActual
+) -> SolicitudAceptada:
+    """Autoriza o suspende una operación; rige cuando la aprueba otra persona."""
+    actor = aprobaciones.actual(usuario)
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        CODIGO_BAJA,
+        Objetivo(
+            TIPO_AUTORIZACION, f"{datos.segmento}-{datos.codigo_transaccion}", None
+        ),
+        {**datos.model_dump(mode="json", by_alias=True), "actor": actor.id_interno},
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
 
 
 @router.put(

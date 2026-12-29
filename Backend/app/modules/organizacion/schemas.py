@@ -299,6 +299,28 @@ class PropuestaMatriz(MatrizOficina):
     actor: int
 
 
+class AutorizacionOperacion(_Entrada):
+    """Lo que el organismo de control autorizó (o suspendió) a un segmento."""
+
+    segmento: Annotated[int, Field(ge=1, le=5)]
+    codigo_transaccion: Annotated[str, _texto(30)]
+    permitida: bool
+    vigente_desde: date
+    motivo: Motivo
+
+
+class PropuestaAutorizacion(AutorizacionOperacion):
+    actor: int
+
+
+class AutorizacionRegistrada(CamelModel):
+    segmento: int
+    codigo_transaccion: str
+    permitida: bool
+    vigente_desde: date
+    motivo: str
+
+
 class ActividadConfigurada(CamelModel):
     tipo_agencia: TipoAgencia
     codigo_transaccion: str

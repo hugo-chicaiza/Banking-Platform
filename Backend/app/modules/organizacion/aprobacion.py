@@ -12,8 +12,16 @@ from sqlalchemy.exc import IntegrityError
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
-from app.modules.organizacion import actividades, repository, service, traspaso
+from app.modules.organizacion import (
+    actividades,
+    autorizaciones,
+    repository,
+    service,
+    traspaso,
+)
 from app.modules.organizacion.schemas import (
+    AutorizacionRegistrada,
+    PropuestaAutorizacion,
     PropuestaBajaAgencia,
     PropuestaCierreAgencia,
     PropuestaEliminacionAgencia,
@@ -21,12 +29,21 @@ from app.modules.organizacion.schemas import (
     PropuestaReasignacion,
     PropuestaTipoOficina,
 )
+from app.modules.parametros.service import hoy as hoy_contable
 
 CODIGO_BAJA = "ORG-AGENCIA-EDITAR"
 TIPO_OBJETIVO = "Agencia"
 TIPO_MATRIZ = "MatrizOficina"
+TIPO_AUTORIZACION = "AutorizacionOperacion"
 # Cuánto puede tardar en registrarse el cierre de una oficina que ya dejó de atender
 DIAS_REGISTRO_CIERRE = 30
+_CONSTANCIA = (
+    "fechaCierre",
+    "resolucionCierre",
+    "fechaAvisoCierre",
+    "cierreDispuestoPorControl",
+    "fechaInformeAsambleaCierre",
+)
 DIAS_AVISO = 5
 
 
@@ -97,12 +114,11 @@ class BajaAgencia:
         if isinstance(datos, PropuestaCierreAgencia):
             # Aviso al aprobador: saldo contable que quedará en la oficina cerrada
             antes["diferenciasSaldo"] = _diferencias(conn, objetivo.id)
-        return Plan(
-            datos.model_dump(mode="json", by_alias=True),
-            antes,
-            {**antes, "estado": destino},
-            self.version(conn, objetivo),
-        )
+        propuesta = datos.model_dump(mode="json", by_alias=True)
+        despues = {**antes, "estado": destino}
+        # El aprobador ve la constancia que respalda el cierre o la suspensión
+        despues |= {k: propuesta[k] for k in _CONSTANCIA if k in propuesta}
+        return Plan(propuesta, antes, despues, self.version(conn, objetivo))
 
     def _reasignacion(
         self,
@@ -236,6 +252,7 @@ class MatrizActividades:
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         datos = _validar(PropuestaMatriz, contenido)
+        _exigir_autorizadas(conn, datos)
         antes = actividades.listar(conn, objetivo.id)
         # Las transacciones y productos se comprueban al pedirlo, sin guardar nada
         punto = conn.begin_nested()
@@ -273,12 +290,78 @@ class MatrizActividades:
         id_solicitud: int,
     ) -> None:
         datos = _validar(PropuestaMatriz, contenido)
+        _exigir_autorizadas(conn, datos)
         actividades.reemplazar(
             conn,
             objetivo.id,
             [a.model_dump() for a in datos.actividades],
             datos.actor,
         )
+
+
+def _exigir_autorizadas(conn: Connection, datos: PropuestaMatriz) -> None:
+    """La matriz no habilita lo que la cooperativa no tiene autorizado."""
+    for actividad in datos.actividades:
+        if actividad.permitida:
+            autorizaciones.exigir(conn, actividad.codigo_transaccion)
+
+
+class AutorizacionSegmento:
+    """Autorizar o suspender una operación: la aprueban dos personas, sin desplegar."""
+
+    def preparar(
+        self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
+    ) -> Plan:
+        datos = _validar(PropuestaAutorizacion, contenido)
+        if datos.vigente_desde < hoy:
+            raise problema(
+                422,
+                "VIGENCIA_PASADA",
+                "La autorización no puede regir desde una fecha anterior a hoy.",
+            )
+        cambio = datos.model_dump(mode="json", by_alias=True)
+        # La transacción se comprueba al pedirlo, sin guardar nada
+        punto = conn.begin_nested()
+        try:
+            autorizaciones.registrar(conn, datos.model_dump(), datos.actor)
+        except IntegrityError:
+            raise problema(
+                422, "ACTIVIDAD_INVALIDA", "La transacción no existe."
+            ) from None
+        finally:
+            punto.rollback()
+        # El aprobador ve lo que rige hoy frente a lo que se pide
+        rige = autorizaciones.rige(
+            conn, datos.segmento, datos.codigo_transaccion, datos.vigente_desde
+        )
+        antes = (
+            AutorizacionRegistrada.model_validate(rige).model_dump(
+                mode="json", by_alias=True
+            )
+            if rige
+            else {}
+        )
+        return Plan(cambio, antes, cambio, self.version(conn, objetivo))
+
+    def version(self, conn: Connection, objetivo: Objetivo) -> str:
+        # Solo esta operación: aprobar otra no desactualiza la solicitud
+        segmento_, codigo = objetivo.id.split("-", 1)
+        filas = autorizaciones.listar(conn, int(segmento_), codigo)
+        return hashlib.sha256(json.dumps(filas, default=str).encode()).hexdigest()[:32]
+
+    def aplicar(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        solicitante: str,
+        id_solicitud: int,
+    ) -> None:
+        datos = _validar(PropuestaAutorizacion, contenido)
+        # Aprobada días después: rige desde que se aprueba, nunca hacia atrás
+        fila = datos.model_dump()
+        fila["vigente_desde"] = max(datos.vigente_desde, hoy_contable())
+        autorizaciones.registrar(conn, fila, datos.actor)
 
 
 def _diferencias(conn: Connection, id_agencia: str) -> list[dict[str, str]]:
@@ -342,6 +425,19 @@ OPERACION_MATRIZ = Operacion(
     "agencias:aprobar",
     MatrizActividades(),
     tabla_auditada="Organizacion.ActividadOficina",
+    evento_ejecucion="ORG_AGENCIA_EDITADA",
+    solicitud_directa=False,
+)
+
+
+OPERACION_AUTORIZACION = Operacion(
+    CODIGO_BAJA,
+    TIPO_AUTORIZACION,
+    "cooperativa",
+    frozenset({"ADMIN"}),
+    "agencias:aprobar",
+    AutorizacionSegmento(),
+    tabla_auditada="Organizacion.AutorizacionOperacion",
     evento_ejecucion="ORG_AGENCIA_EDITADA",
     solicitud_directa=False,
 )

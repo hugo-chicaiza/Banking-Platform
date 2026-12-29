@@ -467,6 +467,7 @@ EXCLUIDAS = {
     "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
     "Canal.HorarioAtencion": "cada entidad define su horario de atención",
     "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
+    "Organizacion.AutorizacionOperacion": "depende de la autorización de cada entidad",
     "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
 }
 

@@ -282,4 +282,5 @@ POST /api/v1/creditos/solicitudes/{idSolicitud}/desembolso/reverso
 POST /api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion
 
 # PAR-I01: pide aprobación; el doble no trae el catálogo de operaciones (SeguridadDB)
+POST /api/v1/organizacion/autorizaciones-operacion
 PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}

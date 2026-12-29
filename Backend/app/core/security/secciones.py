@@ -187,6 +187,12 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"),
         ("GET", "/api/v1/organizacion/actividades-oficina"),
         ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"),
+        (
+            "GET",
+            "/api/v1/organizacion/actividades-oficina/transacciones-interbancarias",
+        ),
+        ("GET", "/api/v1/organizacion/autorizaciones-operacion"),
+        ("POST", "/api/v1/organizacion/autorizaciones-operacion"),
         ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         ("POST", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"),
         (
