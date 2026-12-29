@@ -4,6 +4,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.pdf import DocumentoPdf, institucion_actual
+from app.core.security.cuentas import enmascarar_cuenta
 from app.modules.parametros.service import hoy
 from app.modules.productos.repository import condiciones_vigentes
 
@@ -51,7 +52,7 @@ def formulario_apertura(
         [
             ("Titular", titular),
             ("Identificación", datos["Identificacion"]),
-            ("Cuenta", datos["NumeroCuenta"]),
+            ("Cuenta", enmascarar_cuenta(datos["NumeroCuenta"])),
             ("Agencia", datos["IdAgencia"]),
             ("Subproducto", datos["NombreSubProducto"]),
         ]
