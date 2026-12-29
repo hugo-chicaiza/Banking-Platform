@@ -30,6 +30,8 @@ _DE_SUPERVISION = (
     ("POST", "/boveda/arqueos/{a}/resolucion-novedad"),
     ("GET", "/boveda/bovedas"),
     ("GET", "/boveda/bovedas/{b}"),
+    # Nombres de las ventanillas en cierres y dotaciones
+    ("GET", "/caja/cajas-fisicas"),
     ("GET", "/caja/jornadas"),
     ("GET", "/caja/jornadas/{j}"),
     ("GET", "/boveda/solicitudes-movimiento"),
@@ -150,8 +152,15 @@ ACCIONES: dict[str, Ruta] = {
 def mios(usuario: Usuario) -> list[tuple[Delegacion, list[str]]]:
     """Qué puede decidir hoy por cada encargo, con las mismas reglas que `aplica`.
     Se omiten los encargos que no delegan ninguna de estas acciones."""
+    try:
+        delegaciones = _del_usuario(usuario)
+    except HTTPException as error:
+        # Solo informa a la pantalla: sin poder verificar, no se ofrece nada
+        if error.status_code != 503:
+            raise
+        return []
     resultado = []
-    for delegacion in _del_usuario(usuario):
+    for delegacion in delegaciones:
         acciones = [
             clave
             for clave, ruta in ACCIONES.items()
