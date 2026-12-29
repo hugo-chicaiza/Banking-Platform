@@ -12,6 +12,9 @@ on:
       - "Backend/app/modules/contabilidad/verificacion_saldos.py"
       - "Backend/migrations/20261117_e401_versiones.sql"
       - "Backend/migrations/cooperativa/202612031320_contabilidad_aplicar_saldos_naturaleza.*"
+      - "Backend/app/modules/notificaciones/**"
+      - "Backend/tests/integration/test_notificaciones_sql.py"
+      - "Backend/migrations/*/2026122812*_notificaciones_*"
       - ".github/workflows/e6-concurrencia-sql.yml"
 
 permissions:
@@ -52,3 +55,4 @@ jobs:
           python -m pytest -q
           Backend/tests/integration/test_e6_concurrencia_sql.py
           Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
+          Backend/tests/integration/test_notificaciones_sql.py

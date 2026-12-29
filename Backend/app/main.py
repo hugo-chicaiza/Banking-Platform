@@ -40,6 +40,7 @@ from app.modules.cuentas.aportes_api import router as aportes_router
 from app.modules.cuentas.cierre_api import router as cierre_cuentas_router
 from app.modules.cuentas.retenciones_api import router as retenciones_router
 from app.modules.cuentas.router import router as cuentas_router
+from app.modules.notificaciones.router import router as notificaciones_router
 from app.modules.organizacion.organigrama import router as organigrama_router
 from app.modules.organizacion.router import router as organizacion_router
 from app.modules.organizacion.router import router_publico as institucion_router
@@ -173,6 +174,7 @@ _incluir(atm_redes_router, "atm")
 app.include_router(auditoria_router, prefix=API_V1)
 _incluir(reportes_router, "reportes")
 app.include_router(sistema_router, prefix=API_V1)
+app.include_router(notificaciones_router, prefix=API_V1)
 # PIN pad simulado: su dependencia devuelve 404 fuera de development/test.
 app.include_router(tarjetas_pruebas_router, prefix=API_V1)
 

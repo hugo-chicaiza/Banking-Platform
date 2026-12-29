@@ -140,6 +140,12 @@ def _cerrar_sesiones_vencidas() -> Conteo:
     return ejecutar()
 
 
+def _despachar_avisos() -> Conteo:
+    from app.modules.notificaciones.service import ejecutar
+
+    return ejecutar()
+
+
 def _inactivar_personal() -> Conteo:
     from app.modules.auth.acceso_personal import ejecutar
 
@@ -153,6 +159,7 @@ def _directorio_personal() -> Conteo:
 
 
 TAREAS: dict[str, Tarea] = {
+    "NOT_DESPACHAR": Tarea("NOT_DESPACHAR", _despachar_avisos),
     "SEG_DIRECTORIO_PERSONAL": Tarea("SEG_DIRECTORIO_PERSONAL", _directorio_personal),
     "SEG_INACTIVAR_PERSONAL": Tarea("SEG_INACTIVAR_PERSONAL", _inactivar_personal),
     "SES_CIERRE_VENCIDAS": Tarea("SES_CIERRE_VENCIDAS", _cerrar_sesiones_vencidas),
@@ -190,6 +197,7 @@ def codigos() -> list[str]:
 # Cadencia de cada tarea (unica fuente del planificador). Hora de Ecuador. Las diarias
 # de credito van en orden: vencimientos, debito, mora, devengo.
 CADENCIAS: dict[str, Cadencia] = {
+    "NOT_DESPACHAR": cada(60),
     "SES_CIERRE_VENCIDAS": cada(60),
     "SEG_DIRECTORIO_PERSONAL": cada(60),
     "SEG_INACTIVAR_PERSONAL": cada(60),

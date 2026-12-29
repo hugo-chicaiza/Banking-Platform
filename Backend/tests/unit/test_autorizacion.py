@@ -1260,6 +1260,13 @@ ROLES_POR_RUTA.update(
         ("POST", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN",),
         ("PATCH", "/api/v1/sistema/tareas/{codigo}/estado"): ("ADMIN",),
         ("PATCH", "/api/v1/sistema/tareas/{codigo}/horario"): ("ADMIN",),
+        # NOT-I01: historial de avisos
+        ("GET", "/api/v1/notificaciones/envios"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+        ("GET", "/api/v1/notificaciones/envios/{idEnvio}"): (
+            "ADMIN",
+            "SUPERVISOR",
+            "AUDITOR",
+        ),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
