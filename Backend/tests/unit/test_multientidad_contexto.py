@@ -303,6 +303,109 @@ def test_recorrer_entidades(registrar):
     assert [v for v in creadas[0].valores if v is not None] == [1, 2]
 
 
+class EnTransaccion:
+    """Conexión de SQLAlchemy falsa, con la transacción abierta."""
+
+    def __init__(self) -> None:
+        self.valores: list[int] = []
+        self.abierta = True
+        self.descartada = False
+        self.falla_con: int | None = None
+
+    def in_transaction(self) -> bool:
+        return self.abierta
+
+    def exec_driver_sql(self, sql: str, parametros: tuple[int]) -> None:
+        if parametros[0] == self.falla_con:
+            raise OperationalError("", {}, Exception("conexión rota"))
+        self.valores.append(parametros[0])
+
+    def invalidate(self) -> None:
+        self.descartada = True
+
+
+def test_recorrer_en_transaccion_pasa_por_todas_y_vuelve(registrar):
+    registrar([Entidad(3, "org_tres", False), *reversed(DOS)])
+    conn = EnTransaccion()
+    vistas: list[int] = []
+
+    with entidad.en_entidad(DOS[1]):
+        entidad.recorrer_en_transaccion(
+            cast(Any, conn), lambda _: vistas.append(entidad.id_actual())
+        )
+        assert entidad.id_actual() == 2
+
+    # Siempre en el mismo orden, también la inactiva, y la conexión vuelve a la suya
+    assert vistas == [1, 2, 3]
+    assert conn.valores == [1, 2, 3, 2]
+
+
+def test_recorrer_en_transaccion_lee_el_registro_en_el_momento(registrar, monkeypatch):
+    registrar(DOS)
+    assert len(entidad.entidades_activas()) == 2
+    monkeypatch.setattr(entidad, "_leer_registro", lambda: [*DOS, Entidad(3, "org_3")])
+    conn = EnTransaccion()
+
+    with entidad.en_entidad(DOS[0]):
+        entidad.recorrer_en_transaccion(cast(Any, conn), lambda _: None)
+
+    assert conn.valores == [1, 2, 3, 1]
+
+
+def test_recorrer_en_transaccion_vuelve_a_la_suya_si_algo_falla(registrar):
+    registrar(DOS)
+    conn = EnTransaccion()
+
+    def fallar(actual: Entidad) -> None:
+        if actual.id == 2:
+            raise ValueError
+
+    with entidad.en_entidad(DOS[0]), pytest.raises(ValueError):
+        entidad.recorrer_en_transaccion(cast(Any, conn), fallar)
+
+    assert (conn.valores, conn.descartada) == ([1, 2, 1], False)
+
+
+@pytest.mark.parametrize("fallar", [False, True])
+def test_si_no_puede_volver_a_la_suya_la_conexion_se_descarta(registrar, fallar):
+    registrar(DOS)
+    conn = EnTransaccion()
+
+    def tarea(actual: Entidad) -> None:
+        if actual.id == 2:
+            conn.falla_con = 1
+            if fallar:
+                raise ValueError
+
+    # El error que se ve es el de la tarea, si lo hubo
+    esperado = ValueError if fallar else OperationalError
+    with entidad.en_entidad(DOS[0]), pytest.raises(esperado):
+        entidad.recorrer_en_transaccion(cast(Any, conn), tarea)
+
+    assert conn.descartada
+
+
+def test_recorrer_en_transaccion_exige_transaccion_y_registro(registrar, monkeypatch):
+    registrar(UNA)
+    conn = EnTransaccion()
+    conn.abierta = False
+    with pytest.raises(RuntimeError):
+        entidad.recorrer_en_transaccion(cast(Any, conn), lambda _: None)
+
+    conn.abierta = True
+
+    def fallar() -> list[Entidad]:
+        raise OSError
+
+    monkeypatch.setattr(entidad, "_leer_registro", fallar)
+    with (
+        entidad.en_entidad(UNA[0]),
+        pytest.raises(entidad.RegistroNoDisponible),
+    ):
+        entidad.recorrer_en_transaccion(cast(Any, conn), lambda _: None)
+    assert conn.valores == []
+
+
 @pytest.mark.parametrize("organizacion,esperado", [("org_dos", 2), ("org_x", None)])
 def test_la_sesion_validada_fija_la_entidad(
     monkeypatch, registrar, organizacion, esperado
