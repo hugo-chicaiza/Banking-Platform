@@ -21,6 +21,7 @@ from sqlalchemy import (
 from app.core.api.errors import problema
 from app.core.database.entidad import ENTIDAD_SQL, declarar_recurso
 from app.core.database.entidad import id_actual as id_entidad_actual
+from app.modules.catalogos import vigencia_ubicaciones
 
 
 def bloquear_corte_asignaciones(conn: Connection) -> None:
@@ -229,7 +230,9 @@ def version_agencia(conn: Connection, id_agencia: str) -> str | None:
 
 
 def existe_ciudad(conn: Connection, id_ciudad: int) -> bool:
-    """Catalogo.Ciudad no tiene columna de estado: solo se puede validar que exista."""
+    """Valida la ciudad que se va a asignar a una oficina."""
+    if vigencia_ubicaciones.instalada(conn, "Catalogo.Ciudad"):
+        return vigencia_ubicaciones.ciudad_seleccionable(conn, id_ciudad)
     return (
         conn.execute(
             text("SELECT 1 FROM Catalogo.Ciudad WHERE IdCiudad = :id"),
