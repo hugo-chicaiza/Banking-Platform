@@ -363,8 +363,24 @@ def correr(tmp_path, estados, **opciones) -> Falso:
 
 
 def bajadas(registro: list[str]) -> list[str]:
-    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20)."""
-    return [x for x in registro if x.endswith(".down.sql") and " 2026" in x]
+    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20). Las de
+    ida y vuelta corren en toda copia y se comprueban aparte."""
+    propias = {f"{base} {n}.down.sql" for base, n in e.IDA_Y_VUELTA}
+    return [
+        x
+        for x in registro
+        if x.endswith(".down.sql") and " 2026" in x and x not in propias
+    ]
+
+
+@pytest.mark.parametrize("estado", [(LIMPIA, LIMPIA), (APLICADA, APLICADA)])
+def test_el_traslado_de_politica_va_y_vuelve_con_la_fase_4(tmp_path, estado):
+    registro = correr(tmp_path, estado).registro
+    base, nombre = e.IDA_Y_VUELTA[0]
+    pasos = [x.split(".")[-2] for x in registro if x.startswith(f"{base} {nombre}.")]
+    assert pasos == ["up", "down", "up"]
+    activar = next(i for i, x in enumerate(registro) if "activar_" in x)
+    assert activar < registro.index(f"{base} {nombre}.down.sql")
 
 
 def test_copia_limpia_ensaya_todas_las_reversiones(tmp_path):
@@ -420,6 +436,24 @@ def test_pendientes_solo_las_que_la_copia_no_trae(tmp_path, monkeypatch):
     monkeypatch.setattr(f, "filas", lambda _, sql: [(0 if sql == ausente else 1,)])
     assert f.pendientes("seguridad") == ["202612281201_acceso_sin_entidad"]
     assert f.pendientes("cooperativa") == []
+
+
+def test_el_traslado_de_politica_y_la_etiqueta_corregida_se_ensayan():
+    assert e.IDA_Y_VUELTA == (
+        ("cooperativa", "202612291910_multientidad_politica_homologacion"),
+    )
+    carpeta = Path(e.__file__).parents[1] / "migrations"
+    for base, nombre in e.REPARACIONES + e.IDA_Y_VUELTA:
+        for sentido in ("up", "down"):
+            assert (carpeta / base / f"{nombre}.{sentido}.sql").is_file()
+
+
+def test_la_etiqueta_corregida_no_depende_de_la_codificacion_del_guion():
+    base, nombre = e.REPARACIONES[0]
+    ruta = Path(e.__file__).parents[1] / "migrations" / base / f"{nombre}.up.sql"
+    sql = ruta.read_text(encoding="utf-8")
+    assert "N'Com' + NCHAR(250) + N'n'" in sql
+    assert "N'Común'" not in sql
 
 
 def test_las_posteriores_a_la_multientidad_se_ensayan():

@@ -1,8 +1,9 @@
 /* Fija la guarda de sesion que exigen las migraciones cuando se aplican a mano con sqlcmd.
    Va en la MISMA sesion que la migracion, como primer archivo de -i; el operador escribe
-   la base destino en -v. -I es obligatorio (QUOTED_IDENTIFIER por el indice filtrado).
+   la base destino en -v. -I es obligatorio (QUOTED_IDENTIFIER por el indice filtrado) y
+   -f 65001 tambien (sin el, las tildes llegan mal a la base).
 
-     sqlcmd -S <servidor> -d <base> -U <login> -b -I -v BaseDestino=<base> -i scripts/sql/multientidad/confirmar_base.sql,migrations/<carpeta>/<archivo>.up.sql
+     sqlcmd -S <servidor> -d <base> -U <login> -b -I -f 65001 -v BaseDestino=<base> -i scripts/sql/multientidad/confirmar_base.sql,migrations/<carpeta>/<archivo>.up.sql
 
    Un archivo por ejecucion, en orden de nombre; las .down.sql, en orden inverso.
    Fija ademas la entidad 1: con las politicas activas, sin ella una migracion veria cero

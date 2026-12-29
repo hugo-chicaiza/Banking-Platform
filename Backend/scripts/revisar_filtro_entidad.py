@@ -137,6 +137,11 @@ SIN_POLITICA: dict[tuple[str, str], str] = {
         "su política la emite scripts.generar_aislamiento a partir del catálogo"
     ),
 }
+# Políticas que se eliminan porque sus predicados pasan a la del esquema, en el mismo
+# guion (las tablas se siguen exigiendo con FILTER y BLOCK) -> motivo
+POLITICAS_TRASLADADAS: dict[str, str] = {
+    "entidad_homologacionciiu": "Catalogo.HomologacionCiiu pasa a Entidad_Catalogo",
+}
 # Creada desde entonces fuera del grupo Propia -> motivo
 NO_PROPIAS: dict[tuple[str, str], str] = {
     ("Organizacion", "LimiteSegmento"): "límites que fija la norma para todo el sector",
@@ -473,6 +478,7 @@ def revisar_tablas(
     fallos += [
         f"{origen}: elimina o apaga la política {politica}"
         for politica, origen in estado.apagadas.items()
+        if politica.casefold() not in POLITICAS_TRASLADADAS
     ]
     return fallos
 

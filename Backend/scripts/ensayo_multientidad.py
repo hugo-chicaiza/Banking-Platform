@@ -125,6 +125,15 @@ YA_APLICADA = {
     ),
 }
 
+# Corrigen la etiqueta que pide la comprobación de la fase 1: van antes de ella
+REPARACIONES: tuple[tuple[DbName, str], ...] = (
+    ("cooperativa", "202612291900_multientidad_grupo_limite_segmento"),
+)
+# Se bajan y suben con la fase 4 puesta: la bajada deja la política como estaba
+IDA_Y_VUELTA: tuple[tuple[DbName, str], ...] = (
+    ("cooperativa", "202612291910_multientidad_politica_homologacion"),
+)
+
 # Exigen las claves de la fase 3 y la política de la fase 4: se ensayan con ellas puestas.
 # Cada una con la consulta que dice (1) si la copia ya la trae, y entonces no se revierte
 POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
@@ -686,6 +695,8 @@ class Ensayo:
         )
         for base in BASES:
             self.aplicar(base, sonda)
+        for base, nombre in REPARACIONES:
+            self.aplicar(base, _BACKEND / "migrations" / base / f"{nombre}.up.sql")
         if verificar_multientidad.main([]):
             raise FalloEnsayo("El respaldo no tiene la fase 1 completa (ver arriba).")
 
@@ -1585,6 +1596,11 @@ class Ensayo:
                     posteriores.append((base, nombre))
                     self.aplicar(base, carpeta_base / f"{nombre}.down.sql")
                     self.aplicar(base, up)
+            for base, nombre in IDA_Y_VUELTA:
+                carpeta_base = _BACKEND / "migrations" / base
+                for sentido in ("up", "down", "up"):
+                    self.aplicar(base, carpeta_base / f"{nombre}.{sentido}.sql")
+            self.verificar("verificar_aislamiento", verificar_aislamiento.main)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales, por_entidad)
         with self.paso("fase 4: INSERT sin IdEntidad con contexto 2"):
