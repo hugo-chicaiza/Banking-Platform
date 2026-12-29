@@ -88,7 +88,7 @@ def mundo(monkeypatch):
         ef.terminales, "gavetas", lambda c, i, bloquear=False: m.gavetas
     )
     monkeypatch.setattr(ef.nucleo, "reloj", lambda c: AHORA)
-    monkeypatch.setattr(ef.nucleo, "fecha_contable", lambda c, a: 9)
+    monkeypatch.setattr(ef.nucleo, "fijar_fecha_contable", lambda c, a: 9)
     monkeypatch.setattr(
         ef.boveda,
         "movimiento_efectivo_atm",

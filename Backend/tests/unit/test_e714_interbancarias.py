@@ -48,7 +48,7 @@ DATOS = AltaOrden.model_validate(
 
 def test_fecha_operativa_rechaza_periodo_y_cierre(monkeypatch):
     monkeypatch.setattr(finanzas.nucleo, "reloj", Mock(return_value=AHORA))
-    monkeypatch.setattr(finanzas.nucleo, "fecha_contable", Mock(return_value=3))
+    monkeypatch.setattr(finanzas.nucleo, "fijar_fecha_contable", Mock(return_value=3))
     monkeypatch.setattr(
         finanzas.contabilidad, "obtener_por_id", Mock(return_value={"fecha": HOY})
     )

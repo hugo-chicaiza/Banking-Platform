@@ -728,8 +728,37 @@ def test_datos_sinteticos_dos_veces(
     monkeypatch.setattr(f, "destinos", dict)
     monkeypatch.setattr(f, "particiones", lambda *_: next(vistas))
     monkeypatch.setattr(f, "contar", lambda *a, **k: {"Clientes.Cliente": socios})
+    monkeypatch.setattr(f, "esperar_avisos", lambda: None)
     e.Ensayo.sinteticos_dos_veces(f)
     assert len(f.fallos) == esperado
+
+
+@pytest.mark.parametrize(
+    ("pendientes", "esperado"),
+    [
+        # Por consulta: entidad 1 y entidad 2
+        ([3, 1, 0, 1, 0, 0], 0),
+        ([1] * 6, 1),
+    ],
+)
+def test_espera_a_que_se_despachen_los_avisos(
+    tmp_path, monkeypatch, pendientes, esperado
+):
+    f = Falso(tmp_path, {})
+    cuentas = iter(pendientes)
+    consultadas = []
+
+    def contar(base, tablas, entidad, usuario="", donde=""):
+        consultadas.append(entidad)
+        return {tablas[0]: next(cuentas)}
+
+    reloj = iter([0.0, 1.0, 2.0, e.ESPERA_AVISOS_S + 1.0])
+    monkeypatch.setattr(f, "contar", contar)
+    monkeypatch.setattr(e.time, "monotonic", lambda: next(reloj))
+    monkeypatch.setattr(e.time, "sleep", lambda _: None)
+    e.Ensayo.esperar_avisos(f)
+    assert len(f.fallos) == esperado
+    assert consultadas == [1, e.ENTIDAD_B] * (len(pendientes) // 2)
 
 
 def test_el_error_directo_de_pyodbc_conserva_el_numero_sin_valores():

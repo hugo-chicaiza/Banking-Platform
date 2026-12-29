@@ -9,7 +9,9 @@ procesar el primer día. Antes de habilitarla, Contabilidad debe conciliar los
 saldos, auxiliares y posibles intereses anteriores al corte de entrada.
 
 El devengo incluye saldo retenido. Usa la condición vigente del subproducto
-en la fecha del cálculo. Conserva el acumulado a seis decimales por cuenta
+en la fecha del cálculo y su base de 360 o 365 días
+([PAR-I03](PAR-I03-calendario-reglas-series.md)); sin una regla registrada, 360.
+Conserva el acumulado a seis decimales por cuenta
 y auxiliar y registra en contabilidad la diferencia entre el acumulado
 anterior y el nuevo redondeados a centavos. Así queda un residuo para el
 siguiente período y se concilia el pasivo con las capitalizaciones.

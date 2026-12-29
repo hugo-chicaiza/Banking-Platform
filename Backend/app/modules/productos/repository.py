@@ -3,6 +3,13 @@ from typing import Any
 
 from sqlalchemy import Connection, text
 
+from app.modules.parametros.calendario import (
+    REGLA_BASE,
+    ConteoMeses,
+    Desplazamiento,
+    Regla,
+)
+
 _BLOQUEO = " WITH (UPDLOCK, ROWLOCK)"
 
 _PRODUCTO = """
@@ -660,6 +667,24 @@ def producto_en_uso(conn: Connection, id_producto: int) -> bool:
     )
 
 
+def tiene_reglas_calendario(conn: Connection, id_producto: int) -> bool:
+    """Reglas de calendario de sus subproductos: son historial y no se borran."""
+    return reglas_calendario_instaladas(conn) and bool(
+        conn.execute(
+            text(
+                """
+                SELECT CASE WHEN EXISTS (
+                    SELECT 1 FROM ProductosFinancieros.SubProductoCalendario AS r
+                    JOIN ProductosFinancieros.SubProducto AS s
+                        ON s.IdSubProducto = r.IdSubProducto
+                    WHERE s.IdProducto = :id) THEN 1 ELSE 0 END
+                """
+            ),
+            {"id": id_producto},
+        ).scalar_one()
+    )
+
+
 def eliminar_producto(conn: Connection, id_producto: int) -> None:
     """Borra el producto, sus subproductos y lo que cuelga de ellos (en la transacción).
     Solo para un producto inactivo y sin uso: lo valida el servicio."""
@@ -784,6 +809,48 @@ def condiciones_vigentes(
         .first()
     )
     return dict(fila) if fila is not None else None
+
+
+def reglas_calendario_instaladas(conn: Connection) -> bool:
+    """El código puede llegar antes que la migración 202612281800 (PAR-I03)."""
+    return (
+        conn.execute(
+            text(
+                "SELECT OBJECT_ID(N'ProductosFinancieros.SubProductoCalendario', N'U')"
+            )
+        ).scalar()
+        is not None
+    )
+
+
+def regla_calendario_vigente(
+    conn: Connection, id_subproducto: int, fecha_contable: date
+) -> Regla:
+    """Regla de días y vencimientos del subproducto en la fecha. Sin una registrada
+    rige la de siempre: 360 días, meses completos y fechas sin mover."""
+    if not reglas_calendario_instaladas(conn):
+        return REGLA_BASE
+    fila = (
+        conn.execute(
+            text("""
+            SELECT TOP (1) Desplazamiento AS desplazamiento, BaseDias AS base_dias,
+                   ConteoMeses AS conteo_meses
+            FROM ProductosFinancieros.SubProductoCalendario
+            WHERE IdSubProducto = :id AND VigenciaDesde <= :fecha
+            ORDER BY VigenciaDesde DESC, Revision DESC
+        """),
+            {"id": id_subproducto, "fecha": _fecha(fecha_contable)},
+        )
+        .mappings()
+        .first()
+    )
+    if fila is None:
+        return REGLA_BASE
+    return Regla(
+        Desplazamiento(fila["desplazamiento"]),
+        fila["base_dias"],
+        ConteoMeses(fila["conteo_meses"]),
+    )
 
 
 def cupo_vigente(

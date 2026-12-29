@@ -137,13 +137,13 @@ def preparar(ctx: Contexto, original: dict[str, Any] | None = None) -> None:
     }.items():
         ctx.fake(metodo, respuesta)
     for metodo, respuesta in (
-        ("id_fecha_contable", FECHA),
         ("calcular_totales", TOTALES),
         ("obtener_jornada", {**JORNADA, "Estado": "ABIERTA"}),
         ("obtener_cuadre_de_jornada", None),
         ("exigir_jornada_en_dia_contable", None),
     ):
         ctx.fake(metodo, respuesta, caja_repo)
+    ctx.fake("fijar_fecha_contable", FECHA, service)
 
 
 def reversar(
@@ -204,7 +204,7 @@ def test_comparte_instante_con_el_calendario(
     reloj = Mock(side_effect=[instante, AssertionError("Se volvió a leer el reloj")])
     monkeypatch.setattr(service, "ahora_ecuador", reloj)
     reversar(ctx)
-    assert ctx.llamadas["id_fecha_contable"] == [(instante,)]
+    assert ctx.llamadas["fijar_fecha_contable"] == [(instante,)]
     assert ctx.llamadas["insertar_transaccion"][0][0]["fecha_hora"] == instante
 
 

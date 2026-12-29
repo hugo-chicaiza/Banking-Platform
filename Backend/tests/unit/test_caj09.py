@@ -274,7 +274,7 @@ def test_deposito_comparte_instante_con_el_calendario(
 
     assert r.status_code == 201, r.text
     reloj.assert_called_once_with()
-    assert ctx.llamadas["resolver_id_fecha_contable"] == [(instante,)]
+    assert ctx.llamadas["fijar_fecha_contable"] == [(instante,)]
     datos = ctx.llamadas["insertar_transaccion"][0][0]
     assert datos["fecha_hora"] == instante
 

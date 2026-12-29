@@ -7,7 +7,7 @@ RegistradoPor. Sin columna de estado: la baja es física. FechaContable.IdFeriad
 tiene FK a la tabla (FK_FechaContable_Feriado): se limpia antes de borrar.
 """
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any
 
 from sqlalchemy import Connection, text
@@ -50,6 +50,38 @@ def es_feriado_local(conn: Connection, fecha: date, id_agencia: str) -> bool:
             {"agencia": id_agencia, "fecha": fecha},
         ).first()
         is not None
+    )
+
+
+def dias_feriados(
+    conn: Connection, desde: date, hasta: date, id_agencia: str | None
+) -> frozenset[date]:
+    """Días feriados del rango para una agencia: los nacionales y los de su ciudad.
+    Sin agencia, solo los nacionales. Incluye los días que el calendario sembrado marca
+    como feriado sin vínculo (IdFeriado nulo)."""
+    filas = conn.execute(
+        text(
+            """
+            SELECT f.FechaDesde AS desde, f.FechaHasta AS hasta
+            FROM Contabilidad.Feriado AS f
+            WHERE f.FechaDesde <= :hasta AND f.FechaHasta >= :desde
+              AND (f.FestivaNacional = 1
+                   OR (f.FestivaLocal = 1 AND EXISTS (
+                       SELECT 1 FROM Organizacion.Agencia AS a
+                       WHERE a.IdAgencia = :agencia AND a.IdCiudad = f.IdCiudad)))
+            UNION ALL
+            SELECT c.Fecha, c.Fecha
+            FROM Contabilidad.FechaContable AS c
+            WHERE c.Fecha BETWEEN :desde AND :hasta
+              AND c.EsFeriado = 1 AND c.IdFeriado IS NULL
+            """
+        ),
+        {"desde": desde, "hasta": hasta, "agencia": id_agencia},
+    ).all()
+    return frozenset(
+        inicio + timedelta(days=n)
+        for inicio, fin in ((max(f.desde, desde), min(f.hasta, hasta)) for f in filas)
+        for n in range((fin - inicio).days + 1)
     )
 
 
@@ -97,11 +129,31 @@ def hay_solape_nacional(
     return valor is not None
 
 
+def hay_solape_local(
+    conn: Connection, id_ciudad: int, desde: date, hasta: date, excepto: int | None
+) -> bool:
+    """Como hay_solape_nacional, entre los feriados de una misma ciudad."""
+    valor = conn.execute(
+        text(
+            """
+            SELECT TOP (1) 1
+            FROM Contabilidad.Feriado WITH (UPDLOCK, HOLDLOCK)
+            WHERE FestivaLocal = 1 AND IdCiudad = :ciudad
+              AND FechaDesde <= :hasta AND FechaHasta >= :desde
+              AND (:excepto IS NULL OR IdFeriado <> :excepto)
+            """
+        ),
+        {"ciudad": id_ciudad, "desde": desde, "hasta": hasta, "excepto": excepto},
+    ).scalar()
+    return valor is not None
+
+
 def insertar(conn: Connection, datos: dict[str, Any]) -> int:
-    """Inserta un feriado nacional; devuelve su IdFeriado.
+    """Inserta un feriado; devuelve su IdFeriado. Con `id_ciudad` es local; sin ella,
+    nacional.
 
     `datos`: nombre, fecha_desde, fecha_hasta, fecha_original, motivo_traslado,
-    actor. EsTrasladado sale de fecha_original. FechaRegistro usa su default (hora de
+    id_ciudad, actor. EsTrasladado sale de fecha_original. FechaRegistro usa su default (hora de
     Ecuador). OUTPUT pasa por una variable de tabla por si la tabla tiene triggers.
     """
     return int(
@@ -117,17 +169,22 @@ def insertar(conn: Connection, datos: dict[str, Any]) -> int:
                 OUTPUT INSERTED.IdFeriado INTO @ids
                 VALUES (:nombre, :fecha_desde, :fecha_hasta, :fecha_original,
                         CASE WHEN :fecha_original IS NULL THEN 0 ELSE 1 END,
-                        :motivo_traslado, 1, 0, NULL, :actor);
+                        :motivo_traslado, :nacional, :local, :id_ciudad, :actor);
                 SELECT IdFeriado FROM @ids;
                 """
             ),
-            datos,
+            {
+                **datos,
+                "nacional": datos["id_ciudad"] is None,
+                "local": datos["id_ciudad"] is not None,
+            },
         ).scalar_one()
     )
 
 
 def actualizar(conn: Connection, id_feriado: int, datos: dict[str, Any]) -> int:
-    """Reescribe un feriado nacional; filas afectadas."""
+    """Reescribe un feriado sin cambiar su ámbito: un nacional sigue sin ciudad y un
+    local puede pasar a otra. Filas afectadas."""
     return conn.execute(
         text(
             """
@@ -137,8 +194,9 @@ def actualizar(conn: Connection, id_feriado: int, datos: dict[str, Any]) -> int:
                 FechaHasta = :fecha_hasta,
                 FechaOriginal = :fecha_original,
                 EsTrasladado = CASE WHEN :fecha_original IS NULL THEN 0 ELSE 1 END,
-                MotivoTraslado = :motivo_traslado
-            WHERE IdFeriado = :id AND FestivaNacional = 1
+                MotivoTraslado = :motivo_traslado,
+                IdCiudad = :id_ciudad
+            WHERE IdFeriado = :id
             """
         ),
         {**datos, "id": id_feriado},
