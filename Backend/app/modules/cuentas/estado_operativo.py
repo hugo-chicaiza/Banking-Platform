@@ -4,6 +4,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.catalogos import motivos_operativos
 from app.modules.clientes import service as clientes
 from app.modules.cuentas import repository
 
@@ -57,11 +58,8 @@ def evento(
 
 def motivos_bloqueo(conn: Connection) -> list[dict]:
     return [
-        dict(fila)
-        for fila in conn.exec_driver_sql("""
-        SELECT Codigo AS codigo, Nombre AS nombre FROM Catalogo.MotivoBloqueoCuenta
-        WHERE Estado='A' ORDER BY Nombre
-    """).mappings()
+        {"codigo": fila["codigo"], "nombre": fila["etiqueta"]}
+        for fila in motivos_operativos.seleccionables(conn, "bloqueo_cuenta")
     ]
 
 
@@ -70,13 +68,7 @@ def bloquear(
 ) -> None:
     actual = bloquear_en_agencia(conn, id_cuenta, agencia)
     exigir_estado(actual, "ACTIVA")
-    nombre = conn.execute(
-        text("""
-        SELECT Nombre FROM Catalogo.MotivoBloqueoCuenta WITH (HOLDLOCK)
-        WHERE Codigo=:motivo AND Estado='A'
-    """),
-        {"motivo": motivo},
-    ).scalar_one_or_none()
+    nombre = motivos_operativos.etiqueta_vigente(conn, "bloqueo_cuenta", motivo)
     if nombre is None:
         raise problema(
             422, "MOTIVO_BLOQUEO_INVALIDO", "Seleccione un motivo de bloqueo vigente."

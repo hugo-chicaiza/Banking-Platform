@@ -24,6 +24,7 @@ from app.core.security import audit, plataforma
 from app.modules.catalogos import (
     administracion,
     instituciones_financieras,
+    motivos_operativos,
     oficiales,
     tipos_direccion,
     vigencia_ubicaciones,
@@ -33,6 +34,7 @@ from app.modules.catalogos import (
 )
 from app.modules.catalogos.router import router as catalogos_router
 from app.modules.clientes import repository as clientes_repository
+from app.modules.cuentas import estado_operativo
 from app.modules.organizacion import repository as organizacion_repository
 from app.modules.tarjetas import repository as tarjetas_repository
 from scripts.generar_aislamiento import _base, politicas
@@ -294,6 +296,110 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
             for e in auditados
             if e["idObjetivo"] in trazas
         } == trazas
+
+
+def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
+    motor_oficial, monkeypatch
+):
+    archivos = MIGRACION.with_name("202612292020_par_i02_vigencia_motivos")
+    up = archivos.with_suffix(".up.sql").read_text(encoding="utf-8")
+    down = archivos.with_suffix(".down.sql").read_text(encoding="utf-8")
+    app = FastAPI()
+    app.include_router(catalogos_router)
+    app.add_middleware(TraceIdMiddleware)
+
+    def conexion():
+        with motor_oficial.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[cooperativa] = conexion
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    monkeypatch.setattr(audit, "registrar", lambda *_: None)
+    with motor_oficial.connect() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.MotivoBloqueoCuenta (
+                Codigo varchar(30) NOT NULL PRIMARY KEY, Nombre nvarchar(100) NOT NULL,
+                Estado varchar(1) NOT NULL
+            );
+            CREATE TABLE Catalogo.InterbancariaMotivoRechazo (
+                Codigo varchar(30) NOT NULL PRIMARY KEY, Descripcion nvarchar(150) NOT NULL,
+                Activo bit NOT NULL
+            );
+            EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Común',
+                @level0type=N'SCHEMA', @level0name=N'Catalogo',
+                @level1type=N'TABLE', @level1name=N'MotivoBloqueoCuenta';
+            EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Común',
+                @level0type=N'SCHEMA', @level0name=N'Catalogo',
+                @level1type=N'TABLE', @level1name=N'InterbancariaMotivoRechazo';
+            INSERT Catalogo.MotivoBloqueoCuenta VALUES ('BASE',N'Motivo inicial','A'),
+                ('QA',N'Motivo programado','A'),('INACTIVO',N'Motivo inactivo','I');
+            INSERT Catalogo.InterbancariaMotivoRechazo VALUES ('BASE',N'Motivo inicial',1),
+                ('QA',N'Motivo programado',1),('INACTIVO',N'Motivo inactivo',0);
+        """)
+        assert motivos_operativos.etiqueta_vigente(conn, "bloqueo_cuenta", "QA")
+        assert motivos_operativos.etiqueta_vigente(conn, "rechazo_interbancario", "QA")
+        conn.exec_driver_sql(
+            "DECLARE @base sysname=DB_NAME(); EXEC sys.sp_set_session_context N'migration_database', @base"
+        )
+        conn.exec_driver_sql(up)
+        conn.exec_driver_sql(down)
+        conn.exec_driver_sql(down)
+        conn.exec_driver_sql(up)
+        conn.exec_driver_sql(up)
+        conn.commit()
+
+    fechas = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
+    admin = usuario_con_roles("ADMIN")
+    trazas = set()
+    with TestClient(app) as http:
+        for catalogo in ("motivos-bloqueo-cuenta", "motivos-rechazo-interbancario"):
+            ruta = f"/catalogos/administracion/{catalogo}"
+            simular_sesion(app, replace(admin, id_interno=2))
+            assert http.patch(f"{ruta}/QA", json=fechas).status_code == 403
+            simular_sesion(app, replace(admin, id_interno=1))
+            assert (
+                http.patch(
+                    f"{ruta}/QA", json={**fechas, "vigenciaHasta": "2026-12-29"}
+                ).status_code
+                == 422
+            )
+            respuesta = http.patch(f"{ruta}/QA", json=fechas)
+            assert respuesta.status_code == 200, respuesta.text
+            assert respuesta.json()["vigenciaHasta"] == fechas["vigenciaHasta"]
+            trazas.add(respuesta.headers["x-request-id"])
+            assert {fila["id"] for fila in http.get(ruta).json()} == {
+                "BASE",
+                "INACTIVO",
+                "QA",
+            }
+
+    for dia in (29, 30, 31):
+        monkeypatch.setattr(motivos_operativos, "hoy", lambda d=dia: date(2026, 12, d))
+        esperados = {"BASE", "QA"} if dia == 30 else {"BASE"}
+        for entidad in (41, 42):
+            with en_entidad(Entidad(entidad)), motor_oficial.connect() as conn:
+                bloqueos = estado_operativo.motivos_bloqueo(conn)
+                rechazos = motivos_operativos.seleccionables(
+                    conn, "rechazo_interbancario"
+                )
+                assert {fila["codigo"] for fila in bloqueos} == esperados
+                assert {fila["codigo"] for fila in rechazos} == esperados
+                assert bool(
+                    motivos_operativos.etiqueta_vigente(conn, "bloqueo_cuenta", "QA")
+                ) == (dia == 30)
+                assert bool(
+                    motivos_operativos.etiqueta_vigente(
+                        conn, "rechazo_interbancario", "QA"
+                    )
+                ) == (dia == 30)
+    with motor_oficial.connect() as conn:
+        with pytest.raises(DBAPIError, match="eliminaría vigencias configuradas"):
+            conn.exec_driver_sql(down)
+        conn.rollback()
+        eventos = conn.exec_driver_sql(
+            "SELECT Contenido FROM Auditoria.EventoPendiente"
+        ).scalars()
+        assert {json.loads(evento)["correlacion"] for evento in eventos} == trazas
 
 
 def test_vigencia_de_instituciones_en_ordenes_nuevas(motor_oficial, monkeypatch):
