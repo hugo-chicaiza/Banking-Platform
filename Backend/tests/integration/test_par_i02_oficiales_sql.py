@@ -206,20 +206,20 @@ def test_http_publicacion_vigente_historial_e_importacion_privada(
 
 @pytest.mark.skipif(
     not os.getenv("PAR_I02_PDF_CES"),
-    reason="Indique el PDF histórico oficial para validar todas las titulaciones.",
+    reason="Requiere el PDF oficial del CES para validar todas las titulaciones.",
 )
 def test_http_titulaciones_del_corte_ces(motor_oficial, monkeypatch):
     pdf = Path(os.environ["PAR_I02_PDF_CES"])
     csv_datos, manifiesto = preparar(pdf.read_bytes())
-    assert manifiesto["corte_ces"] == "2026-02-25"
+    assert manifiesto["ultima_resolucion_incorporada"] == "RPC-SO-50-No.860-2026"
     monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
-    version = "ces-20260225-historico"
+    version = "ces-20261216"
     with (
         _cliente(motor_oficial, 41, 1) as operador,
         _cliente(motor_oficial, 42, 2) as lector,
     ):
         carga = _cargar(
-            operador, csv_datos, version, "2026-02-25", "profesiones", fuente=FUENTE_CES
+            operador, csv_datos, version, "2026-12-16", "profesiones", fuente=FUENTE_CES
         )
         assert lector.post(carga).status_code == 403
         for _ in range(2):
@@ -228,14 +228,12 @@ def test_http_titulaciones_del_corte_ces(motor_oficial, monkeypatch):
             assert resp.json() == {"filasAplicadas": TOTAL_TITULACIONES}
         consulta = lector.get(
             "/oficiales/profesiones/valores",
-            params={"version": version, "buscar": "MAE-09-1-5-F-01j"},
+            params={"version": version, "buscar": "MAE-04-2-1-CA-01"},
         )
         assert consulta.status_code == 200
         valores = consulta.json()["valores"]
         assert len(valores) == 1
-        assert valores[0]["nombre"].endswith(
-            "Clínica Psicodinámica en niños y adolescentes"
-        )
+        assert valores[0]["nombre"] == "Magíster en Criminología y Perfilación Criminal"
     with motor_oficial.connect() as conn:
         assert (
             conn.execute(

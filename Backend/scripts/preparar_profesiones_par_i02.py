@@ -1,4 +1,4 @@
-"""Prepara el corte histórico CES del 25-02-2026 para revisión en QA."""
+"""Prepara el Anexo II del CES consolidado al 16-12-2026."""
 
 import argparse
 import csv
@@ -14,25 +14,22 @@ from pathlib import Path
 from pypdf import PageObject, PdfReader
 
 FUENTE = "https://gaceta.ces.gob.ec/inicio.html?id_documento=254900"
-COPIA = (
-    "https://www.espoch.edu.ec/wp-content/uploads/2026/04/"
-    "nomenclatura_-_febrero_2026.pdf"
-)
-SHA256 = "e65b1fac5f57d2356226e825cb8d59ef51c3673d1a916639d2c35614596e26a8"
+SHA256 = "e18e6f83009aef01ce16ea0ace8ff5e605c9f5a381307169d2f789ed7aa83b6a"
+CORTE_CES = "2026-12-16"
 CORTES = {
     (1, 0): "GRADO",
     (11, 1): "TECNICO",
-    (28, 1): "TEC-UNIV",
-    (35, 1): "ESP-TEC",
-    (38, 1): "ESP",
-    (49, 1): "ESP-SALUD",
-    (55, 0): "MAE-TEC",
-    (59, 1): "MAE",
-    (130, 1): "DOC",
+    (29, 1): "TEC-UNIV",
+    (36, 1): "ESP-TEC",
+    (39, 0): "ESP",
+    (51, 1): "ESP-SALUD",
+    (57, 1): "MAE-TEC",
+    (61, 1): "MAE",
+    (137, 1): "DOC",
 }
 PATRONES_CAMPOS = (r"[0-9]{2}", r"[0-9]{1,2}", r"[0-9]{1,2}", r"[A-Z]{1,3}")
 NO_TITULACIONES = {"crear titulación", "crear programa"}
-TOTAL_TITULACIONES = 3269
+TOTAL_TITULACIONES = 3422
 
 
 @dataclass(frozen=True)
@@ -116,7 +113,7 @@ def leer_titulos(pdf: PdfReader) -> list[Titulo]:
     titulos: list[Titulo] = []
     nivel = ""
     campos = [""] * 4
-    for numero, pagina in enumerate(pdf.pages[:133], 1):
+    for numero, pagina in enumerate(pdf.pages[:141], 1):
         for indice, tabla in enumerate(tablas_de_pagina(pagina)):
             if nuevo_nivel := CORTES.get((numero, indice)):
                 nivel = nuevo_nivel
@@ -132,7 +129,7 @@ def leer_titulos(pdf: PdfReader) -> list[Titulo]:
                     previo = titulos[-1]
                     titulos[-1] = replace(previo, nombre=f"{previo.nombre} {nombre}")
                     continue
-                if numero == 122 and sufijo == "O1j":
+                if numero == 129 and sufijo == "O1j":
                     # En el PDF, la mención 01j de Psicología Clínica comienza con O.
                     sufijo = "01j"
                 if not nombre or not re.fullmatch(r"[0-9]{2}[a-z]{0,3}", sufijo):
@@ -174,7 +171,7 @@ def leer_titulos(pdf: PdfReader) -> list[Titulo]:
 def preparar(origen: bytes) -> tuple[bytes, dict[str, object]]:
     if hashlib.sha256(origen).hexdigest() != SHA256:
         raise ValueError(
-            "El PDF debe coincidir con el corte CES del 25 de febrero de 2026."
+            "El PDF debe coincidir con el Anexo II del CES consolidado al 16 de diciembre de 2026."
         )
     pdf = PdfReader(io.BytesIO(origen))
     titulos = leer_titulos(pdf)
@@ -192,14 +189,12 @@ def preparar(origen: bytes) -> tuple[bytes, dict[str, object]]:
     contenido = archivo.getvalue().encode("utf-8")
     return contenido, {
         "fuente": FUENTE,
-        "copia_consultada": COPIA,
         "sha256_origen": SHA256,
-        "corte_ces": "2026-02-25",
-        "ultima_resolucion_incorporada": "RPC-SO-08-No.132-2026",
-        "reformas_posteriores": "pendientes de incorporar antes de publicar como vigente",
+        "corte_ces": CORTE_CES,
+        "ultima_resolucion_incorporada": "RPC-SO-50-No.860-2026",
         "codigos": "prefijo de nivel del importador más los cinco códigos de la fuente",
-        "paginas_de_datos": "1-133",
-        "paginas_de_reformas_incluidas": "133-135",
+        "paginas_de_datos": "1-141",
+        "paginas_de_reformas_incluidas": "141-144",
         "conteo_por_nivel": dict(Counter(t.nivel for t in titulos)),
         "total": len(titulos),
         "sha256_csv": hashlib.sha256(contenido).hexdigest(),
@@ -213,7 +208,7 @@ def main() -> None:
     args = cli.parse_args()
     csv_datos, manifiesto = preparar(args.pdf.read_bytes())
     args.salida.mkdir(parents=True, exist_ok=True)
-    nombre = "profesiones-ces-20260225-historico"
+    nombre = f"profesiones-ces-{CORTE_CES.replace('-', '')}"
     (args.salida / f"{nombre}.csv").write_bytes(csv_datos)
     (args.salida / f"{nombre}.json").write_text(
         json.dumps(manifiesto, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
