@@ -970,10 +970,20 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): ("ADMIN",),
-    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"): ("ADMIN",),
-    ("GET", "/api/v1/organizacion/actividades-oficina"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"): (
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/organizacion/actividades-oficina"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
     ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/entidad/segmentos"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/organizacion/entidad/segmentos"): ("ADMIN",),

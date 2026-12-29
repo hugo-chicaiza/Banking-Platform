@@ -567,6 +567,12 @@ def reasignar_cuentas(
         with conn.begin():
             repo.bloquear_corte_asignaciones(conn)
             _agencia_bloqueada(conn, id_agencia)
+            if _tipo_agencia_bloqueada(conn, id_agencia) == "Matriz":
+                raise problema(
+                    409,
+                    "MATRIZ_NO_DESACTIVABLE",
+                    "Las cuentas de la Matriz no se reasignan en bloque.",
+                )
             if destino == id_agencia:
                 raise problema(
                     422, "DESTINO_INVALIDO", "Elija otra oficina de destino."
@@ -984,6 +990,12 @@ def editar_entidad(
         }
         if not cambios:
             return actual, []
+        if "segmento" in cambios and segmento.vigente(conn, hoy_ecuador()) is not None:
+            raise problema(
+                409,
+                "SEGMENTO_CON_HISTORIAL",
+                "El segmento sale del historial; regístrelo con los activos de corte.",
+            )
         repo.actualizar_entidad(conn, cambios, modificado_por)
         resultado = obtener_entidad(conn)
         return resultado, list(cambios)

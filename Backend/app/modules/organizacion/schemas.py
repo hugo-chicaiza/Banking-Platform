@@ -275,7 +275,7 @@ class ActividadConfigurada(CamelModel):
 
 
 class SegmentoRegistro(_Entrada):
-    anio: Annotated[int, Field(ge=2019, le=2100)]
+    anio: Annotated[int, Field(ge=2020, le=2100)]
     # 31 de diciembre anterior o, si falta, los últimos estados disponibles
     fecha_corte: date
     activos_corte: Annotated[

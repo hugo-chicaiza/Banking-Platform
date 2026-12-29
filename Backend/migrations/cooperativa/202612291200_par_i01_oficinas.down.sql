@@ -14,30 +14,30 @@ IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'')
 
 BEGIN TRY
 BEGIN TRANSACTION;
--- Los predicados se retiran antes de contar: asi se ven las filas de todas las entidades
--- en las tablas nuevas; un rechazo restaura la politica.
+-- Con la politica activa ni dbo ve las filas sin contexto: se apaga para contar las de
+-- todas las entidades. Es transaccional; un rechazo la deja como estaba.
+ALTER SECURITY POLICY Aislamiento.Entidad_Organizacion WITH (STATE = OFF);
+
 IF OBJECT_ID(N'Organizacion.ActividadOficina', N'U') IS NOT NULL
 BEGIN
+    IF EXISTS (SELECT 1 FROM Organizacion.ActividadOficina)
+        THROW 57992, N'La reversion eliminaria actividades configuradas.', 1;
     EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Organizacion
         DROP FILTER PREDICATE ON Organizacion.ActividadOficina,
         DROP BLOCK PREDICATE ON Organizacion.ActividadOficina;');
-    IF EXISTS (SELECT 1 FROM Organizacion.ActividadOficina)
-        THROW 57992, N'La reversion eliminaria actividades configuradas.', 1;
     DROP TABLE Organizacion.ActividadOficina;
 END;
 IF OBJECT_ID(N'Organizacion.SegmentoEntidad', N'U') IS NOT NULL
 BEGIN
+    IF EXISTS (SELECT 1 FROM Organizacion.SegmentoEntidad)
+        THROW 57992, N'La reversion eliminaria el historial de segmentos.', 1;
     EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Organizacion
         DROP FILTER PREDICATE ON Organizacion.SegmentoEntidad,
         DROP BLOCK PREDICATE ON Organizacion.SegmentoEntidad;');
-    IF EXISTS (SELECT 1 FROM Organizacion.SegmentoEntidad)
-        THROW 57992, N'La reversion eliminaria el historial de segmentos.', 1;
     DROP TABLE Organizacion.SegmentoEntidad;
 END;
 DROP TABLE IF EXISTS Organizacion.LimiteSegmento;
 
--- Las columnas de tablas existentes se cuentan con el filtro de la sesion: la reversion
--- se ejecuta con el usuario que ve todas las entidades.
 IF COL_LENGTH(N'Organizacion.Agencia', N'CodigoSeps') IS NOT NULL
 BEGIN
     EXEC(N'IF EXISTS (SELECT 1 FROM Organizacion.Agencia
@@ -65,6 +65,7 @@ BEGIN
     ALTER TABLE Organizacion.Entidad DROP COLUMN CodigoInterno, Direccion, CodigosControl,
         DatosAdicionales, TipoCooperativa, ReferenciaAutorizacionTerceros;
 END;
+ALTER SECURITY POLICY Aislamiento.Entidad_Organizacion WITH (STATE = ON);
 COMMIT TRANSACTION;
 END TRY
 BEGIN CATCH

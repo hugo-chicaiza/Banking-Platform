@@ -24,7 +24,7 @@ IF COL_LENGTH(N'Organizacion.Entidad', N'CodigoInterno') IS NULL
     ALTER TABLE Organizacion.Entidad ADD
         CodigoInterno varchar(20) NULL,
         Direccion nvarchar(250) NULL,
-        CodigosControl nvarchar(2000) NULL
+        CodigosControl nvarchar(4000) NULL
             CONSTRAINT CK_Entidad_CodigosControl CHECK (ISJSON(CodigosControl) = 1),
         DatosAdicionales nvarchar(4000) NULL
             CONSTRAINT CK_Entidad_DatosAdicionales CHECK (ISJSON(DatosAdicionales) = 1),
@@ -127,9 +127,11 @@ BEGIN
     EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Común',
         @level0type=N'SCHEMA', @level0name=N'Organizacion',
         @level1type=N'TABLE', @level1name=N'LimiteSegmento';
+    -- Cuadro de la Res. 521-2019 (RO 10, 02/08/2019). El de 80 millones se actualiza cada
+    -- año por IPC (COMF art. 447): cada actualización entra como una vigencia nueva
     EXEC(N'INSERT Organizacion.LimiteSegmento (VigenteDesde, Segmento, ActivosDesde)
-        VALUES (''20190101'',1,80000000),(''20190101'',2,20000000),(''20190101'',3,5000000),
-               (''20190101'',4,1000000),(''20190101'',5,0);');
+        VALUES (''20190802'',1,80000000),(''20190802'',2,20000000),(''20190802'',3,5000000),
+               (''20190802'',4,1000000),(''20190802'',5,0);');
 END;
 
 IF (SELECT COUNT(*) FROM sys.security_predicates

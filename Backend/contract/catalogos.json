@@ -1663,8 +1663,12 @@
           },
           "tipoAgencia": {
             "enum": [
+              "Matriz",
               "Sucursal",
-              "Matriz"
+              "Agencia",
+              "Ventanilla",
+              "Movil",
+              "CNB"
             ],
             "title": "Tipoagencia",
             "type": "string"
@@ -7419,7 +7423,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "429": {
             "content": {
@@ -8006,7 +8010,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "429": {
             "content": {

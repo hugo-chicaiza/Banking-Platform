@@ -171,6 +171,9 @@ def test_las_migraciones_del_ensayo_existen_en_las_dos_direcciones():
                 assert (
                     _RAIZ / "migrations" / base / f"{nombre}.{sentido}.sql"
                 ).is_file()
+    for base, nombre, _ in e.POSTERIORES:
+        for sentido in ("up", "down"):
+            assert (_RAIZ / "migrations" / base / f"{nombre}.{sentido}.sql").is_file()
 
 
 def test_la_guarda_de_la_fase_3_solo_mira_las_tablas_propias():
@@ -244,6 +247,10 @@ class Falso(e.Ensayo):
 
     def politicas(self, base):
         return self.sueltas
+
+    def filas(self, base, sql):
+        # La copia que trae las migraciones trae también las posteriores
+        return [(int(self.estados[base][0]),)]
 
     def orden(self, base, *sentencias, nombre=""):
         self.anotar(f"{base} {sentencias[0]}")
@@ -364,7 +371,9 @@ def test_copia_limpia_ensaya_todas_las_reversiones(tmp_path):
     f = correr(tmp_path, (LIMPIA, LIMPIA))
     assert not f.fallos and not f.avisos
     # Dos vueltas de cada migración
-    assert len(bajadas(f.registro)) == 2 * sum(map(len, e.MIGRACIONES.values()))
+    assert len(bajadas(f.registro)) == 2 * (
+        sum(map(len, e.MIGRACIONES.values())) + len(e.POSTERIORES)
+    )
     assert [x for x in f.registro if x.startswith("fase 3")] == [
         "fase 3 up",
         "fase 3 down",
@@ -531,7 +540,10 @@ def test_los_datos_van_antes_de_revertir_y_la_copia_vuelve(tmp_path):
     esperado = ["guardar cooperativa", "guardar seguridad", *_DATOS]
     esperado += ["devolver cooperativa", "devolver seguridad"]
     # Devuelta la copia, la prueba de fuga de siempre y las reversiones
-    esperado += ["fuga cooperativa", "fuga seguridad", "cooperativa desactivar_A.sql"]
+    esperado += ["fuga cooperativa", "fuga seguridad"]
+    # Las posteriores a la fase 4 bajan antes que sus políticas
+    esperado += [f"{base} {n}.down.sql" for base, n, _ in e.POSTERIORES]
+    esperado += ["cooperativa desactivar_A.sql"]
     assert f.registro[inicio : inicio + len(esperado)] == esperado
 
 

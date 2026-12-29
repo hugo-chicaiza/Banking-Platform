@@ -9,8 +9,8 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
-from app.modules.organizacion import segmento, service
 from app.modules.organizacion import repository as repo
+from app.modules.organizacion import segmento, service
 from app.modules.organizacion.schemas import MatrizOficina, PropuestaCierreAgencia
 
 VENTANILLA = {"TipoAgencia": "Ventanilla", "Estado": "A"}
@@ -128,6 +128,4 @@ def test_matriz_vacia_o_repetida_se_rechaza() -> None:
     fila = {"codigoTransaccion": "Deposito", "permitida": True}
     for actividades in ([], [fila, fila]):
         with pytest.raises(ValidationError):
-            MatrizOficina.model_validate(
-                {"actividades": actividades, "motivo": "Alta"}
-            )
+            MatrizOficina.model_validate({"actividades": actividades, "motivo": "Alta"})
