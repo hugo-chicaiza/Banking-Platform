@@ -243,7 +243,8 @@ class _WorkOS:
     def list_sessions(self, *, user_id: str) -> list[Any]:
         self._registrar("list_sessions", user_id)
         return [
-            SimpleNamespace(id="session_a", status="active"),
+            SimpleNamespace(id="session_a", status="active", organization_id=ORG),
+            SimpleNamespace(id="otra", status="active", organization_id="org_otra"),
             SimpleNamespace(id="session_b", status="revoked"),
         ]
 
@@ -256,6 +257,8 @@ class _WorkOS:
 
 @pytest.fixture()
 def base(monkeypatch) -> _Base:
+    monkeypatch.setattr("app.modules.auth.acceso_personal.evento", lambda *_: None)
+    monkeypatch.setattr("app.modules.auth.acceso_personal.despachar", lambda: 0)
     datos = _Base()
 
     def listar_usuarios(_conn, **filtros):
@@ -1825,7 +1828,8 @@ def test_vinculo_solo_con_email_verificado(
     )
 
     esperado = ["vincular user_7 ana@correo.ec"] if vincula else []
-    assert llamadas == [*esperado, "acceso user_7"]
+    # El vínculo aún no implica un ingreso autorizado.
+    assert llamadas == esperado
     assert [e.accion for e in eventos_auditados] == (["VINCULAR"] if vincula else [])
 
 

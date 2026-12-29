@@ -17,10 +17,12 @@ from app.modules.auth import service
 @pytest.fixture
 def entorno(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     orden: list[tuple[str, object]] = []
+    monkeypatch.setattr(service, "get_organizacion_id", lambda: "org_1")
     gestion = MagicMock()
     gestion.list_sessions.return_value = [
-        SimpleNamespace(id="session_a", status="active"),
-        SimpleNamespace(id="session_b", status="active"),
+        SimpleNamespace(id="session_a", status="active", organization_id="org_1"),
+        SimpleNamespace(id="session_b", status="active", organization_id="org_1"),
+        SimpleNamespace(id="externa", status="active", organization_id="org_2"),
         SimpleNamespace(id="session_vieja", status="revoked"),
     ]
     gestion.revoke_session.side_effect = lambda session_id: orden.append(

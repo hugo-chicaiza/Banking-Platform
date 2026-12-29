@@ -333,6 +333,8 @@ RUTAS_POR_SECCION: dict[str, tuple[tuple[str, str], ...]] = {
         ("DELETE", "/api/v1/seguridad/sesiones/{huella}"),
         ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
         ("PUT", "/api/v1/usuarios/{idUsuario}/roles"),
+        ("POST", "/api/v1/usuarios/directorio/sincronizar"),
+        ("POST", "/api/v1/usuarios/directorio/movimientos"),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"),
         ("PUT", "/api/v1/usuarios/{idUsuario}/agencias"),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias/historial"),
