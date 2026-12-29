@@ -5,12 +5,14 @@ nada se le suma. Se deja constancia del delegante en la petición; los servicios
 consultan para no dejarle decidir sobre lo del delegante o de quien encargó.
 """
 
+import logging
 from collections.abc import Iterable
 from datetime import date, datetime
 from typing import cast
 
 from fastapi import HTTPException, Request
 from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
@@ -65,6 +67,7 @@ RUTAS = tuple(
 
 _MARCA, _JEFES = "encargo", "jefes"
 
+logger = logging.getLogger(__name__)
 # Lo que un servicio consulta sin tener la petición (el id de la ruta no importa)
 Ruta = tuple[str, str]
 CONFIRMAR_DOTACION: Ruta = ("POST", "/api/v1/caja/solicitudes-dotacion/0/confirmacion")
@@ -152,15 +155,8 @@ ACCIONES: dict[str, Ruta] = {
 def mios(usuario: Usuario) -> list[tuple[Delegacion, list[str]]]:
     """Qué puede decidir hoy por cada encargo, con las mismas reglas que `aplica`.
     Se omiten los encargos que no delegan ninguna de estas acciones."""
-    try:
-        delegaciones = _del_usuario(usuario)
-    except HTTPException as error:
-        # Solo informa a la pantalla: sin poder verificar, no se ofrece nada
-        if error.status_code != 503:
-            raise
-        return []
     resultado = []
-    for delegacion in delegaciones:
+    for delegacion in _del_usuario(usuario):
         acciones = [
             clave
             for clave, ruta in ACCIONES.items()
@@ -218,7 +214,12 @@ def acceso_de_credito(usuario: Usuario, accion: str) -> list[Delegacion] | None:
     reemplaza y None si no puede."""
     if "APROBADOR_CREDITO" in usuario.roles and _PERMISO_CREDITO in usuario.permisos:
         return []
-    return jefes_de_credito(usuario, ACCIONES[accion]) or None
+    try:
+        return jefes_de_credito(usuario, ACCIONES[accion]) or None
+    except SQLAlchemyError:
+        # Solo sirve para anunciar puedeDecidir: la consulta sigue sin ello
+        logger.warning("encargo: no se pudo comprobar", exc_info=True)
+        return None
 
 
 def _sin_bloquear(

@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa
@@ -39,6 +40,8 @@ from tests.unit.test_par_i06_encargos import (
 from tests.unit.test_par_i06_reemplazo import MIOS, dia, usuario
 
 __all__ = ["dia", "motor", "solicitud"]
+# Antes de que la fixture de crédito la sustituya
+SOLICITUD_REAL = resolucion.solicitud_en_revision
 CAJERO_VENTANILLA = 70
 VENCIDO = HASTA + timedelta(days=1)
 
@@ -361,7 +364,8 @@ def test_mis_encargos_con_el_proveedor_caido(motor, dia, monkeypatch):
                 respuesta = cliente.get(MIOS)
         finally:
             app.dependency_overrides.clear()
-        assert respuesta.status_code == 200, respuesta.text
+        if respuesta.status_code != 200:
+            return respuesta.status_code
         return [e["idDelegante"] for e in respuesta.json()]
 
     # Falla un delegante: queda lo que sí se puede verificar
@@ -369,8 +373,9 @@ def test_mis_encargos_con_el_proveedor_caido(motor, dia, monkeypatch):
     monkeypatch.setattr(cola, "identidad_vigente", _caido("user_jefe"))
     assert mios() == [SEGUNDO]
     monkeypatch.setattr(identidad, "vigente", _caido("user_reemplazo"))
-    assert mios() == []
-    # Al decidir no se calla: se informa la caída
+    # La propia sí se informa: el front conserva lo último que recibió
+    assert mios() == 503
+    # Al decidir tampoco se calla: se informa la caída
     with pytest.raises(HTTPException) as error:
         reemplazo.aplica(
             MagicMock(
@@ -551,3 +556,29 @@ def test_las_refinanciaciones_pendientes_dicen_si_puede(
     r = credito.get("/api/v1/creditos/refinanciaciones/pendientes")
     assert r.status_code == 200, r.text
     assert r.json()[0]["puedeDecidir"] is esperado
+
+
+def test_puede_decidir_no_retiene_filas(credito, dia, solicitud, monkeypatch):
+    conn, _, _ = solicitud
+    original = resolucion.solicitud_en_revision(conn, 7, "001")
+    monkeypatch.setattr(resolucion, "solicitud_en_revision", SOLICITUD_REAL)
+    cast("dict", original).update(CreadoPor=8, Estado="REVISION_MANUAL")
+    ejecutar = conn.execute.side_effect
+    leidas = []
+
+    def anotar(sentencia, parametros):
+        leidas.append(str(sentencia))
+        respuesta = ejecutar(sentencia, parametros)
+        if sentencia is resolucion._SOLICITUD_LECTURA:
+            respuesta.mappings.return_value.one_or_none.return_value = original
+        return respuesta
+
+    conn.execute.side_effect = anotar
+    quien = usuario()
+    delegaciones = reemplazo.acceso_de_credito(quien, "creditos.solicitud.resolver")
+    argumentos = (conn, 7, "001", quien, delegaciones, 3, FECHA)
+    assert resolucion.puede_decidir(*argumentos)
+    assert leidas and not any("LOCK" in consulta for consulta in leidas)
+    # Un fallo de la base solo apaga el aviso
+    conn.execute.side_effect = SQLAlchemyError("caida")
+    assert resolucion.puede_decidir(*argumentos) is False

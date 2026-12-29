@@ -1,5 +1,6 @@
 """Decisión de refinanciación separada de su eventual aplicación financiera."""
 
+import logging
 from datetime import date
 from typing import Annotated, Literal
 
@@ -7,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import ConfigDict, StringConstraints
 from sqlalchemy import Connection, text
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
@@ -28,6 +30,7 @@ class ResultadoDecision(refinanciacion.RecepcionRevision):
     aprobaciones: int
 
 
+logger = logging.getLogger(__name__)
 _VOTOS_REVISION = text("""
     SELECT UsuarioID,IdDelegante FROM Credito.CreditoRevisionVoto
     WHERE IdRevision=:revision
@@ -64,9 +67,10 @@ def puede_decidir(
             max(fila["NivelRequerido"], minimo),
             ocupados,
         )
-    except HTTPException as error:
-        if error.status_code not in (403, 404, 409, 503):
-            raise
+    except HTTPException:
+        return False
+    except SQLAlchemyError:
+        logger.warning("credito: no se pudo comprobar puedeDecidir", exc_info=True)
         return False
     return True
 

@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -8,6 +9,7 @@ from fastapi import HTTPException
 from pydantic import ConfigDict, Field, StringConstraints
 from sqlalchemy import Connection, text
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
@@ -25,6 +27,7 @@ from app.modules.creditos.schemas import Simulacion, SimulacionRequest
 from app.modules.parametros import general
 
 PERMISO = "cre-solicitar:aprobar"
+logger = logging.getLogger(__name__)
 
 
 class Decision(CamelModel):
@@ -69,6 +72,31 @@ _SOLICITUD = text("""
     JOIN Clientes.Cliente c WITH (HOLDLOCK) ON c.IdCliente=s.IdCliente
     WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia
 """)
+# Las mismas lecturas sin retener filas: solo anuncian, no deciden
+_SOLICITUD_LECTURA = text("""
+    SELECT s.IdSolicitud,s.IdCliente,s.IdGarante,s.CreadoPor,s.Estado,s.Monto,c.Identificacion
+    FROM Credito.CreditoSolicitud s
+    JOIN Clientes.Cliente c ON c.IdCliente=s.IdCliente
+    WHERE s.IdSolicitud=:id AND s.IdAgencia=:agencia
+""")
+_GARANTES = text("""
+    SELECT g.Identificacion, c.Identificacion AS IdentificacionTitular
+    FROM Credito.Garante g WITH (HOLDLOCK)
+    LEFT JOIN Clientes.Cliente c WITH (HOLDLOCK) ON c.IdCliente=g.IdCliente
+    WHERE g.IdGarante=:legado OR EXISTS (
+        SELECT 1 FROM Credito.CreditoGarante v WITH (HOLDLOCK)
+        WHERE v.IdSolicitud=:id AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
+    )
+""")
+_GARANTES_LECTURA = text("""
+    SELECT g.Identificacion, c.Identificacion AS IdentificacionTitular
+    FROM Credito.Garante g
+    LEFT JOIN Clientes.Cliente c ON c.IdCliente=g.IdCliente
+    WHERE g.IdGarante=:legado OR EXISTS (
+        SELECT 1 FROM Credito.CreditoGarante v
+        WHERE v.IdSolicitud=:id AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
+    )
+""")
 _NIVELES = text("""
     SELECT r.Desde,r.Hasta,r.Nivel,r.Votos
     FROM Credito.fn_ConfiguracionVigente('niveles', 0, :fecha) cfg
@@ -87,11 +115,12 @@ _VOTOS = text("""
 """)
 
 
-def solicitud_en_revision(conn: Connection, id_: int, agencia: str) -> RowMapping:
+def solicitud_en_revision(
+    conn: Connection, id_: int, agencia: str, bloquear: bool = True
+) -> RowMapping:
+    consulta = _SOLICITUD if bloquear else _SOLICITUD_LECTURA
     fila = (
-        conn.execute(_SOLICITUD, {"id": id_, "agencia": agencia})
-        .mappings()
-        .one_or_none()
+        conn.execute(consulta, {"id": id_, "agencia": agencia}).mappings().one_or_none()
     )
     if fila is None:
         raise problema(404, "SOLICITUD_NO_ENCONTRADA", "La solicitud no existe.")
@@ -138,12 +167,15 @@ def _excluir_participantes(
     solicitud: RowMapping,
     actor: int,
     usuario: Usuario | None = None,
+    bloquear: bool = True,
 ) -> None:
     if usuario is not None:
         # PAR-I06: por encargo, tampoco lo del delegante (creador, deudor o garante)
         reemplazo.exigir_ajeno(usuario, [solicitud["CreadoPor"]])
         for delegacion in reemplazo.usadas(usuario):
-            _excluir_participantes(conn, solicitud, delegacion.delegante.id_interno)
+            _excluir_participantes(
+                conn, solicitud, delegacion.delegante.id_interno, bloquear=bloquear
+            )
     if actor == solicitud["CreadoPor"]:
         raise problema(403, "APROBADOR_IGUAL_CREADOR", "El creador no puede decidir.")
     documento = expediente.documento_operador(actor)
@@ -151,15 +183,7 @@ def _excluir_participantes(
     if not deudor or str(deudor).strip() == documento:
         raise problema(403, "APROBADOR_ES_DEUDOR", "El deudor no puede decidir.")
     garantes = conn.execute(
-        text("""
-        SELECT g.Identificacion, c.Identificacion AS IdentificacionTitular
-        FROM Credito.Garante g WITH (HOLDLOCK)
-        LEFT JOIN Clientes.Cliente c WITH (HOLDLOCK) ON c.IdCliente=g.IdCliente
-        WHERE g.IdGarante=:legado OR EXISTS (
-            SELECT 1 FROM Credito.CreditoGarante v WITH (HOLDLOCK)
-            WHERE v.IdSolicitud=:id AND v.IdGarante=g.IdGarante AND v.Estado='Activo'
-        )
-    """),
+        _GARANTES if bloquear else _GARANTES_LECTURA,
         {"legado": solicitud["IdGarante"], "id": solicitud["IdSolicitud"]},
     ).all()
     if any(
@@ -182,7 +206,7 @@ def admite_voto(
     quien = replace(usuario)
     reemplazo.usar(quien, delegaciones)
     actor = exigir_id_interno(usuario.interno())
-    _excluir_participantes(conn, solicitud, actor, quien)
+    _excluir_participantes(conn, solicitud, actor, quien, bloquear=False)
     if nivel < requerido:
         raise problema(403, "NIVEL_INSUFICIENTE", "El nivel no cubre el monto.")
     reemplazo.puesto_libre(quien, actor, ocupados)
@@ -202,7 +226,7 @@ def puede_decidir(
     if delegaciones is None:
         return False
     try:
-        fila = solicitud_en_revision(conn, id_, agencia)
+        fila = solicitud_en_revision(conn, id_, agencia, False)
         requerido, cantidad = regla(conn, fila["Monto"], fecha, agencia)
         votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
         condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
@@ -215,9 +239,11 @@ def puede_decidir(
             v["IdDelegante"] for v in votos if v["IdDelegante"] is not None
         }
         admite_voto(conn, fila, usuario, delegaciones, nivel, requerido, ocupados)
-    except HTTPException as error:
-        if error.status_code not in (403, 404, 409, 503):
-            raise
+    except HTTPException:
+        return False
+    except SQLAlchemyError:
+        # Es un aviso para la pantalla: no tumba la consulta que lo pide
+        logger.warning("credito: no se pudo comprobar puedeDecidir", exc_info=True)
         return False
     return True
 
