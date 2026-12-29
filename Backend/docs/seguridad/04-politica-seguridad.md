@@ -36,8 +36,8 @@ Controles de cada pull request a `develop` (el análisis dinámico es semanal; d
 | Control de acceso y aislamiento | pruebas de autorización, inventario de rutas, fuga entre entidades (sin base de datos) | pruebas de guardas | cualquier fallo (va dentro de las pruebas) | Obligatorio; la fuga contra SQL Server y las rutas aún no ejercidas, por activar |
 | Dependencias | pip-audit (OSV) sobre `requirements.txt` | npm audit | backend: cualquier vulnerabilidad en producción; frontend: moderada o más en producción, alta o crítica en todo el árbol, salvo excepciones registradas | Obligatorio |
 | Secretos | gitleaks | gitleaks | cualquier secreto en el código o el historial del cambio | Obligatorio |
-| Análisis estático | bandit, semgrep, SonarCloud | semgrep, SonarCloud | backend: cualquier hallazgo de bandit; frontend: cualquier hallazgo de semgrep o la puerta de calidad de SonarCloud | Backend: bandit obligatorio; semgrep y SonarCloud por activar. Frontend: obligatorio |
-| Requisitos con prueba | conteo que solo sube | conteo que solo sube | que el número baje | Por activar |
+| Análisis estático | bandit, semgrep, SonarCloud | semgrep, SonarCloud | backend: cualquier hallazgo de bandit, un hallazgo nuevo de semgrep o bandit, o la puerta de calidad de SonarCloud; frontend: cualquier hallazgo de semgrep o la puerta de calidad de SonarCloud | Obligatorio |
+| Requisitos con prueba | conteo que solo sube | conteo que solo sube | que el número baje | Backend: obligatorio. Frontend: por activar |
 | Datos personales en código y configuración | revisión del pull request | revisión del pull request | dato real de una persona | Por activar (automatizar) |
 | Análisis dinámico | por activar | OWASP ZAP semanal, sin bloquear | hallazgo alto antes de publicar | Por activar |
 | Revisión de otra persona | rama protegida | rama protegida | sin aprobación registrada | Por activar |
