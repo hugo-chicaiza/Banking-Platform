@@ -125,7 +125,15 @@ def accesos(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict[str, Any]
         if ver_corte or op.codigo != "CON-CORTE-E201"
     ]
     creador = any(set(actor.roles) & op.roles_ejecucion for op in operaciones)
-    aprobador = any(op.permite_aprobar(actor) for op in operaciones)
+    delegaciones = cola.delegaciones(actor)
+    aprobador = any(
+        op.permite_aprobar(actor)
+        or any(
+            not op.solo_plataforma and op.permite_aprobar(d.delegante)
+            for d in delegaciones
+        )
+        for op in operaciones
+    )
     return {
         "puedeVer": creador
         or aprobador
@@ -349,7 +357,16 @@ def _es_lectura_supervision(
         if error.status_code != 404:
             raise
         return True
-    return not operacion.permite_aprobar(actor)
+    return not lecturas.puede_decidir(
+        cola,
+        actor,
+        operacion,
+        {
+            "IdAgencia": datos.id_agencia,
+            "SolicitadoPor": datos.solicitante.sujeto,
+            "IdInternoSolicitante": datos.solicitante.id_interno,
+        },
+    )
 
 
 @router.get("/{idSolicitud}", response_model=SolicitudDetalle)

@@ -29,6 +29,9 @@ recibe tokens: solo la cookie `__Host-` cifrada.
 | E-2 | Elevación | Un ADMIN se quita a sí mismo o al último administrador | Regla del último ADMIN; pestañas de Seguridad no configurables | — |
 | E-3 | Elevación | Una persona aprueba su propia solicitud | Aprobación de dos personas con identidades distintas (E0-08) | — |
 | E-4 | Elevación | Mostrar una pestaña a un rol hace creer que tiene acceso | La configuración de pestañas solo cambia el menú; cada API valida rol o permiso | — |
+| E-5 | Elevación | Un administrador se entrega las aprobaciones de otro con un encargo | Quien registra no puede ser el reemplazo; delegante revalidado en cada decisión; auditoría (PAR-I06) | Doble aprobación del alta de encargos, por decidir |
+| E-6 | Elevación | El reemplazo aprueba fuera de plazo, lo propio o lo del delegante | Vigencia por fechas y revocación leídas en cada decisión; sin encadenar; nunca quien solicitó ni su delegante; `AUDITOR` no reemplaza | — |
+| R-2 | Repudio | No saber por quién se aprobó | El reemplazo actúa con su identidad; `IdEncargo` en la solicitud y delegante en el evento | — |
 
 ## Casos de abuso
 Un administrador malicioso se asigna un permiso de contabilidad para aprobar sus propios asientos → mitigado por la

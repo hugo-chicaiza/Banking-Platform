@@ -65,6 +65,12 @@ def _evaluar_alertas() -> Conteo:
     return tarea_evaluar()
 
 
+def _avisar_fin_encargos() -> Conteo:
+    from app.modules.organizacion.tareas import avisar_fin
+
+    return avisar_fin()
+
+
 def _vencer_tarjetas() -> Conteo:
     from app.modules.tarjetas.tareas import vencer
 
@@ -156,6 +162,7 @@ TAREAS: dict[str, Tarea] = {
     "AUD_ARCHIVAR": Tarea("AUD_ARCHIVAR", _archivar_bitacora),
     "AUD_EVALUAR_ALERTAS": Tarea("AUD_EVALUAR_ALERTAS", _evaluar_alertas),
     "TAR_VENCER": Tarea("TAR_VENCER", _vencer_tarjetas),
+    "ORG_ENCARGO_FIN": Tarea("ORG_ENCARGO_FIN", _avisar_fin_encargos),
     "TAR_ANULAR_NO_RETIRADAS": Tarea(
         "TAR_ANULAR_NO_RETIRADAS", _anular_tarjetas_no_retiradas
     ),
@@ -174,6 +181,7 @@ CADENCIAS: dict[str, Cadencia] = {
     "APR_AUD_RELEVO": cada(60),
     "APR_RESUMEN_ANTIGUAS": diaria("00:01"),
     "CTA_ANULAR_SIN_DEPOSITO": diaria("00:02"),
+    "ORG_ENCARGO_FIN": diaria("00:03"),
     "CTA_INACTIVIDAD": diaria("00:05"),
     "CTA_LIBERAR_RETENCIONES": diaria("00:05"),
     "ATM06_RECUPERACION": cada(60),

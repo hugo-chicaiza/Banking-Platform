@@ -72,6 +72,9 @@ class _Resultado:
     def scalar_one_or_none(self):
         return self._scalar
 
+    def all(self):
+        return []
+
     def scalar_one(self):
         return self._scalar
 

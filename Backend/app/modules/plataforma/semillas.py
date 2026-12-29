@@ -538,6 +538,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "EventoDetalleArchivo EventoPendiente VerificacionIntegridad"
         ),
         "Organizacion": (
+            "Cargo Encargo Ocupacion Unidad "
             "UsuarioAgencia UsuarioAgenciaHistorial UsuarioAtajoInicio Usuarios"
         ),
         "Seguridad": (
