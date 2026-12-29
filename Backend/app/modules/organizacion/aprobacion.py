@@ -12,6 +12,7 @@ from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.organizacion import repository, service
 from app.modules.organizacion.schemas import (
     PropuestaBajaAgencia,
+    PropuestaCierreAgencia,
     PropuestaEliminacionAgencia,
 )
 
@@ -38,8 +39,16 @@ class BajaAgencia:
         objetivo: Objetivo,
         contenido: dict[str, Any],
         fila: dict[str, Any],
-    ) -> tuple[PropuestaBajaAgencia | PropuestaEliminacionAgencia, str, str]:
+    ) -> tuple[
+        PropuestaBajaAgencia | PropuestaEliminacionAgencia | PropuestaCierreAgencia,
+        str,
+        str,
+    ]:
         try:
+            if contenido.get("estado") == "C":
+                cierre = PropuestaCierreAgencia.model_validate(contenido)
+                service.validar_cierre(conn, objetivo.id, fila)
+                return cierre, str(fila["Estado"]).rstrip(), "C"
             if contenido.get("estado") == "E":
                 eliminacion = PropuestaEliminacionAgencia.model_validate(contenido)
                 service.validar_eliminacion(conn, objetivo.id, fila)
@@ -59,6 +68,12 @@ class BajaAgencia:
     ) -> Plan:
         fila = self._leer(conn, objetivo)
         datos, _, destino = self._cambio(conn, objetivo, contenido, fila)
+        if isinstance(datos, PropuestaCierreAgencia) and datos.fecha_cierre > hoy:
+            raise problema(
+                422,
+                "FECHA_CIERRE_FUTURA",
+                "Solicite el cierre en la fecha en que la oficina deja de atender.",
+            )
         antes = service.a_respuesta(fila).model_dump(mode="json", by_alias=True)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
@@ -82,8 +97,16 @@ class BajaAgencia:
         id_solicitud: int,
     ) -> None:
         fila = self._leer(conn, objetivo)
-        _, anterior, destino = self._cambio(conn, objetivo, contenido, fila)
-        if not repository.actualizar_estado(conn, objetivo.id, anterior, destino):
+        datos, anterior, destino = self._cambio(conn, objetivo, contenido, fila)
+        if isinstance(datos, PropuestaCierreAgencia):
+            aplicado = repository.cerrar_agencia(
+                conn, objetivo.id, anterior, datos.model_dump()
+            )
+        else:
+            aplicado = repository.actualizar_estado(
+                conn, objetivo.id, anterior, destino
+            )
+        if not aplicado:
             raise problema(
                 409, "SOLICITUD_DESACTUALIZADA", "La agencia cambio de estado."
             )

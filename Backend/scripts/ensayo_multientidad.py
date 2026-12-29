@@ -78,6 +78,7 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612251200_multientidad_reclasificar",
         "202612251201_multientidad_default_contexto",
         "202612281000_multientidad_entidad_varias_filas",
+        "202612291200_par_i01_oficinas",
     ),
     "seguridad": (
         "202612251201_multientidad_default_contexto",
@@ -94,6 +95,10 @@ YA_APLICADA = {
     "202612281000_multientidad_entidad_varias_filas": (
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.check_constraints "
         "WHERE name = N'CK_Entidad_UnaFila') THEN 0 ELSE 1 END"
+    ),
+    "202612291200_par_i01_oficinas": (
+        "SELECT CASE WHEN OBJECT_ID(N'Organizacion.ActividadOficina') IS NULL "
+        "THEN 0 ELSE 1 END"
     ),
     "202612281100_plataforma_alta_eventos": (
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM Auditoria.TipoEvento "

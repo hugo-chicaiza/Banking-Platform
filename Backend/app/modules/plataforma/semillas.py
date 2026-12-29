@@ -122,7 +122,21 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         ("TipoAgencia",),
         id="IdAgencia",
         filtros=(("TipoAgencia", ("Matriz",)),),
-        sobreescrituras=(("Telefono", None), ("Direccion", None)),
+        # Datos de la oficina de la plantilla: la cooperativa nueva registra los suyos
+        sobreescrituras=(
+            ("Telefono", None),
+            ("Direccion", None),
+            ("CodigoSeps", None),
+            ("Responsable", None),
+            ("ResolucionApertura", None),
+            ("FechaInformeAsambleaApertura", None),
+            ("PermisoFuncionamiento", None),
+            ("FechaCierre", None),
+            ("ResolucionCierre", None),
+            ("FechaAvisoCierre", None),
+            ("CierreDispuestoPorControl", None),
+            ("FechaInformeAsambleaCierre", None),
+        ),
     ),
     TablaSemilla(
         *_CUENTA,
@@ -452,6 +466,8 @@ EXCLUIDAS = {
     "Parametros.CampoValor": "son valores de los registros de cada entidad",
     "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
     "Canal.HorarioAtencion": "cada entidad define su horario de atención",
+    "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
+    "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
 }
 
 # Propias que nunca se siembran: datos de socios, operación, historial o estructura

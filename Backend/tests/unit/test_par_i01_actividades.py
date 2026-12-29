@@ -1,7 +1,7 @@
 """PAR-006: la matriz de actividades por tipo de oficina y su aplicación en el núcleo."""
 
 from typing import Any
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
@@ -52,9 +52,7 @@ def test_admite(monkeypatch: pytest.MonkeyPatch, filas: list[dict]) -> None:
         [_fila("Desembolso_Credito", True, 8)],  # permiso de otro producto
     ],
 )
-def test_rechaza_con_motivo(
-    monkeypatch: pytest.MonkeyPatch, filas: list[dict]
-) -> None:
+def test_rechaza_con_motivo(monkeypatch: pytest.MonkeyPatch, filas: list[dict]) -> None:
     with pytest.raises(HTTPException) as error:
         _verificar(monkeypatch, filas)
     assert error.value.status_code == 409

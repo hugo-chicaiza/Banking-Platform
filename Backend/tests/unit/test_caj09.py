@@ -475,9 +475,7 @@ def test_caj09_oficina_sin_permiso_rechaza_con_motivo(
     monkeypatch.setattr(
         nucleo.actividades,
         "verificar",
-        Mock(
-            side_effect=problema(409, "ACTIVIDAD_NO_PERMITIDA_EN_OFICINA", motivo)
-        ),
+        Mock(side_effect=problema(409, "ACTIVIDAD_NO_PERMITIDA_EN_OFICINA", motivo)),
     )
     r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
     assert r.status_code == 409, r.text

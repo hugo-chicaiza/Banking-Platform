@@ -381,6 +381,8 @@ entidad GET /api/v1/cuentas/{idCuenta}/saldo
 entidad POST /api/v1/cuentas/{idCuenta}/subproducto
 entidad GET /api/v1/cuentas/{idCuenta}/subproductos-destino
 entidad GET /api/v1/institucion/sesion
+entidad GET /api/v1/organizacion/actividades-oficina
+entidad PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}
 entidad GET /api/v1/organizacion/agencias
 entidad POST /api/v1/organizacion/agencias
 entidad GET /api/v1/organizacion/agencias/{id_agencia}
@@ -388,11 +390,16 @@ entidad PATCH /api/v1/organizacion/agencias/{id_agencia}
 entidad GET /api/v1/organizacion/agencias/{id_agencia}/bovedas
 entidad POST /api/v1/organizacion/agencias/{id_agencia}/bovedas
 entidad PATCH /api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado
+entidad GET /api/v1/organizacion/agencias/{id_agencia}/cierre
+entidad POST /api/v1/organizacion/agencias/{id_agencia}/cierre
+entidad POST /api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion
 entidad PATCH /api/v1/organizacion/agencias/{id_agencia}/estado
 entidad POST /api/v1/organizacion/agencias/{id_agencia}/restauracion
 entidad GET /api/v1/organizacion/entidad
 entidad PATCH /api/v1/organizacion/entidad
 entidad POST /api/v1/organizacion/entidad
+entidad GET /api/v1/organizacion/entidad/segmentos
+entidad POST /api/v1/organizacion/entidad/segmentos
 entidad GET /api/v1/parametros
 entidad POST /api/v1/parametros/campos-adicionales/{ambito}
 entidad GET /api/v1/parametros/comisiones

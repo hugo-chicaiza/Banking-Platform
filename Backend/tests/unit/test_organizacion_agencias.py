@@ -134,7 +134,13 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
         agencias={
             "001": _fila("001", "MTZ-UIO", "Matriz"),
             "002": _fila("002", "SUC-SGQ"),
-            "003": _fila("003", "SUC-GYE", Estado="I"),
+            "003": _fila(
+                "003",
+                "SUC-GYE",
+                Estado="I",
+                ResolucionApertura="CA-2026-01",
+                PermisoFuncionamiento="SEPS-2026-01",
+            ),
             "004": _fila("004", "SUC-CUE", Estado="C"),
         }
     )
@@ -208,6 +214,20 @@ def test_crea_agencia_inactiva(cliente, bd, conn, bandeja) -> None:
         "telefono": "032 123 456",
         "direccion": "Av. Cevallos y Montalvo",
         "fechaCreacion": "2026-11-12T09:00:00-05:00",
+        **dict.fromkeys(
+            (
+                "codigoSeps",
+                "responsable",
+                "resolucionApertura",
+                "fechaInformeAsambleaApertura",
+                "permisoFuncionamiento",
+                "fechaCierre",
+                "resolucionCierre",
+                "fechaAvisoCierre",
+                "cierreDispuestoPorControl",
+                "fechaInformeAsambleaCierre",
+            )
+        ),
     }
     conn.commit.assert_called_once()
     argumentos = bandeja.call_args.args
@@ -484,9 +504,10 @@ def test_repositorio_inserta_id_siguiente_de_la_entidad() -> None:
     assert "NOCOUNT" not in sentencia_numero
     assert "SET @numero = (" in otras
     assert "SELECT @numero =" not in otras
-    sentencia_insert, parametros = conexion.execute.call_args_list[1].args
-    assert "INSERT INTO Organizacion.Agencia" in str(sentencia_insert)
-    assert parametros["id_agencia"] == "003"
+    (sentencia_insert,) = conexion.execute.call_args_list[1].args
+    assert 'INSERT INTO "Organizacion"."Agencia"' in str(sentencia_insert)
+    parametros = sentencia_insert.compile().params
+    assert parametros["IdAgencia"] == "003" and parametros["Estado"] == "I"
     assert "id_agencia" not in datos
 
 
@@ -844,18 +865,17 @@ def test_update_rechaza_campos_no_editables() -> None:
         repo.actualizar_agencia(MagicMock(), "002", {"id_agencia": "003"})
 
 
-def test_update_usa_sql_fijo_con_banderas() -> None:
+def test_update_solo_escribe_los_campos_presentes() -> None:
     conexion = MagicMock()
     conexion.execute.return_value.rowcount = 1
 
     assert repo.actualizar_agencia(conexion, "002", {"estado": "I"}) == 1
 
-    sentencia, parametros = conexion.execute.call_args.args
-    sql = str(sentencia)
-    assert "IdAgencia =" not in sql.split("WHERE")[0]  # IdAgencia nunca se asigna
-    assert "FechaCreacion" not in sql
-    assert parametros["con_estado"] == 1 and parametros["estado"] == "I"
-    assert parametros["con_codigo"] == 0 and parametros["id_agencia_actual"] == "002"
+    (sentencia,) = conexion.execute.call_args.args
+    asignado = str(sentencia).split("WHERE")[0]
+    assert "IdAgencia" not in asignado  # IdAgencia nunca se asigna
+    assert "Estado" in asignado and "Codigo" not in asignado
+    assert sorted(sentencia.compile().params.values()) == ["002", "I"]
 
 
 def test_lectura_bloqueada_para_patch() -> None:

@@ -118,9 +118,7 @@ def listar(conn: Connection, tipo_agencia: str | None) -> list[dict]:
         _MATRIZ.c.CodigoTransaccion.label("codigo_transaccion"),
         _MATRIZ.c.IdProducto.label("id_producto"),
         _MATRIZ.c.Permitida.label("permitida"),
-    ).order_by(
-        _MATRIZ.c.TipoAgencia, _MATRIZ.c.CodigoTransaccion, _MATRIZ.c.IdProducto
-    )
+    ).order_by(_MATRIZ.c.TipoAgencia, _MATRIZ.c.CodigoTransaccion, _MATRIZ.c.IdProducto)
     if tipo_agencia is not None:
         consulta = consulta.where(_MATRIZ.c.TipoAgencia == tipo_agencia)
     return [dict(f) for f in conn.execute(consulta).mappings()]
