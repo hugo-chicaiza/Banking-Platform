@@ -545,25 +545,34 @@ def detalle(
     )
     if fila is None:
         return None
-    lista = conn.execute(
-        select(
-            i.Canal,
-            i.Proveedor,
-            i.Numero,
-            i.DestinoEnmascarado,
-            i.Resultado,
-            i.Detalle,
-            i.InicioUtc,
-            i.FinUtc,
+    # Se leen completas: la conexión no admite dos resultados abiertos
+    lista = (
+        conn.execute(
+            select(
+                i.Canal,
+                i.Proveedor,
+                i.Numero,
+                i.DestinoEnmascarado,
+                i.Resultado,
+                i.Detalle,
+                i.InicioUtc,
+                i.FinUtc,
+            )
+            .where(_intentos_de(id_envio))
+            .order_by(i.IdIntento)
         )
-        .where(_intentos_de(id_envio))
-        .order_by(i.IdIntento)
-    ).mappings()
-    esperas = conn.execute(
-        select(a.Motivo, a.RegistradoUtc, a.HastaUtc)
-        .where(a.IdEntidad == _EN_CURSO, a.IdEnvio == id_envio)
-        .order_by(a.IdAplazamiento)
-    ).mappings()
+        .mappings()
+        .all()
+    )
+    esperas = (
+        conn.execute(
+            select(a.Motivo, a.RegistradoUtc, a.HastaUtc)
+            .where(a.IdEntidad == _EN_CURSO, a.IdEnvio == id_envio)
+            .order_by(a.IdAplazamiento)
+        )
+        .mappings()
+        .all()
+    )
     return (
         {str(k): v for k, v in fila.items()},
         [{str(k): v for k, v in f.items()} for f in lista],
