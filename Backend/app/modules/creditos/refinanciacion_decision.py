@@ -3,13 +3,16 @@
 from datetime import date
 from typing import Annotated, Literal
 
+from fastapi import HTTPException
 from pydantic import ConfigDict, StringConstraints
 from sqlalchemy import Connection, text
+from sqlalchemy.engine import RowMapping
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.security.auth import Usuario
 from app.modules.aprobaciones import reemplazo
+from app.modules.aprobaciones.servicio import Delegacion
 from app.modules.creditos import refinanciacion, resolucion
 
 
@@ -23,6 +26,49 @@ class DecisionRevision(CamelModel):
 
 class ResultadoDecision(refinanciacion.RecepcionRevision):
     aprobaciones: int
+
+
+_VOTOS_REVISION = text("""
+    SELECT UsuarioID,IdDelegante FROM Credito.CreditoRevisionVoto
+    WHERE IdRevision=:revision
+""")
+
+
+def puede_decidir(
+    conn: Connection,
+    fila: RowMapping,
+    *,
+    agencia: str,
+    usuario: Usuario,
+    delegaciones: list[Delegacion] | None,
+    nivel: int,
+    fecha: date,
+) -> bool:
+    """PAR-I06: lo que respondería `decidir` a este usuario sobre esta revisión."""
+    if delegaciones is None or fila["estado"] != "PENDIENTE":
+        return False
+    try:
+        minimo, _ = resolucion.regla(
+            conn, fila["capital"] + fila["interes_capitalizado"], fecha, agencia
+        )
+        votos = conn.execute(_VOTOS_REVISION, {"revision": fila["id_revision"]}).all()
+        ocupados = {v.UsuarioID for v in votos} | {
+            v.IdDelegante for v in votos if v.IdDelegante is not None
+        }
+        resolucion.admite_voto(
+            conn,
+            fila,
+            usuario,
+            delegaciones,
+            nivel,
+            max(fila["NivelRequerido"], minimo),
+            ocupados,
+        )
+    except HTTPException as error:
+        if error.status_code not in (403, 404, 409, 503):
+            raise
+        return False
+    return True
 
 
 def decidir(

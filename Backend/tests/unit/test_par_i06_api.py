@@ -20,7 +20,7 @@ from app.modules.aprobaciones import identidad, reemplazo, router
 from app.modules.caja import recuento, service
 from app.modules.caja import repository as caja_repo
 from app.modules.caja.router import router as caja_router
-from app.modules.creditos import resolucion, solicitudes_api
+from app.modules.creditos import refinanciacion_api, resolucion, solicitudes_api
 from tests.boveda_contexto import BASE as BOVEDA
 from tests.boveda_contexto import BovedaContexto
 from tests.caja_contexto import BASE as CAJA_BASE
@@ -387,3 +387,119 @@ def test_mis_encargos_con_el_proveedor_caido(motor, dia, monkeypatch):
             usuario(),
         )
     assert error.value.status_code == 503
+
+
+# --- puedeDecidir -----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "caso,esperado",
+    [
+        ("sin_conflicto", True),
+        ("propia", False),
+        ("del_delegante", False),
+        ("de_quien_encargo", False),
+        ("delegante_ya_voto", False),
+        ("nivel", False),
+        ("sin_encargo", False),
+        ("con_su_rol", True),
+    ],
+)
+def test_puede_decidir_coincide_con_la_decision(
+    credito, dia, solicitud, caso, esperado
+):
+    """La misma solicitud: lo que anuncia puedeDecidir es lo que hace el POST."""
+    conn, votos, _ = solicitud
+    fila = cast("dict", resolucion.solicitud_en_revision(conn, 7, "001"))
+    # El encargo lo registra ADMINISTRADOR y lo aprueba SEGUNDO
+    autor = {"propia": REEMPLAZO, "del_delegante": JEFE, "de_quien_encargo": SEGUNDO}
+    fila["CreadoPor"] = autor.get(caso, 8)
+    if caso == "delegante_ya_voto":
+        votos.append({"UsuarioID": JEFE, "Decision": "APROBAR", "IdDelegante": None})
+    if caso == "sin_encargo":
+        dia["hoy"] = VENCIDO
+    quien = usuario()
+    if caso == "con_su_rol":
+        quien = replace(
+            usuario(roles=("APROBADOR_CREDITO",)),
+            permisos=("cre-solicitar:aprobar",),
+        )
+        dia["hoy"] = VENCIDO
+    nivel = 2 if caso == "nivel" else 3
+    delegaciones = reemplazo.acceso_de_credito(quien, "creditos.solicitud.resolver")
+
+    assert (
+        resolucion.puede_decidir(conn, 7, "001", quien, delegaciones, nivel, FECHA)
+        is esperado
+    )
+    # Consultar no deja al usuario marcado como reemplazo ni registra votos
+    assert len(votos) == (1 if caso == "delegante_ya_voto" else 0)
+
+
+def test_el_expediente_devuelve_puede_decidir(credito, dia, monkeypatch):
+    consultado = solicitudes_api.expediente.Expediente.model_construct(
+        garantes=[], historial=[]
+    )
+    monkeypatch.setattr(
+        solicitudes_api.expediente, "consultar", lambda *a, **k: consultado
+    )
+    monkeypatch.setattr(solicitudes_api.resolucion, "puede_decidir", lambda *_: True)
+    conn = MagicMock()
+    _sesion(conn)
+    r = credito.get("/api/v1/creditos/solicitudes/7/expediente-aprobacion")
+    assert consultado.puede_decidir is True, r.text
+
+
+@pytest.mark.parametrize(
+    "creado_por,estado,esperado",
+    [
+        (8, "PENDIENTE", True),
+        (JEFE, "PENDIENTE", False),
+        (REEMPLAZO, "PENDIENTE", False),
+        (8, "PENDIENTE_APLICACION", False),
+    ],
+)
+def test_las_refinanciaciones_pendientes_dicen_si_puede(
+    credito, dia, monkeypatch, creado_por, estado, esperado
+):
+    for modulo in (refinanciacion_api.expediente, resolucion.expediente):
+        monkeypatch.setattr(modulo, "documento_operador", lambda _: "QA")
+    monkeypatch.setattr(
+        refinanciacion_api.configuracion, "fecha_contable", lambda _: FECHA
+    )
+    monkeypatch.setattr(resolucion, "regla", lambda *_: (3, 1))
+    monkeypatch.setattr(
+        refinanciacion_api.politica_roles,
+        "vigente",
+        lambda: MagicMock(niveles={"APROBADOR_CREDITO": 3}),
+    )
+    fila = {
+        "id_credito": 1,
+        "id_revision": 2,
+        "numero_credito": "C-1",
+        "tipo": next(iter(refinanciacion_api.refinanciacion.TipoRevision)),
+        "estado": estado,
+        "capital": Decimal(100),
+        "plazo_meses": 12,
+        "cuota_propuesta": Decimal(10),
+        "interes_capitalizado": Decimal(0),
+        "motivo": "QA",
+        "CreadoPor": creado_por,
+        "IdSolicitud": 7,
+        "NivelRequerido": 3,
+        "IdGarante": None,
+        "Identificacion": "DEUDOR",
+    }
+    conn = MagicMock()
+
+    def ejecutar(sentencia, _=None):
+        respuesta = MagicMock()
+        respuesta.mappings.return_value.all.return_value = [fila]
+        respuesta.all.return_value = []
+        return respuesta
+
+    conn.execute.side_effect = ejecutar
+    _sesion(conn)
+    r = credito.get("/api/v1/creditos/refinanciaciones/pendientes")
+    assert r.status_code == 200, r.text
+    assert r.json()[0]["puedeDecidir"] is esperado

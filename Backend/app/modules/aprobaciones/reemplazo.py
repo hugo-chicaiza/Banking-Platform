@@ -213,6 +213,14 @@ def jefes_de_credito(usuario: Usuario, ruta: Ruta) -> list[Delegacion]:
     return usadas(usuario) or _sin_bloquear(usuario, _CREDITO, _PERMISO_CREDITO, ruta)
 
 
+def acceso_de_credito(usuario: Usuario, accion: str) -> list[Delegacion] | None:
+    """Con qué puede decidir `accion`: [] con su propio acceso, los encargos si
+    reemplaza y None si no puede."""
+    if "APROBADOR_CREDITO" in usuario.roles and _PERMISO_CREDITO in usuario.permisos:
+        return []
+    return jefes_de_credito(usuario, ACCIONES[accion]) or None
+
+
 def _sin_bloquear(
     usuario: Usuario, roles: frozenset[str], permiso: str | None, ruta: Ruta
 ) -> list[Delegacion]:

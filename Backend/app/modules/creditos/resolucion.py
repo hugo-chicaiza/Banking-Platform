@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Annotated, Literal
@@ -11,7 +12,9 @@ from sqlalchemy.engine import RowMapping
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
 from app.core.security.auth import Usuario
+from app.core.security.operador import exigir_id_interno
 from app.modules.aprobaciones import reemplazo
+from app.modules.aprobaciones.servicio import Delegacion
 from app.modules.creditos import (
     consentimiento_seguro,
     expediente,
@@ -163,6 +166,60 @@ def _excluir_participantes(
         documento in {str(dato).strip() for dato in fila if dato} for fila in garantes
     ):
         raise problema(403, "APROBADOR_ES_GARANTE", "El garante no puede decidir.")
+
+
+def admite_voto(
+    conn: Connection,
+    solicitud: RowMapping,
+    usuario: Usuario,
+    delegaciones: list[Delegacion],
+    nivel: int,
+    requerido: int,
+    ocupados: set[int],
+) -> None:
+    """Los rechazos de una decisión por quien decide, sin registrar nada."""
+    # Copia sin lo ya leído: comprobar una fila no marca las siguientes
+    quien = replace(usuario)
+    reemplazo.usar(quien, delegaciones)
+    actor = exigir_id_interno(usuario.interno())
+    _excluir_participantes(conn, solicitud, actor, quien)
+    if nivel < requerido:
+        raise problema(403, "NIVEL_INSUFICIENTE", "El nivel no cubre el monto.")
+    reemplazo.puesto_libre(quien, actor, ocupados)
+
+
+def puede_decidir(
+    conn: Connection,
+    id_: int,
+    agencia: str,
+    usuario: Usuario,
+    delegaciones: list[Delegacion] | None,
+    nivel: int,
+    fecha: date,
+) -> bool:
+    """PAR-I06: lo que respondería `decidir` a este usuario; la pantalla no ofrece
+    una decisión que se va a rechazar."""
+    if delegaciones is None:
+        return False
+    try:
+        fila = solicitud_en_revision(conn, id_, agencia)
+        requerido, cantidad = regla(conn, fila["Monto"], fecha, agencia)
+        votos = conn.execute(_VOTOS, {"id": id_}).mappings().all()
+        condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
+        if condiciones is not None:
+            requerido = max(requerido, condiciones["NivelRequerido"])
+            cantidad = condiciones["VotosRequeridos"]
+        if sum(v["Decision"] == "APROBAR" for v in votos) >= cantidad:
+            return False
+        ocupados = {v["UsuarioID"] for v in votos} | {
+            v["IdDelegante"] for v in votos if v["IdDelegante"] is not None
+        }
+        admite_voto(conn, fila, usuario, delegaciones, nivel, requerido, ocupados)
+    except HTTPException as error:
+        if error.status_code not in (403, 404, 409, 503):
+            raise
+        return False
+    return True
 
 
 def _plan(
