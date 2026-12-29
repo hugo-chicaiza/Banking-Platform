@@ -71,20 +71,45 @@ efectivo y las solicitudes de dinero pendientes. Mientras tanto, los totales de 
 
 Todo ocurre en una sola transacción:
 
-1. Toma el applock de contabilización. Es exclusivo, así que espera a que terminen el
+1. Comprueba que el día existe, es contable y ya terminó. Un intento de cerrar el día en
+   curso se rechaza aquí, sin desviar ninguna operación.
+2. Reserva el día (`bloquear_dia_contable`). Espera hasta 10 segundos a las operaciones que
+   ya lo fijaron; las que llegan desde ese momento toman el siguiente día contable.
+3. Toma el applock de contabilización. Es exclusivo, así que espera a que terminen el
    motor, bóveda y las aprobaciones de asientos en curso, y las detiene hasta el commit.
-2. Valida el día y bloquea su fila con `UPDLOCK, HOLDLOCK`.
-3. Corre los pasos.
-4. Si todos pasan, inserta el día **directamente como `CERRADO`**, con `NumeroAsientos`,
+4. Valida el día y su orden, y bloquea su fila con `UPDLOCK, HOLDLOCK`.
+5. Corre los pasos.
+6. Si todos pasan, inserta el día **directamente como `CERRADO`**, con `NumeroAsientos`,
    `TotalDebitos` y `TotalCreditos`.
 
 Si un paso falla, la transacción termina sin escribir nada. No hay `EN_CIERRE`: llegará,
 con su reintento, cuando haya pasos que escriban asientos (los devengos de E6-13 y E9-13).
 
+### Operaciones mientras se cierra el día (PAR-I03, #868)
+
+El cierre no rechaza operaciones. Cada una elige su día contable y lo retiene en un solo
+paso, con `fijar_fecha_contable` (ver [AC-02](AC-02-fecha-contable.md)):
+
+| La operación llega… | Fecha real | Fecha contable |
+|---|---|---|
+| antes que el cierre | D | D. El cierre la espera y la cuenta en sus totales. |
+| con el cierre de D en curso | D | el siguiente día contable abierto |
+| con D ya cerrado o en `EN_CIERRE` | D | el siguiente día contable abierto |
+
+- Son bloqueos de SQL Server por entidad y por día: compartido para las operaciones y
+  exclusivo para el cierre. Cerrar D no bloquea el día D+1.
+- La operación nunca espera por el día (`@LockTimeout = 0`), así que no puede formar un
+  interbloqueo con el cierre.
+- Mientras el cierre está en curso, la operación sí espera el applock de contabilización,
+  hasta 10 segundos; si no lo consigue, recibe 503 `CONTABILIZACION_OCUPADA`. Para acortar
+  esa espera, el cierre tiene que trabajar por lotes, que es otra historia (#1305).
+- Una operación que retiene D cuando el cierre lo pide puede hacer que el cierre reciba el
+  mismo 503 a los 10 segundos. No queda nada escrito y se puede repetir.
+
 **Criterio 4 (ASVS 2.3.4):** el trigger del PR 1 lee `CierreDiario` con `HOLDLOCK` dentro
-de la transacción de cada operación. Por eso:
-- una operación que empezó antes confirma antes, porque el `INSERT` del cierre la espera;
-- una que confirma después recibe 56110, es decir, 409 `DIA_CERRADO`.
+de la transacción de cada operación, y rechaza con 56110, es decir, 409 `DIA_CERRADO`, un
+asiento que aun así llegue a un día cerrado. Queda como última defensa: lo que registra con
+`fijar_fecha_contable` no llega ahí.
 
 ## Auditoría
 
