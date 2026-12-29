@@ -88,6 +88,24 @@ CATALOGOS: dict[str, Catalogo] = {
     c.clave: c
     for c in (
         Catalogo(
+            clave="instituciones-financieras",
+            nombre="Instituciones financieras",
+            descripcion="Vigencia para nuevas órdenes. Las órdenes ya registradas conservan la institución asignada.",
+            tabla="Catalogo.InstitucionFinanciera",
+            comun=True,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Institución")),
+            listar="""
+                SELECT CAST(IdInstitucion AS varchar(10)) AS id, Codigo AS codigo, Nombre AS nombre,
+                       CASE WHEN Activa=1 THEN 'A' ELSE 'I' END AS estado
+                FROM Catalogo.InstitucionFinanciera ORDER BY Nombre,IdInstitucion
+            """,
+            actualizar="""
+                UPDATE Catalogo.InstitucionFinanciera
+                SET Activa = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activa END
+                WHERE IdInstitucion=TRY_CAST(:id AS int)
+            """,
+        ),
+        Catalogo(
             clave="tasas-interes",
             nombre="Tasas de interés",
             descripcion=(
@@ -671,6 +689,30 @@ _CAMPOS_VIGENCIA = (
     Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
     Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
 )
+_INSTITUCIONES_VIGENCIA = replace(
+    CATALOGOS["instituciones-financieras"],
+    campos=(*CATALOGOS["instituciones-financieras"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT CAST(IdInstitucion AS varchar(10)) AS id, Codigo AS codigo, Nombre AS nombre,
+               CASE WHEN Activa=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InstitucionFinanciera ORDER BY Nombre,IdInstitucion
+    """,
+    actualizar="""
+        UPDATE Catalogo.InstitucionFinanciera
+        SET Activa = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activa END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE IdInstitucion=TRY_CAST(:id AS int)
+    """,
+    bloquear_vigencia="""
+        SELECT CAST(IdInstitucion AS varchar(10)) AS id, Codigo AS codigo, Nombre AS nombre,
+               CASE WHEN Activa=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InstitucionFinanciera WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdInstitucion=TRY_CAST(:id AS int)
+    """,
+)
 _TIPOS_DIRECCION_VIGENCIA = replace(
     CATALOGOS["tipos-direccion"],
     campos=(*CATALOGOS["tipos-direccion"].campos, *_CAMPOS_VIGENCIA),
@@ -866,6 +908,10 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        if clave == "instituciones-financieras" and vigencias.instalada(
+            conn, "Catalogo.InstitucionFinanciera"
+        ):
+            return _INSTITUCIONES_VIGENCIA
         if clave == "paises" and vigencias.instalada(conn, "Catalogo.Paises"):
             return _PAISES_VIGENCIA
         if clave == "ciudades" and vigencias.instalada(conn, "Catalogo.Ciudad"):
