@@ -24,7 +24,12 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
-from app.core.api.validaciones import CORREO_OPCIONAL, NOMBRE, RAZON_SOCIAL
+from app.core.api.validaciones import (
+    CORREO_OPCIONAL,
+    RAZON_SOCIAL,
+    RAZON_SOCIAL_OPCIONAL,
+    REPRESENTANTE,
+)
 from app.core.security.cuentas import NumeroProtegido
 from app.modules.boveda.schemas import IdInt, TipoBoveda
 from app.modules.clientes.service import validar_cedula_ecuatoriana, validar_ruc
@@ -532,12 +537,14 @@ class EntidadCreate(CamelModel):
 
     ruc: RucEntidad
     razon_social: Annotated[TextoEntidad, RAZON_SOCIAL]
-    nombre_comercial: str | None = Field(default=None, max_length=150)
+    nombre_comercial: Annotated[str, RAZON_SOCIAL_OPCIONAL] | None = Field(
+        default=None, max_length=150
+    )
     tipo_organizacion: TipoOrganizacionEntidad = "Cooperativa de Ahorro y Credito"
     segmento: SegmentoEntidad | None = None
     numero_resolucion_seps: str | None = Field(default=None, max_length=60)
     fecha_constitucion: date
-    representante_legal: Annotated[TextoEntidad, NOMBRE]
+    representante_legal: Annotated[TextoEntidad, REPRESENTANTE]
     identificacion_representante: IdentificacionRepresentanteEntidad
     telefono: str | None = Field(default=None, max_length=15)
     email: Annotated[str, CORREO_OPCIONAL] | None = Field(default=None, max_length=150)

@@ -6,6 +6,7 @@
 Datos personales: cédula ecuatoriana, RUC de persona natural o número de tarjeta con dígito verificador válido, y
 correo de estructura real (parte local de 2 o más caracteres, terminación de 2 o más letras) en un dominio que no
 sea de ejemplo o reservado (example.com/org/net, .test, .invalid, .local, .localhost, .example) ni de no-respuesta.
+En archivos de pruebas se admiten además los dominios que ya usan sus datos (DOMINIOS_DE_PRUEBAS).
 Los nombres de persona no se buscan: un nombre inventado y uno real tienen la misma forma.
 Contraseñas: en una cadena de conexión, en la línea de órdenes o las variables de sqlcmd y PostgreSQL, en una URI
 de MongoDB o PostgreSQL y al crear o cambiar un usuario o login de SQL. Una variable ($X, ${X}, $(X), {x}, %X%, <x>)
@@ -95,9 +96,19 @@ CORREO = re.compile(
 )
 # Dominios de ejemplo o reservados, y lo que tiene `@` sin ser un correo (logo@2x.png, git@servidor)
 NO_PERSONAL = re.compile(
-    r"(?:(?:^git@)|(?:no-?reply)|(?:[@.](?:example\.(?:com|org|net)|test|invalid|local|localhost|example|png|jpe?g|gif|svg|webp)$))",
+    r"(?:(?:^git@)|(?:^(?:no-?reply|do-?not-?reply)@)|(?:[@.]no-?reply\.)|(?:[@.](?:example\.(?:com|org|net)|test|invalid|local|localhost|example|png|jpe?g|gif|svg|webp)$))",
     re.IGNORECASE,
 )
+
+
+# Dominios de los datos de prueba anteriores a la regla: se admiten solo en archivos de pruebas
+DOMINIOS_DE_PRUEBAS = {"correo.ec", "correo.com", "ejemplo.com"}
+ARCHIVO_DE_PRUEBAS = re.compile(r"(^|/)(tests?|e2e|__tests__)/|\.(test|spec)\.[jt]sx?$")
+
+
+def admitido_en_pruebas(archivo: str, valor: str) -> bool:
+    dominio = valor.rpartition("@")[2].lower()
+    return bool(ARCHIVO_DE_PRUEBAS.search(archivo)) and dominio in DOMINIOS_DE_PRUEBAS
 
 
 def luhn(numero: str) -> bool:
@@ -182,6 +193,8 @@ def main() -> None:
     total = 0
     for archivo, n, texto in agregadas(diff.stdout.replace("\x00", "")):
         for valor, clase in hallazgos(texto):
+            if admitido_en_pruebas(archivo, valor):
+                continue
             if git("grep", "-qF", "-e", valor, BASE).returncode == 0:
                 continue
             total += 1

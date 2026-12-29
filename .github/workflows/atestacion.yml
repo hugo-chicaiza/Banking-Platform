@@ -1,6 +1,7 @@
 # Atestación firmada de lo que se publica: procedencia del paquete y su SBOM (ASVS 15.1.2).
 # La llaman los tres despliegues. El despliegue no depende de este trabajo.
-# Verificar:  gh attestation verify paquete.tar --repo <dueño>/<repositorio>
+# Verificar:  gh attestation verify paquete.tar --repo <dueño>/<repositorio> --source-ref refs/heads/main
+#             --signer-workflow <dueño>/<repositorio>/.github/workflows/atestacion.yml
 name: Atestación
 
 on:

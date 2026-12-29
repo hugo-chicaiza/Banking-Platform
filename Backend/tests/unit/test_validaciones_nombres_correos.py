@@ -82,3 +82,33 @@ def test_edicion_revisa_solo_lo_que_cambia():
     with pytest.raises(HTTPException) as error:
         v.exigir({"nombres": "A"}, nombres=v.DE_NOMBRE)
     assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize(
+    "nombre",
+    ["Nguyễn", "Mª José", "O‘Brien", "Oʼbrien", "D´Ángelo", "Ana\u00a0María"],
+)
+def test_nombres_legitimos(nombre):
+    assert v.es_nombre(nombre)
+
+
+@pytest.mark.parametrize(
+    "invisible", ["\x00", "\x1c", "\x85", "\u200b", "\u200e", "\ufeff"]
+)
+def test_los_caracteres_invisibles_se_rechazan(invisible):
+    assert not v.es_nombre(f"Ana{invisible}")
+    assert not v.es_razon_social(f"Comercial{invisible}")
+    assert not v.es_correo(f"an{invisible}a@example.com")
+
+
+def test_el_representante_admite_coma():
+    assert v.es_representante("Pérez Gil, Juan")
+    assert not v.es_nombre("Pérez Gil, Juan")
+    assert not v.es_representante(",,")
+
+
+@pytest.mark.parametrize(
+    "correo", ["josé@example.com", "ab/c@example.com", "ab#c@example.com"]
+)
+def test_correos_con_caracteres_poco_comunes(correo):
+    assert v.es_correo(correo)

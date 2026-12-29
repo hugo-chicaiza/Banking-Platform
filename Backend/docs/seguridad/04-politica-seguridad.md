@@ -58,8 +58,10 @@ desarrollo local, que hoy no se analiza; si se añade infraestructura de desplie
   Cloudflare con su propia construcción, así que se atesta el build del CI del mismo commit, no los bytes publicados.
   El despliegue no depende de la atestación: en desarrollo un fallo no marca la ejecución; en `main`/`master` la deja
   en rojo y se repite antes de dar por cerrada la publicación. Se verifica con
-  `gh attestation verify <archivo> --repo <dueño>/<repositorio>` (para el SBOM, con
-  `--predicate-type https://cyclonedx.org/bom`).
+  `gh attestation verify <archivo> --repo <dueño>/<repositorio> --source-ref refs/heads/<rama> --signer-workflow
+  <dueño>/<repositorio>/.github/workflows/<flujo>` (rama `main` o `develop` y flujo `atestacion.yml` en el backend;
+  `master` o `develop` y `ci-calidad-y-seguridad.yml` en el frontend). Sin esas dos opciones se aceptaría una firma de
+  cualquier rama o flujo del repositorio. Para el SBOM se añade `--predicate-type https://cyclonedx.org/bom`.
 - Fuentes de vulnerabilidades: OSV, GitHub Advisory Database y avisos de EcuCERT. Se clasifican con la tabla de
   severidad de esta política.
 - Lo crítico se corrige en **7 días** y en ningún caso supera un mes desde que sale el parche.
@@ -80,7 +82,7 @@ Decisiones y coberturas parciales que el responsable de seguridad acepta a sabie
 - Parte del código simulado vive dentro de módulos de negocio y llega a producción apagado (lista en «Componentes y
   dependencias»).
 - El control de datos personales reconoce cédula, RUC de persona natural, tarjeta y correo fuera de los dominios de
-  ejemplo o reservados; no nombres (uno inventado y uno real tienen la misma forma) ni teléfonos.
+  ejemplo o reservados (en archivos de pruebas admite además `correo.ec`, `correo.com` y `ejemplo.com`); no nombres (uno inventado y uno real tienen la misma forma) ni teléfonos.
 - La búsqueda de código temporal o sospechoso antes de entregar solo aplica si la institución contrata el servicio
   de tarjetas.
 - Por activar: registrar, fuera del repositorio, la aprobación de cada alta de acceso a los repositorios.

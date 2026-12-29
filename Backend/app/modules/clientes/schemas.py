@@ -6,12 +6,20 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
+    ValidationInfo,
     field_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import PydanticCustomError
 
 from app.core.api.schemas import CamelModel, Money
-from app.core.api.validaciones import CORREO, NOMBRE, RAZON_SOCIAL
+from app.core.api.validaciones import (
+    CORREO,
+    DE_NOMBRE,
+    DE_RAZON_SOCIAL,
+    NOMBRE,
+    RAZON_SOCIAL,
+)
 from app.core.security.cuentas import NumeroProtegido
 from app.modules.cuentas.schemas import EstadoCuenta, MonedaUsd
 from app.modules.tarjetas.schemas import Tarjeta
@@ -507,6 +515,22 @@ class ClienteReincorporacion(ClienteCreate):
     verificación de antecedentes, que se aprueban juntos en una sola solicitud."""
 
     riesgo: RiesgoCreate
+    # Lo que se ingresa en la petición tiene la forma nueva. La solicitud congelada se relee
+    # como `ClienteCreate`, que no la exige.
+    apellidos: NombrePersona | None = None
+    razon_social: RazonSocial | None = None
+    nombre_comercial: RazonSocial | None = None
+    email: EmailNuevo  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    @field_validator("nombres")
+    @classmethod
+    def forma_de_nombres(cls, valor: str, info: ValidationInfo) -> str:
+        # En una persona jurídica "nombres" guarda la razón social
+        natural = info.data.get("tipo_cliente") == "Natural"
+        cumple, mensaje = DE_NOMBRE if natural else DE_RAZON_SOCIAL
+        if not cumple(valor):
+            raise PydanticCustomError("nombre_invalido", mensaje)
+        return valor
 
 
 class RiesgoDatos(CamelModel):

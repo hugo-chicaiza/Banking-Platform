@@ -544,3 +544,8 @@ def test_datos_guardados_sin_la_forma_nueva_no_impiden_editar(ctx):
     assert r.status_code == 200, r.text
     r = ctx.cliente.patch(RUTA, json={"representanteLegal": "B"})
     assert r.status_code == 422 and r.json()["code"] == "DATOS_INVALIDOS"
+
+
+def test_el_nombre_comercial_que_cambia_no_puede_ser_una_sola_letra(ctx):
+    r = ctx.cliente.patch(RUTA, json={"nombreComercial": "A"})
+    assert r.status_code == 422 and r.json()["code"] == "DATOS_INVALIDOS", r.text
