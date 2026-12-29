@@ -43,6 +43,15 @@ def eventos_auditados(monkeypatch) -> list[audit.EventoAuditoria]:
 
 
 @pytest.fixture(autouse=True)
+def _sin_encargos(monkeypatch):
+    """Nadie tiene encargos (PAR-I06) salvo que la prueba instale otra lectura."""
+    from app.modules.aprobaciones import reemplazo
+
+    monkeypatch.setattr(reemplazo, "_encargos_de", lambda *_: [])
+    monkeypatch.setattr(reemplazo, "_reemplazaba", lambda *_: False)
+
+
+@pytest.fixture(autouse=True)
 def _sin_reglas_de_la_cooperativa(monkeypatch):
     """Sin tipo de cooperativa ni autorizaciones por segmento (PAR-I01)."""
     from app.modules.organizacion import autorizaciones, socios

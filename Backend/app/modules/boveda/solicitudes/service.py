@@ -10,6 +10,7 @@ from sqlalchemy import Connection
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar, exigir_agencia, exigir_id_interno
+from app.modules.aprobaciones import reemplazo
 from app.modules.boveda import repository as boveda_repo
 from app.modules.boveda import service as boveda
 from app.modules.boveda.solicitudes import repository as repo
@@ -214,6 +215,12 @@ def _vigencia(bovedas: dict[int, Fila], fila: Fila) -> None:
             "SOLICITUD_MOVIMIENTO_DESACTUALIZADA",
             "Cambió la agencia de una bóveda.",
         )
+
+
+def _custodia_ajena(fila: Fila, actor: int) -> None:
+    reemplazo.exigir_otro_custodio(
+        actor, fila.get("id_usuario_resolucion"), fila.get("fecha_resolucion")
+    )
 
 
 def _bloquear(conn: Connection, solicitud: int) -> tuple[Fila, dict[int, Fila]]:
@@ -546,6 +553,7 @@ def aprobar(
                 "APROBADOR_IGUAL_SOLICITANTE",
                 "El aprobador debe ser distinto del solicitante.",
             )
+            reemplazo.exigir_ajeno(usuario, [fila["id_usuario_solicitante"]])
             if (
                 fila["estado"]
                 in {"APROBADO", "DESPACHADO", "RECIBIDO", "DEVUELTO", "EJECUTADA"}
@@ -716,6 +724,7 @@ def despachar(
                 "CONFIRMADOR_IGUAL_SOLICITANTE",
                 "El despacho requiere un usuario distinto del solicitante.",
             )
+            _custodia_ajena(fila, actor)
             tipo = fila["tipo_movimiento"]
             if tipo == "ProvisionExterna":
                 raise problema(
@@ -869,6 +878,7 @@ def recibir(
         with conn.begin():
             fila, bovedas = _bloquear(conn, solicitud)
             provision = _preparar_recepcion(fila, usuario, actor, devolver)
+            _custodia_ajena(fila, actor)
             _vigencia(bovedas, fila)
             id_vault = (
                 fila["id_boveda"]
@@ -1017,6 +1027,7 @@ def cerrar_excedente(
                     "ETAPA_NO_APLICA",
                     "Solo el excedente se cierra con comprobante bancario.",
                 )
+            _custodia_ajena(fila, actor)
             salida = repo.movimientos(conn, [solicitud])[solicitud][0]
             contable_repo.bloquear_contabilizacion(conn)
             ahora = contabilidad.ahora_ecuador()
@@ -1078,6 +1089,7 @@ def resolver_sin_ejecucion(
         with conn.begin():
             fila, _ = _bloquear(conn, id_solicitud)
             _agencia_operativa(usuario, fila["id_agencia"])
+            reemplazo.exigir_ajeno(usuario, [fila["id_usuario_solicitante"]])
             ahora = contabilidad.ahora_ecuador()
             if estado == "RECHAZADA" and fila["estado"] == "APROBADO":
                 repo.anular(conn, id_solicitud, actor, ahora, motivo)

@@ -46,6 +46,31 @@ _DE_DECISION = text(
 )
 
 
+_REEMPLAZABA = text(
+    """SELECT 1 FROM Organizacion.Encargo
+    WHERE IdEntidad = :entidad AND IdDelegante = :delegante
+      AND IdSustituto = :sustituto AND Desde <= :fecha AND Hasta >= :fecha
+      AND (FechaRevocacionUTC IS NULL OR CAST(FechaRevocacionUTC AS date) >= :fecha)"""
+)
+
+
+def reemplazaba(seguridad: Engine, delegante: int, sustituto: int, fecha: date) -> bool:
+    """¿`sustituto` estaba a cargo de lo de `delegante` en esa fecha?"""
+    parametros = {
+        "entidad": id_actual(),
+        "delegante": delegante,
+        "sustituto": sustituto,
+        "fecha": fecha,
+    }
+    try:
+        with seguridad.connect() as conn:
+            return conn.execute(_REEMPLAZABA, parametros).first() is not None
+    except ProgrammingError as error:
+        if "42S02" not in str(error.orig):
+            raise
+        return False
+
+
 def vigentes(seguridad: Engine, sustituto: int, fecha: date) -> list[Encargo]:
     try:
         with seguridad.connect() as conn:
