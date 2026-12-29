@@ -53,6 +53,13 @@ desarrollo local, que hoy no se analiza; si se añade infraestructura de desplie
 - Versiones bloqueadas con hash (backend) y `package-lock.json` (frontend), desde los índices oficiales, salvo Pillow:
   se instala desde una URL de este repositorio, con hash (ver `Backend/vendor/pillow/README.md`).
 - Cada ejecución de CI en verde publica la lista de componentes (SBOM).
+- Procedencia: al publicar se firma con la identidad del flujo (atestación de GitHub, registro público de Sigstore)
+  el paquete y su SBOM. En el backend es el mismo contenido que se despliega (`paquete.tar`). El frontend lo publica
+  Cloudflare con su propia construcción, así que se atesta el build del CI del mismo commit, no los bytes publicados.
+  El despliegue no depende de la atestación: en desarrollo un fallo no marca la ejecución; en `main`/`master` la deja
+  en rojo y se repite antes de dar por cerrada la publicación. Se verifica con
+  `gh attestation verify <archivo> --repo <dueño>/<repositorio>` (para el SBOM, con
+  `--predicate-type https://cyclonedx.org/bom`).
 - Fuentes de vulnerabilidades: OSV, GitHub Advisory Database y avisos de EcuCERT. Se clasifican con la tabla de
   severidad de esta política.
 - Lo crítico se corrige en **7 días** y en ningún caso supera un mes desde que sale el parche.
@@ -69,11 +76,11 @@ Decisiones y coberturas parciales que el responsable de seguridad acepta a sabie
 
 - `develop` no exige aprobación de otra persona; la revisión se exige en `main` y `master`.
 - El análisis dinámico no inicia sesión: no prueba lo que hay detrás del inicio de sesión ni las rutas que usan la base.
-- El SBOM lista componentes y versiones, sin información de procedencia.
+- El frontend publicado se reconstruye en Cloudflare: su atestación identifica el build del CI, no lo publicado.
 - Parte del código simulado vive dentro de módulos de negocio y llega a producción apagado (lista en «Componentes y
   dependencias»).
-- El control de datos personales solo reconoce números (cédula, RUC de persona natural y tarjeta), no nombres,
-  correos ni teléfonos.
+- El control de datos personales reconoce cédula, RUC de persona natural, tarjeta y correo fuera de los dominios de
+  ejemplo o reservados; no nombres (uno inventado y uno real tienen la misma forma) ni teléfonos.
 - La búsqueda de código temporal o sospechoso antes de entregar solo aplica si la institución contrata el servicio
   de tarjetas.
 - Por activar: registrar, fuera del repositorio, la aprobación de cada alta de acceso a los repositorios.

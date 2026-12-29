@@ -11,6 +11,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money
+from app.core.api.validaciones import CORREO, NOMBRE, RAZON_SOCIAL
 from app.modules.cuentas.schemas import EstadoCuenta, MonedaUsd
 from app.modules.tarjetas.schemas import Tarjeta
 
@@ -38,6 +39,10 @@ EmailPrincipal = Annotated[
         lambda valor: valor.strip().lower() if isinstance(valor, str) else valor
     ),
 ]
+# Lo que se ingresa ahora; lo guardado y la búsqueda usan los tipos de arriba
+NombrePersona = Annotated[TextoCliente, NOMBRE]
+RazonSocial = Annotated[TextoCliente, RAZON_SOCIAL]
+EmailNuevo = Annotated[EmailPrincipal, CORREO]
 CodigoPostal = Annotated[str, Field(min_length=6, max_length=6, pattern=r"^[0-9]{6}$")]
 
 # ---------------------------------------------------------------------------
@@ -804,7 +809,7 @@ class ClienteEmailNuevo(CamelModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    email: EmailCliente
+    email: Annotated[EmailCliente, CORREO]
     etiqueta: Annotated[
         str, Field(min_length=1, max_length=30, pattern=r"^[^\x00-\x1f\x7f]+$")
     ]

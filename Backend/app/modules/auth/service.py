@@ -30,6 +30,7 @@ from workos.exceptions import (
 from workos.types.user_management import Invitation, OrganizationMembership, User
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import DE_CORREO, DE_NOMBRE, exigir
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
 from app.core.security import audit
@@ -1384,6 +1385,20 @@ def actualizar_usuario(
                     cambios.email
                     if cambios.email and cambios.email != fila["Email"].lower()
                     else None
+                )
+                exigir(
+                    {
+                        "email": nuevo_email,
+                        "nombres": cambios.nombres
+                        if cambios.nombres != fila["Nombres"]
+                        else None,
+                        "apellidos": cambios.apellidos
+                        if cambios.apellidos != fila["Apellidos"]
+                        else None,
+                    },
+                    email=DE_CORREO,
+                    nombres=DE_NOMBRE,
+                    apellidos=DE_NOMBRE,
                 )
                 if nuevo_email or nuevo_estado:
                     impedir_cambio_de_administrador(id_usuario, id_admin)

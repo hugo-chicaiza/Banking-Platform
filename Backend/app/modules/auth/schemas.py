@@ -11,6 +11,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel
+from app.core.api.validaciones import CORREO, NOMBRE
 from app.core.security.auth import Rol
 from app.modules.clientes.service import validar_cedula_ecuatoriana
 from app.modules.seguridad.funciones_schemas import AutorizacionFunciones
@@ -75,6 +76,9 @@ Email = Annotated[
         pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
     ),
 ]
+# Lo que se ingresa en un alta
+NombreNuevo = Annotated[Nombre, NOMBRE]
+EmailNuevo = Annotated[Email, CORREO]
 CodigoAgencia = Annotated[str, StringConstraints(pattern=r"^\d{3}$")]
 
 
@@ -162,9 +166,9 @@ class UsuarioCreate(CamelModel):
             pattern=r"^[A-Za-z0-9._-]+$",
         ),
     ]
-    nombres: Nombre
-    apellidos: Nombre
-    email: Email
+    nombres: NombreNuevo
+    apellidos: NombreNuevo
+    email: EmailNuevo
     cedula: Cedula
     id_agencia: CodigoAgencia
     rol: Rol

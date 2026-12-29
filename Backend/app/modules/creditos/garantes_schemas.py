@@ -8,11 +8,14 @@ from pydantic import ConfigDict, Field, StringConstraints
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
+from app.core.api.validaciones import CORREO, NOMBRE
 from app.modules.clientes.schemas import EmailCliente
 
 Id = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
 Nombre = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+    NOMBRE,
 ]
 Texto = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
@@ -44,7 +47,7 @@ class GaranteCreate(CamelModel):
     telefono_celular: (
         Annotated[str, StringConstraints(pattern=r"^\+?[0-9]{7,15}$")] | None
     ) = None
-    email: EmailCliente | None = None
+    email: Annotated[EmailCliente, CORREO] | None = None
     ingreso_mensual: (
         Annotated[Decimal, Field(ge=0, max_digits=18, decimal_places=2), ValidarDecimal]
         | None
