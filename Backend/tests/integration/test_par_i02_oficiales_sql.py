@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.api.middleware import TraceIdMiddleware
 from app.core.database.db import cooperativa
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import audit, plataforma
@@ -166,6 +167,7 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
 
     app = FastAPI()
     app.include_router(catalogos_router)
+    app.add_middleware(TraceIdMiddleware)
 
     def conexion():
         with motor_oficial.connect() as conn:
@@ -178,6 +180,7 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
     monkeypatch.setattr(audit, "registrar", lambda *_: None)
     usuario = usuario_con_roles("ADMIN")
     cuerpo = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
+    trazas = {}
     with TestClient(app) as http:
         with en_entidad(Entidad(42)):
             simular_sesion(app, replace(usuario, id_interno=2))
@@ -200,6 +203,7 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
                 json={**cuerpo, "vigenciaHasta": "2026-12-29"},
             )
             assert invalido.status_code == 422, invalido.json()
+            assert invalido.json()["traceId"] == invalido.headers["X-Request-Id"]
             for camino in (
                 "/catalogos/administracion/paises/BBB",
                 "/catalogos/administracion/ciudades/2",
@@ -207,6 +211,7 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
                 editado = http.patch(camino, json=cuerpo)
                 assert editado.status_code == 200, editado.json()
                 assert editado.json()["vigenciaHasta"] == cuerpo["vigenciaHasta"]
+                trazas[camino.rsplit("/", 1)[1]] = editado.headers["X-Request-Id"]
 
         simular_sesion(app, replace(usuario, id_interno=2))
         for dia in (29, 30, 31):
@@ -280,6 +285,11 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
         auditados = [json.loads(e) for e in eventos]
         assert {e["idObjetivo"] for e in auditados} == {"2", "4", "BBB", "CCC"}
         assert all(e["resultado"] == "Exitoso" for e in auditados)
+        assert {
+            e["idObjetivo"]: e["correlacion"]
+            for e in auditados
+            if e["idObjetivo"] in trazas
+        } == trazas
 
 
 def test_tipos_direccion_programados_conservan_historia_y_controles(
