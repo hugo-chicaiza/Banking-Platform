@@ -90,10 +90,12 @@ def filtrar(
             "OPOSICION": "BAJA_DEL_CLIENTE",
         }[accion]
         return Filtro(motivo=motivo)
-    activos = [c for c in CANALES if c not in preferencias or preferencias[c]["Activo"]]
+    activos: list[Canal] = [
+        c for c in CANALES if c not in preferencias or preferencias[c]["Activo"]
+    ]
     if not activos:
         return Filtro(motivo="CANALES_DESACTIVADOS")
-    alcanza = [
+    alcanza: list[Canal] = [
         c
         for c in activos
         if monto is None

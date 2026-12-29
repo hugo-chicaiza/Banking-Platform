@@ -98,7 +98,7 @@ def _pref(**cambios: Any) -> dict[str, dict[str, Any]]:
 )
 def test_minimo_de_100_filtra_el_recordatorio(base: Falsa, monto, estado):  # noqa: F811
     base.preferencias_ = _pref(MontoMinimo=Decimal(100))
-    service.encolar(base, _cuota(monto))
+    service.encolar(cast(Connection, base), _cuota(monto))
     _correr(base)
     assert base.estado() == estado
 
@@ -895,7 +895,7 @@ def test_unas_preferencias_invalidas_no_se_guardan(cliente, ficha, cambios):
     assert ficha["filas"] == {}
 
 
-def _suscribir(cliente, tipo, accion, referencia="Formulario 12"):
+def _suscribir(cliente, tipo, accion, referencia: str | None = "Formulario 12"):
     datos = {"tipo": tipo, "accion": accion, "medio": "OFICINA"}
     if referencia:
         datos["referencia"] = referencia
