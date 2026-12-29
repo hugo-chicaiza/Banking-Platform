@@ -300,9 +300,12 @@ def test_body_invalido_se_rechaza_antes_de_sql(ctx, datos):
     ],
 )
 def test_longitudes_maximas(ctx, campo, limite):
-    assert ctx.cliente.patch(RUTA, json={campo: "X" * limite}).status_code == 200
+    # El correo que cambia además debe tener forma de correo
+    cola = "@example.com" if campo == "email" else ""
+    valor = "X" * (limite - len(cola)) + cola
+    assert ctx.cliente.patch(RUTA, json={campo: valor}).status_code == 200
     ctx.escribir.reset_mock()
-    r = ctx.cliente.patch(RUTA, json={campo: "X" * (limite + 1)})
+    r = ctx.cliente.patch(RUTA, json={campo: "X" + valor})
     assert r.status_code == 400 and r.json()["code"] == "DATOS_INVALIDOS"
     ctx.escribir.assert_not_called()
 
