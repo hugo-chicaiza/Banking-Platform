@@ -451,6 +451,7 @@ class _Sesion:
             permissions=[
                 *PERMISOS,
                 csv.PERMISO_EXPORTAR,
+                "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
             ],
@@ -476,6 +477,7 @@ class _Identidad:
             permissions=[
                 *PERMISOS,
                 csv.PERMISO_EXPORTAR,
+                "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
             ]

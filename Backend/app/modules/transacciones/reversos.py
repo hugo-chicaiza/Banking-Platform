@@ -24,6 +24,7 @@ from app.modules.caja.service import (
     monto_de_desglose,
 )
 from app.modules.caja.transferencias import ENVIO as TRANSFERENCIA
+from app.modules.catalogos.motivos_reverso import nombre_vigente
 from app.modules.contabilidad.asientos import reversar_asientos_transaccion
 from app.modules.contabilidad.service import ahora_ecuador
 from app.modules.parametros.general import verificar_funcion
@@ -69,6 +70,9 @@ class MotivoReverso(CamelModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     # Transaccion.MotivoReverso admite 300 caracteres.
     motivo: str = Field(min_length=1, max_length=300)
+    codigo_motivo: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$"
+    )
     desglose: DesgloseLista | None = None
 
 
@@ -545,6 +549,7 @@ def _detalle_aprobador(
         ]
     return {
         "motivo": datos.motivo,
+        **({"codigoMotivo": datos.codigo_motivo} if datos.codigo_motivo else {}),
         "tipoTransaccion": original["TipoTransaccion"],
         "numeroComprobante": str(original["NumeroComprobante"] or "").strip() or None,
         "monto": f"{decimal(original['Monto']):.2f}",
@@ -562,6 +567,9 @@ class Reverso:
     ) -> Plan:
         datos = PropuestaReverso.model_validate(contenido)
         original, jornada, _, _ = _validar_reverso(conn, objetivo, datos)
+        if datos.codigo_motivo is not None:
+            datos.motivo = nombre_vigente(conn, hoy, datos.codigo_motivo)
+            contenido = {**contenido, "motivo": datos.motivo}
         return Plan(
             contenido,
             {"estado": "Completada"},

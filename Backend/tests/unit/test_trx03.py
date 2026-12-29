@@ -510,6 +510,7 @@ def test_main_tiene_las_operaciones_de_transacciones() -> None:
         "TRX02",
         "TRX03",
         "TRXCOMPROBANTE",
+        "TRXMOTIVOSREVERSO",
     }
 
 

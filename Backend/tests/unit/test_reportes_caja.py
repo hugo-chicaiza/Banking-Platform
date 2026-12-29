@@ -294,6 +294,7 @@ def test_trx01_rechazos_reversos_enmascarado_y_conciliacion_contable(monkeypatch
                 "NumeroComprobante": "REV-002",
                 "NumeroCuenta": "1001000002",
                 "CodigoRespuesta": "00",
+                "MotivoReverso": "Corrección de importe",
                 "Monto": Decimal("120.00"),
             },
             {
@@ -351,6 +352,10 @@ def test_trx01_rechazos_reversos_enmascarado_y_conciliacion_contable(monkeypatch
         }
         assert detalles[0]["cuenta"] == "******0001"
         assert "tarjeta" not in detalles[0]
+        por_comprobante = {d["comprobante"]: d for d in detalles}
+        assert por_comprobante["REV-002"]["motivoReverso"] == "Corrección de importe"
+        assert por_comprobante["COMP-001"]["motivoReverso"] is None
+        assert all(row["motivoReverso"] is None for row in resumen)
 
         suma_detalle = sum(Decimal(str(d["monto"])) for d in detalles)
         assert Decimal(str(cuerpo["totales"]["monto"])) == suma_detalle
@@ -515,7 +520,8 @@ def test_trx01_rechazada_sin_diferencia_y_asiento_en_lineas_contado_una_vez():
                 "IdTransaccion INTEGER PRIMARY KEY, IdFechaContable INTEGER, "
                 "FechaHoraSistema TEXT, IdAgencia TEXT, IdCuenta INTEGER, IdCanal INTEGER, "
                 "CreadoPor INTEGER, TipoTransaccion TEXT, TipoOperacion TEXT, Estado TEXT, "
-                "NumeroComprobante TEXT, CodigoRespuesta TEXT, Monto NUMERIC, IdTransaccionRelacionada INTEGER)"
+                "NumeroComprobante TEXT, CodigoRespuesta TEXT, Monto NUMERIC, "
+                "IdTransaccionRelacionada INTEGER, MotivoReverso TEXT)"
             )
         )
         conn.execute(
@@ -553,10 +559,10 @@ def test_trx01_rechazada_sin_diferencia_y_asiento_en_lineas_contado_una_vez():
         conn.execute(
             text(
                 "INSERT INTO Transacciones.Transaccion VALUES "
-                "(1, 1, '2026-12-03 09:00:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Completada', 'COMP-001', '00', 150.00, NULL), "
-                "(2, 1, '2026-12-03 09:30:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Rechazada', NULL, '51', 50.00, NULL), "
-                "(3, 1, '2026-12-03 10:00:00', '001', 1, 1, 11, 'Transferencia_Enviada', 'Normal', 'Completada', 'COMP-003', '00', 20.00, NULL), "
-                "(4, 1, '2026-12-03 10:00:00', '001', 1, 1, 11, 'Transferencia_Recibida', 'Normal', 'Completada', 'COMP-004', '00', 20.00, 3)"
+                "(1, 1, '2026-12-03 09:00:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Completada', 'COMP-001', '00', 150.00, NULL, NULL), "
+                "(2, 1, '2026-12-03 09:30:00', '001', 1, 1, 11, 'Deposito', 'Normal', 'Rechazada', NULL, '51', 50.00, NULL, NULL), "
+                "(3, 1, '2026-12-03 10:00:00', '001', 1, 1, 11, 'Transferencia_Enviada', 'Normal', 'Completada', 'COMP-003', '00', 20.00, NULL, NULL), "
+                "(4, 1, '2026-12-03 10:00:00', '001', 1, 1, 11, 'Transferencia_Recibida', 'Normal', 'Completada', 'COMP-004', '00', 20.00, 3, NULL)"
             )
         )
         conn.execute(
