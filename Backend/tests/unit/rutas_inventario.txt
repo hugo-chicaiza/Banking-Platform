@@ -448,6 +448,10 @@ entidad POST /api/v1/parametros/limites-operacion
 entidad GET /api/v1/parametros/limites-operacion/acumulado
 entidad GET /api/v1/parametros/limites-operacion/grupos
 entidad PATCH /api/v1/parametros/limites-operacion/{id_limite}
+entidad GET /api/v1/parametros/series-indices
+entidad POST /api/v1/parametros/series-indices
+entidad GET /api/v1/parametros/series-indices/{codigo}/valores
+entidad POST /api/v1/parametros/series-indices/{codigo}/valores
 entidad GET /api/v1/parametros/tema
 entidad GET /api/v1/parametros/personalizacion/etiquetas/{idioma}
 entidad GET /api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}
@@ -490,6 +494,8 @@ entidad PATCH /api/v1/productos/subproductos/{id_sub}/cupos/{id_registro}
 entidad GET /api/v1/productos/subproductos/{id_sub}/numeracion
 entidad PUT /api/v1/productos/subproductos/{id_sub}/numeracion
 entidad POST /api/v1/productos/subproductos/{id_sub}/numeracion/ejemplo
+entidad GET /api/v1/productos/subproductos/{id_sub}/regla-calendario
+entidad PUT /api/v1/productos/subproductos/{id_sub}/regla-calendario
 entidad POST /api/v1/productos/subproductos/{id_sub}/restricciones
 entidad DELETE /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}
 entidad PATCH /api/v1/productos/subproductos/{id_sub}/restricciones/{id_registro}

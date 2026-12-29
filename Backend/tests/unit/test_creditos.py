@@ -75,7 +75,8 @@ def _datos(
     seguros: list[dict[str, Any]] | None = None,
     impuestos: list[dict[str, Any]] | None = None,
 ) -> None:
-    """Reemplaza las tres consultas del repositorio por datos fijos."""
+    """Reemplaza las tres consultas del repositorio y la fecha de hoy por datos fijos."""
+    monkeypatch.setattr(service, "_hoy", lambda: date(2026, 1, 15))
     monkeypatch.setattr(
         repository,
         "tasas_vigentes",
