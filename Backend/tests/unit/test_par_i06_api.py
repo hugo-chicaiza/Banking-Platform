@@ -302,15 +302,7 @@ def test_resolucion_de_credito_por_encargo(credito, dia, solicitud):
 
     # La fixture la registra JEFE: aquí la crea un tercero
     cast("dict", resolucion.solicitud_en_revision(conn, 7, "002"))["CreadoPor"] = 8
-    ejecutar = conn.execute.side_effect
-
-    def con_voto(sentencia, parametros):
-        respuesta = ejecutar(sentencia, parametros)
-        if "SELECT IdAprobacion" in str(sentencia):
-            respuesta.scalar_one.return_value = 1
-        return respuesta
-
-    conn.execute.side_effect = con_voto
+    _con_voto(conn)
     _sesion(conn)
     r = credito.post(ruta, json=cuerpo)
     assert r.status_code == 200, r.text
@@ -392,6 +384,18 @@ def test_mis_encargos_con_el_proveedor_caido(motor, dia, monkeypatch):
 # --- puedeDecidir -----------------------------------------------------------
 
 
+def _con_voto(conn):
+    ejecutar = conn.execute.side_effect
+
+    def con_voto(sentencia, parametros):
+        respuesta = ejecutar(sentencia, parametros)
+        if "SELECT IdAprobacion" in str(sentencia):
+            respuesta.scalar_one.return_value = 1
+        return respuesta
+
+    conn.execute.side_effect = con_voto
+
+
 @pytest.mark.parametrize(
     "caso,esperado",
     [
@@ -406,7 +410,7 @@ def test_mis_encargos_con_el_proveedor_caido(motor, dia, monkeypatch):
     ],
 )
 def test_puede_decidir_coincide_con_la_decision(
-    credito, dia, solicitud, caso, esperado
+    credito, dia, solicitud, monkeypatch, caso, esperado
 ):
     """La misma solicitud: lo que anuncia puedeDecidir es lo que hace el POST."""
     conn, votos, _ = solicitud
@@ -416,38 +420,82 @@ def test_puede_decidir_coincide_con_la_decision(
     fila["CreadoPor"] = autor.get(caso, 8)
     if caso == "delegante_ya_voto":
         votos.append({"UsuarioID": JEFE, "Decision": "APROBAR", "IdDelegante": None})
-    if caso == "sin_encargo":
+    if caso in ("sin_encargo", "con_su_rol"):
         dia["hoy"] = VENCIDO
-    quien = usuario()
-    if caso == "con_su_rol":
-        quien = replace(
-            usuario(roles=("APROBADOR_CREDITO",)),
-            permisos=("cre-solicitar:aprobar",),
+
+    def quien():
+        if caso != "con_su_rol":
+            return usuario()
+        return replace(
+            usuario(roles=("APROBADOR_CREDITO",)), permisos=("cre-solicitar:aprobar",)
         )
-        dia["hoy"] = VENCIDO
+
+    if caso == "con_su_rol":
+        propio = replace(
+            ACTORES["user_reemplazo"],
+            roles=("APROBADOR_CREDITO",),
+            permisos=frozenset({"cre-solicitar:aprobar"}),
+        )
+        monkeypatch.setitem(ACTORES, "user_reemplazo", propio)
     nivel = 2 if caso == "nivel" else 3
-    delegaciones = reemplazo.acceso_de_credito(quien, "creditos.solicitud.resolver")
-
-    assert (
-        resolucion.puede_decidir(conn, 7, "001", quien, delegaciones, nivel, FECHA)
-        is esperado
+    monkeypatch.setattr(
+        solicitudes_api.politica_roles,
+        "vigente",
+        lambda: MagicMock(niveles={"APROBADOR_CREDITO": nivel}),
     )
-    # Consultar no deja al usuario marcado como reemplazo ni registra votos
-    assert len(votos) == (1 if caso == "delegante_ya_voto" else 0)
+    consultante = quien()
+    delegaciones = reemplazo.acceso_de_credito(
+        consultante, "creditos.solicitud.resolver"
+    )
+    previos = len(votos)
+
+    anunciado = resolucion.puede_decidir(
+        conn, 7, "001", consultante, delegaciones, nivel, FECHA
+    )
+    assert anunciado is esperado
+    # Consultar no registra votos
+    assert len(votos) == previos
+
+    _con_voto(conn)
+    _sesion(conn, quien())
+    r = credito.post(
+        "/api/v1/creditos/solicitudes/7/resolucion",
+        json={"decision": "APROBAR", "observacion": "QA"},
+    )
+    assert r.status_code in ((200,) if esperado else (403, 409)), r.text
 
 
-def test_el_expediente_devuelve_puede_decidir(credito, dia, monkeypatch):
-    consultado = solicitudes_api.expediente.Expediente.model_construct(
-        garantes=[], historial=[]
+@pytest.mark.parametrize("creado_por,esperado", [(8, True), (JEFE, False)])
+def test_el_expediente_devuelve_puede_decidir(
+    credito, dia, solicitud, monkeypatch, creado_por, esperado
+):
+    conn, _, _ = solicitud
+    fila = cast("dict", resolucion.solicitud_en_revision(conn, 7, "001"))
+    fila["CreadoPor"] = creado_por
+    expediente = solicitudes_api.expediente.Expediente(
+        monto=Decimal(1000),
+        plazo_meses=12,
+        cuota_referencial=Decimal(90),
+        capacidad_evaluada=None,
+        nivel_requerido=3,
+        ingreso_mensual=None,
+        gasto_mensual=None,
+        cuota_deuda_externa=None,
+        fecha_declaracion=None,
+        score=None,
+        dias_mora=None,
+        deuda_sistema=None,
+        fecha_reporte=None,
+        garantes=[],
+        historial=[],
     )
     monkeypatch.setattr(
-        solicitudes_api.expediente, "consultar", lambda *a, **k: consultado
+        solicitudes_api.expediente, "consultar", lambda *a, **k: expediente
     )
-    monkeypatch.setattr(solicitudes_api.resolucion, "puede_decidir", lambda *_: True)
-    conn = MagicMock()
     _sesion(conn)
     r = credito.get("/api/v1/creditos/solicitudes/7/expediente-aprobacion")
-    assert consultado.puede_decidir is True, r.text
+    assert r.status_code == 200, r.text
+    assert r.json()["puedeDecidir"] is esperado
 
 
 @pytest.mark.parametrize(

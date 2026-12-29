@@ -263,16 +263,12 @@ def expediente_aprobacion(
             nivel,
             ver_financiero=situacion.VER_FINANCIERO in usuario.permisos,
         )
-        resultado.puede_decidir = resolucion.puede_decidir(
-            conn,
-            idSolicitud,
-            agencia,
-            usuario,
-            delegaciones,
-            nivel,
-            registro.hoy(),
-        )
         evento.confirmar(conn)
+    # Fuera de la transacción anterior: el bloqueo de lectura ya se soltó y pedir el de
+    # actualización no se cruza con una decisión en curso
+    resultado.puede_decidir = resolucion.puede_decidir(
+        conn, idSolicitud, agencia, usuario, delegaciones, nivel, registro.hoy()
+    )
     response.headers["Cache-Control"] = "no-store"
     return resultado
 
