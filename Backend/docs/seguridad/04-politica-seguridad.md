@@ -26,21 +26,22 @@ no alcanzable) y la fecha límite de esta tabla; vencido el plazo, la excepción
 
 ## Controles del pipeline y qué bloquea (STD-I02)
 
-Controles de cada pull request a `develop` (el análisis dinámico es semanal; datos personales y revisión son manuales).
+Controles de cada pull request a `develop` (la revisión de otra persona todavía no se exige allí).
 **Bloquea** significa que no se puede integrar con el control en rojo. «Por activar» es un compromiso de STD-I02.2 que todavía no es obligatorio en la rama protegida.
 
 | Control | Backend | Frontend | Bloquea ante | Estado |
 |---|---|---|---|---|
+| Artefacto de producción sin pruebas ni funciones de desarrollo | `.github/empaquetar.py` (prueba en pytest) | `verificar-artefacto.mjs` sobre `dist` | código de prueba, ejemplos, simuladores o pantallas de desarrollo en lo que se publica | Obligatorio |
 | Formato, lint y tipos | ruff, pyright | ESLint, TypeScript, build | cualquier error | Obligatorio |
 | Pruebas y cobertura | pytest con piso que solo sube | Vitest | una prueba que falla; en backend, además, cobertura bajo el piso | Obligatorio |
 | Control de acceso y aislamiento | pruebas de autorización, inventario de rutas, fuga entre entidades (sin base de datos) | pruebas de guardas | cualquier fallo (va dentro de las pruebas) | Obligatorio; la fuga contra SQL Server y las rutas aún no ejercidas, por activar |
-| Dependencias | pip-audit (OSV) sobre `requirements.txt` | npm audit | backend: cualquier vulnerabilidad en producción; frontend: moderada o más en producción, alta o crítica en todo el árbol, salvo excepciones registradas | Obligatorio |
+| Dependencias | pip-audit (OSV) sobre `requirements.txt` y `requirements-dev.txt` | npm audit y plazos | backend: cualquier vulnerabilidad; frontend: moderada o más en producción, alta o crítica en todo el árbol, aviso publicado hace más que su plazo o excepción vencida o sin fecha e issue | Obligatorio |
 | Secretos | gitleaks | gitleaks | cualquier secreto en el código o el historial del cambio | Obligatorio |
 | Análisis estático | bandit, semgrep, SonarCloud | semgrep, SonarCloud | backend: cualquier hallazgo de bandit, un hallazgo nuevo de semgrep o bandit, o la puerta de calidad de SonarCloud; frontend: cualquier hallazgo de semgrep o la puerta de calidad de SonarCloud | Obligatorio |
 | Requisitos con prueba | conteo que solo sube | conteo que solo sube | que el número baje | Backend: obligatorio. Frontend: por activar |
-| Datos personales en código y configuración | revisión del pull request | revisión del pull request | dato real de una persona | Por activar (automatizar) |
-| Análisis dinámico | por activar | OWASP ZAP semanal, sin bloquear | hallazgo alto antes de publicar | Por activar |
-| Revisión de otra persona | rama protegida | rama protegida | sin aprobación registrada | Por activar |
+| Datos personales en código y configuración | cédula, RUC de persona y tarjeta en las líneas que agrega el cambio | igual | un número con dígito verificador válido que no estaba en `develop`; no detecta nombres, correos ni teléfonos | Obligatorio |
+| Análisis dinámico | OWASP ZAP sobre el contrato del artefacto de producción, sin sesión y sin base | OWASP ZAP sobre el build en cada cambio, y semanal sobre la preview | hallazgo alto | Obligatorio; las rutas detrás del inicio de sesión, por activar |
+| Revisión de otra persona | rama protegida | rama protegida | `main`/`master`: sin aprobación registrada. `develop`: hoy no exige ninguna | `main`/`master`: obligatorio. `develop`: por activar |
 
 Infraestructura como código: hoy no hay ninguna en los repositorios; si se añade, se analiza antes de integrarla.
 
@@ -52,8 +53,10 @@ Infraestructura como código: hoy no hay ninguna en los repositorios; si se aña
   severidad de esta política.
 - Lo crítico se corrige en **7 días** y en ningún caso supera un mes desde que sale el parche.
 - Las librerías sin vulnerabilidad conocida se actualizan al menos cada trimestre.
-- Por activar (STD-I02.2): fallar el CI cuando un componente supera su plazo, excluir código de prueba del artefacto de
-  producción y registrar la aprobación de cada alta de acceso a los repositorios.
+- Los plazos se comprueban en cada cambio: en el backend no hay excepciones (cualquier vulnerabilidad bloquea); en el
+  frontend cada excepción de `audit-ci.jsonc` lleva fecha límite e issue y falla al vencer.
+- Por activar (STD-I02.2): registrar la aprobación de cada alta de acceso a los repositorios.
+- Un dato inventado que el control de datos personales confunda con uno real se marca en la línea con `dato-sintetico`.
 - Revisión de componentes al menos cada trimestre y antes de cada publicación significativa; lo no usado se elimina.
 - Una dependencia sin soporte solo se mantiene con análisis de riesgo y mitigación escritos en un issue `seguridad`.
 
