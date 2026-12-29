@@ -2,8 +2,10 @@
 
 import os
 from contextlib import closing
+from csv import DictReader
 from dataclasses import replace
 from datetime import date
+from io import StringIO
 from pathlib import Path
 from uuid import uuid4
 
@@ -213,6 +215,11 @@ def test_http_titulaciones_del_corte_ces(motor_oficial, monkeypatch):
     csv_datos, manifiesto = preparar(pdf.read_bytes())
     assert manifiesto["ultima_resolucion_incorporada"] == "RPC-SO-50-No.860-2026"
     monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    monkeypatch.setattr(oficiales, "hoy", lambda: date(2026, 12, 29))
+    esperados = {
+        fila["Codigo"]: fila["Nombre"]
+        for fila in DictReader(StringIO(csv_datos.decode("utf-8-sig")))
+    }
     version = "ces-20261216"
     with (
         _cliente(motor_oficial, 41, 1) as operador,
@@ -234,6 +241,29 @@ def test_http_titulaciones_del_corte_ces(motor_oficial, monkeypatch):
         valores = consulta.json()["valores"]
         assert len(valores) == 1
         assert valores[0]["nombre"] == "Magíster en Criminología y Perfilación Criminal"
+
+        ediciones = lector.get("/oficiales/profesiones/ediciones")
+        assert ediciones.status_code == 200
+        assert [edicion["version"] for edicion in ediciones.json()] == [version]
+
+        # Recorre la selección que usa «Vigente hoy» en lugar de pedir cada código por separado.
+        cursor = ""
+        recorridos: dict[str, str] = {}
+        for _ in range((TOTAL_TITULACIONES + 99) // 100):
+            respuesta = lector.get(
+                "/oficiales/profesiones/valores", params={"despues": cursor}
+            )
+            assert respuesta.status_code == 200
+            pagina = respuesta.json()
+            assert 0 < len(pagina["valores"]) <= 100
+            for valor in pagina["valores"]:
+                assert valor["codigo"] not in recorridos
+                recorridos[valor["codigo"]] = valor["nombre"]
+            cursor = pagina["siguiente"]
+            if cursor is None:
+                break
+        assert cursor is None
+        assert recorridos == esperados
     with motor_oficial.connect() as conn:
         assert (
             conn.execute(
