@@ -12,10 +12,10 @@ from app.core.trazabilidad import trace_id
 from app.modules.contabilidad.service import obtener_fecha_contable_actual
 from app.modules.creditos import configuracion
 from app.modules.creditos.configuracion_schemas import Condiciones, Recargo
+from app.modules.parametros import calendario
 
 CODIGO = "CRE_MORA"
 CENTAVO = Decimal("0.01")
-BASE_ANUAL = Decimal(360)
 LOTE = 200
 
 _CUOTAS = text("""
@@ -85,9 +85,7 @@ def recargo_diario(capital_vencido: Decimal, tasa_anual: Decimal) -> Decimal:
         or tasa_anual < 0
     ):
         raise ValueError("Capital vencido o tasa de mora inválidos.")
-    return (capital_vencido * tasa_anual / BASE_ANUAL).quantize(
-        CENTAVO, rounding=ROUND_HALF_UP
-    )
+    return calendario.interes_simple(capital_vencido, tasa_anual, dias=1)
 
 
 def capital_vencido_en_fecha(

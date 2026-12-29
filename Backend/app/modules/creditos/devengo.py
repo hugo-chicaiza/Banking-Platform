@@ -3,7 +3,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import Decimal
 
 from sqlalchemy import Connection, text
 
@@ -12,6 +12,7 @@ from app.modules.contabilidad import repository
 from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.creditos.amortizacion import redondear
+from app.modules.parametros import calendario
 
 PLANTILLA = "CREDITO_INTERES_DEVENGO"
 
@@ -19,9 +20,7 @@ PLANTILLA = "CREDITO_INTERES_DEVENGO"
 def interes_diario(capital: Decimal, tasa: Decimal) -> Decimal:
     if not capital.is_finite() or not tasa.is_finite() or capital < 0 or tasa < 0:
         raise ValueError("Capital o tasa de devengo inválidos.")
-    return (capital * tasa / Decimal(360)).quantize(
-        Decimal("0.000001"), rounding=ROUND_HALF_UP
-    )
+    return calendario.interes_diario(capital, tasa)
 
 
 @dataclass(frozen=True)
