@@ -834,8 +834,10 @@ def _cupos_efectivos(
     ]
 
 
-def obtener_cupos(conn: Connection, id_cuenta: int) -> list[CupoEfectivo]:
-    obtener_cuenta(conn, id_cuenta)
+def obtener_cupos(
+    conn: Connection, id_cuenta: int, agencia: str | None = None
+) -> list[CupoEfectivo]:
+    obtener_cuenta(conn, id_cuenta, agencia=agencia)
     return _cupos_efectivos(conn, id_cuenta)
 
 
