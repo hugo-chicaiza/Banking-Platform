@@ -99,7 +99,10 @@ def test_los_permisos_propios_de_azure_se_niegan_solo_si_existen():
 def test_la_confirmacion_manual_fija_base_y_entidad():
     sql = (
         g._BACKEND / "scripts" / "sql" / "multientidad" / "confirmar_base.sql"
-    ).read_text(encoding="ascii")
+    ).read_text(encoding="utf-8")
+    # Leído con otra página de códigos, se detiene antes de confirmar la base
+    assert sql.index("IF UNICODE(N'ú') <> 250") < sql.index("sp_set_session_context @")
+    assert "-f 65001" in sql
     assert "@key = N'migration_database', @value = N'$(BaseDestino)'" in sql
     assert "DECLARE @e smallint = 1;" in sql
     assert "@key = N'IdEntidad', @value = @e;" in sql

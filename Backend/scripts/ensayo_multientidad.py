@@ -125,10 +125,6 @@ YA_APLICADA = {
     ),
 }
 
-# Corrigen la etiqueta que pide la comprobación de la fase 1: van antes de ella
-REPARACIONES: tuple[tuple[DbName, str], ...] = (
-    ("cooperativa", "202612291900_multientidad_grupo_limite_segmento"),
-)
 # Se bajan y suben con la fase 4 puesta: la bajada deja la política como estaba
 IDA_Y_VUELTA: tuple[tuple[DbName, str], ...] = (
     ("cooperativa", "202612291910_multientidad_politica_homologacion"),
@@ -552,8 +548,8 @@ class Ensayo:
         # El archivo real, sin `-v` (en Linux sqlcmd puede no admitirlo)
         confirmar = self.trabajo / "confirmar.sql"
         confirmar.write_text(
-            CONFIRMAR.read_text(encoding="ascii").replace("$(BaseDestino)", nombre),
-            encoding="ascii",
+            CONFIRMAR.read_text(encoding="utf-8").replace("$(BaseDestino)", nombre),
+            encoding="utf-8",
         )
         self._docker("cp", str(confirmar), f"{self.contenedor}:{self._carpeta}/")
         for archivo in archivos:
@@ -695,8 +691,6 @@ class Ensayo:
         )
         for base in BASES:
             self.aplicar(base, sonda)
-        for base, nombre in REPARACIONES:
-            self.aplicar(base, _BACKEND / "migrations" / base / f"{nombre}.up.sql")
         if verificar_multientidad.main([]):
             raise FalloEnsayo("El respaldo no tiene la fase 1 completa (ver arriba).")
 

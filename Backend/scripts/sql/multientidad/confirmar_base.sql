@@ -9,6 +9,9 @@
    Fija ademas la entidad 1: con las politicas activas, sin ella una migracion veria cero
    filas sin ningun error. Los datos de otras entidades no se ven ni se tocan.
    Desplegar el codigo de este cambio ANTES de aplicar las migraciones. */
+-- Sin -f 65001 sqlcmd lee mal las tildes y las guarda rotas: se detiene antes de confirmar
+IF UNICODE(N'ú') <> 250
+    THROW 57952, N'Ejecute sqlcmd con -f 65001.', 1;
 EXEC sys.sp_set_session_context @key = N'migration_database', @value = N'$(BaseDestino)';
 DECLARE @e smallint = 1;
 EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e;

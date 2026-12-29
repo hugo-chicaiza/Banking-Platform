@@ -438,22 +438,11 @@ def test_pendientes_solo_las_que_la_copia_no_trae(tmp_path, monkeypatch):
     assert f.pendientes("cooperativa") == []
 
 
-def test_el_traslado_de_politica_y_la_etiqueta_corregida_se_ensayan():
-    assert e.IDA_Y_VUELTA == (
-        ("cooperativa", "202612291910_multientidad_politica_homologacion"),
-    )
+def test_el_traslado_de_politica_se_puede_bajar_y_subir():
     carpeta = Path(e.__file__).parents[1] / "migrations"
-    for base, nombre in e.REPARACIONES + e.IDA_Y_VUELTA:
+    for base, nombre in e.IDA_Y_VUELTA:
         for sentido in ("up", "down"):
             assert (carpeta / base / f"{nombre}.{sentido}.sql").is_file()
-
-
-def test_la_etiqueta_corregida_no_depende_de_la_codificacion_del_guion():
-    base, nombre = e.REPARACIONES[0]
-    ruta = Path(e.__file__).parents[1] / "migrations" / base / f"{nombre}.up.sql"
-    sql = ruta.read_text(encoding="utf-8")
-    assert "N'Com' + NCHAR(250) + N'n'" in sql
-    assert "N'Común'" not in sql
 
 
 def test_las_posteriores_a_la_multientidad_se_ensayan():
