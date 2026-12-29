@@ -94,9 +94,49 @@ def lab(monkeypatch):
                 c.execute(rls.TABLAS_SQL).mappings().all(),
                 c.execute(rls._PREDICADOS_SQL).mappings(),
             )
+            # E0-09 mínimo en el laboratorio, con valores filtrados por entidad.
+            c.exec_driver_sql("CREATE SCHEMA Parametros")
+            c.exec_driver_sql("""
+            CREATE TABLE Parametros.Parametro(
+              IdParametro int IDENTITY PRIMARY KEY,Clave varchar(60) COLLATE Latin1_General_100_BIN2 UNIQUE,
+              Modulo varchar(30),Descripcion nvarchar(250),TipoDato varchar(10),Unidad varchar(30),
+              ValorMinimo decimal(18,2),ValorMaximo decimal(18,2),EsSensible bit,AdmiteAgencia bit DEFAULT 0,
+              Estado char(1) DEFAULT 'A');
+            CREATE TABLE Parametros.ParametroValor(
+              IdEntidad smallint DEFAULT(CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad'))),
+              IdParametroValor int IDENTITY PRIMARY KEY,IdParametro int,IdAgencia char(3),
+              Valor nvarchar(500),VigenciaDesde date,VigenciaHasta date,Estado char(1) DEFAULT 'A',
+              CreadoPor varchar(80),IdSolicitud bigint,IdValorAnterior int,VigenciaHastaAnterior date);
+            INSERT Parametros.Parametro(Clave,TipoDato,EsSensible,ValorMinimo,ValorMaximo)
+              VALUES ('SES_INACTIVIDAD_MIN','Entero',1,5,60);
+            INSERT Parametros.ParametroValor(IdEntidad,IdParametro,Valor,VigenciaDesde)
+              VALUES(1,1,'15','20200101'),(2,1,'15','20200101');
+            """)
+            c.exec_driver_sql("""
+            ALTER SECURITY POLICY Aislamiento.Entidad_Seguridad
+              ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Parametros.ParametroValor,
+              ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Parametros.ParametroValor;
+            """)
+            for _ in range(2):
+                c.exec_driver_sql(
+                    Path(
+                        "migrations/cooperativa/202612282100_seg_i04_politicas.up.sql"
+                    ).read_text(encoding="utf8")
+                )
         entidad.instalar_contexto(motor)
+        from app.modules.auth import control_personal
+
+        monkeypatch.setattr(control_personal, "get_engine", lambda _: motor)
+        monkeypatch.setattr("app.core.database.db.get_engine", lambda _: motor)
         monkeypatch.setattr(acceso, "get_engine", lambda _: motor)
         monkeypatch.setattr(acceso, "despachar", lambda: 0)
+        from app.modules.auth import avisos_personal
+        from app.modules.notificaciones import service as notificaciones
+
+        # El laboratorio no tiene proveedores externos ni una cola NOT de producción.
+        monkeypatch.setattr(avisos_personal, "get_engine", lambda _: motor)
+        monkeypatch.setattr(notificaciones, "encolar", lambda conn, aviso: 1)
+        monkeypatch.setattr(notificaciones, "despachar", lambda destino, envio: None)
         yield motor
     finally:
         motor.dispose()
@@ -238,34 +278,7 @@ def test_baja_en_transaccion(lab, monkeypatch):
     monkeypatch.setattr(auth, "get_engine", lambda _: lab)
     monkeypatch.setattr(directorio, "get_engine", lambda _: lab)
     monkeypatch.setattr(auth, "_revocadas", {})
-    with lab.begin() as c:
-        nombre = c.scalar(text("SELECT DB_NAME()"))
-        assert nombre.startswith("SegI04Lab_")
-        c.exec_driver_sql("""
-        DECLARE @db sysname = DB_NAME();
-        EXEC sys.sp_set_session_context N'migration_database', @db;
-        CREATE TABLE Seguridad.LogTransacciones(Id int PRIMARY KEY);
-        CREATE TABLE Auditoria.Auditoria(
-            AuditoriaID int IDENTITY PRIMARY KEY, UsuarioID int NULL, NombreAccion varchar(100),
-            TablaAfectada varchar(100), IDRegistro varchar(100), FechaHora datetime,
-            DireccionIP varchar(45), Descripcion varchar(500), Resultado varchar(15),
-            RolesWorkOS varchar(200), IdEvento uniqueidentifier, CodigoEvento varchar(100),
-            FechaHoraUTC datetime2, IdAgencia char(3), IdSesion varchar(64), Canal varchar(10),
-            IdCorrelacion varchar(64), TipoObjetivo varchar(100), IdObjetivo varchar(100),
-            Cambios nvarchar(max), FormatoAnterior bit NOT NULL DEFAULT 0
-        );
-        CREATE TABLE Auditoria.EventoDetalle(
-            IdEvento uniqueidentifier PRIMARY KEY, AuditoriaID int UNIQUE, CodigoEvento varchar(40),
-            Contenido nvarchar(max), FechaHoraUTC datetime2(7)
-        );
-        """)
-        # E8-02 exige el nombre literal de la base. Mantener la guarda para el laboratorio.
-        ddl = Path(
-            "migrations/seguridad/202611271100_auditoria_integridad.up.sql"
-        ).read_text(encoding="utf8")
-        c.exec_driver_sql(
-            ddl.replace("IF DB_NAME()<>N'SeguridadDB'", f"IF DB_NAME()<>N'{nombre}'")
-        )
+    _auditoria(lab)
     persona = Usuario("user_1", "sesion", "org_1", "", "", ("ADMIN",), ())
     baja = directorio.Movimiento.model_validate({"accion": "Baja", "usuario": 7})
     with entidad.en_entidad(entidad.Entidad(1)):
@@ -341,3 +354,214 @@ def test_cierre_programado_aislado(lab, monkeypatch):
         with entidad.en_entidad(entidad.Entidad(numero)):
             assert sesiones_tarea.ejecutar().modificados == 1
             assert sesiones_tarea.ejecutar().modificados == 0
+
+
+# REQ asvs 6.3.1
+def test_politicas_aprobadas_y_aisladas(lab):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    from fastapi import HTTPException
+
+    from app.modules.aprobaciones.manejadores import Parametro
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.auth import control_personal as control
+    from app.modules.parametros import general
+
+    hoy = datetime.now(ZoneInfo("America/Guayaquil")).date()
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            with pytest.raises(HTTPException) as e:
+                general.programar(c, "SEG_INTENTOS_MAX", "6", hoy, actor="user_admin")
+            assert e.value.status_code == 403
+            for n, (clave, valor) in enumerate(
+                [
+                    ("SEG_INTENTOS_MAX", "6"),
+                    ("SEG_BLOQUEO_MIN", "40"),
+                    ("SES_INACTIVIDAD_MIN", "8"),
+                    ("SEG_DESUSO_DIAS", "10"),
+                ],
+                1,
+            ):
+                obj = Objetivo("Parametro", clave, None)
+                propuesta = {"valor": valor, "vigenciaDesde": hoy.isoformat()}
+                Parametro().preparar(c, obj, propuesta, hoy)
+                Parametro().aplicar(c, obj, propuesta, "user_admin", n)
+        assert control.limites().intentos == 6
+        assert control.limites().minutos_inactividad == 8
+        with lab.begin() as c:
+            for i in range(5):
+                assert acceso.procesar(c, str(i), "user_1", True)
+            assert (
+                c.scalar(text("SELECT BloqueoPersonalHasta FROM Organizacion.Usuarios"))
+                is None
+            )
+            assert acceso.procesar(c, "6", "user_1", True)
+            assert (
+                c.scalar(
+                    text(
+                        "SELECT DATEDIFF(minute,SYSUTCDATETIME(),BloqueoPersonalHasta) FROM Organizacion.Usuarios"
+                    )
+                )
+                >= 39
+            )
+        with lab.connect() as c:
+            estado = control.consultar(c, 7)
+            assert estado.bloqueo_temporal and estado.intentos_fallidos == 6
+        with lab.begin() as c:
+            c.exec_driver_sql(
+                "UPDATE Organizacion.Usuarios SET UltimoAcceso=DATEADD(day,-11,GETDATE())"
+            )
+        assert acceso.ejecutar().modificados == 1
+    with entidad.en_entidad(entidad.Entidad(2)):
+        assert control.limites().intentos == 5
+        assert control.limites().dias_sin_uso == 90
+        with lab.connect() as c:
+            assert not control.consultar(c, 7).bloqueo_temporal
+
+
+def _auditoria(lab):
+    with lab.begin() as c:
+        nombre = c.scalar(text("SELECT DB_NAME()"))
+        assert nombre.startswith("SegI04Lab_")
+        c.exec_driver_sql("""
+        DECLARE @db sysname = DB_NAME();
+        EXEC sys.sp_set_session_context N'migration_database', @db;
+        CREATE TABLE Seguridad.LogTransacciones(Id int PRIMARY KEY);
+        CREATE TABLE Auditoria.Auditoria(
+            AuditoriaID int IDENTITY PRIMARY KEY, UsuarioID int NULL, NombreAccion varchar(100),
+            TablaAfectada varchar(100), IDRegistro varchar(100), FechaHora datetime,
+            DireccionIP varchar(45), Descripcion varchar(500), Resultado varchar(15),
+            RolesWorkOS varchar(200), IdEvento uniqueidentifier, CodigoEvento varchar(100),
+            FechaHoraUTC datetime2, IdAgencia char(3), IdSesion varchar(64), Canal varchar(10),
+            IdCorrelacion varchar(64), TipoObjetivo varchar(100), IdObjetivo varchar(100),
+            Cambios nvarchar(max), FormatoAnterior bit NOT NULL DEFAULT 0
+        );
+        CREATE TABLE Auditoria.EventoDetalle(
+            IdEvento uniqueidentifier PRIMARY KEY, AuditoriaID int UNIQUE, CodigoEvento varchar(40),
+            Contenido nvarchar(max), FechaHoraUTC datetime2(7)
+        );
+        """)
+        # E8-02 exige el nombre literal de la base. Mantener la guarda para el laboratorio.
+        ddl = Path(
+            "migrations/seguridad/202611271100_auditoria_integridad.up.sql"
+        ).read_text(encoding="utf8")
+        c.exec_driver_sql(
+            ddl.replace("IF DB_NAME()<>N'SeguridadDB'", f"IF DB_NAME()<>N'{nombre}'")
+        )
+
+
+def test_desbloqueo_auditado(lab, monkeypatch):
+    import time
+
+    from fastapi import HTTPException
+
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.auth import control_personal as control
+
+    _auditoria(lab)
+    admin = Actor(
+        "user_admin", "org_1", None, 8, ("ADMIN",), frozenset([control.PERMISO]), ()
+    )
+    datos = control.DesbloqueoPersonal(referencia="CASO-123")
+    monkeypatch.setattr(control.audit, "completar", lambda *a, **kw: (8, None))
+    with entidad.en_entidad(entidad.Entidad(1)):
+        with lab.begin() as c:
+            for i in range(5):
+                assert acceso.procesar(c, str(i), "user_1", True)
+            c.exec_driver_sql(
+                "UPDATE Organizacion.Usuarios SET CortePersonalUTC=DATEADD(second,-10,SYSUTCDATETIME()) WHERE IdEntidad=1"
+            )
+            assert control.consultar(c, 7).bloqueo_temporal
+        u = Usuario("user_1", "sesion", "org_1", "", "", (), ())
+        control.acreditar(u, int(time.time()) - 60)
+        with pytest.raises(HTTPException) as error:
+            control.desbloquear(admin, 7, datos, None)
+        assert error.value.status_code == 409
+        control.acreditar(u, int(time.time()) - 1)
+        with monkeypatch.context() as m:
+
+            def falla(*args):
+                raise RuntimeError("auditoria")
+
+            m.setattr(control.audit, "registrar_en_transaccion", falla)
+            with pytest.raises(RuntimeError, match="auditoria"):
+                control.desbloquear(admin, 7, datos, None)
+        with lab.connect() as c:
+            assert control.consultar(c, 7).identidad_verificada
+        control.desbloquear(admin, 7, datos, None)
+        with lab.connect() as c:
+            assert not control.consultar(c, 7).bloqueo_temporal
+            assert (
+                c.scalar(
+                    text(
+                        "SELECT COUNT(*) FROM Auditoria.Auditoria WHERE NombreAccion='SEG_DESBLOQUEO'"
+                    )
+                )
+                == 1
+            )
+        with pytest.raises(HTTPException):
+            control.desbloquear(admin, 7, datos, None)
+
+
+# REQ asvs 6.3.1
+def test_cinco_aprobados_eventos_y_ficha(lab, monkeypatch):
+    import time
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+
+    from app.modules.aprobaciones.manejadores import Parametro
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.auth import control_personal as control
+    from app.modules.auth import fallos_personal as fallos
+
+    monkeypatch.setattr(
+        fallos, "get_settings", lambda: SimpleNamespace(workos_client_id="client_a")
+    )
+    hoy = datetime.now(ZoneInfo("America/Guayaquil")).date()
+    u = Usuario("user_1", "sesion", "org_1", "", "", ("ADMIN",), ())
+    with entidad.en_entidad(entidad.Entidad(1, "org_1")):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN'")
+            obj = Objetivo("Parametro", "SEG_INTENTOS_MAX", None)
+            datos = {"valor": "5", "vigenciaDesde": hoy.isoformat()}
+            Parametro().preparar(c, obj, datos, hoy)
+            Parametro().aplicar(c, obj, datos, "user_admin", 1)
+        assert acceso.vigente(u, int(time.time()))
+        ev = None
+        for n in range(1, 6):
+            ev = fallos.EventoProveedor(
+                id=f"event_{n}",
+                created_at=datetime.now(UTC),
+                event="authentication.password_failed",
+                context={"client_id": "client_a"},
+                data={"user_id": "user_1", "organization_id": "org_1"},
+            )
+            with lab.begin() as c:
+                assert not fallos.contabilizar(
+                    c,
+                    ev.model_copy(
+                        update={
+                            "data": {"organization_id": "org_1", "user_id": "user_X"}
+                        }
+                    ),
+                )
+                assert fallos.contabilizar(c, ev)
+                assert not fallos.contabilizar(c, ev)
+                estado = control.consultar(c, 7)
+                assert estado.intentos_fallidos == n and estado.bloqueo_temporal == (
+                    n == 5
+                )
+            assert acceso.vigente(u, int(time.time())) == (n < 5)
+    with entidad.en_entidad(entidad.Entidad(2, "org_2")), lab.begin() as c:
+        assert ev is not None and not fallos.contabilizar(c, ev)
+        assert control.consultar(c, 7).intentos_fallidos == 0
+        c.exec_driver_sql(
+            "UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN',VigenteHastaUTC=DATEADD(day,-1,SYSUTCDATETIME())"
+        )
+        assert control.consultar(c, 7).fuera_de_vigencia
+    with entidad.en_entidad(entidad.Entidad(2, "org_2")):
+        assert not acceso.registrar_ingreso(
+            Usuario("user_1", "sesion2", "org_2", "", "", ("ADMIN",), ())
+        )

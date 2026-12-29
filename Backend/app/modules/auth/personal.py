@@ -113,15 +113,23 @@ def verificar(u: Usuario, sellada: str) -> bool:
     try:
         token = _token(sellada)
         inicio = token["auth_time"]
-        return (
+        coincide = (
             token["sub"] == u.id_usuario
             and token["sid"] == u.id_sesion
             and token["org_id"] == u.id_organizacion
             and token["client_id"] == get_settings().workos_client_id
             and type(inicio) is int
             and 0 <= time.time() - inicio < 43200
-            and vigente(u, inicio)
         )
+        if not coincide:
+            return False
+        if vigente(u, inicio):
+            return True
+        if u.id_organizacion and time.time() - inicio <= 300:
+            from app.modules.auth.control_personal import acreditar
+
+            acreditar(u, inicio)
+        return False
     except (jwt.PyJWKClientConnectionError, SQLAlchemyError):
         raise problema(
             503, "AUTENTICACION_NO_DISPONIBLE", "No se pudo verificar la sesión."
