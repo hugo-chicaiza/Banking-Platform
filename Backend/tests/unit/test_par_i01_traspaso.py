@@ -198,6 +198,7 @@ def base(monkeypatch: pytest.MonkeyPatch):
             lambda *_: {"Estado": True, "EsImputable": True, "CodigoCuenta": "2101"},
         )
         monkeypatch.setattr(traspaso, "resolver_id_fecha_contable", lambda *_: 1)
+        monkeypatch.setattr(traspaso, "fijar_fecha_contable", lambda *_: 1)
         monkeypatch.setattr(
             traspaso, "ahora_ecuador", lambda: datetime(2026, 12, 28, 10)
         )
@@ -291,6 +292,26 @@ def test_traspaso_cuadra_por_oficina_antes_despues_y_tras_un_retiro(
     _sql(base, "UPDATE Cuentas.Cuenta SET Saldo=Saldo-30 WHERE IdCuenta=1")
     _asiento(base, "002", [(CAPITAL, "DEBITO", 30), (CAJA, "CREDITO", 30)])
     assert _sin_caja(_mayor(base, "002")) == _operativo(base, "002")
+
+
+def test_los_dos_asientos_del_traspaso_van_en_el_mismo_dia(
+    base: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Si el día se cierra en medio, un asiento en cada fecha descuadraría las dos
+    dias = iter((331, 332))
+    monkeypatch.setattr(traspaso, "fijar_fecha_contable", lambda *_: next(dias))
+    generar = traspaso.generar_asiento
+    asentados: list[tuple[int, datetime]] = []
+
+    def registrar(conn: Connection, operacion: Any) -> int:
+        asentados.append((operacion.id_fecha_contable, operacion.fecha_hora))
+        return generar(conn, operacion)
+
+    monkeypatch.setattr(traspaso, "generar_asiento", registrar)
+
+    _mover(base)
+
+    assert asentados == [(331, datetime(2026, 12, 28, 10))] * 2
 
 
 def test_tarjetas_y_solicitudes_siguen_a_lo_reasignado(base: Connection) -> None:
@@ -565,6 +586,7 @@ def test_las_escrituras_del_traspaso_son_tsql(
     monkeypatch.setattr(traspaso.contabilidad, "bloquear_contabilizacion", len)
     monkeypatch.setattr(traspaso, "_corte_pendiente", lambda *_: False)
     monkeypatch.setattr(traspaso, "posicion", lambda *_: {})
+    monkeypatch.setattr(traspaso, "fijar_fecha_contable", lambda *_: 1)
     traspaso.ejecutar(conn, "001", "002", actor=4, id_solicitud=31)
     cambios = [s.split(" SET ")[0] for s in sentencias if s.startswith("UPDATE")]
     assert cambios == [

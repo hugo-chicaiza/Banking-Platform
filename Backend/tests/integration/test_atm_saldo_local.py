@@ -174,7 +174,7 @@ def saldo_lab(pin_lab, monkeypatch):
     monkeypatch.setattr(repo, "bloquear_contexto", lambda *_: None)
     monkeypatch.setattr(repo, "leer_cuenta", lambda *_: copy.deepcopy(store.cuenta))
     monkeypatch.setattr(repo, "insertar_consulta", store.insertar)
-    monkeypatch.setattr(repo, "fecha_contable", lambda *_: 20261108)
+    monkeypatch.setattr(repo, "fijar_fecha_contable", lambda *_: 20261108)
     monkeypatch.setattr(numeracion, "bloquear_numeracion", lambda *_: True)
     monkeypatch.setattr(
         numeracion,
@@ -432,7 +432,7 @@ def test_dependencias_invalidas_no_registran(saldo_lab, monkeypatch, modo):
     elif modo == "retenido":
         saldo_lab.store.cuenta["SaldoRetenido"] = Decimal(-1)
     elif modo == "fecha_contable":
-        monkeypatch.setattr(repo, "fecha_contable", lambda *_: None)
+        monkeypatch.setattr(repo, "fijar_fecha_contable", lambda *_: None)
     elif modo == "applock":
         monkeypatch.setattr(numeracion, "bloquear_numeracion", lambda *_: False)
     else:

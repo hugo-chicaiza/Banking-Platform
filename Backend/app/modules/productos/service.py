@@ -776,6 +776,12 @@ def eliminar_producto(
                     "PRODUCTO_EN_USO",
                     "El producto tiene cuentas, tarjetas o créditos: solo se desactiva.",
                 )
+            if repo.tiene_reglas_calendario(conn, id_producto):
+                raise problema(
+                    409,
+                    "PRODUCTO_EN_USO",
+                    "El producto tiene reglas de calendario: solo se desactiva.",
+                )
             repo.eliminar_producto(conn, id_producto)
             conn.commit()
         except DBAPIError as exc:

@@ -6,11 +6,17 @@ from decimal import Decimal
 from operator import itemgetter
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
 from app.modules.contabilidad.service import ahora_ecuador
-from app.modules.creditos import amortizacion, configuracion, repository
+from app.modules.creditos import (
+    amortizacion,
+    calendario_plan,
+    configuracion,
+    repository,
+)
 from app.modules.creditos.configuracion_schemas import Condiciones
 from app.modules.creditos.schemas import (
     CondicionesCredito,
@@ -19,6 +25,8 @@ from app.modules.creditos.schemas import (
     Simulacion,
     SimulacionRequest,
 )
+from app.modules.parametros.calendario import REGLA_BASE
+from app.modules.productos.repository import regla_calendario_vigente
 
 log = logging.getLogger(__name__)
 
@@ -221,16 +229,33 @@ def _condiciones_seguro(
     return CondicionesSeguro(huella=huella, rubros=rubros)
 
 
+def _primer_vencimiento_invalido() -> HTTPException:
+    return problema(
+        422,
+        "PRIMER_VENCIMIENTO_INVALIDO",
+        "El primer vencimiento debe ser posterior a la fecha del crédito.",
+    )
+
+
 def simular(
-    conn: Connection, datos: SimulacionRequest, hoy: date | None = None
+    conn: Connection,
+    datos: SimulacionRequest,
+    hoy: date | None = None,
+    *,
+    agencia: str | None = None,
 ) -> Simulacion:
     """CRE-02: tabla de amortización con seguros e impuestos. No guarda nada.
+
+    Los vencimientos siguen la regla vigente del subproducto; los feriados locales son los
+    de la ciudad de `agencia` y, sin ella, solo cuentan los nacionales.
 
     Raises:
         HTTPException 404 TASA_NO_VIGENTE (no hay tasa vinculada vigente)
         HTTPException 422 PRODUCTO_REQUERIDO
         HTTPException 422 MONTO_FUERA_DE_RANGO
         HTTPException 422 PLAZO_SUPERA_MAXIMO
+        HTTPException 422 PRIMER_VENCIMIENTO_INVALIDO
+        HTTPException 422 PLAN_NO_AMORTIZA
         HTTPException 500 TASA_VIGENTE_DUPLICADA
     """
     _exigir_producto(datos.id_producto, datos.id_sub_producto)
@@ -276,16 +301,42 @@ def simular(
         conn, datos.id_tipo_credito, hoy, datos.id_sub_producto, monto=datos.monto
     )
 
+    regla = (
+        regla_calendario_vigente(conn, datos.id_sub_producto, hoy)
+        if datos.id_sub_producto
+        else REGLA_BASE
+    )
+    primero = datos.fecha_primer_vencimiento or amortizacion.sumar_meses(hoy, 1)
+    if primero <= hoy:
+        raise _primer_vencimiento_invalido()
+    fechas = calendario_plan.fechas(
+        conn,
+        regla,
+        inicio=hoy,
+        primer_vencimiento=primero,
+        plazo_meses=datos.plazo_meses,
+        agencia=agencia,
+    )
+    # Al mover al día hábil anterior también puede quedar en el pasado
+    if fechas[0].vencimiento <= hoy:
+        raise _primer_vencimiento_invalido()
     plan = amortizacion.calcular_plan(
         monto=datos.monto,
         plazo_meses=datos.plazo_meses,
         tasa_nominal_anual=tasa["tasa_nominal_anual"],
         sistema=datos.sistema_amortizacion,
-        primer_vencimiento=datos.fecha_primer_vencimiento
-        or amortizacion.sumar_meses(hoy, 1),
+        primer_vencimiento=primero,
         seguros=seguros,
         impuestos=impuestos,
+        fechas=fechas,
+        base_dias=regla.base_dias,
     )
+    if any(cuota.capital < 0 for cuota in plan):
+        raise problema(
+            422,
+            "PLAN_NO_AMORTIZA",
+            "La primera cuota queda muy lejos: el interés supera el valor de la cuota.",
+        )
     return Simulacion(
         tasa_nominal_anual=tasa["tasa_nominal_anual"],
         cuota_referencial=plan[0].valor,
@@ -295,4 +346,5 @@ def simular(
         costo_total=sum((c.valor for c in plan), Decimal(0)),
         plan=plan,
         condiciones_seguro=_condiciones_seguro(datos, seguros, hoy),
+        regla_calendario=calendario_plan.documentar(regla, hoy),
     )

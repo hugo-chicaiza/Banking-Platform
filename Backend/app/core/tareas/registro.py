@@ -146,6 +146,12 @@ def _despachar_avisos() -> Conteo:
     return ejecutar()
 
 
+def _vencer_inusuales() -> Conteo:
+    from app.modules.transacciones.confirmacion_cliente import vencer_pendientes
+
+    return vencer_pendientes()
+
+
 def _inactivar_personal() -> Conteo:
     from app.modules.auth.acceso_personal import ejecutar
 
@@ -183,6 +189,7 @@ TAREAS: dict[str, Tarea] = {
     "AUD_ARCHIVAR": Tarea("AUD_ARCHIVAR", _archivar_bitacora),
     "AUD_EVALUAR_ALERTAS": Tarea("AUD_EVALUAR_ALERTAS", _evaluar_alertas),
     "TAR_VENCER": Tarea("TAR_VENCER", _vencer_tarjetas),
+    "TRX_VENCER_INUSUALES": Tarea("TRX_VENCER_INUSUALES", _vencer_inusuales),
     "ORG_ENCARGO_FIN": Tarea("ORG_ENCARGO_FIN", _avisar_fin_encargos),
     "TAR_ANULAR_NO_RETIRADAS": Tarea(
         "TAR_ANULAR_NO_RETIRADAS", _anular_tarjetas_no_retiradas
@@ -199,6 +206,7 @@ def codigos() -> list[str]:
 CADENCIAS: dict[str, Cadencia] = {
     "NOT_DESPACHAR": cada(60),
     "SES_CIERRE_VENCIDAS": cada(60),
+    "TRX_VENCER_INUSUALES": cada(60),
     "SEG_DIRECTORIO_PERSONAL": cada(60),
     "SEG_INACTIVAR_PERSONAL": cada(60),
     "APR_RECUPERACION": cada(60),

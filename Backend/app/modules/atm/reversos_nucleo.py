@@ -279,7 +279,7 @@ def reversar_retiro(
                     _comision_devuelta(conn, entrada.id_transaccion),
                 ), True
             original = _validar_original(original, sesion, ahora)
-            id_fecha = nucleo.fecha_contable(conn, ahora)
+            id_fecha = nucleo.fijar_fecha_contable(conn, ahora)
             motivo = f"Reverso ATM {entrada.motivo}"
             recibida = (
                 repo.recibida_de(conn, original["IdTransaccion"])

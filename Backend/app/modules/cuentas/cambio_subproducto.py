@@ -19,7 +19,7 @@ from app.modules.contabilidad.asientos import (
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.repository import movimientos_asiento, obtener_por_id
-from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
+from app.modules.contabilidad.service import ahora_ecuador, fijar_fecha_contable
 from app.modules.cuentas.repository import bloquear_cuenta, obtener_titular_cuenta
 from app.modules.productos.schemas import FichaSubProducto
 from app.modules.productos.service import cliente_elegible, ficha_subproducto
@@ -224,7 +224,7 @@ class CambioSubproducto:
             )
         asiento = None
         if saldo_capital:
-            id_fecha = resolver_id_fecha_contable(conn, ahora)
+            id_fecha = fijar_fecha_contable(conn, ahora)
             calendario = obtener_por_id(conn, id_fecha)
             if calendario is None:
                 raise problema(

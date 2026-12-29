@@ -461,6 +461,13 @@ def filas_de(
         return [{"resultado": 0}]
     if "OUTPUT inserted.IdEjecucion" in sql:
         return [{"IdEjecucion": propio}]
+    if "OBJECT_ID(N'Parametros.SerieIndiceValor'" in sql:
+        return [{"objeto": 1}]
+    if "FROM Parametros.SerieIndice WHERE Codigo = :codigo" in sql:
+        suya = p["codigo"] == NOMBRE[e]
+        return [{"id_serie": propio, "unidad": "PORCENTAJE"}] if suya else []
+    if "COUNT(DISTINCT Fecha)" in sql and "FROM Parametros.SerieIndiceValor" in sql:
+        return [{"total": int(p["serie"] == propio)}]
     # Listados sin filas propias en este doble: el total es cero
     if sql.lstrip().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
         return [{"total": 0}]
@@ -746,6 +753,21 @@ def test_b_no_abre_un_evento_de_a(motor, bitacora):
     assert NOMBRE[A] not in respuesta.text
     solo_en(motor, B)
     assert pedir(B, "GET", f"/auditoria/eventos/{IDS[B]}").status_code == 200
+
+
+# --- Series de tasas e índices ----------------------------------------------------------
+
+
+def test_la_serie_de_b_no_se_consulta_desde_a(motor):
+    camino = f"/parametros/series-indices/{NOMBRE[B]}/valores"
+    respuesta = pedir(A, "GET", camino)
+    assert respuesta.status_code == 404, respuesta.text
+    assert respuesta.json()["code"] == "SERIE_NO_ENCONTRADA"
+    solo_en(motor, A)
+    # Control: su dueña sí la consulta
+    propia = pedir(B, "GET", camino)
+    assert propia.status_code == 200, propia.text
+    assert propia.json()["total"] == 1
 
 
 # --- Comprobantes, reportes y exportaciones --------------------------------------------
