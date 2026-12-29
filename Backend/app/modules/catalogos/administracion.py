@@ -27,7 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
-from app.modules.catalogos import tipos_direccion, vigencia_ubicaciones
+from app.modules.catalogos import tipos_direccion, vigencias
 from app.modules.catalogos.confirmacion import (
     CATALOGOS_CON_APROBACION,
     CATALOGOS_CON_CONFIRMACION,
@@ -745,6 +745,41 @@ _CIUDADES_VIGENCIA = replace(
 )
 
 
+_ANTECEDENTES_VIGENCIA = replace(
+    CATALOGOS["tipos-antecedente"],
+    campos=(*CATALOGOS["tipos-antecedente"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT CAST(IdTipoAntecedente AS varchar(10)) AS id,
+               CASE Estado WHEN 'Activo' THEN 'A' ELSE 'I' END AS estado,
+               GrupoCOIP AS grupoCoip, Nombre AS nombre, Categoria AS categoria,
+               PuedeImpedirVinculacion AS puedeImpedirVinculacion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoAntecedente
+        ORDER BY CASE WHEN GrupoCOIP IS NULL THEN 1 ELSE 0 END, GrupoCOIP, Nombre
+    """,
+    actualizar="""
+        UPDATE Catalogo.TipoAntecedente SET
+            Nombre = CASE WHEN :c_nombre=1 THEN :nombre ELSE Nombre END,
+            GrupoCOIP = CASE WHEN :c_grupoCoip=1 THEN :grupoCoip ELSE GrupoCOIP END,
+            Estado = CASE WHEN :c_estado=1
+                         THEN CASE :estado WHEN 'A' THEN 'Activo' ELSE 'Inactivo' END
+                         ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE IdTipoAntecedente=TRY_CAST(:id AS int)
+    """,
+    bloquear_vigencia="""
+        SELECT CAST(IdTipoAntecedente AS varchar(10)) AS id,
+               CASE Estado WHEN 'Activo' THEN 'A' ELSE 'I' END AS estado,
+               GrupoCOIP AS grupoCoip, Nombre AS nombre, Categoria AS categoria,
+               PuedeImpedirVinculacion AS puedeImpedirVinculacion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoAntecedente WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdTipoAntecedente=TRY_CAST(:id AS int)
+    """,
+)
+
+
 def _campo_json(f: Campo, *, editable: bool | None = None) -> dict[str, Any]:
     return {
         "nombre": f.nombre,
@@ -831,14 +866,14 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
-        if clave == "paises" and vigencia_ubicaciones.instalada(
-            conn, "Catalogo.Paises"
-        ):
+        if clave == "paises" and vigencias.instalada(conn, "Catalogo.Paises"):
             return _PAISES_VIGENCIA
-        if clave == "ciudades" and vigencia_ubicaciones.instalada(
-            conn, "Catalogo.Ciudad"
-        ):
+        if clave == "ciudades" and vigencias.instalada(conn, "Catalogo.Ciudad"):
             return _CIUDADES_VIGENCIA
+        if clave == "tipos-antecedente" and vigencias.instalada(
+            conn, "Catalogo.TipoAntecedente"
+        ):
+            return _ANTECEDENTES_VIGENCIA
     return catalogo
 
 
@@ -1520,7 +1555,7 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
 _DUPLICADO = re.compile(r"\((2627|2601)\)")
 _REFERENCIA = re.compile(r"\(547\)")
 
-_ALTA_UBICACION = {
+_ALTA_CON_VIGENCIA = {
     "paises": """
         INSERT INTO Catalogo.Paises (CodigoPais,CodigoNumerico,NombrePais,VigenciaDesde,VigenciaHasta)
         OUTPUT inserted.CodigoPais
@@ -1531,15 +1566,22 @@ _ALTA_UBICACION = {
         OUTPUT CAST(inserted.IdCiudad AS varchar(10))
         VALUES (:codigoPais,:provincia,:nombre,:vigenciaDesde,:vigenciaHasta)
     """,
+    "tipos-antecedente": """
+        INSERT INTO Catalogo.TipoAntecedente
+            (Nombre,GrupoCOIP,Categoria,PuedeImpedirVinculacion,VigenciaDesde,VigenciaHasta)
+        OUTPUT CAST(inserted.IdTipoAntecedente AS varchar(10))
+        VALUES (:nombre,:grupoCoip,:categoria,CASE :categoria WHEN 'Critico' THEN 1 ELSE 0 END,
+                :vigenciaDesde,:vigenciaHasta)
+    """,
 }
 
 
 def _configuracion_alta(catalogo: Catalogo) -> AltaBaja:
     alta = _ALTA_BAJA.get(catalogo.clave, AltaBaja())
-    insertar_ubicacion = _ALTA_UBICACION.get(catalogo.clave)
-    if insertar_ubicacion and catalogo.bloquear_vigencia is not None:
+    insertar_con_fechas = _ALTA_CON_VIGENCIA.get(catalogo.clave)
+    if insertar_con_fechas and catalogo.bloquear_vigencia is not None:
         return replace(
-            alta, campos=(*alta.campos, *_CAMPOS_VIGENCIA), insertar=insertar_ubicacion
+            alta, campos=(*alta.campos, *_CAMPOS_VIGENCIA), insertar=insertar_con_fechas
         )
     return alta
 
@@ -1616,7 +1658,7 @@ def validar_alta_completa(
         if c.patron and isinstance(valores[c.nombre], str):
             valores[c.nombre] = valores[c.nombre].upper()
     _validar_alta(clave, valores)
-    if clave in _ALTA_UBICACION:
+    if clave in _ALTA_CON_VIGENCIA:
         _validar_vigencia(valores)
     return alta, valores
 
@@ -1657,7 +1699,7 @@ def crear(
                     valores.get(campo) is not None
                     for campo in ("vigenciaDesde", "vigenciaHasta")
                 )
-                and clave in _ALTA_UBICACION
+                and clave in _ALTA_CON_VIGENCIA
             ):
                 registro.confirmar(
                     conn, cambios={"despues": json.loads(_json(valores))}
