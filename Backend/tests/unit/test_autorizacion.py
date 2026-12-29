@@ -416,6 +416,23 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("PUT", "/api/v1/clientes/{idCliente}/campos-adicionales"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/campos-adicionales/personales"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/clientes/{idCliente}/campos-adicionales/personales"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "POST",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion",
+    ): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    (
+        "POST",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion/desafio",
+    ): ("ASESOR", "SUPERVISOR", "ADMIN"),
     ("PATCH", "/api/v1/clientes/{idCliente}/estado"): ("ASESOR", "SUPERVISOR", "ADMIN"),
     ("GET", "/api/v1/clientes/{idCliente}/historial"): (
         "SUPERVISOR",
@@ -1619,6 +1636,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/creditos/garantes/{idGarante}/bienes",
         "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
         "/api/v1/clientes/{idCliente}/campos-adicionales",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion/desafio",
         "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
         "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
     }:
