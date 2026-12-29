@@ -1323,6 +1323,15 @@ ROLES_POR_RUTA.update(
         ("PUT", "/api/v1/seguridad/pestanas/configuracion"): ("ADMIN",),
         ("GET", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
+        ("POST", "/api/v1/seguridad/certificaciones/campanas"): ("ADMIN",),
+        (
+            "GET",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos",
+        ): AUTH,
+        (
+            "PUT",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion",
+        ): AUTH,
         ("GET", "/api/v1/auth/agencias"): (),
         ("POST", "/api/v1/auth/agencia-activa"): (),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),

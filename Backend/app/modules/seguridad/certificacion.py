@@ -1,0 +1,361 @@
+"""Campañas manuales y evidencia de confirmación de accesos del personal."""
+
+from datetime import UTC, date, datetime
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    AwareDatetime,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
+from sqlalchemy import Connection, bindparam, text
+
+from app.core.api.errors import problema
+from app.core.api.schemas import CamelModel
+from app.core.database.entidad import id_actual
+from app.core.security import audit
+from app.core.security.auth import Usuario, normalizar_roles
+from app.modules.auth import agencias_repository
+
+Id = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
+
+
+class PersonaCampana(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    usuario_id: Id
+    responsable_id: Id
+
+
+class CampanaEntrada(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    periodo_desde: date
+    periodo_hasta: date
+    vence_utc: AwareDatetime
+    personas: list[PersonaCampana] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def validar_periodo_y_equipo(self) -> Self:
+        if self.periodo_hasta < self.periodo_desde:
+            raise ValueError("El final del período precede al inicio.")
+        if len({p.usuario_id for p in self.personas}) != len(self.personas):
+            raise ValueError("Cada persona debe aparecer una sola vez en la campaña.")
+        if any(p.usuario_id == p.responsable_id for p in self.personas):
+            raise ValueError("La persona responsable debe ser distinta de la revisada.")
+        return self
+
+
+class CampanaCreada(CamelModel):
+    id_campana: int
+    total_accesos: int
+
+
+class ConfirmacionEntrada(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    comentario: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+    ]
+
+
+class AccesoVista(CamelModel):
+    id_acceso: int
+    usuario_id: int
+    nombre: str
+    codigo_acceso: str
+    ultimo_acceso: datetime | None
+    agencias: list[str]
+    decision: Literal["Confirmar", "Retirar"] | None
+    comentario: str | None
+    decidido_por: int | None
+    fecha_decision_utc: AwareDatetime | None
+
+
+class EquipoCampana(CamelModel):
+    id_campana: int
+    vence_utc: AwareDatetime
+    cerrada_utc: AwareDatetime | None
+    accesos: list[AccesoVista]
+
+
+class Confirmacion(CamelModel):
+    id_acceso: int
+    decidido_por: int
+    fecha_decision_utc: AwareDatetime
+
+
+_PERSONAS_ACTIVAS = text("""
+    SELECT UsuarioID AS usuario_id, RolesWorkOS AS roles
+    FROM Organizacion.Usuarios WITH (UPDLOCK, HOLDLOCK)
+    WHERE IdEntidad=:entidad AND UsuarioID IN :ids AND Estado='Activo'
+      AND KeyUsuario IS NOT NULL AND KeyUsuario <> 'sys'
+""").bindparams(bindparam("ids", expanding=True))
+
+_MI_EQUIPO = text("""
+    SELECT c.VenceUTC AS vence_utc, c.CerradaUTC AS cerrada_utc,
+           a.IdAcceso AS id_acceso, a.UsuarioID AS usuario_id, a.CodigoAcceso AS codigo_acceso,
+           RTRIM(CONCAT(u.Nombres, ' ', u.Apellidos)) AS nombre, u.UltimoAcceso AS ultimo_acceso,
+           a.Decision AS decision, a.Comentario AS comentario,
+           a.DecididoPor AS decidido_por, a.FechaDecisionUTC AS fecha_decision_utc
+    FROM Seguridad.CampanaCertificacion c
+    JOIN Seguridad.AccesoPorCertificar a ON a.IdEntidad=c.IdEntidad AND a.IdCampana=c.IdCampana
+    JOIN Organizacion.Usuarios u ON u.IdEntidad=a.IdEntidad AND u.UsuarioID=a.UsuarioID
+    WHERE c.IdEntidad=:entidad AND c.IdCampana=:campana AND a.ResponsableID=:actor
+      AND a.UsuarioID <> :actor
+    ORDER BY a.IdAcceso
+""")
+
+
+def _evento(
+    conn: Connection,
+    usuario: Usuario,
+    actor: int,
+    ip: str,
+    accion: str,
+    tabla: str,
+    id_: int,
+) -> None:
+    audit.registrar_en_transaccion(
+        conn,
+        audit.EventoAuditoria(
+            accion=accion,
+            tabla=tabla,
+            id_registro=str(id_),
+            resultado="Exitoso",
+            usuario=actor,
+            ip=ip,
+            descripcion="Certificación de accesos",
+            sujeto=usuario.id_usuario,
+            roles=usuario.roles_texto(),
+            sesion=usuario.id_sesion,
+        ),
+    )
+
+
+def crear(
+    conn: Connection, datos: CampanaEntrada, usuario: Usuario, actor: int, ip: str
+) -> CampanaCreada:
+    entidad = id_actual()
+    vence = datos.vence_utc.astimezone(UTC)
+    if vence <= datetime.now(UTC):
+        raise problema(
+            422, "VENCIMIENTO_CAMPANA_INVALIDO", "Indique un vencimiento futuro."
+        )
+    ids = sorted({i for p in datos.personas for i in (p.usuario_id, p.responsable_id)})
+    with conn.begin():
+        periodo = {
+            "entidad": entidad,
+            "desde": datos.periodo_desde,
+            "hasta": datos.periodo_hasta,
+        }
+        abierta = conn.scalar(
+            text("""
+                SELECT IdCampana FROM Seguridad.CampanaCertificacion WITH (UPDLOCK, HOLDLOCK)
+                WHERE IdEntidad=:entidad AND PeriodoDesde=:desde AND PeriodoHasta=:hasta
+                  AND CerradaUTC IS NULL
+            """),
+            periodo,
+        )
+        if abierta is not None:
+            raise problema(
+                409, "CAMPANA_YA_ABIERTA", "Ya hay una campaña abierta en ese período."
+            )
+        vigentes = {
+            id_usuario: roles
+            for id_usuario, roles in conn.execute(
+                _PERSONAS_ACTIVAS, {"entidad": entidad, "ids": ids}
+            )
+        }
+        if set(vigentes) != set(ids):
+            raise problema(
+                422,
+                "EQUIPO_NO_DISPONIBLE",
+                "Revise los usuarios activos de su cooperativa.",
+            )
+
+        accesos = []
+        for p in datos.personas:
+            roles = normalizar_roles((vigentes[p.usuario_id] or "").split(","), None)
+            if not roles:
+                raise problema(
+                    422, "PERSONA_SIN_ROLES", "Cada persona debe tener roles vigentes."
+                )
+            accesos.extend((p, rol) for rol in roles)
+
+        campana = conn.execute(
+            text("""
+                INSERT Seguridad.CampanaCertificacion (IdEntidad, PeriodoDesde, PeriodoHasta, VenceUTC)
+                OUTPUT inserted.IdCampana
+                VALUES (:entidad, :desde, :hasta, :vence)
+            """),
+            {**periodo, "vence": vence.replace(tzinfo=None)},
+        ).scalar_one()
+        conn.execute(
+            text("""
+                INSERT Seguridad.AccesoPorCertificar
+                  (IdEntidad, IdCampana, TipoCuenta, ReferenciaCuenta, UsuarioID, CodigoAcceso, ResponsableID)
+                VALUES (:entidad, :campana, 'Personal', :referencia, :usuario, :rol, :responsable)
+            """),
+            [
+                {
+                    "entidad": entidad,
+                    "campana": campana,
+                    "referencia": str(p.usuario_id),
+                    "usuario": p.usuario_id,
+                    "rol": rol,
+                    "responsable": p.responsable_id,
+                }
+                for p, rol in accesos
+            ],
+        )
+        _evento(
+            conn,
+            usuario,
+            actor,
+            ip,
+            "SEG_CERTIFICACION_CREADA",
+            "Seguridad.CampanaCertificacion",
+            campana,
+        )
+    return CampanaCreada(id_campana=campana, total_accesos=len(accesos))
+
+
+def _no_encontrada() -> Exception:
+    return problema(
+        404,
+        "CERTIFICACION_NO_ENCONTRADA",
+        "La certificación no está asignada a su usuario.",
+    )
+
+
+def _utc(valor: datetime | None) -> datetime | None:
+    return valor.replace(tzinfo=UTC) if valor else None
+
+
+def consultar(conn: Connection, campana: int, actor: int) -> EquipoCampana:
+    entidad = id_actual()
+    filas = (
+        conn.execute(
+            _MI_EQUIPO, {"entidad": entidad, "campana": campana, "actor": actor}
+        )
+        .mappings()
+        .all()
+    )
+    if not filas:
+        raise _no_encontrada()
+    agencias = {
+        id_usuario: agencias_repository.asignaciones(conn, id_usuario)
+        for id_usuario in sorted({f["usuario_id"] for f in filas})
+    }
+    return EquipoCampana(
+        id_campana=campana,
+        vence_utc=filas[0]["vence_utc"].replace(tzinfo=UTC),
+        cerrada_utc=_utc(filas[0]["cerrada_utc"]),
+        accesos=[
+            AccesoVista.model_validate(
+                {
+                    **f,
+                    "agencias": agencias[f["usuario_id"]],
+                    "fecha_decision_utc": _utc(f["fecha_decision_utc"]),
+                }
+            )
+            for f in filas
+        ],
+    )
+
+
+def confirmar(
+    conn: Connection,
+    campana: int,
+    acceso: int,
+    datos: ConfirmacionEntrada,
+    usuario: Usuario,
+    actor: int,
+    ip: str,
+) -> Confirmacion:
+    p = {"entidad": id_actual(), "campana": campana, "acceso": acceso, "actor": actor}
+    with conn.begin():
+        estado = conn.execute(
+            text("""
+                SELECT VenceUTC, CerradaUTC FROM Seguridad.CampanaCertificacion WITH (UPDLOCK, HOLDLOCK)
+                WHERE IdEntidad=:entidad AND IdCampana=:campana
+            """),
+            p,
+        ).one_or_none()
+        if estado is None:
+            raise _no_encontrada()
+        fila = conn.execute(
+            text("""
+                SELECT a.Decision, a.Comentario, a.DecididoPor, a.FechaDecisionUTC, a.CodigoAcceso,
+                       u.RolesWorkOS, u.Estado
+                FROM Seguridad.AccesoPorCertificar a WITH (UPDLOCK, HOLDLOCK)
+                JOIN Organizacion.Usuarios u WITH (UPDLOCK, HOLDLOCK)
+                  ON u.IdEntidad=a.IdEntidad AND u.UsuarioID=a.UsuarioID
+                WHERE a.IdEntidad=:entidad AND a.IdCampana=:campana AND a.IdAcceso=:acceso
+                  AND a.ResponsableID=:actor AND a.UsuarioID <> :actor
+            """),
+            p,
+        ).one_or_none()
+        if fila is None:
+            raise _no_encontrada()
+        if fila.Decision is not None:
+            if (
+                fila.Decision == "Confirmar"
+                and fila.Comentario == datos.comentario
+                and fila.DecididoPor == actor
+            ):
+                return Confirmacion(
+                    id_acceso=acceso,
+                    decidido_por=actor,
+                    fecha_decision_utc=fila.FechaDecisionUTC.replace(tzinfo=UTC),
+                )
+            raise problema(
+                409, "ACCESO_YA_REVISADO", "El acceso ya tiene una decisión registrada."
+            )
+        if estado.CerradaUTC or estado.VenceUTC.replace(tzinfo=UTC) <= datetime.now(
+            UTC
+        ):
+            raise problema(
+                409, "CAMPANA_NO_VIGENTE", "La campaña está cerrada o vencida."
+            )
+        roles = normalizar_roles((fila.RolesWorkOS or "").split(","), None)
+        if fila.Estado != "Activo" or fila.CodigoAcceso not in roles:
+            raise problema(
+                409, "ACCESO_DESACTUALIZADO", "El acceso cambió. Revise el inventario."
+            )
+        fecha = conn.execute(
+            text("""
+                UPDATE Seguridad.AccesoPorCertificar
+                   SET Decision='Confirmar', Comentario=:comentario, DecididoPor=:actor,
+                       FechaDecisionUTC=SYSUTCDATETIME()
+                OUTPUT inserted.FechaDecisionUTC
+                WHERE IdEntidad=:entidad AND IdCampana=:campana AND IdAcceso=:acceso
+                  AND ResponsableID=:actor AND UsuarioID <> :actor AND Decision IS NULL
+            """),
+            {**p, "comentario": datos.comentario},
+        ).scalar_one()
+        conn.execute(
+            text("""
+                UPDATE Seguridad.CampanaCertificacion SET CerradaUTC=SYSUTCDATETIME()
+                WHERE IdEntidad=:entidad AND IdCampana=:campana AND CerradaUTC IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1 FROM Seguridad.AccesoPorCertificar
+                      WHERE IdEntidad=:entidad AND IdCampana=:campana AND Decision IS NULL
+                  )
+            """),
+            p,
+        )
+        _evento(
+            conn,
+            usuario,
+            actor,
+            ip,
+            "SEG_ACCESO_CONFIRMADO",
+            "Seguridad.AccesoPorCertificar",
+            acceso,
+        )
+    return Confirmacion(
+        id_acceso=acceso,
+        decidido_por=actor,
+        fecha_decision_utc=fecha.replace(tzinfo=UTC),
+    )

@@ -94,6 +94,8 @@ class Settings(BaseSettings):
     editor_funciones_activo: bool = False
     # SEG-I03: valida incompatibilidades por entidad una vez aplicada su migración.
     segregacion_funciones_activa: bool = False
+    # SEG-I05: campañas manuales de certificación después de migrar SeguridadDB.
+    certificacion_accesos_activa: bool = False
     # Activar una segunda cooperativa. Solo development: con bases locales
     # `*_desechable`; en Azure sigue bloqueada aunque se encienda.
     activacion_entidades_habilitada: bool = False

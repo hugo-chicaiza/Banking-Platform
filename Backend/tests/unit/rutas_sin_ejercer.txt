@@ -285,3 +285,8 @@ POST /api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion
 # PAR-I01: pide aprobación; el doble no trae el catálogo de operaciones (SeguridadDB)
 POST /api/v1/organizacion/autorizaciones-operacion
 PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}
+
+# SEG-I05: certificación deshabilitada por defecto
+POST /api/v1/seguridad/certificaciones/campanas
+GET /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos
+PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion

@@ -16,7 +16,8 @@ BEGIN TRANSACTION;
 IF OBJECT_ID(N'Seguridad.CampanaCertificacion', N'U') IS NULL
 BEGIN
     CREATE TABLE Seguridad.CampanaCertificacion (
-        IdEntidad smallint NOT NULL DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdEntidad smallint NOT NULL CONSTRAINT DF_CampanaCertificacion_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
         IdCampana int IDENTITY NOT NULL,
         PeriodoDesde date NOT NULL,
         PeriodoHasta date NOT NULL,
@@ -36,7 +37,8 @@ BEGIN
         WHERE CerradaUTC IS NULL;
 
     CREATE TABLE Seguridad.AccesoPorCertificar (
-        IdEntidad smallint NOT NULL DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdEntidad smallint NOT NULL CONSTRAINT DF_AccesoPorCertificar_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
         IdCampana int NOT NULL,
         IdAcceso int IDENTITY NOT NULL,
         TipoCuenta varchar(12) NOT NULL,

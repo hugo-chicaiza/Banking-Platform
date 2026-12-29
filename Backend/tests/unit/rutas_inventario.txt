@@ -511,6 +511,9 @@ entidad POST /api/v1/reportes/{codigo}/exportacion
 entidad POST /api/v1/reportes/{codigo}/vista
 entidad GET /api/v1/seguridad/accesos/configuracion
 entidad PATCH /api/v1/seguridad/accesos/configuracion
+entidad POST /api/v1/seguridad/certificaciones/campanas
+entidad GET /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos
+entidad PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion
 entidad GET /api/v1/seguridad/directorio-agencias
 entidad GET /api/v1/seguridad/directorio-usuarios
 entidad POST /api/v1/seguridad/directorio-usuarios/busqueda
