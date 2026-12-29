@@ -147,6 +147,8 @@ entidad DELETE /api/v1/catalogos/administracion/{clave}/{id_registro}
 entidad PATCH /api/v1/catalogos/administracion/{clave}/{id_registro}
 entidad GET /api/v1/catalogos/agencias
 entidad GET /api/v1/catalogos/canales
+entidad GET /api/v1/catalogos/canales/{id_canal}/campos-adicionales
+entidad PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales
 entidad GET /api/v1/catalogos/canales/{id_canal}/horario
 entidad PUT /api/v1/catalogos/canales/{id_canal}/horario/{dia}
 entidad GET /api/v1/catalogos/cantones

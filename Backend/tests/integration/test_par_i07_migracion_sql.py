@@ -13,7 +13,9 @@ from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
+from app.modules.catalogos import campos_canal
 from app.modules.parametros import campos_definicion_api, personalizacion_api
+from app.modules.parametros.campos_valores import CamposEntrada
 from app.modules.productos import campos_adicionales_api
 from scripts.generar_aislamiento import _base, politicas
 from tests.sesion import usuario_con_roles
@@ -188,10 +190,24 @@ def test_migracion_repetible_tablas_propias_y_reversion_con_datos(laboratorio):
         )
 
 
-def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
+@pytest.mark.parametrize(
+    ("ambito", "api_campos", "entrada"),
+    [
+        (
+            "PRODUCTO",
+            campos_adicionales_api,
+            campos_adicionales_api.CamposProductoEntrada,
+        ),
+        ("CANAL", campos_canal, CamposEntrada),
+    ],
+)
+def test_campos_con_roles_y_persistencia_aislada(
+    laboratorio, ambito, api_campos, entrada
+):
     conn = laboratorio
     conn.execute(_sql("up"))
     conn.execute("CREATE SCHEMA ProductosFinancieros")
+    conn.execute("CREATE SCHEMA Canal")
     conn.execute("CREATE SCHEMA Auditoria")
     conn.execute("""
         CREATE TABLE ProductosFinancieros.Producto (
@@ -201,6 +217,8 @@ def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
             PRIMARY KEY(IdEntidad,IdProducto)
         );
         INSERT ProductosFinancieros.Producto VALUES (41,5,'Borrador'),(42,5,'Borrador');
+        CREATE TABLE Canal.Canal (IdCanal int NOT NULL PRIMARY KEY, Estado char(1) NOT NULL);
+        INSERT Canal.Canal VALUES (5,'A'),(6,'I');
         CREATE TABLE Auditoria.EventoPendiente (
             IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
             CodigoEvento varchar(60) NOT NULL,
@@ -236,7 +254,6 @@ def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
     instalar_contexto(motor)
     admin = usuario_con_roles("ADMIN")
     request = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
-    entrada = campos_adicionales_api.CamposProductoEntrada
     try:
         with en_entidad(Entidad(41)):
             with motor.connect() as api:
@@ -252,38 +269,34 @@ def test_campos_producto_con_roles_y_persistencia_aislada(laboratorio):
                         )
                     ],
                 )
-                creado = campos_definicion_api.crear(
-                    "PRODUCTO", datos, admin, api, request
-                )
+                creado = campos_definicion_api.crear(ambito, datos, admin, api, request)
                 assert creado.id_campo > 0
             with (
                 motor.connect() as api,
                 pytest.raises(HTTPException, match="CAMPO_YA_DEFINIDO"),
             ):
-                campos_definicion_api.crear("PRODUCTO", datos, admin, api, request)
+                campos_definicion_api.crear(ambito, datos, admin, api, request)
             with (
                 motor.connect() as api,
                 pytest.raises(HTTPException, match="CAMPO_ADICIONAL_REQUERIDO"),
             ):
-                campos_adicionales_api.guardar(
-                    5, entrada(valores={}), request, admin, api
-                )
+                api_campos.guardar(5, entrada(valores={}), request, admin, api)
             with motor.connect() as api:
-                escrito = campos_adicionales_api.guardar(
+                escrito = api_campos.guardar(
                     5, entrada(valores={"control": "QA-A"}), request, admin, api
                 )
                 assert escrito.status_code == 204
             with motor.connect() as api:
-                vista = campos_adicionales_api.consultar(5, admin, api, Response())
+                vista = api_campos.consultar(5, admin, api, Response())
                 assert [(c.clave, c.valor) for c in vista] == [("control", "QA-A")]
                 assert (
-                    campos_adicionales_api.consultar(
+                    api_campos.consultar(
                         5, usuario_con_roles("ASESOR"), api, Response()
                     )
                     == []
                 )
         with en_entidad(Entidad(42)), motor.connect() as api:
-            assert campos_adicionales_api.consultar(5, admin, api, Response()) == []
+            assert api_campos.consultar(5, admin, api, Response()) == []
         assert (
             conn.execute("SELECT COUNT(*) FROM Auditoria.EventoPendiente").fetchval()
             == 2
