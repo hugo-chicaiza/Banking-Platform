@@ -42,6 +42,7 @@ from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.contabilidad.service import resolver_id_fecha_contable
 from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
+from app.modules.notificaciones import eventos
 from app.modules.parametros import limites, limites_retiro
 from app.modules.parametros.schemas import CobroComision
 from app.modules.parametros.service import comision as calcular_comisiones
@@ -693,6 +694,7 @@ def _persistir_rechazo(
                 idempotencia.guardar_rechazo(
                     conn, id_registro, peticion.huella, rechazo.error
                 )
+                eventos.rechazo(conn, id_registro)
             auditoria.id_registro = str(id_registro)
             _confirmar_auditoria(auditoria, conn)
         raise rechazo.error from None

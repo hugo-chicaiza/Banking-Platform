@@ -515,7 +515,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
             "RedencionAportes Retencion"
         ),
-        "Notificaciones": "Aplazamiento Envio Intento OrdenCanal",
+        "Notificaciones": "Aplazamiento Envio EnvioContactoAnterior Intento OrdenCanal",
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada",
         "Tarjeta": (

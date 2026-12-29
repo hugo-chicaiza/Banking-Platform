@@ -182,6 +182,10 @@ class _Conexion:
     def execution_options(self, **_: Any) -> "_Conexion":
         return self
 
+    @property
+    def info(self) -> Any:
+        return self.connection.info
+
     def close(self) -> None:
         self.connection.close()
 
@@ -479,6 +483,8 @@ def motor(monkeypatch) -> Iterator[_Motor]:
     monkeypatch.setattr(mongo, "_cliente", _sin_red)
     instalar = db.instalar_contexto
     monkeypatch.setattr(db, "instalar_contexto", lambda m: instalar(m.pool))
+    despacho = db.tras_confirmar.instalar
+    monkeypatch.setattr(db.tras_confirmar, "instalar", lambda m: despacho(m.pool))
     db.get_engine.cache_clear()
 
     cargar = SimpleNamespace(

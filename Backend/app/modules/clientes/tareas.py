@@ -12,6 +12,7 @@ from app.core.security.identidad_auditoria import SUJETO_SISTEMA
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.clientes import repository
 from app.modules.clientes.relaciones import edad_mayoria
+from app.modules.notificaciones import eventos
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 
@@ -97,7 +98,7 @@ def _documentos(conn: Connection, fecha: date) -> dict[Evento, Conteo]:
         )
         motivo = f"{fila.Nombre} {'principal ' if fila.Principal else ''}vencido el {fila.FechaVencimiento:%d/%m/%Y}."
         conteo.procesados += 1
-        conteo.modificados += _registrar(
+        nuevo = _registrar(
             conn,
             evento=evento,
             id_cliente=fila.IdCliente,
@@ -106,6 +107,11 @@ def _documentos(conn: Connection, fecha: date) -> dict[Evento, Conteo]:
             motivo=motivo,
             suspender=suspender,
         )
+        conteo.modificados += nuevo
+        if nuevo:
+            eventos.documento_vencido(
+                conn, fila.IdCliente, fila.IdDocumento, fila.FechaVencimiento
+            )
     return {evento: conteo}
 
 
