@@ -120,7 +120,20 @@ def test_certificacion_en_localdb(monkeypatch):
                     CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')), @UsuarioID, @NombreAccion, @IDRegistro
                 );
         """)
+        with en_entidad(Entidad(1)):
+            esperar("CERTIFICACION_NO_DISPONIBLE", certificacion.listar, conn, 10)
         migrar(conn, nombre, MIGRACION)
+        conn.exec_driver_sql("""
+            CREATE USER LectorCertificacionQA WITHOUT LOGIN;
+            GRANT SELECT ON Seguridad.CampanaCertificacion TO LectorCertificacionQA;
+            GRANT SELECT ON Seguridad.AccesoPorCertificar TO LectorCertificacionQA;
+            EXECUTE AS USER = 'LectorCertificacionQA';
+        """)
+        try:
+            with en_entidad(Entidad(1)):
+                assert certificacion.listar(conn, 10) == []
+        finally:
+            conn.exec_driver_sql("REVERT")
 
     @contextmanager
     def sesion(id_entidad=1):

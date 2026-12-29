@@ -116,6 +116,22 @@ _MI_EQUIPO = text("""
 """)
 
 
+def _exigir_esquema(conn: Connection) -> None:
+    disponible = conn.scalar(
+        text("""
+        SELECT 1
+        WHERE OBJECT_ID(N'Seguridad.CampanaCertificacion', N'U') IS NOT NULL
+          AND OBJECT_ID(N'Seguridad.AccesoPorCertificar', N'U') IS NOT NULL
+    """)
+    )
+    if disponible != 1:
+        raise problema(
+            503,
+            "CERTIFICACION_NO_DISPONIBLE",
+            "La certificación aún no está disponible en este entorno.",
+        )
+
+
 def _resolver_jefaturas(
     conn: Connection,
     entidad: int,
@@ -207,6 +223,7 @@ def crear(
         }
     )
     with conn.begin():
+        _exigir_esquema(conn)
         periodo = {
             "entidad": entidad,
             "desde": datos.periodo_desde,
@@ -304,6 +321,7 @@ def _utc(valor: datetime | None) -> datetime | None:
 
 
 def listar(conn: Connection, actor: int) -> list[CampanaAsignada]:
+    _exigir_esquema(conn)
     filas = conn.execute(
         text("""
             SELECT c.IdCampana AS id_campana, c.PeriodoDesde AS periodo_desde,
@@ -331,6 +349,7 @@ def listar(conn: Connection, actor: int) -> list[CampanaAsignada]:
 
 
 def consultar(conn: Connection, campana: int, actor: int) -> EquipoCampana:
+    _exigir_esquema(conn)
     entidad = id_actual()
     filas = (
         conn.execute(
@@ -401,6 +420,7 @@ def _decidir(
     p = {"entidad": id_actual(), "campana": campana, "acceso": acceso, "actor": actor}
     decision = "Retirar" if coop is not None else "Confirmar"
     with retiro_certificacion.compensar_si_falla() as compensar, conn.begin():
+        _exigir_esquema(conn)
         if coop is not None:
             retiro_certificacion.bloquear(conn, coop)
         estado = conn.execute(

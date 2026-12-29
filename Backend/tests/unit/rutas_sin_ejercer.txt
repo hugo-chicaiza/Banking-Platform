@@ -289,7 +289,7 @@ POST /api/v1/creditos/{idCredito}/refinanciaciones/{idRevision}/aplicacion
 POST /api/v1/organizacion/autorizaciones-operacion
 PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}
 
-# SEG-I05: certificación deshabilitada por defecto
+# SEG-I05: el doble de SeguridadDB no tiene el esquema de certificación
 POST /api/v1/seguridad/certificaciones/campanas
 GET /api/v1/seguridad/certificaciones/campanas
 GET /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos

@@ -3,9 +3,8 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Request, Response
 from sqlalchemy import Connection
 
-from app.core.api.errors import ProblemDetailsRoute, problema
+from app.core.api.errors import ProblemDetailsRoute
 from app.core.api.middleware import ip_cliente
-from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, seguridad
 from app.core.security.auth import (
     Usuario,
@@ -22,18 +21,6 @@ Coop = Annotated[Connection, Depends(cooperativa)]
 Identificador = Annotated[int, Path(gt=0, le=2147483647)]
 
 
-def _habilitada() -> None:
-    if not get_settings().certificacion_accesos_activa:
-        raise problema(
-            503,
-            "CERTIFICACION_NO_DISPONIBLE",
-            "La certificación aún no está habilitada.",
-        )
-
-
-Habilitada = Annotated[None, Depends(_habilitada)]
-
-
 @router.post(
     "/campanas",
     response_model=certificacion.CampanaCreada,
@@ -46,7 +33,6 @@ def crear(
     request: Request,
     admin: Admin,
     actor: UsuarioAuditoria,
-    _: Habilitada,
     conn: Db,
 ) -> certificacion.CampanaCreada:
     return certificacion.crear(conn, datos, admin, actor, ip_cliente(request.scope))
@@ -58,7 +44,7 @@ def crear(
     operation_id="SEG18",
 )
 def listar(
-    actor: UsuarioAuditoria, _: Habilitada, conn: Db, response: Response
+    actor: UsuarioAuditoria, conn: Db, response: Response
 ) -> list[certificacion.CampanaAsignada]:
     response.headers["Cache-Control"] = "no-store"
     return certificacion.listar(conn, actor)
@@ -72,7 +58,6 @@ def listar(
 def consultar(
     id_campana: Identificador,
     actor: UsuarioAuditoria,
-    _: Habilitada,
     conn: Db,
     response: Response,
 ) -> certificacion.EquipoCampana:
@@ -92,7 +77,6 @@ def confirmar(
     request: Request,
     usuario: UsuarioActual,
     actor: UsuarioAuditoria,
-    _: Habilitada,
     conn: Db,
 ) -> certificacion.Confirmacion:
     return certificacion.confirmar(
@@ -112,7 +96,6 @@ def retirar(
     request: Request,
     usuario: UsuarioActual,
     actor: UsuarioAuditoria,
-    _: Habilitada,
     conn: Db,
     coop: Coop,
 ) -> certificacion.Confirmacion:

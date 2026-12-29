@@ -32,7 +32,7 @@ El retiro conserva los demás roles. Si se retira el único rol, se borra la mem
 
 1. Confirmar que la instancia sea la de QA y que `SeguridadDB` tenga el organigrama y la política activa `Aislamiento.Entidad_Seguridad`.
 2. Aplicar [la migración de SEG-I05](../migrations/seguridad/202612291210_seg_i05_certificacion.up.sql) con el procedimiento del entorno. La migración verifica el contexto de destino y crea las dos tablas con `IdEntidad` y aislamiento por filas.
-3. Habilitar `CERTIFICACION_ACCESOS_ACTIVA=true` en el backend de QA después de migrar. Su valor inicial es `false`. La [reversión](../migrations/seguridad/202612291210_seg_i05_certificacion.down.sql) se detiene si encuentra campañas.
+3. Abrir **Certificación de accesos** con ambos PR desplegados. El backend habilita las operaciones cuando encuentra las dos tablas de SEG-I05 en la base que usa. Mientras falte el esquema, responde `CERTIFICACION_NO_DISPONIBLE`. La [reversión](../migrations/seguridad/202612291210_seg_i05_certificacion.down.sql) se detiene si encuentra campañas.
 4. Desde el directorio `Backend`, ejecutar la prueba de SQL Server con la instancia privada de LocalDB `BankSegQa`. Crea una base nueva con dos cooperativas y datos ficticios.
 
 ```sh
