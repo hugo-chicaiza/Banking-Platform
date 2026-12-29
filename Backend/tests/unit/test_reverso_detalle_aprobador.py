@@ -27,7 +27,7 @@ _CONTENIDO: dict[str, Any] = {
 
 def _preparar(
     monkeypatch: pytest.MonkeyPatch, contenido: dict[str, Any], **original: Any
-) -> dict[str, Any]:
+) -> reversos.Plan:
     fila = {
         "TipoTransaccion": "Deposito",
         "NumeroComprobante": "VEN-001-0000001 ",
@@ -45,13 +45,14 @@ def _preparar(
     plan = reversos.Reverso().preparar(
         MagicMock(), objetivo, contenido, date(2026, 12, 15)
     )
-    assert plan.contenido is contenido
     json.dumps(plan.despues)  # se guarda como JSON en SolicitudAprobacion.Despues
-    return plan.despues
+    return plan
 
 
 def test_detalle_para_el_aprobador(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert _preparar(monkeypatch, _CONTENIDO) == {
+    plan = _preparar(monkeypatch, _CONTENIDO)
+    assert plan.contenido is _CONTENIDO
+    assert plan.despues == {
         "estado": "Reversada",
         "jornadaSolicitante": 55,
         "motivo": "Monto digitado por error",
@@ -69,8 +70,27 @@ def test_transferencia_sin_piezas_y_sin_datos_del_cliente(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     contenido = {k: v for k, v in _CONTENIDO.items() if k != "desglose"}
-    despues = _preparar(monkeypatch, contenido, TipoTransaccion="Transferencia_Enviada")
+    despues = _preparar(
+        monkeypatch, contenido, TipoTransaccion="Transferencia_Enviada"
+    ).despues
     assert despues["desglose"] is None
     assert despues["tipoTransaccion"] == "Transferencia_Enviada"
     assert "IdCuenta" not in despues and "idCuenta" not in despues
     assert 1019 not in despues.values()
+
+
+def test_motivo_configurado_persiste_el_nombre_aprobado(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def resolver(_conn, fecha, codigo):
+        assert fecha == date(2026, 12, 15)
+        assert codigo == "CAPTURA"
+        return "Corrección de captura"
+
+    monkeypatch.setattr(reversos, "nombre_vigente", resolver)
+    plan = _preparar(
+        monkeypatch,
+        {**_CONTENIDO, "codigoMotivo": "CAPTURA", "motivo": "Texto cliente"},
+    )
+    assert plan.contenido["motivo"] == plan.despues["motivo"] == "Corrección de captura"
+    assert plan.contenido["codigoMotivo"] == plan.despues["codigoMotivo"] == "CAPTURA"

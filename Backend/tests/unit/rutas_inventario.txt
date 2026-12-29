@@ -517,6 +517,7 @@ entidad GET /api/v1/tarjetas/{idTarjeta}/historial
 entidad POST /api/v1/tarjetas/{idTarjeta}/pin
 entidad GET /api/v1/tarjetas/{idTarjeta}/sobre-pin
 entidad GET /api/v1/transacciones
+entidad GET /api/v1/transacciones/motivos-reverso
 entidad GET /api/v1/transacciones/{idTransaccion}
 entidad GET /api/v1/transacciones/{idTransaccion}/comprobante
 entidad POST /api/v1/transacciones/{idTransaccion}/reverso
