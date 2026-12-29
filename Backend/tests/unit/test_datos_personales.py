@@ -170,6 +170,11 @@ def test_no_marca_ninguna_forma_de_variable(linea, variable):
     assert not list(control.hallazgos(linea.replace("{v}", variable)))
 
 
+def test_no_marca_un_argumento_de_llamada():
+    assert not list(control.hallazgos("f(pwd=_CLAVE, user=u)"))
+    assert not list(control.hallazgos("conectar(pwd=settings.clave)"))
+
+
 def test_cedula_con_siglas_o_con_puntos():
     puntos = f"{CEDULA[:3]}.{CEDULA[3:6]}.{CEDULA[6:9]}-{CEDULA[9]}"
     for linea in (f"CED{CEDULA}", f"ci{CEDULA}", puntos):

@@ -73,7 +73,11 @@ VARIABLE = re.compile(
 
 
 def es_variable(valor: str) -> bool:
-    return len(valor) < 3 or VARIABLE.fullmatch(valor.rstrip("),`\\")) is not None
+    if len(valor) < 3 or re.fullmatch(
+        r"[A-Za-z_][\w.]*[,)]+", valor
+    ):  # pwd=nombre, en una llamada
+        return True
+    return VARIABLE.fullmatch(valor.rstrip("),`\\")) is not None
 
 
 PREFIJOS = re.compile(
