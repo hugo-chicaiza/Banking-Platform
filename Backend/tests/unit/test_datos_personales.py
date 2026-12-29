@@ -3,15 +3,14 @@
 Los números se arman al ejecutar: escritos enteros, el propio control los marcaría.
 """
 
-import importlib.util
+import runpy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 _RUTA = Path(__file__).resolve().parents[3] / ".github" / "datos_personales.py"
-_spec = importlib.util.spec_from_file_location("datos_personales", _RUTA)
-control = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(control)
+control = SimpleNamespace(**runpy.run_path(str(_RUTA)))
 
 
 def _cedula(cuerpo: str) -> str:

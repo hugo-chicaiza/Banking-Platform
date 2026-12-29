@@ -1,14 +1,13 @@
 """El pipeline bloquea un hallazgo alto de ZAP y un escaneo que no corrió (.github/verificar_zap.py)."""
 
-import importlib.util
+import runpy
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 _RUTA = Path(__file__).resolve().parents[3] / ".github" / "verificar_zap.py"
-_spec = importlib.util.spec_from_file_location("verificar_zap", _RUTA)
-verificar = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(verificar)
+verificar = SimpleNamespace(**runpy.run_path(str(_RUTA)))
 
 API = "http://localhost:8471"
 

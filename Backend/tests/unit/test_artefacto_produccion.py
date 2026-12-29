@@ -1,16 +1,15 @@
 """El paquete de producción arranca y no lleva pruebas ni funciones de desarrollo (ASVS 15.2.3)."""
 
-import importlib.util
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 _RUTA = Path(__file__).resolve().parents[3] / ".github" / "empaquetar.py"
-_spec = importlib.util.spec_from_file_location("empaquetar", _RUTA)
-empaquetar = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(empaquetar)
+empaquetar = SimpleNamespace(**runpy.run_path(str(_RUTA)))
 
 _SOLO_DESARROLLO = ("/atm/simulador/", "/pruebas/", "/smoke-test", "/instrumentos-demo")
 
