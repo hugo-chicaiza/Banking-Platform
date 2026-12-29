@@ -14,7 +14,9 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.pool import NullPool, QueuePool
 
+from app.core.config.logs import trace_id_actual
 from app.core.database import db, entidad, tras_confirmar
+from app.core.trazabilidad import SIN_TRAZA, en_traza
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.atm import cambio_pin_service
 from app.modules.auditoria import alertas
@@ -208,6 +210,53 @@ def test_lo_programado_corre_al_devolver_la_conexion_una_sola_vez(pool):
     _esperar()
     assert hechos == [1]
     motor.dispose()
+
+
+def test_el_trabajo_y_su_error_conservan_el_trace_id(monkeypatch):
+    motor = create_engine("sqlite://", poolclass=NullPool)
+    tras_confirmar.instalar(motor)
+    vistos: list[str] = []
+    errores: list[str] = []
+    repetido = Event()
+    monkeypatch.setattr(
+        tras_confirmar.logger, "error", lambda *_: errores.append(trace_id_actual.get())
+    )
+
+    def otra_vez() -> None:
+        vistos.append(trace_id_actual.get())
+        repetido.set()
+
+    def falla() -> None:
+        vistos.append(trace_id_actual.get())
+        # Lo que se vuelve a entregar sigue siendo de la misma petición
+        tras_confirmar.entregar("otra vez", otra_vez)
+        raise ValueError("el envío falla")
+
+    conn = motor.connect()
+    with en_traza("peticion-1"):
+        tras_confirmar.programar(conn, "a", falla)
+    conn.close()  # la petición ya terminó
+    assert repetido.wait(5)
+    _esperar()
+    motor.dispose()
+
+    assert vistos == ["peticion-1", "peticion-1"]
+    assert errores == ["peticion-1"]
+
+
+def test_sin_peticion_el_trabajo_abre_su_propia_traza():
+    motor = create_engine("sqlite://", poolclass=NullPool)
+    tras_confirmar.instalar(motor)
+    vistos: list[str] = []
+    with motor.connect() as conn:
+        tras_confirmar.programar(
+            conn, "a", lambda: vistos.append(trace_id_actual.get())
+        )
+    _esperar()
+    motor.dispose()
+
+    assert len(vistos) == 1
+    assert vistos[0] != SIN_TRAZA
 
 
 def test_una_conexion_invalidada_tambien_queda_limpia():
