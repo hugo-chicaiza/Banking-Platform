@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 from pypdf import PdfReader
+from pypdf.generic import ArrayObject
 from sqlalchemy.exc import OperationalError
 
 from app.core.pdf.institucion import Institucion
@@ -254,8 +255,9 @@ def test_recibo_de_80_mm_crece_con_sus_campos_y_conserva_los_importes() -> None:
     )
     texto = " ".join(configurado.pages[0].extract_text().split())
     assert titulo in texto and pie in texto
-    raiz = configurado.trailer["/Root"]
-    assert raiz["/OpenAction"][1] == "/FitH"
+    raiz = configurado.root_object
+    accion_apertura = raiz["/OpenAction"]
+    assert isinstance(accion_apertura, ArrayObject) and accion_apertura[1] == "/FitH"
     assert "/Names" not in raiz and "/AA" not in raiz
     assert "/Annots" not in configurado.pages[0]
 
