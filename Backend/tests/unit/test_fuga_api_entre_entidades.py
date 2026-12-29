@@ -144,6 +144,7 @@ class _Conexion:
         self.motor = motor
         self.connection = motor.pool.connect()
         self.dialect = SimpleNamespace(name="mssql")
+        self._transacciones = 0
 
     def execute(self, sentencia: Any, params: Any = None) -> _Resultado:
         actual = self.connection.dbapi_connection.entidad  # type: ignore[union-attr]
@@ -160,8 +161,13 @@ class _Conexion:
     def scalars(self, sentencia: Any, params: Any = None) -> _Resultado:
         return self.execute(sentencia, params).scalars()
 
-    def begin(self) -> Any:
-        return nullcontext(self)
+    @contextmanager
+    def begin(self) -> Iterator["_Conexion"]:
+        self._transacciones += 1
+        try:
+            yield self
+        finally:
+            self._transacciones -= 1
 
     begin_nested = begin
 
@@ -171,7 +177,7 @@ class _Conexion:
     rollback = commit
 
     def in_transaction(self) -> bool:
-        return False
+        return self._transacciones > 0
 
     def execution_options(self, **_: Any) -> "_Conexion":
         return self
@@ -283,6 +289,16 @@ def filas_de(
         ]
     if sentencia is agencias_repository._ASIGNACIONES:
         return [{"IdAgencia": AGENCIA}]
+    if sql in {
+        "SELECT OBJECT_ID(N'Parametros.CampoAdicional',N'U')",
+        "SELECT OBJECT_ID(N'Parametros.Etiqueta',N'U')",
+        "SELECT OBJECT_ID(N'Parametros.Ayuda',N'U')",
+    }:
+        return [{"objeto": 1}]
+    if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
+        return [{"IdCampo": propio}]
+    if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
+        return [{"IdCatalogo": propio}]
     if "WITH Filtrados AS" in sql and "FROM Clientes.Cliente" in sql:
         coincide = p["id_cliente"] in (None, propio) and (
             p["nombre_inicio"] is None
@@ -792,6 +808,52 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             continue
         metodo, camino = ruta.split(" ", 1)
         camino = re.sub(r"\{[^}]+\}", str(IDS[B]), camino.removeprefix("/api/v1"))
+        carga = {} if metodo != "GET" else None
+        if "/parametros/personalizacion/" in ruta:
+            camino = ruta.split(" ", 1)[1].removeprefix("/api/v1")
+            camino = camino.replace("{idioma}", "es").replace("{version}", "1.0")
+            camino = camino.replace("{pantalla}", "productos").replace(
+                "{clave}", "cliente"
+            )
+            if metodo == "PUT":
+                carga = {"texto": "Contenido de prueba"}
+        if ruta == "PUT /api/v1/productos/{id_producto}/campos-adicionales":
+            carga = {"valores": {}}
+        if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
+            camino = "/parametros/campos-adicionales/PRODUCTO"
+            carga = {
+                "clave": "campo_qa",
+                "etiqueta": "Campo QA",
+                "tipo": "TEXTO",
+                "esPersonal": False,
+                "roles": [{"rol": "ADMIN"}],
+            }
+        # La geografía usa códigos de cuatro dígitos, no identificadores internos.
+        if ruta == "GET /api/v1/catalogos/cantones/{canton}/parroquias":
+            camino = "/catalogos/cantones/0101/parroquias"
+        if ruta == "POST /api/v1/catalogos/ciiu/homologaciones/{actividad}":
+            carga = {
+                "sistema": "SEPS",
+                "codigoExterno": "PRUEBA-01",
+                "vigenciaDesde": HOY.isoformat(),
+            }
+        if ruta == "POST /api/v1/catalogos/propios":
+            carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
+        if ruta in {
+            "GET /api/v1/catalogos/oficiales/{catalogo}/ediciones",
+            "GET /api/v1/catalogos/oficiales/{catalogo}/valores",
+        }:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{catalogo}", "ciiu")
+            )
+        if ruta == "POST /api/v1/catalogos/propios/{id_catalogo}/versiones":
+            carga = {
+                "codigo": "SINT",
+                "nombre": "Valor QA",
+                "vigenciaDesde": "2030-01-01",
+            }
         motor.sentencias.clear()
         contador.reiniciar()
         if ruta == _ACUMULADO_RETIROS:
@@ -808,7 +870,9 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.status_code == 404, respuesta.text
             assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
         else:
-            respuesta = pedir(A, metodo, camino, json={} if metodo != "GET" else None)
+            respuesta = pedir(A, metodo, camino, json=carga)
+            if ruta == "POST /api/v1/catalogos/propios":
+                assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:
             fuera.append(f"{ruta}: datos de B")
         fuera += [

@@ -2382,7 +2382,9 @@ def test_cli05_valida_persona_con_estado_final(tipo, cambios):
 
 
 @pytest.mark.parametrize("existe", [False, True])
-def test_cli05_valida_actividad_economica(existe):
+def test_cli05_valida_actividad_economica(existe, monkeypatch):
+    fecha = date(2026, 12, 28)
+    monkeypatch.setattr(repository, "hoy", lambda: fecha)
     db = _conn_escritura(
         cambios={"id_actividad_economica": 23},
         lecturas=[[{"existe": 1}] if existe else []],
@@ -2401,7 +2403,7 @@ def test_cli05_valida_actividad_economica(existe):
         _assert_http_error(exc, 422, "CATALOGO_INVALIDO")
         _assert_sin_escrituras(db)
         assert db.rollbacks == 1
-    assert db.consultas[3][1] == {"id_actividad": 23}
+    assert db.consultas[3][1] == {"id_actividad": 23, "fecha": fecha}
 
 
 @pytest.mark.parametrize("fallo", [0, 1, 2, 3, 4, 5, 6, "commit"])
