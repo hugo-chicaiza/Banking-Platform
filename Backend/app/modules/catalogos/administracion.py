@@ -27,7 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
-from app.modules.catalogos import tipos_direccion
+from app.modules.catalogos import tipos_direccion, vigencia_ubicaciones
 from app.modules.catalogos.confirmacion import (
     CATALOGOS_CON_APROBACION,
     CATALOGOS_CON_CONFIRMACION,
@@ -75,6 +75,7 @@ class Catalogo:
     ambito: Literal["general", "productos", "cajas"] = "general"
     # Tabla del grupo multientidad «Común»: la comparten todas las cooperativas
     comun: bool = False
+    bloquear_vigencia: str | None = None
     editables: frozenset[str] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -666,13 +667,13 @@ CATALOGOS: dict[str, Catalogo] = {
 }
 
 
+_CAMPOS_VIGENCIA = (
+    Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
+    Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
+)
 _TIPOS_DIRECCION_VIGENCIA = replace(
     CATALOGOS["tipos-direccion"],
-    campos=(
-        *CATALOGOS["tipos-direccion"].campos,
-        Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
-        Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
-    ),
+    campos=(*CATALOGOS["tipos-direccion"].campos, *_CAMPOS_VIGENCIA),
     listar="""
         SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
                VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
@@ -686,13 +687,50 @@ _TIPOS_DIRECCION_VIGENCIA = replace(
             VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
         WHERE Codigo=:id
     """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoDireccion WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
 )
-_BLOQUEAR_TIPO_DIRECCION = text("""
-    SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
-           VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
-    FROM Catalogo.TipoDireccion WITH (UPDLOCK,HOLDLOCK)
-    WHERE Codigo=:id
-""")
+
+_DATOS_PAIS = """CodigoPais AS id, Estado AS estado, CodigoPais AS codigoPais,
+    CodigoNumerico AS codigoNumerico, NombrePais AS nombrePais,
+    VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta"""
+_PAISES_VIGENCIA = replace(
+    CATALOGOS["paises"],
+    campos=(*CATALOGOS["paises"].campos, *_CAMPOS_VIGENCIA),
+    listar=f"SELECT {_DATOS_PAIS} FROM Catalogo.Paises ORDER BY NombrePais",
+    actualizar="""
+        UPDATE Catalogo.Paises SET
+            NombrePais = CASE WHEN :c_nombrePais = 1 THEN :nombrePais ELSE NombrePais END,
+            Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE CodigoPais=:id
+    """,
+    bloquear_vigencia=f"""SELECT {_DATOS_PAIS}
+        FROM Catalogo.Paises WITH (UPDLOCK,HOLDLOCK) WHERE CodigoPais=:id""",
+)
+_DATOS_CIUDAD = """CAST(IdCiudad AS varchar(10)) AS id, Estado AS estado,
+    CodigoPais AS codigoPais, Provincia AS provincia, Nombre AS nombre,
+    VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta"""
+_CIUDADES_VIGENCIA = replace(
+    CATALOGOS["ciudades"],
+    campos=(*CATALOGOS["ciudades"].campos, *_CAMPOS_VIGENCIA),
+    listar=f"SELECT {_DATOS_CIUDAD} FROM Catalogo.Ciudad ORDER BY CodigoPais, Provincia, Nombre",
+    actualizar="""
+        UPDATE Catalogo.Ciudad SET
+            Provincia = CASE WHEN :c_provincia = 1 THEN :provincia ELSE Provincia END,
+            Nombre = CASE WHEN :c_nombre = 1 THEN :nombre ELSE Nombre END,
+            Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE IdCiudad=TRY_CAST(:id AS int)
+    """,
+    bloquear_vigencia=f"""SELECT {_DATOS_CIUDAD}
+        FROM Catalogo.Ciudad WITH (UPDLOCK,HOLDLOCK) WHERE IdCiudad=TRY_CAST(:id AS int)""",
+)
 
 
 def _campo_json(f: Campo, *, editable: bool | None = None) -> dict[str, Any]:
@@ -780,6 +818,15 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
         and tipos_direccion.tiene_vigencia(conn)
     ):
         return _TIPOS_DIRECCION_VIGENCIA
+    if conn is not None:
+        if clave == "paises" and vigencia_ubicaciones.instalada(
+            conn, "Catalogo.Paises"
+        ):
+            return _PAISES_VIGENCIA
+        if clave == "ciudades" and vigencia_ubicaciones.instalada(
+            conn, "Catalogo.Ciudad"
+        ):
+            return _CIUDADES_VIGENCIA
     return catalogo
 
 
@@ -960,9 +1007,11 @@ def actualizar(
 ) -> dict[str, Any]:
     catalogo = _catalogo(clave, conn)
     cambios = _cambios(catalogo, cuerpo)
-    if catalogo is _TIPOS_DIRECCION_VIGENCIA:
+    if catalogo.bloquear_vigencia is not None:
         fila = (
-            conn.execute(_BLOQUEAR_TIPO_DIRECCION, {"id": id_}).mappings().one_or_none()
+            conn.execute(text(catalogo.bloquear_vigencia), {"id": id_})
+            .mappings()
+            .one_or_none()
         )
         actual = _normalizar(dict(fila)) if fila is not None else None
     else:
@@ -998,7 +1047,7 @@ def actualizar(
                     "Use el flujo de aprobación de tarifas de comisiones.",
                 )
             final = {**actual, **cambios}
-            if catalogo is _TIPOS_DIRECCION_VIGENCIA:
+            if catalogo.bloquear_vigencia is not None:
                 desde, hasta = final["vigenciaDesde"], final["vigenciaHasta"]
                 if desde is not None and hasta is not None and hasta < desde:
                     raise _invalido(
@@ -1010,7 +1059,7 @@ def actualizar(
             if clave == "tasas-interes":
                 _validar_tasa(conn, actual, cambios)
             aplicar_cambios(conn, catalogo, id_, cambios)
-            if catalogo is _TIPOS_DIRECCION_VIGENCIA and (
+            if catalogo.bloquear_vigencia is not None and (
                 "vigenciaDesde" in cambios or "vigenciaHasta" in cambios
             ):
                 registro.confirmar(
