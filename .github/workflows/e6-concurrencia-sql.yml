@@ -12,6 +12,18 @@ on:
       - "Backend/app/modules/contabilidad/verificacion_saldos.py"
       - "Backend/migrations/20261117_e401_versiones.sql"
       - "Backend/migrations/cooperativa/202612031320_contabilidad_aplicar_saldos_naturaleza.*"
+      - "Backend/app/modules/notificaciones/**"
+      - "Backend/tests/integration/test_notificaciones_sql.py"
+      - "Backend/migrations/*/2026122812*_notificaciones_*"
+      - "Backend/migrations/cooperativa/202612290001_notificaciones_contacto_anterior.*"
+      - "Backend/tests/integration/test_eventos_avisos_sql.py"
+      - "Backend/app/core/database/tras_confirmar.py"
+      - "Backend/app/modules/transacciones/repository.py"
+      - "Backend/app/modules/transacciones/nucleo.py"
+      - "Backend/app/modules/clientes/tareas.py"
+      - "Backend/app/modules/tarjetas/tareas.py"
+      - "Backend/app/modules/auditoria/alertas.py"
+      - "Backend/scripts/sql/restaurar_objetos_e7_laboratorio.sql"
       - ".github/workflows/e6-concurrencia-sql.yml"
 
 permissions:
@@ -52,3 +64,5 @@ jobs:
           python -m pytest -q
           Backend/tests/integration/test_e6_concurrencia_sql.py
           Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
+          Backend/tests/integration/test_notificaciones_sql.py
+          Backend/tests/integration/test_eventos_avisos_sql.py

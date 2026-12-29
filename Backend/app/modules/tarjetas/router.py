@@ -1,11 +1,9 @@
 import json
-import re
 from collections.abc import Iterator
 from datetime import date
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
-from pydantic import SecretStr
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -15,7 +13,6 @@ from app.core.api.errors import (
     solo_parametros,
 )
 from app.core.api.middleware import ip_cliente
-from app.core.config.settings import get_settings
 from app.core.database.db import cooperativa, get_engine
 from app.core.pdf import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import (
@@ -24,7 +21,6 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
-from app.core.security.modulos import require_modulo
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.seguridad.funciones_catalogo import POR_ID
 from app.modules.tarjetas import accesos, aprobacion, service
@@ -38,8 +34,6 @@ from app.modules.tarjetas.schemas import (
     PageTarjeta,
     PageTarjetaHistorial,
     PageTarjetaPorRenovar,
-    PinBlockPrueba,
-    PinBlockPruebaEntrada,
     Tarjeta,
     TarjetaCreate,
     TarjetaEstadoUpdate,
@@ -98,23 +92,6 @@ async def _sin_body(request: Request) -> None:
     async for parte in request.stream():
         if parte:
             raise problema(400, "DATOS_INVALIDOS", "La solicitud no admite cuerpo.")
-
-
-async def _leer_pin_prueba(request: Request) -> tuple[int, SecretStr]:
-    """PIN pad simulado: lee {idTarjeta, pin} sin repetir el PIN en los errores."""
-    error = problema(400, "PIN_INVALIDO", "Envíe idTarjeta y un PIN de 4 dígitos.")
-    datos = await _leer_json(request, error)
-    if set(datos) != {"idTarjeta", "pin"}:
-        raise error
-    id_tarjeta, pin = datos["idTarjeta"], datos["pin"]
-    if (
-        type(id_tarjeta) is not int
-        or not 0 < id_tarjeta <= MAX_INT
-        or not isinstance(pin, str)
-        or not re.fullmatch(r"[0-9]{4}", pin)
-    ):
-        raise error
-    return id_tarjeta, SecretStr(pin)
 
 
 def _ip(request: Request) -> str | None:
@@ -382,53 +359,3 @@ def historial_tarjeta(
     return service.obtener_historial(
         conn, id_tarjeta, page, page_size, sort, fecha_desde, fecha_hasta
     )
-
-
-def _solo_fuera_de_produccion() -> None:
-    """El PIN pad simulado solo responde en development/test."""
-    if get_settings().app_env not in ("development", "test"):
-        raise problema(404, "NO_ENCONTRADO", "El recurso no existe.")
-
-
-# PIN pad simulado (componente seguro de captura). Solo desarrollo y pruebas.
-router_pruebas = APIRouter(
-    prefix="/pruebas",
-    route_class=ProblemDetailsRoute,
-    responses=RESPUESTAS_ERROR,
-    tags=["pruebas"],
-    include_in_schema=False,
-    dependencies=[
-        # Primero: en producción sigue siendo 404 aun sin sesión
-        Depends(_solo_fuera_de_produccion),
-        Depends(require_auth),
-        Depends(require_modulo("tarjetas")),
-        Depends(_sin_cache),
-    ],
-)
-
-
-@router_pruebas.post(
-    "/pin-block",
-    response_model=PinBlockPrueba,
-    dependencies=[Depends(require_roles("ADMIN"))],
-    openapi_extra={
-        "requestBody": {
-            "required": True,
-            "content": {
-                "application/json": {
-                    "schema": PinBlockPruebaEntrada.model_json_schema(by_alias=True)
-                }
-            },
-        }
-    },
-)
-def pin_block_prueba(
-    entrada: Annotated[tuple[int, SecretStr], Depends(_leer_pin_prueba)],
-    conn: Db,
-    conn_seguridad: Annotated[Connection, Depends(seguridad)],
-) -> Any:
-    """Arma el PIN Block ISO-4 cifrado de una tarjeta, como lo haría el PIN pad, para
-    usarlo en TAR-05 (o ATM-01). Solo en development/test.
-    """
-    id_tarjeta, pin = entrada
-    return service.construir_pin_block_prueba(conn, conn_seguridad, id_tarjeta, pin)

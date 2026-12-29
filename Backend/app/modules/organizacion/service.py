@@ -3,6 +3,7 @@
 import logging
 import re
 from collections.abc import Callable, Mapping
+from datetime import date, datetime
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -14,6 +15,7 @@ from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.config.settings import Settings, get_settings
 from app.core.database.db import get_engine
+from app.core.database.entidad import EntidadNoResuelta, RegistroNoDisponible
 from app.core.security import audit
 from app.core.security.auth import Usuario
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
@@ -21,16 +23,23 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.auth import agencias_repository
 from app.modules.organizacion import repository as repo
+from app.modules.organizacion import segmento, traspaso
 from app.modules.organizacion.schemas import (
+    ZONA_ECUADOR,
     Agencia,
     AgenciaCreate,
     AgenciaEstado,
     AgenciaUpdate,
+    CuentaAsignada,
+    DiferenciaSaldo,
     Entidad,
     EntidadCreate,
     EntidadUpdate,
     EstadoAgencia,
     PresentacionInstitucion,
+    SegmentoRegistro,
+    SegmentoVigencia,
+    SituacionCierre,
 )
 
 logger = logging.getLogger(__name__)
@@ -77,7 +86,10 @@ def obtener_presentacion() -> PresentacionInstitucion:
         try:
             with get_engine("cooperativa").connect() as conn:
                 entidad = repo.obtener_presentacion_entidad(conn)
-        except SQLAlchemyError:
+        except EntidadNoResuelta:
+            # Sin sesión y con varias entidades activas se usa la configuración general.
+            entidad = None
+        except (SQLAlchemyError, RegistroNoDisponible):
             raise problema(
                 503,
                 "INSTITUCION_NO_DISPONIBLE",
@@ -142,6 +154,10 @@ def traducir_error_agencia(exc: DBAPIError) -> HTTPException:
     return traducir_error_bd(exc)
 
 
+# Campos que la respuesta arma aparte (recortes y claves propias)
+_BASE = {"codigo", "tipo_agencia", "estado", "id_ciudad", "telefono", "direccion"}
+
+
 def a_respuesta(fila: dict[str, Any]) -> Agencia:
     return Agencia.model_validate(
         {
@@ -153,6 +169,14 @@ def a_respuesta(fila: dict[str, Any]) -> Agencia:
             "telefono": fila["Telefono"],
             "direccion": fila["Direccion"],
             "fecha_creacion": fila["FechaCreacion"],
+            **{
+                campo: fila.get(columna)
+                for campo, columna in {
+                    **repo.COLUMNAS_EDITABLES,
+                    **repo.COLUMNAS_CIERRE,
+                }.items()
+                if campo not in _BASE
+            },
         }
     )
 
@@ -218,6 +242,28 @@ class _Auditoria:
     def registrar_cambio(
         self, conn: Connection, actor: Usuario, motivo: str | None = None
     ) -> None:
+        self._encolar(
+            conn,
+            actor,
+            {
+                "antes": self.antes.model_dump(mode="json", by_alias=True)
+                if self.antes
+                else None,
+                "despues": self.despues.model_dump(mode="json", by_alias=True)
+                if self.despues
+                else None,
+                "motivo": motivo,
+            },
+            TABLA,
+        )
+
+    def _encolar(
+        self,
+        conn: Connection,
+        actor: Usuario,
+        cambios: dict[str, Any],
+        tabla: str,
+    ) -> None:
         identidad = Actor(
             actor.id_usuario,
             actor.id_organizacion or "",
@@ -239,16 +285,8 @@ class _Auditoria:
                 self.trace_id,
                 agencia_actor=self.agencia_actor,
             ),
-            cambios={
-                "antes": self.antes.model_dump(mode="json", by_alias=True)
-                if self.antes
-                else None,
-                "despues": self.despues.model_dump(mode="json", by_alias=True)
-                if self.despues
-                else None,
-                "motivo": motivo,
-            },
-            tabla=TABLA,
+            cambios=cambios,
+            tabla=tabla,
             objetivo=self.id_agencia,
         )
 
@@ -328,13 +366,9 @@ def crear_agencia(
 def _cambios_efectivos(actual: dict[str, Any], datos: AgenciaUpdate) -> dict[str, Any]:
     """Solo los campos presentes cuyo valor difiere del guardado."""
     valores_actuales = {
-        "codigo": actual["Codigo"],
-        "tipo_agencia": actual["TipoAgencia"],
-        "estado": str(actual["Estado"]).rstrip(),
-        "id_ciudad": actual["IdCiudad"],
-        "telefono": actual["Telefono"],
-        "direccion": actual["Direccion"],
+        campo: actual.get(columna) for campo, columna in repo.COLUMNAS_EDITABLES.items()
     }
+    valores_actuales["estado"] = str(actual["Estado"]).rstrip()
     cambios: dict[str, Any] = {}
     for campo in sorted(datos.model_fields_set & set(repo.COLUMNAS_EDITABLES)):
         nuevo = getattr(datos, campo)
@@ -358,7 +392,7 @@ def _verificar_estado(
 
 
 def validar_activacion(conn: Connection, id_agencia: str) -> None:
-    bloqueos = bloqueos_activacion(conn, id_agencia)
+    bloqueos = _bloqueos_bovedas(conn, id_agencia)
     if bloqueos:
         raise problema(
             409,
@@ -366,9 +400,36 @@ def validar_activacion(conn: Connection, id_agencia: str) -> None:
             "Configure las bóvedas requeridas antes de activar la agencia.",
             bloqueos=bloqueos,
         )
+    bloqueos = _bloqueos_autorizacion(conn, id_agencia)
+    if bloqueos:
+        raise problema(
+            409,
+            "AGENCIA_SIN_AUTORIZACION",
+            "Registre la resolución del Consejo y el permiso de funcionamiento.",
+            bloqueos=bloqueos,
+        )
+
+
+def _bloqueos_autorizacion(conn: Connection, id_agencia: str) -> list[str]:
+    """La Matriz nace con la constitución; las demás se abren por resolución."""
+    fila = repo.obtener_agencia(conn, id_agencia)
+    if fila is None or fila["TipoAgencia"] == "Matriz":
+        return []
+    bloqueos = []
+    if not fila.get("ResolucionApertura"):
+        bloqueos.append("Resolución del Consejo de Administración de apertura")
+    if not fila.get("PermisoFuncionamiento"):
+        bloqueos.append("Permiso de funcionamiento")
+    return bloqueos
 
 
 def bloqueos_activacion(conn: Connection, id_agencia: str) -> list[str]:
+    return _bloqueos_bovedas(conn, id_agencia) + _bloqueos_autorizacion(
+        conn, id_agencia
+    )
+
+
+def _bloqueos_bovedas(conn: Connection, id_agencia: str) -> list[str]:
     mayor, pulmon = repo.bovedas_para_activar(conn, id_agencia)
     bloqueos = []
     if not mayor:
@@ -412,6 +473,117 @@ def validar_desactivacion(
 ) -> None:
     """Validacion compartida con el futuro manejador E0-08, bajo el lock del objetivo."""
     _verificar_estado(conn, id_agencia, actual, "I")
+
+
+def validar_cierre(conn: Connection, id_agencia: str, actual: dict[str, Any]) -> None:
+    """PAR-005: primero pide reasignar cuentas y créditos; luego, sin operación en curso.
+
+    El saldo contable que dejen las operaciones hechas en otras oficinas no bloquea.
+    """
+    _exigir_oficina_cerrable(actual)
+    repo.bloquear_corte_asignaciones(conn)
+    total, _ = repo.cuentas_asignadas(conn, id_agencia)
+    if total:
+        raise problema(
+            409,
+            "AGENCIA_CON_CUENTAS",
+            f"Reasigne las {total} cuentas de la oficina antes de cerrarla.",
+            bloqueos=["cuentas sin reasignar"],
+        )
+    _exigir_sin_bloqueos(bloqueos_cierre(conn, id_agencia))
+    # Quedan los cancelados con provisión: se trasladan con la reasignación
+    if traspaso.creditos(conn, id_agencia):
+        raise problema(
+            409,
+            "AGENCIA_CON_OPERACION",
+            "Reasigne los créditos con provisión antes de cerrar la oficina.",
+            bloqueos=["créditos con provisión"],
+        )
+
+
+def _exigir_oficina_cerrable(actual: dict[str, Any]) -> None:
+    if actual["TipoAgencia"] == "Matriz":
+        raise problema(
+            409, "MATRIZ_NO_DESACTIVABLE", "La agencia Matriz no se puede cerrar."
+        )
+    if str(actual["Estado"]).rstrip() not in ("A", "I"):
+        raise problema(
+            409, "TRANSICION_INVALIDA", "El cambio de estado no está permitido."
+        )
+
+
+def _exigir_sin_bloqueos(pendientes: list[str]) -> None:
+    if pendientes:
+        raise problema(
+            409,
+            "AGENCIA_CON_OPERACION",
+            "La agencia tiene recursos u operaciones activas: "
+            + ", ".join(pendientes)
+            + ".",
+            bloqueos=pendientes,
+        )
+
+
+def validar_reasignacion(
+    conn: Connection, id_agencia: str, actual: dict[str, Any], destino: str
+) -> None:
+    """La oficina ya no opera: solo le quedan cuentas y créditos por mover."""
+    _exigir_oficina_cerrable(actual)
+    if destino == id_agencia:
+        raise problema(422, "DESTINO_INVALIDO", "Elija otra oficina de destino.")
+    repo.bloquear_corte_asignaciones(conn)
+    exigir_agencia_destino_activa(conn, destino)
+    pendientes = [
+        b for b in bloqueos_cierre(conn, id_agencia) if b != "créditos vigentes"
+    ]
+    _exigir_sin_bloqueos([*pendientes, *traspaso.bloqueos(conn, id_agencia)])
+
+
+def validar_cambio_tipo(
+    conn: Connection, id_agencia: str, actual: dict[str, Any], nuevo: str
+) -> None:
+    if str(actual["Estado"]).rstrip() != "A":
+        raise problema(409, "TRANSICION_INVALIDA", "La oficina ya no está activa.")
+    _verificar_tipo(actual, nuevo)
+    _verificar_unicidad(conn, id_agencia, codigo=None, matriz=nuevo == "Matriz")
+
+
+def bloqueos_cierre(conn: Connection, id_agencia: str) -> list[str]:
+    """Lo que impide cerrar además de las cuentas."""
+    pendientes = [
+        nombre
+        for nombre in repo.dependencias_activas(conn, id_agencia)
+        if nombre != "cuentas activas"
+    ]
+    pendientes += repo.operaciones_en_curso(conn, id_agencia)
+    if repo.tiene_creditos_vigentes(conn, id_agencia):
+        pendientes.append("créditos vigentes")
+    if _cajeros_vigentes(id_agencia):
+        pendientes.append("cajeros asignados vigentes")
+    return pendientes
+
+
+def situacion_cierre(conn: Connection, id_agencia: str) -> SituacionCierre:
+    obtener_agencia(conn, id_agencia)
+    total, cuentas = repo.cuentas_asignadas(conn, id_agencia)
+    creditos = traspaso.creditos(conn, id_agencia)
+    pendientes = bloqueos_cierre(conn, id_agencia)
+    # Impide cerrar, no reasignar: es lo que la reasignación resuelve
+    if creditos and "créditos vigentes" not in pendientes:
+        pendientes.append("créditos con provisión")
+    return SituacionCierre(
+        id_agencia=id_agencia,
+        total_cuentas=total,
+        cuentas=[CuentaAsignada(**c) for c in cuentas],
+        total_creditos=len(creditos),
+        diferencias_saldo=[
+            DiferenciaSaldo(**d) for d in traspaso.diferencias(conn, id_agencia)
+        ],
+        bloqueos=[
+            *pendientes,
+            *traspaso.bloqueos(conn, id_agencia),
+        ],
+    )
 
 
 def validar_eliminacion(
@@ -462,7 +634,13 @@ def actualizar_agencia(
         if actual is None:
             raise problema(404, "AGENCIA_NO_ENCONTRADA", "La agencia no existe.")
         estado_actual = str(actual["Estado"]).rstrip()
-        if estado_actual not in ("A", "I"):
+        solo_informe = datos.model_fields_set <= {
+            "fecha_informe_asamblea_cierre",
+            "motivo",
+        }
+        if estado_actual not in ("A", "I") and not (
+            estado_actual == "C" and solo_informe
+        ):
             raise problema(
                 409,
                 "ESTADO_NO_HABILITADO",
@@ -505,6 +683,31 @@ def actualizar_agencia(
             _verificar_estado(conn, id_agencia, actual, cambios["estado"])
         if "tipo_agencia" in cambios:
             _verificar_tipo(actual, cambios["tipo_agencia"])
+            if estado_actual == "A":
+                if cambios.keys() != {"tipo_agencia"}:
+                    raise problema(
+                        409,
+                        "CAMBIO_TIPO_CON_EDICION",
+                        "Envíe el cambio de tipo por separado.",
+                    )
+                if datos.motivo is None:
+                    raise problema(
+                        422, "MOTIVO_REQUERIDO", "Indique el motivo del cambio."
+                    )
+                if solicitar_baja is None:
+                    raise _aprobacion_requerida()
+                validar_cambio_tipo(conn, id_agencia, actual, cambios["tipo_agencia"])
+                conn.rollback()
+                return solicitar_baja(datos.motivo)
+        if estado_actual == "A" and any(
+            campo in cambios and cambios[campo] is None
+            for campo in ("resolucion_apertura", "permiso_funcionamiento")
+        ):
+            raise problema(
+                409,
+                "AUTORIZACION_NO_SE_BORRA",
+                "Una oficina activa conserva su resolución y su permiso.",
+            )
         if "id_ciudad" in cambios:
             _verificar_ciudad(conn, cambios["id_ciudad"])
         _verificar_unicidad(
@@ -538,11 +741,11 @@ def actualizar_agencia(
 
 def _valor_auditable(campo: str, actual: dict[str, Any], nuevo: Any) -> str:
     """anterior->nuevo."""
-    if campo == "direccion":
-        # Hasta 250 caracteres: no cabe con el resto en Auditoria.Descripcion (500)
+    if campo in ("direccion", "responsable"):
+        # Largo o dato personal: en la descripción solo consta que cambió
         return "modificada" if nuevo is not None else "borrada"
     columna = repo.COLUMNAS_EDITABLES[campo]
-    anterior = actual[columna]
+    anterior = actual.get(columna)
     if isinstance(anterior, str):
         anterior = anterior.rstrip()
     return f"{anterior}->{nuevo}"
@@ -615,7 +818,7 @@ def cambiar_estado(
             raise problema(
                 409,
                 "CIERRE_AGENCIA_NO_HABILITADO",
-                "El cierre de agencias aún no está definido.",
+                "Solicite el cierre con fecha y resolución en la ficha de la oficina.",
             )
         if estado == "E":
             raise _aprobacion_requerida()
@@ -719,7 +922,39 @@ def obtener_entidad(conn: Connection, *, bloquear: bool = False) -> Entidad:
     fila = repo.obtener_entidad(conn, bloquear=bloquear)
     if fila is None:
         raise problema(404, "ENTIDAD_NO_ENCONTRADA", "No se encontró la entidad.")
+    vigente = segmento.vigente(conn, hoy_ecuador())
+    if vigente is not None:
+        fila = {**fila, "segmento": vigente}
     return Entidad(**fila)
+
+
+def hoy_ecuador() -> date:
+    return datetime.now(ZONA_ECUADOR).date()
+
+
+def registrar_segmento(
+    conn: Connection, datos: SegmentoRegistro, usuario: int
+) -> SegmentoVigencia:
+    with conn.begin():
+        fila = repo.obtener_entidad(conn, bloquear=True)
+        if fila is None:
+            raise problema(404, "ENTIDAD_NO_ENCONTRADA", "No se encontró la entidad.")
+        if datos.anio > hoy_ecuador().year:
+            raise problema(
+                422,
+                "SEGMENTO_ANIO_FUTURO",
+                "Ese año todavía no tiene activos de corte.",
+            )
+        return SegmentoVigencia(
+            **segmento.registrar(
+                conn,
+                anio=datos.anio,
+                fecha_corte=datos.fecha_corte,
+                activos=datos.activos_corte,
+                segmento_ficha=fila["segmento"],
+                usuario=usuario,
+            )
+        )
 
 
 def crear_entidad(
@@ -746,6 +981,12 @@ def editar_entidad(
         }
         if not cambios:
             return actual, []
+        if "segmento" in cambios and segmento.vigente(conn, hoy_ecuador()) is not None:
+            raise problema(
+                409,
+                "SEGMENTO_CON_HISTORIAL",
+                "El segmento sale del historial; regístrelo con los activos de corte.",
+            )
         repo.actualizar_entidad(conn, cambios, modificado_por)
         resultado = obtener_entidad(conn)
         return resultado, list(cambios)

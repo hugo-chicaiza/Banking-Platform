@@ -206,6 +206,11 @@ def presentar(
         [v for v in historial if v["Estado"] == "A" and v["VigenciaDesde"] > fecha],
         key=lambda v: (v["VigenciaDesde"], v["IdAgencia"] is None),
     )
+    from app.modules.parametros.personal import INACTIVIDAD, LIMITES
+
+    maximo = p["ValorMaximo"]
+    if p["Clave"] == INACTIVIDAD:
+        maximo = min(maximo, LIMITES[INACTIVIDAD][1])
     return {
         "clave": p["Clave"],
         "modulo": p["Modulo"],
@@ -213,7 +218,7 @@ def presentar(
         "tipoDato": p["TipoDato"],
         "unidad": p["Unidad"],
         "minimo": str(p["ValorMinimo"]) if p["ValorMinimo"] is not None else None,
-        "maximo": str(p["ValorMaximo"]) if p["ValorMaximo"] is not None else None,
+        "maximo": str(maximo) if maximo is not None else None,
         "esSensible": p["EsSensible"],
         "admiteAgencia": p["AdmiteAgencia"],
         "estado": p["Estado"],
@@ -315,6 +320,7 @@ def listar(
 )
 @router.get(
     "/{clave}",
+    description="Consulta el historial por entidad. En políticas de acceso el valor efectivo puede estar limitado por el backend o proceder de los valores iniciales hasta la primera aprobación.",
     response_model=dict[str, Any],
     responses=exportacion.RESPUESTA_CSV,
     dependencies=LECTURA + [Depends(solo_parametros("idAgencia", "formato"))],
@@ -371,6 +377,12 @@ def consultar(
 
 @router.post(
     "/{clave}/valores",
+    description=(
+        "Programa un valor. Las políticas de acceso son sensibles y devuelven 202 con idSolicitud "
+        "para aprobación independiente PAR-EDITAR. Omitir idAgencia y enviar valor como cadena entera. "
+        "SEG_INTENTOS_MAX admite 1 a 3 (inicial 3), SEG_BLOQUEO_MIN 30 a 32767, SEG_DESUSO_DIAS 1 a 90 "
+        "y SES_INACTIVIDAD_MIN 5 a 15. Consultar la política efectiva en GET /api/v1/usuarios/acceso/politica."
+    ),
     status_code=201,
     dependencies=[Depends(solo_parametros())],
     responses={202: {"model": SolicitudAceptada}},

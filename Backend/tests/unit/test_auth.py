@@ -191,6 +191,10 @@ def _configuracion(monkeypatch):
 
 @pytest.fixture()
 def workos(monkeypatch) -> _UserManagement:
+    monkeypatch.setattr("app.modules.auth.personal.verificar", lambda *_: True)
+    monkeypatch.setattr(
+        "app.modules.auth.acceso_personal.registrar_ingreso", lambda *_: True
+    )
     falso = _UserManagement()
     cliente = SimpleNamespace(user_management=falso)
     monkeypatch.setattr(security, "get_workos", lambda: cliente)

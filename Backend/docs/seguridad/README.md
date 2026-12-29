@@ -12,6 +12,11 @@ Responsable de la evidencia: `hugo-chicaiza` (decisión P4-5).
 | [05-modelo-amenazas-plantilla.md](05-modelo-amenazas-plantilla.md) | Plantilla de modelo de amenazas por módulo | — |
 | [06-modelo-amenazas-seguridad-organizacion.md](06-modelo-amenazas-seguridad-organizacion.md) | Primer modelo: seguridad (sesión, roles, permisos) y organización | — |
 | [07-gobierno.md](07-gobierno.md) | Roles y responsabilidades, registro de capacitación, revisión por fase, excepción de la base compartida (P4-11) | PCI E-223, E-236 · ASVS 15.2.3 |
+| [requisitos-sprint-1.md](requisitos-sprint-1.md) | Requisitos comprobables de los seis módulos de arranque | STD-I01 |
+| [requisitos-socios-caja.md](requisitos-socios-caja.md) | Requisitos comprobables de Socios y Caja | STD-I03.1 |
+| [requisitos-productos-integraciones-garantias.md](requisitos-productos-integraciones-garantias.md) | Requisitos comprobables de Productos, Integraciones y Garantías | STD-I03.2 |
+| [indice-canales-riesgo-continuidad.md](indice-canales-riesgo-continuidad.md) | Requisitos trazables de canales, seguridad, fraude, riesgo, operación y continuidad | STD-I04 |
+| [indice-reportes-pagos-tarjetas-identidad.md](indice-reportes-pagos-tarjetas-identidad.md) | Normas de prevención de lavado, pagos inmediatos, tarjetas, identidad y manuales de la SEPS | STD-I05 |
 
 Relacionado: [inventario de registros](../inventario-registros.md) (E0-13).
 

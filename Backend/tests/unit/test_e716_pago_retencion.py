@@ -13,6 +13,14 @@ from app.modules.transacciones.contabilidad_ventanilla import ConfiguracionCanal
 from app.modules.transacciones.dependencias import Numeracion
 
 
+@pytest.fixture(autouse=True)
+def sin_matriz_de_oficina(monkeypatch: pytest.MonkeyPatch) -> None:
+    """La matriz por oficina (PAR-I01) se prueba en test_par_i01_actividades."""
+    monkeypatch.setattr(
+        "app.modules.organizacion.actividades.verificar", lambda *_: None
+    )
+
+
 @pytest.mark.parametrize("medio", ["Efectivo", "Interbancaria"])
 def test_medio_rechaza_efectivo_y_destino_interbancario_sin_habilitar(medio):
     with pytest.raises(ValidationError):

@@ -48,6 +48,7 @@ from app.modules.cuentas.schemas import (
     PageMovimientoCuenta,
     SaldoCuenta,
 )
+from app.modules.organizacion import socios
 from app.modules.parametros import general
 from app.modules.parametros.service import hoy
 from app.modules.productos import service as productos_service
@@ -197,13 +198,8 @@ def cupo_efectivo(
     return cupo
 
 
-def cuenta_operable(
-    conn: Connection, id_cuenta: int, tipo_movimiento: str, canal: str
-) -> tuple[bool, list[str]]:
-    datos = transacciones_repo.restricciones_cuenta(conn, id_cuenta)
-    if datos is None:
-        return False, ["CUENTA_NO_ENCONTRADA"]
-
+def alertas_operativas(datos: dict, tipo_movimiento: str, canal: str) -> list[str]:
+    """Restricciones comunes sin consultar datos personales ni autorizar movimientos."""
     if tipo_movimiento not in {"C", "D"}:
         raise ValueError("La naturaleza del movimiento debe ser C o D.")
     es_debito = tipo_movimiento == "D"
@@ -222,6 +218,18 @@ def cuenta_operable(
     if canal == "VENT" and not datos["PermiteOperacionesPresenciales"]:
         motivos.append("PRODUCTO_SIN_OPERACION_PRESENCIAL")
 
+    return motivos
+
+
+def cuenta_operable(
+    conn: Connection, id_cuenta: int, tipo_movimiento: str, canal: str
+) -> tuple[bool, list[str]]:
+    datos = transacciones_repo.restricciones_cuenta(conn, id_cuenta)
+    if datos is None:
+        return False, ["CUENTA_NO_ENCONTRADA"]
+
+    motivos = alertas_operativas(datos, tipo_movimiento, canal)
+    es_debito = tipo_movimiento == "D"
     nacimiento = datos["FechaNacimiento"]
     if es_debito and datos["TipoCliente"] == "Natural" and nacimiento is not None:
         fecha = hoy()
@@ -484,6 +492,9 @@ def abrir_cuenta_pendiente(
                 "SUBPRODUCTO_NO_ELEGIBLE",
                 "Seleccione el subproducto de certificados de aportación.",
             )
+        # PAR-I01: la cuenta de certificados es la que hace socio
+        if not es_cuenta_certificado(producto.get("codigo_tipo_producto")):
+            socios.exigir(conn, payload.id_cliente)
         elegible, motivos = productos_service.cliente_elegible(
             conn, payload.id_cliente, payload.id_sub_producto, fecha
         )

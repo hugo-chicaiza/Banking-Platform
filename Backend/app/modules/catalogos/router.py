@@ -14,13 +14,25 @@ from app.core.api.middleware import ip_cliente
 from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
 from app.core.security.auth import Usuario, require_auth, require_roles
+from app.core.security.plataforma import (
+    exigir_administrador_plataforma,
+    require_administrador_plataforma,
+)
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.catalogos import (
     administracion,
     aprobacion,
+    campos_canal,
     confirmacion,
+    geografia_ec,
+    homologacion_ciiu,
+    horario_canal,
+    importaciones_ciiu,
+    importaciones_geografia,
+    oficiales,
+    propios,
     repository,
     service,
     tipos_direccion,
@@ -56,8 +68,9 @@ from app.modules.clientes.schemas import (
 )
 from app.modules.parametros.service import hoy
 
-# Catálogos de lectura para cualquier usuario autenticado. Solo las tasas de interés se
-# crean aquí (ADMIN); sus reglas están en service.py
+# Catálogos de lectura para cualquier usuario autenticado. Las tasas de interés se crean
+# aquí (ADMIN); sus reglas están en service.py. Escribir un catálogo común a todas las
+# cooperativas exige además ser administrador de plataforma
 router = APIRouter(
     prefix="/catalogos",
     tags=["catalogos"],
@@ -65,7 +78,13 @@ router = APIRouter(
     route_class=ProblemDetailsRoute,
     responses=RESPUESTAS_ERROR,
 )
+router.include_router(importaciones_ciiu.router)
+
 Db = Annotated[Connection, Depends(cooperativa)]
+router.include_router(importaciones_geografia.router)
+router.include_router(oficiales.router)
+router.include_router(propios.router)
+router.include_router(geografia_ec.router)
 
 
 @router.get("/paises", response_model=list[Pais])
@@ -95,24 +114,36 @@ def _solicitar_tipo_documento(
     return SolicitudAceptada(id_solicitud=id_solicitud)
 
 
-@router.post("/tipos-documento", status_code=202)
+@router.post(
+    "/tipos-documento",
+    status_code=202,
+    dependencies=[Depends(require_administrador_plataforma)],
+)
 def crear_tipo_documento(
     payload: TipoDocumentoNuevo,
     request: Request,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
 ) -> SolicitudAceptada:
+    """Solicita un tipo de documento nuevo; rige cuando otra persona aprueba. Es común a
+    todas las cooperativas: solo el administrador de plataforma."""
     if payload.version is not None:
         raise problema(422, "REGLAS_INVALIDAS", "Un tipo nuevo no tiene versión.")
     return _solicitar_tipo_documento(payload.codigo, payload, request, usuario)
 
 
-@router.patch("/tipos-documento/{codigo}", status_code=202)
+@router.patch(
+    "/tipos-documento/{codigo}",
+    status_code=202,
+    dependencies=[Depends(require_administrador_plataforma)],
+)
 def editar_tipo_documento(
     codigo: str,
     payload: TipoDocumentoEscritura,
     request: Request,
     usuario: Annotated[Usuario, Depends(require_roles("ADMIN"))],
 ) -> SolicitudAceptada:
+    """Solicita el cambio de un tipo de documento; rige cuando otra persona aprueba. Es
+    común a todas las cooperativas: solo el administrador de plataforma."""
     if payload.version is None:
         raise problema(422, "REGLAS_INVALIDAS", "Indica la versión del tipo actual.")
     return _solicitar_tipo_documento(codigo, payload, request, usuario)
@@ -194,6 +225,14 @@ def crear_tasa_interes(
 
 _ADMIN_LECTURA = ("ADMIN", "SUPERVISOR", "ASESOR")
 Clave = Annotated[str, Path(pattern=r"^[a-z-]{3,40}$")]
+
+
+def _exigir_plataforma_si_comun(clave: str, usuario: Usuario) -> None:
+    catalogo = administracion.CATALOGOS.get(clave)
+    if catalogo is not None and catalogo.comun:
+        exigir_administrador_plataforma(usuario.interno())
+
+
 IdRegistro = Annotated[str, Path(pattern=r"^[A-Za-z0-9]{1,15}$")]
 
 
@@ -219,7 +258,9 @@ def pedir_confirmacion(
 ) -> dict[str, Any]:
     """Código de 4 caracteres y su token para crear o eliminar en un catálogo que puede
     alterar la lógica de negocio. Se envían en X-Confirmacion-Codigo y
-    X-Confirmacion-Token; vencen a los 5 minutos."""
+    X-Confirmacion-Token; vencen a los 5 minutos. En un catálogo común, solo el
+    administrador de plataforma."""
+    _exigir_plataforma_si_comun(clave, usuario)
     if clave not in confirmacion.CATALOGOS_CON_CONFIRMACION:
         raise problema(
             422, "CONFIRMACION_NO_APLICA", "Este catálogo no pide confirmación."
@@ -280,7 +321,9 @@ def crear_registro(
     conn: Db,
 ) -> Any:
     """Alta con los campos de `camposAlta`; código repetido: 409 CODIGO_DUPLICADO.
-    En canales y denominaciones responde 202 y rige tras la aprobación."""
+    En canales y denominaciones responde 202 y rige tras la aprobación. En un catálogo
+    común (soloPlataforma), solo el administrador de plataforma."""
+    _exigir_plataforma_si_comun(clave, usuario)
     confirmacion.exigir(
         usuario.id_usuario,
         clave,
@@ -316,7 +359,9 @@ def eliminar_registro(
     conn: Db,
 ) -> Response:
     """Solo lo que nadie usa; si se usa, 409 ITEM_EN_USO y se desactiva en su lugar.
-    En denominaciones responde 202 y rige tras la aprobación."""
+    En denominaciones responde 202 y rige tras la aprobación. En un catálogo común
+    (soloPlataforma), solo el administrador de plataforma."""
+    _exigir_plataforma_si_comun(clave, usuario)
     confirmacion.exigir(
         usuario.id_usuario,
         clave,
@@ -349,7 +394,9 @@ def actualizar_registro(
     conn: Db,
 ) -> Any:
     """Edita los campos editables o el estado (A/I). Nada se borra. En canales y
-    denominaciones responde 202 y rige tras la aprobación."""
+    denominaciones responde 202 y rige tras la aprobación. En un catálogo común
+    (soloPlataforma), solo el administrador de plataforma."""
+    _exigir_plataforma_si_comun(clave, usuario)
     if clave in aprobacion.OPERACIONES:
         return _solicitar_cambio(
             clave, id_registro, aprobacion.EDITAR, payload, request, usuario
@@ -459,3 +506,8 @@ def listar_ciudades(
     if not repository.existe_pais(conn, codigo_pais):
         raise problema(404, "PAIS_NO_ENCONTRADO", "El país no existe")
     return repository.listar_ciudades(conn, codigo_pais, q.strip() if q else None)
+
+
+router.include_router(homologacion_ciiu.router)
+router.include_router(horario_canal.router)
+router.include_router(campos_canal.router)

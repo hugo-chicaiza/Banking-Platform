@@ -38,6 +38,28 @@ _GARANTE = text("""
     WHERE g.IdGarante=:garante
         AND (CAST(:agencia AS char(3)) IS NULL OR COALESCE(g.IdAgenciaRegistro,c.IdAgenciaRegistro)=:agencia)
 """)
+_CREDITOS_VIGENTES = text("""
+    SELECT COUNT_BIG(*) FROM Credito.CreditoSolicitud s
+    WHERE s.Estado IN ('REGISTRADA','REVISION_MANUAL','APROBADA','DESEMBOLSADA')
+      AND (
+        s.Estado<>'DESEMBOLSADA' OR NOT EXISTS (
+            SELECT 1 FROM Credito.CreditoDesembolso d
+            WHERE d.IdSolicitud=s.IdSolicitud AND d.Estado='REVERSADO'
+              AND NOT EXISTS (
+                SELECT 1 FROM Credito.CreditoDesembolso activo
+                WHERE activo.IdSolicitud=s.IdSolicitud AND activo.Estado='DESEMBOLSADO'
+              )
+        )
+      )
+      AND (
+        EXISTS (SELECT 1 FROM Credito.CreditoGarante g
+            WHERE g.IdSolicitud=s.IdSolicitud AND g.IdGarante=:garante AND g.Estado='Activo')
+        OR (s.IdGarante=:garante AND NOT EXISTS (
+            SELECT 1 FROM Credito.CreditoGarante g
+            WHERE g.IdSolicitud=s.IdSolicitud AND g.IdGarante=:garante
+        ))
+      )
+""")
 
 
 def registrar(conn: Connection, datos: GaranteCreate, agencia: str | None) -> int:
@@ -169,21 +191,7 @@ def vincular(
             "LIMITE_GARANTE_INVALIDO",
             "No se puede verificar el límite de créditos del garante.",
         )
-    vigentes = conn.execute(
-        text("""
-        SELECT COUNT_BIG(*) FROM Credito.CreditoSolicitud s
-        WHERE s.Estado IN ('REGISTRADA','REVISION_MANUAL','APROBADA','DESEMBOLSADA')
-          AND (
-            EXISTS (SELECT 1 FROM Credito.CreditoGarante g
-                WHERE g.IdSolicitud=s.IdSolicitud AND g.IdGarante=:garante AND g.Estado='Activo')
-            OR (s.IdGarante=:garante AND NOT EXISTS (
-                SELECT 1 FROM Credito.CreditoGarante g
-                WHERE g.IdSolicitud=s.IdSolicitud AND g.IdGarante=:garante
-            ))
-          )
-    """),
-        args,
-    ).scalar_one()
+    vigentes = conn.execute(_CREDITOS_VIGENTES, {"garante": garante}).scalar_one()
     if datos["Nacimiento"] is None:
         raise problema(
             422,

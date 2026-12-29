@@ -6,6 +6,7 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 
 | Variable | Tipo | Valor inicial de código | Descripción / contexto |
 |---|---|---|---|
+| `E111_GRUPOS_WORKOS` | `dict[str, Annotated[int, FieldInfo(annotation=NoneType, required=True, metadata=[Gt(gt=0), Le(le=2147483647)])]]` | `{}` | Parámetro e111 grupos workos |
 | `APP_ENV` | `Literal['development', 'staging', 'production']` | `'production'` | Parámetro app env |
 | `APP_NAME` | `<class 'str'>` | `'banking-platform-backend'` | Parámetro app name |
 | `LOG_LEVEL` | `Literal['DEBUG', 'INFO', 'WARNING', 'ERROR']` | `'INFO'` | Parámetro log level |
@@ -16,12 +17,14 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `LIMITE_PETICIONES_ACTIVO` | `<class 'bool'>` | `True` | Por minuto y por IP. Mientras no se configure el proxy en Azure, todos llegan con la misma IP y comparten el límite. |
 | `EDITOR_ACCESOS_ACTIVO` | `<class 'bool'>` | `False` | Parámetro editor accesos activo |
 | `EDITOR_FUNCIONES_ACTIVO` | `<class 'bool'>` | `False` | Parámetro editor funciones activo |
+| `SEGREGACION_FUNCIONES_ACTIVA` | `<class 'bool'>` | `False` | SEG-I03: valida incompatibilidades por entidad una vez aplicada su migración. |
+| `ACTIVACION_ENTIDADES_HABILITADA` | `<class 'bool'>` | `False` | Activar una segunda cooperativa. Solo development: con bases locales `*_desechable`; en Azure sigue bloqueada aunque se encienda. |
 | `REVELACION_EXIGE_MFA` | `<class 'bool'>` | `True` | E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente. Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría. |
-| `E104_POLITICA_ROLES_ACTIVA` | `<class 'bool'>` | `False` | Parámetro e104 politica roles activa |
-| `E104_POLITICA_ROLES` | `str \| None` | `None` | Parámetro e104 politica roles |
-| `E104_PERMISO_APROBAR_ROLES` | `<class 'str'>` | `''` | Parámetro e104 permiso aprobar roles |
-| `E104_RECUPERAR_CORREO` | `<class 'bool'>` | `False` | Parámetro e104 recuperar correo |
+| `E907_INSTRUMENTOS_DEMO` | `<class 'bool'>` | `False` | Parámetro e907 instrumentos demo |
 | `CRE_BURO_SIMULADO_HABILITADO` | `<class 'bool'>` | `False` | Buró ficticio para desarrollo con bases SQL locales y datos sintéticos. |
+| `E913_DEVENGO_CIERRE` | `<class 'bool'>` | `False` | Parámetro e913 devengo cierre |
+| `E613_INICIO_DEVENGO` | `datetime.date \| None` | `None` | Parámetro e613 inicio devengo |
+| `E914_CIERRE_MENSUAL` | `<class 'bool'>` | `False` | Parámetro e914 cierre mensual |
 | `LIMITE_LECTURA_POR_MINUTO` | `<class 'int'>` | `300` | Parámetro limite lectura por minuto |
 | `LIMITE_ESCRITURA_POR_MINUTO` | `<class 'int'>` | `60` | Parámetro limite escritura por minuto |
 | `LIMITE_SENSIBLE_POR_MINUTO` | `<class 'int'>` | `5` | Parámetro limite sensible por minuto |
@@ -68,11 +71,12 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `FRONTEND_ORIGIN_REGEX` | `<class 'str'>` | `''` | Solo backend-dev, nunca producción: orígenes extra del FE (previews de PR de Cloudflare), aceptados si llegan en X-Forwarded-Host desde el Worker. Ejemplo: ^https://[a-z0-9-]+-banking-platform-front\.cuenta\.workers\.dev$ |
 | `PROXY_SECRETO` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | ASVS 4.1.3 / 15.3.4: secreto compartido con el Worker de Cloudflare. Solo una petición que lo trae (X-Proxy-Secreto) puede fijar la IP del usuario (X-Cliente-Ip). Vacío (local) = se usa la IP de la conexión. Mismo valor que el secreto del Worker |
 | `PROXY_EXIGIDO` | `<class 'bool'>` | `False` | True = se rechaza (403) toda petición que no venga del Worker con el secreto |
-| `HSM_SIM_CLAVE_PAN` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Adaptador simulado solo para development con bases locales y datos sintéticos. No configurar en staging/Azure/producción; no sustituye un HSM o almacén gestionado. |
+| `HSM_SIM_CLAVE_PAN` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Adaptador simulado solo para development con bases locales (o servidores de desarrollo listados en hsm_sim_servidores_dev_permitidos) y datos sintéticos. No configurar en staging/Azure/producción; no sustituye un HSM o almacén gestionado. |
 | `HSM_SIM_CLAVE_HMAC_PAN` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Parámetro hsm sim clave hmac pan |
 | `HSM_SIM_CLAVE_PVK` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Parámetro hsm sim clave pvk |
 | `HSM_SIM_CLAVES_PIN_BLOCK` | `dict[str, pydantic.types.SecretStr]` | `Secreto; nunca se documenta su valor` | keyReference -> clave AES-256 del PIN Block ISO-4 (64 hex), en JSON |
 | `HSM_SIM_REFERENCIA_PIN_BLOCK` | `<class 'str'>` | `'TEST-KEY-01'` | La que usa el endpoint de pruebas que simula el PIN pad |
+| `HSM_SIM_SERVIDORES_DEV_PERMITIDOS` | `<class 'str'>` | `''` | Opt-in (apagado): servidores remotos de DESARROLLO, separados por coma, donde se tolera el simulador. Solo cuenta con app_env=development y si ambas bases coinciden. |
 | `SOBRE_PIN_CLAVE` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Sobre de PIN de débito (TAR-07): PDF con el PIN temporal, cifrado en reposo y entregado una sola vez. Sin clave no se generan sobres. |
 | `SOBRE_PIN_DIAS` | `<class 'int'>` | `30` | Parámetro sobre pin dias |
 | `SOBRE_PIN_DIR` | `<class 'str'>` | `'.sobres_pin'` | Carpeta local mientras no hay MongoDB (solo fuera de producción) |
@@ -81,7 +85,9 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `MONGO_URI` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | MongoDB (Azure Cosmos DB for MongoDB o Atlas). Vacío = sin MongoDB |
 | `MONGO_DB` | `<class 'str'>` | `'banking_platform'` | Parámetro mongo db |
 | `DOCUMENTOS_CLAVE` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Documentos (E5-08, P4-10): contenido cifrado (AES-256-GCM) en la colección `documentos` de MongoDB; sin clave o sin MONGO_URI responde 503. |
-| `CREDITOS_OMITIR_MONGO_PLAN_PDF` | `<class 'bool'>` | `False` | Genera el PDF del plan de crédito y omite su almacenamiento y lectura en MongoDB |
+| `CREDITOS_OMITIR_MONGO_PLAN_PDF` | `<class 'bool'>` | `False` | Omite MongoDB para todos los archivos: el PDF del plan de crédito se genera al descargar; las subidas (clientes, firmas) y los instrumentos demo responden 503 ALMACEN_DOCUMENTAL_OMITIDO y la tarea de archivos huérfanos no hace nada |
+| `DOCUMENTOS_CLAMAV_HOST` | `<class 'str'>` | `''` | Parámetro documentos clamav host |
+| `DOCUMENTOS_CLAMAV_PORT` | `<class 'int'>` | `3310` | Parámetro documentos clamav port |
 | `DOCUMENTOS_MAX_BYTES` | `<class 'int'>` | `5242880` | Parámetro documentos max bytes |
 | `VIRUSTOTAL_API_KEY` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Reputación opcional por hash (core/documentos/analisis.py). Vacía = solo reglas locales. Solo se envía el SHA-256, nunca el archivo (LOPDP). |
 | `WORKOS_AUDIT_USER_IDS` | `dict[str, Annotated[int, FieldInfo(annotation=NoneType, required=True, metadata=[Strict(strict=True), Ge(ge=1), Le(le=2147483647)])]]` | `Factoría dict` | Vínculos administrados por despliegue, nunca por el navegador ni por email. |

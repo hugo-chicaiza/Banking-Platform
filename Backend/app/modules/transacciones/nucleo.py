@@ -42,7 +42,9 @@ from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.contabilidad.service import resolver_id_fecha_contable
 from app.modules.cuentas import repository as cuentas_repo
 from app.modules.cuentas.service import activar_si_corresponde, cuenta_operable
-from app.modules.parametros import limites
+from app.modules.notificaciones import eventos
+from app.modules.organizacion import actividades, autorizaciones, socios
+from app.modules.parametros import limites, limites_retiro
 from app.modules.parametros.schemas import CobroComision
 from app.modules.parametros.service import comision as calcular_comisiones
 from app.modules.transacciones import (
@@ -139,6 +141,13 @@ class AdaptadorCanal(Generic[R]):
     # registrada devuelve su resultado original: apagar la función no impide reconciliar
     # lo que ya se ejecutó. Una operación nueva sigue respondiendo 404.
     repite_con_funcion_apagada: bool = False
+    # PAR-006: la matriz de la oficina rige lo que pide una persona, no los procesos.
+    aplica_matriz: bool = True
+    # PAR-I01: un abono es intermediación; los procesos automáticos no
+    exige_socio: bool = True
+    # Con clave de idempotencia fija (una por solicitud), guardar el rechazo impediría
+    # reintentar cuando la oficina quede habilitada.
+    persiste_rechazo_matriz: bool = True
 
     def __init__(self, deps: DependenciasOperacion) -> None:
         self.deps = deps
@@ -151,6 +160,12 @@ class AdaptadorCanal(Generic[R]):
     def detalle(self) -> str:
         """Ids y estados para la auditoría; nunca datos personales."""
         raise NotImplementedError
+
+    def subproducto_operacion(
+        self, conn: Connection, peticion: "Peticion"
+    ) -> int | None:
+        """Subproducto que la matriz de la oficina evalúa: el de la cuenta."""
+        return actividades.subproducto_de_cuenta(conn, peticion.cuenta["IdCuenta"])
 
     # --- antes de bloquear ---------------------------------------------------------
     def preparar(self, conn: Connection, fecha_hora: datetime) -> None:
@@ -693,6 +708,7 @@ def _persistir_rechazo(
                 idempotencia.guardar_rechazo(
                     conn, id_registro, peticion.huella, rechazo.error
                 )
+                eventos.rechazo(conn, id_registro)
             auditoria.id_registro = str(id_registro)
             _confirmar_auditoria(auditoria, conn)
         raise rechazo.error from None
@@ -749,6 +765,16 @@ def _validar(
     if diferido is not None:
         raise Rechazo(diferido, "05")
 
+    if repository.canal_fuera_de_horario(conn, canal, peticion.fecha_hora):
+        raise Rechazo(
+            problema(
+                409,
+                "CANAL_FUERA_DE_HORARIO",
+                "El canal está fuera de su horario de atención.",
+            ),
+            "05",
+        )
+
     try:
         adaptador.validar(conn, peticion, ingreso)
         if fila_cuenta["Estado"] not in ESTADOS_ADMITIDOS[naturaleza]:
@@ -786,6 +812,23 @@ def _validar(
             ),
             "05",
         )
+    try:
+        if ingreso and adaptador.exige_socio:
+            socios.exigir_por_cuenta(conn, cuenta, peticion.id_titular)
+        if adaptador.aplica_matriz:
+            if adaptador.agencia:
+                actividades.verificar(
+                    conn,
+                    adaptador.agencia,
+                    tipo,
+                    lambda: adaptador.subproducto_operacion(conn, peticion),
+                )
+            else:
+                autorizaciones.exigir(conn, tipo)
+    except HTTPException as error:
+        if not adaptador.persiste_rechazo_matriz:
+            raise
+        raise Rechazo(error, "05") from error
     # Tres capas (institución, subproducto, cuenta) por fecha contable en el autorizador.
     # SIS no tiene cupos: el autorizador lo exime solo si el tipo está permitido en SIS.
     if peticion.id_fecha_contable is None:
@@ -812,6 +855,23 @@ def _validar(
         ):
             raise error
         raise Rechazo(error, codigo)
+    persona = capas.id_cliente_presentante or peticion.id_titular
+    if (
+        tipo == "Retiro"
+        and adaptador.aplica_cupos
+        and persona is not None
+        and limites_retiro.supera_limite(
+            conn, cuenta, persona, peticion.id_fecha_contable, monto
+        )
+    ):
+        if adaptador.codigo_canal == "ATM":
+            raise Rechazo(
+                problema(
+                    422, "CUPO_DIARIO_EXCEDIDO", "Supera el límite diario de retiro."
+                ),
+                "61",
+            )
+        requiere_aprobacion = True
     try:
         adaptador.verificar_custodio(conn, peticion, monto, ingreso)
     except HTTPException as error:

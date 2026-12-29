@@ -54,6 +54,11 @@ def exigir_agencia(usuario: Usuario) -> str:
 
 
 def exigir_agencia_autorizada(usuario: Usuario, agencia: str) -> str:
+    from app.modules.aprobaciones import reemplazo
+
+    # PAR-I06: por encargo, solo la agencia en la que se reemplaza
+    if reemplazo.usadas(usuario) and agencia != usuario.agencia():
+        raise problema(403, "SIN_ACCESO_AGENCIA", "No tiene acceso a esa agencia.")
     admin_global = "ADMIN" in usuario.roles and not (
         {"CAJERO", "ASESOR"} & set(usuario.roles)
     )
@@ -232,9 +237,19 @@ class RegistroAuditado:
             tabla=objetivo or e["tabla"],
             id_objetivo=id_objetivo or self.id_registro or "",
             descripcion=_descripcion(usuario, e["detalle"], self),
-            cambios=cambios,
+            cambios=_con_encargo(usuario, cambios),
         )
         self._confirmado = True
+
+
+def _con_encargo(
+    usuario: Usuario, cambios: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """PAR-I06: el reemplazo actúa con su identidad y queda el delegante."""
+    from app.modules.aprobaciones import reemplazo
+
+    constancia = reemplazo.confirmar(usuario)
+    return {**(cambios or {}), "encargos": constancia} if constancia else cambios
 
 
 def _agencia_leida(usuario: Usuario) -> str | None:

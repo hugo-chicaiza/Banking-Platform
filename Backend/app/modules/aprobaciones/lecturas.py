@@ -1,6 +1,7 @@
 """Bandejas paginadas con alcance aplicado en SQL, nunca solo en el navegador."""
 
 import calendar
+import json
 import statistics
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal
@@ -10,6 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import Connection, bindparam
 
 from app.core.api.errors import problema
+from app.core.database.entidad import id_actual
 from app.core.security.auth import Usuario
 from app.modules.aprobaciones.congelacion import verificar
 from app.modules.aprobaciones.contratos import (
@@ -27,7 +29,7 @@ from app.modules.aprobaciones.contratos import (
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Operacion
 from app.modules.aprobaciones.repositorio import consulta, obtener
-from app.modules.aprobaciones.servicio import Servicio
+from app.modules.aprobaciones.servicio import Delegacion, Servicio, delegable
 from app.modules.auth import agencias as contexto_agencias
 from app.modules.parametros import general
 
@@ -51,7 +53,71 @@ def _fecha(valor: datetime | None) -> datetime | None:
     return valor.replace(tzinfo=UTC) if valor.tzinfo is None else valor
 
 
-def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> SolicitudResumen:
+def puede_decidir(
+    servicio: Servicio,
+    actor: Actor,
+    operacion: Operacion,
+    fila: dict[str, Any],
+    delegaciones: list[Delegacion] | None = None,
+) -> bool:
+    """Acceso propio o por un encargo vigente."""
+    if operacion.permite_aprobar(actor):
+        return True
+    if delegaciones is None:
+        delegaciones = servicio.delegaciones(actor, tolerante=True)
+    return servicio.delegacion_para(delegaciones, actor, operacion, fila) is not None
+
+
+_DELEGADAS = consulta("""SELECT IdSolicitud,CodigoTransaccion,TipoObjetivo,IdAgencia,
+        SolicitadoPor,IdInternoSolicitante FROM Seguridad.SolicitudAprobacion
+    WHERE IdOrganizacion=:org AND Estado='Pendiente' AND CodigoTransaccion IN :codigos
+      AND SolicitadoPor<>:actor""").bindparams(bindparam("codigos", expanding=True))
+
+
+def _delegadas(servicio: Servicio, actor: Actor, delegaciones: list[Delegacion]) -> str:
+    """Pendientes ajenas que el actor puede decidir por un encargo (lista JSON).
+    Con la misma regla que aplica la decisión."""
+    codigos = sorted(
+        {
+            o.codigo
+            for o in servicio.registro.operaciones()
+            if delegable(o)
+            and any(o.permite_aprobar(d.delegante) for d in delegaciones)
+        }
+    )
+    if not codigos:
+        return "[]"
+    with servicio.seguridad.connect() as seg:
+        filas = (
+            seg.execute(
+                _DELEGADAS,
+                {
+                    "org": actor.organizacion,
+                    "codigos": codigos,
+                    "actor": actor.sujeto,
+                },
+            )
+            .mappings()
+            .all()
+        )
+    ids = []
+    for fila in filas:
+        operacion = servicio.registro.buscar(
+            fila["CodigoTransaccion"], fila["TipoObjetivo"]
+        )
+        if operacion is not None and servicio.delegacion_para(
+            delegaciones, actor, operacion, dict(fila)
+        ):
+            ids.append(fila["IdSolicitud"])
+    return json.dumps(sorted(ids))
+
+
+def resumen(
+    servicio: Servicio,
+    actor: Actor,
+    fila: dict[str, Any],
+    delegaciones: list[Delegacion] | None = None,
+) -> SolicitudResumen:
     try:
         operacion = servicio.registro.obtener(
             fila["CodigoTransaccion"], fila["TipoObjetivo"]
@@ -67,6 +133,13 @@ def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> Solicitud
         or fila["IdInternoSolicitante"] != actor.id_interno
     )
     pendiente = fila["Estado"] == "Pendiente"
+    # Una sola vez: en los catálogos comunes consulta SeguridadDB
+    puede_resolver = (
+        pendiente
+        and otro_aprobador
+        and operacion is not None
+        and puede_decidir(servicio, actor, operacion, fila, delegaciones)
+    )
     return SolicitudResumen(
         id_solicitud=fila["IdSolicitud"],
         codigo_transaccion=fila["CodigoTransaccion"],
@@ -90,17 +163,12 @@ def resumen(servicio: Servicio, actor: Actor, fila: dict[str, Any]) -> Solicitud
         fecha_resolucion=_fecha(fila["FechaResolucion"]),
         comentario=fila["Comentario"],
         codigo_error=fila["CodigoError"],
-        puede_aprobar=pendiente
-        and otro_aprobador
-        and operacion is not None
-        and operacion.permite_aprobar(actor),
-        puede_rechazar=pendiente
-        and otro_aprobador
-        and operacion is not None
-        and operacion.permite_aprobar(actor),
+        puede_aprobar=puede_resolver,
+        puede_rechazar=puede_resolver,
         puede_cancelar=pendiente
         and not ajena
         and (operacion is None or operacion.cancelable_por_solicitante),
+        id_encargo=fila.get("IdEncargo"),
     )
 
 
@@ -114,6 +182,7 @@ def listar(
     estado: str | None = None,
     *,
     ver_corte: bool = False,
+    delegaciones: list[Delegacion] | None = None,
 ) -> Bandeja:
     codigos = [
         o.codigo for o in servicio.registro.operaciones() if o.permite_aprobar(actor)
@@ -131,16 +200,22 @@ def listar(
         AND (:ver_corte=1 OR CodigoTransaccion<>'CON-CORTE-E201')
         AND (:global=1 OR IdAgencia IS NULL OR IdAgencia IN :agencias)
         AND (:agencia IS NULL OR IdAgencia IS NULL OR IdAgencia=:agencia)
-        AND (SolicitadoPor=:actor OR CodigoTransaccion IN :codigos OR (:auditoria=1 AND :bandeja='resueltas'))
+        AND (SolicitadoPor=:actor OR CodigoTransaccion IN :codigos OR (:auditoria=1 AND :bandeja='resueltas')
+          OR (:bandeja='resueltas' AND ResueltoPor=:actor)
+          OR IdSolicitud IN (SELECT CONVERT(bigint,[value]) FROM OPENJSON(CAST(:delegadas AS nvarchar(max)))))
         AND ((:bandeja='mias' AND SolicitadoPor=:actor)
-          OR (:bandeja='pendientes' AND Estado='Pendiente' AND SolicitadoPor<>:actor AND CodigoTransaccion IN :codigos)
+          OR (:bandeja='pendientes' AND Estado='Pendiente' AND SolicitadoPor<>:actor AND (CodigoTransaccion IN :codigos
+            OR IdSolicitud IN (SELECT CONVERT(bigint,[value]) FROM OPENJSON(CAST(:delegadas AS nvarchar(max))))))
           OR (:bandeja='aprobadas' AND Estado='Aprobada' AND CodigoTransaccion='CON-CORTE-E201' AND CodigoTransaccion IN :codigos)
           OR (:bandeja='resueltas' AND Estado NOT IN('Pendiente','Aprobada')
             AND (CAST(:estado AS varchar(20)) IS NULL OR Estado=:estado)))
         ORDER BY FechaSolicitud DESC,IdSolicitud DESC OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY""").bindparams(
         bindparam("agencias", expanding=True), bindparam("codigos", expanding=True)
     )
+    if delegaciones is None:
+        delegaciones = servicio.delegaciones(actor, tolerante=True)
     args = {
+        "delegadas": _delegadas(servicio, actor, delegaciones),
         "org": actor.organizacion,
         "global": int(actor.global_admin),
         "agencias": list(actor.agencias),
@@ -191,7 +266,7 @@ def listar(
             503, "PARAMETRO_INVALIDO", "El umbral de antiguedad no es valido."
         )
     return Bandeja(
-        items=[resumen(servicio, actor, dict(f)) for f in filas],
+        items=[resumen(servicio, actor, dict(f), delegaciones) for f in filas],
         total=primera["TotalFiltrado"] if primera else 0,
         page=page,
         page_size=page_size,
@@ -213,16 +288,20 @@ def notificaciones(
           AND (:ver_corte=1 OR CodigoTransaccion<>'CON-CORTE-E201')
           AND (:global=1 OR IdAgencia IS NULL OR IdAgencia IN :agencias)
           AND (:agencia IS NULL OR IdAgencia IS NULL OR IdAgencia=:agencia)
-          AND ((Estado='Pendiente' AND SolicitadoPor<>:actor AND CodigoTransaccion IN :codigos)
+          AND ((Estado='Pendiente' AND SolicitadoPor<>:actor AND (CodigoTransaccion IN :codigos
+              OR IdSolicitud IN (SELECT CONVERT(bigint,[value]) FROM OPENJSON(CAST(:delegadas AS nvarchar(max))))))
             OR (SolicitadoPor=:actor AND Estado<>'Pendiente'))
         ORDER BY COALESCE(FechaResolucion,FechaSolicitud) DESC,IdSolicitud DESC""").bindparams(
         bindparam("agencias", expanding=True), bindparam("codigos", expanding=True)
     )
+    delegaciones = servicio.delegaciones(actor, tolerante=True)
+    delegadas = _delegadas(servicio, actor, delegaciones)
     with servicio.seguridad.connect() as seg:
         filas = (
             seg.execute(
                 sql,
                 {
+                    "delegadas": delegadas,
                     "org": actor.organizacion,
                     "global": int(actor.global_admin),
                     "agencias": list(actor.agencias),
@@ -237,7 +316,9 @@ def notificaciones(
         )
     return {
         "items": [
-            resumen(servicio, actor, dict(f)).model_dump(mode="json", by_alias=True)
+            resumen(servicio, actor, dict(f), delegaciones).model_dump(
+                mode="json", by_alias=True
+            )
             for f in filas
         ],
         "total": filas[0]["TotalFiltrado"] if filas else 0,
@@ -252,6 +333,20 @@ def solicitud_global_por_objetivo(
     agencia: str | None = None,
 ) -> SolicitudResumen | None:
     actor.alcance(agencia)
+    delegaciones = servicio.delegaciones(actor, tolerante=True)
+    puede_revisar = operacion.permite_aprobar(actor) or (
+        servicio.delegacion_para(
+            delegaciones,
+            actor,
+            operacion,
+            {
+                "IdAgencia": agencia,
+                "SolicitadoPor": None,
+                "IdInternoSolicitante": None,
+            },
+        )
+        is not None
+    )
     with servicio.seguridad.connect() as seg:
         fila = (
             seg.execute(
@@ -270,16 +365,19 @@ def solicitud_global_por_objetivo(
                     "objetivo": id_objetivo,
                     "agencia": agencia,
                     "actor": actor.sujeto,
-                    "puede_revisar": int(operacion.permite_aprobar(actor)),
+                    "puede_revisar": int(puede_revisar),
                 },
             )
             .mappings()
             .first()
         )
-    return resumen(servicio, actor, dict(fila)) if fila is not None else None
+    if fila is None:
+        return None
+    return resumen(servicio, actor, dict(fila), delegaciones)
 
 
 def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
+    delegaciones = None
     with servicio.seguridad.connect() as seg:
         fila = obtener(seg, id_, actor.organizacion)
         actor.alcance(fila["IdAgencia"])
@@ -292,9 +390,17 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
                 if error.status_code != 404:
                     raise
                 operacion = None
+            if operacion is not None and not operacion.permite_aprobar(actor):
+                delegaciones = servicio.delegaciones(actor, tolerante=True)
             autorizado = (
-                operacion is not None and operacion.permite_aprobar(actor)
-            ) or bool(_ROLES_SUPERVISION & set(actor.roles))
+                bool(_ROLES_SUPERVISION & set(actor.roles))
+                # Quien la resolvió (también un reemplazo) puede consultarla
+                or fila.get("ResueltoPor") == actor.sujeto
+                or (
+                    operacion is not None
+                    and puede_decidir(servicio, actor, operacion, fila, delegaciones)
+                )
+            )
         else:
             autorizado = True
         if not autorizado:
@@ -312,8 +418,12 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
             .mappings()
             .all()
         )
+    delegante = None
+    if fila.get("IdEncargo") is not None:
+        delegante = _delegante(servicio, fila["IdEncargo"])
     return SolicitudDetalle(
-        **resumen(servicio, actor, fila).model_dump(),
+        delegante=delegante,
+        **resumen(servicio, actor, fila, delegaciones).model_dump(),
         antes=contenido["antes"],
         despues=contenido["despues"],
         eventos=[
@@ -330,6 +440,29 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
             )
             for e in eventos
         ],
+    )
+
+
+_DELEGANTE = consulta("""SELECT u.UsuarioID, u.KeyUsuario, u.Nombres, u.Apellidos
+    FROM Organizacion.Encargo AS e
+    JOIN Organizacion.Usuarios AS u
+      ON u.IdEntidad=e.IdEntidad AND u.UsuarioID=e.IdDelegante
+    WHERE e.IdEntidad=:entidad AND e.IdEncargo=:id""")
+
+
+def _delegante(servicio: Servicio, id_encargo: int) -> Responsable | None:
+    with servicio.seguridad.connect() as seg:
+        fila = (
+            seg.execute(_DELEGANTE, {"entidad": id_actual(), "id": id_encargo})
+            .mappings()
+            .first()
+        )
+    if fila is None:
+        return None
+    return Responsable(
+        sujeto=fila["KeyUsuario"],
+        nombre=f"{fila['Nombres'] or ''} {fila['Apellidos'] or ''}".strip() or None,
+        id_interno=fila["UsuarioID"],
     )
 
 

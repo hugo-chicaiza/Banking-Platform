@@ -1,4 +1,6 @@
 """Administración de catálogos: ADMIN edita y activa o desactiva; ADMIN y ASESOR consultan.
+Los catálogos comunes a todas las cooperativas (`comun`) solo los escribe un ADMIN que
+además sea administrador de plataforma.
 
 Cada catálogo declara sus campos aquí (una sola fuente: el frontend dibuja la tabla y el
 formulario con esta descripción). Los campos que cambian reglas de negocio quedan de solo
@@ -14,7 +16,7 @@ El SQL de cada catálogo es fijo (sin armar nombres de tabla o columna con texto
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal
@@ -25,6 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
+from app.modules.catalogos import tipos_direccion
 from app.modules.catalogos.confirmacion import (
     CATALOGOS_CON_APROBACION,
     CATALOGOS_CON_CONFIRMACION,
@@ -70,6 +73,8 @@ class Catalogo:
     # "productos": se administra en la pestaña de cada producto (no en Catálogos, que
     # guarda solo datos externos a la organización)
     ambito: Literal["general", "productos", "cajas"] = "general"
+    # Tabla del grupo multientidad «Común»: la comparten todas las cooperativas
+    comun: bool = False
     editables: frozenset[str] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -254,6 +259,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Sistemas de amortización",
             descripcion="Tablas de amortización que puede ofrecer un subproducto de crédito.",
             tabla="Catalogo.SistemaAmortizacion",
+            comun=True,
             id_texto=True,
             ambito="productos",
             campos=(
@@ -371,6 +377,7 @@ CATALOGOS: dict[str, Catalogo] = {
                 "fija sus cuentas y no cambia después de crearlo."
             ),
             tabla="Credito.SegmentoCredito",
+            comun=True,
             ambito="productos",
             id_texto=True,
             campos=(
@@ -427,6 +434,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Canales",
             descripcion="Ventanilla, cajero, banca web… Sus requisitos de seguridad no se editan aquí.",
             tabla="Canal.Canal",
+            comun=True,
             campos=(
                 Campo("codigo", "Código"),
                 Campo("nombre", "Nombre", editable=True, maximo=50),
@@ -456,6 +464,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Denominaciones",
             descripcion="Billetes y monedas que se cuentan en caja y bóveda.",
             tabla="Catalogo.Denominacion",
+            comun=True,
             campos=(
                 Campo("tipoPieza", "Tipo"),
                 Campo("valor", "Valor", "dinero"),
@@ -479,6 +488,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Tipos de movimiento de caja",
             descripcion="Motivos de ingreso y egreso de efectivo. La naturaleza no se edita.",
             tabla="Caja.TipoMovimientoCaja",
+            comun=True,
             # Dato interno de caja: se administra en Tesorería, no en Catálogos
             ambito="cajas",
             campos=(
@@ -504,15 +514,19 @@ CATALOGOS: dict[str, Catalogo] = {
             clave="actividades-economicas",
             nombre="Actividades económicas",
             descripcion=(
-                "Clasificación CIIU 4.0: secciones (A-U) y sus divisiones (01-99). El cliente se "
+                "Clasificación CIIU: secciones (A-U) y sus divisiones (01-99). El cliente se "
                 "registra con una división."
             ),
             tabla="Catalogo.ActividadEconomica",
+            comun=True,
             campos=(
                 Campo("codigoCiiu", "Código CIIU"),
                 Campo("nivel", "Nivel"),
                 Campo("seccion", "Sección"),
                 Campo("descripcion", "Descripción", editable=True, maximo=200),
+                Campo("versionCiiu", "Versión"),
+                Campo("vigenciaDesde", "Vigente desde"),
+                Campo("vigenciaHasta", "Vigente hasta"),
             ),
             # Sección primero y sus divisiones debajo; las anteriores sin código al final
             listar="""
@@ -522,7 +536,9 @@ CATALOGOS: dict[str, Catalogo] = {
                             ELSE 'Anterior' END AS nivel,
                        COALESCE(s.CodigoCIIU + ' · ' + s.Descripcion,
                                 a.CodigoCIIU + ' · ' + a.Descripcion, a.AreaActividad) AS seccion,
-                       a.Descripcion AS descripcion
+                       a.Descripcion AS descripcion, a.VersionCIIU AS versionCiiu,
+                       CONVERT(varchar(10),NULLIF(a.VigenciaDesde,CONVERT(date,'00010101',112)),23) AS vigenciaDesde,
+                       CONVERT(varchar(10),a.VigenciaHasta,23) AS vigenciaHasta
                 FROM Catalogo.ActividadEconomica AS a
                 LEFT JOIN Catalogo.ActividadEconomica AS s
                     ON s.IdActividadEconomica = a.IdActividadPadre
@@ -545,6 +561,7 @@ CATALOGOS: dict[str, Catalogo] = {
                 "categoría no se edita."
             ),
             tabla="Catalogo.TipoAntecedente",
+            comun=True,
             campos=(
                 Campo(
                     "grupoCoip", "Grupo del COIP", editable=True, nulo=True, maximo=200
@@ -578,6 +595,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Tipos de dirección",
             descripcion="Tipos de ubicación del cliente. Retirar un tipo conserva las direcciones existentes.",
             tabla="Catalogo.TipoDireccion",
+            comun=True,
             id_texto=True,
             campos=(
                 Campo("codigo", "Código"),
@@ -599,6 +617,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Países",
             descripcion="Nacionalidad y país de residencia de los clientes (ISO 3166-1).",
             tabla="Catalogo.Paises",
+            comun=True,
             id_texto=True,
             campos=(
                 Campo("codigoPais", "Código"),
@@ -623,6 +642,7 @@ CATALOGOS: dict[str, Catalogo] = {
             nombre="Ciudades",
             descripcion="Ciudades y provincias de direcciones y agencias.",
             tabla="Catalogo.Ciudad",
+            comun=True,
             campos=(
                 Campo("codigoPais", "País"),
                 Campo("provincia", "Provincia", editable=True, maximo=80),
@@ -644,6 +664,35 @@ CATALOGOS: dict[str, Catalogo] = {
         ),
     )
 }
+
+
+_TIPOS_DIRECCION_VIGENCIA = replace(
+    CATALOGOS["tipos-direccion"],
+    campos=(
+        *CATALOGOS["tipos-direccion"].campos,
+        Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
+        Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
+    ),
+    listar="""
+        SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoDireccion ORDER BY Nombre
+    """,
+    actualizar="""
+        UPDATE Catalogo.TipoDireccion SET
+            Nombre = CASE WHEN :c_nombre=1 THEN :nombre ELSE Nombre END,
+            Estado = CASE WHEN :c_estado=1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+)
+_BLOQUEAR_TIPO_DIRECCION = text("""
+    SELECT Codigo AS id, Codigo AS codigo, Nombre AS nombre, Estado AS estado,
+           VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+    FROM Catalogo.TipoDireccion WITH (UPDLOCK,HOLDLOCK)
+    WHERE Codigo=:id
+""")
 
 
 def _campo_json(f: Campo, *, editable: bool | None = None) -> dict[str, Any]:
@@ -690,7 +739,8 @@ def _opciones_dinamicas(conn: Connection | None, origen: str) -> list[str]:
 def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
     """Catálogos y sus campos: el frontend dibuja la tabla, la edición y el alta con esto."""
     salida = []
-    for c in CATALOGOS.values():
+    for clave in CATALOGOS:
+        c = _catalogo(clave, conn)
         alta_baja = _ALTA_BAJA.get(c.clave, AltaBaja())
         campos_alta = []
         for f in alta_baja.campos:
@@ -713,15 +763,23 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
                 # Alta, edición y baja quedan pendientes de otra persona (aprobacion.py)
                 "requiereAprobacion": c.clave in CATALOGOS_CON_APROBACION,
                 "ambito": c.ambito,
+                # Alta, edición y baja solo para el administrador de plataforma
+                "soloPlataforma": c.comun,
             }
         )
     return salida
 
 
-def _catalogo(clave: str) -> Catalogo:
+def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     catalogo = CATALOGOS.get(clave)
     if catalogo is None:
         raise problema(404, "CATALOGO_NO_EXISTE", "Ese catálogo no existe.")
+    if (
+        clave == "tipos-direccion"
+        and conn is not None
+        and tipos_direccion.tiene_vigencia(conn)
+    ):
+        return _TIPOS_DIRECCION_VIGENCIA
     return catalogo
 
 
@@ -849,7 +907,7 @@ def _salida(fila: dict[str, Any]) -> dict[str, Any]:
 
 
 def listar(conn: Connection, clave: str) -> list[dict[str, Any]]:
-    return [_salida(_normalizar(f)) for f in _rows(conn, _catalogo(clave).listar)]
+    return [_salida(_normalizar(f)) for f in _rows(conn, _catalogo(clave, conn).listar)]
 
 
 def _fila(conn: Connection, catalogo: Catalogo, id_: str) -> dict[str, Any] | None:
@@ -900,9 +958,15 @@ def actualizar(
     usuario: Usuario,
     ip: str,
 ) -> dict[str, Any]:
-    catalogo = _catalogo(clave)
+    catalogo = _catalogo(clave, conn)
     cambios = _cambios(catalogo, cuerpo)
-    actual = _fila(conn, catalogo, id_)
+    if catalogo is _TIPOS_DIRECCION_VIGENCIA:
+        fila = (
+            conn.execute(_BLOQUEAR_TIPO_DIRECCION, {"id": id_}).mappings().one_or_none()
+        )
+        actual = _normalizar(dict(fila)) if fila is not None else None
+    else:
+        actual = _fila(conn, catalogo, id_)
     if actual is None:
         raise problema(404, "REGISTRO_NO_ENCONTRADO", "El registro no existe.")
     # E1-09 AC 5: antes y después de cada campo que cambia (lo demás no cambia)
@@ -921,7 +985,7 @@ def actualizar(
                 "antes": _salida(actual),
                 "despues": _salida({**actual, **cambios}),
             },
-        ),
+        ) as registro,
     ):
         try:
             if clave == "comisiones" and any(
@@ -933,10 +997,29 @@ def actualizar(
                     "APROBACION_PARAMETRO_NO_DISPONIBLE",
                     "Use el flujo de aprobación de tarifas de comisiones.",
                 )
-            _validar_fila({**actual, **cambios})
+            final = {**actual, **cambios}
+            if catalogo is _TIPOS_DIRECCION_VIGENCIA:
+                desde, hasta = final["vigenciaDesde"], final["vigenciaHasta"]
+                if desde is not None and hasta is not None and hasta < desde:
+                    raise _invalido(
+                        "Vigente hasta",
+                        "debe ser igual o posterior a la fecha de inicio.",
+                    )
+            else:
+                _validar_fila(final)
             if clave == "tasas-interes":
                 _validar_tasa(conn, actual, cambios)
             aplicar_cambios(conn, catalogo, id_, cambios)
+            if catalogo is _TIPOS_DIRECCION_VIGENCIA and (
+                "vigenciaDesde" in cambios or "vigenciaHasta" in cambios
+            ):
+                registro.confirmar(
+                    conn,
+                    cambios={
+                        "antes": json.loads(_json(antes)),
+                        "despues": json.loads(_json(despues)),
+                    },
+                )
             conn.commit()
         except DBAPIError as exc:
             conn.rollback()

@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database.db import cooperativa
 from app.core.security.auth import id_usuario_auditoria, usuario_actual
-from app.modules.organizacion import repository
+from app.modules.organizacion import repository, service
 from app.modules.organizacion.router import router
 from tests.sesion import simular_sesion, usuario_con_roles
 
@@ -58,6 +58,8 @@ def ctx(monkeypatch):
 
     escribir = Mock(side_effect=guardar)
     monkeypatch.setattr(repository, "obtener_entidad", leer)
+    # Sin historial de segmentos vale el de la ficha
+    monkeypatch.setattr(service.segmento, "vigente", lambda *_: None)
     monkeypatch.setattr(repository, "actualizar_entidad", escribir)
     with TestClient(app) as cliente:
         yield SimpleNamespace(
@@ -91,7 +93,7 @@ def test_get_devuelve_objeto_completo_para_roles_permitidos(ctx, rol, estado):
     assert r.headers["cache-control"] == "no-store"
     assert r.headers["x-content-type-options"] == "nosniff"
     datos = r.json()
-    assert len(datos) == 16
+    assert len(datos) == 22
     assert datos["idEntidad"] == 1
     assert datos["ruc"] == ctx.fila["ruc"]
     assert datos["numeroResolucionSeps"] == "SEPS-PRUEBA"

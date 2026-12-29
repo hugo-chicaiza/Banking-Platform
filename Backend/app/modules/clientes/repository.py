@@ -9,6 +9,7 @@ from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
 from app.modules.clientes.schemas import ClienteCreate
+from app.modules.parametros.service import hoy
 
 if TYPE_CHECKING:
     from app.modules.clientes.tutores import ClienteAlta, ClienteAltaEmpresarial
@@ -145,10 +146,17 @@ def existe_actividad_economica(conn: Connection, id_actividad: int) -> bool:
             conn,
             """
             SELECT 1 AS existe
-            FROM Catalogo.ActividadEconomica
-            WHERE IdActividadEconomica = :id_actividad AND (Nivel = 2 OR Nivel IS NULL)
+            FROM Catalogo.ActividadEconomica AS a
+            LEFT JOIN Catalogo.ActividadEconomica AS s
+                ON s.IdActividadEconomica = a.IdActividadPadre
+            WHERE a.IdActividadEconomica = :id_actividad
+              AND a.Estado = 'A' AND (a.Nivel = 2 OR a.Nivel IS NULL)
+              AND a.VigenciaDesde <= :fecha
+              AND (a.VigenciaHasta IS NULL OR a.VigenciaHasta >= :fecha)
+              AND (a.Nivel IS NULL OR (s.Estado = 'A' AND s.VigenciaDesde <= :fecha
+                   AND (s.VigenciaHasta IS NULL OR s.VigenciaHasta >= :fecha)))
             """,
-            {"id_actividad": id_actividad},
+            {"id_actividad": id_actividad, "fecha": hoy()},
         )
         is not None
     )
@@ -1054,7 +1062,9 @@ def listar_historial_cliente(
     return [fila for fila in filas if fila["id_historial"] is not None], total
 
 
-def listar_cuentas_perfil(conn: Connection, id_cliente: int) -> list[dict[str, Any]]:
+def listar_cuentas_perfil(
+    conn: Connection, id_cliente: int, *, agencia: str | None = None
+) -> list[dict[str, Any]]:
     return _rows(
         conn,
         """
@@ -1065,17 +1075,19 @@ def listar_cuentas_perfil(conn: Connection, id_cliente: int) -> list[dict[str, A
                     ELSE p.TipoCuenta END AS tipo_cuenta,
                c.Saldo AS saldo, c.SaldoRetenido AS saldo_retenido,
                c.Saldo - c.SaldoRetenido AS saldo_disponible,
+               p.PermiteOperacionesPresenciales AS presencial, tp.Codigo AS codigo_tipo,
                c.Estado AS estado, c.FechaApertura AS fecha_apertura,
                c.FechaUltimoMovimiento AS fecha_ultimo_movimiento,
                c.FechaCierre AS fecha_cierre
         FROM Cuentas.Cuenta AS c
         INNER JOIN ProductosFinancieros.Producto AS p
-          ON p.IdProducto = c.IdProducto
+          ON p.IdProducto = c.IdProducto AND p.IdEntidad = c.IdEntidad
         LEFT JOIN ProductosFinancieros.TipoProducto AS tp ON tp.IdTipoProducto=p.IdTipoProducto
-        WHERE c.IdCliente = :id_cliente
+        WHERE c.IdCliente = :id_cliente AND c.IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))
+          AND (:agencia IS NULL OR c.IdAgencia = :agencia)
         ORDER BY c.IdCuenta
         """,
-        {"id_cliente": id_cliente},
+        {"id_cliente": id_cliente, "agencia": agencia},
     )
 
 

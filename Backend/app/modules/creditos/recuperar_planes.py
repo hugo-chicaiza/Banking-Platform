@@ -3,10 +3,16 @@
 from sqlalchemy import text
 
 from app.core.database.db import get_engine
+from app.core.database.entidad import recorrer_entidades
 from app.core.documentos.servicio import obtener_servicio
 
 
 def recuperar() -> int:
+    """Una pasada por cada entidad activa: el documento se cifra y filtra por la suya."""
+    return sum(recorrer_entidades(lambda _: _recuperar_en_curso()))
+
+
+def _recuperar_en_curso() -> int:
     motor = get_engine("cooperativa")
     with motor.connect() as conn:
         pendientes = conn.execute(

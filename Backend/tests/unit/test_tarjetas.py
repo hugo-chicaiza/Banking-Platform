@@ -24,7 +24,15 @@ from app.core.security.hsm import HsmNoDisponible, es_pin_debil
 from app.main import app
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.identidad import Actor
-from app.modules.tarjetas import aprobacion, ciclo, repository, router, schemas, service
+from app.modules.tarjetas import (
+    aprobacion,
+    ciclo,
+    pruebas_router,
+    repository,
+    router,
+    schemas,
+    service,
+)
 from tests.pin_version import DriverLimitesSQL
 from tests.sesion import USUARIO, simular_sesion, usuario_con_roles
 from tests.tarjetas_hsm import HSM, PAN, instalar, pin_generado, pin_valido
@@ -107,7 +115,7 @@ def fuera_de_produccion(monkeypatch):
     prueba como en development.
     """
     monkeypatch.setattr(
-        router, "get_settings", lambda: SimpleNamespace(app_env="development")
+        pruebas_router, "get_settings", lambda: SimpleNamespace(app_env="development")
     )
 
 
@@ -130,10 +138,16 @@ def dependencias_e610(monkeypatch):
         lambda *_a: {"realizado_por": 2, "bloqueo_pin": False},
     )
     monkeypatch.setattr(repository, "marcar_sobre_descargado", lambda *_a: None)
+    # El aviso del PIN se prueba en test_eventos_avisos.py
+    avisos: list[int] = []
+    monkeypatch.setattr(
+        service.eventos, "pin_cambiado", lambda _c, tarjeta: avisos.append(tarjeta)
+    )
     sobre = SimpleNamespace(
         preparar=lambda *_a: "sobre-prueba", descartar=lambda *_a: None
     )
     monkeypatch.setattr(service.sobre_pin, "obtener_servicio", lambda: sobre)
+    return SimpleNamespace(avisos=avisos)
 
 
 @pytest.fixture()
@@ -1202,7 +1216,7 @@ def _pin(monkeypatch, seg, fila=None, custodiar=True):
 
 @pytest.mark.parametrize(("tipo", "temporal"), [("Debito", True), ("Credito", False)])
 def test_regenerar_pin_204_reemplaza_offset_y_desbloquea(
-    client, conns, monkeypatch, seg, tipo, temporal
+    client, conns, monkeypatch, seg, tipo, temporal, dependencias_e610
 ):
     capturado = _pin(monkeypatch, seg, {"tipo_tarjeta": tipo})
     seg.pines[301] = {
@@ -1224,6 +1238,7 @@ def test_regenerar_pin_204_reemplaza_offset_y_desbloquea(
     assert capturado["historial"][2] == "CambioPin"
     assert capturado["historial"][5] == "Regeneración de PIN"
     assert conns.seg.commits == 1 and conns.coop.commits == 1
+    assert dependencias_e610.avisos == [301]
 
 
 @pytest.mark.parametrize(
@@ -1238,13 +1253,16 @@ def test_regenerar_pin_en_estados_permitidos(client, monkeypatch, seg, estado):
 @pytest.mark.parametrize(
     "estado", ["Solicitada", "Cancelada", "Anulada", "Vencida", "Cerrada"]
 )
-def test_regenerar_pin_estado_no_permitido_409(client, conns, monkeypatch, seg, estado):
+def test_regenerar_pin_estado_no_permitido_409(
+    client, conns, monkeypatch, seg, estado, dependencias_e610
+):
     _pin(monkeypatch, seg, {"estado_actual": estado})
 
     r = client.post(f"{BASE}/301/pin")
 
     assert r.status_code == 409 and _code(r) == "PIN_NO_PERMITIDO"
     assert seg.pines == {} and conns.coop.commits == 0
+    assert not dependencias_e610.avisos
 
 
 def test_regenerar_pin_tarjeta_inexistente_404(client, monkeypatch, seg):
@@ -1474,7 +1492,7 @@ def test_pin_block_prueba_body_invalido_400_sin_repetir_el_pin(client, seg, body
 
 def test_pin_block_prueba_no_existe_en_produccion(client, monkeypatch, seg):
     monkeypatch.setattr(
-        router, "get_settings", lambda: SimpleNamespace(app_env="production")
+        pruebas_router, "get_settings", lambda: SimpleNamespace(app_env="production")
     )
 
     r = client.post(PIN_BLOCK, json={"idTarjeta": 301, "pin": "7392"})
@@ -1701,10 +1719,11 @@ def sobres(monkeypatch, tmp_path):
 
     servicio = ServicioSobres(
         AlmacenDisco(tmp_path),
-        Cifrador(bytes(range(32))),
+        Cifrador(bytes(range(32)), id_entidad=1),
         "EnquoCoop",
         "www.coop.com.ec",
         30,
+        id_entidad=1,
     )
     monkeypatch.setattr(
         "app.modules.tarjetas.sobre_pin.obtener_servicio", lambda: servicio

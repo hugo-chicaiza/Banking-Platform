@@ -30857,7 +30857,7 @@
           "contabilidad"
         ],
         "summary": "Editar Tipo Asiento",
-        "description": "Activa o desactiva un tipo, cambia su nombre o descripción y, si es manual,\nguarda si requiere aprobación. 200 con el tipo; si no cambia nada, 200 sin escribir.\nAuditoría: CON_TIPO_ASIENTO_EDITADO.",
+        "description": "Activa o desactiva un tipo, cambia su nombre o descripción y, si es manual,\nguarda si requiere aprobación. 200 con el tipo; si no cambia nada, 200 sin escribir.\nLos tipos son comunes a todas las cooperativas: solo el administrador de plataforma.\nAuditoría: CON_TIPO_ASIENTO_EDITADO.",
         "operationId": "E204EditarTipoAsiento",
         "security": [
           {

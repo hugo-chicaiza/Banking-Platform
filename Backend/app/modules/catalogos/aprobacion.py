@@ -142,6 +142,7 @@ def _operacion(clave: str) -> Operacion:
         CatalogoConAprobacion(clave),
         tabla_auditada=administracion.CATALOGOS[clave].tabla,
         solicitud_directa=False,
+        solo_plataforma=True,
     )
 
 

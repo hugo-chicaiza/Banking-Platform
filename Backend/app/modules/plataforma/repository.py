@@ -2,7 +2,20 @@
 
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import (
+    Connection,
+    column,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    table,
+    text,
+    update,
+)
+
+from app.core.database.entidad import ENTIDAD_SQL
 
 _PROYECCION = (
     "SELECT IdEntidad, Nombre, RUC, Estado, IdOrganizacionWorkOS, "
@@ -11,6 +24,31 @@ _PROYECCION = (
 _LISTAR = text(_PROYECCION + " ORDER BY IdEntidad")
 _OBTENER = text(_PROYECCION + " WHERE IdEntidad = :id")
 _BLOQUEAR = text(_PROYECCION + " WITH (UPDLOCK, HOLDLOCK) WHERE IdEntidad = :id")
+
+_AGENCIA = table(
+    "Agencia",
+    column("IdAgencia"),
+    column("TipoAgencia"),
+    column("Estado"),
+    column("IdEntidad"),
+    schema="Organizacion",
+)
+_USUARIOS = table(
+    "Usuarios",
+    column("UsuarioID"),
+    column("KeyUsuario"),
+    column("NombreUsuario"),
+    column("Nombres"),
+    column("Apellidos"),
+    column("Email"),
+    column("Cedula"),
+    column("RolesWorkOS"),
+    column("Estado"),
+    column("IdEntidad"),
+    schema="Organizacion",
+)
+# Predicado explícito además de la política de filas
+_EN_CURSO = literal_column(ENTIDAD_SQL)
 
 Fila = dict[str, Any]
 
@@ -104,3 +142,116 @@ def modulos_contratados(conn: Connection, id_entidad: int) -> set[str]:
             {"id": id_entidad},
         ).scalars()
     )
+
+
+def matriz_activa(conn: Connection) -> str | None:
+    """Código de la agencia matriz activa de la entidad en curso."""
+    valor = conn.scalar(
+        select(func.rtrim(_AGENCIA.c.IdAgencia))
+        .where(
+            _AGENCIA.c.TipoAgencia == "Matriz",
+            _AGENCIA.c.Estado == "A",
+            _AGENCIA.c.IdEntidad == _EN_CURSO,
+        )
+        .order_by(_AGENCIA.c.IdAgencia)
+        .limit(1)
+    )
+    return str(valor) if valor else None
+
+
+def corregir_administrador_sin_vinculo(
+    conn: Connection,
+    id_usuario: int,
+    *,
+    username: str,
+    nombres: str,
+    apellidos: str,
+    email: str,
+    cedula: str,
+) -> None:
+    """Solo mientras nunca haya ingresado (KeyUsuario nulo)."""
+    conn.execute(
+        update(_USUARIOS)
+        .where(
+            _USUARIOS.c.UsuarioID == id_usuario,
+            _USUARIOS.c.KeyUsuario.is_(None),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
+        )
+        .values(
+            NombreUsuario=username,
+            Nombres=nombres,
+            Apellidos=apellidos,
+            Email=email,
+            Cedula=cedula,
+        )
+    )
+
+
+def primer_administrador_id(
+    conn: Connection, *, habilitado: bool = False
+) -> int | None:
+    """UsuarioID del primer administrador existente en la entidad en curso.
+
+    `habilitado`: solo uno que pueda entrar (Activo, o Invitado que aún no ingresó).
+    """
+    roles = literal(",") + func.coalesce(_USUARIOS.c.RolesWorkOS, "") + literal(",")
+    consulta = (
+        select(_USUARIOS.c.UsuarioID)
+        .where(
+            or_(_USUARIOS.c.KeyUsuario.is_(None), _USUARIOS.c.KeyUsuario != "sys"),
+            roles.like("%,ADMIN,%"),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
+        )
+        .order_by(_USUARIOS.c.UsuarioID)
+        .limit(1)
+    )
+    if habilitado:
+        consulta = consulta.where(_USUARIOS.c.Estado.in_(("Invitado", "Activo")))
+    valor = conn.scalar(consulta)
+    return int(valor) if valor is not None else None
+
+
+_ACCESOS_POR_ROL = text("""
+    SELECT (SELECT COUNT(*) FROM Seguridad.AccesoFuncionRol
+            WHERE IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+               AS Funciones,
+           (SELECT COUNT(*) FROM Seguridad.PestanaRol
+            WHERE IdEntidad = CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad')))
+               AS Pestanas
+""")
+
+
+def accesos_por_rol(conn: Connection) -> Fila:
+    """Cuántos accesos por función y por pestaña tiene la entidad en curso."""
+    return dict(conn.execute(_ACCESOS_POR_ROL).mappings().one())
+
+
+# Una tabla Propia cuenta como aislada con FILTER y BLOCK de una política encendida.
+# Si el login no ve las definiciones, ninguna cuenta: falla cerrado
+_AISLAMIENTO = text("""
+    SELECT DB_NAME() AS Base,
+           CONVERT(int, SERVERPROPERTY('EngineEdition')) AS Motor,
+           (SELECT CONVERT(nvarchar(10), value) FROM sys.extended_properties
+            WHERE class = 0 AND name = N'multientidad_desechable') AS Marca,
+           IS_ROLEMEMBER(N'multientidad_lectura_total') AS Exento,
+           COUNT(*) AS Propias,
+           COUNT(*) - COUNT(x.Completa) AS SinAislar
+    FROM sys.tables AS t
+    JOIN sys.extended_properties AS e
+        ON e.class = 1 AND e.major_id = t.object_id AND e.minor_id = 0
+       AND e.name = N'multientidad' AND CONVERT(nvarchar(40), e.value) = N'Propia'
+    OUTER APPLY (
+        SELECT 1 AS Completa
+        FROM sys.security_predicates AS d
+        JOIN sys.security_policies AS p ON p.object_id = d.object_id
+        WHERE d.target_object_id = t.object_id AND p.is_enabled = 1
+          AND d.operation_desc IS NULL
+          AND d.predicate_definition LIKE N'%Aislamiento%IdEntidad%'
+        HAVING COUNT(DISTINCT d.predicate_type_desc) = 2
+    ) AS x
+""")
+
+
+def aislamiento(conn: Connection) -> Fila:
+    """Motor, nombre y marca de la base de `conn` y cobertura de sus políticas."""
+    return dict(conn.execute(_AISLAMIENTO).mappings().one())

@@ -62,6 +62,10 @@ class RegistroNoDisponible(Exception):
     """No se pudo leer el registro de entidades."""
 
 
+class EntidadNoResuelta(Exception):
+    """No hay entidad en curso y no existe una única entidad activa."""
+
+
 class _Actual:
     """Caja mutable por petición: las dependencias síncronas corren en hilos con una
     copia del contexto, y un `ContextVar.set` hecho allí no llegaría al endpoint."""
@@ -160,6 +164,19 @@ def registro() -> list[Entidad]:
 def entidades_activas() -> list[Entidad]:
     filas = registro()
     return [e for e in filas if e.activa] if filas else [_UNICA]
+
+
+def id_actual() -> int:
+    """IdEntidad de la entidad en curso, o de la única activa si no hay."""
+    entidad = actual()
+    if entidad is not None:
+        return entidad.id
+    activas = entidades_activas()
+    if len(activas) != 1:
+        raise EntidadNoResuelta(
+            "No hay entidad en curso y no existe una única entidad activa."
+        )
+    return activas[0].id
 
 
 def resolver(organizacion: str | None) -> Entidad:

@@ -464,3 +464,21 @@ def test_el_cuerpo_no_elige_el_canal() -> None:
     for modelo in (DepositoVentanilla, RetiroVentanilla):
         with pytest.raises(ValidationError):
             modelo.model_validate({**CUERPO_DEPOSITO, "idCanal": 6})
+
+
+def test_caj09_oficina_sin_permiso_rechaza_con_motivo(
+    ctx: Contexto, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PAR-006: el servicio rechaza y deja la operación Rechazada; no mueve saldo."""
+    preparar_ventanilla(ctx)
+    motivo = "La oficina AGENCIA-NORTE (Ventanilla) no tiene permitida la transacción."
+    monkeypatch.setattr(
+        nucleo.actividades,
+        "verificar",
+        Mock(side_effect=problema(409, "ACTIVIDAD_NO_PERMITIDA_EN_OFICINA", motivo)),
+    )
+    r = ctx.cliente.post(f"{BASE}/jornadas/55/depositos", json=CUERPO_DEPOSITO)
+    assert r.status_code == 409, r.text
+    assert code(r) == "ACTIVIDAD_NO_PERMITIDA_EN_OFICINA"
+    assert ctx.llamadas["insertar_transaccion"][0][0]["estado"] == "Rechazada"
+    assert not ctx.llamadas.get("aplicar_movimiento_cuenta")

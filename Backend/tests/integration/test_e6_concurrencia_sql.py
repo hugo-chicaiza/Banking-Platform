@@ -16,6 +16,7 @@ from sqlalchemy import URL, create_engine
 from sqlalchemy.exc import DBAPIError, OperationalError
 
 from app.modules.cuentas import inactividad, service
+from app.modules.notificaciones import eventos as trx_eventos
 from app.modules.transacciones.repository import (
     CapasAutorizacion,
     aplicar_movimiento_cuenta,
@@ -276,7 +277,12 @@ def test_cierre_mensual_exige_cierres_diarios(motor_sql):
         )
 
 
-def test_autorizador_e7_aplica_retenciones_y_cupos_por_fecha_contable(motor_sql):
+def test_autorizador_e7_aplica_retenciones_y_cupos_por_fecha_contable(
+    motor_sql, monkeypatch
+):
+    # Sin las tablas de avisos: el aviso del movimiento se prueba en
+    # test_eventos_avisos_sql.py
+    monkeypatch.setattr(trx_eventos, "movimiento", lambda *_: None)
     with motor_sql.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         conn.exec_driver_sql("CREATE DATABASE E6_Autorizador_QA")
     motor = create_engine(motor_sql.url.set(database="E6_Autorizador_QA"))

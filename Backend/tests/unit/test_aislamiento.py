@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy.exc import DBAPIError
 
 from scripts import generar_aislamiento as g
+from scripts import probar_fuga
 from scripts.probar_fuga import (
     BLOQUEADO,
     CATEGORIAS,
@@ -210,6 +211,9 @@ def test_el_codigo_actual_se_analiza_completo():
         ("DELETE", "Seguridad", "SesionInvalidada"),
     } <= escrituras
     assert ("Contabilidad", "usp_GenerarNumeroAsiento") in refs
+    # Tablas declaradas con table(): el analizador exige nombre y esquema literales
+    assert ("UPDATE", "Transacciones", "TransferenciaRecibida") in escrituras
+    assert ("UPDATE", "Credito", "CreditoSolicitud") in escrituras
     assert ("E201", "LineaReclasificacion") in refs
     # El corte E201 va por su propio principal
     assert not [r for r in refs if r[0] == "E201" and r[1].startswith("usp_")]
@@ -224,10 +228,67 @@ def test_lo_que_el_codigo_escribe_esta_clasificado():
         "Entidad",
         "EntidadModulo",
     }
+    # Las tablas nuevas declaran la propiedad al crearse, fuera de las migraciones AIS.
+    for ruta in _MIGRACIONES.glob("*/*.up.sql"):
+        ddl = ruta.read_text(encoding="utf-8")
+        clasificadas.update(
+            re.findall(
+                r"sp_addextendedproperty\s+@name=N'multientidad',\s*@value=N'(?:Propia|Común)',"
+                r"[^;]+@level1type=N'TABLE',\s*@level1name=N'(\w+)'",
+                ddl,
+            )
+        )
     # Opcionales que no están en la base: la de demostración y una previa a la línea base
     clasificadas |= {"CreditoInstrumentoDemo", "SubProductoComision"}
+    # Técnica, sin política: bitácora de plataforma
+    clasificadas.add("AccesoSinEntidad")
     _, escrituras = g.uso_del_codigo()
     assert {t for _, _, t in escrituras} - clasificadas == set()
+
+
+def test_el_rol_cubre_lo_que_la_siembra_inserta():
+    nombres = [
+        "Contabilidad.FechaContable",
+        "Contabilidad.PlantillaBoveda",
+        "Contabilidad.ClaseCuentaProducto",
+        "Credito.Impuesto",
+        "Credito.TipoCreditoImpuesto",
+        "Credito.TipoCreditoSeguro",
+        "Credito.CuentaPagoRubro",
+        "Transacciones.CategoriaServicio",
+        "Transacciones.InterbancariaConfiguracion",
+        "Auditoria.ReglaAlerta",
+        "Parametros.CampoAdicional",
+        "Parametros.CampoRol",
+        "Parametros.Etiqueta",
+        "Parametros.Ayuda",
+    ]
+    sembradas = [s.clave for s in (*g.TABLAS_COOPERATIVA, *g.TABLAS_SEGURIDAD)]
+    assert {tuple(n.split(".")) for n in nombres} <= set(sembradas)
+    leidas = list(g.TABLAS_SOLO_LEIDAS)
+    objetos = [{"esquema": e, "nombre": t, "tipo": "U"} for e, t in sembradas + leidas]
+    refs, escrituras = g.uso_del_codigo()
+    concesiones = set(g.permisos(objetos, refs, escrituras, "cooperativa"))
+    for e, t in sembradas:
+        for accion in ("SELECT", "INSERT"):
+            assert (
+                f"GRANT {accion} ON OBJECT::[{e}].[{t}] TO {g.ROL_APP};" in concesiones
+            )
+    for e, t in leidas:
+        assert f"GRANT SELECT ON OBJECT::[{e}].[{t}] TO {g.ROL_APP};" in concesiones
+
+
+def test_los_padres_de_lo_sembrado_se_pueden_leer():
+    def fk(esquema, tabla, ref_tabla):
+        return {
+            "esquema": esquema,
+            "tabla": tabla,
+            "ref_esquema": "Catalogo",
+            "ref_tabla": ref_tabla,
+        }
+
+    foraneas = [fk("Credito", "Impuesto", "Uno"), fk("Cuentas", "Cuenta", "Dos")]
+    assert g.padres_de_semillas(foraneas) == {("Catalogo", "Uno")}
 
 
 def _predicado(clase, funcion, operacion=None, tabla="Jornada", esquema="Caja"):
@@ -356,3 +417,70 @@ def test_sin_permiso_el_bloqueo_se_prueba_con_el_usuario_de_escritura(
     )
     assert probados == usados
     assert actual[0] == USUARIO
+
+
+@pytest.mark.parametrize(
+    "fila,error,esperado",
+    [
+        ((3,), None, "ok"),
+        ((0,), None, "no concluyente"),
+        (None, "(229)", "no concluyente"),
+    ],
+)
+def test_el_control_sin_filtro_exige_ver_filas_ajenas(
+    monkeypatch, fila, error, esperado
+):
+    llamadas = []
+
+    def intento(conn, entidad, sql, **opciones):
+        llamadas.append((entidad, opciones["antes"]))
+        return fila, error
+
+    monkeypatch.setattr(probar_fuga, "_intento", intento)
+    valor = probar_fuga._control_sin_filtro(MagicMock(), "[s].[t]", "s.[p]")
+    assert valor == esperado
+    assert llamadas == [
+        (2, ["ALTER SECURITY POLICY s.[p] DROP FILTER PREDICATE ON [s].[t]"])
+    ]
+    # Si la batería no detectara el filtro quitado, no puede dar por buena la base
+    codigo, _ = probar_fuga.resolver([("[s].[t]", "control sin filtro", valor)])
+    assert codigo == 2
+
+
+@pytest.mark.parametrize("de_b", [0, 5])
+def test_con_datos_en_b_las_escrituras_quitan_sus_filas(monkeypatch, de_b):
+    """Sus claves naturales, iguales a las de la 1, taparían la prueba con un 2627."""
+    llamadas = []
+
+    def intento(conn, entidad, sql, parametros=None, leer=False, antes=(), muestra=""):
+        llamadas.append((entidad, sql, list(antes)))
+        if leer:
+            filas = {1: 0 if "<> 1" in sql else 3, 2: de_b, None: 0}[entidad]
+            return (0 if "<> 2" in sql else filas,), None
+        return 0, None
+
+    monkeypatch.setattr(probar_fuga, "_intento", intento)
+    casos = probar_fuga._probar_tabla(
+        MagicMock(),
+        "[s].[hija]",
+        ["[IdEntidad]", "[IdPadre]"],
+        [("FK_x", ["[IdPadre]", "[IdEntidad]"], ("s", "padre"))],
+        ["NOCHECK_HIJA"],
+        {("s", "padre"): ["NOCHECK_PADRE"]},
+    )
+    assert ("lectura cruzada desde A", "ok") in casos if de_b else True
+    escrituras = {s.split()[0]: antes for _, s, antes in llamadas if antes}
+    actualizar = next(s for _, s, _ in llamadas if "SET IdEntidad = IdEntidad" in s)
+    assert actualizar.endswith("WHERE IdEntidad <> 2")
+    insertar = escrituras["INSERT"]
+    borrados = [x for x in insertar if x.startswith("DELETE")]
+    if not de_b:
+        assert not borrados
+        return
+    assert borrados == [
+        "DELETE FROM [s].[hija] WHERE IdEntidad = 2",
+        "DELETE FROM [s].[padre] WHERE IdEntidad = 2",
+    ]
+    assert "NOCHECK_PADRE" in insertar
+    # La FK probada se vuelve a activar después de borrar
+    assert insertar[-1] == "ALTER TABLE [s].[hija] CHECK CONSTRAINT [FK_x]"

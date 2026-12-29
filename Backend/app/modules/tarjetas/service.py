@@ -28,6 +28,7 @@ from app.core.security.pin_version import PinVersionNoDisponible
 from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.cuentas.certificados import es_cuenta_certificado
+from app.modules.notificaciones import eventos
 from app.modules.productos.service import cliente_elegible
 from app.modules.seguridad.funciones_catalogo import (
     APROBAR_DESBLOQUEO_TARJETA,
@@ -671,12 +672,25 @@ def _generar_offset_y_sobre(
     """Débito: el PIN sale del HSM solo para armar el sobre de PIN (TAR-07), que se
     guarda antes de confirmar el Offset. Sin almacén configurado no hay sobre.
     """
-    servicio = sobre_pin.obtener_servicio()
+    try:
+        servicio = sobre_pin.obtener_servicio()
+    except sobre_pin.EntidadNoResuelta:
+        raise problema(
+            403,
+            "ENTIDAD_NO_RESUELTA",
+            "No se pudo determinar la entidad de la sesión.",
+        ) from None
     if servicio is None:
         raise _sobre_no_guardado()
     offset, referencia_pvk, pin = hsm.generar_pin_para_sobre(pan)
     try:
         id_sobre = servicio.preparar(id_tarjeta, pin, origen)
+    except sobre_pin.EntidadNoResuelta:
+        raise problema(
+            403,
+            "ENTIDAD_NO_RESUELTA",
+            "No se pudo determinar la entidad de la sesión.",
+        ) from None
     except sobre_pin.AlmacenNoDisponible as exc:
         logger.error(
             "tarjetas: no se pudo guardar el sobre de PIN id_tarjeta=%s error=%s",
@@ -906,6 +920,15 @@ def aprobar_solicitud_en_cola(
         )
 
 
+def exigir_segunda_persona_de_tarjeta(
+    conn: Connection, id_tarjeta: int, usuario: int
+) -> None:
+    actual = repository.obtener_tarjeta(conn, id_tarjeta)
+    if actual is None:
+        raise _tarjeta_no_encontrada()
+    _exigir_segunda_persona(usuario, actual["creado_por"])
+
+
 def descartar_solicitud_en_cola(
     conn: Connection, id_tarjeta: int, actor: int, motivo: str
 ) -> None:
@@ -1111,6 +1134,7 @@ def regenerar_pin(
                 usuario,
                 ip,
             )
+            eventos.pin_cambiado(conn, id_tarjeta)
             conn.commit()
         except ERRORES_SQL:
             rollback_seguro(conn)
@@ -1154,7 +1178,14 @@ def entregar_sobre_pin(
             raise problema(
                 404, "SOBRE_PIN_NO_DISPONIBLE", "La tarjeta no tiene un sobre vigente."
             )
-        servicio = sobre_pin.obtener_servicio()
+        try:
+            servicio = sobre_pin.obtener_servicio()
+        except sobre_pin.EntidadNoResuelta:
+            raise problema(
+                403,
+                "ENTIDAD_NO_RESUELTA",
+                "No se pudo determinar la entidad de la sesión.",
+            ) from None
         if servicio is None:
             raise problema(
                 503,
@@ -1163,6 +1194,12 @@ def entregar_sobre_pin(
             )
         try:
             pdf = servicio.entregar(id_tarjeta, usuario)
+        except sobre_pin.EntidadNoResuelta:
+            raise problema(
+                403,
+                "ENTIDAD_NO_RESUELTA",
+                "No se pudo determinar la entidad de la sesión.",
+            ) from None
         except sobre_pin.SobreYaEntregado:
             raise problema(
                 409,

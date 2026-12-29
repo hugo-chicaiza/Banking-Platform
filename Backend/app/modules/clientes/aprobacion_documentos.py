@@ -8,6 +8,7 @@ from app.core.api.errors import problema
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import gestion_documentos as documentos
 from app.modules.clientes.schemas import DocumentoPrincipal, TipoDocumentoEscritura
+from app.modules.notificaciones import eventos
 from app.modules.parametros.service import hoy
 
 CLI = "CLI-DOCUMENTO"
@@ -58,6 +59,9 @@ class Principal:
             contenido["actor"],
             contenido["ip"],
             id_solicitud,
+        )
+        eventos.datos_cambiados(
+            conn, int(objetivo.id), {"identificacion", "tipo_documento"}
         )
 
 
@@ -191,4 +195,5 @@ OPERACION_CATALOGO_DOCUMENTOS = Operacion(
     Catalogo(),
     tabla_auditada="Catalogo.TipoDocumentoIdentidad",
     solicitud_directa=False,
+    solo_plataforma=True,
 )

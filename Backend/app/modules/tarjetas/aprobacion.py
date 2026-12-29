@@ -70,6 +70,12 @@ def _aprobar(conn: Connection, objetivo: Objetivo, aprobador: int) -> None:
     _cerrar_seguimiento(conn, id_tarjeta)
 
 
+def _exigir_segunda_persona(objetivo: Objetivo, aprobador: int) -> None:
+    """Quien creó la tarjeta no la aprueba ni la rechaza, tampoco por encargo."""
+    with get_engine("cooperativa").connect() as conn:
+        service.exigir_segunda_persona_de_tarjeta(conn, int(objetivo.id), aprobador)
+
+
 def _cerrar_seguimiento(conn: Connection, id_tarjeta: int) -> None:
     conn.execute(
         text(
@@ -105,6 +111,7 @@ OPERACION = Operacion(
     solicitud_directa=False,
     solicitud_unica=True,
     aplicar_con_aprobador=_aprobar,
+    validar_aprobador=_exigir_segunda_persona,
     cancelable_por_solicitante=False,
     cancelar_por_revocacion=False,
     aplicar_descarte=_descartar,

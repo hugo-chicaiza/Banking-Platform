@@ -21,6 +21,11 @@ from typing import Any
 from sqlalchemy import text
 
 from app.core.database.db import get_engine
+from app.modules.plataforma.semillas import (
+    TABLAS_COOPERATIVA,
+    TABLAS_SEGURIDAD,
+    TABLAS_SOLO_LEIDAS,
+)
 from app.modules.productos.programacion import TABLAS
 
 ESQUEMA = "Aislamiento"
@@ -137,7 +142,8 @@ def _textos(fuente: str) -> tuple[list[str], set[Objeto]]:
                 textos.append(nodo.value)
         elif isinstance(nodo, ast.Call) and getattr(nodo.func, "id", None) == "table":
             esquema = [k.value for k in nodo.keywords if k.arg == "schema"]
-            if esquema:
+            # El catálogo del sistema solo se lee: no es una tabla que se escriba
+            if esquema and ast.literal_eval(esquema[0]) != "sys":
                 declaradas.add(
                     (ast.literal_eval(esquema[0]), ast.literal_eval(nodo.args[0]))
                 )
@@ -171,6 +177,11 @@ def uso_del_codigo(
             escritos = {x for x in escritos if x[1].lower() != esquema}
         refs |= propios
         escrituras |= escritos
+    # La siembra por entidad arma su SQL desde estas listas
+    for spec in (*TABLAS_COOPERATIVA, *TABLAS_SEGURIDAD):
+        refs.add(spec.clave)
+        escrituras.add(("INSERT", *spec.clave))
+    refs.update(TABLAS_SOLO_LEIDAS)
     # Las únicas sentencias con el nombre de tabla interpolado
     escrituras |= {("UPDATE", *t[0].split(".")) for t in TABLAS.values()}
     return refs, escrituras
@@ -183,6 +194,20 @@ def uso_dinamico(definiciones: Iterable[str]) -> set[Objeto]:
         for literal in re.findall(r"\bN'((?:[^']|'')*)'", definicion):
             refs |= analizar(literal.replace("''", "'"))[0]
     return refs
+
+
+def padres_de_semillas(foraneas: Iterable[Mapping[Any, Any]]) -> set[Objeto]:
+    """Tablas referidas por las sembradas: la siembra lee sus metadatos, y sin
+    permiso sobre ellas no las ve."""
+    sembradas = {
+        (s.esquema.lower(), s.tabla.lower())
+        for s in (*TABLAS_COOPERATIVA, *TABLAS_SEGURIDAD)
+    }
+    return {
+        (f["ref_esquema"], f["ref_tabla"])
+        for f in foraneas
+        if (f["esquema"].lower(), f["tabla"].lower()) in sembradas
+    }
 
 
 def _cabecera(que: str) -> str:
@@ -419,6 +444,13 @@ _OBJETOS_SQL = text("""
     FROM sys.objects AS o JOIN sys.schemas AS s ON s.schema_id = o.schema_id
     WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V', 'IF', 'TF', 'FN', 'P', 'SO')
 """)
+_FORANEAS_SQL = text("""
+    SELECT OBJECT_SCHEMA_NAME(parent_object_id) AS esquema,
+           OBJECT_NAME(parent_object_id) AS tabla,
+           OBJECT_SCHEMA_NAME(referenced_object_id) AS ref_esquema,
+           OBJECT_NAME(referenced_object_id) AS ref_tabla
+    FROM sys.foreign_keys
+""")
 _DINAMICOS_SQL = text("""
     SELECT definition FROM sys.sql_modules
     WHERE definition LIKE N'%sp_executesql%'
@@ -439,13 +471,14 @@ def main(argv: list[str] | None = None) -> int:
             tablas = conn.execute(TABLAS_SQL).mappings().all()
             objetos = conn.execute(_OBJETOS_SQL).mappings().all()
             dinamicos = conn.execute(_DINAMICOS_SQL).scalars().all()
+            foraneas = conn.execute(_FORANEAS_SQL).mappings().all()
         sin_grupo = [f"{f['esquema']}.{f['tabla']}" for f in tablas if not f["grupo"]]
         sin_grupo = [t for t in sin_grupo if t != "Migracion.Bitacora"]
         if not tablas or sin_grupo:
             print(f"{base}: tablas sin clasificar o no visibles: {sin_grupo}")
             return 1
         vistos |= {(f["esquema"].lower(), f["nombre"].lower()) for f in objetos}
-        usados = refs | uso_dinamico(dinamicos)
+        usados = refs | uso_dinamico(dinamicos) | padres_de_semillas(foraneas)
         concesiones = permisos(objetos, usados, escrituras, base)
         archivos = _base() | politicas(tablas) | rol(concesiones)
         destino = salida / base

@@ -17,10 +17,12 @@ from app.modules.plataforma import service
 from app.modules.plataforma.schemas import (
     EntidadAlta,
     EntidadCambio,
+    EntidadInicializada,
     EntidadPlataforma,
     ModuloCatalogo,
     ModulosEntidad,
     ModulosEntrada,
+    PrimerAdministradorEntrada,
 )
 
 
@@ -106,3 +108,14 @@ def guardar_modulos(
     id_entidad: IdEntidad, datos: ModulosEntrada, actor: Actor
 ) -> ModulosEntidad:
     return service.guardar_modulos(id_entidad, datos, actor)
+
+
+@router.post("/{idEntidad}/inicializacion", response_model=EntidadInicializada)
+def inicializar_entidad(
+    id_entidad: IdEntidad,
+    datos: PrimerAdministradorEntrada,
+    usuario: Annotated[Usuario, Depends(require_auth)],
+    actor: Actor,
+) -> EntidadInicializada:
+    """Siembra los datos iniciales e invita al primer administrador de la entidad."""
+    return service.inicializar_entidad(id_entidad, datos, usuario, actor)

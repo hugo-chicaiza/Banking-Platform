@@ -217,7 +217,7 @@ class Agencia(CamelModel):
     id_agencia: str
     codigo: str
     nombre: str
-    tipo_agencia: Literal["Sucursal", "Matriz"]
+    tipo_agencia: Literal["Matriz", "Sucursal", "Agencia", "Ventanilla", "Movil", "CNB"]
     provincia: str
     ciudad: str
     estado: Literal["A", "I", "C"]
