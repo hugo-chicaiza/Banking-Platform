@@ -28,7 +28,7 @@ vencida, el CI vuelve a bloquear. Se escriben en `.github/excepciones-dependenci
 
 ## Controles del pipeline y qué bloquea (STD-I02)
 
-Controles de cada pull request a `develop`. **La revisión de otra persona todavía no es obligatoria allí.**
+Controles de cada pull request a `develop`. La revisión de otra persona se exige en `main` y `master`, no en `develop`.
 **Bloquea** significa que no se puede integrar con el control en rojo. «Por activar» es un compromiso de STD-I02.2 que todavía no es obligatorio en la rama protegida.
 
 | Control | Backend | Frontend | Bloquea ante | Estado |
@@ -38,12 +38,12 @@ Controles de cada pull request a `develop`. **La revisión de otra persona todav
 | Pruebas y cobertura | pytest con piso que solo sube | Vitest | una prueba que falla; en backend, además, cobertura bajo el piso | Obligatorio |
 | Control de acceso y aislamiento | pruebas de autorización, inventario de rutas, fuga entre entidades (sin base de datos) | pruebas de guardas | cualquier fallo (va dentro de las pruebas) | Obligatorio; la fuga contra SQL Server y las rutas aún no ejercidas, por activar |
 | Dependencias | pip-audit (OSV) sobre `requirements.txt` y `requirements-dev.txt` | npm audit (audit-ci) y plazos | backend: cualquier vulnerabilidad sin excepción vigente; frontend: moderada o más en producción, alta o crítica en todo el árbol sin excepción vigente, o aviso publicado hace más que su plazo; en ambos, excepción incompleta o vencida | Obligatorio |
-| Secretos | gitleaks y control de contraseñas | igual | cualquier secreto que detecte gitleaks en el historial; en las líneas nuevas, contraseña escrita en cadena de conexión, `sqlcmd -P`, `SQLCMDPASSWORD`, URI de MongoDB o `CREATE`/`ALTER` de usuario o login | Obligatorio |
+| Secretos | gitleaks y control de contraseñas | igual | cualquier secreto que detecte gitleaks en el historial; en las líneas nuevas, contraseña escrita en cadena de conexión, `sqlcmd`, `SQLCMDPASSWORD`, `PGPASSWORD`, URI de MongoDB o PostgreSQL, o `CREATE`/`ALTER` de usuario o login | Obligatorio |
 | Análisis estático | bandit, semgrep, SonarCloud | semgrep, SonarCloud | backend: cualquier hallazgo de bandit, un hallazgo nuevo de semgrep o bandit, o la puerta de calidad de SonarCloud; frontend: cualquier hallazgo de semgrep o la puerta de calidad de SonarCloud | Obligatorio |
 | Requisitos con prueba | conteo que solo sube | conteo que solo sube | que el número baje | Backend: obligatorio. Frontend: por activar |
 | Datos personales en código y configuración | cédula, RUC de persona y tarjeta en las líneas que agrega el cambio | igual | un número con dígito verificador válido que no estaba en `develop`; no detecta nombres, correos ni teléfonos | Obligatorio |
-| Análisis dinámico | OWASP ZAP sobre el contrato del artefacto de producción, sin sesión y sin base; solo en el pull request | OWASP ZAP sobre el build, solo en el pull request; semanal sobre la preview | hallazgo alto o sin riesgo declarado | Obligatorio en el pull request; el semanal no bloquea por hallazgos hasta que el cambio llegue a `master`; las rutas detrás del inicio de sesión, por activar |
-| Revisión de otra persona | rama protegida | rama protegida | `main`/`master`: sin aprobación registrada. `develop`: hoy no exige ninguna | `main`/`master`: obligatorio. `develop`: por activar |
+| Análisis dinámico | OWASP ZAP sobre el contrato del artefacto de producción, sin sesión y sin base | OWASP ZAP sobre el build, solo en el pull request; semanal sobre la preview | hallazgo alto o sin riesgo declarado | Obligatorio en el pull request; el semanal no bloquea por hallazgos hasta que el cambio llegue a `master`; las rutas detrás del inicio de sesión, por activar |
+| Revisión de otra persona | rama protegida | rama protegida | sin aprobación registrada en `main`/`master` | Obligatorio en `main`/`master`; en `develop` no se exige (decisión aceptada) |
 
 Infraestructura como código: no hay ninguna de despliegue. Existe `Backend/compose.archivos.local.yml`, solo para
 desarrollo local, que hoy no se analiza; si se añade infraestructura de despliegue, se analiza antes de integrarla.
@@ -59,10 +59,24 @@ desarrollo local, que hoy no se analiza; si se añade infraestructura de desplie
 - Las librerías sin vulnerabilidad conocida se actualizan al menos cada trimestre.
 - Por separar del artefacto (hoy apagado por `app_env` o por bandera): HSM simulado, buró de crédito simulado,
   simulador de avisos y las funciones de PIN de prueba de tarjetas.
-- Por activar (STD-I02.2): registrar la aprobación de cada alta de acceso a los repositorios.
 - Un dato inventado que el control de datos personales confunda con uno real se marca en la línea con `dato-sintetico`.
 - Revisión de componentes al menos cada trimestre y antes de cada publicación significativa; lo no usado se elimina.
 - Una dependencia sin soporte solo se mantiene con análisis de riesgo y mitigación escritos en un issue `seguridad`.
+
+### Alcance aceptado
+
+Decisiones y coberturas parciales que el responsable de seguridad acepta a sabiendas:
+
+- `develop` no exige aprobación de otra persona; la revisión se exige en `main` y `master`.
+- El análisis dinámico no inicia sesión: no prueba lo que hay detrás del inicio de sesión ni las rutas que usan la base.
+- El SBOM lista componentes y versiones, sin información de procedencia.
+- Parte del código simulado vive dentro de módulos de negocio y llega a producción apagado (lista en «Componentes y
+  dependencias»).
+- El control de datos personales solo reconoce números (cédula, RUC de persona natural y tarjeta), no nombres,
+  correos ni teléfonos.
+- La búsqueda de código temporal o sospechoso antes de entregar solo aplica si la institución contrata el servicio
+  de tarjetas.
+- La aprobación de cada alta de acceso a los repositorios se registra fuera del repositorio.
 
 ### Excepciones
 

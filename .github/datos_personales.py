@@ -4,8 +4,9 @@
   python datos_personales.py      # líneas agregadas desde donde la rama se separó de origin/develop
 
 Datos personales: cédula ecuatoriana, RUC de persona natural o número de tarjeta con dígito verificador válido.
-Contraseñas: en una cadena de conexión, en la línea de órdenes o las variables de sqlcmd, en una URI de MongoDB y
-al crear o cambiar un usuario o login de SQL. Una variable (${X}, {x}, %X%, $(X), <x>) no es una contraseña.
+Contraseñas: en una cadena de conexión, en la línea de órdenes o las variables de sqlcmd y PostgreSQL, en una URI
+de MongoDB o PostgreSQL y al crear o cambiar un usuario o login de SQL. Una variable ($X, ${X}, $(X), {x}, %X%, <x>)
+no es una contraseña.
 
 No marca lo que ya está en la base ni los números de prueba de las marcas de tarjeta. Un dato inventado que el
 control confunda con uno real se declara en la misma línea con `dato-sintetico`, a la vista del revisor. Nunca
@@ -36,26 +37,45 @@ TARJETAS_DE_PRUEBA = {
     "30569309025904",
     "38520000023237",
 }
-# Seguidos o agrupados como se imprimen (4-4-4-4, 4-6-5). Un guion bajo o un punto de abreviatura delante no los
-# esconden; pegados a letras o como decimales, no son un identificador
+# Seguidos o agrupados como se imprimen (4-4-4-4, 4-6-5, o con puntos). Un guion bajo, un punto de abreviatura o las
+# siglas CED, CI o RUC delante no los esconden; pegados a otras letras o como decimales, no son un identificador
 NUMERO = re.compile(
-    r"(?<![A-Za-z0-9])(?<!\d\.)"
-    r"(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,4}|\d{4}([ -])\d{6}\2\d{4,5}|\d{10}-001|\d{9}-\d|\d{10,19})"
-    r"(?![A-Za-z0-9]|\.\d)"
+    r"(?:(?<![A-Za-z0-9])(?<!\d\.)|(?<=(?<![A-Za-z])CED)|(?<=(?<![A-Za-z])CI)|(?<=(?<![A-Za-z])RUC))"
+    r"(?:\d{4}([ .-])\d{4}\1\d{4}\1\d{1,4}|\d{4}([ -])\d{6}\2\d{4,5}|\d{3}\.\d{3}\.\d{3}-\d"
+    r"|\d{10}-001|\d{9}-\d|\d{10,19})"
+    r"(?![A-Za-z0-9]|\.\d)",
+    re.IGNORECASE,
 )
-# Un valor literal: no empieza como variable, marcador de formato o asteriscos
-_VALOR = r"""(?![$%{<*(.])[^\s"';@]{3,}"""
+# Lo que sigue a `=`, `-P` o `usuario:`. Entre comillas, sin empezar por espacio ni por un operador (así no se toma
+# como valor lo que viene después de cerrar una cadena); sin comillas, hasta el espacio, la comilla o el `;`
+_VALOR = r"""(?:"(?P<doble>[^\s+,;)"][^"]*)"|'(?P<simple>[^\s+,;)'][^']*)'|(?P<suelto>\{[^{}\n]*\}|[^\s"';]+))"""
 CONTRASENAS = tuple(
     re.compile(patron, re.IGNORECASE)
     for patron in (
         # Cadena de conexión
-        rf"""(?:;\s*(?:pwd|password)|\bpwd)=["']?{_VALOR}""",
-        rf"""\bsqlcmd\b.*?\s(?-i:-P)\s*["']?{_VALOR}""",
-        rf"""\bSQLCMDPASSWORD(?:["']?\s*=\s*["']?|["']\s*:\s*["']|:\s*["']?(?=\S+\s*$)){_VALOR}""",
-        rf"""\bmongodb(?:\+srv)?://[^\s/:@"']+:{_VALOR}@""",
-        rf"""(?:\b(?:create|alter)\s+(?:user|login)\b.*?|^\s*(?:with\s+)?)\bpassword\s*=\s*N?'{_VALOR}'""",
+        rf"(?:;\s*(?:pwd|password)|\bpwd)={_VALOR}",
+        rf"\bsqlcmd\b.*?\s(?-i:-P)\s*{_VALOR}",
+        rf"""\b(?:SQLCMD|PG)PASSWORD(?:["']?\s*=\s*|["']\s*:\s*(?=["'])|:\s*(?=\S+\s*$)){_VALOR}""",
+        # La contraseña puede llevar @: llega hasta la última antes del servidor
+        r"""\b(?:mongodb(?:\+srv)?|postgres(?:ql)?(?:\+\w+)?)://[^\s/:@"']*:(?P<suelto>[^\s"'/]+)@""",
+        r"""(?:\b(?:create|alter)\s+(?:user|login)\b.*?|^\s*(?:with\s+)?)\bpassword\s*=\s*N?'(?P<simple>[^\s+'][^']*)'""",
     )
 )
+# Variables, marcadores y expresiones: no son una contraseña escrita
+VARIABLE = re.compile(
+    r"""\$[({].*"""  # $(...) y ${...}
+    r"""|\$[A-Za-z_][\w:.]*(\[.*\])?"""  # $VAR, $env:VAR
+    r"""|%\w+%|%[sd]|%\(\w+\)s|<[^>]*>|\*+|\.+"""
+    r"""|\{+([A-Za-z_][\w.\[\]()'"]*)?\}+"""  # {x} de una f-string
+    r"""|\([A-Za-z]+-\w+.*"""  # (Get-Secret ...)
+    r"""|\{*[A-Za-z_][\w.]*[\[(].*"""  # os.environ[...], funcion(...), {{{x[...
+)
+
+
+def es_variable(valor: str) -> bool:
+    return len(valor) < 3 or VARIABLE.fullmatch(valor.rstrip("),`\\")) is not None
+
+
 PREFIJOS = re.compile(
     r"4(\d{12}|\d{15}|\d{18})|(5[1-5]|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d+|3[47]\d{13}"
     r"|3(0[0-5]|[68])\d{11,12}|(6011|65\d\d)\d{12}"
@@ -95,9 +115,11 @@ def hallazgos(linea: str):
         return
     for patron in CONTRASENAS:
         for m in patron.finditer(linea):
-            yield m.group().strip(), "contraseña escrita"
+            valor = next(v for v in m.groupdict().values() if v is not None)
+            if not es_variable(valor):
+                yield m.group().strip(), "contraseña escrita"
     for m in NUMERO.finditer(linea):
-        clase = tipo(re.sub(r"[ -]", "", m.group()))
+        clase = tipo(re.sub(r"[ .-]", "", m.group()))
         if clase:
             yield m.group(), clase
 

@@ -108,6 +108,77 @@ def test_no_marca_variables(linea):
     assert not list(control.hallazgos(linea))
 
 
+_DIFICIL = "P@ss" + "w0rd123"
+_PG = "PG" + "PASSWORD"
+_PGURI = "postgres" + "ql://app:"
+
+
+@pytest.mark.parametrize(
+    "clave", [_DIFICIL, f"P;{_DIFICIL}", f"${_DIFICIL}", f"({_DIFICIL}"]
+)
+@pytest.mark.parametrize(
+    "linea",
+    [
+        'Server=db;Uid=sa;{pwd}"{clave}";Encrypt=yes',
+        "Server=db;Uid=sa;{pwd}{{{clave}}};Encrypt=yes",
+        "{sqlcmd}-P '{clave}' -Q x",
+        "export {env}='{clave}'",
+        "export {pg}='{clave}'",
+        "uri = '{mongo}{clave}@cluster/db'",
+        "{pguri}{clave}@localhost:5432/db",
+        "{login}{palabra} = '{clave}';",
+    ],
+)
+def test_marca_claves_con_simbolos(linea, clave):
+    texto = linea.format(
+        pwd=_PWD,
+        sqlcmd=_SQLCMD,
+        env=_ENV,
+        pg=_PG,
+        mongo=_MONGO,
+        pguri=_PGURI,
+        login=_LOGIN,
+        palabra=_PASS,
+        clave=clave,
+    )
+    assert list(control.hallazgos(texto))
+
+
+@pytest.mark.parametrize(
+    "variable",
+    [
+        "$CLAVE",
+        "$env:CLAVE",
+        "${CLAVE}",
+        "$(cat /run/clave)",
+        "%CLAVE%",
+        "<clave>",
+        "{clave}",
+        "{{{os.environ['CLAVE']}}}",
+    ],
+)
+@pytest.mark.parametrize(
+    "linea",
+    [
+        f"Server=db;{_PWD}{{v}};x",
+        f"{_SQLCMD}-P {{v}} -C",
+        f'export {_PG}="{{v}}"',
+        f"{_PGURI}{{v}}@localhost/db",
+    ],
+)
+def test_no_marca_ninguna_forma_de_variable(linea, variable):
+    assert not list(control.hallazgos(linea.replace("{v}", variable)))
+
+
+def test_cedula_con_siglas_o_con_puntos():
+    puntos = f"{CEDULA[:3]}.{CEDULA[3:6]}.{CEDULA[6:9]}-{CEDULA[9]}"
+    for linea in (f"CED{CEDULA}", f"ci{CEDULA}", puntos):
+        assert list(control.hallazgos(linea)), linea[:3]
+    # Un importe con separador de miles no es una cédula
+    miles = f"{CEDULA[0]}.{CEDULA[1:4]}.{CEDULA[4:7]}.{CEDULA[7:]}"
+    assert not list(control.hallazgos(miles))
+
+
 def test_solo_lee_las_lineas_agregadas():
     diff = (
         "diff --git a/x.py b/x.py\n--- a/x.py\n+++ b/x.py\n@@ -1 +7,2 @@\n-vieja\n+una\n+++ dos\n"

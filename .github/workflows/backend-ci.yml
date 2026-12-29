@@ -1,12 +1,9 @@
 name: Backend CI
 
 # E0-11: corre en TODO pull request hacia develop (antes solo en ramas feat/backend-*, así
-# un PR desde fix/ se integraba sin CI) y en push a ramas feat/ y fix/ del backend.
+# un PR desde fix/ se integraba sin CI). Sin disparador de push: dejaba un segundo check con el
+# mismo nombre obligatorio.
 on:
-  push:
-    branches:
-      - 'feat/backend-*'
-      - 'fix/backend-*'
   pull_request:
     branches:
       - develop
@@ -111,8 +108,6 @@ jobs:
       # DAST del artefacto de producción, sin Azure ni bases: puerto 9 cerrado y sin sesión, así que comprueba la
       # superficie anónima (rechazos, rutas públicas, cabeceras), no lo que hay detrás del inicio de sesión
       - name: Análisis dinámico de la API (ZAP, bloquea hallazgos altos)
-        # Solo en el pull request: en el push de la misma rama sería repetirlo
-        if: github.event_name == 'pull_request'
         env:
           APP_ENV: production
           LIMITE_PETICIONES_ACTIVO: "false"
