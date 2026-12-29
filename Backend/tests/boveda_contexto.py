@@ -75,9 +75,8 @@ class BovedaContexto:
         self.fallo_asiento: int | None = None
         self.intentos_asiento = 0
         monkeypatch.setattr(service, "validar_participante_boveda", lambda *args: None)
-        monkeypatch.setattr(
-            service.contabilidad, "resolver_id_fecha_contable", lambda *args: 1
-        )
+        for fecha in ("resolver_id_fecha_contable", "fijar_fecha_contable"):
+            monkeypatch.setattr(service.contabilidad, fecha, lambda *args: 1)
         monkeypatch.setattr(
             service.repo_contable, "bloquear_contabilizacion", lambda *args: None
         )

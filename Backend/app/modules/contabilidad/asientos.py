@@ -398,10 +398,11 @@ def reversar(
     id_transaccion_reverso: int | None = None,
     id_transaccion_original: int | None = None,
 ) -> int:
-    from app.modules.contabilidad.service import (
-        ahora_ecuador,
-        resolver_id_fecha_contable,
-    )
+    """Asiento contrario del original, en la fecha contable de quien lo reversa.
+
+    Con transacción espejo es la fecha que ella ya fijó; sin ella se fija aquí.
+    """
+    from app.modules.contabilidad.service import ahora_ecuador, fijar_fecha_contable
 
     if not conn.in_transaction():
         raise ErrorContable("El reverso requiere la transacción del módulo de origen.")
@@ -451,7 +452,11 @@ def reversar(
         )
 
     ahora = ahora_ecuador()
-    id_fecha = resolver_id_fecha_contable(conn, ahora)
+    id_fecha = (
+        fijar_fecha_contable(conn, ahora)
+        if id_transaccion_reverso is None
+        else repository.fecha_de_transaccion(conn, id_transaccion_reverso)
+    )
     dia = repository.obtener_por_id(conn, id_fecha)
     if (
         dia is None
