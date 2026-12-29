@@ -185,3 +185,21 @@ def test_destinatario_y_emisor_del_token(monkeypatch):
     with pytest.raises(jwt.InvalidAudienceError):
         personal._token(_cookie(aud="client_otro"))
     assert personal._token(_cookie(aud="client_x"))["client_id"] == "client_x"
+
+
+def test_acreditar_solo_con_autenticacion_reciente_firmada(monkeypatch):
+    from app.modules.auth import control_personal, personal
+
+    u = security.Usuario("user_1", "session_firma", "org_1", "", "", (), ())
+    marcas = []
+    monkeypatch.setattr("app.modules.auth.acceso_personal.vigente", lambda *_: False)
+    monkeypatch.setattr(control_personal, "acreditar", lambda _, t: marcas.append(t))
+    ahora = int(time.time())
+    for cookie in (
+        _cookie(llave=OTRA_LLAVE),
+        _cookie(org_id="org_2"),
+        _cookie(auth_time=ahora - 301),
+        _cookie(auth_time=ahora),
+    ):
+        assert not personal.verificar(u, cookie)
+    assert marcas == [ahora]

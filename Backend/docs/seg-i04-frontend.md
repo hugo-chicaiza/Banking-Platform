@@ -1,6 +1,6 @@
 # Directorio del personal · Integración de frontend #1071
 
-[OpenAPI del directorio](seg-i04.openapi.json) · Backend #1070
+[OpenAPI de acceso y directorio](seg-i04.openapi.json) · Backend #1069 y #1070
 
 ## DetalleUsuarioPage
 
@@ -46,6 +46,51 @@ Consultar `GET /api/v1/aprobaciones/{idSolicitud}`. Reutilizar la bandeja de apr
 
 Si errores es positivo, informar del procesamiento parcial. No repetir la solicitud original. El conteo no identifica qué usuario cambió. Actualizar la ficha y la bandeja. Ante 401 volver al ingreso, 403 indicar falta de autorización, 404 informar que el usuario no está disponible y 409 refrescar antes de reintentar. Mostrar los errores de validación con el formato application/problem+json.
 
-## Límites para ParametrosPage
+## ParametrosPage
 
-Esta versión no agrega endpoints de lectura o edición de umbrales, días sin uso, bloqueo, desbloqueo ni excepciones de factores. Tampoco amplía la ficha de consulta con las fechas de vigencia. No simular esos valores, inventar claves de parámetros ni sustituir roles o fechas que el operador no haya confirmado. El formulario de cambio requiere información completa. El bloqueo por eventos del proveedor sigue en #1069. La política MFA sigue en #1068. El criterio completo de #1071 no se cierra con este contrato.
+Usar `GET /api/v1/usuarios/acceso/politica` con el rol ADMIN y acceso a la administración de usuarios. Es la política efectiva de la entidad en la fecha de Guayaquil. La ficha individual conserva los límites de 1002 hasta la primera configuración de cada clave.
+
+| Campo de respuesta | Clave de la solicitud | Valores enteros | Inicial |
+|---|---|---|---|
+| intentos | SEG_INTENTOS_MAX | 1 a 6 | 5 |
+| minutosBloqueo | SEG_BLOQUEO_MIN | 30 a 32767 | 30 |
+| diasSinUso | SEG_DESUSO_DIAS | 1 a 90 | 90 |
+| minutosInactividad | SES_INACTIVIDAD_MIN | 5 a 15 | 15 |
+
+Panel de parámetros — consultar `GET /api/v1/parametros/{clave}` para ver el historial y las vigencias. Para proponer un cambio desde el panel usar `POST /api/v1/parametros/{clave}/valores` con `{"valor":"5","vigenciaDesde":"2026-12-29"}` para SEG_INTENTOS_MAX. Las cuatro claves devuelven 202. No duplicar la propuesta en la bandeja. El contrato modular está en [parámetros](../contract/parametros.json) y la consulta efectiva en [usuarios](../contract/usuarios.json).
+
+Si el cliente utiliza directamente la bandeja, enviar una solicitud por clave mediante `POST /api/v1/aprobaciones`. Sustituir la fecha del ejemplo por la fecha local elegida, hoy o posterior y posterior al último inicio registrado. Enviar valor como cadena. Omitir agencia y fecha final.
+
+```json
+{
+  "codigoTransaccion": "PAR-EDITAR",
+  "tipoObjetivo": "Parametro",
+  "idObjetivo": "SEG_INTENTOS_MAX",
+  "contenido": {"valor": "5", "vigenciaDesde": "2026-12-29"}
+}
+```
+
+HTTP 202 devuelve `idSolicitud`. Mostrar pendiente y conservar el valor vigente. Otra persona autorizada con `parametros:aprobar` consulta `GET /api/v1/aprobaciones/{idSolicitud}` y decide en la bandeja habitual. Para aprobar usa `POST /api/v1/aprobaciones/{idSolicitud}/aprobar` con `{}` o un comentario. Consultar de nuevo al entrar en vigor. Si el servidor devuelve 422, revisar rango y fechas. Una propuesta futura no modifica la política actual.
+
+## Consulta y desbloqueo en DetalleUsuarioPage
+
+`GET /api/v1/usuarios/{idUsuario}/acceso` devuelve la política individual y el estado del usuario. Ejemplo durante un bloqueo temporal.
+
+```json
+{
+  "idUsuario": 7, "estado": "Activo", "vigenteDesde": null,
+  "vigenteHasta": null, "baja": null, "soporteTemporal": false,
+  "intentosFallidos": 5, "bloqueoHasta": "2026-12-29T17:30:00Z",
+  "bloqueoTemporal": true, "identidadVerificada": false,
+  "fueraDeVigencia": false, "inactivoPorDesuso": false,
+  "politica": {"intentos": 5, "minutosBloqueo": 30, "diasSinUso": 90, "minutosInactividad": 15}
+}
+```
+
+Mostrar las fechas en hora local. El inicio se incluye y el final se excluye. Un fin pasado impide ingresar tras aplicar el Cambio del directorio. Usar `bloqueoTemporal` para decidir si sigue bloqueado por intentos. El contador y la fecha del bloqueo anterior pueden persistir hasta el siguiente ingreso o intento. Mostrar por separado la baja, el estado administrativo, la vigencia y el desuso.
+
+El titular se autentica con el flujo habitual de AuthKit después del bloqueo. El backend deniega el acceso y registra la autenticación válida durante cinco minutos. Refrescar la ficha. Solo habilitar la acción si hay bloqueo temporal e identidad verificada, para otro ADMIN global con `seg:personal:desbloquear`. La decisión definitiva la toma el servidor.
+
+`POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear` recibe únicamente `{"referencia":"CASO-123"}`. Usar de 4 a 60 letras ASCII, números, guion o guion bajo, con inicio alfanumérico. Evitar datos personales y secretos. No enviar un indicador de identidad verificada. HTTP 204 consume la evidencia y exige nuevo ingreso. Un 409 requiere actualizar la ficha y comprobar la evidencia. La operación no reactiva cuentas, cambia fechas ni recupera sesiones antiguas.
+
+Mantener el MFA existente. Excepciones y factores por perfil siguen en #1068. El conteo automático de fallos reales de AuthKit requiere una fuente inequívoca habilitada. Para probar la ficha local usar el laboratorio SQL, sin añadir endpoints de simulación.

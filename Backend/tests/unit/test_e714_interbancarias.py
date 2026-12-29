@@ -136,6 +136,7 @@ def test_autorizador_nunca_confunde_limite_duro_y_umbral(
         )
     )
     monkeypatch.setattr(finanzas.nucleo, "autorizar", validar)
+    monkeypatch.setattr(finanzas.actividades, "verificar", lambda *_: None)
     if esperado:
         with pytest.raises(HTTPException) as error:
             finanzas.preparar_debito(autorizador, ACTOR, "001", DATOS)

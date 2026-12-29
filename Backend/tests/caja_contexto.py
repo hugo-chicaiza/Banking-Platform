@@ -27,6 +27,7 @@ from app.core.security.operador import RegistroAuditado, resolver_id_interno
 from app.core.security.permisos import permisos_de
 from app.modules.caja import limite_efectivo
 from app.modules.caja import repository as caja_repo
+from app.modules.organizacion import actividades
 
 BASE = "/api/v1/caja"
 
@@ -176,6 +177,8 @@ def crear_contexto(
     id_interno: int | None = ID_CAJERO,
 ) -> Contexto:
     """Construye una aplicación FastAPI aislada para pruebas."""
+    # La matriz de la oficina se prueba aparte: aquí ninguna está configurada.
+    monkeypatch.setattr(actividades, "verificar", lambda *_: None)
     app = FastAPI()
     app.include_router(router, prefix="/api/v1")
     app.add_middleware(TraceIdMiddleware)

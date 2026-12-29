@@ -19,9 +19,11 @@ from sqlalchemy.exc import DBAPIError
 from app.core.database.db import cooperativa
 from app.core.security import audit
 from app.modules.aprobaciones import router as aprobaciones
+from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.organizacion import bovedas_agencia, service
 from app.modules.organizacion import repository as repo
+from app.modules.organizacion import router as organizacion_router
 from app.modules.organizacion.router import router
 from tests.sesion import ID_AUDITORIA, USUARIO, simular_sesion, usuario_con_roles
 
@@ -134,7 +136,13 @@ def bd(monkeypatch: pytest.MonkeyPatch) -> BdFalsa:
         agencias={
             "001": _fila("001", "MTZ-UIO", "Matriz"),
             "002": _fila("002", "SUC-SGQ"),
-            "003": _fila("003", "SUC-GYE", Estado="I"),
+            "003": _fila(
+                "003",
+                "SUC-GYE",
+                Estado="I",
+                ResolucionApertura="CA-2026-01",
+                PermisoFuncionamiento="SEPS-2026-01",
+            ),
             "004": _fila("004", "SUC-CUE", Estado="C"),
         }
     )
@@ -208,6 +216,20 @@ def test_crea_agencia_inactiva(cliente, bd, conn, bandeja) -> None:
         "telefono": "032 123 456",
         "direccion": "Av. Cevallos y Montalvo",
         "fechaCreacion": "2026-11-12T09:00:00-05:00",
+        **dict.fromkeys(
+            (
+                "codigoSeps",
+                "responsable",
+                "resolucionApertura",
+                "fechaInformeAsambleaApertura",
+                "permisoFuncionamiento",
+                "fechaCierre",
+                "resolucionCierre",
+                "fechaAvisoCierre",
+                "cierreDispuestoPorControl",
+                "fechaInformeAsambleaCierre",
+            )
+        ),
     }
     conn.commit.assert_called_once()
     argumentos = bandeja.call_args.args
@@ -484,9 +506,10 @@ def test_repositorio_inserta_id_siguiente_de_la_entidad() -> None:
     assert "NOCOUNT" not in sentencia_numero
     assert "SET @numero = (" in otras
     assert "SELECT @numero =" not in otras
-    sentencia_insert, parametros = conexion.execute.call_args_list[1].args
-    assert "INSERT INTO Organizacion.Agencia" in str(sentencia_insert)
-    assert parametros["id_agencia"] == "003"
+    (sentencia_insert,) = conexion.execute.call_args_list[1].args
+    assert 'INSERT INTO "Organizacion"."Agencia"' in str(sentencia_insert)
+    parametros = sentencia_insert.compile().params
+    assert parametros["IdAgencia"] == "003" and parametros["Estado"] == "I"
     assert "id_agencia" not in datos
 
 
@@ -577,20 +600,35 @@ def test_patch_agencia_inexistente_404(cliente, bd) -> None:
     ],
 )
 def test_patch_unicidad_409(cliente, bd, cambios, codigo) -> None:
-    r = _patch(cliente, "002", cambios)
+    r = _patch(cliente, "002", {**cambios, **_motivo(cambios)})
 
     assert r.status_code == 409
     assert r.json()["code"] == codigo
     assert bd.actualizaciones == []
 
 
-def test_sucursal_pasa_a_matriz_si_no_hay_otra(cliente, bd) -> None:
+def test_tipo_de_oficina_activa_pide_segunda_persona(
+    cliente, bd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PAR-I01: no se aplica al guardar; queda la solicitud."""
     bd.agencias["001"]["TipoAgencia"] = "Sucursal"
+    pedidas: list[dict] = []
 
-    r = _patch(cliente, "002", {"tipoAgencia": "Matriz"})
+    def solicitar(*args, **kwargs):
+        pedidas.append(kwargs["cambios"])
+        return lambda _: SolicitudAceptada(id_solicitud=7)
 
-    assert r.status_code == 200
-    assert r.json()["tipoAgencia"] == "Matriz"
+    monkeypatch.setattr(organizacion_router, "_solicitar_baja", solicitar)
+
+    r = _patch(cliente, "002", {"tipoAgencia": "Matriz", "motivo": "Traslado"})
+
+    assert r.status_code == 202
+    assert pedidas == [{"estado": "T", "tipoAgencia": "Matriz"}]
+    assert bd.actualizaciones == []
+
+
+def _motivo(cambios: dict) -> dict:
+    return {"motivo": "Cambio"} if "tipoAgencia" in cambios else {}
 
 
 @pytest.mark.parametrize(
@@ -844,18 +882,17 @@ def test_update_rechaza_campos_no_editables() -> None:
         repo.actualizar_agencia(MagicMock(), "002", {"id_agencia": "003"})
 
 
-def test_update_usa_sql_fijo_con_banderas() -> None:
+def test_update_solo_escribe_los_campos_presentes() -> None:
     conexion = MagicMock()
     conexion.execute.return_value.rowcount = 1
 
     assert repo.actualizar_agencia(conexion, "002", {"estado": "I"}) == 1
 
-    sentencia, parametros = conexion.execute.call_args.args
-    sql = str(sentencia)
-    assert "IdAgencia =" not in sql.split("WHERE")[0]  # IdAgencia nunca se asigna
-    assert "FechaCreacion" not in sql
-    assert parametros["con_estado"] == 1 and parametros["estado"] == "I"
-    assert parametros["con_codigo"] == 0 and parametros["id_agencia_actual"] == "002"
+    (sentencia,) = conexion.execute.call_args.args
+    asignado = str(sentencia).split("WHERE")[0]
+    assert "IdAgencia" not in asignado  # IdAgencia nunca se asigna
+    assert "Estado" in asignado and "Codigo" not in asignado
+    assert sorted(sentencia.compile().params.values()) == ["002", "I"]
 
 
 def test_lectura_bloqueada_para_patch() -> None:
@@ -981,3 +1018,25 @@ def test_alta_propaga_el_trace_id_al_outbox(app, bd, bandeja):
     contexto = bandeja.call_args.args[5]
     assert contexto.correlacion == respuesta.headers["X-Request-Id"]
     assert contexto.correlacion
+
+
+def test_la_suspension_lleva_el_aviso_a_la_segunda_persona(
+    cliente, bd, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pedidas: list[dict] = []
+
+    def solicitar(*args, **kwargs):
+        pedidas.append(kwargs["cambios"])
+        return lambda _: SolicitudAceptada(id_solicitud=7)
+
+    monkeypatch.setattr(organizacion_router, "_solicitar_baja", solicitar)
+
+    r = cliente.patch(
+        "/api/v1/organizacion/agencias/002",
+        json={"estado": "I", "motivo": "Obras", "fechaAvisoCierre": "2026-12-01"},
+    )
+
+    assert r.status_code == 202, r.text
+    assert pedidas == [
+        {"fechaAvisoCierre": "2026-12-01", "cierreDispuestoPorControl": False}
+    ]

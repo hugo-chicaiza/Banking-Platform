@@ -122,7 +122,21 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         ("TipoAgencia",),
         id="IdAgencia",
         filtros=(("TipoAgencia", ("Matriz",)),),
-        sobreescrituras=(("Telefono", None), ("Direccion", None)),
+        # Datos de la oficina de la plantilla: la cooperativa nueva registra los suyos
+        sobreescrituras=(
+            ("Telefono", None),
+            ("Direccion", None),
+            ("CodigoSeps", None),
+            ("Responsable", None),
+            ("ResolucionApertura", None),
+            ("FechaInformeAsambleaApertura", None),
+            ("PermisoFuncionamiento", None),
+            ("FechaCierre", None),
+            ("ResolucionCierre", None),
+            ("FechaAvisoCierre", None),
+            ("CierreDispuestoPorControl", None),
+            ("FechaInformeAsambleaCierre", None),
+        ),
     ),
     TablaSemilla(
         *_CUENTA,
@@ -452,6 +466,9 @@ EXCLUIDAS = {
     "Parametros.CampoValor": "son valores de los registros de cada entidad",
     "Parametros.DisenoComprobante": "el título y el pie identifican a cada entidad",
     "Canal.HorarioAtencion": "cada entidad define su horario de atención",
+    "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
+    "Organizacion.AutorizacionOperacion": "depende de la autorización de cada entidad",
+    "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
 }
 
 # Propias que nunca se siembran: datos de socios, operación, historial o estructura
@@ -539,6 +556,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "EventoDetalleArchivo EventoPendiente VerificacionIntegridad"
         ),
         "Organizacion": (
+            "Cargo Encargo Ocupacion Unidad "
             "UsuarioAgencia UsuarioAgenciaHistorial UsuarioAtajoInicio Usuarios"
         ),
         "Seguridad": (
@@ -683,12 +701,43 @@ class _Base:
         consulta = select(*t.c).where(t.c.IdEntidad == plantilla)
         for nombre, valores in spec.filtros:
             consulta = consulta.where(t.c[nombre].in_(valores))
+        sesion = None
+        if spec.nombre_completo == "Parametros.ParametroValor":
+            # Una aprobación de la plantilla no autoriza políticas en otra entidad.
+            from app.modules.parametros.personal import INACTIVIDAD, LIMITES
+
+            defs = table(
+                "Parametro", column("IdParametro"), column("Clave"), schema="Parametros"
+            )
+            claves = dict(
+                self._conn.execute(
+                    select(defs.c.Clave, defs.c.IdParametro).where(
+                        defs.c.Clave.in_(list(LIMITES))
+                    )
+                )
+                .tuples()
+                .all()
+            )
+            consulta = consulta.where(t.c.IdParametro.not_in(list(claves.values())))
+            sesion = claves.get(INACTIVIDAD)
         orden = spec.id or meta.identidad
         if orden:
             consulta = consulta.order_by(t.c[orden])
         self.origen[spec.clave] = [
             dict(f) for f in self._conn.execute(consulta).mappings()
         ]
+        if sesion is not None:
+            # Valor inicial E0-09, sin copiar historial ni solicitudes.
+            self.origen[spec.clave].append(
+                {
+                    "IdParametroValor": None,
+                    "IdParametro": sesion,
+                    "Valor": "15",
+                    "IdAgencia": None,
+                    "Estado": "A",
+                    "VigenciaDesde": date(2026, 1, 1),
+                }
+            )
 
 
 def _ordenar_por_autoreferencia(spec: TablaSemilla, filas: list[Fila]) -> list[Fila]:

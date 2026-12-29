@@ -71,7 +71,11 @@ def solicitud(monkeypatch):
             respuesta.mappings.return_value.one.return_value = condiciones
         elif "INSERT Credito.CreditoAprobacion" in consulta:
             votos.append(
-                {"UsuarioID": parametros["actor"], "Decision": parametros["decision"]}
+                {
+                    "UsuarioID": parametros["actor"],
+                    "Decision": parametros["decision"],
+                    "IdDelegante": parametros["delegante"],
+                }
             )
         elif "INSERT Credito.CreditoCondicionesAprobacion" in consulta:
             condiciones.update(

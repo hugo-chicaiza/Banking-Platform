@@ -10,6 +10,8 @@ from sqlalchemy.engine import RowMapping
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, ValidarDecimal
+from app.core.security.auth import Usuario
+from app.modules.aprobaciones import reemplazo
 from app.modules.creditos import (
     consentimiento_seguro,
     expediente,
@@ -78,7 +80,7 @@ _CONDICIONES = text("""
     FROM Credito.CreditoCondicionesAprobacion WHERE IdSolicitud=:id
 """)
 _VOTOS = text("""
-    SELECT UsuarioID, Decision FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
+    SELECT UsuarioID, Decision, IdDelegante FROM Credito.CreditoAprobacion WHERE IdSolicitud=:id ORDER BY IdAprobacion
 """)
 
 
@@ -128,7 +130,17 @@ def regla(
     )
 
 
-def _excluir_participantes(conn: Connection, solicitud: RowMapping, actor: int) -> None:
+def _excluir_participantes(
+    conn: Connection,
+    solicitud: RowMapping,
+    actor: int,
+    usuario: Usuario | None = None,
+) -> None:
+    if usuario is not None:
+        # PAR-I06: por encargo, tampoco lo del delegante (creador, deudor o garante)
+        reemplazo.exigir_ajeno(usuario, [solicitud["CreadoPor"]])
+        for delegacion in reemplazo.usadas(usuario):
+            _excluir_participantes(conn, solicitud, delegacion.delegante.id_interno)
     if actor == solicitud["CreadoPor"]:
         raise problema(403, "APROBADOR_IGUAL_CREADOR", "El creador no puede decidir.")
     documento = expediente.documento_operador(actor)
@@ -283,9 +295,10 @@ def decidir(
     nivel: int,
     datos: Decision,
     fecha: date,
+    usuario: Usuario | None = None,
 ) -> Resultado:
     fila = solicitud_en_revision(conn, id_, agencia)
-    _excluir_participantes(conn, fila, actor)
+    _excluir_participantes(conn, fila, actor, usuario)
     requerido, cantidad = regla(conn, fila["Monto"], fecha, agencia)
     existentes = conn.execute(_VOTOS, {"id": id_}).mappings().all()
     condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one_or_none()
@@ -294,7 +307,13 @@ def decidir(
         cantidad = condiciones["VotosRequeridos"]
     if nivel < requerido:
         raise problema(403, "NIVEL_INSUFICIENTE", "El nivel no cubre el monto.")
-    if any(v["UsuarioID"] == actor for v in existentes):
+    ocupados = {v["UsuarioID"] for v in existentes} | {
+        v["IdDelegante"] for v in existentes if v["IdDelegante"] is not None
+    }
+    delegante = None
+    if usuario is not None:
+        delegante = reemplazo.puesto_libre(usuario, actor, ocupados)
+    elif actor in ocupados:
         raise problema(
             409, "DECISION_DUPLICADA", "El aprobador ya emitio una decision."
         )
@@ -369,8 +388,9 @@ def decidir(
             condiciones = conn.execute(_CONDICIONES, {"id": id_}).mappings().one()
     conn.execute(
         text("""
-        INSERT Credito.CreditoAprobacion(IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion)
-        VALUES(:id,:actor,:nivel,:decision,:observacion)
+        INSERT Credito.CreditoAprobacion
+            (IdSolicitud,UsuarioID,NivelJerarquia,Decision,Observacion,IdDelegante)
+        VALUES(:id,:actor,:nivel,:decision,:observacion,:delegante)
     """),
         {
             "id": id_,
@@ -378,6 +398,7 @@ def decidir(
             "nivel": nivel,
             "decision": datos.decision,
             "observacion": datos.observacion,
+            "delegante": delegante,
         },
     )
     if datos.decision == "RECHAZAR":

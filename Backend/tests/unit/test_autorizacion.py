@@ -245,6 +245,9 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", "/api/v1/usuarios/{idUsuario}/roles"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/directorio/sincronizar"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/directorio/movimientos"): ("ADMIN",),
+    ("GET", "/api/v1/usuarios/acceso/politica"): ("ADMIN",),
+    ("GET", "/api/v1/usuarios/{idUsuario}/acceso"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/{idUsuario}/acceso/desbloquear"): ("ADMIN",),
     **{
         ("GET", f"/api/v1/catalogos/{ruta}"): AUTH
         for ruta in (
@@ -964,6 +967,17 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/transacciones/motivos-reverso"): ("CAJERO", "SUPERVISOR"),
     # Agencias
     ("POST", "/api/v1/agencias"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/organigrama"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+    ("GET", "/api/v1/organizacion/encargos"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
+    ("POST", "/api/v1/organizacion/unidades"): ("ADMIN",),
+    ("PUT", "/api/v1/organizacion/unidades/{id_unidad}"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/cargos"): ("ADMIN",),
+    ("PUT", "/api/v1/organizacion/cargos/{id_cargo}"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/ocupaciones"): ("ADMIN",),
+    ("PATCH", "/api/v1/organizacion/ocupaciones/{id_ocupacion}"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/encargos"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/encargos/avisos"): ROLES,
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
@@ -987,6 +1001,34 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"): (
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/organizacion/actividades-oficina"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/actividades-oficina/transacciones-interbancarias"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("GET", "/api/v1/organizacion/autorizaciones-operacion"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/organizacion/autorizaciones-operacion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/entidad/segmentos"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/organizacion/entidad/segmentos"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1648,6 +1690,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/contabilidad/cortes-e201/{id_plan}",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
+        "/api/v1/organizacion/agencias/{id_agencia}/cierre",
+        "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion",
+        "/api/v1/organizacion/actividades-oficina/{tipoAgencia}",
         "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
         "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso",
         "/api/v1/creditos/solicitudes/desembolsos/pendientes",
@@ -1665,6 +1710,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
         # E10-04: aplicar una liquidación de red solicita aprobación (identidad WorkOS)
         "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
+        # PAR-I06: el alta de un encargo es una solicitud de E0-08
+        "/api/v1/organizacion/encargos",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
         "/api/v1/atm/cuadres/{idCuadreATM}/reingreso",

@@ -920,6 +920,15 @@ def aprobar_solicitud_en_cola(
         )
 
 
+def exigir_segunda_persona_de_tarjeta(
+    conn: Connection, id_tarjeta: int, usuario: int
+) -> None:
+    actual = repository.obtener_tarjeta(conn, id_tarjeta)
+    if actual is None:
+        raise _tarjeta_no_encontrada()
+    _exigir_segunda_persona(usuario, actual["creado_por"])
+
+
 def descartar_solicitud_en_cola(
     conn: Connection, id_tarjeta: int, actor: int, motivo: str
 ) -> None:

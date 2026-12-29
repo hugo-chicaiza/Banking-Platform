@@ -376,7 +376,8 @@ def test_http_solicita_y_anota_autoaprobacion(cola, monkeypatch):
     )
     assert (directa.status_code, directa.json()["code"]) == (403, "SIN_PERMISO")
     r = cliente.patch(
-        f"/api/v1/organizacion/agencias/{agencia}/estado", json={"estado": "I"}
+        f"/api/v1/organizacion/agencias/{agencia}/estado",
+        json={"estado": "I", "cierreDispuestoPorControl": True},
     )
     assert r.status_code == 202, r.text
     id_ = r.json()["idSolicitud"]

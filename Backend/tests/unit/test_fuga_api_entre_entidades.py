@@ -292,6 +292,25 @@ def filas_de(
                 "RolesEjecucion": '["ADMIN"]',
             }
         ]
+    if "SELECT * FROM Parametros.Parametro WHERE Clave" in sql and p.get("clave") in {
+        "SEG_DESUSO_DIAS",
+        "SEG_INTENTOS_MAX",
+        "SEG_BLOQUEO_MIN",
+        "SES_INACTIVIDAD_MIN",
+    }:
+        return [
+            {
+                "IdParametro": 88001,
+                "Estado": "A",
+                "TipoDato": "Entero",
+                "Clave": p["clave"],
+            }
+        ]
+    if (
+        "SELECT TOP(1) IdParametroValor,Valor FROM Parametros.ParametroValor" in sql
+        and p.get("id") == 88001
+    ):
+        return []
     if "SELECT RolesWorkOS FROM Organizacion.Usuarios" in sql:
         if p.get("e") == e and p.get("k") == "user_prueba":
             return [{"RolesWorkOS": ",".join(auth.ROLES)}]
@@ -843,6 +862,13 @@ def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     if (
         not any(
             "SELECT RolesWorkOS FROM Organizacion.Usuarios" not in s.sql
+            and not (
+                "Parametros.Parametro" in s.sql
+                and (
+                    s.params.get("id") == 88001
+                    or s.params.get("clave") == "SEG_DESUSO_DIAS"
+                )
+            )
             for s in motor.sentencias
         )
         or respuesta.status_code >= 500
@@ -924,9 +950,60 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "nombre": "Valor QA",
                 "vigenciaDesde": "2030-01-01",
             }
+        # PAR-I01: la oficina va como idAgencia de tres posiciones
+        if "/organizacion/agencias/{id_agencia}/cierre" in ruta:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{id_agencia}", f"0{IDS[B]}")
+            )
+            if ruta.endswith("/reasignacion"):
+                carga = {"idAgenciaDestino": AGENCIA, "motivo": "QA"}
+            elif metodo == "POST":
+                carga = {
+                    "fechaCierre": HOY.isoformat(),
+                    "resolucionCierre": "CA-QA",
+                    "motivo": "QA",
+                    "cierreDispuestoPorControl": True,
+                }
+        if ruta == "PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}":
+            camino = "/organizacion/actividades-oficina/Ventanilla"
+            carga = {
+                "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
+                "motivo": "QA",
+            }
+        if ruta == "POST /api/v1/organizacion/entidad/segmentos":
+            carga = {
+                "anio": 2026,
+                "fechaCorte": "2025-12-31",
+                "activosCorte": "100.00",
+            }
         motor.sentencias.clear()
         contador.reiniciar()
-        if camino == "/usuarios/directorio/movimientos":
+        if (
+            camino == "/usuarios/acceso/politica"
+            or camino.endswith("/acceso")
+            and camino.startswith("/usuarios/")
+        ):
+            from app.modules.parametros import personal
+
+            with monkeypatch.context() as ctx:
+                original = personal.vigente
+
+                def con_sesion(conn, clave, original=original):
+                    return (
+                        15 if clave == personal.INACTIVIDAD else original(conn, clave)
+                    )
+
+                ctx.setattr(personal, "vigente", con_sesion)
+                respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == (
+                200 if camino.endswith("/politica") else 404
+            ), respuesta.text
+        elif camino.endswith("/acceso/desbloquear"):
+            respuesta = pedir(A, metodo, camino, json={"referencia": "CASO-100"})
+            assert respuesta.status_code in (403, 409), respuesta.text
+        elif camino == "/usuarios/directorio/movimientos":
             respuesta = pedir(
                 A, metodo, camino, json={"accion": "Baja", "usuario": IDS[B]}
             )
