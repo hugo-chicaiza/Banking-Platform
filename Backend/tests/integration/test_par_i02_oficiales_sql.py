@@ -18,6 +18,8 @@ from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import plataforma
 from app.modules.catalogos import oficiales
 from scripts.generar_aislamiento import _base, politicas
+from scripts.preparar_profesiones_par_i02 import FUENTE as FUENTE_CES
+from scripts.preparar_profesiones_par_i02 import TOTAL_TITULACIONES, preparar
 from tests.sesion import simular_sesion, usuario_con_roles
 from tests.unit.test_par_i02_oficiales import CSV, FUENTE
 
@@ -116,7 +118,13 @@ def _cliente(motor: Engine, entidad: int, actor: int) -> TestClient:
 
 
 def _cargar(
-    cliente: TestClient, csv: bytes, version: str, desde: str, catalogo: str = "ciiu"
+    cliente: TestClient,
+    csv: bytes,
+    version: str,
+    desde: str,
+    catalogo: str = "ciiu",
+    *,
+    fuente: str | None = None,
 ):
     respuesta = cliente.post(
         f"/oficiales/{catalogo}/importaciones",
@@ -125,7 +133,8 @@ def _cargar(
             "Content-Type": "text/csv",
             "X-Nombre-Archivo": "catalogo.csv",
             "X-Version": version,
-            "X-Fuente": {
+            "X-Fuente": fuente
+            or {
                 "ciiu": FUENTE,
                 "profesiones": "https://gaceta.ces.gob.ec/catalogo",
                 "seps-t01": "https://www.seps.gob.ec/catalogo",
@@ -166,6 +175,7 @@ def test_http_publicacion_vigente_historial_e_importacion_privada(
         assert (
             otra_entidad.get(ruta, params={"buscar": "A0111.1"}).json()["valores"] == []
         )
+
         assert len(a.get(ruta, params={"version": "4.1-v2"}).json()["valores"]) == 5
         assert a.get(ruta, params={"idEntidad": 42}).status_code == 400
         assert (
@@ -191,4 +201,55 @@ def test_http_publicacion_vigente_historial_e_importacion_privada(
                 text("SELECT COUNT(*) FROM Auditoria.EventoPendiente")
             ).scalar_one()
             == 4
+        )
+
+
+@pytest.mark.skipif(
+    not os.getenv("PAR_I02_PDF_CES"),
+    reason="Requiere el PDF oficial del CES para validar todas las titulaciones.",
+)
+def test_http_titulaciones_del_corte_ces(motor_oficial, monkeypatch):
+    pdf = Path(os.environ["PAR_I02_PDF_CES"])
+    csv_datos, manifiesto = preparar(pdf.read_bytes())
+    assert manifiesto["ultima_resolucion_incorporada"] == "RPC-SO-50-No.860-2026"
+    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
+    version = "ces-20261216"
+    with (
+        _cliente(motor_oficial, 41, 1) as operador,
+        _cliente(motor_oficial, 42, 2) as lector,
+    ):
+        carga = _cargar(
+            operador, csv_datos, version, "2026-12-16", "profesiones", fuente=FUENTE_CES
+        )
+        assert lector.post(carga).status_code == 403
+        for _ in range(2):
+            resp = operador.post(carga)
+            assert resp.status_code == 200
+            assert resp.json() == {"filasAplicadas": TOTAL_TITULACIONES}
+        consulta = lector.get(
+            "/oficiales/profesiones/valores",
+            params={"version": version, "buscar": "MAE-04-2-1-CA-01"},
+        )
+        assert consulta.status_code == 200
+        valores = consulta.json()["valores"]
+        assert len(valores) == 1
+        assert valores[0]["nombre"] == "Magíster en Criminología y Perfilación Criminal"
+    with motor_oficial.connect() as conn:
+        assert (
+            conn.execute(
+                text("SELECT COUNT(*) FROM Catalogo.EdicionOficial")
+            ).scalar_one()
+            == 1
+        )
+        assert (
+            conn.execute(
+                text("SELECT COUNT(*) FROM Catalogo.ValorOficial")
+            ).scalar_one()
+            == TOTAL_TITULACIONES
+        )
+        assert (
+            conn.execute(
+                text("SELECT COUNT(*) FROM Auditoria.EventoPendiente")
+            ).scalar_one()
+            == 1
         )

@@ -124,6 +124,7 @@ _SQL_TRANSACCIONES_PERIODO = text(
            mov.NumeroComprobante,
            mov.NumeroCuenta,
            mov.CodigoRespuesta,
+           mov.MotivoReverso,
            mov.Monto
     FROM (
         SELECT t.IdTransaccion AS IdOrden,
@@ -138,6 +139,7 @@ _SQL_TRANSACCIONES_PERIODO = text(
                t.NumeroComprobante,
                c.NumeroCuenta,
                t.CodigoRespuesta,
+               t.MotivoReverso,
                t.Monto
         FROM Transacciones.Transaccion AS t
         JOIN Contabilidad.FechaContable AS fc
@@ -161,6 +163,7 @@ _SQL_TRANSACCIONES_PERIODO = text(
                NULL AS NumeroComprobante,
                CAST(r.CuentaSolicitada AS varchar(30)) AS NumeroCuenta,
                r.CodigoRespuesta,
+               NULL AS MotivoReverso,
                r.Monto
         FROM Transacciones.RechazoVentanillaSinCuenta AS r
         LEFT JOIN Canal.Canal AS ca
@@ -385,6 +388,7 @@ def fuente_listado_transacciones(
                 "comprobante": _limpiar_texto(trx.get("NumeroComprobante")),
                 "cuenta": _limpiar_texto(trx.get("NumeroCuenta")),
                 "codigoRespuesta": _limpiar_texto(trx.get("CodigoRespuesta")),
+                "motivoReverso": _limpiar_texto(trx.get("MotivoReverso")),
                 "monto": monto,
                 "cantidad": None,
                 "rechazadas": None,
@@ -411,6 +415,7 @@ def fuente_listado_transacciones(
                 "comprobante": None,
                 "cuenta": None,
                 "codigoRespuesta": None,
+                "motivoReverso": None,
                 "monto": None,
                 "cantidad": conteo_tipo.get(tipo_trx, 0),
                 "rechazadas": rechazadas_tipo.get(tipo_trx, 0),
@@ -480,6 +485,7 @@ REPORTE_TRX_01 = registrar(
             Columna("comprobante", "Comprobante", "texto"),
             Columna("cuenta", "Cuenta", "texto", sensible="documento"),
             Columna("codigoRespuesta", "Respuesta", "texto"),
+            Columna("motivoReverso", "Motivo del reverso", "texto"),
             Columna("monto", "Monto", "numero", total=True),
             Columna("cantidad", "Cantidad", "numero"),
             Columna("rechazadas", "Rechazadas", "numero"),

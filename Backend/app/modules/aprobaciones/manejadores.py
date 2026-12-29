@@ -179,6 +179,9 @@ def registro_inicial() -> Registro:
     from app.modules.transacciones.reversos import OPERACION as reverso_transaccion
 
     registro = Registro()
+    from app.modules.auth.directorio import OPERACION_DIRECTORIO
+
+    registro.agregar(OPERACION_DIRECTORIO)
     registro.agregar(operacion_limites)
     registro.agregar(alta_encargo)
     registro.agregar(

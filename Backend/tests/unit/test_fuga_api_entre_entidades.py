@@ -277,6 +277,21 @@ def filas_de(
 ) -> list[dict[str, Any]]:
     """Lo que la entidad `e` puede ver. Lo que no reconoce no devuelve filas."""
     propio = IDS[e]
+    if (
+        "FROM Seguridad.TransaccionesInterfaz" in sql
+        and p.get("codigo") == "SEG-DIRECTORIO"
+    ):
+        return [
+            {
+                "BaseObjetivo": "seguridad",
+                "PermisoAprobacion": "seg:directorio:aprobar",
+                "RolesEjecucion": '["ADMIN"]',
+            }
+        ]
+    if "SELECT RolesWorkOS FROM Organizacion.Usuarios" in sql:
+        if p.get("e") == e and p.get("k") == "user_prueba":
+            return [{"RolesWorkOS": ",".join(auth.ROLES)}]
+        return []
     if "UsuarioID,Estado,Nombres,Apellidos,RolesWorkOS" in sql:
         return [
             {
@@ -433,7 +448,13 @@ class _Sesion:
             organization_id=self.organizacion,
             roles=list(auth.ROLES),
             role=None,
-            permissions=[*PERMISOS, csv.PERMISO_EXPORTAR],
+            permissions=[
+                *PERMISOS,
+                csv.PERMISO_EXPORTAR,
+                "trx-reversar",
+                "seg:directorio:solicitar",
+                "seg:directorio:sincronizar",
+            ],
         )
 
 
@@ -452,7 +473,15 @@ class _Identidad:
         return [SimpleNamespace(roles=roles, role=None)]
 
     def get_organization_role(self, *_: Any) -> SimpleNamespace:
-        return SimpleNamespace(permissions=[*PERMISOS, csv.PERMISO_EXPORTAR])
+        return SimpleNamespace(
+            permissions=[
+                *PERMISOS,
+                csv.PERMISO_EXPORTAR,
+                "trx-reversar",
+                "seg:directorio:solicitar",
+                "seg:directorio:sincronizar",
+            ]
+        )
 
 
 def _cookie_de_prueba(request: Request) -> str | None:
@@ -488,6 +517,22 @@ def motor(monkeypatch) -> Iterator[_Motor]:
     )
     monkeypatch.setattr(
         auth, "get_workos", lambda: SimpleNamespace(user_management=cargar)
+    )
+    from time import time
+
+    from app.modules.auth import personal
+
+    # El doble de WorkOS entrega los mismos datos de la cookie ya validada.
+    monkeypatch.setattr(
+        personal,
+        "_token",
+        lambda org: {
+            "sid": f"sesion_{org}",
+            "org_id": org,
+            "sub": "user_prueba",
+            "auth_time": int(time()),
+            "client_id": personal.get_settings().workos_client_id,
+        },
     )
     monkeypatch.setattr(identidad, "get_workos", _Identidad)
     monkeypatch.setattr(auth, "get_cookie_password", lambda: "x")
@@ -788,7 +833,14 @@ def _sin_ejercer() -> set[str]:
 
 def _cuenta_como_ejercida(motor: _Motor, respuesta: Any) -> bool:
     """Llegó a SQL y no terminó en un rechazo de validación ni en un error 5xx."""
-    if not motor.sentencias or respuesta.status_code >= 500:
+    # La consulta de vigencia es común a toda sesión. La ruta debe llegar a su propio SQL.
+    if (
+        not any(
+            "SELECT RolesWorkOS FROM Organizacion.Usuarios" not in s.sql
+            for s in motor.sentencias
+        )
+        or respuesta.status_code >= 500
+    ):
         return False
     return respuesta.status_code != 422 and not (
         respuesta.status_code == 400 and b'"DATOS_INVALIDOS"' in respuesta.content
@@ -819,8 +871,15 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             )
             if metodo == "PUT":
                 carga = {"texto": "Contenido de prueba"}
-        if ruta == "PUT /api/v1/productos/{id_producto}/campos-adicionales":
+        if ruta in {
+            "PUT /api/v1/productos/{id_producto}/campos-adicionales",
+            "PUT /api/v1/clientes/{idCliente}/campos-adicionales",
+            "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+            "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
+        }:
             carga = {"valores": {}}
+        if ruta.endswith("/organizacion/agencias/{id_agencia}/campos-adicionales"):
+            camino = f"/organizacion/agencias/{AGENCIA}/campos-adicionales"
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
             camino = "/parametros/campos-adicionales/PRODUCTO"
             carga = {
@@ -861,7 +920,15 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         motor.sentencias.clear()
         contador.reiniciar()
-        if ruta == _ACUMULADO_RETIROS:
+        if camino == "/usuarios/directorio/movimientos":
+            respuesta = pedir(
+                A, metodo, camino, json={"accion": "Baja", "usuario": IDS[B]}
+            )
+            assert respuesta.status_code == 404, respuesta.text
+        elif camino == "/usuarios/directorio/sincronizar":
+            respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == 200, respuesta.text
+        elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(
                     agencias, "es_matriz_activa", lambda agencia: agencia == AGENCIA
