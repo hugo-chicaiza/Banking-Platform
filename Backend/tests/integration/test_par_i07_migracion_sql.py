@@ -15,6 +15,7 @@ from starlette.requests import Request
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.modules.catalogos import campos_canal
 from app.modules.clientes import campos_cliente
+from app.modules.creditos import garantias_campos
 from app.modules.organizacion import campos_oficina
 from app.modules.parametros import campos_definicion_api, personalizacion_api
 from app.modules.parametros.campos_valores import CamposEntrada
@@ -205,6 +206,7 @@ def test_migracion_repetible_tablas_propias_y_reversion_con_datos(laboratorio):
         ("CANAL", campos_canal, CamposEntrada, 5, "ASESOR"),
         ("OFICINA", campos_oficina, CamposEntrada, "001", "SUPERVISOR"),
         ("CLIENTE", campos_cliente, CamposEntrada, 5, "SUPERVISOR"),
+        ("GARANTIA", garantias_campos, CamposEntrada, 5, "ASESOR"),
     ],
 )
 def test_campos_con_roles_y_persistencia_aislada(
@@ -216,6 +218,7 @@ def test_campos_con_roles_y_persistencia_aislada(
     conn.execute("CREATE SCHEMA Canal")
     conn.execute("CREATE SCHEMA Organizacion")
     conn.execute("CREATE SCHEMA Clientes")
+    conn.execute("CREATE SCHEMA Credito")
     conn.execute("CREATE SCHEMA Auditoria")
     conn.execute("""
         CREATE TABLE ProductosFinancieros.Producto (
@@ -239,6 +242,18 @@ def test_campos_con_roles_y_persistencia_aislada(
         INSERT Clientes.Cliente VALUES
             (41,5,'Activo','001'),(41,6,'Bloqueado','001'),(42,5,'Activo','001'),
             (42,7,'Activo','001'),(41,8,'Activo','002');
+        CREATE TABLE Credito.Garante (
+            IdEntidad smallint NOT NULL, IdGarante int NOT NULL, IdCliente int NULL,
+            IdAgenciaRegistro char(3) NULL, PRIMARY KEY(IdEntidad,IdGarante)
+        );
+        CREATE TABLE Credito.GaranteBien (
+            IdEntidad smallint NOT NULL, IdGaranteBien int NOT NULL,
+            IdGarante int NOT NULL, TipoBien varchar(20) NOT NULL,
+            PRIMARY KEY(IdEntidad,IdGaranteBien)
+        );
+        INSERT Credito.Garante VALUES (41,5,5,NULL),(42,5,5,NULL),(41,8,NULL,'002');
+        INSERT Credito.GaranteBien VALUES
+          (41,5,5,'Vehiculo'),(42,5,5,'Otro'),(42,7,5,'Inmueble'),(41,8,8,'Otro');
         CREATE TABLE Auditoria.EventoPendiente (
             IdEvento uniqueidentifier NOT NULL PRIMARY KEY,
             CodigoEvento varchar(60) NOT NULL,
@@ -387,6 +402,26 @@ def test_campos_con_roles_y_persistencia_aislada(
                     api_campos.consultar(
                         5, usuario_con_roles("CAJERO"), api, Response()
                     )
+            if ambito == "GARANTIA":
+                asesor = usuario_con_roles("ASESOR")
+                with motor.connect() as api:
+                    bienes = api_campos.listar_bienes(5, asesor, api, Response())
+                    assert [(b.id_garante_bien, b.tipo_bien) for b in bienes] == [
+                        (5, "Vehiculo")
+                    ]
+                    assert api_campos.listar_bienes(8, asesor, api, Response()) == []
+                for id_ajeno in (7, 8):
+                    with (
+                        motor.connect() as api,
+                        pytest.raises(HTTPException, match="GARANTIA_NO_ENCONTRADA"),
+                    ):
+                        api_campos.guardar(
+                            id_ajeno,
+                            entrada(valores={"control": "QA"}),
+                            request,
+                            asesor,
+                            api,
+                        )
         with en_entidad(Entidad(42)), motor.connect() as api:
             assert api_campos.consultar(recurso, admin, api, Response()) == []
         assert conn.execute(
