@@ -172,7 +172,7 @@ def test_efectos_comparten_conexion_y_estado_se_confirma_despues_del_asiento(
     conn.in_transaction.return_value = True
     monkeypatch.setattr(pago.nucleo, "reloj", lambda _: datetime(2026, 12, 14))
     monkeypatch.setattr(
-        pago.retenciones, "fecha_contable", lambda *_: (14, date(2026, 12, 14))
+        pago.retenciones, "fijar_fecha", lambda *_: (14, date(2026, 12, 14))
     )
     monkeypatch.setattr(pago, "bloquear_dia", lambda *_: None)
     monkeypatch.setattr(pago.contabilidad, "periodo_abierto", lambda *_: True)

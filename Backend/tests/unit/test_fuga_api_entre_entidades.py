@@ -335,6 +335,20 @@ def filas_de(
         return [{"objeto": 1}]
     if "SELECT TOP (1) Texto FROM Parametros.Etiqueta" in sql:
         return [{"texto": f"Socio {NOMBRE[e]}"}] if p["entidad"] == e else []
+    if sentencia is comprobantes.comprobante_verificacion._DISPONIBLE:
+        return [{"disponible": 1}]
+    if sentencia is comprobantes.comprobante_verificacion._HUELLA:
+        return (
+            [{"huella": bytes.fromhex("42" * 32)}]
+            if p["codigo"] == f"{propio:032X}"
+            else []
+        )
+    if sentencia is comprobantes.comprobante_verificacion._COPIA_EMITIDA:
+        return [{"idImpresion": propio}] if p["id"] == propio else []
+    if sentencia is comprobantes.diseno_comprobante._EXISTE:
+        return [{"objeto": 1}]
+    if sentencia is comprobantes.diseno_comprobante._LEER:
+        return []
     if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
         return [{"IdCampo": propio}]
     if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
@@ -447,6 +461,13 @@ def filas_de(
         return [{"resultado": 0}]
     if "OUTPUT inserted.IdEjecucion" in sql:
         return [{"IdEjecucion": propio}]
+    if "OBJECT_ID(N'Parametros.SerieIndiceValor'" in sql:
+        return [{"objeto": 1}]
+    if "FROM Parametros.SerieIndice WHERE Codigo = :codigo" in sql:
+        suya = p["codigo"] == NOMBRE[e]
+        return [{"id_serie": propio, "unidad": "PORCENTAJE"}] if suya else []
+    if "COUNT(DISTINCT Fecha)" in sql and "FROM Parametros.SerieIndiceValor" in sql:
+        return [{"total": int(p["serie"] == propio)}]
     # Listados sin filas propias en este doble: el total es cero
     if sql.lstrip().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
         return [{"total": 0}]
@@ -734,6 +755,21 @@ def test_b_no_abre_un_evento_de_a(motor, bitacora):
     assert pedir(B, "GET", f"/auditoria/eventos/{IDS[B]}").status_code == 200
 
 
+# --- Series de tasas e índices ----------------------------------------------------------
+
+
+def test_la_serie_de_b_no_se_consulta_desde_a(motor):
+    camino = f"/parametros/series-indices/{NOMBRE[B]}/valores"
+    respuesta = pedir(A, "GET", camino)
+    assert respuesta.status_code == 404, respuesta.text
+    assert respuesta.json()["code"] == "SERIE_NO_ENCONTRADA"
+    solo_en(motor, A)
+    # Control: su dueña sí la consulta
+    propia = pedir(B, "GET", camino)
+    assert propia.status_code == 200, propia.text
+    assert propia.json()["total"] == 1
+
+
 # --- Comprobantes, reportes y exportaciones --------------------------------------------
 
 
@@ -754,7 +790,7 @@ def recibo(monkeypatch) -> None:
     monkeypatch.setattr(
         comprobantes,
         "generar_recibo",
-        lambda _i, lineas, *_, rotulo_persona: (
+        lambda _i, lineas, *_, rotulo_persona, diseno: (
             b"%PDF " + repr((lineas, rotulo_persona)).encode()
         ),
     )
@@ -762,7 +798,11 @@ def recibo(monkeypatch) -> None:
 
 def test_el_comprobante_de_b_no_se_imprime_desde_a(motor, recibo):
     def impresiones() -> list[Sentencia]:
-        return [s for s in motor.sentencias if "ComprobanteImpresion (" in s.sql]
+        return [
+            s
+            for s in motor.sentencias
+            if s.sql.lstrip().startswith("INSERT Transacciones.ComprobanteImpresion")
+        ]
 
     respuesta = pedir(A, "GET", f"/transacciones/{IDS[B]}/comprobante")
     assert respuesta.status_code == 404, respuesta.text
@@ -944,6 +984,10 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
+        if ruta == "PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla":
+            carga = {"titulo": "Comprobante QA", "formato": "ESTANDAR"}
+        if ruta == "POST /api/v1/transacciones/comprobantes/verificar":
+            carga = {"codigo": f"{IDS[B]:032X}", "sha256": "42" * 32}
         if ruta in {
             "GET /api/v1/catalogos/oficiales/{catalogo}/ediciones",
             "GET /api/v1/catalogos/oficiales/{catalogo}/valores",

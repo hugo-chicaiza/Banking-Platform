@@ -11,7 +11,7 @@ from app.core.api.schemas import CamelModel
 from app.modules.contabilidad import repository
 from app.modules.contabilidad.service import (
     ahora_ecuador,
-    obtener_fecha_contable_actual,
+    fijar_fecha_contable_actual,
 )
 from app.modules.creditos import (
     cartera_devengo,
@@ -304,7 +304,7 @@ def aplicar(
         raise problema(
             409, "REVISION_NO_AUTORIZADA", "La revisión todavía no puede aplicarse."
         )
-    calendario = obtener_fecha_contable_actual(conn)
+    calendario = fijar_fecha_contable_actual(conn)
     fecha, id_fecha = calendario["fecha"], calendario["id_fecha_contable"]
     if repository.dia_cerrado(conn, id_fecha):
         raise problema(409, "REVISION_DIA_CERRADO", "El día contable está cerrado.")

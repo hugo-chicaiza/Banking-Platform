@@ -36,20 +36,15 @@ def ahora_ecuador() -> datetime:
     return datetime.now(ZONA_ECUADOR).replace(tzinfo=None)
 
 
-def resolver_id_fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
-    """IdFechaContable al que pertenece una operación hecha en `fecha_hora` (AC-02).
+def _hora_ecuador(fecha_hora: datetime) -> datetime:
+    """Una fecha sin zona ya es hora local de Ecuador; con zona, se convierte antes de
+    pasarla al datetime2 de SQL Server."""
+    if fecha_hora.utcoffset() is None:
+        return fecha_hora
+    return fecha_hora.astimezone(ZONA_ECUADOR).replace(tzinfo=None)
 
-    Punto de entrada para que otros módulos (caja, ATM, créditos) registren cada
-    operación en el día contable correcto sin reimplementar la regla.
-    Una fecha sin zona ya representa hora local de Ecuador; si trae zona, se
-    convierte antes de pasarla al datetime2 de SQL Server.
 
-    Raises:
-        HTTPException 500 CALENDARIO_SIN_FECHA si el calendario no cubre el período.
-    """
-    if fecha_hora.utcoffset() is not None:
-        fecha_hora = fecha_hora.astimezone(ZONA_ECUADOR).replace(tzinfo=None)
-    id_fecha = repository.id_fecha_contable(conn, fecha_hora)
+def _exigir_calendario(id_fecha: int | None, fecha_hora: datetime) -> int:
     if id_fecha is None:
         # Alerta operativa: hay que cargar más fechas en Contabilidad.FechaContable.
         log.error(
@@ -61,6 +56,41 @@ def resolver_id_fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
             "El calendario contable no tiene fechas cargadas para este período",
         )
     return id_fecha
+
+
+def resolver_id_fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
+    """IdFechaContable al que pertenece `fecha_hora`, solo para consultar (AC-02).
+
+    Aplica el calendario y la hora de corte sin reimplementar la regla. No mira si el
+    día se está cerrando: lo que se registra en ese día usa `fijar_fecha_contable`.
+
+    Raises:
+        HTTPException 500 CALENDARIO_SIN_FECHA si el calendario no cubre el período.
+    """
+    fecha_hora = _hora_ecuador(fecha_hora)
+    return _exigir_calendario(
+        repository.id_fecha_contable(conn, fecha_hora), fecha_hora
+    )
+
+
+def fijar_fecha_contable(conn: Connection, fecha_hora: datetime) -> int:
+    """IdFechaContable en el que se registra una operación hecha en `fecha_hora`.
+
+    Punto de entrada para que los módulos (caja, ATM, créditos) registren cada operación
+    en el día correcto. Si ese día se está cerrando o ya se cerró, da el siguiente día
+    contable, y lo retiene hasta el fin de la transacción: el cierre espera a la
+    operación y la operación no se rechaza por el cierre (PAR-I03, #868). Se llama una
+    vez por operación, dentro de su transacción, y el resultado se pasa a cada escritura.
+
+    Raises:
+        HTTPException 500 CALENDARIO_SIN_FECHA si el calendario no cubre el período.
+    """
+    if not conn.in_transaction():
+        raise RuntimeError("La fecha contable se fija dentro de la transacción.")
+    fecha_hora = _hora_ecuador(fecha_hora)
+    return _exigir_calendario(
+        repository.fijar_dia_contable(conn, fecha_hora), fecha_hora
+    )
 
 
 def obtener_fecha_contable(conn: Connection, fecha: str) -> dict[str, Any]:
@@ -93,7 +123,15 @@ def obtener_fecha_contable_actual(conn: Connection) -> dict[str, Any]:
     Raises:
         HTTPException 500 CALENDARIO_SIN_FECHA
     """
-    id_fecha = resolver_id_fecha_contable(conn, ahora_ecuador())
+    return _fila_calendario(conn, resolver_id_fecha_contable(conn, ahora_ecuador()))
+
+
+def fijar_fecha_contable_actual(conn: Connection) -> dict[str, Any]:
+    """Como `obtener_fecha_contable_actual`, para registrar en ese día: lo fija."""
+    return _fila_calendario(conn, fijar_fecha_contable(conn, ahora_ecuador()))
+
+
+def _fila_calendario(conn: Connection, id_fecha: int) -> dict[str, Any]:
     fila = repository.obtener_por_id(conn, id_fecha)
     if fila is None:
         # La función devolvió un id que no existe: inconsistencia del calendario.

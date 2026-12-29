@@ -952,11 +952,12 @@ def test_el_permiso_se_consulta_para_leer_e_insertar() -> None:
     assert "SELECT" in conn.consultas[0] and "INSERT" in conn.consultas[1]
 
 
-def test_politicas_no_heredan_aprobacion(bases: tuple[_Bd, _Bd]) -> None:
+@pytest.mark.parametrize("clave", ["SEG_INTENTOS_MAX", "FUNCION_TRANSACCION_INUSUAL"])
+def test_politicas_no_heredan_aprobacion(bases: tuple[_Bd, _Bd], clave: str) -> None:
     coop, _ = bases
     with coop.motor.begin() as conn:
         conn.exec_driver_sql(
-            "INSERT INTO Parametros.Parametro VALUES(5,'SEG_INTENTOS_MAX'),(6,'SES_INACTIVIDAD_MIN')"
+            f"INSERT INTO Parametros.Parametro VALUES(5,'{clave}'),(6,'SES_INACTIVIDAD_MIN')"
         )
     semillas.sembrar(2)
     filas = coop.filas("Parametros.ParametroValor")

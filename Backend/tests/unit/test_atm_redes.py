@@ -249,7 +249,7 @@ def _preparar_aplicacion(monkeypatch):
     llamadas: list[Any] = []
     monkeypatch.setattr(
         redes,
-        "obtener_fecha_contable_actual",
+        "fijar_fecha_contable_actual",
         lambda _: {"id_fecha_contable": 300, "fecha": date(2026, 12, 15)},
     )
 

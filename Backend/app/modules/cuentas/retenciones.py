@@ -14,7 +14,11 @@ from app.modules.contabilidad.asientos import (
 )
 from app.modules.contabilidad.cuentas_producto import cuenta_contable
 from app.modules.contabilidad.repository import obtener_por_id
-from app.modules.contabilidad.service import ahora_ecuador, resolver_id_fecha_contable
+from app.modules.contabilidad.service import (
+    ahora_ecuador,
+    fijar_fecha_contable,
+    resolver_id_fecha_contable,
+)
 
 Tipo = Literal["OrdenJudicial", "GarantiaCredito", "Administrativa"]
 Motivo = Annotated[
@@ -142,7 +146,16 @@ def monto_aplicable(fila: dict, alta: Alta) -> Decimal:
 
 
 def fecha_contable(conn: Connection, ahora: datetime) -> tuple[int, date]:
-    id_fecha = resolver_id_fecha_contable(conn, ahora)
+    """Día contable vigente, solo para consultar o validar."""
+    return _calendario(conn, resolver_id_fecha_contable(conn, ahora))
+
+
+def fijar_fecha(conn: Connection, ahora: datetime) -> tuple[int, date]:
+    """Día contable en el que se registra; el cierre espera a la operación (#868)."""
+    return _calendario(conn, fijar_fecha_contable(conn, ahora))
+
+
+def _calendario(conn: Connection, id_fecha: int) -> tuple[int, date]:
     calendario = obtener_por_id(conn, id_fecha)
     if calendario is None:
         raise problema(409, "FECHA_CONTABLE_NO_CONFIGURADA", "Falta la fecha contable.")
@@ -277,7 +290,7 @@ def crear_retencion(
             )
         return int(registrado[0])
     ahora = ahora_ecuador()
-    fecha_operacion = fecha_contable(conn, ahora)
+    fecha_operacion = fijar_fecha(conn, ahora)
     _, fecha = fecha_operacion
     if datos.fecha_fin is not None and datos.fecha_fin < fecha:
         raise problema(409, "SOLICITUD_DESACTUALIZADA", "La fecha de término ya pasó.")
@@ -427,7 +440,7 @@ def liberar_retencion(
             clave,
             restante,
             ahora,
-            fecha_contable(conn, ahora),
+            fijar_fecha(conn, ahora),
             alta=False,
             asiento_original=r["IdAsiento"],
             subproducto_origen=r["IdSubProductoOrigen"],
@@ -435,6 +448,7 @@ def liberar_retencion(
     conn.execute(
         text("""
         UPDATE Cuentas.Retencion SET Estado=:estado,IdSolicitudLiberacion=:solicitud,ClaveLiberacion=:clave,
+            MontoPagado=CASE WHEN :estado='Ejecutada' THEN Monto ELSE MontoPagado END,
             IdAsientoLiberacion=:asiento,MotivoLiberacion=:motivo WHERE IdRetencion=:id;
         UPDATE Cuentas.Cuenta SET SaldoRetenido=SaldoRetenido-:monto WHERE IdCuenta=:cuenta;
     """),

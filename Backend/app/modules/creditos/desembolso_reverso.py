@@ -50,7 +50,7 @@ class ReversoCredito:
             raise problema(
                 409, "CREDITO_NO_REVERSABLE", "El crédito ya tiene actividad posterior."
             )
-        if original["IdFechaContable"] != nucleo.fecha_contable(
+        if original["IdFechaContable"] != nucleo.fijar_fecha_contable(
             conn, nucleo.reloj(conn)
         ):
             raise problema(

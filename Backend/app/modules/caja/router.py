@@ -104,6 +104,7 @@ from app.modules.transacciones.contabilidad_ventanilla import (
     dependencias_retiro,
 )
 from app.modules.transacciones.dependencias import DependenciasOperacion
+from app.modules.transacciones.inusuales import OperacionPendiente
 
 
 def _sin_cache(response: Response) -> None:
@@ -1392,8 +1393,8 @@ def registrar_retiro(
     responses={
         200: {"model": Comprobante, "description": "Repetición idempotente"},
         202: {
-            "model": SolicitudAceptada,
-            "description": "Pendiente de segunda aprobación",
+            "model": SolicitudAceptada | OperacionPendiente,
+            "description": "Pendiente de segunda aprobación o de que el cliente la confirme",
         },
     },
     dependencies=[
@@ -1413,7 +1414,7 @@ def registrar_transferencia(
     deps: Annotated[DependenciasOperacion, Depends(dependencias_retiro)],
 ) -> Comprobante | JSONResponse:
     try:
-        comprobante, repeticion = transferencias.transferir(
+        resultado, repeticion = transferencias.transferir(
             conn,
             usuario,
             id_interno,
@@ -1427,7 +1428,13 @@ def registrar_transferencia(
             status_code=202,
             content=pendiente.respuesta.model_dump(mode="json", by_alias=True),
         )
+    if isinstance(resultado, OperacionPendiente):
+        return JSONResponse(
+            status_code=202,
+            content=resultado.model_dump(mode="json", by_alias=True),
+            headers={"Idempotent-Replay": "true"} if repeticion else None,
+        )
     if repeticion:
         response.status_code = 200
         response.headers["Idempotent-Replay"] = "true"
-    return comprobante
+    return resultado
