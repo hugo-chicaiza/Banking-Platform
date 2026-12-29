@@ -23,6 +23,8 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi import HTTPException
 
+AVISO_DATOS = MagicMock()
+
 
 @pytest.fixture(autouse=True)
 def _catalogo_direcciones_aislado(monkeypatch):
@@ -31,6 +33,9 @@ def _catalogo_direcciones_aislado(monkeypatch):
 
     monkeypatch.setattr(service, "validar_tipo_direccion", lambda conn, codigo: None)
     monkeypatch.setattr(service, "activar_si_cumple", lambda *args, **kwargs: False)
+    # El aviso del cambio se prueba en test_eventos_avisos.py
+    AVISO_DATOS.reset_mock()
+    monkeypatch.setattr(service.eventos, "datos_cambiados", AVISO_DATOS)
 
 
 from fastapi import Response
@@ -805,6 +810,7 @@ def test_cli10_agregar_direccion_caso_feliz(monkeypatch):
 
     assert resultado.id_direccion == 10
     assert resultado.estado == "Activo"
+    AVISO_DATOS.assert_called_once_with(conn, 10, ("direccion",))
 
 
 def test_cli10_agregar_direccion_como_principal(monkeypatch):
@@ -881,6 +887,7 @@ def test_cli11_editar_direccion_caso_feliz(monkeypatch):
 
     assert resultado.id_direccion == 5
     assert resultado.sector == "Norte"
+    AVISO_DATOS.assert_called_once_with(conn, 10, ("direccion",))
 
 
 def test_cli11_editar_direccion_promover_principal(monkeypatch):
@@ -978,6 +985,7 @@ def test_cli12_eliminar_direccion_caso_feliz(monkeypatch):
 
     # No lanza excepción
     service.eliminar_direccion(conn, 10, 5, 12, "192.0.2.10")
+    AVISO_DATOS.assert_called_once_with(conn, 10, ("direccion",))
 
 
 def test_cli12_eliminar_direccion_principal_activa_409(monkeypatch):

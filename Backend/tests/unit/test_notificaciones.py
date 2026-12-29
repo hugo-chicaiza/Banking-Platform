@@ -17,6 +17,7 @@ from app.main import app
 from app.modules.notificaciones import canales, service
 from app.modules.notificaciones.canales import Mensaje, Respuesta, Simulador
 from app.modules.notificaciones.modelos import Aviso, Intento, siguiente_paso
+from app.modules.organizacion import repository as organizacion
 from tests.sesion import simular_sesion, usuario_con_roles
 
 # Lunes 2026-12-28, 10h00 en Ecuador
@@ -191,6 +192,9 @@ class Falsa:
     def contacto_cliente(self, _conn, _id):
         return self.cliente
 
+    def contacto_anterior(self, _conn, _id_envio):
+        return None  # el aviso al contacto reemplazado: test_eventos_avisos.py
+
     def correo_usuario(self, _conn, _id):
         return "cajera@example.com"
 
@@ -220,7 +224,7 @@ def base(monkeypatch):
         service.feriados, "es_habil", lambda _c, fecha: fecha.weekday() < 5
     )
     monkeypatch.setattr(
-        service, "institucion_actual", lambda _c: type("I", (), {"nombre": "Coop"})()
+        organizacion, "obtener_entidad", lambda _c: {"razon_social": "Coop"}
     )
     return falsa
 
@@ -264,7 +268,7 @@ def test_un_aviso_mal_formado_no_se_crea(cambios):
 def test_el_remitente_queda_en_una_linea(base, monkeypatch):
     nombre = "Coop\r\nBcc: otro@example.com\u2028 Uno"
     monkeypatch.setattr(
-        service, "institucion_actual", lambda _c: type("I", (), {"nombre": nombre})()
+        organizacion, "obtener_entidad", lambda _c: {"razon_social": nombre}
     )
     service.encolar(base, _aviso())
     assert base.envios[1]["Remitente"] == "Coop Bcc: otro@example.com Uno"
