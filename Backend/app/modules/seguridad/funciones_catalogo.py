@@ -711,6 +711,7 @@ FUNCIONES = (
         (
             ("GET", G + "/administracion"),
             ("GET", G + "/administracion/{clave}"),
+            ("GET", G + "/canales/{id_canal}/horario"),
             ("GET", G + "/ciiu/homologaciones/{actividad}"),
             ("GET", G + "/propios"),
             ("GET", G + "/oficiales"),
@@ -750,6 +751,7 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("PATCH", G + "/administracion/{clave}/{id_registro}"),
+            ("PUT", G + "/canales/{id_canal}/horario/{dia}"),
             ("PATCH", G + "/tipos-documento/{codigo}"),
         ),
         "/catalogos",
