@@ -1,7 +1,8 @@
 """Rutas de series de tasas e índices bajo /api/v1/parametros (PAR-I03, #867).
 
 ADMIN, SUPERVISOR y ASESOR consultan, como el resto de los parámetros. Solo ADMIN, desde
-la matriz, crea series y carga valores.
+la matriz, crea series y carga valores. Las oficiales son comunes a todas las cooperativas
+y exigen además un administrador de plataforma (#865).
 """
 
 from datetime import UTC, date, datetime
@@ -36,12 +37,21 @@ def _error(status: int, descripcion: str) -> dict[str, Any]:
     return {**RESPUESTAS_ERROR[status], "description": descripcion}
 
 
+_PLATAFORMA = _error(
+    403,
+    "SIN_PERMISO: el rol no escribe series, o la serie es oficial y el usuario no es "
+    "administrador de plataforma. ACCESO_EXCLUSIVO_MATRIZ: la agencia no es la matriz.",
+)
+
+
 class Serie(CamelModel):
     codigo: str
     nombre: str
     unidad: series.Unidad
     periodicidad: series.Periodicidad
     fuente: str
+    # Común a todas las cooperativas
+    oficial: bool = False
     ultima_fecha: date | None = None
     ultimo_valor: Money | None = None
 
@@ -76,7 +86,7 @@ class ResultadoCarga(CamelModel):
     dependencies=[_LECTURA, Depends(solo_parametros())],
 )
 def listar_series(conn: Db) -> Any:
-    """Series de la entidad, cada una con su último valor."""
+    """Series de la entidad y oficiales, cada una con su último valor."""
     return series.listar(conn)
 
 
@@ -86,11 +96,19 @@ def listar_series(conn: Db) -> Any:
     status_code=201,
     response_model=Serie,
     dependencies=_ESCRITURA,
-    responses={409: _error(409, "SERIE_DUPLICADA: ya hay una serie con ese código.")},
+    responses={
+        403: _PLATAFORMA,
+        409: _error(
+            409,
+            "SERIE_DUPLICADA: ya hay una serie con ese código, propia u oficial. Si la "
+            "tiene otra cooperativa, el mensaje la nombra.",
+        ),
+    },
 )
 def crear_serie(
     datos: series.SerieNueva, conn: Db, usuario: UsuarioActual, request: Request
 ) -> Any:
+    """Crea una serie propia. Con `oficial`, vale para todas las cooperativas."""
     series.crear(conn, usuario, ip_cliente(request.scope), datos)
     return datos.model_dump()
 
@@ -149,6 +167,7 @@ def consultar_valores(
     response_model=ResultadoCarga,
     dependencies=_ESCRITURA,
     responses={
+        403: _PLATAFORMA,
         404: _error(404, "SERIE_NO_ENCONTRADA: la serie no existe."),
         409: _error(
             409,

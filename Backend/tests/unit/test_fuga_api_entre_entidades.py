@@ -447,7 +447,7 @@ def filas_de(
         return [{"resultado": 0}]
     if "OUTPUT inserted.IdEjecucion" in sql:
         return [{"IdEjecucion": propio}]
-    if "OBJECT_ID(N'Parametros.SerieIndiceValor'" in sql:
+    if "OBJECT_ID(N'Parametros.Serie" in sql:
         return [{"objeto": 1}]
     if "FROM Parametros.SerieIndice WHERE Codigo = :codigo" in sql:
         suya = p["codigo"] == NOMBRE[e]
