@@ -45,14 +45,17 @@ _BLOQUEAR = text("""
 def _contexto(
     conn: Connection, id_cliente: int, usuario: Usuario, *, bloquear: bool
 ) -> tuple[dict[str, int | str], str]:
+    roles = frozenset(usuario.roles)
+    if roles.isdisjoint(ROLES_EDICION if bloquear else ROLES_LECTURA):
+        raise problema(
+            403, "SIN_PERMISO", "No tiene acceso a esta operación de la ficha."
+        )
     entidad = entidad_sesion()
     fila = conn.execute(
         _BLOQUEAR if bloquear else _CONSULTAR,
         {"entidad": entidad, "id": id_cliente},
     ).one_or_none()
-    admin_global = "ADMIN" in usuario.roles and not (
-        {"ASESOR", "CAJERO"} & set(usuario.roles)
-    )
+    admin_global = "ADMIN" in roles and roles.isdisjoint({"ASESOR", "CAJERO"})
     if (
         fila is None
         or fila.Estado == "Eliminado"
