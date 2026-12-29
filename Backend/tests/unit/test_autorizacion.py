@@ -1621,6 +1621,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/atm/cuadres/{idCuadreATM}/arqueo",
         # E10-04: aplicar una liquidación de red solicita aprobación (identidad WorkOS)
         "/api/v1/atm/redes/{idRed}/liquidaciones/{idLiquidacion}/aplicar",
+        # PAR-I06: el alta de un encargo es una solicitud de E0-08
+        "/api/v1/organizacion/encargos",
         "/api/v1/atm/cuadres/{idCuadreATM}/revision",
         "/api/v1/atm/cuadres/{idCuadreATM}/cierre",
         "/api/v1/atm/cuadres/{idCuadreATM}/reingreso",
