@@ -56,6 +56,7 @@ from app.integrations.workos_client import (
     get_frontend_url,
     get_organizacion_id,
     get_workos,
+    organizacion_sin_configurar,
 )
 
 logger = logging.getLogger(__name__)
@@ -435,14 +436,11 @@ def _id_interno_db(
                 sincronizacion_pendiente,
             )
 
-            try:
-                organizacion = get_organizacion_id()
-            except RuntimeError:
-                # Sin organización en WorkOS no hay solicitudes de roles que conciliar
-                organizacion = None
             if (
-                organizacion
-                and cambio_roles_en_recuperacion(conn, fila.UsuarioID, organizacion)
+                not organizacion_sin_configurar()
+                and cambio_roles_en_recuperacion(
+                    conn, fila.UsuarioID, get_organizacion_id()
+                )
             ) or (
                 settings.e104_recuperar_correo
                 and sincronizacion_pendiente(conn, fila.UsuarioID, "Roles")

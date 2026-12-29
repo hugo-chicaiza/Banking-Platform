@@ -53,6 +53,7 @@ from app.integrations.workos_client import (
     get_organizacion_id,
     get_redirect_uri,
     get_workos,
+    organizacion_sin_configurar,
 )
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
@@ -1070,13 +1071,8 @@ def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None
             "USUARIO_EN_CONCILIACION",
             "El usuario tiene una sincronización pendiente.",
         )
-    try:
-        organizacion = get_organizacion_id()
-    except RuntimeError:
-        # Sin organización en WorkOS no hay solicitudes de roles que conciliar
-        organizacion = None
-    if organizacion and repository.cambio_roles_en_recuperacion(
-        conn, usuario, organizacion
+    if not organizacion_sin_configurar() and repository.cambio_roles_en_recuperacion(
+        conn, usuario, get_organizacion_id()
     ):
         raise problema(
             409,
