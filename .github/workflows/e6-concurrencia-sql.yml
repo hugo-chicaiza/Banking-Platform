@@ -17,6 +17,13 @@ on:
       - "Backend/migrations/*/2026122812*_notificaciones_*"
       - "Backend/migrations/cooperativa/202612290001_notificaciones_contacto_anterior.*"
       - "Backend/tests/integration/test_eventos_avisos_sql.py"
+      - "Backend/tests/integration/test_operacion_inusual_sql.py"
+      - "Backend/app/modules/transacciones/inusuales.py"
+      - "Backend/app/modules/transacciones/confirmacion_cliente.py"
+      - "Backend/app/modules/caja/confirmacion_transferencia.py"
+      - "Backend/app/modules/caja/transferencias.py"
+      - "Backend/app/modules/cuentas/retenciones.py"
+      - "Backend/migrations/*/2026122916*_trx_operacion_inusual*"
       - "Backend/app/core/database/tras_confirmar.py"
       - "Backend/app/modules/transacciones/repository.py"
       - "Backend/app/modules/transacciones/nucleo.py"
@@ -66,3 +73,4 @@ jobs:
           Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
           Backend/tests/integration/test_notificaciones_sql.py
           Backend/tests/integration/test_eventos_avisos_sql.py
+          Backend/tests/integration/test_operacion_inusual_sql.py

@@ -112,7 +112,7 @@ def test_reverso_credito_requiere_fecha_y_cuotas_sin_cambios(monkeypatch):
     liberacion = Mock(return_value=None)
     monkeypatch.setattr(reverso, "liberar_deposito_garantia", liberacion)
     monkeypatch.setattr(reverso.nucleo, "reloj", lambda *_: "reloj")
-    monkeypatch.setattr(reverso.nucleo, "fecha_contable", lambda *_: 4)
+    monkeypatch.setattr(reverso.nucleo, "fijar_fecha_contable", lambda *_: 4)
     manejador = reverso.ReversoCredito()
 
     manejador.preparar(conn, {"IdTransaccion": 50, "IdFechaContable": 4}, 12)
@@ -120,7 +120,7 @@ def test_reverso_credito_requiere_fecha_y_cuotas_sin_cambios(monkeypatch):
     assert (manejador._credito, manejador._solicitud) == (11, 7)
     liberacion.assert_called_once_with(conn, 11, 12)
 
-    monkeypatch.setattr(reverso.nucleo, "fecha_contable", lambda *_: 5)
+    monkeypatch.setattr(reverso.nucleo, "fijar_fecha_contable", lambda *_: 5)
     conn.execute.side_effect = [
         Resultado(
             fila={

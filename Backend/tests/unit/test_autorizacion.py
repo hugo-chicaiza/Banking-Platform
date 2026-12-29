@@ -201,6 +201,15 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CONTADOR",
     ),
     ("PATCH", "/api/v1/parametros/comisiones/{idComision}"): ("ADMIN",),
+    # PAR-I03 (#867): series de tasas e índices
+    ("GET", "/api/v1/parametros/series-indices"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("POST", "/api/v1/parametros/series-indices"): ("ADMIN",),
+    ("GET", "/api/v1/parametros/series-indices/{codigo}/valores"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "ASESOR",
+    ),
+    ("POST", "/api/v1/parametros/series-indices/{codigo}/valores"): ("ADMIN",),
     ("GET", "/api/v1/parametros/exoneraciones"): ("ADMIN", "SUPERVISOR", "ASESOR"),
     ("POST", "/api/v1/parametros/exoneraciones"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/exoneraciones/{idExoneracion}"): ("ADMIN",),
@@ -1100,6 +1109,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ): CONSULTA_PRODUCTOS,
     ("POST", "/api/v1/productos/{id_producto}/estado"): ("ADMIN",),
     ("POST", "/api/v1/productos/subproductos/{id_sub_producto}/estado"): ("ADMIN",),
+    (
+        "GET",
+        "/api/v1/productos/subproductos/{id_sub}/regla-calendario",
+    ): CONSULTA_PRODUCTOS,
+    ("PUT", "/api/v1/productos/subproductos/{id_sub}/regla-calendario"): ("ADMIN",),
     ("GET", "/api/v1/productos/subproductos/{id_sub}/condiciones"): CONSULTA_PRODUCTOS,
     ("POST", "/api/v1/productos/subproductos/{id_sub}/condiciones"): ("ADMIN",),
     ("DELETE", "/api/v1/productos/subproductos/{id_sub}/condiciones/{id_registro}"): (
@@ -1699,6 +1713,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             "/api/v1/parametros/{clave}",
             "/api/v1/parametros/{clave}/valores",
             "/api/v1/parametros/{clave}/valores/{id_valor}",
+            "/api/v1/parametros/series-indices/{codigo}/valores",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado",
         }

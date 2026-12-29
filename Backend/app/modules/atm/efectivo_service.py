@@ -195,7 +195,7 @@ def confirmar(
             raise problema(404, "ATM_NO_ENCONTRADO", "El terminal no existe.")
         _no_retirado(terminal)
         ahora = nucleo.reloj(conn)
-        id_fecha = nucleo.fecha_contable(conn, ahora)
+        id_fecha = nucleo.fijar_fecha_contable(conn, ahora)
         piezas, por_gaveta = _piezas_por_denominacion(
             conn, fila["id_atm"], fila["gavetas"], tipo
         )

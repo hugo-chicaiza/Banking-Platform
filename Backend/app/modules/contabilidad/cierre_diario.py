@@ -1,11 +1,12 @@
 """E4-06 (#384), PR 2 · Cierre diario (alcance mínimo).
 
 - `pendiente`: el día que toca cerrar y sus verificaciones, solo lectura.
-- `cerrar`: en una sola transacción, con el applock de contabilización tomado, valida
-  el día y su orden, corre las verificaciones y, si todas pasan, inserta el día
-  directamente como CERRADO con sus totales. Sin EN_CIERRE por ahora: si algo falla,
-  la transacción no deja nada escrito. EN_CIERRE (con reintento) llegará con los
-  pasos que escriben asientos (devengos E6-13 y E9-13).
+- `cerrar`: en una sola transacción, con el día reservado (las operaciones nuevas pasan
+  al siguiente) y el applock de contabilización tomado, valida el día y su orden, corre
+  las verificaciones y, si todas pasan, inserta el día directamente como CERRADO con sus
+  totales. Sin EN_CIERRE por ahora: si algo falla, la transacción no deja nada escrito.
+  EN_CIERRE (con reintento) llegará con los pasos que escriben asientos (devengos E6-13
+  y E9-13).
 
 Orden de los días: con la tabla vacía, el primer cierre puede ser cualquier día
 contable pasado; después, cada cierre exige que estén cerrados los días contables
@@ -276,8 +277,9 @@ def _inicio_mes_anterior(fecha: date) -> date:
     return (fecha.replace(day=1) - timedelta(days=1)).replace(day=1)
 
 
-def _validar_dia(conn: Connection, fecha: date) -> Dia:
-    """Reglas del día pedido y del orden. Raises 404/409 con códigos fijos."""
+def _dia_terminado(conn: Connection, fecha: date) -> Dia:
+    """El día pedido, si es contable y ya terminó. No bloquea nada: comprobado antes
+    de reservar el día, un intento de cerrar el día en curso no desvía a nadie."""
     fila = repo.dia_por_fecha(conn, fecha)
     if fila is None:
         raise problema(
@@ -289,7 +291,12 @@ def _validar_dia(conn: Connection, fecha: date) -> Dia:
         raise problema(
             409, "DIA_EN_CURSO", "Solo se cierran días contables ya terminados."
         )
-    dia = Dia(fila["id_fecha_contable"], fila["fecha"])
+    return Dia(fila["id_fecha_contable"], fila["fecha"])
+
+
+def _validar_dia(conn: Connection, fecha: date) -> Dia:
+    """Reglas del día pedido y del orden. Raises 404/409 con códigos fijos."""
+    dia = _dia_terminado(conn, fecha)
     if repo.bloquear_dia(conn, dia.id_fecha_contable) is not None:
         raise problema(409, "DIA_YA_CERRADO", "El día contable ya está cerrado.")
     ultimo = repo.ultimo_cerrado(conn)
@@ -401,9 +408,11 @@ def cerrar(
 ) -> dict[str, Any]:
     """Cierra el día contable `fecha`; 201 con el registro y los pasos.
 
-    El applock de contabilización (exclusivo) espera a que terminen el motor, bóveda y
-    las aprobaciones de asientos en curso, y las detiene hasta el commit. Las que
-    confirman después reciben 56110 del trigger trg_AsientoContable_DiaCerrado.
+    Primero reserva el día: espera a las operaciones que ya lo fijaron y las que llegan
+    desde ese momento toman el siguiente día contable (`fijar_fecha_contable`). Después,
+    el applock de contabilización (exclusivo) espera a que terminen el motor, bóveda y
+    las aprobaciones de asientos en curso, y las detiene hasta el commit. Un asiento que
+    aun así llegue a este día recibe 56110 del trigger trg_AsientoContable_DiaCerrado.
 
     Raises:
         HTTPException 404 FECHA_NO_ENCONTRADA
@@ -423,6 +432,8 @@ def cerrar(
     ) as auditado:
         try:
             with conn.begin():
+                reservado = _dia_terminado(conn, fecha)
+                repository.bloquear_dia_contable(conn, reservado.id_fecha_contable)
                 repository.bloquear_contabilizacion(conn)
                 dia = _validar_dia(conn, fecha)
                 auditado.id_registro = str(dia.id_fecha_contable)

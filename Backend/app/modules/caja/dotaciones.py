@@ -28,7 +28,7 @@ from app.modules.caja.schemas import (
     SolicitudDotacion,
 )
 from app.modules.contabilidad.asientos import OperacionContable, generar_asiento
-from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.contabilidad.service import ahora_ecuador, fijar_fecha_contable
 
 
 def _fila(conn: Connection, id_solicitud: int, bloquear: bool = False) -> Fila:
@@ -443,7 +443,7 @@ def confirmar(
             )
         ahora = ahora_ecuador()
         repo.exigir_jornada_en_dia_contable(conn, jornada, ahora)
-        fecha = service.fecha_contable(conn, ahora)
+        fecha = fijar_fecha_contable(conn, ahora)
         if fecha != fila["IdFechaContable"]:
             raise problema(
                 409,

@@ -1,11 +1,12 @@
 from datetime import date
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import ConfigDict, Field
 
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
+from app.modules.parametros.calendario import ConteoMeses, Desplazamiento
 
 # CRE-01 · Condiciones vigentes de un tipo de crédito
 
@@ -70,11 +71,25 @@ class CuotaSimulada(CamelModel):
     total_impuestos: Money
     valor: Money  # capital + interés + seguros + impuestos
     saldo_final: Money
+    # Fecha contractual, sólo si el vencimiento se movió por caer en un día no hábil
+    vencimiento_original: date | None = Field(
+        default=None, exclude_if=lambda valor: valor is None
+    )
 
 
 class CondicionesSeguro(CamelModel):
     huella: str
     rubros: list[RubroCredito]
+
+
+class ReglaCalendarioPlan(CamelModel):
+    """Regla con la que se calculó el plan. Se guarda con él: un cambio posterior del
+    producto no altera un crédito ya otorgado."""
+
+    desplazamiento: Desplazamiento
+    base_dias: Literal[360, 365]
+    conteo_meses: ConteoMeses
+    inicio: date  # desde aquí se cuentan los días de la primera cuota
 
 
 class Simulacion(CamelModel):
@@ -89,5 +104,9 @@ class Simulacion(CamelModel):
         default=None, exclude_if=lambda valor: valor is None
     )
     condiciones_seguro: CondicionesSeguro | None = Field(
+        default=None, exclude_if=lambda valor: valor is None
+    )
+    # Ausente cuando rige la regla de siempre: base 360, meses completos y sin mover fechas
+    regla_calendario: ReglaCalendarioPlan | None = Field(
         default=None, exclude_if=lambda valor: valor is None
     )

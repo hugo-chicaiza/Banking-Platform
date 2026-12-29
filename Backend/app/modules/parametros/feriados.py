@@ -1,12 +1,14 @@
-"""E1-11 (#368) · Feriados nacionales y su efecto en el calendario contable.
+"""E1-11 (#368) · Feriados nacionales y locales, y su efecto en el calendario contable.
 
 Basado en el trabajo de Elizabeth Mendoza en feat/backend-e111-operational-parameters
 (ab2996e): esquemas, validaciones, FERIADO_DUPLICADO por solape de rangos nacionales,
 es_habil y el evento PAR_FERIADO_EDITADO. Cambios frente a esa rama:
 
 - La baja es física (la tabla de dev no tiene columna de estado).
-- Solo feriados nacionales: los de ciudad responden 422 FERIADO_LOCAL_NO_SOPORTADO.
-- Registrar, mover o borrar un feriado actualiza FechaContable.EsFeriado e IdFeriado en
+- Un feriado con ciudad es local (PAR-I03, #867): rige en la atención y en los
+  vencimientos de las agencias de esa ciudad, sin tocar FechaContable. Como los
+  nacionales, solo cambia días posteriores a la fecha contable vigente.
+- Registrar, mover o borrar un feriado nacional actualiza FechaContable.EsFeriado e IdFeriado en
   la misma transacción, con el applock de contabilización tomado (el mismo del motor,
   bóveda y el cierre diario) y Contabilidad.fn_FechaModificable para cada día que
   cambia. FECHA_NO_ENCONTRADA solo deja pasar los días posteriores a la fecha
@@ -34,10 +36,11 @@ from app.core.api.schemas import CamelModel
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
 from app.modules.contabilidad import repository as contabilidad
+from app.modules.organizacion.repository import existe_ciudad
 from app.modules.parametros import feriados_repository as repo
 
 _TABLA = "Contabilidad.Feriado"
-# Un feriado nacional dura pocos días (Carnaval, dos). El tope acota el recorrido día
+# Un feriado dura pocos días (Carnaval, dos). El tope acota el recorrido día
 # por día del calendario dentro de la transacción.
 MAX_DIAS_FERIADO = 15
 # Años que acepta el GET (?anio=): un feriado fuera de ese rango no se podría listar
@@ -65,13 +68,14 @@ class FeriadoEntrada(CamelModel):
     fecha_hasta: date
     fecha_original: date | None = None
     motivo_traslado: Motivo | None = None
-    # Los feriados locales todavía no se admiten (422); el campo queda en el contrato
+    # Con ciudad el feriado es local; sin ella, nacional
     id_ciudad: IdCiudad | None = None
 
 
 class FeriadoParche(CamelModel):
     """Cuerpo del PATCH: solo los campos que cambian. `fechaOriginal` y
-    `motivoTraslado` en null quitan el traslado."""
+    `motivoTraslado` en null quitan el traslado. `idCiudad` pasa un feriado local a otra
+    ciudad; no convierte uno nacional en local ni al revés."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -126,12 +130,6 @@ def es_habil(conn: Connection, fecha: date) -> bool | None:
 
 
 def _validar(datos: dict[str, Any]) -> None:
-    if datos.get("id_ciudad") is not None:
-        raise problema(
-            422,
-            "FERIADO_LOCAL_NO_SOPORTADO",
-            "Por ahora solo se registran feriados nacionales.",
-        )
     desde, hasta = datos["fecha_desde"], datos["fecha_hasta"]
     if desde.year < ANIO_MINIMO or hasta.year < ANIO_MINIMO:
         # El GET solo lista desde 1900: un feriado anterior no se podría ver
@@ -170,6 +168,25 @@ def _validar(datos: dict[str, Any]) -> None:
 
 def _rango(desde: date, hasta: date) -> set[date]:
     return {desde + timedelta(days=i) for i in range((hasta - desde).days + 1)}
+
+
+def _verificar_locales(
+    conn: Connection, anterior: dict[str, Any] | None, nuevo: dict[str, Any] | None
+) -> None:
+    """Un feriado local no está en FechaContable, pero tampoco reescribe el pasado: los
+    días que gana o pierde cada ciudad son posteriores a la fecha contable vigente."""
+    antes, despues = (
+        {(f["id_ciudad"], dia) for dia in _rango(f["fecha_desde"], f["fecha_hasta"])}
+        if f
+        else set()
+        for f in (anterior, nuevo)
+    )
+    cambian = antes ^ despues
+    if not cambian:
+        return
+    vigente = repo.fecha_contable_vigente(conn)
+    if vigente is None or min(dia for _, dia in cambian) <= vigente:
+        raise problema(409, "FECHA_EN_CURSO", _MENSAJES_CALENDARIO["FECHA_EN_CURSO"])
 
 
 def _verificar_modificables(conn: Connection, dias: set[date]) -> None:
@@ -284,17 +301,58 @@ def _error_bd(exc: DBAPIError) -> HTTPException:
     return traducir_error_bd(exc)
 
 
-def _bloquear_nacional(conn: Connection, id_feriado: int) -> dict[str, Any]:
+def _bloquear(conn: Connection, id_feriado: int) -> dict[str, Any]:
     fila = repo.bloquear(conn, id_feriado)
     if fila is None:
         raise problema(404, "FERIADO_NO_ENCONTRADO", "El feriado no existe.")
-    if not fila["festiva_nacional"] or fila["id_ciudad"] is not None:
+    return fila
+
+
+def _verificar_ambito(
+    conn: Connection,
+    datos: dict[str, Any],
+    id_feriado: int | None = None,
+    anterior: dict[str, Any] | None = None,
+) -> None:
+    """La ciudad existe, el ámbito no cambia y no hay solape con otro feriado del mismo
+    ámbito. Un feriado local sí puede coincidir con uno nacional."""
+    ciudad = datos["id_ciudad"]
+    if anterior is not None and (ciudad is None) != (anterior["id_ciudad"] is None):
         raise problema(
             422,
-            "FERIADO_LOCAL_NO_SOPORTADO",
-            "Por ahora solo se editan feriados nacionales.",
+            "FERIADO_AMBITO_INMUTABLE",
+            "Un feriado no pasa de nacional a local. Elimínelo y registre otro.",
         )
-    return fila
+    desde, hasta = datos["fecha_desde"], datos["fecha_hasta"]
+    if ciudad is None:
+        if repo.hay_solape_nacional(conn, desde, hasta, id_feriado):
+            raise problema(
+                409,
+                "FERIADO_DUPLICADO",
+                "La fecha efectiva se solapa con otro feriado nacional.",
+            )
+        return
+    if not existe_ciudad(conn, ciudad):
+        raise problema(422, "CIUDAD_NO_ENCONTRADA", "La ciudad no existe.")
+    if repo.hay_solape_local(conn, ciudad, desde, hasta, id_feriado):
+        raise problema(
+            409,
+            "FERIADO_DUPLICADO",
+            "La fecha efectiva se solapa con otro feriado de la misma ciudad.",
+        )
+
+
+def _aplicar_calendario(
+    conn: Connection,
+    id_feriado: int,
+    anterior: dict[str, Any] | None,
+    nuevo: dict[str, Any] | None,
+) -> tuple[int, int]:
+    """(marcados, desmarcados) en FechaContable; un feriado local no la toca."""
+    if (nuevo or anterior or {}).get("id_ciudad") is not None:
+        _verificar_locales(conn, anterior, nuevo)
+        return 0, 0
+    return _sincronizar(conn, id_feriado, anterior, nuevo)
 
 
 def _campos(fila: dict[str, Any]) -> dict[str, Any]:
@@ -316,8 +374,7 @@ def _respuesta(id_feriado: int, datos: dict[str, Any]) -> dict[str, Any]:
         "id_feriado": id_feriado,
         **_campos(datos),
         "es_trasladado": datos.get("fecha_original") is not None,
-        "festiva_nacional": True,
-        "id_ciudad": None,
+        "festiva_nacional": datos["id_ciudad"] is None,
     }
 
 
@@ -333,23 +390,16 @@ def _json(datos: dict[str, Any] | None) -> dict[str, Any] | None:
 def crear(
     conn: Connection, usuario: Usuario, actor: int, ip: str, entrada: FeriadoEntrada
 ) -> dict[str, Any]:
-    """Registra un feriado nacional y marca sus días en el calendario; 201."""
+    """Registra un feriado; si es nacional, marca sus días en el calendario; 201."""
     datos = entrada.model_dump()
     _validar(datos)
     with auditar("PAR_FERIADO_EDITADO", _TABLA, usuario, ip, "accion=alta") as auditado:
         try:
             with conn.begin():
                 contabilidad.bloquear_contabilizacion(conn)
-                if repo.hay_solape_nacional(
-                    conn, datos["fecha_desde"], datos["fecha_hasta"], None
-                ):
-                    raise problema(
-                        409,
-                        "FERIADO_DUPLICADO",
-                        "La fecha efectiva se solapa con otro feriado nacional.",
-                    )
+                _verificar_ambito(conn, datos)
                 id_feriado = repo.insertar(conn, {**_campos(datos), "actor": actor})
-                marcados, _ = _sincronizar(conn, id_feriado, None, datos)
+                marcados, _ = _aplicar_calendario(conn, id_feriado, None, datos)
                 auditado.id_registro = str(id_feriado)
                 auditado.detalle = f"dias_marcados={marcados}"
                 auditado.confirmar(
@@ -367,7 +417,7 @@ def editar(
     id_feriado: int,
     parche: FeriadoParche,
 ) -> dict[str, Any]:
-    """Cambia un feriado nacional; si cambian sus fechas, mueve el calendario."""
+    """Cambia un feriado; si es nacional y cambian sus fechas, mueve el calendario."""
     cambios = parche.model_dump(exclude_unset=True)
     if not cambios:
         raise problema(422, "CAMBIO_VACIO", "Indique los campos por actualizar.")
@@ -382,19 +432,14 @@ def editar(
         try:
             with conn.begin():
                 contabilidad.bloquear_contabilizacion(conn)
-                anterior = _bloquear_nacional(conn, id_feriado)
+                anterior = _bloquear(conn, id_feriado)
                 datos = {**_campos(anterior), **cambios}
                 _validar(datos)
-                if repo.hay_solape_nacional(
-                    conn, datos["fecha_desde"], datos["fecha_hasta"], id_feriado
-                ):
-                    raise problema(
-                        409,
-                        "FERIADO_DUPLICADO",
-                        "La fecha efectiva se solapa con otro feriado nacional.",
-                    )
+                _verificar_ambito(conn, datos, id_feriado, anterior)
                 repo.actualizar(conn, id_feriado, datos)
-                marcados, desmarcados = _sincronizar(conn, id_feriado, anterior, datos)
+                marcados, desmarcados = _aplicar_calendario(
+                    conn, id_feriado, anterior, datos
+                )
                 auditado.detalle = (
                     f"dias_marcados={marcados} dias_desmarcados={desmarcados}"
                 )
@@ -407,8 +452,8 @@ def editar(
 
 
 def eliminar(conn: Connection, usuario: Usuario, ip: str, id_feriado: int) -> None:
-    """Borra un feriado nacional: primero desmarca sus días (FK de FechaContable) y
-    luego la fila; 204."""
+    """Borra un feriado: si es nacional, primero desmarca sus días (FK de
+    FechaContable) y luego la fila; 204."""
     with auditar(
         "PAR_FERIADO_EDITADO",
         _TABLA,
@@ -420,8 +465,8 @@ def eliminar(conn: Connection, usuario: Usuario, ip: str, id_feriado: int) -> No
         try:
             with conn.begin():
                 contabilidad.bloquear_contabilizacion(conn)
-                anterior = _bloquear_nacional(conn, id_feriado)
-                _, desmarcados = _sincronizar(conn, id_feriado, anterior, None)
+                anterior = _bloquear(conn, id_feriado)
+                _, desmarcados = _aplicar_calendario(conn, id_feriado, anterior, None)
                 if repo.eliminar(conn, id_feriado) != 1:
                     raise problema(
                         404, "FERIADO_NO_ENCONTRADO", "El feriado no existe."

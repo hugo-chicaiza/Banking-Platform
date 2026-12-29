@@ -37,6 +37,7 @@ _MODULO_POR_PREFIJO = {
     "CRE": "creditos",
     "CTA": "cuentas",
     "TAR": "tarjetas",
+    "TRX": "transacciones",
 }
 
 
