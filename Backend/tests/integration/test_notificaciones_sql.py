@@ -320,6 +320,33 @@ def test_la_cobranza_espera_fuera_del_calendario(motor):
     envio = _detalle(motor, id_envio)
     assert (envio.estado, envio.motivo_no_envio) == ("Pendiente", "FUERA_DE_HORARIO")
     assert envio.intentos == [] and envio.proximo_utc is not None
+    assert [(a.motivo, a.hasta_utc) for a in envio.aplazamientos] == [
+        ("FUERA_DE_HORARIO", envio.proximo_utc)
+    ]
+    for cambio in ("UPDATE {t} SET Motivo = 'OTRO'", "DELETE {t}"):
+        with (
+            entidad.en_entidad(entidad.Entidad(1)),
+            motor.connect() as conn,
+            pytest.raises(DBAPIError, match="aplazamientos"),
+        ):
+            conn.exec_driver_sql(cambio.format(t="Notificaciones.Aplazamiento"))
+
+
+def test_la_cobranza_entregada_conserva_por_que_espero(motor, monkeypatch):
+    id_envio = _encolar(motor, _aviso(categoria="COBRANZA", relacion="DEUDOR"))
+    service.despachar(entidad.Entidad(1), id_envio)
+    # Llega la apertura
+    monkeypatch.setattr(service, "_en_horario", lambda *_: True)
+    with entidad.en_entidad(entidad.Entidad(1)), motor.begin() as conn:
+        conn.exec_driver_sql(
+            "UPDATE Notificaciones.Envio SET ProximoUtc = SYSUTCDATETIME() "
+            f"WHERE IdEnvio = {id_envio}"
+        )
+    sleep(0.01)
+    service.despachar(entidad.Entidad(1), id_envio)
+    envio = _detalle(motor, id_envio)
+    assert (envio.estado, envio.motivo_no_envio) == ("Entregado", None)
+    assert [a.motivo for a in envio.aplazamientos] == ["FUERA_DE_HORARIO"]
 
 
 def test_la_cobranza_del_dia_y_su_bloqueo_se_consultan(motor):

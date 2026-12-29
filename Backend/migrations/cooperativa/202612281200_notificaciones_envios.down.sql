@@ -15,6 +15,7 @@ IF OBJECT_ID(N'Notificaciones.Envio', N'U') IS NOT NULL
 IF OBJECT_ID(N'Notificaciones.OrdenCanal', N'U') IS NOT NULL
     IF EXISTS (SELECT 1 FROM Notificaciones.OrdenCanal WITH (TABLOCKX, HOLDLOCK))
         THROW 57952, N'No se puede descartar el orden de canales registrado.', 1;
+DROP TABLE IF EXISTS Notificaciones.Aplazamiento;
 DROP TABLE IF EXISTS Notificaciones.Intento;
 DROP TABLE IF EXISTS Notificaciones.OrdenCanal;
 DROP TABLE IF EXISTS Notificaciones.Envio;

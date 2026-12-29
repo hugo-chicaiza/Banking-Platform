@@ -72,6 +72,16 @@ _INTENTO = table(
     column("FinUtc"),
     schema="Notificaciones",
 )
+_APLAZAMIENTO = table(
+    "Aplazamiento",
+    column("IdEntidad"),
+    column("IdAplazamiento"),
+    column("IdEnvio"),
+    column("Motivo", String),
+    column("RegistradoUtc"),
+    column("HastaUtc"),
+    schema="Notificaciones",
+)
 _ORDEN = table(
     "OrdenCanal",
     column("IdEntidad"),
@@ -262,6 +272,13 @@ def soltar(
     if proximo is not None:
         valores["ProximoUtc"] = proximo
     conn.execute(update(_ENVIO).where(_envio(id_envio)).values(valores))
+    if estado == "Pendiente" and motivo is not None and proximo is not None:
+        # El motivo del envío cambia al entregarlo; este registro queda como evidencia
+        conn.execute(
+            insert(_APLAZAMIENTO).values(
+                IdEnvio=id_envio, Motivo=motivo, HastaUtc=proximo
+            )
+        )
     return True
 
 
@@ -506,8 +523,12 @@ def listar(
 
 def detalle(
     conn: Connection, id_envio: int
-) -> tuple[Mapping[str, Any], Sequence[Mapping[str, Any]]] | None:
-    e, i = _ENVIO.c, _INTENTO.c
+) -> (
+    tuple[Mapping[str, Any], Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]]]
+    | None
+):
+    """El envío, sus intentos y sus aplazamientos."""
+    e, i, a = _ENVIO.c, _INTENTO.c, _APLAZAMIENTO.c
     fila = (
         conn.execute(
             _del_historial(
@@ -538,7 +559,13 @@ def detalle(
         .where(_intentos_de(id_envio))
         .order_by(i.IdIntento)
     ).mappings()
+    esperas = conn.execute(
+        select(a.Motivo, a.RegistradoUtc, a.HastaUtc)
+        .where(a.IdEntidad == _EN_CURSO, a.IdEnvio == id_envio)
+        .order_by(a.IdAplazamiento)
+    ).mappings()
     return (
         {str(k): v for k, v in fila.items()},
         [{str(k): v for k, v in f.items()} for f in lista],
+        [{str(k): v for k, v in f.items()} for f in esperas],
     )

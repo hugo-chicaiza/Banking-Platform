@@ -43,6 +43,7 @@ class Falsa:
         self.reloj = LUNES
         self.envios: dict[int, dict] = {}
         self.intentos_: list[dict] = []
+        self.aplazamientos: list[tuple] = []
         self.abiertas = 0
         self.preferencia: list[str] = []
         self.parametros: dict[str, object] = {}
@@ -133,6 +134,8 @@ class Falsa:
         e.update(Estado=estado, Motivo=motivo, Token=None)
         e["Proximo"] = proximo or e["Proximo"]
         e["Rondas"] += int(nueva_ronda)
+        if estado == "Pendiente" and motivo and proximo:
+            self.aplazamientos.append((id_, motivo, proximo))
         return True
 
     def ahora(self, _conn):
@@ -256,6 +259,15 @@ def _correr(base: Falsa, veces: int = 1):
 def test_un_aviso_mal_formado_no_se_crea(cambios):
     with pytest.raises(ValueError):
         _aviso(**cambios)
+
+
+def test_el_remitente_queda_en_una_linea(base, monkeypatch):
+    nombre = "Coop\r\nBcc: otro@example.com\u2028 Uno"
+    monkeypatch.setattr(
+        service, "institucion_actual", lambda _c: type("I", (), {"nombre": nombre})()
+    )
+    service.encolar(base, _aviso())
+    assert base.envios[1]["Remitente"] == "Coop Bcc: otro@example.com Uno"
 
 
 def test_repetir_la_clave_no_crea_otro_envio(base):
@@ -465,6 +477,17 @@ def test_la_cobranza_espera_al_horario_habil(base, ahora, apertura):
     assert base.envios[1]["Proximo"] == apertura
 
 
+def test_la_cobranza_aplazada_conserva_el_motivo_al_entregarse(base):
+    base.reloj = datetime(2026, 12, 29, 2)  # lunes, 21h00 en Ecuador
+    apertura = datetime(2026, 12, 29, 12)
+    service.encolar(base, _cobranza(1))
+    _correr(base)
+    base.reloj = apertura
+    _correr(base)
+    assert base.estado() == ("Entregado", None)
+    assert base.aplazamientos == [(1, "FUERA_DE_HORARIO", apertura)]
+
+
 def test_sin_calendario_cargado_no_se_cobra(base, monkeypatch):
     monkeypatch.setattr(service.feriados, "es_habil", lambda *_: None)
     service.encolar(base, _cobranza(1))
@@ -605,14 +628,26 @@ def test_el_detalle_muestra_intentos_y_deja_constancia(
         "InicioUtc": LUNES,
         "FinUtc": LUNES,
     }
+    espera = {
+        "Motivo": "FUERA_DE_HORARIO",
+        "RegistradoUtc": LUNES,
+        "HastaUtc": LUNES + timedelta(hours=1),
+    }
     monkeypatch.setattr(
         service.repository,
         "detalle",
-        lambda _c, i: (fila, [intento]) if i == 1 else None,
+        lambda _c, i: (fila, [intento], [espera]) if i == 1 else None,
     )
     datos = cliente.get(f"{URL}/1").json()
     assert datos["intentos"][0]["detalle"] == "CANAL_NO_DISPONIBLE"
     assert datos["intentos"][0]["destino"] == "******4567"
+    assert datos["aplazamientos"] == [
+        {
+            "motivo": "FUERA_DE_HORARIO",
+            "registradoUtc": "2026-12-28T15:00:00Z",
+            "hastaUtc": "2026-12-28T16:00:00Z",
+        }
+    ]
     assert [e.accion for e in eventos_auditados] == ["NOT_ENVIO_CONSULTADO"]
     assert cliente.get(f"{URL}/2").status_code == 404
 
@@ -642,12 +677,12 @@ def test_las_migraciones_aislan_por_entidad_y_protegen_la_evidencia():
     alta = (
         MIGRACIONES / "cooperativa/202612281200_notificaciones_envios.up.sql"
     ).read_text(encoding="utf-8")
-    for tabla in ("Envio", "Intento", "OrdenCanal"):
+    for tabla in ("Envio", "Intento", "Aplazamiento", "OrdenCanal"):
         assert f"fn_Filtro(IdEntidad) ON Notificaciones.{tabla}" in alta
         assert f"fn_Bloqueo(IdEntidad) ON Notificaciones.{tabla}" in alta
         assert f"@level1name=N'{tabla}'" in alta
     assert "UNIQUE (IdEntidad, ClaveIdempotencia)" in alta
-    assert alta.count("AFTER UPDATE, DELETE") == 2
+    assert alta.count("AFTER UPDATE, DELETE") == 3
     assert "GRANT DELETE" not in alta
     for ruta in MIGRACIONES.glob("*/2026122812*_notificaciones_*.sql"):
         sql = ruta.read_text(encoding="utf-8")

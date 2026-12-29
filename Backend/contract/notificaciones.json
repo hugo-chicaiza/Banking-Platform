@@ -1,8 +1,41 @@
 {
   "components": {
     "schemas": {
+      "AplazamientoItem": {
+        "description": "Por qué el aviso no salió en su momento y hasta cuándo esperó.",
+        "properties": {
+          "hastaUtc": {
+            "format": "date-time",
+            "title": "Hastautc",
+            "type": "string"
+          },
+          "motivo": {
+            "title": "Motivo",
+            "type": "string"
+          },
+          "registradoUtc": {
+            "format": "date-time",
+            "title": "Registradoutc",
+            "type": "string"
+          }
+        },
+        "required": [
+          "motivo",
+          "registradoUtc",
+          "hastaUtc"
+        ],
+        "title": "AplazamientoItem",
+        "type": "object"
+      },
       "EnvioDetalle": {
         "properties": {
+          "aplazamientos": {
+            "items": {
+              "$ref": "#/components/schemas/AplazamientoItem"
+            },
+            "title": "Aplazamientos",
+            "type": "array"
+          },
           "asunto": {
             "title": "Asunto",
             "type": "string"
@@ -159,7 +192,8 @@
           "versionPlantilla",
           "viasMinimas",
           "proximoUtc",
-          "intentos"
+          "intentos",
+          "aplazamientos"
         ],
         "title": "EnvioDetalle",
         "type": "object"

@@ -53,6 +53,14 @@ class IntentoItem(CamelModel):
     fin_utc: datetime | None
 
 
+class AplazamientoItem(CamelModel):
+    """Por qué el aviso no salió en su momento y hasta cuándo esperó."""
+
+    motivo: str
+    registrado_utc: datetime
+    hasta_utc: datetime
+
+
 class EnvioDetalle(EnvioItem):
     remitente: str
     asunto: str
@@ -61,3 +69,4 @@ class EnvioDetalle(EnvioItem):
     vias_minimas: int
     proximo_utc: datetime | None
     intentos: list[IntentoItem]
+    aplazamientos: list[AplazamientoItem]

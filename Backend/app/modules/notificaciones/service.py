@@ -39,9 +39,11 @@ from app.modules.notificaciones.modelos import (
     Aviso,
     Canal,
     Paso,
+    en_una_linea,
     siguiente_paso,
 )
 from app.modules.notificaciones.schemas import (
+    AplazamientoItem,
     EnvioDetalle,
     EnvioItem,
     FiltrosEnvios,
@@ -82,7 +84,8 @@ def encolar(conn: Connection, aviso: Aviso) -> int:
                 409, "AVISO_INCOMPATIBLE", "El aviso ya existe con otro contenido."
             )
         return id_envio
-    return repository.insertar(conn, aviso, institucion_actual(conn).nombre[:150])
+    remitente = en_una_linea(institucion_actual(conn).nombre)[:150]
+    return repository.insertar(conn, aviso, remitente)
 
 
 # --- Despacho ----------------------------------------------------------------------
@@ -409,7 +412,7 @@ def obtener(conn: Connection, id_envio: int) -> EnvioDetalle:
     encontrado = repository.detalle(conn, id_envio)
     if encontrado is None:
         raise problema(404, "ENVIO_NO_ENCONTRADO", "El envío no existe.")
-    fila, intentos = encontrado
+    fila, intentos, aplazamientos = encontrado
     return EnvioDetalle(
         **_item(fila),
         remitente=fila["Remitente"],
@@ -430,5 +433,13 @@ def obtener(conn: Connection, id_envio: int) -> EnvioDetalle:
                 fin_utc=_utc(i["FinUtc"]),
             )
             for i in intentos
+        ],
+        aplazamientos=[
+            AplazamientoItem(
+                motivo=a["Motivo"],
+                registrado_utc=a["RegistradoUtc"].replace(tzinfo=UTC),
+                hasta_utc=a["HastaUtc"].replace(tzinfo=UTC),
+            )
+            for a in aplazamientos
         ],
     )

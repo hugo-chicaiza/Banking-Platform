@@ -1,5 +1,5 @@
 -- multientidad: una-vez
-/* NOT-I01.1 (#836) · Envíos de avisos, sus intentos por canal y el orden de canales.
+/* NOT-I01.1 (#836) · Envíos de avisos, sus intentos por canal, sus aplazamientos y el orden de canales.
    El contenido enviado no se modifica ni se borra; el destino se guarda enmascarado. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -109,6 +109,27 @@ BEGIN
         @level0type=N'SCHEMA', @level0name=N'Notificaciones', @level1type=N'TABLE', @level1name=N'Intento';
 END;
 
+IF OBJECT_ID(N'Notificaciones.Aplazamiento', N'U') IS NULL
+BEGIN
+    -- Por qué un envío no salió en su momento. Se conserva aunque después se entregue.
+    CREATE TABLE Notificaciones.Aplazamiento (
+        IdEntidad smallint NOT NULL CONSTRAINT DF_Aplazamiento_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdAplazamiento bigint IDENTITY(1,1) NOT NULL,
+        IdEnvio bigint NOT NULL,
+        Motivo varchar(40) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        RegistradoUtc datetime2(3) NOT NULL
+            CONSTRAINT DF_Aplazamiento_Registrado DEFAULT SYSUTCDATETIME(),
+        HastaUtc datetime2(3) NOT NULL,
+        CONSTRAINT PK_Aplazamiento PRIMARY KEY (IdEntidad, IdAplazamiento),
+        CONSTRAINT FK_Aplazamiento_Envio FOREIGN KEY (IdEntidad, IdEnvio)
+            REFERENCES Notificaciones.Envio(IdEntidad, IdEnvio)
+    );
+    CREATE INDEX IX_Aplazamiento_Envio ON Notificaciones.Aplazamiento(IdEntidad, IdEnvio);
+    EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Propia',
+        @level0type=N'SCHEMA', @level0name=N'Notificaciones', @level1type=N'TABLE', @level1name=N'Aplazamiento';
+END;
+
 IF OBJECT_ID(N'Notificaciones.OrdenCanal', N'U') IS NULL
 BEGIN
     -- IdCliente nulo: vale para toda la entidad. Evento nulo: vale para todos los eventos.
@@ -187,6 +208,19 @@ BEGIN
 END;
 ');
 
+IF OBJECT_ID(N'Notificaciones.trg_Aplazamiento_Inmutable', N'TR') IS NULL
+EXEC(N'
+CREATE TRIGGER Notificaciones.trg_Aplazamiento_Inmutable
+ON Notificaciones.Aplazamiento
+AFTER UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (SELECT 1 FROM deleted)
+        THROW 57952, ''Los aplazamientos de un envio no se modifican ni se eliminan.'', 1;
+END;
+');
+
 IF NOT EXISTS (SELECT 1 FROM sys.security_policies
                WHERE object_id = OBJECT_ID(N'Aislamiento.Entidad_Notificaciones'))
     EXEC(N'CREATE SECURITY POLICY Aislamiento.Entidad_Notificaciones
@@ -194,6 +228,8 @@ IF NOT EXISTS (SELECT 1 FROM sys.security_policies
         ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Notificaciones.Envio,
         ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Notificaciones.Intento,
         ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Notificaciones.Intento,
+        ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Notificaciones.Aplazamiento,
+        ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Notificaciones.Aplazamiento,
         ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Notificaciones.OrdenCanal,
         ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Notificaciones.OrdenCanal
         WITH (STATE = ON, SCHEMABINDING = ON);');
@@ -204,12 +240,14 @@ IF NOT EXISTS (SELECT 1 FROM sys.security_policies
          AND predicate_type_desc IN ('FILTER','BLOCK')
          AND target_object_id IN (OBJECT_ID(N'Notificaciones.Envio'),
                                   OBJECT_ID(N'Notificaciones.Intento'),
-                                  OBJECT_ID(N'Notificaciones.OrdenCanal'))) <> 6
+                                  OBJECT_ID(N'Notificaciones.Aplazamiento'),
+                                  OBJECT_ID(N'Notificaciones.OrdenCanal'))) <> 8
     THROW 57954, N'Falta aislamiento de notificaciones.', 1;
 
 IF DATABASE_PRINCIPAL_ID(N'multientidad_aplicacion') IS NOT NULL
     EXEC(N'GRANT SELECT, INSERT, UPDATE ON Notificaciones.Envio TO multientidad_aplicacion;
            GRANT SELECT, INSERT, UPDATE ON Notificaciones.Intento TO multientidad_aplicacion;
+           GRANT SELECT, INSERT ON Notificaciones.Aplazamiento TO multientidad_aplicacion;
            GRANT SELECT ON Notificaciones.OrdenCanal TO multientidad_aplicacion;');
 
 -- Sin valor guardado: 3 reintentos y canales simulados disponibles.

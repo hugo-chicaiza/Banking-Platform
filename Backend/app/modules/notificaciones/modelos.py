@@ -33,6 +33,11 @@ _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 _CONTROL_TEXTO = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 
 
+def en_una_linea(texto: str) -> str:
+    """Sin saltos ni caracteres de control: va en una cabecera del correo (ASVS 1.3.11)."""
+    return " ".join(_CONTROL.sub(" ", texto).split())
+
+
 @dataclass(frozen=True)
 class Aviso:
     """Un aviso para un socio (`id_cliente`) o un usuario interno (`id_usuario`).
