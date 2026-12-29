@@ -32,7 +32,7 @@ from app.integrations.conectores.sri import SRI, ComprobanteFirmado
 
 URL = "https://proveedor.example/consulta"
 PERMITIDOS = (Destino("proveedor.example", "/consulta"),)
-CEDULA = "1700000001"
+CEDULA = "9900000001"  # dato-sintetico: provincia inexistente
 CLAVE = "1" * 49
 
 
@@ -245,7 +245,7 @@ def _identidad(**cambios: str) -> bytes:
         pytest.param(b"<otra/>", id="otra_raiz"),
         pytest.param(b"<respuesta/>", id="sin_estado"),
         pytest.param(_identidad(estado="QUIZA"), id="estado_desconocido"),
-        pytest.param(_identidad(cedula="1700000002"), id="otra_persona"),
+        pytest.param(_identidad(cedula="9900000002"), id="otra_persona"),
         pytest.param(_identidad(fecha_nacimiento="ayer"), id="tipo_erroneo"),
         pytest.param(_identidad(fecha_defuncion="1980-01-01"), id="incoherente"),
         pytest.param(_identidad(extra="1"), id="campo_adicional"),
@@ -272,7 +272,7 @@ def test_respuesta_dudosa_nunca_es_aceptada(contenido):
     "dtd",
     [
         b'<!DOCTYPE respuesta [<!ENTITY x SYSTEM "file:///etc/passwd">]>',
-        b'<!DOCTYPE respuesta [<!ENTITY x "1700000001">]>',
+        b'<!DOCTYPE respuesta [<!ENTITY x "1">]>',
         b'<!DOCTYPE respuesta SYSTEM "https://proveedor.example/x.dtd">',
         b"<!DOCTYPE respuesta>",
     ],
@@ -326,7 +326,7 @@ def _no_debe_llamar(_: httpx.Request) -> httpx.Response:
         "https://proveedor.example:8443/consulta",
         "https://proveedor.example/otra",
         "https://proveedor.example/consulta/../otra",
-        "https://proveedor.example/consulta?cedula=1700000001",
+        "https://proveedor.example/consulta?dato=1",
         "https://usuario:clave@proveedor.example/consulta",
         "https://proveedor.example@otro.example/consulta",
         "https://127.0.0.1/consulta",
