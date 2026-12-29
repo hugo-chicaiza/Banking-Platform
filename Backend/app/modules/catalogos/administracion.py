@@ -694,13 +694,15 @@ _TIPOS_DIRECCION_VIGENCIA = replace(
     """,
 )
 
-_DATOS_PAIS = """CodigoPais AS id, Estado AS estado, CodigoPais AS codigoPais,
-    CodigoNumerico AS codigoNumerico, NombrePais AS nombrePais,
-    VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta"""
 _PAISES_VIGENCIA = replace(
     CATALOGOS["paises"],
     campos=(*CATALOGOS["paises"].campos, *_CAMPOS_VIGENCIA),
-    listar=f"SELECT {_DATOS_PAIS} FROM Catalogo.Paises ORDER BY NombrePais",
+    listar="""
+        SELECT CodigoPais AS id, Estado AS estado, CodigoPais AS codigoPais,
+               CodigoNumerico AS codigoNumerico, NombrePais AS nombrePais,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Paises ORDER BY NombrePais
+    """,
     actualizar="""
         UPDATE Catalogo.Paises SET
             NombrePais = CASE WHEN :c_nombrePais = 1 THEN :nombrePais ELSE NombrePais END,
@@ -709,16 +711,22 @@ _PAISES_VIGENCIA = replace(
             VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
         WHERE CodigoPais=:id
     """,
-    bloquear_vigencia=f"""SELECT {_DATOS_PAIS}
-        FROM Catalogo.Paises WITH (UPDLOCK,HOLDLOCK) WHERE CodigoPais=:id""",
+    bloquear_vigencia="""
+        SELECT CodigoPais AS id, Estado AS estado, CodigoPais AS codigoPais,
+               CodigoNumerico AS codigoNumerico, NombrePais AS nombrePais,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Paises WITH (UPDLOCK,HOLDLOCK) WHERE CodigoPais=:id
+    """,
 )
-_DATOS_CIUDAD = """CAST(IdCiudad AS varchar(10)) AS id, Estado AS estado,
-    CodigoPais AS codigoPais, Provincia AS provincia, Nombre AS nombre,
-    VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta"""
 _CIUDADES_VIGENCIA = replace(
     CATALOGOS["ciudades"],
     campos=(*CATALOGOS["ciudades"].campos, *_CAMPOS_VIGENCIA),
-    listar=f"SELECT {_DATOS_CIUDAD} FROM Catalogo.Ciudad ORDER BY CodigoPais, Provincia, Nombre",
+    listar="""
+        SELECT CAST(IdCiudad AS varchar(10)) AS id, Estado AS estado,
+               CodigoPais AS codigoPais, Provincia AS provincia, Nombre AS nombre,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Ciudad ORDER BY CodigoPais, Provincia, Nombre
+    """,
     actualizar="""
         UPDATE Catalogo.Ciudad SET
             Provincia = CASE WHEN :c_provincia = 1 THEN :provincia ELSE Provincia END,
@@ -728,8 +736,12 @@ _CIUDADES_VIGENCIA = replace(
             VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
         WHERE IdCiudad=TRY_CAST(:id AS int)
     """,
-    bloquear_vigencia=f"""SELECT {_DATOS_CIUDAD}
-        FROM Catalogo.Ciudad WITH (UPDLOCK,HOLDLOCK) WHERE IdCiudad=TRY_CAST(:id AS int)""",
+    bloquear_vigencia="""
+        SELECT CAST(IdCiudad AS varchar(10)) AS id, Estado AS estado,
+               CodigoPais AS codigoPais, Provincia AS provincia, Nombre AS nombre,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.Ciudad WITH (UPDLOCK,HOLDLOCK) WHERE IdCiudad=TRY_CAST(:id AS int)
+    """,
 )
 
 
