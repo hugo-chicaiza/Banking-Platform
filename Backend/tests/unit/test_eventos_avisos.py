@@ -21,6 +21,7 @@ from app.modules.auditoria import alertas
 from app.modules.clientes import aprobacion_documentos
 from app.modules.clientes import service as clientes
 from app.modules.notificaciones import eventos, repository, service
+from app.modules.notificaciones.plantillas import EVENTOS, Contexto, valores
 from app.modules.organizacion import repository as organizacion
 
 CUENTA = "4010000012345678"
@@ -96,6 +97,17 @@ def test_el_movimiento_dice_lo_necesario_y_oculta_la_cuenta(guardados):
 def test_debito_y_reverso(guardados, cambios, evento):
     eventos.movimiento(_conn_movimiento(**cambios), 9)
     assert guardados.avisos[0].evento == evento
+
+
+def test_un_movimiento_trae_los_datos_que_exige_su_plantilla(guardados):
+    """K-CAN-27: con una plantilla aprobada, no faltan datos para usarla."""
+    eventos.movimiento(_conn_movimiento(), 9)
+    (aviso,) = guardados.avisos
+    datos = valores(aviso, Contexto("Ana", "Coop", None))
+    assert all(datos[v] for v in EVENTOS[aviso.evento].exigidas)
+    assert (datos["monto"], datos["referencia"]) == ("50,00 dólares", "DEP-000123")
+    assert datos["fecha"] == "28/12/2026 a las 10:15"
+    assert CUENTA not in str(datos)
 
 
 def test_si_el_aviso_no_se_guarda_la_operacion_falla(guardados, monkeypatch):
