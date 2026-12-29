@@ -85,6 +85,7 @@ def _dibujar(
     campos: list[tuple[str, object]],
     estado: str,
     reimpresion: bool,
+    rotulo_persona: str,
 ) -> None:
     datos = dict(campos)
     pdf.set_margins(_MARGEN, _MARGEN, _MARGEN)
@@ -118,7 +119,11 @@ def _dibujar(
         "En ventanilla",
     ):
         if etiqueta in datos:
-            _fila(pdf, etiqueta, datos[etiqueta])
+            _fila(
+                pdf,
+                rotulo_persona if etiqueta == "En ventanilla" else etiqueta,
+                datos[etiqueta],
+            )
 
     _separador(pdf)
     for etiqueta, valor in campos:
@@ -138,12 +143,14 @@ def generar_recibo(
     campos: list[tuple[str, object]],
     estado: str,
     reimpresion: bool,
+    *,
+    rotulo_persona: str = "En ventanilla",
 ) -> bytes:
     # Medir con el mismo ancho, fuente y saltos que se usarán para imprimir.
     medida = FPDF(unit="mm", format=(_ANCHO, 297))
-    _dibujar(medida, institucion, campos, estado, reimpresion)
+    _dibujar(medida, institucion, campos, estado, reimpresion, rotulo_persona)
     pdf = FPDF(unit="mm", format=(_ANCHO, medida.get_y() + _MARGEN))
     pdf.set_title("Comprobante de ventanilla")
     pdf.viewer_preferences = ViewerPreferences(print_scaling="None")
-    _dibujar(pdf, institucion, campos, estado, reimpresion)
+    _dibujar(pdf, institucion, campos, estado, reimpresion, rotulo_persona)
     return bytes(pdf.output())
