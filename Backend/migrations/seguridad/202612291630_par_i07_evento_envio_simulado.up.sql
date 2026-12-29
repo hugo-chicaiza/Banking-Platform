@@ -13,7 +13,7 @@ BEGIN TRY
         WHERE CodigoEvento = @codigo
     )
         INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
-        VALUES (@codigo, 'transacciones', 'Sensible', 1);
+        VALUES ('TRX_COMPROBANTE_ENVIO_SIMULADO', 'transacciones', 'Sensible', 1);
     IF NOT EXISTS (
         SELECT 1 FROM Auditoria.TipoEvento WHERE CodigoEvento = @codigo
           AND Modulo = 'transacciones' AND Severidad = 'Sensible'

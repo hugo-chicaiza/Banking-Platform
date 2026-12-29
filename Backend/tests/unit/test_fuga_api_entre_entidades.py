@@ -335,6 +335,12 @@ def filas_de(
         return [{"objeto": 1}]
     if "SELECT TOP (1) Texto FROM Parametros.Etiqueta" in sql:
         return [{"texto": f"Socio {NOMBRE[e]}"}] if p["entidad"] == e else []
+    if sentencia is comprobantes.comprobante_verificacion._DISPONIBLE:
+        return [{"disponible": 0}]
+    if sentencia is comprobantes.diseno_comprobante._EXISTE:
+        return [{"objeto": 1}]
+    if sentencia is comprobantes.diseno_comprobante._LEER:
+        return []
     if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
         return [{"IdCampo": propio}]
     if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
@@ -752,7 +758,7 @@ def recibo(monkeypatch) -> None:
     monkeypatch.setattr(
         comprobantes,
         "generar_recibo",
-        lambda _i, lineas, *_, rotulo_persona: (
+        lambda _i, lineas, *_, rotulo_persona, diseno: (
             b"%PDF " + repr((lineas, rotulo_persona)).encode()
         ),
     )

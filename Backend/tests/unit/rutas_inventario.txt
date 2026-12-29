@@ -451,6 +451,8 @@ entidad GET /api/v1/parametros/personalizacion/etiquetas/{idioma}
 entidad GET /api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}
 entidad PUT /api/v1/parametros/personalizacion/etiquetas/{clave}/{idioma}
 entidad PUT /api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}
+entidad GET /api/v1/parametros/personalizacion/comprobantes/ventanilla
+entidad PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla
 entidad GET /api/v1/parametros/{clave}
 entidad POST /api/v1/parametros/{clave}/valores
 entidad DELETE /api/v1/parametros/{clave}/valores/{id_valor}
@@ -549,6 +551,8 @@ entidad GET /api/v1/transacciones
 entidad GET /api/v1/transacciones/motivos-reverso
 entidad GET /api/v1/transacciones/{idTransaccion}
 entidad GET /api/v1/transacciones/{idTransaccion}/comprobante
+entidad POST /api/v1/transacciones/comprobantes/verificar
+entidad POST /api/v1/transacciones/{idTransaccion}/comprobante/envio-simulado
 entidad POST /api/v1/transacciones/{idTransaccion}/reverso
 entidad GET /api/v1/usuarios
 entidad POST /api/v1/usuarios
