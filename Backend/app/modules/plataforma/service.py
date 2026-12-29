@@ -897,8 +897,12 @@ def _completos() -> HTTPException:
     )
 
 
-def _promover_vinculado(conn: Connection, fila: repository.Fila) -> None:
-    """Suma Administrador a quien ya ingresó, conservando sus demás roles."""
+def _promover_vinculado(
+    conn: Connection, fila: repository.Fila, deshacer: auth_service.Deshacer
+) -> None:
+    """Suma Administrador a quien ya ingresó, conservando sus demás roles. En
+    `deshacer` deja cómo devolver los roles del proveedor si la transacción no se
+    confirma."""
     anteriores = auth_service._roles(fila)
     nuevos = normalizar_roles([*anteriores, "ADMIN"], None)
     key = fila["KeyUsuario"]
@@ -910,13 +914,19 @@ def _promover_vinculado(conn: Connection, fila: repository.Fila) -> None:
             409, "ROLES_DESINCRONIZADOS", "La membresía no coincide con SQL."
         )
     auth_repository.actualizar_rol(conn, fila["UsuarioID"], ",".join(nuevos))
-    seleccion = auth_service._parametros_roles_workos(
-        sorted(slug_rol(rol) for rol in nuevos)
-    )
-    with auth_service._workos("update_organization_membership"):
+
+    def poner(roles: list[str]) -> None:
+        seleccion = auth_service._parametros_roles_workos(
+            sorted(slug_rol(rol) for rol in roles)
+        )
         auth_service.get_workos().user_management.update_organization_membership(
             organization_membership_id=membresia.id, **seleccion
         )
+
+    # Antes de la llamada: un fallo transitorio no confirma que no se aplicó
+    deshacer.append(lambda: poner(list(anteriores)))
+    with auth_service._workos("update_organization_membership"):
+        poner(list(nuevos))
     auth_service._revocar_sesiones(key)
 
 
@@ -926,6 +936,7 @@ def _conceder_administrador(
     alta: UsuarioCreate,
     usuario: Usuario,
     misma_entidad: bool,
+    deshacer: auth_service.Deshacer,
 ) -> tuple[int, str | None]:
     """(UsuarioID, qué se concedió). Sin concesión cuando es la invitación pendiente
     de la misma persona, que solo se reenvía."""
@@ -978,7 +989,7 @@ def _conceder_administrador(
     if fila["KeyUsuario"] is None:
         auth_repository.actualizar_rol(conn, id_usuario, ",".join(nuevos))
     else:
-        _promover_vinculado(conn, fila)
+        _promover_vinculado(conn, fila, deshacer)
     return id_usuario, "concedido"
 
 
@@ -994,14 +1005,19 @@ def agregar_administrador(
     destino = _destino_con_organizacion(id_entidad)
     with _en_la_entidad(destino, actor):
         alta = _alta_de_administrador(datos)
+        deshacer: auth_service.Deshacer = []
         try:
             with _transaccion_entidad_seguridad() as conn:
                 auth_service._serializar_cambios_administrativos(conn)
                 id_admin, concedido = _conceder_administrador(
-                    conn, datos, alta, usuario, misma_entidad
+                    conn, datos, alta, usuario, misma_entidad, deshacer
                 )
-        except IntegrityError:
-            raise auth_service._duplicado() from None
+        except Exception as exc:
+            # Tampoco si falla la confirmación: el rol no queda sin registro
+            auth_service._deshacer(deshacer)
+            if isinstance(exc, IntegrityError):
+                raise auth_service._duplicado() from None
+            raise
     if concedido:
         _auditar_concesion(
             id_entidad, actor, id_admin, f"Administrador de la entidad {concedido}"

@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.core.database import entidad as entidad_actual
 from app.core.security import plataforma
 from app.core.security.audit import EventoAuditoria
+from app.integrations import workos_client
 from app.main import app
 from app.modules.auth import agencias_repository
 from app.modules.auth import repository as auth_repository
@@ -868,13 +869,8 @@ def test_los_administradores_de_otra_entidad_no_cuentan(
     assert _agregar(cliente, SEGUNDO).status_code == 200
 
 
-def test_promueve_a_un_usuario_activo_conservando_sus_roles(
-    cliente: TestClient,
-    entorno: Entorno,
-    concedido: None,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Quitar el rol, cambiar el correo y devolverlo cuando queda un administrador."""
+def _sin_rol(cliente: TestClient, entorno: Entorno, monkeypatch: pytest.MonkeyPatch):
+    """El segundo ingresó, se le quitó el rol y cambió de correo."""
     _con_uno(entorno)
     assert _agregar(cliente, SEGUNDO).status_code == 200
     fila = entorno.base.usuarios[2][1]
@@ -905,7 +901,9 @@ def test_promueve_a_un_usuario_activo_conservando_sus_roles(
 
     def actualizar(*, organization_membership_id: str, **datos: object) -> None:
         cambios.append(datos)
-        roles["user_b"] = ",".join(datos["role_slugs"])  # type: ignore[arg-type]
+        roles["user_b"] = ",".join(
+            datos.get("role_slugs") or [datos["role_slug"]]  # type: ignore[arg-type,list-item]
+        )
 
     monkeypatch.setattr(workos, "list_organization_memberships", membresias)
     monkeypatch.setattr(workos, "update_organization_membership", actualizar)
@@ -916,6 +914,17 @@ def test_promueve_a_un_usuario_activo_conservando_sus_roles(
         lambda _conn, _id, rol: fila.update(RolesWorkOS=rol),
     )
     monkeypatch.setattr(agencias_repository, "asignaciones", lambda _conn, _id: ["001"])
+    return cambiado, fila, roles, cambios
+
+
+def test_promueve_a_un_usuario_activo_conservando_sus_roles(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Quitar el rol, cambiar el correo y devolverlo cuando queda un administrador."""
+    cambiado, fila, _roles, cambios = _sin_rol(cliente, entorno, monkeypatch)
 
     parcial = _agregar(cliente, cambiado | {"cedula": TERCERA["cedula"]})
     assert parcial.json()["code"] == "USUARIO_DUPLICADO"
@@ -927,6 +936,73 @@ def test_promueve_a_un_usuario_activo_conservando_sus_roles(
     assert sorted(fila["RolesWorkOS"].split(",")) == ["ADMIN", "CAJERO"]  # type: ignore[union-attr]
     assert sorted(cambios[0]["role_slugs"]) == ["org-admin", "org-cajero"]  # type: ignore[arg-type]
     assert _agregar(cliente, TERCERA).json()["code"] == "ADMINISTRADORES_COMPLETOS"
+
+
+def test_una_promocion_a_medias_no_deja_el_rol_en_el_proveedor(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cambiado, fila, roles, _cambios = _sin_rol(cliente, entorno, monkeypatch)
+
+    @contextmanager
+    def tx():
+        antes = dict(fila)
+        try:
+            yield MagicMock()
+        except BaseException:
+            fila.update(antes)  # como el rollback
+            raise
+
+    def falla(_key: str) -> None:
+        raise SQLAlchemyError("sin conexion")
+
+    monkeypatch.setattr(service, "_transaccion_entidad_seguridad", tx)
+    monkeypatch.setattr(auth_service, "_revocar_sesiones", falla)
+
+    r = _agregar(cliente, cambiado)
+
+    assert r.status_code == 503, r.text
+    assert roles["user_b"] == "org-cajero"
+    assert fila["RolesWorkOS"] == "CAJERO"
+
+    monkeypatch.setattr(auth_service, "_revocar_sesiones", lambda _key: None)
+    assert _agregar(cliente, cambiado).status_code == 200
+
+
+def test_la_entidad_principal_tambien_completa_hasta_dos(
+    cliente: TestClient,
+    entorno: Entorno,
+    concedido: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Sin organización en el registro vale WORKOS_ORGANIZATION_ID
+    monkeypatch.setattr(
+        workos_client,
+        "get_settings",
+        lambda: SimpleNamespace(workos_organization_id="org_principal"),
+    )
+    entorno.base.entidades[1]["IdOrganizacionWorkOS"] = None
+    entorno.base.matrices[1] = "001"
+    with entidad_actual.en_entidad(entidad_actual.Entidad(1)):
+        entorno.base.insertar_usuario(
+            None,
+            username=PRIMER_ADMIN["username"],
+            nombres="Ana",
+            apellidos="Prueba",
+            email=PRIMER_ADMIN["email"],
+            cedula=PRIMER_ADMIN["cedula"],
+            agencia_id=1,
+            rol="ADMIN",
+        )
+
+    r = _agregar(cliente, SEGUNDO, entidad=1)
+
+    assert r.status_code == 200, r.text
+    assert r.json()["vigentes"] == 2
+    tercero = _agregar(cliente, TERCERA, entidad=1)
+    assert tercero.json()["code"] == "ADMINISTRADORES_COMPLETOS"
 
 
 def test_dos_peticiones_a_la_vez_no_crean_dos(
