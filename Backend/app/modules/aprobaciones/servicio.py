@@ -53,6 +53,10 @@ class Delegacion:
         return {"idEncargo": self.id_encargo, "enNombreDe": self.delegante.sujeto}
 
 
+def delegable(operacion: Operacion) -> bool:
+    return not operacion.solo_plataforma and operacion.codigo not in NO_DELEGABLES
+
+
 def _cubre(actor: Actor, operacion: Operacion, agencia: str | None) -> bool:
     if agencia is None:
         return not operacion.agencia_asignada
@@ -98,8 +102,14 @@ class Servicio:
         self.identidad_vigente = resolver
         self.reloj = reloj
 
-    def delegaciones(self, actor: Actor) -> list[Delegacion]:
-        """Encargos vigentes hoy a favor del actor, con el delegante revalidado."""
+    def delegaciones(
+        self, actor: Actor, *, tolerante: bool = False
+    ) -> list[Delegacion]:
+        """Encargos vigentes hoy a favor del actor, con el delegante revalidado.
+
+        `tolerante` (lecturas): si no se puede verificar a un delegante, su encargo
+        no cuenta y el actor conserva su propia bandeja. Al decidir, se informa.
+        """
         # Separación de funciones: quien audita no decide por otro
         if "AUDITOR" in actor.roles:
             return []
@@ -112,7 +122,8 @@ class Servicio:
                     encargo.sujeto_delegante, actor.organizacion
                 )
             except HTTPException as error:
-                if error.status_code not in (403, 404):
+                omitidos = (403, 404, 503) if tolerante else (403, 404)
+                if error.status_code not in omitidos:
                     raise
                 continue
             resultado.append(Delegacion(encargo.id_encargo, delegante))
@@ -127,7 +138,7 @@ class Servicio:
     ) -> Delegacion | None:
         """El primer encargo que permite decidir esta solicitud. Nunca la propia
         ni la del delegante, y solo dentro de las agencias de ambos."""
-        if operacion.solo_plataforma or operacion.codigo in NO_DELEGABLES:
+        if not delegable(operacion):
             return None
         agencia = fila["IdAgencia"]
         if not _cubre(actor, operacion, agencia):

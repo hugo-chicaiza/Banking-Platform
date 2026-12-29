@@ -28,7 +28,7 @@ from app.modules.aprobaciones.contratos import (
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import Operacion
 from app.modules.aprobaciones.repositorio import consulta, obtener
-from app.modules.aprobaciones.servicio import Delegacion, Servicio
+from app.modules.aprobaciones.servicio import Delegacion, Servicio, delegable
 from app.modules.auth import agencias as contexto_agencias
 from app.modules.parametros import general
 
@@ -63,48 +63,51 @@ def puede_decidir(
     if operacion.permite_aprobar(actor):
         return True
     if delegaciones is None:
-        delegaciones = servicio.delegaciones(actor)
+        delegaciones = servicio.delegaciones(actor, tolerante=True)
     return servicio.delegacion_para(delegaciones, actor, operacion, fila) is not None
 
 
-_DELEGADAS = consulta("""SELECT IdSolicitud FROM Seguridad.SolicitudAprobacion
+_DELEGADAS = consulta("""SELECT IdSolicitud,CodigoTransaccion,TipoObjetivo,IdAgencia,
+        SolicitadoPor,IdInternoSolicitante FROM Seguridad.SolicitudAprobacion
     WHERE IdOrganizacion=:org AND Estado='Pendiente' AND CodigoTransaccion IN :codigos
-      AND SolicitadoPor<>:actor AND SolicitadoPor<>:delegante
-      AND IdInternoSolicitante<>:interno
-      AND (:global=1 OR IdAgencia IS NULL OR IdAgencia IN :agencias)""").bindparams(
-    bindparam("codigos", expanding=True), bindparam("agencias", expanding=True)
-)
+      AND SolicitadoPor<>:actor""").bindparams(bindparam("codigos", expanding=True))
 
 
 def _delegadas(servicio: Servicio, actor: Actor, delegaciones: list[Delegacion]) -> str:
-    """Pendientes ajenas que el actor puede decidir por un encargo (lista JSON)."""
-    ids: set[int] = set()
-    for delegacion in delegaciones:
-        delegante = delegacion.delegante
-        codigos = [
+    """Pendientes ajenas que el actor puede decidir por un encargo (lista JSON).
+    Con la misma regla que aplica la decisión."""
+    codigos = sorted(
+        {
             o.codigo
             for o in servicio.registro.operaciones()
-            if o.permite_aprobar(delegante) and not o.solo_plataforma
-        ]
-        if not codigos:
-            continue
-        with servicio.seguridad.connect() as seg:
-            ids.update(
-                seg.execute(
-                    _DELEGADAS,
-                    {
-                        "org": actor.organizacion,
-                        "codigos": codigos,
-                        "actor": actor.sujeto,
-                        "delegante": delegante.sujeto,
-                        "interno": delegante.id_interno,
-                        "global": int(delegante.global_admin),
-                        "agencias": list(delegante.agencias),
-                    },
-                )
-                .scalars()
-                .all()
+            if delegable(o)
+            and any(o.permite_aprobar(d.delegante) for d in delegaciones)
+        }
+    )
+    if not codigos:
+        return "[]"
+    with servicio.seguridad.connect() as seg:
+        filas = (
+            seg.execute(
+                _DELEGADAS,
+                {
+                    "org": actor.organizacion,
+                    "codigos": codigos,
+                    "actor": actor.sujeto,
+                },
             )
+            .mappings()
+            .all()
+        )
+    ids = []
+    for fila in filas:
+        operacion = servicio.registro.buscar(
+            fila["CodigoTransaccion"], fila["TipoObjetivo"]
+        )
+        if operacion is not None and servicio.delegacion_para(
+            delegaciones, actor, operacion, dict(fila)
+        ):
+            ids.append(fila["IdSolicitud"])
     return json.dumps(sorted(ids))
 
 
@@ -178,6 +181,7 @@ def listar(
     estado: str | None = None,
     *,
     ver_corte: bool = False,
+    delegaciones: list[Delegacion] | None = None,
 ) -> Bandeja:
     codigos = [
         o.codigo for o in servicio.registro.operaciones() if o.permite_aprobar(actor)
@@ -207,7 +211,8 @@ def listar(
         ORDER BY FechaSolicitud DESC,IdSolicitud DESC OFFSET :offset ROWS FETCH NEXT :limite ROWS ONLY""").bindparams(
         bindparam("agencias", expanding=True), bindparam("codigos", expanding=True)
     )
-    delegaciones = servicio.delegaciones(actor)
+    if delegaciones is None:
+        delegaciones = servicio.delegaciones(actor, tolerante=True)
     args = {
         "delegadas": _delegadas(servicio, actor, delegaciones),
         "org": actor.organizacion,
@@ -288,7 +293,7 @@ def notificaciones(
         ORDER BY COALESCE(FechaResolucion,FechaSolicitud) DESC,IdSolicitud DESC""").bindparams(
         bindparam("agencias", expanding=True), bindparam("codigos", expanding=True)
     )
-    delegaciones = servicio.delegaciones(actor)
+    delegaciones = servicio.delegaciones(actor, tolerante=True)
     delegadas = _delegadas(servicio, actor, delegaciones)
     with servicio.seguridad.connect() as seg:
         filas = (
@@ -327,7 +332,7 @@ def solicitud_global_por_objetivo(
     agencia: str | None = None,
 ) -> SolicitudResumen | None:
     actor.alcance(agencia)
-    delegaciones = servicio.delegaciones(actor)
+    delegaciones = servicio.delegaciones(actor, tolerante=True)
     puede_revisar = operacion.permite_aprobar(actor) or (
         servicio.delegacion_para(
             delegaciones,
@@ -371,6 +376,7 @@ def solicitud_global_por_objetivo(
 
 
 def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
+    delegaciones = None
     with servicio.seguridad.connect() as seg:
         fila = obtener(seg, id_, actor.organizacion)
         actor.alcance(fila["IdAgencia"])
@@ -383,13 +389,15 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
                 if error.status_code != 404:
                     raise
                 operacion = None
+            if operacion is not None and not operacion.permite_aprobar(actor):
+                delegaciones = servicio.delegaciones(actor, tolerante=True)
             autorizado = (
                 bool(_ROLES_SUPERVISION & set(actor.roles))
                 # Quien la resolvió (también un reemplazo) puede consultarla
                 or fila.get("ResueltoPor") == actor.sujeto
                 or (
                     operacion is not None
-                    and puede_decidir(servicio, actor, operacion, fila)
+                    and puede_decidir(servicio, actor, operacion, fila, delegaciones)
                 )
             )
         else:
@@ -414,7 +422,7 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
         delegante = _delegante(servicio, fila["IdEncargo"])
     return SolicitudDetalle(
         delegante=delegante,
-        **resumen(servicio, actor, fila).model_dump(),
+        **resumen(servicio, actor, fila, delegaciones).model_dump(),
         antes=contenido["antes"],
         despues=contenido["despues"],
         eventos=[

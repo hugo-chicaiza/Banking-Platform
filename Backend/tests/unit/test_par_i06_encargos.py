@@ -7,7 +7,9 @@ y ciclos (migración 202612291000) exigen SQL Server y no se prueban aquí.
 import json
 import re
 import sqlite3
+from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
@@ -17,6 +19,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.pool import StaticPool
 
+from app.core.api.errors import problema
 from app.core.database.db import seguridad
 from app.core.security.auth import Usuario, require_auth, usuario_actual
 from app.main import app
@@ -65,6 +68,8 @@ _ESQUEMA = (
     """CREATE TABLE Seguridad.SolicitudAprobacionEvento (IdEvento INTEGER PRIMARY KEY,
     IdSolicitud INT, EstadoAnterior TEXT, EstadoNuevo TEXT, Sujeto TEXT, Nombre TEXT,
     IdInterno INT, Comentario TEXT, FechaEvento DATETIME2)""",
+    """CREATE TABLE Auditoria.EventoPendiente (IdEvento TEXT, CodigoEvento TEXT,
+    Contenido TEXT)""",
 )
 
 
@@ -81,7 +86,7 @@ def motor():
 
     @event.listens_for(engine, "connect")
     def preparar(dbapi, _):
-        for esquema in ("Organizacion", "Seguridad"):
+        for esquema in ("Organizacion", "Seguridad", "Auditoria"):
             dbapi.execute(f"ATTACH DATABASE ':memory:' AS {esquema}")
         dbapi.create_function(
             "SYSUTCDATETIME", 0, lambda: datetime.now().isoformat(" ")
@@ -89,6 +94,7 @@ def motor():
 
     @event.listens_for(engine, "before_cursor_execute", retval=True)
     def sin_bloqueos(conn, cursor, sql, params, context, executemany):
+        sql = sql.replace("INSERT Auditoria.", "INSERT INTO Auditoria.")
         return re.sub(r"WITH ?\((?:UPD|HOLD|ROW)[A-Z, ]*\)", "", sql), params
 
     with engine.begin() as conn:
@@ -425,6 +431,13 @@ def test_encargo_se_registra_se_consulta_se_revoca_y_avisa(api, motor, monkeypat
     revocado = api.post(f"{BASE}/encargos/1/revocar")
     assert revocado.json()["estado"] == "Revocado", revocado.text
     assert api.post(f"{BASE}/encargos/1/revocar").status_code == 409
+    # Cada escritura deja su evento, con el antes, en la misma transacción
+    with motor.connect() as conn:
+        eventos = conn.execute(
+            text("SELECT CodigoEvento, Contenido FROM Auditoria.EventoPendiente")
+        ).all()
+    assert [e[0] for e in eventos] == ["ORG_ENCARGO_CREADO", "ORG_ENCARGO_REVOCADO"]
+    assert json.loads(eventos[1][1])["cambios"]["antes"]["estado"] == "Programado"
     monkeypatch.setattr(tareas, "get_engine", lambda _: motor)
     assert tareas.avisar_fin().modificados == 1
     assert tareas.avisar_fin().modificados == 0
@@ -466,3 +479,62 @@ def test_organigrama_con_puesto_critico_y_su_reemplazo(api):
         f"{BASE}/organigrama", params={"fecha": str(HOY + timedelta(days=1))}
     ).json()
     assert all(not c["ocupantes"] for c in manana["cargos"])
+
+
+def test_una_operacion_no_delegable_no_llega_al_reemplazo(motor, cola):
+    encargar(motor)
+    solicitud(motor)
+    original = cola.registro.obtener("PRUEBA", "Cosa")
+    registro = Registro()
+    registro.agregar(replace(original, solo_plataforma=True))
+    cola.registro = registro
+    quien = ACTORES["user_reemplazo"]
+    assert lecturas._delegadas(cola, quien, cola.delegaciones(quien)) == "[]"
+    with pytest.raises(HTTPException, match="SIN_PERMISO"):
+        aprobar(cola)
+
+
+def test_un_encargo_no_cruza_entidades(motor, cola):
+    """El delegante se revalida en la organización del actor: si no es de ella, el
+    proveedor de identidad lo niega y su encargo no vale."""
+    encargar(motor)
+    solicitud(motor)
+
+    def resolver(sujeto, organizacion):
+        if sujeto == "user_jefe":
+            raise problema(403, "ACTOR_NO_ACTIVO", "De otra entidad.")
+        return ACTORES[sujeto]
+
+    cola.identidad_vigente = resolver
+    assert cola.delegaciones(ACTORES["user_reemplazo"]) == []
+    with pytest.raises(HTTPException, match="SIN_PERMISO"):
+        aprobar(cola)
+
+
+def test_un_delegante_sin_verificar_no_tumba_la_bandeja_propia(motor, cola):
+    encargar(motor)
+
+    def resolver(sujeto, organizacion):
+        raise problema(503, "IDENTIDAD_NO_DISPONIBLE", "Sin proveedor.")
+
+    cola.identidad_vigente = resolver
+    quien = ACTORES["user_reemplazo"]
+    assert cola.delegaciones(quien, tolerante=True) == []
+    with pytest.raises(HTTPException, match="IDENTIDAD_NO_DISPONIBLE"):
+        cola.delegaciones(quien)
+
+
+def test_la_migracion_separa_entidades():
+    sql = (
+        Path(__file__).parents[2]
+        / "migrations/seguridad/202612291000_par_i06_organigrama.up.sql"
+    ).read_text(encoding="utf-8")
+    for tabla in ("Unidad", "Cargo", "Ocupacion", "Encargo"):
+        assert f"DF_{tabla}_IdEntidad" in sql
+        for predicado in ("FILTER", "BLOCK"):
+            assert re.search(
+                rf"ADD {predicado} PREDICATE \S+ ON Organizacion\.{tabla}\b", sql
+            )
+    referencias = re.findall(r"FOREIGN KEY \(([^)]*)\)", sql)
+    assert len(referencias) == 10
+    assert all(r.startswith("IdEntidad,") for r in referencias)

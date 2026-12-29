@@ -19,15 +19,15 @@ BEGIN TRANSACTION;
 INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
 SELECT e.CodigoEvento, e.Modulo, e.Severidad, e.EnTransaccion
 FROM (VALUES ('ORG_ORGANIGRAMA_CONSULTA', 'seguridad', 'Informativo', 0),
-             ('ORG_UNIDAD_CREADA', 'seguridad', 'Sensible', 0),
-             ('ORG_UNIDAD_EDITADA', 'seguridad', 'Sensible', 0),
-             ('ORG_CARGO_CREADO', 'seguridad', 'Sensible', 0),
-             ('ORG_CARGO_EDITADO', 'seguridad', 'Sensible', 0),
-             ('ORG_OCUPACION_CREADA', 'seguridad', 'Sensible', 0),
-             ('ORG_OCUPACION_CERRADA', 'seguridad', 'Sensible', 0),
+             ('ORG_UNIDAD_CREADA', 'seguridad', 'Sensible', 1),
+             ('ORG_UNIDAD_EDITADA', 'seguridad', 'Sensible', 1),
+             ('ORG_CARGO_CREADO', 'seguridad', 'Sensible', 1),
+             ('ORG_CARGO_EDITADO', 'seguridad', 'Sensible', 1),
+             ('ORG_OCUPACION_CREADA', 'seguridad', 'Sensible', 1),
+             ('ORG_OCUPACION_CERRADA', 'seguridad', 'Sensible', 1),
              ('ORG_ENCARGO_CONSULTA', 'seguridad', 'Informativo', 0),
-             ('ORG_ENCARGO_CREADO', 'seguridad', 'Seguridad', 0),
-             ('ORG_ENCARGO_REVOCADO', 'seguridad', 'Seguridad', 0),
+             ('ORG_ENCARGO_CREADO', 'seguridad', 'Seguridad', 1),
+             ('ORG_ENCARGO_REVOCADO', 'seguridad', 'Seguridad', 1),
              ('ORG_ENCARGO_FINALIZADO', 'seguridad', 'Seguridad', 0))
     AS e(CodigoEvento, Modulo, Severidad, EnTransaccion)
 WHERE NOT EXISTS (SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK, HOLDLOCK)
@@ -36,6 +36,12 @@ WHERE NOT EXISTS (SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK, HOLDLOCK)
 IF NOT EXISTS (SELECT 1 FROM Sistema.Tarea WITH (UPDLOCK, HOLDLOCK) WHERE Codigo = 'ORG_ENCARGO_FIN')
     INSERT Sistema.Tarea (Codigo, Descripcion, Modulo, Programacion, PermiteManual, VentanaEsperadaMin)
     VALUES ('ORG_ENCARGO_FIN', N'Aviso de encargos temporales terminados', 'Organizacion', 'diaria', 1, 1500);
+/* Tras una reversion con uso quedaron desactivados */
+UPDATE Auditoria.TipoEvento SET Estado = 'A'
+WHERE (CodigoEvento LIKE 'ORG[_]ENCARGO[_]%' OR CodigoEvento LIKE 'ORG[_]UNIDAD[_]%'
+       OR CodigoEvento LIKE 'ORG[_]CARGO[_]%' OR CodigoEvento LIKE 'ORG[_]OCUPACION[_]%'
+       OR CodigoEvento = 'ORG_ORGANIGRAMA_CONSULTA') AND Estado <> 'A';
+UPDATE Sistema.Tarea SET Estado = 'A' WHERE Codigo = 'ORG_ENCARGO_FIN' AND Estado <> 'A';
 
 COMMIT TRANSACTION;
 END TRY

@@ -29,7 +29,7 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.database.db import seguridad
-from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
+from app.core.security.auth import ROLES, Usuario, require_auth, require_roles
 from app.core.security.operador import auditar, exigir_id_interno
 from app.modules.parametros.service import hoy
 
@@ -259,6 +259,7 @@ router = APIRouter(
 Db = Annotated[Connection, Depends(seguridad)]
 Administra = Annotated[Usuario, Depends(require_roles("ADMIN"))]
 Consulta = Annotated[Usuario, Depends(require_roles("ADMIN", "SUPERVISOR", "AUDITOR"))]
+CualquierRol = Annotated[Usuario, Depends(require_roles(*ROLES))]
 Id = Annotated[int, Path(gt=0, le=2147483647)]
 
 
@@ -289,6 +290,22 @@ def _operacion(
                 if f"({numero})" in texto:
                     raise problema(409, codigo, mensaje) from None
             raise
+
+
+def _confirmar(
+    registro: Any,
+    conn: Connection,
+    despues: CamelModel,
+    antes: CamelModel | None = None,
+) -> None:
+    """El evento queda en la misma transacción: sin auditoría no hay cambio."""
+    registro.confirmar(
+        conn,
+        cambios={
+            "antes": antes.model_dump(mode="json", by_alias=True) if antes else None,
+            "despues": despues.model_dump(mode="json", by_alias=True),
+        },
+    )
 
 
 def _nombre(fila: Any) -> str:
@@ -463,7 +480,9 @@ def crear_unidad(
             select(_UNIDAD.c.IdUnidad).where(_UNIDAD.c.Codigo == datos.codigo)
         ).scalar_one()
         registro.id_registro = str(id_)
-        return _unidad(conn, id_)
+        creada = _unidad(conn, id_)
+        _confirmar(registro, conn, creada)
+        return creada
 
 
 @router.put("/unidades/{id_unidad}", response_model=Unidad)
@@ -481,14 +500,16 @@ def editar_unidad(
         request,
         conn,
         str(id_unidad),
-    ):
-        _unidad(conn, id_unidad)
+    ) as registro:
+        antes = _unidad(conn, id_unidad)
         conn.execute(
             update(_UNIDAD)
             .where(_UNIDAD.c.IdUnidad == id_unidad)
             .values(**_valores_unidad(datos))
         )
-        return _unidad(conn, id_unidad)
+        despues = _unidad(conn, id_unidad)
+        _confirmar(registro, conn, despues, antes)
+        return despues
 
 
 @router.post("/cargos", status_code=201, response_model=Cargo)
@@ -508,7 +529,9 @@ def crear_cargo(
             "CARGO_NO_ENCONTRADO",
         )
         registro.id_registro = str(fila["IdCargo"])
-        return _cargo(fila)
+        creado = _cargo(fila)
+        _confirmar(registro, conn, creado)
+        return creado
 
 
 @router.put("/cargos/{id_cargo}", response_model=Cargo)
@@ -527,15 +550,17 @@ def editar_cargo(
         request,
         conn,
         str(id_cargo),
-    ):
-        _fila(conn, consulta, "CARGO_NO_ENCONTRADO")
+    ) as registro:
+        antes = _cargo(_fila(conn, consulta, "CARGO_NO_ENCONTRADO"))
         _unidad(conn, datos.id_unidad)
         conn.execute(
             update(_CARGO)
             .where(_CARGO.c.IdCargo == id_cargo)
             .values(**_valores_cargo(datos))
         )
-        return _cargo(_fila(conn, consulta, "CARGO_NO_ENCONTRADO"))
+        despues = _cargo(_fila(conn, consulta, "CARGO_NO_ENCONTRADO"))
+        _confirmar(registro, conn, despues, antes)
+        return despues
 
 
 def _ocupacion(f: Any) -> Ocupacion:
@@ -585,7 +610,9 @@ def crear_ocupacion(
             "OCUPACION_NO_ENCONTRADA",
         )
         registro.id_registro = str(fila["IdOcupacion"])
-        return _ocupacion(fila)
+        creada = _ocupacion(fila)
+        _confirmar(registro, conn, creada)
+        return creada
 
 
 @router.patch("/ocupaciones/{id_ocupacion}", response_model=Ocupacion)
@@ -604,7 +631,7 @@ def cerrar_ocupacion(
         request,
         conn,
         str(id_ocupacion),
-    ):
+    ) as registro:
         fila = _fila(conn, consulta, "OCUPACION_NO_ENCONTRADA")
         if datos.hasta < fila["Desde"]:
             raise problema(422, "RANGO_INVALIDO", "El rango termina antes de empezar.")
@@ -613,7 +640,9 @@ def cerrar_ocupacion(
             .where(_OCUPACION.c.IdOcupacion == id_ocupacion)
             .values(Hasta=datos.hasta)
         )
-        return _ocupacion(_fila(conn, consulta, "OCUPACION_NO_ENCONTRADA"))
+        despues = _ocupacion(_fila(conn, consulta, "OCUPACION_NO_ENCONTRADA"))
+        _confirmar(registro, conn, despues, _ocupacion(fila))
+        return despues
 
 
 EstadoEncargo = Literal["Programado", "Vigente", "Terminado", "Revocado"]
@@ -680,7 +709,7 @@ def listar_encargos(request: Request, usuario: Consulta, conn: Db) -> list[Encar
 
 
 @router.get("/encargos/avisos", response_model=list[Encargo])
-def avisos_de_fin(request: Request, usuario: UsuarioActual, conn: Db) -> list[Encargo]:
+def avisos_de_fin(request: Request, usuario: CualquierRol, conn: Db) -> list[Encargo]:
     """Encargos propios (como delegante o reemplazo) que terminaron en los últimos días."""
     propio = exigir_id_interno(usuario.interno())
     desde = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=_DIAS_AVISO)
@@ -740,6 +769,7 @@ def crear_encargo(
             f"delegante={datos.id_delegante} reemplazo={datos.id_sustituto} "
             f"desde={datos.desde} hasta={datos.hasta}"
         )
+        _confirmar(registro, conn, creado)
         return creado
 
 
@@ -755,7 +785,7 @@ def revocar_encargo(
         request,
         conn,
         str(id_encargo),
-    ):
+    ) as registro:
         actual = _encargos(conn, ENCARGO.c.IdEncargo == id_encargo)
         if not actual:
             raise problema(404, "ENCARGO_NO_ENCONTRADO", "El registro no existe.")
@@ -769,4 +799,6 @@ def revocar_encargo(
                 FechaRevocacionUTC=datetime.now(UTC).replace(tzinfo=None),
             )
         )
-        return _encargos(conn, ENCARGO.c.IdEncargo == id_encargo)[0]
+        despues = _encargos(conn, ENCARGO.c.IdEncargo == id_encargo)[0]
+        _confirmar(registro, conn, despues, actual[0])
+        return despues

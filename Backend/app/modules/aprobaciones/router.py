@@ -34,7 +34,7 @@ from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.motores import motor
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.aprobaciones.servicio import Servicio
+from app.modules.aprobaciones.servicio import Servicio, delegable
 from app.modules.auth.agencias import exigir_matriz
 
 
@@ -110,6 +110,7 @@ def alcance_operativo(actor: Actor, usuario, agencia: str | None) -> None:
 @router.get("/accesos")
 def accesos(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict[str, Any]:
     ver_corte = lecturas.puede_ver_corte(usuario)
+    delegaciones = cola.delegaciones(actor, tolerante=True)
     propia = lecturas.listar(
         cola,
         actor,
@@ -118,6 +119,7 @@ def accesos(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict[str, Any]
         1,
         None if actor.global_admin else usuario.agencia(),
         ver_corte=ver_corte,
+        delegaciones=delegaciones,
     )
     operaciones = [
         op
@@ -125,12 +127,10 @@ def accesos(actor: Actual, cola: Cola, usuario: UsuarioActual) -> dict[str, Any]
         if ver_corte or op.codigo != "CON-CORTE-E201"
     ]
     creador = any(set(actor.roles) & op.roles_ejecucion for op in operaciones)
-    delegaciones = cola.delegaciones(actor)
     aprobador = any(
         op.permite_aprobar(actor)
-        or any(
-            not op.solo_plataforma and op.permite_aprobar(d.delegante)
-            for d in delegaciones
+        or (
+            delegable(op) and any(op.permite_aprobar(d.delegante) for d in delegaciones)
         )
         for op in operaciones
     )
@@ -357,16 +357,8 @@ def _es_lectura_supervision(
         if error.status_code != 404:
             raise
         return True
-    return not lecturas.puede_decidir(
-        cola,
-        actor,
-        operacion,
-        {
-            "IdAgencia": datos.id_agencia,
-            "SolicitadoPor": datos.solicitante.sujeto,
-            "IdInternoSolicitante": datos.solicitante.id_interno,
-        },
-    )
+    # `puede_aprobar` ya considera los encargos vigentes
+    return not (operacion.permite_aprobar(actor) or datos.puede_aprobar)
 
 
 @router.get("/{idSolicitud}", response_model=SolicitudDetalle)
