@@ -13,6 +13,7 @@ from app.core.security import exportaciones
 from app.core.security.auth import UsuarioActual, require_auth
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.router import Actual, Cola
+from app.modules.catalogos import instituciones_financieras
 from app.modules.interbancarias import (
     archivo_recibido,
     lotes,
@@ -77,13 +78,10 @@ def instituciones(
 ) -> list[Institucion]:
     ordenes.exigir(actor, _agencia(usuario, actor), ordenes.LECTURA)
     with cola.cooperativa.connect() as conn:
-        filas = conn.execute(
-            text("""
-            SELECT IdInstitucion AS id_institucion,Codigo AS codigo,Nombre AS nombre
-            FROM Catalogo.InstitucionFinanciera WHERE Activa=1 ORDER BY Nombre,IdInstitucion
-        """)
-        ).mappings()
-        return [Institucion.model_validate(dict(fila)) for fila in filas]
+        return [
+            Institucion.model_validate(dict(fila))
+            for fila in instituciones_financieras.seleccionables(conn)
+        ]
 
 
 @router.post("/ordenes", status_code=202)
