@@ -24,6 +24,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
+from app.core.security.cuentas import NumeroProtegido
 from app.modules.boveda.schemas import IdInt, TipoBoveda
 from app.modules.clientes.service import validar_cedula_ecuatoriana, validar_ruc
 
@@ -236,7 +237,7 @@ class PropuestaCierreAgencia(CierreAgencia):
 
 class CuentaAsignada(CamelModel):
     id_cuenta: int
-    numero_cuenta: str
+    numero_cuenta: NumeroProtegido
     estado: str
 
 
