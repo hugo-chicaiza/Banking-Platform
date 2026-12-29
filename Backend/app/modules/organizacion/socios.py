@@ -1,6 +1,6 @@
 """PAR-I01 · Intermediación solo con socios (COMF art. 445).
 
-Socio: titular con una cuenta activa de certificados de aportación. Rige lo que sea
+Socio: titular de una cuenta de certificados de aportación ni cerrada ni redimida. Rige lo que sea
 intermediación nueva (captar o colocar); devolver o cobrar lo ya contratado no pasa por
 aquí. Sin tipo de cooperativa registrado no se restringe nada.
 """
@@ -10,19 +10,29 @@ from sqlalchemy import Connection, text
 from app.core.api.errors import problema
 from app.modules.organizacion import repository
 
-_APORTACIONES = """
+# Socio mientras su cuenta de certificados no esté cerrada ni redimida del todo:
+# inactiva o bloqueada sigue siéndolo; pendiente del primer aporte, todavía no.
+_ES_SOCIO = text("""
+    SELECT COUNT(*)
     FROM Cuentas.Cuenta AS c
     JOIN ProductosFinancieros.SubProducto AS s ON s.IdSubProducto=c.IdSubProducto
     JOIN ProductosFinancieros.Producto AS p ON p.IdProducto=s.IdProducto
     JOIN ProductosFinancieros.TipoProducto AS t ON t.IdTipoProducto=p.IdTipoProducto
     WHERE t.Codigo='CERTIFICADO_APORTACION' AND s.CodigoSubProducto='APO001-STD'
-"""
-_ES_SOCIO = text(
-    f"SELECT COUNT(*){_APORTACIONES} AND c.IdCliente=:cliente AND c.Estado='Activa'"  # nosec B608 - constante
-)
-_ES_APORTACIONES = text(
-    f"SELECT COUNT(*){_APORTACIONES} AND c.IdCuenta=:cuenta"  # nosec B608 - constante
-)
+      AND c.IdCliente=:cliente
+      AND c.Estado NOT IN ('Cerrada','Anulada','PendienteDeposito')
+      AND NOT EXISTS (SELECT 1 FROM Cuentas.RedencionAportes AS r
+                      WHERE r.IdCuenta=c.IdCuenta AND r.MontoPagado>=r.MontoNeto)
+""")
+_ES_APORTACIONES = text("""
+    SELECT COUNT(*)
+    FROM Cuentas.Cuenta AS c
+    JOIN ProductosFinancieros.SubProducto AS s ON s.IdSubProducto=c.IdSubProducto
+    JOIN ProductosFinancieros.Producto AS p ON p.IdProducto=s.IdProducto
+    JOIN ProductosFinancieros.TipoProducto AS t ON t.IdTipoProducto=p.IdTipoProducto
+    WHERE t.Codigo='CERTIFICADO_APORTACION' AND s.CodigoSubProducto='APO001-STD'
+      AND c.IdCuenta=:cuenta
+""")
 
 
 def _regla(conn: Connection) -> tuple[str | None, str | None]:

@@ -29,6 +29,7 @@ from app.modules.organizacion.schemas import (
     PropuestaReasignacion,
     PropuestaTipoOficina,
 )
+from app.modules.parametros.service import hoy as hoy_contable
 
 CODIGO_BAJA = "ORG-AGENCIA-EDITAR"
 TIPO_OBJETIVO = "Agencia"
@@ -312,6 +313,12 @@ class AutorizacionSegmento:
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         datos = _validar(PropuestaAutorizacion, contenido)
+        if datos.vigente_desde < hoy:
+            raise problema(
+                422,
+                "VIGENCIA_PASADA",
+                "La autorización no puede regir desde una fecha anterior a hoy.",
+            )
         cambio = datos.model_dump(mode="json", by_alias=True)
         # La transacción se comprueba al pedirlo, sin guardar nada
         punto = conn.begin_nested()
@@ -324,12 +331,13 @@ class AutorizacionSegmento:
         finally:
             punto.rollback()
         # El aprobador ve lo que rige hoy frente a lo que se pide
-        historia = autorizaciones.listar(conn, datos.segmento, datos.codigo_transaccion)
-        rige = next(
-            (f for f in historia if f["vigente_desde"] <= datos.vigente_desde), None
+        rige = autorizaciones.rige(
+            conn, datos.segmento, datos.codigo_transaccion, datos.vigente_desde
         )
         antes = (
-            AutorizacionRegistrada(**rige).model_dump(mode="json", by_alias=True)
+            AutorizacionRegistrada.model_validate(rige).model_dump(
+                mode="json", by_alias=True
+            )
             if rige
             else {}
         )
@@ -350,7 +358,10 @@ class AutorizacionSegmento:
         id_solicitud: int,
     ) -> None:
         datos = _validar(PropuestaAutorizacion, contenido)
-        autorizaciones.registrar(conn, datos.model_dump(), datos.actor)
+        # Aprobada días después: rige desde que se aprueba, nunca hacia atrás
+        fila = datos.model_dump()
+        fila["vigente_desde"] = max(datos.vigente_desde, hoy_contable())
+        autorizaciones.registrar(conn, fila, datos.actor)
 
 
 def _diferencias(conn: Connection, id_agencia: str) -> list[dict[str, str]]:

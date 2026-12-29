@@ -1,7 +1,6 @@
 """PAR-I01: intermediación solo con socios, operaciones autorizadas por segmento y lo
 que ve el aprobador."""
 
-import sqlite3
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -10,6 +9,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine, event, text
+from sqlalchemy.exc import ProgrammingError
 
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.creditos.desembolso_sis import AdaptadorDesembolso
@@ -67,12 +67,7 @@ def test_el_aporte_que_hace_socio_no_se_bloquea(monkeypatch):
 
 @pytest.fixture
 def base(monkeypatch):
-    # Como SQL Server, las columnas DATE vuelven como date
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"detect_types": sqlite3.PARSE_DECLTYPES},
-        native_datetime=True,
-    )
+    engine = create_engine("sqlite://")
 
     @event.listens_for(engine, "before_cursor_execute", retval=True)
     def sin_bloqueos(conn, cursor, sql, params, context, executemany):
@@ -357,3 +352,102 @@ def test_aprobar_otra_operacion_no_desactualiza_la_solicitud(base, monkeypatch):
         hoy(),
     )
     assert (plan.antes["permitida"], plan.despues["permitida"]) == (False, True)
+
+
+def test_la_suspension_rige_aunque_haya_una_autorizacion_programada(base):
+    manana = hoy() + timedelta(days=1)
+    _registrar(base, True, manana)
+    _registrar(base, False, hoy())
+    for fecha in (hoy(), manana):
+        fila = autorizaciones.rige(base, 3, "Deposito", fecha)
+        assert fila is not None and not fila["permitida"]
+    # La levanta una autorización posterior
+    _registrar(base, True, manana)
+    fila = autorizaciones.rige(base, 3, "Deposito", manana)
+    assert fila is not None and fila["permitida"]
+
+
+def test_no_se_pide_una_autorizacion_hacia_atras(base):
+    contenido = {
+        "segmento": 3,
+        "codigoTransaccion": "Deposito",
+        "permitida": True,
+        "vigenteDesde": (hoy() - timedelta(days=1)).isoformat(),
+        "motivo": "Tarde",
+        "actor": 4,
+    }
+    with pytest.raises(HTTPException) as error:
+        aprobacion.AutorizacionSegmento().preparar(
+            base,
+            Objetivo("AutorizacionOperacion", "3-Deposito", None),
+            contenido,
+            hoy(),
+        )
+    assert _codigo(error) == "VIGENCIA_PASADA"
+
+
+def test_sin_la_migracion_no_se_restringe_nada():
+    conn = MagicMock()
+    conn.execute.side_effect = ProgrammingError("", {}, Exception("42S02"))
+    assert autorizaciones.rige(conn, 3, "Deposito", hoy()) is None
+    conn.execute.side_effect = ProgrammingError("", {}, Exception("42000"))
+    with pytest.raises(ProgrammingError):
+        autorizaciones.listar(conn)
+
+
+@pytest.mark.parametrize(
+    "estado,pagado,socio",
+    [
+        ("Activa", None, True),
+        ("Inactiva", None, True),
+        ("Bloqueada", None, True),
+        ("Activa", 40, True),  # redención a medio pagar
+        ("Activa", 100, False),
+        ("Cerrada", None, False),
+        ("PendienteDeposito", None, False),
+    ],
+)
+def test_quien_es_socio(estado, pagado, socio):
+    engine = create_engine("sqlite://")
+    with engine.connect() as conn:
+        for sql in (
+            "ATTACH DATABASE ':memory:' AS Cuentas",
+            "ATTACH DATABASE ':memory:' AS ProductosFinancieros",
+            (
+                "CREATE TABLE Cuentas.Cuenta (IdCuenta INT, IdCliente INT, "
+                "IdSubProducto INT, Estado TEXT)"
+            ),
+            (
+                "CREATE TABLE Cuentas.RedencionAportes "
+                "(IdCuenta INT, MontoNeto INT, MontoPagado INT)"
+            ),
+            (
+                "CREATE TABLE ProductosFinancieros.SubProducto "
+                "(IdSubProducto INT, IdProducto INT, CodigoSubProducto TEXT)"
+            ),
+            (
+                "CREATE TABLE ProductosFinancieros.Producto "
+                "(IdProducto INT, IdTipoProducto INT)"
+            ),
+            (
+                "CREATE TABLE ProductosFinancieros.TipoProducto "
+                "(IdTipoProducto INT, Codigo TEXT)"
+            ),
+            "INSERT INTO ProductosFinancieros.SubProducto VALUES (1,1,'APO001-STD')",
+            "INSERT INTO ProductosFinancieros.Producto VALUES (1,1)",
+            (
+                "INSERT INTO ProductosFinancieros.TipoProducto VALUES "
+                "(1,'CERTIFICADO_APORTACION')"
+            ),
+        ):
+            conn.execute(text(sql))
+        conn.execute(
+            text("INSERT INTO Cuentas.Cuenta VALUES (1,9,1,:e)"), {"e": estado}
+        )
+        if pagado is not None:
+            conn.execute(
+                text("INSERT INTO Cuentas.RedencionAportes VALUES (1,100,:p)"),
+                {"p": pagado},
+            )
+        assert bool(conn.execute(socios._ES_SOCIO, {"cliente": 9}).scalar()) is socio
+    engine.dispose()
