@@ -31,7 +31,7 @@ Controles de cada pull request a `develop` (la revisión de otra persona todaví
 
 | Control | Backend | Frontend | Bloquea ante | Estado |
 |---|---|---|---|---|
-| Artefacto de producción sin pruebas ni funciones de desarrollo | `.github/empaquetar.py` (prueba en pytest) | `verificar-artefacto.mjs` sobre `dist` | código de prueba, ejemplos, simuladores o pantallas de desarrollo en lo que se publica | Obligatorio |
+| Artefacto de producción | `.github/empaquetar.py` (prueba en pytest) | `verificar-artefacto.mjs` sobre `dist` | pruebas, scripts, documentación, ejemplos, o rutas y pantallas de simuladores y laboratorios en lo que se publica | Obligatorio; el código simulado que sigue dentro de módulos de negocio, por separar |
 | Formato, lint y tipos | ruff, pyright | ESLint, TypeScript, build | cualquier error | Obligatorio |
 | Pruebas y cobertura | pytest con piso que solo sube | Vitest | una prueba que falla; en backend, además, cobertura bajo el piso | Obligatorio |
 | Control de acceso y aislamiento | pruebas de autorización, inventario de rutas, fuga entre entidades (sin base de datos) | pruebas de guardas | cualquier fallo (va dentro de las pruebas) | Obligatorio; la fuga contra SQL Server y las rutas aún no ejercidas, por activar |
@@ -54,7 +54,9 @@ Infraestructura como código: hoy no hay ninguna en los repositorios; si se aña
 - Lo crítico se corrige en **7 días** y en ningún caso supera un mes desde que sale el parche.
 - Las librerías sin vulnerabilidad conocida se actualizan al menos cada trimestre.
 - Los plazos se comprueban en cada cambio: en el backend no hay excepciones (cualquier vulnerabilidad bloquea); en el
-  frontend cada excepción de `audit-ci.jsonc` lleva fecha límite e issue y falla al vencer.
+  frontend cada excepción de `audit-ci.jsonc` lleva fecha límite e issue, falla al vencer y no alarga el plazo de la tabla.
+- Por separar del artefacto (hoy apagado por `app_env` o por bandera): HSM simulado, buró de crédito simulado,
+  simulador de avisos y las funciones de PIN de prueba de tarjetas.
 - Por activar (STD-I02.2): registrar la aprobación de cada alta de acceso a los repositorios.
 - Un dato inventado que el control de datos personales confunda con uno real se marca en la línea con `dato-sintetico`.
 - Revisión de componentes al menos cada trimestre y antes de cada publicación significativa; lo no usado se elimina.
