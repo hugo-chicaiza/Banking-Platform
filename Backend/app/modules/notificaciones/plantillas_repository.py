@@ -101,6 +101,7 @@ _CLIENTE = table(
     column("Nombres"),
     column("Apellidos"),
     column("RazonSocial"),
+    column("FechaNacimiento", Date),
     schema="Clientes",
 )
 _ABIERTAS = ("Borrador", "EnAprobacion")
@@ -121,9 +122,9 @@ def persona(conn: Connection, id_cliente: int) -> dict[str, Any] | None:
     c = _CLIENTE.c
     filas = _filas(
         conn.execute(
-            select(c.TipoCliente, c.Nombres, c.Apellidos, c.RazonSocial).where(
-                c.IdEntidad == _EN_CURSO, c.IdCliente == id_cliente
-            )
+            select(
+                c.TipoCliente, c.Nombres, c.Apellidos, c.RazonSocial, c.FechaNacimiento
+            ).where(c.IdEntidad == _EN_CURSO, c.IdCliente == id_cliente)
         )
     )
     return filas[0] if filas else None

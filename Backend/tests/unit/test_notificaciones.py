@@ -94,10 +94,11 @@ class Falsa:
                 return id_, e["aviso"].huella
         return None
 
-    def insertar(self, _conn, aviso, remitente):
+    def insertar(self, _conn, aviso, remitente, texto):
         id_ = len(self.envios) + 1
         self.envios[id_] = {
             "aviso": aviso,
+            "Texto": texto,
             "Remitente": remitente,
             "Estado": "Pendiente",
             "Rondas": 0,
@@ -127,7 +128,7 @@ class Falsa:
                 "IdUsuario": a.id_usuario,
                 "Remitente": e["Remitente"],
                 "Asunto": a.asunto,
-                "Texto": a.texto,
+                "Texto": e["Texto"],
                 "ViasMinimas": a.vias,
                 "Rondas": e["Rondas"],
                 "Ahora": self.reloj,

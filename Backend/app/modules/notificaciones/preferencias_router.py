@@ -160,6 +160,8 @@ def registrar_suscripcion(
             accion=datos.accion,
             medio=datos.medio,
             referencia=datos.referencia,
+            version_texto=datos.version_texto,
+            otorgante=datos.otorgante,
             por=autor,
         )
         registro.confirmar(conn)

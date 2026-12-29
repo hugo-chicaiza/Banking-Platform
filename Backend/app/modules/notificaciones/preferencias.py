@@ -6,13 +6,15 @@ salen siempre (K-CNS-36, K-FIR-20).
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
+from app.modules.clientes.relaciones import edad_en, relacion_vigente
+from app.modules.clientes.representacion_empresarial import regla_empresarial_vigente
 from app.modules.notificaciones import plantillas_repository, repository
 from app.modules.notificaciones import preferencias_repository as datos
 from app.modules.notificaciones.canales import CANALES
@@ -25,7 +27,14 @@ from app.modules.notificaciones.plantillas import (
 
 TipoEnvio = Literal["INFORMATIVO", "COMERCIAL"]
 Accion = Literal["ALTA", "CONFIRMACION", "BAJA", "OPOSICION"]
+Otorgante = Literal["TITULAR", "REPRESENTANTE"]
 Medio = Literal["OFICINA", "TELEFONO", "CORREO", "APP", "WHATSAPP", "SMS"]
+
+# Desde esta edad consiente el propio adolescente; antes, su tutor (K-DAT-20)
+_EDAD_CONSENTIMIENTO = 15
+# Lo comercial, de lunes a viernes. El cliente puede pedir otras horas (K-CNS-18)
+_ABRE_COMERCIAL, _CIERRA_COMERCIAL = time(8), time(20)
+_SABADO = 5
 
 # Acción: desde qué estado se admite. Lo informativo nace activo; lo comercial exige que
 # el cliente lo pida y luego lo confirme.
@@ -65,11 +74,11 @@ def _en_ventana(hora: time, desde: time, hasta: time) -> bool:
     return hora >= desde or hora < hasta  # cruza la medianoche
 
 
-def _abre(ahora: datetime, desde: time) -> datetime:
+def _abre(ahora: datetime, desde: time, *, laborables: bool) -> datetime:
     """La próxima vez que empieza la ventana, en UTC."""
     local = ahora - DESFASE
     apertura = datetime.combine(local.date(), desde)
-    if apertura <= local:
+    while apertura <= local or (laborables and apertura.weekday() >= _SABADO):
         apertura += timedelta(days=1)
     return apertura + DESFASE
 
@@ -105,22 +114,28 @@ def filtrar(
     ]
     if not alcanza:
         return Filtro(motivo="MONTO_MENOR_AL_MINIMO")
-    hora = (ahora - DESFASE).time()
+    comercial = tipo == "COMERCIAL"
+    local = ahora - DESFASE
+    dia_admitido = not comercial or local.weekday() < _SABADO
     abiertos: set[Canal] = set()
     esperas: list[datetime] = []
     for canal in alcanza:
         fila = preferencias.get(canal)
-        if (
-            fila is None
-            or fila["HoraDesde"] is None
-            or _en_ventana(hora, fila["HoraDesde"], fila["HoraHasta"])
-        ):
+        if fila is not None and fila["HoraDesde"] is not None:
+            desde, hasta = fila["HoraDesde"], fila["HoraHasta"]
+        elif comercial:
+            desde, hasta = _ABRE_COMERCIAL, _CIERRA_COMERCIAL
+        else:
+            abiertos.add(canal)
+            continue
+        if dia_admitido and _en_ventana(local.time(), desde, hasta):
             abiertos.add(canal)
         else:
-            esperas.append(_abre(ahora, fila["HoraDesde"]))
+            esperas.append(_abre(ahora, desde, laborables=comercial))
     if abiertos:
         return Filtro(canales=frozenset(abiertos))
-    return Filtro(motivo="FUERA_DE_HORARIO_PREFERIDO", proximo=min(esperas))
+    motivo = "FUERA_DE_HORARIO_COMERCIAL" if comercial else "FUERA_DE_HORARIO_PREFERIDO"
+    return Filtro(motivo=motivo, proximo=min(esperas))
 
 
 def para_envio(
@@ -147,11 +162,11 @@ def para_envio(
 # --- Administración ----------------------------------------------------------------
 
 
-def _nombre(conn: Connection, id_cliente: int) -> str:
+def _persona(conn: Connection, id_cliente: int) -> dict[str, Any]:
     fila = plantillas_repository.persona(conn, id_cliente)
     if fila is None:
         raise problema(404, "CLIENTE_NO_ENCONTRADO", "No se encontró el cliente.")
-    return nombre_de(fila)
+    return fila
 
 
 def nombre_de(fila: Mapping[str, Any]) -> str:
@@ -165,7 +180,7 @@ def es_juridico(fila: Mapping[str, Any]) -> bool:
 
 
 def obtener(conn: Connection, id_cliente: int) -> dict[str, Any]:
-    nombre = _nombre(conn, id_cliente)
+    nombre = nombre_de(_persona(conn, id_cliente))
     filas = datos.preferencias(conn, id_cliente)
     # El horario y el mínimo son uno solo para todos los canales
     una = next(iter(filas.values()), None)
@@ -194,6 +209,8 @@ def obtener(conn: Connection, id_cliente: int) -> dict[str, Any]:
                 "accion": h["Accion"],
                 "medio": h["Medio"],
                 "referencia": h["Referencia"],
+                "version_texto": h["VersionTexto"],
+                "otorgante": h["Otorgante"],
                 "registrado_utc": h["RegistradoUtc"],
             }
             for h in datos.historial(conn, id_cliente)
@@ -257,6 +274,53 @@ def _resumen(filas: Mapping[Canal, Mapping[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _representante(
+    conn: Connection, id_cliente: int, otorgante: Otorgante, hoy: date
+) -> int | None:
+    """Comprueba que autorice quien puede hacerlo. Devuelve el representante, si aplica.
+
+    Una empresa con varios representantes registrados no tiene uno solo que guardar: quién
+    firmó consta en el documento de respaldo.
+    """
+    persona = _persona(conn, id_cliente)
+    juridico = es_juridico(persona)
+    if not juridico:
+        nacimiento = persona["FechaNacimiento"]
+        if nacimiento is None:
+            raise problema(
+                422,
+                "FECHA_NACIMIENTO_REQUERIDA",
+                "Registre primero la fecha de nacimiento del cliente.",
+            )
+        if edad_en(nacimiento, hoy) >= _EDAD_CONSENTIMIENTO:
+            if otorgante != "TITULAR":
+                raise problema(
+                    422,
+                    "OTORGANTE_NO_VALIDO",
+                    "Desde los 15 años autoriza el propio cliente.",
+                )
+            return None
+    if otorgante != "REPRESENTANTE":
+        raise problema(
+            422,
+            "OTORGANTE_NO_VALIDO",
+            "Por una empresa autoriza su representante legal; por un menor de 15 años, "
+            "su tutor.",
+        )
+    vinculo = relacion_vigente(
+        conn, id_cliente, "RepresentanteLegal" if juridico else "Tutor", hoy
+    )
+    if vinculo is not None:
+        return int(vinculo["IdClienteRelacionado"])
+    if juridico and regla_empresarial_vigente(conn, id_cliente, hoy) is not None:
+        return None
+    raise problema(
+        422,
+        "REPRESENTANTE_NO_REGISTRADO",
+        "El cliente no tiene un representante vigente registrado.",
+    )
+
+
 def suscribir(
     conn: Connection,
     id_cliente: int,
@@ -266,6 +330,8 @@ def suscribir(
     medio: Medio,
     referencia: str | None,
     por: int,
+    version_texto: str | None = None,
+    otorgante: Otorgante | None = None,
 ) -> None:
     _bloquear(conn, id_cliente)
     actual = datos.ultima_accion(conn, id_cliente, tipo)
@@ -275,12 +341,27 @@ def suscribir(
             "SUSCRIPCION_NO_ADMITIDA",
             "Esa acción no corresponde al estado actual. Actualice la página.",
         )
-    if tipo == "COMERCIAL" and accion in ("ALTA", "CONFIRMACION") and not referencia:
-        raise problema(
-            422,
-            "REFERENCIA_REQUERIDA",
-            "Indique el documento o registro donde consta la autorización.",
-        )
+    id_representante = None
+    if tipo == "COMERCIAL" and accion in ("ALTA", "CONFIRMACION"):
+        if not referencia:
+            raise problema(
+                422,
+                "REFERENCIA_REQUERIDA",
+                "Indique el documento o registro donde consta la autorización.",
+            )
+        if accion == "CONFIRMACION":
+            # Confirma el mismo texto que ya autorizó
+            version_texto = datos.version_aceptada(conn, id_cliente, tipo)
+        if not version_texto:
+            raise problema(
+                422,
+                "VERSION_TEXTO_REQUERIDA",
+                "Indique la versión del texto que aceptó el cliente.",
+            )
+        if otorgante is None:
+            raise problema(422, "OTORGANTE_REQUERIDO", "Indique quién autoriza.")
+        hoy = (repository.ahora(conn) - DESFASE).date()
+        id_representante = _representante(conn, id_cliente, otorgante, hoy)
     datos.registrar(
         conn,
         id_cliente,
@@ -288,6 +369,9 @@ def suscribir(
         accion=accion,
         medio=medio,
         referencia=referencia,
+        version_texto=version_texto,
+        otorgante=otorgante,
+        id_representante=id_representante,
         por=por,
     )
 
@@ -299,7 +383,7 @@ def simular(
     conocido = EVENTOS.get(evento)
     if conocido is None:
         raise problema(422, "EVENTO_NO_VALIDO", "El evento no existe.")
-    _nombre(conn, id_cliente)
+    _persona(conn, id_cliente)
     filtro = para_envio(
         conn,
         evento=evento,

@@ -51,6 +51,7 @@ from app.modules.notificaciones.modelos import (
     en_una_linea,
     siguiente_paso,
 )
+from app.modules.notificaciones.plantillas import texto_del_sistema
 from app.modules.notificaciones.schemas import (
     AplazamientoItem,
     ContenidoCanal,
@@ -95,7 +96,7 @@ def encolar(conn: Connection, aviso: Aviso) -> int:
             )
         return id_envio
     remitente = en_una_linea(institucion_actual(conn).nombre)[:150]
-    id_envio = repository.insertar(conn, aviso, remitente)
+    id_envio = repository.insertar(conn, aviso, remitente, texto_del_sistema(aviso))
     plantillas_service.componer_aviso(conn, id_envio, aviso, remitente)
     return id_envio
 

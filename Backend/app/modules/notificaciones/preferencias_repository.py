@@ -46,6 +46,9 @@ _SUSCRIPCION = table(
     column("Accion", String),
     column("Medio", String),
     column("Referencia", Unicode),
+    column("VersionTexto", Unicode),
+    column("Otorgante", String),
+    column("IdRepresentante"),
     column("RegistradoPor"),
     column("RegistradoUtc", DateTime),
     schema="Notificaciones",
@@ -100,11 +103,30 @@ def ultima_accion(conn: Connection, id_cliente: int, tipo: str) -> str | None:
     ).scalar_one_or_none()
 
 
+def version_aceptada(conn: Connection, id_cliente: int, tipo: str) -> str | None:
+    """La versión del texto que consta en el último registro."""
+    s = _SUSCRIPCION.c
+    return conn.execute(
+        select(s.VersionTexto)
+        .where(s.IdEntidad == _EN_CURSO, s.IdCliente == id_cliente, s.TipoEnvio == tipo)
+        .order_by(s.IdSuscripcion.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+
+
 def historial(conn: Connection, id_cliente: int) -> list[dict[str, Any]]:
     s = _SUSCRIPCION.c
     filas = (
         conn.execute(
-            select(s.TipoEnvio, s.Accion, s.Medio, s.Referencia, s.RegistradoUtc)
+            select(
+                s.TipoEnvio,
+                s.Accion,
+                s.Medio,
+                s.Referencia,
+                s.VersionTexto,
+                s.Otorgante,
+                s.RegistradoUtc,
+            )
             .where(s.IdEntidad == _EN_CURSO, s.IdCliente == id_cliente)
             .order_by(s.IdSuscripcion.desc())
             .limit(100)
@@ -123,6 +145,9 @@ def registrar(
     accion: str,
     medio: str,
     referencia: str | None,
+    version_texto: str | None,
+    otorgante: str | None,
+    id_representante: int | None,
     por: int,
 ) -> None:
     conn.execute(
@@ -132,6 +157,9 @@ def registrar(
             Accion=accion,
             Medio=medio,
             Referencia=null() if referencia is None else referencia,
+            VersionTexto=null() if version_texto is None else version_texto,
+            Otorgante=null() if otorgante is None else otorgante,
+            IdRepresentante=null() if id_representante is None else id_representante,
             RegistradoPor=por,
         )
     )

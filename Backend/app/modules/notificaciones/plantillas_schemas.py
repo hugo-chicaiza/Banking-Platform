@@ -10,7 +10,7 @@ from pydantic import AfterValidator, ConfigDict, Field, model_validator
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
 from app.modules.notificaciones.modelos import Canal, Categoria
 from app.modules.notificaciones.plantillas import Segmento
-from app.modules.notificaciones.preferencias import Accion, Medio, TipoEnvio
+from app.modules.notificaciones.preferencias import Accion, Medio, Otorgante, TipoEnvio
 
 EstadoVersion = Literal["Borrador", "EnAprobacion", "Aprobada", "Descartada"]
 _CONTROL = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]")
@@ -162,6 +162,8 @@ class SuscripcionRegistro(CamelModel):
     accion: Accion
     medio: Medio
     referencia: str | None
+    version_texto: str | None
+    otorgante: Otorgante | None
     registrado_utc: datetime
 
 
@@ -214,6 +216,22 @@ class SuscripcionNueva(CamelModel):
     referencia: (
         Annotated[str, Field(max_length=100), AfterValidator(_una_linea)] | None
     ) = None
+    # Solo en una autorización comercial; al confirmar rige la versión ya aceptada
+    version_texto: (
+        Annotated[str, Field(max_length=80), AfterValidator(_una_linea)] | None
+    ) = None
+    otorgante: Otorgante | None = None
+
+    @model_validator(mode="after")
+    def _autorizacion(self) -> Self:
+        comercial = self.tipo == "COMERCIAL"
+        if self.version_texto and not (comercial and self.accion == "ALTA"):
+            raise ValueError("La versión del texto va solo al autorizar.")
+        if self.otorgante and not (
+            comercial and self.accion in ("ALTA", "CONFIRMACION")
+        ):
+            raise ValueError("Quién autoriza va solo en una autorización.")
+        return self
 
 
 class SimulacionEntrada(CamelModel):

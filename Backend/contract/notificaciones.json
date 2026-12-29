@@ -1143,6 +1143,21 @@
             "title": "Medio",
             "type": "string"
           },
+          "otorgante": {
+            "anyOf": [
+              {
+                "enum": [
+                  "TITULAR",
+                  "REPRESENTANTE"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Otorgante"
+          },
           "referencia": {
             "anyOf": [
               {
@@ -1162,6 +1177,18 @@
             ],
             "title": "Tipo",
             "type": "string"
+          },
+          "versionTexto": {
+            "anyOf": [
+              {
+                "maxLength": 80,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versiontexto"
           }
         },
         "required": [
@@ -1196,6 +1223,21 @@
             "title": "Medio",
             "type": "string"
           },
+          "otorgante": {
+            "anyOf": [
+              {
+                "enum": [
+                  "TITULAR",
+                  "REPRESENTANTE"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Otorgante"
+          },
           "referencia": {
             "anyOf": [
               {
@@ -1219,6 +1261,17 @@
             ],
             "title": "Tipo",
             "type": "string"
+          },
+          "versionTexto": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Versiontexto"
           }
         },
         "required": [
@@ -1226,6 +1279,8 @@
           "accion",
           "medio",
           "referencia",
+          "versionTexto",
+          "otorgante",
           "registradoUtc"
         ],
         "title": "SuscripcionRegistro",

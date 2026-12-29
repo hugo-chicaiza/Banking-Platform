@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.core.documentos import ErrorDocumento, obtener_servicio, problema_documento
+from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.notificaciones import plantillas_repository as datos
 from app.modules.notificaciones.adjuntos import MAX_ADJUNTOS, Archivo
@@ -365,8 +366,17 @@ def almacenar(archivo: Archivo) -> Any:
     """Analiza, cifra y guarda el PDF. Fuera de toda transacción de la base."""
     try:
         return obtener_servicio().guardar(
-            archivo.contenido, origen=ORIGEN, tipos=("application/pdf",)
+            archivo.contenido,
+            origen=ORIGEN,
+            tipos=("application/pdf",),
+            analisis_adicional=analizar_clamav,
         )
+    except AnalisisNoDisponible:
+        raise problema(
+            503,
+            "ANALISIS_NO_DISPONIBLE",
+            "No se pudo analizar el archivo. Inténtelo más tarde.",
+        ) from None
     except ErrorDocumento as exc:
         raise problema_documento(exc) from None
 

@@ -25,6 +25,7 @@ SEGMENTOS: tuple[Segmento, ...] = get_args(Segmento)
 OBLIGATORIAS: frozenset[Categoria] = frozenset({"SEGURIDAD", "OPERACION", "COBRANZA"})
 
 MAX_SMS = 450
+PROTECCION = "Nunca le pediremos sus claves ni códigos de seguridad."
 _VARIABLE = re.compile(r"\{\{ *([a-z_]{1,30}) *\}\}")
 
 # Variable: (qué es, valor de ejemplo para la vista previa)
@@ -38,6 +39,10 @@ _COMUNES: dict[str, tuple[str, str]] = {
     "canal_reporte": (
         "Cómo comunicarse con la cooperativa para reportar o suspender",
         "comuníquese con Cooperativa de ejemplo al teléfono 022345678",
+    ),
+    "proteccion": (
+        "Recuerda que la cooperativa nunca pide claves",
+        PROTECCION,
     ),
     "baja": (
         "Cómo dejar de recibir estos avisos",
@@ -63,6 +68,8 @@ class Evento:
     nombre: str
     categoria: Categoria
     propias: tuple[str, ...] = ()
+    # Las que su texto no puede omitir
+    exigidas: tuple[str, ...] = ()
 
     @property
     def variables(self) -> dict[str, tuple[str, str]]:
@@ -70,14 +77,21 @@ class Evento:
 
 
 _MOVIMIENTO = ("monto", "cuenta", "fecha", "referencia")
+# Una operación rechazada puede no tener comprobante (K-CAN-27, K-CAN-20)
+_RECHAZO = ("monto", "cuenta", "fecha")
 _CUOTA = ("monto", "fecha_vencimiento", "numero_cuota")
 EVENTOS: dict[str, Evento] = {
     e.codigo: e
     for e in (
-        Evento("MOVIMIENTO_DEBITO", "Débito o retiro", "OPERACION", _MOVIMIENTO),
-        Evento("MOVIMIENTO_CREDITO", "Dinero recibido", "OPERACION", _MOVIMIENTO),
-        Evento("MOVIMIENTO_REVERSO", "Reverso", "OPERACION", _MOVIMIENTO),
-        Evento("OPERACION_RECHAZADA", "Operación rechazada", "OPERACION", _MOVIMIENTO),
+        *(
+            Evento(codigo, nombre, "OPERACION", _MOVIMIENTO, exigidas)
+            for codigo, nombre, exigidas in (
+                ("MOVIMIENTO_DEBITO", "Débito o retiro", _MOVIMIENTO),
+                ("MOVIMIENTO_CREDITO", "Dinero recibido", _MOVIMIENTO),
+                ("MOVIMIENTO_REVERSO", "Reverso", _MOVIMIENTO),
+                ("OPERACION_RECHAZADA", "Operación rechazada", _RECHAZO),
+            )
+        ),
         Evento("PIN_CAMBIADO", "Cambio de clave de la tarjeta", "SEGURIDAD"),
         Evento("AUTORIZADO_AGREGADO", "Persona autorizada agregada", "SEGURIDAD"),
         Evento("AUTORIZADO_RETIRADO", "Persona autorizada retirada", "SEGURIDAD"),
@@ -158,6 +172,11 @@ def revisar(evento: Evento, canal: Canal, asunto: str, cuerpo: str) -> list[str]
     en_cuerpo = set(_VARIABLE.findall(cuerpo))
     if evento.categoria in OBLIGATORIAS and "canal_reporte" not in en_cuerpo:
         faltas.append("Incluya {{canal_reporte}}: dónde reportar o suspender.")
+    if faltan := [v for v in evento.exigidas if v not in en_cuerpo]:
+        lista = ", ".join(f"{{{{{v}}}}}" for v in faltan)
+        faltas.append(f"Incluya los datos del movimiento: {lista}.")
+    if evento.categoria == "SEGURIDAD" and "proteccion" not in en_cuerpo:
+        faltas.append("Incluya {{proteccion}}: nunca se piden claves.")
     if evento.categoria not in OBLIGATORIAS and "baja" not in en_cuerpo:
         faltas.append("Incluya {{baja}}: cómo dejar de recibir estos avisos.")
     if evento.categoria == "OPERACION" and (
@@ -194,6 +213,14 @@ def dinero(monto: Decimal) -> str:
     return f"{texto} dólares"
 
 
+def texto_del_sistema(aviso: Aviso) -> str:
+    """Un aviso de seguridad recuerda que nunca se piden claves, si cabe (K-SEG-162)."""
+    if aviso.categoria != "SEGURIDAD":
+        return aviso.texto
+    completo = f"{aviso.texto.rstrip()} {PROTECCION}"
+    return completo if len(completo.encode("utf-16-le")) <= 4000 else aviso.texto
+
+
 def valores(aviso: Aviso, contexto: Contexto) -> dict[str, str]:
     contacto = f"comuníquese con {contexto.institucion.rstrip('.')}"
     if contexto.telefono:
@@ -206,6 +233,7 @@ def valores(aviso: Aviso, contexto: Contexto) -> dict[str, str]:
         "institucion": en_una_linea(contexto.institucion),
         "detalle": en_una_linea(aviso.texto),
         "canal_reporte": en_una_linea(contacto),
+        "proteccion": PROTECCION,
         "baja": f"Para dejar de recibir estos avisos, {en_una_linea(contacto)}.",
     }
 

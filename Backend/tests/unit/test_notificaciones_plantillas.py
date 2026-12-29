@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Connection
 
 from app.core.database.db import cooperativa
+from app.core.documentos import ArchivoRechazado
+from app.core.documentos.clamav import AnalisisNoDisponible
 from app.main import app
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
@@ -27,14 +29,16 @@ from app.modules.notificaciones import (
     service,
 )
 from app.modules.notificaciones.canales import Respuesta, Simulador
-from app.modules.notificaciones.modelos import Aviso, ocultar_tarjetas
+from app.modules.notificaciones.modelos import DESFASE, Aviso, ocultar_tarjetas
 from app.modules.notificaciones.plantillas import (
     EVENTOS,
     OBLIGATORIAS,
+    PROTECCION,
     dinero,
     ejemplo,
     reemplazar,
     revisar,
+    texto_del_sistema,
 )
 from tests.sesion import ID_AUDITORIA, simular_sesion, usuario_con_roles
 from tests.unit.test_notificaciones import (  # noqa: F401
@@ -47,7 +51,11 @@ from tests.unit.test_notificaciones import (  # noqa: F401
 MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 CONN = cast(Connection, None)
 CUOTA = "{{nombre}}, su cuota de {{monto}} vence el {{fecha_vencimiento}}. {{baja}}"
-RETIRO = "Se debitó {{monto}}. Si no lo reconoce, {{canal_reporte}}."
+RETIRO = (
+    "Se debitó {{monto}} de su cuenta {{cuenta}} el {{fecha}}, comprobante "
+    "{{referencia}}. Si no lo reconoce, {{canal_reporte}}."
+)
+SEGURO = "{{canal_reporte}} {{proteccion}}"
 
 
 def _codigo(error: Any) -> str:
@@ -273,6 +281,66 @@ def test_un_horario_puede_cruzar_la_medianoche(hora_utc, sale):
     assert (filtro.motivo is None) == sale
 
 
+@pytest.mark.parametrize(
+    ("dia", "hora", "horario", "espera"),
+    [
+        # Diciembre de 2026, hora de Ecuador: el 28 es lunes; el 25, viernes
+        (28, 8, None, None),
+        (28, 19, None, None),
+        (28, 7, None, (28, 8)),
+        (28, 20, None, (29, 8)),
+        (25, 20, None, (28, 8)),
+        (26, 10, None, (28, 8)),
+        (27, 10, None, (28, 8)),
+        # Pidió otras horas: rigen las suyas, y tampoco en fin de semana
+        (28, 21, (time(18), time(22)), None),
+        (28, 10, (time(18), time(22)), (28, 18)),
+        (26, 19, (time(18), time(22)), (28, 18)),
+    ],
+)
+def test_lo_comercial_sale_de_lunes_a_viernes_de_8_a_20(dia, hora, horario, espera):
+    """K-CNS-18."""
+    filas = _pref(HoraDesde=horario[0], HoraHasta=horario[1]) if horario else {}
+    ahora = datetime(2026, 12, dia, hora) + DESFASE
+    filtro = preferencias.filtrar(
+        "COMERCIAL", None, "CONFIRMACION", cast(Any, filas), ahora
+    )
+    if espera is None:
+        assert filtro.motivo is None
+    else:
+        assert filtro.motivo == "FUERA_DE_HORARIO_COMERCIAL"
+        assert filtro.proximo == datetime(2026, 12, *espera) + DESFASE
+    # Un recordatorio sin horario pedido no espera
+    if not horario:
+        otro = preferencias.filtrar("INFORMATIVO", None, None, {}, ahora)
+        assert otro.motivo is None
+
+
+def test_una_promocion_del_sabado_espera_al_lunes(base):  # noqa: F811
+    base.acciones = {"COMERCIAL": "CONFIRMACION"}
+    base.plantillas = [_version("CAMPANA_COMERCIAL", "Conozca más. {{baja}}")]
+    base.reloj = datetime(2026, 12, 26, 15)
+    service.encolar(base, _cuota(evento="CAMPANA_COMERCIAL", categoria="COMERCIAL"))
+    _correr(base)
+    assert base.estado() == ("Pendiente", "FUERA_DE_HORARIO_COMERCIAL")
+    assert base.envios[1]["Proximo"] == datetime(2026, 12, 28, 13)
+    base.reloj = datetime(2026, 12, 28, 13)
+    _correr(base)
+    assert base.estado() == ("Entregado", None)
+
+
+def test_un_aviso_de_seguridad_recuerda_que_no_se_piden_claves(base, enviados):  # noqa: F811
+    """K-SEG-162, también sin plantilla y sin cambiar la huella."""
+    aviso = _cuota(evento="PIN_CAMBIADO", categoria="SEGURIDAD", texto="Cambió su PIN.")
+    id_envio = service.encolar(base, aviso)
+    assert service.encolar(base, aviso) == id_envio
+    _correr(base)
+    assert enviados["SMS"].texto == f"Cambió su PIN. {PROTECCION}"
+    largo = _cuota(evento="PIN_CAMBIADO", categoria="SEGURIDAD", texto="a" * 2000)
+    assert texto_del_sistema(largo) == largo.texto
+    assert texto_del_sistema(_cuota()) == _cuota().texto
+
+
 def test_sin_ningun_canal_no_se_envia():
     filtro = preferencias.filtrar(
         "INFORMATIVO", None, None, cast(Any, _pref(Activo=False)), LUNES
@@ -286,21 +354,43 @@ def test_sin_ningun_canal_no_se_envia():
 @pytest.mark.parametrize(
     ("evento", "cuerpo", "parte"),
     [
-        ("PIN_CAMBIADO", "{{saldo}} {{canal_reporte}}", "variables"),
-        ("PIN_CAMBIADO", "{{canal_reporte}} {{ 7*7 }}", "variables"),
-        ("PIN_CAMBIADO", "{{canal_reporte}} {% x %}", "variables"),
-        ("PIN_CAMBIADO", "Entre a coop.fin.ec {{canal_reporte}}", "enlaces"),
-        ("PIN_CAMBIADO", "Vea https://x {{canal_reporte}}", "enlaces"),
-        ("PIN_CAMBIADO", "4111 1111 1111 1111 {{canal_reporte}}", "tarjeta"),
-        ("PIN_CAMBIADO", "Envíenos su contraseña. {{canal_reporte}}", "claves"),
-        ("PIN_CAMBIADO", "Confirme el código recibido. {{canal_reporte}}", "claves"),
-        ("PIN_CAMBIADO", "Se cambió su clave.", "canal_reporte"),
+        ("PIN_CAMBIADO", "{{saldo}} {{canal_reporte}} {{proteccion}}", "variables"),
+        ("PIN_CAMBIADO", "{{canal_reporte}} {{proteccion}} {{ 7*7 }}", "variables"),
+        ("PIN_CAMBIADO", "{{canal_reporte}} {{proteccion}} {% x %}", "variables"),
+        (
+            "PIN_CAMBIADO",
+            "Entre a coop.fin.ec {{canal_reporte}} {{proteccion}}",
+            "enlaces",
+        ),
+        ("PIN_CAMBIADO", "Vea https://x {{canal_reporte}} {{proteccion}}", "enlaces"),
+        (
+            "PIN_CAMBIADO",
+            "4111 1111 1111 1111 {{canal_reporte}} {{proteccion}}",
+            "tarjeta",
+        ),
+        (
+            "PIN_CAMBIADO",
+            "Envíenos su contraseña. {{canal_reporte}} {{proteccion}}",
+            "claves",
+        ),
+        (
+            "PIN_CAMBIADO",
+            "Confirme el código recibido. {{canal_reporte}} {{proteccion}}",
+            "claves",
+        ),
+        ("PIN_CAMBIADO", "Se cambió su clave. {{proteccion}}", "canal_reporte"),
+        ("PIN_CAMBIADO", "Se cambió su clave. {{canal_reporte}}", "proteccion"),
         ("CUOTA_POR_VENCER", "Su cuota vence.", "baja"),
-        ("MOVIMIENTO_DEBITO", "Débito de $20. {{canal_reporte}}", "completas"),
-        ("MOVIMIENTO_DEBITO", "Débito por ATM. {{canal_reporte}}", "completas"),
-        ("MOVIMIENTO_DEBITO", "Débito cta. ahorros. {{canal_reporte}}", "completas"),
+        ("MOVIMIENTO_DEBITO", "Débito de $20. " + RETIRO, "completas"),
+        ("MOVIMIENTO_DEBITO", "Débito por ATM. " + RETIRO, "completas"),
+        ("MOVIMIENTO_DEBITO", "Débito cta. ahorros. " + RETIRO, "completas"),
+        # K-CAN-27, K-CAN-20
+        ("MOVIMIENTO_DEBITO", RETIRO.replace("{{monto}}", ""), "{{monto}}"),
+        ("MOVIMIENTO_CREDITO", RETIRO.replace("{{fecha}}", ""), "{{fecha}}"),
+        ("MOVIMIENTO_REVERSO", RETIRO.replace("{{referencia}}", ""), "{{referencia}}"),
+        ("OPERACION_RECHAZADA", RETIRO.replace("{{cuenta}}", ""), "{{cuenta}}"),
         ("CUOTA_VENCIDA", "Avisaremos a su empleador. {{canal_reporte}}", "amenazar"),
-        ("PIN_CAMBIADO", "a" * 451 + "{{canal_reporte}}", "SMS"),
+        ("PIN_CAMBIADO", "a" * 451 + SEGURO, "SMS"),
     ],
 )
 def test_no_se_guarda_un_texto_que_incumple(evento, cuerpo, parte):
@@ -312,9 +402,19 @@ def test_no_se_guarda_un_texto_que_incumple(evento, cuerpo, parte):
     ("evento", "cuerpo"),
     [
         ("MOVIMIENTO_DEBITO", RETIRO),
-        ("PIN_CAMBIADO", "No comparta su clave con nadie. {{canal_reporte}}"),
-        ("PIN_CAMBIADO", "Nunca le pediremos su contraseña. {{canal_reporte}}"),
-        ("PIN_CAMBIADO", "Se cambió la clave de su tarjeta. {{canal_reporte}}"),
+        ("OPERACION_RECHAZADA", RETIRO.replace("{{referencia}}", "")),
+        (
+            "PIN_CAMBIADO",
+            "No comparta su clave con nadie. {{canal_reporte}} {{proteccion}}",
+        ),
+        (
+            "PIN_CAMBIADO",
+            "Nunca le pediremos su contraseña. {{canal_reporte}} {{proteccion}}",
+        ),
+        (
+            "PIN_CAMBIADO",
+            "Se cambió la clave de su tarjeta. {{canal_reporte}} {{proteccion}}",
+        ),
         ("CUOTA_VENCIDA", "Podemos iniciar acciones legales. {{canal_reporte}}"),
         ("CUOTA_POR_VENCER", CUOTA),
         ("DOCUMENTO_VENCIDO", "Escriba a ayuda@coop.fin.ec. {{baja}}"),
@@ -697,8 +797,9 @@ class Almacen:
     def __init__(self) -> None:
         self.guardados: dict[str, bytes] = {}
 
-    def guardar(self, contenido, *, origen, tipos):
+    def guardar(self, contenido, *, origen, tipos, analisis_adicional):
         assert tipos == ("application/pdf",)
+        analisis_adicional(contenido)
         clave = f"clave{len(self.guardados)}"
         self.guardados[clave] = contenido
         return SimpleNamespace(clave=clave, sha256="a" * 64, tamano=len(contenido))
@@ -719,7 +820,29 @@ def almacen(monkeypatch):
     almacen = Almacen()
     for modulo in (plantillas_router, plantillas_service, service):
         monkeypatch.setattr(modulo, "obtener_servicio", lambda: almacen)
+    monkeypatch.setattr(plantillas_service, "analizar_clamav", lambda _c: None)
     return almacen
+
+
+@pytest.mark.parametrize(
+    ("error", "estado", "codigo"),
+    [
+        (ArchivoRechazado("VIRUS"), 422, "ARCHIVO_RECHAZADO"),
+        (AnalisisNoDisponible(), 503, "ANALISIS_NO_DISPONIBLE"),
+    ],
+)
+def test_un_adjunto_pasa_por_el_antivirus(
+    cliente, tabla, almacen, monkeypatch, error, estado, codigo
+):
+    """K-SEG-34: sin un veredicto limpio no se guarda."""
+
+    def analizar(_contenido):
+        raise error
+
+    monkeypatch.setattr(plantillas_service, "analizar_clamav", analizar)
+    respuesta = cliente.post(f"{URL}/versiones/2/adjuntos", files=PDF)
+    assert (respuesta.status_code, respuesta.json()["code"]) == (estado, codigo)
+    assert almacen.guardados == {} and tabla.archivos == []
 
 
 def test_subir_descargar_y_quitar_un_adjunto(cliente, tabla, almacen):
@@ -806,7 +929,11 @@ def ficha(monkeypatch):
         "Nombres": "Ana",
         "Apellidos": "Prueba",
         "RazonSocial": None,
+        "FechaNacimiento": date(1990, 1, 1),
     }
+    estado["persona"] = persona
+    monkeypatch.setattr(preferencias, "relacion_vigente", lambda *_: None)
+    monkeypatch.setattr(preferencias, "regla_empresarial_vigente", lambda *_: None)
     monkeypatch.setattr(
         plantillas_repository, "persona", lambda _c, i: persona if i == 11 else None
     )
@@ -824,7 +951,11 @@ def ficha(monkeypatch):
         propias = [h for h in estado["historial"] if h["TipoEnvio"] == tipo]
         return propias[0]["Accion"] if propias else None
 
-    def registrar(_c, _i, *, tipo, accion, medio, referencia, por):
+    def version(_c, _i, tipo):
+        propias = [h for h in estado["historial"] if h["TipoEnvio"] == tipo]
+        return propias[0]["VersionTexto"] if propias else None
+
+    def registrar(_c, _i, *, tipo, accion, medio, referencia, por, **autorizacion):
         estado["historial"].insert(
             0,
             {
@@ -832,11 +963,15 @@ def ficha(monkeypatch):
                 "Accion": accion,
                 "Medio": medio,
                 "Referencia": referencia,
+                "VersionTexto": autorizacion["version_texto"],
+                "Otorgante": autorizacion["otorgante"],
+                "IdRepresentante": autorizacion["id_representante"],
                 "RegistradoUtc": LUNES,
             },
         )
 
     monkeypatch.setattr(datos, "ultima_accion", ultima)
+    monkeypatch.setattr(datos, "version_aceptada", version)
     monkeypatch.setattr(datos, "registrar", registrar)
     return estado
 
@@ -895,10 +1030,17 @@ def test_unas_preferencias_invalidas_no_se_guardan(cliente, ficha, cambios):
     assert ficha["filas"] == {}
 
 
-def _suscribir(cliente, tipo, accion, referencia: str | None = "Formulario 12"):
+def _suscribir(
+    cliente, tipo, accion, referencia: str | None = "Formulario 12", **cambios
+):
     datos = {"tipo": tipo, "accion": accion, "medio": "OFICINA"}
     if referencia:
         datos["referencia"] = referencia
+    if tipo == "COMERCIAL" and accion in ("ALTA", "CONFIRMACION"):
+        datos["otorgante"] = "TITULAR"
+        if accion == "ALTA":
+            datos["versionTexto"] = "Promociones v1"
+    datos = {k: v for k, v in (datos | cambios).items() if v is not None}
     return cliente.post(f"{PREF}/suscripciones", json=datos)
 
 
@@ -923,6 +1065,85 @@ def test_alta_confirmacion_y_baja_dejan_constancia(cliente, ficha):
     ).json()
     assert simulada["motivo"] == "BAJA_DEL_CLIENTE"
     assert _suscribir(cliente, "INFORMATIVO", "ALTA", None).status_code == 201
+
+
+def test_la_autorizacion_guarda_el_texto_aceptado_y_quien_autoriza(cliente, ficha):
+    """K-DAT-18."""
+    for cambio, codigo in (
+        ({"versionTexto": None}, "VERSION_TEXTO_REQUERIDA"),
+        ({"otorgante": None}, "OTORGANTE_REQUERIDO"),
+    ):
+        respuesta = _suscribir(cliente, "COMERCIAL", "ALTA", **cambio)
+        assert (respuesta.status_code, respuesta.json()["code"]) == (422, codigo)
+    assert ficha["historial"] == []
+    _suscribir(cliente, "COMERCIAL", "ALTA")
+    # Al confirmar rige la versión ya aceptada: no se puede indicar otra
+    otra = _suscribir(cliente, "COMERCIAL", "CONFIRMACION", versionTexto="v2")
+    assert otra.status_code == 400
+    historial = _suscribir(cliente, "COMERCIAL", "CONFIRMACION").json()["historial"]
+    assert [(h["versionTexto"], h["otorgante"]) for h in historial] == [
+        ("Promociones v1", "TITULAR")
+    ] * 2
+    baja = _suscribir(cliente, "COMERCIAL", "BAJA", None, otorgante="TITULAR")
+    assert baja.status_code == 400
+
+
+@pytest.mark.parametrize(
+    ("persona", "otorgante", "vinculo", "resultado"),
+    [
+        # El lunes 28-dic-2026: 14 años, y 15 cumplidos ese día
+        ({"FechaNacimiento": date(2011, 12, 29)}, "TITULAR", 33, "OTORGANTE_NO_VALIDO"),
+        ({"FechaNacimiento": date(2011, 12, 29)}, "REPRESENTANTE", 33, 33),
+        (
+            {"FechaNacimiento": date(2011, 12, 29)},
+            "REPRESENTANTE",
+            None,
+            "REPRESENTANTE_NO_REGISTRADO",
+        ),
+        ({"FechaNacimiento": date(2011, 12, 28)}, "TITULAR", None, None),
+        (
+            {"FechaNacimiento": date(2011, 12, 28)},
+            "REPRESENTANTE",
+            33,
+            "OTORGANTE_NO_VALIDO",
+        ),
+        ({"FechaNacimiento": None}, "TITULAR", None, "FECHA_NACIMIENTO_REQUERIDA"),
+        ({"TipoCliente": "Juridico"}, "TITULAR", 44, "OTORGANTE_NO_VALIDO"),
+        ({"TipoCliente": "Juridico"}, "REPRESENTANTE", 44, 44),
+    ],
+)
+def test_autoriza_quien_puede_hacerlo(
+    cliente, ficha, monkeypatch, persona, otorgante, vinculo, resultado
+):
+    """K-DAT-20."""
+    ficha["persona"].update(persona)
+    pedidos = []
+
+    def relacion(_c, _i, tipo, _fecha):
+        pedidos.append(tipo)
+        return vinculo and {"IdClienteRelacionado": vinculo}
+
+    monkeypatch.setattr(preferencias, "relacion_vigente", relacion)
+    respuesta = _suscribir(cliente, "COMERCIAL", "ALTA", otorgante=otorgante)
+    if isinstance(resultado, str):
+        assert (respuesta.status_code, respuesta.json()["code"]) == (422, resultado)
+        assert ficha["historial"] == []
+    else:
+        assert respuesta.status_code == 201
+        assert ficha["historial"][0]["IdRepresentante"] == resultado
+    if pedidos:
+        juridico = persona.get("TipoCliente") == "Juridico"
+        assert pedidos == ["RepresentanteLegal" if juridico else "Tutor"]
+
+
+def test_una_empresa_con_varios_representantes_se_respalda_en_el_documento(
+    cliente, ficha, monkeypatch
+):
+    ficha["persona"]["TipoCliente"] = "Juridico"
+    monkeypatch.setattr(preferencias, "regla_empresarial_vigente", lambda *_: (1, 2))
+    respuesta = _suscribir(cliente, "COMERCIAL", "ALTA", otorgante="REPRESENTANTE")
+    assert respuesta.status_code == 201
+    assert ficha["historial"][0]["IdRepresentante"] is None
 
 
 def test_un_cliente_de_otra_entidad_no_existe(cliente, ficha):

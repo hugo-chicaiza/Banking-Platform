@@ -155,7 +155,7 @@ def test_una_vigencia_futura_no_deja_un_hueco(motor):  # noqa: F811
 
 
 def test_la_base_protege_lo_aprobado_y_lo_enviado(motor):  # noqa: F811
-    cuerpo = "Se cambió su clave. {{canal_reporte}}"
+    cuerpo = "Se cambió su clave. {{canal_reporte}} {{proteccion}}"
     id_version = _crear(motor, "PIN_CAMBIADO", cuerpo=cuerpo)
     tabla = "Notificaciones.PlantillaVersion"
     # Ni siquiera la base admite que la apruebe quien la escribió
@@ -244,6 +244,42 @@ def test_preferencias_y_bajas_por_entidad(motor):  # noqa: F811
             if accion == "BAJA":
                 assert _enviar(motor, 150).motivo_no_envio == "BAJA_DEL_CLIENTE"
         _rechaza(motor, "DELETE Notificaciones.Suscripcion", "altas y bajas")
+        pasos: list[tuple[preferencias.Accion, str | None]] = [
+            ("ALTA", "Promociones v1"),
+            ("CONFIRMACION", None),
+        ]
+        for paso, version in pasos:
+            with entidad.en_entidad(UNA), motor.begin() as conn:
+                preferencias.suscribir(
+                    conn,
+                    11,
+                    tipo="COMERCIAL",
+                    accion=paso,
+                    medio="OFICINA",
+                    referencia="Formulario 12",
+                    por=AUTOR,
+                    version_texto=version,
+                    otorgante="TITULAR",
+                )
+        with entidad.en_entidad(UNA), motor.connect() as conn:
+            guardado = preferencias.obtener(conn, 11)["historial"][:2]
+        assert [(h["version_texto"], h["otorgante"]) for h in guardado] == [
+            ("Promociones v1", "TITULAR")
+        ] * 2
+        # La base tampoco admite una autorización comercial incompleta
+        alta = (
+            "INSERT Notificaciones.Suscripcion(IdCliente, TipoEnvio, Accion, Medio, "
+            "Referencia, VersionTexto, Otorgante, IdRepresentante, RegistradoPor) "
+            "VALUES (11, 'COMERCIAL', 'ALTA', 'OFICINA', 'F', {}, 7)"
+        )
+        for valores, regla in (
+            ("NULL, 'TITULAR', NULL", "CK_Suscripcion_Autorizacion"),
+            ("'v1', NULL, NULL", "CK_Suscripcion_Autorizacion"),
+            ("'v1', 'OTRO', NULL", "CK_Suscripcion_Otorgante"),
+            ("'v1', 'REPRESENTANTE', 11", "CK_Suscripcion_Representante"),
+            ("'v1', 'REPRESENTANTE', 22", "FK_Suscripcion_Representante"),
+        ):
+            _rechaza(motor, alta.format(valores), regla)
     finally:
         with entidad.en_entidad(UNA), motor.begin() as conn:
             conn.exec_driver_sql("DELETE Notificaciones.PreferenciaAviso")

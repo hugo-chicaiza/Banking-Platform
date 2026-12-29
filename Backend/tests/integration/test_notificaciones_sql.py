@@ -41,6 +41,7 @@ _AJENAS = """
         TipoCliente varchar(10) NOT NULL DEFAULT 'Natural', Nombres varchar(50),
         Apellidos varchar(50), RazonSocial varchar(50), Estado varchar(15),
         TelefonoCelular varchar(15), Email varchar(100), EmailVerificadoPor int,
+        FechaNacimiento date NOT NULL DEFAULT '19900101',
         PRIMARY KEY(IdCliente, IdEntidad));
     INSERT Clientes.Cliente(IdCliente, IdEntidad, Nombres, Apellidos, RazonSocial,
         Estado, TelefonoCelular, Email, EmailVerificadoPor) VALUES

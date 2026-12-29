@@ -127,7 +127,8 @@ def _intentos_de(id_envio: int) -> Any:
     return and_(_INTENTO.c.IdEntidad == _EN_CURSO, _INTENTO.c.IdEnvio == id_envio)
 
 
-def insertar(conn: Connection, aviso: Aviso, remitente: str) -> int:
+def insertar(conn: Connection, aviso: Aviso, remitente: str, texto: str) -> int:
+    """`texto` es lo que sale sin plantilla; la huella sigue siendo la del aviso pedido."""
     return int(
         conn.execute(
             insert(_ENVIO)
@@ -141,7 +142,7 @@ def insertar(conn: Connection, aviso: Aviso, remitente: str) -> int:
                 RelacionDeuda=aviso.relacion,
                 Remitente=remitente,
                 Asunto=aviso.asunto,
-                Texto=aviso.texto,
+                Texto=texto,
                 VersionPlantilla=aviso.version_plantilla,
                 ViasMinimas=aviso.vias,
             )
