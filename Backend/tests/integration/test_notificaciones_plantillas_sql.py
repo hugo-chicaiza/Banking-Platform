@@ -167,10 +167,12 @@ def test_la_base_protege_lo_aprobado_y_lo_enviado(motor):  # noqa: F811
         "CK_PlantillaVersion_Aprobacion",
     )
     _aprobar(motor, id_version)
-    envio = _enviar(motor, evento="PIN_CAMBIADO", categoria="SEGURIDAD")
     donde = f"WHERE IdVersion={id_version}"
-    _rechaza(motor, f"UPDATE {tabla} SET Cuerpo='Otro' {donde}", "aprobada")
+    # Sin envíos la detiene el trigger; con envíos, antes, la clave foránea
     _rechaza(motor, f"DELETE {tabla} {donde}", "no se eliminan")
+    envio = _enviar(motor, evento="PIN_CAMBIADO", categoria="SEGURIDAD")
+    _rechaza(motor, f"UPDATE {tabla} SET Cuerpo='Otro' {donde}", "aprobada")
+    _rechaza(motor, f"DELETE {tabla} {donde}", "FK_EnvioContenido_Version")
     _rechaza(
         motor,
         "INSERT Notificaciones.PlantillaAdjunto(IdVersion, Nombre, Clave, Sha256, Tamano)"
@@ -248,7 +250,7 @@ def test_preferencias_y_bajas_por_entidad(motor):  # noqa: F811
 
 
 def test_con_datos_la_reversa_se_niega(motor):  # noqa: F811
-    _crear(motor, "CAMPANA_COMERCIAL")
+    _crear(motor, "CAMPANA_COMERCIAL", cuerpo="Campaña. {{baja}}")
     with (
         entidad.en_entidad(UNA),
         pytest.raises(DBAPIError, match="No se pueden descartar"),
