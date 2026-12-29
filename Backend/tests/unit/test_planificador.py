@@ -196,6 +196,7 @@ def test_cada_tarea_tiene_modulo_o_es_base():
             assert codigo in catalogo.GLOBALES or codigo[:4] in (
                 "APR_",
                 "AUD_",
+                "NOT_",
                 "ORG_",
                 "SEG_",
                 "SES_",

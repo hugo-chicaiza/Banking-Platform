@@ -531,6 +531,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
             "RedencionAportes Retencion"
         ),
+        "Notificaciones": "Aplazamiento Envio Intento OrdenCanal",
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada",
         "Tarjeta": (
@@ -699,12 +700,43 @@ class _Base:
         consulta = select(*t.c).where(t.c.IdEntidad == plantilla)
         for nombre, valores in spec.filtros:
             consulta = consulta.where(t.c[nombre].in_(valores))
+        sesion = None
+        if spec.nombre_completo == "Parametros.ParametroValor":
+            # Una aprobación de la plantilla no autoriza políticas en otra entidad.
+            from app.modules.parametros.personal import INACTIVIDAD, LIMITES
+
+            defs = table(
+                "Parametro", column("IdParametro"), column("Clave"), schema="Parametros"
+            )
+            claves = dict(
+                self._conn.execute(
+                    select(defs.c.Clave, defs.c.IdParametro).where(
+                        defs.c.Clave.in_(list(LIMITES))
+                    )
+                )
+                .tuples()
+                .all()
+            )
+            consulta = consulta.where(t.c.IdParametro.not_in(list(claves.values())))
+            sesion = claves.get(INACTIVIDAD)
         orden = spec.id or meta.identidad
         if orden:
             consulta = consulta.order_by(t.c[orden])
         self.origen[spec.clave] = [
             dict(f) for f in self._conn.execute(consulta).mappings()
         ]
+        if sesion is not None:
+            # Valor inicial E0-09, sin copiar historial ni solicitudes.
+            self.origen[spec.clave].append(
+                {
+                    "IdParametroValor": None,
+                    "IdParametro": sesion,
+                    "Valor": "15",
+                    "IdAgencia": None,
+                    "Estado": "A",
+                    "VigenciaDesde": date(2026, 1, 1),
+                }
+            )
 
 
 def _ordenar_por_autoreferencia(spec: TablaSemilla, filas: list[Fila]) -> list[Fila]:

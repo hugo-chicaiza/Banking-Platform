@@ -65,7 +65,7 @@ from app.core.tareas.ejecutor import Conteo
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
-from app.modules.auth import atajos, repository, service
+from app.modules.auth import atajos, control_personal, repository, service
 from app.modules.auth.agencias_schemas import (
     AsignacionesEntrada,
     AsignacionesUsuario,
@@ -817,3 +817,35 @@ def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
     if "seg:directorio:sincronizar" not in admin.permisos:
         raise problema(403, "SIN_PERMISO", "Falta permiso de sincronización.")
     return sincronizar()
+
+
+@router_usuarios.get("/acceso/politica", operation_id="SEG011Politica")
+def politica_personal(_admin: Admin) -> control_personal.PoliticaPersonal:
+    """Consulta por entidad. Las propuestas se tramitan con PAR-EDITAR."""
+    return control_personal.limites()
+
+
+@router_usuarios.get("/{idUsuario}/acceso", operation_id="SEG011Estado")
+def estado_personal(
+    _admin: Admin, id_usuario: IdUsuario, conn: ConexionSeguridad
+) -> control_personal.EstadoPersonal:
+    """Vigencia y bloqueo temporal. No expone identificadores del proveedor."""
+    return control_personal.consultar(conn, id_usuario)
+
+
+@router_usuarios.post(
+    "/{idUsuario}/acceso/desbloquear", status_code=204, operation_id="SEG011Desbloquear"
+)
+def desbloquear_personal(
+    request: Request,
+    admin: EditorUsuarios,
+    id_usuario: IdUsuario,
+    datos: control_personal.DesbloqueoPersonal,
+) -> Response:
+    """Solo para un bloqueo por intentos. Requiere autenticación reciente del titular."""
+    from app.modules.aprobaciones.router import actual
+
+    control_personal.desbloquear(
+        actual(admin), id_usuario, datos, ip_cliente(request.scope)
+    )
+    return Response(status_code=204)

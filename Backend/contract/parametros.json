@@ -53,6 +53,29 @@
         "title": "AcumuladoRetiro",
         "type": "object"
       },
+      "AparienciaTema": {
+        "description": "Color institucional vigente de la plataforma.",
+        "properties": {
+          "colorTema": {
+            "title": "Colortema",
+            "type": "string"
+          },
+          "origen": {
+            "enum": [
+              "PARAMETRO",
+              "DEFECTO"
+            ],
+            "title": "Origen",
+            "type": "string"
+          }
+        },
+        "required": [
+          "colorTema",
+          "origen"
+        ],
+        "title": "AparienciaTema",
+        "type": "object"
+      },
       "Asociacion": {
         "properties": {
           "codigoTipoTransaccion": {
@@ -455,6 +478,18 @@
       "Exoneracion": {
         "additionalProperties": false,
         "properties": {
+          "codigo": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Z0-9_-]{1,20}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigo"
+          },
           "creadoPor": {
             "anyOf": [
               {
@@ -535,6 +570,13 @@
             "title": "Porcentajeexonerado",
             "type": "string"
           },
+          "prioridad": {
+            "default": 100,
+            "maximum": 32767.0,
+            "minimum": 1.0,
+            "title": "Prioridad",
+            "type": "integer"
+          },
           "tipoCliente": {
             "anyOf": [
               {
@@ -582,6 +624,18 @@
       "ExoneracionCreate": {
         "additionalProperties": false,
         "properties": {
+          "codigo": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Z0-9_-]{1,20}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Codigo"
+          },
           "estado": {
             "default": "A",
             "enum": [
@@ -650,6 +704,13 @@
               }
             ],
             "title": "Porcentajeexonerado"
+          },
+          "prioridad": {
+            "default": 100,
+            "maximum": 32767.0,
+            "minimum": 1.0,
+            "title": "Prioridad",
+            "type": "integer"
           },
           "tipoCliente": {
             "anyOf": [
@@ -766,6 +827,19 @@
               }
             ],
             "title": "Porcentajeexonerado"
+          },
+          "prioridad": {
+            "anyOf": [
+              {
+                "maximum": 32767.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prioridad"
           },
           "tipoCliente": {
             "anyOf": [
@@ -1884,6 +1958,14 @@
         ],
         "title": "Comision",
         "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "APIKeyCookie": {
+        "description": "Sesión de WorkOS AuthKit",
+        "in": "cookie",
+        "name": "__Host-session",
+        "type": "apiKey"
       }
     }
   },
@@ -9091,7 +9173,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día que aún no está en el calendario no bloquea."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO."
           },
           "422": {
             "content": {
@@ -9149,7 +9231,7 @@
                 }
               }
             },
-            "description": "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_DEMASIADO_LARGO: más de 15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH sin campos."
+            "description": "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). RANGO_INVALIDO: fechaHasta anterior a fechaDesde, o una fecha fuera de los años 1900 a 9999. RANGO_DEMASIADO_LARGO: más de 15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH sin campos."
           },
           "429": {
             "content": {
@@ -9651,7 +9733,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día que aún no está en el calendario no bloquea."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO."
           },
           "422": {
             "content": {
@@ -9709,7 +9791,7 @@
                 }
               }
             },
-            "description": "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_DEMASIADO_LARGO: más de 15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH sin campos."
+            "description": "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). RANGO_INVALIDO: fechaHasta anterior a fechaDesde, o una fecha fuera de los años 1900 a 9999. RANGO_DEMASIADO_LARGO: más de 15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH sin campos."
           },
           "429": {
             "content": {
@@ -10226,7 +10308,7 @@
                 }
               }
             },
-            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día que aún no está en el calendario no bloquea."
+            "description": "FERIADO_DUPLICADO: se solapa con otro feriado nacional, o repite nombre y fecha inicial. Si un día que cambia no se puede tocar en el calendario: FECHA_EN_CURSO (no es posterior a la fecha contable vigente), DIA_CERRADO, PERIODO_CERRADO o FECHA_CON_MOVIMIENTOS. Un día posterior a la fecha contable vigente que aún no está en el calendario no bloquea; uno igual o anterior es FECHA_EN_CURSO."
           },
           "422": {
             "content": {
@@ -10284,7 +10366,7 @@
                 }
               }
             },
-            "description": "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). RANGO_INVALIDO: fechaHasta anterior a fechaDesde. RANGO_DEMASIADO_LARGO: más de 15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH sin campos."
+            "description": "FERIADO_LOCAL_NO_SOPORTADO: por ahora solo feriados nacionales (sin idCiudad). RANGO_INVALIDO: fechaHasta anterior a fechaDesde, o una fecha fuera de los años 1900 a 9999. RANGO_DEMASIADO_LARGO: más de 15 días. TRASLADO_INCOMPLETO: fechaOriginal sin motivoTraslado o al revés. TRASLADO_INVALIDO: la fecha original cae dentro del descanso. CAMBIO_VACIO: PATCH sin campos."
           },
           "429": {
             "content": {
@@ -15639,8 +15721,558 @@
         ]
       }
     },
+    "/api/v1/parametros/tema": {
+      "get": {
+        "description": "Color institucional vigente para cualquier usuario autenticado.",
+        "operationId": "ParametrosTemaConsultar",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AparienciaTema"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Content"
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Too Many Requests"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "properties": {
+                    "bloqueos": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "code": {
+                      "type": "string"
+                    },
+                    "detail": {
+                      "type": "string"
+                    },
+                    "errors": {
+                      "items": {
+                        "properties": {
+                          "field": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "type": "array"
+                    },
+                    "status": {
+                      "type": "integer"
+                    },
+                    "title": {
+                      "type": "string"
+                    },
+                    "traceId": {
+                      "type": "string"
+                    },
+                    "type": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "code",
+                    "detail",
+                    "traceId"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "APIKeyCookie": []
+          }
+        ],
+        "summary": "Consultar Tema",
+        "tags": [
+          "parametros"
+        ]
+      }
+    },
     "/api/v1/parametros/{clave}": {
       "get": {
+        "description": "Consulta el historial por entidad. En políticas de acceso el valor efectivo puede estar limitado por el backend o proceder de los valores iniciales hasta la primera aprobación.",
         "operationId": "consultar_api_v1_parametros__clave__get",
         "parameters": [
           {
@@ -16051,7 +16683,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "429": {
             "content": {
@@ -16238,6 +16870,7 @@
     },
     "/api/v1/parametros/{clave}/valores": {
       "post": {
+        "description": "Programa un valor. Las políticas de acceso son sensibles y devuelven 202 con idSolicitud para aprobación independiente PAR-EDITAR. Omitir idAgencia y enviar valor como cadena entera. SEG_INTENTOS_MAX admite 1 a 6, SEG_BLOQUEO_MIN 30 a 32767, SEG_DESUSO_DIAS 1 a 90 y SES_INACTIVIDAD_MIN 5 a 15. Consultar la política efectiva en GET /api/v1/usuarios/acceso/politica.",
         "operationId": "programar_api_v1_parametros__clave__valores_post",
         "parameters": [
           {

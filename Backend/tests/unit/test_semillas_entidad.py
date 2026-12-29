@@ -192,6 +192,10 @@ def _plantilla(coop: _Bd, seg: _Bd) -> None:
     seg.poner("Sistema.TareaEntidad", {"Codigo": "T", "Estado": "A"})
     seg.poner("Auditoria.ReglaAlerta", {"Codigo": "R"})
 
+    with coop.motor.begin() as conn:
+        conn.exec_driver_sql(
+            "CREATE TABLE Parametros.Parametro(IdParametro int,Clave text)"
+        )
     c = coop.poner
     agencia = {"Telefono": "022", "Direccion": "Calle"}
     c(
@@ -864,3 +868,14 @@ def test_el_permiso_se_consulta_para_leer_e_insertar() -> None:
     conn = _Conexion()
     assert semillas._con_permiso(conn, ("Parametros", "Ayuda"))  # type: ignore[arg-type]
     assert "SELECT" in conn.consultas[0] and "INSERT" in conn.consultas[1]
+
+
+def test_politicas_no_heredan_aprobacion(bases: tuple[_Bd, _Bd]) -> None:
+    coop, _ = bases
+    with coop.motor.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO Parametros.Parametro VALUES(5,'SEG_INTENTOS_MAX'),(6,'SES_INACTIVIDAD_MIN')"
+        )
+    semillas.sembrar(2)
+    filas = coop.filas("Parametros.ParametroValor")
+    assert [(f["IdParametro"], int(f["Valor"])) for f in filas] == [(6, 15)]

@@ -385,6 +385,8 @@ entidad GET /api/v1/cuentas/{idCuenta}/saldo
 entidad POST /api/v1/cuentas/{idCuenta}/subproducto
 entidad GET /api/v1/cuentas/{idCuenta}/subproductos-destino
 entidad GET /api/v1/institucion/sesion
+entidad GET /api/v1/notificaciones/envios
+entidad GET /api/v1/notificaciones/envios/{idEnvio}
 entidad GET /api/v1/organizacion/actividades-oficina
 entidad PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}
 entidad GET /api/v1/organizacion/agencias
@@ -554,4 +556,7 @@ entidad GET /api/v1/usuarios/{idUsuario}/historial
 entidad PUT /api/v1/usuarios/{idUsuario}/roles
 entidad POST /api/v1/usuarios/directorio/sincronizar
 entidad POST /api/v1/usuarios/directorio/movimientos
+entidad GET /api/v1/usuarios/acceso/politica
+entidad GET /api/v1/usuarios/{idUsuario}/acceso
+entidad POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear
 entidad DELETE /api/v1/usuarios/{idUsuario}/sesiones

@@ -2,7 +2,7 @@
 
 ## 1. Bloqueos y vigencias · #1069
 
-En una ventana sin tráfico ni tareas aplicar las dos migraciones de este documento en orden, con el backend compatible preparado. Aplicar primero `Backend/migrations/seguridad/202612281002_seg_i04_acceso.up.sql` en SeguridadDB. Requiere el esquema multientidad vigente, contexto migration_database confirmado, RLS activo en producción, sesiones E1-07 y catálogo de tareas. Confirmar FILTER y BLOCK en las tablas propias y las organizaciones activas. No cambiar las identidades SQL. Respaldar antes del corte y conservar cortes, eventos y revocaciones en cualquier reversión.
+La línea base ya aplicada comienza con `Backend/migrations/seguridad/202612281002_seg_i04_acceso.up.sql` en SeguridadDB. Requiere el esquema multientidad vigente, contexto migration_database confirmado, RLS activo en producción, sesiones E1-07 y catálogo de tareas. Confirmar FILTER y BLOCK en las tablas propias y las organizaciones activas. No cambiar las identidades SQL. Respaldar antes del corte y conservar cortes, eventos y revocaciones en cualquier reversión.
 
 Mantener Hosted AuthKit y sus variables actuales WORKOS_API_KEY, WORKOS_CLIENT_ID, WORKOS_COOKIE_PASSWORD, WORKOS_REDIRECT_URI y WORKOS_ORGANIZATION_ID para la entidad principal. Para las demás entidades usar el registro de organizaciones. No se agrega otro desafío al login.
 
@@ -16,7 +16,7 @@ Mantener Hosted AuthKit y sus variables actuales WORKOS_API_KEY, WORKOS_CLIENT_I
 
 ## 2. Directorio simulado · #1070
 
-Aplicar `Backend/migrations/seguridad/202612281003_seg_i04_directorio.up.sql` después de la migración 1002 incluida en esta entrega. Depende de sus vigencias, cortes de acceso, registro de sesiones y registro de revocaciones. No depende de la excepción MFA. Requiere la cola E0-08 y la política de roles E1-04 (parámetro SQL SEG_POLITICA_ROLES) con niveles, incompatibilidades y privilegios de la entidad. Confirmar la capacidad de invitar y administrar membresías en WorkOS. La tarea SEG_DIRECTORIO_PERSONAL se registra activa por entidad cada minuto.
+La migración ya aplicada `Backend/migrations/seguridad/202612281003_seg_i04_directorio.up.sql` sigue a 1002. Depende de sus vigencias, cortes de acceso, registro de sesiones y registro de revocaciones. No depende de la excepción MFA. Requiere la cola E0-08 y la política de roles E1-04 (parámetro SQL SEG_POLITICA_ROLES) con niveles, incompatibilidades y privilegios de la entidad. Confirmar la capacidad de invitar y administrar membresías en WorkOS. La tarea SEG_DIRECTORIO_PERSONAL se registra activa por entidad cada minuto.
 
 Todas las rutas administrativas requieren ADMIN, sesión válida, origen permitido y usuarios.administrar si el editor de funciones está activo. Habilitar solo a los responsables los permisos siguientes.
 
@@ -28,8 +28,29 @@ Todas las rutas administrativas requieren ADMIN, sesión válida, origen permiti
 
 Alta usa UsuarioCreate y su rol inicial. Cambio reemplaza la lista de roles y la vigencia. Soporte exige desde y hasta con zona. Baja solo recibe accion y usuario. Una persona distinta aprueba. La baja corta el acceso en la misma transacción de aprobación y encola la revocación remota. Antes de aprobar revisar jornadas, solicitudes en curso y disponibilidad de otro administrador. Altas y cambios se sincronizan tras verificar el contenido, su versión, el comprobante y los permisos. El laboratorio SQL invoca el escritor E8-02 de develop y comprueba el hash, la solicitud y la acción Baja en Auditoria.vw_Bitacora. También ejecuta la sincronización y comprueba el rechazo 401 de la sesión anterior con la autenticación externa simulada.
 
-## Independencia de despliegue
+## Incremento local #1069
 
-Solo se aplican 1002 y 1003. La baja escribe el corte, la invalidación y la auditoría en la misma transacción. El proceso de inactivación reintenta las revocaciones remotas pendientes. No se instala el consumidor de eventos ni se necesita NOT. Se mantienen Hosted AuthKit y las API de membresías, invitaciones y revocación de WorkOS. El contador local no recibe automáticamente fallos del proveedor. #1069 permanece abierto. #1068 se gestiona por separado.
+Sobre 1002 y 1003, sin repetirlas, aplicar en una ventana de mantenimiento con las tareas detenidas y el contexto de cada base verificado. Primero `cooperativa/202612282100_seg_i04_politicas.up.sql` y luego `seguridad/202612282101_seg_i04_identidad.up.sql`. Desplegar el backend después de ambas. Se conservan la política de sesiones E0-09, el historial de parámetros y los cortes de acceso. Para nuevas entidades la siembra excluye las políticas aprobadas en la plantilla y restablece el valor inicial de inactividad.
 
-[Contrato de integración para frontend #1071](seg-i04-frontend.md)
+[Contrato de integración para frontend #1071](seg-i04-frontend.md). Comprobar en QA la asignación de `seg:personal:desbloquear` al administrador de seguridad y de `parametros:aprobar` al aprobador independiente. Sin el primer permiso se mantiene el vencimiento automático. La prueba de identidad usa el auth_time firmado del titular posterior al corte. No acredita por sí sola el tipo de factor. Se verifica la membresía actual del operador y se registra la referencia en la bitácora E8-02 en la misma transacción. No hay una segunda petición de MFA.
+
+### Fallos observables y avisos
+
+El acceso de personal deniega inmediatamente una cuenta bloqueada, fuera de vigencia o sin uso. El contador es transaccional y deduplica por entidad y evento. El corte local protege también durante un fallo de revocación remota. La tarea existente procesa las revocaciones pendientes.
+
+- [Events de WorkOS](https://workos.com/docs/events) permite leer los fallos desde un servidor autenticado. El ejemplo de contraseña no garantiza organización. El adaptador interno `fallos_personal.contabilizar` requiere cliente en context, organización de la entidad y user_id exacto vinculado. Rechaza fechas futuras y eventos con más de 30 minutos. No usar correo, IP, dispositivo, una única membresía actual o proximidad temporal como prueba. No exponer este adaptador a peticiones del navegador.
+- Antes de conectar una fuente real, verificar que entrega esas claves por intento. Para Events API resolver primero la entidad, confirmar la transacción antes de avanzar el cursor y medir descartes sin datos personales. Una entrega por webhook firmado también necesita esas claves y deduplicación. Si faltan, hace falta una correlación de intento emitida y confirmada por el proveedor. Una acción posterior al éxito no observa cada error previo. [Radar](https://workos.com/docs/authkit/radar) aporta protección contra fuerza bruta, sin demostrar el umbral exacto por entidad. No se activa consumidor ni se modifica AuthKit.
+- NOT #2284 se integró en 88df4157. Aplicar sus migraciones 202612281200 y 202612281202 antes de 2100 y 2101. Se conservan los eventos con Avisado=0 hasta confirmar el encolado. La tarea usa Aviso, encolar y despachar, con clave estable por entidad y evento. Avisado señala encolado durable. La entrega por canal independiente requiere evidencia de NOT. No se copian módulos del PR ni se crean colas paralelas.
+
+### Trazabilidad de los criterios originales
+
+Matriz de evidencia interna basada en #1069 y los issues SEG-L3. Los códigos K corresponden al catálogo normativo ecuatoriano del proyecto. No constituye certificación ni una revisión jurídica.
+
+| Referencias | Control y evidencia | Alcance pendiente |
+|---|---|---|
+| ASVS 5.0 6.3.1 · PCI DSS 8.3.4 · PCI-CPL 6.4.b/c · K-ACC-01/02 y K-TAR-43 | seg_i04_sql_lab prueba quinto fallo, umbral seis por entidad, duración, evidencia posterior al corte y reversión sin auditoría. test_politicas_personal cubre límites y atribución | Eventos reales inequívocos y permiso operativo |
+| ASVS 7.4.2/7.4.5 y 8.3.2 · K-ACC-36/47 · #2180 | Corte local, invalidación de sesiones, baja y revalidación del operador. test_sesion_requisitos y laboratorio SQL | Revalidación universal de permisos fuera del alcance de este flujo |
+| ASVS 7.1.1, 7.3.1/2 y 8.2.4 · PCI DSS 8.2.8 · PCI-CPL 6.3.a · K-ACC-33/34/48 y K-TAR-40 · #2179 | Inactividad hasta 15 minutos, duración hasta 12 horas desde autenticación y validación por petición. test_cierre_por_actividad | Riesgo contextual general de SEG-L3 |
+| ASVS 6.3.5/7 · K-ACC-16 | test_avisos_personal verifica el contrato y la conservación de pendientes | Entrega independiente y origen de eventos de factores |
+| PCI DSS 8.2.7 · K-TAR-39 | test_limites_de_politica_y_soporte y bitácora del directorio | Verificar vigilancia operativa del soporte |
+| ASVS 8.4.2 y 7.5.3 · K-ACC-48 y K-TAR-119 · #2182 y #2186 | Operador distinto, autorización actual, autenticación reciente del titular, auditoría y sesión firmada | Evaluación del dispositivo y factor ligado a cada operación de la lista SEG-L3. #1068 sigue separado |
