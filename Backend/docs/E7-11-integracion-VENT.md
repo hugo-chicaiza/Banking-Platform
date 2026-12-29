@@ -22,7 +22,7 @@ El SQL de configuración pasó el ensayo local de reintento, ausencia de código
 
 Una transferencia a terceros que supera el límite del perfil del cliente no se ejecuta: responde `202` con `estado: "PendienteCliente"`, reserva el monto y la comisión y avisa al cliente. El límite es el múltiplo del promedio de sus transferencias de la ventana, con un mínimo; sin historial suficiente rige un monto propio. Se compara con la orden, más lo enviado a terceros en 24 horas, más lo que espera confirmación. `confirmacion_cliente` confirma, rechaza o vence la operación y no tiene rutas HTTP: la confirmación depende de un canal propio del cliente.
 
-Las migraciones `202612291600` y `202612291601` van antes que el backend, porque toda transferencia consulta la tabla al buscar su clave; `202612291602` (eventos y tarea) va después de desplegarlo y antes de encender la función. La función `FUNCION_TRANSACCION_INUSUAL` y la tarea `TRX_VENCER_INUSUALES` nacen apagadas. No encender la función mientras el cliente no tenga cómo confirmar. Antes de encenderla, en este orden:
+Las migraciones `202612291600`, `202612291601` y `202612291602` van en ese orden y antes que el backend: toda transferencia consulta la tabla al buscar su clave. La función `FUNCION_TRANSACCION_INUSUAL` y la tarea `TRX_VENCER_INUSUALES` nacen apagadas. No encender la función mientras el cliente no tenga cómo confirmar. Antes de encenderla, en este orden:
 
 1. Revisar los parámetros `TRX_INUSUAL_*` de la entidad. Un valor ausente o inválido detiene las transferencias a terceros con `CONFIGURACION_INCOMPLETA`.
 2. Registrar un teléfono válido de la entidad: el aviso lo exige.

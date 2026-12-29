@@ -1,7 +1,7 @@
 -- multientidad: una-vez
-/* #845 · Eventos de las operaciones por confirmar y tarea que vence su plazo. Se aplica después
-   de desplegar el backend que trae la tarea. Nace inactiva: un ADMIN la activa desde el monitor
-   antes de encender la función. */
+/* #845 · Eventos de las operaciones por confirmar y tarea que vence su plazo. Se aplica
+   antes de desplegar el backend, junto con 202612291600 y 202612291601. Nace inactiva: un ADMIN
+   la activa desde el monitor antes de encender la función. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
 IF COALESCE(CONVERT(nvarchar(128), SESSION_CONTEXT(N'migration_database')), N'') <> DB_NAME()
