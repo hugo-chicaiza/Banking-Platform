@@ -15,6 +15,7 @@ from pypdf import PdfReader
 from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
+from app.core.api.middleware import TraceIdMiddleware
 from app.core.database.db import cooperativa
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.pdf.institucion import Institucion
@@ -165,6 +166,7 @@ def test_comprobante_real_valido_alterado_simulacion_y_dos_entidades(
             yield conn
 
     app.dependency_overrides[cooperativa] = conexion
+    app.add_middleware(TraceIdMiddleware)
     monkeypatch.setattr(
         comprobantes, "institucion_actual", lambda _: Institucion("Lab")
     )
@@ -188,7 +190,9 @@ def test_comprobante_real_valido_alterado_simulacion_y_dos_entidades(
             simular_sesion(app, admin)
             assert cliente.put(diseno, json=formato_a).json() == formato_a
             simular_sesion(app, cajero)
-            assert cliente.post(simular_a).status_code == 404
+            sin_copia = cliente.post(simular_a)
+            assert sin_copia.status_code == 404
+            assert sin_copia.json()["traceId"] == sin_copia.headers["X-Request-Id"]
             original = cliente.get(emitir_a)
             assert original.status_code == 200
             codigo, texto = _extraer_codigo(original.content)
@@ -215,7 +219,8 @@ def test_comprobante_real_valido_alterado_simulacion_y_dos_entidades(
             nuevo_codigo, _ = _extraer_codigo(copia.content)
             assert nuevo_codigo != codigo
             assert cliente.post(verificar, json=payload).json() == {"valido": True}
-            assert cliente.post(simular_a).json() == {"estado": "SIMULADO"}
+            enviado = cliente.post(simular_a)
+            assert enviado.json() == {"estado": "SIMULADO"}
             assert (
                 cliente.post("/transacciones/3/comprobante/envio-simulado").status_code
                 == 404
@@ -274,5 +279,6 @@ def test_comprobante_real_valido_alterado_simulacion_y_dos_entidades(
     evento = json.loads(contenido)
     assert evento["idObjetivo"] == str(impresiones[1].IdImpresion)
     assert evento["agencia"] == "001"
+    assert evento["correlacion"] == enviado.headers["X-Request-Id"]
     assert evento["cambios"]["idTransaccion"] == 1
     assert codigo not in contenido and nuevo_codigo not in contenido

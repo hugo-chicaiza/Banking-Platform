@@ -336,7 +336,15 @@ def filas_de(
     if "SELECT TOP (1) Texto FROM Parametros.Etiqueta" in sql:
         return [{"texto": f"Socio {NOMBRE[e]}"}] if p["entidad"] == e else []
     if sentencia is comprobantes.comprobante_verificacion._DISPONIBLE:
-        return [{"disponible": 0}]
+        return [{"disponible": 1}]
+    if sentencia is comprobantes.comprobante_verificacion._HUELLA:
+        return (
+            [{"huella": bytes.fromhex("42" * 32)}]
+            if p["codigo"] == f"{propio:032X}"
+            else []
+        )
+    if sentencia is comprobantes.comprobante_verificacion._COPIA_EMITIDA:
+        return [{"idImpresion": propio}] if p["id"] == propio else []
     if sentencia is comprobantes.diseno_comprobante._EXISTE:
         return [{"objeto": 1}]
     if sentencia is comprobantes.diseno_comprobante._LEER:
@@ -950,6 +958,10 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
+        if ruta == "PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla":
+            carga = {"titulo": "Comprobante QA", "formato": "ESTANDAR"}
+        if ruta == "POST /api/v1/transacciones/comprobantes/verificar":
+            carga = {"codigo": f"{IDS[B]:032X}", "sha256": "42" * 32}
         if ruta in {
             "GET /api/v1/catalogos/oficiales/{catalogo}/ediciones",
             "GET /api/v1/catalogos/oficiales/{catalogo}/valores",
