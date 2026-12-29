@@ -42,8 +42,9 @@ cooperativa.
   `clientes` (y sus dependencias) con `PUT .../modulos`.
 - Toda tabla `Propia` tiene decisión de siembra: se copia, va en `EXCLUIDAS` o en `SIN_SIEMBRA`
   (`app/modules/plataforma/semillas.py`); lo exige `scripts.revisar_filtro_entidad`.
-- Si las tablas de personalización (PAR-I07) faltan o no hay permiso sobre ellas, la siembra las omite,
-  lo anota en el resumen y sigue; repetirla después de aplicar la migración las completa.
+- Si faltan las tablas de personalización (PAR-I07) o las de calendario y series de índices (PAR-I03),
+  o no hay permiso sobre ellas, la siembra omite ese grupo, lo anota en el resumen y sigue; repetirla
+  después de aplicar la migración lo completa.
 - Los módulos contratados de cada entidad se guardan en `Organizacion.EntidadModulo`.
 
 ### Entidad y organización en aprobaciones e interbancarias
