@@ -435,8 +435,14 @@ def _id_interno_db(
                 sincronizacion_pendiente,
             )
 
-            if cambio_roles_en_recuperacion(
-                conn, fila.UsuarioID, get_organizacion_id()
+            try:
+                organizacion = get_organizacion_id()
+            except RuntimeError:
+                # Sin organización en WorkOS no hay solicitudes de roles que conciliar
+                organizacion = None
+            if (
+                organizacion
+                and cambio_roles_en_recuperacion(conn, fila.UsuarioID, organizacion)
             ) or (
                 settings.e104_recuperar_correo
                 and sincronizacion_pendiente(conn, fila.UsuarioID, "Roles")

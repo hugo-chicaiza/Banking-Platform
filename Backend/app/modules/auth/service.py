@@ -1070,7 +1070,14 @@ def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None
             "USUARIO_EN_CONCILIACION",
             "El usuario tiene una sincronización pendiente.",
         )
-    if repository.cambio_roles_en_recuperacion(conn, usuario, get_organizacion_id()):
+    try:
+        organizacion = get_organizacion_id()
+    except RuntimeError:
+        # Sin organización en WorkOS no hay solicitudes de roles que conciliar
+        organizacion = None
+    if organizacion and repository.cambio_roles_en_recuperacion(
+        conn, usuario, organizacion
+    ):
         raise problema(
             409,
             "USUARIO_EN_CONCILIACION",
