@@ -19,7 +19,7 @@ PERMISO = "seg:personal:desbloquear"
 
 
 class PoliticaPersonal(CamelModel):
-    intentos: int = Field(ge=1, le=6)
+    intentos: int = Field(ge=1, le=politica.LIMITES[politica.INTENTOS][1])
     minutos_bloqueo: int = Field(ge=30, le=32767)
     dias_sin_uso: int = Field(ge=1, le=90)
     minutos_inactividad: int = Field(ge=5, le=15)

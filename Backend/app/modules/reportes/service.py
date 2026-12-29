@@ -17,7 +17,7 @@ from app.core import pdf as pdf_tool
 from app.core.api.errors import problema
 from app.core.config.logs import trace_id_actual
 from app.core.csv import autorizar, celda_csv, enmascarar_documento
-from app.core.security import audit
+from app.core.security import audit, exportaciones
 from app.core.security.auth import Usuario
 from app.core.security.operador import exigir_id_interno
 from app.modules.auth.agencias import es_matriz_activa
@@ -409,6 +409,7 @@ def _construir_pdf(
     mascarados: dict[str, Any],
     filas: list[dict[str, Any]],
     usuario: Usuario,
+    marca: str = "",
 ) -> bytes:
     doc = pdf_tool.DocumentoPdf(
         nombre_reporte,
@@ -416,6 +417,8 @@ def _construir_pdf(
         generado_por=usuario.nombre,
     )
     doc.titulo(nombre_reporte)
+    if marca:
+        doc.subtitulo("SEG-" + marca)
     etiquetas = {f.nombre: f.etiqueta for f in defn.filtros}
     if mascarados:
         doc.campos([(etiquetas.get(k, k), str(v)) for k, v in mascarados.items()])
@@ -480,12 +483,19 @@ def exportar_reporte(
                 "EXPORTACION_MUY_GRANDE",
                 f"El reporte supera el límite de {max_efectivo} filas para {formato}.",
             )
+        marca = exportaciones.controlar(
+            usuario, ip, codigo, formato, len(filas), [filtros, filas]
+        )
+        if isinstance(marca, Response):
+            return marca
         nombre = _nombre_archivo(codigo)
         if formato == "CSV":
             contenido = _construir_csv(defn, filas, usuario.permisos)
+            if marca:
+                contenido += f"SEG-{marca}\r\n".encode()
         else:
             contenido = _construir_pdf(
-                coop, defn, fila_def["Nombre"], mascarados, filas, usuario
+                coop, defn, fila_def["Nombre"], mascarados, filas, usuario, marca
             )
     except HTTPException as exc:
         if _codigo_http(exc) in _RECHAZOS_REGISTRABLES:
