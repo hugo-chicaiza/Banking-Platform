@@ -17,10 +17,11 @@ class Encargo:
     sujeto_delegante: str
     creado_por: int
     aprobado_por: int
+    hasta: date | None = None
 
 
 _VIGENTES = text(
-    """SELECT e.IdEncargo, u.KeyUsuario, e.CreadoPor, e.AprobadoPor
+    """SELECT e.IdEncargo, u.KeyUsuario, e.CreadoPor, e.AprobadoPor, e.Hasta
     FROM Organizacion.Encargo AS e
     JOIN Organizacion.Usuarios AS u
       ON u.IdEntidad = e.IdEntidad AND u.UsuarioID = e.IdDelegante

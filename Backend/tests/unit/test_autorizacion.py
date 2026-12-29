@@ -573,6 +573,15 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/garantes/{idGarante}/bienes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/garantes/{idGarante}/bienes"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales"): (
+        "ASESOR",
+        "ADMIN",
+    ),
     ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/garantes"): (
         "ASESOR",
         "ADMIN",
@@ -978,6 +987,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/organizacion/encargos"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/encargos/{id_encargo}/revocar"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/encargos/avisos"): ROLES,
+    ("GET", "/api/v1/organizacion/encargos/mios-vigentes"): ROLES,
     ("GET", "/api/v1/organizacion/agencias"): ("ADMIN", "SUPERVISOR", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-agencias"): ("ADMIN", "AUDITOR"),
     ("GET", "/api/v1/seguridad/directorio-usuarios"): ("ADMIN", "AUDITOR"),
@@ -1575,6 +1585,8 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(horario_canal, "actual", lambda: Entidad(41))
     if ruta[1] in {
         "/api/v1/productos/{id_producto}/campos-adicionales",
+        "/api/v1/creditos/garantes/{idGarante}/bienes",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
         "/api/v1/clientes/{idCliente}/campos-adicionales",
         "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
         "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
