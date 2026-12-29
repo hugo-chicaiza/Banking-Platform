@@ -1,5 +1,6 @@
 """Migración y aislamiento en una base desechable de SQL Server local."""
 
+import json
 import os
 from contextlib import closing
 from dataclasses import replace
@@ -16,6 +17,7 @@ from sqlalchemy import URL, create_engine
 from sqlalchemy.pool import NullPool
 from starlette.requests import Request
 
+from app.core.api.middleware import TraceIdMiddleware
 from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import mfa
 from app.modules.catalogos import campos_canal
@@ -500,6 +502,7 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch):
     monkeypatch.setattr("app.core.security.audit.registrar", auditar_directo)
     app = FastAPI()
     app.include_router(campos_cliente.router, prefix="/clientes")
+    app.add_middleware(TraceIdMiddleware)
     entidad_activa = 41
 
     async def conexion():
@@ -564,7 +567,9 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch):
             )
             entidad_activa = 42
             simular_sesion(app, replace(asesor, id_organizacion="entidad_42"))
-            assert http.post(revelar, json=prueba).status_code == 422
+            ajeno = http.post(revelar, json=prueba)
+            assert ajeno.status_code == 422
+            assert ajeno.json()["traceId"] == ajeno.headers["X-Request-Id"]
             assert workos.mfa.verify_challenge.call_count == 0
             assert (
                 http.put(
@@ -597,6 +602,10 @@ def test_campos_personales_mfa_y_aislamiento_sql(laboratorio, monkeypatch):
             "SELECT Contenido FROM Auditoria.EventoPendiente WHERE CodigoEvento='CLI_DATO_REVELADO'"
         ).fetchall()
         assert len(eventos) == 1
+        assert (
+            json.loads(eventos[0][0])["correlacion"]
+            == resultado.headers["X-Request-Id"]
+        )
         assert "idCampo" in eventos[0][0] and "entidad_41" in eventos[0][0]
         assert "privado-entidad" not in eventos[0][0] and "123456" not in eventos[0][0]
     finally:
