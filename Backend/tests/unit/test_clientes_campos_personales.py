@@ -30,6 +30,7 @@ def entorno(monkeypatch):
     )
     cargar = Mock(return_value=[PERSONAL])
     monkeypatch.setattr(api, "cargar_campos", cargar)
+    monkeypatch.setattr(api.campos_personales, "cargar_campos", cargar)
     auditar = Mock()
     monkeypatch.setattr("app.core.security.audit.registrar", auditar)
     monkeypatch.setattr(api.funciones, "activa", lambda: False)
@@ -120,7 +121,7 @@ def test_verifica_mfa_antes_de_leer_y_audita_sin_valor(entorno, monkeypatch):
 def test_guardado_responde_sin_valores_y_oculta_detalles_sql(entorno, monkeypatch):
     conn, _, auditor = entorno
     guardar = Mock(return_value=["referencia"])
-    monkeypatch.setattr(api, "guardar_valores", guardar)
+    monkeypatch.setattr(api.campos_personales, "guardar_valores", guardar)
     confirmar = Mock()
     monkeypatch.setattr("app.core.security.operador.encolar_evento", confirmar)
     entrada = CamposEntrada(valores={"referencia": "dato reservado"})

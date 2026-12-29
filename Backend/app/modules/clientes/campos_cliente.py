@@ -3,13 +3,10 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Request, Response
-from pydantic import ConfigDict, Field
 from sqlalchemy import Connection, text
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import ProblemDetailsRoute, problema
 from app.core.api.middleware import ip_cliente
-from app.core.api.schemas import CamelModel
 from app.core.database.db import cooperativa
 from app.core.security import mfa
 from app.core.security.auth import Usuario, require_roles
@@ -17,11 +14,19 @@ from app.core.security.operador import auditar, exigir_id_interno
 from app.modules.clientes.revelacion import EVENTO as EVENTO_REVELACION
 from app.modules.clientes.schemas import DesafioRevelacion
 from app.modules.clientes.service import validar_estado_editable
+from app.modules.parametros import campos_personales
 from app.modules.parametros.campos_adicionales import entidad_sesion
+from app.modules.parametros.campos_personales import (
+    SIN_CACHE as _SIN_CACHE,
+)
+from app.modules.parametros.campos_personales import (
+    CampoPersonal,
+    RevelacionPersonal,
+    ValorPersonal,
+)
 from app.modules.parametros.campos_valores import (
     CamposEntrada,
     CampoVista,
-    Vinculo,
     cargar_campos,
     exigir_esquema,
     guardar_valores,
@@ -38,26 +43,7 @@ Lector = Annotated[Usuario, Depends(require_roles(*ROLES_LECTURA))]
 Editor = Annotated[Usuario, Depends(require_roles(*ROLES_EDICION))]
 ClienteId = Annotated[int, Path(gt=0, le=2_147_483_647)]
 Db = Annotated[Connection, Depends(cooperativa)]
-_SIN_CACHE = {"Cache-Control": "no-store"}
 _ACCION_PERSONAL = "clientes.campos_personales.revelar"
-
-
-class CampoPersonal(CamelModel):
-    model_config = ConfigDict(extra="forbid")
-
-    clave: Annotated[str, Field(pattern=r"^[a-z0-9_]{1,48}$")]
-
-
-class RevelacionPersonal(CampoPersonal):
-    id_desafio: str = Field(min_length=1, max_length=100, pattern=r"^[A-Za-z0-9_]+$")
-    codigo: str = Field(pattern=r"^[0-9]{6}$", repr=False)
-    comprobante: str = Field(
-        max_length=200, pattern=r"^[0-9]{1,12}\.[A-Za-z0-9_-]{20,100}$", repr=False
-    )
-
-
-class ValorPersonal(CamelModel):
-    valor: str | None
 
 
 _CONSULTAR = text("""
@@ -115,30 +101,6 @@ def _exigir_funcion_personal(usuario: Usuario, *, editar: bool = False) -> None:
         raise problema(
             403, "SIN_PERMISO", "No tiene acceso a esta operación de la ficha."
         )
-
-
-def _campo_personal(
-    conn: Connection,
-    datos: dict[str, int | str],
-    usuario: Usuario,
-    clave: str,
-    *,
-    leer_valor: bool,
-) -> Vinculo:
-    campos = cargar_campos(
-        conn, datos, solo_personales=True, leer_valores=leer_valor, clave=clave
-    )
-    roles = frozenset(usuario.roles)
-    campo = next((c for c in campos if c.regla.visible(roles)), None)
-    if campo is None:
-        raise problema(404, "CAMPO_NO_DISPONIBLE", "El campo no está disponible.")
-    return campo
-
-
-def _recurso_personal(datos: dict[str, int | str], campo: Vinculo) -> str:
-    return (
-        f"entidad:{datos['entidad']}|cliente:{datos['recurso']}|campo:{campo.id_campo}"
-    )
 
 
 @router.get("", openapi_extra={"x-roles": list(ROLES_LECTURA)})
@@ -233,21 +195,7 @@ def guardar_personales(
     ):
         datos, estado = _contexto(conn, idCliente, usuario, bloquear=True)
         validar_estado_editable(estado)
-        try:
-            claves = guardar_valores(
-                conn,
-                datos,
-                cargar_campos(conn, datos, solo_personales=True),
-                frozenset(usuario.roles),
-                entrada.valores,
-            )
-        except SQLAlchemyError:
-            # La excepción del controlador puede incluir los parámetros de la escritura.
-            raise problema(
-                503,
-                "CAMPOS_NO_DISPONIBLES",
-                "No se pudieron guardar los campos personales.",
-            ) from None
+        claves = campos_personales.guardar(conn, datos, usuario, entrada)
         auditado.confirmar(conn, cambios={"ambito": "CLIENTE", "claves": claves})
     return Response(status_code=204, headers=_SIN_CACHE)
 
@@ -265,9 +213,11 @@ def desafiar_personal(
     _exigir_funcion_personal(usuario)
     exigir_id_interno(usuario.interno())
     datos, _ = _contexto(conn, idCliente, usuario, bloquear=False)
-    campo = _campo_personal(conn, datos, usuario, solicitud.clave, leer_valor=False)
+    campo = campos_personales.seleccionar(
+        conn, datos, usuario, solicitud.clave, leer_valor=False
+    )
     desafio = mfa.pedir_desafio(
-        usuario, _ACCION_PERSONAL, _recurso_personal(datos, campo)
+        usuario, _ACCION_PERSONAL, campos_personales.recurso(datos, campo)
     )
     response.headers.update(_SIN_CACHE)
     return DesafioRevelacion(
@@ -301,22 +251,9 @@ def revelar_personal(
         conn.begin(),
     ):
         datos, _ = _contexto(conn, idCliente, usuario, bloquear=False)
-        campo = _campo_personal(conn, datos, usuario, solicitud.clave, leer_valor=False)
-        recurso = _recurso_personal(datos, campo)
-        if not mfa.verificar(
-            usuario,
-            _ACCION_PERSONAL,
-            recurso,
-            solicitud.id_desafio,
-            solicitud.comprobante,
-            solicitud.codigo,
-        ):
-            raise problema(
-                422, "MFA_INVALIDO", "El código no es válido o venció; pide uno nuevo."
-            )
-        campo = _campo_personal(conn, datos, usuario, solicitud.clave, leer_valor=True)
-        if _recurso_personal(datos, campo) != recurso:
-            raise problema(404, "CAMPO_NO_DISPONIBLE", "El campo no está disponible.")
+        campo = campos_personales.verificar(
+            conn, datos, usuario, _ACCION_PERSONAL, solicitud
+        )
         auditado.confirmar(conn, cambios={"idCampo": campo.id_campo})
     response.headers.update(_SIN_CACHE)
     return ValorPersonal(valor=campo.valor)
