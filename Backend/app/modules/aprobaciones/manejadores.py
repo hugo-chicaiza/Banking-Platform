@@ -11,7 +11,7 @@ from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan, Registr
 from app.modules.contabilidad.cuentas_producto import operacion as operacion_mapeo
 from app.modules.creditos import configuracion as credito
 from app.modules.cuentas.estado_operativo import OPERACION_DESBLOQUEO
-from app.modules.organizacion.aprobacion import OPERACION_BAJA
+from app.modules.organizacion.aprobacion import OPERACION_BAJA, OPERACION_MATRIZ
 from app.modules.parametros import general
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
 from app.modules.parametros.impuesto_comision import OPERACION_IMPUESTO
@@ -200,6 +200,7 @@ def registro_inicial() -> Registro:
     registro.agregar(limite_efectivo_caja)
     registro.agregar(reverso_transaccion)
     registro.agregar(OPERACION_BAJA)
+    registro.agregar(OPERACION_MATRIZ)
     registro.agregar(OPERACION_TARIFA)
     registro.agregar(OPERACION_IMPUESTO)
     registro.agregar(OPERACION_DESBLOQUEO)

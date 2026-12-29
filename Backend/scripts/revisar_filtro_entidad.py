@@ -139,6 +139,7 @@ SIN_POLITICA: dict[tuple[str, str], str] = {
 }
 # Creada desde entonces fuera del grupo Propia -> motivo
 NO_PROPIAS: dict[tuple[str, str], str] = {
+    ("Organizacion", "LimiteSegmento"): "límites que fija la norma para todo el sector",
     ("Catalogo", "Canton"): "códigos oficiales INEC comunes a todas las entidades",
     ("Catalogo", "Parroquia"): "códigos oficiales INEC comunes a todas las entidades",
     (

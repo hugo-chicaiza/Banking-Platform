@@ -62,7 +62,13 @@ def conn_entidades():
                 SitioWeb TEXT,
                 Estado TEXT NOT NULL,
                 FechaRegistro DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
-                ModificadoPor INTEGER NOT NULL
+                ModificadoPor INTEGER NOT NULL,
+                CodigoInterno TEXT,
+                Direccion TEXT,
+                CodigosControl TEXT,
+                DatosAdicionales TEXT,
+                TipoCooperativa TEXT,
+                ReferenciaAutorizacionTerceros TEXT
             )
             """)
         )

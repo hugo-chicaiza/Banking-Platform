@@ -944,6 +944,34 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "nombre": "Valor QA",
                 "vigenciaDesde": "2030-01-01",
             }
+        # PAR-I01: la oficina va como idAgencia de tres posiciones
+        if "/organizacion/agencias/{id_agencia}/cierre" in ruta:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{id_agencia}", f"0{IDS[B]}")
+            )
+            if ruta.endswith("/reasignacion"):
+                carga = {"idAgenciaDestino": AGENCIA, "motivo": "QA"}
+            elif metodo == "POST":
+                carga = {
+                    "fechaCierre": HOY.isoformat(),
+                    "resolucionCierre": "CA-QA",
+                    "motivo": "QA",
+                    "cierreDispuestoPorControl": True,
+                }
+        if ruta == "PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}":
+            camino = "/organizacion/actividades-oficina/Ventanilla"
+            carga = {
+                "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
+                "motivo": "QA",
+            }
+        if ruta == "POST /api/v1/organizacion/entidad/segmentos":
+            carga = {
+                "anio": 2026,
+                "fechaCorte": "2025-12-31",
+                "activosCorte": "100.00",
+            }
         motor.sentencias.clear()
         contador.reiniciar()
         if (

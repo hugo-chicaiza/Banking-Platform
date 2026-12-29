@@ -1001,6 +1001,23 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ),
     ("PATCH", "/api/v1/organizacion/agencias/{id_agencia}/estado"): ("ADMIN",),
     ("POST", "/api/v1/organizacion/agencias/{id_agencia}/restauracion"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion"): (
+        "ADMIN",
+    ),
+    ("GET", "/api/v1/organizacion/actividades-oficina"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "AUDITOR",
+    ),
+    ("PUT", "/api/v1/organizacion/actividades-oficina/{tipoAgencia}"): ("ADMIN",),
+    ("GET", "/api/v1/organizacion/entidad/segmentos"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/organizacion/entidad/segmentos"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1662,6 +1679,9 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         "/api/v1/contabilidad/cortes-e201/{id_plan}",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas",
         "/api/v1/organizacion/agencias/{id_agencia}/bovedas/{idBoveda}/estado",
+        "/api/v1/organizacion/agencias/{id_agencia}/cierre",
+        "/api/v1/organizacion/agencias/{id_agencia}/cierre/reasignacion",
+        "/api/v1/organizacion/actividades-oficina/{tipoAgencia}",
         "/api/v1/creditos/solicitudes/{idSolicitud}/resolucion",
         "/api/v1/creditos/solicitudes/{idSolicitud}/desembolso",
         "/api/v1/creditos/solicitudes/desembolsos/pendientes",

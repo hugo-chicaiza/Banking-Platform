@@ -7,6 +7,7 @@ Direccion varchar(250) NULL, FechaCreacion datetime2 (default SQL), IdCiudad int
 Catalogo.Ciudad).
 """
 
+import json
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal, Self
@@ -29,7 +30,7 @@ from app.modules.clientes.service import validar_cedula_ecuatoriana, validar_ruc
 ZONA_ECUADOR = ZoneInfo("America/Guayaquil")
 INT32_MAX = 2_147_483_647
 
-TipoAgencia = Literal["Matriz", "Sucursal"]
+TipoAgencia = Literal["Matriz", "Sucursal", "Agencia", "Ventanilla", "Movil", "CNB"]
 # 'C' existe en CK_Agencia_Estado, pero su significado no está confirmado: la API no
 # permite llegar a él ni salir de él (ver service._TRANSICIONES).
 EstadoAgencia = Literal["A", "I", "C", "E"]
@@ -80,6 +81,27 @@ Motivo = Annotated[
     ),
 ]
 
+CodigoSeps = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=20, pattern=r"^[A-Z0-9-]+$"
+    ),
+]
+
+
+def _texto(maximo: int) -> StringConstraints:
+    return StringConstraints(
+        strip_whitespace=True,
+        min_length=1,
+        max_length=maximo,
+        pattern=r"^[^\x00-\x1f\x7f]+$",
+    )
+
+
+Responsable = Annotated[str, _texto(150)]
+# Referencia de una resolución, permiso o autorización
+Referencia = Annotated[str, _texto(100)]
+
 
 def a_ecuador(valor: datetime) -> datetime:
     """FechaCreacion se guarda en hora de Ecuador sin desfase (default de la tabla)."""
@@ -94,7 +116,15 @@ class _Entrada(CamelModel):
     model_config = ConfigDict(extra="forbid", validate_by_name=False)
 
 
-class AgenciaCreate(_Entrada):
+class _DatosOficina(_Entrada):
+    codigo_seps: CodigoSeps | None = None
+    responsable: Responsable | None = None
+    resolucion_apertura: Referencia | None = None
+    fecha_informe_asamblea_apertura: date | None = None
+    permiso_funcionamiento: Referencia | None = None
+
+
+class AgenciaCreate(_DatosOficina):
     codigo: Codigo
     tipo_agencia: TipoAgencia
     id_ciudad: IdCiudad
@@ -102,7 +132,7 @@ class AgenciaCreate(_Entrada):
     direccion: Direccion | None = None
 
 
-class AgenciaUpdate(_Entrada):
+class AgenciaUpdate(_DatosOficina):
     """PATCH parcial: solo se cambian los campos presentes. null borra un opcional."""
 
     codigo: Codigo | None = None
@@ -111,6 +141,8 @@ class AgenciaUpdate(_Entrada):
     id_ciudad: IdCiudad | None = None
     telefono: Telefono | None = None
     direccion: Direccion | None = None
+    # El informe a la Asamblea se registra también con la oficina ya cerrada
+    fecha_informe_asamblea_cierre: date | None = None
     # Obligatorio cuando cambia el estado: queda en la auditoría
     motivo: Motivo | None = None
 
@@ -136,6 +168,16 @@ class Agencia(CamelModel):
     telefono: str | None = None
     direccion: str | None = None
     fecha_creacion: Annotated[datetime, AfterValidator(a_ecuador)]
+    codigo_seps: str | None = None
+    responsable: str | None = None
+    resolucion_apertura: str | None = None
+    fecha_informe_asamblea_apertura: date | None = None
+    permiso_funcionamiento: str | None = None
+    fecha_cierre: date | None = None
+    resolucion_cierre: str | None = None
+    fecha_aviso_cierre: date | None = None
+    cierre_dispuesto_por_control: bool | None = None
+    fecha_informe_asamblea_cierre: date | None = None
 
 
 class PropuestaBajaAgencia(_Entrada):
@@ -150,6 +192,129 @@ class PropuestaEliminacionAgencia(_Entrada):
 
 class RestauracionAgencia(_Entrada):
     motivo: Motivo
+
+
+class CierreAgencia(_Entrada):
+    fecha_cierre: date
+    resolucion_cierre: Referencia
+    motivo: Motivo
+    # Aviso a la Superintendencia y al público (COMF art. 201)
+    fecha_aviso_cierre: date | None = None
+    cierre_dispuesto_por_control: bool = False
+    fecha_informe_asamblea_cierre: date | None = None
+
+
+class PropuestaCierreAgencia(CierreAgencia):
+    estado: Literal["C"]
+
+    @model_validator(mode="after")
+    def _aviso(self) -> Self:
+        if self.cierre_dispuesto_por_control:
+            return self
+        if (
+            self.fecha_aviso_cierre is None
+            or (self.fecha_cierre - self.fecha_aviso_cierre).days < 5
+        ):
+            raise ValueError(
+                "El aviso de cierre exige al menos 5 días de anticipación."
+            )
+        return self
+
+
+class CuentaAsignada(CamelModel):
+    id_cuenta: int
+    numero_cuenta: str
+    estado: str
+
+
+class DiferenciaSaldo(CamelModel):
+    codigo_cuenta: str
+    # Neto deudor del mayor que no corresponde a cuentas ni créditos de la oficina
+    importe: Money
+
+
+class SituacionCierre(CamelModel):
+    id_agencia: str
+    total_cuentas: int
+    # Las primeras 200; total_cuentas cuenta todas
+    cuentas: list[CuentaAsignada]
+    total_creditos: int
+    diferencias_saldo: list[DiferenciaSaldo]
+    bloqueos: list[str]
+
+
+class ReasignacionCuentas(_Entrada):
+    id_agencia_destino: IdAgencia
+    motivo: Motivo
+
+
+class PropuestaReasignacion(ReasignacionCuentas):
+    estado: Literal["R"]
+    actor: int
+    total_cuentas: int | None = None
+    total_creditos: int | None = None
+
+
+class PropuestaTipoOficina(_Entrada):
+    estado: Literal["T"]
+    tipo_agencia: TipoAgencia
+    motivo: Motivo
+
+
+class ActividadOficina(_Entrada):
+    codigo_transaccion: Annotated[str, _texto(30)]
+    # Sin producto, la fila vale para todos
+    id_producto: Annotated[int, Field(ge=1, le=INT32_MAX)] | None = None
+    permitida: bool
+
+
+class MatrizOficina(_Entrada):
+    """Sustituye la matriz del tipo: lo que no figure queda sin permiso."""
+
+    actividades: Annotated[list[ActividadOficina], Field(min_length=1, max_length=500)]
+    motivo: Motivo
+
+    @model_validator(mode="after")
+    def _sin_repetidas(self) -> Self:
+        claves = [(a.codigo_transaccion, a.id_producto) for a in self.actividades]
+        if len(set(claves)) != len(claves):
+            raise ValueError("Hay actividades repetidas.")
+        return self
+
+
+class PropuestaMatriz(MatrizOficina):
+    actor: int
+
+
+class ActividadConfigurada(CamelModel):
+    tipo_agencia: TipoAgencia
+    codigo_transaccion: str
+    id_producto: int | None
+    permitida: bool
+
+
+class SegmentoRegistro(_Entrada):
+    anio: Annotated[int, Field(ge=2020, le=2100)]
+    # 31 de diciembre anterior o, si falta, los últimos estados disponibles
+    fecha_corte: date
+    activos_corte: Annotated[
+        Money, Field(ge=Decimal(0), max_digits=18, decimal_places=2), ValidarDecimal
+    ]
+
+    @model_validator(mode="after")
+    def _corte(self) -> Self:
+        if self.fecha_corte > date(self.anio - 1, 12, 31):
+            raise ValueError("El corte no puede pasar del 31 de diciembre anterior.")
+        return self
+
+
+class SegmentoVigencia(CamelModel):
+    anio: int
+    fecha_corte: date
+    activos_corte: Money
+    segmento: int
+    vigente_desde: date
+    vigente_hasta: date | None
 
 
 LimiteBoveda = Annotated[
@@ -263,6 +428,13 @@ IdentificacionRepresentanteEntidad = Annotated[
     AfterValidator(_identificacion_representante),
 ]
 SegmentoEntidad = Annotated[int, Field(strict=True, ge=1, le=5)]
+TipoCooperativa = Literal["Abierta", "Cerrada"]
+CodigoInterno = Annotated[str, _texto(20)]
+# Ente de control -> código (SEPS, BCE, SRI, UAFE, COSEDE...)
+Pares = Annotated[
+    dict[Annotated[str, _texto(40)], Annotated[str, _texto(100)]],
+    Field(max_length=15),
+]
 
 
 class Entidad(CamelModel):
@@ -284,6 +456,17 @@ class Entidad(CamelModel):
     estado: EstadoEntidad
     fecha_registro: datetime
     modificado_por: int
+    codigo_interno: str | None = None
+    direccion: str | None = None
+    codigos_control: dict[str, str] | None = None
+    datos_adicionales: dict[str, str] | None = None
+    tipo_cooperativa: TipoCooperativa | None = None
+    referencia_autorizacion_terceros: str | None = None
+
+    @field_validator("codigos_control", "datos_adicionales", mode="before")
+    @classmethod
+    def _desde_json(cls, valor: object) -> object:
+        return json.loads(valor) if isinstance(valor, str) else valor
 
 
 class EntidadCreate(CamelModel):
@@ -317,6 +500,12 @@ class EntidadCreate(CamelModel):
     email: str | None = Field(default=None, max_length=150)
     sitio_web: str | None = Field(default=None, max_length=150)
     estado: EstadoEntidad = "A"
+    codigo_interno: CodigoInterno | None = None
+    direccion: Direccion | None = None
+    codigos_control: Pares | None = None
+    datos_adicionales: Pares | None = None
+    tipo_cooperativa: TipoCooperativa | None = None
+    referencia_autorizacion_terceros: Referencia | None = None
 
 
 class EntidadUpdate(CamelModel):
@@ -347,6 +536,12 @@ class EntidadUpdate(CamelModel):
     email: str | None = Field(default=None, max_length=150)
     sitio_web: str | None = Field(default=None, max_length=150)
     estado: EstadoEntidad | SkipJsonSchema[None] = None
+    codigo_interno: CodigoInterno | None = None
+    direccion: Direccion | None = None
+    codigos_control: Pares | None = None
+    datos_adicionales: Pares | None = None
+    tipo_cooperativa: TipoCooperativa | None = None
+    referencia_autorizacion_terceros: Referencia | None = None
 
     @field_validator(
         "ruc",

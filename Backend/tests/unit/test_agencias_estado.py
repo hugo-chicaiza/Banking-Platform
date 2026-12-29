@@ -50,6 +50,8 @@ def ctx(monkeypatch):
                 "Telefono": None,
                 "Direccion": None,
                 "FechaCreacion": datetime(2026, 1, 1),
+                "ResolucionApertura": "CA-2026-01",
+                "PermisoFuncionamiento": "SEPS-2026-01",
             }
         ),
     )
