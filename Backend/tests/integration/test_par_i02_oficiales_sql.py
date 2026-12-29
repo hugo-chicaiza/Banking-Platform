@@ -298,12 +298,8 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
         } == trazas
 
 
-def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
-    motor_oficial, monkeypatch
-):
-    archivos = MIGRACION.with_name("202612292020_par_i02_vigencia_motivos")
-    up = archivos.with_suffix(".up.sql").read_text(encoding="utf-8")
-    down = archivos.with_suffix(".down.sql").read_text(encoding="utf-8")
+@pytest.fixture
+def app_catalogos_vigencia(motor_oficial, monkeypatch):
     app = FastAPI()
     app.include_router(catalogos_router)
     app.add_middleware(TraceIdMiddleware)
@@ -315,6 +311,15 @@ def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
     app.dependency_overrides[cooperativa] = conexion
     monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
     monkeypatch.setattr(audit, "registrar", lambda *_: None)
+    return app
+
+
+def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    archivos = MIGRACION.with_name("202612292020_par_i02_vigencia_motivos")
+    up = archivos.with_suffix(".up.sql").read_text(encoding="utf-8")
+    down = archivos.with_suffix(".down.sql").read_text(encoding="utf-8")
     with motor_oficial.connect() as conn:
         conn.exec_driver_sql("""
             CREATE TABLE Catalogo.MotivoBloqueoCuenta (
@@ -351,12 +356,12 @@ def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
     fechas = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
     admin = usuario_con_roles("ADMIN")
     trazas = set()
-    with TestClient(app) as http:
+    with TestClient(app_catalogos_vigencia) as http:
         for catalogo in ("motivos-bloqueo-cuenta", "motivos-rechazo-interbancario"):
             ruta = f"/catalogos/administracion/{catalogo}"
-            simular_sesion(app, replace(admin, id_interno=2))
+            simular_sesion(app_catalogos_vigencia, replace(admin, id_interno=2))
             assert http.patch(f"{ruta}/QA", json=fechas).status_code == 403
-            simular_sesion(app, replace(admin, id_interno=1))
+            simular_sesion(app_catalogos_vigencia, replace(admin, id_interno=1))
             assert (
                 http.patch(
                     f"{ruta}/QA", json={**fechas, "vigenciaHasta": "2026-12-29"}
@@ -402,21 +407,12 @@ def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
         assert {json.loads(evento)["correlacion"] for evento in eventos} == trazas
 
 
-def test_vigencia_de_instituciones_en_ordenes_nuevas(motor_oficial, monkeypatch):
+def test_vigencia_de_instituciones_en_ordenes_nuevas(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
     archivos = MIGRACION.with_name("202612292010_par_i02_vigencia_instituciones")
     up = archivos.with_suffix(".up.sql").read_text(encoding="utf-8")
     down = archivos.with_suffix(".down.sql").read_text(encoding="utf-8")
-    app = FastAPI()
-    app.include_router(catalogos_router)
-    app.add_middleware(TraceIdMiddleware)
-
-    def conexion():
-        with motor_oficial.connect() as conn:
-            yield conn
-
-    app.dependency_overrides[cooperativa] = conexion
-    monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
-    monkeypatch.setattr(audit, "registrar", lambda *_: None)
     with motor_oficial.connect() as conn:
         conn.exec_driver_sql("""
             CREATE TABLE Catalogo.InstitucionFinanciera (
@@ -443,10 +439,10 @@ def test_vigencia_de_instituciones_en_ordenes_nuevas(motor_oficial, monkeypatch)
     usuario = usuario_con_roles("ADMIN")
     fechas = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
     ruta = "/catalogos/administracion/instituciones-financieras"
-    with TestClient(app) as http:
-        simular_sesion(app, replace(usuario, id_interno=2))
+    with TestClient(app_catalogos_vigencia) as http:
+        simular_sesion(app_catalogos_vigencia, replace(usuario, id_interno=2))
         assert http.patch(f"{ruta}/2", json=fechas).status_code == 403
-        simular_sesion(app, replace(usuario, id_interno=1))
+        simular_sesion(app_catalogos_vigencia, replace(usuario, id_interno=1))
         invalida = http.patch(
             f"{ruta}/2", json={**fechas, "vigenciaHasta": "2026-12-29"}
         )
