@@ -869,7 +869,10 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             )
             if metodo == "PUT":
                 carga = {"texto": "Contenido de prueba"}
-        if ruta == "PUT /api/v1/productos/{id_producto}/campos-adicionales":
+        if ruta in {
+            "PUT /api/v1/productos/{id_producto}/campos-adicionales",
+            "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+        }:
             carga = {"valores": {}}
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
             camino = "/parametros/campos-adicionales/PRODUCTO"

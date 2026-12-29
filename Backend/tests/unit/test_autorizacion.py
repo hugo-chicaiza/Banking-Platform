@@ -1085,6 +1085,12 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "SUPERVISOR",
     ),
     ("PUT", "/api/v1/catalogos/canales/{id_canal}/horario/{dia}"): ("ADMIN",),
+    ("GET", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"): (
+        "ADMIN",
+        "ASESOR",
+        "SUPERVISOR",
+    ),
+    ("PUT", "/api/v1/catalogos/canales/{id_canal}/campos-adicionales"): ("ADMIN",),
     ("GET", "/api/v1/catalogos/ciiu/homologaciones/{actividad}"): (
         "ADMIN",
         "ASESOR",
@@ -1490,7 +1496,10 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import horario_canal
 
         monkeypatch.setattr(horario_canal, "actual", lambda: Entidad(41))
-    if ruta[1] == "/api/v1/productos/{id_producto}/campos-adicionales":
+    if ruta[1] in {
+        "/api/v1/productos/{id_producto}/campos-adicionales",
+        "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
+    }:
         from app.core.database.entidad import Entidad
         from app.modules.parametros import campos_adicionales
 
