@@ -10,7 +10,6 @@ from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
 from app.core.api.middleware import ip_cliente
 from app.core.csv import RESPUESTA_CSV
 from app.core.database.db import cooperativa
-from app.core.pdf import respuestas_pdf
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.modules.reportes import aprobaciones as _aprobaciones  # noqa: F401
 from app.modules.reportes import caja as _caja  # noqa: F401
@@ -117,7 +116,13 @@ def vista_reporte(
     responses={
         **RESPUESTAS_ERROR,
         **RESPUESTA_CSV,
-        **respuestas_pdf("Reporte en PDF"),
+        200: {
+            "description": "Reporte CSV o PDF",
+            "content": {
+                "text/csv": {"schema": {"type": "string"}},
+                "application/pdf": {"schema": {"type": "string", "format": "binary"}},
+            },
+        },
     },
     openapi_extra=_X_ROLES,
 )

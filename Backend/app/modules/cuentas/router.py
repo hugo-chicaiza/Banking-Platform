@@ -2,6 +2,7 @@ from datetime import date
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
+from pydantic import ConfigDict, Field
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -11,8 +12,11 @@ from app.core.api.errors import (
     solo_parametros,
 )
 from app.core.api.middleware import ip_cliente
-from app.core.database.db import cooperativa
+from app.core.api.schemas import CamelModel
+from app.core.database import entidad
+from app.core.database.db import cooperativa, get_engine
 from app.core.pdf import respuesta_pdf, respuestas_pdf
+from app.core.security import audit, mfa
 from app.core.security.auth import (
     Usuario,
     UsuarioAuditoria,
@@ -30,6 +34,7 @@ from app.core.security.operador import (
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
+from app.modules.clientes.schemas import DesafioRevelacion
 from app.modules.cuentas import (
     autorizados,
     cambio_subproducto,
@@ -57,6 +62,7 @@ from app.modules.cuentas.schemas import (
     SaldoCuenta,
 )
 from app.modules.parametros.service import hoy
+from app.modules.seguridad import funciones
 
 router = APIRouter(
     tags=["cuentas"],
@@ -305,7 +311,7 @@ def buscar_cuentas(
 ) -> PageCuenta:
     """Busca cuentas por filtros exactos enviados en el cuerpo.
 
-    En ventanilla, la b?squeda por n?mero exacto y sin filtro de agencia abarca
+    En ventanilla, la búsqueda por número exacto y sin filtro de agencia abarca
     la cooperativa. La respuesta identifica la agencia de origen de la cuenta.
     """
     response.headers["Cache-Control"] = "no-store"
@@ -479,6 +485,112 @@ def listar_movimientos(
         )
 
 
+_revelacion_router = APIRouter(
+    dependencies=[Depends(require_roles("SUPERVISOR", "CUMPLIMIENTO"))]
+)
+
+
+class PruebaNumero(CamelModel):
+    model_config = ConfigDict(extra="forbid")
+    id_desafio: str = Field(max_length=100, pattern=r"^[A-Za-z0-9_]+$")
+    comprobante: str = Field(min_length=1, max_length=200)
+    codigo: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class NumeroRevelado(CamelModel):
+    id_cuenta: int
+    numero_cuenta: str
+
+
+_ACCION_NUMERO = "cuentas.verNumero"
+
+
+def _para_revelar(
+    conn: Connection, usuario: Usuario, id_cuenta: int
+) -> tuple[str, str]:
+    if "cuentas-ver-numero" not in usuario.permisos or not {
+        _ACCION_NUMERO,
+        "cuentas.consultar",
+    }.issubset(funciones.efectivos(usuario).funciones):
+        raise problema(403, "SIN_PERMISO", "No puede revelar este número.")
+    cuenta = service.obtener_cuenta(
+        conn, id_cuenta, agencia=agencia_de_consulta(usuario, None)
+    )
+    return f"{entidad.id_actual()}:{id_cuenta}", cuenta.numero_cuenta
+
+
+@_revelacion_router.post(
+    "/{idCuenta}/revelacion/desafio",
+    operation_id="CTANumeroDesafio",
+    openapi_extra={
+        "x-roles": ["SUPERVISOR", "CUMPLIMIENTO"],
+        "x-permissions": ["cuentas-ver-numero"],
+    },
+)
+def desafio_numero(
+    idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
+    usuario: LectorCuenta,
+    conn: Db,
+    response: Response,
+) -> DesafioRevelacion:
+    response.headers["Cache-Control"] = "no-store"
+    recurso, _ = _para_revelar(conn, usuario, idCuenta)
+    reto = mfa.pedir_desafio(usuario, _ACCION_NUMERO, recurso)
+    return DesafioRevelacion(
+        id_desafio=reto.id_desafio,
+        comprobante=reto.comprobante,
+        expira_en=reto.expira_en,
+    )
+
+
+@_revelacion_router.post(
+    "/{idCuenta}/revelacion",
+    operation_id="CTANumeroRevelar",
+    openapi_extra={
+        "x-roles": ["SUPERVISOR", "CUMPLIMIENTO"],
+        "x-permissions": ["cuentas-ver-numero"],
+    },
+)
+def revelar_numero(
+    idCuenta: Annotated[int, Path(gt=0, le=2147483647)],
+    datos: PruebaNumero,
+    usuario: LectorCuenta,
+    conn: Db,
+    response: Response,
+    request: Request,
+) -> NumeroRevelado:
+    response.headers["Cache-Control"] = "no-store"
+    recurso, numero = _para_revelar(conn, usuario, idCuenta)
+    actor = exigir_id_interno(usuario.interno())
+    valido = mfa.verificar(
+        usuario,
+        _ACCION_NUMERO,
+        recurso,
+        datos.id_desafio,
+        datos.comprobante,
+        datos.codigo,
+    )
+    with get_engine("seguridad").begin() as seg:
+        audit.registrar_en_transaccion(
+            seg,
+            audit.EventoAuditoria(
+                "CTA_CONSULTA",
+                "Cuentas.Cuenta",
+                str(idCuenta),
+                "Exitoso" if valido else "Fallido",
+                actor,
+                ip_cliente(request.scope),
+                "Revelación individual de número",
+                roles=usuario.roles_texto(),
+                sesion=usuario.id_sesion,
+            ),
+        )
+    if not valido:
+        raise problema(403, "MFA_INVALIDO", "Verificación incorrecta.")
+    return NumeroRevelado(id_cuenta=idCuenta, numero_cuenta=numero)
+
+
+router.include_router(_revelacion_router, prefix="/cuentas")
 router.include_router(_apertura_router, prefix="/cuentas")
 router.include_router(_consultas_router, prefix="/cuentas")
 
