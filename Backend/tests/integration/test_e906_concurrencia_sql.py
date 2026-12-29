@@ -199,7 +199,7 @@ def _probar_recuperacion_real(motor: Engine, monkeypatch, fecha: date) -> None:
     ) as mongo:
         coleccion = mongo["e906_sintetico"]["documentos"]
         documentos = ServicioDocumentos(
-            AlmacenMongo(coleccion), os.urandom(32), 1024 * 1024
+            AlmacenMongo(coleccion), os.urandom(32), 1024 * 1024, id_entidad=1
         )
         for modulo in (plan_versionado, recuperar_planes):
             monkeypatch.setattr(modulo, "get_engine", lambda _: motor)
