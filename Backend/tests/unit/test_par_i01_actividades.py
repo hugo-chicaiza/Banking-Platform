@@ -82,7 +82,7 @@ def test_desembolso_rechazado_no_quema_la_clave(
     adaptador.agencia = "005"
     for nombre in ("bloquear_contexto", "validar", "verificar_custodio"):
         monkeypatch.setattr(adaptador, nombre, lambda *_, **__: None)
-    monkeypatch.setattr(nucleo, "fecha_contable", lambda *_: 20261228)
+    monkeypatch.setattr(nucleo, "fijar_fecha_contable", lambda *_: 20261228)
     monkeypatch.setattr(nucleo, "tipo_configurado", lambda *_: {"Naturaleza": "C"})
     monkeypatch.setattr(nucleo.cuentas_repo, "obtener_titular_cuenta", lambda *_: 9)
     monkeypatch.setattr(nucleo.clientes_repo, "bloquear_cliente", lambda *_: None)
