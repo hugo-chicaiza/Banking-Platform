@@ -1,12 +1,9 @@
 name: Backend CI
 
 # E0-11: corre en TODO pull request hacia develop (antes solo en ramas feat/backend-*, así
-# un PR desde fix/ se integraba sin CI) y en push a ramas feat/ y fix/ del backend.
+# un PR desde fix/ se integraba sin CI). Sin disparador de push: dejaba un segundo check con el
+# mismo nombre obligatorio.
 on:
-  push:
-    branches:
-      - 'feat/backend-*'
-      - 'fix/backend-*'
   pull_request:
     branches:
       - develop
@@ -21,12 +18,16 @@ jobs:
   quality-security:
     name: Backend Quality and Security
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Datos personales en lo que agrega el cambio
+        run: python3 .github/datos_personales.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -96,8 +97,41 @@ jobs:
       - name: Audit dependencies
         if: ${{ !cancelled() }}
         # OSV audita también el binario de Pillow que el mantenedor todavía no publicó en PyPI.
+        # Sin excepción vigente en .github/excepciones-dependencias.json, cualquier vulnerabilidad bloquea
         run: |
-          pip-audit --strict --vulnerability-service osv -r Backend/requirements.txt
+          set -euo pipefail
+          IGNORAR=$(python .github/plazos.py)
+          pip-audit --strict --vulnerability-service osv $IGNORAR -r Backend/requirements.txt
+          # Las herramientas de desarrollo corren en el pipeline: se auditan con la misma regla
+          pip-audit --strict --vulnerability-service osv $IGNORAR -r Backend/requirements-dev.txt
+
+      # DAST del artefacto de producción, sin Azure ni bases: puerto 9 cerrado y sin sesión, así que comprueba la
+      # superficie anónima (rechazos, rutas públicas, cabeceras), no lo que hay detrás del inicio de sesión
+      - name: Análisis dinámico de la API (ZAP, bloquea hallazgos altos)
+        env:
+          APP_ENV: production
+          LIMITE_PETICIONES_ACTIVO: "false"
+          COOPERATIVA_DB_SERVER: 127.0.0.1
+          SEGURIDAD_DB_SERVER: 127.0.0.1
+          DB_PORT: "9"
+          DB_CONNECTION_TIMEOUT: "1"
+        run: |
+          set -euo pipefail
+          ZAP="$RUNNER_TEMP/zap"
+          mkdir -p "$ZAP"
+          python .github/empaquetar.py "$RUNNER_TEMP/paquete" --produccion
+          (cd "$RUNNER_TEMP/paquete" && python -c "import json, app.main as m; print(json.dumps(m.app.openapi()))") | tail -n 1 > "$ZAP/openapi.json"
+          (cd "$RUNNER_TEMP/paquete" && exec uvicorn app.main:app --host 127.0.0.1 --port 8471) > "$RUNNER_TEMP/api.log" 2>&1 &
+          API=$!
+          trap 'kill "$API"' EXIT
+          curl -sS --retry 30 --retry-delay 2 --retry-connrefused -o /dev/null -w '%{http_code}\n' http://localhost:8471/api/v1/auth/me | grep -qx 401 || { tail -n 50 "$RUNNER_TEMP/api.log"; exit 1; }
+          sudo chown -R 1000:1000 "$ZAP"
+          docker run --rm --network host -v "$ZAP:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:2.17.0@sha256:9624669db72f54d86c4b46a7064518bd9bf79d8c61a4c31befa9923489f328af \
+            zap-api-scan.py -t openapi.json -f openapi -O http://localhost:8471 -J zap-report.json -I -T 15 2>&1 | tee "$RUNNER_TEMP/zap.log"
+          IMPORTADAS=$(grep -oP 'Number of Imported URLs: \K\d+' "$RUNNER_TEMP/zap.log")
+          [ "$IMPORTADAS" -ge 100 ] || { echo "::error::ZAP solo importó $IMPORTADAS rutas"; exit 1; }
+          python .github/verificar_zap.py http://localhost:8471 < "$ZAP/zap-report.json"
 
       - name: Lista de componentes (SBOM CycloneDX)
         # E0-11: en cada construcción; ASVS 15.1.2 · PCI E-003 a E-009

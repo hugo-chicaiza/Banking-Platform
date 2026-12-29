@@ -18,6 +18,7 @@ Responsable de la evidencia: `hugo-chicaiza` (decisión P4-5).
 | [indice-canales-riesgo-continuidad.md](indice-canales-riesgo-continuidad.md) | Requisitos trazables de canales, seguridad, fraude, riesgo, operación y continuidad | STD-I04 |
 | [controles-comunes-modulos.md](controles-comunes-modulos.md) | Comprobaciones transversales y evaluación por tratamiento | STD-I06.2 |
 | [matriz-modulos-normas.md](matriz-modulos-normas.md) | Módulos por arranque, controles y alcance PCI de planificación | STD-I06 |
+| [indice-reportes-pagos-tarjetas-identidad.md](indice-reportes-pagos-tarjetas-identidad.md) | Normas de prevención de lavado, pagos inmediatos, tarjetas, identidad y manuales de la SEPS | STD-I05 |
 
 Relacionado: [inventario de registros](../inventario-registros.md) (E0-13).
 

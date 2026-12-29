@@ -11,6 +11,7 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.database.db import get_engine
 from app.core.pdf import DocumentoPdf, institucion_actual
+from app.core.security.cuentas import enmascarar_cuenta
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import service as clientes_service
 from app.modules.contabilidad import repository as contabilidad
@@ -447,7 +448,7 @@ def certificado_cierre(
         [
             ("Titular", titular),
             ("Identificación", datos["Identificacion"]),
-            ("Número de cuenta", datos["NumeroCuenta"]),
+            ("Número de cuenta", enmascarar_cuenta(datos["NumeroCuenta"])),
             ("Fecha de cierre", fecha.isoformat()),
         ]
     )
