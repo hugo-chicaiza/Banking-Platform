@@ -69,6 +69,7 @@ from app.modules.auth.schemas import (
     UsuarioSesion,
     UsuarioUpdate,
 )
+from app.modules.seguridad import segregacion
 
 logger = logging.getLogger(__name__)
 
@@ -1223,6 +1224,9 @@ def insertar_alta(
 ) -> int:
     """`autoasignado`: el autor de las asignaciones es el propio usuario nuevo (primer
     administrador de una entidad, sin nadie más en ella)."""
+    if segregacion.activa() and datos.rol != "ADMIN":
+        _serializar_cambios_administrativos(conn)
+        segregacion.validar_asignacion(conn, (datos.rol,))
     id_nuevo = repository.insertar_usuario(
         conn,
         username=datos.username,
@@ -1664,6 +1668,7 @@ def cambiar_rol(
                     _validar_cambio_directo_roles(
                         politica, usuario.roles, actuales, nuevos
                     )
+                    segregacion.validar_asignacion(conn, nuevos)
                     key = fila["KeyUsuario"] or _resolver_sin_vinculo(conn, fila)
                     if len(nuevos) > 1 and not key:
                         raise problema(

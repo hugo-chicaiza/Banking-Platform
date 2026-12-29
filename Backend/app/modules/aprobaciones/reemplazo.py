@@ -5,12 +5,14 @@ nada se le suma. Se deja constancia del delegante en la petición; los servicios
 consultan para no dejarle decidir sobre lo del delegante o de quien encargó.
 """
 
+import logging
 from collections.abc import Iterable
 from datetime import date, datetime
 from typing import cast
 
 from fastapi import HTTPException, Request
 from sqlalchemy import Engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.security.auth import Usuario
@@ -30,6 +32,8 @@ _DE_SUPERVISION = (
     ("POST", "/boveda/arqueos/{a}/resolucion-novedad"),
     ("GET", "/boveda/bovedas"),
     ("GET", "/boveda/bovedas/{b}"),
+    # Nombres de las ventanillas en cierres y dotaciones
+    ("GET", "/caja/cajas-fisicas"),
     ("GET", "/caja/jornadas"),
     ("GET", "/caja/jornadas/{j}"),
     ("GET", "/boveda/solicitudes-movimiento"),
@@ -63,6 +67,7 @@ RUTAS = tuple(
 
 _MARCA, _JEFES = "encargo", "jefes"
 
+logger = logging.getLogger(__name__)
 # Lo que un servicio consulta sin tener la petición (el id de la ruta no importa)
 Ruta = tuple[str, str]
 CONFIRMAR_DOTACION: Ruta = ("POST", "/api/v1/caja/solicitudes-dotacion/0/confirmacion")
@@ -202,6 +207,19 @@ def jefes(usuario: Usuario, ruta: Ruta) -> list[Delegacion]:
 
 def jefes_de_credito(usuario: Usuario, ruta: Ruta) -> list[Delegacion]:
     return usadas(usuario) or _sin_bloquear(usuario, _CREDITO, _PERMISO_CREDITO, ruta)
+
+
+def acceso_de_credito(usuario: Usuario, accion: str) -> list[Delegacion] | None:
+    """Con qué puede decidir `accion`: [] con su propio acceso, los encargos si
+    reemplaza y None si no puede."""
+    if "APROBADOR_CREDITO" in usuario.roles and _PERMISO_CREDITO in usuario.permisos:
+        return []
+    try:
+        return jefes_de_credito(usuario, ACCIONES[accion]) or None
+    except SQLAlchemyError:
+        # Solo sirve para anunciar puedeDecidir: la consulta sigue sin ello
+        logger.warning("encargo: no se pudo comprobar", exc_info=True)
+        return None
 
 
 def _sin_bloquear(

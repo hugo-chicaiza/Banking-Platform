@@ -39,6 +39,8 @@ class Expediente(CamelModel):
     fecha_reporte: date | None
     garantes: list[GaranteResumen]
     historial: list[HistorialRevision]
+    # Falso si la decisión se rechazaría a quien consulta
+    puede_decidir: bool = False
 
 
 _EXPEDIENTE = text("""

@@ -17,6 +17,7 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `LIMITE_PETICIONES_ACTIVO` | `<class 'bool'>` | `True` | Por minuto y por IP. Mientras no se configure el proxy en Azure, todos llegan con la misma IP y comparten el límite. |
 | `EDITOR_ACCESOS_ACTIVO` | `<class 'bool'>` | `False` | Parámetro editor accesos activo |
 | `EDITOR_FUNCIONES_ACTIVO` | `<class 'bool'>` | `False` | Parámetro editor funciones activo |
+| `SEGREGACION_FUNCIONES_ACTIVA` | `<class 'bool'>` | `False` | SEG-I03: valida incompatibilidades por entidad una vez aplicada su migración. |
 | `ACTIVACION_ENTIDADES_HABILITADA` | `<class 'bool'>` | `False` | Activar una segunda cooperativa. Solo development: con bases locales `*_desechable`; en Azure sigue bloqueada aunque se encienda. |
 | `REVELACION_EXIGE_MFA` | `<class 'bool'>` | `True` | E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente. Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría. |
 | `E907_INSTRUMENTOS_DEMO` | `<class 'bool'>` | `False` | Parámetro e907 instrumentos demo |
