@@ -27,6 +27,7 @@ TIPO_OBJETIVO = "Agencia"
 TIPO_MATRIZ = "MatrizOficina"
 # Cuánto puede tardar en registrarse el cierre de una oficina que ya dejó de atender
 DIAS_REGISTRO_CIERRE = 30
+DIAS_AVISO = 5
 
 
 class BajaAgencia:
@@ -88,6 +89,8 @@ class BajaAgencia:
                 self.version(conn, objetivo),
             )
         datos, _, destino = self._cambio(conn, objetivo, contenido, fila)
+        if isinstance(datos, PropuestaBajaAgencia):
+            _exigir_aviso_suspension(datos, hoy)
         if isinstance(datos, PropuestaCierreAgencia):
             _exigir_fecha_cierre(datos.fecha_cierre, fila, hoy)
         antes = service.a_respuesta(fila).model_dump(mode="json", by_alias=True)
@@ -216,6 +219,10 @@ class BajaAgencia:
             aplicado = repository.actualizar_estado(
                 conn, objetivo.id, anterior, destino
             )
+            if aplicado and isinstance(datos, PropuestaBajaAgencia):
+                repository.registrar_aviso_suspension(
+                    conn, objetivo.id, datos.model_dump()
+                )
         if not aplicado:
             raise problema(
                 409, "SOLICITUD_DESACTUALIZADA", "La agencia cambio de estado."
@@ -279,6 +286,19 @@ def _diferencias(conn: Connection, id_agencia: str) -> list[dict[str, str]]:
         {"codigoCuenta": d["codigo_cuenta"], "importe": str(d["importe"])}
         for d in traspaso.diferencias(conn, id_agencia)
     ]
+
+
+def _exigir_aviso_suspension(datos: PropuestaBajaAgencia, hoy: date) -> None:
+    """Suspender exige el mismo aviso que cerrar, salvo que lo disponga el control."""
+    if datos.cierre_dispuesto_por_control:
+        return
+    aviso = datos.fecha_aviso_cierre
+    if aviso is None or (hoy - aviso).days < DIAS_AVISO:
+        raise problema(
+            422,
+            "AVISO_SUSPENSION_REQUERIDO",
+            "El aviso a la Superintendencia y al público exige 5 días de anticipación.",
+        )
 
 
 def _validar[T: BaseModel](modelo: type[T], contenido: dict[str, Any]) -> T:

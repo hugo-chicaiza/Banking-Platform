@@ -7,10 +7,12 @@ from unittest.mock import MagicMock
 
 import pytest
 from fastapi import HTTPException
+from pydantic import ValidationError
 
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.organizacion import actividades, aprobacion, service, traspaso
+from app.modules.organizacion.schemas import AgenciaEstadoUpdate, AgenciaUpdate
 
 OFICINA = Objetivo("Agencia", "005", "005")
 REASIGNAR = {
@@ -149,3 +151,54 @@ def test_el_cierre_avisa_el_saldo_que_quedara_en_la_oficina(
     assert plan.antes["diferenciasSaldo"] == [
         {"codigoCuenta": "2101", "importe": "10.00"}
     ]
+
+
+@pytest.mark.parametrize(
+    ("aviso", "control", "aceptada"),
+    [
+        (None, False, False),
+        ("2026-12-25", False, False),  # 4 días
+        ("2026-12-30", False, False),  # futuro
+        ("2026-12-24", False, True),  # 5 días
+        (None, True, True),  # dispuesta o autorizada por el control
+    ],
+)
+def test_suspension_exige_aviso_y_queda_registrado(
+    manejador: aprobacion.BajaAgencia,
+    monkeypatch: pytest.MonkeyPatch,
+    aviso: str | None,
+    control: bool,
+    aceptada: bool,
+) -> None:
+    """COMF arts. 200 y 201: la suspensión pide la misma constancia que el cierre."""
+    contenido = {
+        "motivo": "Obras",
+        "fechaAvisoCierre": aviso,
+        "cierreDispuestoPorControl": control,
+    }
+    monkeypatch.setattr(service, "validar_desactivacion", lambda *_: None)
+    monkeypatch.setattr(
+        service,
+        "a_respuesta",
+        lambda _: MagicMock(model_dump=lambda **__: {"estado": "A"}),
+    )
+    if not aceptada:
+        with pytest.raises(HTTPException) as error:
+            manejador.preparar(MagicMock(), OFICINA, contenido, date(2026, 12, 29))
+        assert _codigo(error) == "AVISO_SUSPENSION_REQUERIDO"
+        return
+    plan = manejador.preparar(MagicMock(), OFICINA, contenido, date(2026, 12, 29))
+    monkeypatch.setattr(aprobacion.repository, "actualizar_estado", lambda *_: True)
+    conn = MagicMock()
+    manejador.aplicar(conn, OFICINA, plan.contenido, "solicitante", 1)
+    valores = conn.execute.call_args.args[0].compile().params
+    assert valores["FechaAvisoCierre"] == (date.fromisoformat(aviso) if aviso else None)
+    assert valores["CierreDispuestoPorControl"] is control
+
+
+@pytest.mark.parametrize("modelo", [AgenciaUpdate, AgenciaEstadoUpdate])
+def test_el_aviso_solo_acompana_a_la_suspension(modelo: Any) -> None:
+    aviso = {"fechaAvisoCierre": "2026-12-01", "motivo": "x"}
+    assert modelo.model_validate({**aviso, "estado": "I"}).fecha_aviso_cierre
+    with pytest.raises(ValidationError):
+        modelo.model_validate({**aviso, "estado": "A"})

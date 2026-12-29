@@ -161,6 +161,11 @@
       "AgenciaEstadoUpdate": {
         "additionalProperties": false,
         "properties": {
+          "cierreDispuestoPorControl": {
+            "default": false,
+            "title": "Cierredispuestoporcontrol",
+            "type": "boolean"
+          },
           "estado": {
             "enum": [
               "A",
@@ -169,6 +174,18 @@
             ],
             "title": "Estado",
             "type": "string"
+          },
+          "fechaAvisoCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechaavisocierre"
           },
           "motivo": {
             "anyOf": [
@@ -195,6 +212,11 @@
         "additionalProperties": false,
         "description": "PATCH parcial: solo se cambian los campos presentes. null borra un opcional.",
         "properties": {
+          "cierreDispuestoPorControl": {
+            "default": false,
+            "title": "Cierredispuestoporcontrol",
+            "type": "boolean"
+          },
           "codigo": {
             "anyOf": [
               {
@@ -251,6 +273,18 @@
               }
             ],
             "title": "Estado"
+          },
+          "fechaAvisoCierre": {
+            "anyOf": [
+              {
+                "format": "date",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fechaavisocierre"
           },
           "fechaInformeAsambleaApertura": {
             "anyOf": [

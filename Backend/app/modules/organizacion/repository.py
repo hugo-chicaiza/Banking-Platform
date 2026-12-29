@@ -327,6 +327,18 @@ def cerrar_agencia(
     return conn.execute(sentencia.values(Estado="C", **valores)).rowcount == 1
 
 
+def registrar_aviso_suspension(
+    conn: Connection, id_agencia: str, datos: dict[str, Any]
+) -> None:
+    """La constancia queda en las mismas columnas del aviso de cierre."""
+    campos = ("fecha_aviso_cierre", "cierre_dispuesto_por_control")
+    conn.execute(
+        update(_TABLA_AGENCIA)
+        .where(_TABLA_AGENCIA.c.IdAgencia == id_agencia)
+        .values({COLUMNAS_CIERRE[campo]: datos[campo] for campo in campos})
+    )
+
+
 # --- Cierre: cuentas y creditos que siguen en la oficina ---------------------------
 def _sin_cerrar(id_agencia: str) -> Any:
     return (_CUENTA.c.IdAgencia == id_agencia) & (_CUENTA.c.Estado != "Cerrada")
