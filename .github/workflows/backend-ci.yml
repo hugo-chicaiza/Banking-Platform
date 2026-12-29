@@ -21,6 +21,7 @@ jobs:
   quality-security:
     name: Backend Quality and Security
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -29,7 +30,7 @@ jobs:
           fetch-depth: 0
 
       - name: Datos personales en lo que agrega el cambio
-        run: python3 .github/datos_personales.py origin/develop
+        run: python3 .github/datos_personales.py
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -99,18 +100,19 @@ jobs:
       - name: Audit dependencies
         if: ${{ !cancelled() }}
         # OSV audita también el binario de Pillow que el mantenedor todavía no publicó en PyPI.
+        # Sin excepción vigente en .github/excepciones-dependencias.json, cualquier vulnerabilidad bloquea
         run: |
-          pip-audit --strict --vulnerability-service osv -r Backend/requirements.txt
-
-      # Las herramientas de desarrollo corren en el pipeline: cualquier vulnerabilidad también bloquea
-      - name: Audit development dependencies
-        if: ${{ !cancelled() }}
-        run: |
-          pip-audit --strict --vulnerability-service osv -r Backend/requirements-dev.txt
+          set -euo pipefail
+          IGNORAR=$(python .github/plazos.py)
+          pip-audit --strict --vulnerability-service osv $IGNORAR -r Backend/requirements.txt
+          # Las herramientas de desarrollo corren en el pipeline: se auditan con la misma regla
+          pip-audit --strict --vulnerability-service osv $IGNORAR -r Backend/requirements-dev.txt
 
       # DAST del artefacto de producción, sin Azure ni bases: puerto 9 cerrado y sin sesión, así que comprueba la
       # superficie anónima (rechazos, rutas públicas, cabeceras), no lo que hay detrás del inicio de sesión
       - name: Análisis dinámico de la API (ZAP, bloquea hallazgos altos)
+        # Solo en el pull request: en el push de la misma rama sería repetirlo
+        if: github.event_name == 'pull_request'
         env:
           APP_ENV: production
           LIMITE_PETICIONES_ACTIVO: "false"
@@ -134,7 +136,7 @@ jobs:
             zap-api-scan.py -t openapi.json -f openapi -O http://localhost:8471 -J zap-report.json -I -T 15 2>&1 | tee "$RUNNER_TEMP/zap.log"
           IMPORTADAS=$(grep -oP 'Number of Imported URLs: \K\d+' "$RUNNER_TEMP/zap.log")
           [ "$IMPORTADAS" -ge 100 ] || { echo "::error::ZAP solo importó $IMPORTADAS rutas"; exit 1; }
-          python .github/verificar_zap.py "$ZAP/zap-report.json" http://localhost:8471
+          python .github/verificar_zap.py http://localhost:8471 < "$ZAP/zap-report.json"
 
       - name: Lista de componentes (SBOM CycloneDX)
         # E0-11: en cada construcción; ASVS 15.1.2 · PCI E-003 a E-009

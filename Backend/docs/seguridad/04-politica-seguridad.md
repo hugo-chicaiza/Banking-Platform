@@ -19,14 +19,16 @@ contexto: una falla que expone datos C4 (tarjeta, PIN, sesión) sube un nivel.
 | Media | 4.0 – 6.9 | **90 días** | — |
 | Baja | 0.1 – 3.9 | **180 días** o en la siguiente versión | — |
 
-**Uso en el pipeline de dependencias:** `pip-audit` falla el CI ante cualquier vulnerabilidad de producción del backend; `npm audit`,
-según los umbrales de la tabla de controles.
-Una excepción solo se acepta con issue `seguridad` que indique la severidad, el motivo (p. ej. sin versión corregida o
-no alcanzable) y la fecha límite de esta tabla; vencido el plazo, la excepción se retira y el CI vuelve a fallar.
+**Uso en el pipeline de dependencias (regla igual en ambos repositorios, `plazos.py`):** `pip-audit` bloquea cualquier
+vulnerabilidad del backend; `npm audit`, según los umbrales de la tabla de controles y además cualquier aviso publicado
+hace más que su plazo. Una excepción lleva **issue** `seguridad`, **severidad** y **fecha límite**, que no pasa de la
+publicación del aviso más el plazo de esta tabla; con ella un aviso sin parche queda exceptuado hasta esa fecha, y
+vencida, el CI vuelve a bloquear. Se escriben en `.github/excepciones-dependencias.json` (backend) o `audit-ci.jsonc`
+(frontend): `"notes": "#123 severidad=alta motivo"`, `"expiry": "AAAA-MM-DD"`.
 
 ## Controles del pipeline y qué bloquea (STD-I02)
 
-Controles de cada pull request a `develop` (la revisión de otra persona todavía no se exige allí).
+Controles de cada pull request a `develop`. **La revisión de otra persona todavía no es obligatoria allí.**
 **Bloquea** significa que no se puede integrar con el control en rojo. «Por activar» es un compromiso de STD-I02.2 que todavía no es obligatorio en la rama protegida.
 
 | Control | Backend | Frontend | Bloquea ante | Estado |
@@ -35,26 +37,26 @@ Controles de cada pull request a `develop` (la revisión de otra persona todaví
 | Formato, lint y tipos | ruff, pyright | ESLint, TypeScript, build | cualquier error | Obligatorio |
 | Pruebas y cobertura | pytest con piso que solo sube | Vitest | una prueba que falla; en backend, además, cobertura bajo el piso | Obligatorio |
 | Control de acceso y aislamiento | pruebas de autorización, inventario de rutas, fuga entre entidades (sin base de datos) | pruebas de guardas | cualquier fallo (va dentro de las pruebas) | Obligatorio; la fuga contra SQL Server y las rutas aún no ejercidas, por activar |
-| Dependencias | pip-audit (OSV) sobre `requirements.txt` y `requirements-dev.txt` | npm audit y plazos | backend: cualquier vulnerabilidad; frontend: moderada o más en producción, alta o crítica en todo el árbol, aviso publicado hace más que su plazo o excepción vencida o sin fecha e issue | Obligatorio |
-| Secretos | gitleaks | gitleaks | cualquier secreto en el código o el historial del cambio | Obligatorio |
+| Dependencias | pip-audit (OSV) sobre `requirements.txt` y `requirements-dev.txt` | npm audit (audit-ci) y plazos | backend: cualquier vulnerabilidad sin excepción vigente; frontend: moderada o más en producción, alta o crítica en todo el árbol sin excepción vigente, o aviso publicado hace más que su plazo; en ambos, excepción incompleta o vencida | Obligatorio |
+| Secretos | gitleaks y control de contraseñas | igual | cualquier secreto que detecte gitleaks en el historial; en las líneas nuevas, contraseña escrita en cadena de conexión, `sqlcmd -P`, `SQLCMDPASSWORD`, URI de MongoDB o `CREATE`/`ALTER` de usuario o login | Obligatorio |
 | Análisis estático | bandit, semgrep, SonarCloud | semgrep, SonarCloud | backend: cualquier hallazgo de bandit, un hallazgo nuevo de semgrep o bandit, o la puerta de calidad de SonarCloud; frontend: cualquier hallazgo de semgrep o la puerta de calidad de SonarCloud | Obligatorio |
 | Requisitos con prueba | conteo que solo sube | conteo que solo sube | que el número baje | Backend: obligatorio. Frontend: por activar |
 | Datos personales en código y configuración | cédula, RUC de persona y tarjeta en las líneas que agrega el cambio | igual | un número con dígito verificador válido que no estaba en `develop`; no detecta nombres, correos ni teléfonos | Obligatorio |
-| Análisis dinámico | OWASP ZAP sobre el contrato del artefacto de producción, sin sesión y sin base | OWASP ZAP sobre el build en cada cambio, y semanal sobre la preview | hallazgo alto | Obligatorio; las rutas detrás del inicio de sesión, por activar |
+| Análisis dinámico | OWASP ZAP sobre el contrato del artefacto de producción, sin sesión y sin base; solo en el pull request | OWASP ZAP sobre el build, solo en el pull request; semanal sobre la preview | hallazgo alto o sin riesgo declarado | Obligatorio en el pull request; el semanal no bloquea por hallazgos hasta que el cambio llegue a `master`; las rutas detrás del inicio de sesión, por activar |
 | Revisión de otra persona | rama protegida | rama protegida | `main`/`master`: sin aprobación registrada. `develop`: hoy no exige ninguna | `main`/`master`: obligatorio. `develop`: por activar |
 
-Infraestructura como código: hoy no hay ninguna en los repositorios; si se añade, se analiza antes de integrarla.
+Infraestructura como código: no hay ninguna de despliegue. Existe `Backend/compose.archivos.local.yml`, solo para
+desarrollo local, que hoy no se analiza; si se añade infraestructura de despliegue, se analiza antes de integrarla.
 
 ### Componentes y dependencias
 
-- Versiones bloqueadas con hash (backend) y `package-lock.json` (frontend), solo desde los índices oficiales.
+- Versiones bloqueadas con hash (backend) y `package-lock.json` (frontend), desde los índices oficiales, salvo Pillow:
+  se instala desde una URL de este repositorio, con hash (ver `Backend/vendor/pillow/README.md`).
 - Cada ejecución de CI en verde publica la lista de componentes (SBOM).
 - Fuentes de vulnerabilidades: OSV, GitHub Advisory Database y avisos de EcuCERT. Se clasifican con la tabla de
   severidad de esta política.
 - Lo crítico se corrige en **7 días** y en ningún caso supera un mes desde que sale el parche.
 - Las librerías sin vulnerabilidad conocida se actualizan al menos cada trimestre.
-- Los plazos se comprueban en cada cambio: en el backend no hay excepciones (cualquier vulnerabilidad bloquea); en el
-  frontend cada excepción de `audit-ci.jsonc` lleva fecha límite e issue, falla al vencer y no alarga el plazo de la tabla.
 - Por separar del artefacto (hoy apagado por `app_env` o por bandera): HSM simulado, buró de crédito simulado,
   simulador de avisos y las funciones de PIN de prueba de tarjetas.
 - Por activar (STD-I02.2): registrar la aprobación de cada alta de acceso a los repositorios.

@@ -12,7 +12,10 @@ on:
 
 jobs:
   build:
+    # El despliegue manual (workflow_dispatch) también solo desde main: otra rama no llega a producción
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read #This is required for actions/checkout
 
@@ -34,6 +37,22 @@ jobs:
           pip install --require-hashes --only-binary :all: -r requirements.txt
                 
       # By default, when you enable GitHub CI/CD integration through the Azure portal, the platform automatically sets the SCM_DO_BUILD_DURING_DEPLOYMENT application setting to true. This triggers the use of Oryx, a build engine that handles application compilation and dependency installation (e.g., pip install) directly on the platform during deployment. Hence, we exclude the antenv virtual environment directory from the deployment artifact to reduce the payload size. 
+      # Inventario de lo que se publica (ASVS 15.1.2). No bloquea: los avisos ya se deciden en el pull request
+      - name: Lista de componentes (SBOM CycloneDX)
+        run: |
+          python -m venv "$RUNNER_TEMP/auditoria"
+          "$RUNNER_TEMP/auditoria/bin/pip" install --require-hashes --only-binary :all: -r Backend/requirements-dev.txt
+          "$RUNNER_TEMP/auditoria/bin/pip-audit" --strict --vulnerability-service osv -r Backend/requirements.txt \
+            -f cyclonedx-json -o sbom-backend.cdx.json || test -s sbom-backend.cdx.json
+
+      - name: Publicar SBOM
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: backend-sbom-publicado
+          path: sbom-backend.cdx.json
+          if-no-files-found: error
+          retention-days: 90
+
       # Solo lo que la aplicación necesita y sin funciones de desarrollo (ASVS 15.2.3)
       - name: Armar el paquete
         run: python .github/empaquetar.py paquete --produccion
@@ -53,6 +72,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     needs: build
+    timeout-minutes: 15
     
     steps:
       - name: Download artifact from build job

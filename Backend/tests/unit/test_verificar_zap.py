@@ -21,7 +21,13 @@ def test_un_aviso_medio_pasa():
 
 
 @pytest.mark.parametrize(
-    "informe", [_informe("3"), {}, {"site": []}, _informe("0") | {"site": []}]
+    "informe",
+    [
+        _informe("3"),
+        {},
+        {"site": []},
+        {"site": [{"@name": API, "alerts": [{"alert": "sin riskcode"}]}]},
+    ],
 )
 def test_bloquea(informe):
     assert verificar.problemas(informe, API)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bloquea un hallazgo alto de ZAP. También falla si el informe no cubre la API: eso no es «sin hallazgos».
 
-python verificar_zap.py zap-report.json http://localhost:8471
+python verificar_zap.py http://localhost:8471 < zap-report.json
 """
 
 import json
@@ -20,8 +20,7 @@ def problemas(informe: dict, origen: str) -> list[str]:
 
 
 def main() -> None:
-    with open(sys.argv[1], encoding="utf-8") as archivo:
-        malos = problemas(json.load(archivo), sys.argv[2])
+    malos = problemas(json.load(sys.stdin), sys.argv[1])
     for p in malos:
         print(f"::error::{p}")
     if malos:

@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Falla si el cambio agrega una cédula ecuatoriana, un RUC de persona o un número de tarjeta con dígito válido.
+"""Falla si el cambio agrega un dato personal real o una contraseña escrita.
 
-  python datos_personales.py origin/develop      # líneas agregadas desde donde la rama se separó de esa referencia
+  python datos_personales.py      # líneas agregadas desde donde la rama se separó de origin/develop
 
-No marca lo que ya está en la base ni los números de prueba de las marcas de tarjeta. Un dato inventado que por
-casualidad valide se declara en la misma línea con `dato-sintetico`, a la vista del revisor. Nunca imprime el valor.
+Datos personales: cédula ecuatoriana, RUC de persona natural o número de tarjeta con dígito verificador válido.
+Contraseñas: en una cadena de conexión, en la línea de órdenes o las variables de sqlcmd, en una URI de MongoDB y
+al crear o cambiar un usuario o login de SQL. Una variable (${X}, {x}, %X%, $(X), <x>) no es una contraseña.
+
+No marca lo que ya está en la base ni los números de prueba de las marcas de tarjeta. Un dato inventado que el
+control confunda con uno real se declara en la misma línea con `dato-sintetico`, a la vista del revisor. Nunca
+imprime el valor.
 """
 
 import re
@@ -12,6 +17,7 @@ import subprocess
 import sys
 
 MARCA = "dato-sintetico"
+BASE = "origin/develop"
 OMITIDOS = re.compile(r"(^|/)(package-lock\.json|requirements[\w-]*\.txt)$")
 # Números de prueba publicados por las marcas y pasarelas: no son de nadie
 TARJETAS_DE_PRUEBA = {
@@ -30,9 +36,25 @@ TARJETAS_DE_PRUEBA = {
     "30569309025904",
     "38520000023237",
 }
-# Seguidos o agrupados como se imprimen (4-4-4-4, 4-6-5); nunca pegados a letras ni a decimales
+# Seguidos o agrupados como se imprimen (4-4-4-4, 4-6-5). Un guion bajo o un punto de abreviatura delante no los
+# esconden; pegados a letras o como decimales, no son un identificador
 NUMERO = re.compile(
-    r"(?<![\w.])(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,4}|\d{4}([ -])\d{6}\2\d{4,5}|\d{9}-\d|\d{10,19})(?!\w|\.\d)"
+    r"(?<![A-Za-z0-9])(?<!\d\.)"
+    r"(?:\d{4}([ -])\d{4}\1\d{4}\1\d{1,4}|\d{4}([ -])\d{6}\2\d{4,5}|\d{10}-001|\d{9}-\d|\d{10,19})"
+    r"(?![A-Za-z0-9]|\.\d)"
+)
+# Un valor literal: no empieza como variable, marcador de formato o asteriscos
+_VALOR = r"""(?![$%{<*(.])[^\s"';@]{3,}"""
+CONTRASENAS = tuple(
+    re.compile(patron, re.IGNORECASE)
+    for patron in (
+        # Cadena de conexión
+        rf"""(?:;\s*(?:pwd|password)|\bpwd)=["']?{_VALOR}""",
+        rf"""\bsqlcmd\b.*?\s(?-i:-P)\s*["']?{_VALOR}""",
+        rf"""\bSQLCMDPASSWORD(?:["']?\s*=\s*["']?|["']\s*:\s*["']|:\s*["']?(?=\S+\s*$)){_VALOR}""",
+        rf"""\bmongodb(?:\+srv)?://[^\s/:@"']+:{_VALOR}@""",
+        rf"""(?:\b(?:create|alter)\s+(?:user|login)\b.*?|^\s*(?:with\s+)?)\bpassword\s*=\s*N?'{_VALOR}'""",
+    )
 )
 PREFIJOS = re.compile(
     r"4(\d{12}|\d{15}|\d{18})|(5[1-5]|222[1-9]|22[3-9]\d|2[3-6]\d\d|27[01]\d|2720)\d+|3[47]\d{13}"
@@ -68,9 +90,12 @@ def tipo(numero: str) -> str | None:
 
 
 def hallazgos(linea: str):
-    """(valor tal como está escrito, tipo) de cada dato personal de la línea."""
+    """(valor tal como está escrito, tipo) de cada dato personal o contraseña de la línea."""
     if MARCA in linea:
         return
+    for patron in CONTRASENAS:
+        for m in patron.finditer(linea):
+            yield m.group().strip(), "contraseña escrita"
     for m in NUMERO.finditer(linea):
         clase = tipo(re.sub(r"[ -]", "", m.group()))
         if clase:
@@ -104,24 +129,23 @@ def git(*args: str) -> subprocess.CompletedProcess:
 
 
 def main() -> None:
-    base = sys.argv[1]
-    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", f"{base}...HEAD")
+    # --text y sin NUL: también se revisan los scripts guardados en UTF-16
+    diff = git("diff", "-U0", "--text", "--no-color", "--no-ext-diff", f"{BASE}...HEAD")
     if diff.returncode:  # sin la referencia no se revisó nada: no es un éxito
-        sys.exit(f"::error::No se pudo comparar con {base}: {diff.stderr.strip()}")
+        sys.exit(f"::error::No se pudo comparar con {BASE}: {diff.stderr.strip()}")
     total = 0
-    for archivo, n, texto in agregadas(diff.stdout):
+    for archivo, n, texto in agregadas(diff.stdout.replace("\x00", "")):
         for valor, clase in hallazgos(texto):
-            if git("grep", "-qF", "-e", valor, base).returncode == 0:
+            if git("grep", "-qF", "-e", valor, BASE).returncode == 0:
                 continue
             total += 1
-            print(
-                f"::error file={archivo},line={n}::Posible {clase} real en {archivo}:{n}"
-            )
+            print(f"::error file={archivo},line={n}::Posible {clase} en {archivo}:{n}")
     if total:
         sys.exit(
-            f"{total} posible(s) dato(s) personal(es). Usa datos sintéticos o marca la línea con `{MARCA}`."
+            f"{total} posible(s) dato(s) personal(es) o contraseña(s). Usa variables de entorno o datos sintéticos; si es\n"
+            f"inventado, marca la línea con `{MARCA}`."
         )
-    print("Datos personales: nada nuevo.")
+    print("Datos personales y contraseñas: nada nuevo.")
 
 
 if __name__ == "__main__":
