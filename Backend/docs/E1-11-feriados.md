@@ -15,6 +15,8 @@ validaciones, `FERIADO_DUPLICADO` por solape de rangos nacionales, `es_habil` y 
 - **Roles:** ADMIN, SUPERVISOR y CONTADOR, para leer y escribir.
 - **Escrituras:** exigen además la agencia matriz (`exigir_matriz`) y el vínculo
   institucional (`RegistradoPor`).
+- **Escribir un nacional** exige además un administrador de plataforma, porque vale para todas las
+  cooperativas (#865). Los locales no cambian.
 
 | Ruta | Éxito | Qué hace |
 |---|---|---|
@@ -35,6 +37,22 @@ varias ciudades. Igual que los nacionales, solo cambia días posteriores a la fe
 `FechaContable.EsDiaContable`, sin ciudad. Devuelve `None` si la fecha no está en el
 calendario.
 
+## Nacionales comunes (#865)
+
+Un feriado nacional se registra una vez en `Contabilidad.FeriadoNacional` (`Común`) y cada
+cooperativa guarda su copia en `Contabilidad.Feriado`, enlazada con `IdFeriadoNacional`. La copia es
+la que marca su `FechaContable`: el cierre, la caja y los créditos la leen igual que antes.
+
+- **En todas o en ninguna.** El alta, el cambio y la baja recorren todas las cooperativas del
+  registro, también las inactivas, en una sola transacción. Si una no lo admite, por ejemplo porque
+  ya cerró ese día, no se escribe en ninguna y el mensaje empieza con su nombre.
+- **`idFeriado` es el de la copia propia**, distinto en cada cooperativa. El `GET` no cambia.
+- **Una cooperativa sin calendario** no recibe la copia en ese momento: le llega con la siembra.
+- **Auditoría:** queda un solo `PAR_FERIADO_EDITADO`, en la cooperativa de quien actúa, con el
+  número de cooperativas.
+- **Sin la migración `202612292000`** todo sigue como antes: cada cooperativa registra los suyos y
+  no hace falta ser administrador de plataforma.
+
 ## Validaciones
 
 Las previas reflejan los CHECK de la tabla, para no llegar a errores de la base:
@@ -49,12 +67,16 @@ Las previas reflejan los CHECK de la tabla, para no llegar a errores de la base:
 | 422 `TRASLADO_INVALIDO` | La fecha original cae dentro del descanso trasladado. |
 | 422 `CAMBIO_VACIO` | Un `PATCH` sin campos. |
 | 404 `FERIADO_NO_ENCONTRADO` | El feriado no existe. |
+| 403 `SIN_PERMISO` | Escribir un nacional sin ser administrador de plataforma. |
+| 409 `OTRA_COOPERATIVA_LO_IMPIDE` | Un feriado nacional no cabe en otra cooperativa (día cerrado, con movimientos o repetido); el mensaje empieza con su nombre y sigue con el motivo. |
+| 503 `COOPERATIVAS_NO_DISPONIBLES` | No se pudo leer el registro de cooperativas; no se escribe nada. |
 | 409 `FERIADO_DUPLICADO` | Se solapa con otro feriado nacional (o de la misma ciudad, si es local), un día del rango ya lo marca otro feriado, o se repiten nombre y fecha inicial (`UQ_Feriado_Nombre_Desde`). |
 
 ## Calendario
 
-Estos pasos son de los feriados nacionales. Todo ocurre en una transacción, con el applock de contabilización tomado. Es el mismo
-applock del motor, bóveda y el cierre diario.
+Estos pasos son de los feriados nacionales, en cada cooperativa. Todo ocurre en una transacción, con el
+applock de contabilización de cada una tomado. Es el mismo applock del motor, bóveda y el cierre
+diario.
 
 1. Se bloquea el feriado y se comprueba el solape con otros nacionales con
    `UPDLOCK, HOLDLOCK`. No hay índice único por fecha.
