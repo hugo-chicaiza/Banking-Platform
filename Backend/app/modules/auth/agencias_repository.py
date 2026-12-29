@@ -49,6 +49,18 @@ _CAJEROS_VIGENTES = text(
     f" AND {PRINCIPAL_VIGENTE}"
     " AND ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,CAJERO,%'"
 )
+_SUPERVISORES_VIGENTES = text(
+    "SELECT u.UsuarioID FROM Organizacion.Usuarios u"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
+    " WHERE u.IdEntidad=:entidad AND u.Estado='Activo'"
+    " AND u.KeyUsuario IS NOT NULL AND u.KeyUsuario <> 'sys'"
+    " AND u.BajaPersonalUTC IS NULL"
+    " AND (u.VigenteDesdeUTC IS NULL OR u.VigenteDesdeUTC <= SYSUTCDATETIME())"
+    " AND (u.VigenteHastaUTC IS NULL OR u.VigenteHastaUTC > SYSUTCDATETIME())"
+    " AND (u.SoporteTemporal=0 OR (u.VigenteDesdeUTC IS NOT NULL AND u.VigenteHastaUTC IS NOT NULL))"
+    " AND ',' + COALESCE(u.RolesWorkOS, '') + ',' LIKE '%,SUPERVISOR,%'"
+    f" AND {ASIGNADO_A_AGENCIA}"
+    " AND (:solo_principal=0 OR u.AgenciaID=TRY_CONVERT(int, :agencia))"
+)
 _ASIGNACIONES = text(
     "SELECT RTRIM(IdAgencia) AS IdAgencia FROM Organizacion.UsuarioAgencia"  # nosec B608 - fragmentos SQL constantes; valores parametrizados
     " WHERE UsuarioID=:id AND Activo=1"
@@ -66,6 +78,21 @@ def principal_institucional(conn: Connection, usuario: int) -> str | None:
 def tiene_cajeros_vigentes(conn: Connection, agencia: str) -> bool:
     """Cajeros activos cuya agencia principal vigente es `agencia`."""
     return conn.scalar(_CAJEROS_VIGENTES, {"agencia": agencia}) == 1
+
+
+def supervisores_vigentes(
+    conn: Connection, entidad: int, agencia: str, *, solo_principal: bool
+) -> list[int]:
+    return list(
+        conn.scalars(
+            _SUPERVISORES_VIGENTES,
+            {
+                "entidad": entidad,
+                "agencia": agencia,
+                "solo_principal": int(solo_principal),
+            },
+        )
+    )
 
 
 def asignaciones(conn: Connection, usuario: int) -> list[str]:

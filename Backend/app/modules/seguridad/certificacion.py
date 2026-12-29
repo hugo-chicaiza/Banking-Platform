@@ -1,4 +1,4 @@
-"""Campañas manuales y evidencia de confirmación de accesos del personal."""
+"""Campañas de certificación y evidencia de confirmación de accesos del personal."""
 
 from datetime import UTC, date, datetime
 from typing import Annotated, Literal, Self
@@ -25,7 +25,7 @@ Id = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
 class PersonaCampana(CamelModel):
     model_config = ConfigDict(extra="forbid")
     usuario_id: Id
-    responsable_id: Id
+    responsable_id: Id | None = None
 
 
 class CampanaEntrada(CamelModel):
@@ -106,6 +106,50 @@ _MI_EQUIPO = text("""
 """)
 
 
+def _resolver_jefaturas(
+    conn: Connection,
+    entidad: int,
+    personas: list[PersonaCampana],
+    roles_por_persona: dict[int, tuple[str, ...]],
+) -> dict[int, int]:
+    responsables = {
+        p.usuario_id: p.responsable_id for p in personas if p.responsable_id is not None
+    }
+    por_resolver = [p.usuario_id for p in personas if p.responsable_id is None]
+    if not por_resolver:
+        return responsables
+
+    agencias = {
+        a["id_agencia"]: a["tipo_agencia"]
+        for a in agencias_repository.agencias(conn)
+        if a["estado"] == "A"
+    }
+    matrices = [agencia for agencia, tipo in agencias.items() if tipo == "Matriz"]
+    matriz = matrices[0] if len(matrices) == 1 else None
+    por_agencia: dict[str, list[int]] = {}
+    for persona in por_resolver:
+        agencia = (
+            matriz
+            if "SUPERVISOR" in roles_por_persona[persona]
+            else agencias_repository.principal_institucional(conn, persona)
+        )
+        candidatos = []
+        if agencia is not None and agencia in agencias:
+            if agencia not in por_agencia:
+                por_agencia[agencia] = agencias_repository.supervisores_vigentes(
+                    conn, entidad, agencia, solo_principal=agencias[agencia] == "Matriz"
+                )
+            candidatos = [i for i in por_agencia[agencia] if i != persona]
+        if len(candidatos) != 1:
+            raise problema(
+                422,
+                "CERTIFICACION_RESPONSABLE_REQUERIDO",
+                "Indique un responsable cuando la jefatura no sea única o no esté disponible.",
+            )
+        responsables[persona] = candidatos[0]
+    return responsables
+
+
 def _evento(
     conn: Connection,
     usuario: Usuario,
@@ -141,7 +185,14 @@ def crear(
         raise problema(
             422, "VENCIMIENTO_CAMPANA_INVALIDO", "Indique un vencimiento futuro."
         )
-    ids = sorted({i for p in datos.personas for i in (p.usuario_id, p.responsable_id)})
+    ids = sorted(
+        {
+            i
+            for p in datos.personas
+            for i in (p.usuario_id, p.responsable_id)
+            if i is not None
+        }
+    )
     with conn.begin():
         periodo = {
             "entidad": entidad,
@@ -173,14 +224,17 @@ def crear(
                 "Revise los usuarios activos de su cooperativa.",
             )
 
-        accesos = []
+        roles_por_persona: dict[int, tuple[str, ...]] = {}
         for p in datos.personas:
             roles = normalizar_roles((vigentes[p.usuario_id] or "").split(","), None)
             if not roles:
                 raise problema(
                     422, "PERSONA_SIN_ROLES", "Cada persona debe tener roles vigentes."
                 )
-            accesos.extend((p, rol) for rol in roles)
+            roles_por_persona[p.usuario_id] = roles
+        responsables = _resolver_jefaturas(
+            conn, entidad, datos.personas, roles_por_persona
+        )
 
         campana = conn.execute(
             text("""
@@ -200,12 +254,13 @@ def crear(
                 {
                     "entidad": entidad,
                     "campana": campana,
-                    "referencia": str(p.usuario_id),
-                    "usuario": p.usuario_id,
+                    "referencia": str(persona),
+                    "usuario": persona,
                     "rol": rol,
-                    "responsable": p.responsable_id,
+                    "responsable": responsables[persona],
                 }
-                for p, rol in accesos
+                for persona, roles in roles_por_persona.items()
+                for rol in roles
             ],
         )
         _evento(
@@ -217,7 +272,10 @@ def crear(
             "Seguridad.CampanaCertificacion",
             campana,
         )
-    return CampanaCreada(id_campana=campana, total_accesos=len(accesos))
+    return CampanaCreada(
+        id_campana=campana,
+        total_accesos=sum(len(roles) for roles in roles_por_persona.values()),
+    )
 
 
 def _no_encontrada() -> Exception:
