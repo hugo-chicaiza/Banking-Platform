@@ -14,10 +14,12 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from app.core.api.errors import problema
+from app.core.config.logs import _AgregarTraceId
 from app.core.database.db import cooperativa
 from app.core.security import operador
 from app.core.security.auth import id_usuario_auditoria, usuario_actual
 from app.core.tareas.registro import TAREAS
+from app.core.trazabilidad import en_traza
 from app.main import app
 from app.modules.caja import transferencias
 from app.modules.caja.schemas import TransferenciaVentanilla
@@ -322,16 +324,27 @@ def test_la_auditoria_no_registra_como_exitosa_una_transferencia_retenida(
     )
 
 
-def test_un_error_al_vencer_se_cuenta_y_sigue(monkeypatch):
+def test_un_error_al_vencer_se_registra_con_la_misma_traza_y_sigue(monkeypatch, caplog):
     engine = MagicMock()
     conn = engine.connect.return_value.__enter__.return_value
     conn.scalars.return_value.all.return_value = [1, 2, 3]
     monkeypatch.setattr(confirmacion_cliente, "get_engine", lambda _: engine)
     monkeypatch.setattr(confirmacion_cliente.nucleo, "reloj", lambda _: AHORA)
-    vencer = MagicMock(side_effect=[RuntimeError("x"), True, False])
+    vencer = MagicMock(side_effect=[RuntimeError("detalle interno"), True, False])
     monkeypatch.setattr(confirmacion_cliente, "vencer", vencer)
-    conteo = confirmacion_cliente.vencer_pendientes()
+    filtro = _AgregarTraceId()
+    caplog.handler.addFilter(filtro)
+    try:
+        with en_traza("traza-845"):
+            conteo = confirmacion_cliente.vencer_pendientes()
+    finally:
+        caplog.handler.removeFilter(filtro)
     assert (conteo.procesados, conteo.modificados, conteo.errores) == (3, 1, 1)
+    [linea] = caplog.records
+    assert linea.trace_id == "traza-845"
+    assert "confirmar 1 " in linea.getMessage()
+    assert "RuntimeError" in linea.getMessage()
+    assert "detalle interno" not in caplog.text
 
 
 def test_la_funcion_y_la_tarea_nacen_apagadas():
