@@ -194,6 +194,7 @@ def test_editar_conserva_tipo_retirado_pero_no_lo_asigna_de_nuevo(
         repository, "bloquear_cliente", lambda *args: {"estado": "Activo"}
     )
     monkeypatch.setattr(repository, "obtener_direccion", lambda *args: actual)
+    monkeypatch.setattr(service.eventos, "datos_cambiados", lambda *args: None)
     monkeypatch.setattr(
         repository,
         "actualizar_direccion",
