@@ -17,7 +17,7 @@ from app.core.api.schemas import CamelModel
 from app.core.database.entidad import id_actual
 from app.core.security import audit
 from app.core.security.auth import Usuario, normalizar_roles
-from app.modules.auth import agencias_repository
+from app.modules.auth import agencias_repository, retiro_certificacion
 
 Id = Annotated[int, Field(strict=True, gt=0, le=2147483647)]
 
@@ -76,6 +76,16 @@ class EquipoCampana(CamelModel):
     vence_utc: AwareDatetime
     cerrada_utc: AwareDatetime | None
     accesos: list[AccesoVista]
+
+
+class CampanaAsignada(CamelModel):
+    id_campana: int
+    periodo_desde: date
+    periodo_hasta: date
+    vence_utc: AwareDatetime
+    cerrada_utc: AwareDatetime | None
+    total: int
+    decididos: int
 
 
 class Confirmacion(CamelModel):
@@ -158,6 +168,8 @@ def _evento(
     accion: str,
     tabla: str,
     id_: int,
+    *,
+    cambios: dict[str, str | int] | None = None,
 ) -> None:
     audit.registrar_en_transaccion(
         conn,
@@ -172,6 +184,7 @@ def _evento(
             sujeto=usuario.id_usuario,
             roles=usuario.roles_texto(),
             sesion=usuario.id_sesion,
+            cambios=cambios,
         ),
     )
 
@@ -290,6 +303,33 @@ def _utc(valor: datetime | None) -> datetime | None:
     return valor.replace(tzinfo=UTC) if valor else None
 
 
+def listar(conn: Connection, actor: int) -> list[CampanaAsignada]:
+    filas = conn.execute(
+        text("""
+            SELECT c.IdCampana AS id_campana, c.PeriodoDesde AS periodo_desde,
+                   c.PeriodoHasta AS periodo_hasta, c.VenceUTC AS vence_utc,
+                   c.CerradaUTC AS cerrada_utc, COUNT(*) AS total,
+                   COUNT(a.Decision) AS decididos
+            FROM Seguridad.CampanaCertificacion c
+            JOIN Seguridad.AccesoPorCertificar a ON a.IdEntidad=c.IdEntidad AND a.IdCampana=c.IdCampana
+            WHERE c.IdEntidad=:entidad AND a.ResponsableID=:actor AND a.UsuarioID <> :actor
+            GROUP BY c.IdCampana, c.PeriodoDesde, c.PeriodoHasta, c.VenceUTC, c.CerradaUTC
+            ORDER BY c.IdCampana DESC
+        """),
+        {"entidad": id_actual(), "actor": actor},
+    ).mappings()
+    return [
+        CampanaAsignada.model_validate(
+            {
+                **fila,
+                "vence_utc": _utc(fila["vence_utc"]),
+                "cerrada_utc": _utc(fila["cerrada_utc"]),
+            }
+        )
+        for fila in filas
+    ]
+
+
 def consultar(conn: Connection, campana: int, actor: int) -> EquipoCampana:
     entidad = id_actual()
     filas = (
@@ -331,8 +371,38 @@ def confirmar(
     actor: int,
     ip: str,
 ) -> Confirmacion:
+    return _decidir(conn, campana, acceso, datos, usuario, actor, ip)
+
+
+def retirar(
+    conn: Connection,
+    coop: Connection,
+    campana: int,
+    acceso: int,
+    datos: ConfirmacionEntrada,
+    usuario: Usuario,
+    actor: int,
+    ip: str,
+) -> Confirmacion:
+    return _decidir(conn, campana, acceso, datos, usuario, actor, ip, coop=coop)
+
+
+def _decidir(
+    conn: Connection,
+    campana: int,
+    acceso: int,
+    datos: ConfirmacionEntrada,
+    usuario: Usuario,
+    actor: int,
+    ip: str,
+    *,
+    coop: Connection | None = None,
+) -> Confirmacion:
     p = {"entidad": id_actual(), "campana": campana, "acceso": acceso, "actor": actor}
-    with conn.begin():
+    decision = "Retirar" if coop is not None else "Confirmar"
+    with retiro_certificacion.compensar_si_falla() as compensar, conn.begin():
+        if coop is not None:
+            retiro_certificacion.bloquear(conn, coop)
         estado = conn.execute(
             text("""
                 SELECT VenceUTC, CerradaUTC FROM Seguridad.CampanaCertificacion WITH (UPDLOCK, HOLDLOCK)
@@ -344,7 +414,7 @@ def confirmar(
             raise _no_encontrada()
         fila = conn.execute(
             text("""
-                SELECT a.Decision, a.Comentario, a.DecididoPor, a.FechaDecisionUTC, a.CodigoAcceso,
+                SELECT a.Decision, a.Comentario, a.DecididoPor, a.FechaDecisionUTC, a.CodigoAcceso, a.UsuarioID,
                        u.RolesWorkOS, u.Estado
                 FROM Seguridad.AccesoPorCertificar a WITH (UPDLOCK, HOLDLOCK)
                 JOIN Organizacion.Usuarios u WITH (UPDLOCK, HOLDLOCK)
@@ -358,7 +428,7 @@ def confirmar(
             raise _no_encontrada()
         if fila.Decision is not None:
             if (
-                fila.Decision == "Confirmar"
+                fila.Decision == decision
                 and fila.Comentario == datos.comentario
                 and fila.DecididoPor == actor
             ):
@@ -381,16 +451,20 @@ def confirmar(
             raise problema(
                 409, "ACCESO_DESACTUALIZADO", "El acceso cambió. Revise el inventario."
             )
+        if coop is not None:
+            retiro_certificacion.aplicar(
+                conn, coop, fila.UsuarioID, fila.CodigoAcceso, usuario, compensar
+            )
         fecha = conn.execute(
             text("""
                 UPDATE Seguridad.AccesoPorCertificar
-                   SET Decision='Confirmar', Comentario=:comentario, DecididoPor=:actor,
+                   SET Decision=:decision, Comentario=:comentario, DecididoPor=:actor,
                        FechaDecisionUTC=SYSUTCDATETIME()
                 OUTPUT inserted.FechaDecisionUTC
                 WHERE IdEntidad=:entidad AND IdCampana=:campana AND IdAcceso=:acceso
                   AND ResponsableID=:actor AND UsuarioID <> :actor AND Decision IS NULL
             """),
-            {**p, "comentario": datos.comentario},
+            {**p, "comentario": datos.comentario, "decision": decision},
         ).scalar_one()
         conn.execute(
             text("""
@@ -408,9 +482,14 @@ def confirmar(
             usuario,
             actor,
             ip,
-            "SEG_ACCESO_CONFIRMADO",
+            "SEG_ACCESO_RETIRADO" if coop is not None else "SEG_ACCESO_CONFIRMADO",
             "Seguridad.AccesoPorCertificar",
             acceso,
+            cambios={
+                "usuarioId": fila.UsuarioID,
+                "rol": fila.CodigoAcceso,
+                "decision": decision,
+            },
         )
     return Confirmacion(
         id_acceso=acceso,

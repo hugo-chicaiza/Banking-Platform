@@ -1,6 +1,6 @@
 # SEG-I05 · Campañas de certificación de accesos
 
-Este incremento incorpora el alta manual de campañas para personal, la asignación de jefaturas y la confirmación con evidencia. La pantalla queda pendiente. [Historia #1072](https://github.com/hugo-chicaiza/Banking-Platform/issues/1072), [backend #1073](https://github.com/hugo-chicaiza/Banking-Platform/issues/1073), [frontend #1074](https://github.com/hugo-chicaiza/Banking-Platform/issues/1074).
+Este incremento incorpora el alta manual de campañas para personal, la asignación de jefaturas y las decisiones de confirmar o retirar con evidencia. [Historia #1072](https://github.com/hugo-chicaiza/Banking-Platform/issues/1072), [backend #1073](https://github.com/hugo-chicaiza/Banking-Platform/issues/1073), [frontend #1074](https://github.com/hugo-chicaiza/Banking-Platform/issues/1074).
 
 ## Asignación de jefaturas
 
@@ -17,12 +17,16 @@ El administrador puede indicar un responsable distinto de la persona revisada al
 | Método y ruta bajo `/api/v1/seguridad/certificaciones` | Resultado |
 | --- | --- |
 | `POST /campanas` | `ADMIN` abre una campaña y recibe `idCampana` y `totalAccesos`. Se registra una revisión por persona y rol. |
+| `GET /campanas` | El responsable lista sus campañas con el plazo, el período y el avance de sus asignaciones. |
 | `GET /campanas/{id_campana}/accesos` | El responsable ve exclusivamente sus asignaciones en la cooperativa de la sesión. Obtiene el nombre, rol a certificar, agencias, último acceso, plazo y evidencia disponible. |
 | `PUT /campanas/{id_campana}/accesos/{id_acceso}/confirmacion` | El responsable confirma con un `comentario` de 1 a 500 caracteres. Se registran el actor y la hora UTC. |
+| `PUT /campanas/{id_campana}/accesos/{id_acceso}/retiro` | El responsable retira el rol en WorkOS y en el directorio local, revoca las sesiones de la cooperativa y deja evidencia con el mismo contrato de comentario. |
 
 El alta recibe `periodoDesde`, `periodoHasta`, `venceUtc` y `personas`. Cada persona incluye `usuarioId` y, para asignación explícita, `responsableId`. Si falta una jefatura inequívoca, devuelve `CERTIFICACION_RESPONSABLE_REQUERIDO`. Solo se admite una campaña abierta por cooperativa y rango de fechas.
 
-La confirmación comprueba que el plazo siga vigente y que la persona conserve el rol. Repetir la misma confirmación por el mismo actor devuelve la evidencia original. La campaña se cierra al decidir el último acceso. La escritura de evidencia en Bitácora comparte la transacción con la decisión.
+La decisión comprueba que el plazo siga vigente y que la persona conserve el rol. Repetir la misma decisión por el mismo actor devuelve la evidencia original. La campaña se cierra al decidir el último acceso. La escritura de evidencia en Bitácora comparte la transacción con la decisión y con la actualización local del acceso.
+
+El retiro conserva los demás roles. Si se retira el único rol, se borra la membresía de esa cooperativa y el usuario local queda inactivo. El retiro respeta las protecciones del último administrador, cambios de rol en conciliación, jornadas abiertas y políticas de roles vigentes. Si falla el registro local, se intenta compensar el cambio de roles en WorkOS. Una sesión ya revocada requiere ingresar de nuevo.
 
 ## Migración y verificación en QA
 
@@ -37,12 +41,20 @@ python -m pytest tests/unit/test_autorizacion.py tests/unit/test_inventario_ruta
 python -m pytest tests/unit/test_fuga_api_entre_entidades.py tests/unit/test_certificacion_jefaturas.py
 ```
 
-La prueba en LocalDB cubre el filtro entre responsables y cooperativas, supervisión multiagencia, asignación a Matriz, casos manuales, cambio de rol, reintento y reversión de la decisión ante fallo de auditoría. Usa un procedimiento escritor de laboratorio. La validación de aceptación desde la interfaz sigue pendiente.
+La prueba en LocalDB cubre el filtro entre responsables y cooperativas, supervisión multiagencia, asignación a Matriz, casos manuales, dos confirmaciones y el retiro efectivo del rol local. Comprueba el cierre en 3 de 3, el reintento y la reversión de la decisión ante fallo de auditoría. Usa un procedimiento escritor de laboratorio y un doble de WorkOS.
+
+### Recorrido desde el navegador
+
+1. Con `ADMIN`, abre **Accesos y roles → Certificación de accesos** en QA y crea una campaña con tres personas ficticias de la misma sucursal. Para este caso, usa un rol por persona y una jefatura distinta de los tres usuarios.
+2. Abre una segunda sesión como la tercera persona y comprueba que puede usar una función que requiere el rol que se retirará.
+3. En la sesión de la jefatura, abre la campaña, confirma los dos primeros accesos y retira el tercero. Cada decisión requiere un comentario.
+4. Recarga la campaña y verifica **3 de 3 revisados**, estado **Cerrada** y quién tomó cada decisión. En la sesión de la tercera persona, vuelve a intentar la misma función y comprueba la pérdida de acceso. Guarda ambos resultados como evidencia.
+
+La prueba de Chrome con datos simulados cubre la pantalla y las solicitudes. La aceptación integrada requiere una cooperativa de QA con WorkOS y la migración aplicada.
 
 ## Pendientes para completar la historia
 
-- Aplicar el retiro efectivo del acceso y registrar la evidencia. Es el criterio de aceptación de #1072 y #1073.
 - Generar campañas periódicas y ante cambios de funciones. Incluir alertas de vencimiento y reasignación cuando cambie la jefatura.
 - Incorporar terceros, cuentas de aplicación y de sistema, y la revisión de privilegios mínimos. Las cuentas técnicas requieren un responsable designado.
-- Completar #1074 y probar desde el navegador una campaña de tres accesos con dos confirmaciones y un retiro efectivo.
+- Completar la verificación integrada de #1074 en QA con un tenant de WorkOS.
 - Completar la evidencia de las casillas de estándares de las tres issues. Los resultados de este incremento cubren una parte de los controles descritos.

@@ -3,14 +3,16 @@
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import HTTPException
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.database.entidad import Entidad, en_entidad
 from app.core.security.auth import Usuario
+from app.modules.auth import retiro_certificacion
 from app.modules.seguridad import certificacion
 from scripts.lab_seguridad_db import crear_base, entidad, migrar, motor
 
@@ -30,7 +32,7 @@ def esperar(codigo, accion, *args):
         raise AssertionError(codigo)
 
 
-def test_certificacion_en_localdb():
+def test_certificacion_en_localdb(monkeypatch):
     nombre = crear_base("BankSegQaAudit")
     db = motor(nombre)
     with db.begin() as conn:
@@ -76,7 +78,8 @@ def test_certificacion_en_localdb():
                 (2, 20, 'Cajero', 'Otra', NULL, 'CAJERO', 'Activo', 'user_otro', 2);
             ALTER TABLE Organizacion.Usuarios ADD VigenteDesdeUTC datetime2 NULL,
                 VigenteHastaUTC datetime2 NULL, BajaPersonalUTC datetime2 NULL,
-                SoporteTemporal bit NOT NULL DEFAULT (0);
+                SoporteTemporal bit NOT NULL DEFAULT (0), Email varchar(120) NULL,
+                IntentosFallidos int NOT NULL DEFAULT (0);
             INSERT Organizacion.Agencia VALUES
                 (1, '001', 'MATRIZ', 'Matriz', 'A'), (1, '002', 'NORTE', 'Sucursal', 'A'),
                 (1, '003', 'SUR', 'Sucursal', 'A'), (1, '004', 'VALLE', 'Sucursal', 'A'),
@@ -355,3 +358,141 @@ def test_certificacion_en_localdb():
         )
         creada = certificacion.crear(conn, manual, admin, 99, ip)
         assert len(certificacion.consultar(conn, creada.id_campana, 36).accesos) == 1
+
+    auth = retiro_certificacion.service
+    miembro = SimpleNamespace(id="membresia_qa", status="active")
+    membresias = {"user_audit": miembro}
+    gestion = Mock()
+    gestion.delete_organization_membership.side_effect = lambda _id: membresias.pop(
+        "user_audit"
+    )
+    gestion.create_organization_membership.side_effect = lambda **datos: (
+        membresias.update({datos["user_id"]: miembro})
+    )
+    revocar = Mock()
+    monkeypatch.setattr(retiro_certificacion, "bloquear", Mock())
+    monkeypatch.setattr(
+        retiro_certificacion.caja,
+        "jornada_abierta_de_usuario",
+        Mock(return_value=False),
+    )
+    monkeypatch.setattr(
+        retiro_certificacion.politica_roles, "para_operaciones", lambda: None
+    )
+    monkeypatch.setattr(auth, "impedir_edicion_durante_recuperacion", Mock())
+    monkeypatch.setattr(auth, "get_organizacion_id", lambda: "org_qa")
+    monkeypatch.setattr(
+        auth, "get_workos", lambda: SimpleNamespace(user_management=gestion)
+    )
+    monkeypatch.setattr(auth, "_membresia", membresias.get)
+    monkeypatch.setattr(auth, "_slugs", lambda _miembro: {"org-auditor"})
+    monkeypatch.setattr(auth, "_revocar_sesiones", revocar)
+    monkeypatch.setattr(
+        auth,
+        "_cargar",
+        lambda conn, id_usuario, **_: (
+            conn.exec_driver_sql(
+                "SELECT UsuarioID, KeyUsuario, RolesWorkOS, Estado, AgenciaID FROM Organizacion.Usuarios WHERE UsuarioID=?",
+                (id_usuario,),
+            )
+            .mappings()
+            .one()
+        ),
+    )
+
+    con_retiro = sin_responsable(20, 21, 22).model_copy(
+        update={
+            "periodo_desde": date(2027, 7, 1),
+            "periodo_hasta": date(2027, 9, 30),
+            "personas": [
+                certificacion.PersonaCampana(usuario_id=i, responsable_id=10)
+                for i in (20, 21, 22)
+            ],
+        }
+    )
+    with sesion() as conn:
+        campana_retiro = certificacion.crear(conn, con_retiro, admin, 99, ip).id_campana
+        filas = certificacion.consultar(conn, campana_retiro, 10).accesos
+        assert certificacion.listar(conn, 10)[0].total == 3
+        objetivo = filas[-1].id_acceso
+        assert not certificacion.listar(conn, 99)
+    with sesion(2) as conn:
+        assert not certificacion.listar(conn, 10)
+        conn.rollback()
+        esperar(
+            "CERTIFICACION_NO_ENCONTRADA",
+            certificacion.retirar,
+            conn,
+            conn,
+            campana_retiro,
+            objetivo,
+            decision,
+            jefa,
+            10,
+            ip,
+        )
+    with sesion() as conn:
+        esperar(
+            "CERTIFICACION_NO_ENCONTRADA",
+            certificacion.retirar,
+            conn,
+            conn,
+            campana_retiro,
+            objetivo,
+            decision,
+            revisor,
+            11,
+            ip,
+        )
+        with patch.object(
+            certificacion.audit,
+            "registrar_en_transaccion",
+            side_effect=SQLAlchemyError("QA"),
+        ):
+            try:
+                certificacion.retirar(
+                    conn, conn, campana_retiro, objetivo, decision, jefa, 10, ip
+                )
+            except SQLAlchemyError:
+                pass
+            else:
+                raise AssertionError("La decisión y el retiro deben revertirse juntos")
+        assert "user_audit" in membresias
+        assert (
+            certificacion.consultar(conn, campana_retiro, 10).accesos[-1].decision
+            is None
+        )
+        assert (
+            conn.exec_driver_sql(
+                "SELECT RolesWorkOS FROM Organizacion.Usuarios WHERE UsuarioID=22"
+            ).scalar_one()
+            == "AUDITOR"
+        )
+    with sesion() as conn:
+        for fila in filas[:2]:
+            certificacion.confirmar(
+                conn, campana_retiro, fila.id_acceso, decision, jefa, 10, ip
+            )
+        aplicado = certificacion.retirar(
+            conn, conn, campana_retiro, objetivo, decision, jefa, 10, ip
+        )
+        assert (
+            certificacion.retirar(
+                conn, conn, campana_retiro, objetivo, decision, jefa, 10, ip
+            )
+            == aplicado
+        )
+        revocar.assert_called_with("user_audit")
+        assert not membresias
+        completa = certificacion.listar(conn, 10)[0]
+        assert completa.decididos == completa.total == 3
+        assert completa.cerrada_utc is not None
+        assert conn.exec_driver_sql(
+            "SELECT RolesWorkOS, Estado FROM Organizacion.Usuarios WHERE UsuarioID=22"
+        ).one() == ("", "Inactivo")
+        assert (
+            conn.exec_driver_sql(
+                "SELECT UsuarioID FROM Auditoria.EvidenciaQA WHERE Accion='SEG_ACCESO_RETIRADO'"
+            ).scalar_one()
+            == 10
+        )
