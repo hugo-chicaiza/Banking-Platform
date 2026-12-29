@@ -101,7 +101,7 @@ CATALOGOS: dict[str, Catalogo] = {
             """,
             actualizar="""
                 UPDATE Catalogo.InstitucionFinanciera
-                SET Activa=CASE WHEN :c_estado=1 THEN IIF(:estado='A',1,0) ELSE Activa END
+                SET Activa = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activa END
                 WHERE IdInstitucion=TRY_CAST(:id AS int)
             """,
         ),
@@ -700,9 +700,9 @@ _INSTITUCIONES_VIGENCIA = replace(
     """,
     actualizar="""
         UPDATE Catalogo.InstitucionFinanciera
-        SET Activa=CASE WHEN :c_estado=1 THEN IIF(:estado='A',1,0) ELSE Activa END,
-            VigenciaDesde=CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
-            VigenciaHasta=CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        SET Activa = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activa END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
         WHERE IdInstitucion=TRY_CAST(:id AS int)
     """,
     bloquear_vigencia="""
