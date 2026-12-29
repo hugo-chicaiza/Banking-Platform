@@ -329,6 +329,8 @@ def filas_de(
         "SELECT OBJECT_ID(N'Parametros.Ayuda',N'U')",
     }:
         return [{"objeto": 1}]
+    if "SELECT TOP (1) Texto FROM Parametros.Etiqueta" in sql:
+        return [{"texto": f"Socio {NOMBRE[e]}"}] if p["entidad"] == e else []
     if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
         return [{"IdCampo": propio}]
     if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
@@ -373,6 +375,7 @@ def filas_de(
                 "Reimpresion": 0,
                 "Estado": "Completada",
                 "Persona": NOMBRE[e],
+                "RolPersona": "Titular",
             }
         ]
     if "lin.IdMovimientoContable" in sql:
@@ -743,7 +746,9 @@ def recibo(monkeypatch) -> None:
     monkeypatch.setattr(
         comprobantes,
         "generar_recibo",
-        lambda _i, lineas, *_: b"%PDF " + repr(lineas).encode(),
+        lambda _i, lineas, *_, rotulo_persona: (
+            b"%PDF " + repr((lineas, rotulo_persona)).encode()
+        ),
     )
 
 
@@ -758,7 +763,8 @@ def test_el_comprobante_de_b_no_se_imprime_desde_a(motor, recibo):
     solo_en(motor, A)
     propio = pedir(B, "GET", f"/transacciones/{IDS[B]}/comprobante")
     assert propio.status_code == 200, propio.text
-    assert NOMBRE[B].encode() in propio.content
+    assert f"Socio {NOMBRE[B]}".encode() in propio.content
+    assert NOMBRE[A].encode() not in propio.content
     assert [s.entidad for s in impresiones()] == [B]
 
 

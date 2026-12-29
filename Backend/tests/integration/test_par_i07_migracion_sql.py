@@ -515,6 +515,7 @@ def test_etiquetas_y_ayuda_con_edicion_auditada_y_dos_entidades(laboratorio):
             )
 
         with en_entidad(Entidad(42)), motor.connect() as api:
+            assert personalizacion_api.rotulo_cliente_para_comprobante(api) is None
             assert (
                 personalizacion_api.consultar_etiquetas("es-EC", api, Response()) == []
             )
@@ -538,6 +539,9 @@ def test_etiquetas_y_ayuda_con_edicion_auditada_y_dos_entidades(laboratorio):
                 ].texto
                 == "Cliente B"
             )
+            assert (
+                personalizacion_api.rotulo_cliente_para_comprobante(api) == "Cliente B"
+            )
 
         with en_entidad(Entidad(41)), motor.connect() as api:
             respuesta = Response()
@@ -546,6 +550,9 @@ def test_etiquetas_y_ayuda_con_edicion_auditada_y_dos_entidades(laboratorio):
                     0
                 ].texto
                 == "Asociado A"
+            )
+            assert (
+                personalizacion_api.rotulo_cliente_para_comprobante(api) == "Asociado A"
             )
             assert respuesta.headers["Cache-Control"] == "no-store"
             ayuda = personalizacion_api.consultar_ayuda(
