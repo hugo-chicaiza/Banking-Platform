@@ -29,6 +29,11 @@ from app.integrations.conectores.identidad import IDENTIDAD, ConsultaIdentidad
 from app.integrations.conectores.proveedor import ConectorProveedor
 from app.integrations.conectores.simulador import Caso
 from app.integrations.conectores.sri import SRI, ComprobanteFirmado
+from app.integrations.conectores.sri_contribuyente import (
+    SRI_CONTRIBUYENTE,
+    ConsultaContribuyente,
+    contribuyente_simulado,
+)
 
 URL = "https://proveedor.example/consulta"
 PERMITIDOS = (Destino("proveedor.example", "/consulta"),)
@@ -77,6 +82,12 @@ EJEMPLOS = {
         SRI,
         ComprobanteFirmado(clave_acceso=CLAVE, xml=b"<factura/>"),
         "COMPROBANTE_RECHAZADO",
+    ),
+    "SRI_CONTRIBUYENTE": Ejemplo(
+        contribuyente_simulado,
+        SRI_CONTRIBUYENTE,
+        ConsultaContribuyente(ruc=CEDULA + "001"),
+        "CONTRIBUYENTE_NO_ENCONTRADO",
     ),
 }
 
