@@ -38,6 +38,7 @@ from app.modules.catalogos.confirmacion import (
     CATALOGOS_CON_CONFIRMACION,
 )
 from app.modules.parametros.funciones import funcion_pendiente
+from app.modules.parametros.service import hoy
 
 # numero: >= 0 con hasta 6 decimales (valor de comisión o seguro; en % si es Porcentaje)
 # opcion: uno de `opciones` (p. ej. Billete o Moneda)
@@ -936,7 +937,9 @@ _OPCIONES_DINAMICAS = {
     ),
     "secciones-ciiu": (
         "SELECT CodigoCIIU FROM Catalogo.ActividadEconomica"
-        " WHERE Nivel = 1 AND Estado = 'A' AND VersionCIIU = '4.0' ORDER BY CodigoCIIU"
+        " WHERE Nivel = 1 AND Estado = 'A' AND VersionCIIU = '4.0'"
+        " AND VigenciaDesde <= :fecha AND (VigenciaHasta IS NULL OR VigenciaHasta >= :fecha)"
+        " ORDER BY CodigoCIIU"
     ),
 }
 
@@ -949,7 +952,8 @@ def _opciones_dinamicas(conn: Connection | None, origen: str) -> list[str]:
     sql = _OPCIONES_DINAMICAS.get(origen)
     if sql is None:
         return []
-    return [str(c) for c in conn.execute(text(sql)).scalars()]
+    parametros = {"fecha": hoy()} if origen == "secciones-ciiu" else {}
+    return [str(c) for c in conn.execute(text(sql), parametros).scalars()]
 
 
 def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
@@ -1621,8 +1625,10 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
             OUTPUT CAST(inserted.IdActividadEconomica AS varchar(10))
             SELECT :descripcion, LEFT(s.Descripcion, 100), 'A', SYSDATETIME(), :codigoCiiu, 2,
                    s.IdActividadEconomica, s.VersionCIIU
-            FROM Catalogo.ActividadEconomica AS s
+            FROM Catalogo.ActividadEconomica AS s WITH (HOLDLOCK)
             WHERE s.CodigoCIIU = :seccion AND s.Nivel = 1 AND s.VersionCIIU = '4.0'
+              AND s.Estado = 'A' AND s.VigenciaDesde <= :fecha
+              AND (s.VigenciaHasta IS NULL OR s.VigenciaHasta >= :fecha)
         """,
         en_uso="""
             SELECT CASE WHEN EXISTS (SELECT 1 FROM Clientes.Cliente
@@ -1839,7 +1845,12 @@ def crear(
                 conn, valores["codigoPais"], bloquear=True
             ):
                 raise problema(422, "REFERENCIA_INVALIDA", "Elija un país vigente.")
-            id_ = insertar(conn, alta, valores)
+            parametros = (
+                {**valores, "fecha": hoy()}
+                if clave == "actividades-economicas"
+                else valores
+            )
+            id_ = insertar(conn, alta, parametros)
             registro.id_registro = id_
             if (
                 any(
