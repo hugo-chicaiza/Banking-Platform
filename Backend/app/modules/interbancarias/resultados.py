@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.modules.aprobaciones.identidad import Actor
+from app.modules.catalogos import motivos_operativos
 from app.modules.contabilidad.asientos import (
     ErrorContable,
     OperacionContable,
@@ -78,13 +79,10 @@ def solicitar(
         )
     if (
         datos.motivo is not None
-        and conn.scalar(
-            text(
-                "SELECT 1 FROM Catalogo.InterbancariaMotivoRechazo WITH(HOLDLOCK) WHERE Codigo=:codigo AND Activo=1"
-            ),
-            {"codigo": datos.motivo},
+        and motivos_operativos.etiqueta_vigente(
+            conn, "rechazo_interbancario", datos.motivo
         )
-        != 1
+        is None
     ):
         raise problema(
             422, "MOTIVO_RECHAZO_INVALIDO", "Seleccione un código de rechazo vigente."
