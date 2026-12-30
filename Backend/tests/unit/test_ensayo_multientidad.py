@@ -355,6 +355,12 @@ class Falso(e.Ensayo):
     def restaurar_b(self):
         self.anotar("restaurar b")
 
+    def fuga_por_api(self):
+        self.anotar("fuga por API")
+
+    def criterios(self):
+        self.anotar("criterios")
+
 
 def correr(tmp_path, estados, **opciones) -> Falso:
     falso = Falso(tmp_path, dict(zip(e.BASES, estados, strict=True)), **opciones)
@@ -363,8 +369,24 @@ def correr(tmp_path, estados, **opciones) -> Falso:
 
 
 def bajadas(registro: list[str]) -> list[str]:
-    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20)."""
-    return [x for x in registro if x.endswith(".down.sql") and " 2026" in x]
+    """Reversiones de migraciones (las de la fase 4 empiezan por 00, 10 o 20). Las de
+    ida y vuelta corren en toda copia y se comprueban aparte."""
+    propias = {f"{base} {n}.down.sql" for base, n in e.IDA_Y_VUELTA}
+    return [
+        x
+        for x in registro
+        if x.endswith(".down.sql") and " 2026" in x and x not in propias
+    ]
+
+
+@pytest.mark.parametrize("estado", [(LIMPIA, LIMPIA), (APLICADA, APLICADA)])
+def test_el_traslado_de_politica_va_y_vuelve_con_la_fase_4(tmp_path, estado):
+    registro = correr(tmp_path, estado).registro
+    base, nombre = e.IDA_Y_VUELTA[0]
+    pasos = [x.split(".")[-2] for x in registro if x.startswith(f"{base} {nombre}.")]
+    assert pasos == ["up", "down", "up"]
+    activar = next(i for i, x in enumerate(registro) if "activar_" in x)
+    assert activar < registro.index(f"{base} {nombre}.down.sql")
 
 
 def test_copia_limpia_ensaya_todas_las_reversiones(tmp_path):
@@ -422,6 +444,21 @@ def test_pendientes_solo_las_que_la_copia_no_trae(tmp_path, monkeypatch):
     assert f.pendientes("cooperativa") == []
 
 
+def test_el_traslado_de_politica_se_puede_bajar_y_subir():
+    carpeta = Path(e.__file__).parents[1] / "migrations"
+    for base, nombre in e.IDA_Y_VUELTA:
+        for sentido in ("up", "down"):
+            assert (carpeta / base / f"{nombre}.{sentido}.sql").is_file()
+
+
+def test_las_filas_que_siembra_la_aprobacion_de_administrador_se_esperan():
+    migracion = "202612291600_admin_segundo_aprobador"
+    antes = {"Seguridad.TransaccionesInterfaz": 44}
+    despues = {"Seguridad.TransaccionesInterfaz": 46}
+    assert not e.filas_distintas(antes, despues, [migracion])
+    assert e.filas_distintas(antes, despues, [])
+
+
 def test_las_posteriores_a_la_multientidad_se_ensayan():
     ensayadas = {n for nombres in e.MIGRACIONES.values() for n in nombres}
     assert set(e.YA_APLICADA) <= ensayadas
@@ -432,6 +469,7 @@ def test_las_posteriores_a_la_multientidad_se_ensayan():
         "202612281201",
         "202612291000",
         "202612291100",
+        "202612291600",
     }
 
 
@@ -526,7 +564,13 @@ def test_fase3_completa_solo_si_no_queda_nada_que_cambiar(monkeypatch):
 # --- Cooperativa 2 con datos -------------------------------------------------------
 
 _DATOS = ["preparar datos", "semillas", "sinteticos", "consultar"]
-_DATOS += ["fuga cooperativa", "fuga seguridad", "restaurar b"]
+_DATOS += [
+    "fuga cooperativa",
+    "fuga seguridad",
+    "fuga por API",
+    "criterios",
+    "restaurar b",
+]
 
 
 @pytest.fixture(autouse=True)
@@ -728,8 +772,37 @@ def test_datos_sinteticos_dos_veces(
     monkeypatch.setattr(f, "destinos", dict)
     monkeypatch.setattr(f, "particiones", lambda *_: next(vistas))
     monkeypatch.setattr(f, "contar", lambda *a, **k: {"Clientes.Cliente": socios})
+    monkeypatch.setattr(f, "esperar_avisos", lambda: None)
     e.Ensayo.sinteticos_dos_veces(f)
     assert len(f.fallos) == esperado
+
+
+@pytest.mark.parametrize(
+    ("pendientes", "esperado"),
+    [
+        # Por consulta: entidad 1 y entidad 2
+        ([3, 1, 0, 1, 0, 0], 0),
+        ([1] * 6, 1),
+    ],
+)
+def test_espera_a_que_se_despachen_los_avisos(
+    tmp_path, monkeypatch, pendientes, esperado
+):
+    f = Falso(tmp_path, {})
+    cuentas = iter(pendientes)
+    consultadas = []
+
+    def contar(base, tablas, entidad, usuario="", donde=""):
+        consultadas.append(entidad)
+        return {tablas[0]: next(cuentas)}
+
+    reloj = iter([0.0, 1.0, 2.0, e.ESPERA_AVISOS_S + 1.0])
+    monkeypatch.setattr(f, "contar", contar)
+    monkeypatch.setattr(e.time, "monotonic", lambda: next(reloj))
+    monkeypatch.setattr(e.time, "sleep", lambda _: None)
+    e.Ensayo.esperar_avisos(f)
+    assert len(f.fallos) == esperado
+    assert consultadas == [1, e.ENTIDAD_B] * (len(pendientes) // 2)
 
 
 def test_el_error_directo_de_pyodbc_conserva_el_numero_sin_valores():

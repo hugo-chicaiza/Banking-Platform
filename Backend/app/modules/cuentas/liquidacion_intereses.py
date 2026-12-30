@@ -10,7 +10,10 @@ from app.core.api.errors import problema
 from app.core.database.db import get_engine
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.contabilidad import repository as contabilidad
-from app.modules.contabilidad.service import obtener_fecha_contable_actual
+from app.modules.contabilidad.service import (
+    fijar_fecha_contable_actual,
+    obtener_fecha_contable_actual,
+)
 from app.modules.cuentas import cierre, intereses
 from app.modules.cuentas import intereses_pago as pago
 from app.modules.cuentas import intereses_repository as repo
@@ -106,7 +109,7 @@ class LiquidacionIntereses:
         agencia = cierre._agencia(objetivo)
         cierre._cuenta(conn, cuenta_id, agencia, bloquear=True)
         corte, pasivos = _liquidacion(conn, objetivo, excluir=id_solicitud)
-        fecha = obtener_fecha_contable_actual(conn)
+        fecha = fijar_fecha_contable_actual(conn)
         retencion = pago.retencion_para(
             conn, fecha["fecha"], agencia, sum(pasivos.values(), Decimal(0))
         )

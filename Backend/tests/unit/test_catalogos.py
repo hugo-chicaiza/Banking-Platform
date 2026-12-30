@@ -151,7 +151,11 @@ def test_tipos_antecedente_con_datos(client, monkeypatch):
             "puede_impedir_vinculacion": False,
         },
     ]
-    monkeypatch.setattr(repository, "listar_tipos_antecedente", lambda conn: rows)
+    monkeypatch.setattr(
+        repository,
+        "listar_tipos_antecedente",
+        lambda conn, *, incluir_historicos: rows if not incluir_historicos else [],
+    )
 
     r = client.get("/api/v1/catalogos/tipos-antecedente")
 

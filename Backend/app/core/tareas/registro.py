@@ -146,6 +146,18 @@ def _despachar_avisos() -> Conteo:
     return ejecutar()
 
 
+def _vencer_inusuales() -> Conteo:
+    from app.modules.transacciones.confirmacion_cliente import vencer_pendientes
+
+    return vencer_pendientes()
+
+
+def _evaluar_reglas_negocio() -> Conteo:
+    from app.modules.notificaciones.alertas_negocio import ejecutar
+
+    return ejecutar()
+
+
 def _inactivar_personal() -> Conteo:
     from app.modules.auth.acceso_personal import ejecutar
 
@@ -166,6 +178,7 @@ def _directorio_personal() -> Conteo:
 
 TAREAS: dict[str, Tarea] = {
     "NOT_DESPACHAR": Tarea("NOT_DESPACHAR", _despachar_avisos),
+    "NOT_EVALUAR_REGLAS": Tarea("NOT_EVALUAR_REGLAS", _evaluar_reglas_negocio),
     "SEG_DIRECTORIO_PERSONAL": Tarea("SEG_DIRECTORIO_PERSONAL", _directorio_personal),
     "SEG_EVENTOS_PROVEEDOR": Tarea("SEG_EVENTOS_PROVEEDOR", _eventos_proveedor),
     "SEG_INACTIVAR_PERSONAL": Tarea("SEG_INACTIVAR_PERSONAL", _inactivar_personal),
@@ -190,6 +203,7 @@ TAREAS: dict[str, Tarea] = {
     "AUD_ARCHIVAR": Tarea("AUD_ARCHIVAR", _archivar_bitacora),
     "AUD_EVALUAR_ALERTAS": Tarea("AUD_EVALUAR_ALERTAS", _evaluar_alertas),
     "TAR_VENCER": Tarea("TAR_VENCER", _vencer_tarjetas),
+    "TRX_VENCER_INUSUALES": Tarea("TRX_VENCER_INUSUALES", _vencer_inusuales),
     "ORG_ENCARGO_FIN": Tarea("ORG_ENCARGO_FIN", _avisar_fin_encargos),
     "TAR_ANULAR_NO_RETIRADAS": Tarea(
         "TAR_ANULAR_NO_RETIRADAS", _anular_tarjetas_no_retiradas
@@ -205,7 +219,9 @@ def codigos() -> list[str]:
 # de credito van en orden: vencimientos, debito, mora, devengo.
 CADENCIAS: dict[str, Cadencia] = {
     "NOT_DESPACHAR": cada(60),
+    "NOT_EVALUAR_REGLAS": cada(300),
     "SES_CIERRE_VENCIDAS": cada(60),
+    "TRX_VENCER_INUSUALES": cada(60),
     "SEG_DIRECTORIO_PERSONAL": cada(60),
     "SEG_EVENTOS_PROVEEDOR": cada(60),
     "SEG_INACTIVAR_PERSONAL": cada(60),

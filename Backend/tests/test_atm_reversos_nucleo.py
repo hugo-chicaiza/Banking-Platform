@@ -72,7 +72,7 @@ def mundo(monkeypatch):
     monkeypatch.setattr(rv, "auditar_atm", _auditar)
     monkeypatch.setattr(rv, "revalidar_terminal", lambda t: None)
     monkeypatch.setattr(rv.nucleo, "reloj", lambda c: AHORA)
-    monkeypatch.setattr(rv.nucleo, "fecha_contable", lambda c, a: 99)
+    monkeypatch.setattr(rv.nucleo, "fijar_fecha_contable", lambda c, a: 99)
     monkeypatch.setattr(rv, "verificar_funcion", lambda *a: None)
     monkeypatch.setattr(rv.saldo_repository, "bloquear_contexto", lambda *a: None)
     monkeypatch.setattr(rv.repository, "obtener_atm_por_id", lambda c, i: m.atm)

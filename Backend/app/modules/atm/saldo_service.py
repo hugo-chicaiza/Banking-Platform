@@ -160,7 +160,7 @@ def consultar_saldo(
                     or autorizacion["CodigoRespuesta"] == "05"
                 )
                 ids = numeracion.numerar_consulta(conn, ahora, tipo)
-                contable = repo.fecha_contable(conn, ahora.replace(tzinfo=None))
+                contable = repo.fijar_fecha_contable(conn, ahora.replace(tzinfo=None))
                 if type(contable) is not int or contable <= 0:
                     raise _no_disponible()
                 comprobante = ids.numero_comprobante

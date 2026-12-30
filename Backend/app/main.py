@@ -40,6 +40,7 @@ from app.modules.cuentas.aportes_api import router as aportes_router
 from app.modules.cuentas.cierre_api import router as cierre_cuentas_router
 from app.modules.cuentas.retenciones_api import router as retenciones_router
 from app.modules.cuentas.router import router as cuentas_router
+from app.modules.notificaciones.alertas_router import router as alertas_negocio_router
 from app.modules.notificaciones.plantillas_router import (
     router as plantillas_avisos_router,
 )
@@ -183,6 +184,7 @@ app.include_router(sistema_router, prefix=API_V1)
 app.include_router(notificaciones_router, prefix=API_V1)
 app.include_router(plantillas_avisos_router, prefix=API_V1)
 app.include_router(preferencias_avisos_router, prefix=API_V1)
+app.include_router(alertas_negocio_router, prefix=API_V1)
 # PIN pad simulado: su dependencia devuelve 404 fuera de development/test.
 if pruebas := si_viene("app.modules.tarjetas.pruebas_router"):
     app.include_router(pruebas.router_pruebas, prefix=API_V1)

@@ -27,7 +27,7 @@ from app.modules.parametros import general
 
 _SOLICITUD = text("""
     SELECT s.Estado, s.CreadoPor, s.AprobadoPor, s.IdCuentaDestino, s.IdCliente, s.IdSubProducto,
-           cl.Estado AS EstadoCliente,
+           s.SistemaAmortizacion, cl.Estado AS EstadoCliente,
            COALESCE(s.InicioVigenciaAprobacion, CAST(s.FechaResolucion AS date)) AS InicioVigencia,
            (SELECT MAX(d.VersionPlan) FROM Credito.CreditoPlanDocumento d WITH (HOLDLOCK)
              WHERE d.IdSolicitud=s.IdSolicitud) AS VersionPlan
@@ -116,7 +116,9 @@ def plan_final(
     impuesto_retenido: Decimal,
     primer_vencimiento: date,
 ) -> Simulacion:
-    """Conserva capital, interés y seguro aprobados y excluye de las cuotas el impuesto retenido."""
+    """Conserva capital, interés y seguro aprobados y excluye de las cuotas el impuesto retenido.
+    Un plan con regla de calendario llega ya con las fechas del desembolso."""
+    con_regla = aprobado.regla_calendario is not None
     impuestos_restantes = aprobado.total_impuestos - impuesto_retenido
     if (
         not aprobado.plan
@@ -138,7 +140,9 @@ def plan_final(
         cuotas.append(
             cuota.model_copy(
                 update={
-                    "vencimiento": sumar_meses(primer_vencimiento, indice - 1),
+                    "vencimiento": cuota.vencimiento
+                    if con_regla
+                    else sumar_meses(primer_vencimiento, indice - 1),
                     "total_impuestos": impuesto,
                     "valor": cuota.capital
                     + cuota.interes

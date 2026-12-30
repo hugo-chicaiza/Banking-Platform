@@ -7,6 +7,7 @@ from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
+from threading import Event
 from time import monotonic, sleep
 from typing import cast
 from unittest.mock import Mock
@@ -18,7 +19,7 @@ from sqlalchemy import URL, create_engine, text
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 
 from app.core.migraciones.archivos import lotes
-from app.modules.contabilidad import asientos, repository, service
+from app.modules.contabilidad import asientos, cierre_diario, repository, service
 from app.modules.contabilidad.asientos import (
     OperacionContable,
     generar_asiento,
@@ -31,6 +32,7 @@ from tests.integration.e401_catalogo_lab import (
     _probar_asiento,
     _version,
 )
+from tests.sesion import USUARIO
 
 BACKEND = Path(__file__).resolve().parents[2]
 MIGRACIONES = BACKEND / "migrations"
@@ -81,6 +83,10 @@ def motor():
                     ) in (2, 3, 4)
                     conn.exec_driver_sql(f"CREATE DATABASE [{nombre}]")
                     creada = True
+                    # Como Azure SQL: las lecturas usan versiones de fila
+                    conn.exec_driver_sql(
+                        f"ALTER DATABASE [{nombre}] SET READ_COMMITTED_SNAPSHOT ON"
+                    )
                 break
             except OperationalError:
                 if monotonic() >= fin or creada:
@@ -298,7 +304,7 @@ def test_fk_verificadas_y_sin_cascada(motor):
 def test_sin_plantilla_revierte_operacion(motor):
     with pytest.raises(HTTPException) as fallo, motor.begin() as conn:
         conn.exec_driver_sql(
-            "INSERT Transacciones.Transaccion VALUES (20,'Normal',NULL)"
+            "INSERT Transacciones.Transaccion (IdTransaccion,TipoOperacion) VALUES (20,'Normal')"
         )
         generar_asiento(
             conn,
@@ -341,7 +347,7 @@ def test_descuadre_nativo_revierte_y_audita(motor, monkeypatch):
     with pytest.raises(DBAPIError, match="51403") as error, motor.begin() as conn:
         conn.exec_driver_sql("SET ANSI_WARNINGS ON")
         conn.exec_driver_sql(
-            "INSERT Transacciones.Transaccion VALUES (21,'Normal',NULL)"
+            "INSERT Transacciones.Transaccion (IdTransaccion,TipoOperacion) VALUES (21,'Normal')"
         )
         generar_asiento(
             conn,
@@ -384,7 +390,7 @@ def test_concurrencia_comision_cero_y_reverso_de_origen(motor, monkeypatch):
             )
         )
         conn.exec_driver_sql(
-            "INSERT Transacciones.Transaccion VALUES (10,'Normal',NULL)"
+            "INSERT Transacciones.Transaccion (IdTransaccion,TipoOperacion) VALUES (10,'Normal')"
         )
     operacion = replace(
         MODELO,
@@ -415,7 +421,10 @@ def test_concurrencia_comision_cero_y_reverso_de_origen(motor, monkeypatch):
             VALUES ('20261201',2,'Martes',0,SYSDATETIME(),'19:00');
             UPDATE Contabilidad.PeriodoContable
             SET Estado='CERRADO',FechaCierre='20261130',CerradoPor=2 WHERE Anio=2026 AND Mes=11;
-            INSERT Transacciones.Transaccion VALUES (11,'Reverso',10);
+            INSERT Transacciones.Transaccion
+                (IdTransaccion,TipoOperacion,IdTransaccionRelacionada,IdFechaContable)
+            SELECT 11,'Reverso',10,IdFechaContable
+            FROM Contabilidad.FechaContable WHERE Fecha='20261201';
         """)
         with pytest.raises(HTTPException) as sin_espejo:
             reversar_asientos_transaccion(conn, 10, 99, "Ensayo", actor=2)
@@ -468,3 +477,195 @@ def test_concurrencia_comision_cero_y_reverso_de_origen(motor, monkeypatch):
             .all()
         )
         assert sorted(eventos) == sorted([asiento, espejo])
+
+
+# PAR-I03 (#868) · La fecha contable de una operación durante el cierre del día.
+# Viernes 8 y lunes 11 de enero de 2027; el sábado está en el calendario y no es contable.
+DIA = date(2027, 1, 8)
+ANTES_DEL_CORTE = datetime(2027, 1, 8, 18, 59)
+TRAS_EL_CORTE = datetime(2027, 1, 8, 19, 5)
+
+
+@pytest.fixture
+def dias(motor, monkeypatch):
+    """Ids del viernes y del lunes, sin cierres; el reloj ya pasó la hora de corte."""
+    monkeypatch.setattr(service, "ahora_ecuador", lambda: TRAS_EL_CORTE)
+    monkeypatch.setattr(cierre_diario, "ahora_ecuador", lambda: TRAS_EL_CORTE)
+    ruta = MIGRACIONES / "cooperativa/202611302100_contabilidad_cierre_diario.up.sql"
+    with motor.begin() as conn:
+        conn.exec_driver_sql("""
+            DECLARE @base sysname = DB_NAME();
+            EXEC sys.sp_set_session_context @key=N'migration_database', @value=@base;
+        """)
+        _ejecutar(conn, ruta)
+        conn.exec_driver_sql("""
+            EXEC sys.sp_set_session_context @key=N'migration_database', @value=NULL;
+            DELETE Contabilidad.CierreDiario;
+            IF NOT EXISTS (SELECT 1 FROM Contabilidad.PeriodoContable WHERE Anio=2027 AND Mes=1)
+                INSERT Contabilidad.PeriodoContable (Anio,Mes,Estado) VALUES (2027,1,'ABIERTO');
+            IF NOT EXISTS (SELECT 1 FROM Contabilidad.FechaContable WHERE Fecha='20270108')
+                INSERT Contabilidad.FechaContable
+                    (Fecha,NumeroDiaSemana,NombreDiaSemana,EsFeriado,FechaRegistro,HoraCorte)
+                VALUES ('20270108',5,'Viernes',0,SYSDATETIME(),'19:00'),
+                       ('20270109',6,N'Sábado',0,SYSDATETIME(),'19:00'),
+                       ('20270111',1,'Lunes',0,SYSDATETIME(),'19:00');
+        """)
+        ids = dict(
+            conn.exec_driver_sql("""
+                SELECT Fecha, IdFechaContable FROM Contabilidad.FechaContable
+                WHERE Fecha IN ('20270108','20270111')
+            """)
+            .tuples()
+            .all()
+        )
+    return ids[DIA], ids[date(2027, 1, 11)]
+
+
+def _depositar(conn, id_transaccion, id_fecha):
+    """Transacción y asiento de un depósito de USD 20 en la fecha contable ya fijada."""
+    deposito = next(f for f in FAMILIAS if f.codigo == "CAJA_DEPOSITO")
+    _version(conn, deposito, 1, VIGENTE)
+    capital = conn.scalar(
+        text(
+            "SELECT IdCuentaContable FROM Contabilidad.CuentasContables WHERE CodigoCuenta='21013505'"
+        )
+    )
+    conn.execute(
+        text("""
+            INSERT Transacciones.Transaccion (IdTransaccion,TipoOperacion,IdFechaContable)
+            VALUES (:id,'Normal',:dia)
+        """),
+        {"id": id_transaccion, "dia": id_fecha},
+    )
+    return generar_asiento(
+        conn,
+        replace(
+            MODELO,
+            codigo_plantilla=deposito.codigo,
+            clave_evento=f"E401:TRX:{id_transaccion}",
+            id_fecha_contable=id_fecha,
+            fecha_hora=ANTES_DEL_CORTE,
+            importes={"PRINCIPAL": Decimal(20), "COMISION": Decimal(0)},
+            cuentas_por_rol={("PRODUCTO", "CAPITAL"): capital},
+            id_transaccion=id_transaccion,
+        ),
+    )
+
+
+def _cerrar(motor):
+    with motor.connect() as conn:
+        return cierre_diario.cerrar(conn, USUARIO, 2, "127.0.0.1", DIA)
+
+
+def _dia_y_total(motor, asiento):
+    with motor.connect() as conn:
+        return conn.execute(
+            text("""
+                SELECT IdFechaContable,TotalDebito FROM Contabilidad.AsientoContable
+                WHERE IdAsientoContable=:id
+            """),
+            {"id": asiento},
+        ).one()
+
+
+def _esperando_el_dia(motor):
+    """Espera a que el cierre quede en la cola del bloqueo del día."""
+    fin = monotonic() + 8
+    with motor.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        while monotonic() < fin:
+            if conn.exec_driver_sql("""
+                SELECT COUNT(*) FROM sys.dm_tran_locks
+                WHERE resource_type='APPLICATION' AND request_mode='X'
+                  AND request_status='WAIT' AND resource_database_id=DB_ID()
+            """).scalar_one():
+                return
+            sleep(0.05)
+    pytest.fail("El cierre no llegó a esperar el bloqueo del día.")
+
+
+def test_deposito_con_el_cierre_en_curso_toma_el_dia_siguiente(
+    motor, dias, monkeypatch
+):
+    viernes, lunes = dias
+    en_curso, seguir, fijada = Event(), Event(), Event()
+    verificar = cierre_diario.ejecutar_pasos
+
+    def pasos(conn, dia):
+        en_curso.set()
+        assert seguir.wait(15)
+        return verificar(conn, dia)
+
+    def depositar():
+        with motor.begin() as conn:
+            id_fecha = service.fijar_fecha_contable(conn, ANTES_DEL_CORTE)
+            fijada.set()
+            return id_fecha, _depositar(conn, 30, id_fecha)
+
+    monkeypatch.setattr(cierre_diario, "ejecutar_pasos", pasos)
+    with ThreadPoolExecutor(max_workers=2) as ejecutor:
+        cierre = ejecutor.submit(_cerrar, motor)
+        try:
+            assert en_curso.wait(15)
+            deposito = ejecutor.submit(depositar)
+            # La fecha se fija con el cierre todavía sin terminar
+            assert fijada.wait(5)
+            assert not cierre.done()
+        finally:
+            seguir.set()
+        cerrado = cierre.result(timeout=20)
+        id_fecha, asiento = deposito.result(timeout=20)
+    assert id_fecha == lunes
+    assert _dia_y_total(motor, asiento) == (lunes, Decimal(20))
+    assert cerrado["estado"] == "CERRADO"
+    with motor.connect() as conn:
+        totales = cierre_diario.repo.totales_del_dia(conn, viernes)
+    assert {c: cerrado[c] for c in totales} == totales
+
+
+def test_el_cierre_espera_a_la_operacion_que_ya_fijo_el_dia(motor, dias):
+    viernes, lunes = dias
+    with ThreadPoolExecutor(max_workers=1) as ejecutor:
+        with motor.begin() as operacion:
+            assert service.fijar_fecha_contable(operacion, ANTES_DEL_CORTE) == viernes
+            cierre = ejecutor.submit(_cerrar, motor)
+            _esperando_el_dia(motor)
+            # Con el cierre en la cola, una operación nueva no espera: va al lunes
+            with motor.begin() as nueva:
+                nueva.exec_driver_sql("SET LOCK_TIMEOUT 0")
+                assert service.fijar_fecha_contable(nueva, ANTES_DEL_CORTE) == lunes
+            # La que ya tenía el viernes lo conserva aunque lo vuelva a pedir
+            assert service.fijar_fecha_contable(operacion, ANTES_DEL_CORTE) == viernes
+            asiento = _depositar(operacion, 31, viernes)
+            assert not cierre.done()
+        cerrado = cierre.result(timeout=20)
+    dia, total = _dia_y_total(motor, asiento)
+    assert dia == viernes
+    with motor.connect() as conn:
+        totales = cierre_diario.repo.totales_del_dia(conn, viernes)
+    assert cerrado["total_debitos"] == totales["total_debitos"] >= total
+
+
+@pytest.mark.parametrize("estado", ["CERRADO", "EN_CIERRE"])
+def test_un_dia_cerrado_o_en_cierre_pasa_al_siguiente_dia_contable(motor, dias, estado):
+    viernes, lunes = dias
+    with motor.begin() as conn:
+        assert service.fijar_fecha_contable(conn, ANTES_DEL_CORTE) == viernes
+    with motor.begin() as conn:
+        conn.execute(
+            text("""
+                INSERT Contabilidad.CierreDiario
+                    (IdFechaContable,Estado,IniciadoPor,FechaCierre,CerradoPor)
+                SELECT :id, :estado, 2, IIF(:estado='CERRADO',SYSUTCDATETIME(),NULL),
+                       IIF(:estado='CERRADO',2,NULL)
+            """),
+            {"id": viernes, "estado": estado},
+        )
+    with motor.begin() as conn:
+        assert service.fijar_fecha_contable(conn, ANTES_DEL_CORTE) == lunes
+        assert service.resolver_id_fecha_contable(conn, ANTES_DEL_CORTE) == viernes
+
+
+def test_sin_un_dia_abierto_en_el_calendario_no_se_registra(motor, dias):
+    with pytest.raises(HTTPException) as fallo, motor.begin() as conn:
+        service.fijar_fecha_contable(conn, datetime(2027, 1, 11, 19, 1))
+    assert cast(dict[str, str], fallo.value.detail)["code"] == "CALENDARIO_SIN_FECHA"

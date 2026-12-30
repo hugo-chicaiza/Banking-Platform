@@ -740,7 +740,7 @@ def despachar(
             detalle = _confirmar_propuesta(conn, fila)
             contable_repo.bloquear_contabilizacion(conn)
             ahora = contabilidad.ahora_ecuador()
-            fecha = contabilidad.resolver_id_fecha_contable(conn, ahora)
+            fecha = contabilidad.fijar_fecha_contable(conn, ahora)
             movimiento = _mover(
                 conn,
                 fila,
@@ -926,7 +926,7 @@ def recibir(
             tipo = "RetornoRemesa" if devolver else fila["tipo_movimiento"]
             contable_repo.bloquear_contabilizacion(conn)
             ahora = contabilidad.ahora_ecuador()
-            fecha = contabilidad.resolver_id_fecha_contable(conn, ahora)
+            fecha = contabilidad.fijar_fecha_contable(conn, ahora)
             asiento = None
             if monto > 0:
                 contraparte = (
@@ -1031,7 +1031,7 @@ def cerrar_excedente(
             salida = repo.movimientos(conn, [solicitud])[solicitud][0]
             contable_repo.bloquear_contabilizacion(conn)
             ahora = contabilidad.ahora_ecuador()
-            fecha = contabilidad.resolver_id_fecha_contable(conn, ahora)
+            fecha = contabilidad.fijar_fecha_contable(conn, ahora)
             asiento = _asiento(
                 conn,
                 fila,

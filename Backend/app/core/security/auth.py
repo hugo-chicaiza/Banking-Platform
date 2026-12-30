@@ -56,6 +56,7 @@ from app.integrations.workos_client import (
     get_frontend_url,
     get_organizacion_id,
     get_workos,
+    organizacion_sin_configurar,
 )
 
 logger = logging.getLogger(__name__)
@@ -430,29 +431,23 @@ def _id_interno_db(
             if fila is None:
                 return None
             settings = get_settings()
-            if (
-                settings.e104_permiso_aprobar_roles.strip()
-                or settings.e104_recuperar_correo
-            ):
-                from app.modules.auth.repository import (
-                    cambio_roles_en_recuperacion,
-                    sincronizacion_pendiente,
-                )
+            from app.modules.auth.repository import (
+                cambio_roles_en_recuperacion,
+                sincronizacion_pendiente,
+            )
 
-                if (
-                    settings.e104_permiso_aprobar_roles.strip()
-                    and cambio_roles_en_recuperacion(
-                        conn,
-                        fila.UsuarioID,
-                        get_organizacion_id(),
-                    )
-                ) or (
-                    settings.e104_recuperar_correo
-                    and sincronizacion_pendiente(conn, fila.UsuarioID, "Roles")
-                ):
-                    roles_sql = set((fila.RolesWorkOS or "").split(","))
-                    roles_sesion = set((roles or "").split(","))
-                    return fila.UsuarioID if roles_sesion == roles_sql else None
+            if (
+                not organizacion_sin_configurar()
+                and cambio_roles_en_recuperacion(
+                    conn, fila.UsuarioID, get_organizacion_id()
+                )
+            ) or (
+                settings.e104_recuperar_correo
+                and sincronizacion_pendiente(conn, fila.UsuarioID, "Roles")
+            ):
+                roles_sql = set((fila.RolesWorkOS or "").split(","))
+                roles_sesion = set((roles or "").split(","))
+                return fila.UsuarioID if roles_sesion == roles_sql else None
             if fila.RolesWorkOS != roles:
                 if sid is not None:
                     # Un cambio de rol en curso retiene la fila y guarda la

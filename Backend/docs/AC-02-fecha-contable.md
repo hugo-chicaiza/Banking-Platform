@@ -9,11 +9,55 @@ Estado: cambio para revisión. Azure no se modificó; la migración compartida s
 - Verificar antes y desde el corte, viernes tarde, fines de semana, feriado y calendario agotado.
 - Usar la hora de Ecuador continental (UTC-5) independientemente de la zona del servidor.
 
+## Consultar la fecha o registrar con ella (PAR-I03, #868)
+
+`app/modules/contabilidad/service.py` la da de dos formas, con la misma regla de calendario
+y hora de corte:
+
+| Función | Para qué | Si el día se está cerrando o ya se cerró |
+|---|---|---|
+| `resolver_id_fecha_contable` y `obtener_fecha_contable_actual` | Consultar: pantallas, listados, prevalidaciones | Devuelven ese mismo día |
+| `fijar_fecha_contable` y `fijar_fecha_contable_actual` | Registrar una transacción, un movimiento o un asiento | Devuelven el siguiente día contable abierto |
+
+Quien registra llama a `fijar_…` **una vez por operación, dentro de su transacción**, y pasa
+el resultado a todo lo que escribe. El día queda retenido hasta el fin de la transacción: el
+cierre diario espera a la operación y la operación no se rechaza por el cierre. Fuera de una
+transacción falla con `RuntimeError`, porque el día se soltaría en seguida.
+
+`tests/unit/test_par_i03_fecha_durante_cierre.py` revisa todos los módulos y falla si una
+función registra con una fecha solo consultada. El cierre está en
+[E4-06-cierre-diario.md](E4-06-cierre-diario.md).
+
+## Hora de corte
+
 El backend normaliza entradas con zona horaria antes de consultar SQL. Caja utiliza el mismo resolutor. Ventanilla y reversos comparten un único instante para resolver la fecha contable y guardar la transacción; el movimiento de caja conserva la hora de su transacción. Las operaciones configuradas de consulta ATM ya utilizan la función SQL y no se reemplazan.
 
 La función actual redondea `CAST(@FechaHora AS time(0))`: 18:59:59.500 pasa a 19:00. La migración cambia esa comparación a `time(7)`. Antes de las 19:00 permanece el día actual; desde las 19:00 se busca el siguiente día contable. Se mantienen calendario, feriados y retorno NULL cuando el calendario se agota; el backend conserva el error CALENDARIO_SIN_FECHA (HTTP 500, equivalente operativo al error DB 51016).
 
 No se modifica el historial de clientes, la autenticación, la numeración ni la configuración de asientos contables. Tampoco se cambian las marcas de hora de cuadre/cierre, tablas o columnas. No se recalculan registros históricos.
+
+## Calendario de 2027 (#2357)
+
+`Contabilidad.FechaContable` llegaba al 31 de diciembre de 2026. Desde el corte de ese día,
+`fn_IdFechaContable` devolvía NULL y ninguna operación tenía fecha contable (`CALENDARIO_SIN_FECHA`).
+
+`migrations/cooperativa/202612301400_e405_calendario_2027` agrega 2027 en cada entidad: 365 días, 12
+períodos `ABIERTO` y los 10 feriados nacionales del [calendario oficial 2025-2030](https://www.produccion.gob.ec/wp-content/uploads/2026/11/Calendario-feriados-nacionales-2025-2030-1.pdf).
+Tras el corte del 31 de diciembre de 2026, la fecha contable es el lunes 4 de enero de 2027.
+
+- No cambia nada de 2026. Se puede repetir.
+- La hora de corte es la del último día que tenía cada entidad.
+- Exige `202612292000`. Conserva los feriados nacionales de 2027 ya registrados; si uno se cruza con
+  el calendario oficial en fechas distintas, se detiene sin cambiar nada.
+- También se detiene si el calendario no termina el 31 de diciembre de 2026 o si 2027 está a medias.
+- Una entidad sin calendario no recibe nada: le llega con la siembra.
+- **Reversión:** se niega si algún día de 2027 ya está en curso o tiene movimientos. Conserva los
+  feriados que registró una persona.
+
+**Antes y después de aplicarla:** `scripts/sql/multientidad/verificar_calendario_2027.sql`, de solo
+lectura. **Prueba:** `tests/integration/test_e405_calendario_2027_sql.py`, en una base desechable.
+
+Los feriados locales de 2027 se registran desde la pantalla ([E1-11](E1-11-feriados.md)).
 
 ## Scripts SQL versionados
 

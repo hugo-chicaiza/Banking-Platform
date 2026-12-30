@@ -11,7 +11,8 @@ aplicadas. Se detecta por base: la fase 4 que traiga se retira antes de empezar,
 migraciones que ya traiga no se revierten y, pase lo que pase, termina en probar_fuga.
 
 Con las fases y las políticas puestas, y antes de revertir, ensaya la cooperativa 2 con
-datos (semillas y datos sintéticos dos veces, consulta desde cada cooperativa por los
+datos (semillas y datos sintéticos dos veces, los criterios que piden dos cooperativas,
+consulta desde cada cooperativa por los
 módulos de socios y bitácora, probar_fuga, exportar y restaurar solo la 2 con sus
 documentos). Antes guarda las dos bases y al terminar las devuelve como estaban: las
 reversiones se ensayan sobre la copia original.
@@ -87,6 +88,7 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612281201_acceso_sin_entidad",
         "202612291000_par_i06_organigrama",
         "202612291100_par_i06_eventos",
+        "202612291600_admin_segundo_aprobador",
     ),
 }
 
@@ -117,7 +119,18 @@ YA_APLICADA = {
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM Sistema.Tarea "
         "WHERE Codigo = 'ORG_ENCARGO_FIN' AND Estado = 'A') THEN 1 ELSE 0 END"
     ),
+    "202612291600_admin_segundo_aprobador": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Seguridad.TransaccionesInterfaz "
+        "WHERE CodigoTransaccion = 'SEG-ADMIN-ROL' AND Estado = 'A') "
+        "THEN 1 ELSE 0 END"
+    ),
 }
+
+# Se bajan y suben con la fase 4 puesta: la bajada deja la política como estaba
+IDA_Y_VUELTA: tuple[tuple[DbName, str], ...] = (
+    ("cooperativa", "202612291910_multientidad_politica_homologacion"),
+    ("cooperativa", "202612301600_ais_i02_indices_entidad"),
+)
 
 # Exigen las claves de la fase 3 y la política de la fase 4: se ensayan con ellas puestas.
 # Cada una con la consulta que dice (1) si la copia ya la trae, y entonces no se revierte
@@ -157,6 +170,13 @@ MIGRACIONES_DATOS: tuple[tuple[DbName, str], ...] = (
 # Carpeta del contenedor donde se guarda la copia mientras dura el ensayo con datos
 _GUARDADO = "/var/opt/mssql/data"
 ENTIDAD_B = 2
+# Avisos que el despacho en segundo plano aún va a tocar: los reservados y los que vencen
+# dentro de su presupuesto de 20 s. Los aplazados a más tarde no cambian nada solos.
+_AVISOS_SIN_DESPACHAR = (
+    " WHERE Estado = 'EnCurso' OR (Estado = 'Pendiente' "
+    "AND ProximoUtc <= DATEADD(second, 20, SYSUTCDATETIME()))"
+)
+ESPERA_AVISOS_S = 120
 # Errores propios: su texto solo lleva nombres de objetos e identificadores técnicos
 _PROPIOS = {
     "FalloEnsayo",
@@ -355,6 +375,7 @@ SIEMBRA = {
         "Sistema.Tarea": 1,
         "Seguridad.TransaccionesInterfaz": 1,
     },
+    "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
 }
 
 
@@ -537,8 +558,8 @@ class Ensayo:
         # El archivo real, sin `-v` (en Linux sqlcmd puede no admitirlo)
         confirmar = self.trabajo / "confirmar.sql"
         confirmar.write_text(
-            CONFIRMAR.read_text(encoding="ascii").replace("$(BaseDestino)", nombre),
-            encoding="ascii",
+            CONFIRMAR.read_text(encoding="utf-8").replace("$(BaseDestino)", nombre),
+            encoding="utf-8",
         )
         self._docker("cp", str(confirmar), f"{self.contenedor}:{self._carpeta}/")
         for archivo in archivos:
@@ -1219,13 +1240,40 @@ class Ensayo:
         self.sin_cambios("semillas repetidas, entidad 2", b, self.huellas(ENTIDAD_B))
         self.sin_cambios("semillas, entidad 1", a, self.huellas(1))
 
+    def esperar_avisos(self) -> None:
+        """Los avisos se envían en otro hilo al confirmar cada operación: sus intentos
+        siguen entrando después de generar. Se espera antes de contar filas."""
+
+        def quedan() -> int:
+            return sum(
+                self.contar(
+                    "cooperativa",
+                    ["Notificaciones.Envio"],
+                    entidad,
+                    donde=_AVISOS_SIN_DESPACHAR,
+                )["Notificaciones.Envio"]
+                for entidad in (1, ENTIDAD_B)
+            )
+
+        limite = time.monotonic() + ESPERA_AVISOS_S
+        pendientes = quedan()
+        print(f"   avisos sin despachar: {pendientes}")
+        while pendientes:
+            if time.monotonic() >= limite:
+                self.fallo(f"avisos sin despachar tras la espera: {pendientes}")
+                return
+            time.sleep(0.5)
+            pendientes = quedan()
+
     def sinteticos_dos_veces(self) -> None:
         from scripts import datos_sinteticos
 
         confirmar = self.destinos()
         datos_sinteticos.generar(confirmar)
+        self.esperar_avisos()
         filas = self.particiones("cooperativa")
         segunda = datos_sinteticos.generar(confirmar)
+        self.esperar_avisos()
         if nuevos := sum(r.movimientos_nuevos for r in segunda):
             self.fallo(f"datos sintéticos repetidos: {nuevos} movimientos nuevos")
         despues = self.particiones("cooperativa")
@@ -1393,6 +1441,8 @@ class Ensayo:
             ("datos sintéticos dos veces", self.sinteticos_dos_veces),
             ("consulta desde cada cooperativa", self.consultar_desde_cada_una),
             ("probar_fuga", fugas),
+            ("fuga por API", self.fuga_por_api),
+            ("criterios con dos cooperativas", self.criterios),
             ("exportar y restaurar la entidad 2", self.restaurar_b),
         ):
             try:
@@ -1400,6 +1450,35 @@ class Ensayo:
                     parte()
             except Exception as exc:  # noqa: BLE001 - que sigan las demás partes
                 self.fallo(f"datos en B, {nombre}: {describir_datos(exc)}")
+
+    def fuga_por_api(self) -> None:
+        """A pide cada ruta con ids de B."""
+        self._aparte("fuga por API", "scripts.probar_fuga_api")
+
+    def criterios(self) -> None:
+        """Depósitos, reportes, tareas, cierre e integridad con las dos."""
+        self._aparte("criterios AIS", "scripts.probar_criterios_ais")
+
+    def _aparte(self, que: str, modulo: str) -> None:
+        """Proceso aparte: simula WorkOS en memoria. Solo se publican sus líneas
+        propias: criterios, nombres de rutas, tablas y conteos."""
+        proceso = subprocess.run(  # nosec B603
+            [sys.executable, "-m", modulo],
+            cwd=_BACKEND,
+            capture_output=True,
+            text=True,
+            timeout=1200,
+            check=False,
+        )
+        fallos = 0
+        for linea in proceso.stdout.splitlines():
+            if linea.startswith("fallo: "):
+                fallos += 1
+                self.fallo(f"{que}: {linea.removeprefix('fallo: ')}")
+            elif linea.startswith(("rutas pedidas", "criterio ", "aviso: ")):
+                self.aviso(f"{que}: {linea.removeprefix('aviso: ')}")
+        if proceso.returncode and not fallos:
+            self.fallo(f"{que}: salida {proceso.returncode} sin detalle")
 
     def b_es_real(self) -> bool:
         """La copia trae una cooperativa 2 que no es la sintética: no se toca."""
@@ -1579,6 +1658,11 @@ class Ensayo:
                     posteriores.append((base, nombre))
                     self.aplicar(base, carpeta_base / f"{nombre}.down.sql")
                     self.aplicar(base, up)
+            for base, nombre in IDA_Y_VUELTA:
+                carpeta_base = _BACKEND / "migrations" / base
+                for sentido in ("up", "down", "up"):
+                    self.aplicar(base, carpeta_base / f"{nombre}.{sentido}.sql")
+            self.verificar("verificar_aislamiento", verificar_aislamiento.main)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales, por_entidad)
         with self.paso("fase 4: INSERT sin IdEntidad con contexto 2"):

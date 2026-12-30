@@ -293,7 +293,7 @@ def _patch_repo_catalogos_ok(monkeypatch):
 
 
 def _mock_documentos_alta(monkeypatch, dominios=()):
-    from app.modules.clientes import documentos_identidad
+    from app.modules.clientes import documentos_identidad, ficha_unica
 
     def validar(conn, consulta):
         anterior = documentos_identidad.ANTERIORES[consulta.tipo_documento]
@@ -318,9 +318,12 @@ def _mock_documentos_alta(monkeypatch, dominios=()):
         ),
     )
     monkeypatch.setattr(documentos_identidad, "insertar", lambda *_, **__: 1)
+    enlazar = MagicMock()
+    monkeypatch.setattr(ficha_unica, "enlazar_garantes", enlazar)
     monkeypatch.setattr(
         service.correo_principal.general, "valor", lambda *_: list(dominios)
     )
+    return enlazar
 
 
 def test_alta_normaliza_correo_y_rechaza_dominio_bloqueado_sin_escribir(monkeypatch):
@@ -345,7 +348,7 @@ def test_alta_normaliza_correo_y_rechaza_dominio_bloqueado_sin_escribir(monkeypa
 def test_registrar_cliente_natural_exitoso(monkeypatch):
     conn = _fake_conn()
     monkeypatch.setattr(service, "edad_mayoria", lambda *_: 18)
-    _mock_documentos_alta(monkeypatch)
+    enlazar = _mock_documentos_alta(monkeypatch)
     payload = _payload_natural_valido()
 
     _patch_repo_catalogos_ok(monkeypatch)
@@ -402,6 +405,8 @@ def test_registrar_cliente_natural_exitoso(monkeypatch):
     assert cliente.nombres == "María José"
     assert len(cliente.direcciones) == 1
     assert cliente.direcciones[0].id_direccion == 55
+    # Si ya constaba como garante externo, su registro queda en esta ficha (CLI-I02.2)
+    enlazar.assert_called_once_with(conn, 101, actor=1, ip="127.0.0.1")
 
 
 def test_registrar_cliente_juridico_exitoso(monkeypatch):

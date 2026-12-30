@@ -21,12 +21,11 @@ from app.modules.auth.politica_roles import nivel_auditado
 from app.modules.caja import repository as caja_repo
 from app.modules.caja.service import (
     decimal,
-    fecha_contable,
     orden_desde_texto,
     rango_fechas,
     saldo_esperado,
 )
-from app.modules.contabilidad.service import ahora_ecuador
+from app.modules.contabilidad.service import ahora_ecuador, fijar_fecha_contable
 from app.modules.transacciones import detalle
 from app.modules.transacciones import repository as repo
 from app.modules.transacciones.dependencias import (
@@ -444,7 +443,7 @@ def reversar(
             verificar_cuentas_del_reverso(conn, movimientos)
 
             fecha_hora = ahora_ecuador()
-            id_fecha = fecha_contable(conn, fecha_hora)
+            id_fecha = fijar_fecha_contable(conn, fecha_hora)
             monto = decimal(original["Monto"])
 
             numeracion = deps.numerar(

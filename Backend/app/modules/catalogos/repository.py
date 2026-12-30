@@ -1,8 +1,9 @@
 from datetime import date
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, column, or_, select, table, text
 
+from app.modules.catalogos import vigencia_ubicaciones, vigencias
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
 from app.modules.parametros.service import hoy
 
@@ -14,17 +15,18 @@ def _rows(
 
 
 def listar_paises(conn: Connection) -> list[dict[str, Any]]:
-    # CAT-01: solo activos (Estado desde la migración 20261116)
-    return _rows(
-        conn,
-        """
+    sql = """
         SELECT CodigoPais AS codigo_pais, CodigoNumerico AS codigo_numerico,
                NombrePais AS nombre_pais
         FROM Catalogo.Paises
         WHERE Estado = 'A'
-        ORDER BY NombrePais
-        """,
-    )
+    """
+    params = {}
+    if vigencias.instalada(conn, "Catalogo.Paises"):
+        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+                   AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
+        params["fecha"] = vigencia_ubicaciones.hoy()
+    return _rows(conn, sql + " ORDER BY NombrePais", params)
 
 
 def listar_denominaciones(conn: Connection) -> list[dict[str, Any]]:
@@ -79,19 +81,23 @@ def listar_actividades_economicas(conn: Connection) -> list[dict[str, Any]]:
     )
 
 
-def listar_tipos_antecedente(conn: Connection) -> list[dict[str, Any]]:
+def listar_tipos_antecedente(
+    conn: Connection, *, incluir_historicos: bool = False
+) -> list[dict[str, Any]]:
     # CAT-04: puede_impedir_vinculacion solo informa; la regla que bloquea vive en C-08
-    return _rows(
-        conn,
-        """
+    sql = """
         SELECT IdTipoAntecedente AS id_tipo_antecedente, Nombre AS nombre,
                Categoria AS categoria, GrupoCOIP AS grupo_coip,
                PuedeImpedirVinculacion AS puede_impedir_vinculacion
         FROM Catalogo.TipoAntecedente
-        WHERE Estado = 'Activo'
-        ORDER BY GrupoCOIP, Nombre
-        """,
-    )
+        WHERE (:historicos=1 OR Estado = 'Activo')
+    """
+    params: dict[str, Any] = {"historicos": incluir_historicos}
+    if vigencias.instalada(conn, "Catalogo.TipoAntecedente"):
+        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+                   AND (:historicos=1 OR VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
+        params["fecha"] = hoy()
+    return _rows(conn, sql + " ORDER BY GrupoCOIP, Nombre", params)
 
 
 # Edad mínima que rige para un subproducto `s` de un producto `p` (la más alta de):
@@ -231,16 +237,41 @@ def listar_productos(
     return productos
 
 
-def listar_sistemas_amortizacion(conn: Connection) -> list[dict[str, Any]]:
-    return _rows(
-        conn,
-        """
-        SELECT Codigo AS codigo, Nombre AS nombre, Descripcion AS descripcion
-        FROM Catalogo.SistemaAmortizacion
-        WHERE Estado = 'A'
-        ORDER BY Nombre
-        """,
+_SISTEMAS_AMORTIZACION = table(
+    "SistemaAmortizacion",
+    column("Codigo"),
+    column("Nombre"),
+    column("Descripcion"),
+    column("Estado"),
+    column("VigenciaDesde"),
+    column("VigenciaHasta"),
+    schema="Catalogo",
+)
+
+
+def listar_sistemas_amortizacion(
+    conn: Connection, *, bloquear: bool = False
+) -> list[dict[str, Any]]:
+    tabla = _SISTEMAS_AMORTIZACION
+    campos = tabla.c
+    consulta = (
+        select(
+            campos.Codigo.label("codigo"),
+            campos.Nombre.label("nombre"),
+            campos.Descripcion.label("descripcion"),
+        )
+        .where(campos.Estado == "A")
+        .order_by(campos.Nombre)
     )
+    if bloquear:
+        consulta = consulta.with_hint(tabla, "WITH (HOLDLOCK)", dialect_name="mssql")
+    if vigencias.instalada(conn, "Catalogo.SistemaAmortizacion"):
+        fecha = hoy()
+        consulta = consulta.where(
+            or_(campos.VigenciaDesde.is_(None), campos.VigenciaDesde <= fecha),
+            or_(campos.VigenciaHasta.is_(None), campos.VigenciaHasta >= fecha),
+        )
+    return [dict(fila) for fila in conn.execute(consulta).mappings()]
 
 
 _TASAS = """
@@ -392,13 +423,7 @@ def _escapar_like(valor: str) -> str:
 
 
 def existe_pais(conn: Connection, codigo_pais: str) -> bool:
-    return bool(
-        _rows(
-            conn,
-            "SELECT 1 AS existe FROM Catalogo.Paises WHERE CodigoPais = :codigo",
-            {"codigo": codigo_pais},
-        )
-    )
+    return vigencia_ubicaciones.pais_seleccionable(conn, codigo_pais)
 
 
 def listar_ciudades(
@@ -411,6 +436,10 @@ def listar_ciudades(
         WHERE CodigoPais = :codigo AND Estado = 'A'
     """
     params: dict[str, Any] = {"codigo": codigo_pais}
+    if vigencias.instalada(conn, "Catalogo.Ciudad"):
+        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+                   AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
+        params["fecha"] = vigencia_ubicaciones.hoy()
     if q:
         # Sin mayúsculas ni tildes: la colación de la tabla distingue tildes.
         sql += " AND Nombre COLLATE Latin1_General_CI_AI LIKE :patron ESCAPE '!'"

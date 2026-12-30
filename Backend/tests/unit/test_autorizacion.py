@@ -12,7 +12,7 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from app.core.database.db import cooperativa
+from app.core.database.db import cooperativa, seguridad
 from app.core.security import plataforma
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.core.security.permisos import PERMISOS
@@ -64,6 +64,12 @@ _PLATAFORMA = {
     ("PATCH", "/api/v1/plataforma/entidades/{idEntidad}"),
     ("POST", "/api/v1/plataforma/entidades/{idEntidad}/organizacion"),
     ("POST", "/api/v1/plataforma/entidades/{idEntidad}/inicializacion"),
+    ("GET", "/api/v1/plataforma/entidades/{idEntidad}/administradores"),
+    ("POST", "/api/v1/plataforma/entidades/{idEntidad}/administradores"),
+    (
+        "POST",
+        "/api/v1/plataforma/entidades/{idEntidad}/administradores/{idUsuario}/invitacion",
+    ),
     ("GET", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
     ("PUT", "/api/v1/plataforma/entidades/{idEntidad}/modulos"),
     ("GET", "/api/v1/plataforma/modulos"),
@@ -104,6 +110,8 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", "/api/v1/parametros/personalizacion/ayuda/{pantalla}/{version}/{idioma}"): (
         "ADMIN",
     ),
+    ("GET", "/api/v1/parametros/personalizacion/comprobantes/ventanilla"): ("ADMIN",),
+    ("PUT", "/api/v1/parametros/personalizacion/comprobantes/ventanilla"): ("ADMIN",),
     ("GET", "/api/v1/parametros"): AUTH,
     ("GET", "/api/v1/parametros/{clave}"): AUTH,
     ("POST", "/api/v1/parametros/{clave}/valores"): AUTH,
@@ -201,6 +209,15 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "CONTADOR",
     ),
     ("PATCH", "/api/v1/parametros/comisiones/{idComision}"): ("ADMIN",),
+    # PAR-I03 (#867): series de tasas e índices
+    ("GET", "/api/v1/parametros/series-indices"): ("ADMIN", "SUPERVISOR", "ASESOR"),
+    ("POST", "/api/v1/parametros/series-indices"): ("ADMIN",),
+    ("GET", "/api/v1/parametros/series-indices/{codigo}/valores"): (
+        "ADMIN",
+        "SUPERVISOR",
+        "ASESOR",
+    ),
+    ("POST", "/api/v1/parametros/series-indices/{codigo}/valores"): ("ADMIN",),
     ("GET", "/api/v1/parametros/exoneraciones"): ("ADMIN", "SUPERVISOR", "ASESOR"),
     ("POST", "/api/v1/parametros/exoneraciones"): ("ADMIN",),
     ("PATCH", "/api/v1/parametros/exoneraciones/{idExoneracion}"): ("ADMIN",),
@@ -369,6 +386,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/organizacion/entidad"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/entidad"): ("ADMIN",),
     ("POST", "/api/v1/clientes/validaciones/documento"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/validaciones/parecidos"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/reincorporaciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/alta-temporal"): ("ASESOR", "ADMIN"),
@@ -405,6 +423,37 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("PUT", "/api/v1/clientes/{idCliente}/campos-adicionales"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/consultas-externas"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/clientes/{idCliente}/consultas-externas"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/consultas-externas/consentimientos"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "DELETE",
+        "/api/v1/clientes/{idCliente}/consultas-externas/consentimientos/{idConsentimiento}",
+    ): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/campos-adicionales/personales"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("PUT", "/api/v1/clientes/{idCliente}/campos-adicionales/personales"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "POST",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion",
+    ): ("ASESOR", "SUPERVISOR", "ADMIN"),
+    (
+        "POST",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion/desafio",
+    ): ("ASESOR", "SUPERVISOR", "ADMIN"),
     ("PATCH", "/api/v1/clientes/{idCliente}/estado"): ("ASESOR", "SUPERVISOR", "ADMIN"),
     ("GET", "/api/v1/clientes/{idCliente}/historial"): (
         "SUPERVISOR",
@@ -583,6 +632,28 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ASESOR",
         "ADMIN",
     ),
+    (
+        "GET",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales",
+    ): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "PUT",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales",
+    ): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "POST",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion",
+    ): ("ASESOR", "ADMIN"),
+    (
+        "POST",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion/desafio",
+    ): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/creditos/solicitudes/{idSolicitud}/garantes"): (
         "ASESOR",
         "ADMIN",
@@ -908,6 +979,13 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("GET", "/api/v1/transacciones/{idTransaccion}/comprobante"): PERMISOS[
         "trx-comprobante"
     ],
+    ("POST", "/api/v1/transacciones/comprobantes/verificar"): PERMISOS[
+        "trx-comprobante"
+    ],
+    (
+        "POST",
+        "/api/v1/transacciones/{idTransaccion}/comprobante/envio-simulado",
+    ): PERMISOS["trx-comprobante"],
     ("GET", "/api/v1/transacciones/{idTransaccion}"): (
         "SUPERVISOR",
         "AUDITOR",
@@ -1045,6 +1123,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/organizacion/autorizaciones-operacion"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/entidad/segmentos"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/organizacion/entidad/segmentos"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/entidad/operacion-terceros"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1083,6 +1162,11 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ): CONSULTA_PRODUCTOS,
     ("POST", "/api/v1/productos/{id_producto}/estado"): ("ADMIN",),
     ("POST", "/api/v1/productos/subproductos/{id_sub_producto}/estado"): ("ADMIN",),
+    (
+        "GET",
+        "/api/v1/productos/subproductos/{id_sub}/regla-calendario",
+    ): CONSULTA_PRODUCTOS,
+    ("PUT", "/api/v1/productos/subproductos/{id_sub}/regla-calendario"): ("ADMIN",),
     ("GET", "/api/v1/productos/subproductos/{id_sub}/condiciones"): CONSULTA_PRODUCTOS,
     ("POST", "/api/v1/productos/subproductos/{id_sub}/condiciones"): ("ADMIN",),
     ("DELETE", "/api/v1/productos/subproductos/{id_sub}/condiciones/{id_registro}"): (
@@ -1283,6 +1367,14 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/exportacion"): ("ADMIN", "AUDITOR"),
+        ("GET", "/api/v1/auditoria/eventos/exportacion/{idSolicitud}"): (
+            "ADMIN",
+            "AUDITOR",
+        ),
+        ("POST", "/api/v1/auditoria/eventos/exportacion/{idSolicitud}/descarga"): (
+            "ADMIN",
+            "AUDITOR",
+        ),
         # E8-02: integridad de la bitácora
         ("POST", "/api/v1/auditoria/verificaciones"): (
             "ADMIN",
@@ -1381,6 +1473,20 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
             "ADMIN",
         ),
+        # NOT-I04: quien no es ADMIN ni SUPERVISOR recibe solo sus alertas
+        ("GET", "/api/v1/notificaciones/alertas-negocio"): AUTH,
+        ("GET", "/api/v1/notificaciones/alertas-negocio/{idAlerta}"): AUTH,
+        ("GET", "/api/v1/notificaciones/alertas-negocio/pendientes"): AUTH,
+        ("GET", "/api/v1/notificaciones/alertas-negocio/responsables"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        # Decide quién es el responsable de esa alerta, no el rol: 403 o 404 en el servicio
+        ("POST", "/api/v1/notificaciones/alertas-negocio/{idAlerta}/tomar"): AUTH,
+        ("POST", "/api/v1/notificaciones/alertas-negocio/{idAlerta}/atender"): AUTH,
+        ("POST", "/api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar"): AUTH,
+        ("GET", "/api/v1/notificaciones/reglas-negocio"): ("ADMIN", "SUPERVISOR"),
+        ("PUT", "/api/v1/notificaciones/reglas-negocio/{codigo}"): ("ADMIN",),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
@@ -1396,6 +1502,20 @@ ROLES_POR_RUTA.update(
         ("PUT", "/api/v1/seguridad/pestanas/configuracion"): ("ADMIN",),
         ("GET", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
+        ("POST", "/api/v1/seguridad/certificaciones/campanas"): ("ADMIN",),
+        ("GET", "/api/v1/seguridad/certificaciones/campanas"): AUTH,
+        (
+            "GET",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos",
+        ): AUTH,
+        (
+            "PUT",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion",
+        ): AUTH,
+        (
+            "PUT",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/retiro",
+        ): AUTH,
         ("GET", "/api/v1/auth/agencias"): (),
         ("POST", "/api/v1/auth/agencia-activa"): (),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
@@ -1468,6 +1588,7 @@ def _pin_pad_simulado_habilitado(monkeypatch):
 def client():
     # Sin BD real: lo que llegue al repositorio falla, pero el control de acceso ya pasó
     app.dependency_overrides[cooperativa] = lambda: None
+    app.dependency_overrides[seguridad] = lambda: None
     app.dependency_overrides[tarjetas_router.seguridad] = lambda: None
     yield TestClient(app, raise_server_exceptions=False)
     app.dependency_overrides.clear()
@@ -1645,6 +1766,8 @@ _ESCRIBEN_COMUNES = {
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1].startswith("/api/v1/auditoria/eventos/exportacion"):
+        usuario = replace(usuario, permisos=(*usuario.permisos, "org-exportar"))
     if ruta[1].startswith("/api/v1/cuentas/{idCuenta}/revelacion"):
         usuario = replace(usuario, permisos=("cuentas-ver-numero",))
     if ruta == ("GET", "/api/v1/transacciones/motivos-reverso"):
@@ -1658,11 +1781,30 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import horario_canal
 
         monkeypatch.setattr(horario_canal, "actual", lambda: Entidad(41))
+    if ruta[1].startswith("/api/v1/clientes/{idCliente}/consultas-externas"):
+        from types import SimpleNamespace
+
+        from app.core.database.entidad import Entidad
+        from app.modules.clientes import consultas_externas
+        from app.modules.parametros import campos_adicionales
+
+        monkeypatch.setattr(campos_adicionales, "actual", lambda: Entidad(41))
+        monkeypatch.setattr(
+            consultas_externas,
+            "get_settings",
+            lambda: SimpleNamespace(app_env="development"),
+        )
     if ruta[1] in {
         "/api/v1/productos/{id_producto}/campos-adicionales",
         "/api/v1/creditos/garantes/{idGarante}/bienes",
         "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion",
+        "/api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales/revelacion/desafio",
         "/api/v1/clientes/{idCliente}/campos-adicionales",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion",
+        "/api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion/desafio",
         "/api/v1/catalogos/canales/{id_canal}/campos-adicionales",
         "/api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
     }:
@@ -1682,9 +1824,25 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
     if ruta[1].endswith("/directorio/sincronizar"):
         from app.core.tareas.ejecutor import Conteo
+        from app.modules.aprobaciones import identidad
 
         usuario = replace(
-            usuario, permisos=(*usuario.permisos, "seg:directorio:sincronizar")
+            usuario,
+            id_organizacion="org_prueba",
+            permisos=(*usuario.permisos, "seg:directorio:sincronizar"),
+        )
+        monkeypatch.setattr(
+            identidad,
+            "vigente",
+            lambda sujeto, org: identidad.Actor(
+                sujeto,
+                org,
+                None,
+                1,
+                ("ADMIN",),
+                frozenset({"seg:directorio:sincronizar"}),
+                (),
+            ),
         )
         monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
     if ruta in _ESCRIBEN_COMUNES:
@@ -1699,6 +1857,12 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         usuario = replace(usuario, permisos=(*usuario.permisos, "ret-ejecutar"))
     if ruta[1] == "/api/v1/creditos/{idCredito}/certificado-cancelacion":
         usuario = replace(usuario, id_agencia="001", id_agencias=("001",), id_interno=3)
+    if ruta[1] == "/api/v1/transacciones/{idTransaccion}/comprobante/envio-simulado":
+        from app.core.database.entidad import Entidad
+        from app.modules.parametros import campos_adicionales
+
+        usuario = replace(usuario, id_agencia="001", id_agencias=("001",), id_interno=3)
+        monkeypatch.setattr(campos_adicionales, "actual", lambda: Entidad(41))
     if "/refinanciaciones" in ruta[1]:
         permiso = "cre-refinanciar" if not roles else "cre-solicitar:aprobar"
         usuario = replace(usuario, permisos=(*usuario.permisos, permiso))
@@ -1738,6 +1902,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
                 "/api/v1/contabilidad/cuentas-producto",
                 "/api/v1/seguridad/historial-parametros",
                 "/api/v1/auditoria/reglas-alerta/",
+                "/api/v1/notificaciones/reglas-negocio/",
             )
         )
         or ruta[1]
@@ -1746,6 +1911,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
             "/api/v1/parametros/{clave}",
             "/api/v1/parametros/{clave}/valores",
             "/api/v1/parametros/{clave}/valores/{id_valor}",
+            "/api/v1/parametros/series-indices/{codigo}/valores",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo",
             "/api/v1/caja/cajas-fisicas/{idCajaFisica}/estado",
         }

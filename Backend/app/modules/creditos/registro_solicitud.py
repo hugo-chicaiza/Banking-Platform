@@ -230,6 +230,7 @@ def registrar(
             }
         ),
         hoy=dia_contable,
+        agencia=agencia or operador["AgenciaID"],
     )
     seguro = plan.condiciones_seguro
     if seguro is not None and datos.consentimiento_seguro != seguro.huella:

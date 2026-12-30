@@ -28,7 +28,9 @@ COOPERATIVA = {
     "Organizacion.Agencia": "IdAgencia Codigo TipoAgencia Telefono? Direccion?",
     "Contabilidad.CuentasContables": "IdCuentaContable# CodigoCuenta IdCuentaSuperior? Saldo CreadoPor?",
     "Contabilidad.ConceptoContable": "IdConceptoContable# CodigoConcepto",
-    "Contabilidad.Feriado": "IdFeriado# FechaDesde IdCiudad? RegistradoPor",
+    "Contabilidad.Feriado": (
+        "IdFeriado# FechaDesde IdCiudad? IdFeriadoNacional? RegistradoPor"
+    ),
     "Contabilidad.FechaContable": "IdFechaContable# Fecha IdFeriado?",
     "Contabilidad.PeriodoContable": "IdPeriodoContable# Anio Mes Estado FechaCierre? CerradoPor?",
     "Contabilidad.PlantillaAsiento": "IdPlantillaAsiento# CodigoPlantilla Version IdConceptoContable CreadoPor? AprobadoPor?",
@@ -38,6 +40,8 @@ COOPERATIVA = {
     "Contabilidad.CuentaProducto": "IdCuentaProducto# IdClase IdProducto? IdSubProducto? IdCuentaContable VigenciaDesde Estado IdSolicitud? CreadoPor?",
     "Parametros.ParametroValor": "IdParametroValor# IdParametro IdAgencia? Valor VigenciaDesde VigenciaHasta? Estado IdSolicitud? CreadoPor? IdValorAnterior?",
     "Parametros.LimiteOperacion": "IdLimiteOperacion# CodigoTipoTransaccion IdCanal GrupoID? IdAgencia? VigenciaDesde Estado",
+    "Parametros.SerieIndice": "IdSerie# Codigo Nombre CreadoPor?",
+    "Parametros.SerieIndiceValor": "IdSerie Fecha Revision Valor CreadoPor?",
     "Parametros.CampoAdicional": "IdCampo# Ambito Clave Etiqueta",
     "Parametros.CampoRol": "IdCampo Rol PuedeEditar",
     "Parametros.CampoValor": "IdCampo ClaveRecurso Valor",
@@ -57,6 +61,7 @@ COOPERATIVA = {
     "Credito.Configuracion": "IdConfiguracion# Clase Alcance VigenciaDesde Filas IdSolicitud? CreadoPor?",
     "ProductosFinancieros.Producto": "IdProducto# CodigoProducto IdRed? IdTipoCredito? IdGrupoProducto? ModificadoPor?",
     "ProductosFinancieros.SubProducto": "IdSubProducto# IdProducto CodigoSubProducto IdBIN?",
+    "ProductosFinancieros.SubProductoCalendario": "IdSubProductoCalendario# IdSubProducto Desplazamiento VigenciaDesde Revision IdSolicitud? CreadoPor?",
     "ProductosFinancieros.SubProductoCondicion": "IdCondicion# IdSubProducto VigenciaDesde Estado",
     "ProductosFinancieros.ProductoCanalCupo": "IdProductoCanalCupo# IdSubProducto IdCanal VigenciaDesde EstadoCupo",
     "ProductosFinancieros.ProductoRestriccion": "IdRestriccion# IdSubProducto TipoRestriccion VigenciaDesde Estado RegistradoPor",
@@ -73,6 +78,7 @@ COOPERATIVA = {
     "Transacciones.ExoneracionComision": "IdExoneracion# IdComision IdProducto? IdSubProducto? TipoCliente? VigenciaDesde Estado",
     "Transacciones.InterbancariaConfiguracion": "IdOrganizacion IdAgencia Hito VigenciaDesde",
     "Transacciones.SecuenciaComprobante": "IdAgencia IdCanal UltimoNumero",
+    "Notificaciones.ReglaNegocio": "Codigo Umbral IdUsuarioResponsable? IdCargoResponsable? Activa UltimaEvaluacionUtc? Version ModificadoPor? FechaModificacionUtc?",
 }
 SEGURIDAD = {
     "Organizacion.Entidad": "IdEntidad Nombre? RUC? IdOrganizacionWorkOS?",
@@ -89,6 +95,7 @@ _NUMERICAS = (
     "Saldo",
     "Valor",
     "Orden",
+    "Revision",
     "Version",
     "Ultimo",
     "Alcance",
@@ -337,6 +344,26 @@ def test_cada_padre_va_antes_que_sus_hijos() -> None:
     assert "Credito.ParametroPolitica" not in nombres
     assert not nombres & {"Transacciones.ComisionValor", "Cuentas.Cuenta"}
     assert not any(n.startswith(("Clientes.", "Cuentas.", "ATM.")) for n in nombres)
+
+
+def test_las_reglas_de_alerta_nacen_inactivas_y_sin_responsable(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    coop.poner(
+        "Notificaciones.ReglaNegocio",
+        {"Codigo": "SALDO_NEGATIVO", "Umbral": "5", "IdUsuarioResponsable": 7}
+        | {"Activa": "1", "UltimaEvaluacionUtc": "2026-12-29", "Version": 4}
+        | {"ModificadoPor": 7, "FechaModificacionUtc": HOY},
+    )
+    semillas.sembrar_entidad(2)
+    regla = _uno(coop, "Notificaciones.ReglaNegocio")
+    assert (regla["Codigo"], regla["Umbral"]) == ("SALDO_NEGATIVO", "5")
+    assert (int(regla["Activa"]), regla["Version"]) == (0, 1)
+    copiadas = ("Usuario", "Cargo")
+    assert {regla[f"Id{c}Responsable"] for c in copiadas} == {None}
+    assert regla["UltimaEvaluacionUtc"] is None
+    assert (regla["ModificadoPor"], regla["FechaModificacionUtc"]) == (None, None)
 
 
 def test_crea_el_perfil_en_cooperativa_antes_de_sembrar(
@@ -733,6 +760,26 @@ def test_no_restaura_lo_que_la_entidad_borro_o_movio(
     assert len(coop.filas("Contabilidad.Feriado")) == 1
 
 
+def test_los_nacionales_siguen_enlazados_en_la_entidad_nueva(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    feriado = {"IdFeriado": 90, "FechaDesde": AYER, "IdFeriadoNacional": 7}
+    coop.poner("Contabilidad.Feriado", feriado | {"RegistradoPor": 1})
+    coop.poner(
+        "Contabilidad.FechaContable",
+        {"IdFechaContable": 91, "Fecha": AYER, "IdFeriado": 90},
+    )
+    semillas.sembrar(2, id_usuario=USUARIO)
+
+    copia = _uno(coop, "Contabilidad.Feriado")
+    assert (copia["IdFeriadoNacional"], copia["RegistradoPor"]) == (7, USUARIO)
+    dias = {
+        f["Fecha"]: f["IdFeriado"] for f in coop.filas("Contabilidad.FechaContable")
+    }
+    assert dias[AYER] == copia["IdFeriado"] != 90
+
+
 def test_la_comision_no_hereda_el_fin_de_su_primera_version(
     bases: tuple[_Bd, _Bd],
 ) -> None:
@@ -830,27 +877,108 @@ def test_personalizacion_retirada_por_la_entidad_no_vuelve(
     assert sum(semillas.sembrar(2).insertadas.values()) == 0
 
 
+def _calendario(coop: _Bd) -> None:
+    coop.poner(
+        "ProductosFinancieros.SubProductoCalendario",
+        {"IdSubProducto": 60, "VigenciaDesde": AYER, "Revision": 1}
+        | {"Desplazamiento": "NINGUNO"},
+        {"IdSubProducto": 60, "VigenciaDesde": HOY, "Revision": 1}
+        | {"Desplazamiento": "ANTERIOR"},
+        {"IdSubProducto": 60, "VigenciaDesde": HOY, "Revision": 2}
+        | {"Desplazamiento": "SIGUIENTE", "IdSolicitud": 9, "CreadoPor": "user_uno"},
+    )
+    coop.poner(
+        "Parametros.SerieIndice", {"IdSerie": 80, "Codigo": "TPR", "Nombre": "T"}
+    )
+    coop.poner(
+        "Parametros.SerieIndiceValor",
+        {"IdSerie": 80, "Fecha": AYER, "Revision": 1, "Valor": 7},
+        {"IdSerie": 80, "Fecha": HOY, "Revision": 1, "Valor": 80},
+        {"IdSerie": 80, "Fecha": HOY, "Revision": 2, "Valor": 8}
+        | {"CreadoPor": "user_uno"},
+    )
+
+
+def test_reglas_y_series_se_copian_con_su_historial_y_no_se_completan(
+    bases: tuple[_Bd, _Bd],
+) -> None:
+    coop, _ = bases
+    _calendario(coop)
+    semillas.sembrar(2)
+
+    sub = _uno(coop, "ProductosFinancieros.SubProducto")["IdSubProducto"]
+    reglas = coop.filas("ProductosFinancieros.SubProductoCalendario")
+    assert [
+        (r["IdSubProducto"], r["Revision"], r["Desplazamiento"]) for r in reglas
+    ] == [(sub, 1, "NINGUNO"), (sub, 1, "ANTERIOR"), (sub, 2, "SIGUIENTE")]
+    assert all(r["IdSolicitud"] is None and r["CreadoPor"] is None for r in reglas)
+    serie = _uno(coop, "Parametros.SerieIndice")["IdSerie"]
+    valores = coop.filas("Parametros.SerieIndiceValor")
+    assert serie != 80
+    assert [
+        (v["IdSerie"], v["Revision"], v["Valor"], v["CreadoPor"]) for v in valores
+    ] == [(serie, 1, 7, None), (serie, 1, 80, None), (serie, 2, 8, None)]
+
+    # La plantilla carga un valor más: la entidad ya lleva su propia serie
+    coop.poner(
+        "Parametros.SerieIndiceValor",
+        {"IdSerie": 80, "Fecha": date(2021, 1, 1), "Revision": 1, "Valor": 9},
+    )
+    assert sum(semillas.sembrar(2).insertadas.values()) == 0
+
+
+_GRUPOS = {
+    "personalización": {
+        "Parametros.CampoAdicional",
+        "Parametros.CampoRol",
+        "Parametros.Etiqueta",
+        "Parametros.Ayuda",
+    },
+    "calendario y series de índices": {
+        "ProductosFinancieros.SubProductoCalendario",
+        "Parametros.SerieIndice",
+        "Parametros.SerieIndiceValor",
+    },
+    "alertas de negocio": {"Notificaciones.ReglaNegocio"},
+}
+
+
+@pytest.mark.parametrize("por_permiso", [False, True])
 @pytest.mark.parametrize(
-    "causa", ["CampoAdicional", "CampoRol", "Etiqueta", "Ayuda", "permisos"]
+    ("grupo", "causa"),
+    [(g, t) for g, tablas in _GRUPOS.items() for t in sorted(tablas)],
 )
-def test_sin_personalizacion_se_siembra_lo_demas(
-    bases: tuple[_Bd, _Bd], monkeypatch: pytest.MonkeyPatch, causa: str
+def test_sin_una_migracion_opcional_se_siembra_lo_demas(
+    bases: tuple[_Bd, _Bd],
+    monkeypatch: pytest.MonkeyPatch,
+    grupo: str,
+    causa: str,
+    por_permiso: bool,
 ) -> None:
     coop, _ = bases
     _personalizar(coop)
-    if causa == "permisos":
-        monkeypatch.setattr(semillas, "_con_permiso", lambda _c, t: t[1] != "Ayuda")
+    _calendario(coop)
+    regla = {"Codigo": "SALDO_NEGATIVO", "Umbral": "0", "Activa": "0", "Version": 1}
+    coop.poner("Notificaciones.ReglaNegocio", regla)
+    if por_permiso:
+        monkeypatch.setattr(
+            semillas, "_con_permiso", lambda _c, t: ".".join(t) != causa
+        )
     else:
-        del coop.meta[f"Parametros.{causa}"]
+        del coop.meta[causa]
 
     resumen = semillas.sembrar(2)
 
-    omitidas = {f"Parametros.{t}" for t in ("CampoAdicional", "CampoRol")}
-    omitidas |= {"Parametros.Etiqueta", "Parametros.Ayuda"}
-    assert omitidas <= resumen.excluidas.keys()
+    omitidas = _GRUPOS[grupo]
+    assert all(grupo in resumen.excluidas[t] for t in omitidas)
     assert not omitidas & resumen.insertadas.keys()
     for nombre in omitidas & coop.meta.keys():
         assert coop.filas(nombre) == []
+    # El otro grupo y todo lo demás no dependen de esa migración
+    for otras in _GRUPOS.values():
+        if otras is not omitidas:
+            assert not otras & resumen.excluidas.keys()
+            assert all(coop.filas(t) for t in otras)
     assert _uno(coop, "Organizacion.Agencia")
     assert resumen.insertadas["Transacciones.SecuenciaComprobante"] == 1
 
@@ -870,11 +998,12 @@ def test_el_permiso_se_consulta_para_leer_e_insertar() -> None:
     assert "SELECT" in conn.consultas[0] and "INSERT" in conn.consultas[1]
 
 
-def test_politicas_no_heredan_aprobacion(bases: tuple[_Bd, _Bd]) -> None:
+@pytest.mark.parametrize("clave", ["SEG_INTENTOS_MAX", "FUNCION_TRANSACCION_INUSUAL"])
+def test_politicas_no_heredan_aprobacion(bases: tuple[_Bd, _Bd], clave: str) -> None:
     coop, _ = bases
     with coop.motor.begin() as conn:
         conn.exec_driver_sql(
-            "INSERT INTO Parametros.Parametro VALUES(5,'SEG_INTENTOS_MAX'),(6,'SES_INACTIVIDAD_MIN')"
+            f"INSERT INTO Parametros.Parametro VALUES(5,'{clave}'),(6,'SES_INACTIVIDAD_MIN')"
         )
     semillas.sembrar(2)
     filas = coop.filas("Parametros.ParametroValor")

@@ -465,13 +465,18 @@ def crear_usuario(
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.auth import aprobacion_alta
 
-    if aprobacion_alta.requiere_aprobacion(datos, admin.roles):
+    de_admin = datos.rol == "ADMIN"
+    # Siempre primero: sus niveles e incompatibilidades rechazan sin solicitud
+    privilegiada = aprobacion_alta.requiere_aprobacion(datos, admin.roles)
+    if de_admin or privilegiada:
         actor = aprobaciones.actual(admin)
-        if not actor.global_admin:
+        # Para Administrador basta el rol, aunque opere además con caja o asesoría
+        autorizado = "ADMIN" in actor.roles if de_admin else actor.global_admin
+        if not autorizado:
             raise problema(
                 403, "SIN_PERMISO", "El alta requiere administración institucional."
             )
-        if aprobacion_alta.operacion() is None:
+        if not de_admin and aprobacion_alta.operacion() is None:
             raise problema(
                 503,
                 "OPERACION_NO_CONFIGURADA",
@@ -479,7 +484,9 @@ def crear_usuario(
             )
         solicitud = aprobaciones.servicio().solicitar(
             actor,
-            aprobacion_alta.CODIGO,
+            aprobacion_alta.CODIGO_ADMINISTRADOR
+            if de_admin
+            else aprobacion_alta.CODIGO,
             aprobacion_alta.objetivo(datos),
             datos.model_dump(mode="json", by_alias=True),
             datetime.now(ZoneInfo("America/Guayaquil")).date(),
@@ -567,6 +574,7 @@ def actualizar_usuario(
 ) -> UsuarioDetalle:
     """Edita nombres, apellidos, email, estado (motivo obligatorio al bloquear) e
     idAgencia. Bloquear o desactivar corta las sesiones del usuario en WorkOS.
+    Reactivar con baja laboral registrada devuelve 409 BAJA_PERSONAL_REGISTRADA.
     """
     return service.actualizar_usuario(
         conn,
@@ -629,8 +637,9 @@ def cambiar_rol(
             ip_cliente(request.scope),
         )
     except HTTPException as error:
+        de_admin = isinstance(error, service.AdministradorRequiereAprobacion)
         detalle: Any = error.detail
-        if not (
+        if not de_admin and not (
             isinstance(detalle, dict)
             and detalle.get("code") == "APROBACION_REQUERIDA"
             and get_settings().e104_politica_roles_activa
@@ -639,16 +648,17 @@ def cambiar_rol(
             raise
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.aprobaciones.registro import Objetivo
-    from app.modules.auth.aprobacion_roles import CODIGO, TIPO
+    from app.modules.auth.aprobacion_roles import CODIGO, CODIGO_ADMINISTRADOR, TIPO
 
     actor = aprobaciones.actual(admin)
-    if not actor.global_admin or actor.id_interno == id_usuario:
+    autorizado = "ADMIN" in actor.roles if de_admin else actor.global_admin
+    if not autorizado or actor.id_interno == id_usuario:
         raise problema(
             403, "SIN_PERMISO", "El solicitante carece de autorización vigente."
         )
     solicitud = aprobaciones.servicio().solicitar(
         actor,
-        CODIGO,
+        CODIGO_ADMINISTRADOR if de_admin else CODIGO,
         Objetivo(TIPO, str(id_usuario), None),
         datos.model_dump(mode="json", by_alias=True),
         datetime.now(ZoneInfo("America/Guayaquil")).date(),
@@ -790,7 +800,13 @@ def guardar_atajos(
 def movimiento_directorio(
     request: Request, admin: EditorUsuarios, datos: Movimiento
 ) -> SolicitudAceptada:
-    """Propone un cambio para aprobación independiente. La baja corta el acceso al aprobar."""
+    """Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin
+    CAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar
+    decide directamente, sin encargos. El afectado no puede solicitar ni decidir.
+    La baja corta el acceso al aprobar. Altas y cambios requieren sincronización.
+    E0-08 congela roles, estado, agencia, desde, hasta y soporte en la comparación.
+    Consultar el detalle por idSolicitud antes de decidir.
+    """
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.auth.directorio import CODIGO, _independiente
 
@@ -811,10 +827,19 @@ def movimiento_directorio(
 
 @router_usuarios.post("/directorio/sincronizar", operation_id="SEG008Sincronizar")
 def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
-    """Procesa las decisiones de la entidad autenticada."""
+    """Requiere ADMIN sin CAJERO ni ASESOR y seg:directorio:sincronizar.
+    Procesa movimientos de la entidad autenticada. Revalida a ambas personas,
+    sus permisos y el comprobante. Un 200 con errores no acredita la aplicación.
+    """
+    from app.modules.aprobaciones.router import actual
     from app.modules.auth.directorio import sincronizar
 
-    if "seg:directorio:sincronizar" not in admin.permisos:
+    actor = actual(admin)
+    if (
+        not actor.global_admin
+        or "seg:directorio:sincronizar" not in admin.permisos
+        or "seg:directorio:sincronizar" not in actor.permisos
+    ):
         raise problema(403, "SIN_PERMISO", "Falta permiso de sincronización.")
     return sincronizar()
 
@@ -842,7 +867,9 @@ def desbloquear_personal(
     id_usuario: IdUsuario,
     datos: control_personal.DesbloqueoPersonal,
 ) -> Response:
-    """Solo para un bloqueo por intentos. Requiere autenticación reciente del titular."""
+    """Requiere otro ADMIN sin CAJERO ni ASESOR, seg:personal:desbloquear
+    e identidad reciente del titular. Solo para bloqueo temporal. No revierte bajas.
+    """
     from app.modules.aprobaciones.router import actual
 
     control_personal.desbloquear(

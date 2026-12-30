@@ -3,7 +3,11 @@
 
   python datos_personales.py      # líneas agregadas desde donde la rama se separó de origin/develop
 
-Datos personales: cédula ecuatoriana, RUC de persona natural o número de tarjeta con dígito verificador válido.
+Datos personales: cédula ecuatoriana, RUC de persona natural o número de tarjeta con dígito verificador válido, y
+correo de estructura real (parte local de 2 o más caracteres, terminación de 2 o más letras) en un dominio que no
+sea de ejemplo o reservado (example.com/org/net, .test, .invalid, .local, .localhost, .example) ni de no-respuesta.
+En archivos de pruebas se admiten además los dominios que ya usan sus datos (DOMINIOS_DE_PRUEBAS).
+Los nombres de persona no se buscan: un nombre inventado y uno real tienen la misma forma.
 Contraseñas: en una cadena de conexión, en la línea de órdenes o las variables de sqlcmd y PostgreSQL, en una URI
 de MongoDB o PostgreSQL y al crear o cambiar un usuario o login de SQL. Una variable ($X, ${X}, $(X), {x}, %X%, <x>)
 no es una contraseña.
@@ -86,6 +90,34 @@ PREFIJOS = re.compile(
 )
 
 
+CORREO = re.compile(
+    r"(?<![A-Za-z0-9._%+-])(?=[A-Za-z0-9._%+-]{2,}@)[A-Za-z0-9_%+-]+(?:\.[A-Za-z0-9_%+-]+)*"
+    r"@(?P<dominio>(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,})(?![A-Za-z0-9-])"
+)
+# Dominios de ejemplo o reservados, y lo que tiene `@` sin ser un correo (logo@2x.png, git@servidor)
+NO_PERSONAL = re.compile(
+    r"(?:(?:^git@)|(?:^(?:no-?reply|do-?not-?reply)@)|(?:[@.]no-?reply\.)|(?:[@.](?:example\.(?:com|org|net)|test|invalid|local|localhost|example|png|jpe?g|gif|svg|webp)$))",
+    re.IGNORECASE,
+)
+
+
+# Dominios de los datos de prueba anteriores a la regla: se admiten solo en archivos de pruebas
+DOMINIOS_DE_PRUEBAS = {"correo.ec", "correo.com", "ejemplo.com"}
+ARCHIVO_DE_PRUEBAS = re.compile(
+    r"(?:(?:^|/)(?:tests?|e2e|__tests__)/)|(?:\.(?:test|spec)\.[jt]sx?$)"
+)
+
+
+def admitido_en_pruebas(archivo: str, valor: str, clase: str) -> bool:
+    # Solo correos: una contraseña que termine en uno de esos dominios no se esconde
+    dominio = valor.rpartition("@")[2].lower()
+    return (
+        clase == "correo de una persona"
+        and bool(ARCHIVO_DE_PRUEBAS.search(archivo))
+        and dominio in DOMINIOS_DE_PRUEBAS
+    )
+
+
 def luhn(numero: str) -> bool:
     total = 0
     for i, c in enumerate(reversed(numero)):
@@ -122,6 +154,12 @@ def hallazgos(linea: str):
             valor = next(v for v in m.groupdict().values() if v is not None)
             if not es_variable(valor):
                 yield m.group().strip(), "contraseña escrita"
+    for m in CORREO.finditer(linea):
+        # En una URI, lo que precede a `@` es la credencial: la cubre el control de contraseñas
+        if not NO_PERSONAL.search(m.group()) and not re.search(
+            r"://[^\s/\"']*$", linea[: m.start()]
+        ):
+            yield m.group(), "correo de una persona"
     for m in NUMERO.finditer(linea):
         clase = tipo(re.sub(r"[ .-]", "", m.group()))
         if clase:
@@ -162,6 +200,8 @@ def main() -> None:
     total = 0
     for archivo, n, texto in agregadas(diff.stdout.replace("\x00", "")):
         for valor, clase in hallazgos(texto):
+            if admitido_en_pruebas(archivo, valor, clase):
+                continue
             if git("grep", "-qF", "-e", valor, BASE).returncode == 0:
                 continue
             total += 1

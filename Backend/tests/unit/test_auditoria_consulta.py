@@ -400,9 +400,6 @@ def test_exportacion_pdf_se_registra_antes_de_entregar(http, monkeypatch):
         lambda conn: "Cooperativa de prueba",
     )
     monkeypatch.setattr(
-        "app.modules.auditoria.router.get_engine", lambda _: MagicMock()
-    )
-    monkeypatch.setattr(
         audit, "registrar_en_transaccion", lambda c, e: registrados.append(e)
     )
 
@@ -525,3 +522,69 @@ def test_busqueda_usuarios_exige_dos_caracteres_y_rol_de_lectura(http):
     assert http.post(f"{BASE}/usuarios/busqueda", json={"q": "a"}).status_code == 400
     _sesion("CAJERO")
     assert http.post(f"{BASE}/usuarios/busqueda", json={"q": "ana"}).status_code == 403
+
+
+@pytest.mark.parametrize(
+    "estado", ["vencida", "consumida", "incompatible", "contenido_no_reproducible"]
+)
+def test_recuperacion_sin_entrega(http, monkeypatch, reserva_exportacion_local, estado):
+    from app.modules.aprobaciones.congelacion import congelar
+
+    _sesion("AUDITOR", exportar=True)
+    _mock_valor(monkeypatch)
+    ruta = f"{BASE}/eventos/exportacion/145"
+    h = "a" * 60
+    c = congelar(
+        {"cambio": {"recurso": "bitacora-auditoria", "huella": h}, "version": h}
+    )
+    fila = {
+        "IdAgencia": "001",
+        "Estado": "Ejecutada",
+        "Independiente": estado != "incompatible",
+        "Consumida": estado == "consumida",
+        "Vencida": estado == "vencida",
+        "Vence": datetime.now(UTC),
+        "Contenido": c.texto,
+        "HashContenido": c.huella,
+        "IdObjetivo": h,
+    }
+    reserva_exportacion_local.execute.return_value.mappings.return_value.first.return_value = fila
+    r = http.get(ruta)
+    assert r.status_code == 200 and r.json()["estado"] == estado
+    assert "no-store" in r.headers["cache-control"]
+    r = http.post(ruta + "/descarga")
+    assert r.status_code == 409 and r.json()["traceId"] == r.headers["x-request-id"]
+    if estado == "contenido_no_reproducible":
+        fila["HashContenido"] = bytes(32)
+        assert http.get(ruta).status_code == 409
+    reserva_exportacion_local.registrar.assert_not_called()
+
+
+def test_recuperar_revalida_permiso(http):
+    _sesion("AUDITOR")
+    ruta = f"{BASE}/eventos/exportacion/145"
+    assert http.get(ruta).status_code == 403
+    assert http.post(ruta + "/descarga").status_code == 403
+
+
+def test_corte_parametriza_ids_y_agencias_sql_server():
+    # REQ cruce K-SEG-03 · REQ asvs 1.2.4
+    from sqlalchemy import Select
+    from sqlalchemy.dialects import mssql
+
+    conn = MagicMock()
+    ids = [817263, 928374]
+    agencias = ("A'01", "B'02")
+    repository.eventos_corte(conn, ids, agencias)
+    consulta, valores = conn.execute.call_args.args
+    assert isinstance(consulta, Select)
+    assert valores == {"ids": ids, "agencias": list(agencias), "todas": 0}
+    compilada = consulta.params(**valores).compile(
+        dialect=mssql.dialect(), compile_kwargs={"render_postcompile": True}
+    )
+    for valor in (*ids, *agencias):
+        assert valor in compilada.params.values()
+        assert str(valor) not in str(compilada)
+    conn.reset_mock()
+    assert repository.eventos_corte(conn, [], None) == []
+    conn.execute.assert_not_called()

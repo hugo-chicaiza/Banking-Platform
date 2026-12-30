@@ -552,11 +552,14 @@ def _script(titulo: str, avisos: list[str], guardas: list[str], sql: list[str]) 
 
 def generar(cat: Catalogo) -> tuple[str, str]:
     """(subida, reversión) a partir del estado actual."""
-    if problemas := cat.sin_grupo() + cat.no_soportado:
+    if problemas := cat.sin_grupo():
         raise ValueError("No se puede generar:\n  " + "\n  ".join(problemas))
     antes = (cat.claves, cat.foraneas)
     despues = transformar(cat)
     modulos = parchear(cat)
+    # Solo estorba lo no soportado si hay claves que rehacer: nada se pierde sin cambios
+    if cat.no_soportado and (despues != antes or modulos):
+        raise ValueError("No se puede generar:\n  " + "\n  ".join(cat.no_soportado))
     _, avisos = revisar_claves(replace(cat, claves=despues[0], foraneas=despues[1]))
 
     # El DEFAULT fijo en 1 indica que la fase 2 (contexto de sesión) no está aplicada. Solo

@@ -46,6 +46,7 @@ from app.modules.reportes import definicion
 from app.modules.reportes import repository as reportes_repo
 from app.modules.reportes import service as reportes_service
 from app.modules.transacciones import comprobantes
+from scripts.peticiones_openapi import peticion
 from tests.unit.test_inventario_rutas import _inventario, _rutas
 
 A, B = 1, 2
@@ -313,7 +314,7 @@ def filas_de(
         return []
     if "SELECT RolesWorkOS FROM Organizacion.Usuarios" in sql:
         if p.get("e") == e and p.get("k") == "user_prueba":
-            return [{"RolesWorkOS": ",".join(auth.ROLES)}]
+            return [{"RolesWorkOS": ",".join(_ROLES_PRUEBA)}]
         return []
     if "UsuarioID,Estado,Nombres,Apellidos,RolesWorkOS" in sql:
         return [
@@ -322,7 +323,7 @@ def filas_de(
                 "Estado": "Activo",
                 "Nombres": "Operador",
                 "Apellidos": "Prueba",
-                "RolesWorkOS": ",".join(auth.ROLES),
+                "RolesWorkOS": ",".join(_ROLES_PRUEBA),
             }
         ]
     if sentencia is agencias_repository._ASIGNACIONES:
@@ -335,6 +336,20 @@ def filas_de(
         return [{"objeto": 1}]
     if "SELECT TOP (1) Texto FROM Parametros.Etiqueta" in sql:
         return [{"texto": f"Socio {NOMBRE[e]}"}] if p["entidad"] == e else []
+    if sentencia is comprobantes.comprobante_verificacion._DISPONIBLE:
+        return [{"disponible": 1}]
+    if sentencia is comprobantes.comprobante_verificacion._HUELLA:
+        return (
+            [{"huella": bytes.fromhex("42" * 32)}]
+            if p["codigo"] == f"{propio:032X}"
+            else []
+        )
+    if sentencia is comprobantes.comprobante_verificacion._COPIA_EMITIDA:
+        return [{"idImpresion": propio}] if p["id"] == propio else []
+    if sentencia is comprobantes.diseno_comprobante._EXISTE:
+        return [{"objeto": 1}]
+    if sentencia is comprobantes.diseno_comprobante._LEER:
+        return []
     if "INSERT Parametros.CampoAdicional" in sql and p["entidad"] == e:
         return [{"IdCampo": propio}]
     if "INSERT Catalogo.DefinicionEntidad" in sql and p["entidad"] == e:
@@ -347,6 +362,8 @@ def filas_de(
             or NOMBRE[e].startswith(p["nombre_inicio"].rstrip("%"))
         )
         return [_cliente(e)] if coincide else []
+    if "igual.nacimiento" in sql:
+        return [_cliente(e) | {"nacimiento": 1, "telefono": 0, "correo": 0}]
     if "SELECT Estado AS estado FROM Clientes.Cliente" in sql:
         return [{"estado": "Activo"}] if p["cliente"] == propio else []
     if "FROM Clientes.ClienteArchivo" in sql and "IdArchivo=:archivo" in sql:
@@ -447,13 +464,23 @@ def filas_de(
         return [{"resultado": 0}]
     if "OUTPUT inserted.IdEjecucion" in sql:
         return [{"IdEjecucion": propio}]
+    if "OBJECT_ID(N'Parametros.Serie" in sql:
+        return [{"objeto": 1}]
+    if "FROM Parametros.SerieIndice WHERE Codigo = :codigo" in sql:
+        suya = p["codigo"] == NOMBRE[e]
+        return [{"id_serie": propio, "unidad": "PORCENTAJE"}] if suya else []
+    if "COUNT(DISTINCT Fecha)" in sql and "FROM Parametros.SerieIndiceValor" in sql:
+        return [{"total": int(p["serie"] == propio)}]
     # Listados sin filas propias en este doble: el total es cero
-    if sql.lstrip().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
+    if sql.lstrip().upper().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
         return [{"total": 0}]
     return []
 
 
 # --- Aplicación con las dos cooperativas -----------------------------------------------
+
+
+_ROLES_PRUEBA = auth.ROLES
 
 
 class _Sesion:
@@ -472,7 +499,7 @@ class _Sesion:
             ),
             session_id=f"sesion_{self.organizacion}",
             organization_id=self.organizacion,
-            roles=list(auth.ROLES),
+            roles=list(_ROLES_PRUEBA),
             role=None,
             permissions=[
                 *PERMISOS,
@@ -496,7 +523,7 @@ class _Identidad:
         self, *, organization_id: str, **_: Any
     ) -> list[SimpleNamespace]:
         assert organization_id == ORGANIZACIONES[entidad.id_actual()]
-        roles = [{"slug": rol} for rol in auth.ROLES]
+        roles = [{"slug": rol} for rol in _ROLES_PRUEBA]
         return [SimpleNamespace(roles=roles, role=None)]
 
     def get_organization_role(self, *_: Any) -> SimpleNamespace:
@@ -598,14 +625,16 @@ def almacen(monkeypatch) -> AlmacenMemoria:
     return memoria
 
 
-def pedir(e: int, metodo: str, ruta: str, **kwargs: Any) -> Any:
+def pedir(
+    e: int, metodo: str, ruta: str, headers: dict[str, str] | None = None, **kwargs: Any
+) -> Any:
     cliente = TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     )
     return cliente.request(
         metodo,
         f"/api/v1{ruta}",
-        headers={"X-Organizacion-Prueba": ORGANIZACIONES[e]},
+        headers={**(headers or {}), "X-Organizacion-Prueba": ORGANIZACIONES[e]},
         **kwargs,
     )
 
@@ -685,6 +714,23 @@ def test_la_busqueda_de_socios_de_b_no_trae_los_de_a(motor):
     assert por_nombre.json()["items"] == []
 
 
+def _parecidos(e: int) -> dict[str, str]:
+    return {
+        "nombres": NOMBRE[e],
+        "apellidos": "PRUEBA",
+        "fechaNacimiento": "1990-01-01",
+    }
+
+
+def test_el_aviso_de_parecidos_solo_mira_las_fichas_propias(motor):
+    ruta = "/clientes/validaciones/parecidos"
+    propia = pedir(B, "POST", ruta, json=_parecidos(B))
+    assert [f["idCliente"] for f in propia.json()["fichas"]] == [IDS[B]]
+    assert IDENTIFICACION not in propia.text
+    ajena = pedir(A, "POST", ruta, json=_parecidos(B))
+    assert (ajena.status_code, ajena.json()) == (200, {"fichas": []})
+
+
 def test_a_no_abre_la_ficha_de_un_socio_de_b(motor):
     respuesta = pedir(A, "GET", f"/clientes/{IDS[B]}")
     assert respuesta.status_code == 404
@@ -734,6 +780,21 @@ def test_b_no_abre_un_evento_de_a(motor, bitacora):
     assert pedir(B, "GET", f"/auditoria/eventos/{IDS[B]}").status_code == 200
 
 
+# --- Series de tasas e índices ----------------------------------------------------------
+
+
+def test_la_serie_de_b_no_se_consulta_desde_a(motor):
+    camino = f"/parametros/series-indices/{NOMBRE[B]}/valores"
+    respuesta = pedir(A, "GET", camino)
+    assert respuesta.status_code == 404, respuesta.text
+    assert respuesta.json()["code"] == "SERIE_NO_ENCONTRADA"
+    solo_en(motor, A)
+    # Control: su dueña sí la consulta
+    propia = pedir(B, "GET", camino)
+    assert propia.status_code == 200, propia.text
+    assert propia.json()["total"] == 1
+
+
 # --- Comprobantes, reportes y exportaciones --------------------------------------------
 
 
@@ -754,7 +815,7 @@ def recibo(monkeypatch) -> None:
     monkeypatch.setattr(
         comprobantes,
         "generar_recibo",
-        lambda _i, lineas, *_, rotulo_persona: (
+        lambda _i, lineas, *_, rotulo_persona, diseno: (
             b"%PDF " + repr((lineas, rotulo_persona)).encode()
         ),
     )
@@ -762,7 +823,11 @@ def recibo(monkeypatch) -> None:
 
 def test_el_comprobante_de_b_no_se_imprime_desde_a(motor, recibo):
     def impresiones() -> list[Sentencia]:
-        return [s for s in motor.sentencias if "ComprobanteImpresion (" in s.sql]
+        return [
+            s
+            for s in motor.sentencias
+            if s.sql.lstrip().startswith("INSERT Transacciones.ComprobanteImpresion")
+        ]
 
     respuesta = pedir(A, "GET", f"/transacciones/{IDS[B]}/comprobante")
     assert respuesta.status_code == 404, respuesta.text
@@ -914,11 +979,21 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         if ruta in {
             "PUT /api/v1/productos/{id_producto}/campos-adicionales",
             "PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales",
+            "PUT /api/v1/creditos/bienes-garantia/{idBien}/campos-adicionales/personales",
             "PUT /api/v1/clientes/{idCliente}/campos-adicionales",
+            "PUT /api/v1/clientes/{idCliente}/campos-adicionales/personales",
             "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
             "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
         }:
             carga = {"valores": {}}
+        if "/campos-adicionales/personales/revelacion" in ruta:
+            carga = {"clave": "personal_qa"}
+            if ruta.endswith("/revelacion"):
+                carga.update(
+                    idDesafio="challenge_qa",
+                    comprobante="1700000000.aaaaaaaaaaaaaaaaaaaa",
+                    codigo="123456",
+                )
         if ruta.endswith("/organizacion/agencias/{id_agencia}/campos-adicionales"):
             camino = f"/organizacion/agencias/{AGENCIA}/campos-adicionales"
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
@@ -942,8 +1017,14 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "codigoExterno": "PRUEBA-01",
                 "vigenciaDesde": HOY.isoformat(),
             }
+        if ruta == "POST /api/v1/clientes/validaciones/parecidos":
+            carga = _parecidos(B)
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
+        if ruta == "PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla":
+            carga = {"titulo": "Comprobante QA", "formato": "ESTANDAR"}
+        if ruta == "POST /api/v1/transacciones/comprobantes/verificar":
+            carga = {"codigo": f"{IDS[B]:032X}", "sha256": "42" * 32}
         if ruta in {
             "GET /api/v1/catalogos/oficiales/{catalogo}/ediciones",
             "GET /api/v1/catalogos/oficiales/{catalogo}/valores",
@@ -981,6 +1062,12 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
                 "motivo": "QA",
             }
+        if ruta == "POST /api/v1/organizacion/entidad/operacion-terceros":
+            carga = {
+                "tipoCooperativa": "Abierta",
+                "referenciaAutorizacionTerceros": "QA-1",
+                "motivo": "QA",
+            }
         if ruta == "POST /api/v1/organizacion/entidad/segmentos":
             carga = {
                 "anio": 2026,
@@ -989,7 +1076,35 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         motor.sentencias.clear()
         contador.reiniciar()
-        if (
+        if "/clientes/{idCliente}/consultas-externas" in ruta:
+            from app.modules.clientes import consultas_externas
+
+            if metodo == "POST":
+                if camino.endswith("/consentimientos"):
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "versionAviso": 1,
+                        "idArchivo": IDS[B],
+                        "confirmaFirma": True,
+                    }
+                else:
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "motivo": "ACTUALIZACION_FICHA",
+                    }
+            with monkeypatch.context() as contexto:
+                contexto.setattr(
+                    consultas_externas,
+                    "get_settings",
+                    lambda: SimpleNamespace(app_env="development"),
+                )
+                respuesta = pedir(A, metodo, camino, json=carga)
+            assert respuesta.status_code == 404, respuesta.text
+            assert any(
+                s.params.get("entidad") == A and s.params.get("cliente") == IDS[B]
+                for s in motor.sentencias
+            )
+        elif (
             camino == "/usuarios/acceso/politica"
             or camino.endswith("/acceso")
             and camino.startswith("/usuarios/")
@@ -1012,14 +1127,20 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         elif camino.endswith("/acceso/desbloquear"):
             respuesta = pedir(A, metodo, camino, json={"referencia": "CASO-100"})
             assert respuesta.status_code in (403, 409), respuesta.text
-        elif camino == "/usuarios/directorio/movimientos":
-            respuesta = pedir(
-                A, metodo, camino, json={"accion": "Baja", "usuario": IDS[B]}
-            )
-            assert respuesta.status_code == 404, respuesta.text
-        elif camino == "/usuarios/directorio/sincronizar":
-            respuesta = pedir(A, metodo, camino)
-            assert respuesta.status_code == 200, respuesta.text
+        elif camino in (
+            "/usuarios/directorio/movimientos",
+            "/usuarios/directorio/sincronizar",
+        ):
+            movimiento = camino.endswith("/movimientos")
+            cuerpo = {"accion": "Baja", "usuario": IDS[B]} if movimiento else None
+            denegada = pedir(A, metodo, camino, json=cuerpo)
+            assert denegada.status_code == 403
+            assert denegada.json()["traceId"] == denegada.headers["x-request-id"]
+            # Con el rol habilitado sí se alcanza la comprobación de aislamiento.
+            with monkeypatch.context() as ctx:
+                ctx.setattr(f"{__name__}._ROLES_PRUEBA", ("ADMIN",))
+                respuesta = pedir(A, metodo, camino, json=cuerpo)
+            assert respuesta.status_code == (404 if movimiento else 200), respuesta.text
         elif ruta.startswith("POST /api/v1/cuentas/{idCuenta}/revelacion"):
             from app.modules.seguridad import funciones
 
@@ -1039,6 +1160,17 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                     }
                 respuesta = pedir(A, metodo, camino, json=carga)
             assert respuesta.status_code == 404, respuesta.text
+        elif "/auditoria/eventos/exportacion/{idSolicitud}" in ruta:
+            from app.core.security import exportaciones
+
+            with monkeypatch.context() as contexto:
+                contexto.setattr(exportaciones, "get_engine", db.get_engine)
+                respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == 404, respuesta.text
+            assert any(
+                s.params.get("entidad") == A and s.params.get("id") == IDS[B]
+                for s in motor.sentencias
+            )
         elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(
@@ -1054,6 +1186,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
         else:
             respuesta = pedir(A, metodo, camino, json=carga)
+            if not _cuenta_como_ejercida(motor, respuesta):
+                generada = peticion(app.openapi(), ruta, IDS[B])
+                motor.sentencias.clear()
+                contador.reiniciar()
+                respuesta = pedir(A, metodo, generada.pop("camino"), **generada)
             if ruta == "POST /api/v1/catalogos/propios":
                 assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:

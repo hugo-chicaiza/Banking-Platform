@@ -34,6 +34,12 @@ Todas las rutas administrativas requieren ADMIN, sesión válida, origen permiti
 
 Alta usa UsuarioCreate y su rol inicial. Cambio reemplaza la lista de roles y la vigencia. Soporte exige desde y hasta con zona. Baja solo recibe accion y usuario. Una persona distinta aprueba. La baja corta el acceso en la misma transacción de aprobación y encola la revocación remota. Antes de aprobar revisar jornadas, solicitudes en curso y disponibilidad de otro administrador. Altas y cambios se sincronizan tras verificar el contenido, su versión, el comprobante y los permisos. El laboratorio SQL invoca el escritor E8-02 de develop y comprueba el hash, la solicitud y la acción Baja en Auditoria.vw_Bitacora. También ejecuta la sincronización y comprueba el rechazo 401 de la sesión anterior con la autenticación externa simulada.
 
+### Revisión de autorización #1070
+
+La función de administración cubre edición ordinaria y operaciones del directorio. No demuestra por sí sola autorización para iniciar altas, bajas ni sustitución de privilegios. Se conserva el permiso de solicitud. Se usa ADMIN global de la entidad para solicitar, decidir directamente y sincronizar manualmente. Se comprueban los vínculos internos al decidir y al procesar las decisiones. Los encargos de otras operaciones mantienen sus reglas. Una baja laboral impide reactivar mediante el editor administrativo.
+
+Evidencia local en `test_directorio_personal.py`, `test_usuarios.py`, `test_fuga_api_entre_entidades.py` y `seg_i04_sql_lab.py`. Referencias K-ACC-70, K-ACC-75, K-TAR-37, K-REG-02 y K-REG-04. Verificar por separado en QA los permisos efectivos de la entidad y si hay movimientos históricos pendientes por encargo. Sin cambios en los privilegios del proveedor.
+
 ## Incremento local #1069
 
 Sobre 1002 y 1003, sin repetirlas, aplicar en una ventana de mantenimiento con las tareas detenidas y el contexto de cada base verificado. Primero `cooperativa/202612282100_seg_i04_politicas.up.sql` y luego `seguridad/202612282101_seg_i04_identidad.up.sql`. Desplegar el backend después de ambas. Se conservan la política de sesiones E0-09, el historial de parámetros y los cortes de acceso. Para nuevas entidades la siembra excluye las políticas aprobadas en la plantilla y restablece el valor inicial de inactividad.
@@ -46,7 +52,7 @@ El acceso de personal deniega inmediatamente una cuenta bloqueada, fuera de vige
 
 - [Events de WorkOS](https://workos.com/docs/events) permite leer los fallos desde un servidor autenticado. El ejemplo de contraseña no garantiza organización. El adaptador interno `fallos_personal.contabilizar` requiere cliente en context, organización de la entidad y user_id exacto vinculado. Rechaza fechas futuras y eventos con más de 30 minutos. No usar correo, IP, dispositivo, una única membresía actual o proximidad temporal como prueba. No exponer este adaptador a peticiones del navegador.
 - Antes de conectar una fuente real, verificar que entrega esas claves por intento. Para Events API resolver primero la entidad, confirmar la transacción antes de avanzar el cursor y medir descartes sin datos personales. Una entrega por webhook firmado también necesita esas claves y deduplicación. Si faltan, hace falta una correlación de intento emitida y confirmada por el proveedor. Una acción posterior al éxito no observa cada error previo. [Radar](https://workos.com/docs/authkit/radar) aporta protección contra fuerza bruta, sin demostrar el umbral exacto por entidad. No se modifica AuthKit.
-- SEG_EVENTOS_PROVEEDOR (#2185) lee esos eventos para avisar a la persona y dejarlos en la bitácora. Como no traen organización, no los usa para contar hacia el bloqueo ni para cerrar sesiones: `fallos_personal.contabilizar` sigue sin fuente. La persona se ubica por su user_id exacto en cada entidad. Aplicar `seguridad/202612291900_seg_eventos_proveedor.up.sql` antes del backend. La tarea nace inactiva y, mientras lo esté, estos avisos no salen. Se puede ejecutar a mano para probarla en QA. Radar solo entrega accesos riesgosos si está habilitado en el tenant.
+- SEG_EVENTOS_PROVEEDOR (#2185) lee esos eventos para avisar a la persona y dejarlos en la bitácora. Como no traen organización, no los usa para contar hacia el bloqueo ni para cerrar sesiones: `fallos_personal.contabilizar` sigue sin fuente. La persona se ubica por su user_id exacto en cada entidad. Aplicar `seguridad/202612301800_seg_eventos_proveedor.up.sql` antes del backend. La tarea nace inactiva y, mientras lo esté, estos avisos no salen. Se puede ejecutar a mano para probarla en QA. Radar solo entrega accesos riesgosos si está habilitado en el tenant.
 - NOT #2284 se integró en 88df4157. Aplicar sus migraciones 202612281200 y 202612281202 antes de 2100 y 2101. Se conservan los eventos con Avisado=0 hasta confirmar el encolado. La tarea usa Aviso, encolar y despachar, con clave estable por entidad y evento. Avisado señala encolado durable. La entrega por canal independiente requiere evidencia de NOT. No se copian módulos del PR ni se crean colas paralelas.
 
 ### Trazabilidad de los criterios originales
@@ -61,3 +67,15 @@ Matriz de evidencia interna basada en #1069 y los issues SEG-L3. Los códigos K 
 | ASVS 6.3.5/7 · K-ACC-16 | SEG_EVENTOS_PROVEEDOR y AUD_EVALUAR_ALERTAS. test_eventos_proveedor, test_avisos_personal y test_eventos_avisos_sql | Prueba con el tenant, activación de la tarea y entrega por canal real |
 | PCI DSS 8.2.7 · K-TAR-39 | test_limites_de_politica_y_soporte y bitácora del directorio | Verificar vigilancia operativa del soporte |
 | ASVS 8.4.2 y 7.5.3 · K-ACC-48 y K-TAR-119 · #2182 y #2186 | Operador distinto, autorización actual, autenticación reciente del titular, auditoría y sesión firmada | Evaluación del dispositivo y factor ligado a cada operación de la lista SEG-L3. #1068 sigue separado |
+
+### #1070 · Evidencia parcial de control de cambios de acceso
+
+Referencias de revisión para SEG-I04 y SEG-L3: ASVS 5.0 L3 (autorización y registro),
+PCI DSS 4.0.1 (requisitos 7, 8 y 10 donde aplique), LOPDP (minimización y seguridad),
+K-ACC-69, K-ACC-70, K-ACC-75, K-TAR-37, K-REG-02 y K-REG-04.
+
+- `test_fotografia_de_directorio_y_version` y `test_cambio_concurrente_impide_sincronizar` cubren la foto y el cambio de versión con conexiones simuladas.
+- `test_foto_no_cruza_entidad` verifica el filtro y la falta de coincidencia. No acredita por sí solo las políticas RLS desplegadas.
+- `test_directorio_historico_no_aprobable_conserva_rechazo_cancelacion_y_traza` cubre la denegación por API y el Trace ID. `test_alta_persona_solo_en_detalle_para_decisor` comprueba el alcance de la identificación enmascarada.
+
+No se acredita un cruce completo. Quedan pendientes las pruebas integradas de decisiones y aislamiento bajo RLS, la revisión de aplicabilidad sectorial ecuatoriana y la verificación con copia autorizada de las normas restringidas que correspondan, incluidas ISO 27001 e ISO 22301.

@@ -78,6 +78,7 @@ FUNCIONES = (
             ("GET", C + "/registro/requisitos"),
             ("GET", C + "/registro/tutores/{idTutor}/correo"),
             ("POST", C + "/validaciones/documento"),
+            ("POST", C + "/validaciones/parecidos"),
             ("POST", C),
             ("POST", C + "/reincorporaciones"),
         ),
@@ -92,6 +93,7 @@ FUNCIONES = (
             ("POST", C + "/busqueda"),
             ("GET", C + "/{idCliente}"),
             ("GET", C + "/{idCliente}/campos-adicionales"),
+            ("GET", C + "/{idCliente}/consultas-externas"),
             ("GET", C + "/{idCliente}/documentos"),
             ("GET", C + "/{idCliente}/relaciones/firmantes"),
             ("GET", C + "/{idCliente}/relaciones/personales"),
@@ -109,6 +111,12 @@ FUNCIONES = (
         (
             ("POST", C + "/{idCliente}/revelacion/desafio"),
             ("POST", C + "/{idCliente}/revelacion"),
+            ("GET", C + "/{idCliente}/campos-adicionales/personales"),
+            (
+                "POST",
+                C + "/{idCliente}/campos-adicionales/personales/revelacion/desafio",
+            ),
+            ("POST", C + "/{idCliente}/campos-adicionales/personales/revelacion"),
         ),
         "/clientes-busqueda",
         ("clientes.consultar",),
@@ -130,6 +138,14 @@ FUNCIONES = (
         (
             ("PATCH", C + "/{idCliente}"),
             ("PUT", C + "/{idCliente}/campos-adicionales"),
+            ("PUT", C + "/{idCliente}/campos-adicionales/personales"),
+            ("POST", C + "/{idCliente}/consultas-externas"),
+            ("POST", C + "/{idCliente}/consultas-externas/consentimientos"),
+            (
+                "DELETE",
+                C
+                + "/{idCliente}/consultas-externas/consentimientos/{idConsentimiento}",
+            ),
             ("POST", C + "/{idCliente}/documentos"),
             ("PATCH", C + "/{idCliente}/documentos/{idDocumento}"),
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),
@@ -541,6 +557,7 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("PATCH", "/api/v1/organizacion/entidad"),
+            ("POST", "/api/v1/organizacion/entidad/operacion-terceros"),
             ("POST", "/api/v1/organizacion/entidad/segmentos"),
         ),
         "/organizacion/entidad",
@@ -636,6 +653,7 @@ FUNCIONES = (
                 "/subproductos/{id_sub}/vigencias",
                 "/subproductos/{id_sub}/numeracion",
                 "/subproductos/{id_sub}/activacion",
+                "/subproductos/{id_sub}/regla-calendario",
                 "/subproductos/{id_sub}/condiciones",
             )
         ),
@@ -700,6 +718,7 @@ FUNCIONES = (
         (
             ("PUT", P + "/subproductos/{id_sub_producto}/cupos"),
             ("PUT", P + "/subproductos/{id_sub_producto}/restricciones"),
+            ("PUT", P + "/subproductos/{id_sub}/regla-calendario"),
             ("POST", P + "/subproductos/{id_sub}/condiciones"),
             ("DELETE", P + "/subproductos/{id_sub}/condiciones/{id_registro}"),
             ("PATCH", P + "/subproductos/{id_sub}/condiciones/{id_registro}"),

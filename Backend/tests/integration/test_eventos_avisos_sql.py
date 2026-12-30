@@ -130,7 +130,7 @@ _OTRAS = f"""
            ('4010000000003333', 13, '001', 1, 1000, 1, 1),
            ('4010000000002222', 22, '001', 1, 1000, 1, 1);
 """
-_PROVEEDOR = "seguridad/202612291900_seg_eventos_proveedor"
+_PROVEEDOR = "seguridad/202612301800_seg_eventos_proveedor"
 # IdCuenta de cada cliente
 _CUENTA = {11: 1, 13: 2, 22: 3}
 

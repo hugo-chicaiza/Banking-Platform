@@ -33,7 +33,9 @@ cooperativa.
 - Activar una cooperativa adicional sigue bloqueado (`ACTIVACION_NO_DISPONIBLE`). Solo se permite con
   `ACTIVACION_ENTIDADES_HABILITADA=true`, `APP_ENV=development` (fuera de él la app no arranca) y bases
   locales `*_desechable`; en Azure no se puede (además, el motor SQL no puede ser Azure SQL ni
-  Managed Instance). Antes de activar, con la fila del registro bloqueada, se comprueba: organización en WorkOS,
+  Managed Instance). Única excepción: un desarrollo compartido cuyos dos servidores SQL estén
+  nombrados en `ACTIVACION_ENTIDADES_SERVIDORES_DEV` (vacío por defecto); ahí no se piden motor local ni
+  bases desechables, pero sí todo lo demás. Antes de activar, con la fila del registro bloqueada, se comprueba: organización en WorkOS,
   datos sembrados, un administrador `Invitado` o `Activo`, marca `multientidad_desechable`=1 y políticas
   de aislamiento encendidas en todas las tablas `Propia` de las dos bases, con un login sin exención que
   vea sus definiciones (`VIEW DEFINITION`). Si falta algo responde 409 `ACTIVACION_INCOMPLETA`.
@@ -42,8 +44,9 @@ cooperativa.
   `clientes` (y sus dependencias) con `PUT .../modulos`.
 - Toda tabla `Propia` tiene decisión de siembra: se copia, va en `EXCLUIDAS` o en `SIN_SIEMBRA`
   (`app/modules/plataforma/semillas.py`); lo exige `scripts.revisar_filtro_entidad`.
-- Si las tablas de personalización (PAR-I07) faltan o no hay permiso sobre ellas, la siembra las omite,
-  lo anota en el resumen y sigue; repetirla después de aplicar la migración las completa.
+- Si faltan las tablas de personalización (PAR-I07) o las de calendario y series de índices (PAR-I03),
+  o no hay permiso sobre ellas, la siembra omite ese grupo, lo anota en el resumen y sigue; repetirla
+  después de aplicar la migración lo completa.
 - Los módulos contratados de cada entidad se guardan en `Organizacion.EntidadModulo`.
 
 ### Entidad y organización en aprobaciones e interbancarias
@@ -68,7 +71,7 @@ Cada tabla declara su grupo en la propiedad extendida `multientidad`, en su migr
 | Grupo | Qué contiene | `IdEntidad` y política |
 | --- | --- | --- |
 | `Propia` | Datos de una cooperativa: usuarios, agencias, clientes, cuentas, créditos, transacciones, caja, bóveda, contabilidad | Sí |
-| `Común` | Catálogos iguales para todas: países, ciudades, actividades económicas, denominaciones, instituciones financieras | No |
+| `Común` | Datos iguales para todas: países, ciudades, actividades económicas, denominaciones, instituciones financieras, feriados nacionales, series oficiales | No |
 | `Técnica` | Infraestructura, por ejemplo la bitácora de migraciones | No |
 | `Registro de entidades` | El registro y los módulos contratados | Sin política: se leen para resolver la entidad |
 | `Decidir` | Grupo que `verificar_aislamiento` lista aparte | No |
@@ -78,6 +81,9 @@ La aplicación solo deja escribir las tablas `Común` a un administrador de plat
 
 - `/catalogos/administracion/{clave}` en los catálogos que se describen con `soloPlataforma`.
 - `POST` y `PATCH /catalogos/tipos-documento` y `PATCH /contabilidad/tipos-asiento/{idTipoAsiento}`.
+- `POST`, `PATCH` y `DELETE /parametros/feriados` de un feriado nacional, y
+  `POST /parametros/series-indices` y sus valores en una serie oficial
+  ([PAR-I03](PAR-I03-calendario-reglas-series.md)).
 - La aprobación de `CAT-CANAL`, `CAT-DENOMINACION` y `CAT-EDITAR-DOCUMENTO`: quien resuelve también
   debe serlo. Como nadie aprueba lo propio, hacen falta dos administradores de plataforma en la misma
   entidad.

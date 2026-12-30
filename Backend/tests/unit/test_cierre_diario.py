@@ -223,7 +223,7 @@ def test_reverso_rechaza_si_el_dia_vigente_esta_cerrado(motor, monkeypatch):
     # El espejo va en el día contable vigente: si ese día está cerrado, 409
     motor["cerrado"] = True
     monkeypatch.setattr(service, "ahora_ecuador", lambda: datetime(2026, 11, 10, 12))
-    monkeypatch.setattr(repository, "id_fecha_contable", lambda c, f: 7)
+    monkeypatch.setattr(repository, "fijar_dia_contable", lambda c, f: 7)
     monkeypatch.setattr(repository, "movimientos_asiento", Mock(return_value=[]))
     conn = MagicMock()
     conn.in_transaction.return_value = True

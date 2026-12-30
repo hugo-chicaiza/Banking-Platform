@@ -229,6 +229,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Transacciones.ComisionValor",
             "Transacciones.Comisiones",
             "Transacciones.ExoneracionComision",
+            "Transacciones.OperacionInusual",
             "Transacciones.RechazoVentanillaSinCuenta",
             "Transacciones.ReintentoVentanilla",
             "Transacciones.SecuenciaComprobante",
@@ -293,6 +294,7 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "ProductosFinancieros.ReglaNumeracion",
             "ProductosFinancieros.SecuenciaCuenta",
             "ProductosFinancieros.SubProducto",
+            "ProductosFinancieros.SubProductoCalendario",
             "ProductosFinancieros.SubProductoCondicion",
             "ProductosFinancieros.TipoProducto",
             "ProductosFinancieros.TipoRestriccion",
@@ -334,6 +336,10 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Parametros.LimiteOperacion",
             "Parametros.Parametro",
             "Parametros.ParametroValor",
+            "Parametros.SerieIndice",
+            "Parametros.SerieIndiceValor",
+            "Parametros.SerieOficial",
+            "Parametros.SerieOficialValor",
         ),
     ),
     "agencia": (
@@ -353,6 +359,14 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
         (
             "Sistema.Tarea",
             "Sistema.TareaEjecucion",
+        ),
+    ),
+    "alerta_negocio": (
+        "Alerta de negocio",
+        (
+            "Notificaciones.AlertaNegocio",
+            "Notificaciones.ReglaNegocio",
+            "ReglaNegocio",
         ),
     ),
     "reporte": (

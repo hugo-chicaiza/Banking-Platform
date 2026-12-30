@@ -24,6 +24,12 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
+from app.core.api.validaciones import (
+    CORREO_OPCIONAL,
+    RAZON_SOCIAL,
+    RAZON_SOCIAL_OPCIONAL,
+    REPRESENTANTE,
+)
 from app.core.security.cuentas import NumeroProtegido
 from app.modules.boveda.schemas import IdInt, TipoBoveda
 from app.modules.clientes.service import validar_cedula_ecuatoriana, validar_ruc
@@ -530,16 +536,18 @@ class EntidadCreate(CamelModel):
     )
 
     ruc: RucEntidad
-    razon_social: TextoEntidad
-    nombre_comercial: str | None = Field(default=None, max_length=150)
+    razon_social: Annotated[TextoEntidad, RAZON_SOCIAL]
+    nombre_comercial: Annotated[str, RAZON_SOCIAL_OPCIONAL] | None = Field(
+        default=None, max_length=150
+    )
     tipo_organizacion: TipoOrganizacionEntidad = "Cooperativa de Ahorro y Credito"
     segmento: SegmentoEntidad | None = None
     numero_resolucion_seps: str | None = Field(default=None, max_length=60)
     fecha_constitucion: date
-    representante_legal: TextoEntidad
+    representante_legal: Annotated[TextoEntidad, REPRESENTANTE]
     identificacion_representante: IdentificacionRepresentanteEntidad
     telefono: str | None = Field(default=None, max_length=15)
-    email: str | None = Field(default=None, max_length=150)
+    email: Annotated[str, CORREO_OPCIONAL] | None = Field(default=None, max_length=150)
     sitio_web: str | None = Field(default=None, max_length=150)
     estado: EstadoEntidad = "A"
     codigo_interno: CodigoInterno | None = None
@@ -548,6 +556,18 @@ class EntidadCreate(CamelModel):
     datos_adicionales: Pares | None = None
     tipo_cooperativa: TipoCooperativa | None = None
     referencia_autorizacion_terceros: Referencia | None = None
+
+
+class TercerosSolicitud(_Entrada):
+    """Con quién opera la cooperativa: se cambia con la aprobación de otra persona."""
+
+    tipo_cooperativa: TipoCooperativa | None
+    referencia_autorizacion_terceros: Referencia | None
+    motivo: Motivo
+
+
+class PropuestaTerceros(TercerosSolicitud):
+    actor: int
 
 
 class EntidadUpdate(CamelModel):
