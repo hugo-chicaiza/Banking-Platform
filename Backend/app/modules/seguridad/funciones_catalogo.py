@@ -109,6 +109,12 @@ FUNCIONES = (
         (
             ("POST", C + "/{idCliente}/revelacion/desafio"),
             ("POST", C + "/{idCliente}/revelacion"),
+            ("GET", C + "/{idCliente}/campos-adicionales/personales"),
+            (
+                "POST",
+                C + "/{idCliente}/campos-adicionales/personales/revelacion/desafio",
+            ),
+            ("POST", C + "/{idCliente}/campos-adicionales/personales/revelacion"),
         ),
         "/clientes-busqueda",
         ("clientes.consultar",),
@@ -130,6 +136,7 @@ FUNCIONES = (
         (
             ("PATCH", C + "/{idCliente}"),
             ("PUT", C + "/{idCliente}/campos-adicionales"),
+            ("PUT", C + "/{idCliente}/campos-adicionales/personales"),
             ("POST", C + "/{idCliente}/documentos"),
             ("PATCH", C + "/{idCliente}/documentos/{idDocumento}"),
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),
@@ -636,6 +643,7 @@ FUNCIONES = (
                 "/subproductos/{id_sub}/vigencias",
                 "/subproductos/{id_sub}/numeracion",
                 "/subproductos/{id_sub}/activacion",
+                "/subproductos/{id_sub}/regla-calendario",
                 "/subproductos/{id_sub}/condiciones",
             )
         ),
@@ -700,6 +708,7 @@ FUNCIONES = (
         (
             ("PUT", P + "/subproductos/{id_sub_producto}/cupos"),
             ("PUT", P + "/subproductos/{id_sub_producto}/restricciones"),
+            ("PUT", P + "/subproductos/{id_sub}/regla-calendario"),
             ("POST", P + "/subproductos/{id_sub}/condiciones"),
             ("DELETE", P + "/subproductos/{id_sub}/condiciones/{id_registro}"),
             ("PATCH", P + "/subproductos/{id_sub}/condiciones/{id_registro}"),

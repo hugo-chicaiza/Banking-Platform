@@ -249,7 +249,12 @@ def puede_decidir(
 
 
 def _plan(
-    conn: Connection, fila: RowMapping, monto: Decimal, plazo: int, fecha: date
+    conn: Connection,
+    fila: RowMapping,
+    monto: Decimal,
+    plazo: int,
+    fecha: date,
+    agencia: str,
 ) -> Simulacion:
     datos = SimulacionRequest.model_validate(
         {
@@ -261,7 +266,7 @@ def _plan(
             "plazoMeses": plazo,
         }
     )
-    return service.simular(conn, datos, fecha)
+    return service.simular(conn, datos, fecha, agencia=agencia)
 
 
 def _limite_cuota(conn: Connection, fecha: date) -> Decimal:
@@ -428,7 +433,7 @@ def decidir(
                     "CONDICIONES_SUPERIORES",
                     "Solo se puede reducir el monto o plazo.",
                 )
-            plan = _plan(conn, fila, monto, plazo, fecha)
+            plan = _plan(conn, fila, monto, plazo, fecha, agencia)
             _validar_capacidad(
                 conn, plan.cuota_referencial, fila["CapacidadPago"], fecha
             )

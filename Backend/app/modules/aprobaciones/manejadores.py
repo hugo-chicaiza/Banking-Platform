@@ -24,6 +24,9 @@ from app.modules.productos.numeracion_aprobacion import (
     operacion as operacion_numeracion,
 )
 from app.modules.productos.programacion import operacion as operacion_productos
+from app.modules.productos.regla_calendario import (
+    operacion as operacion_regla_calendario,
+)
 
 
 class PropuestaParametro(CamelModel):
@@ -140,7 +143,13 @@ def registro_inicial() -> Registro:
     from app.modules.atm.redes import OPERACION_LIQUIDACION as OPERACION_LIQUIDACION_RED
     from app.modules.auditoria.alertas import OPERACION_REGLA_ALERTA
     from app.modules.auth.aprobacion_alta import operacion as operacion_alta
+    from app.modules.auth.aprobacion_alta import (
+        operacion_administrador as alta_administrador,
+    )
     from app.modules.auth.aprobacion_roles import operacion as operacion_roles
+    from app.modules.auth.aprobacion_roles import (
+        operacion_administrador as rol_administrador,
+    )
     from app.modules.caja.aprobacion_monetaria import OPERACION as operacion_monetaria
     from app.modules.caja.limite_efectivo import OPERACION as limite_efectivo_caja
     from app.modules.catalogos.aprobacion import operaciones as operaciones_catalogo
@@ -188,6 +197,8 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_DIRECTORIO)
     registro.agregar(operacion_limites)
     registro.agregar(alta_encargo)
+    registro.agregar(rol_administrador())
+    registro.agregar(alta_administrador())
     registro.agregar(
         Operacion(
             "PAR-EDITAR",
@@ -210,6 +221,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_IMPUESTO)
     registro.agregar(OPERACION_DESBLOQUEO)
     registro.agregar(operacion_productos())
+    registro.agregar(operacion_regla_calendario())
     registro.agregar(operacion_numeracion())
     registro.agregar(credito.OPERACION)
     registro.agregar(OPERACION_CORTE)

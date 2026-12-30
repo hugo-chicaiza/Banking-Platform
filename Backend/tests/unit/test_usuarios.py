@@ -388,6 +388,7 @@ def base(monkeypatch) -> _Base:
         "vincular_por_id": vincular_por_id,
         "contar_activos_vinculados": contar_activos_vinculados,
         "bloquear_cambios_administrativos": lambda _conn: True,
+        "cambio_roles_en_recuperacion": lambda *_: False,
         "bloqueo_vigente": bloqueo_vigente,
         "abrir_bloqueo": abrir_bloqueo,
         "cerrar_bloqueos": cerrar_bloqueos,
@@ -1374,7 +1375,8 @@ def test_cambiar_email_de_vinculado_actualiza_workos(client, base, workos):
 
     assert r.status_code == 200
     assert base.usuarios[2]["Email"] == "nuevo@correo.ec"
-    assert workos.llamadas == [
+    # La consulta de la membresía descarta que sea un administrador
+    assert [c for c in workos.llamadas if c[0] != "list_organization_memberships"] == [
         (
             "update_user",
             {
@@ -1807,6 +1809,7 @@ def test_bloquear_miembro_sin_vinculo_desactiva_y_corta_sesiones(client, base, w
 
 def test_cambiar_email_de_miembro_sin_vinculo_actualiza_workos(client, base, workos):
     _miembro_sin_vinculo(base, workos, rol="org-cajero")
+    base.usuarios[6]["RolesWorkOS"] = "CAJERO"
 
     r = client.patch(f"{BASE}/6", json={"email": "nuevo6@correo.ec"})
 

@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Mapping
 from decimal import Decimal
+from secrets import token_hex
 from typing import Any
 
 from sqlalchemy import Connection, bindparam, text
@@ -19,7 +20,9 @@ from app.core.security.operador import (
     exigir_agencia_autorizada,
     exigir_id_interno,
 )
+from app.modules.parametros import diseno_comprobante
 from app.modules.parametros.personalizacion_api import rotulo_cliente_para_comprobante
+from app.modules.transacciones import comprobante_verificacion
 from app.modules.transacciones.recibo_pdf import generar_recibo
 from app.modules.transacciones.repository import comision_de
 from app.modules.transacciones.service import transaccion_no_encontrada
@@ -303,20 +306,31 @@ def imprimir(conn: Connection, usuario: Usuario, id_transaccion: int, ip: str) -
                 if fila["RolPersona"] == "Titular" and not _es_reverso(fila)
                 else None
             )
+            codigo = None
+            if comprobante_verificacion.disponible(conn):
+                codigo = token_hex(16).upper()
+                lineas.append(("Código de verificación", codigo))
             contenido = generar_recibo(
                 institucion,
                 lineas,
                 fila["Estado"],
                 reimpresion,
                 rotulo_persona=rotulo or "En ventanilla",
+                diseno=diseno_comprobante.leer(conn),
             )
-            conn.execute(
-                text("""
-                    INSERT Transacciones.ComprobanteImpresion (IdTransaccion, Tipo, ImpresoPor)
-                    VALUES (:id, :tipo, :actor)
-                """),
-                {"id": id_transaccion, "tipo": tipo, "actor": actor},
-            )
+            parametros = {"id": id_transaccion, "tipo": tipo, "actor": actor}
+            if codigo is not None:
+                comprobante_verificacion.registrar_impresion(
+                    conn, parametros, codigo, contenido
+                )
+            else:
+                conn.execute(
+                    text("""
+                        INSERT Transacciones.ComprobanteImpresion (IdTransaccion, Tipo, ImpresoPor)
+                        VALUES (:id, :tipo, :actor)
+                    """),
+                    parametros,
+                )
             registro.id_registro = str(id_transaccion)
             try:
                 registro.confirmar(conn)

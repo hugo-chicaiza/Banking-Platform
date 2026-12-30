@@ -190,6 +190,8 @@ POST /api/v1/parametros/comisiones/{idComision}/impuestos
 POST /api/v1/parametros/exoneraciones
 POST /api/v1/parametros/feriados
 POST /api/v1/parametros/limites-operacion
+POST /api/v1/parametros/series-indices
+POST /api/v1/parametros/series-indices/{codigo}/valores
 POST /api/v1/productos
 POST /api/v1/productos/{id_producto}/subproductos
 POST /api/v1/pruebas/pin-block
@@ -257,6 +259,7 @@ PUT /api/v1/creditos/parametros-politica/{clave}
 PUT /api/v1/productos/subproductos/{id_sub_producto}/cupos
 PUT /api/v1/productos/subproductos/{id_sub_producto}/restricciones
 PUT /api/v1/productos/subproductos/{id_sub}/numeracion
+PUT /api/v1/productos/subproductos/{id_sub}/regla-calendario
 
 # Con los datos dobles la respuesta es un error 5xx
 DELETE /api/v1/productos/subproductos/{id_sub}/condiciones/{id_registro}
@@ -272,7 +275,6 @@ GET /api/v1/contabilidad/redenciones-aportes/control-anual
 GET /api/v1/creditos/parametros-politica
 GET /api/v1/creditos/refinanciaciones/pendientes
 GET /api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion
-GET /api/v1/cuentas/catalogos/motivos-bloqueo
 GET /api/v1/seguridad/permisos
 GET /api/v1/seguridad/roles
 POST /api/v1/clientes/alta-temporal

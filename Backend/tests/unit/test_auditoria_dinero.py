@@ -340,7 +340,7 @@ def test_el_reverso_conserva_el_evento_de_la_regla_de_alertas(monkeypatch):
         "exigir_control_denominaciones": None,
         "_validar_reverso": (original, 8, None, []),
         "_cuenta_activada": None,
-        "fecha_contable": 1,
+        "fijar_fecha_contable": 1,
         "bloquear_numeracion": True,
         "_insertar_espejo": 99,
         "_invertir_partidas": 3,

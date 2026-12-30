@@ -27,7 +27,7 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
-from app.modules.catalogos import tipos_direccion, vigencia_ubicaciones
+from app.modules.catalogos import tipos_direccion, vigencias
 from app.modules.catalogos.confirmacion import (
     CATALOGOS_CON_APROBACION,
     CATALOGOS_CON_CONFIRMACION,
@@ -87,6 +87,61 @@ class Catalogo:
 CATALOGOS: dict[str, Catalogo] = {
     c.clave: c
     for c in (
+        Catalogo(
+            clave="motivos-bloqueo-cuenta",
+            nombre="Motivos de bloqueo de cuenta",
+            descripcion="Motivos disponibles al bloquear una cuenta. El historial conserva el motivo registrado.",
+            tabla="Catalogo.MotivoBloqueoCuenta",
+            comun=True,
+            id_texto=True,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado
+                FROM Catalogo.MotivoBloqueoCuenta ORDER BY Nombre,Codigo
+            """,
+            actualizar="""
+                UPDATE Catalogo.MotivoBloqueoCuenta
+                SET Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
+                WHERE Codigo=:id
+            """,
+        ),
+        Catalogo(
+            clave="motivos-rechazo-interbancario",
+            nombre="Motivos de rechazo interbancario",
+            descripcion="Motivos disponibles para resultados nuevos de órdenes interbancarias.",
+            tabla="Catalogo.InterbancariaMotivoRechazo",
+            comun=True,
+            id_texto=True,
+            campos=(Campo("codigo", "Código"), Campo("descripcion", "Descripción")),
+            listar="""
+                SELECT Codigo AS id,Codigo AS codigo,Descripcion AS descripcion,
+                       CASE WHEN Activo=1 THEN 'A' ELSE 'I' END AS estado
+                FROM Catalogo.InterbancariaMotivoRechazo ORDER BY Codigo
+            """,
+            actualizar="""
+                UPDATE Catalogo.InterbancariaMotivoRechazo
+                SET Activo = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activo END
+                WHERE Codigo=:id
+            """,
+        ),
+        Catalogo(
+            clave="instituciones-financieras",
+            nombre="Instituciones financieras",
+            descripcion="Vigencia para nuevas órdenes. Las órdenes ya registradas conservan la institución asignada.",
+            tabla="Catalogo.InstitucionFinanciera",
+            comun=True,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Institución")),
+            listar="""
+                SELECT CAST(IdInstitucion AS varchar(10)) AS id, Codigo AS codigo, Nombre AS nombre,
+                       CASE WHEN Activa=1 THEN 'A' ELSE 'I' END AS estado
+                FROM Catalogo.InstitucionFinanciera ORDER BY Nombre,IdInstitucion
+            """,
+            actualizar="""
+                UPDATE Catalogo.InstitucionFinanciera
+                SET Activa = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activa END
+                WHERE IdInstitucion=TRY_CAST(:id AS int)
+            """,
+        ),
         Catalogo(
             clave="tasas-interes",
             nombre="Tasas de interés",
@@ -671,6 +726,74 @@ _CAMPOS_VIGENCIA = (
     Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
     Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
 )
+_BLOQUEO_CUENTA_VIGENCIA = replace(
+    CATALOGOS["motivos-bloqueo-cuenta"],
+    campos=(*CATALOGOS["motivos-bloqueo-cuenta"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.MotivoBloqueoCuenta ORDER BY Nombre,Codigo
+    """,
+    actualizar="""
+        UPDATE Catalogo.MotivoBloqueoCuenta
+        SET Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.MotivoBloqueoCuenta WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
+_RECHAZO_INTERBANCARIO_VIGENCIA = replace(
+    CATALOGOS["motivos-rechazo-interbancario"],
+    campos=(*CATALOGOS["motivos-rechazo-interbancario"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id,Codigo AS codigo,Descripcion AS descripcion,
+               CASE WHEN Activo=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InterbancariaMotivoRechazo ORDER BY Codigo
+    """,
+    actualizar="""
+        UPDATE Catalogo.InterbancariaMotivoRechazo
+        SET Activo = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activo END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id,Codigo AS codigo,Descripcion AS descripcion,
+               CASE WHEN Activo=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InterbancariaMotivoRechazo WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
+_INSTITUCIONES_VIGENCIA = replace(
+    CATALOGOS["instituciones-financieras"],
+    campos=(*CATALOGOS["instituciones-financieras"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT CAST(IdInstitucion AS varchar(10)) AS id, Codigo AS codigo, Nombre AS nombre,
+               CASE WHEN Activa=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InstitucionFinanciera ORDER BY Nombre,IdInstitucion
+    """,
+    actualizar="""
+        UPDATE Catalogo.InstitucionFinanciera
+        SET Activa = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activa END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE IdInstitucion=TRY_CAST(:id AS int)
+    """,
+    bloquear_vigencia="""
+        SELECT CAST(IdInstitucion AS varchar(10)) AS id, Codigo AS codigo, Nombre AS nombre,
+               CASE WHEN Activa=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InstitucionFinanciera WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdInstitucion=TRY_CAST(:id AS int)
+    """,
+)
 _TIPOS_DIRECCION_VIGENCIA = replace(
     CATALOGOS["tipos-direccion"],
     campos=(*CATALOGOS["tipos-direccion"].campos, *_CAMPOS_VIGENCIA),
@@ -741,6 +864,41 @@ _CIUDADES_VIGENCIA = replace(
                CodigoPais AS codigoPais, Provincia AS provincia, Nombre AS nombre,
                VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
         FROM Catalogo.Ciudad WITH (UPDLOCK,HOLDLOCK) WHERE IdCiudad=TRY_CAST(:id AS int)
+    """,
+)
+
+
+_ANTECEDENTES_VIGENCIA = replace(
+    CATALOGOS["tipos-antecedente"],
+    campos=(*CATALOGOS["tipos-antecedente"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT CAST(IdTipoAntecedente AS varchar(10)) AS id,
+               CASE Estado WHEN 'Activo' THEN 'A' ELSE 'I' END AS estado,
+               GrupoCOIP AS grupoCoip, Nombre AS nombre, Categoria AS categoria,
+               PuedeImpedirVinculacion AS puedeImpedirVinculacion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoAntecedente
+        ORDER BY CASE WHEN GrupoCOIP IS NULL THEN 1 ELSE 0 END, GrupoCOIP, Nombre
+    """,
+    actualizar="""
+        UPDATE Catalogo.TipoAntecedente SET
+            Nombre = CASE WHEN :c_nombre=1 THEN :nombre ELSE Nombre END,
+            GrupoCOIP = CASE WHEN :c_grupoCoip=1 THEN :grupoCoip ELSE GrupoCOIP END,
+            Estado = CASE WHEN :c_estado=1
+                         THEN CASE :estado WHEN 'A' THEN 'Activo' ELSE 'Inactivo' END
+                         ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE IdTipoAntecedente=TRY_CAST(:id AS int)
+    """,
+    bloquear_vigencia="""
+        SELECT CAST(IdTipoAntecedente AS varchar(10)) AS id,
+               CASE Estado WHEN 'Activo' THEN 'A' ELSE 'I' END AS estado,
+               GrupoCOIP AS grupoCoip, Nombre AS nombre, Categoria AS categoria,
+               PuedeImpedirVinculacion AS puedeImpedirVinculacion,
+               VigenciaDesde AS vigenciaDesde, VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.TipoAntecedente WITH (UPDLOCK,HOLDLOCK)
+        WHERE IdTipoAntecedente=TRY_CAST(:id AS int)
     """,
 )
 
@@ -831,14 +989,26 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
-        if clave == "paises" and vigencia_ubicaciones.instalada(
-            conn, "Catalogo.Paises"
+        if clave == "motivos-bloqueo-cuenta" and vigencias.instalada(
+            conn, catalogo.tabla
         ):
+            return _BLOQUEO_CUENTA_VIGENCIA
+        if clave == "motivos-rechazo-interbancario" and vigencias.instalada(
+            conn, catalogo.tabla
+        ):
+            return _RECHAZO_INTERBANCARIO_VIGENCIA
+        if clave == "instituciones-financieras" and vigencias.instalada(
+            conn, "Catalogo.InstitucionFinanciera"
+        ):
+            return _INSTITUCIONES_VIGENCIA
+        if clave == "paises" and vigencias.instalada(conn, "Catalogo.Paises"):
             return _PAISES_VIGENCIA
-        if clave == "ciudades" and vigencia_ubicaciones.instalada(
-            conn, "Catalogo.Ciudad"
-        ):
+        if clave == "ciudades" and vigencias.instalada(conn, "Catalogo.Ciudad"):
             return _CIUDADES_VIGENCIA
+        if clave == "tipos-antecedente" and vigencias.instalada(
+            conn, "Catalogo.TipoAntecedente"
+        ):
+            return _ANTECEDENTES_VIGENCIA
     return catalogo
 
 
@@ -1520,7 +1690,7 @@ _ALTA_BAJA: dict[str, AltaBaja] = {
 _DUPLICADO = re.compile(r"\((2627|2601)\)")
 _REFERENCIA = re.compile(r"\(547\)")
 
-_ALTA_UBICACION = {
+_ALTA_CON_VIGENCIA = {
     "paises": """
         INSERT INTO Catalogo.Paises (CodigoPais,CodigoNumerico,NombrePais,VigenciaDesde,VigenciaHasta)
         OUTPUT inserted.CodigoPais
@@ -1531,15 +1701,22 @@ _ALTA_UBICACION = {
         OUTPUT CAST(inserted.IdCiudad AS varchar(10))
         VALUES (:codigoPais,:provincia,:nombre,:vigenciaDesde,:vigenciaHasta)
     """,
+    "tipos-antecedente": """
+        INSERT INTO Catalogo.TipoAntecedente
+            (Nombre,GrupoCOIP,Categoria,PuedeImpedirVinculacion,VigenciaDesde,VigenciaHasta)
+        OUTPUT CAST(inserted.IdTipoAntecedente AS varchar(10))
+        VALUES (:nombre,:grupoCoip,:categoria,CASE :categoria WHEN 'Critico' THEN 1 ELSE 0 END,
+                :vigenciaDesde,:vigenciaHasta)
+    """,
 }
 
 
 def _configuracion_alta(catalogo: Catalogo) -> AltaBaja:
     alta = _ALTA_BAJA.get(catalogo.clave, AltaBaja())
-    insertar_ubicacion = _ALTA_UBICACION.get(catalogo.clave)
-    if insertar_ubicacion and catalogo.bloquear_vigencia is not None:
+    insertar_con_fechas = _ALTA_CON_VIGENCIA.get(catalogo.clave)
+    if insertar_con_fechas and catalogo.bloquear_vigencia is not None:
         return replace(
-            alta, campos=(*alta.campos, *_CAMPOS_VIGENCIA), insertar=insertar_ubicacion
+            alta, campos=(*alta.campos, *_CAMPOS_VIGENCIA), insertar=insertar_con_fechas
         )
     return alta
 
@@ -1616,7 +1793,7 @@ def validar_alta_completa(
         if c.patron and isinstance(valores[c.nombre], str):
             valores[c.nombre] = valores[c.nombre].upper()
     _validar_alta(clave, valores)
-    if clave in _ALTA_UBICACION:
+    if clave in _ALTA_CON_VIGENCIA:
         _validar_vigencia(valores)
     return alta, valores
 
@@ -1657,7 +1834,7 @@ def crear(
                     valores.get(campo) is not None
                     for campo in ("vigenciaDesde", "vigenciaHasta")
                 )
-                and clave in _ALTA_UBICACION
+                and clave in _ALTA_CON_VIGENCIA
             ):
                 registro.confirmar(
                     conn, cambios={"despues": json.loads(_json(valores))}

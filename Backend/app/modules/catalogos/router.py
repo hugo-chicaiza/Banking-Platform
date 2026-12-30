@@ -421,9 +421,18 @@ def listar_actividades_economicas(conn: Db) -> Any:
     return repository.listar_actividades_economicas(conn)
 
 
-@router.get("/tipos-antecedente", response_model=list[TipoAntecedente])
-def listar_tipos_antecedente(conn: Db) -> Any:
-    return repository.listar_tipos_antecedente(conn)
+@router.get(
+    "/tipos-antecedente",
+    response_model=list[TipoAntecedente],
+    dependencies=[Depends(solo_parametros("incluirHistoricos"))],
+)
+def listar_tipos_antecedente(
+    conn: Db,
+    incluir_historicos: Annotated[bool, Query(alias="incluirHistoricos")] = False,
+) -> Any:
+    return repository.listar_tipos_antecedente(
+        conn, incluir_historicos=incluir_historicos
+    )
 
 
 @router.get(

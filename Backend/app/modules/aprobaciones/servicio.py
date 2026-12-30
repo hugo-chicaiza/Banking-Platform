@@ -38,9 +38,11 @@ _ESTADOS_DEFINITIVOS = frozenset({400, 403, 404, 409, 422})
 # Rechazos que no prueban que la operacion no se aplico: nunca cierran como Fallida.
 _INCIERTOS = frozenset({"CONTENIDO_ALTERADO"})
 _CODIGO = re.compile(r"[A-Z0-9_]{1,60}")
-# No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, y
-# el alta de encargos no se encadena
-NO_DELEGABLES = frozenset({"CON-CORTE-E201", "ORG-ENCARGO"})
+# No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, el
+# alta de encargos no se encadena y Administrador lo aprueba otro administrador
+NO_DELEGABLES = frozenset(
+    {"CON-CORTE-E201", "ORG-ENCARGO", "SEG-ADMIN-ROL", "SEG-ADMIN-ALTA"}
+)
 
 
 @dataclass(frozen=True)
@@ -1208,22 +1210,33 @@ class Servicio:
         self, id_: int, org: str, motivo: str, contexto: ContextoAuditoria
     ) -> None:
         with self.seguridad.begin() as seg:
-            fila = repo.obtener(seg, id_, org, True)
-            if fila["Estado"] != "Pendiente":
-                return
-            seg.execute(
-                repo.consulta(
-                    "UPDATE Seguridad.SolicitudAprobacion SET Estado='Cancelada',EnCurso=0,FechaResolucion=SYSUTCDATETIME(),CodigoError=:error WHERE IdSolicitud=:id AND Estado='Pendiente'"
-                ),
-                {"id": id_, "error": motivo},
-            )
-            repo.evento(seg, id_, "Pendiente", "Cancelada", None, None, None, motivo)
-            encolar(
-                seg,
-                "APR_SOLICITUD_CANCELADA",
-                None,
-                id_,
-                fila["IdAgencia"],
-                contexto,
-                {"motivo": motivo},
-            )
+            self.cancelar_en(seg, id_, org, motivo, contexto)
+
+    @staticmethod
+    def cancelar_en(
+        seg: Connection,
+        id_: int,
+        org: str,
+        motivo: str,
+        contexto: ContextoAuditoria,
+    ) -> None:
+        """`cancelar_sistema` dentro de la transacción de quien llama."""
+        fila = repo.obtener(seg, id_, org, True)
+        if fila["Estado"] != "Pendiente":
+            return
+        seg.execute(
+            repo.consulta(
+                "UPDATE Seguridad.SolicitudAprobacion SET Estado='Cancelada',EnCurso=0,FechaResolucion=SYSUTCDATETIME(),CodigoError=:error WHERE IdSolicitud=:id AND Estado='Pendiente'"
+            ),
+            {"id": id_, "error": motivo},
+        )
+        repo.evento(seg, id_, "Pendiente", "Cancelada", None, None, None, motivo)
+        encolar(
+            seg,
+            "APR_SOLICITUD_CANCELADA",
+            None,
+            id_,
+            fila["IdAgencia"],
+            contexto,
+            {"motivo": motivo},
+        )

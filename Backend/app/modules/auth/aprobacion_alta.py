@@ -21,9 +21,11 @@ from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.auth import agencias, politica_roles, service
+from app.modules.auth.aprobacion_roles import PERMISO_ADMINISTRADOR
 from app.modules.auth.schemas import UsuarioCreate
 
 CODIGO = "SEG-USUARIO-ALTA"
+CODIGO_ADMINISTRADOR = "SEG-ADMIN-ALTA"
 TIPO = "AltaUsuario"
 VERSION = "1"
 
@@ -56,13 +58,8 @@ def contexto_aplicacion() -> Iterator[None]:
                         text("""
                             SELECT 1 FROM Seguridad.AprobacionAplicada
                             WHERE IdSolicitud=:id AND IdOrganizacion=:org
-                              AND CodigoTransaccion=:codigo
                         """),
-                        {
-                            "id": efecto.solicitud,
-                            "org": efecto.organizacion,
-                            "codigo": CODIGO,
-                        },
+                        {"id": efecto.solicitud, "org": efecto.organizacion},
                     ).scalar()
             except SQLAlchemyError:
                 # Si el commit es incierto, la cola conserva la solicitud en recuperación.
@@ -116,6 +113,16 @@ def _confirmar_sin_efecto(
 
 
 class AltaUsuario:
+    def __init__(self, administrador: bool = False) -> None:
+        self.administrador = administrador
+
+    def _autorizada(self, datos: UsuarioCreate, roles: tuple[str, ...]) -> bool:
+        if not self.administrador:
+            return requiere_aprobacion(datos, roles)
+        # Con política activa, sus niveles e incompatibilidades siguen valiendo
+        requiere_aprobacion(datos, roles)
+        return datos.rol == "ADMIN"
+
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
         return VERSION
 
@@ -123,6 +130,8 @@ class AltaUsuario:
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
     ) -> Plan:
         datos = UsuarioCreate.model_validate(contenido)
+        if self.administrador and datos.rol != "ADMIN":
+            raise problema(422, "DATOS_INVALIDOS", "El alta no es de Administrador.")
         _validar_alta(conn, datos, objetivo)
         return Plan(
             datos.model_dump(mode="json", by_alias=True),
@@ -142,7 +151,11 @@ class AltaUsuario:
         organizacion = get_organizacion_id()
         actor = identidad.vigente(solicitante, organizacion)
         datos = UsuarioCreate.model_validate(contenido, context=ALMACENADO)
-        if not actor.global_admin or not requiere_aprobacion(datos, actor.roles):
+        # Administrador lo pide cualquier administrador, también el que opera en caja
+        autorizado = (
+            "ADMIN" in actor.roles if self.administrador else actor.global_admin
+        )
+        if not autorizado or not self._autorizada(datos, actor.roles):
             raise problema(403, "SIN_PERMISO", "El alta ya no está autorizada.")
         service._serializar_cambios_administrativos(conn)
         _validar_alta(conn, datos, objetivo)
@@ -167,20 +180,34 @@ class AltaUsuario:
         _invitacion.set(InvitacionAplicada(id_solicitud, organizacion, invitacion.id))
 
 
+def _operacion(codigo: str, permiso: str, manejador: AltaUsuario) -> Operacion:
+    return Operacion(
+        codigo,
+        TIPO,
+        "seguridad",
+        frozenset({"ADMIN"}),
+        permiso,
+        manejador,
+        solicitud_directa=False,
+        aplicar_diferido=True,
+        contexto_aplicacion=contexto_aplicacion,
+        confirmar_sin_efecto=_confirmar_sin_efecto,
+        codigos_excluyentes=frozenset({CODIGO, CODIGO_ADMINISTRADOR}) - {codigo},
+        roles_aprobacion=(
+            frozenset({"ADMIN"}) if codigo == CODIGO_ADMINISTRADOR else None
+        ),
+    )
+
+
+def operacion_administrador() -> Operacion:
+    return _operacion(
+        CODIGO_ADMINISTRADOR, PERMISO_ADMINISTRADOR, AltaUsuario(administrador=True)
+    )
+
+
 def operacion() -> Operacion | None:
     settings = get_settings()
     permiso = settings.e104_permiso_aprobar_roles.strip()
     if not settings.e104_politica_roles_activa or not permiso:
         return None
-    return Operacion(
-        CODIGO,
-        TIPO,
-        "seguridad",
-        frozenset({"ADMIN"}),
-        permiso,
-        AltaUsuario(),
-        solicitud_directa=False,
-        aplicar_diferido=True,
-        contexto_aplicacion=contexto_aplicacion,
-        confirmar_sin_efecto=_confirmar_sin_efecto,
-    )
+    return _operacion(CODIGO, permiso, AltaUsuario())

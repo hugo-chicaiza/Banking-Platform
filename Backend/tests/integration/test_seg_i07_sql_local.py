@@ -229,3 +229,239 @@ def test_fraccionamiento_concurrencia_y_consumo(laboratorio, monkeypatch):
         carreras = list(pool.map(lambda _: descargar(2, filas=1000), range(2)))
     assert sum(isinstance(r, str) and len(r) == 32 for r in carreras) == 1
     assert [r.status_code for r in carreras if isinstance(r, Response)] == [202]
+
+
+@pytest.mark.parametrize("formato", ["csv", "pdf"])
+def test_corte_real_bitacora(laboratorio, monkeypatch, formato):
+    """SQL Server aislado. La aprobación y las lecturas añaden filas al propio informe."""
+    import json
+    from dataclasses import replace
+    from datetime import UTC, datetime, timedelta
+    from io import BytesIO
+
+    from fastapi import HTTPException, Request
+    from pypdf import PdfReader
+
+    from app.core.security import audit
+    from app.core.trazabilidad import en_traza
+    from app.modules.aprobaciones import router
+    from app.modules.aprobaciones.auditoria import ContextoAuditoria
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.aprobaciones.manejadores import registro_inicial
+    from app.modules.aprobaciones.servicio import Servicio
+    from app.modules.auditoria import router as api
+    from app.modules.auditoria import service
+    from app.modules.auditoria.schemas import FiltrosExportacion
+
+    motor = laboratorio
+    with motor.begin() as c:
+        c.exec_driver_sql("CREATE SCHEMA Organizacion")
+        c.exec_driver_sql(
+            "CREATE TABLE Organizacion.Usuarios(UsuarioID int,Nombres nvarchar(20),Apellidos nvarchar(20))"
+        )
+        c.exec_driver_sql(
+            "ALTER TABLE Auditoria.Auditoria ADD AuditoriaID int IDENTITY, IdCorrelacion varchar(64)"
+        )
+        c.exec_driver_sql("""ALTER VIEW Auditoria.vw_Bitacora AS
+         SELECT AuditoriaID,NULL IdEvento,CodigoEvento,CodigoEvento NombreAccion,FechaHoraUTC,
+         FechaHoraUTC FechaHora,UsuarioID,'001' IdAgencia,'WEB' Canal,'127.0.0.1' DireccionIP,
+         'Exitoso' Resultado,NULL TipoObjetivo,NULL TablaAfectada,NULL IdObjetivo,NULL IDRegistro,
+         IdCorrelacion,CodigoEvento Descripcion,0 FormatoAnterior FROM Auditoria.Auditoria""")
+        c.exec_driver_sql(
+            "CREATE VIEW Auditoria.vw_EventoDetalle AS SELECT AuditoriaID, Cambios Contenido FROM Auditoria.Auditoria"
+        )
+    solicitante = Actor(
+        "u", "org", "Persona", 7, ("ADMIN",), frozenset({"org-exportar"}), ("001",)
+    )
+    supervisor = Actor(
+        "v",
+        "org",
+        "Supervisor",
+        8,
+        ("SUPERVISOR",),
+        frozenset({"seg-exportar-aprobar"}),
+        ("001",),
+    )
+    cola = Servicio(
+        motor,
+        motor,
+        registro_inicial(),
+        resolver=lambda sujeto, org: solicitante if sujeto == "u" else supervisor,
+    )
+    monkeypatch.setattr(router, "actual", lambda _: solicitante)
+    monkeypatch.setattr(router, "servicio", lambda: cola)
+    monkeypatch.setattr(exp, "get_engine", lambda _: motor)
+    monkeypatch.setattr(service.general, "valor", lambda *_: 31)
+    monkeypatch.setattr(api.pdf_tool, "institucion_actual", lambda _: "Prueba")
+
+    def registrar(c, evento):
+        from app.core.trazabilidad import trace_id
+
+        c.execute(
+            text("""INSERT Auditoria.Auditoria(IdEntidad,UsuarioID,CodigoEvento,Cambios,IdCorrelacion)
+          VALUES(:e,:actor,:codigo,:datos,:traza)"""),
+            {
+                "e": entidad.id_actual(),
+                "actor": evento.usuario,
+                "codigo": evento.accion,
+                "datos": cambios_json(evento.cambios),
+                "traza": trace_id(),
+            },
+        )
+
+    monkeypatch.setattr(exp, "registrar_en_transaccion", registrar)
+    monkeypatch.setattr(audit, "registrar_en_transaccion", registrar)
+    u = Usuario(
+        "u",
+        "sid",
+        "org",
+        "Prueba",
+        "",
+        ("ADMIN",),
+        ("org-exportar",),
+        id_interno=7,
+        id_agencia="001",
+    )
+    nuevo = replace(u, id_sesion="otra")
+    peticion = Request({"type": "http", "headers": [], "client": ("127.0.0.1", 0)})
+    hoy = datetime.now(UTC).date()
+    filtros = FiltrosExportacion(
+        desde=hoy - timedelta(days=1), hasta=hoy, formato=formato
+    )
+    with entidad.en_entidad(entidad.Entidad(1)), en_traza("solicitud"):
+        previo = "CSV" if formato == "pdf" else "PDF"
+        assert exp.controlar(u, "", "otro", previo, 500, []) == ""
+        with motor.begin() as c:
+            c.exec_driver_sql("""INSERT Auditoria.Auditoria(IdEntidad,UsuarioID,CodigoEvento)
+               SELECT TOP(499) 1,7,'ORIGINAL' FROM sys.all_objects""")
+        with motor.connect() as c:
+            r = api.exportar_eventos(filtros, peticion, c, c, u)
+            assert r.status_code == 202
+            id_ = json.loads(bytes(r.body))["idSolicitud"]
+        with motor.connect() as c:
+            contenido = json.loads(
+                c.scalar(text("SELECT Contenido FROM Seguridad.SolicitudAprobacion"))
+            )
+            assert len(contenido["cambio"]["corte"]["ids"]) == 500
+            assert "corte" not in contenido["despues"]
+            assert "ORIGINAL" not in str(contenido)
+            assert (
+                c.scalar(
+                    text(
+                        "SELECT JSON_VALUE(Contenido,'$.correlacion') FROM Auditoria.EventoPendiente WHERE CodigoEvento='APR_SOLICITUD_CREADA'"
+                    )
+                )
+                == "solicitud"
+            )
+        cola.aprobar(supervisor, id_, None, ContextoAuditoria("otro", "", "aprobacion"))
+        with motor.begin() as c:
+            c.exec_driver_sql("""INSERT Auditoria.Auditoria(IdEntidad,UsuarioID,CodigoEvento)
+              SELECT 1,8,CodigoEvento FROM Auditoria.EventoPendiente""")
+            assert c.scalar(text("SELECT COUNT(*) FROM Auditoria.Auditoria")) > 500
+        with motor.connect() as c:
+            assert (
+                api.estado_exportacion(id_, peticion, c, nuevo).estado == "disponible"
+            )
+            assert (
+                api.estado_exportacion(
+                    id_, peticion, c, replace(nuevo, id_agencia="002")
+                ).estado
+                == "incompatible"
+            )
+            for ajeno in (
+                replace(nuevo, id_interno=8),
+                replace(nuevo, id_organizacion="otra"),
+                replace(nuevo, id_usuario="otro"),
+            ):
+                with pytest.raises(HTTPException) as exc:
+                    api.estado_exportacion(id_, peticion, c, ajeno)
+                assert exc.value.status_code == 404
+        with motor.begin() as c:
+            c.exec_driver_sql(
+                "UPDATE Auditoria.Auditoria SET CodigoEvento='CAMBIO' WHERE AuditoriaID=2"
+            )
+        with motor.connect() as c:
+            assert (
+                api.estado_exportacion(id_, peticion, c, nuevo).estado
+                == "contenido_no_reproducible"
+            )
+            with pytest.raises(HTTPException) as exc:
+                api.descargar_exportacion(id_, peticion, c, nuevo)
+            assert exc.value.status_code == 409
+        with motor.begin() as c:
+            c.exec_driver_sql(
+                "UPDATE Auditoria.Auditoria SET CodigoEvento='ORIGINAL' WHERE AuditoriaID=2"
+            )
+        with monkeypatch.context() as m:
+
+            def fallar(*_):
+                raise RuntimeError("sin bitácora")
+
+            m.setattr(exp, "registrar_en_transaccion", fallar)
+            with (
+                motor.connect() as c,
+                pytest.raises(RuntimeError, match="sin bitácora"),
+            ):
+                api.descargar_exportacion(id_, peticion, c, nuevo)
+    with (
+        entidad.en_entidad(entidad.Entidad(2)),
+        motor.connect() as c,
+        pytest.raises(HTTPException) as exc,
+    ):
+        api.estado_exportacion(id_, peticion, c, nuevo)
+    assert exc.value.status_code == 404
+
+    def descargar(i):
+        with (
+            entidad.en_entidad(entidad.Entidad(1)),
+            motor.connect() as c,
+            en_traza(f"descarga-{i}"),
+        ):
+            try:
+                return api.descargar_exportacion(id_, peticion, c, nuevo)
+            except HTTPException as error:
+                return error
+
+    with ThreadPoolExecutor(2) as pool:
+        resultados = list(pool.map(descargar, [1, 2]))
+    assert sorted(r.status_code for r in resultados) == [200, 409]
+    archivo = next(bytes(r.body) for r in resultados if isinstance(r, Response))
+    texto = (
+        archivo.decode()
+        if formato == "csv"
+        else " ".join(p.extract_text() for p in PdfReader(BytesIO(archivo)).pages)
+    )
+    assert (
+        "SEG-" in texto
+        and "ORIGINAL" in texto
+        and "APR_SOLICITUD" not in texto
+        and "SEG_EXPORT_APROBADA" not in texto
+    )
+    with entidad.en_entidad(entidad.Entidad(1)), motor.connect() as c:
+        assert api.estado_exportacion(id_, peticion, c, nuevo).estado == "consumida"
+        assert c.scalar(text("SELECT COUNT(*) FROM Seguridad.SolicitudAprobacion")) == 1
+        assert (
+            c.scalar(
+                text(
+                    "SELECT COUNT(*) FROM Auditoria.Auditoria WHERE CodigoEvento='AUD_EXPORTACION'"
+                )
+            )
+            == 1
+        )
+        assert (
+            c.scalar(
+                text(
+                    "SELECT COUNT(*) FROM Auditoria.Auditoria WHERE JSON_VALUE(Cambios,'$.solicitud')=:s"
+                ),
+                {"s": str(id_)},
+            )
+            == 1
+        )
+        assert (
+            c.scalar(
+                text(
+                    "SELECT COUNT(DISTINCT IdCorrelacion) FROM Auditoria.Auditoria WHERE IdCorrelacion LIKE 'descarga-%'"
+                )
+            )
+            == 1
+        )

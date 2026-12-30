@@ -40,9 +40,12 @@ _CAMPOS = text("""
     FROM Parametros.CampoAdicional c
     JOIN Parametros.CampoRol r ON r.IdEntidad=c.IdEntidad AND r.IdCampo=c.IdCampo
     LEFT JOIN Parametros.CampoValor v ON v.IdEntidad=c.IdEntidad AND v.IdCampo=c.IdCampo
-        AND v.ClaveRecurso=:recurso
+        AND v.ClaveRecurso=:recurso AND :leer_valores=1
     WHERE c.IdEntidad=:entidad AND c.Ambito=:ambito AND c.Activo=1
       AND (:incluir_personales=1 OR c.EsPersonal=0)
+      AND (:solo_personales=0 OR c.EsPersonal=1)
+      AND (:clave IS NULL OR c.Clave=:clave)
+      AND (:id_campo IS NULL OR c.IdCampo=:id_campo)
     ORDER BY c.Clave,r.Rol
 """)
 _GUARDAR = text("""
@@ -74,11 +77,26 @@ def exigir_esquema(conn: Connection) -> None:
 
 
 def cargar_campos(
-    conn: Connection, datos: dict[str, Any], *, incluir_personales: bool = True
+    conn: Connection,
+    datos: dict[str, Any],
+    *,
+    incluir_personales: bool = True,
+    solo_personales: bool = False,
+    leer_valores: bool = True,
+    clave: str | None = None,
+    id_campo: int | None = None,
 ) -> list[Vinculo]:
     grupos: dict[int, list[RowMapping]] = {}
     for fila in conn.execute(
-        _CAMPOS, {**datos, "incluir_personales": incluir_personales}
+        _CAMPOS,
+        {
+            **datos,
+            "incluir_personales": incluir_personales,
+            "solo_personales": solo_personales,
+            "leer_valores": leer_valores,
+            "clave": clave,
+            "id_campo": id_campo,
+        },
     ).mappings():
         grupos.setdefault(fila["IdCampo"], []).append(fila)
     return [_vinculo(id_, filas) for id_, filas in grupos.items()]
