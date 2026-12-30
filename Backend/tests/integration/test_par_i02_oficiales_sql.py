@@ -182,7 +182,14 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
     app.dependency_overrides[cooperativa] = conexion
     monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
     monkeypatch.setattr(administracion, "funcion_pendiente", lambda *_: nullcontext())
-    monkeypatch.setattr(administracion, "_opciones_dinamicas", lambda *_: [])
+    obtener_opciones = administracion._opciones_dinamicas
+    monkeypatch.setattr(
+        administracion,
+        "_opciones_dinamicas",
+        lambda conn, origen: (
+            obtener_opciones(conn, origen) if origen == "paises" else []
+        ),
+    )
     monkeypatch.setattr(audit, "registrar", lambda *_: None)
     usuario = usuario_con_roles("ADMIN")
     cuerpo = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
@@ -232,6 +239,15 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
                     assert {f["codigoPais"] for f in paises.json()} == (
                         {"AAA", "BBB"} if diario else {"AAA"}
                     )
+                    descriptor = http.get("/catalogos/administracion")
+                    assert descriptor.status_code == 200, descriptor.json()
+                    [ciudad] = [
+                        c for c in descriptor.json() if c["clave"] == "ciudades"
+                    ]
+                    [pais] = [
+                        c for c in ciudad["camposAlta"] if c["nombre"] == "codigoPais"
+                    ]
+                    assert pais["opciones"] == (["AAA", "BBB"] if diario else ["AAA"])
                     ciudades = http.get("/catalogos/paises/AAA/ciudades?q=CIUDAD")
                     assert ciudades.status_code == 200, ciudades.json()
                     assert {f["idCiudad"] for f in ciudades.json()} == (
@@ -261,6 +277,14 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
         )
         assert alta_pais.status_code == 201, alta_pais.json()
         assert alta_pais.json()["vigenciaDesde"] == cuerpo["vigenciaDesde"]
+        no_vigente = http.post(
+            "/catalogos/administracion/ciudades",
+            json={"codigoPais": "CCC", "provincia": "Provincia", "nombre": "Inválida"},
+        )
+        assert (no_vigente.status_code, no_vigente.json()["code"]) == (
+            422,
+            "REFERENCIA_INVALIDA",
+        )
         alta_ciudad = http.post(
             "/catalogos/administracion/ciudades",
             json={

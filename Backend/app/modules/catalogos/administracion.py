@@ -27,7 +27,12 @@ from sqlalchemy.exc import DBAPIError
 from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
-from app.modules.catalogos import tipos_direccion, vigencias
+from app.modules.catalogos import (
+    repository,
+    tipos_direccion,
+    vigencia_ubicaciones,
+    vigencias,
+)
 from app.modules.catalogos.confirmacion import (
     CATALOGOS_CON_APROBACION,
     CATALOGOS_CON_CONFIRMACION,
@@ -929,7 +934,6 @@ _OPCIONES_DINAMICAS = {
     "categorias-servicio": (
         "SELECT Codigo FROM Transacciones.CategoriaServicio ORDER BY PermiteCobro, Codigo"
     ),
-    "paises": "SELECT CodigoPais FROM Catalogo.Paises WHERE Estado = 'A' ORDER BY CodigoPais",
     "secciones-ciiu": (
         "SELECT CodigoCIIU FROM Catalogo.ActividadEconomica"
         " WHERE Nivel = 1 AND Estado = 'A' AND VersionCIIU = '4.0' ORDER BY CodigoCIIU"
@@ -938,8 +942,12 @@ _OPCIONES_DINAMICAS = {
 
 
 def _opciones_dinamicas(conn: Connection | None, origen: str) -> list[str]:
+    if conn is None:
+        return []
+    if origen == "paises":
+        return sorted(pais["codigo_pais"] for pais in repository.listar_paises(conn))
     sql = _OPCIONES_DINAMICAS.get(origen)
-    if conn is None or sql is None:
+    if sql is None:
         return []
     return [str(c) for c in conn.execute(text(sql)).scalars()]
 
@@ -1827,6 +1835,10 @@ def crear(
         cambios={"despues": _salida(valores)},
     ) as registro:
         try:
+            if clave == "ciudades" and not vigencia_ubicaciones.pais_seleccionable(
+                conn, valores["codigoPais"], bloquear=True
+            ):
+                raise problema(422, "REFERENCIA_INVALIDA", "Elija un país vigente.")
             id_ = insertar(conn, alta, valores)
             registro.id_registro = id_
             if (
