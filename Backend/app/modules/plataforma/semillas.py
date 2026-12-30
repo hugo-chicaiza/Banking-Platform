@@ -528,7 +528,10 @@ EXCLUIDAS = {
 # listas de siembra o en EXCLUIDAS (lo exige scripts.revisar_filtro_entidad).
 SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
     "cooperativa": {
-        "Sistema": "ArchivoDefinicion ArchivoProgramacion Lote LoteFila",
+        "Sistema": (
+            "ArchivoDefinicion ArchivoProgramacion Lote LoteFila "
+            "Absorcion AbsorcionEquivalencia AbsorcionNumero AbsorcionCuadre"
+        ),
         "ATM": (
             "ATM CuadreATM Gaveta GavetaMovimiento LiquidacionRed PartidaRed "
             "SolicitudEfectivoATM"
