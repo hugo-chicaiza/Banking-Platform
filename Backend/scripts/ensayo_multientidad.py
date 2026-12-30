@@ -484,12 +484,13 @@ class DocumentosSinteticos:
     """Un documento por cooperativa en `coleccion`, con clave de cifrado de un solo uso:
     para comprobar que restaurar la 2 los recupera sin tocar los de la 1."""
 
-    def __init__(self, coleccion: Any) -> None:
+    def __init__(self, coleccion: Any, entidad_b: int = ENTIDAD_B) -> None:
         self.coleccion = coleccion
+        self.entidad_b = entidad_b
         clave = secrets.token_bytes(32)
         self.servicios = {
             e: ServicioDocumentos(AlmacenMongo(coleccion), clave, 10_000, e)
-            for e in (1, ENTIDAD_B)
+            for e in (1, entidad_b)
         }
         self.contenidos = {
             e: f"%PDF-1.4\n% sintetico {e}\n".encode() for e in self.servicios
@@ -520,7 +521,7 @@ class DocumentosSinteticos:
                     fallos.append(f"contenido distinto en la entidad {e}")
             except ErrorDocumento as exc:
                 fallos.append(f"la entidad {e} no lee el suyo: {type(exc).__name__}")
-            ajena = ENTIDAD_B if e == 1 else 1
+            ajena = self.entidad_b if e == 1 else 1
             try:
                 servicio.leer(self.claves[ajena])
                 fallos.append(f"la entidad {e} lee un documento de la {ajena}")
@@ -530,6 +531,8 @@ class DocumentosSinteticos:
 
 
 class Ensayo:
+    entidad_b = ENTIDAD_B
+
     def __init__(self, trabajo: Path) -> None:
         self.trabajo = trabajo
         self._carpeta = ""
@@ -1257,12 +1260,12 @@ class Ensayo:
     def semillas_dos_veces(self) -> None:
         from scripts import datos_sinteticos
 
-        datos_sinteticos.verificar_requisitos()
-        datos_sinteticos.registrar_entidad_b()
+        datos_sinteticos.verificar_requisitos(self.entidad_b)
+        datos_sinteticos.registrar_entidad_b(self.entidad_b)
         a = self.huellas(1)
-        primera = sembrar(ENTIDAD_B, plantilla=1)
-        b = self.huellas(ENTIDAD_B)
-        segunda = sembrar(ENTIDAD_B, plantilla=1)
+        primera = sembrar(self.entidad_b, plantilla=1)
+        b = self.huellas(self.entidad_b)
+        segunda = sembrar(self.entidad_b, plantilla=1)
         entidades.reiniciar_registro()
         print(
             f"   semillas: {sum(primera.insertadas.values())} filas y "
@@ -1271,7 +1274,9 @@ class Ensayo:
         )
         if sum(segunda.insertadas.values()):
             self.fallo("semillas: la segunda siembra insertó filas")
-        self.sin_cambios("semillas repetidas, entidad 2", b, self.huellas(ENTIDAD_B))
+        self.sin_cambios(
+            "semillas repetidas, entidad B", b, self.huellas(self.entidad_b)
+        )
         self.sin_cambios("semillas, entidad 1", a, self.huellas(1))
 
     def esperar_avisos(self) -> None:
@@ -1286,7 +1291,7 @@ class Ensayo:
                     entidad,
                     donde=_AVISOS_SIN_DESPACHAR,
                 )["Notificaciones.Envio"]
-                for entidad in (1, ENTIDAD_B)
+                for entidad in (1, self.entidad_b)
             )
 
         limite = time.monotonic() + ESPERA_AVISOS_S
@@ -1303,10 +1308,10 @@ class Ensayo:
         from scripts import datos_sinteticos
 
         confirmar = self.destinos()
-        datos_sinteticos.generar(confirmar)
+        datos_sinteticos.generar(confirmar, self.entidad_b)
         self.esperar_avisos()
         filas = self.particiones("cooperativa")
-        segunda = datos_sinteticos.generar(confirmar)
+        segunda = datos_sinteticos.generar(confirmar, self.entidad_b)
         self.esperar_avisos()
         if nuevos := sum(r.movimientos_nuevos for r in segunda):
             self.fallo(f"datos sintéticos repetidos: {nuevos} movimientos nuevos")
@@ -1315,7 +1320,7 @@ class Ensayo:
             self.fallo(
                 f"datos sintéticos repetidos: cambian {', '.join(distintas[:20])}"
             )
-        for entidad in (1, ENTIDAD_B):
+        for entidad in (1, self.entidad_b):
             socios = self.contar(
                 "cooperativa",
                 ["Clientes.Cliente"],
@@ -1334,7 +1339,7 @@ class Ensayo:
         from app.modules.clientes.schemas import ClienteBusqueda
 
         socios: dict[int, set[int]] = {}
-        marcas = {e: f"ensayo-consulta-{e}" for e in (1, ENTIDAD_B)}
+        marcas = {e: f"ensayo-consulta-{e}" for e in (1, self.entidad_b)}
         for e, marca in marcas.items():
             with en_entidad(Entidad(e)):
                 with get_engine("cooperativa").connect() as conn:
@@ -1356,8 +1361,10 @@ class Ensayo:
                             descripcion="Evento sintetico del ensayo",
                         ),
                     )
-        a, b = socios[1], socios[ENTIDAD_B]
-        print(f"   socios: {len(a)} vistos desde la 1 y {len(b)} desde la 2")
+        a, b = socios[1], socios[self.entidad_b]
+        print(
+            f"   socios: {len(a)} vistos desde la 1 y {len(b)} desde la {self.entidad_b}"
+        )
         if not a or not b:
             self.fallo("consulta por módulo, socios: sin datos en alguna entidad")
         if a & b:
@@ -1376,7 +1383,7 @@ class Ensayo:
                 self.fallo(f"consulta por módulo: la {e} no ve su evento")
             if e != de and ids:
                 self.fallo(f"consulta por módulo: la {e} ve un evento de la {de}")
-        with en_entidad(Entidad(ENTIDAD_B)):
+        with en_entidad(Entidad(self.entidad_b)):
             if a:
                 with get_engine("cooperativa").connect() as conn:
                     try:
@@ -1388,7 +1395,7 @@ class Ensayo:
             if eventos[1, 1]:
                 with get_engine("seguridad").connect() as conn:
                     if bitacora.obtener_evento(conn, eventos[1, 1][0]) is not None:
-                        self.fallo("consulta por módulo: la 2 abre un evento de la 1")
+                        self.fallo("consulta por módulo: B abre un evento ajeno")
 
     def documentos(self) -> Any:
         """Colección vacía del MongoDB desechable. `coleccion_desde` exige el sufijo."""
@@ -1407,59 +1414,62 @@ class Ensayo:
         return coleccion
 
     def alterar_b(self) -> None:
-        """Un cambio en cada base de la cooperativa 2, para que restaurar tenga qué hacer.
+        """Un cambio en cada base de la cooperativa B, para que restaurar tenga qué hacer.
         Sobre filas de la siembra: no depende de que los datos sintéticos salieran."""
         with self.conexion("cooperativa") as cursor:
             cursor.execute(
-                "DECLARE @e smallint = 2; "
-                "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e"
+                "DECLARE @e smallint = ?; "
+                "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e",
+                self.entidad_b,
             )
             cursor.execute(
                 "UPDATE Organizacion.Agencia SET Telefono = '000000000' "
-                "WHERE TipoAgencia = 'Matriz'"
+                "WHERE IdEntidad = ? AND TipoAgencia = 'Matriz'",
+                self.entidad_b,
             )
-        self.orden(
-            "seguridad",
-            "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "
-            "VALUES (2, 'ensayo')",
-        )
+        with self.conexion("seguridad") as cursor:
+            cursor.execute(
+                "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "
+                "VALUES (?, 'ensayo')",
+                self.entidad_b,
+            )
 
     def restaurar_b(self) -> None:
-        """Exporta la cooperativa 2 con sus documentos, la cambia, la restaura sola y
+        """Exporta la cooperativa B con sus documentos, la cambia, la restaura sola y
         compara las dos."""
         from scripts import datos_entidad
 
-        archivo = self.trabajo / "entidad_2.zip"
+        archivo = self.trabajo / f"entidad_{self.entidad_b}.zip"
         motor = datos_entidad.MotorSql()
         motores = datos_entidad.motores_desde(None)
         coleccion = self.documentos()
-        documentos = DocumentosSinteticos(coleccion)
-        a, b = self.huellas(1), self.huellas(ENTIDAD_B)
-        datos_entidad.exportar(motor, motores, archivo, ENTIDAD_B, coleccion)
+        documentos = DocumentosSinteticos(coleccion, self.entidad_b)
+        a, b = self.huellas(1), self.huellas(self.entidad_b)
+        datos_entidad.exportar(motor, motores, archivo, self.entidad_b, coleccion)
         self.alterar_b()
-        documentos.borrar(ENTIDAD_B)
-        alterada = cambios_de_huella(b, self.huellas(ENTIDAD_B))
+        documentos.borrar(self.entidad_b)
+        alterada = cambios_de_huella(b, self.huellas(self.entidad_b))
         for base in BASES:
             if not any(t.startswith(f"{base}.") for t in alterada):
-                self.fallo(f"restaurar la entidad 2: no se pudo cambiar {base}")
+                self.fallo(f"restaurar la entidad B: no se pudo cambiar {base}")
         resumen = datos_entidad.importar(
             motor,
             motores,
             archivo,
             coleccion,
-            id_entidad=ENTIDAD_B,
+            id_entidad=self.entidad_b,
             confirmar=self.destinos(),
             reemplazar=True,
         )
         for base in BASES:
-            print(f"   restaurar la entidad 2, {base}: {resumen[base]}")
+            print(f"   restaurar la entidad B, {base}: {resumen[base]}")
             if resumen[base] == "ya restaurada":
-                self.fallo(f"restaurar la entidad 2: {base} no restauró nada")
-        self.sin_cambios("entidad 2 restaurada", b, self.huellas(ENTIDAD_B))
-        self.sin_cambios("restaurar la entidad 2, entidad 1", a, self.huellas(1))
+                self.fallo(f"restaurar la entidad B: {base} no restauró nada")
+        self.sin_cambios("entidad B restaurada", b, self.huellas(self.entidad_b))
+        self.sin_cambios("restaurar B, entidad 1", a, self.huellas(1))
         for fallo in documentos.comprobar():
-            self.fallo(f"restaurar la entidad 2, documentos: {fallo}")
-        print(f"   restaurar la entidad 2, documentos: {resumen.get('documentos')}")
+            self.fallo(f"restaurar la entidad B, documentos: {fallo}")
+        print(f"   restaurar la entidad B, documentos: {resumen.get('documentos')}")
         archivo.unlink()
 
     def probar_con_datos(self) -> None:
@@ -1478,7 +1488,7 @@ class Ensayo:
             ("fuga por API", self.fuga_por_api),
             ("criterios con dos cooperativas", self.criterios),
             ("lotes por archivo", self.lotes),
-            ("exportar y restaurar la entidad 2", self.restaurar_b),
+            ("exportar y restaurar la entidad B", self.restaurar_b),
         ):
             try:
                 with self.paso(f"datos en B: {nombre}"):
@@ -1504,6 +1514,7 @@ class Ensayo:
         proceso = subprocess.run(  # nosec B603
             [sys.executable, "-m", modulo],
             cwd=_BACKEND,
+            env={**os.environ, "ENSAYO_ID_ENTIDAD_B": str(self.entidad_b)},
             capture_output=True,
             text=True,
             timeout=1200,
@@ -1519,26 +1530,34 @@ class Ensayo:
         if proceso.returncode and not fallos:
             self.fallo(f"{que}: salida {proceso.returncode} sin detalle")
 
-    def b_es_real(self) -> bool:
-        """La copia trae una cooperativa 2 que no es la sintética: no se toca."""
+    def b_es_real(self, id_entidad: int) -> bool:
+        """La copia trae en ese ID una cooperativa distinta de la del ensayo."""
         from scripts import datos_sinteticos
         from scripts.datos_entidad import ErrorDatos
 
         try:
-            datos_sinteticos.verificar_entidad_b()
+            datos_sinteticos.verificar_entidad_b(id_entidad)
         except ErrorDatos:
             return True
-        except Exception as exc:  # noqa: BLE001 - la fase de datos dirá qué falla
-            self.aviso(
-                f"datos en B: sin comprobar la entidad 2: {describir_datos(exc)}"
-            )
         return False
+
+    def elegir_entidad_b(self) -> int:
+        if not self.b_es_real(ENTIDAD_B):
+            return ENTIDAD_B
+        [(mayor_id,)] = self.filas(
+            "seguridad", "SELECT MAX(IdEntidad) FROM Organizacion.Entidad"
+        )
+        candidato = int(mayor_id or ENTIDAD_B) + 1
+        if candidato > 32767 or self.b_es_real(candidato):
+            raise FalloEnsayo("no hay un ID libre verificado para la entidad sintética")
+        return candidato
 
     def datos_en_b(self) -> bool:
         """False: la copia no volvió a su estado previo y no se puede revertir."""
-        if self.b_es_real():
-            # Fallo y no aviso: un ensayo sin esta parte no puede quedar en verde
-            self.fallo("datos en B: NO ENSAYADO, la copia ya trae otra cooperativa 2")
+        try:
+            self.entidad_b = self.elegir_entidad_b()
+        except Exception as exc:  # noqa: BLE001 - sin destino verificado no se escribe
+            self.fallo(f"datos en B: NO ENSAYADO, {describir_datos(exc)}")
             return True
         try:
             with self.paso("datos en B: guardar la copia"):
