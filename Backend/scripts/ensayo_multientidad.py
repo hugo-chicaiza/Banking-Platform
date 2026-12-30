@@ -1416,7 +1416,7 @@ class Ensayo:
         Sobre filas de la siembra: no depende de que los datos sintéticos salieran."""
         with self.conexion("cooperativa") as cursor:
             cursor.execute(
-                "DECLARE @e smallint = 2; "
+                f"DECLARE @e smallint = {int(ENTIDAD_B)}; "
                 "EXEC sys.sp_set_session_context @key = N'IdEntidad', @value = @e"
             )
             cursor.execute(
@@ -1425,8 +1425,8 @@ class Ensayo:
             )
         self.orden(
             "seguridad",
-            "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "
-            "VALUES (2, 'ensayo')",
+            "INSERT INTO Organizacion.EntidadModulo (IdEntidad, Modulo) "  # nosec B608
+            f"VALUES ({int(ENTIDAD_B)}, 'ensayo')",
         )
 
     def restaurar_b(self) -> None:
