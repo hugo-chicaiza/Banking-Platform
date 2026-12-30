@@ -72,7 +72,7 @@ BEGIN
  SELECT @e AS IdEntidad,p.Clave,p.TipoDato,p.EsSensible,p.AdmiteAgencia,p.Estado,v.VigenciaDesde,
  v.VigenciaHasta,ISJSON(v.Valor) AS JsonValido,
  JSON_VALUE(CASE WHEN ISJSON(v.Valor)=1 THEN v.Valor END,'$.activa') AS Activa,
- JSON_QUERY(CASE WHEN ISJSON(v.Valor)=1 THEN v.Valor END,'$.politica.excepcion_totp') AS Perfiles
+ JSON_QUERY(CASE WHEN ISJSON(v.Valor)=1 THEN v.Valor END,'$.politica.excepcion_authkit') AS Perfiles
  FROM Parametros.Parametro p LEFT JOIN Parametros.ParametroValor v ON p.IdParametro=v.IdParametro
  AND v.IdEntidad=@e AND v.IdAgencia IS NULL AND v.Estado='A' AND v.VigenciaDesde<=@hoy
  AND (v.VigenciaHasta IS NULL OR v.VigenciaHasta>=@hoy)

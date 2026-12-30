@@ -26,6 +26,7 @@ class EstadoExcepcion(CamelModel):
     hasta_utc: datetime
     controles: str
     dentro_de_plazo: bool
+    revocada_por_corte: bool
 
 
 def consultar(conn: Connection, usuario: int, organizacion: str) -> EstadoExcepcion:
@@ -33,7 +34,8 @@ def consultar(conn: Connection, usuario: int, organizacion: str) -> EstadoExcepc
         text("""
         SELECT u.SolicitudMfa,u.ExcepcionMfaDesdeUTC,u.ExcepcionMfaHasta,u.ControlesMfa,
         CASE WHEN u.ExcepcionMfaDesdeUTC<=SYSUTCDATETIME() AND u.ExcepcionMfaHasta>SYSUTCDATETIME()
-            THEN 1 ELSE 0 END AS EnPlazo
+            THEN 1 ELSE 0 END AS EnPlazo,
+        CASE WHEN u.CortePersonalUTC>=u.ExcepcionMfaDesdeUTC THEN 1 ELSE 0 END AS Revocada
         FROM Organizacion.Usuarios u JOIN Seguridad.SolicitudAprobacion a
         ON a.IdEntidad=u.IdEntidad AND a.IdSolicitud=u.SolicitudMfa
         AND a.IdOrganizacion=:org AND a.IdObjetivo=CONVERT(varchar(60),u.UsuarioID)
@@ -53,6 +55,7 @@ def consultar(conn: Connection, usuario: int, organizacion: str) -> EstadoExcepc
         hasta_utc=fila.ExcepcionMfaHasta.replace(tzinfo=UTC),
         controles=fila.ControlesMfa,
         dentro_de_plazo=bool(fila.EnPlazo),
+        revocada_por_corte=bool(fila.Revocada),
     )
 
 

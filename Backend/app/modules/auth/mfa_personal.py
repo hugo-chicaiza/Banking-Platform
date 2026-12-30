@@ -1,7 +1,6 @@
 """Señales de Hosted AuthKit. Ninguna de ellas concede acceso por sí sola."""
 
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 
@@ -9,11 +8,9 @@ from sqlalchemy import text
 from workos.session import Session
 from workos.types.user_management.authentication_response import AuthenticationResponse
 
-from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.database import entidad
 from app.core.database.db import get_engine
-from app.core.security import mfa
 from app.core.security.auth import Usuario
 from app.integrations.workos_client import get_cookie_password
 from app.modules.auth import personal, politica_roles
@@ -53,22 +50,23 @@ def admite_excepcion(
     if habilitados is None:
         habilitados = frozenset(
             r.strip()
-            for r in get_settings().personal_roles_excepcion_totp.split(",")
+            for r in get_settings().personal_roles_excepcion_authkit.split(",")
             if r.strip()
         )
     if not roles or "ADMIN" in roles or not roles <= habilitados:
         return False
-    if not get_settings().e104_politica_roles_activa:
+    config = politica_roles.institucional()
+    politica = config.politica
+    if not config.activa or politica is None:
         return False
-    politica = politica_roles.vigente()
     return (
-        roles <= politica.excepcion_totp
+        roles <= politica.excepcion_authkit
         and not roles.intersection(politica.privilegiados)
         and roles <= set(politica.niveles)
     )
 
 
-def excepcion_totp_vigente(
+def excepcion_authkit_vigente(
     u: Usuario,
     inicio: int,
     nuevo: bool,
@@ -112,55 +110,11 @@ def excepcion_totp_vigente(
                 "h": sha256(u.id_sesion.encode()).digest(),
             },
         )
-        if solicitud and decision is not None:
+        if type(solicitud) is not int or solicitud <= 0:
+            return False
+        if decision is not None:
             decision.solicitud = int(solicitud)
-        return bool(solicitud)
-
-
-@dataclass(frozen=True, repr=False)
-class Confirmacion:
-    solicitud: int
-    factor: str
-    desafio: str
-    comprobante: str
-    codigo: str
-
-
-class RequiereTotp(Exception):
-    def __init__(self, pendiente: str):
-        super().__init__("MFA_PENDIENTE")
-        self.pendiente = pendiente
-
-
-def _recurso(u: Usuario, solicitud: int, factor: str) -> str:
-    return f"{get_settings().workos_client_id}:{entidad.id_actual()}:{u.id_organizacion}:{solicitud}:{factor}"
-
-
-def _iniciar(u: Usuario, sellada: str, solicitud: int) -> None:
-    from app.modules.auth.acceso_personal import vigente
-
-    inicio = personal._token(sellada)["auth_time"]
-    if not vigente(u, inicio):
-        return
-    factores = mfa.factores_totp(u)
-    if len(factores) != 1:
-        return
-    factor = factores[0]
-    reto = mfa.pedir_desafio(u, "SEG009", _recurso(u, solicitud, factor))
-    clave = get_cookie_password()
-    pendiente = Session.seal_data(
-        {
-            "pendiente": Session.unseal_data(sellada, clave),
-            "s": solicitud,
-            "f": factor,
-            "d": reto.id_desafio,
-            "c": reto.comprobante,
-        },
-        clave,
-    )
-    if len(pendiente) > 3950:
-        raise problema(503, "MFA_NO_DISPONIBLE", "No se pudo iniciar la verificación.")
-    raise RequiereTotp(pendiente)
+        return True
 
 
 def _vinculo(token: dict) -> str:
@@ -173,10 +127,10 @@ def _vinculo(token: dict) -> str:
     ).hexdigest()
 
 
-def marcar(sellada: str, factor: str | None) -> str:
+def marcar(sellada: str, solicitud: int | None) -> str:
     clave = get_cookie_password()
     datos = Session.unseal_data(sellada, clave)
-    datos["seg009"] = [factor or "Passkey", _vinculo(personal._token(sellada))]
+    datos["seg009_authkit"] = [solicitud, _vinculo(personal._token(sellada))]
     return Session.seal_data(datos, clave)
 
 
@@ -186,14 +140,12 @@ def renovar(anterior: str, nueva: str) -> str | None:
 
     try:
         original = Session.unseal_data(anterior, get_cookie_password())
-        metodo, vinculo = original["seg009"]
+        solicitud, vinculo = original["seg009_authkit"]
         if (
-            not metodo
-            or not isinstance(metodo, str)
-            or vinculo != _vinculo(personal._token(nueva))
-        ):
+            solicitud is not None and (type(solicitud) is not int or solicitud <= 0)
+        ) or vinculo != _vinculo(personal._token(nueva)):
             return None
-        return marcar(nueva, metodo)
+        return marcar(nueva, solicitud)
     except (InvalidToken, ValueError, TypeError, KeyError, jwt.PyJWTError):
         return None
 
@@ -202,46 +154,32 @@ def permite(
     u: Usuario,
     inicio: int,
     sellada: str,
-    ingreso: AuthenticationResponse | Confirmacion | None,
+    ingreso: AuthenticationResponse | None,
     token: dict,
     decision: personal.DecisionMfa | None,
 ) -> bool:
+    """SEG-009. La sesión conserva la decisión local, sin inferir un factor individual."""
     if not (u.id_usuario and u.id_organizacion and u.id_sesion and sellada and u.roles):
         return False
-    if ingreso is None:
-        metodo, vinculo = Session.unseal_data(sellada, get_cookie_password())["seg009"]
-        if vinculo != _vinculo(token):
-            return False
-        if metodo == "Passkey":
-            return True
-        return bool(
-            isinstance(metodo, str)
-            and metodo
-            and excepcion_totp_vigente(u, inicio, False)
-            and metodo in mfa.factores_totp(u)
-        )
-    if not isinstance(ingreso, Confirmacion):
+    if ingreso is not None:
         if canje_reciente(u, sellada, ingreso):
             return True
-        if not canje_reciente(u, sellada, ingreso, "Password"):
-            return False
-    if (
-        decision is None
-        or not 0 <= time.time() - inicio <= 300
-        or not excepcion_totp_vigente(u, inicio, True, decision=decision)
-    ):
+        return (
+            decision is not None
+            and canje_reciente(u, sellada, ingreso, "Password")
+            and excepcion_authkit_vigente(u, inicio, True, decision=decision)
+        )
+    solicitud, vinculo = Session.unseal_data(sellada, get_cookie_password())[
+        "seg009_authkit"
+    ]
+    if vinculo != _vinculo(token):
         return False
-    if not decision.solicitud:
-        return False
-    if not isinstance(ingreso, Confirmacion):
-        _iniciar(u, sellada, decision.solicitud)
-        return False
-    return ingreso.solicitud == decision.solicitud and mfa.verificar(
-        u,
-        "SEG009",
-        _recurso(u, ingreso.solicitud, ingreso.factor),
-        ingreso.desafio,
-        ingreso.comprobante,
-        ingreso.codigo,
-        factor_esperado=ingreso.factor,
+    if solicitud is None:
+        return True
+    actual = personal.DecisionMfa()
+    return (
+        type(solicitud) is int
+        and solicitud > 0
+        and excepcion_authkit_vigente(u, inicio, False, decision=actual)
+        and actual.solicitud == solicitud
     )

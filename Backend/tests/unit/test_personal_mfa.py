@@ -50,15 +50,15 @@ def test_excepcion_documentada(cambio):
 )
 def test_no_extrapolar_mfa(monkeypatch, rol, cambio):
     monkeypatch.setattr(
-        mfa, "get_settings", lambda: SimpleNamespace(e104_politica_roles_activa=True)
-    )
-    monkeypatch.setattr(
         mfa.politica_roles,
-        "vigente",
+        "institucional",
         lambda: SimpleNamespace(
-            excepcion_totp={"CAJERO"},
-            privilegiados={"GERENTE"},
-            niveles={"CAJERO", "GERENTE"},
+            activa=True,
+            politica=SimpleNamespace(
+                excepcion_authkit={"CAJERO"},
+                privilegiados={"GERENTE"},
+                niveles={"CAJERO", "GERENTE"},
+            ),
         ),
     )
     motor = Mock()
@@ -100,16 +100,18 @@ def test_ingreso_y_continuidad_con_evidencia(monkeypatch, caso):
     cfg = SimpleNamespace(
         personal_mfa_obligatorio=True,
         workos_client_id="cliente",
-        personal_roles_excepcion_totp="CAJERO",
-        e104_politica_roles_activa=True,
+        personal_roles_excepcion_authkit="CAJERO",
     )
     monkeypatch.setattr(mfa, "get_settings", lambda: cfg)
     monkeypatch.setattr(personal, "get_settings", lambda: cfg)
     monkeypatch.setattr(
         mfa.politica_roles,
-        "vigente",
+        "institucional",
         lambda: SimpleNamespace(
-            excepcion_totp={"CAJERO"}, privilegiados=set(), niveles={"CAJERO": 1}
+            activa=True,
+            politica=SimpleNamespace(
+                excepcion_authkit={"CAJERO"}, privilegiados=set(), niveles={"CAJERO": 1}
+            ),
         ),
     )
     usuario = Usuario("user_1", "sid", "org_1", "", "", ("CAJERO",), ())
@@ -134,16 +136,15 @@ def test_ingreso_y_continuidad_con_evidencia(monkeypatch, caso):
     monkeypatch.setattr(personal, "_token", lambda _: token)
     motor = MagicMock()
     consulta = motor.connect.return_value.__enter__.return_value.scalar
-    consulta.return_value = caso not in {"sin_excepcion", "sin_sesion"}
+    consulta.return_value = None if caso in {"sin_excepcion", "sin_sesion"} else 71
     monkeypatch.setattr(mfa, "get_engine", lambda _: motor)
     monkeypatch.setattr(acceso_personal, "vigente", lambda *_: True)
     monkeypatch.setattr(mfa, "get_cookie_password", lambda: "clave")
     monkeypatch.setattr(
         mfa.Session,
         "unseal_data",
-        lambda *_: {"seg009": ["factor", mfa._vinculo(token)]},
+        lambda *_: {"seg009_authkit": [71, mfa._vinculo(token)]},
     )
-    monkeypatch.setattr(mfa.mfa, "factores_totp", lambda *_: ["factor"])
     with entidad.en_entidad(entidad.Entidad(1, "org_1")):
         anterior = caso in {"renovacion", "sin_sesion", "sin_excepcion"}
         assert personal.verificar(usuario, "cookie", None if anterior else ingreso) is (
@@ -226,18 +227,26 @@ def test_perfiles_y_consulta(monkeypatch):
         "incompatibles": [],
     }
     modelo = mfa.politica_roles.PoliticaRoles
-    assert not modelo.model_validate(base).excepcion_totp
+    assert not modelo.model_validate(base).excepcion_authkit
     for rol in ["ADMIN", "SUPERVISOR", "DESCONOCIDO"]:
         with pytest.raises(ValidationError):
-            modelo.model_validate({**base, "excepcion_totp": [rol]})
-    politica = modelo.model_validate({**base, "excepcion_totp": ["CAJERO"]})
-    monkeypatch.setattr(mfa.politica_roles, "vigente", lambda: politica)
+            modelo.model_validate({**base, "excepcion_authkit": [rol]})
+    politica = modelo.model_validate({**base, "excepcion_authkit": ["CAJERO"]})
     monkeypatch.setattr(
-        mfa, "get_settings", lambda: SimpleNamespace(e104_politica_roles_activa=True)
+        mfa.politica_roles,
+        "institucional",
+        lambda: SimpleNamespace(activa=True, politica=politica),
     )
     permitidos = frozenset({"CAJERO", "ASESOR"})
     assert mfa.admite_excepcion({"CAJERO"}, permitidos)
+    assert not mfa.admite_excepcion({"CAJERO"}, frozenset())
     assert not mfa.admite_excepcion({"CAJERO", "ASESOR"}, permitidos)
+    monkeypatch.setattr(
+        mfa.politica_roles,
+        "institucional",
+        lambda: SimpleNamespace(activa=False, politica=politica),
+    )
+    assert not mfa.admite_excepcion({"CAJERO"}, permitidos)
     conn = Mock()
     monkeypatch.setattr(exc, "id_actual", lambda: 4)
     fila = conn.execute.return_value.one_or_none
@@ -250,11 +259,13 @@ def test_perfiles_y_consulta(monkeypatch):
         SolicitudMfa=43,
         ExcepcionMfaDesdeUTC=datetime(2026, 1, 1),
         ExcepcionMfaHasta=datetime(2026, 1, 2),
-        ControlesMfa="Supervisi?n de operaciones",
-        EnPlazo=0,
+        ControlesMfa="Supervisión de operaciones",
+        EnPlazo=1,
+        Revocada=1,
     )
     resultado = exc.consultar(conn, 8, "org_a")
-    assert not resultado.dentro_de_plazo and resultado.id_solicitud == 43
+    assert resultado.dentro_de_plazo and resultado.revocada_por_corte
+    assert resultado.id_solicitud == 43
 
 
 @pytest.mark.parametrize(
@@ -284,17 +295,17 @@ def test_renovacion_vinculada(monkeypatch, cambio):
     monkeypatch.setattr(mfa.personal, "_token", lambda _: token)
     sellada = Session.seal_data({"access_token": "prueba"}, clave)
     assert mfa.renovar(sellada, sellada) is None
-    anterior = mfa.marcar(sellada, "factor")
+    anterior = mfa.marcar(sellada, 71)
     monkeypatch.setattr(mfa.personal, "_token", lambda _: token | cambio)
     nueva = mfa.renovar(anterior, sellada)
     if cambio:
         assert nueva is None
     else:
         assert nueva is not None
-        assert Session.unseal_data(nueva, clave)["seg009"][0] == "factor"
+        assert Session.unseal_data(nueva, clave)["seg009_authkit"][0] == 71
 
 
-@pytest.mark.parametrize("metodo", ["Passkey", "factor", "eliminado", None])
+@pytest.mark.parametrize("metodo", ["Passkey", 71, "eliminado", None])
 def test_exige_evidencia_de_la_sesion(monkeypatch, metodo):
     from cryptography.fernet import Fernet
     from workos.session import Session
@@ -309,8 +320,12 @@ def test_exige_evidencia_de_la_sesion(monkeypatch, metodo):
         "auth_time": int(time.time()),
     }
     monkeypatch.setattr(mfa.personal, "_token", lambda _: token)
-    monkeypatch.setattr(mfa, "excepcion_totp_vigente", lambda *_: True)
-    monkeypatch.setattr(mfa.mfa, "factores_totp", lambda *_: ["factor"])
+
+    def aprobada(*args, decision):
+        decision.solicitud = 71
+        return True
+
+    monkeypatch.setattr(mfa, "excepcion_authkit_vigente", aprobada)
     monkeypatch.setattr(
         mfa.personal,
         "get_settings",
@@ -322,5 +337,5 @@ def test_exige_evidencia_de_la_sesion(monkeypatch, metodo):
     u = Usuario("user", "sid", "org", "", "", ("CAJERO",), ())
     cookie = Session.seal_data({"access_token": "prueba"}, clave)
     if metodo:
-        cookie = mfa.marcar(cookie, metodo)
-    assert mfa.personal.verificar(u, cookie) is (metodo in {"Passkey", "factor"})
+        cookie = mfa.marcar(cookie, None if metodo == "Passkey" else metodo)
+    assert mfa.personal.verificar(u, cookie) is (metodo in {"Passkey", 71})

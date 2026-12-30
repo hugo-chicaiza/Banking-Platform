@@ -90,10 +90,6 @@ def _firma(
     return base64.urlsafe_b64encode(mac).rstrip(b"=").decode()
 
 
-def factores_totp(usuario: Usuario) -> list[str]:
-    return _factores(usuario)
-
-
 def _factores(usuario: Usuario) -> list[str]:
     try:
         factores = get_workos().user_management.list_auth_factors(
@@ -107,7 +103,7 @@ def _factores(usuario: Usuario) -> list[str]:
 
 def pedir_desafio(usuario: Usuario, accion: str, recurso: str) -> Desafio:
     """Desafío para el factor TOTP del usuario, válido solo para (acción, recurso)."""
-    factores = factores_totp(usuario)
+    factores = _factores(usuario)
     if not factores:
         raise problema(
             409,
@@ -148,15 +144,13 @@ def verificar(
     id_desafio: str | None,
     comprobante: str | None,
     codigo: str | None,
-    *,
-    factor_esperado: str | None = None,
 ) -> bool:
     """True solo si el código es válido para ESTA acción y ESTE recurso del usuario."""
     if not id_desafio or not comprobante or not codigo:
         return False
     if not _comprobante_valido(usuario, accion, recurso, id_desafio, comprobante):
         return False  # desafío pedido para otra acción, recurso, sesión o vencido
-    factores = set(factores_totp(usuario))
+    factores = set(_factores(usuario))
     try:
         respuesta = get_workos().mfa.verify_challenge(
             authentication_challenge_id=id_desafio, code=codigo
@@ -166,11 +160,6 @@ def verificar(
     except (BaseRequestException, httpx.HTTPError) as error:
         logger.warning("mfa: verificación no disponible tipo=%s", type(error).__name__)
         raise _no_disponible() from None
-    return (
-        respuesta.valid is True
-        and (
-            factor_esperado is None
-            or respuesta.challenge.authentication_factor_id == factor_esperado
-        )
-        and (respuesta.challenge.authentication_factor_id in factores)
+    return bool(respuesta.valid) and (
+        respuesta.challenge.authentication_factor_id in factores
     )
