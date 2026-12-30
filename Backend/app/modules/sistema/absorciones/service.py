@@ -38,7 +38,7 @@ def _absorcion(fila: Any) -> Absorcion:
         nombre_origen=fila.NombreOrigen,
         fecha_corte=fila.FechaCorte,
         estado=fila.Estado,
-        anexos=sorted((fila.Anexos or "").split(",")) if fila.Anexos else [],
+        anexos=sorted(fila.Anexos.split(",")) if fila.Anexos else [],
     )
 
 
