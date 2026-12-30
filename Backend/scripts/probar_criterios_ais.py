@@ -30,6 +30,7 @@ from app.core.tareas.catalogo import GLOBALES
 from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.auditoria import integridad
 from app.modules.parametros.service import hoy
+from app.modules.transacciones.numeracion import bloquear_numeracion
 from scripts import datos_sinteticos
 from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
 
@@ -163,12 +164,12 @@ def _saldo(de: int, cuenta: int) -> Decimal:
         )
 
 
-def _depositar(de: int, cuenta: int, clave: str) -> None:
+def _depositar(de: int, cuenta: int, clave: str) -> bool:
     actor = datos_sinteticos.actor_sistema()
     with _en(de), get_engine("cooperativa").connect() as conn:
         agencia = datos_sinteticos._agencia(conn, de)
         conn.commit()
-        datos_sinteticos.registrar_movimiento(
+        return datos_sinteticos.registrar_movimiento(
             conn,
             datos_sinteticos.Movimiento(clave, "Deposito", "C", Decimal("7.00")),
             cuenta,
@@ -198,6 +199,28 @@ def depositos(pedir: Pedir, informe: Informe) -> None:
         else:
             informe.ok(995, f"{nombre} de B responde 404 desde A")
     informe.ok(995, "depositar en A no cambió saldos ni filas de B")
+
+
+def paralelo(informe: Informe) -> None:
+    """#997: con la numeración de A retenida, B opera y usa la misma clave."""
+    clave = "sint:criterio:paralelo"
+    propia, _ = _una_cuenta(A)
+    ajena, _ = _una_cuenta(B)
+    if not _depositar(A, propia, clave):
+        informe.aviso(997, "la clave de control ya existía en A")
+        return
+    with _en(A), get_engine("cooperativa").connect() as conn:
+        if not bloquear_numeracion(conn):
+            informe.aviso(997, "no se pudo retener la numeración de A")
+            return
+        try:
+            nuevo = _depositar(B, ajena, clave)
+        finally:
+            conn.rollback()
+    if nuevo:
+        informe.ok(997, "B opera con la numeración de A retenida y repite su clave")
+    else:
+        informe.fallo(997, "la clave de A impide a B registrar la suya")
 
 
 def reportes(pedir: Pedir, informe: Informe) -> None:
@@ -377,6 +400,7 @@ def _correr() -> int:
     partes: tuple[tuple[int, Callable[[], Any]], ...] = (
         (995, lambda: depositos(pedir, informe)),
         (996, lambda: reportes(pedir, informe)),
+        (997, lambda: paralelo(informe)),
         (1000, lambda: tareas_de_a(informe, corridas)),
         (999, lambda: fallo_de_tarea(informe, corridas)),
         (1008, lambda: bitacora(informe)),

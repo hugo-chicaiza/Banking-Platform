@@ -129,6 +129,7 @@ YA_APLICADA = {
 # Se bajan y suben con la fase 4 puesta: la bajada deja la política como estaba
 IDA_Y_VUELTA: tuple[tuple[DbName, str], ...] = (
     ("cooperativa", "202612291910_multientidad_politica_homologacion"),
+    ("cooperativa", "202612301600_ais_i02_indices_entidad"),
 )
 
 # Exigen las claves de la fase 3 y la política de la fase 4: se ensayan con ellas puestas.
