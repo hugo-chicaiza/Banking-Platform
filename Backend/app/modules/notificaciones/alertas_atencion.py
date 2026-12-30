@@ -35,7 +35,7 @@ from app.modules.notificaciones.alertas_negocio import (
     exigir_visible,
     items_de,
 )
-from app.modules.notificaciones.modelos import con_control
+from app.modules.notificaciones.modelos import con_control, unidades
 from app.modules.notificaciones.reglas_negocio import (
     CATALOGO,
     Referencia,
@@ -78,8 +78,7 @@ def _comentario(texto: str) -> str:
     # Espacios de ancho cero y similares: el historial mostraría un comentario en blanco
     if all(unicodedata.category(c)[0] in "CZ" for c in texto):
         raise ValueError("Escriba un comentario.")
-    # nvarchar cuenta unidades UTF-16, no caracteres
-    if len(texto.encode("utf-16-le")) > 1000:
+    if unidades(texto) > 500:
         raise ValueError("El comentario supera los 500 caracteres.")
     return texto
 
@@ -94,7 +93,7 @@ Comentario = Annotated[
 class TomarEntrada(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
-    version: Annotated[int, Field(ge=1, le=2_147_483_647)]
+    version: Annotated[int, Field(strict=True, ge=1, le=2_147_483_647)]
 
 
 class AtenderEntrada(TomarEntrada):

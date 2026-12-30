@@ -175,6 +175,24 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
         "202612301700_ais_i04_default_sin_respaldo",
         SIN_RESPALDO,
     ),
+    (
+        "cooperativa",
+        "202612302000_par_i08_lotes",
+        "SELECT CASE WHEN OBJECT_ID(N'Sistema.Lote') IS NULL THEN 0 ELSE 1 END",
+    ),
+    (
+        "seguridad",
+        "202612302100_par_i08_tarea_archivos",
+        (
+            "SELECT COUNT(*) FROM Sistema.Tarea "
+            "WHERE Codigo = 'SIS_ARCHIVOS_PROGRAMADOS' AND Estado = 'A'"
+        ),
+    ),
+    (
+        "cooperativa",
+        "202612302200_par_i09_absorcion",
+        "SELECT CASE WHEN OBJECT_ID(N'Sistema.Absorcion') IS NULL THEN 0 ELSE 1 END",
+    ),
 )
 
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles
@@ -1459,6 +1477,7 @@ class Ensayo:
             ("probar_fuga", fugas),
             ("fuga por API", self.fuga_por_api),
             ("criterios con dos cooperativas", self.criterios),
+            ("lotes por archivo", self.lotes),
             ("exportar y restaurar la entidad 2", self.restaurar_b),
         ):
             try:
@@ -1474,6 +1493,10 @@ class Ensayo:
     def criterios(self) -> None:
         """Depósitos, reportes, tareas, cierre e integridad con las dos."""
         self._aparte("criterios AIS", "scripts.probar_criterios_ais")
+
+    def lotes(self) -> None:
+        """Carga, rechazo, reproceso y no repetición (PAR-I08)."""
+        self._aparte("lotes", "scripts.probar_lotes")
 
     def _aparte(self, que: str, modulo: str) -> None:
         """Proceso aparte: simula WorkOS en memoria. Solo se publican sus líneas
@@ -1678,6 +1701,10 @@ class Ensayo:
                 carpeta_base = _BACKEND / "migrations" / base
                 for sentido in ("up", "down", "up"):
                     self.aplicar(base, carpeta_base / f"{nombre}.{sentido}.sql")
+            for prueba in ("probar_lotes.sql", "probar_absorcion.sql"):
+                self.aplicar(
+                    "cooperativa", _BACKEND / "scripts/sql/multientidad" / prueba
+                )
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales, por_entidad)

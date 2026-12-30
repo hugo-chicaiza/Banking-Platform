@@ -1,4 +1,5 @@
-"""Recoge únicamente objetos de Clientes sin metadatos después del plazo de gracia."""
+"""Recoge los archivos de Clientes y de plantillas de avisos sin metadatos después del
+plazo de gracia. No toca los de otros módulos."""
 
 from datetime import UTC, datetime, timedelta
 from json import dumps
@@ -13,6 +14,7 @@ from app.core.documentos.almacen import COLECCION
 from app.core.tareas.catalogo import PRINCIPAL
 from app.core.tareas.ejecutor import Conteo, TareaRechazada
 from app.modules.clientes.archivos import ORIGEN
+from app.modules.notificaciones.adjuntos import ORIGEN as ORIGEN_AVISOS
 
 _GRACIA = timedelta(hours=24)
 _LOTE = 200
@@ -24,7 +26,10 @@ def ejecutar() -> Conteo:
     destino = coleccion(COLECCION)
     if destino is None:
         raise TareaRechazada("Almacenamiento de archivos sin configurar")
-    filtro = {"origen": ORIGEN, "creadoEn": {"$lt": datetime.now(UTC) - _GRACIA}}
+    filtro = {
+        "origen": {"$in": [ORIGEN, ORIGEN_AVISOS]},
+        "creadoEn": {"$lt": datetime.now(UTC) - _GRACIA},
+    }
     conteo = Conteo()
     with destino.find(filtro, {"_id": 1}).batch_size(_LOTE) as cursor:
         while lote := [doc["_id"] for doc in cursor.to_list(_LOTE)]:
@@ -73,6 +78,7 @@ def _en_la_entidad(conn: Connection, lote: list[str]) -> set[str]:
         )
     # El parámetro es una lista JSON acotada. Las versiones históricas
     # también cuentan como referencias y quedan fuera de la limpieza.
+    # Si una tabla no se puede leer, falla y no se borra nada.
     referidos = set(
         conn.execute(
             text("""
@@ -83,5 +89,21 @@ def _en_la_entidad(conn: Connection, lote: list[str]) -> set[str]:
             {"lote": dumps(lote)},
         ).scalars()
     )
+    avisos = _de_plantillas(conn, lote)
     conn.rollback()
-    return referidos | temporales
+    return referidos | temporales | avisos
+
+
+def _de_plantillas(conn: Connection, lote: list[str]) -> set[str]:
+    # Su clave distingue mayúsculas: sin fijar el orden, la comparación no se admite
+    return set(
+        conn.execute(
+            text("""
+        SELECT p.Clave
+        FROM OPENJSON(:lote) WITH (clave varchar(200) '$') AS m
+        JOIN Notificaciones.PlantillaAdjunto p
+            ON p.Clave=m.clave COLLATE Latin1_General_100_BIN2
+    """),
+            {"lote": dumps(lote)},
+        ).scalars()
+    )

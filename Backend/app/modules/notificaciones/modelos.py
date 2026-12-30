@@ -69,6 +69,11 @@ def con_control(texto: str) -> bool:
     return _CONTROL_TEXTO.search(texto) is not None
 
 
+def unidades(texto: str) -> int:
+    """Largo como lo cuenta nvarchar: unidades UTF-16, no caracteres."""
+    return len(texto.encode("utf-16-le")) // 2
+
+
 @dataclass(frozen=True)
 class Aviso:
     """Un aviso para un socio (`id_cliente`) o un usuario interno (`id_usuario`).
@@ -109,8 +114,7 @@ class Aviso:
             raise ValueError("El asunto del aviso no es válido.")
         if not self.texto.strip() or _CONTROL_TEXTO.search(self.texto):
             raise ValueError("El texto del aviso no es válido.")
-        # nvarchar cuenta unidades UTF-16, no caracteres
-        if len(self.texto.encode("utf-16-le")) > 4000:
+        if unidades(self.texto) > 2000:
             raise ValueError("El texto del aviso supera los 2000 caracteres.")
 
     @property

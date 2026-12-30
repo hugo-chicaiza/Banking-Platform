@@ -12,6 +12,8 @@ from starlette.requests import ClientDisconnect
 
 from app.core.api.errors import problema
 
+# Con qué origen quedan en el almacén; la limpieza de archivos sin uso lo busca
+ORIGEN = "notificaciones"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ADJUNTOS = 3
 _ENVOLTURA = 16 * 1024
@@ -24,8 +26,18 @@ CUERPO_OPENAPI: dict[str, Any] = {
                 "schema": {
                     "type": "object",
                     "required": ["archivo"],
-                    "properties": {"archivo": {"type": "string", "format": "binary"}},
-                }
+                    "properties": {
+                        "archivo": {
+                            "type": "string",
+                            "format": "binary",
+                            "description": (
+                                "PDF con extensión .pdf, de 2 MB como máximo. Uno por "
+                                f"solicitud y hasta {MAX_ADJUNTOS} por versión."
+                            ),
+                        }
+                    },
+                },
+                "encoding": {"archivo": {"contentType": "application/pdf"}},
             }
         },
     }
@@ -91,9 +103,10 @@ async def recibir(request: Request) -> Archivo:
         if len(contenido) > MAX_BYTES:
             raise _grande()
         nombre = (archivo.filename or "").replace("\\", "/").rsplit("/", 1)[-1]
-        nombre = "".join(c for c in nombre if c.isprintable()).strip()[:75]
-        if not contenido or not nombre:
+        nombre = "".join(c for c in nombre if c.isprintable()).strip()
+        base, _, extension = nombre.rpartition(".")
+        if not contenido or not base.strip() or extension.lower() != "pdf":
             raise _invalido()
-        return Archivo(nombre, contenido)
+        return Archivo(f"{base[:71]}.{extension}", contenido)
     finally:
         await formulario.close()

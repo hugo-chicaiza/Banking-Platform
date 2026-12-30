@@ -16,11 +16,12 @@ from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
 from app.core.trazabilidad import en_traza_vigente
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.notificaciones import plantillas_repository as datos
-from app.modules.notificaciones.adjuntos import MAX_ADJUNTOS, Archivo
+from app.modules.notificaciones.adjuntos import MAX_ADJUNTOS, ORIGEN, Archivo
 from app.modules.notificaciones.canales import CANALES
 from app.modules.notificaciones.modelos import DESFASE, Aviso, Canal
 from app.modules.notificaciones.plantillas import (
     EVENTOS,
+    FALLOS,
     MAX_SMS,
     OBLIGATORIAS,
     SEGMENTOS,
@@ -39,8 +40,9 @@ from app.modules.organizacion import repository as organizacion
 CODIGO = "NOT-PLANTILLA"
 TIPO = "PlantillaAviso"
 ROLES = ("ADMIN", "SUPERVISOR")
-ORIGEN = "notificaciones"
 _ABIERTAS = ("Borrador", "EnAprobacion")
+# Cuántas versiones se leen de una vez
+_PAGINA = 20
 
 _USUARIO = table(
     "Usuarios",
@@ -95,15 +97,22 @@ def _componer(
         ),
     )
     contenidos: dict[Canal, Contenido] = {}
-    elegidas = elegir(filas, segmento)
-    for canal, f in elegidas.items():
+    fallos: set[str] = set()
+    for canal, f in elegir(filas, segmento).items():
         compuesto = componer(
-            int(str(f["IdVersion"])), str(f["Asunto"]), str(f["Cuerpo"]), variables
+            int(str(f["IdVersion"])),
+            canal,
+            str(f["Asunto"]),
+            str(f["Cuerpo"]),
+            variables,
         )
-        if compuesto is not None:
+        if isinstance(compuesto, Contenido):
             contenidos[canal] = compuesto
-    if len(contenidos) < len(elegidas):
-        return contenidos, "DATOS_INCOMPLETOS"
+        else:
+            fallos.add(compuesto)
+    if fallos:
+        # Se guarda un solo motivo por aviso: primero el que afecta a cualquier canal
+        return contenidos, min(fallos, key=FALLOS.index)
     if len(contenidos) < len(CANALES):
         return contenidos, "PLANTILLA_SIN_APROBAR" if sin_aprobar else "SIN_PLANTILLA"
     return contenidos, None
@@ -180,15 +189,27 @@ def _resumen(filas: list[dict[str, Any]]) -> dict[str, Any]:
 
 def listar(conn: Connection) -> list[dict[str, Any]]:
     grupos: dict[int, list[dict[str, Any]]] = {}
-    for fila in datos.listar(conn):
+    for fila in datos.actuales(conn):
         grupos.setdefault(fila["IdPlantilla"], []).append(fila)
     return [_resumen(g) for g in grupos.values()]
 
 
-def obtener(conn: Connection, id_plantilla: int, id_usuario: int) -> dict[str, Any]:
-    filas = datos.versiones(conn, id_plantilla)
-    if not filas:
+def obtener(
+    conn: Connection, id_plantilla: int, id_usuario: int, antes_de: int | None = None
+) -> dict[str, Any]:
+    """Una página de versiones. La primera incluye siempre la vigente, aunque sea más
+    antigua; la abierta es la última que se creó, así que ya está en ella."""
+    actuales = datos.actuales(conn, id_plantilla)
+    if not actuales:
         raise problema(404, "PLANTILLA_NO_ENCONTRADA", "La plantilla no existe.")
+    filas = datos.versiones(conn, id_plantilla, _PAGINA + 1, antes_de)
+    siguiente = None
+    if len(filas) > _PAGINA:
+        filas = filas[:_PAGINA]
+        siguiente = filas[-1]["Numero"]
+    if antes_de is None:
+        leidas = {f["IdVersion"] for f in filas}
+        filas += [f for f in actuales if f["Vigente"] and f["IdVersion"] not in leidas]
     nombres = _nombres(f[k] for f in filas for k in ("CreadoPor", "AprobadoPor"))
     adjuntos: dict[int, list[dict[str, Any]]] = {}
     for a in datos.adjuntos(conn, [f["IdVersion"] for f in filas]):
@@ -203,7 +224,8 @@ def obtener(conn: Connection, id_plantilla: int, id_usuario: int) -> dict[str, A
     def quien(id_: int | None) -> str | None:
         return None if id_ is None else nombres.get(id_) or f"Usuario {id_}"
 
-    return _resumen(filas) | {
+    return _resumen(actuales) | {
+        "antes_de": siguiente,
         "versiones": [
             {
                 "id_version": f["IdVersion"],
@@ -226,7 +248,7 @@ def obtener(conn: Connection, id_plantilla: int, id_usuario: int) -> dict[str, A
                 "adjuntos": adjuntos.get(f["IdVersion"], []),
             }
             for f in filas
-        ]
+        ],
     }
 
 
@@ -256,7 +278,18 @@ def _exigir_valida(codigo: str, canal: Canal, asunto: str, cuerpo: str) -> None:
         raise problema(422, "PLANTILLA_NO_VALIDA", " ".join(faltas))
 
 
+def _exigir_fecha(hasta: date | None) -> None:
+    # Rige hasta el final de ese día: el último que admite el calendario no tiene siguiente
+    if hasta == date.max:
+        raise problema(
+            422,
+            "FECHA_FUERA_DE_RANGO",
+            "La vigencia no puede terminar el 31/12/9999. Déjela sin fecha final.",
+        )
+
+
 def _exigir_vigencia(hasta: date | None, hoy: date) -> None:
+    _exigir_fecha(hasta)
     if hasta is not None and hasta < hoy:
         raise problema(422, "VIGENCIA_VENCIDA", "La vigencia ya terminó.")
 
@@ -459,7 +492,7 @@ class AprobacionPlantilla:
         _exigir_valida(fila["Evento"], fila["Canal"], fila["Asunto"], fila["Cuerpo"])
         _exigir_vigencia(fila["VigenciaHasta"], hoy)
         vigente = next(
-            (v for v in datos.versiones(conn, fila["IdPlantilla"]) if v["Vigente"]),
+            (v for v in datos.actuales(conn, fila["IdPlantilla"]) if v["Vigente"]),
             None,
         )
         antes = (
@@ -517,6 +550,7 @@ def aprobar(conn: Connection, objetivo: Objetivo, id_aprobador: int) -> None:
         )
     ahora = datos.ahora(conn)
     desde, hasta = fila["VigenciaDesde"], fila["VigenciaHasta"]
+    _exigir_fecha(hasta)
     inicio = max(ahora, datos.en_utc(desde, DESFASE)) if desde else ahora
     # La vigencia incluye el último día completo, en hora de Ecuador
     fin = datos.en_utc(hasta + timedelta(days=1), DESFASE) if hasta else None
