@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import column, insert, select, table, text
+from sqlalchemy import column, func, insert, select, table, text
 
 from app.core.database import entidad
 from app.core.database.db import get_engine
@@ -32,7 +32,7 @@ from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.auditoria import integridad
 from app.modules.parametros.service import hoy
 from app.modules.transacciones.numeracion import bloquear_numeracion
-from scripts import datos_sinteticos
+from scripts import conciliar_entidades, datos_sinteticos
 from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
 
 Pedir = Callable[..., httpx.Response]
@@ -412,12 +412,91 @@ def cierre(pedir: Pedir, informe: Informe) -> None:
     informe.ok(1001, "B cerró su día y A siguió con su fecha y operando")
 
 
+def conciliacion(informe: Informe) -> None:
+    """#985: ninguna fila sin cooperativa; los saldos de B son los de sus movimientos."""
+    if nulas := conciliar_entidades.sin_entidad():
+        informe.fallo(985, f"{nulas} columnas propias admiten filas sin cooperativa")
+    for registrada in entidad.registro():
+        if registrada.id not in (A, B):
+            continue
+        quien = "A" if registrada.id == A else "B"
+        r = conciliar_entidades.conciliar(registrada)
+        texto = (
+            f"{quien}: {r.cuentas} cuentas, {r.saldos_distintos} con saldo distinto, "
+            f"{r.asientos_descuadrados} asientos descuadrados"
+        )
+        if r.saldos_distintos or r.asientos_descuadrados:
+            if registrada.id == B:
+                informe.fallo(985, texto)
+            else:
+                informe.aviso(985, f"en la copia, {texto}")
+        else:
+            informe.ok(985, texto)
+
+
+_OBJETOS = text(
+    "SELECT s.name + '.' + o.name, o.type_desc, "
+    "CASE WHEN m.execute_as_principal_id IS NULL THEN 0 ELSE 1 END "
+    "FROM sys.sql_modules AS m JOIN sys.objects AS o ON o.object_id = m.object_id "
+    "JOIN sys.schemas AS s ON s.schema_id = o.schema_id ORDER BY 1"
+)
+
+
+def _fuentes() -> str:
+    """El SQL versionado, para saber qué objetos existen solo en la base."""
+    raiz = Path(__file__).resolve().parents[1]
+    return "\n".join(
+        archivo.read_text(encoding="utf-8-sig", errors="replace")
+        for carpeta in ("migrations", "scripts", "sql")
+        for archivo in sorted((raiz / carpeta).rglob("*.sql"))
+    ).lower()
+
+
+def objetos_sql(informe: Informe) -> None:
+    """#993: inventario de objetos; las vistas, leídas por A, no traen filas de B."""
+    fuentes = _fuentes()
+    for base in ("cooperativa", "seguridad"):
+        with _en(A), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
+            objetos = conn.execute(_OBJETOS).all()
+            vistas_con_entidad = set(
+                conn.execute(
+                    text(
+                        "SELECT s.name + '.' + v.name FROM sys.views AS v "
+                        "JOIN sys.schemas AS s ON s.schema_id = v.schema_id "
+                        "JOIN sys.columns AS c ON c.object_id = v.object_id "
+                        "WHERE c.name = N'IdEntidad'"
+                    )
+                ).scalars()
+            )
+            for nombre, tipo, como_otro in objetos:
+                marcas = []
+                if nombre.split(".", 1)[1].lower() not in fuentes:
+                    marcas.append("solo en la base")
+                if como_otro:
+                    marcas.append("EXECUTE AS")
+                if nombre in vistas_con_entidad:
+                    esquema, vista = nombre.split(".", 1)
+                    filas = table(vista, column("IdEntidad"), schema=esquema)
+                    ajenas = conn.execute(
+                        select(func.count())
+                        .select_from(filas)
+                        .where(filas.c.IdEntidad == B)
+                    ).scalar_one()
+                    if ajenas:
+                        informe.fallo(993, f"{nombre} muestra a A filas de B")
+                    marcas.append("sin filas de B para A")
+                sufijo = f" [{', '.join(marcas)}]" if marcas else ""
+                informe.ok(993, f"{base} {tipo} {nombre}{sufijo}")
+
+
 def _correr() -> int:
     pedir = preparar()
     asegurar_operador_de_b()
     informe = Informe()
     corridas: list[str] = []
     partes: tuple[tuple[int, Callable[[], Any]], ...] = (
+        (985, lambda: conciliacion(informe)),
+        (993, lambda: objetos_sql(informe)),
         (995, lambda: depositos(pedir, informe)),
         (996, lambda: reportes(pedir, informe)),
         (997, lambda: paralelo(informe)),
