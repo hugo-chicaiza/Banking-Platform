@@ -1,1 +1,3 @@
 Backend/App_Data/jobs/triggered/*/run.sh text eol=lf
+# Guiones generados: sus saltos de línea forman parte de los módulos
+Backend/linea_base/*.sql -text
