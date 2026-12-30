@@ -12,7 +12,8 @@ DECLARE @sql nvarchar(max) = (
     SELECT STRING_AGG(CONVERT(nvarchar(max),
         N'ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name) + N' DROP CONSTRAINT ' + QUOTENAME(d.name)
         + N'; ALTER TABLE ' + QUOTENAME(s.name) + N'.' + QUOTENAME(t.name) + N' ADD CONSTRAINT ' + QUOTENAME(d.name)
-        + N' DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N''IdEntidad''))) FOR IdEntidad;'), N'')
+        + N' DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N''IdEntidad''))) FOR IdEntidad;'
+        + N' EXEC sys.sp_addextendedproperty @name=N''ais_default_respaldo'', @value=1, @level0type=N''SCHEMA'', @level0name=N''' + s.name + N''', @level1type=N''TABLE'', @level1name=N''' + t.name + N''';'), N'')
     FROM sys.tables AS t
     JOIN sys.schemas AS s ON s.schema_id = t.schema_id
     JOIN sys.columns AS c ON c.object_id = t.object_id AND c.name = N'IdEntidad'
