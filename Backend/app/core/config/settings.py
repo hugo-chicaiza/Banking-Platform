@@ -241,9 +241,7 @@ class Settings(BaseSettings):
     workos_client_id: str = ""
     workos_issuer: str = ""
     personal_mfa_obligatorio: bool = False
-    personal_hardware_issuer: str = ""
-    personal_hardware_public_key: str = ""
-    personal_roles_excepcion_passkey: str = ""
+    personal_roles_excepcion_totp: str = ""
     # Clave Fernet con la que se cifra la cookie de sesión
     workos_cookie_password: SecretStr = SecretStr("")
     # URL de GET /api/v1/auth/callback tal como la ve el navegador

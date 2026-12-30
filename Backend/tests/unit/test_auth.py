@@ -191,11 +191,14 @@ def _configuracion(monkeypatch):
 
 @pytest.fixture()
 def workos(monkeypatch) -> _UserManagement:
+    from app.modules.auth.personal import verificar
+
     monkeypatch.setattr("app.modules.auth.personal.verificar", lambda *_: True)
     monkeypatch.setattr(
         "app.modules.auth.acceso_personal.registrar_ingreso", lambda *_: True
     )
     falso = _UserManagement()
+    falso.verificar_personal = verificar
     cliente = SimpleNamespace(user_management=falso)
     monkeypatch.setattr(security, "get_workos", lambda: cliente)
     monkeypatch.setattr(service, "get_workos", lambda: cliente)
@@ -1423,3 +1426,118 @@ def test_e906_resolucion_autoriza_con_workos_vigente(
         "INSERT" in str(llamada.args[0]) or "UPDATE" in str(llamada.args[0])
         for llamada in negocio.execute.call_args_list
     )
+
+
+@pytest.mark.parametrize(
+    "caso",
+    [
+        "passkey",
+        "totp",
+        "invalido",
+        "otro_factor",
+        "sin_permiso",
+        "sin_mfa",
+        "otra_solicitud",
+    ],
+)
+def test_integracion_seg009(client, workos, monkeypatch, eventos_auditados, caso):
+    import time
+    from unittest.mock import MagicMock, Mock
+
+    from workos.session import Session
+
+    from app.core.security import mfa
+    from app.modules.auth import acceso_personal
+    from app.modules.auth import mfa_personal as politica
+
+    monkeypatch.setenv("PERSONAL_MFA_OBLIGATORIO", "true")
+    monkeypatch.setenv("PERSONAL_ROLES_EXCEPCION_TOTP", "CAJERO")
+    get_settings.cache_clear()
+    monkeypatch.setattr(politica.personal, "verificar", workos.verificar_personal)
+    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: True)
+    registro = Mock(return_value=True)
+    monkeypatch.setattr(acceso_personal, "registrar_ingreso", registro)
+    monkeypatch.setattr(politica, "admite_excepcion", lambda *_: caso != "sin_permiso")
+    base = MagicMock()
+    consulta = base.connect.return_value.__enter__.return_value.scalar
+    consulta.side_effect = [71, 72 if caso == "otra_solicitud" else 71]
+    monkeypatch.setattr(politica, "get_engine", lambda *_: base)
+    token = {
+        "auth_time": int(time.time()),
+        "client_id": get_settings().workos_client_id,
+        "sid": "session_1",
+        "sub": "user_1",
+        "org_id": "org_1",
+    }
+    monkeypatch.setattr(politica.personal, "_token", lambda _: token)
+    workos.sellada_login = Session.seal_data(
+        {"access_token": "prueba"}, workos_client.get_cookie_password()
+    )
+    original = workos.authenticate_with_code
+
+    def canjear(**kwargs):
+        ingreso = original(**kwargs)
+        ingreso.authentication_method = {"passkey": "Passkey", "sin_mfa": None}.get(
+            caso, "Password"
+        )
+        ingreso.organization_id = "org_1"
+        ingreso.impersonator = None
+        return ingreso
+
+    monkeypatch.setattr(workos, "authenticate_with_code", canjear)
+
+    def cargar(*, sealed_session, cookie_password):
+        if (
+            Session.unseal_data(sealed_session, cookie_password).get("access_token")
+            == "prueba"
+        ):
+            workos.sesiones[sealed_session] = "vigente"
+        return _Sesion(workos, sealed_session)
+
+    monkeypatch.setattr(workos, "load_sealed_session", cargar)
+    sdk = Mock()
+    sdk.user_management.list_auth_factors.return_value = [
+        SimpleNamespace(id="f1", type="totp")
+    ]
+    sdk.mfa.challenge_factor.return_value = SimpleNamespace(id="reto")
+    sdk.mfa.verify_challenge.return_value = SimpleNamespace(
+        valid=caso != "invalido",
+        challenge=SimpleNamespace(
+            authentication_factor_id="f2" if caso == "otro_factor" else "f1"
+        ),
+    )
+    monkeypatch.setattr(mfa, "get_workos", lambda: sdk)
+    state, cookie = _iniciar(client)
+    r = _callback(client, cookie, code="code-1", state=state)
+    assert r.status_code == 302
+    if caso == "passkey":
+        assert COOKIE_SESION in r.cookies
+        registro.assert_called_once()
+        consulta.assert_not_called()
+        return
+    registro.assert_not_called()
+    assert not r.cookies.get(COOKIE_SESION)
+    if caso in {"sin_mfa", "sin_permiso"}:
+        assert "__Host-seg009" not in r.cookies
+        return
+    assert r.headers["location"].endswith("/login?mfa=totp")
+    pendiente = r.cookies["__Host-seg009"]
+    assert "access_token" not in Session.unseal_data(
+        pendiente, workos_client.get_cookie_password()
+    )
+    respuesta = client.post(
+        f"{BASE}/totp",
+        json={"codigo": "123456"},
+        headers={"Cookie": f"__Host-seg009={pendiente}", "Origin": FRONT},
+    )
+    assert respuesta.headers["x-request-id"]
+    if caso == "totp":
+        assert respuesta.status_code == 204, respuesta.text
+        assert COOKIE_SESION in respuesta.cookies
+        registro.assert_called_once()
+        assert registro.call_args.kwargs["solicitud_mfa"] == 71
+        assert eventos_auditados[-1].resultado == "Exitoso"
+    else:
+        assert respuesta.status_code == 401, respuesta.text
+        registro.assert_not_called()
+        assert COOKIE_SESION not in respuesta.cookies

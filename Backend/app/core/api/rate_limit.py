@@ -27,6 +27,7 @@ _METODOS_LECTURA = {"GET", "HEAD", "OPTIONS"}
 _SUFIJOS_SENSIBLES = (
     "/pin",
     "/auth/login",
+    "/auth/totp",
     "/atm/auth",
     "/atm/cambio-pin",
     # E5-05: código MFA y revelación de datos completos del cliente

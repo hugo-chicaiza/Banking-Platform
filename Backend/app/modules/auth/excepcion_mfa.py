@@ -1,4 +1,4 @@
-"""Excepción de hardware por hasta 24 horas. No exime el segundo factor."""
+"""Excepción de passkey por hasta 24 horas. No exime el segundo factor."""
 
 from datetime import UTC, date, datetime
 from typing import Any
@@ -46,7 +46,7 @@ def consultar(conn: Connection, usuario: int, organizacion: str) -> EstadoExcepc
         {"e": id_actual(), "u": usuario, "org": organizacion},
     ).one_or_none()
     if fila is None:
-        raise problema(404, "EXCEPCION_NO_DISPONIBLE", "Excepci?n no disponible.")
+        raise problema(404, "EXCEPCION_NO_DISPONIBLE", "Excepción no disponible.")
     return EstadoExcepcion(
         id_solicitud=fila.SolicitudMfa,
         desde_utc=fila.ExcepcionMfaDesdeUTC.replace(tzinfo=UTC),

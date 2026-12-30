@@ -27,6 +27,7 @@ _ARCHIVO = Path(__file__).with_name("rutas_inventario.txt")
 PUBLICAS = {
     "GET /api/v1/auth/login": "inicia el acceso",
     "GET /api/v1/auth/callback": "vuelta del proveedor de identidad; crea la sesión",
+    "POST /api/v1/auth/totp": "Solo confirma el reto pendiente del callback",
     "POST /api/v1/auth/refresh": "trabaja con la cookie dentro del manejador",
     "POST /api/v1/auth/logout": "cerrar sesión es idempotente, con o sin sesión",
     "GET /api/v1/institucion": "presentación para la pantalla de acceso",

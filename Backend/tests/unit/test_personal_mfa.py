@@ -10,7 +10,7 @@ from app.modules.auth import mfa_personal as mfa
 from app.modules.auth.excepcion_mfa import Excepcion
 
 
-# SEG-009 · Excepción temporal de hardware
+# SEG-009 · Excepción temporal de passkey
 @pytest.mark.parametrize(
     "cambio",
     [
@@ -32,7 +32,7 @@ def test_excepcion_documentada(cambio):
         Excepcion.model_validate({**campos, **cambio})
 
 
-# SEG-009 · Excepción temporal de hardware
+# SEG-009 · Excepción temporal de passkey
 @pytest.mark.parametrize(
     "rol, cambio",
     [
@@ -56,7 +56,7 @@ def test_no_extrapolar_mfa(monkeypatch, rol, cambio):
         mfa.politica_roles,
         "vigente",
         lambda: SimpleNamespace(
-            excepcion_passkey={"CAJERO"},
+            excepcion_totp={"CAJERO"},
             privilegiados={"GERENTE"},
             niveles={"CAJERO", "GERENTE"},
         ),
@@ -72,13 +72,12 @@ def test_no_extrapolar_mfa(monkeypatch, rol, cambio):
         sealed_session="cookie",
     )
     ingreso.configure_mock(**cambio)
-    assert not mfa.excepcion_hardware_vigente(
-        u,
-        int(time.time()),
-        "cookie",
-        ingreso,
-        roles_habilitados=frozenset({"CAJERO", "ADMIN", "GERENTE"}),
-    )
+    if cambio:
+        assert not mfa.canje_reciente(u, "cookie", ingreso)
+    else:
+        assert not mfa.admite_excepcion(
+            {rol}, frozenset({"CAJERO", "ADMIN", "GERENTE"})
+        )
     motor.assert_not_called()
 
 
@@ -101,7 +100,7 @@ def test_ingreso_y_continuidad_con_evidencia(monkeypatch, caso):
     cfg = SimpleNamespace(
         personal_mfa_obligatorio=True,
         workos_client_id="cliente",
-        personal_roles_excepcion_passkey="CAJERO",
+        personal_roles_excepcion_totp="CAJERO",
         e104_politica_roles_activa=True,
     )
     monkeypatch.setattr(mfa, "get_settings", lambda: cfg)
@@ -110,7 +109,7 @@ def test_ingreso_y_continuidad_con_evidencia(monkeypatch, caso):
         mfa.politica_roles,
         "vigente",
         lambda: SimpleNamespace(
-            excepcion_passkey={"CAJERO"}, privilegiados=set(), niveles={"CAJERO": 1}
+            excepcion_totp={"CAJERO"}, privilegiados=set(), niveles={"CAJERO": 1}
         ),
     )
     usuario = Usuario("user_1", "sid", "org_1", "", "", ("CAJERO",), ())
@@ -138,15 +137,22 @@ def test_ingreso_y_continuidad_con_evidencia(monkeypatch, caso):
     consulta.return_value = caso not in {"sin_excepcion", "sin_sesion"}
     monkeypatch.setattr(mfa, "get_engine", lambda _: motor)
     monkeypatch.setattr(acceso_personal, "vigente", lambda *_: True)
+    monkeypatch.setattr(mfa, "get_cookie_password", lambda: "clave")
+    monkeypatch.setattr(
+        mfa.Session,
+        "unseal_data",
+        lambda *_: {"seg009": ["factor", mfa._vinculo(token)]},
+    )
+    monkeypatch.setattr(mfa.mfa, "factores_totp", lambda *_: ["factor"])
     with entidad.en_entidad(entidad.Entidad(1, "org_1")):
-        anterior = caso in {"renovacion", "sin_sesion"}
+        anterior = caso in {"renovacion", "sin_sesion", "sin_excepcion"}
         assert personal.verificar(usuario, "cookie", None if anterior else ingreso) is (
             caso in {"passkey", "renovacion"}
         )
         if consulta.called:
             sql, params = consulta.call_args.args
             assert params["e"] == 1 and params["org"] == "org_1"
-            assert params["nuevo"] == int(not anterior)
+            assert params["nuevo"] == 0
             assert "s.SolicitudMfa=u.SolicitudMfa" in str(sql)
 
 
@@ -197,104 +203,13 @@ def test_senal_passkey_del_canje(monkeypatch, cambio):
         mfa, "get_settings", lambda: SimpleNamespace(workos_client_id="cliente")
     )
     monkeypatch.setattr(mfa.time, "time", lambda: 1000)
-    assert mfa.ingreso_con_passkey(u, "sellada", ingreso) is (not cambio)
-    assert not mfa.ingreso_con_passkey(u, "otra", ingreso)
+    assert mfa.canje_reciente(u, "sellada", ingreso) is (not cambio)
+    assert not mfa.canje_reciente(u, "otra", ingreso)
     ingreso.authentication_method = "Password"
-    assert not mfa.ingreso_con_passkey(u, "sellada", ingreso)
+    assert not mfa.canje_reciente(u, "sellada", ingreso)
     ingreso.authentication_method = "Passkey"
     ingreso.impersonator = object()
-    assert not mfa.ingreso_con_passkey(u, "sellada", ingreso)
-
-
-@pytest.mark.parametrize(
-    "cambio",
-    [
-        {},
-        {"iss": "otro"},
-        {"aud": "otro"},
-        {"sub": "otro"},
-        {"sid": "otra"},
-        {"org_id": "otra"},
-        {"entity": "2"},
-        {"auth_time": 0},
-        {"purpose": "otra"},
-        {"uv": False},
-        {"attested": False},
-        {"non_exportable": False},
-        {"backup_eligible": True},
-        {"method": "Password"},
-        {"exp": 1},
-        {"firma": False},
-        {"iat": 0},
-        {"uv": 1},
-    ],
-)
-def test_hardware_firmado(monkeypatch, cambio):
-    import jwt
-    from cryptography.hazmat.primitives.asymmetric import ec
-    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
-
-    from app.core.database import entidad
-    from app.modules.auth import acceso_personal, personal
-
-    llave = ec.generate_private_key(ec.SECP256R1())
-    publica = (
-        llave.public_key()
-        .public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
-        .decode()
-    )
-    cfg = SimpleNamespace(
-        personal_mfa_obligatorio=True,
-        workos_client_id="cliente",
-        personal_hardware_issuer="verificador",
-        personal_hardware_public_key=publica,
-    )
-    monkeypatch.setattr(mfa, "get_settings", lambda: cfg)
-    monkeypatch.setattr(personal, "get_settings", lambda: cfg)
-    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: True)
-    ahora = int(time.time())
-    datos = {
-        "iss": "verificador",
-        "aud": "cliente",
-        "sub": "user_1",
-        "sid": "sid",
-        "org_id": "org_1",
-        "entity": "1",
-        "purpose": "SEG-009",
-        "method": "FIDO2",
-        "uv": True,
-        "attested": True,
-        "non_exportable": True,
-        "backup_eligible": False,
-        "auth_time": ahora,
-        "iat": ahora,
-        "exp": ahora + 240,
-    }
-    token = {k: datos[k] for k in ("sub", "sid", "org_id", "auth_time")}
-    token["client_id"] = "cliente"
-    firma = ec.generate_private_key(ec.SECP256R1()) if "firma" in cambio else llave
-    token["seg_hardware"] = jwt.encode({**datos, **cambio}, firma, algorithm="ES256")
-    monkeypatch.setattr(personal, "_token", lambda _: token)
-    consulta = Mock()
-    monkeypatch.setattr(mfa, "excepcion_hardware_vigente", consulta)
-    u = Usuario("user_1", "sid", "org_1", "", "", ("ADMIN",), ())
-    ingreso = Mock(
-        authentication_method="Passkey",
-        impersonator=None,
-        user=SimpleNamespace(id="user_1"),
-        organization_id="org_1",
-        sealed_session="cookie",
-    )
-    with entidad.en_entidad(entidad.Entidad(1, "org_1")):
-        for canje in (ingreso, None):
-            decision = personal.DecisionMfa()
-            assert personal.verificar(u, "cookie", canje, decision=decision) is (
-                not cambio
-            )
-            assert decision.solicitud is None
-        ingreso.authentication_method = "Password"
-        assert not personal.verificar(u, "cookie", ingreso)
-    consulta.assert_not_called()
+    assert not mfa.canje_reciente(u, "sellada", ingreso)
 
 
 def test_perfiles_y_consulta(monkeypatch):
@@ -311,11 +226,11 @@ def test_perfiles_y_consulta(monkeypatch):
         "incompatibles": [],
     }
     modelo = mfa.politica_roles.PoliticaRoles
-    assert not modelo.model_validate(base).excepcion_passkey
+    assert not modelo.model_validate(base).excepcion_totp
     for rol in ["ADMIN", "SUPERVISOR", "DESCONOCIDO"]:
         with pytest.raises(ValidationError):
-            modelo.model_validate({**base, "excepcion_passkey": [rol]})
-    politica = modelo.model_validate({**base, "excepcion_passkey": ["CAJERO"]})
+            modelo.model_validate({**base, "excepcion_totp": [rol]})
+    politica = modelo.model_validate({**base, "excepcion_totp": ["CAJERO"]})
     monkeypatch.setattr(mfa.politica_roles, "vigente", lambda: politica)
     monkeypatch.setattr(
         mfa, "get_settings", lambda: SimpleNamespace(e104_politica_roles_activa=True)
@@ -340,3 +255,71 @@ def test_perfiles_y_consulta(monkeypatch):
     )
     resultado = exc.consultar(conn, 8, "org_a")
     assert not resultado.dentro_de_plazo and resultado.id_solicitud == 43
+
+
+@pytest.mark.parametrize(
+    "cambio",
+    [
+        {},
+        {"sid": "otro"},
+        {"sub": "otro"},
+        {"org_id": "otra"},
+        {"client_id": "otro"},
+        {"auth_time": 12},
+    ],
+)
+def test_renovacion_vinculada(monkeypatch, cambio):
+    from cryptography.fernet import Fernet
+    from workos.session import Session
+
+    clave = Fernet.generate_key().decode()
+    monkeypatch.setattr(mfa, "get_cookie_password", lambda: clave)
+    token = {
+        "sid": "sid",
+        "sub": "user",
+        "org_id": "org",
+        "client_id": "client",
+        "auth_time": 123,
+    }
+    monkeypatch.setattr(mfa.personal, "_token", lambda _: token)
+    sellada = Session.seal_data({"access_token": "prueba"}, clave)
+    assert mfa.renovar(sellada, sellada) is None
+    anterior = mfa.marcar(sellada, "factor")
+    monkeypatch.setattr(mfa.personal, "_token", lambda _: token | cambio)
+    nueva = mfa.renovar(anterior, sellada)
+    if cambio:
+        assert nueva is None
+    else:
+        assert Session.unseal_data(nueva, clave)["seg009"][0] == "factor"
+
+
+@pytest.mark.parametrize("metodo", ["Passkey", "factor", "eliminado", None])
+def test_exige_evidencia_de_la_sesion(monkeypatch, metodo):
+    from cryptography.fernet import Fernet
+    from workos.session import Session
+
+    clave = Fernet.generate_key().decode()
+    monkeypatch.setattr(mfa, "get_cookie_password", lambda: clave)
+    token = {
+        "sid": "sid",
+        "sub": "user",
+        "org_id": "org",
+        "client_id": "client",
+        "auth_time": int(time.time()),
+    }
+    monkeypatch.setattr(mfa.personal, "_token", lambda _: token)
+    monkeypatch.setattr(mfa, "excepcion_totp_vigente", lambda *_: True)
+    monkeypatch.setattr(mfa.mfa, "factores_totp", lambda *_: ["factor"])
+    monkeypatch.setattr(
+        mfa.personal,
+        "get_settings",
+        lambda: SimpleNamespace(
+            personal_mfa_obligatorio=True, workos_client_id="client"
+        ),
+    )
+    monkeypatch.setattr("app.modules.auth.acceso_personal.vigente", lambda *_: True)
+    u = Usuario("user", "sid", "org", "", "", ("CAJERO",), ())
+    cookie = Session.seal_data({"access_token": "prueba"}, clave)
+    if metodo:
+        cookie = mfa.marcar(cookie, metodo)
+    assert mfa.personal.verificar(u, cookie) is (metodo in {"Passkey", "factor"})

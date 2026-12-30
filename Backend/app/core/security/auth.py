@@ -646,7 +646,15 @@ def renovar_sesion(sellada: str) -> SesionValida | None:
     resultado = _renovar(sellada)
     if not isinstance(resultado, RefreshWithSessionCookieSuccessResponse):
         return None
-    return _personal(resultado, resultado.sealed_session, resultado.sealed_session)
+    nueva = resultado.sealed_session
+    if get_settings().personal_mfa_obligatorio:
+        from app.modules.auth.mfa_personal import renovar
+
+        marcada = renovar(sellada, nueva)
+        if marcada is None:
+            return None
+        nueva = marcada
+    return _personal(resultado, nueva, nueva)
 
 
 def validar_sesion(sellada: str, *, ingreso: Any = None) -> SesionValida | None:

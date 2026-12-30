@@ -30,6 +30,7 @@ from fastapi import (
     Response,
 )
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection
 
 from app.core import csv as exportacion
@@ -92,6 +93,7 @@ from app.modules.auth.schemas import (
     UsuarioUpdate,
 )
 
+COOKIE_TOTP = "__Host-seg009"
 COOKIE_STATE = "__Host-oauth_state"
 _DURACION_STATE = 10 * 60  # tiempo para completar el login en el Hosted UI
 _MAX_USER_AGENT = 512
@@ -170,22 +172,63 @@ def callback(
     ] = None,
 ) -> RedirectResponse:
     """Crea la cookie de sesión y vuelve al FE o a /login?error=CODIGO."""
-    destino, sellada = service.completar_login(
-        code,
-        state,
-        error,
-        cookie_state,
-        _ip(request),
-        _user_agent(request),
-        resolver_origen_front(request),
-    )
-    respuesta = _redireccion(destino)
+    pendiente = None
+    try:
+        destino, sellada = service.completar_login(
+            code,
+            state,
+            error,
+            cookie_state,
+            _ip(request),
+            _user_agent(request),
+            resolver_origen_front(request),
+        )
+        respuesta = _redireccion(destino)
+    except service.mfa_personal.RequiereTotp as reto:
+        sellada = None
+        pendiente = reto.pendiente
+        respuesta = _redireccion(f"{resolver_origen_front(request)}/login?mfa=totp")
+    if pendiente:
+        borrar_cookie_sesion(respuesta)
+        respuesta.set_cookie(
+            COOKIE_TOTP,
+            pendiente,
+            max_age=300,
+            secure=True,
+            httponly=True,
+            samesite="strict",
+            path="/",
+        )
+    else:
+        respuesta.delete_cookie(COOKIE_TOTP, secure=True, httponly=True, path="/")
     respuesta.delete_cookie(
         COOKIE_STATE, path="/", secure=True, httponly=True, samesite="lax"
     )
     if sellada:
         guardar_cookie_sesion(respuesta, sellada)
     return respuesta
+
+
+class CodigoTotp(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    codigo: str = Field(pattern=r"^[0-9]{6}$", strict=True)
+
+
+@router.post(
+    "/totp",
+    operation_id="SEG009Totp",
+    status_code=204,
+    dependencies=[Depends(verificar_origen), Depends(solo_parametros())],
+)
+def confirmar_totp(
+    request: Request,
+    response: Response,
+    datos: CodigoTotp,
+    pendiente: Annotated[str | None, Cookie(alias=COOKIE_TOTP, max_length=4096)] = None,
+) -> None:
+    sellada = service.confirmar_totp(pendiente, datos.codigo, _ip(request))
+    response.delete_cookie(COOKIE_TOTP, secure=True, httponly=True, path="/")
+    guardar_cookie_sesion(response, sellada)
 
 
 # AUT-02. Requiere cookie de sesión. Opcional: /me y las demás rutas ya renuevan solas
@@ -206,6 +249,7 @@ def logout(request: Request, response: Response, sellada: CookieSesion = None) -
     """Borra la cookie y devuelve la URL que cierra la sesión en AuthKit."""
     url = service.cerrar_sesion(sellada, _ip(request), resolver_origen_front(request))
     borrar_cookie_sesion(response)
+    response.delete_cookie(COOKIE_TOTP, secure=True, httponly=True, path="/")
     return LogoutResponse(logout_url=url)
 
 
@@ -816,7 +860,7 @@ def estado_excepcion(
 def solicitar_excepcion(
     request: Request, admin: EditorUsuarios, id_usuario: IdUsuario, datos: Excepcion
 ) -> SolicitudAceptada:
-    """Solicita una excepción temporal de hardware. Mantiene el requisito de passkey verificada."""
+    """Solicita el uso temporal de contraseña y TOTP de WorkOS con aprobación independiente."""
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.aprobaciones.registro import EXCEPCION_MFA, Objetivo
 

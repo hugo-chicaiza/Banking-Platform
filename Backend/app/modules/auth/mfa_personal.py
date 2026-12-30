@@ -1,22 +1,26 @@
 """Señales de Hosted AuthKit. Ninguna de ellas concede acceso por sí sola."""
 
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 
-import jwt
 from sqlalchemy import text
+from workos.session import Session
 from workos.types.user_management.authentication_response import AuthenticationResponse
 
+from app.core.api.errors import problema
 from app.core.config.settings import get_settings
 from app.core.database import entidad
 from app.core.database.db import get_engine
+from app.core.security import mfa
 from app.core.security.auth import Usuario
+from app.integrations.workos_client import get_cookie_password
 from app.modules.auth import personal, politica_roles
 
 
-def ingreso_con_passkey(
-    u: Usuario, sellada: str, ingreso: AuthenticationResponse
+def canje_reciente(
+    u: Usuario, sellada: str, ingreso: AuthenticationResponse, metodo: str = "Passkey"
 ) -> bool:
     """Solo en el canje del servidor. No acredita hardware ni sustituye la política."""
     if not (
@@ -25,7 +29,7 @@ def ingreso_con_passkey(
         and u.id_usuario
         and u.id_organizacion
         and ingreso.sealed_session == sellada
-        and ingreso.authentication_method == "Passkey"
+        and ingreso.authentication_method == metodo
         and ingreso.impersonator is None
         and ingreso.user.id == u.id_usuario
         and ingreso.organization_id == u.id_organizacion
@@ -49,7 +53,7 @@ def admite_excepcion(
     if habilitados is None:
         habilitados = frozenset(
             r.strip()
-            for r in get_settings().personal_roles_excepcion_passkey.split(",")
+            for r in get_settings().personal_roles_excepcion_totp.split(",")
             if r.strip()
         )
     if not roles or "ADMIN" in roles or not roles <= habilitados:
@@ -58,25 +62,22 @@ def admite_excepcion(
         return False
     politica = politica_roles.vigente()
     return (
-        roles <= politica.excepcion_passkey
+        roles <= politica.excepcion_totp
         and not roles.intersection(politica.privilegiados)
         and roles <= set(politica.niveles)
     )
 
 
-def excepcion_hardware_vigente(
+def excepcion_totp_vigente(
     u: Usuario,
     inicio: int,
-    sellada: str,
-    ingreso: AuthenticationResponse | None,
+    nuevo: bool,
     *,
     decision: personal.DecisionMfa | None = None,
     roles_habilitados: frozenset[str] | None = None,
 ) -> bool:
-    """Consultar solo tras acreditar MFA y verificar el esquema de la entidad."""
+    """La autorización temporal no sustituye la verificación del código."""
     if not admite_excepcion(set(u.roles), roles_habilitados):
-        return False
-    if ingreso is not None and not ingreso_con_passkey(u, sellada, ingreso):
         return False
     with get_engine("seguridad").connect() as conn:
         solicitud = conn.scalar(
@@ -107,7 +108,7 @@ def excepcion_hardware_vigente(
                 "org": u.id_organizacion,
                 "k": u.id_usuario,
                 "fecha": datetime.fromtimestamp(inicio, UTC).replace(tzinfo=None),
-                "nuevo": int(ingreso is not None),
+                "nuevo": int(nuevo),
                 "h": sha256(u.id_sesion.encode()).digest(),
             },
         )
@@ -116,61 +117,131 @@ def excepcion_hardware_vigente(
         return bool(solicitud)
 
 
-def hardware(u: Usuario, token: dict) -> bool:
-    """Comprobante del verificador institucional, independiente de la firma WorkOS."""
-    cfg = get_settings()
-    prueba = token.get("seg_hardware")
-    if not isinstance(prueba, str) or not prueba or len(prueba) > 4096:
-        return False
-    if not cfg.personal_hardware_issuer or not cfg.personal_hardware_public_key:
-        return False
+@dataclass(frozen=True, repr=False)
+class Confirmacion:
+    solicitud: int
+    factor: str
+    desafio: str
+    comprobante: str
+    codigo: str
+
+
+class RequiereTotp(Exception):
+    def __init__(self, pendiente: str):
+        super().__init__("MFA_PENDIENTE")
+        self.pendiente = pendiente
+
+
+def _recurso(u: Usuario, solicitud: int, factor: str) -> str:
+    return f"{get_settings().workos_client_id}:{entidad.id_actual()}:{u.id_organizacion}:{solicitud}:{factor}"
+
+
+def _iniciar(u: Usuario, sellada: str, solicitud: int) -> None:
+    from app.modules.auth.acceso_personal import vigente
+
+    inicio = personal._token(sellada)["auth_time"]
+    if not vigente(u, inicio):
+        return
+    factores = mfa.factores_totp(u)
+    if len(factores) != 1:
+        return
+    factor = factores[0]
+    reto = mfa.pedir_desafio(u, "SEG009", _recurso(u, solicitud, factor))
+    clave = get_cookie_password()
+    pendiente = Session.seal_data(
+        {
+            "pendiente": Session.unseal_data(sellada, clave),
+            "s": solicitud,
+            "f": factor,
+            "d": reto.id_desafio,
+            "c": reto.comprobante,
+        },
+        clave,
+    )
+    if len(pendiente) > 3950:
+        raise problema(503, "MFA_NO_DISPONIBLE", "No se pudo iniciar la verificación.")
+    raise RequiereTotp(pendiente)
+
+
+def _vinculo(token: dict) -> str:
+    import json
+
+    return sha256(
+        json.dumps(
+            [token[k] for k in ("sub", "sid", "org_id", "client_id", "auth_time")]
+        ).encode()
+    ).hexdigest()
+
+
+def marcar(sellada: str, factor: str | None) -> str:
+    clave = get_cookie_password()
+    datos = Session.unseal_data(sellada, clave)
+    datos["seg009"] = [factor or "Passkey", _vinculo(personal._token(sellada))]
+    return Session.seal_data(datos, clave)
+
+
+def renovar(anterior: str, nueva: str) -> str | None:
+    import jwt
+    from cryptography.fernet import InvalidToken
+
     try:
-        datos = jwt.decode(
-            prueba,
-            cfg.personal_hardware_public_key.replace("\\n", "\n"),
-            algorithms=["ES256"],
-            issuer=cfg.personal_hardware_issuer,
-            audience=cfg.workos_client_id,
-            options={
-                "require": ["exp", "iat", "sub", "iss", "aud"],
-                "strict_aud": True,
-            },
-        )
-        return bool(
-            datos.get("purpose") == "SEG-009"
-            and datos["sub"] == u.id_usuario
-            and datos.get("sid") == u.id_sesion
-            and datos.get("org_id") == u.id_organizacion
-            and datos.get("entity") == str(entidad.id_actual())
-            and datos.get("method") == "FIDO2"
-            and datos.get("uv") is True
-            and datos.get("attested") is True
-            and datos.get("non_exportable") is True
-            and datos.get("backup_eligible") is False
-            and type(datos.get("auth_time")) is int
-            and datos["auth_time"] == token["auth_time"]
-            and type(datos["iat"]) is int
-            and type(datos["exp"]) is int
-            and datos["auth_time"] <= datos["iat"] < datos["exp"] <= datos["iat"] + 300
-        )
-    except (jwt.PyJWTError, ValueError, TypeError, OverflowError):
-        return False
+        original = Session.unseal_data(anterior, get_cookie_password())
+        metodo, vinculo = original["seg009"]
+        if (
+            not metodo
+            or not isinstance(metodo, str)
+            or vinculo != _vinculo(personal._token(nueva))
+        ):
+            return None
+        return marcar(nueva, metodo)
+    except (InvalidToken, ValueError, TypeError, KeyError, jwt.PyJWTError):
+        return None
 
 
 def permite(
     u: Usuario,
     inicio: int,
     sellada: str,
-    ingreso: AuthenticationResponse | None,
+    ingreso: AuthenticationResponse | Confirmacion | None,
     token: dict,
     decision: personal.DecisionMfa | None,
 ) -> bool:
-    """La excepción cubre solo el hardware. El alta de sesión requiere passkey."""
-    if not (u.id_usuario and u.id_organizacion and u.id_sesion and sellada):
+    if not (u.id_usuario and u.id_organizacion and u.id_sesion and sellada and u.roles):
         return False
-    if "seg_hardware" in token:
-        return (
-            ingreso is None or ingreso_con_passkey(u, sellada, ingreso)
-        ) and hardware(u, token)
-    # AuthKit no acredita aquí que la clave sea física y no exportable.
-    return excepcion_hardware_vigente(u, inicio, sellada, ingreso, decision=decision)
+    if ingreso is None:
+        metodo, vinculo = Session.unseal_data(sellada, get_cookie_password())["seg009"]
+        if vinculo != _vinculo(token):
+            return False
+        if metodo == "Passkey":
+            return True
+        return bool(
+            isinstance(metodo, str)
+            and metodo
+            and excepcion_totp_vigente(u, inicio, False)
+            and metodo in mfa.factores_totp(u)
+        )
+    if not isinstance(ingreso, Confirmacion):
+        if canje_reciente(u, sellada, ingreso):
+            return True
+        if not canje_reciente(u, sellada, ingreso, "Password"):
+            return False
+    if (
+        decision is None
+        or not 0 <= time.time() - inicio <= 300
+        or not excepcion_totp_vigente(u, inicio, True, decision=decision)
+    ):
+        return False
+    if not decision.solicitud:
+        return False
+    if not isinstance(ingreso, Confirmacion):
+        _iniciar(u, sellada, decision.solicitud)
+        return False
+    return ingreso.solicitud == decision.solicitud and mfa.verificar(
+        u,
+        "SEG009",
+        _recurso(u, ingreso.solicitud, ingreso.factor),
+        ingreso.desafio,
+        ingreso.comprobante,
+        ingreso.codigo,
+        factor_esperado=ingreso.factor,
+    )

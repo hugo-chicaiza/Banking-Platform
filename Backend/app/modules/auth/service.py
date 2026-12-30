@@ -58,7 +58,7 @@ from app.integrations.workos_client import (
 )
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
-from app.modules.auth import politica_roles, repository
+from app.modules.auth import mfa_personal, politica_roles, repository
 from app.modules.auth.schemas import (
     BloqueoVigente,
     EstadoInvitacion,
@@ -434,6 +434,9 @@ def completar_login(
     if validada is None:
         _descartar(sid_de_cookie(resultado.sealed_session))
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion_validada")
+    sellada = resultado.sealed_session
+    if get_settings().personal_mfa_obligatorio:
+        sellada = mfa_personal.marcar(sellada, None)
     usuario = validada.usuario
     anteriores: list[str] = []
 
@@ -484,13 +487,57 @@ def completar_login(
     _auditar(
         "LOGIN",
         "Exitoso",
-        "AUT-01 Inicio de sesión",
+        "SEG009 Passkey"
+        if get_settings().personal_mfa_obligatorio
+        else "AUT-01 Inicio de sesión",
         ip,
         resultado.user.id,
         sesion=validada.usuario.id_sesion,
     )
     logger.info("auth: login completado")
-    return f"{origen}{ruta}", resultado.sealed_session
+    return f"{origen}{ruta}", sellada
+
+
+def confirmar_totp(pendiente: str | None, codigo: str, ip: str | None) -> str:
+    from cryptography.fernet import InvalidToken
+    from workos.session import Session
+
+    from app.modules.auth.acceso_personal import registrar_ingreso
+
+    def rechazar() -> HTTPException:
+        _auditar("LOGIN", "Fallido", "SEG009 TOTP rechazado", ip)
+        return problema(401, "MFA_INVALIDO", "Reinicie el ingreso.")
+
+    if not pendiente or not get_settings().personal_mfa_obligatorio:
+        raise rechazar()
+    clave = get_cookie_password()
+    try:
+        datos = Session.unseal_data(pendiente, clave)
+        sellada = Session.seal_data(datos["pendiente"], clave)
+        prueba = mfa_personal.Confirmacion(
+            datos["s"], datos["f"], datos["d"], datos["c"], codigo
+        )
+    except (InvalidToken, TypeError, KeyError, ValueError):
+        raise rechazar() from None
+    valida = validar_sesion(sellada, ingreso=prueba)
+    if not valida or valida.solicitud_mfa != prueba.solicitud:
+        raise rechazar()
+    usuario = valida.usuario
+    marcada = mfa_personal.marcar(sellada, prueba.factor)
+    if _no_habilitado(
+        sellada, ip, validada=valida, unicidad_comprobada=False
+    ) is not None or not registrar_ingreso(usuario, solicitud_mfa=prueba.solicitud):
+        _descartar(usuario.id_sesion)
+        raise rechazar()
+    _auditar(
+        "LOGIN",
+        "Exitoso",
+        "SEG009 TOTP",
+        ip,
+        usuario.id_usuario,
+        sesion=usuario.id_sesion,
+    )
+    return marcada
 
 
 # --- AUT-02 refresh ----------------------------------------------------------------
