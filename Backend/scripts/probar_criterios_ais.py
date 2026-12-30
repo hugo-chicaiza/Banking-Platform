@@ -21,13 +21,13 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import column, select, table, text
+from sqlalchemy import column, insert, select, table, text
 
 from app.core.database import entidad
 from app.core.database.db import get_engine
 from app.core.tareas import planificador, registro
 from app.core.tareas.catalogo import GLOBALES
-from app.core.tareas.ejecutor import Conteo, Tarea
+from app.core.tareas.ejecutor import Conteo, Tarea, TareaRechazada
 from app.modules.auditoria import integridad
 from app.modules.parametros.service import hoy
 from scripts import datos_sinteticos
@@ -58,6 +58,39 @@ _ASIENTO = table(
     column("IdAsientoContable"),
     schema="Contabilidad",
 )
+
+
+def asegurar_operador_de_b() -> None:
+    """Los datos sintéticos no traen usuarios de B y los reportes exigen que quien
+    consulta exista en su cooperativa: se le copia el `sys` de A en su matriz."""
+    columnas = text(
+        "SELECT name FROM sys.columns WHERE object_id = "
+        "OBJECT_ID(N'Organizacion.Usuarios') AND is_identity = 0 "
+        "AND is_computed = 0 AND system_type_id <> 189 AND generated_always_type = 0"
+    )
+    propio = text(
+        "SELECT * FROM Organizacion.Usuarios "
+        "WHERE IdEntidad = :e AND KeyUsuario = 'sys'"
+    )
+    with _en(A), get_engine("seguridad").connect() as conn:
+        nombres = list(conn.execute(columnas).scalars())
+        origen = dict(conn.execute(propio, {"e": A}).mappings().one())
+    with _en(B), get_engine("cooperativa").connect() as conn:
+        matriz = conn.execute(
+            text(
+                "SELECT TOP 1 IdAgencia FROM Organizacion.Agencia "
+                "WHERE IdEntidad = :e AND TipoAgencia = 'Matriz'"
+            ),
+            {"e": B},
+        ).scalar_one()
+    with _en(B), get_engine("seguridad").begin() as conn:
+        if conn.execute(propio, {"e": B}).first() is not None:
+            return
+        fila = {n: origen[n] for n in nombres} | {"IdEntidad": B}
+        if "AgenciaID" in fila:
+            fila["AgenciaID"] = matriz
+        usuarios = table("Usuarios", *(column(n) for n in fila), schema="Organizacion")
+        conn.execute(insert(usuarios).values(**fila))
 
 
 class Informe:
@@ -259,11 +292,17 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
     registrada = next(e for e in entidad.registro() if e.id == A)
     antes = huellas(B)
     sin_correr: list[str] = []
-    cambian = 0
+    cambian = directas = 0
     for codigo in sorted(set(registro.TAREAS) - set(GLOBALES)):
         try:
-            planificador.ejecutar_codigo(codigo, registrada)
-            corridas.append(codigo)
+            try:
+                planificador.ejecutar_codigo(codigo, registrada)
+                corridas.append(codigo)
+            except TareaRechazada:
+                # Deshabilitada en la copia: se prueba su función, sin el ejecutor
+                with entidad.en_entidad(registrada):
+                    registro.TAREAS[codigo].funcion()
+                directas += 1
         except Exception as exc:  # noqa: BLE001 - sin red varias no terminan
             # Solo el tipo: deja ver la causa sin publicar el mensaje
             sin_correr.append(f"{codigo} ({type(exc).__name__})")
@@ -273,7 +312,11 @@ def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
             informe.fallo(1000, f"{codigo} de A cambió {', '.join(tablas[:10])} de B")
         antes = despues
     if not cambian:
-        informe.ok(1000, f"{len(corridas)} tareas corridas para A sin cambios en B")
+        informe.ok(
+            1000,
+            f"sin cambios en B con {len(corridas)} tareas de A por el ejecutor y "
+            f"{directas} deshabilitadas en la copia por su función",
+        )
     if sin_correr:
         informe.aviso(1000, f"no terminaron en el ensayo: {', '.join(sin_correr)}")
 
@@ -328,6 +371,7 @@ def cierre(pedir: Pedir, informe: Informe) -> None:
 
 def _correr() -> int:
     pedir = preparar()
+    asegurar_operador_de_b()
     informe = Informe()
     corridas: list[str] = []
     partes: tuple[tuple[int, Callable[[], Any]], ...] = (
