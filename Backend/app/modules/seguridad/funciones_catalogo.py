@@ -78,6 +78,7 @@ FUNCIONES = (
             ("GET", C + "/registro/requisitos"),
             ("GET", C + "/registro/tutores/{idTutor}/correo"),
             ("POST", C + "/validaciones/documento"),
+            ("POST", C + "/validaciones/parecidos"),
             ("POST", C),
             ("POST", C + "/reincorporaciones"),
         ),
@@ -548,6 +549,7 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("PATCH", "/api/v1/organizacion/entidad"),
+            ("POST", "/api/v1/organizacion/entidad/operacion-terceros"),
             ("POST", "/api/v1/organizacion/entidad/segmentos"),
         ),
         "/organizacion/entidad",

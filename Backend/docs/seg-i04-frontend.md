@@ -136,3 +136,27 @@ El titular se autentica con el flujo habitual de AuthKit después del bloqueo. E
 `POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear` recibe únicamente `{"referencia":"CASO-123"}`. Usar de 4 a 60 letras ASCII, números, guion o guion bajo, con inicio alfanumérico. Evitar datos personales y secretos. No enviar un indicador de identidad verificada. HTTP 204 consume la evidencia y exige nuevo ingreso. Un 409 requiere actualizar la ficha y comprobar la evidencia. La operación no reactiva cuentas, cambia fechas ni recupera sesiones antiguas.
 
 Mantener el MFA existente. Excepciones y factores por perfil siguen en #1068. El conteo automático de fallos reales de AuthKit requiere una fuente inequívoca habilitada. Para probar la ficha local usar el laboratorio SQL, sin añadir endpoints de simulación.
+
+### Comparación de SEG-DIRECTORIO · #1070
+
+Tras el 202 de `POST /api/v1/usuarios/directorio/movimientos`, conservar `idSolicitud`.
+Abrir o recuperar el detalle con `GET /api/v1/aprobaciones/{idSolicitud}` antes de decidir.
+Aplicar esta presentación solo a `codigoTransaccion=SEG-DIRECTORIO`.
+Reutilizar las filas del comparador de #1071 con una clave por campo. Aquí los valores
+son directos en `antes` y `despues`. No buscar `valores` ni consultar la ficha actual.
+
+| Movimiento | Presentación |
+|---|---|
+| Alta | `antes.existe=false` significa cuenta nueva. Mostrar `persona` del detalle al decisor, con identificación enmascarada, agencia principal, agencias asignadas, rol, estado de invitación, vigencias y soporte. No guardar datos personales en almacenamiento del navegador. |
+| Cambio | Comparar `roles` como conjunto, `estado`, `agencia`, `desde`, `hasta` y `soporte`. Mostrar también los roles sin cambios. Usar `idObjetivo` como referencia institucional. |
+| Baja | Mostrar la foto anterior y el paso a Inactivo, sin roles y con revocación de agencias. `finInmediato=true` indica fin al ejecutar, incluso con `hasta=null`. El indicador de soporte conservado no habilita acceso. |
+
+Comparar instantes con su zona y mostrar fecha y hora en America/Guayaquil.
+Un inicio nulo indica ausencia de límite inferior y un fin nulo indica ausencia de límite superior, salvo baja.
+Mostrar `false` como «No» y una lista vacía como «Sin roles». Una clave ausente en una foto histórica indica «Información histórica no disponible».
+
+Usar por separado `puedeAprobar`, `puedeRechazar` y `puedeCancelar`. No habilitar aprobación con datos incompletos.
+Ante HTTP 409 `COMPARACION_INCOMPLETA`, recargar el detalle y ofrecer únicamente rechazo o cancelación autorizados.
+Si se necesita el cambio, presentar una nueva solicitud después de cerrar la anterior. No reintentar la decisión automáticamente.
+Usar las rutas de [E0-08](../contract/aprobaciones.json) y el componente existente de código de soporte copiable
+con `traceId` o `X-Request-Id`. No mostrar el contenido interno ni registrar el detalle en telemetría.

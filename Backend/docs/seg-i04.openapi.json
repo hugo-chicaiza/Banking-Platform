@@ -2,13 +2,13 @@
   "openapi": "3.1.0",
   "info": {
     "title": "SEG-I04 · Acceso del personal",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "Directorio y políticas de acceso del personal por entidad. Fechas con zona horaria."
   },
   "paths": {
     "/api/v1/usuarios/directorio/movimientos": {
       "post": {
-        "description": "Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin\nCAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar\ndecide directamente, sin encargos. El afectado no puede solicitar ni decidir.\nLa baja corta el acceso al aprobar. Altas y cambios requieren sincronización.",
+        "description": "Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin\nCAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar\ndecide directamente, sin encargos. El afectado no puede solicitar ni decidir.\nLa baja corta el acceso al aprobar. Altas y cambios requieren sincronización.\nE0-08 congela roles, estado, agencia, desde, hasta y soporte en la comparación.\nConsultar el detalle por idSolicitud antes de decidir.",
         "operationId": "SEG008Solicitud",
         "requestBody": {
           "content": {
@@ -1027,7 +1027,7 @@
     },
     "/api/v1/aprobaciones/{idSolicitud}": {
       "get": {
-        "description": "En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con\nseg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.\nRespetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.",
+        "description": "En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con\nseg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.\nRespetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.\nSEG-DIRECTORIO compara roles, estado, agencia, desde, hasta y soporte.\nAlta indica existe=false en antes y muestra persona al decisor. Baja con\nfinInmediato corta el acceso al ejecutar. No reconstruir históricos incompletos.",
         "operationId": "ficha_api_v1_aprobaciones__idSolicitud__get",
         "parameters": [
           {
@@ -1051,9 +1051,17 @@
                   "allOf": [
                     {
                       "if": {
+                        "required": [
+                          "codigoTransaccion",
+                          "tipoObjetivo",
+                          "idObjetivo"
+                        ],
                         "properties": {
                           "codigoTransaccion": {
                             "const": "PAR-EDITAR"
+                          },
+                          "tipoObjetivo": {
+                            "const": "Parametro"
                           },
                           "idObjetivo": {
                             "enum": [
@@ -1062,21 +1070,57 @@
                               "SEG_DESUSO_DIAS",
                               "SES_INACTIVIDAD_MIN"
                             ]
-                          },
-                          "tipoObjetivo": {
-                            "const": "Parametro"
                           }
-                        },
-                        "required": [
-                          "codigoTransaccion",
-                          "tipoObjetivo",
-                          "idObjetivo"
-                        ]
+                        }
                       },
                       "then": {
                         "properties": {
                           "antes": {
+                            "type": "object",
                             "description": "Historial congelado del mismo ámbito. Comparar con el intervalo que cubría despues.vigenciaDesde, extremos incluidos. Una lista vacía o un hueco indican que no había valor aplicable.",
+                            "required": [
+                              "clave",
+                              "valores"
+                            ],
+                            "properties": {
+                              "clave": {
+                                "type": "string",
+                                "description": "Misma clave que idObjetivo."
+                              },
+                              "valores": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "valor",
+                                    "vigenciaDesde",
+                                    "vigenciaHasta"
+                                  ],
+                                  "properties": {
+                                    "valor": {
+                                      "type": "string",
+                                      "description": "Valor del parámetro como cadena."
+                                    },
+                                    "vigenciaDesde": {
+                                      "type": "string",
+                                      "format": "date"
+                                    },
+                                    "vigenciaHasta": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "format": "date"
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "Último día incluido. null indica vigencia abierta."
+                                    }
+                                  }
+                                }
+                              }
+                            },
                             "examples": [
                               {
                                 "clave": "SEG_INTENTOS_MAX",
@@ -1093,81 +1137,260 @@
                                   }
                                 ]
                               }
+                            ]
+                          },
+                          "despues": {
+                            "type": "object",
+                            "description": "Propuesta de vigencia abierta. Se omite vigenciaHasta. No enviar fecha final ni duplicar la propuesta en valores.",
+                            "required": [
+                              "clave",
+                              "valor",
+                              "vigenciaDesde"
                             ],
                             "properties": {
                               "clave": {
-                                "description": "Misma clave que idObjetivo.",
-                                "type": "string"
+                                "type": "string",
+                                "description": "Misma clave que idObjetivo."
                               },
-                              "valores": {
-                                "items": {
-                                  "properties": {
-                                    "valor": {
-                                      "description": "Valor del parámetro como cadena.",
-                                      "type": "string"
-                                    },
-                                    "vigenciaDesde": {
-                                      "format": "date",
-                                      "type": "string"
-                                    },
-                                    "vigenciaHasta": {
-                                      "anyOf": [
-                                        {
-                                          "format": "date",
-                                          "type": "string"
-                                        },
-                                        {
-                                          "type": "null"
-                                        }
-                                      ],
-                                      "description": "Último día incluido. null indica vigencia abierta."
-                                    }
-                                  },
-                                  "required": [
-                                    "valor",
-                                    "vigenciaDesde",
-                                    "vigenciaHasta"
-                                  ],
-                                  "type": "object"
-                                },
-                                "type": "array"
+                              "valor": {
+                                "type": "string",
+                                "description": "Valor del parámetro como cadena."
+                              },
+                              "vigenciaDesde": {
+                                "type": "string",
+                                "format": "date"
                               }
                             },
-                            "required": [
-                              "clave",
-                              "valores"
-                            ],
-                            "type": "object"
-                          },
-                          "despues": {
-                            "description": "Propuesta de vigencia abierta. Se omite vigenciaHasta. No enviar fecha final ni duplicar la propuesta en valores.",
                             "examples": [
                               {
                                 "clave": "SEG_INTENTOS_MAX",
                                 "valor": "2",
                                 "vigenciaDesde": "2026-12-30"
                               }
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "if": {
+                        "required": [
+                          "codigoTransaccion",
+                          "puedeAprobar"
+                        ],
+                        "properties": {
+                          "codigoTransaccion": {
+                            "const": "SEG-DIRECTORIO"
+                          },
+                          "puedeAprobar": {
+                            "const": true
+                          }
+                        }
+                      },
+                      "then": {
+                        "description": "Comparación congelada. Las solicitudes históricas incompletas se conservan con puedeAprobar=false.",
+                        "required": [
+                          "antes",
+                          "despues"
+                        ],
+                        "properties": {
+                          "antes": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "required": [
+                                  "existe"
+                                ],
+                                "properties": {
+                                  "existe": {
+                                    "const": false
+                                  }
+                                }
+                              },
+                              {
+                                "type": "object",
+                                "required": [
+                                  "roles",
+                                  "estado",
+                                  "agencia",
+                                  "desde",
+                                  "hasta",
+                                  "soporte"
+                                ],
+                                "properties": {
+                                  "roles": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "estado": {
+                                    "type": "string"
+                                  },
+                                  "agencia": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "desde": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "format": "date-time"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "hasta": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "format": "date-time"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "soporte": {
+                                    "type": "boolean"
+                                  }
+                                }
+                              }
+                            ]
+                          },
+                          "despues": {
+                            "type": "object",
+                            "required": [
+                              "accion",
+                              "roles",
+                              "estado",
+                              "agencia",
+                              "desde",
+                              "hasta",
+                              "soporte"
                             ],
                             "properties": {
-                              "clave": {
-                                "description": "Misma clave que idObjetivo.",
+                              "roles": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "estado": {
                                 "type": "string"
                               },
-                              "valor": {
-                                "description": "Valor del parámetro como cadena.",
-                                "type": "string"
+                              "agencia": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
                               },
-                              "vigenciaDesde": {
-                                "format": "date",
-                                "type": "string"
+                              "desde": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "hasta": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "format": "date-time"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "soporte": {
+                                "type": "boolean"
+                              },
+                              "accion": {
+                                "enum": [
+                                  "Alta",
+                                  "Cambio",
+                                  "Baja"
+                                ]
+                              },
+                              "agencias": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "existe": {
+                                "type": "boolean"
+                              },
+                              "finInmediato": {
+                                "type": "boolean"
+                              },
+                              "revocarAgencias": {
+                                "type": "boolean"
                               }
                             },
-                            "required": [
-                              "clave",
-                              "valor",
-                              "vigenciaDesde"
-                            ],
-                            "type": "object"
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "accion": {
+                                    "const": "Alta"
+                                  },
+                                  "existe": {
+                                    "const": true
+                                  }
+                                },
+                                "required": [
+                                  "agencias",
+                                  "existe"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "accion": {
+                                    "const": "Cambio"
+                                  }
+                                }
+                              },
+                              {
+                                "properties": {
+                                  "accion": {
+                                    "const": "Baja"
+                                  },
+                                  "finInmediato": {
+                                    "const": true
+                                  },
+                                  "revocarAgencias": {
+                                    "const": true
+                                  },
+                                  "roles": {
+                                    "maxItems": 0
+                                  },
+                                  "hasta": {
+                                    "type": "null"
+                                  }
+                                },
+                                "required": [
+                                  "finInmediato",
+                                  "revocarAgencias"
+                                ]
+                              }
+                            ]
                           }
                         }
                       }
@@ -1332,7 +1555,7 @@
     },
     "/api/v1/aprobaciones/{idSolicitud}/aprobar": {
       "post": {
-        "description": "Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.",
+        "description": "Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.\nSEG-DIRECTORIO devuelve 409 COMPARACION_INCOMPLETA si faltan evidencias.\nConservar la solicitud y usar solo las acciones autorizadas del detalle.",
         "operationId": "aprobar_api_v1_aprobaciones__idSolicitud__aprobar_post",
         "parameters": [
           {

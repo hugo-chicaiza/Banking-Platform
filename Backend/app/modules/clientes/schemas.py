@@ -9,6 +9,7 @@ from pydantic import (
     StringConstraints,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
@@ -660,6 +661,42 @@ TelefonoBusqueda = Annotated[
     StringConstraints(strip_whitespace=True, max_length=25, pattern=r"^[0-9+(). -]+$"),
     AfterValidator(_telefono_completo),
 ]
+
+
+class ParecidosBody(CamelModel):
+    """CLI-I02.2 · Datos de la persona por registrar. Van en el cuerpo, no en la URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nombres: TextoCliente
+    apellidos: TextoCliente
+    fecha_nacimiento: date | None = None
+    telefono_celular: TelefonoBusqueda | None = None
+    email: EmailPrincipal | None = None
+
+    @model_validator(mode="after")
+    def _con_que_comparar(self) -> "ParecidosBody":
+        if not (self.fecha_nacimiento or self.telefono_celular or self.email):
+            raise ValueError("Indica la fecha de nacimiento, el celular o el correo.")
+        return self
+
+
+MotivoParecido = Literal["NACIMIENTO", "TELEFONO", "CORREO"]
+
+
+class FichaParecida(CamelModel):
+    """Cliente que podría ser la misma persona, con lo justo para reconocerlo."""
+
+    id_cliente: int
+    nombre: str
+    identificacion: str
+    estado: EstadoCliente
+    id_agencia_registro: str | None
+    coincidencias: list[MotivoParecido]
+
+
+class Parecidos(CamelModel):
+    fichas: list[FichaParecida]
 
 
 class ClienteBusqueda(CamelModel):

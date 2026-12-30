@@ -66,3 +66,15 @@ Matriz de evidencia interna basada en #1069 y los issues SEG-L3. Los códigos K 
 | ASVS 6.3.5/7 · K-ACC-16 | test_avisos_personal verifica el contrato y la conservación de pendientes | Entrega independiente y origen de eventos de factores |
 | PCI DSS 8.2.7 · K-TAR-39 | test_limites_de_politica_y_soporte y bitácora del directorio | Verificar vigilancia operativa del soporte |
 | ASVS 8.4.2 y 7.5.3 · K-ACC-48 y K-TAR-119 · #2182 y #2186 | Operador distinto, autorización actual, autenticación reciente del titular, auditoría y sesión firmada | Evaluación del dispositivo y factor ligado a cada operación de la lista SEG-L3. #1068 sigue separado |
+
+### #1070 · Evidencia parcial de control de cambios de acceso
+
+Referencias de revisión para SEG-I04 y SEG-L3: ASVS 5.0 L3 (autorización y registro),
+PCI DSS 4.0.1 (requisitos 7, 8 y 10 donde aplique), LOPDP (minimización y seguridad),
+K-ACC-69, K-ACC-70, K-ACC-75, K-TAR-37, K-REG-02 y K-REG-04.
+
+- `test_fotografia_de_directorio_y_version` y `test_cambio_concurrente_impide_sincronizar` cubren la foto y el cambio de versión con conexiones simuladas.
+- `test_foto_no_cruza_entidad` verifica el filtro y la falta de coincidencia. No acredita por sí solo las políticas RLS desplegadas.
+- `test_directorio_historico_no_aprobable_conserva_rechazo_cancelacion_y_traza` cubre la denegación por API y el Trace ID. `test_alta_persona_solo_en_detalle_para_decisor` comprueba el alcance de la identificación enmascarada.
+
+No se acredita un cruce completo. Quedan pendientes las pruebas integradas de decisiones y aislamiento bajo RLS, la revisión de aplicabilidad sectorial ecuatoriana y la verificación con copia autorizada de las normas restringidas que correspondan, incluidas ISO 27001 e ISO 22301.

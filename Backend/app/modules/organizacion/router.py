@@ -48,6 +48,7 @@ from app.modules.organizacion.aprobacion import (
     TIPO_AUTORIZACION,
     TIPO_MATRIZ,
     TIPO_OBJETIVO,
+    TIPO_TERCEROS,
 )
 from app.modules.organizacion.schemas import (
     ActividadConfigurada,
@@ -76,6 +77,7 @@ from app.modules.organizacion.schemas import (
     SegmentoRegistro,
     SegmentoVigencia,
     SituacionCierre,
+    TercerosSolicitud,
     TipoAgencia,
 )
 from app.modules.parametros.service import hoy
@@ -835,6 +837,33 @@ def registrar_autorizacion(
         Objetivo(
             TIPO_AUTORIZACION, f"{datos.segmento}-{datos.codigo_transaccion}", None
         ),
+        {**datos.model_dump(mode="json", by_alias=True), "actor": actor.id_interno},
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return SolicitudAceptada(id_solicitud=id_solicitud)
+
+
+@router.post(
+    "/organizacion/entidad/operacion-terceros",
+    response_model=SolicitudAceptada,
+    status_code=202,
+    tags=["organizacion"],
+    operation_id="OrganizacionEntidadOperacionTercerosSolicitar",
+    dependencies=_ESCRITURA,
+    openapi_extra={"x-roles": _ROLES},
+)
+def solicitar_operacion_terceros(
+    datos: TercerosSolicitud, request: Request, usuario: UsuarioActual, conn: Db
+) -> SolicitudAceptada:
+    """Pide cambiar el tipo de cooperativa o la autorización de terceros."""
+    actor = aprobaciones.actual(usuario)
+    entidad = str(service.obtener_entidad(conn).id_entidad)
+    conn.rollback()
+    id_solicitud = aprobaciones.servicio().solicitar(
+        actor,
+        CODIGO_BAJA,
+        Objetivo(TIPO_TERCEROS, entidad, None),
         {**datos.model_dump(mode="json", by_alias=True), "actor": actor.id_interno},
         hoy(),
         aprobaciones.contexto(request, usuario),
