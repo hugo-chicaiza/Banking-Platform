@@ -175,6 +175,11 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
         "202612301700_ais_i04_default_sin_respaldo",
         SIN_RESPALDO,
     ),
+    (
+        "cooperativa",
+        "202612302000_par_i08_lotes",
+        "SELECT CASE WHEN OBJECT_ID(N'Sistema.Lote') IS NULL THEN 0 ELSE 1 END",
+    ),
 )
 
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles
@@ -1678,6 +1683,9 @@ class Ensayo:
                 carpeta_base = _BACKEND / "migrations" / base
                 for sentido in ("up", "down", "up"):
                     self.aplicar(base, carpeta_base / f"{nombre}.{sentido}.sql")
+            self.aplicar(
+                "cooperativa", _BACKEND / "scripts/sql/multientidad/probar_lotes.sql"
+            )
             self.verificar("verificar_aislamiento", verificar_aislamiento.main)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales, por_entidad)
