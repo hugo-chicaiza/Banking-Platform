@@ -28,6 +28,34 @@ SALIDA = Path(__file__).resolve().parents[1] / "linea_base"
 EXCLUIR = "Users;Logins;RoleMembership;ServerRoleMembership;Permissions"
 # El nombre de la base destino lo pone quien aplica el guion (-v DatabaseName=...)
 _SETVAR = re.compile(r"^:setvar (DatabaseName|Default\w+) .*\r?\n", re.MULTILINE)
+# Motivo de las tablas sin entidad anteriores a `NO_PROPIAS`
+MOTIVOS = {
+    "Caja.TipoMovimientoCaja": "Tipos usados por el código",
+    "Canal.Canal": "Lista de canales del sistema",
+    "Contabilidad.ElementoCUC": "Elementos del catálogo único, iguales para todas",
+    "Contabilidad.RolCuentaProducto": "Roles contables definidos por el sistema",
+    "Contabilidad.TiposAsiento": "Tipos usados por el código",
+    "Credito.SegmentoCredito": "Segmentos del regulador",
+    "Parametros.Parametro": "Definición del parámetro; el valor es por entidad",
+    "ProductosFinancieros.TipoProducto": "Tipos del sistema",
+    "ProductosFinancieros.TipoRestriccion": "Tipos del sistema",
+    "Reportes.Definicion": "Definiciones en código",
+    "Tarjeta.TransicionEstado": "Máquina de estados del sistema",
+    "Transacciones.TipoTransaccion": "Códigos usados por el código",
+    "Transacciones.TipoTransaccionCanal": "Matriz del sistema (revisar si una entidad puede apagar canales)",
+    "Auditoria.TipoEvento": "Catálogo de eventos del código",
+    "Pruebas.PanFicticio": "Solo pruebas",
+    "Seguridad.E607CatalogoPropiedad": "Catálogo de la base",
+    "Seguridad.SesionActividad": "Clave: huella de sesión",
+    "Seguridad.SesionesATMRevocadas": "Clave: identificador de token",
+    "Seguridad.SesionInvalidada": "Clave: huella de sesión",
+    "Seguridad.TransaccionesInterfaz": "Catálogo de transacciones del sistema",
+    "Sistema.Tarea": "Definición de tareas; la ejecución sí es por entidad",
+}
+_POR_ESQUEMA = {
+    "catalogo": "Catálogo de referencia",
+    "e201": "Herramienta de un corte contable de una sola vez",
+}
 _TABLAS = (
     "SELECT s.name, t.name, CONVERT(nvarchar(40), p.value) FROM sys.tables AS t "
     "JOIN sys.schemas AS s ON s.schema_id = t.schema_id "
@@ -70,7 +98,11 @@ def inventario(tablas: dict[str, list[tuple[str, str, str | None]]]) -> str:
             if grupo == "Propia":
                 motivo = "Datos de cada cooperativa"
             else:
-                motivo = motivos.get((esquema.lower(), tabla.lower()), "")
+                motivo = (
+                    motivos.get((esquema.lower(), tabla.lower()))
+                    or MOTIVOS.get(f"{esquema}.{tabla}")
+                    or _POR_ESQUEMA.get(esquema.lower(), "")
+                )
             lineas.append(
                 f"| `{esquema}.{tabla}` | {grupo or 'sin grupo'} | {motivo} |"
             )
