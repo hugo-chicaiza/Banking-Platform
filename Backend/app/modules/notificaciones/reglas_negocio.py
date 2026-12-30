@@ -101,17 +101,17 @@ REGLA = table(
     schema="Notificaciones",
 )
 
-Referencia = Annotated[int, Field(gt=0, le=2_147_483_647)]
+Referencia = Annotated[int, Field(strict=True, gt=0, le=2_147_483_647)]
 
 
 class ReglaNegocioEntrada(CamelModel):
     model_config = ConfigDict(extra="forbid")
 
     umbral: Annotated[Decimal, Field(max_digits=18, decimal_places=2), ValidarDecimal]
-    frecuencia_minutos: int = Field(ge=5, le=10_080)
+    frecuencia_minutos: int = Field(strict=True, ge=5, le=10_080)
     id_usuario_responsable: Referencia | None = None
     id_cargo_responsable: Referencia | None = None
-    activa: bool
+    activa: Annotated[bool, Field(strict=True)]
 
     @model_validator(mode="after")
     def coherente(self) -> "ReglaNegocioEntrada":

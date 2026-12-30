@@ -9,6 +9,7 @@ bases `*_desechable` locales, después de `scripts.datos_sinteticos`. No imprime
 """
 
 import logging
+import os
 import sys
 import traceback
 from collections import Counter
@@ -35,7 +36,10 @@ from app.modules.auth import personal
 from scripts import datos_sinteticos
 from scripts.peticiones_openapi import normal, peticion
 
-A, B = 1, 2
+A = datos_sinteticos.ENTIDAD_A
+B = int(os.environ.get("ENSAYO_ID_ENTIDAD_B", str(datos_sinteticos.ENTIDAD_B)))
+if not 2 <= B <= 32767:
+    raise ValueError("ENSAYO_ID_ENTIDAD_B fuera del rango permitido.")
 BASES = ("cooperativa", "seguridad")
 INVENTARIO = Path(__file__).parents[1] / "tests" / "unit" / "rutas_inventario.txt"
 # Solo las filas sintéticas de B llevan estos textos

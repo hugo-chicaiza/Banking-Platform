@@ -235,6 +235,16 @@ def _instalar_actor(
     return conn
 
 
+def test_las_notificaciones_no_quedan_en_cache(
+    http: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _instalar_actor(("ADMIN",))
+    monkeypatch.setattr(lecturas, "notificaciones", lambda *_a, **_k: {"items": []})
+    respuesta = http.get("/api/v1/aprobaciones/notificaciones")
+    assert respuesta.status_code == 200
+    assert respuesta.headers["Cache-Control"] == "no-store"
+
+
 def test_criterio1_pendiente_antigua_resaltada_con_edad_y_auditoria(
     http: TestClient, monkeypatch: pytest.MonkeyPatch, eventos_auditados: list[Any]
 ) -> None:

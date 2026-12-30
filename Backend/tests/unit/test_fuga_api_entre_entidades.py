@@ -282,14 +282,16 @@ def filas_de(
 ) -> list[dict[str, Any]]:
     """Lo que la entidad `e` puede ver. Lo que no reconoce no devuelve filas."""
     propio = IDS[e]
-    if (
-        "FROM Seguridad.TransaccionesInterfaz" in sql
-        and p.get("codigo") == "SEG-DIRECTORIO"
-    ):
+    if "FROM Seguridad.TransaccionesInterfaz" in sql and p.get("codigo") in {
+        "SEG-DIRECTORIO",
+        "SEG-MFA-EXCEPCION",
+    }:
         return [
             {
                 "BaseObjetivo": "seguridad",
-                "PermisoAprobacion": "seg:directorio:aprobar",
+                "PermisoAprobacion": "seg:directorio:aprobar"
+                if p["codigo"] == "SEG-DIRECTORIO"
+                else "seg:mfa:aprobar",
                 "RolesEjecucion": '["ADMIN"]',
             }
         ]
@@ -508,6 +510,7 @@ class _Sesion:
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
+                "seg:mfa:solicitar",
             ],
         )
 
@@ -535,6 +538,7 @@ class _Identidad:
                 "trx-reversar",
                 "seg:directorio:solicitar",
                 "seg:directorio:sincronizar",
+                "seg:mfa:solicitar",
             ]
         )
 
@@ -1021,6 +1025,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "codigoExterno": "PRUEBA-01",
                 "vigenciaDesde": HOY.isoformat(),
             }
+        # La versión es un entero estricto y el ejemplo de OpenAPI sale con decimales
+        if ruta.endswith("/alertas-negocio/{idAlerta}/tomar"):
+            carga = {"version": 1}
+        if ruta.endswith("/alertas-negocio/{idAlerta}/atender"):
+            carga = {"version": 1, "comentario": "QA"}
         if ruta == "POST /api/v1/clientes/validaciones/parecidos":
             carga = _parecidos(B)
         if ruta == "POST /api/v1/catalogos/propios":
@@ -1128,6 +1137,28 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.status_code == (
                 200 if camino.endswith("/politica") else 404
             ), respuesta.text
+        elif camino.endswith("/excepcion-mfa") and metodo == "GET":
+            respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == 403
+            assert respuesta.json()["traceId"] == respuesta.headers["x-request-id"]
+        elif camino.endswith("/excepcion-mfa"):
+            cuerpo = {
+                "horas": 1,
+                "motivo": "Prueba de alcance",
+                "controles": "Supervisión de la operación de prueba",
+            }
+            denegada = pedir(A, metodo, camino, json=cuerpo)
+            assert denegada.status_code == 403
+            assert denegada.json()["traceId"] == denegada.headers["x-request-id"]
+            with monkeypatch.context() as ctx:
+                ctx.setattr(f"{__name__}._ROLES_PRUEBA", ("ADMIN",))
+                respuesta = pedir(A, metodo, camino, json=cuerpo)
+            assert respuesta.status_code == 409, respuesta.text
+            assert respuesta.json()["code"] == "PERSONAL_NO_ACTIVO"
+            assert any(
+                s.params.get("e") == A and s.params.get("u") == IDS[B]
+                for s in motor.sentencias
+            )
         elif camino.endswith("/acceso/desbloquear"):
             respuesta = pedir(A, metodo, camino, json={"referencia": "CASO-100"})
             assert respuesta.status_code in (403, 409), respuesta.text

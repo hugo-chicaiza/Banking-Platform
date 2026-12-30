@@ -1,5 +1,8 @@
 """E8-09 · Alertas de seguridad: evaluacion de reglas, revision, triggers y aprobacion."""
 
+import json
+from contextlib import contextmanager
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -51,15 +54,35 @@ class _MemoriaAlertas:
         self.alertas: dict[int, dict] = {}
         self.alerta_eventos: list[tuple[int, int]] = []
         self._seq = 0
-        self.commits = 0
+        self.pendientes: list[dict] = []
+        self.falla_evento = False
+        self._abierta = False
 
-    def commit(self):
-        self.commits += 1
+    def in_transaction(self):
+        return self._abierta
+
+    @contextmanager
+    def begin(self):
+        """Como en la base: si algo falla dentro, nada queda guardado."""
+        antes = deepcopy((self.alertas, self.pendientes))
+        self._abierta = True
+        try:
+            yield
+        except BaseException:
+            self.alertas, self.pendientes = antes
+            raise
+        finally:
+            self._abierta = False
 
     def execute(self, sql, params=None):
         s = " ".join(str(sql).split())
         p = params or {}
 
+        if s.startswith("INSERT Auditoria.EventoPendiente"):
+            if self.falla_evento:
+                raise RuntimeError("bandeja no disponible")
+            self.pendientes.append(json.loads(p["contenido"]))
+            return _Resultado()
         if "FROM Auditoria.ReglaAlerta WHERE Estado = 'A'" in s:
             return _Resultado(
                 filas=[r for r in self.reglas.values() if r["Estado"] == "A"]
@@ -428,9 +451,7 @@ def test_tarea_atrasada_genera_alerta():
     assert db.alertas[1]["CodigoRegla"] == "TAREA_O_RELEVO_ATRASADO"
 
 
-def test_alerta_revisada_conserva_eventos_revisor_nota_y_no_se_elimina(
-    eventos_auditados,
-):
+def test_alerta_revisada_conserva_eventos_revisor_nota_y_no_se_elimina():
     db = _MemoriaAlertas(
         _reglas_semilla(),
         [_evento(301, "AUD_INTEGRIDAD_ROTA")],
@@ -452,7 +473,16 @@ def test_alerta_revisada_conserva_eventos_revisor_nota_y_no_se_elimina(
         assert cuerpo["estado"] == "Revisada"
         assert cuerpo["revisadaPor"] == 15
         assert cuerpo["notaRevision"] == "Verificado con equipo de seguridad"
-        assert any(e.accion == "AUD_ALERTA_REVISION" for e in eventos_auditados)
+        (evento,) = db.pendientes
+        assert (evento["codigo"], evento["tablaAfectada"], evento["idObjetivo"]) == (
+            "AUD_ALERTA_REVISION",
+            "Auditoria.Alerta",
+            "1",
+        )
+        assert evento["resultado"] == "Exitoso"
+        assert evento["correlacion"] == rev.headers["X-Request-Id"]
+        # La nota es texto libre: queda en la alerta, no en la bitácora
+        assert "Verificado" not in json.dumps(evento, ensure_ascii=False)
 
         det = client.get("/api/v1/auditoria/alertas/1")
         assert det.status_code == 200
@@ -472,6 +502,45 @@ def test_alerta_revisada_conserva_eventos_revisor_nota_y_no_se_elimina(
     assert "THROW 57951" in migracion
     assert "trg_AlertaEvento_NoEliminar" in migracion
     assert "THROW 57952" in migracion
+
+
+@pytest.fixture
+def revisable():
+    db = _MemoriaAlertas(_reglas_semilla(), [_evento(301, "AUD_INTEGRIDAD_ROTA")])
+    alertas.evaluar_alertas(db, AHORA)  # type: ignore[arg-type]
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    app.dependency_overrides[seguridad] = lambda: db
+    yield db
+    app.dependency_overrides.clear()
+
+
+_REVISION = "/api/v1/auditoria/alertas/1/revision"
+
+
+def test_sin_su_evento_la_revision_no_se_guarda(revisable, eventos_auditados):
+    revisable.falla_evento = True
+    respuesta = TestClient(app, raise_server_exceptions=False).post(
+        _REVISION, json={"nota": "Nota reservada"}
+    )
+    assert respuesta.status_code == 500
+    assert revisable.alertas[1]["Estado"] == "Nueva" and revisable.pendientes == []
+    (fallo,) = [e for e in eventos_auditados if e.accion == "AUD_ALERTA_REVISION"]
+    assert fallo.resultado == "Fallido" and "reservada" not in str(fallo)
+
+
+def test_una_revision_rechazada_no_deja_evento_de_exito(revisable):
+    cliente = TestClient(app)
+    assert cliente.post(_REVISION, json={"nota": "a", "estado": "X"}).status_code == 400
+    assert revisable.alertas[1]["Estado"] == "Nueva"
+    otra = cliente.post(_REVISION.replace("/1/", "/9/"), json={"nota": "a"})
+    assert (otra.status_code, otra.json()["code"]) == (404, "ALERTA_NO_ENCONTRADA")
+    assert cliente.post(_REVISION, json={"nota": "a"}).status_code == 200
+    repetida = cliente.post(_REVISION, json={"nota": "b"})
+    assert (repetida.status_code, repetida.json()["code"]) == (
+        409,
+        "ALERTA_YA_REVISADA",
+    )
+    assert len(revisable.pendientes) == 1
 
 
 def test_cambio_regla_devuelve_202_y_aplica_tras_aprobacion(monkeypatch):

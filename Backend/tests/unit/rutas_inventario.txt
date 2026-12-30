@@ -601,6 +601,14 @@ entidad DELETE /api/v1/seguridad/roles/{rol}/permisos/{permiso}
 entidad GET /api/v1/seguridad/sesiones
 entidad DELETE /api/v1/seguridad/sesiones/{huella}
 entidad DELETE /api/v1/seguridad/usuarios/{idUsuario}/sesiones
+entidad GET /api/v1/sistema/lotes
+entidad POST /api/v1/sistema/lotes
+entidad GET /api/v1/sistema/lotes/definiciones
+entidad POST /api/v1/sistema/lotes/definiciones
+entidad GET /api/v1/sistema/lotes/programaciones
+entidad POST /api/v1/sistema/lotes/programaciones
+entidad GET /api/v1/sistema/lotes/{idLote}
+entidad POST /api/v1/sistema/lotes/{idLote}/reproceso
 entidad GET /api/v1/sistema/tareas
 entidad GET /api/v1/sistema/tareas/{codigo}/ejecuciones
 entidad POST /api/v1/sistema/tareas/{codigo}/ejecuciones
@@ -635,6 +643,8 @@ entidad GET /api/v1/usuarios/{idUsuario}/historial
 entidad PUT /api/v1/usuarios/{idUsuario}/roles
 entidad POST /api/v1/usuarios/directorio/sincronizar
 entidad POST /api/v1/usuarios/directorio/movimientos
+entidad GET /api/v1/usuarios/{idUsuario}/excepcion-mfa
+entidad POST /api/v1/usuarios/{idUsuario}/excepcion-mfa
 entidad GET /api/v1/usuarios/acceso/politica
 entidad GET /api/v1/usuarios/{idUsuario}/acceso
 entidad POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear

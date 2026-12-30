@@ -13,6 +13,7 @@ from sqlalchemy.exc import DBAPIError
 
 from app.core.database import entidad
 from app.modules.aprobaciones.registro import Objetivo
+from app.modules.clientes import archivos_huerfanos
 from app.modules.notificaciones import (
     plantillas_repository,
     plantillas_service,
@@ -133,7 +134,9 @@ def test_cada_entidad_tiene_su_propia_plantilla(motor):  # noqa: F811
     )
     with entidad.en_entidad(UNA), motor.connect() as conn:
         assert plantillas_repository.version(conn, ajena) is None
-        assert ajena not in {f["IdVersion"] for f in plantillas_repository.listar(conn)}
+        assert ajena not in {
+            f["IdVersion"] for f in plantillas_repository.actuales(conn)
+        }
     envio = _enviar(motor, evento="DOCUMENTO_VENCIDO")
     assert envio.contenidos[0].texto.startswith("Una.")
 
@@ -283,6 +286,106 @@ def test_preferencias_y_bajas_por_entidad(motor):  # noqa: F811
     finally:
         with entidad.en_entidad(UNA), motor.begin() as conn:
             conn.exec_driver_sql("DELETE Notificaciones.PreferenciaAviso")
+
+
+# REQ asvs 15.2.2
+def test_las_versiones_se_leen_por_partes(motor):  # noqa: F811
+    primera = _crear(motor, "CUOTA_POR_VENCER", canal="WHATSAPP")
+    _aprobar(motor, primera)
+    id_plantilla = _version(motor, primera)["IdPlantilla"]
+    with entidad.en_entidad(UNA), motor.begin() as conn:
+        for numero in range(2, 25):
+            id_ = plantillas_repository.insertar_version(
+                conn,
+                id_plantilla,
+                numero,
+                {"Asunto": "a", "Cuerpo": "b", "CreadoPor": AUTOR},
+            )
+            if numero < 24:
+                plantillas_repository.actualizar_version(
+                    conn, id_, {"Estado": "Descartada"}
+                )
+    with entidad.en_entidad(UNA), motor.connect() as conn:
+        actuales = plantillas_repository.actuales(conn, id_plantilla)
+        assert [(f["Numero"], f["Vigente"]) for f in actuales] == [(24, 0), (1, 1)]
+        pagina = plantillas_repository.versiones(conn, id_plantilla, 5, 10)
+        assert [f["Numero"] for f in pagina] == [9, 8, 7, 6, 5]
+        assert plantillas_repository.ultimo_numero(conn, id_plantilla) == (24, True)
+        assert plantillas_repository.ultimo_numero(conn, 999_999) == (0, False)
+    with entidad.en_entidad(OTRA), motor.connect() as conn:
+        assert plantillas_repository.actuales(conn, id_plantilla) == []
+        assert plantillas_repository.versiones(conn, id_plantilla, 5) == []
+
+
+# REQ asvs 2.4.1
+def test_las_altas_del_dia_se_cuentan_por_cliente_tipo_y_entidad(motor):  # noqa: F811
+    def cuantas(en, cliente, tipo) -> int:
+        with entidad.en_entidad(en), motor.connect() as conn:
+            return preferencias.datos.altas_recientes(conn, cliente, tipo)
+
+    antes = cuantas(UNA, 11, "INFORMATIVO")
+    comerciales = cuantas(UNA, 11, "COMERCIAL")
+    with entidad.en_entidad(UNA), motor.begin() as conn:
+        for accion, hace in (("BAJA", 0), ("ALTA", 0), ("ALTA", 23), ("ALTA", 25)):
+            conn.exec_driver_sql(
+                "INSERT Notificaciones.Suscripcion(IdCliente, TipoEnvio, Accion, "
+                "Medio, RegistradoPor, RegistradoUtc) VALUES (11, 'INFORMATIVO', ?, "
+                "'OFICINA', 7, DATEADD(hour, ?, SYSUTCDATETIME()))",
+                (accion, -hace),
+            )
+    assert cuantas(UNA, 11, "INFORMATIVO") == antes + 2
+    assert cuantas(UNA, 11, "COMERCIAL") == comerciales
+    assert cuantas(OTRA, 11, "INFORMATIVO") == 0
+
+
+# REQ asvs 15.2.2
+def test_la_limpieza_reconoce_los_pdf_de_plantillas_en_uso(motor):  # noqa: F811
+    id_version = _crear(
+        motor, "CAMPANA_COMERCIAL", cuerpo="Hola. {{baja}}", canal="CORREO"
+    )
+    with entidad.en_entidad(UNA), motor.begin() as conn:
+        plantillas_repository.insertar_adjunto(
+            conn, id_version, nombre="a.pdf", clave="EnUso", sha256="b" * 64, tamano=3
+        )
+    with entidad.en_entidad(UNA), motor.connect() as conn:
+        # Distingue mayúsculas: «enuso» es otro archivo
+        assert archivos_huerfanos._de_plantillas(
+            conn, ["EnUso", "enuso", "suelto"]
+        ) == {"EnUso"}
+
+
+# REQ asvs 5.2.4
+def test_la_cuota_cuenta_lo_que_subio_cada_persona(motor):  # noqa: F811
+    def cuantos(por: int, en: entidad.Entidad = UNA) -> int:
+        with entidad.en_entidad(en), motor.connect() as conn:
+            return plantillas_repository.adjuntos_recientes(conn, por, 30)
+
+    id_version = _crear(
+        motor, "DOCUMENTO_VENCIDO", cuerpo="Hola. {{baja}}", canal="CORREO"
+    )
+    antes = cuantos(AUTOR)
+    with entidad.en_entidad(UNA), motor.begin() as conn:
+        for sha, dias in (("d", 0), ("e", 29), ("f", 31)):
+            conn.exec_driver_sql(
+                "INSERT Notificaciones.PlantillaAdjunto(IdVersion, Nombre, Clave, "
+                "Sha256, Tamano, CreadoUtc) VALUES (?, 'a.pdf', ?, ?, 3, "
+                "DATEADD(day, ?, SYSUTCDATETIME()))",
+                (id_version, f"cuota-{sha}", sha * 64, -dias),
+            )
+    assert cuantos(AUTOR) == antes + 2
+    assert cuantos(APROBADOR) == 0
+    assert cuantos(AUTOR, OTRA) == 0
+
+
+# REQ asvs 5.2.4
+def test_las_cargas_de_una_persona_pasan_de_una_en_una(motor):  # noqa: F811
+    with entidad.en_entidad(UNA), motor.begin() as primera, motor.begin() as segunda:
+        assert plantillas_repository.reservar_cuota(primera, AUTOR)
+        # Otra persona no espera
+        assert plantillas_repository.reservar_cuota(segunda, APROBADOR)
+        assert not plantillas_repository.reservar_cuota(segunda, AUTOR)
+    with entidad.en_entidad(UNA), motor.begin() as conn:
+        assert plantillas_repository.reservar_cuota(conn, AUTOR)
 
 
 def test_con_datos_la_reversa_se_niega(motor):  # noqa: F811

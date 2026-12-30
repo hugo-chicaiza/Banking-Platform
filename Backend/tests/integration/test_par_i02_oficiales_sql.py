@@ -23,6 +23,7 @@ from app.core.database.entidad import Entidad, en_entidad, instalar_contexto
 from app.core.security import audit, plataforma
 from app.modules.catalogos import (
     administracion,
+    clases_documento_cliente,
     instituciones_financieras,
     motivos_operativos,
     oficiales,
@@ -108,6 +109,74 @@ def test_amortizacion_con_vigencia_excluye_futuros_y_preserva_administracion(
         filas = conn.execute(text(catalogo.listar)).mappings().all()
         assert {fila["codigo"] for fila in filas} == {"FRANCES", "ALEMAN"}
         assert administracion._configuracion_alta(catalogo).insertar is not None
+
+
+def test_clases_documentales_con_vigencia_en_sql_server(motor_oficial, monkeypatch):
+    migracion = MIGRACION.with_name(
+        "202612301840_par_i02_vigencia_clase_documental.up.sql"
+    ).read_text(encoding="utf-8")
+    monkeypatch.setattr(clases_documento_cliente, "hoy", lambda: date(2026, 12, 30))
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.ClaseDocumentoCliente (
+                Codigo varchar(30) NOT NULL PRIMARY KEY, Nombre nvarchar(80) NOT NULL,
+                ObligatorioNatural bit NOT NULL, ObligatorioJuridico bit NOT NULL,
+                Estado char(1) NOT NULL
+            );
+            EXEC sys.sp_addextendedproperty N'multientidad', N'Común',
+                 N'SCHEMA', N'Catalogo', N'TABLE', N'ClaseDocumentoCliente';
+            INSERT Catalogo.ClaseDocumentoCliente VALUES
+                ('ACTUAL',N'Actual',0,0,'A'),('FUTURA',N'Futura',0,0,'A'),
+                ('PASAPORTE_DATOS',N'Pasaporte',0,0,'A');
+        """)
+        assert {r["codigo"] for r in clases_documento_cliente.listar(conn)} == {
+            "ACTUAL",
+            "FUTURA",
+            "PASAPORTE_DATOS",
+        }
+    for _ in range(2):
+        with motor_oficial.begin() as conn:
+            conn.exec_driver_sql("""
+                DECLARE @base sysname=DB_NAME();
+                EXEC sys.sp_set_session_context N'migration_database', @base;
+            """)
+            conn.exec_driver_sql(migracion)
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaDesde='20261231' WHERE Codigo='FUTURA';
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaHasta='20261230' WHERE Codigo='ACTUAL';
+        """)
+        assert {r["codigo"] for r in clases_documento_cliente.listar(conn)} == {
+            "ACTUAL",
+            "PASAPORTE_DATOS",
+        }
+        assert (
+            clases_documento_cliente.disponible(conn, "ACTUAL", bloquear=True)
+            == "ACTUAL"
+        )
+        assert (
+            clases_documento_cliente.disponible(conn, "FUTURA", bloquear=True) is None
+        )
+        filas = {
+            f["id"]: f for f in administracion.listar(conn, "clases-documento-cliente")
+        }
+        assert set(filas) == {"ACTUAL", "FUTURA", "PASAPORTE_DATOS"}
+        assert filas["PASAPORTE_DATOS"]["vigenciaProtegida"]
+    with (
+        pytest.raises(DBAPIError, match="CK_ClaseDocumentoCliente_Vigencia"),
+        motor_oficial.begin() as conn,
+    ):
+        conn.exec_driver_sql("""
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaHasta='20261230' WHERE Codigo='FUTURA';
+        """)
+    with (
+        pytest.raises(DBAPIError, match="CK_ClaseDocumentoCliente_EvidenciaVigencia"),
+        motor_oficial.begin() as conn,
+    ):
+        conn.exec_driver_sql("""
+            UPDATE Catalogo.ClaseDocumentoCliente SET VigenciaDesde='20261231'
+            WHERE Codigo='PASAPORTE_DATOS';
+        """)
 
 
 @pytest.fixture
