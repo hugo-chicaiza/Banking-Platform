@@ -565,3 +565,26 @@ def test_recuperar_revalida_permiso(http):
     ruta = f"{BASE}/eventos/exportacion/145"
     assert http.get(ruta).status_code == 403
     assert http.post(ruta + "/descarga").status_code == 403
+
+
+def test_corte_parametriza_ids_y_agencias_sql_server():
+    # REQ cruce K-SEG-03 · REQ asvs 1.2.4
+    from sqlalchemy import Select
+    from sqlalchemy.dialects import mssql
+
+    conn = MagicMock()
+    ids = [817263, 928374]
+    agencias = ("A'01", "B'02")
+    repository.eventos_corte(conn, ids, agencias)
+    consulta, valores = conn.execute.call_args.args
+    assert isinstance(consulta, Select)
+    assert valores == {"ids": ids, "agencias": list(agencias), "todas": 0}
+    compilada = consulta.params(**valores).compile(
+        dialect=mssql.dialect(), compile_kwargs={"render_postcompile": True}
+    )
+    for valor in (*ids, *agencias):
+        assert valor in compilada.params.values()
+        assert str(valor) not in str(compilada)
+    conn.reset_mock()
+    assert repository.eventos_corte(conn, [], None) == []
+    conn.execute.assert_not_called()

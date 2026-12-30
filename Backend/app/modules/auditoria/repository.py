@@ -9,7 +9,18 @@ FechaHora (hora local).
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import (
+    Connection,
+    Select,
+    bindparam,
+    column,
+    func,
+    literal_column,
+    or_,
+    select,
+    table,
+    text,
+)
 
 from app.modules.auditoria import tipos_objetivo
 
@@ -231,14 +242,88 @@ def buscar_eventos(
     return [dict(f) for f in filas], int(total)
 
 
-_CORTE = text(
-    "SELECT"
-    + _COLUMNAS
-    + _ORIGEN
-    + " WHERE a.AuditoriaID IN :ids AND "
-    + _ALCANCE
-    + _PAGINA
-).bindparams(bindparam("ids", expanding=True), _AGENCIAS)
+def _consulta_corte() -> Select[Any]:
+    """Misma proyección y orden que la búsqueda. El corte limita las filas por clave."""
+    a = table(
+        "vw_Bitacora",
+        *(
+            column(nombre)
+            for nombre in (
+                "AuditoriaID",
+                "IdEvento",
+                "CodigoEvento",
+                "NombreAccion",
+                "FechaHoraUTC",
+                "FechaHora",
+                "UsuarioID",
+                "IdAgencia",
+                "Canal",
+                "DireccionIP",
+                "Resultado",
+                "TipoObjetivo",
+                "TablaAfectada",
+                "IdObjetivo",
+                "IDRegistro",
+                "IdCorrelacion",
+                "Descripcion",
+                "FormatoAnterior",
+            )
+        ),
+        schema="Auditoria",
+    ).alias("a")
+    t = table(
+        "TipoEvento",
+        column("CodigoEvento"),
+        column("Modulo"),
+        column("Severidad"),
+        schema="Auditoria",
+    ).alias("t")
+    u = table(
+        "Usuarios",
+        column("UsuarioID"),
+        column("Nombres"),
+        column("Apellidos"),
+        schema="Organizacion",
+    ).alias("u")
+    codigo = func.coalesce(a.c.CodigoEvento, a.c.NombreAccion)
+    fecha = func.coalesce(
+        a.c.FechaHoraUTC, func.dateadd(literal_column("hour"), 5, a.c.FechaHora)
+    )
+    return (
+        select(
+            a.c.AuditoriaID,
+            a.c.IdEvento,
+            codigo.label("CodigoEvento"),
+            t.c.Modulo,
+            t.c.Severidad,
+            a.c.FechaHoraUTC,
+            a.c.FechaHora,
+            a.c.UsuarioID,
+            (u.c.Nombres + " " + u.c.Apellidos).label("NombreUsuario"),
+            a.c.IdAgencia,
+            a.c.Canal,
+            a.c.DireccionIP,
+            a.c.Resultado,
+            func.coalesce(a.c.TipoObjetivo, a.c.TablaAfectada).label("TipoObjetivo"),
+            func.coalesce(a.c.IdObjetivo, a.c.IDRegistro).label("IdObjetivo"),
+            a.c.IdCorrelacion,
+            a.c.Descripcion,
+            a.c.FormatoAnterior,
+        )
+        .select_from(
+            a.outerjoin(t, t.c.CodigoEvento == codigo).outerjoin(
+                u, u.c.UsuarioID == a.c.UsuarioID
+            )
+        )
+        .where(
+            a.c.AuditoriaID.in_(bindparam("ids", expanding=True)),
+            or_(bindparam("todas") == 1, a.c.IdAgencia.in_(_AGENCIAS)),
+        )
+        .order_by(fecha.desc(), a.c.AuditoriaID.desc())
+    )
+
+
+_CORTE = _consulta_corte()
 
 
 def eventos_corte(
@@ -247,9 +332,7 @@ def eventos_corte(
     """La misma vista con RLS, alcance y orden de la búsqueda, sin ampliar el conjunto."""
     if not ids:
         return []
-    filas = conn.execute(
-        _CORTE, {**_alcance(agencias), "ids": ids, "offset": 0, "page_size": len(ids)}
-    ).mappings()
+    filas = conn.execute(_CORTE, {**_alcance(agencias), "ids": ids}).mappings()
     return [dict(f) for f in filas]
 
 
