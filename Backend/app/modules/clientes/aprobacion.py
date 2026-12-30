@@ -13,6 +13,7 @@ from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.clientes import (
     correo_principal,
     documentos_identidad,
+    ficha_unica,
     gestion_documentos,
     repository,
     service,
@@ -197,6 +198,13 @@ class EdicionCliente:
                 datos.modificado_por,
                 datos.direccion_ip,
                 id_solicitud,
+            )
+            ficha_unica.enlazar_garantes(
+                conn,
+                fila["id_cliente"],
+                actor=datos.modificado_por,
+                ip=datos.direccion_ip,
+                id_solicitud=id_solicitud,
             )
             cambios = {
                 k: v
