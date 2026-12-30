@@ -12,7 +12,7 @@ import pytest
 from fastapi import Request
 from fastapi.testclient import TestClient
 
-from app.core.database.db import cooperativa
+from app.core.database.db import cooperativa, seguridad
 from app.core.security import plataforma
 from app.core.security.auth import ROLES, Usuario, require_auth
 from app.core.security.permisos import PERMISOS
@@ -1472,6 +1472,20 @@ ROLES_POR_RUTA.update(
         ("PUT", "/api/v1/seguridad/pestanas/configuracion"): ("ADMIN",),
         ("GET", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/accesos/configuracion"): ("ADMIN",),
+        ("POST", "/api/v1/seguridad/certificaciones/campanas"): ("ADMIN",),
+        ("GET", "/api/v1/seguridad/certificaciones/campanas"): AUTH,
+        (
+            "GET",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos",
+        ): AUTH,
+        (
+            "PUT",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion",
+        ): AUTH,
+        (
+            "PUT",
+            "/api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/retiro",
+        ): AUTH,
         ("GET", "/api/v1/auth/agencias"): (),
         ("POST", "/api/v1/auth/agencia-activa"): (),
         ("GET", "/api/v1/usuarios/{idUsuario}/agencias"): ("ADMIN",),
@@ -1544,6 +1558,7 @@ def _pin_pad_simulado_habilitado(monkeypatch):
 def client():
     # Sin BD real: lo que llegue al repositorio falla, pero el control de acceso ya pasó
     app.dependency_overrides[cooperativa] = lambda: None
+    app.dependency_overrides[seguridad] = lambda: None
     app.dependency_overrides[tarjetas_router.seguridad] = lambda: None
     yield TestClient(app, raise_server_exceptions=False)
     app.dependency_overrides.clear()
