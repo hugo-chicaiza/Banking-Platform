@@ -88,6 +88,43 @@ CATALOGOS: dict[str, Catalogo] = {
     c.clave: c
     for c in (
         Catalogo(
+            clave="motivos-bloqueo-cuenta",
+            nombre="Motivos de bloqueo de cuenta",
+            descripcion="Motivos disponibles al bloquear una cuenta. El historial conserva el motivo registrado.",
+            tabla="Catalogo.MotivoBloqueoCuenta",
+            comun=True,
+            id_texto=True,
+            campos=(Campo("codigo", "Código"), Campo("nombre", "Nombre")),
+            listar="""
+                SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado
+                FROM Catalogo.MotivoBloqueoCuenta ORDER BY Nombre,Codigo
+            """,
+            actualizar="""
+                UPDATE Catalogo.MotivoBloqueoCuenta
+                SET Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END
+                WHERE Codigo=:id
+            """,
+        ),
+        Catalogo(
+            clave="motivos-rechazo-interbancario",
+            nombre="Motivos de rechazo interbancario",
+            descripcion="Motivos disponibles para resultados nuevos de órdenes interbancarias.",
+            tabla="Catalogo.InterbancariaMotivoRechazo",
+            comun=True,
+            id_texto=True,
+            campos=(Campo("codigo", "Código"), Campo("descripcion", "Descripción")),
+            listar="""
+                SELECT Codigo AS id,Codigo AS codigo,Descripcion AS descripcion,
+                       CASE WHEN Activo=1 THEN 'A' ELSE 'I' END AS estado
+                FROM Catalogo.InterbancariaMotivoRechazo ORDER BY Codigo
+            """,
+            actualizar="""
+                UPDATE Catalogo.InterbancariaMotivoRechazo
+                SET Activo = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activo END
+                WHERE Codigo=:id
+            """,
+        ),
+        Catalogo(
             clave="instituciones-financieras",
             nombre="Instituciones financieras",
             descripcion="Vigencia para nuevas órdenes. Las órdenes ya registradas conservan la institución asignada.",
@@ -689,6 +726,50 @@ _CAMPOS_VIGENCIA = (
     Campo("vigenciaDesde", "Vigente desde", "fecha", editable=True, nulo=True),
     Campo("vigenciaHasta", "Vigente hasta", "fecha", editable=True, nulo=True),
 )
+_BLOQUEO_CUENTA_VIGENCIA = replace(
+    CATALOGOS["motivos-bloqueo-cuenta"],
+    campos=(*CATALOGOS["motivos-bloqueo-cuenta"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.MotivoBloqueoCuenta ORDER BY Nombre,Codigo
+    """,
+    actualizar="""
+        UPDATE Catalogo.MotivoBloqueoCuenta
+        SET Estado = CASE WHEN :c_estado = 1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.MotivoBloqueoCuenta WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
+_RECHAZO_INTERBANCARIO_VIGENCIA = replace(
+    CATALOGOS["motivos-rechazo-interbancario"],
+    campos=(*CATALOGOS["motivos-rechazo-interbancario"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id,Codigo AS codigo,Descripcion AS descripcion,
+               CASE WHEN Activo=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InterbancariaMotivoRechazo ORDER BY Codigo
+    """,
+    actualizar="""
+        UPDATE Catalogo.InterbancariaMotivoRechazo
+        SET Activo = CASE WHEN :c_estado = 1 THEN IIF(:estado='A',1,0) ELSE Activo END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde = 1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta = 1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id,Codigo AS codigo,Descripcion AS descripcion,
+               CASE WHEN Activo=1 THEN 'A' ELSE 'I' END AS estado,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.InterbancariaMotivoRechazo WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
 _INSTITUCIONES_VIGENCIA = replace(
     CATALOGOS["instituciones-financieras"],
     campos=(*CATALOGOS["instituciones-financieras"].campos, *_CAMPOS_VIGENCIA),
@@ -908,6 +989,14 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        if clave == "motivos-bloqueo-cuenta" and vigencias.instalada(
+            conn, catalogo.tabla
+        ):
+            return _BLOQUEO_CUENTA_VIGENCIA
+        if clave == "motivos-rechazo-interbancario" and vigencias.instalada(
+            conn, catalogo.tabla
+        ):
+            return _RECHAZO_INTERBANCARIO_VIGENCIA
         if clave == "instituciones-financieras" and vigencias.instalada(
             conn, "Catalogo.InstitucionFinanciera"
         ):
