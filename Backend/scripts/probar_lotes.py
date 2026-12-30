@@ -11,7 +11,7 @@ import sys
 import traceback
 from typing import Any
 
-from sqlalchemy import column, select, table
+from sqlalchemy import Connection, column, select, table
 
 from app.core.database.db import get_engine
 from app.modules.clientes.habilitacion import cliente_habilitado
@@ -31,9 +31,24 @@ _SUBPRODUCTO = table(
 )
 
 
+def _abre(conn: Connection, cliente: int, sub: int) -> bool:
+    fecha = hoy()
+    try:
+        if (
+            productos.condiciones_vigentes(conn, sub, fecha, "FICHA") is None
+            or not cliente_habilitado(conn, cliente, fecha).habilitado
+            or not productos.cliente_elegible(conn, cliente, sub, fecha)[0]
+            or rol_para_apertura(conn, "Natural", None, fecha) is not None
+        ):
+            return False
+        socios.exigir(conn, cliente)
+    except Exception:  # noqa: BLE001 - ese par no sirve
+        return False
+    return True
+
+
 def pares_que_abren(cuantos: int) -> list[dict[str, int]]:
     """(socio, subproducto) de B con los que la apertura no tiene impedimento. Solo lee."""
-    fecha = hoy()
     pares: list[dict[str, int]] = []
     with _en(B), get_engine("cooperativa").connect() as conn:
         clientes = (
@@ -53,20 +68,9 @@ def pares_que_abren(cuantos: int) -> list[dict[str, int]]:
             .all()
         )
         for cliente in clientes:
-            for sub in subproductos:
-                try:
-                    producto = productos.condiciones_vigentes(conn, sub, fecha, "FICHA")
-                    if producto is None or not (
-                        cliente_habilitado(conn, cliente, fecha).habilitado
-                        and productos.cliente_elegible(conn, cliente, sub, fecha)[0]
-                        and rol_para_apertura(conn, "Natural", None, fecha) is None
-                    ):
-                        continue
-                    socios.exigir(conn, cliente)
-                except Exception:  # noqa: BLE001 - ese par no sirve
-                    continue
+            sub = next((s for s in subproductos if _abre(conn, cliente, s)), None)
+            if sub is not None:
                 pares.append({"idCliente": cliente, "idSubProducto": sub})
-                break
             if len(pares) == cuantos:
                 break
         conn.rollback()
