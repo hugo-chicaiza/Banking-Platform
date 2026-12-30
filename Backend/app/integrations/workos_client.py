@@ -68,6 +68,15 @@ def get_organizacion_id() -> str:
     return organizacion
 
 
+def organizacion_sin_configurar() -> bool:
+    """Entidad 1 (o fuera de una petición) sin organización en WorkOS: no puede tener
+    solicitudes de roles. Para las demás entidades, get_organizacion_id falla."""
+    actual = entidad.actual()
+    if actual is not None and (actual.organizacion or actual.id != 1):
+        return False
+    return not get_settings().workos_organization_id
+
+
 def get_redirect_uri() -> str:
     uri = get_settings().workos_redirect_uri
     if not uri:

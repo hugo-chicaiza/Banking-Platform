@@ -286,3 +286,17 @@ def test_una_tabla_propia_sin_decision_de_siembra_falla(tmp_path, monkeypatch):
     assert "cooperativa: atm.fantasma tiene decisión de siembra y no es Propia" in (
         r.revisar_siembra(tmp_path)
     )
+
+
+def test_la_politica_trasladada_exige_reponer_los_predicados():
+    quitar = "DROP SECURITY POLICY Aislamiento.Entidad_HomologacionCiiu;"
+    fallos = _tras_las_reales(quitar)
+    assert any("catalogo.homologacionciiu el predicado FILTER" in f for f in fallos)
+    assert any("catalogo.homologacionciiu el predicado BLOCK" in f for f in fallos)
+
+    reponer = """ALTER SECURITY POLICY Aislamiento.Entidad_Catalogo
+        ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad)
+            ON Catalogo.HomologacionCiiu,
+        ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad)
+            ON Catalogo.HomologacionCiiu;"""
+    assert _tras_las_reales(quitar + reponer) == []

@@ -15,8 +15,11 @@ from app.core.security.auth import Usuario, require_auth
 from app.core.security.plataforma import require_administrador_plataforma
 from app.modules.plataforma import service
 from app.modules.plataforma.schemas import (
+    AdministradorAgregado,
+    AdministradoresEntidad,
     EntidadAlta,
     EntidadCambio,
+    EntidadInicializacion,
     EntidadInicializada,
     EntidadPlataforma,
     ModuloCatalogo,
@@ -113,9 +116,41 @@ def guardar_modulos(
 @router.post("/{idEntidad}/inicializacion", response_model=EntidadInicializada)
 def inicializar_entidad(
     id_entidad: IdEntidad,
-    datos: PrimerAdministradorEntrada,
+    datos: EntidadInicializacion,
     usuario: Annotated[Usuario, Depends(require_auth)],
     actor: Actor,
 ) -> EntidadInicializada:
-    """Siembra los datos iniciales e invita al primer administrador de la entidad."""
+    """Siembra los datos iniciales e invita a los dos administradores de la entidad."""
     return service.inicializar_entidad(id_entidad, datos, usuario, actor)
+
+
+@router.get("/{idEntidad}/administradores", response_model=AdministradoresEntidad)
+def contar_administradores(
+    id_entidad: IdEntidad, actor: Actor
+) -> AdministradoresEntidad:
+    return service.contar_administradores(id_entidad, actor)
+
+
+@router.post("/{idEntidad}/administradores", response_model=AdministradorAgregado)
+def agregar_administrador(
+    id_entidad: IdEntidad,
+    datos: PrimerAdministradorEntrada,
+    usuario: Annotated[Usuario, Depends(require_auth)],
+    actor: Actor,
+) -> AdministradorAgregado:
+    """Crea un administrador en la entidad, o suma el rol a un usuario suyo."""
+    return service.agregar_administrador(id_entidad, datos, usuario, actor)
+
+
+@router.post(
+    "/{idEntidad}/administradores/{idUsuario}/invitacion",
+    response_model=AdministradorAgregado,
+)
+def reenviar_invitacion(
+    id_entidad: IdEntidad,
+    id_usuario: Annotated[int, Path(alias="idUsuario", ge=1)],
+    usuario: Annotated[Usuario, Depends(require_auth)],
+    actor: Actor,
+) -> AdministradorAgregado:
+    """Vuelve a invitar a un administrador que aún no ingresa; no concede roles."""
+    return service.reenviar_invitacion(id_entidad, id_usuario, usuario, actor)
