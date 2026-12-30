@@ -34,8 +34,6 @@ from scripts import datos_sinteticos
 from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
 
 Pedir = Callable[..., httpx.Response]
-# Se usa para el fallo provocado; no depende de WorkOS ni de documentos
-TAREA_PRUEBA = "CRE_CUOTAS_VENCIDAS"
 # Lo que un cierre o un depósito pueden tocar
 _NEGOCIO = ("Contabilidad.", "Caja.", "Boveda.", "Cuentas.", "Transacciones.")
 
@@ -184,7 +182,12 @@ def reportes(pedir: Pedir, informe: Informe) -> None:
         lista = pedir(
             de, "GET", "/contabilidad/asientos", params={**rango, "pageSize": 100}
         )
-        archivo = pedir(de, "GET", "/contabilidad/asientos/export", params=rango)
+        archivo = pedir(
+            de,
+            "GET",
+            "/contabilidad/asientos/export",
+            params={**rango, "formato": "csv"},
+        )
         respuestas = (("balance", balance), ("asientos", lista), ("export", archivo))
         for nombre, respuesta in respuestas:
             if respuesta.status_code != 200:
@@ -206,57 +209,71 @@ def reportes(pedir: Pedir, informe: Informe) -> None:
                 informe.fallo(996, "la lista de asientos de A trae asientos de B")
 
 
-def fallo_de_tarea(informe: Informe) -> None:
+def _ultima(de: int, codigo: str, desde: int = 0) -> Any:
+    """(id, resultado) de la última ejecución propia posterior a `desde`."""
+    with _en(de), get_engine("seguridad").connect() as conn:
+        return conn.execute(
+            text(
+                "SELECT TOP 1 IdEjecucion, Resultado FROM Sistema.TareaEjecucion "
+                "WHERE Codigo = :c AND IdEntidad = :e AND IdEjecucion > :d "
+                "ORDER BY IdEjecucion DESC"
+            ),
+            {"c": codigo, "e": de, "d": desde},
+        ).first()
+
+
+def fallo_de_tarea(informe: Informe, corridas: list[str]) -> None:
     """#999: la tarea que falla en A queda fallida en A y corre bien en B."""
+    if not corridas:
+        informe.aviso(999, "ninguna tarea termina en el ensayo")
+        return
+    codigo = corridas[0]
 
     def fallar_en_a() -> Conteo:
         if entidad.id_actual() == A:
             raise RuntimeError("fallo provocado")
         return Conteo()
 
-    original = registro.TAREAS[TAREA_PRUEBA]
+    previas = {de: fila[0] if (fila := _ultima(de, codigo)) else 0 for de in (A, B)}
+    original = registro.TAREAS[codigo]
     pendientes = planificador.pendientes
-    registro.TAREAS[TAREA_PRUEBA] = Tarea(TAREA_PRUEBA, fallar_en_a)
-    planificador.pendientes = lambda *_: [TAREA_PRUEBA]
+    registro.TAREAS[codigo] = Tarea(codigo, fallar_en_a)
+    planificador.pendientes = lambda *_: [codigo]
     try:
         asyncio.run(planificador.ciclo_unico({}))
     finally:
-        registro.TAREAS[TAREA_PRUEBA] = original
+        registro.TAREAS[codigo] = original
         planificador.pendientes = pendientes
-    resultados = {}
-    for de in (A, B):
-        with _en(de), get_engine("seguridad").connect() as conn:
-            resultados[de] = conn.execute(
-                text(
-                    "SELECT TOP 1 Resultado FROM Sistema.TareaEjecucion "
-                    "WHERE Codigo = :c AND IdEntidad = :e ORDER BY IdEjecucion DESC"
-                ),
-                {"c": TAREA_PRUEBA, "e": de},
-            ).scalar()
+    resultados = {
+        de: fila[1] if (fila := _ultima(de, codigo, previas[de])) else None
+        for de in (A, B)
+    }
     if resultados == {A: "Fallido", B: "Exitoso"}:
-        informe.ok(999, "registro fallido de A y ejecución correcta de B")
+        informe.ok(999, f"{codigo}: fallida en A y correcta en B")
     else:
         informe.fallo(999, f"resultados A={resultados[A]} B={resultados[B]}")
 
 
-def tareas_de_a(informe: Informe) -> None:
+def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
     """#1000: cada tarea corrida para A deja las filas de B como estaban."""
     registrada = next(e for e in entidad.registro() if e.id == A)
     antes = huellas(B)
-    corridas, sin_correr, cambian = 0, [], 0
+    sin_correr: list[str] = []
+    cambian = 0
     for codigo in sorted(set(registro.TAREAS) - set(GLOBALES)):
         try:
             planificador.ejecutar_codigo(codigo, registrada)
-            corridas += 1
-        except Exception:  # noqa: BLE001 - sin red varias no terminan
-            sin_correr.append(codigo)
+            corridas.append(codigo)
+        except Exception as exc:  # noqa: BLE001 - sin red varias no terminan
+            # Solo el tipo: deja ver la causa sin publicar el mensaje
+            sin_correr.append(f"{codigo} ({type(exc).__name__})")
         despues = huellas(B)
         if tablas := _cambiadas(antes, despues):
             cambian += 1
             informe.fallo(1000, f"{codigo} de A cambió {', '.join(tablas[:10])} de B")
         antes = despues
     if not cambian:
-        informe.ok(1000, f"{corridas} tareas corridas para A sin cambios en B")
+        informe.ok(1000, f"{len(corridas)} tareas corridas para A sin cambios en B")
     if sin_correr:
         informe.aviso(1000, f"no terminaron en el ensayo: {', '.join(sin_correr)}")
 
@@ -312,11 +329,12 @@ def cierre(pedir: Pedir, informe: Informe) -> None:
 def _correr() -> int:
     pedir = preparar()
     informe = Informe()
+    corridas: list[str] = []
     partes: tuple[tuple[int, Callable[[], Any]], ...] = (
         (995, lambda: depositos(pedir, informe)),
         (996, lambda: reportes(pedir, informe)),
-        (999, lambda: fallo_de_tarea(informe)),
-        (1000, lambda: tareas_de_a(informe)),
+        (1000, lambda: tareas_de_a(informe, corridas)),
+        (999, lambda: fallo_de_tarea(informe, corridas)),
         (1008, lambda: bitacora(informe)),
         # El último: deja un día de B cerrado
         (1001, lambda: cierre(pedir, informe)),

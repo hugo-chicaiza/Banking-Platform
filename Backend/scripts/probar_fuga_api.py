@@ -194,6 +194,18 @@ def simular_workos(usuario: int) -> None:
                 ).scalar_one()
             ).strip()
 
+    def interno(*_: Any, **__: Any) -> int:
+        """El usuario `sys` de la cooperativa en curso: cada una tiene el suyo."""
+        with get_engine("seguridad").connect() as conn:
+            propio = conn.execute(
+                text(
+                    "SELECT UsuarioID FROM Organizacion.Usuarios "
+                    "WHERE IdEntidad = :e AND KeyUsuario = 'sys'"
+                ),
+                {"e": entidad.id_actual()},
+            ).scalar()
+        return int(propio or usuario)
+
     def cookie(request: Request) -> str | None:
         return request.headers.get("X-Organizacion-Prueba")
 
@@ -209,7 +221,7 @@ def simular_workos(usuario: int) -> None:
     auth.get_cookie_password = lambda: "x"
     auth._no_revocada = lambda valida: valida
     auth.verificar_origen = lambda _: None
-    auth._id_interno_db = lambda *_, **__: usuario
+    auth._id_interno_db = interno
     auth._agencia_operativa_db = matriz
     auth._agencias_permitidas_db = lambda *a: (matriz(),)
     identidad.get_workos = Identidad
