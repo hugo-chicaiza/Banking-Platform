@@ -651,7 +651,7 @@ def test_una_vigencia_terminada_no_se_aprueba(tabla):
 
 def test_la_operacion_coincide_con_su_migracion():
     operacion = registro_inicial().obtener("NOT-PLANTILLA", "PlantillaAviso")
-    sql = _sql("seguridad/202612292101_notificaciones_plantillas.up.sql")
+    sql = _sql("seguridad/202612292201_notificaciones_plantillas.up.sql")
     assert f"'{operacion.codigo}', N'" in sql
     assert (
         f"'cooperativa',\n            N'[\"ADMIN\",\"SUPERVISOR\"]', '{operacion.permiso_aprobacion}'"
@@ -1168,8 +1168,8 @@ def _sql(ruta: str) -> str:
 
 
 def test_las_migraciones_aislan_cada_tabla_y_son_reversibles():
-    alta = _sql("cooperativa/202612292100_notificaciones_plantillas.up.sql")
-    baja = _sql("cooperativa/202612292100_notificaciones_plantillas.down.sql")
+    alta = _sql("cooperativa/202612292200_notificaciones_plantillas.up.sql")
+    baja = _sql("cooperativa/202612292200_notificaciones_plantillas.down.sql")
     for tabla in (
         "Plantilla",
         "PlantillaVersion",

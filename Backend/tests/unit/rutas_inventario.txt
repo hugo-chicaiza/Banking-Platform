@@ -5,6 +5,8 @@
 # /catalogos/administracion/{clave} es «entidad»: solo exige la concesión si la clave es
 # de un catálogo común, y lo comprueban las pruebas de catálogos.
 # Las rutas sin sesión van en PUBLICAS, en la prueba, con su motivo.
+entidad GET /api/v1/notificaciones/alertas-negocio/pendientes
+entidad GET /api/v1/notificaciones/alertas-negocio/responsables
 entidad POST /api/v1/agencias
 entidad GET /api/v1/agencias/{id_agencia}
 entidad PATCH /api/v1/agencias/{id_agencia}
@@ -52,6 +54,9 @@ entidad POST /api/v1/atm/terminales/{idATM}/cuadres
 entidad POST /api/v1/atm/terminales/{idATM}/descargas
 entidad PATCH /api/v1/atm/terminales/{idATM}/estado
 entidad GET /api/v1/atm/terminales/{idATM}/gavetas
+entidad POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/atender
+entidad POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar
+entidad POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/tomar
 entidad PUT /api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}
 entidad GET /api/v1/atm/terminales/{idATM}/historial-estados
 entidad GET /api/v1/atm/terminales/{idATM}/transacciones
@@ -400,6 +405,8 @@ entidad GET /api/v1/cuentas/{idCuenta}/saldo
 entidad POST /api/v1/cuentas/{idCuenta}/subproducto
 entidad GET /api/v1/cuentas/{idCuenta}/subproductos-destino
 entidad GET /api/v1/institucion/sesion
+entidad GET /api/v1/notificaciones/alertas-negocio
+entidad GET /api/v1/notificaciones/alertas-negocio/{idAlerta}
 entidad GET /api/v1/notificaciones/envios
 entidad GET /api/v1/notificaciones/envios/{idEnvio}
 entidad GET /api/v1/notificaciones/plantillas/catalogo
@@ -417,6 +424,8 @@ entidad GET /api/v1/notificaciones/clientes/{idCliente}/preferencias
 entidad PUT /api/v1/notificaciones/clientes/{idCliente}/preferencias
 entidad POST /api/v1/notificaciones/clientes/{idCliente}/preferencias/simulacion
 entidad POST /api/v1/notificaciones/clientes/{idCliente}/suscripciones
+entidad GET /api/v1/notificaciones/reglas-negocio
+entidad PUT /api/v1/notificaciones/reglas-negocio/{codigo}
 entidad GET /api/v1/organizacion/actividades-oficina
 entidad GET /api/v1/organizacion/actividades-oficina/transacciones-interbancarias
 entidad PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}

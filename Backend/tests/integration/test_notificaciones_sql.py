@@ -1,7 +1,7 @@
 """NOT-I01 · Migraciones, aislamiento y despacho de avisos en SQL Server real.
 
 Crea una base desechable con las tablas ajenas que usa el módulo y aplica las migraciones
-202612281200, 202612281202, 202612290001, 202612292100 y 202612292101. Corre en el workflow "SQL aislado E6" (SQL Server temporal)
+202612281200, 202612281202, 202612290001, 202612292200 y 202612292201. Corre en el workflow "SQL aislado E6" (SQL Server temporal)
 o en local con NOT_SQL_LOCAL=1 (instancia por defecto, autenticación de Windows).
 """
 
@@ -32,8 +32,8 @@ pytestmark = pytest.mark.skipif(
 _MIGRACIONES = Path(__file__).resolve().parents[2] / "migrations"
 _ENVIOS = "cooperativa/202612281200_notificaciones_envios"
 _TAREA = "seguridad/202612281202_notificaciones_tarea"
-_PLANTILLAS = "cooperativa/202612292100_notificaciones_plantillas"
-_APROBACION = "seguridad/202612292101_notificaciones_plantillas"
+_PLANTILLAS = "cooperativa/202612292200_notificaciones_plantillas"
+_APROBACION = "seguridad/202612292201_notificaciones_plantillas"
 _ANTERIOR = "cooperativa/202612290001_notificaciones_contacto_anterior"
 
 _AJENAS = """
