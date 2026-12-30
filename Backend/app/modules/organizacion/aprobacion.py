@@ -27,6 +27,7 @@ from app.modules.organizacion.schemas import (
     PropuestaEliminacionAgencia,
     PropuestaMatriz,
     PropuestaReasignacion,
+    PropuestaTerceros,
     PropuestaTipoOficina,
 )
 from app.modules.parametros.service import hoy as hoy_contable
@@ -35,6 +36,7 @@ CODIGO_BAJA = "ORG-AGENCIA-EDITAR"
 TIPO_OBJETIVO = "Agencia"
 TIPO_MATRIZ = "MatrizOficina"
 TIPO_AUTORIZACION = "AutorizacionOperacion"
+TIPO_TERCEROS = "OperacionTerceros"
 # Cuánto puede tardar en registrarse el cierre de una oficina que ya dejó de atender
 DIAS_REGISTRO_CIERRE = 30
 _CONSTANCIA = (
@@ -411,6 +413,61 @@ def _exigir_fecha_cierre(fecha: date, fila: dict[str, Any], hoy: date) -> None:
         )
 
 
+class OperacionTerceros:
+    """Cooperativa abierta o cerrada y autorización de terceros (COMF art. 445)."""
+
+    def _actual(self, conn: Connection, objetivo: Objetivo) -> dict[str, Any]:
+        entidad = repository.obtener_entidad(conn, bloquear=True)
+        if entidad is None or str(entidad["id_entidad"]) != objetivo.id:
+            raise problema(404, "ENTIDAD_NO_ENCONTRADA", "La entidad no existe.")
+        return {
+            "tipoCooperativa": entidad["tipo_cooperativa"],
+            "referenciaAutorizacionTerceros": entidad[
+                "referencia_autorizacion_terceros"
+            ],
+        }
+
+    def preparar(
+        self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
+    ) -> Plan:
+        datos = _validar(PropuestaTerceros, contenido)
+        cambio = datos.model_dump(mode="json", by_alias=True)
+        antes = self._actual(conn, objetivo)
+        despues = {campo: cambio[campo] for campo in antes}
+        if despues == antes:
+            raise problema(422, "SIN_CAMBIOS", "No hay ningún cambio que aprobar.")
+        return Plan(
+            cambio,
+            antes,
+            {**despues, "motivo": cambio["motivo"]},
+            self.version(conn, objetivo),
+        )
+
+    def version(self, conn: Connection, objetivo: Objetivo) -> str:
+        actual = json.dumps(self._actual(conn, objetivo), sort_keys=True)
+        return hashlib.sha256(actual.encode()).hexdigest()[:32]
+
+    def aplicar(
+        self,
+        conn: Connection,
+        objetivo: Objetivo,
+        contenido: dict[str, Any],
+        solicitante: str,
+        id_solicitud: int,
+    ) -> None:
+        datos = _validar(PropuestaTerceros, contenido)
+        repository.actualizar_entidad(
+            conn,
+            {
+                "tipo_cooperativa": datos.tipo_cooperativa,
+                "referencia_autorizacion_terceros": (
+                    datos.referencia_autorizacion_terceros
+                ),
+            },
+            datos.actor,
+        )
+
+
 def _evento(cambio: dict[str, Any]) -> str:
     if cambio.get("estado") in ("R", "T"):
         return "ORG_AGENCIA_EDITADA"
@@ -439,6 +496,19 @@ OPERACION_AUTORIZACION = Operacion(
     AutorizacionSegmento(),
     tabla_auditada="Organizacion.AutorizacionOperacion",
     evento_ejecucion="ORG_AGENCIA_EDITADA",
+    solicitud_directa=False,
+)
+
+
+OPERACION_TERCEROS = Operacion(
+    CODIGO_BAJA,
+    TIPO_TERCEROS,
+    "cooperativa",
+    frozenset({"ADMIN"}),
+    "agencias:aprobar",
+    OperacionTerceros(),
+    tabla_auditada="Organizacion.Entidad",
+    evento_ejecucion="EDITAR_ENTIDAD",
     solicitud_directa=False,
 )
 

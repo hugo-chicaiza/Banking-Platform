@@ -1059,6 +1059,12 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "actividades": [{"codigoTransaccion": "Deposito", "permitida": True}],
                 "motivo": "QA",
             }
+        if ruta == "POST /api/v1/organizacion/entidad/operacion-terceros":
+            carga = {
+                "tipoCooperativa": "Abierta",
+                "referenciaAutorizacionTerceros": "QA-1",
+                "motivo": "QA",
+            }
         if ruta == "POST /api/v1/organizacion/entidad/segmentos":
             carga = {
                 "anio": 2026,
