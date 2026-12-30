@@ -190,3 +190,59 @@ def test_solo_lee_las_lineas_agregadas():
         "diff --git a/package-lock.json b/package-lock.json\n+++ b/package-lock.json\n@@ -0,0 +1 @@\n+tres\n"
     )
     assert list(control.agregadas(diff)) == [("x.py", 7, "una"), ("x.py", 8, "++ dos")]
+
+
+_ARROBA = "@"  # las direcciones se arman aquí por la misma razón
+
+
+@pytest.mark.parametrize(
+    "direccion",
+    [
+        ("ana.perez", "correo.ec"),
+        ("j_lopez+x", "empresa.com.ec"),
+        ("ab", "dominio.io"),
+        ("persona", "example.ec"),
+    ],
+)
+def test_marca_el_correo(direccion):
+    correo = _ARROBA.join(direccion)
+    assert [c for _, c in control.hallazgos(f'email = "{correo}",')] == [
+        "correo de una persona"
+    ]
+
+
+@pytest.mark.parametrize(
+    "linea",
+    [
+        "x{a}example.com y x{a}sub.example.org",
+        "qa{a}lab.invalid, qa{a}x.test, qa{a}y.local, qa{a}z.example",
+        "no-reply{a}empresa.com 1+u{a}users.noreply.github.com",
+        "git{a}github.com:org/repo.git",
+        'src="logo{a}2x.png"',
+        "a{a}dominio.com ab{a}localhost ab{a}b.c",
+        "actions/checkout{a}v4 paquete{a}1.2.3",
+        "https://usuario:$CLAVE{a}servidor.com/x",
+    ],
+)
+def test_no_marca_lo_que_no_es_correo_de_nadie(linea):
+    assert not list(control.hallazgos(linea.replace("{a}", _ARROBA)))
+
+
+def test_un_correo_que_contiene_noreply_no_es_de_no_respuesta():
+    assert list(control.hallazgos(f"juanoreply{_ARROBA}empresa.com"))
+    assert not list(control.hallazgos(f"noreply{_ARROBA}empresa.com"))
+
+
+def test_los_dominios_de_datos_de_prueba_solo_se_admiten_en_pruebas():
+    correo, clase = f"u3{_ARROBA}correo.ec", "correo de una persona"
+    assert control.admitido_en_pruebas("Backend/tests/unit/test_x.py", correo, clase)
+    assert control.admitido_en_pruebas("src/features/x/x.test.tsx", correo, clase)
+    assert not control.admitido_en_pruebas("Backend/app/x.py", correo, clase)
+    assert not control.admitido_en_pruebas(
+        "Backend/tests/unit/test_x.py", f"ana{_ARROBA}empresa.com.ec", clase
+    )
+    assert not control.admitido_en_pruebas(
+        "Backend/tests/unit/test_x.py",
+        f"{_MONGO}{_CLAVE}{_ARROBA}correo.ec",
+        "contraseña escrita",
+    )
