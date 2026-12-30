@@ -65,7 +65,9 @@ TABLAS = """
         Apellidos nvarchar(150) NULL, TelefonoCelular varchar(20) NULL, Email varchar(150) NULL,
         IngresoMensual decimal(18,2) NULL, EsExterno bit NOT NULL,
         CodigoTipoDocumento varchar(20) NULL, FechaNacimiento date NULL,
-        FechaConsentimiento datetime2(7) NULL, IdAgenciaRegistro char(3) NULL);
+        FechaConsentimiento datetime2(7) NULL, IdAgenciaRegistro char(3) NULL,
+        CONSTRAINT CK_Garante_Origen CHECK (EsExterno = 0 AND IdCliente IS NOT NULL
+            OR EsExterno = 1 AND IdCliente IS NULL));
 """
 
 
@@ -151,7 +153,7 @@ def _enlaces(bd: pyodbc.Connection, entidad: int) -> dict[int, int | None]:
     base._entidad(bd, entidad)
     filas = bd.execute("""
         SELECT IdGarante, IdCliente FROM Credito.Garante
-        WHERE EsExterno = 1 AND FechaConsentimiento = '20261201'""").fetchall()
+        WHERE FechaConsentimiento = '20261201'""").fetchall()
     return {f.IdGarante: f.IdCliente for f in filas}
 
 

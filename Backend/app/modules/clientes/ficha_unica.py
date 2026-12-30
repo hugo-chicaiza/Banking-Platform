@@ -34,15 +34,15 @@ def enlazar_garantes(
     """Enlaza la ficha con los garantes externos que son esa persona por su documento.
 
     Se llama en la transacción que agrega el documento, con `bloquear_identidad` tomado.
-    Sigue siendo garante externo, con su consentimiento y su finalidad: cambia el
-    vínculo, no para qué se tratan sus datos. No se enlaza si las fechas de nacimiento
-    se contradicen; el pasaporte exige que ambas consten, porque el garante no guarda el
-    país que lo emitió."""
+    Con ficha deja de ser externo (`CK_Garante_Origen`), pero conserva su registro, sus
+    créditos y la fecha de su consentimiento: cambia el vínculo, no para qué se tratan
+    sus datos. No se enlaza si las fechas de nacimiento se contradicen; el pasaporte
+    exige que ambas consten, porque el garante no guarda el país que lo emitió."""
     garantes = conn.execute(
         text("""
             SET NOCOUNT ON;
             DECLARE @enlazados TABLE (IdGarante int);
-            UPDATE g SET IdCliente = c.IdCliente
+            UPDATE g SET IdCliente = c.IdCliente, EsExterno = 0
             OUTPUT inserted.IdGarante INTO @enlazados
             FROM Clientes.Cliente c
             JOIN Clientes.ClienteDocumento d
