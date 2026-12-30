@@ -4,6 +4,8 @@ Solo filtra los informativos y comerciales. Seguridad, movimientos, cargos y cob
 salen siempre (K-CNS-36, K-FIR-20).
 """
 
+import hashlib
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -194,6 +196,7 @@ def obtener(conn: Connection, id_cliente: int) -> dict[str, Any]:
         "hora_desde": una["HoraDesde"] if una else None,
         "hora_hasta": una["HoraHasta"] if una else None,
         "monto_minimo": una["MontoMinimo"] if una else None,
+        "version": _version(filas),
         "suscripciones": [
             {
                 "tipo": tipo,
@@ -237,10 +240,18 @@ def guardar(
     hora_hasta: time | None,
     monto_minimo: Decimal | None,
     por: int,
+    version: str | None = None,
 ) -> dict[str, Any]:
     """Una fila por canal. Devuelve el antes y el después para la bitácora."""
     _bloquear(conn, id_cliente)
-    antes = _resumen(datos.preferencias(conn, id_cliente))
+    filas = datos.preferencias(conn, id_cliente)
+    if version is not None and version != _version(filas):
+        raise problema(
+            409,
+            "PREFERENCIAS_CAMBIADAS",
+            "Las preferencias cambiaron. Actualice la página antes de guardar.",
+        )
+    antes = _resumen(filas)
     for canal in CANALES:
         datos.guardar(
             conn,
@@ -272,6 +283,14 @@ def _resumen(filas: Mapping[Canal, Mapping[str, Any]]) -> dict[str, Any]:
         "horaHasta": texto("HoraHasta"),
         "montoMinimo": texto("MontoMinimo"),
     }
+
+
+def _version(filas: Mapping[Canal, Mapping[str, Any]]) -> str:
+    """Huella de los canales, el horario y el mínimo; 100 y 100.00 son el mismo."""
+    resumen = _resumen(filas)
+    if resumen["montoMinimo"] is not None:
+        resumen["montoMinimo"] = f"{Decimal(resumen['montoMinimo']):.2f}"
+    return hashlib.sha256(json.dumps(resumen).encode()).hexdigest()
 
 
 def _representante(

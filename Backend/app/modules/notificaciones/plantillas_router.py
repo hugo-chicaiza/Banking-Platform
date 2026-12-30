@@ -5,7 +5,11 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Path, Request, Response
 from sqlalchemy import Connection
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente
 from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
@@ -65,6 +69,9 @@ _LEER: dict[str, Any] = {
     "dependencies": [Depends(require_roles(*_LECTURA))],
     "openapi_extra": {"x-roles": list(_LECTURA)},
 }
+_LISTAR: dict[str, Any] = _LEER | {
+    "dependencies": [*_LEER["dependencies"], Depends(solo_parametros())]
+}
 _EDITAR: dict[str, Any] = {
     "dependencies": [Depends(require_roles(*_EDICION))],
     "openapi_extra": {"x-roles": list(_EDICION)},
@@ -84,7 +91,7 @@ def _columnas(datos: VersionNueva | VersionEdicion) -> dict[str, Any]:
     "/catalogo",
     operation_id="NOTPlantillasCatalogo",
     response_model=CatalogoPlantillas,
-    **_LEER,
+    **_LISTAR,
 )
 def obtener_catalogo() -> dict[str, Any]:
     """Los eventos con sus variables, los canales y los tipos de cliente disponibles."""
@@ -95,7 +102,7 @@ def obtener_catalogo() -> dict[str, Any]:
     "",
     operation_id="NOTPlantillasListar",
     response_model=list[PlantillaItem],
-    **_LEER,
+    **_LISTAR,
 )
 def listar_plantillas(conn: Coop) -> list[dict[str, Any]]:
     return service.listar(conn)
