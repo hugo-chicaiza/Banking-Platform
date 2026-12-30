@@ -159,12 +159,6 @@ def comprobar_totales(
     )
 
 
-_DEFINICION = (
-    "SELECT IdDefinicion, Codigo, Nombre, Proceso, Formato, Columnas, TotalesControl "
-    "FROM Sistema.ArchivoDefinicion "
-)
-
-
 def _definicion(fila: Any) -> Definicion:
     return Definicion(
         id_definicion=fila.IdDefinicion,
@@ -178,13 +172,20 @@ def _definicion(fila: Any) -> Definicion:
 
 
 def listar_definiciones(conn: Connection) -> list[Definicion]:
-    consulta = _DEFINICION + "WHERE Activa = 1 AND Sentido = 'IMPORTAR' ORDER BY Codigo"
-    return [_definicion(f) for f in conn.execute(text(consulta)).all()]
+    consulta = text(
+        "SELECT IdDefinicion, Codigo, Nombre, Proceso, Formato, Columnas, TotalesControl "
+        "FROM Sistema.ArchivoDefinicion "
+        "WHERE Activa = 1 AND Sentido = 'IMPORTAR' ORDER BY Codigo"
+    )
+    return [_definicion(f) for f in conn.execute(consulta).all()]
 
 
 def obtener_definicion(conn: Connection, id_definicion: int) -> Definicion:
-    consulta = _DEFINICION + "WHERE IdDefinicion = :id AND Activa = 1"
-    fila = conn.execute(text(consulta), {"id": id_definicion}).first()
+    consulta = text(
+        "SELECT IdDefinicion, Codigo, Nombre, Proceso, Formato, Columnas, TotalesControl "
+        "FROM Sistema.ArchivoDefinicion WHERE IdDefinicion = :id AND Activa = 1"
+    )
+    fila = conn.execute(consulta, {"id": id_definicion}).first()
     if fila is None:
         raise problema(
             404, "DEFINICION_NO_ENCONTRADA", "La definición de archivo no existe."
@@ -391,13 +392,6 @@ def procesar(
     return detalle(conn, id_lote, ctx)
 
 
-_LOTE = (
-    "SELECT IdLote, IdDefinicion, NombreArchivo, Estado, TotalFilas, Aplicadas, "
-    "Rechazadas, CreadoEnUtc FROM Sistema.Lote "
-    "WHERE (:todos = 1 OR CreadoPor = :actor) "
-)
-
-
 def _lote(fila: Any) -> Lote:
     return Lote(
         id_lote=fila.IdLote,
@@ -416,14 +410,21 @@ def _alcance(ctx: Contexto) -> dict[str, int]:
 
 
 def listar(conn: Connection, ctx: Contexto) -> list[Lote]:
-    consulta = _LOTE + "ORDER BY IdLote DESC OFFSET 0 ROWS FETCH NEXT 100 ROWS ONLY"
-    return [_lote(f) for f in conn.execute(text(consulta), _alcance(ctx)).all()]
+    consulta = text(
+        "SELECT TOP (100) IdLote, IdDefinicion, NombreArchivo, Estado, TotalFilas, "
+        "Aplicadas, Rechazadas, CreadoEnUtc FROM Sistema.Lote "
+        "WHERE (:todos = 1 OR CreadoPor = :actor) ORDER BY IdLote DESC"
+    )
+    return [_lote(f) for f in conn.execute(consulta, _alcance(ctx)).all()]
 
 
 def detalle(conn: Connection, id_lote: int, ctx: Contexto) -> LoteDetalle:
-    fila = conn.execute(
-        text(_LOTE + "AND IdLote = :id"), {**_alcance(ctx), "id": id_lote}
-    ).first()
+    consulta = text(
+        "SELECT IdLote, IdDefinicion, NombreArchivo, Estado, TotalFilas, Aplicadas, "
+        "Rechazadas, CreadoEnUtc FROM Sistema.Lote "
+        "WHERE (:todos = 1 OR CreadoPor = :actor) AND IdLote = :id"
+    )
+    fila = conn.execute(consulta, {**_alcance(ctx), "id": id_lote}).first()
     if fila is None:
         raise problema(404, "LOTE_NO_ENCONTRADO", "El lote no existe.")
     filas = conn.execute(

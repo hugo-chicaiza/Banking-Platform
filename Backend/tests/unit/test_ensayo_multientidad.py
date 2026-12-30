@@ -361,6 +361,9 @@ class Falso(e.Ensayo):
     def criterios(self):
         self.anotar("criterios")
 
+    def lotes(self):
+        self.anotar("lotes")
+
 
 def correr(tmp_path, estados, **opciones) -> Falso:
     falso = Falso(tmp_path, dict(zip(e.BASES, estados, strict=True)), **opciones)
@@ -569,6 +572,7 @@ _DATOS += [
     "fuga seguridad",
     "fuga por API",
     "criterios",
+    "lotes",
     "restaurar b",
 ]
 
