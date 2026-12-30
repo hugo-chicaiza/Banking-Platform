@@ -11,10 +11,28 @@ from app.modules.parametros.service import hoy
 
 Tipo = Literal["OrdenJudicial", "GarantiaCredito", "Administrativa"]
 _TABLA = "Catalogo.TipoRetencion"
-_VIGENTE = """
-    AND (VigenciaDesde IS NULL OR VigenciaDesde <= :fecha)
-    AND (VigenciaHasta IS NULL OR VigenciaHasta >= :fecha)
-"""
+_LISTAR = text("""
+    SELECT Codigo AS codigo, Nombre AS nombre FROM Catalogo.TipoRetencion
+    WHERE Estado = 'A' AND Codigo IN ('OrdenJudicial','GarantiaCredito','Administrativa')
+    ORDER BY Nombre, Codigo
+""")
+_LISTAR_VIGENTES = text("""
+    SELECT Codigo AS codigo, Nombre AS nombre FROM Catalogo.TipoRetencion
+    WHERE Estado = 'A' AND Codigo IN ('OrdenJudicial','GarantiaCredito','Administrativa')
+      AND (VigenciaDesde IS NULL OR VigenciaDesde <= :fecha)
+      AND (VigenciaHasta IS NULL OR VigenciaHasta >= :fecha)
+    ORDER BY Nombre, Codigo
+""")
+_CONSULTAR = text("""
+    SELECT 1 FROM Catalogo.TipoRetencion WITH (HOLDLOCK)
+    WHERE Codigo=:tipo AND Estado='A'
+""")
+_CONSULTAR_VIGENTE = text("""
+    SELECT 1 FROM Catalogo.TipoRetencion WITH (HOLDLOCK)
+    WHERE Codigo=:tipo AND Estado='A'
+      AND (VigenciaDesde IS NULL OR VigenciaDesde <= :fecha)
+      AND (VigenciaHasta IS NULL OR VigenciaHasta >= :fecha)
+""")
 
 
 class TipoRetencion(CamelModel):
@@ -23,32 +41,19 @@ class TipoRetencion(CamelModel):
 
 
 def listar(conn: Connection) -> list[TipoRetencion]:
-    sql = """
-        SELECT Codigo AS codigo, Nombre AS nombre FROM Catalogo.TipoRetencion
-        WHERE Estado = 'A' AND Codigo IN ('OrdenJudicial','GarantiaCredito','Administrativa')
-    """
-    params = {}
     if instalada(conn, _TABLA):
-        sql += _VIGENTE
-        params["fecha"] = hoy()
-    return [
-        TipoRetencion.model_validate(fila)
-        for fila in conn.execute(
-            text(sql + " ORDER BY Nombre, Codigo"), params
-        ).mappings()
-    ]
+        filas = conn.execute(_LISTAR_VIGENTES, {"fecha": hoy()})
+    else:
+        filas = conn.execute(_LISTAR)
+    return [TipoRetencion.model_validate(fila) for fila in filas.mappings()]
 
 
 def exigir_seleccionable(conn: Connection, codigo: Tipo) -> None:
-    sql = """
-        SELECT 1 FROM Catalogo.TipoRetencion WITH (HOLDLOCK)
-        WHERE Codigo=:tipo AND Estado='A'
-    """
-    params: dict[str, object] = {"tipo": codigo}
     if instalada(conn, _TABLA):
-        sql += _VIGENTE
-        params["fecha"] = hoy()
-    if not conn.execute(text(sql), params).scalar():
+        fila = conn.execute(_CONSULTAR_VIGENTE, {"tipo": codigo, "fecha": hoy()})
+    else:
+        fila = conn.execute(_CONSULTAR, {"tipo": codigo})
+    if not fila.scalar():
         raise problema(
             422, "TIPO_RETENCION_INACTIVO", "El tipo de retención no está vigente."
         )
