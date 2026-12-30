@@ -2,7 +2,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Path, Request, Response
+from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Connection
 
 from app.core.api.errors import (
@@ -25,6 +25,7 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.auth.agencias import exigir_matriz
 from app.modules.notificaciones import plantillas_service as service
+from app.modules.notificaciones import ritmo
 from app.modules.notificaciones.adjuntos import CUERPO_OPENAPI, Archivo, recibir
 from app.modules.notificaciones.plantillas_schemas import (
     CatalogoPlantillas,
@@ -73,7 +74,7 @@ _LISTAR: dict[str, Any] = _LEER | {
     "dependencies": [*_LEER["dependencies"], Depends(solo_parametros())]
 }
 _EDITAR: dict[str, Any] = {
-    "dependencies": [Depends(require_roles(*_EDICION))],
+    "dependencies": [Depends(require_roles(*_EDICION)), Depends(ritmo.acciones)],
     "openapi_extra": {"x-roles": list(_EDICION)},
 }
 
@@ -112,13 +113,20 @@ def listar_plantillas(conn: Coop) -> list[dict[str, Any]]:
     "/{idPlantilla}",
     operation_id="NOTPlantillaObtener",
     response_model=PlantillaDetalle,
-    **_LEER,
+    dependencies=[*_LEER["dependencies"], Depends(solo_parametros("antesDe"))],
+    openapi_extra=_LEER["openapi_extra"],
 )
 def obtener_plantilla(
-    id_plantilla: IdPlantilla, conn: Coop, id_interno: IdInterno
+    id_plantilla: IdPlantilla,
+    conn: Coop,
+    id_interno: IdInterno,
+    antes_de: Annotated[
+        int | None, Query(alias="antesDe", ge=1, le=2_147_483_647)
+    ] = None,
 ) -> dict[str, Any]:
-    """La plantilla con el historial de todas sus versiones."""
-    return service.obtener(conn, id_plantilla, exigir_id_interno(id_interno))
+    """La plantilla con sus versiones más recientes y la vigente. Con `antesDe`, las
+    anteriores a ese número."""
+    return service.obtener(conn, id_plantilla, exigir_id_interno(id_interno), antes_de)
 
 
 @router.post(
@@ -270,7 +278,8 @@ def solicitar_aprobacion(
     operation_id="NOTPlantillaAdjuntoSubir",
     response_model=PlantillaDetalle,
     status_code=201,
-    dependencies=_EDITAR["dependencies"],
+    # Antes de leer el archivo
+    dependencies=[Depends(require_roles(*_EDICION)), Depends(ritmo.adjuntos)],
     openapi_extra={**_EDITAR["openapi_extra"], **CUERPO_OPENAPI},
 )
 def subir_adjunto(

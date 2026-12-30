@@ -4,6 +4,7 @@ el SQL se prueba en tests/integration/test_notificaciones_plantillas_sql.py."""
 import json
 import time as reloj_real
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -24,13 +25,16 @@ from app.modules.aprobaciones.registro import Objetivo
 from app.modules.auth import agencias
 from app.modules.notificaciones import adjuntos as carga
 from app.modules.notificaciones import (
+    alertas_router,
     plantillas_repository,
     plantillas_router,
     plantillas_service,
     preferencias,
     preferencias_router,
+    ritmo,
     service,
 )
+from app.modules.notificaciones import router as avisos_router
 from app.modules.notificaciones.canales import Respuesta, Simulador
 from app.modules.notificaciones.modelos import DESFASE, Aviso, ocultar_tarjetas
 from app.modules.notificaciones.plantillas import (
@@ -598,15 +602,21 @@ class Tabla:
     def version(self, _conn, id_, *, bloquear=False):
         return dict(self.filas[id_]) if id_ in self.filas else None
 
-    def versiones(self, _conn, id_plantilla):
-        filas = [f for f in self.filas.values() if f["IdPlantilla"] == id_plantilla]
+    def versiones(self, _conn, id_plantilla, limite=None, antes_de=None):
+        filas = [
+            f
+            for f in self.filas.values()
+            if f["IdPlantilla"] == id_plantilla
+            and (antes_de is None or f["Numero"] < antes_de)
+        ]
         return [
             f | {"Vigente": f["Estado"] == "Aprobada" and f["FinUtc"] is None}
             for f in sorted(filas, key=lambda f: -f["Numero"])
-        ]
+        ][:limite]
 
-    def listar(self, conn):
-        return self.versiones(conn, 5)
+    def actuales(self, conn, id_plantilla=5):
+        filas = self.versiones(conn, id_plantilla)
+        return [f for n, f in enumerate(filas) if n == 0 or f["Vigente"]]
 
     def actualizar_version(self, _conn, id_, valores):
         self.filas[id_].update(valores)
@@ -912,6 +922,32 @@ def test_enviar_a_aprobar_usa_la_cola(cliente, tabla, monkeypatch):
     assert pedidos[0][1:3] == ("NOT-PLANTILLA", OBJETIVO)
 
 
+# REQ asvs 15.2.2
+def test_las_versiones_se_leen_por_partes_y_la_vigente_siempre_esta(cliente, tabla):
+    for id_ in range(2, 46):
+        tabla.filas[id_] = _fila(id_, Estado="Descartada")
+    tabla.filas[45]["Estado"] = "Borrador"
+
+    primera = cliente.get(f"{URL}/5").json()
+    numeros = [v["numero"] for v in primera["versiones"]]
+    assert numeros == [*range(45, 25, -1), 1]
+    assert (primera["versionVigente"], primera["versionAbierta"]) == (1, 45)
+    assert primera["antesDe"] == 26
+
+    segunda = cliente.get(f"{URL}/5", params={"antesDe": 26}).json()
+    assert [v["numero"] for v in segunda["versiones"]] == [*range(25, 5, -1)]
+    assert (segunda["versionVigente"], segunda["antesDe"]) == (1, 6)
+
+    ultima = cliente.get(f"{URL}/5", params={"antesDe": 6}).json()
+    assert [v["numero"] for v in ultima["versiones"]] == [5, 4, 3, 2, 1]
+    assert ultima["antesDe"] is None
+
+
+@pytest.mark.parametrize("consulta", ["antesDe=0", "antesDe=a", "antesDe=2&antesDe=3"])
+def test_un_corte_de_versiones_invalido_se_rechaza(cliente, tabla, consulta):
+    assert cliente.get(f"{URL}/5?{consulta}").status_code == 400
+
+
 def test_vista_previa_y_catalogo(cliente):
     datos = {"evento": "CUOTA_POR_VENCER", "canal": "SMS", "asunto": "A", "cuerpo": "X"}
     vista = cliente.post(f"{URL}/vista-previa", json=datos).json()
@@ -1199,6 +1235,14 @@ def ficha(monkeypatch):
             },
         )
 
+    def altas(_c, _i, tipo):
+        # El doble no lleva horas: todo lo guardado es del último día
+        return sum(
+            h["TipoEnvio"] == tipo and h["Accion"] == "ALTA"
+            for h in estado["historial"]
+        )
+
+    monkeypatch.setattr(datos, "altas_recientes", altas)
     monkeypatch.setattr(datos, "ultima_accion", ultima)
     monkeypatch.setattr(datos, "version_aceptada", version)
     monkeypatch.setattr(datos, "registrar", registrar)
@@ -1458,6 +1502,146 @@ def test_alta_confirmacion_y_baja_dejan_constancia(cliente, ficha):
     ).json()
     assert simulada["motivo"] == "BAJA_DEL_CLIENTE"
     assert _suscribir(cliente, "INFORMATIVO", "ALTA", None).status_code == 201
+
+
+# REQ asvs 2.4.1
+def test_las_altas_tienen_un_maximo_diario_y_la_baja_nunca_se_frena(cliente, ficha):
+    """El historial de un cliente no crece sin límite."""
+    for _ in range(preferencias.MAX_ALTAS):
+        assert _suscribir(cliente, "COMERCIAL", "ALTA").status_code == 201
+        assert _suscribir(cliente, "COMERCIAL", "BAJA", None).status_code == 201
+    guardado = len(ficha["historial"])
+    rechazada = _suscribir(cliente, "COMERCIAL", "ALTA")
+    assert (rechazada.status_code, rechazada.json()["code"]) == (
+        409,
+        "DEMASIADAS_ALTAS",
+    )
+    assert len(ficha["historial"]) == guardado
+    # El otro tipo de envío lleva su propia cuenta, y oponerse siempre se puede
+    assert _suscribir(cliente, "INFORMATIVO", "BAJA", None).status_code == 201
+    assert _suscribir(cliente, "INFORMATIVO", "ALTA", None).status_code == 201
+    assert _suscribir(cliente, "COMERCIAL", "OPOSICION", None).status_code == 201
+
+
+def _simular(cliente):
+    return cliente.post(
+        f"{PREF}/preferencias/simulacion", json={"evento": "CUOTA_POR_VENCER"}
+    )
+
+
+# REQ asvs 2.4.1
+def test_el_ritmo_se_cuenta_por_persona(cliente, ficha, monkeypatch):
+    """Quien se excede no frena a su oficina."""
+    ahora = [1000.0]
+    monkeypatch.setattr(ritmo.contador, "_reloj", lambda: ahora[0])
+    for _ in range(ritmo.POR_MINUTO["acciones"]):
+        assert _simular(cliente).status_code == 200
+    frenada = _simular(cliente)
+    assert (frenada.status_code, frenada.json()["code"]) == (
+        429,
+        "DEMASIADAS_SOLICITUDES",
+    )
+    assert frenada.headers["retry-after"] == "60"
+    assert _suscribir(cliente, "INFORMATIVO", "BAJA", None).status_code == 201
+    assert _suscribir(cliente, "INFORMATIVO", "ALTA", None).status_code == 429
+
+    # Otra persona, o la misma en otra entidad, lleva su propia cuenta
+    for cambio in ({"id_usuario": "user_otra"}, {"id_organizacion": "org_otra"}):
+        simular_sesion(app, replace(usuario_con_roles("ADMIN"), **cambio))
+        assert _simular(cliente).status_code == 200
+
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    ahora[0] += 60
+    assert _simular(cliente).status_code == 200
+
+
+# REQ asvs 2.4.1
+def test_confirmar_una_autorizacion_tambien_cuenta(cliente, ficha):
+    assert _suscribir(cliente, "COMERCIAL", "ALTA").status_code == 201
+    for _ in range(ritmo.POR_MINUTO["acciones"] - 1):
+        assert _simular(cliente).status_code == 200
+    assert _suscribir(cliente, "COMERCIAL", "CONFIRMACION").status_code == 429
+
+
+# REQ asvs 2.4.1
+def test_recorrer_las_preferencias_de_muchos_clientes_tiene_un_maximo(cliente, ficha):
+    for _ in range(ritmo.POR_MINUTO["consultas"]):
+        assert cliente.get(f"{PREF}/preferencias").status_code == 200
+    assert cliente.get(f"{PREF}/preferencias").status_code == 429
+
+
+@pytest.mark.parametrize(
+    ("ruta", "grupo"),
+    [
+        (f"{URL}/versiones/2/descarte", "acciones"),
+        (f"{URL}/versiones/2/adjuntos", "adjuntos"),
+    ],
+)
+def test_sin_permiso_responde_403_aunque_agote_el_maximo(cliente, tabla, ruta, grupo):
+    simular_sesion(app, usuario_con_roles("CAJERO"))
+    for _ in range(ritmo.POR_MINUTO[grupo] + 1):
+        assert cliente.post(ruta).status_code == 403
+
+
+# REQ asvs 2.3.2
+def test_las_altas_se_cuentan_con_el_cliente_ya_bloqueado(ficha, monkeypatch):
+    orden: list[str] = []
+    monkeypatch.setattr(preferencias, "_bloquear", lambda *_: orden.append("bloqueo"))
+    monkeypatch.setattr(
+        preferencias.datos,
+        "altas_recientes",
+        lambda *_: orden.append("conteo") or preferencias.MAX_ALTAS,
+    )
+    with pytest.raises(HTTPException) as error:
+        preferencias.suscribir(
+            CONN,
+            11,
+            tipo="COMERCIAL",
+            accion="ALTA",
+            medio="OFICINA",
+            referencia="Formulario 12",
+            por=ID_AUDITORIA,
+        )
+    assert _codigo(error) == "DEMASIADAS_ALTAS"
+    assert orden == ["bloqueo", "conteo"]
+
+
+# REQ asvs 2.4.1
+def test_subir_archivos_tiene_un_maximo_menor(cliente, tabla, almacen):
+    """Se rechaza antes de analizar y guardar el archivo."""
+    archivo = {"archivo": ("a.pdf", b"", "application/pdf")}
+    ruta = f"{URL}/versiones/2/adjuntos"
+    for _ in range(ritmo.POR_MINUTO["adjuntos"]):
+        assert cliente.post(ruta, files=archivo).status_code == 422
+    assert cliente.post(ruta, files=archivo).status_code == 429
+
+
+# REQ asvs 2.4.1
+def test_toda_escritura_y_consulta_de_clientes_cuenta_por_persona():
+    """La de suscripciones cuenta dentro: una baja no se frena. Las demás consultas no
+    muestran datos de clientes."""
+    sin_ritmo = {
+        r.name
+        for modulo in (
+            avisos_router,
+            plantillas_router,
+            preferencias_router,
+            alertas_router,
+        )
+        for r in cast(Any, modulo.router.routes)
+        if not {d.call for d in r.dependant.dependencies}
+        & {ritmo.acciones, ritmo.adjuntos, ritmo.consultas}
+    }
+    assert sin_ritmo == {
+        "registrar_suscripcion",
+        "obtener_catalogo",
+        "listar_plantillas",
+        "obtener_plantilla",
+        "descargar_adjunto",
+        "listar_reglas",
+        "contar_pendientes",
+        "buscar_responsables",
+    }
 
 
 def test_la_autorizacion_guarda_el_texto_aceptado_y_quien_autoriza(cliente, ficha):
