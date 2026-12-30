@@ -1,0 +1,346 @@
+"""Criterios de AIS que piden dos cooperativas con datos, sobre SQL Server real.
+
+La aplicación, sus consultas y las políticas de fila son las reales; solo se simula
+WorkOS y no hay red. SOLO contra bases `*_desechable` locales, después de
+`scripts.datos_sinteticos`. No imprime datos.
+
+    python -m scripts.probar_criterios_ais
+
+Falla si una cooperativa lee o cambia algo de la otra. Lo que la copia no deja
+comprobar sale como aviso. La copia trae datos de A; la B es toda sintética: por eso
+un descuadre propio de A se avisa y uno de B es un fallo.
+"""
+
+import asyncio
+import sys
+import traceback
+from collections.abc import Callable
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import httpx
+from sqlalchemy import column, select, table, text
+
+from app.core.database import entidad
+from app.core.database.db import get_engine
+from app.core.tareas import planificador, registro
+from app.core.tareas.catalogo import GLOBALES
+from app.core.tareas.ejecutor import Conteo, Tarea
+from app.modules.auditoria import integridad
+from app.modules.parametros.service import hoy
+from scripts import datos_sinteticos
+from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
+
+Pedir = Callable[..., httpx.Response]
+# Se usa para el fallo provocado; no depende de WorkOS ni de documentos
+TAREA_PRUEBA = "CRE_CUOTAS_VENCIDAS"
+# Lo que un cierre o un depósito pueden tocar
+_NEGOCIO = ("Contabilidad.", "Caja.", "Boveda.", "Cuentas.", "Transacciones.")
+
+_CUENTA = table(
+    "Cuenta",
+    column("IdEntidad"),
+    column("IdCuenta"),
+    column("NumeroCuenta"),
+    column("Saldo"),
+    schema="Cuentas",
+)
+_TRANSACCION = table(
+    "Transaccion",
+    column("IdEntidad"),
+    column("IdTransaccion"),
+    column("ClaveIdempotencia"),
+    schema="Transacciones",
+)
+_ASIENTO = table(
+    "AsientoContable",
+    column("IdEntidad"),
+    column("IdAsientoContable"),
+    schema="Contabilidad",
+)
+
+
+class Informe:
+    def __init__(self) -> None:
+        self.fallos = 0
+
+    def ok(self, issue: int, texto: str) -> None:
+        print(f"criterio #{issue}: {texto}", flush=True)
+
+    def aviso(self, issue: int, texto: str) -> None:
+        print(f"aviso: #{issue} sin comprobar, {texto}", flush=True)
+
+    def fallo(self, issue: int, texto: str) -> None:
+        self.fallos += 1
+        print(f"fallo: #{issue} {texto}", flush=True)
+
+
+def _codigo(respuesta: httpx.Response) -> str:
+    """Estado y código de negocio; nunca el mensaje."""
+    try:
+        codigo = respuesta.json().get("code")
+    except ValueError:
+        codigo = None
+    return f"estado {respuesta.status_code} {codigo or ''}".strip()
+
+
+def _negocio(de: int) -> dict[str, tuple[int, int]]:
+    return {
+        tabla: huella
+        for tabla, huella in huellas(de).items()
+        if tabla.split(":", 1)[1].startswith(_NEGOCIO)
+    }
+
+
+def _cambiadas(antes: dict, despues: dict) -> list[str]:
+    return sorted(
+        t for t in antes.keys() | despues.keys() if antes.get(t) != despues.get(t)
+    )
+
+
+def _una_cuenta(de: int) -> tuple[int, int]:
+    """(cuenta, transacción) sintéticas de una cooperativa."""
+    with _en(de), get_engine("cooperativa").connect() as conn:
+        transaccion = conn.execute(
+            select(_TRANSACCION.c.IdTransaccion)
+            .where(
+                _TRANSACCION.c.IdEntidad == de,
+                _TRANSACCION.c.ClaveIdempotencia.like(f"sint:e{de}:s01:%"),
+            )
+            .order_by(_TRANSACCION.c.IdTransaccion)
+        ).scalar()
+        cuenta = conn.execute(
+            text(
+                "SELECT TOP 1 IdCuenta FROM Cuentas.MovimientoTransaccion "
+                "WHERE IdTransaccion = :t"
+            ),
+            {"t": transaccion},
+        ).scalar_one()
+    if transaccion is None:
+        raise LookupError("sin transacción sintética")
+    return int(cuenta), int(transaccion)
+
+
+def _saldo(de: int, cuenta: int) -> Decimal:
+    with _en(de), get_engine("cooperativa").connect() as conn:
+        return Decimal(
+            conn.execute(
+                select(_CUENTA.c.Saldo).where(_CUENTA.c.IdCuenta == cuenta)
+            ).scalar_one()
+        )
+
+
+def _depositar(de: int, cuenta: int, clave: str) -> None:
+    actor = datos_sinteticos.actor_sistema()
+    with _en(de), get_engine("cooperativa").connect() as conn:
+        agencia = datos_sinteticos._agencia(conn, de)
+        conn.commit()
+        datos_sinteticos.registrar_movimiento(
+            conn,
+            datos_sinteticos.Movimiento(clave, "Deposito", "C", Decimal("7.00")),
+            cuenta,
+            agencia,
+            actor,
+        )
+
+
+def depositos(pedir: Pedir, informe: Informe) -> None:
+    """#995: depositar en A no cambia B; lo de B no se abre desde A."""
+    propia, _ = _una_cuenta(A)
+    ajena, transaccion = _una_cuenta(B)
+    antes, saldo = huellas(B), _saldo(A, propia)
+    _depositar(A, propia, f"sint:e{A}:criterio:1")
+    if _saldo(A, propia) != saldo + Decimal("7.00"):
+        informe.fallo(995, "el depósito de control en A no cambió su saldo")
+    if tablas := _cambiadas(antes, huellas(B)):
+        informe.fallo(995, f"depositar en A cambió {', '.join(tablas[:10])} de B")
+    for camino in (f"/cuentas/{ajena}", f"/transacciones/{transaccion}"):
+        nombre = camino.rsplit("/", 1)[0]
+        suya = pedir(B, "GET", camino)
+        desde_a = pedir(A, "GET", camino)
+        if suya.status_code != 200:
+            informe.aviso(995, f"B no abre {nombre} propio: {_codigo(suya)}")
+        elif desde_a.status_code != 404:
+            informe.fallo(995, f"A pide {nombre} de B y obtiene {_codigo(desde_a)}")
+        else:
+            informe.ok(995, f"{nombre} de B responde 404 desde A")
+    informe.ok(995, "depositar en A no cambió saldos ni filas de B")
+
+
+def reportes(pedir: Pedir, informe: Informe) -> None:
+    """#996: balance, asientos y exportación de cada una, sin filas de la otra."""
+    with _en(B), get_engine("cooperativa").connect() as conn:
+        de_b = set(
+            conn.execute(
+                select(_ASIENTO.c.IdAsientoContable).where(_ASIENTO.c.IdEntidad == B)
+            ).scalars()
+        )
+    rango = {"fechaDesde": hoy().isoformat(), "fechaHasta": hoy().isoformat()}
+    for de in (A, B):
+        quien = "A" if de == A else "B"
+        balance = pedir(de, "GET", "/contabilidad/balance-comprobacion", params=rango)
+        lista = pedir(
+            de, "GET", "/contabilidad/asientos", params={**rango, "pageSize": 100}
+        )
+        archivo = pedir(de, "GET", "/contabilidad/asientos/export", params=rango)
+        respuestas = (("balance", balance), ("asientos", lista), ("export", archivo))
+        for nombre, respuesta in respuestas:
+            if respuesta.status_code != 200:
+                informe.aviso(996, f"{nombre} de {quien}: {_codigo(respuesta)}")
+            elif de == A and trae_marca(respuesta.content):
+                informe.fallo(996, f"{nombre} de A trae datos de B")
+        if balance.status_code == 200:
+            totales = balance.json()["totales"]
+            cuadra = totales["cuadra"] and totales["debitos"] == totales["creditos"]
+            if cuadra and Decimal(str(totales["debitos"])) > 0:
+                informe.ok(996, f"el balance de {quien} cuadra")
+            elif de == B:
+                informe.fallo(996, "el balance de B no cuadra o está vacío")
+            else:
+                informe.aviso(996, "el balance de A no cuadra en la copia")
+        if lista.status_code == 200 and de == A:
+            vistos = {a.get("idAsiento") for a in lista.json()["items"]}
+            if vistos & de_b:
+                informe.fallo(996, "la lista de asientos de A trae asientos de B")
+
+
+def fallo_de_tarea(informe: Informe) -> None:
+    """#999: la tarea que falla en A queda fallida en A y corre bien en B."""
+
+    def fallar_en_a() -> Conteo:
+        if entidad.id_actual() == A:
+            raise RuntimeError("fallo provocado")
+        return Conteo()
+
+    original = registro.TAREAS[TAREA_PRUEBA]
+    pendientes = planificador.pendientes
+    registro.TAREAS[TAREA_PRUEBA] = Tarea(TAREA_PRUEBA, fallar_en_a)
+    planificador.pendientes = lambda *_: [TAREA_PRUEBA]
+    try:
+        asyncio.run(planificador.ciclo_unico({}))
+    finally:
+        registro.TAREAS[TAREA_PRUEBA] = original
+        planificador.pendientes = pendientes
+    resultados = {}
+    for de in (A, B):
+        with _en(de), get_engine("seguridad").connect() as conn:
+            resultados[de] = conn.execute(
+                text(
+                    "SELECT TOP 1 Resultado FROM Sistema.TareaEjecucion "
+                    "WHERE Codigo = :c AND IdEntidad = :e ORDER BY IdEjecucion DESC"
+                ),
+                {"c": TAREA_PRUEBA, "e": de},
+            ).scalar()
+    if resultados == {A: "Fallido", B: "Exitoso"}:
+        informe.ok(999, "registro fallido de A y ejecución correcta de B")
+    else:
+        informe.fallo(999, f"resultados A={resultados[A]} B={resultados[B]}")
+
+
+def tareas_de_a(informe: Informe) -> None:
+    """#1000: cada tarea corrida para A deja las filas de B como estaban."""
+    registrada = next(e for e in entidad.registro() if e.id == A)
+    antes = huellas(B)
+    corridas, sin_correr, cambian = 0, [], 0
+    for codigo in sorted(set(registro.TAREAS) - set(GLOBALES)):
+        try:
+            planificador.ejecutar_codigo(codigo, registrada)
+            corridas += 1
+        except Exception:  # noqa: BLE001 - sin red varias no terminan
+            sin_correr.append(codigo)
+        despues = huellas(B)
+        if tablas := _cambiadas(antes, despues):
+            cambian += 1
+            informe.fallo(1000, f"{codigo} de A cambió {', '.join(tablas[:10])} de B")
+        antes = despues
+    if not cambian:
+        informe.ok(1000, f"{corridas} tareas corridas para A sin cambios en B")
+    if sin_correr:
+        informe.aviso(1000, f"no terminaron en el ensayo: {', '.join(sin_correr)}")
+
+
+def bitacora(informe: Informe) -> None:
+    """#1008: la integridad se verifica por separado en cada una."""
+    for de in (A, B):
+        quien = "A" if de == A else "B"
+        with _en(de):
+            resultado = integridad.verificar(hoy() - timedelta(days=1), hoy(), None)
+        if resultado is None:
+            informe.aviso(1008, f"{quien} no tiene eventos encadenados en el rango")
+        elif resultado.resultado == "Integra":
+            informe.ok(1008, f"la cadena de {quien} está íntegra")
+        elif de == B:
+            informe.fallo(1008, "la cadena de B sale rota")
+        else:
+            informe.aviso(1008, "la cadena de A sale rota en la copia")
+
+
+def cierre(pedir: Pedir, informe: Informe) -> None:
+    """#1001: cerrar el día de B no cambia la fecha ni bloquea a A."""
+    camino = "/contabilidad/cierres-diarios"
+    antes_a = pedir(A, "GET", f"{camino}/pendiente")
+    toca = pedir(B, "GET", f"{camino}/pendiente")
+    if toca.status_code != 200 or not toca.json().get("fecha"):
+        informe.aviso(1001, f"B no tiene día por cerrar: {_codigo(toca)}")
+        return
+    negocio = _negocio(A)
+    hecho = pedir(B, "POST", camino, json={"fecha": toca.json()["fecha"]})
+    if hecho.status_code != 201:
+        pasos = [
+            str(p["codigo"])
+            for p in toca.json().get("pasos", [])
+            if p.get("estado") == "FALLIDO"
+        ]
+        informe.aviso(1001, f"B no cerró: {_codigo(hecho)} {', '.join(pasos)}")
+        return
+    if tablas := _cambiadas(negocio, _negocio(A)):
+        informe.fallo(1001, f"cerrar B cambió {', '.join(tablas[:10])} de A")
+    despues_a = pedir(A, "GET", f"{camino}/pendiente")
+    campos = ("fecha", "ultimoCerrado")
+    if antes_a.status_code == despues_a.status_code == 200:
+        if any(antes_a.json().get(c) != despues_a.json().get(c) for c in campos):
+            informe.fallo(1001, "cerrar B cambió el día pendiente de A")
+    else:
+        informe.aviso(1001, f"pendiente de A: {_codigo(despues_a)}")
+    propia, _ = _una_cuenta(A)
+    _depositar(A, propia, f"sint:e{A}:criterio:2")
+    informe.ok(1001, "B cerró su día y A siguió con su fecha y operando")
+
+
+def _correr() -> int:
+    pedir = preparar()
+    informe = Informe()
+    partes: tuple[tuple[int, Callable[[], Any]], ...] = (
+        (995, lambda: depositos(pedir, informe)),
+        (996, lambda: reportes(pedir, informe)),
+        (999, lambda: fallo_de_tarea(informe)),
+        (1000, lambda: tareas_de_a(informe)),
+        (1008, lambda: bitacora(informe)),
+        # El último: deja un día de B cerrado
+        (1001, lambda: cierre(pedir, informe)),
+    )
+    for issue, parte in partes:
+        try:
+            parte()
+        except Exception as exc:  # noqa: BLE001 - el log es público: ni texto ni valores
+            lugar = traceback.extract_tb(exc.__traceback__)[-1]
+            informe.fallo(
+                issue,
+                f"interrumpido, {type(exc).__name__} en "
+                f"{Path(lugar.filename).name}:{lugar.lineno}",
+            )
+    return 1 if informe.fallos else 0
+
+
+def main() -> int:
+    try:
+        return _correr()
+    except Exception as exc:  # noqa: BLE001 - el log es público: ni texto ni valores
+        print(f"fallo: interrumpido, {type(exc).__name__}")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

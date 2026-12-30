@@ -12,6 +12,7 @@ import logging
 import sys
 import traceback
 from collections import Counter
+from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -89,11 +90,11 @@ def _exigir_desechable() -> None:
         raise SystemExit("Negado: solo bases locales *_desechable.")
 
 
-def huellas() -> dict[str, tuple[int, int]]:
-    """Filas y suma de control de B en cada tabla propia de las dos bases."""
+def huellas(de: int = B) -> dict[str, tuple[int, int]]:
+    """Filas y suma de control de una cooperativa en cada tabla propia."""
     resultado = {}
     for base in BASES:
-        with _en(B), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
+        with _en(de), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
             for esquema, tabla in conn.execute(_PROPIAS).all():
                 filas = table(tabla, column("IdEntidad"), schema=esquema)
                 fila = conn.execute(
@@ -102,7 +103,7 @@ def huellas() -> dict[str, tuple[int, int]]:
                         func.checksum_agg(func.binary_checksum(literal_column("*"))),
                     )
                     .select_from(filas)
-                    .where(filas.c.IdEntidad == B)
+                    .where(filas.c.IdEntidad == de)
                 ).one()
                 resultado[f"{base}:{esquema}.{tabla}"] = (fila[0], fila[1] or 0)
     return resultado
@@ -232,12 +233,12 @@ def trae_marca(contenido: bytes) -> bool:
     return any(marca in contenido for marca in MARCAS)
 
 
-def _correr() -> int:
+def preparar() -> Callable[..., httpx.Response]:
+    """La aplicación con WorkOS simulado. Devuelve cómo pedir una ruta como A o B."""
     _exigir_desechable()
     logging.disable(logging.CRITICAL)
     organizaciones = _organizaciones()
     simular_workos(datos_sinteticos.actor_sistema())
-    spec = app.openapi()
     cliente = TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     )
@@ -248,6 +249,12 @@ def _correr() -> int:
         cabeceras["X-Organizacion-Prueba"] = organizaciones[e]
         return cliente.request(metodo, f"/api/v1{camino}", headers=cabeceras, **datos)
 
+    return pedir
+
+
+def _correr() -> int:
+    pedir = preparar()
+    spec = app.openapi()
     lista = rutas()
     nombres = {
         normal(p["name"])
