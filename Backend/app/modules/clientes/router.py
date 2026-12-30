@@ -71,6 +71,7 @@ from app.modules.clientes.habilitacion import HabilitacionCliente, cliente_habil
 from app.modules.clientes.schemas import (
     Cliente,
     ClienteBusqueda,
+    ClienteDetalle,
     ClienteEstadoUpdate,
     ClientePerfil,
     ClienteRegistrado,
@@ -235,16 +236,18 @@ def exportar_clientes(
 @_consultas_router.get(
     "/{idCliente}",
     operation_id="CLI04",
-    response_model=Cliente,
+    response_model=ClienteDetalle,
     responses=RESPUESTAS_ERROR,
     dependencies=[Depends(require_roles(*_ROLES_CONSULTA))],
     openapi_extra={"x-roles": _ROLES_CONSULTA},
 )
 def obtener_cliente(
     idCliente: int, conn: Db, usuario: Annotated[Usuario, Depends(require_auth)]
-) -> Cliente:
+) -> ClienteDetalle:
     """Detalle del cliente con sus direcciones activas (CLI-04 / C-03)."""
-    return aplicar_visibilidad(service.obtener_cliente(conn, idCliente), usuario)
+    return aplicar_visibilidad(
+        service.obtener_detalle_cliente(conn, idCliente), usuario
+    )
 
 
 @_consultas_router.get(

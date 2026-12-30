@@ -38,7 +38,14 @@ _GARANTE = text("""
     WHERE g.IdGarante=:garante
         AND (CAST(:agencia AS char(3)) IS NULL OR COALESCE(g.IdAgenciaRegistro,c.IdAgenciaRegistro)=:agencia)
 """)
+# Tras unir dos fichas una persona puede tener dos registros de garante: cuentan juntos.
 _CREDITOS_VIGENTES = text("""
+    WITH persona AS (
+        SELECT otro.IdGarante FROM Credito.Garante AS propio
+        JOIN Credito.Garante AS otro
+          ON otro.IdGarante=propio.IdGarante OR otro.IdCliente=propio.IdCliente
+        WHERE propio.IdGarante=:garante
+    )
     SELECT COUNT_BIG(*) FROM Credito.CreditoSolicitud s
     WHERE s.Estado IN ('REGISTRADA','REVISION_MANUAL','APROBADA','DESEMBOLSADA')
       AND (
@@ -53,12 +60,20 @@ _CREDITOS_VIGENTES = text("""
       )
       AND (
         EXISTS (SELECT 1 FROM Credito.CreditoGarante g
-            WHERE g.IdSolicitud=s.IdSolicitud AND g.IdGarante=:garante AND g.Estado='Activo')
-        OR (s.IdGarante=:garante AND NOT EXISTS (
+            JOIN persona p ON p.IdGarante=g.IdGarante
+            WHERE g.IdSolicitud=s.IdSolicitud AND g.Estado='Activo')
+        OR (s.IdGarante IN (SELECT IdGarante FROM persona) AND NOT EXISTS (
             SELECT 1 FROM Credito.CreditoGarante g
-            WHERE g.IdSolicitud=s.IdSolicitud AND g.IdGarante=:garante
+            WHERE g.IdSolicitud=s.IdSolicitud AND g.IdGarante=s.IdGarante
         ))
       )
+""")
+_YA_VINCULADO = text("""
+    SELECT 1 FROM Credito.CreditoGarante AS v
+    JOIN Credito.Garante AS otro ON otro.IdGarante=v.IdGarante
+    JOIN Credito.Garante AS propio ON propio.IdGarante=:garante
+        AND (otro.IdGarante=propio.IdGarante OR otro.IdCliente=propio.IdCliente)
+    WHERE v.IdSolicitud=:solicitud
 """)
 
 
@@ -190,9 +205,7 @@ def vincular(
             422, "GARANTE_CLIENTE_INACTIVO", "El cliente garante debe estar activo."
         )
     if conn.execute(
-        text("""
-        SELECT 1 FROM Credito.CreditoGarante WHERE IdSolicitud=:solicitud AND IdGarante=:garante
-    """),
+        _YA_VINCULADO,
         args,
     ).first():
         raise problema(

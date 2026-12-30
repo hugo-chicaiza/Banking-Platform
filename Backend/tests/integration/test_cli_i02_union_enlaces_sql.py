@@ -132,7 +132,9 @@ def estructura(conn: pyodbc.Connection) -> None:
 def ficha(conn: pyodbc.Connection, documento: str, entidad: int = 41) -> Ficha:
     """Una persona con cuenta, tarjeta y un crédito ya desembolsado."""
     base._entidad(conn, entidad)
-    return Ficha(*conn.execute(FICHA, documento).fetchone())
+    fila = conn.execute(FICHA, documento).fetchone()
+    assert fila is not None
+    return Ficha(*fila)
 
 
 def _enlaces(conn: pyodbc.Connection) -> dict[str, tuple]:
@@ -179,6 +181,7 @@ def _titulares(conn: pyodbc.Connection, f: Ficha) -> dict[str, int]:
         f.desembolso,
         f.reporte,
     ).fetchone()
+    assert fila is not None
     return dict(zip([c[0] for c in fila.cursor_description], fila, strict=True))
 
 

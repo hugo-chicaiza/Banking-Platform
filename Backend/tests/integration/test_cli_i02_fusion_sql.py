@@ -11,7 +11,15 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
 
-from app.modules.clientes import aprobacion_fusion, correos, fusion
+from app.modules.clientes import (
+    aprobacion_fusion,
+    correos,
+    documentos_identidad,
+    fusion,
+    repository,
+)
+from app.modules.clientes.schemas import ConsultaDocumentoBody
+from app.modules.creditos import garantes
 from tests.integration import test_cli_i02_union_enlaces_sql as union
 from tests.integration import test_par_i03_calculo_sql as calculo
 from tests.integration import test_par_i03_migracion_sql as base
@@ -184,7 +192,7 @@ def _filas(bd: pyodbc.Connection, sql: str, *parametros) -> list[tuple]:
 
 
 def test_la_principal_recibe_los_productos_y_la_repetida_queda_cerrada(bd):
-    principal, repetida = union.ficha(bd, "1700000001"), union.ficha(bd, "1700000002")
+    principal, repetida = union.ficha(bd, "9900000001"), union.ficha(bd, "9900000002")
     solicitud = _unir(bd, repetida.cliente, principal.cliente)
 
     titulares = union._titulares(bd, repetida)
@@ -198,7 +206,7 @@ def test_la_principal_recibe_los_productos_y_la_repetida_queda_cerrada(bd):
         (
             "Eliminado",
             f"eliminado.{repetida.cliente}@anonimizado.invalid",
-            "1700000002",
+            "9900000002",
         )
     ]
     assert _filas(
@@ -222,12 +230,12 @@ def test_la_principal_recibe_los_productos_y_la_repetida_queda_cerrada(bd):
         (principal.cliente, "FichaUnida"),
     ]
     with calculo._aplicacion(bd, 41) as conn:
-        assert fusion.ficha_vigente(conn, repetida.cliente) == principal.cliente
-        assert fusion.ficha_vigente(conn, principal.cliente) is None
+        assert repository.ficha_vigente(conn, repetida.cliente) == principal.cliente
+        assert repository.ficha_vigente(conn, principal.cliente) is None
 
 
 def test_los_correos_se_suman_sin_repetir_ni_pasar_del_maximo(bd):
-    principal, repetida = _persona(bd, "1700000001"), _persona(bd, "1700000002")
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
     bd.execute(
         """
         INSERT Clientes.ClienteEmail (IdCliente, Email, Etiqueta, VerificadoPor, FechaVerificacion)
@@ -244,7 +252,7 @@ def test_los_correos_se_suman_sin_repetir_ni_pasar_del_maximo(bd):
         bd,
         "SELECT Email, Estado, IdCliente FROM Clientes.ClienteEmail ORDER BY Estado, Email, IdClienteEmail",
     ) == [
-        ("1700000002@prueba.invalid", "A", principal),
+        ("9900000002@prueba.invalid", "A", principal),
         ("igual@prueba.invalid", "A", principal),
         ("igual@prueba.invalid", "I", principal),
         ("sobra@prueba.invalid", "I", principal),
@@ -252,8 +260,8 @@ def test_los_correos_se_suman_sin_repetir_ni_pasar_del_maximo(bd):
 
 
 def test_documentos_direcciones_y_archivos_pasan_sin_quitar_los_principales(bd):
-    principal, repetida = _persona(bd, "1700000001"), _persona(bd, "1700000002")
-    for cliente, numero in ((principal, "1700000001"), (repetida, "1700000002")):
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
+    for cliente, numero in ((principal, "9900000001"), (repetida, "9900000002")):
         bd.execute(
             """
             SET NOCOUNT ON;
@@ -275,7 +283,7 @@ def test_documentos_direcciones_y_archivos_pasan_sin_quitar_los_principales(bd):
     assert _filas(
         bd,
         "SELECT IdCliente, Numero, Principal FROM Clientes.ClienteDocumento ORDER BY Numero",
-    ) == [(principal, "1700000001", True), (principal, "1700000002", False)]
+    ) == [(principal, "9900000001", True), (principal, "9900000002", False)]
     assert _filas(
         bd,
         "SELECT IdCliente, EsPrincipal FROM Clientes.Direcciones ORDER BY IdDireccion",
@@ -286,8 +294,8 @@ def test_documentos_direcciones_y_archivos_pasan_sin_quitar_los_principales(bd):
 
 
 def test_las_relaciones_repetidas_se_cierran_y_las_demas_pasan(bd):
-    principal, repetida = union.ficha(bd, "1700000001"), union.ficha(bd, "1700000002")
-    tutor, amigo = _persona(bd, "1700000003"), _persona(bd, "1700000004")
+    principal, repetida = union.ficha(bd, "9900000001"), union.ficha(bd, "9900000002")
+    tutor, amigo = _persona(bd, "9900000003"), _persona(bd, "9900000004")
     vigente = _relacion(bd, principal.cliente, tutor, "Tutor")
     choque = _relacion(bd, repetida.cliente, tutor, "Tutor")
     pasa = _relacion(bd, amigo, repetida.cliente, "Referencia")
@@ -320,8 +328,8 @@ def test_las_relaciones_repetidas_se_cierran_y_las_demas_pasan(bd):
 
 
 def test_no_queda_autorizado_en_su_propia_cuenta_ni_dos_veces_en_otra(bd):
-    principal, repetida = union.ficha(bd, "1700000001"), union.ficha(bd, "1700000002")
-    otra = union.ficha(bd, "1700000003")
+    principal, repetida = union.ficha(bd, "9900000001"), union.ficha(bd, "9900000002")
+    otra = union.ficha(bd, "9900000003")
     propia = _autorizar(bd, repetida.cuenta, principal.cliente, "Firmante")
     queda = _autorizar(bd, otra.cuenta, principal.cliente, "Firmante")
     doble = _autorizar(bd, otra.cuenta, repetida.cliente, "Firmante")
@@ -366,8 +374,8 @@ def _representacion(
 
 
 def test_quien_representa_a_una_empresa_la_sigue_representando(bd):
-    principal, repetida = _persona(bd, "1700000001"), _persona(bd, "1700000002")
-    empresa = union.ficha(bd, "1700000003")
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
+    empresa = union.ficha(bd, "9900000003")
     version = _representacion(bd, empresa.cliente, repetida)
     autorizado = _autorizar(
         bd, empresa.cuenta, repetida, "RepresentanteLegal", version=version
@@ -385,7 +393,7 @@ def test_quien_representa_a_una_empresa_la_sigue_representando(bd):
 def test_entre_dos_empresas_manda_la_representacion_de_la_principal(bd):
     principal, repetida = union.ficha(bd, "1790000001"), union.ficha(bd, "1790000002")
     bd.execute("UPDATE Clientes.Cliente SET TipoCliente = 'Juridico'")
-    comun, saliente = _persona(bd, "1700000001"), _persona(bd, "1700000002")
+    comun, saliente = _persona(bd, "9900000001"), _persona(bd, "9900000002")
     vigente = _representacion(bd, principal.cliente, comun)
     anterior = _representacion(bd, repetida.cliente, comun, saliente)
     sigue = _autorizar(
@@ -411,7 +419,7 @@ def test_entre_dos_empresas_manda_la_representacion_de_la_principal(bd):
     [(100, 300, 100), (300, 100, 100), (None, 100, 100), (100, None, 100)],
 )
 def test_queda_el_limite_mas_estricto(bd, de_principal, de_repetida, queda):
-    principal, repetida = _persona(bd, "1700000001"), _persona(bd, "1700000002")
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
     for cliente, monto in ((principal, de_principal), (repetida, de_repetida)):
         bd.execute(
             """INSERT Parametros.LimiteOperacion (CodigoTipoTransaccion, MontoMaximoDiario,
@@ -427,7 +435,7 @@ def test_queda_el_limite_mas_estricto(bd, de_principal, de_repetida, queda):
 
 
 def test_un_bloqueo_y_un_riesgo_mayor_no_se_pierden(bd):
-    principal, repetida = _persona(bd, "1700000001"), _persona(bd, "1700000002")
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
     for cliente, nivel in ((principal, "Bajo"), (repetida, "Alto")):
         bd.execute(
             "INSERT Clientes.RiesgoCliente (IdCliente, NivelRiesgoLAFT) VALUES (?, ?)",
@@ -460,7 +468,7 @@ def _con_garantia(bd, repetida, principal, _otra) -> None:
     bd.execute(
         """
         SET NOCOUNT ON;
-        INSERT Credito.Garante (IdCliente, Identificacion, EsExterno) VALUES (?, '1700000001', 0);
+        INSERT Credito.Garante (IdCliente, Identificacion, EsExterno) VALUES (?, '9900000001', 0);
         INSERT Credito.CreditoGarante (IdSolicitud, IdGarante) VALUES (?, SCOPE_IDENTITY());
         """,
         principal.cliente,
@@ -490,7 +498,7 @@ def _con_relacion(bd, repetida, principal, _otra) -> None:
 
 def _con_tutores(bd, repetida, principal, otra) -> None:
     _relacion(bd, principal.cliente, otra.cliente, "Tutor")
-    _relacion(bd, repetida.cliente, _persona(bd, "1700000009"), "Tutor")
+    _relacion(bd, repetida.cliente, _persona(bd, "9900000009"), "Tutor")
 
 
 def _con_empresa(bd, repetida, principal, otra) -> None:
@@ -551,7 +559,7 @@ def _con_estados(repetida_en: str, principal_en: str):
     ids=lambda valor: valor if isinstance(valor, str) else "",
 )
 def test_lo_que_impide_unir_se_dice_antes_y_se_rechaza(bd, preparar, codigo):
-    principal, repetida, otra = (union.ficha(bd, f"170000000{n}") for n in (1, 2, 3))
+    principal, repetida, otra = (union.ficha(bd, f"990000000{n}") for n in (1, 2, 3))
     assert _impedimentos(bd, repetida.cliente, principal.cliente) == set()
     preparar(bd, repetida, principal, otra)
     assert _impedimentos(bd, repetida.cliente, principal.cliente) == {codigo}
@@ -561,7 +569,7 @@ def test_lo_que_impide_unir_se_dice_antes_y_se_rechaza(bd, preparar, codigo):
 
 
 def test_si_una_ficha_cambia_hay_que_volver_a_pedir_la_union(bd):
-    principal, repetida = union.ficha(bd, "1700000001"), union.ficha(bd, "1700000002")
+    principal, repetida = union.ficha(bd, "9900000001"), union.ficha(bd, "9900000002")
     contenido = _pedir(bd, repetida.cliente, principal.cliente).contenido
     bd.execute(
         "INSERT Cuentas.Cuenta (NumeroCuenta, IdCliente) VALUES ('nueva', ?)",
@@ -574,7 +582,7 @@ def test_si_una_ficha_cambia_hay_que_volver_a_pedir_la_union(bd):
 
 
 def test_quien_registro_la_principal_no_aprueba(bd):
-    principal, repetida = _persona(bd, "1700000001"), _persona(bd, "1700000002")
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
     bd.execute(
         "UPDATE Clientes.Cliente SET CreadoPor = ? WHERE IdCliente = ?",
         APROBADOR,
@@ -588,9 +596,9 @@ def test_quien_registro_la_principal_no_aprueba(bd):
 
 
 def test_la_ficha_de_otra_cooperativa_no_existe(bd):
-    ajena = union.ficha(bd, "1700000001", entidad=42)
+    ajena = union.ficha(bd, "9900000001", entidad=42)
     base._entidad(bd, 41)
-    propia = _persona(bd, "1700000001")
+    propia = _persona(bd, "9900000001")
     for repetida, principal in ((propia, ajena.cliente), (ajena.cliente, propia)):
         with pytest.raises(HTTPException) as error:
             _pedir(bd, repetida, principal)
@@ -598,8 +606,91 @@ def test_la_ficha_de_otra_cooperativa_no_existe(bd):
 
 
 def test_una_ficha_ya_unida_lleva_a_la_ultima(bd):
-    primera, segunda, tercera = (_persona(bd, f"170000000{n}") for n in (1, 2, 3))
+    primera, segunda, tercera = (_persona(bd, f"990000000{n}") for n in (1, 2, 3))
     _unir(bd, primera, segunda)
     _unir(bd, segunda, tercera)
     with calculo._aplicacion(bd, 41) as conn:
-        assert fusion.ficha_vigente(conn, primera) == tercera
+        assert repository.ficha_vigente(conn, primera) == tercera
+        assert repository.fichas_unidas(conn, tercera) == [primera, segunda]
+        assert repository.fichas_unidas(conn, segunda) == [primera]
+
+
+def test_el_documento_de_la_ficha_cerrada_lleva_a_la_vigente(bd):
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
+    bd.execute("UPDATE Clientes.Cliente SET TipoDocumento = 'C'")
+    _unir(bd, repetida, principal)
+    with calculo._aplicacion(bd, 41) as conn:
+        cliente = repository.obtener_cliente_por_identificacion(conn, "9900000002")
+        validacion = documentos_identidad.buscar(
+            conn,
+            ConsultaDocumentoBody(tipo_documento="CED", numero="9900000002"),
+            HOY,
+            requiere_vencimiento=False,
+        )
+    assert cliente is not None
+    assert (cliente["id_cliente"], cliente["estado"]) == (principal, "Activo")
+    assert (validacion.id_cliente, validacion.estado, validacion.reincorporable) == (
+        principal,
+        "Activo",
+        False,
+    )
+
+
+def test_eliminar_la_principal_anonimiza_tambien_lo_que_se_unio(bd):
+    principal, repetida, ajena = (_persona(bd, f"990000000{n}") for n in (1, 2, 3))
+    _unir(bd, repetida, principal)
+    with calculo._aplicacion(bd, 41) as conn:
+        repository.anonimizar_cliente(
+            conn, principal, "Natural", modificado_por=1, direccion_ip="127.0.0.1"
+        )
+        conn.commit()
+    assert _filas(
+        bd, "SELECT IdCliente, Nombres, Email FROM Clientes.Cliente ORDER BY IdCliente"
+    ) == [
+        (ficha, "CLIENTE ELIMINADO", f"eliminado.{ficha}@anonimizado.invalid")
+        for ficha in (principal, repetida)
+    ] + [(ajena, "PRUEBA", "9900000003@prueba.invalid")]
+    assert _filas(
+        bd,
+        """SELECT IdCliente FROM Clientes.ClientesHis
+           WHERE CampoModificado = 'ANONIMIZACION' ORDER BY IdCliente""",
+    ) == [(principal,), (repetida,)]
+
+
+def test_los_dos_registros_de_garante_de_la_persona_cuentan_juntos(bd):
+    principal, repetida = _persona(bd, "9900000001"), _persona(bd, "9900000002")
+    credito = union.ficha(bd, "9900000003")
+    de_principal, de_repetida = (
+        bd.execute(
+            """
+            SET NOCOUNT ON;
+            INSERT Credito.Garante (IdCliente, Identificacion, EsExterno) VALUES (?, ?, 0);
+            SELECT CAST(SCOPE_IDENTITY() AS int);
+            """,
+            cliente,
+            documento,
+        ).fetchval()
+        for cliente, documento in ((principal, "9900000001"), (repetida, "9900000002"))
+    )
+    bd.execute(
+        "INSERT Credito.CreditoGarante (IdSolicitud, IdGarante) VALUES (?, ?)",
+        credito.solicitud,
+        de_repetida,
+    )
+
+    def _cuenta(garante: int) -> tuple[int, bool]:
+        with calculo._aplicacion(bd, 41) as conn:
+            return (
+                conn.execute(
+                    garantes._CREDITOS_VIGENTES, {"garante": garante}
+                ).scalar_one(),
+                conn.execute(
+                    garantes._YA_VINCULADO,
+                    {"garante": garante, "solicitud": credito.solicitud},
+                ).first()
+                is not None,
+            )
+
+    assert (_cuenta(de_principal), _cuenta(de_repetida)) == ((0, False), (1, True))
+    _unir(bd, repetida, principal)
+    assert (_cuenta(de_principal), _cuenta(de_repetida)) == ((1, True), (1, True))

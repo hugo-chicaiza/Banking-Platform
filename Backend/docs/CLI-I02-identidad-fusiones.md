@@ -61,21 +61,90 @@ Solo avisa. Lo que impide registrar es el documento repetido.
 `Clientes.PersonaFusion` guarda una fila por cada ficha repetida que se unió a otra: la principal,
 la repetida, la solicitud, quién la pidió, quién la aprobó, el motivo y qué se movió.
 
-- Quien pide y quien aprueba son personas distintas.
+- Quien pide y quien aprueba son personas distintas, y quien registró una de las dos fichas no
+  puede aprobar.
 - Una ficha se une una sola vez. La principal puede recibir varias y unirse después a otra, así
   que para llegar a la ficha vigente se sigue la cadena.
 - Las filas no se modifican ni se borran. `Resumen` lleva tablas e identificadores, sin datos
   personales.
+- No se deshace: la ficha repetida queda `Eliminado` y no se reincorpora (`FICHA_UNIDA`).
+
+### Cómo se pide
+
+| Ruta | Para qué |
+|---|---|
+| `GET /clientes/{idCliente}/fusion/{idPrincipal}` | Compara las dos fichas: datos, cantidad de productos, estado que quedaría, si hay que volver a evaluar el riesgo e impedimentos |
+| `POST /clientes/{idCliente}/fusion` | Pide la unión con `idClientePrincipal` y `motivo`. Responde 202 y queda en la cola de aprobaciones (`CLI-FUSION`) |
+
+`idCliente` es siempre la ficha repetida, la que se cierra. Al aprobar se vuelven a revisar las
+reglas con las dos fichas bloqueadas. Si alguna cambió desde el pedido, responde
+`SOLICITUD_DESACTUALIZADA` y hay que pedirla otra vez.
+
+### Qué la impide
+
+- Una es persona y la otra empresa.
+- La repetida está eliminada, la principal está eliminada o cerrada, o la principal está menos
+  activa que la repetida.
+- Una garantiza un crédito de la otra, en cualquier estado del crédito.
+- Hay una solicitud de crédito en trámite, una operación inusual por revisar u otra aprobación en
+  curso sobre cualquiera de las dos.
+- Tienen una relación vigente entre sí, tutores o representantes legales distintos, o representan
+  a la misma empresa.
+
+### Qué se mueve y qué se queda
+
+Todo pasa en una sola transacción. Si algo falla, no cambia nada.
+
+| Pasa a la principal | Se queda en la ficha cerrada |
+|---|---|
+| Cuentas, tarjetas y sus envíos | Historial del cliente |
+| Solicitudes, desembolsos, créditos y declaraciones financieras | Reportes de buró, atados al consentimiento de esa ficha |
+| Registros de garante y de autorizado en cuentas | Evaluaciones de riesgo y sus turnos |
+| Documentos, archivos, direcciones y correos | Avisos enviados y preferencias de aviso |
+| Relaciones, representación de empresas y contacto del tutor | Trámite con el que se abrió |
+| Atenciones, tareas, límites propios y operaciones registradas a su nombre | |
+
+Cuando las dos tienen lo mismo:
+
+- Manda el documento, la dirección, la declaración financiera y el correo principal de la ficha
+  principal. Los de la repetida se conservan sin esa marca.
+- Un autorizado o una relación que quedaría repetida termina ese día.
+- De dos límites para la misma operación queda el menor.
+- Un bloqueo o una suspensión de la repetida pasa a la principal. Si su riesgo era mayor, se pide
+  evaluar de nuevo a la principal.
+
+Un crédito que ya tenía a las dos fichas como garantes conserva ambos registros, que ahora son de
+la misma persona. En los créditos nuevos esa persona cuenta una sola vez.
+
+`202612301600` cambia cinco enlaces entre tablas: tarjetas, desembolsos y solicitudes acompañan a
+su cuenta o a su declaración cuando cambian de ficha.
+
+### Después de unir
+
+- Buscar por un documento de la ficha cerrada lleva a la vigente.
+- `GET /clientes/{idCliente}` agrega `idClientePrincipal` (la ficha vigente, en una cerrada por
+  unión) y `fichasUnidas` (las que recibió).
+- Dar de baja a la principal anonimiza también las fichas que se le unieron.
+
+Una tabla nueva ligada al cliente debe moverse en `clientes/fusion_movimiento.py` o anotarse en
+`tests/unit/test_cli_i02_fusion_tablas.py` con la razón por la que se queda. Si no, esa prueba falla.
 
 ## Aplicar y revertir
 
 1. `202612301300_cli_i02_identidad_fusiones` se aplica una vez.
 2. `202612301301_cli_i02_garantes_ficha` se aplica en cada entidad.
-3. `scripts/sql/multientidad/verificar_cli_i02.sql` revisa el resultado, solo lectura.
+3. `202612301600_cli_i02_union_enlaces` se aplica una vez.
+4. `202612301601_cli_i02_fusion_aprobacion` se aplica una vez, en SeguridadDB.
+5. `scripts/sql/multientidad/verificar_cli_i02.sql` revisa el resultado, solo lectura.
 
-Se detienen sin cambiar nada si hay documentos repetidos en una entidad (58442) o un garante que
-apunta a una ficha inexistente. La primera se revierte solo mientras no haya fichas unidas (58444).
-La segunda no deshace los enlaces, porque siguen siendo correctos sin el resto del cambio.
+Se detienen sin cambiar nada si hay documentos repetidos en una entidad (58442), un garante que
+apunta a una ficha inexistente o un enlace distinto del esperado (58454). `202612301300` se revierte
+solo mientras no haya fichas unidas (58444) y `202612301600`, mientras ninguna unión haya movido
+créditos (58458). `202612301301` no deshace los enlaces, porque siguen siendo correctos sin el resto del cambio. `202612301601`
+retira la operación; si ya se usó, la deja inactiva.
+
+Las fichas cerradas por una unión aparecen en `ClientesSinDocumento` del verificador: su documento
+pasó a la principal y no hay que corregir nada.
 
 ## Pendiente
 

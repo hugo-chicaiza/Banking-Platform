@@ -284,6 +284,15 @@ class Cliente(CamelModel):
     id_agencia_registro: str | None = None
 
 
+class ClienteDetalle(Cliente):
+    """La ficha de un cliente y las que se unieron con ella (CLI-04, CLI-I02)."""
+
+    # La ficha que quedó en lugar de esta, si se unió a otra
+    id_cliente_principal: int | None
+    # Las fichas cerradas que quedaron en esta
+    fichas_unidas: list[int]
+
+
 Identificacion = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=13)
 ]

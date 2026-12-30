@@ -375,23 +375,6 @@ def cantidades(*fichas: Ficha) -> CantidadesFicha:
     )
 
 
-def ficha_vigente(conn: Connection, id_cliente: int) -> int | None:
-    """La ficha que quedó en lugar de una unida; None si no se ha unido."""
-    actual, vistas = id_cliente, {id_cliente}
-    while True:
-        siguiente = conn.execute(
-            text("""
-            SELECT IdClientePrincipal FROM Clientes.PersonaFusion
-            WHERE IdClienteRepetido = :id
-        """),
-            {"id": actual},
-        ).scalar_one_or_none()
-        if siguiente is None or siguiente in vistas:
-            return actual if actual != id_cliente else None
-        actual = int(siguiente)
-        vistas.add(actual)
-
-
 def unir(
     conn: Connection,
     repetida: Ficha,

@@ -30,6 +30,7 @@ from app.modules.clientes.schemas import (
     Cliente,
     ClienteBusqueda,
     ClienteCreate,
+    ClienteDetalle,
     ClienteEstadoUpdate,
     ClienteHistorial,
     ClientePerfil,
@@ -885,6 +886,16 @@ def obtener_cliente(conn: Connection, id_cliente: int) -> Cliente:
             f"No se encontró un cliente con id {id_cliente}.",
         )
     return Cliente(**fila)
+
+
+def obtener_detalle_cliente(conn: Connection, id_cliente: int) -> ClienteDetalle:
+    """El cliente y las fichas de la misma persona que se unieron con él (CLI-I02)."""
+    cliente = obtener_cliente(conn, id_cliente)
+    return ClienteDetalle(
+        **cliente.model_dump(),
+        id_cliente_principal=repository.ficha_vigente(conn, id_cliente),
+        fichas_unidas=repository.fichas_unidas(conn, id_cliente),
+    )
 
 
 def obtener_perfil_cliente(conn: Connection, id_cliente: int) -> ClientePerfil:

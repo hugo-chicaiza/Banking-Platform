@@ -238,6 +238,8 @@ entidad GET /api/v1/clientes/{idCliente}/evaluaciones-riesgo
 entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo
 entidad GET /api/v1/clientes/{idCliente}/evaluaciones-riesgo/estado
 entidad POST /api/v1/clientes/{idCliente}/evaluaciones-riesgo/reevaluaciones
+entidad POST /api/v1/clientes/{idCliente}/fusion
+entidad GET /api/v1/clientes/{idCliente}/fusion/{idPrincipal}
 entidad GET /api/v1/clientes/{idCliente}/habilitacion
 entidad GET /api/v1/clientes/{idCliente}/historial
 entidad GET /api/v1/clientes/{idCliente}/perfil

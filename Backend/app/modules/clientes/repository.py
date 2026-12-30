@@ -63,12 +63,49 @@ def _one(
     return rows[0] if rows else None
 
 
+def ficha_vigente(conn: Connection, id_cliente: int) -> int | None:
+    """La ficha que quedó en lugar de una unida a otra; None si no se ha unido."""
+    return conn.execute(
+        text("""
+        WITH cadena AS (
+            SELECT IdClientePrincipal, 1 AS Paso FROM Clientes.PersonaFusion
+            WHERE IdClienteRepetido = :id_cliente
+            UNION ALL
+            SELECT f.IdClientePrincipal, c.Paso + 1 FROM Clientes.PersonaFusion AS f
+            JOIN cadena AS c ON c.IdClientePrincipal = f.IdClienteRepetido
+        )
+        SELECT TOP (1) IdClientePrincipal FROM cadena ORDER BY Paso DESC
+        """),
+        {"id_cliente": id_cliente},
+    ).scalar_one_or_none()
+
+
+def fichas_unidas(conn: Connection, id_cliente: int) -> list[int]:
+    """Las fichas cerradas que terminaron en esta, también las que llegaron por otra."""
+    return list(
+        conn.execute(
+            text("""
+            WITH unidas AS (
+                SELECT IdClienteRepetido FROM Clientes.PersonaFusion
+                WHERE IdClientePrincipal = :id_cliente
+                UNION ALL
+                SELECT f.IdClienteRepetido FROM Clientes.PersonaFusion AS f
+                JOIN unidas AS u ON u.IdClienteRepetido = f.IdClientePrincipal
+            )
+            SELECT IdClienteRepetido FROM unidas ORDER BY IdClienteRepetido
+            """),
+            {"id_cliente": id_cliente},
+        ).scalars()
+    )
+
+
 def obtener_cliente_por_identificacion(
     conn: Connection, identificacion: str
 ) -> dict[str, Any] | None:
     """Busca un cliente por su número de identificación.
 
-    Devuelve {id_cliente, estado, tipo_cliente, tipo_documento} o None si no existe.
+    Devuelve {id_cliente, estado, tipo_cliente, tipo_documento} o None si no existe. Si la
+    ficha se unió a otra, devuelve la vigente.
     """
     resultado = conn.execute(
         text("""
@@ -90,7 +127,15 @@ def obtener_cliente_por_identificacion(
             "DOCUMENTO_AMBIGUO",
             "Usa el tipo y el país emisor para consultar el documento.",
         )
-    return dict(filas[0]) if filas else None
+    if not filas:
+        return None
+    cliente = dict(filas[0])
+    if cliente["estado"] == "Eliminado":
+        vigente = ficha_vigente(conn, cliente["id_cliente"])
+        tipos = obtener_cliente_tipos(conn, vigente) if vigente is not None else None
+        if tipos is not None:
+            return {**tipos, "id_cliente": vigente}
+    return cliente
 
 
 def obtener_cliente_tipos(conn: Connection, id_cliente: int) -> dict[str, Any] | None:
@@ -862,35 +907,36 @@ def anonimizar_cliente(
     organismos de control de la entidad financiera).
     El documento de identificación (Identificacion) NO se modifica: queda
     reservado para garantizar la unicidad e integridad referencial (decisión C-4).
+    Las fichas que se unieron a esta son de la misma persona y se anonimizan con ella.
     """
-    email_anonimizado = f"eliminado.{id_cliente}@anonimizado.invalid"
     sql_cliente = (
         SQL_ANONIMIZAR_NATURAL if tipo_cliente == "Natural" else SQL_ANONIMIZAR_JURIDICO
     )
-    conn.execute(
-        text(sql_cliente), {"id_cliente": id_cliente, "email": email_anonimizado}
-    )
-    conn.execute(text(SQL_ANONIMIZAR_DIRECCIONES), {"id_cliente": id_cliente})
-    conn.execute(text(SQL_ANONIMIZAR_EMAILS), {"id_cliente": id_cliente})
-
     motivo = (
         f"Anonimización por eliminación (solicitud {id_solicitud})"
         if id_solicitud
         else "Anonimización por eliminación"
     )
     observaciones = observaciones_cambio(None, "Datos personales anonimizados", motivo)
-    insertar_historial_cliente(
-        conn,
-        id_cliente=id_cliente,
-        tipo_operacion="D",
-        campo="ANONIMIZACION",
-        modificado_por=modificado_por,
-        direccion_ip=direccion_ip,
-        observaciones=observaciones,
-        valor_anterior=None,
-        valor_nuevo="Datos personales anonimizados",
-        id_solicitud=id_solicitud,
-    )
+    for ficha in (id_cliente, *fichas_unidas(conn, id_cliente)):
+        conn.execute(
+            text(sql_cliente),
+            {"id_cliente": ficha, "email": f"eliminado.{ficha}@anonimizado.invalid"},
+        )
+        conn.execute(text(SQL_ANONIMIZAR_DIRECCIONES), {"id_cliente": ficha})
+        conn.execute(text(SQL_ANONIMIZAR_EMAILS), {"id_cliente": ficha})
+        insertar_historial_cliente(
+            conn,
+            id_cliente=ficha,
+            tipo_operacion="D",
+            campo="ANONIMIZACION",
+            modificado_por=modificado_por,
+            direccion_ip=direccion_ip,
+            observaciones=observaciones,
+            valor_anterior=None,
+            valor_nuevo="Datos personales anonimizados",
+            id_solicitud=id_solicitud,
+        )
 
 
 def reincorporar_cliente(

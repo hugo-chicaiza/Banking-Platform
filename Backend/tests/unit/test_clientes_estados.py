@@ -577,7 +577,10 @@ def test_manejador_aplicar_eliminado_anula_tarjetas_y_anonimiza(monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_anonimizar_cliente_sql_no_contiene_identificacion_set_y_usa_parametros():
+def test_anonimizar_cliente_sql_no_contiene_identificacion_set_y_usa_parametros(
+    monkeypatch,
+):
+    monkeypatch.setattr(repository, "fichas_unidas", lambda *_: [])
     # 1. Verificar constantes SQL estáticas
     for sql in (
         repository.SQL_ANONIMIZAR_NATURAL,
@@ -624,7 +627,23 @@ def test_anonimizar_cliente_sql_no_contiene_identificacion_set_y_usa_parametros(
     assert params_hist["id_solicitud"] == 7
 
 
-def test_anonimizar_cliente_juridico():
+def test_anonimizar_cliente_alcanza_a_las_fichas_que_se_le_unieron(monkeypatch):
+    monkeypatch.setattr(repository, "fichas_unidas", lambda *_: [11, 12])
+    conn = MagicMock()
+    repository.anonimizar_cliente(
+        conn, 10, "Natural", modificado_por=12, direccion_ip="192.0.2.10"
+    )
+    parametros = [llamada.args[1] for llamada in conn.execute.call_args_list]
+    assert [p["id_cliente"] for p in parametros] == [
+        ficha for ficha in (10, 11, 12) for _ in range(4)
+    ]
+    assert [p["email"] for p in parametros if "email" in p] == [
+        f"eliminado.{ficha}@anonimizado.invalid" for ficha in (10, 11, 12)
+    ]
+
+
+def test_anonimizar_cliente_juridico(monkeypatch):
+    monkeypatch.setattr(repository, "fichas_unidas", lambda *_: [])
     conn = MagicMock()
     repository.anonimizar_cliente(
         conn,

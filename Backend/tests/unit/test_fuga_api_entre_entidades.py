@@ -1019,6 +1019,8 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         if ruta == "POST /api/v1/clientes/validaciones/parecidos":
             carga = _parecidos(B)
+        if ruta == "GET /api/v1/clientes/{idCliente}/fusion/{idPrincipal}":
+            camino = f"/clientes/{IDS[B]}/fusion/{IDS[A]}"
         if ruta == "POST /api/v1/catalogos/propios":
             carga = {"codigo": "sintetico", "nombre": "Catálogo QA"}
         if ruta == "PUT /api/v1/parametros/personalizacion/comprobantes/ventanilla":
