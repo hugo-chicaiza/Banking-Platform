@@ -475,7 +475,7 @@ def completar_login(
     from app.modules.auth.acceso_personal import registrar_ingreso
 
     if not (
-        registrar_ingreso(usuario, passkey_verificada=True)
+        registrar_ingreso(usuario, solicitud_mfa=validada.solicitud_mfa)
         if get_settings().personal_mfa_obligatorio
         else registrar_ingreso(usuario)
     ):

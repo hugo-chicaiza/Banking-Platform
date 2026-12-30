@@ -1128,6 +1128,10 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.status_code == (
                 200 if camino.endswith("/politica") else 404
             ), respuesta.text
+        elif camino.endswith("/excepcion-mfa") and metodo == "GET":
+            respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == 403
+            assert respuesta.json()["traceId"] == respuesta.headers["x-request-id"]
         elif camino.endswith("/excepcion-mfa"):
             cuerpo = {
                 "horas": 1,

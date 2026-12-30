@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from dataclasses import dataclass
 from functools import lru_cache
 from threading import Lock
 from typing import Any
@@ -106,7 +107,18 @@ def _token(sellada: str) -> dict[str, Any]:
     return claims
 
 
-def verificar(u: Usuario, sellada: str, ingreso: Any = None) -> bool:
+@dataclass
+class DecisionMfa:
+    solicitud: int | None = None
+
+
+def verificar(
+    u: Usuario,
+    sellada: str,
+    ingreso: Any = None,
+    *,
+    decision: DecisionMfa | None = None,
+) -> bool:
     """No inferir factores a partir de la fecha ni del método de acceso."""
     from app.modules.auth.acceso_personal import vigente
 
@@ -126,7 +138,7 @@ def verificar(u: Usuario, sellada: str, ingreso: Any = None) -> bool:
         if get_settings().personal_mfa_obligatorio:
             from app.modules.auth.mfa_personal import permite
 
-            if not permite(u, inicio, sellada, ingreso):
+            if not permite(u, inicio, sellada, ingreso, token, decision):
                 return False
         if vigente(u, inicio):
             return True

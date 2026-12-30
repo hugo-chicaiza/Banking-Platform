@@ -200,6 +200,7 @@ class SesionValida:
     usuario: Usuario
     # Si el access token venció y se renovó, la cookie nueva que hay que guardar
     sellada_nueva: str | None
+    solicitud_mfa: int | None = None
 
 
 # --- Cookies ---------------------------------------------------------------------
@@ -625,18 +626,19 @@ def sesion_invalidada(sid: str, *, conexion: Connection | None = None) -> bool:
 def _personal(
     resultado: Exito, sellada: str, nueva: str | None, ingreso: Any = None
 ) -> SesionValida | None:
-    from app.modules.auth.personal import verificar
+    from app.modules.auth.personal import DecisionMfa, verificar
 
+    decision = DecisionMfa()
     usuario = _usuario(resultado)
     if getattr(resultado, "impersonator", None) is not None:
         return None
     if not (
         verificar(usuario, sellada)
         if ingreso is None
-        else verificar(usuario, sellada, ingreso)
+        else verificar(usuario, sellada, ingreso, decision=decision)
     ):
         return None
-    return _no_revocada(SesionValida(usuario, nueva))
+    return _no_revocada(SesionValida(usuario, nueva, decision.solicitud))
 
 
 def renovar_sesion(sellada: str) -> SesionValida | None:

@@ -1115,6 +1115,7 @@ FUNCIONES = (
             ("DELETE", "/api/v1/seguridad/usuarios/{idUsuario}/sesiones"),
             ("PUT", U + "/{idUsuario}/roles"),
             ("POST", U + "/directorio/movimientos"),
+            ("GET", U + "/{idUsuario}/excepcion-mfa"),
             ("POST", U + "/{idUsuario}/excepcion-mfa"),
             ("GET", U + "/acceso/politica"),
             ("GET", U + "/{idUsuario}/acceso"),

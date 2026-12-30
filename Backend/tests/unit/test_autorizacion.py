@@ -263,6 +263,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", "/api/v1/usuarios/{idUsuario}/roles"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/directorio/sincronizar"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/directorio/movimientos"): ("ADMIN",),
+    ("GET", "/api/v1/usuarios/{idUsuario}/excepcion-mfa"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/{idUsuario}/excepcion-mfa"): ("ADMIN",),
     ("GET", "/api/v1/usuarios/acceso/politica"): ("ADMIN",),
     ("GET", "/api/v1/usuarios/{idUsuario}/acceso"): ("ADMIN",),
@@ -1756,6 +1757,19 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import propios
 
         monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
+    if ruta == ("GET", "/api/v1/usuarios/{idUsuario}/excepcion-mfa"):
+        from app.modules.aprobaciones import identidad
+
+        usuario = replace(
+            usuario, id_organizacion="org_prueba", permisos=("seg:mfa:aprobar",)
+        )
+        monkeypatch.setattr(
+            identidad,
+            "vigente",
+            lambda sujeto, org: identidad.Actor(
+                sujeto, org, None, 1, ("ADMIN",), frozenset({"seg:mfa:aprobar"}), ()
+            ),
+        )
     if ruta[1].endswith("/directorio/sincronizar"):
         from app.core.tareas.ejecutor import Conteo
         from app.modules.aprobaciones import identidad

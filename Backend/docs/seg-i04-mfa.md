@@ -1,5 +1,30 @@
 # SEG-I04.1 · Integración de acceso del personal
 
+## Contrato de acreditaci?n institucional
+
+Mantener PERSONAL_MFA_OBLIGATORIO=false. El contrato requiere un verificador institucional independiente que haya comprobado la atestaci?n de confianza de la credencial y la autenticaci?n FIDO2 de esa misma credencial en este ingreso. Falta confirmar la disponibilidad y el transporte de esa evidencia en el entorno real. No generar esta afirmaci?n desde el frontend, roles, atributos est?ticos, plantillas con constantes o eventos agregados.
+
+El backend verifica el token WorkOS y admite en su interior seg_hardware, un JWS compacto ES256 de hasta 4096 caracteres. Es una extensi?n propuesta para la integraci?n institucional. WorkOS no la incluye de serie. Configurar PERSONAL_HARDWARE_ISSUER con el emisor autorizado y PERSONAL_HARDWARE_PUBLIC_KEY con su clave p?blica PEM P-256. La clave privada permanece fuera de la aplicaci?n. Requerir nueva evidencia al renovar el token y probar su disponibilidad antes de activar. La ausencia del comprobante solo permite evaluar una excepci?n. Un comprobante presentado e inv?lido deniega el acceso.
+
+| Campo | Valor exigido |
+|---|---|
+| iss, aud | Emisor fijado y WORKOS_CLIENT_ID |
+| sub, sid, org_id, auth_time | Titular, sesi?n, organizaci?n e instante de autenticaci?n coincidentes con el token verificado |
+| entity | IdEntidad como cadena decimal |
+| purpose, method | SEG-009 y FIDO2 |
+| uv, attested, non_exportable, backup_eligible | true, true, true, false como booleanos |
+| iat, exp | Segundos UTC enteros, vigencia m?xima 300 segundos, emisi?n desde auth_time |
+
+El canje inicial debe acreditar Passkey reciente de Hosted AuthKit. Probar un administrador, un perfil ordinario, un tercero remoto y una regla SSO en QA aislada. El canal SSO sin evidencia equivalente sigue denegado. No registrar comprobantes ni cookies. No marcar completado el requisito hasta comprobar el ciclo real y la continuidad administrativa.
+
+## Configuraci?n por perfil y consulta
+
+1. GET /api/v1/parametros/SEG_POLITICA_ROLES devuelve el historial institucional. Interpretar valorActual.valor como JSON. Conservar el resto de la pol?tica.
+2. POST /api/v1/parametros/SEG_POLITICA_ROLES/valores con valor (JSON completo serializado, m?ximo 500 caracteres) y vigenciaDesde (AAAA-MM-DD), sin idAgencia. Usar el esquema ConfiguracionPerfilesMFA del contrato. E0-08 tramita PAR-EDITAR y devuelve 202 con idSolicitud. Solo una pol?tica activa y aprobada habilita excepciones.
+3. politica.excepcion_passkey es una lista de nombres de perfiles. Ausencia o lista vac?a exige hardware. Para admitir passkey con excepci?n, todos los perfiles del titular deben figurar en la lista y en PERSONAL_ROLES_EXCEPCION_PASSKEY. ADMIN y privilegiados quedan excluidos. Ning?n rol autoriza omitir MFA.
+4. GET /api/v1/usuarios/{idUsuario}/excepcion-mfa exige ADMIN global y seg:mfa:solicitar o seg:mfa:aprobar. Devuelve la ?ltima excepci?n aplicada, idSolicitud, desdeUtc, hastaUtc, controles y dentroDePlazo. El plazo por s? solo no acredita acceso. Usar E0-08 para consultar motivo y solicitudes pendientes. Presentar traceId copiable ante errores. No almacenar datos en cach?.
+5. Ejecutar [diagn?stico de solo lectura](seg-i04-mfa-diagnostico.sql) en cada base y entidad antes de decidir sobre DDL. Registrar visibilidad, RLS y diferencias. Una fila ausente con visibilidad parcial no demuestra inexistencia.
+
 ## Estado y requisitos de QA
 
 Esta rama permite comprobar el circuito de excepción de hardware para perfiles habilitados con passkey. No activar globalmente. ADMIN y perfiles privilegiados quedan fuera de las excepciones. Antes de habilitar la política hace falta acreditar el dispositivo para esos perfiles, ensayar la continuidad administrativa y comprobar el catálogo de SeguridadDB.

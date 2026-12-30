@@ -1,12 +1,13 @@
 """Excepción de hardware por hasta 24 horas. No exime el segundo factor."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
+from app.core.api.schemas import CamelModel
 from app.core.database.entidad import id_actual
 from app.modules.aprobaciones.registro import EXCEPCION_MFA, Objetivo, Operacion, Plan
 from app.modules.auth.aprobacion_roles import validar_aprobador
@@ -17,6 +18,42 @@ class Excepcion(BaseModel):
     horas: int = Field(strict=True, ge=1, le=24)
     motivo: str = Field(min_length=10, max_length=300)
     controles: str = Field(min_length=20, max_length=500)
+
+
+class EstadoExcepcion(CamelModel):
+    id_solicitud: int
+    desde_utc: datetime
+    hasta_utc: datetime
+    controles: str
+    dentro_de_plazo: bool
+
+
+def consultar(conn: Connection, usuario: int, organizacion: str) -> EstadoExcepcion:
+    fila = conn.execute(
+        text("""
+        SELECT u.SolicitudMfa,u.ExcepcionMfaDesdeUTC,u.ExcepcionMfaHasta,u.ControlesMfa,
+        CASE WHEN u.ExcepcionMfaDesdeUTC<=SYSUTCDATETIME() AND u.ExcepcionMfaHasta>SYSUTCDATETIME()
+            THEN 1 ELSE 0 END AS EnPlazo
+        FROM Organizacion.Usuarios u JOIN Seguridad.SolicitudAprobacion a
+        ON a.IdEntidad=u.IdEntidad AND a.IdSolicitud=u.SolicitudMfa
+        AND a.IdOrganizacion=:org AND a.IdObjetivo=CONVERT(varchar(60),u.UsuarioID)
+        JOIN Seguridad.AprobacionAplicada p ON p.IdEntidad=a.IdEntidad AND p.IdSolicitud=a.IdSolicitud
+        AND p.IdOrganizacion=a.IdOrganizacion AND p.CodigoTransaccion=a.CodigoTransaccion
+        AND p.HashContenido=a.HashContenido
+        WHERE u.IdEntidad=:e AND u.UsuarioID=:u AND a.Estado='Ejecutada'
+        AND a.CodigoTransaccion='SEG-MFA-EXCEPCION'
+    """),
+        {"e": id_actual(), "u": usuario, "org": organizacion},
+    ).one_or_none()
+    if fila is None:
+        raise problema(404, "EXCEPCION_NO_DISPONIBLE", "Excepci?n no disponible.")
+    return EstadoExcepcion(
+        id_solicitud=fila.SolicitudMfa,
+        desde_utc=fila.ExcepcionMfaDesdeUTC.replace(tzinfo=UTC),
+        hasta_utc=fila.ExcepcionMfaHasta.replace(tzinfo=UTC),
+        controles=fila.ControlesMfa,
+        dentro_de_plazo=bool(fila.EnPlazo),
+    )
 
 
 class AprobarMfa:

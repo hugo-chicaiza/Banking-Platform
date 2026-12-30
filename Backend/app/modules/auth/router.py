@@ -77,7 +77,8 @@ from app.modules.auth.agencias_schemas import (
 )
 from app.modules.auth.atajos import AtajosInicio, AtajosInicioUpdate
 from app.modules.auth.directorio import Movimiento
-from app.modules.auth.excepcion_mfa import Excepcion
+from app.modules.auth.excepcion_mfa import EstadoExcepcion, Excepcion
+from app.modules.auth.excepcion_mfa import consultar as consultar_excepcion
 from app.modules.auth.schemas import (
     BusquedaUsuarios,
     EstadoUsuario,
@@ -793,6 +794,20 @@ def guardar_atajos(
 ) -> AtajosInicio:
     """Reemplaza la lista ordenada de atajos de inicio del usuario autenticado."""
     return atajos.guardar(conn, exigir_id_interno(actor.interno()), datos)
+
+
+@router_usuarios.get("/{idUsuario}/excepcion-mfa", operation_id="SEG009Consulta")
+def estado_excepcion(
+    admin: EditorUsuarios, id_usuario: IdUsuario, conn: ConexionSeguridad
+) -> EstadoExcepcion:
+    from app.modules.aprobaciones import router as aprobaciones
+
+    actor = aprobaciones.actual(admin)
+    if not actor.global_admin or not actor.permisos.intersection(
+        {"seg:mfa:solicitar", "seg:mfa:aprobar"}
+    ):
+        raise problema(403, "SIN_PERMISO", "Acceso denegado.")
+    return consultar_excepcion(conn, id_usuario, actor.organizacion)
 
 
 @router_usuarios.post(
