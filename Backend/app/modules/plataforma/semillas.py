@@ -518,6 +518,9 @@ EXCLUIDAS = {
     "Organizacion.ActividadOficina": "cada entidad decide qué permite cada oficina",
     "Organizacion.AutorizacionOperacion": "depende de la autorización de cada entidad",
     "Organizacion.SegmentoEntidad": "se calcula con los activos de cada entidad",
+    "Notificaciones.Plantilla": "cada entidad escribe y aprueba sus textos",
+    "Notificaciones.PlantillaVersion": "cada entidad escribe y aprueba sus textos",
+    "Notificaciones.PlantillaAdjunto": "archivos de las plantillas de cada entidad",
 }
 
 # Propias que nunca se siembran: datos de socios, operación, historial o estructura
@@ -584,7 +587,8 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         ),
         "Notificaciones": (
             "AlertaNegocio AlertaNegocioHistorial Aplazamiento Envio "
-            "EnvioContactoAnterior Intento OrdenCanal"
+            "EnvioComposicion EnvioContactoAnterior EnvioContenido "
+            "Intento OrdenCanal PreferenciaAviso Suscripcion"
         ),
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada",

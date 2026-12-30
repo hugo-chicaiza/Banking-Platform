@@ -14,7 +14,9 @@ on:
       - "Backend/migrations/cooperativa/202612031320_contabilidad_aplicar_saldos_naturaleza.*"
       - "Backend/app/modules/notificaciones/**"
       - "Backend/tests/integration/test_notificaciones_sql.py"
+      - "Backend/tests/integration/test_notificaciones_plantillas_sql.py"
       - "Backend/migrations/*/2026122812*_notificaciones_*"
+      - "Backend/migrations/*/20261229220*_notificaciones_*"
       - "Backend/migrations/cooperativa/202612290001_notificaciones_contacto_anterior.*"
       - "Backend/tests/integration/test_eventos_avisos_sql.py"
       - "Backend/tests/integration/test_operacion_inusual_sql.py"
@@ -74,6 +76,7 @@ jobs:
           Backend/tests/integration/test_e6_concurrencia_sql.py
           Backend/tests/integration/test_aplicar_saldos_naturaleza_sql.py
           Backend/tests/integration/test_notificaciones_sql.py
+          Backend/tests/integration/test_notificaciones_plantillas_sql.py
           Backend/tests/integration/test_eventos_avisos_sql.py
           Backend/tests/integration/test_operacion_inusual_sql.py
           Backend/tests/integration/test_alertas_negocio_sql.py

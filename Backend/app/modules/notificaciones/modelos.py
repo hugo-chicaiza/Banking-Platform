@@ -3,10 +3,11 @@
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Literal
 
 Canal = Literal["APP", "SMS", "CORREO", "WHATSAPP"]
@@ -27,6 +28,9 @@ _DOS_VIAS = ("SEGURIDAD", "OPERACION")
 # Agotados todos los canales se espera y se repite; tras la última espera, termina
 ESPERAS_RONDA = (timedelta(minutes=5), timedelta(minutes=30))
 
+# Ecuador continental: UTC-5 todo el año
+DESFASE = timedelta(hours=5)
+
 _CODIGO = re.compile(r"[A-Z0-9_]{1,40}")
 _CLAVE = re.compile(r"[\x21-\x7e]{1,100}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
@@ -36,6 +40,28 @@ _CONTROL_TEXTO = re.compile(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]")
 def en_una_linea(texto: str) -> str:
     """Sin saltos ni caracteres de control: va en una cabecera del correo (ASVS 1.3.11)."""
     return " ".join(_CONTROL.sub(" ", texto).split())
+
+
+_TARJETA = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?!\d)")
+
+
+def _es_tarjeta(digitos: str) -> bool:
+    """Dígito verificador de Luhn: descarta cuentas y comprobantes largos."""
+    suma = 0
+    for n, digito in enumerate(reversed(digitos)):
+        valor = int(digito) * (2 if n % 2 else 1)
+        suma += valor - 9 if valor > 9 else valor
+    return suma % 10 == 0
+
+
+def ocultar_tarjetas(texto: str) -> str:
+    """Un número de tarjeta completo nunca sale: solo los últimos cuatro (PCI DSS 4.2.2)."""
+
+    def tapar(hallado: re.Match[str]) -> str:
+        digitos = re.sub(r"\D", "", hallado[0])
+        return f"****{digitos[-4:]}" if _es_tarjeta(digitos) else hallado[0]
+
+    return _TARJETA.sub(tapar, texto)
 
 
 def con_control(texto: str) -> bool:
@@ -48,7 +74,9 @@ class Aviso:
     """Un aviso para un socio (`id_cliente`) o un usuario interno (`id_usuario`).
 
     `clave` identifica el hecho que lo origina (p. ej. "RETIRO:123"): repetirla no crea
-    otro envío. `texto` es el mensaje final, sin enlaces ni datos que no deban salir.
+    otro envío. `texto` es el mensaje final, sin enlaces ni datos que no deban salir; se
+    usa si el evento no tiene una plantilla aprobada. `datos` son los valores de las
+    variables de la plantilla y `monto`, el del hecho: lo compara el mínimo del cliente.
     """
 
     clave: str
@@ -60,8 +88,14 @@ class Aviso:
     id_usuario: int | None = None
     relacion: Relacion | None = None
     version_plantilla: str | None = None
+    monto: Decimal | None = None
+    datos: Mapping[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        if self.monto is not None and not (self.monto.is_finite() and self.monto >= 0):
+            raise ValueError("El monto del aviso no es válido.")
+        object.__setattr__(self, "asunto", ocultar_tarjetas(self.asunto))
+        object.__setattr__(self, "texto", ocultar_tarjetas(self.texto))
         if not _CLAVE.fullmatch(self.clave) or not _CODIGO.fullmatch(self.evento):
             raise ValueError("La clave o el evento del aviso no son válidos.")
         if (self.id_cliente is None) == (self.id_usuario is None):
@@ -85,19 +119,23 @@ class Aviso:
 
     @property
     def huella(self) -> bytes:
-        contenido = json.dumps(
-            [
-                self.evento,
-                self.categoria,
-                self.id_cliente,
-                self.id_usuario,
-                self.relacion,
-                self.asunto,
-                self.texto,
-                self.version_plantilla,
-            ],
-            ensure_ascii=True,
-        )
+        partes: list[object] = [
+            self.evento,
+            self.categoria,
+            self.id_cliente,
+            self.id_usuario,
+            self.relacion,
+            self.asunto,
+            self.texto,
+            self.version_plantilla,
+        ]
+        # Solo si vienen: la huella de los avisos ya guardados no cambia
+        if self.monto is not None or self.datos:
+            partes += [
+                None if self.monto is None else f"{self.monto:.2f}",
+                dict(sorted(self.datos.items())),
+            ]
+        contenido = json.dumps(partes, ensure_ascii=True)
         return hashlib.sha256(contenido.encode()).digest()
 
 
