@@ -13,7 +13,6 @@ import sys
 import traceback
 from collections import Counter
 from pathlib import Path
-from time import time
 from types import SimpleNamespace
 from typing import Any
 
@@ -79,7 +78,7 @@ def _q(nombre: str) -> str:
 
 
 def _en(id_entidad: int):
-    registrada = next(e for e in entidad.registro() if e.id_entidad == id_entidad)
+    registrada = next(e for e in entidad.registro() if e.id == id_entidad)
     return entidad.en_entidad(registrada)
 
 
@@ -144,9 +143,9 @@ def _organizaciones() -> dict[int, str]:
             )
     entidad.reiniciar_registro()
     return {
-        e.id_entidad: e.organizacion
+        e.id: e.organizacion
         for e in entidad.registro()
-        if e.id_entidad in (A, B) and e.organizacion
+        if e.id in (A, B) and e.organizacion
     }
 
 
@@ -214,13 +213,8 @@ def simular_workos(usuario: int) -> None:
     auth._agencia_operativa_db = matriz
     auth._agencias_permitidas_db = lambda *a: (matriz(),)
     identidad.get_workos = Identidad
-    personal._token = lambda org: {
-        "sid": f"sesion_{org}",
-        "org_id": org,
-        "sub": "user_ensayo",
-        "auth_time": int(time()),
-        "client_id": personal.get_settings().workos_client_id,
-    }
+    # La acreditación personal depende de un ingreso real en WorkOS
+    personal.verificar = lambda *_: True
     app.dependency_overrides[auth._cookie] = cookie
 
 
