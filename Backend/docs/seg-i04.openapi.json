@@ -2163,6 +2163,11 @@
                   "$ref": "#/components/schemas/EstadoExcepcion"
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "400": {
@@ -2220,6 +2225,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -2279,6 +2289,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "403": {
@@ -2336,6 +2351,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -2395,6 +2415,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "409": {
@@ -2452,6 +2477,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -2511,6 +2541,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "429": {
@@ -2568,6 +2603,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -2627,10 +2667,20 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "503": {
-            "description": "WorkOS no disponible"
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           }
         }
       },
@@ -2677,6 +2727,11 @@
                   "$ref": "#/components/schemas/SolicitudAceptada"
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "400": {
@@ -2734,6 +2789,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -2793,6 +2853,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "403": {
@@ -2850,6 +2915,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -2909,6 +2979,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "409": {
@@ -2966,6 +3041,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -3025,6 +3105,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "429": {
@@ -3082,6 +3167,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -3141,10 +3231,20 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "503": {
-            "description": "WorkOS no disponible"
+            "description": "WorkOS no disponible",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           }
         }
       }
@@ -3220,6 +3320,11 @@
                   "type": "string"
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "400": {
@@ -3277,6 +3382,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -3336,6 +3446,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "403": {
@@ -3393,6 +3508,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -3452,6 +3572,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "409": {
@@ -3509,6 +3634,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -3568,6 +3698,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "429": {
@@ -3625,6 +3760,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -3684,6 +3824,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "503": {
@@ -3742,6 +3887,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "202": {
@@ -3779,6 +3929,11 @@
                   "type": "object"
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           }
         }
@@ -3787,7 +3942,7 @@
     "/api/v1/parametros/{clave}/valores": {
       "post": {
         "summary": "Programar",
-        "description": "SEG_POLITICA_ROLES. Enviar la configuraci?n completa ConfiguracionPerfilesMFA serializada en valor y vigenciaDesde. Sin idAgencia. Aprobaci?n PAR-EDITAR.",
+        "description": "Programa un valor. Las políticas de acceso son sensibles y devuelven 202 con idSolicitud para aprobación independiente PAR-EDITAR. Omitir idAgencia y enviar valor como cadena entera. SEG_INTENTOS_MAX admite 1 a 3 (inicial 3), SEG_BLOQUEO_MIN 30 a 32767, SEG_DESUSO_DIAS 1 a 90 y SES_INACTIVIDAD_MIN 5 a 15. Consultar la política efectiva en GET /api/v1/usuarios/acceso/politica.",
         "operationId": "programar_api_v1_parametros__clave__valores_post",
         "security": [
           {
@@ -3827,6 +3982,11 @@
                   "title": "Response Programar Api V1 Parametros  Clave  Valores Post"
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "400": {
@@ -3884,6 +4044,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -3943,6 +4108,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "403": {
@@ -4000,6 +4170,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -4059,6 +4234,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "409": {
@@ -4116,6 +4296,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -4175,6 +4360,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "429": {
@@ -4232,6 +4422,11 @@
                     }
                   }
                 }
+              }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
               }
             }
           },
@@ -4291,6 +4486,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "503": {
@@ -4349,6 +4549,11 @@
                   }
                 }
               }
+            },
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
             }
           },
           "202": {
@@ -4359,9 +4564,15 @@
                 }
               }
             },
-            "description": "Accepted"
+            "description": "Accepted",
+            "headers": {
+              "X-Request-Id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
           }
-        }
+        },
+        "x-seg-i04": "SEG_POLITICA_ROLES. Enviar la configuraci?n completa ConfiguracionPerfilesMFA serializada en valor y vigenciaDesde. Sin idAgencia. Aprobaci?n PAR-EDITAR."
       }
     }
   },
