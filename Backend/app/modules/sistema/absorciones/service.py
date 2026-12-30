@@ -204,7 +204,7 @@ def _cuentas_contables(conn: Connection) -> dict[str, str]:
     filas = conn.execute(
         text(
             "SELECT CodigoCuenta, Naturaleza FROM Contabilidad.CuentasContables AS c "
-            "WHERE Estado = 'A' AND NOT EXISTS (SELECT 1 "
+            "WHERE Estado = 1 AND EsImputable = 1 AND NOT EXISTS (SELECT 1 "
             "FROM Contabilidad.CuentasContables AS h "
             "WHERE h.IdCuentaSuperior = c.IdCuentaContable)"
         )

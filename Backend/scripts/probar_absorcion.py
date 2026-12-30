@@ -20,7 +20,7 @@ from scripts.probar_fuga_api import A, B, _en, preparar
 _CLIENTE = table(
     "Cliente",
     column("IdEntidad"),
-    column("NumeroIdentificacion"),
+    column("Identificacion"),
     schema="Clientes",
 )
 
@@ -29,7 +29,7 @@ def _datos() -> tuple[str, str, str, str] | None:
     """(identificación que ya existe, subproducto, su cuenta, cuenta deudora) de B."""
     with _en(B), get_engine("cooperativa").connect() as conn:
         existente = conn.execute(
-            select(_CLIENTE.c.NumeroIdentificacion)
+            select(_CLIENTE.c.Identificacion)
             .where(_CLIENTE.c.IdEntidad == B)
             .limit(1)
         ).scalar()
