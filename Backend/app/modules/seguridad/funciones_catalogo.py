@@ -549,6 +549,7 @@ FUNCIONES = (
         ("ADMIN",),
         (
             ("PATCH", "/api/v1/organizacion/entidad"),
+            ("POST", "/api/v1/organizacion/entidad/operacion-terceros"),
             ("POST", "/api/v1/organizacion/entidad/segmentos"),
         ),
         "/organizacion/entidad",
