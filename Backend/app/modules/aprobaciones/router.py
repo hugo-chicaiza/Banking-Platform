@@ -17,6 +17,7 @@ from app.core.tareas.planificador import lifespan
 from app.modules.aprobaciones import identidad, lecturas
 from app.modules.aprobaciones.auditoria import ContextoAuditoria
 from app.modules.aprobaciones.contratos import (
+    DETALLE_OPENAPI,
     Aprobacion,
     Bandeja,
     Cancelacion,
@@ -361,7 +362,9 @@ def _es_lectura_supervision(
     return not (operacion.permite_aprobar(actor) or datos.puede_aprobar)
 
 
-@router.get("/{idSolicitud}", response_model=SolicitudDetalle)
+@router.get(
+    "/{idSolicitud}", response_model=SolicitudDetalle, openapi_extra=DETALLE_OPENAPI
+)
 def ficha(
     id_: Id, actor: Actual, cola: Cola, usuario: UsuarioActual, request: Request
 ) -> SolicitudDetalle:

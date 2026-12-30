@@ -562,3 +562,135 @@ def test_reporte_apr01_registrado_en_seguridad_y_ejecutable(
     assert datos["total"] == 1
     assert datos["items"][0]["idSolicitud"] == 101
     assert datos["items"][0]["vencida"] == "Sí"
+
+
+@pytest.mark.parametrize(
+    "escenario", ["primero", "abierto", "programado", "hueco", "misma_cantidad"]
+)
+def test_detalle_politica_1071_conserva_el_corte_y_la_traza(
+    http: TestClient, monkeypatch: pytest.MonkeyPatch, escenario: str
+) -> None:
+    from datetime import date
+    from unittest.mock import MagicMock
+
+    from app.modules.aprobaciones.congelacion import congelar
+    from app.modules.aprobaciones.manejadores import Parametro
+    from app.modules.aprobaciones.registro import Objetivo
+    from app.modules.parametros import general, personal
+
+    clave = personal.INTENTOS
+    inicio = date(2026, 12, 30)
+    propuesta = {
+        "valor": "3" if escenario == "misma_cantidad" else "2",
+        "vigenciaDesde": inicio.isoformat(),
+    }
+    fin = {"programado": date(2026, 12, 31), "hueco": date(2026, 12, 15)}.get(escenario)
+    fechas = (
+        []
+        if escenario == "primero"
+        else [
+            ("3", date(2026, 12, 1), fin),
+            ("2", date(2026, 11, 1), date(2026, 11, 30)),
+        ]
+    )
+    historial = [
+        {
+            "Valor": valor,
+            "VigenciaDesde": desde,
+            "VigenciaHasta": hasta,
+            "Estado": "A",
+            "IdAgencia": None,
+        }
+        for valor, desde, hasta in fechas
+    ]
+    historial.extend(
+        [{"Estado": "C", "IdAgencia": None}, {"Estado": "A", "IdAgencia": "002"}]
+    )
+    monkeypatch.setattr(general, "historial", lambda *_: historial)
+    monkeypatch.setattr(general, "validar", lambda *_: {"EsSensible": True})
+    monkeypatch.setattr(general, "version", lambda *_: "v1")
+    plan = Parametro().preparar(
+        MagicMock(), Objetivo("Parametro", clave, None), propuesta, date(2026, 12, 2)
+    )
+    assert plan.contenido == propuesta
+    congelado = congelar(
+        {
+            "cambio": plan.contenido,
+            "antes": plan.antes,
+            "despues": plan.despues,
+            "version": plan.version,
+        }
+    )
+    fila = {
+        **_solicitud(
+            1071,
+            codigo="PAR-EDITAR",
+            agencia=None,
+            fecha_solicitud=datetime(2026, 12, 2, tzinfo=UTC),
+        ),
+        "IdObjetivo": clave,
+        "Contenido": congelado.texto,
+        "HashContenido": congelado.huella,
+    }
+    historial.clear()
+    _instalar_actor(("AUDITOR",), filas=[fila])
+    monkeypatch.setattr(lecturas, "obtener", lambda *_: fila)
+    ruta = "/api/v1/aprobaciones/1071"
+    r = http.get(ruta, headers={"X-Request-Id": "detalle-1071"})
+    assert r.status_code == 200
+    assert r.headers["x-request-id"] == "detalle-1071"
+    detalle = r.json()
+    assert detalle["antes"] == {
+        "clave": clave,
+        "valores": [
+            {
+                "valor": v,
+                "vigenciaDesde": d.isoformat(),
+                "vigenciaHasta": h.isoformat() if h else None,
+            }
+            for v, d, h in fechas
+        ],
+    }
+    assert detalle["despues"] == {"clave": clave, **propuesta}
+    assert not detalle["puedeAprobar"]
+    assert "hashContenido" not in detalle
+    fila["Contenido"] = congelado.texto + " "
+    error = http.get(ruta, headers={"X-Request-Id": "integridad-1071"})
+    assert error.status_code == 409
+    assert error.json()["traceId"] == error.headers["x-request-id"] == "integridad-1071"
+
+
+def test_openapi_1071_coincide_con_el_detalle_publicado():
+    import json
+    from pathlib import Path
+
+    from app.modules.parametros.personal import LIMITES
+
+    ruta = "/api/v1/aprobaciones/{idSolicitud}"
+    backend = Path(__file__).resolve().parents[2]
+
+    def esquema(doc):
+        return doc["paths"][ruta]["get"]["responses"]["200"]["content"][
+            "application/json"
+        ]["schema"]
+
+    actual = esquema(app.openapi())
+    assert actual["$ref"] == "#/components/schemas/SolicitudDetalle"
+    for archivo in ("contract/aprobaciones.json", "docs/seg-1069.openapi.json"):
+        assert (
+            esquema(json.loads((backend / archivo).read_text(encoding="utf8")))
+            == actual
+        )
+    regla = actual["allOf"][0]
+    condicion = regla["if"]["properties"]
+    assert condicion["codigoTransaccion"]["const"] == "PAR-EDITAR"
+    assert condicion["tipoObjetivo"]["const"] == "Parametro"
+    assert set(condicion["idObjetivo"]["enum"]) == set(LIMITES)
+    campos = regla["then"]["properties"]
+    item = campos["antes"]["properties"]["valores"]["items"]
+    assert set(item["required"]) == {"valor", "vigenciaDesde", "vigenciaHasta"}
+    assert all(
+        set(fila) == set(item["required"])
+        for fila in campos["antes"]["examples"][0]["valores"]
+    )
+    assert set(campos["despues"]["required"]) == {"clave", "valor", "vigenciaDesde"}
