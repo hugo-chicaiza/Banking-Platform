@@ -158,7 +158,10 @@ def generar(base: str, origen: str, trabajo: Path) -> list[tuple[str, str, str |
         f"/TargetFile:{paquete}",
     )
     with _odbc("master") as conn:
-        conn.execute(f"CREATE DATABASE [{vacia}]")
+        conn.execute(
+            "DECLARE @s nvarchar(300) = N'CREATE DATABASE ' + QUOTENAME(?); EXEC (@s)",
+            vacia,
+        )
     crudo = trabajo / f"{base}.publicar.sql"
     comunes = [f"/SourceFile:{paquete}", f"/TargetConnectionString:{_cadena(vacia)}"]
     excluir = f"/p:ExcludeObjectTypes={EXCLUIR}"
@@ -174,8 +177,12 @@ def generar(base: str, origen: str, trabajo: Path) -> list[tuple[str, str, str |
     # Los saltos de línea van tal cual: dentro de un módulo forman parte de su texto
     guion.write_bytes(guion_aplicable(crudo.read_bytes().decode("utf-8-sig")).encode())
     contenedor = os.environ["SQL_CONTAINER"]
-    _ejecutar(["docker", "cp", str(guion), f"{contenedor}:/tmp/{base}.sql"], "copiar")
-    _sqlcmd("-d", "master", "-v", f"DatabaseName={vacia}", "-i", f"/tmp/{base}.sql")  # nosec B108
+    carpeta = _ejecutar(
+        ["docker", "exec", contenedor, "mktemp", "-d"], "copiar"
+    ).strip()
+    destino = f"{carpeta}/{base}.sql"
+    _ejecutar(["docker", "cp", str(guion), f"{contenedor}:{destino}"], "copiar")
+    _sqlcmd("-d", "master", "-v", f"DatabaseName={vacia}", "-i", destino)
     informe = trabajo / f"{base}.informe.xml"
     _paquete(
         f"{base}, comparar",
