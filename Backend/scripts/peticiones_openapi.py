@@ -59,7 +59,7 @@ def _ejemplo(
     if tipo in ("integer", "number"):
         minimo = s.get("minimum", s.get("exclusiveMinimum", 0) + 1)
         maximo = s.get("maximum", s.get("exclusiveMaximum"))
-        if re.search(r"(^id|_id|Id)", nombre):
+        if re.search(r"(?:^id)|(?:_id)|(?:Id)", nombre):
             return ajeno
         valor = max(minimo, 1)
         return valor if maximo is None else min(valor, maximo)
@@ -77,7 +77,7 @@ def _ejemplo(
     for valor in _CANDIDATAS if patron else ():
         if minimo <= len(valor) <= maximo and re.search(str(patron), valor):
             return valor
-    if re.search(r"(^id|_id|Id)", nombre) and len(str(ajeno)) >= minimo:
+    if re.search(r"(?:^id)|(?:_id)|(?:Id)", nombre) and len(str(ajeno)) >= minimo:
         return str(ajeno)
     return ("QA" * (minimo + 1))[: max(minimo, min(maximo, 4))]
 

@@ -19,14 +19,14 @@ from typing import Any
 import httpx
 from fastapi import Request
 from fastapi.testclient import TestClient
-from sqlalchemy import text
+from sqlalchemy import column, func, literal_column, select, table, text
 
 from app.core.api.rate_limit import contador
 from app.core.config.settings import get_settings
 from app.core.csv import exportacion as csv
 from app.core.database import entidad, mongo
 from app.core.database.db import get_engine
-from app.core.security import auth
+from app.core.security import auth, modulos
 from app.core.security.permisos import PERMISOS
 from app.main import app
 from app.modules.aprobaciones import identidad
@@ -73,10 +73,6 @@ _COLUMNAS = text(
 )
 
 
-def _q(nombre: str) -> str:
-    return "[" + nombre.replace("]", "]]") + "]"
-
-
 def _en(id_entidad: int):
     registrada = next(e for e in entidad.registro() if e.id == id_entidad)
     return entidad.en_entidad(registrada)
@@ -99,13 +95,14 @@ def huellas() -> dict[str, tuple[int, int]]:
     for base in BASES:
         with _en(B), get_engine(base).connect() as conn:  # pyright: ignore[reportArgumentType]
             for esquema, tabla in conn.execute(_PROPIAS).all():
-                # Identificadores del catálogo, entre corchetes
+                filas = table(tabla, column("IdEntidad"), schema=esquema)
                 fila = conn.execute(
-                    text(
-                        "SELECT COUNT_BIG(*), CHECKSUM_AGG(BINARY_CHECKSUM(*)) "  # nosec B608
-                        f"FROM {_q(esquema)}.{_q(tabla)} WHERE IdEntidad = :e"
-                    ),
-                    {"e": B},
+                    select(
+                        func.count_big(literal_column("*")),
+                        func.checksum_agg(func.binary_checksum(literal_column("*"))),
+                    )
+                    .select_from(filas)
+                    .where(filas.c.IdEntidad == B)
                 ).one()
                 resultado[f"{base}:{esquema}.{tabla}"] = (fila[0], fila[1] or 0)
     return resultado
@@ -118,12 +115,14 @@ def muestra(nombre: str) -> Any:
             for esquema, tabla, columna in conn.execute(
                 _COLUMNAS, {"nombre": nombre}
             ).all():
+                filas = table(
+                    tabla, column("IdEntidad"), column(columna), schema=esquema
+                )
+                buscada = filas.c[columna]
                 valor = conn.execute(
-                    text(
-                        f"SELECT TOP 1 {_q(columna)} FROM {_q(esquema)}.{_q(tabla)} "  # nosec B608
-                        f"WHERE IdEntidad = :e AND {_q(columna)} IS NOT NULL"
-                    ),
-                    {"e": B},
+                    select(buscada)
+                    .where(filas.c.IdEntidad == B, buscada.is_not(None))
+                    .limit(1)
                 ).scalar()
                 if valor is not None:
                     return valor if isinstance(valor, int) else str(valor).strip()
@@ -215,6 +214,8 @@ def simular_workos(usuario: int) -> None:
     identidad.get_workos = Identidad
     # La acreditación personal depende de un ingreso real en WorkOS
     personal.verificar = lambda *_: True
+    # Las dos cooperativas del ensayo, con todos los módulos contratados
+    modulos.de_entidad = lambda _: tuple(m.codigo for m in modulos.CATALOGO)
     app.dependency_overrides[auth._cookie] = cookie
 
 
