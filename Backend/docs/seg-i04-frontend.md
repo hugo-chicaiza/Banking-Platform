@@ -6,7 +6,25 @@
 
 Enviar la cookie de sesión con el cliente habitual y conservar las protecciones de origen. La entidad se toma de la sesión. Nunca enviar IdEntidad, el identificador de WorkOS ni una contraseña. El identificador usuario es el entero institucional.
 
-El administrador con acceso a usuarios.administrar y permiso seg:directorio:solicitar propone cambios. Una persona distinta con seg:directorio:aprobar decide en la bandeja. La sincronización manual requiere seg:directorio:sincronizar. No ofrecer cambios sobre la cuenta propia.
+### Autorización del directorio y baja laboral
+
+Usar [OpenAPI de SEG-I04](seg-i04.openapi.json), [usuarios](../contract/usuarios.json) y [E0-08](../contract/aprobaciones.json). El acceso global aquí siempre está limitado a la entidad autenticada. Se aplica la regla existente de `Actor.global_admin`, que exige ADMIN y excluye las combinaciones con CAJERO o ASESOR. Un rol adicional distinto de esos dos no concede permisos por sí solo.
+
+| Acción | Condición de presentación y autorización |
+|---|---|
+| Consultar ficha | Función `usuarios.consultar`. Para leer `/{idUsuario}/acceso` se exige ADMIN y la función `usuarios.administrar` cuando el control de funciones está activo. |
+| Proponer alta, cambio o baja | Administración de usuarios, ADMIN global y `seg:directorio:solicitar`. No ofrecer cambios ni bajas propias. |
+| Aprobar o rechazar | E0-08, ADMIN global y `seg:directorio:aprobar` directo. Excluir solicitante y persona afectada. Un encargo por sí solo no habilita esta decisión. |
+| Sincronizar manualmente | Administración de usuarios, ADMIN global y `seg:directorio:sincronizar` en sesión y al revalidar. Procesa la entidad completa. No es un requisito para presentar solicitudes. |
+| Desbloquear | Administración de usuarios, ADMIN global y `seg:personal:desbloquear`. Solo para otra persona activa, sin baja, con bloqueo e identidad acreditada recientemente. |
+
+En `DetalleUsuarioPage` y `useDirectorio`, reutilizar la comprobación de funciones y el cliente autenticado. Separar la visibilidad de solicitar, sincronizar y desbloquear. En la bandeja usar `puedeAprobar`, `puedeRechazar` y `puedeCancelar` del detalle actual, además de los requisitos de la acción. No comparar identificadores institucionales con identificadores externos. No enviar roles del operador, permisos, organización o entidad en la carga.
+
+Si `GET /api/v1/usuarios/{idUsuario}/acceso` devuelve `baja` distinta de null, deshabilitar reactivación y desbloqueo. `PATCH /api/v1/usuarios/{idUsuario}` con `{"estado":"Activo"}` devuelve 409 `BAJA_PERSONAL_REGISTRADA` en ese caso. Una inactivación administrativa sin baja conserva sus validaciones habituales. Un fallo al consultar la ficha no acredita que la baja esté ausente.
+
+Para 403, refrescar autorización sin reintentar automáticamente. Para 409 `VINCULO_CAMBIO`, revisar la identidad del solicitante. Ante un cambio de permisos la solicitud puede cancelarse y debe releerse. Mantener el código de soporte copiable del componente estándar, usando `traceId` o `X-Request-Id`. Las peticiones sucesivas se vinculan por `idSolicitud`.
+
+Una decisión previa por encargo que aún esté pendiente de sincronización no se aplica con los nuevos criterios. Mostrar el procesamiento parcial, conservar la evidencia y solicitar revisión del caso. No generar otro movimiento automáticamente ni reinterpretar la decisión como directa.
 
 ### Solicitar un cambio
 
@@ -24,7 +42,7 @@ Para cambiar vigencia enviar el conjunto completo de roles y ambas fechas que de
 {"accion":"Cambio","usuario":42,"roles":["CAJERO"],"desde":"2026-12-01T00:00:00-05:00","hasta":"2026-12-28T00:00:00-05:00","soporte":false}
 ```
 
-Si la interfaz pide el último día autorizado, convertir al inicio del día siguiente en la zona de la entidad. Un fin ya transcurrido impide ingresar una vez aplicado el movimiento.
+Si la interfaz pide el último día autorizado, convertir al inicio del día siguiente en la zona de la entidad. Precargar roles y fechas. La sincronización rechaza un período ya vencido. Para una salida inmediata usar Baja con aprobación independiente.
 
 Para Alta enviar accion igual a Alta y el objeto alta con username, nombres, apellidos, email, cedula, idAgencia y rol. El esquema UsuarioCreate describe el formato y las agencias adicionales. El alta usa invitación. No enviar usuario ni roles en la raíz para esta acción.
 

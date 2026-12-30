@@ -1968,3 +1968,18 @@ def test_el_admin_si_cambia_el_nombre_del_administrador_de_plataforma(
 ):
     monkeypatch.setattr(plataforma, "_consultar", lambda _id: True)
     assert client.patch(f"{BASE}/2", json={"nombres": "Ana"}).status_code == 200
+
+
+def test_baja_laboral_impide_reactivacion_administrativa(client, base, workos):
+    from datetime import UTC, datetime
+
+    base.usuarios[2].update(Estado="Inactivo", BajaPersonalUTC=datetime.now(UTC))
+    workos.membresias["user_2"].status = "inactive"
+    r = client.patch(
+        f"{BASE}/2", json={"estado": "Activo"}, headers={"X-Request-Id": "baja-1070"}
+    )
+    assert r.status_code == 409
+    assert r.json()["code"] == "BAJA_PERSONAL_REGISTRADA"
+    assert r.headers["x-request-id"] == r.json()["traceId"] == "baja-1070"
+    assert base.usuarios[2]["Estado"] == "Inactivo"
+    assert workos.membresias["user_2"].status == "inactive"

@@ -574,6 +574,7 @@ def actualizar_usuario(
 ) -> UsuarioDetalle:
     """Edita nombres, apellidos, email, estado (motivo obligatorio al bloquear) e
     idAgencia. Bloquear o desactivar corta las sesiones del usuario en WorkOS.
+    Reactivar con baja laboral registrada devuelve 409 BAJA_PERSONAL_REGISTRADA.
     """
     return service.actualizar_usuario(
         conn,
@@ -799,7 +800,11 @@ def guardar_atajos(
 def movimiento_directorio(
     request: Request, admin: EditorUsuarios, datos: Movimiento
 ) -> SolicitudAceptada:
-    """Propone un cambio para aprobación independiente. La baja corta el acceso al aprobar."""
+    """Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin
+    CAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar
+    decide directamente, sin encargos. El afectado no puede solicitar ni decidir.
+    La baja corta el acceso al aprobar. Altas y cambios requieren sincronización.
+    """
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.auth.directorio import CODIGO, _independiente
 
@@ -820,10 +825,19 @@ def movimiento_directorio(
 
 @router_usuarios.post("/directorio/sincronizar", operation_id="SEG008Sincronizar")
 def sincronizar_directorio(admin: EditorUsuarios) -> Conteo:
-    """Procesa las decisiones de la entidad autenticada."""
+    """Requiere ADMIN sin CAJERO ni ASESOR y seg:directorio:sincronizar.
+    Procesa movimientos de la entidad autenticada. Revalida a ambas personas,
+    sus permisos y el comprobante. Un 200 con errores no acredita la aplicación.
+    """
+    from app.modules.aprobaciones.router import actual
     from app.modules.auth.directorio import sincronizar
 
-    if "seg:directorio:sincronizar" not in admin.permisos:
+    actor = actual(admin)
+    if (
+        not actor.global_admin
+        or "seg:directorio:sincronizar" not in admin.permisos
+        or "seg:directorio:sincronizar" not in actor.permisos
+    ):
         raise problema(403, "SIN_PERMISO", "Falta permiso de sincronización.")
     return sincronizar()
 
@@ -851,7 +865,9 @@ def desbloquear_personal(
     id_usuario: IdUsuario,
     datos: control_personal.DesbloqueoPersonal,
 ) -> Response:
-    """Solo para un bloqueo por intentos. Requiere autenticación reciente del titular."""
+    """Requiere otro ADMIN sin CAJERO ni ASESOR, seg:personal:desbloquear
+    e identidad reciente del titular. Solo para bloqueo temporal. No revierte bajas.
+    """
     from app.modules.aprobaciones.router import actual
 
     control_personal.desbloquear(

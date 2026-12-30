@@ -354,7 +354,7 @@ _OBTENER = text(
 _OBTENER_BLOQUEANDO = text(
     """
     SELECT UsuarioID, NombreUsuario, Nombres, Apellidos, Email, Estado, FechaCreacion,
-           UltimoAcceso, Cedula, AgenciaID, KeyUsuario, RolesWorkOS
+           UltimoAcceso, Cedula, AgenciaID, KeyUsuario, RolesWorkOS, BajaPersonalUTC
     FROM Organizacion.Usuarios WITH (UPDLOCK, ROWLOCK)
     WHERE UsuarioID = :id
     """
