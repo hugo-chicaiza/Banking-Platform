@@ -613,7 +613,7 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         ),
         # Cada cooperativa configura su propia política de segregación.
         "Seguridad": (
-            "AprobacionAplicada Bloqueos ContextoAgenciaSesion "
+            "AccesoPorCertificar AprobacionAplicada Bloqueos CampanaCertificacion ContextoAgenciaSesion "
             "DirectorioPersonal EventoPersonal HorarioRolPermiso "
             "InterbancariaCorrelacion LogTransacciones PermisoCampoRol "
             "PermisoIncompatible RolCritico SesionPersonal Sesiones "
