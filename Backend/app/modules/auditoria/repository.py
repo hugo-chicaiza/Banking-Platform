@@ -9,7 +9,16 @@ FechaHora (hora local).
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import (
+    Connection,
+    bindparam,
+    column,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+)
 
 from app.modules.auditoria import tipos_objetivo
 
@@ -229,6 +238,74 @@ def buscar_eventos(
     params |= {"offset": (page - 1) * page_size, "page_size": page_size}
     filas = conn.execute(_PAGINA_BUSQUEDA, params).mappings().all()
     return [dict(f) for f in filas], int(total)
+
+
+# Proyección fija de solo lectura. El inventario de aislamiento distingue SELECT
+# de las declaraciones table(), que reserva para destinos de escritura.
+_VISTA_CORTE = (
+    text("""
+    SELECT a.AuditoriaID, a.IdEvento, COALESCE(a.CodigoEvento, a.NombreAccion) AS CodigoEvento,
+           t.Modulo, t.Severidad, a.FechaHoraUTC, a.FechaHora, a.UsuarioID,
+           u.Nombres + ' ' + u.Apellidos AS NombreUsuario, a.IdAgencia, a.Canal, a.DireccionIP,
+           a.Resultado, COALESCE(a.TipoObjetivo, a.TablaAfectada) AS TipoObjetivo,
+           COALESCE(a.IdObjetivo, a.IDRegistro) AS IdObjetivo, a.IdCorrelacion, a.Descripcion,
+           a.FormatoAnterior
+    FROM Auditoria.vw_Bitacora AS a
+    LEFT JOIN Auditoria.TipoEvento AS t ON t.CodigoEvento = COALESCE(a.CodigoEvento, a.NombreAccion)
+    LEFT JOIN Organizacion.Usuarios AS u ON u.UsuarioID = a.UsuarioID
+""")
+    .columns(
+        *(
+            column(nombre)
+            for nombre in (
+                "AuditoriaID",
+                "IdEvento",
+                "CodigoEvento",
+                "Modulo",
+                "Severidad",
+                "FechaHoraUTC",
+                "FechaHora",
+                "UsuarioID",
+                "NombreUsuario",
+                "IdAgencia",
+                "Canal",
+                "DireccionIP",
+                "Resultado",
+                "TipoObjetivo",
+                "IdObjetivo",
+                "IdCorrelacion",
+                "Descripcion",
+                "FormatoAnterior",
+            )
+        )
+    )
+    .subquery("bitacora")
+)
+
+_CORTE = (
+    select(_VISTA_CORTE)
+    .where(
+        _VISTA_CORTE.c.AuditoriaID.in_(bindparam("ids", expanding=True)),
+        or_(bindparam("todas") == 1, _VISTA_CORTE.c.IdAgencia.in_(_AGENCIAS)),
+    )
+    .order_by(
+        func.coalesce(
+            _VISTA_CORTE.c.FechaHoraUTC,
+            func.dateadd(literal_column("hour"), 5, _VISTA_CORTE.c.FechaHora),
+        ).desc(),
+        _VISTA_CORTE.c.AuditoriaID.desc(),
+    )
+)
+
+
+def eventos_corte(
+    conn: Connection, ids: list[int], agencias: tuple[str, ...] | None
+) -> list[dict[str, Any]]:
+    """La misma vista con RLS, alcance y orden de la búsqueda, sin ampliar el conjunto."""
+    if not ids:
+        return []
+    filas = conn.execute(_CORTE, {**_alcance(agencias), "ids": ids}).mappings()
+    return [dict(f) for f in filas]
 
 
 def opciones_filtros(
