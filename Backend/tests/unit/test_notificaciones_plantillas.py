@@ -488,7 +488,7 @@ def _faltas(texto: str) -> list[str]:
         ("Entre a {{institucion}}.com", "enlaces"),
         ("Entre a ftp://archivos", "enlaces"),
         ("Entre a banco.xn--p1ai", "enlaces"),
-        ("Escriba a ayuda@coop.fin.ec o entre a coop.fin.ec", "enlaces"),
+        ("Escriba a ayuda@example.com o entre a coop.fin.ec", "enlaces"),
         ("Deme su clave", "claves"),
         ("Denos su clave", "claves"),
         ("Dinos tu pin", "claves"),
@@ -514,8 +514,8 @@ def test_detecta_enlaces_peticiones_de_claves_e_invisibles(texto, parte):
 @pytest.mark.parametrize(
     "texto",
     [
-        "Escriba a juan.perez@coop.fin.ec.",
-        "Escriba a juan.perez+avisos@coop.fin.ec",
+        "Escriba a juan.perez@example.com.",
+        "Escriba a juan.perez+avisos@example.com",
         "Uno S.A. y Dos C.A. atienden desde las 8 a.m. en EE.UU.",
         "Vence el 28.12.2026 a las 10.30 por 1.234,50 dólares",
         "Traiga un documento, p.ej. la cédula, a la cta.cte. de siempre",
