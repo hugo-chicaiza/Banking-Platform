@@ -28,6 +28,7 @@ from app.core.api.errors import problema, traducir_error_bd
 from app.core.security.auth import Usuario
 from app.core.security.operador import auditar
 from app.modules.catalogos import (
+    clases_documento_cliente,
     repository,
     tipos_direccion,
     vigencia_ubicaciones,
@@ -691,6 +692,33 @@ CATALOGOS: dict[str, Catalogo] = {
             """,
         ),
         Catalogo(
+            clave="clases-documento-cliente",
+            nombre="Clases de documento de cliente",
+            descripcion="Vigencia de clases opcionales para nuevas cargas. Los respaldos exigidos conservan sus reglas.",
+            tabla=clases_documento_cliente.TABLA,
+            comun=True,
+            estado_editable=False,
+            id_texto=True,
+            campos=(
+                Campo("codigo", "Código"),
+                Campo("nombre", "Nombre"),
+                Campo(
+                    "obligatorioNatural", "Obligatorio para persona natural", "booleano"
+                ),
+                Campo(
+                    "obligatorioJuridico",
+                    "Obligatorio para persona jurídica",
+                    "booleano",
+                ),
+            ),
+            listar="""
+                SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+                       ObligatorioNatural AS obligatorioNatural,ObligatorioJuridico AS obligatorioJuridico
+                FROM Catalogo.ClaseDocumentoCliente ORDER BY Nombre
+            """,
+            actualizar="",
+        ),
+        Catalogo(
             clave="paises",
             nombre="Países",
             descripcion="Nacionalidad y país de residencia de los clientes (ISO 3166-1).",
@@ -885,6 +913,29 @@ _AMORTIZACION_VIGENCIA = replace(
     """,
 )
 
+_CLASE_DOCUMENTO_VIGENCIA = replace(
+    CATALOGOS["clases-documento-cliente"],
+    campos=(*CATALOGOS["clases-documento-cliente"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               ObligatorioNatural AS obligatorioNatural,ObligatorioJuridico AS obligatorioJuridico,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.ClaseDocumentoCliente ORDER BY Nombre
+    """,
+    actualizar="""
+        UPDATE Catalogo.ClaseDocumentoCliente SET
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               ObligatorioNatural AS obligatorioNatural,ObligatorioJuridico AS obligatorioJuridico,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.ClaseDocumentoCliente WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
+
 _PAISES_VIGENCIA = replace(
     CATALOGOS["paises"],
     campos=(*CATALOGOS["paises"].campos, *_CAMPOS_VIGENCIA),
@@ -1036,7 +1087,6 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
                 "nombre": c.nombre,
                 "descripcion": c.descripcion,
                 "permiteCrear": c.permite_crear,
-                "estadoEditable": c.estado_editable,
                 "campos": [_campo_json(f) for f in c.campos],
                 # Alta genérica (vacío = sin alta desde esta pantalla)
                 "camposAlta": campos_alta,
@@ -1048,6 +1098,7 @@ def descriptores(conn: Connection | None = None) -> list[dict[str, Any]]:
                 "ambito": c.ambito,
                 # Alta, edición y baja solo para el administrador de plataforma
                 "soloPlataforma": c.comun,
+                **({"estadoEditable": False} if not c.estado_editable else {}),
             }
         )
     return salida
@@ -1070,6 +1121,10 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
             conn, catalogo.tabla
         ):
             return _AMORTIZACION_VIGENCIA
+        if clave == "clases-documento-cliente" and vigencias.instalada(
+            conn, catalogo.tabla
+        ):
+            return _CLASE_DOCUMENTO_VIGENCIA
         if clave == "motivos-bloqueo-cuenta" and vigencias.instalada(
             conn, catalogo.tabla
         ):
@@ -1208,6 +1263,12 @@ def _rows(conn: Connection, sql: str) -> list[dict[str, Any]]:
 
 def _normalizar(fila: dict[str, Any]) -> dict[str, Any]:
     # char(1) puede traer espacios; los bit llegan como bool
+    if "obligatorioNatural" in fila:
+        fila["vigenciaProtegida"] = bool(
+            fila["obligatorioNatural"]
+            or fila["obligatorioJuridico"]
+            or fila["codigo"] in clases_documento_cliente.EVIDENCIAS_CONDICIONALES
+        )
     return {**fila, "estado": str(fila["estado"]).strip()}
 
 
@@ -1319,6 +1380,15 @@ def actualizar(
                 )
             final = {**actual, **cambios}
             if catalogo.bloquear_vigencia is not None:
+                if final.get("vigenciaProtegida") and (
+                    final["vigenciaDesde"] is not None
+                    or final["vigenciaHasta"] is not None
+                ):
+                    raise problema(
+                        422,
+                        "VIGENCIA_DOCUMENTAL_PROTEGIDA",
+                        "Los respaldos exigidos no admiten fechas de vigencia.",
+                    )
                 _validar_vigencia(final)
             else:
                 _validar_fila(final)

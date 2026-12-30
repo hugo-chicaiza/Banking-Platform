@@ -8,6 +8,26 @@ from uuid import UUID, uuid4
 from sqlalchemy import Connection, bindparam, text
 
 from app.core.api.errors import problema
+from app.modules.catalogos import clases_documento_cliente
+
+_ADJUNTOS_CONFIRMABLES = text("""
+    SELECT a.IdAdjunto,a.ClaseDocumento,a.ClaveAlmacenamiento,a.NombreOriginal,
+           a.TipoContenido,a.TamanoBytes,a.HashSha256
+    FROM Clientes.AdjuntoAlta a WITH (UPDLOCK,HOLDLOCK)
+    JOIN Catalogo.ClaseDocumentoCliente c WITH (HOLDLOCK)
+      ON c.Codigo=a.ClaseDocumento AND c.Estado='A'
+    WHERE a.IdTramite=:tramite AND a.IdAdjunto IN :ids
+""").bindparams(bindparam("ids", expanding=True))
+_ADJUNTOS_VIGENTES = text("""
+    SELECT a.IdAdjunto,a.ClaseDocumento,a.ClaveAlmacenamiento,a.NombreOriginal,
+           a.TipoContenido,a.TamanoBytes,a.HashSha256
+    FROM Clientes.AdjuntoAlta a WITH (UPDLOCK,HOLDLOCK)
+    JOIN Catalogo.ClaseDocumentoCliente c WITH (HOLDLOCK)
+      ON c.Codigo=a.ClaseDocumento AND c.Estado='A'
+    WHERE a.IdTramite=:tramite AND a.IdAdjunto IN :ids
+      AND (c.VigenciaDesde IS NULL OR c.VigenciaDesde<=:fecha_clase)
+      AND (c.VigenciaHasta IS NULL OR c.VigenciaHasta>=:fecha_clase)
+""").bindparams(bindparam("ids", expanding=True))
 
 
 def _exigir_instalado(conn: Connection) -> None:
@@ -82,16 +102,11 @@ def confirmar(
         if not adjuntos:
             return {}
         ids = sorted({str(adjunto) for adjunto in adjuntos})
+        fechas = clases_documento_cliente.parametros_vigencia(conn)
+        consulta = _ADJUNTOS_VIGENTES if fechas else _ADJUNTOS_CONFIRMABLES
         existentes = conn.execute(
-            text("""
-                SELECT a.IdAdjunto,a.ClaseDocumento,a.ClaveAlmacenamiento,a.NombreOriginal,
-                       a.TipoContenido,a.TamanoBytes,a.HashSha256
-                FROM Clientes.AdjuntoAlta a WITH (UPDLOCK,HOLDLOCK)
-                JOIN Catalogo.ClaseDocumentoCliente c WITH (HOLDLOCK)
-                  ON c.Codigo=a.ClaseDocumento AND c.Estado='A'
-                WHERE a.IdTramite=:tramite AND a.IdAdjunto IN :ids
-            """).bindparams(bindparam("ids", expanding=True)),
-            {"tramite": str(tramite), "ids": ids},
+            consulta,
+            {"tramite": str(tramite), "ids": ids, **fechas},
         ).all()
         if len(existentes) != len(ids):
             raise problema(422, "ADJUNTO_INVALIDO", "Algún adjunto no está disponible.")
