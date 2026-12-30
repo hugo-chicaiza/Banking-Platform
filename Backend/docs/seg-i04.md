@@ -1,5 +1,13 @@
 # SEG-I04 · Preparación de publicación del backend
 
+### #1069 · Consumo de eventos
+
+El backend consulta `GET https://api.workos.com/events` en `SEG_INACTIVAR_PERSONAL`. Para QA, verificar primero la clave con lectura de Events, el cliente del entorno y la asociación exacta organización-entidad. Usar `WORKOS_EVENTOS_PERSONAL=true` solo en el entorno verificado. No configurar un webhook ni enviar intentos desde el navegador.
+
+La tarea recorre hasta 30 páginas de 100 elementos en la ventana de 30 minutos. Relee con deduplicación por entidad y evento. Una ejecución parcial requiere revisar los conteos de `SEG_EVENTOS_PERSONAL` con la traza de tarea. No extrapolar el umbral a intentos sin atribución, interrupciones mayores que la ventana ni accesos anteriores al procesamiento.
+
+En QA, registrar hora UTC y contador inicial de una cuenta de prueba sin sesiones de terceros. Verificar que cada evento válido incrementa una sola vez, que el umbral aprobado bloquea, que una repetición no suma y que la otra entidad permanece intacta. Confirmar por separado la revocación, el aviso y la denegación del siguiente ingreso. No conservar JSON del proveedor en evidencias compartidas.
+
 ## 1. Bloqueos y vigencias · #1069
 
 La línea base ya aplicada comienza con `Backend/migrations/seguridad/202612281002_seg_i04_acceso.up.sql` en SeguridadDB. Requiere el esquema multientidad vigente, contexto migration_database confirmado, RLS activo en producción, sesiones E1-07 y catálogo de tareas. Confirmar FILTER y BLOCK en las tablas propias y las organizaciones activas. No cambiar las identidades SQL. Respaldar antes del corte y conservar cortes, eventos y revocaciones en cualquier reversión.
@@ -51,7 +59,7 @@ Sobre 1002 y 1003, sin repetirlas, aplicar en una ventana de mantenimiento con l
 El acceso de personal deniega inmediatamente una cuenta bloqueada, fuera de vigencia o sin uso. El contador es transaccional y deduplica por entidad y evento. El corte local protege también durante un fallo de revocación remota. La tarea existente procesa las revocaciones pendientes.
 
 - [Events de WorkOS](https://workos.com/docs/events) permite leer los fallos desde un servidor autenticado. El ejemplo de contraseña no garantiza organización. El adaptador interno `fallos_personal.contabilizar` requiere cliente en context, organización de la entidad y user_id exacto vinculado. Rechaza fechas futuras y eventos con más de 30 minutos. No usar correo, IP, dispositivo, una única membresía actual o proximidad temporal como prueba. No exponer este adaptador a peticiones del navegador.
-- Antes de conectar una fuente real, verificar que entrega esas claves por intento. Para Events API resolver primero la entidad, confirmar la transacción antes de avanzar el cursor y medir descartes sin datos personales. Una entrega por webhook firmado también necesita esas claves y deduplicación. Si faltan, hace falta una correlación de intento emitida y confirmada por el proveedor. Una acción posterior al éxito no observa cada error previo. [Radar](https://workos.com/docs/authkit/radar) aporta protección contra fuerza bruta, sin demostrar el umbral exacto por entidad. No se activa consumidor ni se modifica AuthKit.
+- Antes de conectar una fuente real, verificar que entrega esas claves por intento. Para Events API resolver primero la entidad, confirmar la transacción antes de avanzar el cursor y medir descartes sin datos personales. Una entrega por webhook firmado también necesita esas claves y deduplicación. Si faltan, hace falta una correlación de intento emitida y confirmada por el proveedor. Una acción posterior al éxito no observa cada error previo. [Radar](https://workos.com/docs/authkit/radar) aporta protección contra fuerza bruta, sin demostrar el umbral exacto por entidad. La activación se configura por entorno sin modificar AuthKit.
 - NOT #2284 se integró en 88df4157. Aplicar sus migraciones 202612281200 y 202612281202 antes de 2100 y 2101. Se conservan los eventos con Avisado=0 hasta confirmar el encolado. La tarea usa Aviso, encolar y despachar, con clave estable por entidad y evento. Avisado señala encolado durable. La entrega por canal independiente requiere evidencia de NOT. No se copian módulos del PR ni se crean colas paralelas.
 
 ### Trazabilidad de los criterios originales
