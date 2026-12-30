@@ -198,8 +198,10 @@ def registro_inicial() -> Registro:
 
     registro = Registro()
     from app.modules.auth.directorio import OPERACION_DIRECTORIO
+    from app.modules.auth.excepcion_mfa import OPERACION_MFA
 
     registro.agregar(OPERACION_DIRECTORIO)
+    registro.agregar(OPERACION_MFA)
     registro.agregar(operacion_limites)
     registro.agregar(alta_encargo)
     registro.agregar(plantilla_aviso)
