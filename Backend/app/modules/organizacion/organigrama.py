@@ -380,6 +380,40 @@ def exigir_usuario(conn: Connection, id_: int) -> Any:
     return fila
 
 
+def _ocupaciones_vigentes(fecha: date | None) -> Any:
+    """Cargo vigente, ocupación vigente y persona activa a la fecha (hoy por defecto)."""
+    corte = fecha or hoy()
+    return (
+        select(_OCUPACION.c.IdCargo, _OCUPACION.c.UsuarioID)
+        .join_from(_OCUPACION, _CARGO, _CARGO.c.IdCargo == _OCUPACION.c.IdCargo)
+        .join(_USUARIO, _USUARIO.c.UsuarioID == _OCUPACION.c.UsuarioID)
+        .where(
+            _de_la_entidad(_OCUPACION),
+            _de_la_entidad(_CARGO),
+            _de_la_entidad(_USUARIO),
+            _USUARIO.c.Estado == "Activo",
+            _CARGO.c.VigenciaDesde <= corte,
+            or_(_CARGO.c.VigenciaHasta.is_(None), _CARGO.c.VigenciaHasta >= corte),
+            _OCUPACION.c.Desde <= corte,
+            or_(_OCUPACION.c.Hasta.is_(None), _OCUPACION.c.Hasta >= corte),
+        )
+    )
+
+
+def ocupantes_de(
+    conn: Connection, id_cargo: int, fecha: date | None = None
+) -> set[int]:
+    """Quién ocupa un cargo hoy. Vacío si el cargo no rige o es de otra entidad."""
+    consulta = _ocupaciones_vigentes(fecha).where(_OCUPACION.c.IdCargo == id_cargo)
+    return {fila.UsuarioID for fila in conn.execute(consulta)}
+
+
+def cargos_de(conn: Connection, usuario_id: int, fecha: date | None = None) -> set[int]:
+    """Qué cargos ocupa hoy un usuario."""
+    consulta = _ocupaciones_vigentes(fecha).where(_OCUPACION.c.UsuarioID == usuario_id)
+    return {fila.IdCargo for fila in conn.execute(consulta)}
+
+
 def _fila(conn: Connection, consulta: Any, codigo: str) -> Any:
     fila = conn.execute(consulta).mappings().first()
     if fila is None:

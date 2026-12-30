@@ -1376,6 +1376,11 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
             "AUDITOR",
         ),
+        # NOT-I04: quien no es ADMIN ni SUPERVISOR recibe solo sus alertas
+        ("GET", "/api/v1/notificaciones/alertas-negocio"): AUTH,
+        ("GET", "/api/v1/notificaciones/alertas-negocio/{idAlerta}"): AUTH,
+        ("GET", "/api/v1/notificaciones/reglas-negocio"): ("ADMIN", "SUPERVISOR"),
+        ("PUT", "/api/v1/notificaciones/reglas-negocio/{codigo}"): ("ADMIN",),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol
         ("GET", "/api/v1/seguridad/permisos"): ("ADMIN",),
         ("PATCH", "/api/v1/seguridad/permisos/{slug}"): ("ADMIN",),
@@ -1745,6 +1750,7 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
                 "/api/v1/contabilidad/cuentas-producto",
                 "/api/v1/seguridad/historial-parametros",
                 "/api/v1/auditoria/reglas-alerta/",
+                "/api/v1/notificaciones/reglas-negocio/",
             )
         )
         or ruta[1]

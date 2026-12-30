@@ -256,6 +256,7 @@ PUT /api/v1/caja/cajas-fisicas/{idCajaFisica}/limite-efectivo
 PUT /api/v1/contabilidad/cuentas-producto/tipos/{id_tipo}
 PUT /api/v1/creditos/configuracion/{clase}
 PUT /api/v1/creditos/parametros-politica/{clave}
+PUT /api/v1/notificaciones/reglas-negocio/{codigo}
 PUT /api/v1/productos/subproductos/{id_sub_producto}/cupos
 PUT /api/v1/productos/subproductos/{id_sub_producto}/restricciones
 PUT /api/v1/productos/subproductos/{id_sub}/numeracion

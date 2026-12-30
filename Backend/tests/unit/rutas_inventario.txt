@@ -398,8 +398,12 @@ entidad GET /api/v1/cuentas/{idCuenta}/saldo
 entidad POST /api/v1/cuentas/{idCuenta}/subproducto
 entidad GET /api/v1/cuentas/{idCuenta}/subproductos-destino
 entidad GET /api/v1/institucion/sesion
+entidad GET /api/v1/notificaciones/alertas-negocio
+entidad GET /api/v1/notificaciones/alertas-negocio/{idAlerta}
 entidad GET /api/v1/notificaciones/envios
 entidad GET /api/v1/notificaciones/envios/{idEnvio}
+entidad GET /api/v1/notificaciones/reglas-negocio
+entidad PUT /api/v1/notificaciones/reglas-negocio/{codigo}
 entidad GET /api/v1/organizacion/actividades-oficina
 entidad GET /api/v1/organizacion/actividades-oficina/transacciones-interbancarias
 entidad PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}

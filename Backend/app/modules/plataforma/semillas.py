@@ -112,6 +112,8 @@ _COMISION = ("Transacciones", "Comisiones")
 _COMISION_VALOR = ("Transacciones", "ComisionValor")
 _INTERBANCARIA = ("Transacciones", "InterbancariaConfiguracion")
 
+_REGLA_NEGOCIO = ("Notificaciones", "ReglaNegocio")
+
 _A_PRODUCTO = (("IdProducto", _PRODUCTO), ("IdSubProducto", _SUBPRODUCTO))
 _ACTIVO = (("Estado", ("A",)),)
 
@@ -444,6 +446,19 @@ TABLAS_COOPERATIVA: tuple[TablaSemilla, ...] = (
         ("IdAgencia", "IdCanal"),
         sobreescrituras=(("UltimoNumero", 0),),
     ),
+    # Nacen inactivas: cada entidad nombra a su responsable y las activa
+    TablaSemilla(
+        *_REGLA_NEGOCIO,
+        ("Codigo",),
+        sobreescrituras=(
+            ("IdUsuarioResponsable", None),
+            ("IdCargoResponsable", None),
+            ("Activa", False),
+            ("UltimaEvaluacionUtc", None),
+            ("Version", 1),
+            ("FechaModificacionUtc", None),
+        ),
+    ),
 )
 
 # De migraciones que un ambiente puede no tener aún: si a un grupo le falta algo se omite
@@ -466,6 +481,7 @@ _OPCIONALES: tuple[tuple[str, frozenset[Clave]], ...] = (
             }
         ),
     ),
+    ("alertas de negocio", frozenset({_REGLA_NEGOCIO})),
 )
 
 # Exigen un usuario de la propia entidad nueva (FK a Organizacion.Usuarios)
@@ -565,7 +581,9 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
             "RedencionAportes Retencion"
         ),
-        "Notificaciones": "Aplazamiento Envio EnvioContactoAnterior Intento OrdenCanal",
+        "Notificaciones": (
+            "AlertaNegocio Aplazamiento Envio EnvioContactoAnterior Intento OrdenCanal"
+        ),
         "Reportes": "Ejecucion",
         "Seguridad": "AprobacionAplicada",
         "Tarjeta": (

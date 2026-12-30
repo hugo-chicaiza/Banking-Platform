@@ -469,7 +469,7 @@ def filas_de(
     if "COUNT(DISTINCT Fecha)" in sql and "FROM Parametros.SerieIndiceValor" in sql:
         return [{"total": int(p["serie"] == propio)}]
     # Listados sin filas propias en este doble: el total es cero
-    if sql.lstrip().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
+    if sql.lstrip().upper().startswith(("SELECT COUNT(*)", "SELECT COUNT_BIG(*)")):
         return [{"total": 0}]
     return []
 
