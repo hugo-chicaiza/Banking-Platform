@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-from sqlalchemy import column, insert, select, table, text
+from sqlalchemy import column, func, insert, select, table, text
 
 from app.core.database import entidad
 from app.core.database.db import get_engine
@@ -475,9 +475,12 @@ def objetos_sql(informe: Informe) -> None:
                 if como_otro:
                     marcas.append("EXECUTE AS")
                 if nombre in vistas_con_entidad:
+                    esquema, vista = nombre.split(".", 1)
+                    filas = table(vista, column("IdEntidad"), schema=esquema)
                     ajenas = conn.execute(
-                        text(f"SELECT COUNT(*) FROM {nombre} WHERE IdEntidad = :e"),  # nosec B608
-                        {"e": B},
+                        select(func.count())
+                        .select_from(filas)
+                        .where(filas.c.IdEntidad == B)
                     ).scalar_one()
                     if ajenas:
                         informe.fallo(993, f"{nombre} muestra a A filas de B")
