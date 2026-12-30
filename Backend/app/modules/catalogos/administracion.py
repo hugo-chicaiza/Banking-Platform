@@ -823,6 +823,32 @@ _TIPOS_DIRECCION_VIGENCIA = replace(
     """,
 )
 
+_AMORTIZACION_VIGENCIA = replace(
+    CATALOGOS["sistemas-amortizacion"],
+    campos=(*CATALOGOS["sistemas-amortizacion"].campos, *_CAMPOS_VIGENCIA),
+    listar="""
+        SELECT Codigo AS id, Estado AS estado, Codigo AS codigo, Nombre AS nombre,
+               Descripcion AS descripcion, VigenciaDesde AS vigenciaDesde,
+               VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.SistemaAmortizacion ORDER BY Nombre
+    """,
+    actualizar="""
+        UPDATE Catalogo.SistemaAmortizacion SET
+            Nombre = CASE WHEN :c_nombre=1 THEN :nombre ELSE Nombre END,
+            Descripcion = CASE WHEN :c_descripcion=1 THEN :descripcion ELSE Descripcion END,
+            Estado = CASE WHEN :c_estado=1 THEN :estado ELSE Estado END,
+            VigenciaDesde = CASE WHEN :c_vigenciaDesde=1 THEN :vigenciaDesde ELSE VigenciaDesde END,
+            VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
+        WHERE Codigo=:id
+    """,
+    bloquear_vigencia="""
+        SELECT Codigo AS id, Estado AS estado, Codigo AS codigo, Nombre AS nombre,
+               Descripcion AS descripcion, VigenciaDesde AS vigenciaDesde,
+               VigenciaHasta AS vigenciaHasta
+        FROM Catalogo.SistemaAmortizacion WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
+    """,
+)
+
 _PAISES_VIGENCIA = replace(
     CATALOGOS["paises"],
     campos=(*CATALOGOS["paises"].campos, *_CAMPOS_VIGENCIA),
@@ -1001,6 +1027,10 @@ def _catalogo(clave: str, conn: Connection | None = None) -> Catalogo:
     ):
         return _TIPOS_DIRECCION_VIGENCIA
     if conn is not None:
+        if clave == "sistemas-amortizacion" and vigencias.instalada(
+            conn, catalogo.tabla
+        ):
+            return _AMORTIZACION_VIGENCIA
         if clave == "motivos-bloqueo-cuenta" and vigencias.instalada(
             conn, catalogo.tabla
         ):
@@ -1705,6 +1735,11 @@ _DUPLICADO = re.compile(r"\((2627|2601)\)")
 _REFERENCIA = re.compile(r"\(547\)")
 
 _ALTA_CON_VIGENCIA = {
+    "sistemas-amortizacion": """
+        INSERT INTO Catalogo.SistemaAmortizacion (Codigo,Nombre,Descripcion,VigenciaDesde,VigenciaHasta)
+        OUTPUT inserted.Codigo
+        VALUES (:codigo,:nombre,:descripcion,:vigenciaDesde,:vigenciaHasta)
+    """,
     "paises": """
         INSERT INTO Catalogo.Paises (CodigoPais,CodigoNumerico,NombrePais,VigenciaDesde,VigenciaHasta)
         OUTPUT inserted.CodigoPais

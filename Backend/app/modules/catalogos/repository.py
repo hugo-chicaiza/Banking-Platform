@@ -237,16 +237,24 @@ def listar_productos(
     return productos
 
 
-def listar_sistemas_amortizacion(conn: Connection) -> list[dict[str, Any]]:
-    return _rows(
-        conn,
-        """
-        SELECT Codigo AS codigo, Nombre AS nombre, Descripcion AS descripcion
-        FROM Catalogo.SistemaAmortizacion
-        WHERE Estado = 'A'
-        ORDER BY Nombre
-        """,
+def listar_sistemas_amortizacion(
+    conn: Connection, *, bloquear: bool = False
+) -> list[dict[str, Any]]:
+    tabla = (
+        "Catalogo.SistemaAmortizacion WITH (HOLDLOCK)"
+        if bloquear
+        else "Catalogo.SistemaAmortizacion"
     )
+    sql = f"""
+        SELECT Codigo AS codigo, Nombre AS nombre, Descripcion AS descripcion
+        FROM {tabla}
+        WHERE Estado = 'A'
+    """
+    if vigencias.instalada(conn, "Catalogo.SistemaAmortizacion"):
+        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
+                   AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
+        return _rows(conn, sql + " ORDER BY Nombre", {"fecha": hoy()})
+    return _rows(conn, sql + " ORDER BY Nombre")
 
 
 _TASAS = """
