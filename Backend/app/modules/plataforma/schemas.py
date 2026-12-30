@@ -3,11 +3,12 @@ from typing import Annotated
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from app.core.api.schemas import CamelModel
+from app.core.api.validaciones import RAZON_SOCIAL
 from app.modules.auth.schemas import (
     Cedula,
     CodigoAgencia,
-    Email,
-    Nombre,
+    EmailNuevo,
+    NombreNuevo,
     UsuarioDetalle,
 )
 from app.modules.organizacion.schemas import EstadoEntidad, RucEntidad, TextoEntidad
@@ -30,7 +31,7 @@ class _Entrada(BaseModel):
 
 
 class EntidadAlta(_Entrada):
-    nombre: TextoEntidad
+    nombre: Annotated[TextoEntidad, RAZON_SOCIAL]
     ruc: RucEntidad
 
 
@@ -74,9 +75,9 @@ class PrimerAdministradorEntrada(CamelModel):
             pattern=r"^[A-Za-z0-9._-]+$",
         ),
     ]
-    nombres: Nombre
-    apellidos: Nombre
-    email: Email
+    nombres: NombreNuevo
+    apellidos: NombreNuevo
+    email: EmailNuevo
     cedula: Cedula
     id_agencia: CodigoAgencia | None = None
 

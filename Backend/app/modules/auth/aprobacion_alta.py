@@ -13,6 +13,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import ALMACENADO
 from app.core.config.settings import get_settings
 from app.core.database.db import get_engine
 from app.core.security.auth import Usuario
@@ -105,7 +106,7 @@ def _validar_alta(conn: Connection, datos: UsuarioCreate, destino: Objetivo) -> 
 def _confirmar_sin_efecto(
     conn: Connection, destino: Objetivo, contenido: dict[str, Any]
 ) -> bool:
-    datos = UsuarioCreate.model_validate(contenido)
+    datos = UsuarioCreate.model_validate(contenido, context=ALMACENADO)
     return destino == objetivo(datos) and not service._invitaciones_pendientes(
         datos.email
     )
@@ -149,7 +150,7 @@ class AltaUsuario:
     ) -> None:
         organizacion = get_organizacion_id()
         actor = identidad.vigente(solicitante, organizacion)
-        datos = UsuarioCreate.model_validate(contenido)
+        datos = UsuarioCreate.model_validate(contenido, context=ALMACENADO)
         # Administrador lo pide cualquier administrador, también el que opera en caja
         autorizado = (
             "ADMIN" in actor.roles if self.administrador else actor.global_admin

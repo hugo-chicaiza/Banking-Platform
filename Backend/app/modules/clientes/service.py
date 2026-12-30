@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import DE_CORREO, DE_NOMBRE, DE_RAZON_SOCIAL, exigir
 from app.core.security import audit
 from app.core.security.operador import RegistroAuditado
 from app.modules.aprobaciones.contratos import SolicitudAceptada
@@ -359,6 +360,16 @@ def editar_cliente(
             if valor != getattr(actual, campo)
         }
         sensibles = {c: v for c, v in cambios.items() if c in CAMPOS_SENSIBLES}
+        # En una persona jurídica "nombres" guarda la razón social
+        nombre = DE_NOMBRE if actual.tipo_cliente == "Natural" else DE_RAZON_SOCIAL
+        exigir(
+            cambios,
+            nombres=nombre,
+            apellidos=DE_NOMBRE,
+            razon_social=DE_RAZON_SOCIAL,
+            nombre_comercial=DE_RAZON_SOCIAL,
+            email=DE_CORREO,
+        )
         if sensibles and len(sensibles) != len(cambios):
             raise problema(
                 422,
