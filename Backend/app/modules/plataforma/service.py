@@ -307,18 +307,26 @@ def _comprobar_activacion(fila: repository.Fila, actor: dict[str, Any]) -> None:
             "No se pudo comprobar la entidad. Intente de nuevo.",
         ) from None
     bases = (cooperativa, seguridad)
+    # En el desarrollo compartido nombrado no se piden motor local ni bases desechables
+    compartido = get_settings().activacion_en_servidor_dev
     sin_accesos = any(plantilla[c] and not accesos[c] for c in plantilla)
     faltan = [
         motivo
         for motivo, cumple in (
             ("la organización en WorkOS", organizacion is not None),
-            ("un SQL Server que no sea Azure", all(map(_motor_local, bases))),
+            (
+                "un SQL Server que no sea Azure",
+                compartido or all(map(_motor_local, bases)),
+            ),
             ("sembrar los datos iniciales", matriz is not None and not sin_accesos),
             (
                 "dos administradores habilitados, con invitación vigente o ya ingresados",
                 len(administradores) >= ADMINISTRADORES_REQUERIDOS,
             ),
-            ("marcar las bases como desechables", all(map(_base_apta, bases))),
+            (
+                "marcar las bases como desechables",
+                compartido or all(map(_base_apta, bases)),
+            ),
             ("activar las políticas de aislamiento", all(map(_aislada, bases))),
         )
         if not cumple

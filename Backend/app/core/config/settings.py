@@ -97,6 +97,9 @@ class Settings(BaseSettings):
     # Activar una segunda cooperativa. Solo development: con bases locales
     # `*_desechable`; en Azure sigue bloqueada aunque se encienda.
     activacion_entidades_habilitada: bool = False
+    # Opt-in (apagado): servidores remotos de DESARROLLO, separados por coma, donde
+    # también se puede activar. Exige el ajuste anterior y que ambas bases estén aquí.
+    activacion_entidades_servidores_dev: str = ""
 
     # E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente.
     # Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría.
@@ -178,9 +181,24 @@ class Settings(BaseSettings):
         )
 
     @property
+    def activacion_en_servidor_dev(self) -> bool:
+        """Desarrollo compartido: los dos servidores están nombrados uno por uno."""
+        permitidos = {
+            s.strip().lower()
+            for s in self.activacion_entidades_servidores_dev.split(",")
+            if s.strip()
+        }
+        return (
+            self.activacion_entidades_habilitada
+            and self.app_env == "development"
+            and self.cooperativa_db_server.strip().lower() in permitidos
+            and self.seguridad_db_server.strip().lower() in permitidos
+        )
+
+    @property
     def permite_activar_entidades(self) -> bool:
         """La marca de base desechable se comprueba además al activar."""
-        return (
+        return self.activacion_en_servidor_dev or (
             self.activacion_entidades_habilitada
             and self.app_env == "development"
             and self._bases_locales()

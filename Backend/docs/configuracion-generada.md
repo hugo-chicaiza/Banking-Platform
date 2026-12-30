@@ -19,7 +19,11 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `EDITOR_FUNCIONES_ACTIVO` | `<class 'bool'>` | `False` | Parámetro editor funciones activo |
 | `SEGREGACION_FUNCIONES_ACTIVA` | `<class 'bool'>` | `False` | SEG-I03: valida incompatibilidades por entidad una vez aplicada su migración. |
 | `ACTIVACION_ENTIDADES_HABILITADA` | `<class 'bool'>` | `False` | Activar una segunda cooperativa. Solo development: con bases locales `*_desechable`; en Azure sigue bloqueada aunque se encienda. |
+| `ACTIVACION_ENTIDADES_SERVIDORES_DEV` | `<class 'str'>` | `''` | Opt-in (apagado): servidores remotos de DESARROLLO, separados por coma, donde también se puede activar. Exige el ajuste anterior y que ambas bases estén aquí. |
 | `REVELACION_EXIGE_MFA` | `<class 'bool'>` | `True` | E5-05: código MFA (WorkOS TOTP) antes de mostrar datos completos del cliente. Encendido por defecto; apagarlo (false) deja la revelación solo con permiso y auditoría. |
+| `EXPORTACION_PAUSA_SEGUNDOS` | `<class 'int'>` | `1` | Parámetro exportacion pausa segundos |
+| `EXPORTACION_UMBRAL` | `<class 'int'>` | `1000` | Parámetro exportacion umbral |
+| `EXPORTACION_VENTANA_MINUTOS` | `<class 'int'>` | `1440` | Parámetro exportacion ventana minutos |
 | `E907_INSTRUMENTOS_DEMO` | `<class 'bool'>` | `False` | Parámetro e907 instrumentos demo |
 | `CRE_BURO_SIMULADO_HABILITADO` | `<class 'bool'>` | `False` | Buró ficticio para desarrollo con bases SQL locales y datos sintéticos. |
 | `E913_DEVENGO_CIERRE` | `<class 'bool'>` | `False` | Parámetro e913 devengo cierre |
@@ -64,6 +68,7 @@ COOPERATIVA_NOMBRE y COOPERATIVA_SITIO_WEB son respaldos opcionales antes del al
 | `ATM_PIN_RECOVERY_RETRY_DELAY_SECONDS` | `<class 'float'>` | `1` | Parámetro atm pin recovery retry delay seconds |
 | `WORKOS_API_KEY` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | WorkOS AuthKit (F-03), patrón BFF: el navegador solo recibe una cookie cifrada |
 | `WORKOS_CLIENT_ID` | `<class 'str'>` | `''` | Parámetro workos client id |
+| `WORKOS_ISSUER` | `<class 'str'>` | `''` | Parámetro workos issuer |
 | `WORKOS_COOKIE_PASSWORD` | `<class 'pydantic.types.SecretStr'>` | `Secreto; nunca se documenta su valor` | Clave Fernet con la que se cifra la cookie de sesión |
 | `WORKOS_REDIRECT_URI` | `<class 'str'>` | `''` | URL de GET /api/v1/auth/callback tal como la ve el navegador |
 | `FRONTEND_URL` | `<class 'str'>` | `''` | Origen del FE (esquema://host[:puerto], sin ruta): redirecciones y control CSRF |
