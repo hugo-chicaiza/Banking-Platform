@@ -1,5 +1,6 @@
 """`Organizacion.Entidad` de SeguridadDB: el registro de entidades de la plataforma."""
 
+from collections.abc import Collection
 from typing import Any
 
 from sqlalchemy import (
@@ -187,28 +188,75 @@ def corregir_administrador_sin_vinculo(
     )
 
 
-def primer_administrador_id(
-    conn: Connection, *, habilitado: bool = False
-) -> int | None:
-    """UsuarioID del primer administrador existente en la entidad en curso.
+def administradores(
+    conn: Connection, *, habilitado: bool = False, vinculados: Collection[str] = ()
+) -> list[int]:
+    """UsuarioID de los administradores de la entidad en curso.
 
-    `habilitado`: solo uno que pueda entrar (Activo, o Invitado que aún no ingresó).
+    `habilitado`: solo quienes pueden entrar (Activo, o Invitado que aún no ingresó).
+    `vinculados`: usuarios de WorkOS con el rol en el proveedor, aunque la copia local
+    todavía no lo refleje.
     """
     roles = literal(",") + func.coalesce(_USUARIOS.c.RolesWorkOS, "") + literal(",")
+    es_admin = roles.like("%,ADMIN,%")
+    if vinculados:
+        es_admin = or_(es_admin, _USUARIOS.c.KeyUsuario.in_(sorted(vinculados)))
     consulta = (
         select(_USUARIOS.c.UsuarioID)
         .where(
             or_(_USUARIOS.c.KeyUsuario.is_(None), _USUARIOS.c.KeyUsuario != "sys"),
-            roles.like("%,ADMIN,%"),
+            es_admin,
             _USUARIOS.c.IdEntidad == _EN_CURSO,
         )
         .order_by(_USUARIOS.c.UsuarioID)
-        .limit(1)
     )
     if habilitado:
         consulta = consulta.where(_USUARIOS.c.Estado.in_(("Invitado", "Activo")))
-    valor = conn.scalar(consulta)
-    return int(valor) if valor is not None else None
+    return [int(id_) for id_ in conn.scalars(consulta)]
+
+
+def administradores_sin_vinculo(conn: Connection) -> list[tuple[int, str, str]]:
+    """(UsuarioID, usuario, correo) de los administradores que aún no han ingresado."""
+    consulta = (
+        select(_USUARIOS.c.UsuarioID, _USUARIOS.c.NombreUsuario, _USUARIOS.c.Email)
+        .where(
+            _USUARIOS.c.UsuarioID.in_(administradores(conn, habilitado=True)),
+            _USUARIOS.c.KeyUsuario.is_(None),
+            _USUARIOS.c.IdEntidad == _EN_CURSO,
+        )
+        .order_by(_USUARIOS.c.UsuarioID)
+    )
+    return [(int(i), str(n), str(e)) for i, n, e in conn.execute(consulta)]
+
+
+def solicitudes_abiertas(
+    conn: Connection, organizacion: str, tipo: str, id_objetivo: str
+) -> list[tuple[int, str]]:
+    """(IdSolicitud, Estado) de las de roles o de alta sin terminar."""
+    filas = conn.execute(
+        text("""
+            SELECT IdSolicitud, Estado FROM Seguridad.SolicitudAprobacion
+            WHERE IdOrganizacion = :org AND TipoObjetivo = :tipo
+              AND IdObjetivo = :id AND EnCurso = 1
+        """),
+        {"org": organizacion, "tipo": tipo, "id": id_objetivo},
+    )
+    return [(int(id_), str(estado)) for id_, estado in filas]
+
+
+def usuarios_por_identidad(
+    conn: Connection, *, username: str, email: str, cedula: str
+) -> list[int]:
+    """Usuarios de la entidad en curso con ese usuario, correo o cédula."""
+    consulta = select(_USUARIOS.c.UsuarioID).where(
+        or_(
+            _USUARIOS.c.NombreUsuario == username,
+            _USUARIOS.c.Email == email,
+            _USUARIOS.c.Cedula == cedula,
+        ),
+        _USUARIOS.c.IdEntidad == _EN_CURSO,
+    )
+    return [int(id_) for id_ in conn.scalars(consulta)]
 
 
 _ACCESOS_POR_ROL = text("""

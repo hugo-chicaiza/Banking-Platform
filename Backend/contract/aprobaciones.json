@@ -565,6 +565,35 @@
         "title": "IndicadoresEntrada",
         "type": "object"
       },
+      "PersonaSolicitada": {
+        "description": "A quién se daría de alta; solo para quien puede decidirlo.",
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "identificacion": {
+            "title": "Identificacion",
+            "type": "string"
+          },
+          "nombre": {
+            "title": "Nombre",
+            "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nombre",
+          "username",
+          "email",
+          "identificacion"
+        ],
+        "title": "PersonaSolicitada",
+        "type": "object"
+      },
       "Rechazo": {
         "additionalProperties": false,
         "properties": {
@@ -818,6 +847,16 @@
             "title": "Idsolicitud",
             "type": "integer"
           },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonaSolicitada"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "puedeAprobar": {
             "default": false,
             "title": "Puedeaprobar",
@@ -946,6 +985,16 @@
             "maximum": 9.223372036854776e+18,
             "title": "Idsolicitud",
             "type": "integer"
+          },
+          "persona": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PersonaSolicitada"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "puedeAprobar": {
             "default": false,
@@ -1100,6 +1149,43 @@
               }
             },
             "description": "Successful Response"
+          },
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "estado": {
+                      "enum": [
+                        "Pendiente",
+                        "Aprobada"
+                      ],
+                      "title": "Estado",
+                      "type": "string"
+                    },
+                    "idSolicitud": {
+                      "exclusiveMinimum": 0,
+                      "maximum": 9223372036854775807,
+                      "title": "Idsolicitud",
+                      "type": "integer"
+                    },
+                    "requiereAprobacion": {
+                      "const": true,
+                      "default": true,
+                      "title": "Requiereaprobacion",
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "idSolicitud",
+                    "estado"
+                  ],
+                  "title": "ExportacionPendiente",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "E0-08 en curso. Repetir la petición después de su ejecución."
           },
           "400": {
             "content": {
