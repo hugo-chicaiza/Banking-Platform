@@ -32,6 +32,7 @@ from app.modules.clientes import (
     documentos_identidad,
     ficha_unica,
     firmantes,
+    fusion,
     gestion_documentos,
     revelacion,
     service,
@@ -46,6 +47,8 @@ from app.modules.clientes.aprobacion_estado import (
 from app.modules.clientes.aprobacion_estado import (
     objetivo as objetivo_estado,
 )
+from app.modules.clientes.aprobacion_fusion import CODIGO_FUSION
+from app.modules.clientes.aprobacion_fusion import objetivo as objetivo_fusion
 from app.modules.clientes.aprobacion_reevaluacion_riesgo import (
     CODIGO_REEVALUACION,
 )
@@ -73,6 +76,7 @@ from app.modules.clientes.schemas import (
     ClienteRegistrado,
     ClienteReincorporacion,
     ClienteUpdate,
+    ComparacionFichas,
     ConsultaDocumentoBody,
     DesafioRevelacion,
     Direccion,
@@ -83,6 +87,7 @@ from app.modules.clientes.schemas import (
     DocumentoPrincipal,
     EstadoEvaluacionRiesgo,
     EvaluacionAlta,
+    FusionBody,
     PageCliente,
     PageClienteHistorial,
     Parecidos,
@@ -382,6 +387,72 @@ def solicitar_reincorporacion(
     )
     return JSONResponse(
         resultado.model_dump(mode="json", by_alias=True),
+        status_code=202,
+        headers=dict(response.headers),
+    )
+
+
+# ---------------------------------------------------------------------------
+# /api/v1/clientes/{idCliente}/fusion
+# ---------------------------------------------------------------------------
+# Roles: ASESOR, SUPERVISOR, ADMIN
+
+_ROLES_FUSION = ["ASESOR", "SUPERVISOR", "ADMIN"]
+
+
+@_gestion_router.get(
+    "/{idCliente}/fusion/{idPrincipal}",
+    operation_id="CLICompararFichas",
+    dependencies=[Depends(require_roles(*_ROLES_FUSION))],
+    openapi_extra={"x-roles": _ROLES_FUSION},
+)
+def comparar_fichas(idCliente: int, idPrincipal: int, conn: Db) -> ComparacionFichas:
+    """Las dos fichas y lo que impide unirlas, antes de pedir la unión (CLI-I02.3)."""
+    return fusion.comparar(conn, idCliente, idPrincipal, hoy())
+
+
+@_gestion_router.post(
+    "/{idCliente}/fusion",
+    operation_id="CLIUnirFichas",
+    responses={
+        **RESPUESTAS_ERROR,
+        202: {
+            "model": SolicitudAceptada,
+            "description": "Unión enviada a aprobación de otra persona.",
+        },
+        404: {**RESPUESTAS_ERROR[500], "description": "Cliente no encontrado"},
+        409: {
+            **RESPUESTAS_ERROR[500],
+            "description": "Las fichas no se pueden unir o ya hay una solicitud pendiente",
+        },
+    },
+    openapi_extra={"x-roles": _ROLES_FUSION},
+)
+def solicitar_fusion(
+    idCliente: int,
+    payload: FusionBody,
+    request: Request,
+    response: Response,
+    usuario: Annotated[Usuario, Depends(require_roles(*_ROLES_FUSION))],
+    modificado_por: UsuarioAuditoria,
+) -> Response:
+    """Pide unir esta ficha a la principal. Otra persona lo aprueba (202)."""
+    id_solicitud = aprobaciones.servicio().solicitar(
+        aprobaciones.actual(usuario),
+        CODIGO_FUSION,
+        objetivo_fusion(idCliente),
+        {
+            **payload.model_dump(mode="json", by_alias=True),
+            "modificadoPor": modificado_por,
+            "direccionIp": _ip_cliente(request),
+        },
+        hoy(),
+        aprobaciones.contexto(request, usuario),
+    )
+    return JSONResponse(
+        SolicitudAceptada(id_solicitud=id_solicitud).model_dump(
+            mode="json", by_alias=True
+        ),
         status_code=202,
         headers=dict(response.headers),
     )

@@ -699,6 +699,55 @@ class Parecidos(CamelModel):
     fichas: list[FichaParecida]
 
 
+class FusionBody(CamelModel):
+    """CLI-I02.3 · La ficha que queda y por qué se une la otra."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id_cliente_principal: Annotated[int, Field(gt=0)]
+    motivo: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)
+    ]
+
+
+class CantidadesFicha(CamelModel):
+    cuentas: int
+    tarjetas: int
+    creditos: int
+    solicitudes: int
+    garantias: int
+    documentos: int
+    relaciones: int
+    autorizaciones: int
+
+
+class FichaComparada(CamelModel):
+    id_cliente: int
+    tipo_cliente: TipoCliente
+    nombre: str
+    tipo_documento: str
+    documento: str
+    estado: EstadoCliente
+    id_agencia_registro: str | None
+    fecha_registro: datetime
+    cantidades: CantidadesFicha
+
+
+class ImpedimentoFusion(CamelModel):
+    codigo: str
+    mensaje: str
+
+
+class ComparacionFichas(CamelModel):
+    """Las dos fichas lado a lado y lo que falta para poder unirlas."""
+
+    repetida: FichaComparada
+    principal: FichaComparada
+    estado_resultante: EstadoCliente
+    reevaluar_riesgo: bool
+    impedimentos: list[ImpedimentoFusion]
+
+
 class ClienteBusqueda(CamelModel):
     """E5-05 · Filtros en el cuerpo: documento, nombre, teléfono y correo nunca van en
     la URL ni en los registros (ASVS 14.2.1)."""
