@@ -318,6 +318,7 @@ FUNCIONES = (
             ("GET", Q + "/{idCuenta}/autorizados"),
             ("GET", Q + "/{idCuenta}/eventos"),
             ("GET", Q + "/{idCuenta}/intereses"),
+            ("GET", Q + "/{idCuenta}/certificados-aportacion"),
         ),
         "/cuentas",
     ),
@@ -333,6 +334,20 @@ FUNCIONES = (
         "/cuentas",
         ("cuentas.consultar",),
         delegable=False,
+    ),
+    _f(
+        "cuentas.certificados.entregar",
+        "Entregar certificados de aportación",
+        "Cuentas",
+        ATENCION,
+        (
+            (
+                "POST",
+                Q + "/{idCuenta}/certificados-aportacion/{idCertificado}/copias",
+            ),
+        ),
+        "/cuentas",
+        ("cuentas.consultar",),
     ),
     _f(
         "cuentas.cierre.consultar",

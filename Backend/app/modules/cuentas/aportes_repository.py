@@ -4,10 +4,11 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import Connection, bindparam, text
+from sqlalchemy import Connection, bindparam, column, func, select, text
+from sqlalchemy.sql.expression import TableClause
 
 from app.core.api.errors import problema
-from app.core.database.entidad import declarar_recurso
+from app.core.database.entidad import declarar_recurso, id_actual
 from app.modules.clientes import repository as clientes_repo
 from app.modules.contabilidad import cuentas_producto
 from app.modules.contabilidad.asientos import cuenta_imputable_ordinaria
@@ -64,6 +65,37 @@ def cuenta(
             "No existe la cuenta de certificados en la agencia.",
         )
     return dict(fila)
+
+
+_CUENTA = TableClause(
+    "Cuenta",
+    column("IdEntidad"),
+    column("IdCliente"),
+    column("IdSubProducto"),
+    column("Saldo"),
+    schema="Cuentas",
+)
+_SUBPRODUCTO = TableClause(
+    "SubProducto",
+    column("IdSubProducto"),
+    column("CodigoSubProducto"),
+    schema="ProductosFinancieros",
+)
+
+
+def total_aportes_cliente(conn: Connection, id_cliente: int) -> Decimal:
+    """Aportes del cliente en todas sus cuentas de certificados, de cualquier agencia.
+    Con el cliente bloqueado, dos aportes simultáneos ven el total uno del otro."""
+    total = conn.execute(
+        select(func.sum(_CUENTA.c.Saldo))
+        .join(_SUBPRODUCTO, _SUBPRODUCTO.c.IdSubProducto == _CUENTA.c.IdSubProducto)
+        .where(
+            _CUENTA.c.IdEntidad == id_actual(),
+            _CUENTA.c.IdCliente == id_cliente,
+            _SUBPRODUCTO.c.CodigoSubProducto == "APO001-STD",
+        )
+    ).scalar()
+    return total if total is not None else Decimal("0.00")
 
 
 def cierre_anterior(

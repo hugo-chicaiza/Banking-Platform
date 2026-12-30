@@ -13,6 +13,7 @@ from app.core.api.errors import (
 )
 from app.core.api.middleware import ip_cliente
 from app.core.database.db import cooperativa
+from app.core.pdf.respuesta import respuesta_pdf, respuestas_pdf
 from app.core.security.auth import Usuario, UsuarioActual, require_auth, require_roles
 from app.core.security.modulos import require_modulo
 from app.core.security.operador import (
@@ -24,7 +25,7 @@ from app.core.security.operador import (
 from app.modules.aprobaciones import router as aprobaciones
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
-from app.modules.cuentas import aportes, aportes_pago
+from app.modules.cuentas import aportes, aportes_pago, certificados_libro
 from app.modules.parametros.service import hoy
 
 router = APIRouter(
@@ -74,6 +75,47 @@ def consultar_aportes(
     idCuenta: IdCuenta, usuario: Lector, conn: Db
 ) -> aportes.ResumenCertificados:
     return aportes.resumen(conn, idCuenta, exigir_agencia(usuario))
+
+
+_LectoresLibro = ("CAJERO", *_Lectores)
+_EmisoresCopia = ("CAJERO", "ASESOR", "SUPERVISOR", "ADMIN")
+
+
+@router.get(
+    "/cuentas/{idCuenta}/certificados-aportacion",
+    operation_id="CTACertificadosLibro",
+    openapi_extra={"x-roles": list(_LectoresLibro)},
+)
+def consultar_libro(
+    idCuenta: IdCuenta,
+    usuario: Annotated[Usuario, Depends(require_roles(*_LectoresLibro))],
+    conn: Db,
+    response: Response,
+) -> list[certificados_libro.CertificadoAportacion]:
+    """Certificados de la cuenta con su historial de emisión, anulación y redención."""
+    response.headers["Cache-Control"] = "no-store"
+    return certificados_libro.listar(conn, usuario, idCuenta)
+
+
+@router.post(
+    "/cuentas/{idCuenta}/certificados-aportacion/{idCertificado}/copias",
+    operation_id="CTACertificadoCopia",
+    response_class=Response,
+    responses=respuestas_pdf("Certificado de aportación en PDF"),
+    openapi_extra={"x-roles": list(_EmisoresCopia)},
+)
+def emitir_copia(
+    idCuenta: IdCuenta,
+    idCertificado: Annotated[int, Path(gt=0, le=9223372036854775807)],
+    usuario: Annotated[Usuario, Depends(require_roles(*_EmisoresCopia))],
+    conn: Db,
+    request: Request,
+) -> Response:
+    """Cada copia lleva su propio código de verificación."""
+    contenido, numero = certificados_libro.emitir_copia(
+        conn, usuario, idCuenta, idCertificado, ip_cliente(request.scope)
+    )
+    return respuesta_pdf(contenido, f"certificado-{numero}")
 
 
 @router.post(

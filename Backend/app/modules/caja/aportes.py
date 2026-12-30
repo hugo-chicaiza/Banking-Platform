@@ -13,7 +13,8 @@ Lo propio de E7-10 es el tipo ``Aporte_Certificado``, su bandera, su evento ``CA
 (``service._EVENTO_VENTANILLA``) y la plantilla ``APORTE_CERTIFICADO`` del catálogo VENT.
 """
 
-from typing import Final
+from datetime import date
+from typing import Any, Final
 
 from sqlalchemy import Connection
 
@@ -22,14 +23,18 @@ from app.core.security.auth import Usuario
 from app.core.security.operador import exigir_agencia
 from app.modules.caja import service
 from app.modules.caja.schemas import (
+    AporteVentanilla,
+    CertificadoComprobante,
     CertificadosVentanilla,
     Comprobante,
     DepositoVentanilla,
+    MotivoAporteVentanilla,
     RedencionPorPagar,
 )
 from app.modules.contabilidad.repository import obtener_por_id
 from app.modules.cuentas import aportes as certificados
 from app.modules.cuentas import aportes_repository as repo_certificados
+from app.modules.cuentas import certificados_libro as libro
 from app.modules.transacciones import nucleo
 from app.modules.transacciones.dependencias import DependenciasOperacion
 
@@ -43,6 +48,8 @@ class AdaptadorAporte(service.AdaptadorVentanilla):
     }
     # E6-09 verifica en `validar` que la cuenta sea de certificados de la agencia.
     motivos_tolerados = frozenset({"CERTIFICADO_REQUIERE_APORTE_ESPECIALIZADO"})
+    aporte: certificados.AporteValidado | None = None
+    fecha_contable: date | None = None
 
     def validar(
         self, conn: Connection, peticion: nucleo.Peticion, ingreso: bool
@@ -62,11 +69,18 @@ class AdaptadorAporte(service.AdaptadorVentanilla):
         if self.prevalidacion:
             # Misma validación de E6-09, sin auditar un rechazo ni activar la cuenta:
             # la prevalidación no deja rastro (la transacción se revierte de todos modos).
-            certificados.validar_aporte(
-                conn, self.datos.id_cuenta, self.agencia, self.datos.monto, dia["fecha"]
+            self._exigir_motivo(
+                certificados.validar_aporte(
+                    conn,
+                    self.datos.id_cuenta,
+                    self.agencia,
+                    self.datos.monto,
+                    dia["fecha"],
+                )
             )
             return
-        certificados.preparar_aporte(
+        self.fecha_contable = dia["fecha"]
+        self.aporte = certificados.preparar_aporte(
             conn,
             self.datos.id_cuenta,
             self.agencia,
@@ -76,6 +90,62 @@ class AdaptadorAporte(service.AdaptadorVentanilla):
             actor=peticion.id_usuario,
             ip=self.ip,
         )
+        self._exigir_motivo(self.aporte)
+
+    def _exigir_motivo(self, aporte: certificados.AporteValidado) -> None:
+        if (
+            isinstance(self.datos, AporteVentanilla)
+            and self.datos.motivo is not None
+            and self.datos.motivo != aporte.motivo
+        ):
+            raise problema(
+                422,
+                "MOTIVO_NO_CORRESPONDE",
+                "El motivo no corresponde a los aportes del cliente. Vuelva a consultar.",
+            )
+
+    def despues_de_registrar(
+        self, conn: Connection, peticion: nucleo.Peticion, id_transaccion: int
+    ) -> None:
+        super().despues_de_registrar(conn, peticion, id_transaccion)
+        if self.aporte is None or self.fecha_contable is None:
+            raise RuntimeError("Estado interno incompleto de la operación.")
+        libro.emitir(
+            conn,
+            id_cuenta=self.datos.id_cuenta,
+            id_cliente=self.aporte.cliente,
+            id_transaccion=id_transaccion,
+            motivo=self.aporte.motivo,
+            monto=self.datos.monto,
+            fecha=self.fecha_contable,
+        )
+
+    def resultado(
+        self,
+        conn: Connection,
+        peticion: nucleo.Peticion,
+        fila: dict[str, Any],
+        descripcion: str,
+    ) -> Comprobante:
+        return _con_certificado(
+            conn, super().resultado(conn, peticion, fila, descripcion)
+        )
+
+    def resultado_previo(self, conn: Connection, previa: dict[str, Any]) -> Comprobante:
+        return _con_certificado(conn, super().resultado_previo(conn, previa))
+
+
+def _con_certificado(conn: Connection, comprobante: Comprobante) -> Comprobante:
+    emitido = libro.de_transaccion(conn, comprobante.id_transaccion)
+    if emitido is None:
+        return comprobante
+    return comprobante.model_copy(
+        update={
+            "certificado": CertificadoComprobante(
+                id_certificado=emitido.id_certificado, numero=emitido.numero
+            )
+        }
+    )
 
 
 def aportar(
@@ -119,9 +189,14 @@ def certificados_ventanilla(
                 id_redencion=fila["IdRedencion"],
                 monto_autorizado=liquidacion.monto_autorizado,
             )
+    motivo = certificados.motivo_aporte(resumen.total_aportes_cliente)
     return CertificadosVentanilla(
         estado=resumen.estado,
         minimo_primer_aporte=resumen.minimo_primer_aporte,
         monto_adicional_permitido=resumen.monto_adicional_permitido,
         redencion_por_pagar=por_pagar,
+        motivo=MotivoAporteVentanilla(
+            codigo=motivo,
+            nombre=libro.nombre_motivo(conn, motivo, certificados.fecha_contable(conn)),
+        ),
     )

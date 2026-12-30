@@ -560,14 +560,15 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
             "Garante GaranteBien ReporteBuro SituacionFinanciera"
         ),
         "Cuentas": (
-            "AsignacionRedencion Cuenta CuentaAutorizado CuentaEvento "
+            "AsignacionRedencion CertificadoAportacion CertificadoMovimiento "
+            "Cuenta CuentaAutorizado CuentaEvento "
             "InteresCapitalizacion InteresCapitalizacionDetalle InteresDevengado "
             "InteresDia MovimientoTransaccion PagoJudicial PagoRedencion "
             "RedencionAportes Retencion"
         ),
         "Notificaciones": "Aplazamiento Envio EnvioContactoAnterior Intento OrdenCanal",
         "Reportes": "Ejecucion",
-        "Seguridad": "AprobacionAplicada",
+        "Seguridad": "AprobacionAplicada CodigoVerificacion",
         "Tarjeta": (
             "CambioPINATMAplicado EnviosTarjeta SolicitudAprobacionPendiente "
             "Tarjeta TarjetaHis"
