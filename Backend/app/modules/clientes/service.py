@@ -10,6 +10,7 @@ from fastapi import HTTPException
 from sqlalchemy import Connection
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import DE_CORREO, DE_NOMBRE, DE_RAZON_SOCIAL, exigir
 from app.core.security import audit
 from app.core.security.operador import RegistroAuditado
 from app.modules.aprobaciones.contratos import SolicitudAceptada
@@ -359,6 +360,16 @@ def editar_cliente(
             if valor != getattr(actual, campo)
         }
         sensibles = {c: v for c, v in cambios.items() if c in CAMPOS_SENSIBLES}
+        # En una persona jurídica "nombres" guarda la razón social
+        nombre = DE_NOMBRE if actual.tipo_cliente == "Natural" else DE_RAZON_SOCIAL
+        exigir(
+            cambios,
+            nombres=nombre,
+            apellidos=DE_NOMBRE,
+            razon_social=DE_RAZON_SOCIAL,
+            nombre_comercial=DE_RAZON_SOCIAL,
+            email=DE_CORREO,
+        )
         if sensibles and len(sensibles) != len(cambios):
             raise problema(
                 422,
@@ -839,7 +850,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         raise problema(
             400,
             "FILTRO_REQUERIDO",
-            "Indica documento, nombre, correo, estado o agencia para buscar.",
+            "Indica documento, nombre, teléfono, correo, estado o agencia para buscar.",
         )
     campo, direccion = _orden_clientes(filtros.sort)
     filas, total = repository.consultar_clientes(
@@ -847,6 +858,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         nombre=filtros.nombre,
         identificacion=filtros.identificacion,
         email=filtros.email,
+        telefono=filtros.telefono,
         id_agencia_registro=filtros.id_agencia_registro,
         tipo_cliente=filtros.tipo_cliente,
         estado=filtros.estado,
@@ -1058,7 +1070,7 @@ def registrar_cliente(
         HTTPException 422 TIPO_PERSONA_INVALIDO
         HTTPException 422 CATALOGO_INVALIDO
     """
-    from app.modules.clientes import documentos_identidad
+    from app.modules.clientes import documentos_identidad, ficha_unica
 
     tutor = payload.tutor if isinstance(payload, tutores.ClienteAlta) else None
     fecha = hoy()
@@ -1155,6 +1167,10 @@ def registrar_cliente(
             payload.fecha_vencimiento,
             principal=True,
         )
+        if payload.tipo_cliente == "Natural":
+            ficha_unica.enlazar_garantes(
+                conn, cliente_dict["id_cliente"], actor=creado_por, ip=direccion_ip
+            )
         if tutor is not None:
             relacion = tutores.registrar_tutor_inicial(
                 conn, cliente_dict["id_cliente"], tutor, creado_por, fecha

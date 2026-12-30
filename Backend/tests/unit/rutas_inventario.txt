@@ -5,6 +5,8 @@
 # /catalogos/administracion/{clave} es «entidad»: solo exige la concesión si la clave es
 # de un catálogo común, y lo comprueban las pruebas de catálogos.
 # Las rutas sin sesión van en PUBLICAS, en la prueba, con su motivo.
+entidad GET /api/v1/notificaciones/alertas-negocio/pendientes
+entidad GET /api/v1/notificaciones/alertas-negocio/responsables
 entidad POST /api/v1/agencias
 entidad GET /api/v1/agencias/{id_agencia}
 entidad PATCH /api/v1/agencias/{id_agencia}
@@ -52,6 +54,9 @@ entidad POST /api/v1/atm/terminales/{idATM}/cuadres
 entidad POST /api/v1/atm/terminales/{idATM}/descargas
 entidad PATCH /api/v1/atm/terminales/{idATM}/estado
 entidad GET /api/v1/atm/terminales/{idATM}/gavetas
+entidad POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/atender
+entidad POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar
+entidad POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/tomar
 entidad PUT /api/v1/atm/terminales/{idATM}/gavetas/{numeroGaveta}
 entidad GET /api/v1/atm/terminales/{idATM}/historial-estados
 entidad GET /api/v1/atm/terminales/{idATM}/transacciones
@@ -199,9 +204,14 @@ entidad GET /api/v1/clientes/registro/requisitos
 entidad GET /api/v1/clientes/registro/tutores/{idTutor}/correo
 entidad POST /api/v1/clientes/reincorporaciones
 entidad POST /api/v1/clientes/validaciones/documento
+entidad POST /api/v1/clientes/validaciones/parecidos
 entidad GET /api/v1/clientes/{idCliente}
 entidad GET /api/v1/clientes/{idCliente}/campos-adicionales
 entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales
+entidad GET /api/v1/clientes/{idCliente}/consultas-externas
+entidad POST /api/v1/clientes/{idCliente}/consultas-externas
+entidad POST /api/v1/clientes/{idCliente}/consultas-externas/consentimientos
+entidad DELETE /api/v1/clientes/{idCliente}/consultas-externas/consentimientos/{idConsentimiento}
 entidad GET /api/v1/clientes/{idCliente}/campos-adicionales/personales
 entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales/personales
 entidad POST /api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion
@@ -402,8 +412,27 @@ entidad GET /api/v1/cuentas/{idCuenta}/saldo
 entidad POST /api/v1/cuentas/{idCuenta}/subproducto
 entidad GET /api/v1/cuentas/{idCuenta}/subproductos-destino
 entidad GET /api/v1/institucion/sesion
+entidad GET /api/v1/notificaciones/alertas-negocio
+entidad GET /api/v1/notificaciones/alertas-negocio/{idAlerta}
 entidad GET /api/v1/notificaciones/envios
 entidad GET /api/v1/notificaciones/envios/{idEnvio}
+entidad GET /api/v1/notificaciones/plantillas/catalogo
+entidad GET /api/v1/notificaciones/plantillas
+entidad GET /api/v1/notificaciones/plantillas/{idPlantilla}
+entidad POST /api/v1/notificaciones/plantillas/vista-previa
+entidad POST /api/v1/notificaciones/plantillas/versiones
+entidad PUT /api/v1/notificaciones/plantillas/versiones/{idVersion}
+entidad POST /api/v1/notificaciones/plantillas/versiones/{idVersion}/descarte
+entidad POST /api/v1/notificaciones/plantillas/versiones/{idVersion}/solicitud
+entidad POST /api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos
+entidad DELETE /api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos/{idAdjunto}
+entidad GET /api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos/{idAdjunto}/contenido
+entidad GET /api/v1/notificaciones/clientes/{idCliente}/preferencias
+entidad PUT /api/v1/notificaciones/clientes/{idCliente}/preferencias
+entidad POST /api/v1/notificaciones/clientes/{idCliente}/preferencias/simulacion
+entidad POST /api/v1/notificaciones/clientes/{idCliente}/suscripciones
+entidad GET /api/v1/notificaciones/reglas-negocio
+entidad PUT /api/v1/notificaciones/reglas-negocio/{codigo}
 entidad GET /api/v1/organizacion/actividades-oficina
 entidad GET /api/v1/organizacion/actividades-oficina/transacciones-interbancarias
 entidad PUT /api/v1/organizacion/actividades-oficina/{tipoAgencia}
@@ -433,6 +462,7 @@ entidad POST /api/v1/organizacion/encargos/{id_encargo}/revocar
 entidad GET /api/v1/organizacion/entidad
 entidad PATCH /api/v1/organizacion/entidad
 entidad POST /api/v1/organizacion/entidad
+entidad POST /api/v1/organizacion/entidad/operacion-terceros
 entidad GET /api/v1/organizacion/entidad/segmentos
 entidad POST /api/v1/organizacion/entidad/segmentos
 entidad POST /api/v1/organizacion/ocupaciones
@@ -480,6 +510,9 @@ plataforma POST /api/v1/plataforma/entidades
 plataforma PATCH /api/v1/plataforma/entidades/{idEntidad}
 plataforma GET /api/v1/plataforma/entidades/{idEntidad}/modulos
 plataforma POST /api/v1/plataforma/entidades/{idEntidad}/inicializacion
+plataforma GET /api/v1/plataforma/entidades/{idEntidad}/administradores
+plataforma POST /api/v1/plataforma/entidades/{idEntidad}/administradores
+plataforma POST /api/v1/plataforma/entidades/{idEntidad}/administradores/{idUsuario}/invitacion
 plataforma PUT /api/v1/plataforma/entidades/{idEntidad}/modulos
 plataforma POST /api/v1/plataforma/entidades/{idEntidad}/organizacion
 plataforma GET /api/v1/plataforma/modulos
@@ -533,6 +566,11 @@ entidad POST /api/v1/reportes/{codigo}/exportacion
 entidad POST /api/v1/reportes/{codigo}/vista
 entidad GET /api/v1/seguridad/accesos/configuracion
 entidad PATCH /api/v1/seguridad/accesos/configuracion
+entidad POST /api/v1/seguridad/certificaciones/campanas
+entidad GET /api/v1/seguridad/certificaciones/campanas
+entidad GET /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos
+entidad PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/confirmacion
+entidad PUT /api/v1/seguridad/certificaciones/campanas/{id_campana}/accesos/{id_acceso}/retiro
 entidad GET /api/v1/seguridad/directorio-agencias
 entidad GET /api/v1/seguridad/directorio-usuarios
 entidad POST /api/v1/seguridad/directorio-usuarios/busqueda

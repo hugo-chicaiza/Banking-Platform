@@ -6,7 +6,25 @@
 
 Enviar la cookie de sesión con el cliente habitual y conservar las protecciones de origen. La entidad se toma de la sesión. Nunca enviar IdEntidad, el identificador de WorkOS ni una contraseña. El identificador usuario es el entero institucional.
 
-El administrador con acceso a usuarios.administrar y permiso seg:directorio:solicitar propone cambios. Una persona distinta con seg:directorio:aprobar decide en la bandeja. La sincronización manual requiere seg:directorio:sincronizar. No ofrecer cambios sobre la cuenta propia.
+### Autorización del directorio y baja laboral
+
+Usar [OpenAPI de SEG-I04](seg-i04.openapi.json), [usuarios](../contract/usuarios.json) y [E0-08](../contract/aprobaciones.json). El acceso global aquí siempre está limitado a la entidad autenticada. Se aplica la regla existente de `Actor.global_admin`, que exige ADMIN y excluye las combinaciones con CAJERO o ASESOR. Un rol adicional distinto de esos dos no concede permisos por sí solo.
+
+| Acción | Condición de presentación y autorización |
+|---|---|
+| Consultar ficha | Función `usuarios.consultar`. Para leer `/{idUsuario}/acceso` se exige ADMIN y la función `usuarios.administrar` cuando el control de funciones está activo. |
+| Proponer alta, cambio o baja | Administración de usuarios, ADMIN global y `seg:directorio:solicitar`. No ofrecer cambios ni bajas propias. |
+| Aprobar o rechazar | E0-08, ADMIN global y `seg:directorio:aprobar` directo. Excluir solicitante y persona afectada. Un encargo por sí solo no habilita esta decisión. |
+| Sincronizar manualmente | Administración de usuarios, ADMIN global y `seg:directorio:sincronizar` en sesión y al revalidar. Procesa la entidad completa. No es un requisito para presentar solicitudes. |
+| Desbloquear | Administración de usuarios, ADMIN global y `seg:personal:desbloquear`. Solo para otra persona activa, sin baja, con bloqueo e identidad acreditada recientemente. |
+
+En `DetalleUsuarioPage` y `useDirectorio`, reutilizar la comprobación de funciones y el cliente autenticado. Separar la visibilidad de solicitar, sincronizar y desbloquear. En la bandeja usar `puedeAprobar`, `puedeRechazar` y `puedeCancelar` del detalle actual, además de los requisitos de la acción. No comparar identificadores institucionales con identificadores externos. No enviar roles del operador, permisos, organización o entidad en la carga.
+
+Si `GET /api/v1/usuarios/{idUsuario}/acceso` devuelve `baja` distinta de null, deshabilitar reactivación y desbloqueo. `PATCH /api/v1/usuarios/{idUsuario}` con `{"estado":"Activo"}` devuelve 409 `BAJA_PERSONAL_REGISTRADA` en ese caso. Una inactivación administrativa sin baja conserva sus validaciones habituales. Un fallo al consultar la ficha no acredita que la baja esté ausente.
+
+Para 403, refrescar autorización sin reintentar automáticamente. Para 409 `VINCULO_CAMBIO`, revisar la identidad del solicitante. Ante un cambio de permisos la solicitud puede cancelarse y debe releerse. Mantener el código de soporte copiable del componente estándar, usando `traceId` o `X-Request-Id`. Las peticiones sucesivas se vinculan por `idSolicitud`.
+
+Una decisión previa por encargo que aún esté pendiente de sincronización no se aplica con los nuevos criterios. Mostrar el procesamiento parcial, conservar la evidencia y solicitar revisión del caso. No generar otro movimiento automáticamente ni reinterpretar la decisión como directa.
 
 ### Solicitar un cambio
 
@@ -24,7 +42,7 @@ Para cambiar vigencia enviar el conjunto completo de roles y ambas fechas que de
 {"accion":"Cambio","usuario":42,"roles":["CAJERO"],"desde":"2026-12-01T00:00:00-05:00","hasta":"2026-12-28T00:00:00-05:00","soporte":false}
 ```
 
-Si la interfaz pide el último día autorizado, convertir al inicio del día siguiente en la zona de la entidad. Un fin ya transcurrido impide ingresar una vez aplicado el movimiento.
+Si la interfaz pide el último día autorizado, convertir al inicio del día siguiente en la zona de la entidad. Precargar roles y fechas. La sincronización rechaza un período ya vencido. Para una salida inmediata usar Baja con aprobación independiente.
 
 Para Alta enviar accion igual a Alta y el objeto alta con username, nombres, apellidos, email, cedula, idAgencia y rol. El esquema UsuarioCreate describe el formato y las agencias adicionales. El alta usa invitación. No enviar usuario ni roles en la raíz para esta acción.
 
@@ -74,6 +92,28 @@ Si el cliente utiliza directamente la bandeja, enviar una solicitud por clave me
 
 HTTP 202 devuelve `idSolicitud`. Mostrar pendiente y conservar el valor vigente. Otra persona autorizada con `parametros:aprobar` consulta `GET /api/v1/aprobaciones/{idSolicitud}` y decide en la bandeja habitual. Para aprobar usa `POST /api/v1/aprobaciones/{idSolicitud}/aprobar` con `{}` o un comentario. Consultar de nuevo al entrar en vigor. Si el servidor devuelve 422, revisar rango y fechas. Una propuesta futura no modifica la política actual.
 
+### Comparación Antes/Después en E0-08
+
+[Contrato para políticas de acceso](seg-1069.openapi.json) · [Contrato de aprobaciones](../contract/aprobaciones.json). El esquema condicional de OpenAPI 3.1 está en la respuesta 200 de `GET /api/v1/aprobaciones/{idSolicitud}`. Se aplica a `PAR-EDITAR`, objetivo `Parametro`, para las cuatro claves de la tabla. El máximo de intentos aprobado en #1069 es tres. El ejemplo de cinco de la redacción inicial de #1071 quedó desactualizado.
+
+1. Mostrar la clave o su etiqueta una vez en el encabezado. Usar el detalle congelado de la solicitud incluso si ya se ejecutó. Consultar el historial actual del panel por separado.
+2. Tomar la fecha D de `despues.vigenciaDesde`. En `antes.valores` buscar la fila con `vigenciaDesde <= D` y fin nulo o `vigenciaHasta >= D`. Las fechas de parámetros son días de calendario inclusivos en formato AAAA-MM-DD. Evitar conversiones de zona horaria. Una fila programada para el futuro puede ser la aplicable en D.
+3. Si no hay coincidencias, mostrar «Sin valor anterior vigente». Si hay varias o faltan datos obligatorios, informar que no se puede determinar el valor anterior y permitir revisar el historial sin elegir arbitrariamente.
+4. Entregar al comparador únicamente valor, inicio y fin de cada lado. Leer el nuevo valor de `despues.valor`. Interpretar la ausencia de `despues.vigenciaHasta` como «Sin fecha límite» solo al presentar. Mostrar fechas aunque el valor sea igual y señalar únicamente diferencias reales. No duplicar la fila «Valores». Conservar la lista original en una sección de historial.
+5. Una vez ejecutada, la programación cierra la fila solapada el día previo a D. No anticipar ese cierre en la columna Antes. La vigencia de acceso del usuario tiene reglas distintas de las fechas de estos parámetros.
+
+Ejemplo para el historial incluido en OpenAPI
+
+| Campo | Antes | Después |
+|---|---|---|
+| Valor | 3 | 2 |
+| Vigente desde | 01/12/2026 | 30/12/2026 |
+| Vigente hasta | 31/12/2026 | Sin fecha límite |
+
+El panel requiere ADMIN para proponer. Respetar `puedeAprobar`, `puedeRechazar` y `puedeCancelar` del servidor. La decisión exige una persona independiente autorizada. No reenviar el objeto de comparación ni calcular HashContenido en el navegador. Con 403 o 404 retirar las acciones no disponibles. Con 409 por integridad detener la decisión y escalar. Ante un error mostrar y permitir copiar el código de soporte con el componente existente, usando `traceId` de Problem Details o `X-Request-Id`. Evitar registrar el contenido de la solicitud.
+
+Referencias de revisión de #1071 y SEG-I04 · K-ACC-01, K-DAT-06, K-REG-02, K-REG-04, K-SEG-15. La prueba de contrato verifica la respuesta y su integridad. El funcionamiento visual y la recepción de eventos externos requieren evidencia independiente.
+
 ## Consulta y desbloqueo en DetalleUsuarioPage
 
 `GET /api/v1/usuarios/{idUsuario}/acceso` devuelve la política individual y el estado del usuario. Ejemplo durante un bloqueo temporal.
@@ -96,3 +136,27 @@ El titular se autentica con el flujo habitual de AuthKit después del bloqueo. E
 `POST /api/v1/usuarios/{idUsuario}/acceso/desbloquear` recibe únicamente `{"referencia":"CASO-123"}`. Usar de 4 a 60 letras ASCII, números, guion o guion bajo, con inicio alfanumérico. Evitar datos personales y secretos. No enviar un indicador de identidad verificada. HTTP 204 consume la evidencia y exige nuevo ingreso. Un 409 requiere actualizar la ficha y comprobar la evidencia. La operación no reactiva cuentas, cambia fechas ni recupera sesiones antiguas.
 
 Mantener el MFA existente. Excepciones y factores por perfil siguen en #1068. El conteo automático de fallos reales de AuthKit requiere una fuente inequívoca habilitada. Para probar la ficha local usar el laboratorio SQL, sin añadir endpoints de simulación.
+
+### Comparación de SEG-DIRECTORIO · #1070
+
+Tras el 202 de `POST /api/v1/usuarios/directorio/movimientos`, conservar `idSolicitud`.
+Abrir o recuperar el detalle con `GET /api/v1/aprobaciones/{idSolicitud}` antes de decidir.
+Aplicar esta presentación solo a `codigoTransaccion=SEG-DIRECTORIO`.
+Reutilizar las filas del comparador de #1071 con una clave por campo. Aquí los valores
+son directos en `antes` y `despues`. No buscar `valores` ni consultar la ficha actual.
+
+| Movimiento | Presentación |
+|---|---|
+| Alta | `antes.existe=false` significa cuenta nueva. Mostrar `persona` del detalle al decisor, con identificación enmascarada, agencia principal, agencias asignadas, rol, estado de invitación, vigencias y soporte. No guardar datos personales en almacenamiento del navegador. |
+| Cambio | Comparar `roles` como conjunto, `estado`, `agencia`, `desde`, `hasta` y `soporte`. Mostrar también los roles sin cambios. Usar `idObjetivo` como referencia institucional. |
+| Baja | Mostrar la foto anterior y el paso a Inactivo, sin roles y con revocación de agencias. `finInmediato=true` indica fin al ejecutar, incluso con `hasta=null`. El indicador de soporte conservado no habilita acceso. |
+
+Comparar instantes con su zona y mostrar fecha y hora en America/Guayaquil.
+Un inicio nulo indica ausencia de límite inferior y un fin nulo indica ausencia de límite superior, salvo baja.
+Mostrar `false` como «No» y una lista vacía como «Sin roles». Una clave ausente en una foto histórica indica «Información histórica no disponible».
+
+Usar por separado `puedeAprobar`, `puedeRechazar` y `puedeCancelar`. No habilitar aprobación con datos incompletos.
+Ante HTTP 409 `COMPARACION_INCOMPLETA`, recargar el detalle y ofrecer únicamente rechazo o cancelación autorizados.
+Si se necesita el cambio, presentar una nueva solicitud después de cerrar la anterior. No reintentar la decisión automáticamente.
+Usar las rutas de [E0-08](../contract/aprobaciones.json) y el componente existente de código de soporte copiable
+con `traceId` o `X-Request-Id`. No mostrar el contenido interno ni registrar el detalle en telemetría.

@@ -69,7 +69,11 @@ def test_alta_doc_secundario_conserva_identidad_y_audita(
         fecha_vencimiento=date(2030, 1, 1),
         motivo="Pasaporte secundario verificado",
     )
-    respuesta = gestion.agregar(MagicMock(), 42, datos, HOY, 1, "127.0.0.1")
+    enlazar = MagicMock()
+    monkeypatch.setattr(gestion.ficha_unica, "enlazar_garantes", enlazar)
+    conn = MagicMock()
+    respuesta = gestion.agregar(conn, 42, datos, HOY, 1, "127.0.0.1")
+    enlazar.assert_called_once_with(conn, 42, actor=1, ip="127.0.0.1")
     assert respuesta.id_documento == 79
     assert respuesta.numero != ficha["numero"]
     assert insertar.call_args.kwargs["principal"] is False

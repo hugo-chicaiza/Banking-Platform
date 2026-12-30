@@ -13,6 +13,7 @@ from app.core.security.plataforma import es_administrador_id
 from app.modules.aprobaciones.identidad import Actor
 
 ROL_ADMIN = "ADMIN"
+DIRECTORIO = "SEG-DIRECTORIO"
 # Los cambios de privilegios, parámetros sensibles y fondos judiciales
 # conservan su permiso explícito también durante una recuperación.
 APROBACION_EXPLICITA = frozenset(
@@ -117,7 +118,17 @@ class Operacion:
         Callable[[Connection, dict[str, Any], dict[str, Any]], None] | None
     ) = None
 
+    comparacion_completa: Callable[[dict[str, Any]], bool] | None = None
+
+    def permite_intervenir(self, actor: Actor, objetivo: str | None) -> bool:
+        """En Directorio el afectado no propone, aprueba ni rechaza su movimiento."""
+        return self.codigo != DIRECTORIO or (
+            bool(objetivo) and actor.global_admin and objetivo != str(actor.id_interno)
+        )
+
     def permite_aprobar(self, actor: Actor) -> bool:
+        if self.codigo == DIRECTORIO and not actor.global_admin:
+            return False
         return self._permite_por_acceso(actor) and (
             not self.solo_plataforma or es_administrador_id(actor.id_interno)
         )

@@ -1,6 +1,6 @@
 # E9-05 · Garantes y bienes
 
-En **Clientes → Ficha → Solicitudes de crédito → Registrar garantes y bienes**, el asesor puede seleccionar a un cliente existente o registrar a una persona externa. Para el externo se registra el consentimiento y se valida el documento con el catálogo de identidad. Los bienes inmuebles requieren los datos de escritura.
+En **Clientes → Ficha → Solicitudes de crédito → Registrar garantes y bienes**, el asesor puede seleccionar a un cliente existente o registrar a una persona externa. Para el externo se registra el consentimiento y se valida el documento con el catálogo de identidad. Si después se hace cliente, conserva su registro de garante, enlazado a su ficha (`CLI-I02-identidad-fusiones.md`). Los bienes inmuebles requieren los datos de escritura.
 
 Al registrar una solicitud o desde su detalle se puede vincular un garante. El backend verifica el alcance de agencia, que el garante sea distinto del deudor, mayor de edad, tenga consentimiento vigente y esté por debajo del límite de solicitudes o créditos activos respaldados. La evaluación y el vínculo de una solicitud nueva se guardan juntos. El garante no cambia el límite de capacidad de pago. Las escrituras quedan auditadas con el ID de traza de la petición.
 

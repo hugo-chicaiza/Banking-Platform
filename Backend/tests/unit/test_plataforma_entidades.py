@@ -339,6 +339,28 @@ def test_la_activacion_exige_ajuste_y_bases_locales_desechables(cambios):
     assert _ajustes(**cambios).permite_activar_entidades is False
 
 
+_DEV = "x.database.windows.net"
+
+
+def test_un_servidor_de_desarrollo_nombrado_tambien_permite_activar():
+    compartidos = {
+        "cooperativa_db_server": _DEV,
+        "seguridad_db_server": _DEV,
+        "cooperativa_db_name": "CooperativaDB",
+        "seguridad_db_name": "SeguridadDB",
+    }
+    assert _ajustes(**compartidos).permite_activar_entidades is False
+    nombrado = compartidos | {
+        "activacion_entidades_servidores_dev": f" {_DEV.upper()} "
+    }
+    assert _ajustes(**nombrado).permite_activar_entidades is True
+    for cambios in (
+        {"seguridad_db_server": "otro.database.windows.net"},
+        {"activacion_entidades_habilitada": False},
+    ):
+        assert _ajustes(**(nombrado | cambios)).permite_activar_entidades is False
+
+
 @pytest.mark.parametrize("entorno", ["production", "staging"])
 def test_el_ajuste_impide_arrancar_fuera_de_development(entorno):
     with pytest.raises(ValidationError, match="solo se permite en development"):
@@ -352,11 +374,13 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
     cliente.post(URL, json=ALTA)
     estado = SimpleNamespace(
         matriz="001",
-        admin=7,
+        admin=[7, 8],
         cooperativa=dict(APTA),
         seguridad=dict(APTA),
         accesos={"Funciones": 4, "Pestanas": 2},
         leidas=[],
+        sin_vinculo=[],
+        invitados=set(),
     )
     plantilla = {"Funciones": 4, "Pestanas": 2}
 
@@ -368,7 +392,7 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
     def matriz(_conn):
         return estado.matriz
 
-    def admin(_conn, *, habilitado=False):
+    def admin(_conn, *, habilitado=False, vinculados=()):
         assert habilitado
         return estado.admin
 
@@ -380,7 +404,11 @@ def activable(monkeypatch, cliente, base, workos, concedido, eventos_auditados):
         service, "_transaccion_entidad_seguridad", lambda: conexion("seguridad")
     )
     monkeypatch.setattr(repository, "matriz_activa", matriz)
-    monkeypatch.setattr(repository, "primer_administrador_id", admin)
+    monkeypatch.setattr(repository, "administradores", admin)
+    monkeypatch.setattr(
+        repository, "administradores_sin_vinculo", lambda _c: estado.sin_vinculo
+    )
+    monkeypatch.setattr(service, "_puede_entrar", lambda e: e in estado.invitados)
     monkeypatch.setattr(repository, "aislamiento", lambda c: getattr(estado, c))
     monkeypatch.setattr(
         repository,
@@ -406,7 +434,8 @@ def test_activa_la_segunda_cooperativa_completa(cliente, base, activable):
     "dano,falta",
     [
         ({"matriz": None}, "sembrar"),
-        ({"admin": None}, "administrador"),
+        ({"admin": []}, "dos administradores"),
+        ({"admin": [7]}, "dos administradores"),
         ({"cooperativa": APTA | {"Motor": 5}}, "Azure"),
         ({"seguridad": APTA | {"Motor": 8}}, "Azure"),
         ({"seguridad": APTA | {"Motor": None}}, "Azure"),
@@ -429,6 +458,19 @@ def test_cada_comprobacion_previa_impide_activar(
     assert falta in respuesta.json()["detail"]
     assert base.filas[2]["Estado"] == "I"
     assert eventos_auditados[-1].resultado == "Fallido"
+
+
+def test_un_administrador_nunca_invitado_no_cuenta_para_activar(
+    cliente, base, activable
+):
+    activable.sin_vinculo = [(8, "segunda", "segunda@ejemplo.invalid")]
+
+    rechazada = cliente.patch(f"{URL}/2", json={"estado": "A"})
+    assert rechazada.json()["code"] == "ACTIVACION_INCOMPLETA"
+    assert "dos administradores" in rechazada.json()["detail"]
+
+    activable.invitados.add("segunda@ejemplo.invalid")
+    assert cliente.patch(f"{URL}/2", json={"estado": "A"}).status_code == 200
 
 
 def test_sin_organizacion_no_se_activa(cliente, base, activable):
@@ -464,9 +506,17 @@ def test_solo_cuenta_un_administrador_que_pueda_entrar(monkeypatch, estado, entr
             text("INSERT INTO Organizacion.Usuarios VALUES (7, NULL, 'ADMIN', :e, 2)"),
             {"e": estado},
         )
-        assert repository.primer_administrador_id(conn) == 7
-        habilitado = repository.primer_administrador_id(conn, habilitado=True)
-        assert habilitado == (7 if entra else None)
+        assert repository.administradores(conn) == [7]
+        habilitado = repository.administradores(conn, habilitado=True)
+        assert habilitado == ([7] if entra else [])
+        conn.exec_driver_sql("ALTER TABLE Organizacion.Usuarios ADD NombreUsuario")
+        conn.exec_driver_sql("ALTER TABLE Organizacion.Usuarios ADD Email")
+        conn.exec_driver_sql(
+            "UPDATE Organizacion.Usuarios SET NombreUsuario='a', Email='a@x.invalid'"
+        )
+        assert repository.administradores_sin_vinculo(conn) == (
+            [(7, "a", "a@x.invalid")] if entra else []
+        )
     motor.dispose()
 
 

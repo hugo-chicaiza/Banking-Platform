@@ -300,9 +300,12 @@ def test_body_invalido_se_rechaza_antes_de_sql(ctx, datos):
     ],
 )
 def test_longitudes_maximas(ctx, campo, limite):
-    assert ctx.cliente.patch(RUTA, json={campo: "X" * limite}).status_code == 200
+    # El correo que cambia además debe tener forma de correo
+    cola = "@example.com" if campo == "email" else ""
+    valor = "X" * (limite - len(cola)) + cola
+    assert ctx.cliente.patch(RUTA, json={campo: valor}).status_code == 200
     ctx.escribir.reset_mock()
-    r = ctx.cliente.patch(RUTA, json={campo: "X" * (limite + 1)})
+    r = ctx.cliente.patch(RUTA, json={campo: "X" + valor})
     assert r.status_code == 400 and r.json()["code"] == "DATOS_INVALIDOS"
     ctx.escribir.assert_not_called()
 
@@ -530,3 +533,19 @@ def test_metodo_anterior_de_creacion_responde_405(ctx_creacion):
     assert r.status_code == 405
     ctx_creacion.leer.assert_not_called()
     ctx_creacion.insertar.assert_not_called()
+
+
+def test_datos_guardados_sin_la_forma_nueva_no_impiden_editar(ctx):
+    ctx.fila.update(representante_legal="R", email="a@b.co")
+    r = ctx.cliente.patch(
+        RUTA,
+        json={"representanteLegal": "R", "email": "a@b.co", "nombreComercial": "Otro"},
+    )
+    assert r.status_code == 200, r.text
+    r = ctx.cliente.patch(RUTA, json={"representanteLegal": "B"})
+    assert r.status_code == 422 and r.json()["code"] == "DATOS_INVALIDOS"
+
+
+def test_el_nombre_comercial_que_cambia_no_puede_ser_una_sola_letra(ctx):
+    r = ctx.cliente.patch(RUTA, json={"nombreComercial": "A"})
+    assert r.status_code == 422 and r.json()["code"] == "DATOS_INVALIDOS", r.text

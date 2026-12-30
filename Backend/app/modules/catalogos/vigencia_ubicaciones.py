@@ -6,14 +6,22 @@ from app.modules.catalogos.vigencias import instalada
 from app.modules.parametros.service import hoy
 
 
-def pais_seleccionable(conn: Connection, codigo: str) -> bool:
-    sql = "SELECT 1 FROM Catalogo.Paises WHERE CodigoPais = :codigo"
+def pais_seleccionable(
+    conn: Connection, codigo: str, *, bloquear: bool = False
+) -> bool:
+    sql = (
+        "SELECT 1 FROM Catalogo.Paises WITH (HOLDLOCK) WHERE CodigoPais = :codigo"
+        if bloquear
+        else "SELECT 1 FROM Catalogo.Paises WHERE CodigoPais = :codigo"
+    )
     params = {"codigo": codigo}
     if instalada(conn, "Catalogo.Paises"):
         sql += """ AND Estado='A'
             AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
             AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
         return conn.execute(text(sql), {**params, "fecha": hoy()}).first() is not None
+    if bloquear:
+        sql += " AND Estado='A'"
     return conn.execute(text(sql), params).first() is not None
 
 

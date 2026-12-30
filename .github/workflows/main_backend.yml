@@ -69,6 +69,16 @@ jobs:
       # 2. Refer to sample workflows for alternative deployment strategies: https://github.com/Azure/actions-workflow-samples/tree/master/AppService
       
 
+  atestacion:
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/atestacion.yml
+    with:
+      obligatoria: true
+
   deploy:
     runs-on: ubuntu-latest
     needs: build

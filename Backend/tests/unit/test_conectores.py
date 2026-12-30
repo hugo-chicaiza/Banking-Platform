@@ -29,6 +29,11 @@ from app.integrations.conectores.identidad import IDENTIDAD, ConsultaIdentidad
 from app.integrations.conectores.proveedor import ConectorProveedor
 from app.integrations.conectores.simulador import Caso
 from app.integrations.conectores.sri import SRI, ComprobanteFirmado
+from app.integrations.conectores.sri_contribuyente import (
+    SRI_CONTRIBUYENTE,
+    ConsultaContribuyente,
+    contribuyente_simulado,
+)
 
 URL = "https://proveedor.example/consulta"
 PERMITIDOS = (Destino("proveedor.example", "/consulta"),)
@@ -77,6 +82,12 @@ EJEMPLOS = {
         SRI,
         ComprobanteFirmado(clave_acceso=CLAVE, xml=b"<factura/>"),
         "COMPROBANTE_RECHAZADO",
+    ),
+    "SRI_CONTRIBUYENTE": Ejemplo(
+        contribuyente_simulado,
+        SRI_CONTRIBUYENTE,
+        ConsultaContribuyente(ruc=CEDULA + "001"),
+        "CONTRIBUYENTE_NO_ENCONTRADO",
     ),
 }
 
@@ -304,6 +315,24 @@ def test_registros_y_errores_sin_datos_personales(caplog):
     assert error.value.__suppress_context__
     assert CEDULA not in visible
     assert "PERSONA DE PRUEBA" not in visible
+
+
+def test_ruc_no_sale_en_la_traza_y_la_respuesta_debe_corresponder(registros):
+    consulta = EJEMPLOS["SRI_CONTRIBUYENTE"].solicitud
+    salida = contribuyente_simulado().ejecutar(consulta)
+    assert isinstance(salida, Aceptada) and salida.simulado
+    otro_ruc = "9900000002001"  # dato-sintetico: provincia inexistente
+    falsa = mensajes.escribir(
+        "respuesta",
+        {"estado": "ACEPTADA", "ruc": otro_ruc, "estado_inscripcion": "ACTIVO"},
+    )
+    transporte: Any = SimpleNamespace(simulado=True, enviar=lambda _: falsa)
+    with pytest.raises(RespuestaMalFormada):
+        ConectorProveedor(SRI_CONTRIBUYENTE, transporte).ejecutar(consulta)
+
+    visible = f"{registros.text}{consulta!r}{salida!r}"
+    assert consulta.ruc not in visible
+    assert otro_ruc not in visible
 
 
 # --- Transporte HTTPS ----------------------------------------------------------------
