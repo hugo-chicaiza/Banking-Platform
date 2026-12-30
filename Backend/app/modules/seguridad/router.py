@@ -25,7 +25,7 @@ from app.core.security.auth import (
     require_auth,
     require_roles,
 )
-from app.modules.seguridad import accesos, funciones, service
+from app.modules.seguridad import accesos, certificacion_api, funciones, service
 from app.modules.seguridad.funciones_schemas import (
     CambiosFunciones,
     ConfiguracionFunciones,
@@ -60,6 +60,7 @@ Admin = Annotated[Usuario, Depends(require_roles("ADMIN"))]
 Db = Annotated[Connection, Depends(seguridad)]
 SlugPath = Annotated[str, Path(pattern=r"^[a-z0-9][a-z0-9_.:-]{0,63}$")]
 _ADMIN = {"x-roles": ["ADMIN"]}
+router.include_router(certificacion_api.router)
 
 
 @router.get(
