@@ -355,6 +355,9 @@ class Falso(e.Ensayo):
     def restaurar_b(self):
         self.anotar("restaurar b")
 
+    def fuga_por_api(self):
+        self.anotar("fuga por API")
+
 
 def correr(tmp_path, estados, **opciones) -> Falso:
     falso = Falso(tmp_path, dict(zip(e.BASES, estados, strict=True)), **opciones)
@@ -558,7 +561,7 @@ def test_fase3_completa_solo_si_no_queda_nada_que_cambiar(monkeypatch):
 # --- Cooperativa 2 con datos -------------------------------------------------------
 
 _DATOS = ["preparar datos", "semillas", "sinteticos", "consultar"]
-_DATOS += ["fuga cooperativa", "fuga seguridad", "restaurar b"]
+_DATOS += ["fuga cooperativa", "fuga seguridad", "fuga por API", "restaurar b"]
 
 
 @pytest.fixture(autouse=True)
