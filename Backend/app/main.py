@@ -58,6 +58,7 @@ from app.modules.plataforma.router import router as plataforma_router
 from app.modules.productos.router import router as productos_router
 from app.modules.reportes.router import router as reportes_router
 from app.modules.seguridad.router import router as seguridad_router
+from app.modules.sistema.lotes.router import router as lotes_router
 from app.modules.sistema.router import router as sistema_router
 from app.modules.tarjetas.router import router as tarjetas_router
 from app.modules.transacciones.router import router as transacciones_router
@@ -181,6 +182,7 @@ _incluir(atm_redes_router, "atm")
 app.include_router(auditoria_router, prefix=API_V1)
 _incluir(reportes_router, "reportes")
 app.include_router(sistema_router, prefix=API_V1)
+app.include_router(lotes_router, prefix=API_V1)
 app.include_router(notificaciones_router, prefix=API_V1)
 app.include_router(plantillas_avisos_router, prefix=API_V1)
 app.include_router(preferencias_avisos_router, prefix=API_V1)
