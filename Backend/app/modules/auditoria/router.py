@@ -8,7 +8,7 @@ lectura exitosa como AUD_LECTURA. Los filtros van en el cuerpo, nunca en la URL.
 
 import time
 from dataclasses import asdict
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
@@ -17,11 +17,17 @@ from sqlalchemy import Connection
 
 from app.core import csv as csv_tool
 from app.core import pdf as pdf_tool
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute, problema
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    problema,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente
 from app.core.api.trazas import trazar
-from app.core.database.db import cooperativa, get_engine, seguridad
-from app.core.security import audit
+from app.core.csv import exportacion as archivo_csv
+from app.core.database.db import cooperativa, seguridad
+from app.core.security import audit, exportaciones
 from app.core.security.auth import Usuario, require_auth, require_roles
 from app.core.security.operador import exigir_id_interno
 from app.modules.aprobaciones.contratos import SolicitudAceptada
@@ -35,6 +41,7 @@ from app.modules.auditoria.schemas import (
     ConsultaUsuarios,
     EstadoAlerta,
     EventoDetalle,
+    EventoItem,
     FiltrosBusqueda,
     FiltrosExportacion,
     OpcionesFiltros,
@@ -297,32 +304,32 @@ _COLUMNAS = (
 )
 
 
-@router.post(
-    "/eventos/exportacion",
-    operation_id="AUDExportarEventos",
-    response_class=Response,
-    dependencies=[Depends(require_roles(*_EXPORTACION))],
-    responses={
-        **RESPUESTAS_ERROR,
-        **csv_tool.RESPUESTA_CSV,
-        **pdf_tool.respuestas_pdf("Bitácora de auditoría en PDF"),
-    },
-    openapi_extra={
-        "x-roles": list(_EXPORTACION),
-        "x-permissions": [csv_tool.PERMISO_EXPORTAR],
-    },
-)
-def exportar_eventos(
-    filtros: FiltrosExportacion,
+_RECURSO = "bitacora-auditoria"
+_PERMISOS_EXPORTAR = {
+    "x-roles": list(_EXPORTACION),
+    "x-permissions": [csv_tool.PERMISO_EXPORTAR],
+}
+_ARCHIVOS: dict[int | str, dict[str, Any]] = {
+    200: {
+        "description": "Bitácora autorizada",
+        "content": {
+            tipo: {"schema": {"type": "string", "format": "binary"}}
+            for tipo in ("text/csv", "application/pdf")
+        },
+    }
+}
+_Solicitud = Annotated[int, Path(alias="idSolicitud", gt=0, le=9223372036854775807)]
+
+
+def _archivo(
+    eventos: list[EventoItem],
+    usuario: Usuario,
     request: Request,
-    conn: Seg,
-    coop: Coop,
-    usuario: Exportador,
-) -> Response:
-    """CSV o PDF de la búsqueda, hasta 1000 filas; se registra antes de entregar."""
-    csv_tool.autorizar(usuario)
-    datos = filtros.model_dump()
-    eventos = service.para_exportar(conn, coop, datos, usuario, MAX_FILAS_EXPORTACION)
+    coop: Connection,
+    desde: date,
+    hasta: date,
+    formato: str,
+) -> exportaciones.Archivo:
     filas = [
         (
             e.id,
@@ -344,29 +351,50 @@ def exportar_eventos(
         )
         for e in eventos
     ]
-    if filtros.formato == "csv":
-        return csv_tool.responder_csv(
-            usuario,
-            ip_cliente(request.scope),
-            "bitacora-auditoria",
-            "Auditoria.Auditoria",
-            _COLUMNAS,
-            filas,
-            evento="AUD_EXPORTACION",
-            max_filas=MAX_FILAS_EXPORTACION,
+    # La huella identifica el contenido, sin fecha de impresión ni marca aleatoria.
+    rango = {"desde": desde.isoformat(), "hasta": hasta.isoformat()}
+    csv = (
+        archivo_csv.serializar(_COLUMNAS, filas, MAX_FILAS_EXPORTACION)[0]
+        if formato == "CSV"
+        else None
+    )
+    datos = [rango, csv.getvalue() if csv is not None else filas]
+
+    def entregar(registro: Connection, marca: str) -> Response:
+        if csv is not None:
+            respuesta = archivo_csv.adjuntar(csv, _RECURSO, marca)
+        else:
+            respuesta = _pdf(coop, usuario, filas, rango, marca)
+        audit.registrar_en_transaccion(
+            registro,
+            _evento(
+                usuario,
+                request,
+                "AUD_EXPORTACION",
+                f"formato={formato} filas={len(filas)}",
+                rango,
+            ),
         )
+        return respuesta
+
+    return exportaciones.Archivo(datos, entregar)
+
+
+def _pdf(
+    coop: Connection,
+    usuario: Usuario,
+    filas: list[tuple[Any, ...]],
+    rango: dict[str, str],
+    marca: str,
+) -> Response:
     doc = pdf_tool.DocumentoPdf(
         "Bitácora de auditoría",
         institucion=pdf_tool.institucion_actual(coop),
         generado_por=usuario.nombre,
     )
-    doc.campos(
-        [
-            (clave, str(valor))
-            for clave, valor in filtros.model_dump(by_alias=True).items()
-            if valor is not None and clave not in ("page", "pageSize")
-        ]
-    )
+    if marca:
+        doc.subtitulo("SEG-" + marca)
+    doc.campos(list(rango.items()))
     doc.tabla(
         ["Fecha", "Evento", "Usuario", "Agencia", "Resultado", "Objetivo"],
         [
@@ -381,20 +409,139 @@ def exportar_eventos(
             for f in filas
         ],
     )
-    contenido = doc.contenido()
-    # ASVS 16.2.5: sin registro no se entrega el archivo
-    with get_engine("seguridad").begin() as registro:
-        audit.registrar_en_transaccion(
-            registro,
-            _evento(
-                usuario,
-                request,
-                "AUD_EXPORTACION",
-                f"formato=pdf filas={len(filas)}",
-                datos,
-            ),
+    return pdf_tool.respuesta_pdf(doc.contenido(), _RECURSO)
+
+
+@router.post(
+    "/eventos/exportacion",
+    operation_id="AUDExportarEventos",
+    response_class=Response,
+    dependencies=[Depends(require_roles(*_EXPORTACION))],
+    responses={**RESPUESTAS_ERROR, 202: exportaciones.PENDIENTE, **_ARCHIVOS},
+    openapi_extra=_PERMISOS_EXPORTAR,
+)
+def exportar_eventos(
+    filtros: FiltrosExportacion,
+    request: Request,
+    conn: Seg,
+    coop: Coop,
+    usuario: Exportador,
+) -> Response:
+    """Hasta 1000 eventos. Un 202 se recupera por idSolicitud sin repetir la búsqueda."""
+    csv_tool.autorizar(usuario)
+    eventos = service.para_exportar(
+        conn, coop, filtros.model_dump(), usuario, MAX_FILAS_EXPORTACION
+    )
+    if filtros.desde is None or filtros.hasta is None:
+        raise problema(400, "RANGO_REQUERIDO", "Indique ambas fechas.")
+    formato = filtros.formato.upper()
+    archivo = _archivo(
+        eventos, usuario, request, coop, filtros.desde, filtros.hasta, formato
+    )
+    corte = {
+        "ids": [e.id for e in eventos],
+        "desde": filtros.desde.isoformat(),
+        "hasta": filtros.hasta.isoformat(),
+    }
+    resultado = exportaciones.controlar(
+        usuario,
+        ip_cliente(request.scope),
+        _RECURSO,
+        formato,
+        len(eventos),
+        archivo.datos,
+        corte=corte,
+        entregar=archivo.entregar,
+    )
+    if isinstance(resultado, Response):
+        return resultado
+    raise RuntimeError("No se recibió la respuesta de descarga")
+
+
+def _recuperar(
+    id_solicitud: int,
+    request: Request,
+    coop: Connection,
+    usuario: Usuario,
+    descargar: bool,
+) -> Response | exportaciones.EstadoExportacion:
+    csv_tool.autorizar(usuario)
+
+    def reconstruir(
+        conn: Connection, corte: dict[str, Any], formato: str
+    ) -> exportaciones.Archivo | None:
+        ids = corte["ids"]
+        if (
+            formato not in ("CSV", "PDF")
+            or len(ids) > MAX_FILAS_EXPORTACION
+            or len(set(ids)) != len(ids)
+        ):
+            return None
+        desde, hasta = (
+            date.fromisoformat(corte["desde"]),
+            date.fromisoformat(corte["hasta"]),
         )
-    return pdf_tool.respuesta_pdf(contenido, "bitacora-auditoria")
+        eventos = service.reproducir(
+            conn, coop, usuario, ids, {"desde": desde, "hasta": hasta}
+        )
+        return (
+            None
+            if eventos is None
+            else _archivo(eventos, usuario, request, coop, desde, hasta, formato)
+        )
+
+    return exportaciones.recuperar(
+        usuario,
+        ip_cliente(request.scope),
+        _RECURSO,
+        id_solicitud,
+        reconstruir,
+        descargar=descargar,
+    )
+
+
+@router.get(
+    "/eventos/exportacion/{idSolicitud}",
+    operation_id="AUDEstadoExportacion",
+    dependencies=[Depends(require_roles(*_EXPORTACION)), Depends(solo_parametros())],
+    openapi_extra=_PERMISOS_EXPORTAR,
+    response_model=exportaciones.EstadoExportacion,
+)
+def estado_exportacion(
+    id_solicitud: _Solicitud, request: Request, coop: Coop, usuario: Exportador
+):
+    """Revalida la solicitud propia y su contenido sin consumir la autorización."""
+    resultado = _recuperar(id_solicitud, request, coop, usuario, False)
+    if not isinstance(resultado, exportaciones.EstadoExportacion):
+        raise TypeError("Se esperaba un estado")
+    audit.registrar(
+        _evento(
+            usuario,
+            request,
+            "AUD_LECTURA",
+            "consulta de autorización de exportación",
+            {"idSolicitud": id_solicitud},
+        )
+    )
+    return resultado
+
+
+@router.post(
+    "/eventos/exportacion/{idSolicitud}/descarga",
+    operation_id="AUDDescargaAutorizada",
+    dependencies=[Depends(require_roles(*_EXPORTACION)), Depends(solo_parametros())],
+    openapi_extra=_PERMISOS_EXPORTAR,
+    response_class=Response,
+    responses=_ARCHIVOS,
+)
+def descargar_exportacion(
+    id_solicitud: _Solicitud, request: Request, coop: Coop, usuario: Exportador
+):
+    """Consume una sola vez el corte aprobado. No acepta nuevos filtros ni crea solicitudes."""
+    resultado = _recuperar(id_solicitud, request, coop, usuario, True)
+    if not isinstance(resultado, Response):
+        raise TypeError("Se esperaba una descarga")
+    return resultado
 
 
 # E8-02 · Integridad de la bitácora

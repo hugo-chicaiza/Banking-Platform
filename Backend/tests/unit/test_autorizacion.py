@@ -1345,6 +1345,14 @@ ROLES_POR_RUTA.update(
             "SUPERVISOR",
         ),
         ("POST", "/api/v1/auditoria/eventos/exportacion"): ("ADMIN", "AUDITOR"),
+        ("GET", "/api/v1/auditoria/eventos/exportacion/{idSolicitud}"): (
+            "ADMIN",
+            "AUDITOR",
+        ),
+        ("POST", "/api/v1/auditoria/eventos/exportacion/{idSolicitud}/descarga"): (
+            "ADMIN",
+            "AUDITOR",
+        ),
         # E8-02: integridad de la bitácora
         ("POST", "/api/v1/auditoria/verificaciones"): (
             "ADMIN",
@@ -1655,6 +1663,8 @@ _ESCRIBEN_COMUNES = {
 def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
     roles = ROLES_POR_RUTA[ruta]
     usuario = usuario_con_roles(*roles)
+    if ruta[1].startswith("/api/v1/auditoria/eventos/exportacion"):
+        usuario = replace(usuario, permisos=(*usuario.permisos, "org-exportar"))
     if ruta[1].startswith("/api/v1/cuentas/{idCuenta}/revelacion"):
         usuario = replace(usuario, permisos=("cuentas-ver-numero",))
     if ruta == ("GET", "/api/v1/transacciones/motivos-reverso"):
