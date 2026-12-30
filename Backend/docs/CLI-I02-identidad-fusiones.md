@@ -32,6 +32,26 @@ cuentan como la misma persona. Deja sin enlazar, para que lo
 resuelva una persona: pasaportes (el garante no guarda el país), fechas de nacimiento distintas,
 clientes eliminados y empresas.
 
+De ahí en adelante lo hace la aplicación (`clientes/ficha_unica.py`):
+
+- Cuando una persona recibe un documento (alta, documento nuevo, corrección aprobada o
+  reincorporación), se enlaza con el garante externo que ya tenga ese documento. Queda una fila en
+  el historial del cliente con el número de garante, sin datos personales.
+- El pasaporte solo se enlaza si las dos fechas de nacimiento constan y son iguales.
+- Un cliente no se registra aparte como garante externo (`GARANTE_CLIENTE_EXISTENTE`) y una
+  persona no se registra dos veces como garante (`GARANTE_DUPLICADO`), tampoco con la cédula una
+  vez y el RUC otra. El alta y el registro del garante se turnan por documento, así que hacerlos a
+  la vez no deja dos registros.
+
+## Aviso de fichas parecidas
+
+`POST /clientes/validaciones/parecidos` devuelve hasta diez personas de la misma cooperativa con un
+nombre y un apellido que suenan igual y, además, la misma fecha de nacimiento, celular o correo.
+Dice qué coincide y muestra la identificación enmascarada. El celular o el correo solos no avisan,
+porque una familia los comparte.
+
+Solo avisa. Lo que impide registrar es el documento repetido.
+
 ## Fichas unidas
 
 `Clientes.PersonaFusion` guarda una fila por cada ficha repetida que se unió a otra: la principal,
