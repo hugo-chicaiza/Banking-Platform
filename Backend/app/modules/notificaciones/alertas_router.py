@@ -26,6 +26,7 @@ from app.modules.aprobaciones.router import Cola, contexto
 from app.modules.notificaciones import alertas_atencion as atencion
 from app.modules.notificaciones import alertas_negocio as alertas
 from app.modules.notificaciones import reglas_negocio as reglas
+from app.modules.notificaciones import ritmo
 from app.modules.notificaciones.router import _sin_cache
 from app.modules.organizacion import organigrama
 
@@ -86,7 +87,7 @@ def listar_reglas(conn: Coop) -> list[reglas.ReglaNegocioItem]:
     operation_id="NOTReglaNegocioSolicitar",
     status_code=202,
     response_model=SolicitudAceptada,
-    dependencies=[Depends(require_roles("ADMIN"))],
+    dependencies=[Depends(require_roles("ADMIN")), Depends(ritmo.acciones)],
     openapi_extra={"x-roles": ["ADMIN"]},
 )
 def solicitar_cambio_regla(
@@ -113,6 +114,7 @@ def solicitar_cambio_regla(
     "/alertas-negocio",
     operation_id="NOTAlertasNegocioListar",
     response_model=alertas.PageAlertasNegocio,
+    dependencies=[Depends(ritmo.consultas)],
 )
 def listar_alertas(
     alcance: Alcance,
@@ -203,6 +205,7 @@ def buscar_responsables(
     "/alertas-negocio/{idAlerta}",
     operation_id="NOTAlertaNegocioObtener",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.consultas)],
 )
 def obtener_alerta(
     id_alerta: IdAlerta, alcance: Alcance, conn: Coop
@@ -215,6 +218,7 @@ def obtener_alerta(
     "/alertas-negocio/{idAlerta}/tomar",
     operation_id="NOTAlertaNegocioTomar",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.acciones)],
 )
 def tomar_alerta(
     id_alerta: IdAlerta,
@@ -234,6 +238,7 @@ def tomar_alerta(
     "/alertas-negocio/{idAlerta}/atender",
     operation_id="NOTAlertaNegocioAtender",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.acciones)],
 )
 def atender_alerta(
     id_alerta: IdAlerta,
@@ -253,6 +258,7 @@ def atender_alerta(
     "/alertas-negocio/{idAlerta}/reasignar",
     operation_id="NOTAlertaNegocioReasignar",
     response_model=atencion.AlertaNegocioDetalle,
+    dependencies=[Depends(ritmo.acciones)],
 )
 def reasignar_alerta(
     id_alerta: IdAlerta,

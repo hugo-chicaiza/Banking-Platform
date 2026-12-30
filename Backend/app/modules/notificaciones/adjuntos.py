@@ -12,6 +12,8 @@ from starlette.requests import ClientDisconnect
 
 from app.core.api.errors import problema
 
+# Con qué origen quedan en el almacén; la limpieza de archivos sin uso lo busca
+ORIGEN = "notificaciones"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ADJUNTOS = 3
 _ENVOLTURA = 16 * 1024
