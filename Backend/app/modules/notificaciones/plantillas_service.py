@@ -16,7 +16,13 @@ from app.core.documentos.clamav import AnalisisNoDisponible, analizar_clamav
 from app.core.trazabilidad import en_traza_vigente
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.notificaciones import plantillas_repository as datos
-from app.modules.notificaciones.adjuntos import MAX_ADJUNTOS, ORIGEN, Archivo
+from app.modules.notificaciones.adjuntos import (
+    DIAS_CUOTA,
+    MAX_ADJUNTOS,
+    MAX_POR_PERSONA,
+    ORIGEN,
+    Archivo,
+)
 from app.modules.notificaciones.canales import CANALES
 from app.modules.notificaciones.modelos import DESFASE, Aviso, Canal
 from app.modules.notificaciones.plantillas import (
@@ -396,6 +402,17 @@ def exigir_adjuntable(conn: Connection, id_version: int, por: int) -> None:
     if len(datos.adjuntos(conn, [id_version])) >= MAX_ADJUNTOS:
         raise problema(
             409, "LIMITE_ADJUNTOS", f"Se admiten hasta {MAX_ADJUNTOS} archivos."
+        )
+    if not datos.reservar_cuota(conn, por):
+        raise problema(
+            409, "CARGA_EN_CURSO", "Tiene otra carga en curso. Intente de nuevo."
+        )
+    if datos.adjuntos_recientes(conn, por, DIAS_CUOTA) >= MAX_POR_PERSONA:
+        raise problema(
+            409,
+            "CUOTA_ADJUNTOS",
+            f"Ya subió {MAX_POR_PERSONA} archivos en los últimos {DIAS_CUOTA} días. "
+            "Quite uno de un borrador o intente más tarde.",
         )
 
 

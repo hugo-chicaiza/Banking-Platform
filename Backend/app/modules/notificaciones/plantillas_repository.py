@@ -25,11 +25,12 @@ from sqlalchemy import (
     or_,
     select,
     table,
+    text,
     update,
 )
 from sqlalchemy.dialects.mssql import DATETIME2
 
-from app.core.database.entidad import ENTIDAD_SQL
+from app.core.database.entidad import ENTIDAD_SQL, id_actual
 from app.modules.notificaciones.modelos import Canal
 from app.modules.notificaciones.plantillas import Contenido
 
@@ -74,6 +75,7 @@ _ADJUNTO = table(
     column("Clave", String),
     column("Sha256", String),
     column("Tamano"),
+    column("CreadoUtc", DateTime),
     schema="Notificaciones",
 )
 _COMPOSICION = table(
@@ -397,6 +399,38 @@ def adjuntos(conn: Connection, ids_version: Sequence[int]) -> list[dict[str, Any
             .order_by(a.IdAdjunto)
         )
     )
+
+
+def reservar_cuota(conn: Connection, por: int) -> bool:
+    """Las cargas de una persona pasan de una en una hasta el fin de la transacción: dos a
+    la vez, en borradores distintos, no superan el máximo. False si no hubo turno."""
+    resultado = conn.execute(
+        text("""
+        SET NOCOUNT ON;
+        DECLARE @resultado int;
+        EXEC @resultado = sys.sp_getapplock @Resource=:recurso, @LockMode='Exclusive',
+            @LockOwner='Transaction', @LockTimeout=5000;
+        SELECT @resultado;
+        """),
+        {"recurso": f"not-adjuntos:{id_actual()}:{por}"},
+    ).scalar_one()
+    return int(resultado) >= 0
+
+
+def adjuntos_recientes(conn: Connection, por: int, dias: int) -> int:
+    """Los que una persona subió en esos días y siguen guardados. Solo quien creó la
+    versión le agrega archivos."""
+    a, v = _ADJUNTO.c, _VERSION.c
+    desde = func.dateadd(literal_column("day"), -dias, func.sysutcdatetime())
+    return conn.execute(
+        select(func.count())
+        .select_from(
+            _ADJUNTO.join(
+                _VERSION, and_(v.IdEntidad == a.IdEntidad, v.IdVersion == a.IdVersion)
+            )
+        )
+        .where(a.IdEntidad == _EN_CURSO, v.CreadoPor == por, a.CreadoUtc > desde)
+    ).scalar_one()
 
 
 def insertar_adjunto(
