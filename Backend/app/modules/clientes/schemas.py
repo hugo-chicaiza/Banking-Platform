@@ -2,12 +2,14 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BeforeValidator,
     ConfigDict,
     Field,
     StringConstraints,
     ValidationInfo,
     field_validator,
+    model_validator,
 )
 from pydantic.json_schema import SkipJsonSchema
 from pydantic_core import PydanticCustomError
@@ -21,6 +23,7 @@ from app.core.api.validaciones import (
     RAZON_SOCIAL,
 )
 from app.core.security.cuentas import NumeroProtegido
+from app.modules.clientes.parecidos import MINIMO_DIGITOS, numero_nacional
 from app.modules.cuentas.schemas import EstadoCuenta, MonedaUsd
 from app.modules.tarjetas.schemas import Tarjeta
 
@@ -647,15 +650,67 @@ TextoBusqueda = Annotated[
 OrdenCliente = Annotated[str, Field(max_length=40)]
 
 
+def _telefono_completo(valor: str) -> str:
+    if len(numero_nacional(valor)) < MINIMO_DIGITOS:
+        raise ValueError("Escribe el teléfono completo, con 7 dígitos o más.")
+    return valor
+
+
+TelefonoBusqueda = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=25, pattern=r"^[0-9+(). -]+$"),
+    AfterValidator(_telefono_completo),
+]
+
+
+class ParecidosBody(CamelModel):
+    """CLI-I02.2 · Datos de la persona por registrar. Van en el cuerpo, no en la URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    nombres: TextoCliente
+    apellidos: TextoCliente
+    fecha_nacimiento: date | None = None
+    telefono_celular: TelefonoBusqueda | None = None
+    email: EmailPrincipal | None = None
+
+    @model_validator(mode="after")
+    def _con_que_comparar(self) -> "ParecidosBody":
+        if not (self.fecha_nacimiento or self.telefono_celular or self.email):
+            raise ValueError("Indica la fecha de nacimiento, el celular o el correo.")
+        return self
+
+
+MotivoParecido = Literal["NACIMIENTO", "TELEFONO", "CORREO"]
+
+
+class FichaParecida(CamelModel):
+    """Cliente que podría ser la misma persona, con lo justo para reconocerlo."""
+
+    id_cliente: int
+    nombre: str
+    identificacion: str
+    estado: EstadoCliente
+    id_agencia_registro: str | None
+    coincidencias: list[MotivoParecido]
+
+
+class Parecidos(CamelModel):
+    fichas: list[FichaParecida]
+
+
 class ClienteBusqueda(CamelModel):
-    """E5-05 · Filtros en el cuerpo: documento, nombre y correo nunca van en la URL
-    ni en los registros (ASVS 14.2.1)."""
+    """E5-05 · Filtros en el cuerpo: documento, nombre, teléfono y correo nunca van en
+    la URL ni en los registros (ASVS 14.2.1)."""
 
     model_config = ConfigDict(extra="forbid")
 
     identificacion: Identificacion | None = None
-    # Coincide con el inicio de cualquier palabra de nombres, apellidos o razón social.
+    # Coincide con el inicio de cualquier palabra de nombres, apellidos o razón social;
+    # después salen los que suenan parecido (Gonzales y González).
     nombre: TextoBusqueda | None = None
+    # Celular o convencional, con o sin +593, espacios o guiones.
+    telefono: TelefonoBusqueda | None = None
     email: EmailCliente | None = None
     estado: EstadoCliente | None = None
     id_agencia_registro: CodigoAgencia | None = None
@@ -674,6 +729,7 @@ class ClienteBusqueda(CamelModel):
         filtros = (
             self.identificacion,
             self.nombre,
+            self.telefono,
             self.email,
             self.estado,
             self.id_agencia_registro,

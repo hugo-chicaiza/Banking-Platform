@@ -15,6 +15,7 @@ from app.modules.organizacion.aprobacion import (
     OPERACION_AUTORIZACION,
     OPERACION_BAJA,
     OPERACION_MATRIZ,
+    OPERACION_TERCEROS,
 )
 from app.modules.parametros import general
 from app.modules.parametros.aprobacion_comision import OPERACION_TARIFA
@@ -222,6 +223,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_BAJA)
     registro.agregar(OPERACION_MATRIZ)
     registro.agregar(OPERACION_AUTORIZACION)
+    registro.agregar(OPERACION_TERCEROS)
     registro.agregar(OPERACION_TARIFA)
     registro.agregar(OPERACION_IMPUESTO)
     registro.agregar(OPERACION_DESBLOQUEO)

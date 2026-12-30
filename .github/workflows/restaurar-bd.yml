@@ -15,6 +15,11 @@
 name: Restaurar respaldo de base de datos
 
 on:
+  # AIS-I09.4: el ensayo es un control obligatorio de develop. Corre en todo PR y el filtro
+  # de rutas está en el trabajo «detectar»: un filtro en el disparador dejaría el control
+  # pendiente para siempre en los PR que no tocan el backend
+  pull_request:
+    branches: [develop]
   workflow_dispatch:
     inputs:
       base:
@@ -46,7 +51,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: restaurar-bd
+  group: restaurar-bd-${{ github.event.pull_request.number || 'manual' }}
   cancel-in-progress: false
 
 env:
@@ -56,7 +61,7 @@ env:
 jobs:
   restaurar:
     name: Restaurar ${{ inputs.base }} (${{ inputs.modo }})
-    if: inputs.modo != 'ensayo'
+    if: github.event_name == 'workflow_dispatch' && inputs.modo != 'ensayo'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: respaldos
@@ -225,9 +230,40 @@ jobs:
           docker rm -f "$SQL_CONTAINER" >/dev/null 2>&1 || true
           rm -rf entrada conteo.txt
 
+  detectar:
+    name: Detectar cambios del backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      ensayar: ${{ steps.cambios.outputs.ensayar }}
+    steps:
+      - id: cambios
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MODO: ${{ inputs.modo }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ensayar=false
+          if [ -z "$PR" ]; then
+            if [ "$MODO" = ensayo ]; then ensayar=true; fi
+          else
+            rutas=$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
+            if grep -qE '^(Backend/|\.github/workflows/restaurar-bd\.yml$)' <<<"$rutas"; then ensayar=true; fi
+          fi
+          echo "ensayar=$ensayar" >> "$GITHUB_OUTPUT"
+
   ensayo:
     name: Ensayar multientidad (fases 3 y 4)
-    if: inputs.modo == 'ensayo'
+    needs: detectar
+    # Si la detección falla, el ensayo corre: un control omitido cuenta como aprobado.
+    # Un PR desde otro repositorio no recibe secretos y el ensayo falla
+    if: >-
+      !cancelled() &&
+      (needs.detectar.result != 'success' || needs.detectar.outputs.ensayar == 'true')
     # Fija: ubuntu-latest ya es 26.04; la 24.04 trae el controlador ODBC
     runs-on: ubuntu-24.04
     timeout-minutes: 90

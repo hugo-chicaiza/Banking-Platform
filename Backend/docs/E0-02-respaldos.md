@@ -4,6 +4,7 @@
 |---|---|---|
 | Respaldo diario cifrado | **Activo** (desde que el workflow esté en `main`, la rama por defecto: GitHub solo programa desde ahí) | `.github/workflows/respaldo-bd.yml` |
 | Restauración | **Activa**, manual | `.github/workflows/restaurar-bd.yml` |
+| Ensayo multientidad | **Obligatorio** en PR a `develop` que toquen el backend (usa los secretos del respaldo) | `.github/workflows/restaurar-bd.yml`, trabajo `ensayo` |
 | Ensayo de migraciones en una copia | **Apagado** (`ENSAYO_MIGRACIONES` ≠ `true`) | `.github/workflows/ensayo-migraciones.yml` |
 
 ## Respaldo

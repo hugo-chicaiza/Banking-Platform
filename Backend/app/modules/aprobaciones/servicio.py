@@ -21,6 +21,7 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.aprobaciones.congelacion import congelar, verificar
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import (
+    DIRECTORIO,
     CorrelacionSolicitud,
     Objetivo,
     Operacion,
@@ -39,9 +40,9 @@ _ESTADOS_DEFINITIVOS = frozenset({400, 403, 404, 409, 422})
 _INCIERTOS = frozenset({"CONTENIDO_ALTERADO"})
 _CODIGO = re.compile(r"[A-Z0-9_]{1,60}")
 # No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, el
-# alta de encargos no se encadena y Administrador lo aprueba otro administrador
+# alta de encargos no se encadena. Administrador y Directorio exigen decisión directa.
 NO_DELEGABLES = frozenset(
-    {"CON-CORTE-E201", "ORG-ENCARGO", "SEG-ADMIN-ROL", "SEG-ADMIN-ALTA"}
+    {"CON-CORTE-E201", "ORG-ENCARGO", "SEG-ADMIN-ROL", "SEG-ADMIN-ALTA", DIRECTORIO}
 )
 
 
@@ -176,7 +177,15 @@ class Servicio:
     ) -> Delegacion | None:
         """None: acceso propio. 403 si no lo tiene ni por un encargo vigente."""
         if operacion.permite_aprobar(actor):
+            if not operacion.permite_intervenir(actor, fila.get("IdObjetivo")):
+                raise problema(
+                    403,
+                    "AUTOGESTION_NO_PERMITIDA",
+                    "No puede decidir sobre su propio acceso.",
+                )
             return None
+        if operacion.codigo == DIRECTORIO:
+            raise problema(403, "SIN_PERMISO", mensaje)
         delegacion = self.delegacion_para(
             self.delegaciones(actor), actor, operacion, fila
         )
@@ -241,6 +250,10 @@ class Servicio:
     @staticmethod
     def puede_solicitar(actor: Actor, operacion: Operacion, objetivo: Objetivo) -> None:
         Servicio.alcance(actor, operacion, objetivo.agencia)
+        if not operacion.permite_intervenir(actor, objetivo.id):
+            raise problema(
+                403, "SIN_PERMISO", "Se requiere otro administrador con alcance global."
+            )
         if (
             operacion.permiso_ejecucion
             and operacion.permiso_ejecucion not in actor.permisos
@@ -451,6 +464,13 @@ class Servicio:
                 fila["SolicitadoPor"], actor.organizacion
             )
             self.puede_solicitar(solicitante, operacion, self._objetivo(fila))
+            if (
+                operacion.codigo == DIRECTORIO
+                and solicitante.id_interno != fila["IdInternoSolicitante"]
+            ):
+                raise problema(
+                    409, "VINCULO_CAMBIO", "Cambió el vínculo del solicitante."
+                )
         except HTTPException as error:
             if error.status_code not in (403, 404):
                 raise
@@ -473,6 +493,14 @@ class Servicio:
             fila = repo.obtener(seg, id_, actor.organizacion, True)
             repo.pendiente(fila)
             congelado = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
+            if operacion.comparacion_completa and not operacion.comparacion_completa(
+                congelado
+            ):
+                raise problema(
+                    409,
+                    "COMPARACION_INCOMPLETA",
+                    "Falta información para aprobar. Rechace o cancele la solicitud según sus permisos.",
+                )
             if operacion.codigo == "CON-CORTE-E201":
                 if not comentario or not comentario.strip() or not hash_plan:
                     raise problema(

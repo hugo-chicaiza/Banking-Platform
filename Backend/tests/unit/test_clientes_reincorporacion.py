@@ -25,6 +25,7 @@ from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.clientes import (
     correo_principal,
+    ficha_unica,
     repository,
     router,
     service,
@@ -502,9 +503,14 @@ def test_aplicar_reincorporacion_completa(monkeypatch: pytest.MonkeyPatch) -> No
         historiales.append(kwargs)
 
     monkeypatch.setattr(repository, "insertar_historial_cliente", mock_historial)
+    enlazar = MagicMock()
+    monkeypatch.setattr(ficha_unica, "enlazar_garantes", enlazar)
 
     MANEJADOR_REINCORPORACION.aplicar(
         conn, OBJETIVO_10, contenido, solicitante="asesor@example.com", id_solicitud=77
+    )
+    enlazar.assert_called_once_with(
+        conn, 10, actor=15, ip="192.0.2.10", id_solicitud=77
     )
 
     # 1. reincorporar_cliente llamado

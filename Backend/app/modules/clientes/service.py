@@ -850,7 +850,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         raise problema(
             400,
             "FILTRO_REQUERIDO",
-            "Indica documento, nombre, correo, estado o agencia para buscar.",
+            "Indica documento, nombre, teléfono, correo, estado o agencia para buscar.",
         )
     campo, direccion = _orden_clientes(filtros.sort)
     filas, total = repository.consultar_clientes(
@@ -858,6 +858,7 @@ def listar_clientes(conn: Connection, filtros: ClienteBusqueda) -> PageCliente:
         nombre=filtros.nombre,
         identificacion=filtros.identificacion,
         email=filtros.email,
+        telefono=filtros.telefono,
         id_agencia_registro=filtros.id_agencia_registro,
         tipo_cliente=filtros.tipo_cliente,
         estado=filtros.estado,
@@ -1069,7 +1070,7 @@ def registrar_cliente(
         HTTPException 422 TIPO_PERSONA_INVALIDO
         HTTPException 422 CATALOGO_INVALIDO
     """
-    from app.modules.clientes import documentos_identidad
+    from app.modules.clientes import documentos_identidad, ficha_unica
 
     tutor = payload.tutor if isinstance(payload, tutores.ClienteAlta) else None
     fecha = hoy()
@@ -1166,6 +1167,10 @@ def registrar_cliente(
             payload.fecha_vencimiento,
             principal=True,
         )
+        if payload.tipo_cliente == "Natural":
+            ficha_unica.enlazar_garantes(
+                conn, cliente_dict["id_cliente"], actor=creado_por, ip=direccion_ip
+            )
         if tutor is not None:
             relacion = tutores.registrar_tutor_inicial(
                 conn, cliente_dict["id_cliente"], tutor, creado_por, fecha

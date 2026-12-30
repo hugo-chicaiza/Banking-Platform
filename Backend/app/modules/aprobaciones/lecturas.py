@@ -29,7 +29,7 @@ from app.modules.aprobaciones.contratos import (
     SolicitudResumen,
 )
 from app.modules.aprobaciones.identidad import Actor
-from app.modules.aprobaciones.registro import Operacion
+from app.modules.aprobaciones.registro import DIRECTORIO, Operacion
 from app.modules.aprobaciones.repositorio import consulta, obtener
 from app.modules.aprobaciones.servicio import Delegacion, Servicio, delegable
 from app.modules.auth import agencias as contexto_agencias
@@ -63,6 +63,8 @@ def puede_decidir(
     delegaciones: list[Delegacion] | None = None,
 ) -> bool:
     """Acceso propio o por un encargo vigente."""
+    if not operacion.permite_intervenir(actor, fila.get("IdObjetivo")):
+        return False
     if operacion.permite_aprobar(actor):
         return True
     if delegaciones is None:
@@ -119,6 +121,8 @@ def resumen(
     actor: Actor,
     fila: dict[str, Any],
     delegaciones: list[Delegacion] | None = None,
+    *,
+    contenido_verificado: dict[str, Any] | None = None,
 ) -> SolicitudResumen:
     try:
         operacion = servicio.registro.obtener(
@@ -149,8 +153,22 @@ def resumen(
         or fila.get("ResueltoPor") == actor.sujeto
         or (operacion is not None and operacion.permite_aprobar(actor))
     )
+    aprobable = puede_resolver
+    persona = _persona(fila) if ve_persona else None
+    if operacion and operacion.comparacion_completa and puede_resolver:
+        congelado = contenido_verificado or verificar(
+            fila["Contenido"], bytes(fila["HashContenido"])
+        )
+        aprobable = operacion.comparacion_completa(congelado)
+        if (
+            aprobable
+            and contenido_verificado is not None
+            and operacion.codigo == DIRECTORIO
+            and congelado["cambio"]["accion"] == "Alta"
+        ):
+            persona = _datos_persona(congelado["cambio"]["alta"])
     return SolicitudResumen(
-        persona=_persona(fila) if ve_persona else None,
+        persona=persona,
         id_solicitud=fila["IdSolicitud"],
         codigo_transaccion=fila["CodigoTransaccion"],
         tipo_objetivo=fila["TipoObjetivo"],
@@ -173,7 +191,7 @@ def resumen(
         fecha_resolucion=_fecha(fila["FechaResolucion"]),
         comentario=fila["Comentario"],
         codigo_error=fila["CodigoError"],
-        puede_aprobar=puede_resolver,
+        puede_aprobar=aprobable,
         puede_rechazar=puede_resolver,
         puede_cancelar=pendiente
         and not ajena
@@ -184,6 +202,10 @@ def resumen(
 
 def _persona(fila: dict[str, Any]) -> PersonaSolicitada:
     datos = verificar(fila["Contenido"], bytes(fila["HashContenido"]))["cambio"]
+    return _datos_persona(datos)
+
+
+def _datos_persona(datos: dict[str, Any]) -> PersonaSolicitada:
     return PersonaSolicitada(
         nombre=f"{datos['nombres']} {datos['apellidos']}",
         username=datos["username"],
@@ -443,7 +465,9 @@ def detalle(servicio: Servicio, actor: Actor, id_: int) -> SolicitudDetalle:
         delegante = _delegante(servicio, fila["IdEncargo"])
     return SolicitudDetalle(
         delegante=delegante,
-        **resumen(servicio, actor, fila, delegaciones).model_dump(),
+        **resumen(
+            servicio, actor, fila, delegaciones, contenido_verificado=contenido
+        ).model_dump(),
         antes=contenido["antes"],
         despues=contenido["despues"],
         eventos=[
