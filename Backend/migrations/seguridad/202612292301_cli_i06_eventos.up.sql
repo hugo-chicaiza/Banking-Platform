@@ -9,9 +9,11 @@ IF OBJECT_ID(N'Auditoria.TipoEvento', N'U') IS NULL
 
 BEGIN TRANSACTION;
 INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
-SELECT x.Codigo, 'clientes', 'Sensible', 1
-FROM (VALUES ('CLI_CONSENTIMIENTO_OTORGADO'), ('CLI_CONSENTIMIENTO_REVOCADO'),
-             ('CLI_CONSULTA_SIMULADA')) x(Codigo)
+SELECT x.Codigo, x.Modulo, x.Severidad, x.EnTransaccion
+FROM (VALUES ('CLI_CONSENTIMIENTO_OTORGADO', 'clientes', 'Sensible', 1),
+             ('CLI_CONSENTIMIENTO_REVOCADO', 'clientes', 'Sensible', 1),
+             ('CLI_CONSULTA_SIMULADA', 'clientes', 'Sensible', 1))
+AS x(Codigo, Modulo, Severidad, EnTransaccion)
 WHERE NOT EXISTS (
     SELECT 1 FROM Auditoria.TipoEvento WITH (UPDLOCK,HOLDLOCK) WHERE CodigoEvento=x.Codigo
 );

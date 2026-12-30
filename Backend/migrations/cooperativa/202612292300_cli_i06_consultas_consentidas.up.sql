@@ -34,7 +34,8 @@ END;
 IF OBJECT_ID(N'Clientes.ConsentimientoFinalidad', N'U') IS NULL
 BEGIN
     CREATE TABLE Clientes.ConsentimientoFinalidad (
-        IdEntidad smallint NOT NULL,
+        IdEntidad smallint NOT NULL CONSTRAINT DF_ConsentimientoFinalidad_IdEntidad
+            DEFAULT (CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad'))),
         IdConsentimiento bigint IDENTITY(1,1) NOT NULL,
         IdCliente int NOT NULL,
         Finalidad varchar(32) NOT NULL,
@@ -76,7 +77,8 @@ END;
 IF OBJECT_ID(N'Clientes.ConsultaExterna', N'U') IS NULL
 BEGIN
     CREATE TABLE Clientes.ConsultaExterna (
-        IdEntidad smallint NOT NULL,
+        IdEntidad smallint NOT NULL CONSTRAINT DF_ConsultaExterna_IdEntidad
+            DEFAULT (CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad'))),
         IdConsulta bigint IDENTITY(1,1) NOT NULL,
         IdCliente int NOT NULL,
         IdConsentimiento bigint NOT NULL,
@@ -115,27 +117,33 @@ WHERE NOT EXISTS (
     WHERE f.Codigo=semilla.Codigo
 );
 
-DECLARE @tabla sysname;
-DECLARE tablas CURSOR LOCAL FAST_FORWARD FOR
-    SELECT Nombre FROM (VALUES (N'ConsentimientoFinalidad'),(N'ConsultaExterna')) AS t(Nombre);
-OPEN tablas;
-FETCH NEXT FROM tablas INTO @tabla;
-WHILE @@FETCH_STATUS=0
-BEGIN
-    DECLARE @objeto int=OBJECT_ID(N'Clientes.'+@tabla);
-    DECLARE @destino nvarchar(258)=N'Clientes.'+QUOTENAME(@tabla);
-    IF NOT EXISTS (SELECT 1 FROM sys.security_predicates WHERE target_object_id=@objeto)
-        EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Clientes
-            ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON '+@destino+N',
-            ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON '+@destino+N';');
-    IF (SELECT COUNT(*) FROM sys.security_predicates
-        WHERE target_object_id=@objeto AND object_id=OBJECT_ID(N'Aislamiento.Entidad_Clientes')
-          AND operation IS NULL AND predicate_type_desc IN ('FILTER','BLOCK')) <> 2
-        THROW 57950, N'Predicados de aislamiento incompatibles.', 1;
-    FETCH NEXT FROM tablas INTO @tabla;
-END;
-CLOSE tablas;
-DEALLOCATE tablas;
+IF NOT EXISTS (SELECT 1 FROM sys.default_constraints d JOIN sys.columns c
+       ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id
+       WHERE c.object_id=OBJECT_ID(N'Clientes.ConsentimientoFinalidad') AND c.name=N'IdEntidad')
+    ALTER TABLE Clientes.ConsentimientoFinalidad ADD CONSTRAINT DF_ConsentimientoFinalidad_IdEntidad
+        DEFAULT (CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad'))) FOR IdEntidad;
+IF NOT EXISTS (SELECT 1 FROM sys.default_constraints d JOIN sys.columns c
+       ON c.object_id=d.parent_object_id AND c.column_id=d.parent_column_id
+       WHERE c.object_id=OBJECT_ID(N'Clientes.ConsultaExterna') AND c.name=N'IdEntidad')
+    ALTER TABLE Clientes.ConsultaExterna ADD CONSTRAINT DF_ConsultaExterna_IdEntidad
+        DEFAULT (CONVERT(smallint,SESSION_CONTEXT(N'IdEntidad'))) FOR IdEntidad;
+
+IF NOT EXISTS (SELECT 1 FROM sys.security_predicates
+               WHERE target_object_id=OBJECT_ID(N'Clientes.ConsentimientoFinalidad'))
+    EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Clientes
+        ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Clientes.ConsentimientoFinalidad,
+        ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Clientes.ConsentimientoFinalidad;');
+IF NOT EXISTS (SELECT 1 FROM sys.security_predicates
+               WHERE target_object_id=OBJECT_ID(N'Clientes.ConsultaExterna'))
+    EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Clientes
+        ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Clientes.ConsultaExterna,
+        ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Clientes.ConsultaExterna;');
+IF (SELECT COUNT(*) FROM sys.security_predicates
+    WHERE target_object_id IN (OBJECT_ID(N'Clientes.ConsentimientoFinalidad'),
+                               OBJECT_ID(N'Clientes.ConsultaExterna'))
+      AND object_id=OBJECT_ID(N'Aislamiento.Entidad_Clientes')
+      AND operation IS NULL AND predicate_type_desc IN ('FILTER','BLOCK'))<>4
+    THROW 57950, N'Predicados de aislamiento incompatibles.', 1;
 
 IF DATABASE_PRINCIPAL_ID(N'multientidad_aplicacion') IS NOT NULL
 BEGIN

@@ -547,7 +547,8 @@ SIN_SIEMBRA: dict[DbName, dict[str, str]] = {
         "Canal": "CanalCupoClienteCustom CuposModHis",
         "Clientes": (
             "AdjuntoAlta Cliente ClienteArchivo ClienteDocumento ClienteEmail "
-            "ClienteRelacion ClientesHis ConsentimientoEmpresarial ContactoTutor "
+            "ClienteRelacion ClientesHis ConsentimientoEmpresarial ConsentimientoFinalidad "
+            "ConsultaExterna ContactoTutor "
             "Direcciones RepresentacionEmpresarial RepresentanteEmpresarial "
             "RiesgoCliente RiesgoClienteAntecedente RiesgoEvaluacionIntento "
             "RiesgoReevaluacion SeguimientoTarea TramiteAlta"

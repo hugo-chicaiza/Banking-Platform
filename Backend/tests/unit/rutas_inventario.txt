@@ -207,6 +207,10 @@ entidad POST /api/v1/clientes/validaciones/documento
 entidad GET /api/v1/clientes/{idCliente}
 entidad GET /api/v1/clientes/{idCliente}/campos-adicionales
 entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales
+entidad GET /api/v1/clientes/{idCliente}/consultas-externas
+entidad POST /api/v1/clientes/{idCliente}/consultas-externas
+entidad POST /api/v1/clientes/{idCliente}/consultas-externas/consentimientos
+entidad DELETE /api/v1/clientes/{idCliente}/consultas-externas/consentimientos/{idConsentimiento}
 entidad GET /api/v1/clientes/{idCliente}/campos-adicionales/personales
 entidad PUT /api/v1/clientes/{idCliente}/campos-adicionales/personales
 entidad POST /api/v1/clientes/{idCliente}/campos-adicionales/personales/revelacion
