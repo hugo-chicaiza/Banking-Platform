@@ -30,6 +30,9 @@ cryptography>=50.0,<51.0
 # Cliente HTTP (integraciones: buró simulado, WorkOS)
 httpx>=0.28,<1.0
 
+# XML de terceros sin DTD ni entidades externas (conectores, INT-I02)
+defusedxml>=0.7.1,<1.0
+
 # Zona horaria de Ecuador (America/Guayaquil): Windows no trae la base IANA que usa zoneinfo
 tzdata>=2026.6
 
