@@ -243,6 +243,9 @@ POST /api/v1/cuentas/{idCuenta}/retenciones
 POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/ejecucion
 POST /api/v1/cuentas/{idCuenta}/retenciones/{idRet}/liberacion
 POST /api/v1/cuentas/{idCuenta}/subproducto
+POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/atender
+POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar
+POST /api/v1/notificaciones/alertas-negocio/{idAlerta}/tomar
 POST /api/v1/parametros/{clave}/valores
 POST /api/v1/productos/subproductos/{id_sub_producto}/estado
 POST /api/v1/productos/subproductos/{id_sub}/condiciones

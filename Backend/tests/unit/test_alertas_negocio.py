@@ -1,5 +1,5 @@
-"""NOT-I04 (#848) · Reglas y alertas de negocio. SQLite en memoria ejecuta las consultas
-reales; bloqueos, aislamiento y migraciones van en tests/integration/test_alertas_negocio_sql.py.
+"""NOT-I04 (#848, #849) · Reglas y alertas de negocio. SQLite en memoria ejecuta las consultas
+reales; la atención está en test_alertas_atencion.py; bloqueos, aislamiento y migraciones van en tests/integration/test_alertas_negocio_sql.py.
 """
 
 import logging
@@ -18,7 +18,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event
 from sqlalchemy.pool import StaticPool
 
-from app.core.database.db import cooperativa
+from app.core.database.db import cooperativa, seguridad
 from app.core.tareas import catalogo, ejecutor, registro
 from app.core.trazabilidad import en_traza
 from app.main import app
@@ -29,8 +29,8 @@ from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.caja import service as caja
+from app.modules.notificaciones import alertas_atencion, alertas_router, service
 from app.modules.notificaciones import alertas_negocio as alertas
-from app.modules.notificaciones import alertas_router
 from app.modules.notificaciones import reglas_negocio as reglas
 from app.modules.organizacion import organigrama
 from app.modules.parametros.service import hoy
@@ -57,15 +57,27 @@ _TABLAS = (
     TraceId TEXT, Version INT DEFAULT 1)""",
     """CREATE UNIQUE INDEX Notificaciones.UX_Abierta ON AlertaNegocio
     (IdEntidad, CodigoRegla, Referencia) WHERE Cerrada = 0""",
-    "CREATE TABLE Cuentas.Cuenta (IdEntidad INT DEFAULT 1, IdCuenta INT, Saldo NUMERIC)",
+    """CREATE TABLE Notificaciones.AlertaNegocioHistorial (IdEntidad INT,
+    IdHistorial INTEGER PRIMARY KEY, IdAlerta INT, Accion TEXT, IdUsuario INT,
+    Comentario TEXT, IdUsuarioAnterior INT, IdCargoAnterior INT, IdUsuarioNuevo INT,
+    IdCargoNuevo INT, FechaUtc TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%f000', 'now')),
+    TraceId TEXT)""",
+    """CREATE TABLE Notificaciones.Envio (IdEntidad INT DEFAULT 1,
+    IdEnvio INTEGER PRIMARY KEY, ClaveIdempotencia TEXT UNIQUE, Huella BLOB, Evento TEXT,
+    Categoria TEXT, IdCliente INT, IdUsuario INT, RelacionDeuda TEXT, Remitente TEXT,
+    Asunto TEXT, Texto TEXT, VersionPlantilla TEXT, ViasMinimas INT)""",
+    """CREATE TABLE Cuentas.Cuenta (IdEntidad INT DEFAULT 1, IdCuenta INT, Saldo NUMERIC,
+    NumeroCuenta TEXT DEFAULT '4010000012345678')""",
     """CREATE TABLE Boveda.Boveda (IdEntidad INT DEFAULT 1, IdBoveda INT, LimiteMinimo NUMERIC,
-    LimiteMaximo NUMERIC, SaldoActual NUMERIC, Estado TEXT)""",
+    LimiteMaximo NUMERIC, SaldoActual NUMERIC, Estado TEXT,
+    CodigoBoveda TEXT DEFAULT 'BOV-1', IdAgencia TEXT DEFAULT '001')""",
     """CREATE TABLE Boveda.NovedadCajero (IdEntidad INT DEFAULT 1, IdNovedad INT,
     FechaVencimiento TEXT, FechaResolucion TEXT)""",
     """CREATE TABLE Caja.JornadasCaja (IdEntidad INT DEFAULT 1, IdJornadaCaja INT,
     IdCajaFisica INT, Estado TEXT)""",
     """CREATE TABLE Caja.CajaFisica (IdEntidad INT DEFAULT 1, IdCajaFisica INT,
-    LimiteEfectivoCaja NUMERIC)""",
+    LimiteEfectivoCaja NUMERIC, CodigoCaja TEXT DEFAULT 'CAJ-1',
+    IdAgencia TEXT DEFAULT '001')""",
 )
 
 
@@ -109,8 +121,8 @@ def motor(monkeypatch) -> Iterator[Any]:
         ):
             conn.exec_driver_sql(
                 "INSERT INTO Organizacion.Usuarios (UsuarioID, KeyUsuario, Nombres, "
-                "Apellidos, Estado) VALUES (?, ?, 'Persona', 'Prueba', ?)",
-                (id_, f"user_{id_}", estado),
+                "Apellidos, Estado) VALUES (?, ?, 'Persona', ?, ?)",
+                (id_, f"user_{id_}", str(id_), estado),
             )
         # De otra cooperativa: no se ve
         conn.exec_driver_sql(
@@ -119,9 +131,14 @@ def motor(monkeypatch) -> Iterator[Any]:
         )
         for cargo, hasta in ((CARGO, None), (CARGO_VACIO, None), (CARGO_VENCIDO, ayer)):
             conn.exec_driver_sql(
-                "INSERT INTO Organizacion.Cargo (IdCargo, Codigo, VigenciaDesde, "
-                "VigenciaHasta) VALUES (?, ?, '2020-01-01', ?)",
-                (cargo, f"C{cargo}", str(hasta) if hasta else None),
+                "INSERT INTO Organizacion.Cargo (IdCargo, Codigo, Nombre, VigenciaDesde, "
+                "VigenciaHasta) VALUES (?, ?, ?, '2020-01-01', ?)",
+                (
+                    cargo,
+                    f"C{cargo}",
+                    f"Jefatura {cargo}",
+                    str(hasta) if hasta else None,
+                ),
             )
         for cargo, usuario, desde, fin in (
             (CARGO, CAJERO, ayer, HOY),
@@ -146,9 +163,12 @@ def motor(monkeypatch) -> Iterator[Any]:
                 "INSERT INTO Notificaciones.ReglaNegocio (Codigo, Umbral) VALUES (?, ?)",
                 (codigo, umbral),
             )
-    for modulo in (alertas, reglas, alertas_router):
+    for modulo in (alertas, reglas, alertas_router, alertas_atencion):
         monkeypatch.setattr(modulo, "get_engine", lambda _base: engine)
-    yield engine
+    monkeypatch.setattr(service, "remitente", lambda _c: "Cooperativa de prueba")
+    # Como en la tarea real: sin esto, trace_id() dejaría una traza abierta a otras pruebas
+    with en_traza():
+        yield engine
     engine.dispose()
 
 
@@ -190,7 +210,7 @@ def test_un_saldo_negativo_crea_una_sola_alerta_con_responsable(motor):
         motor, "INSERT INTO Cuentas.Cuenta (IdCuenta, Saldo) VALUES (12, -10), (13, 0)"
     )
     # Otra cooperativa: no se lee
-    _sql(motor, "INSERT INTO Cuentas.Cuenta VALUES (2, 77, -10)")
+    _sql(motor, "INSERT INTO Cuentas.Cuenta VALUES (2, 77, -10, '1')")
     with en_traza("traza-de-prueba"):
         conteo = alertas.ejecutar(AHORA)
         assert (conteo.procesados, conteo.modificados, conteo.errores) == (1, 1, 0)
@@ -248,21 +268,21 @@ def test_si_reaparece_muestra_lo_que_se_observa_ahora(motor):
     ) == [(-9000, 1, CAJERO)]
 
 
-def test_si_no_se_puede_comprobar_al_responsable_la_alerta_cuenta(
-    motor, monkeypatch, caplog
-):
+def test_si_no_se_sabe_a_quien_avisar_la_regla_se_reintenta(motor, monkeypatch, caplog):
+    """Guardar la alerta sin su aviso la dejaría sin avisar para siempre."""
     _activar(motor, "SALDO_NEGATIVO")
     _sql(motor, "INSERT INTO Cuentas.Cuenta (IdCuenta, Saldo) VALUES (12, -10)")
 
     def caida(*_a):
         raise ConnectionError("detalle interno")
 
-    monkeypatch.setattr(alertas, "exigir_responsable", caida)
+    monkeypatch.setattr(alertas, "destinatarios", caida)
     with caplog.at_level(logging.WARNING, logger=alertas.logger.name):
         conteo = alertas.ejecutar(AHORA)
-    assert (conteo.modificados, conteo.errores) == (1, 0)
+    assert (conteo.modificados, conteo.errores) == (0, 1)
     assert "ConnectionError" in caplog.text
     assert "detalle interno" not in caplog.text
+    assert _abiertas(motor) == []
 
 
 def test_la_frecuencia_se_respeta(motor):
@@ -574,6 +594,7 @@ def api(motor):
             yield conn
 
     app.dependency_overrides[cooperativa] = conexion
+    app.dependency_overrides[seguridad] = conexion
     yield TestClient(app)
     app.dependency_overrides.clear()
 
@@ -638,14 +659,20 @@ def test_una_alerta_ajena_responde_igual_que_una_que_no_existe(
         "codigoRegla": "SALDO_NEGATIVO",
         "nombreRegla": "Cuenta con saldo negativo",
         "referencia": "CUENTA:1",
+        # Ya no existe esa cuenta: se muestra sin datos
+        "descripcion": "Cuenta",
         "valorObservado": -10,
         "umbralAplicado": 0,
         "unidad": "USD",
         "idUsuarioResponsable": CAJERO,
         "idCargoResponsable": None,
+        "nombreResponsable": "Persona 3",
         "estado": "Pendiente",
         "vigente": True,
         "creadaUtc": None,
+        "version": 1,
+        "historial": [],
+        "acciones": ["tomar", "atender"],
     }
     # 3 y 4 son de otras personas, 5 de otra cooperativa y 6 no existe
     for id_ in (3, 4, 5, 6):
@@ -674,6 +701,8 @@ def test_una_alerta_ajena_responde_igual_que_una_que_no_existe(
         ({"idUsuarioResponsable": OTRA}, ["CUENTA:2"]),
         ({"idCargoResponsable": CARGO}, ["BOVEDA:1"]),
         ({"antiguedadDias": 30}, ["CUENTA:1"]),
+        ({"abiertas": True, "regla": "SALDO_NEGATIVO"}, ["CUENTA:2", "CUENTA:1"]),
+        ({"mias": True}, []),
         ({"page": 2, "pageSize": 3}, ["CUENTA:1"]),
     ],
 )
@@ -688,7 +717,7 @@ def test_un_filtro_no_amplia_lo_que_ve_un_cajero(api, con_alertas):
     assert _referencias(pedido) == []
 
 
-def test_las_reglas_las_ven_admin_y_supervisor(api):
+def test_las_reglas_las_ven_admin_y_supervisor(api, motor):
     _entrar(CAJERO, "CAJERO")
     assert api.get(f"{URL}/reglas-negocio").status_code == 403
     _entrar(ADMIN, "SUPERVISOR")
@@ -696,6 +725,10 @@ def test_las_reglas_las_ven_admin_y_supervisor(api):
     assert list(datos) == list(reglas.CATALOGO)
     assert datos["POLIZA_POR_CADUCAR"]["conFuente"] is False
     assert datos["SALDO_NEGATIVO"]["umbralMaximo"] == 0
+    assert datos["SALDO_NEGATIVO"]["nombreResponsable"] is None
+    _activar(motor, "SALDO_NEGATIVO", usuario=None, cargo=CARGO)
+    con_cargo = api.get(f"{URL}/reglas-negocio").json()[0]
+    assert con_cargo["nombreResponsable"] == "Jefatura 10"
 
 
 def test_el_cambio_queda_como_solicitud(api, cola, monkeypatch, motor):
@@ -733,3 +766,4 @@ def test_la_operacion_coincide_con_su_fila_en_la_base():
     assert f"'{operacion.codigo}'" in sql and f"'{operacion.base}'" in sql
     assert f"'{operacion.permiso_aprobacion}'" in sql and "N'[\"ADMIN\"]'" in sql
     assert f"'{operacion.evento_ejecucion}', 'notificaciones', 'Seguridad', 1" in sql
+    assert f"'{alertas_atencion.EVENTO}', 'notificaciones', 'Informativo', 1" in sql

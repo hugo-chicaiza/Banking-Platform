@@ -38,6 +38,11 @@ def en_una_linea(texto: str) -> str:
     return " ".join(_CONTROL.sub(" ", texto).split())
 
 
+def con_control(texto: str) -> bool:
+    """Algún carácter de control que no sea un salto de línea."""
+    return _CONTROL_TEXTO.search(texto) is not None
+
+
 @dataclass(frozen=True)
 class Aviso:
     """Un aviso para un socio (`id_cliente`) o un usuario interno (`id_usuario`).

@@ -1379,6 +1379,15 @@ ROLES_POR_RUTA.update(
         # NOT-I04: quien no es ADMIN ni SUPERVISOR recibe solo sus alertas
         ("GET", "/api/v1/notificaciones/alertas-negocio"): AUTH,
         ("GET", "/api/v1/notificaciones/alertas-negocio/{idAlerta}"): AUTH,
+        ("GET", "/api/v1/notificaciones/alertas-negocio/pendientes"): AUTH,
+        ("GET", "/api/v1/notificaciones/alertas-negocio/responsables"): (
+            "ADMIN",
+            "SUPERVISOR",
+        ),
+        # Decide quién es el responsable de esa alerta, no el rol: 403 o 404 en el servicio
+        ("POST", "/api/v1/notificaciones/alertas-negocio/{idAlerta}/tomar"): AUTH,
+        ("POST", "/api/v1/notificaciones/alertas-negocio/{idAlerta}/atender"): AUTH,
+        ("POST", "/api/v1/notificaciones/alertas-negocio/{idAlerta}/reasignar"): AUTH,
         ("GET", "/api/v1/notificaciones/reglas-negocio"): ("ADMIN", "SUPERVISOR"),
         ("PUT", "/api/v1/notificaciones/reglas-negocio/{codigo}"): ("ADMIN",),
         # Seguridad: permisos de roles (WorkOS) y pestañas por rol

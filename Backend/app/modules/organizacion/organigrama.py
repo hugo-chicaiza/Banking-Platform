@@ -7,6 +7,7 @@ vigencia o se revoca un encargo.
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
 
@@ -17,7 +18,9 @@ from sqlalchemy import (
     Date,
     DateTime,
     column,
+    func,
     insert,
+    literal,
     or_,
     select,
     table,
@@ -380,6 +383,22 @@ def exigir_usuario(conn: Connection, id_: int) -> Any:
     return fila
 
 
+def _es_persona() -> Any:
+    """`sys` es la cuenta del sistema, no una persona."""
+    clave = column("KeyUsuario")
+    return or_(clave.is_(None), clave != "sys")
+
+
+def exigir_persona(conn: Connection, id_: int) -> None:
+    """Como `exigir_usuario`, y además no es la cuenta del sistema."""
+    exigir_usuario(conn, id_)
+    persona = select(_USUARIO.c.UsuarioID).where(
+        _de_la_entidad(_USUARIO), _USUARIO.c.UsuarioID == id_, _es_persona()
+    )
+    if conn.execute(persona).first() is None:
+        raise problema(422, "USUARIO_NO_DISPONIBLE", "El usuario no está activo.")
+
+
 def _ocupaciones_vigentes(fecha: date | None) -> Any:
     """Cargo vigente, ocupación vigente y persona activa a la fecha (hoy por defecto)."""
     corte = fecha or hoy()
@@ -412,6 +431,72 @@ def cargos_de(conn: Connection, usuario_id: int, fecha: date | None = None) -> s
     """Qué cargos ocupa hoy un usuario."""
     consulta = _ocupaciones_vigentes(fecha).where(_OCUPACION.c.UsuarioID == usuario_id)
     return {fila.IdCargo for fila in conn.execute(consulta)}
+
+
+@dataclass(frozen=True)
+class Nombres:
+    usuarios: dict[int, str] = field(default_factory=dict)
+    cargos: dict[int, str] = field(default_factory=dict)
+
+    def de(self, usuario: int | None, cargo: int | None) -> str | None:
+        """El de la persona o el del cargo. None si no hay o no es de esta entidad."""
+        if usuario is not None:
+            return self.usuarios.get(usuario)
+        return None if cargo is None else self.cargos.get(cargo)
+
+
+def _personas() -> Any:
+    nombre = func.trim(func.concat(_USUARIO.c.Nombres, " ", _USUARIO.c.Apellidos))
+    return select(
+        literal("usuario").label("tipo"),
+        _USUARIO.c.UsuarioID.label("id"),
+        nombre.label("nombre"),
+    ).where(_de_la_entidad(_USUARIO))
+
+
+def _puestos() -> Any:
+    return select(
+        literal("cargo").label("tipo"),
+        _CARGO.c.IdCargo.label("id"),
+        _CARGO.c.Nombre.label("nombre"),
+    ).where(_de_la_entidad(_CARGO))
+
+
+def nombres_de(conn: Connection, usuarios: set[int], cargos: set[int]) -> Nombres:
+    """En una sola consulta. También los ya inactivos: los pide el historial."""
+    nombres = Nombres()
+    if not usuarios and not cargos:
+        return nombres
+    filas = conn.execute(
+        _personas()
+        .where(_USUARIO.c.UsuarioID.in_(sorted(usuarios)))
+        .union_all(_puestos().where(_CARGO.c.IdCargo.in_(sorted(cargos))))
+    )
+    for tipo, id_, nombre in filas:
+        (nombres.usuarios if tipo == "usuario" else nombres.cargos)[id_] = nombre
+    return nombres
+
+
+def buscar_responsables(conn: Connection, q: str, limite: int) -> list[Any]:
+    """Personas activas y cargos vigentes con alguien hoy, por nombre."""
+    patron = q
+    for comodin in ("\\", "%", "_", "["):
+        patron = patron.replace(comodin, "\\" + comodin)
+    ocupados = _ocupaciones_vigentes(None).subquery()
+    opciones = (
+        _personas()
+        .where(_USUARIO.c.Estado == "Activo", _es_persona())
+        .union_all(_puestos().where(_CARGO.c.IdCargo.in_(select(ocupados.c.IdCargo))))
+        .subquery()
+    )
+    return list(
+        conn.execute(
+            select(opciones)
+            .where(opciones.c.nombre.like(f"%{patron}%", escape="\\"))
+            .order_by(opciones.c.nombre, opciones.c.tipo, opciones.c.id)
+            .limit(limite)
+        ).mappings()
+    )
 
 
 def _fila(conn: Connection, consulta: Any, codigo: str) -> Any:

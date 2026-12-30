@@ -4,12 +4,14 @@ El catálogo (nombre, unidad y rango del umbral) vive en código; cada entidad g
 Notificaciones.ReglaNegocio su umbral, su frecuencia y su responsable.
 """
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal, get_args
 
+from fastapi import HTTPException
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import (
     Connection,
@@ -20,6 +22,7 @@ from sqlalchemy import (
     table,
     update,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel, Money, ValidarDecimal
@@ -27,6 +30,8 @@ from app.core.database.db import get_engine
 from app.core.database.entidad import id_actual
 from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
 from app.modules.organizacion import organigrama
+
+logger = logging.getLogger(__name__)
 
 CODIGO_OPERACION = "NOT-REGLA-NEGOCIO"
 TIPO_OBJETIVO = "ReglaNegocio"
@@ -128,6 +133,7 @@ class ReglaNegocioItem(CamelModel):
     frecuencia_minutos: int
     id_usuario_responsable: int | None
     id_cargo_responsable: int | None
+    nombre_responsable: str | None
     activa: bool
     con_fuente: bool
     ultima_evaluacion_utc: datetime | None
@@ -144,6 +150,9 @@ def listar(conn: Connection) -> list[ReglaNegocioItem]:
             select(REGLA).where(REGLA.c.IdEntidad == id_actual())
         ).mappings()
     }
+    responsables = nombres_de_responsables(
+        [(f["IdUsuarioResponsable"], f["IdCargoResponsable"]) for f in filas.values()]
+    )
     return [
         ReglaNegocioItem.model_validate(
             {
@@ -156,6 +165,10 @@ def listar(conn: Connection) -> list[ReglaNegocioItem]:
                 "frecuencia_minutos": filas[codigo]["FrecuenciaMinutos"],
                 "id_usuario_responsable": filas[codigo]["IdUsuarioResponsable"],
                 "id_cargo_responsable": filas[codigo]["IdCargoResponsable"],
+                "nombre_responsable": responsables.de(
+                    filas[codigo]["IdUsuarioResponsable"],
+                    filas[codigo]["IdCargoResponsable"],
+                ),
                 "activa": filas[codigo]["Activa"],
                 "con_fuente": regla.con_fuente,
                 "ultima_evaluacion_utc": utc(filas[codigo]["UltimaEvaluacionUtc"]),
@@ -166,17 +179,46 @@ def listar(conn: Connection) -> list[ReglaNegocioItem]:
     ]
 
 
+def nombres_de_responsables(
+    pares: Iterable[tuple[int | None, int | None]],
+) -> organigrama.Nombres:
+    """De cada (usuario, cargo), en una sola consulta a SeguridadDB. Si no responde, van
+    sin nombre: el cambio que se muestra pudo guardarse ya."""
+    pares = list(pares)
+    try:
+        with get_engine("seguridad").connect() as conn:
+            return organigrama.nombres_de(
+                conn,
+                {usuario for usuario, _ in pares if usuario is not None},
+                {cargo for _, cargo in pares if cargo is not None},
+            )
+    except SQLAlchemyError as error:
+        logger.warning("responsables sin nombre tipo=%s", type(error).__name__)
+        return organigrama.Nombres()
+
+
 def exigir_responsable(
     conn: Connection, usuario: int | None, cargo: int | None
 ) -> None:
     """SeguridadDB. 422 si el responsable no puede recibir la alerta hoy; lo de otra
     entidad no se ve, así que responde igual que si no existiera."""
     if usuario is not None:
-        organigrama.exigir_usuario(conn, usuario)
+        organigrama.exigir_persona(conn, usuario)
     if cargo is not None and not organigrama.ocupantes_de(conn, cargo):
         raise problema(
             422, "CARGO_SIN_OCUPANTE", "El cargo no está vigente o nadie lo ocupa hoy."
         )
+
+
+def destinatarios(conn: Connection, usuario: int | None, cargo: int | None) -> set[int]:
+    """SeguridadDB. A quién avisar hoy: la persona o todos los que ocupan el cargo."""
+    if cargo is not None:
+        return organigrama.ocupantes_de(conn, cargo)
+    try:
+        exigir_responsable(conn, usuario, None)
+    except HTTPException:  # ya no está activo; quien llama lo deja en el log
+        return set()
+    return set() if usuario is None else {usuario}
 
 
 def _validar(codigo: str, contenido: dict[str, Any]) -> ReglaNegocioEntrada:

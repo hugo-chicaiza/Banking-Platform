@@ -1,5 +1,6 @@
 -- multientidad: una-vez
-/* NOT-I04.1 (#848) · Reglas de alertas de negocio por entidad y sus alertas. Repetible.
+/* NOT-I04.1 y NOT-I04.2 (#848, #849) · Reglas de alertas de negocio por entidad, sus alertas
+   y el historial de su atencion, que no se modifica ni se borra. Repetible.
    Las reglas nacen inactivas y sin responsable. Reversion: .down.sql. */
 SET NOCOUNT ON;
 SET XACT_ABORT ON;
@@ -97,6 +98,60 @@ BEGIN
         @level1type=N'TABLE', @level1name=N'AlertaNegocio';
 END;
 
+IF OBJECT_ID(N'Notificaciones.AlertaNegocioHistorial', N'U') IS NULL
+BEGIN
+    CREATE TABLE Notificaciones.AlertaNegocioHistorial (
+        IdEntidad smallint NOT NULL CONSTRAINT DF_AlertaNegocioHistorial_IdEntidad
+            DEFAULT (CONVERT(smallint, SESSION_CONTEXT(N'IdEntidad'))),
+        IdHistorial bigint IDENTITY NOT NULL,
+        IdAlerta bigint NOT NULL,
+        Accion varchar(12) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        IdUsuario int NOT NULL, -- quien actua; SeguridadDB: Organizacion.Usuarios
+        Comentario nvarchar(500) NULL,
+        IdUsuarioAnterior int NULL,
+        IdCargoAnterior int NULL,
+        IdUsuarioNuevo int NULL,
+        IdCargoNuevo int NULL,
+        FechaUtc datetime2(3) NOT NULL
+            CONSTRAINT DF_AlertaNegocioHistorial_Fecha DEFAULT (SYSUTCDATETIME()),
+        TraceId varchar(64) NOT NULL,
+        CONSTRAINT PK_AlertaNegocioHistorial PRIMARY KEY (IdEntidad, IdHistorial),
+        CONSTRAINT FK_AlertaNegocioHistorial_Alerta FOREIGN KEY (IdEntidad, IdAlerta)
+            REFERENCES Notificaciones.AlertaNegocio (IdEntidad, IdAlerta),
+        CONSTRAINT CK_AlertaNegocioHistorial_Accion CHECK (
+            Accion IN ('Tomada', 'Atendida', 'Reasignada')),
+        CONSTRAINT CK_AlertaNegocioHistorial_Comentario CHECK (
+            Accion <> 'Atendida' OR (Comentario IS NOT NULL AND LEN(Comentario) > 0)),
+        CONSTRAINT CK_AlertaNegocioHistorial_Responsables CHECK (
+            (Accion <> 'Reasignada'
+             AND IdUsuarioAnterior IS NULL AND IdCargoAnterior IS NULL
+             AND IdUsuarioNuevo IS NULL AND IdCargoNuevo IS NULL)
+            OR (Accion = 'Reasignada'
+                AND ((IdUsuarioAnterior IS NULL AND IdCargoAnterior IS NOT NULL)
+                     OR (IdUsuarioAnterior IS NOT NULL AND IdCargoAnterior IS NULL))
+                AND ((IdUsuarioNuevo IS NULL AND IdCargoNuevo IS NOT NULL)
+                     OR (IdUsuarioNuevo IS NOT NULL AND IdCargoNuevo IS NULL))))
+    );
+    CREATE INDEX IX_AlertaNegocioHistorial_Alerta
+        ON Notificaciones.AlertaNegocioHistorial (IdEntidad, IdAlerta, IdHistorial);
+    EXEC sys.sp_addextendedproperty @name=N'multientidad', @value=N'Propia',
+        @level0type=N'SCHEMA', @level0name=N'Notificaciones',
+        @level1type=N'TABLE', @level1name=N'AlertaNegocioHistorial';
+END;
+
+IF OBJECT_ID(N'Notificaciones.trg_AlertaNegocioHistorial_Inmutable', N'TR') IS NULL
+EXEC(N'
+CREATE TRIGGER Notificaciones.trg_AlertaNegocioHistorial_Inmutable
+ON Notificaciones.AlertaNegocioHistorial
+AFTER UPDATE, DELETE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (SELECT 1 FROM deleted)
+        THROW 57952, ''El historial de una alerta no se modifica ni se elimina.'', 1;
+END;
+');
+
 IF NOT EXISTS (SELECT 1 FROM sys.security_predicates
                WHERE object_id = OBJECT_ID(N'Aislamiento.Entidad_Notificaciones')
                  AND target_object_id = OBJECT_ID(N'Notificaciones.ReglaNegocio'))
@@ -109,11 +164,18 @@ IF NOT EXISTS (SELECT 1 FROM sys.security_predicates
     EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Notificaciones
         ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Notificaciones.AlertaNegocio,
         ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Notificaciones.AlertaNegocio;');
+IF NOT EXISTS (SELECT 1 FROM sys.security_predicates
+               WHERE object_id = OBJECT_ID(N'Aislamiento.Entidad_Notificaciones')
+                 AND target_object_id = OBJECT_ID(N'Notificaciones.AlertaNegocioHistorial'))
+    EXEC(N'ALTER SECURITY POLICY Aislamiento.Entidad_Notificaciones
+        ADD FILTER PREDICATE Aislamiento.fn_Filtro(IdEntidad) ON Notificaciones.AlertaNegocioHistorial,
+        ADD BLOCK PREDICATE Aislamiento.fn_Bloqueo(IdEntidad) ON Notificaciones.AlertaNegocioHistorial;');
 IF (SELECT COUNT(*) FROM sys.security_predicates
     WHERE object_id = OBJECT_ID(N'Aislamiento.Entidad_Notificaciones') AND operation IS NULL
       AND predicate_type_desc IN ('FILTER','BLOCK')
       AND target_object_id IN (OBJECT_ID(N'Notificaciones.ReglaNegocio'),
-                               OBJECT_ID(N'Notificaciones.AlertaNegocio'))) <> 4
+                               OBJECT_ID(N'Notificaciones.AlertaNegocio'),
+                               OBJECT_ID(N'Notificaciones.AlertaNegocioHistorial'))) <> 6
     THROW 57954, N'Falta aislamiento de las alertas de negocio.', 1;
 
 -- INSERT de reglas: la siembra de una entidad nueva. De una alerta no cambian regla, objeto ni origen
@@ -123,7 +185,8 @@ IF DATABASE_PRINCIPAL_ID(N'multientidad_aplicacion') IS NOT NULL
            GRANT UPDATE ON Notificaciones.AlertaNegocio
                (ValorObservado, UmbralAplicado, IdUsuarioResponsable, IdCargoResponsable,
                 Estado, Vigente, Cerrada, Version)
-               TO multientidad_aplicacion;');
+               TO multientidad_aplicacion;
+           GRANT SELECT, INSERT ON Notificaciones.AlertaNegocioHistorial TO multientidad_aplicacion;');
 COMMIT TRANSACTION;
 END TRY
 BEGIN CATCH

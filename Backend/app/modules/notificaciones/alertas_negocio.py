@@ -1,4 +1,5 @@
-"""NOT-I04 · Alertas de negocio: evaluación programada de las reglas y consulta.
+"""NOT-I04 · Alertas de negocio: evaluación programada de las reglas y consulta. Tomarlas,
+atenderlas y reasignarlas está en alertas_atencion.py.
 
 Una alerta sin cerrar por regla y objeto. Si la condición desaparece, deja de estar vigente
 y se cierra solo si ya fue atendida; si reaparece sin haberse cerrado, vuelve a estar
@@ -13,7 +14,6 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Literal
 
-from fastapi import HTTPException
 from sqlalchemy import (
     Connection,
     DateTime,
@@ -39,14 +39,17 @@ from app.core.database.entidad import id_actual
 from app.core.tareas.ejecutor import Conteo
 from app.core.trazabilidad import trace_id
 from app.modules.contabilidad.service import ZONA_ECUADOR
+from app.modules.notificaciones import eventos
 from app.modules.notificaciones.reglas_negocio import (
     CATALOGO,
     REGLA,
     CodigoRegla,
     Unidad,
-    exigir_responsable,
+    destinatarios,
+    nombres_de_responsables,
     utc,
 )
+from app.modules.organizacion.organigrama import Nombres
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,7 @@ _CUENTA = table(
     "Cuenta",
     column("IdEntidad"),
     column("IdCuenta"),
+    column("NumeroCuenta"),
     column("Saldo", Numeric(18, 2)),
     schema="Cuentas",
 )
@@ -85,6 +89,8 @@ _BOVEDA = table(
     "Boveda",
     column("IdEntidad"),
     column("IdBoveda"),
+    column("CodigoBoveda"),
+    column("IdAgencia"),
     column("LimiteMinimo", Numeric(18, 2)),
     column("LimiteMaximo", Numeric(18, 2)),
     column("SaldoActual", Numeric(18, 2)),
@@ -111,6 +117,8 @@ _CAJA = table(
     "CajaFisica",
     column("IdEntidad"),
     column("IdCajaFisica"),
+    column("CodigoCaja"),
+    column("IdAgencia"),
     column("LimiteEfectivoCaja", Numeric(18, 2)),
     schema="Caja",
 )
@@ -293,8 +301,11 @@ def _reabrir(conn: Connection, codigo: str, hallazgo: Hallazgo) -> bool:
     return resultado.first() is not None
 
 
-def _crear(conn: Connection, regla: Mapping[str, Any], hallazgo: Hallazgo) -> bool:
-    """Comprobar e insertar en una sola sentencia; la segunda red es el índice único."""
+def _crear(
+    conn: Connection, regla: Mapping[str, Any], hallazgo: Hallazgo
+) -> int | None:
+    """Su id, o None si ya había una sin cerrar. Comprueba e inserta en una sola
+    sentencia; la segunda red es el índice único."""
     abierta = (
         select(ALERTA.c.IdAlerta)
         .with_hint(ALERTA, "WITH (UPDLOCK, HOLDLOCK)", "mssql")
@@ -317,13 +328,13 @@ def _crear(conn: Connection, regla: Mapping[str, Any], hallazgo: Hallazgo) -> bo
         .from_select(list(valores), select(*valores.values()).where(~abierta.exists()))
         .returning(ALERTA.c.IdAlerta)
     )
-    return resultado.first() is not None
+    return resultado.scalar_one_or_none()
 
 
 def _evaluar(
     conn: Connection, regla: Mapping[str, Any], ahora: datetime
-) -> tuple[int, int]:
-    """(alertas nuevas, alertas que cambiaron de vigencia)."""
+) -> tuple[list[int], int]:
+    """(alertas nuevas, cuántas cambiaron de vigencia)."""
     codigo = regla["Codigo"]
     hallazgos = _CONDICIONES[codigo](conn, regla["Umbral"], ahora)
     abiertas = {
@@ -332,22 +343,33 @@ def _evaluar(
             select(ALERTA.c.Referencia, ALERTA.c.Vigente).where(*_abiertas(codigo))
         )
     }
-    nuevas = cambios = 0
+    nuevas: list[int] = []
+    cambios = 0
     for hallazgo in hallazgos:
         if abiertas.pop(hallazgo.referencia, False):
             continue
         if _reabrir(conn, codigo, hallazgo):
             cambios += 1
-        else:
-            nuevas += _crear(conn, regla, hallazgo)
+        elif (id_alerta := _crear(conn, regla, hallazgo)) is not None:
+            nuevas.append(id_alerta)
     for referencia in (r for r, vigente in abiertas.items() if vigente):
         dejar_de_vigilar(conn, codigo, referencia)
         cambios += 1
     return nuevas, cambios
 
 
-def _evaluar_en_transaccion(codigo: str, ahora: datetime) -> tuple[int, int] | None:
-    """None si otra ejecución ya la evaluó. La fila de la regla serializa a las demás."""
+def _evaluar_en_transaccion(
+    previa: Mapping[str, Any], ahora: datetime
+) -> tuple[int, int] | None:
+    """None si otra ejecución ya la evaluó o si la regla cambió desde que se leyó: queda
+    para la próxima corrida. La fila de la regla serializa a las demás."""
+    codigo = previa["Codigo"]
+    # SeguridadDB antes de la transacción. Si no responde, la regla falla entera y se
+    # reintenta: una alerta guardada sin su aviso no se avisaría nunca
+    with get_engine("seguridad").connect() as conn:
+        avisar = destinatarios(
+            conn, previa["IdUsuarioResponsable"], previa["IdCargoResponsable"]
+        )
     with get_engine("cooperativa").begin() as conn:
         fila = (
             conn.execute(
@@ -360,33 +382,22 @@ def _evaluar_en_transaccion(codigo: str, ahora: datetime) -> tuple[int, int] | N
         )
         if fila is None or not _vencida(regla := dict(fila), ahora):
             return None
+        if regla["Version"] != previa["Version"]:
+            return None
         nuevas, cambios = _evaluar(conn, regla, ahora)
+        if nuevas:
+            # En la misma transacción: se guardan las alertas con su aviso, o nada
+            eventos.alertas_negocio_creadas(
+                conn, avisar, CATALOGO[codigo].nombre, nuevas
+            )
         conn.execute(
             update(REGLA)
             .where(REGLA.c.IdEntidad == id_actual(), REGLA.c.Codigo == codigo)
             .values(UltimaEvaluacionUtc=ahora.replace(tzinfo=None))
         )
-    if nuevas:
-        _avisar_sin_responsable(regla)
-    return nuevas, cambios
-
-
-def _avisar_sin_responsable(regla: Mapping[str, Any]) -> None:
-    try:
-        with get_engine("seguridad").connect() as conn:
-            exigir_responsable(
-                conn, regla["IdUsuarioResponsable"], regla["IdCargoResponsable"]
-            )
-    except HTTPException:
-        logger.warning(
-            "regla de negocio %s: su responsable ya no está activo", regla["Codigo"]
-        )
-    except Exception as error:  # noqa: BLE001 - las alertas ya se guardaron
-        logger.warning(
-            "regla de negocio %s: responsable sin comprobar tipo=%s",
-            regla["Codigo"],
-            type(error).__name__,
-        )
+    if nuevas and not avisar:
+        logger.warning("regla de negocio %s: su responsable ya no está activo", codigo)
+    return len(nuevas), cambios
 
 
 def ejecutar(ahora: datetime | None = None) -> Conteo:
@@ -394,19 +405,21 @@ def ejecutar(ahora: datetime | None = None) -> Conteo:
     siguen y la ejecución queda como parcial."""
     ahora = ahora or datetime.now(UTC)
     with get_engine("cooperativa").connect() as conn:
-        codigos = [
-            str(f["Codigo"])
+        pendientes = [
+            regla
             for f in conn.execute(_activas()).mappings()
-            if _vencida(dict(f), ahora)
+            if _vencida(regla := {str(k): v for k, v in f.items()}, ahora)
         ]
     conteo = Conteo()
-    for codigo in codigos:
+    for regla in pendientes:
         try:
-            resultado = _evaluar_en_transaccion(codigo, ahora)
+            resultado = _evaluar_en_transaccion(regla, ahora)
         except Exception as error:  # noqa: BLE001 - una regla no detiene a las demás
             # Solo el tipo: el mensaje del driver puede traer datos
             logger.warning(
-                "regla de negocio %s fallida tipo=%s", codigo, type(error).__name__
+                "regla de negocio %s fallida tipo=%s",
+                regla["Codigo"],
+                type(error).__name__,
             )
             conteo.errores += 1
             continue
@@ -421,11 +434,18 @@ def ejecutar(ahora: datetime | None = None) -> Conteo:
 
 @dataclass(frozen=True)
 class Alcance:
-    """Qué alertas ve quien consulta: todas, o las suyas y las de sus cargos de hoy."""
+    """Quién consulta, los cargos que ocupa hoy y si ve todas las alertas o solo las
+    suyas y las de esos cargos."""
 
     todas: bool
     usuario: int
     cargos: frozenset[int] = frozenset()
+
+    def es_responsable(self, alerta: Mapping[str, Any]) -> bool:
+        return (
+            alerta["IdUsuarioResponsable"] == self.usuario
+            or alerta["IdCargoResponsable"] in self.cargos
+        )
 
 
 @dataclass(frozen=True)
@@ -435,6 +455,8 @@ class FiltrosAlertas:
     id_usuario_responsable: int | None = None
     id_cargo_responsable: int | None = None
     antiguedad_dias: int | None = None
+    abiertas: bool = False
+    mias: bool = False
 
 
 class AlertaNegocioItem(CamelModel):
@@ -442,14 +464,17 @@ class AlertaNegocioItem(CamelModel):
     codigo_regla: str
     nombre_regla: str
     referencia: str
+    descripcion: str
     valor_observado: Money
     umbral_aplicado: Money
     unidad: Unidad
     id_usuario_responsable: int | None
     id_cargo_responsable: int | None
+    nombre_responsable: str | None
     estado: EstadoAlerta
     vigente: bool
     creada_utc: datetime
+    version: int
 
 
 class PageAlertasNegocio(CamelModel):
@@ -459,33 +484,111 @@ class PageAlertasNegocio(CamelModel):
     total: int
 
 
+class TotalPendientes(CamelModel):
+    total: int
+
+
+_ABIERTAS = ("Pendiente", "EnAtencion")
+
+
+def _suyas(alcance: Alcance) -> Any:
+    return or_(
+        ALERTA.c.IdUsuarioResponsable == alcance.usuario,
+        ALERTA.c.IdCargoResponsable.in_(sorted(alcance.cargos)),
+    )
+
+
 def _visibles(alcance: Alcance) -> list[Any]:
     condiciones = [ALERTA.c.IdEntidad == id_actual()]
     if not alcance.todas:
-        condiciones.append(
-            or_(
-                ALERTA.c.IdUsuarioResponsable == alcance.usuario,
-                ALERTA.c.IdCargoResponsable.in_(sorted(alcance.cargos)),
-            )
-        )
+        condiciones.append(_suyas(alcance))
     return condiciones
 
 
-def _item(fila: Mapping[str, Any]) -> AlertaNegocioItem:
+def _final(numero: object) -> str:
+    return str(numero or "").strip()[-4:]
+
+
+# Tipo de referencia → su id, lo que se lee y cómo se muestra. Nunca el socio
+_OBJETOS: dict[str, tuple[Any, tuple[Any, ...], Callable[[Any], str]]] = {
+    "CUENTA": (
+        _CUENTA.c.IdCuenta,
+        (_CUENTA.c.NumeroCuenta,),
+        lambda f: f"Cuenta terminada en {_final(f.NumeroCuenta)}",
+    ),
+    "BOVEDA": (
+        _BOVEDA.c.IdBoveda,
+        (_BOVEDA.c.CodigoBoveda, _BOVEDA.c.IdAgencia),
+        lambda f: f"Bóveda {f.CodigoBoveda}, agencia {str(f.IdAgencia).strip()}",
+    ),
+    "CAJA": (
+        _CAJA.c.IdCajaFisica,
+        (_CAJA.c.CodigoCaja, _CAJA.c.IdAgencia),
+        lambda f: f"Caja {f.CodigoCaja}, agencia {str(f.IdAgencia).strip()}",
+    ),
+}
+# Sin consulta: lo que no está en _OBJETOS o ya no existe
+_GENERICAS = {
+    "CUENTA": "Cuenta",
+    "BOVEDA": "Bóveda",
+    "CAJA": "Caja",
+    "NOVEDAD": "Diferencia de cajero n.º {}",
+    "POLIZA": "Póliza n.º {}",
+}
+
+
+def _descripciones(conn: Connection, referencias: set[str]) -> dict[str, str]:
+    """Una consulta por tipo de objeto, no por alerta."""
+    textos: dict[str, str] = {}
+    por_tipo: dict[str, list[int]] = {}
+    for referencia in referencias:
+        tipo, _, numero = referencia.partition(":")
+        textos[referencia] = _GENERICAS[tipo].format(numero)
+        if tipo in _OBJETOS:
+            por_tipo.setdefault(tipo, []).append(int(numero))
+    for tipo, ids in por_tipo.items():
+        id_, columnas, mostrar = _OBJETOS[tipo]
+        for fila in conn.execute(
+            select(id_.label("id"), *columnas).where(
+                id_.table.c.IdEntidad == id_actual(), id_.in_(sorted(ids))
+            )
+        ):
+            textos[f"{tipo}:{fila.id}"] = mostrar(fila)
+    return textos
+
+
+def items_de(
+    conn: Connection, filas: list[dict[str, Any]], nombres: Nombres | None = None
+) -> list[AlertaNegocioItem]:
+    descripciones = _descripciones(conn, {f["Referencia"] for f in filas})
+    nombres = nombres or nombres_de_responsables(
+        (f["IdUsuarioResponsable"], f["IdCargoResponsable"]) for f in filas
+    )
+    return [_item(f, descripciones, nombres) for f in filas]
+
+
+def _item(
+    fila: Mapping[str, Any], descripciones: Mapping[str, str], nombres: Nombres
+) -> AlertaNegocioItem:
     regla = CATALOGO[fila["CodigoRegla"]]
     return AlertaNegocioItem(
         id_alerta=fila["IdAlerta"],
         codigo_regla=fila["CodigoRegla"],
         nombre_regla=regla.nombre,
         referencia=fila["Referencia"],
+        descripcion=descripciones[fila["Referencia"]],
         valor_observado=fila["ValorObservado"],
         umbral_aplicado=fila["UmbralAplicado"],
         unidad=regla.unidad_valor,
         id_usuario_responsable=fila["IdUsuarioResponsable"],
         id_cargo_responsable=fila["IdCargoResponsable"],
+        nombre_responsable=nombres.de(
+            fila["IdUsuarioResponsable"], fila["IdCargoResponsable"]
+        ),
         estado=fila["Estado"],
         vigente=bool(fila["Vigente"]),
         creada_utc=fila["CreadaUtc"].replace(tzinfo=UTC),
+        version=fila["Version"],
     )
 
 
@@ -508,9 +611,11 @@ def listar(
     if filtros.antiguedad_dias is not None:
         corte = datetime.now(UTC) - timedelta(days=filtros.antiguedad_dias)
         donde.append(ALERTA.c.CreadaUtc <= corte.replace(tzinfo=None))
-    total = conn.execute(
-        select(func.count()).select_from(ALERTA).where(*donde)
-    ).scalar_one()
+    if filtros.abiertas:
+        donde.append(ALERTA.c.Estado.in_(_ABIERTAS))
+    if filtros.mias:
+        donde.append(_suyas(alcance))
+    total = _contar(conn, donde)
     filas = conn.execute(
         select(ALERTA)
         .where(*donde)
@@ -519,22 +624,37 @@ def listar(
         .limit(page_size)
     ).mappings()
     return PageAlertasNegocio(
-        items=[_item({str(k): v for k, v in f.items()}) for f in filas],
+        items=items_de(conn, [{str(k): v for k, v in f.items()} for f in filas]),
         page=page,
         page_size=page_size,
         total=total,
     )
 
 
-def obtener(conn: Connection, alcance: Alcance, id_alerta: int) -> AlertaNegocioItem:
-    fila = (
-        conn.execute(
-            select(ALERTA).where(*_visibles(alcance), ALERTA.c.IdAlerta == id_alerta)
-        )
-        .mappings()
-        .first()
-    )
+def _contar(conn: Connection, donde: list[Any]) -> int:
+    return conn.execute(
+        select(func.count()).select_from(ALERTA).where(*donde)
+    ).scalar_one()
+
+
+def contar_pendientes(conn: Connection, alcance: Alcance) -> TotalPendientes:
+    """Las que esperan a quien consulta, también si es ADMIN o SUPERVISOR."""
+    donde = [
+        ALERTA.c.IdEntidad == id_actual(),
+        ALERTA.c.Estado.in_(_ABIERTAS),
+        _suyas(alcance),
+    ]
+    return TotalPendientes(total=_contar(conn, donde))
+
+
+def exigir_visible(
+    conn: Connection, alcance: Alcance, id_alerta: int, *, bloquear: bool = False
+) -> dict[str, Any]:
+    consulta = select(ALERTA).where(*_visibles(alcance), ALERTA.c.IdAlerta == id_alerta)
+    if bloquear:
+        consulta = consulta.with_hint(ALERTA, "WITH (UPDLOCK, ROWLOCK)", "mssql")
+    fila = conn.execute(consulta).mappings().first()
     if fila is None:
         # Igual para la que no existe y para la que es de otra persona
         raise problema(404, "ALERTA_NO_ENCONTRADA", "La alerta no existe.")
-    return _item({str(k): v for k, v in fila.items()})
+    return {str(k): v for k, v in fila.items()}

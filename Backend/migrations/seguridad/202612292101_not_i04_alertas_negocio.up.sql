@@ -1,5 +1,5 @@
 -- multientidad: una-vez
-/* NOT-I04.1 (#848) · Evento, operación con segunda persona y tarea de las alertas de negocio.
+/* NOT-I04.1 y NOT-I04.2 (#848, #849) · Eventos, operación con segunda persona y tarea de las alertas de negocio.
    Repetible. Va después de 202612292100 de CooperativaDB: la tarea nace activa, pero sin
    reglas activas no crea nada. */
 SET NOCOUNT ON;
@@ -14,7 +14,8 @@ BEGIN TRANSACTION;
 INSERT Auditoria.TipoEvento (CodigoEvento, Modulo, Severidad, EnTransaccion)
 SELECT e.CodigoEvento, e.Modulo, e.Severidad, e.EnTransaccion
 FROM (VALUES
-    ('NOT_REGLA_NEGOCIO_ACTUALIZADA', 'notificaciones', 'Seguridad', 1)
+    ('NOT_REGLA_NEGOCIO_ACTUALIZADA', 'notificaciones', 'Seguridad', 1),
+    ('NOT_ALERTA_NEGOCIO_ACTUALIZADA', 'notificaciones', 'Informativo', 1)
 ) e(CodigoEvento, Modulo, Severidad, EnTransaccion)
 WHERE NOT EXISTS (SELECT 1 FROM Auditoria.TipoEvento t WITH (UPDLOCK, HOLDLOCK)
                   WHERE t.CodigoEvento = e.CodigoEvento);
@@ -35,7 +36,8 @@ WHERE NOT EXISTS (SELECT 1 FROM Sistema.Tarea t WITH (UPDLOCK, HOLDLOCK) WHERE t
 
 -- La reversa conserva inactivo lo que tiene historial.
 UPDATE Auditoria.TipoEvento SET Estado = 'A'
-WHERE CodigoEvento = 'NOT_REGLA_NEGOCIO_ACTUALIZADA' AND Estado = 'I';
+WHERE CodigoEvento IN ('NOT_REGLA_NEGOCIO_ACTUALIZADA', 'NOT_ALERTA_NEGOCIO_ACTUALIZADA')
+  AND Estado = 'I';
 UPDATE Seguridad.TransaccionesInterfaz SET Estado = 'A'
 WHERE CodigoTransaccion = 'NOT-REGLA-NEGOCIO' AND Estado = 'I';
 UPDATE Sistema.Tarea SET Estado = 'A' WHERE Codigo = 'NOT_EVALUAR_REGLAS' AND Estado = 'I';
