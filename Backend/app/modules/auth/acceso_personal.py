@@ -47,7 +47,7 @@ def vigente(u: Usuario, inicio: int) -> bool:
         return bool(roles) and set(roles.split(",")) == set(u.roles)
 
 
-def registrar_ingreso(u: Usuario) -> bool:
+def registrar_ingreso(u: Usuario, *, solicitud_mfa: int | None = None) -> bool:
     try:
         with get_engine("seguridad").begin() as conn:
             params = {
@@ -81,6 +81,23 @@ def registrar_ingreso(u: Usuario) -> bool:
             """),
                 {**params, "u": usuario},
             )
+            if solicitud_mfa is not None and (
+                conn.execute(
+                    text("""
+                    UPDATE s SET SolicitudMfa=u.SolicitudMfa
+                    FROM Seguridad.SesionPersonal s JOIN Organizacion.Usuarios u
+                      ON u.IdEntidad=s.IdEntidad AND u.UsuarioID=s.UsuarioID
+                    WHERE s.IdEntidad=:e AND s.UsuarioID=:u AND s.Huella=:h
+                      AND u.SolicitudMfa=:aprobada
+                      AND u.ExcepcionMfaHasta>SYSUTCDATETIME()
+                      AND (u.CortePersonalUTC IS NULL OR u.CortePersonalUTC<u.ExcepcionMfaDesdeUTC)
+                """),
+                    {**params, "u": usuario, "aprobada": solicitud_mfa},
+                ).rowcount
+                != 1
+            ):
+                conn.rollback()
+                return False
             return True
     except SQLAlchemyError:
         return False

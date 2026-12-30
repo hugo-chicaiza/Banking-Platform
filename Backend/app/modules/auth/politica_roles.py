@@ -17,6 +17,7 @@ from app.core.security.auth import ROLES, Rol
 class PoliticaRoles(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    excepcion_authkit: set[Rol] = Field(default_factory=set)
     niveles: dict[Rol, Annotated[int, Field(strict=True, ge=1)]]
     privilegiados: set[Rol]
     incompatibles: list[tuple[Rol, Rol]]
@@ -30,6 +31,8 @@ class PoliticaRoles(BaseModel):
             set(par).intersection(faltantes) for par in self.incompatibles
         ):
             raise ValueError("La política menciona un rol sin nivel configurado.")
+        if self.excepcion_authkit & ({"ADMIN"} | self.privilegiados | faltantes):
+            raise ValueError("El perfil requiere passkey.")
         pares = {frozenset(par) for par in self.incompatibles}
         if len(pares) != len(self.incompatibles) or any(len(par) != 2 for par in pares):
             raise ValueError("Cada incompatibilidad debe unir dos roles distintos.")
