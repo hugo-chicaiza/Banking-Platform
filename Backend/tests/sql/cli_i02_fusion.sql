@@ -4,7 +4,7 @@
 CREATE TABLE Catalogo.TipoRelacionCliente (
     Codigo varchar(20) NOT NULL CONSTRAINT PK_TipoRelacionCliente PRIMARY KEY,
     Nombre nvarchar(60) NOT NULL, UnaVigente bit NOT NULL, RequiereSoporte bit NOT NULL,
-    Estado char(1) NOT NULL DEFAULT 'A');
+    Estado char(1) NOT NULL DEFAULT 'A'); -- NOSONAR: T-SQL, no PL/SQL
 INSERT Catalogo.TipoRelacionCliente (Codigo, Nombre, UnaVigente, RequiereSoporte) VALUES
     ('Tutor', N'Tutor', 1, 1), ('RepresentanteLegal', N'Representante legal', 1, 1),
     ('Conyuge', N'Cónyuge', 0, 0), ('Firmante', N'Firmante', 0, 1), ('Referencia', N'Referencia', 0, 0);
