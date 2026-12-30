@@ -239,6 +239,7 @@ class Settings(BaseSettings):
     # WorkOS AuthKit (F-03), patrón BFF: el navegador solo recibe una cookie cifrada
     workos_api_key: SecretStr = SecretStr("")
     workos_client_id: str = ""
+    workos_eventos_personal: bool = False
     workos_issuer: str = ""
     personal_mfa_obligatorio: bool = False
     personal_roles_excepcion_authkit: str = ""

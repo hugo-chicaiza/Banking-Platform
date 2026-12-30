@@ -44,6 +44,7 @@ from tests.integration.test_notificaciones_sql import (
     _ANTERIOR,
     _EN_CI,
     _ENVIOS,
+    _PLANTILLAS,
     _admin,
     _migrar,
     _motor,
@@ -73,11 +74,12 @@ _ESQUEMAS = [
     "ProductosFinancieros",
     "Catalogo",
     "Organizacion",
+    "Seguridad",
 ]
 
 _TABLAS = f"""
-    ALTER TABLE Clientes.Cliente ADD TipoCliente varchar(10) NOT NULL DEFAULT 'Natural',
-        TipoDocumento varchar(10) NOT NULL DEFAULT 'C', FechaNacimiento date DEFAULT '19800101',
+    ALTER TABLE Clientes.Cliente ADD
+        TipoDocumento varchar(10) NOT NULL DEFAULT 'C',
         Identificacion varchar(13) NOT NULL DEFAULT '0102030405';
     ALTER TABLE Cuentas.Cuenta ADD {_ID}, MontoAperturaAplicado decimal(18,2),
         FechaActivacion datetime2;
@@ -302,7 +304,7 @@ def motor():
             entidad.instalar_contexto(motor)
             with motor.begin() as conn:
                 _crear(conn)
-            for ruta in (_ENVIOS, _ANTERIOR):
+            for ruta in (_ENVIOS, _ANTERIOR, _PLANTILLAS):
                 _migrar(motor, ruta, "up")
             orden = (_TABLA_MIGRACION, _VALORES, _CATALOGOS)
             # Repetibles, y la reversa deja la base como estaba

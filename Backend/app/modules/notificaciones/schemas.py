@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from app.core.api.schemas import CamelModel
+from app.core.api.schemas import CamelModel, Money
 from app.modules.notificaciones.modelos import (
     Canal,
     Categoria,
@@ -61,6 +61,15 @@ class AplazamientoItem(CamelModel):
     hasta_utc: datetime
 
 
+class ContenidoCanal(CamelModel):
+    """Lo que salió por un canal y la versión de la plantilla que lo produjo."""
+
+    canal: Canal
+    asunto: str
+    texto: str
+    version: int
+
+
 class EnvioDetalle(EnvioItem):
     remitente: str
     asunto: str
@@ -68,5 +77,10 @@ class EnvioDetalle(EnvioItem):
     version_plantilla: str | None
     vias_minimas: int
     proximo_utc: datetime | None
+    monto: Money | None
+    # Por qué algún canal usó el texto del sistema y no una plantilla
+    motivo_sin_plantilla: str | None
+    # Los canales que no aparecen aquí usan `asunto` y `texto`
+    contenidos: list[ContenidoCanal]
     intentos: list[IntentoItem]
     aplazamientos: list[AplazamientoItem]

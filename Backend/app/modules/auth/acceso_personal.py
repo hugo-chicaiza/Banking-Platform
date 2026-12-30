@@ -281,5 +281,10 @@ def ejecutar() -> Conteo:
             {"e": entidad.id_actual()},
         )
     from app.modules.auth.avisos_personal import enviar_pendientes
+    from app.modules.auth.fallos_personal import recibir
 
-    return Conteo(len(ids), len(ids), despachar() + enviar_pendientes())
+    total = recibir()
+    total.procesados += len(ids)
+    total.modificados += len(ids)
+    total.errores += despachar() + enviar_pendientes()
+    return total

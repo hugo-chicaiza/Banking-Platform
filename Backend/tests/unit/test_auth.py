@@ -34,6 +34,7 @@ from app.core.security.auth import COOKIE_SESION, require_permiso, require_roles
 from app.integrations import workos_client
 from app.main import app
 from app.modules.auth import service
+from app.modules.auth.acceso_personal import registrar_ingreso as registrar_ingreso_real
 from app.modules.auth.router import COOKIE_STATE
 
 BASE = "/api/v1/auth"
@@ -380,6 +381,37 @@ def test_callback_crea_la_sesion_y_vuelve_a_return_to(
     assert argumentos["session"]["seal_session"] is True
     assert eventos_auditados[-1].resultado == "Exitoso"
     assert eventos_auditados[-1].sesion == "session_1"
+
+
+@pytest.mark.parametrize("completa", [True, False])
+def test_reinicio_contador_solo_tras_callback_completo(
+    client, workos, monkeypatch, completa
+):
+    from unittest.mock import MagicMock
+
+    from app.modules.auth import acceso_personal as acceso
+
+    motor = MagicMock()
+    conn = motor.begin.return_value.__enter__.return_value
+    conn.scalar.return_value = 7
+    monkeypatch.setattr(acceso, "registrar_ingreso", registrar_ingreso_real)
+    monkeypatch.setattr(acceso, "get_engine", lambda _: motor)
+    monkeypatch.setattr(acceso.politica, "leer", lambda *_: (90,))
+    if not completa:
+        workos.internos.clear()
+    state, cookie = _iniciar(client)
+    respuesta = _callback(client, cookie, code="code-1", state=state)
+    assert (COOKIE_SESION in _cookies(respuesta)) == completa
+    if not completa:
+        motor.begin.assert_not_called()
+        return
+    sql, params = conn.scalar.call_args.args
+    assert "IntentosFallidos=0,BloqueoPersonalHasta=NULL" in str(sql)
+    assert "IngresoPersonalUTC=SYSUTCDATETIME()" in str(sql)
+    assert "IdEntidad=:e AND KeyUsuario=:k" in str(sql)
+    assert params["e"] == 1 and params["k"] == workos.usuario.id
+    assert "Seguridad.SesionPersonal" in str(conn.execute.call_args.args[0])
+    assert motor.begin.return_value.__exit__.call_args.args[0] is None
 
 
 def _revocadas(workos: "_UserManagement") -> list[str]:
