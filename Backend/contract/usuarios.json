@@ -3363,7 +3363,7 @@
     },
     "/api/v1/usuarios/directorio/movimientos": {
       "post": {
-        "description": "Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin\nCAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar\ndecide directamente, sin encargos. El afectado no puede solicitar ni decidir.\nLa baja corta el acceso al aprobar. Altas y cambios requieren sincronización.",
+        "description": "Solicita SEG-DIRECTORIO con seg:directorio:solicitar. Requiere ADMIN sin\nCAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar\ndecide directamente, sin encargos. El afectado no puede solicitar ni decidir.\nLa baja corta el acceso al aprobar. Altas y cambios requieren sincronización.\nE0-08 congela roles, estado, agencia, desde, hasta y soporte en la comparación.\nConsultar el detalle por idSolicitud antes de decidir.",
         "operationId": "SEG008Solicitud",
         "requestBody": {
           "content": {

@@ -118,6 +118,8 @@ class Operacion:
         Callable[[Connection, dict[str, Any], dict[str, Any]], None] | None
     ) = None
 
+    comparacion_completa: Callable[[dict[str, Any]], bool] | None = None
+
     def permite_intervenir(self, actor: Actor, objetivo: str | None) -> bool:
         """En Directorio el afectado no propone, aprueba ni rechaza su movimiento."""
         return self.codigo != DIRECTORIO or (
