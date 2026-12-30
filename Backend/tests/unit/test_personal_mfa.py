@@ -290,6 +290,7 @@ def test_renovacion_vinculada(monkeypatch, cambio):
     if cambio:
         assert nueva is None
     else:
+        assert nueva is not None
         assert Session.unseal_data(nueva, clave)["seg009"][0] == "factor"
 
 

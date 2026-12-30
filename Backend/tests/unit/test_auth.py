@@ -113,6 +113,9 @@ class _UserManagement:
     """Imita los métodos de workos.user_management que usa el backend."""
 
     def __init__(self) -> None:
+        from app.modules.auth.personal import verificar
+
+        self.verificar_personal = verificar
         self.usuario = _usuario()
         self.roles: list[str] = ["org-cajero"]
         self.permisos: list[str] = ["caja:operar"]
@@ -191,14 +194,11 @@ def _configuracion(monkeypatch):
 
 @pytest.fixture()
 def workos(monkeypatch) -> _UserManagement:
-    from app.modules.auth.personal import verificar
-
+    falso = _UserManagement()
     monkeypatch.setattr("app.modules.auth.personal.verificar", lambda *_: True)
     monkeypatch.setattr(
         "app.modules.auth.acceso_personal.registrar_ingreso", lambda *_: True
     )
-    falso = _UserManagement()
-    falso.verificar_personal = verificar
     cliente = SimpleNamespace(user_management=falso)
     monkeypatch.setattr(security, "get_workos", lambda: cliente)
     monkeypatch.setattr(service, "get_workos", lambda: cliente)
