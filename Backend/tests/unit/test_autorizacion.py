@@ -25,6 +25,7 @@ CONSULTA_PRODUCTOS = PERMISOS["prd-consultar"]
 
 AUTH = ()  # Cualquier usuario autenticado, sin rol específico
 _PUBLICAS = {
+    ("POST", "/api/v1/verificacion/documentos"),
     ("GET", "/api/v1/institucion"),  # #353: solo nombre/web, sin ficha legal ni sesión.
     ("GET", "/api/v1/auth/login"),
     ("GET", "/api/v1/auth/callback"),
@@ -779,6 +780,17 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ASESOR",
         "ADMIN",
     ),
+    ("GET", "/api/v1/cuentas/{idCuenta}/certificados-aportacion"): (
+        "ASESOR",
+        "CAJERO",
+        "SUPERVISOR",
+        "ADMIN",
+        "CUMPLIMIENTO",
+    ),
+    (
+        "POST",
+        "/api/v1/cuentas/{idCuenta}/certificados-aportacion/{idCertificado}/copias",
+    ): ("ASESOR", "CAJERO", "SUPERVISOR", "ADMIN"),
     ("GET", "/api/v1/cuentas/{idCuenta}/certificado-cierre"): (
         "ASESOR",
         "SUPERVISOR",

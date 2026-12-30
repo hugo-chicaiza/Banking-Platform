@@ -376,6 +376,8 @@ entidad GET /api/v1/cuentas/{idCuenta}/autorizados
 entidad POST /api/v1/cuentas/{idCuenta}/autorizados
 entidad POST /api/v1/cuentas/{idCuenta}/autorizados/{idAut}/fin
 entidad GET /api/v1/cuentas/{idCuenta}/certificado-cierre
+entidad GET /api/v1/cuentas/{idCuenta}/certificados-aportacion
+entidad POST /api/v1/cuentas/{idCuenta}/certificados-aportacion/{idCertificado}/copias
 entidad GET /api/v1/cuentas/{idCuenta}/cierre
 entidad POST /api/v1/cuentas/{idCuenta}/cierre
 entidad POST /api/v1/cuentas/{idCuenta}/cierre/liquidacion-intereses
