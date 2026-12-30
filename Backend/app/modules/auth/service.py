@@ -1407,6 +1407,15 @@ def actualizar_usuario(
                 nuevo_estado = (
                     cambios.estado if cambios.estado != fila["Estado"] else None
                 )
+                if (
+                    cambios.estado == "Activo"
+                    and fila.get("BajaPersonalUTC") is not None
+                ):
+                    raise problema(
+                        409,
+                        "BAJA_PERSONAL_REGISTRADA",
+                        "La baja laboral impide la reactivación administrativa.",
+                    )
                 if fila["Estado"] == "Invitado" and nuevo_estado == "Activo":
                     raise problema(
                         409,

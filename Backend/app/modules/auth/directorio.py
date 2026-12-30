@@ -19,7 +19,8 @@ from app.core.tareas.ejecutor import Conteo
 from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.congelacion import verificar
-from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.aprobaciones.registro import DIRECTORIO, Objetivo, Operacion, Plan
+from app.modules.aprobaciones.servicio import Servicio
 from app.modules.auth import (
     acceso_personal,
     agencias,
@@ -33,7 +34,7 @@ from app.modules.auth.schemas import UsuarioCreate
 from app.modules.caja.repository import jornada_abierta_de_usuario
 from app.modules.seguridad import segregacion
 
-CODIGO = "SEG-DIRECTORIO"
+CODIGO = DIRECTORIO
 PERMISO = "seg:directorio:solicitar"
 
 
@@ -219,7 +220,8 @@ def _sincronizar(solicitud: int) -> bool:
             service._serializar_cambios_administrativos(conn)
             fila = conn.execute(
                 text("""
-                SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo
+                SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
+                       s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
                 FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
                 JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
                 JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
@@ -242,11 +244,18 @@ def _sincronizar(solicitud: int) -> bool:
                 raise problema(
                     409, "SOLICITUD_DESACTUALIZADA", "Revise el cambio aprobado."
                 )
+            if fila.IdEncargo is not None or fila.SolicitadoPor == fila.ResueltoPor:
+                raise problema(
+                    403,
+                    "SIN_PERMISO",
+                    "Se requiere una decisión directa e independiente.",
+                )
             origen = identidad.vigente(fila.SolicitadoPor, get_organizacion_id())
             aprobador = identidad.vigente(fila.ResueltoPor, get_organizacion_id())
+            Servicio.puede_solicitar(origen, OPERACION_DIRECTORIO, destino)
             if (
-                not origen.global_admin
-                or PERMISO not in origen.permisos
+                origen.id_interno != fila.IdInternoSolicitante
+                or aprobador.id_interno != fila.IdInternoResolutor
                 or not OPERACION_DIRECTORIO.permite_aprobar(aprobador)
                 or origen.id_interno == aprobador.id_interno
             ):

@@ -4507,6 +4507,7 @@
     },
     "/api/v1/aprobaciones/{idSolicitud}": {
       "get": {
+        "description": "En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con\nseg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.\nRespetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.",
         "operationId": "ficha_api_v1_aprobaciones__idSolicitud__get",
         "parameters": [
           {
