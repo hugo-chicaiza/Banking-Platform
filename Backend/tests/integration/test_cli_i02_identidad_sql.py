@@ -169,7 +169,7 @@ def test_enlaza_a_los_garantes_que_ya_son_clientes_de_su_cooperativa(bd):
         (41, 3, "PAS", "SINT01", "COL"),
         (41, 4, "CED", "0100000004"),
         (41, 5, "CED", "0100000005"),
-        (42, 1, "CED", "0100000009"),
+        (42, 1, "CED", "0100000006"),
     )
     externos = [
         (41, 10, " 0100000001", "CED", "19900101"),
@@ -177,8 +177,8 @@ def test_enlaza_a_los_garantes_que_ya_son_clientes_de_su_cooperativa(bd):
         (41, 12, "SINT01", "PAS", "19900101"),
         (41, 13, "0100000004", "CED", None),
         (41, 14, "0100000005", "CED", "19850505"),
-        (41, 15, "0100000009", "CED", None),
-        (42, 10, "0100000009", "CED", None),
+        (41, 15, "0100000006", "CED", None),
+        (42, 10, "0100000006", "CED", None),
     ]
     for cooperativa, *garante in externos:
         base._entidad(bd, cooperativa)
