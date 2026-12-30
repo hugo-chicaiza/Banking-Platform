@@ -275,7 +275,6 @@ GET /api/v1/contabilidad/redenciones-aportes/control-anual
 GET /api/v1/creditos/parametros-politica
 GET /api/v1/creditos/refinanciaciones/pendientes
 GET /api/v1/creditos/solicitudes/{idSolicitud}/expediente-aprobacion
-GET /api/v1/cuentas/catalogos/motivos-bloqueo
 GET /api/v1/seguridad/permisos
 GET /api/v1/seguridad/roles
 POST /api/v1/clientes/alta-temporal
