@@ -504,7 +504,7 @@ def test_aplicar_reincorporacion_completa(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(repository, "insertar_historial_cliente", mock_historial)
 
     MANEJADOR_REINCORPORACION.aplicar(
-        conn, OBJETIVO_10, contenido, solicitante="asesor@banco.ec", id_solicitud=77
+        conn, OBJETIVO_10, contenido, solicitante="asesor@example.com", id_solicitud=77
     )
 
     # 1. reincorporar_cliente llamado
@@ -701,7 +701,11 @@ def test_aplicar_registra_la_evaluacion_con_la_misma_solicitud(
     conn = MagicMock()
 
     MANEJADOR_REINCORPORACION.aplicar(
-        conn, OBJETIVO_10, _contenido_con_riesgo(), "asesor@banco.ec", id_solicitud=77
+        conn,
+        OBJETIVO_10,
+        _contenido_con_riesgo(),
+        "asesor@example.com",
+        id_solicitud=77,
     )
 
     intento.assert_called_once_with(conn, 10, 5, 15)
@@ -850,3 +854,41 @@ def test_documento_no_aparece_en_url_openapi() -> None:
     assert "idCliente" not in param_names
     # Tiene requestBody
     assert "requestBody" in op_reinc
+
+
+def test_endpoint_exige_la_forma_nueva_y_lo_congelado_se_relee(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app.dependency_overrides[cooperativa] = lambda: None
+    simular_sesion(app, USUARIO)
+    solicitar = MagicMock()
+    monkeypatch.setattr(service, "solicitar_reincorporacion", solicitar)
+    cuerpo = _solicitud().model_dump(mode="json", by_alias=True) | {
+        "nombres": "A",
+        "apellidos": "1",
+        "email": "x@b.co",
+    }
+    with TestClient(app, raise_server_exceptions=False) as client:
+        r = client.post("/api/v1/clientes/reincorporaciones", json=cuerpo)
+    app.dependency_overrides.clear()
+
+    assert r.status_code == 400 and r.json()["code"] == "DATOS_INVALIDOS", r.text
+    assert {e["field"] for e in r.json()["errors"]} == {"nombres", "apellidos", "email"}
+    solicitar.assert_not_called()
+    congelado = ContenidoReincorporacion.model_validate(
+        {
+            "datos": {k: v for k, v in cuerpo.items() if k != "riesgo"},
+            "modificado_por": 1,
+            "direccion_ip": "192.0.2.10",
+        }
+    )
+    assert congelado.datos.nombres == "A"
+
+
+def test_en_una_juridica_nombres_guarda_la_razon_social() -> None:
+    juridica = _solicitud().model_dump() | {
+        "tipo_cliente": "Juridico",
+        "nombres": "29 de Octubre",
+        "apellidos": None,
+    }
+    assert ClienteReincorporacion(**juridica).nombres == "29 de Octubre"

@@ -18,6 +18,7 @@ from workos.exceptions import BaseRequestException, NotFoundException
 from workos.types.user_management import OrganizationMembership
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import DE_RAZON_SOCIAL, exigir
 from app.core.config.settings import get_settings
 from app.core.database import entidad as entidad_actual
 from app.core.database.db import get_engine
@@ -350,6 +351,8 @@ def editar(
                 "estado": fila["Estado"],
             }
             despues = antes | cambios
+            if despues["nombre"] != antes["nombre"]:
+                exigir(cambios, nombre=DE_RAZON_SOCIAL)
             if despues["estado"] != antes["estado"]:
                 if id_entidad == _PRINCIPAL:
                     if despues["estado"] == "I":

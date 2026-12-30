@@ -205,16 +205,16 @@ def test_listar_cliente_inexistente(entorno):
 
 
 def test_limite_de_correos_secundarios(entorno):
-    entorno.activos = [_fila(1, "a@example.com"), _fila(2, "b@example.com")]
+    entorno.activos = [_fila(1, "aa@example.com"), _fila(2, "b@example.com")]
     respuesta = _llamar(entorno, "POST", "/10/emails", NUEVO)
     assert respuesta.status_code == 422
     assert _code(respuesta) == "LIMITE_EMAILS_SECUNDARIOS"
     assert not entorno.insertados and entorno.conn.rollbacks == 1
 
 
-@pytest.mark.parametrize("email", ["PRINCIPAL@example.com", "a@example.com"])
+@pytest.mark.parametrize("email", ["PRINCIPAL@example.com", "aa@example.com"])
 def test_duplicado_con_principal_o_secundario(entorno, email):
-    entorno.activos = [_fila(1, "a@example.com")]
+    entorno.activos = [_fila(1, "aa@example.com")]
     respuesta = _llamar(
         entorno, "POST", "/10/emails", {"email": email, "etiqueta": "x"}
     )

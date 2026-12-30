@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import ALMACENADO
 from app.modules.aprobaciones.congelacion import congelar, verificar
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.interbancarias import auxiliar, finanzas, trabajos
@@ -205,7 +206,8 @@ def aplicar_monetaria(
             )
         return
     datos = AltaOrden.model_validate(
-        verificar(fila["Contenido"], bytes(fila["Huella"]))
+        verificar(fila["Contenido"], bytes(fila["Huella"])),
+        context=ALMACENADO,
     )
     preparado = finanzas.preparar_debito(conn, actor, agencia, datos)
     _crear_orden(conn, actor, fila, datos, preparado, solicitud)
