@@ -96,6 +96,107 @@ class EventoSolicitud(CamelModel):
     fecha_evento: datetime
 
 
+# OpenAPI 3.1. Solo describe el detalle PAR-EDITAR del personal; no transforma
+# ni vuelve a validar el contenido histórico ya congelado por E0-08.
+_FECHA = {"type": "string", "format": "date"}
+_VALOR = {"type": "string", "description": "Valor del parámetro como cadena."}
+_CLAVE = {"type": "string", "description": "Misma clave que idObjetivo."}
+_COMPARACION_PERSONAL = {
+    "if": {
+        "required": ["codigoTransaccion", "tipoObjetivo", "idObjetivo"],
+        "properties": {
+            "codigoTransaccion": {"const": "PAR-EDITAR"},
+            "tipoObjetivo": {"const": "Parametro"},
+            "idObjetivo": {
+                "enum": [
+                    "SEG_INTENTOS_MAX",
+                    "SEG_BLOQUEO_MIN",
+                    "SEG_DESUSO_DIAS",
+                    "SES_INACTIVIDAD_MIN",
+                ]
+            },
+        },
+    },
+    "then": {
+        "properties": {
+            "antes": {
+                "type": "object",
+                "description": "Historial congelado del mismo ámbito. Comparar con el intervalo que cubría despues.vigenciaDesde, extremos incluidos. Una lista vacía o un hueco indican que no había valor aplicable.",
+                "required": ["clave", "valores"],
+                "properties": {
+                    "clave": _CLAVE,
+                    "valores": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["valor", "vigenciaDesde", "vigenciaHasta"],
+                            "properties": {
+                                "valor": _VALOR,
+                                "vigenciaDesde": _FECHA,
+                                "vigenciaHasta": {
+                                    "anyOf": [_FECHA, {"type": "null"}],
+                                    "description": "Último día incluido. null indica vigencia abierta.",
+                                },
+                            },
+                        },
+                    },
+                },
+                "examples": [
+                    {
+                        "clave": "SEG_INTENTOS_MAX",
+                        "valores": [
+                            {
+                                "valor": "3",
+                                "vigenciaDesde": "2026-12-01",
+                                "vigenciaHasta": "2026-12-31",
+                            },
+                            {
+                                "valor": "2",
+                                "vigenciaDesde": "2026-11-01",
+                                "vigenciaHasta": "2026-11-30",
+                            },
+                        ],
+                    }
+                ],
+            },
+            "despues": {
+                "type": "object",
+                "description": "Propuesta de vigencia abierta. Se omite vigenciaHasta. No enviar fecha final ni duplicar la propuesta en valores.",
+                "required": ["clave", "valor", "vigenciaDesde"],
+                "properties": {
+                    "clave": _CLAVE,
+                    "valor": _VALOR,
+                    "vigenciaDesde": _FECHA,
+                },
+                "examples": [
+                    {
+                        "clave": "SEG_INTENTOS_MAX",
+                        "valor": "2",
+                        "vigenciaDesde": "2026-12-30",
+                    }
+                ],
+            },
+        },
+    },
+}
+
+DETALLE_OPENAPI = {
+    "responses": {
+        "200": {
+            "headers": {
+                "X-Request-Id": {
+                    "description": "Código de soporte de la consulta.",
+                    "schema": {"type": "string"},
+                }
+            },
+            "content": {
+                "application/json": {"schema": {"allOf": [_COMPARACION_PERSONAL]}}
+            },
+        }
+    }
+}
+
+
 class SolicitudDetalle(SolicitudResumen):
     antes: dict[str, Any]
     despues: dict[str, Any]
