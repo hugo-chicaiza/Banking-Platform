@@ -36,6 +36,29 @@ La función actual redondea `CAST(@FechaHora AS time(0))`: 18:59:59.500 pasa a 1
 
 No se modifica el historial de clientes, la autenticación, la numeración ni la configuración de asientos contables. Tampoco se cambian las marcas de hora de cuadre/cierre, tablas o columnas. No se recalculan registros históricos.
 
+## Calendario de 2027 (#2357)
+
+`Contabilidad.FechaContable` llegaba al 31 de diciembre de 2026. Desde el corte de ese día,
+`fn_IdFechaContable` devolvía NULL y ninguna operación tenía fecha contable (`CALENDARIO_SIN_FECHA`).
+
+`migrations/cooperativa/202612301400_e405_calendario_2027` agrega 2027 en cada entidad: 365 días, 12
+períodos `ABIERTO` y los 10 feriados nacionales del [calendario oficial 2025-2030](https://www.produccion.gob.ec/wp-content/uploads/2026/11/Calendario-feriados-nacionales-2025-2030-1.pdf).
+Tras el corte del 31 de diciembre de 2026, la fecha contable es el lunes 4 de enero de 2027.
+
+- No cambia nada de 2026. Se puede repetir.
+- La hora de corte es la del último día que tenía cada entidad.
+- Exige `202612292000`. Conserva los feriados nacionales de 2027 ya registrados; si uno se cruza con
+  el calendario oficial en fechas distintas, se detiene sin cambiar nada.
+- También se detiene si el calendario no termina el 31 de diciembre de 2026 o si 2027 está a medias.
+- Una entidad sin calendario no recibe nada: le llega con la siembra.
+- **Reversión:** se niega si algún día de 2027 ya está en curso o tiene movimientos. Conserva los
+  feriados que registró una persona.
+
+**Antes y después de aplicarla:** `scripts/sql/multientidad/verificar_calendario_2027.sql`, de solo
+lectura. **Prueba:** `tests/integration/test_e405_calendario_2027_sql.py`, en una base desechable.
+
+Los feriados locales de 2027 se registran desde la pantalla ([E1-11](E1-11-feriados.md)).
+
 ## Scripts SQL versionados
 
 En `Backend/scripts/sql/ac02/`:
