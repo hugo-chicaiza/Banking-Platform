@@ -18,7 +18,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
+from app.core.config.logs import _AgregarTraceId
 from app.core.database import entidad, tras_confirmar
+from app.core.trazabilidad import en_traza
 from app.modules.auditoria import alertas
 from app.modules.clientes import repository as clientes
 from app.modules.clientes import tareas as clientes_tareas
@@ -32,6 +34,7 @@ from tests.integration.test_notificaciones_sql import (
     _ANTERIOR,
     _EN_CI,
     _ENVIOS,
+    _PLANTILLAS,
     _TAREA,
     _admin,
     _canal_apagado,
@@ -100,7 +103,8 @@ _OTRAS = f"""
         (2, 'baja@example.com', 'Inactivo', 'ADMIN'),
         (3, 'caja@example.com', 'Activo', 'CAJERO'),
         (4, 'otro@example.com', 'Activo', 'ADMINISTRATIVO');
-    INSERT Clientes.Cliente VALUES
+    INSERT Clientes.Cliente(IdCliente, IdEntidad, Nombres, Apellidos, RazonSocial,
+        Estado, TelefonoCelular, Email, EmailVerificadoPor) VALUES
         (13, 1, 'Tres', 'Prueba', NULL, 'Activo', '0990000013', 'tres@example.com', NULL);
     INSERT ProductosFinancieros.Producto(CodigoProducto, NombreProducto, TipoProducto)
         VALUES ('AH', 'Ahorro a la vista', 'Cuenta');
@@ -136,6 +140,7 @@ def motor():
                     "Catalogo",
                     "Tarjeta",
                     "Organizacion",
+                    "Seguridad",
                 ]:
                     conn.exec_driver_sql(f"CREATE SCHEMA {esquema}")
                 conn.exec_driver_sql(_AJENAS)
@@ -173,7 +178,7 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-            orden = (_ENVIOS, _TAREA, _ANTERIOR)
+            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS)
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):
                 for ruta in reversed(orden) if paso == "down" else orden:
@@ -372,6 +377,23 @@ def test_con_un_canal_caido_muchos_avisos_salen_en_menos_de_un_minuto(motor):
             (aviso,) = _terminado(motor, clave, 60 - (monotonic() - inicio))
             assert aviso.Estado == "Entregado"
         print(f"\nTIEMPO 60 avisos con SMS caido: {monotonic() - inicio:.1f} s")
+
+
+def test_el_fallo_de_un_canal_lleva_la_traza_del_deposito(motor, caplog):
+    caplog.handler.addFilter(_AgregarTraceId())
+    traza = f"deposito-{uuid4().hex}"
+    with _canal_apagado(motor, "SMS"):
+        with en_traza(traza), motor.begin() as conn:
+            clave = f"MOV:{_deposito(conn)}"
+        (aviso,) = _terminado(motor, clave)
+    donde = "FROM Notificaciones.EnvioComposicion WHERE IdEnvio = :id"
+    assert _uno(motor, f"SELECT Traza {donde}", id=aviso.IdEnvio) == traza
+    fallos = [
+        r
+        for r in caplog.records
+        if f"NOT_INTENTO_FALLIDO envio={aviso.IdEnvio} canal=SMS" in r.getMessage()
+    ]
+    assert fallos and {r.__dict__["trace_id"] for r in fallos} == {traza}
 
 
 def test_si_el_aviso_no_se_puede_guardar_el_saldo_no_cambia(motor):

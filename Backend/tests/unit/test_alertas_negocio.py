@@ -62,6 +62,8 @@ _TABLAS = (
     Comentario TEXT, IdUsuarioAnterior INT, IdCargoAnterior INT, IdUsuarioNuevo INT,
     IdCargoNuevo INT, FechaUtc TEXT DEFAULT (strftime('%Y-%m-%d %H:%M:%f000', 'now')),
     TraceId TEXT)""",
+    """CREATE TABLE Notificaciones.EnvioComposicion (IdEntidad INT DEFAULT 1,
+    IdEnvio INTEGER PRIMARY KEY, Monto NUMERIC, MotivoSinPlantilla TEXT, Traza TEXT)""",
     """CREATE TABLE Notificaciones.Envio (IdEntidad INT DEFAULT 1,
     IdEnvio INTEGER PRIMARY KEY, ClaveIdempotencia TEXT UNIQUE, Huella BLOB, Evento TEXT,
     Categoria TEXT, IdCliente INT, IdUsuario INT, RelacionDeuda TEXT, Remitente TEXT,
