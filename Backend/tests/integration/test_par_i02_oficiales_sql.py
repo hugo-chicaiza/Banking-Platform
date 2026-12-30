@@ -51,6 +51,7 @@ MIGRACION = (
     Path(__file__).resolve().parents[2]
     / "migrations/cooperativa/202612281750_par_i02_ediciones_oficiales"
 )
+_OPCIONES_DINAMICAS = administracion._opciones_dinamicas
 
 
 @pytest.fixture
@@ -182,7 +183,14 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
     app.dependency_overrides[cooperativa] = conexion
     monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
     monkeypatch.setattr(administracion, "funcion_pendiente", lambda *_: nullcontext())
-    monkeypatch.setattr(administracion, "_opciones_dinamicas", lambda *_: [])
+    obtener_opciones = administracion._opciones_dinamicas
+    monkeypatch.setattr(
+        administracion,
+        "_opciones_dinamicas",
+        lambda conn, origen: (
+            obtener_opciones(conn, origen) if origen == "paises" else []
+        ),
+    )
     monkeypatch.setattr(audit, "registrar", lambda *_: None)
     usuario = usuario_con_roles("ADMIN")
     cuerpo = {"vigenciaDesde": "2026-12-30", "vigenciaHasta": "2026-12-30"}
@@ -232,6 +240,15 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
                     assert {f["codigoPais"] for f in paises.json()} == (
                         {"AAA", "BBB"} if diario else {"AAA"}
                     )
+                    descriptor = http.get("/catalogos/administracion")
+                    assert descriptor.status_code == 200, descriptor.json()
+                    [ciudad] = [
+                        c for c in descriptor.json() if c["clave"] == "ciudades"
+                    ]
+                    [pais] = [
+                        c for c in ciudad["camposAlta"] if c["nombre"] == "codigoPais"
+                    ]
+                    assert pais["opciones"] == (["AAA", "BBB"] if diario else ["AAA"])
                     ciudades = http.get("/catalogos/paises/AAA/ciudades?q=CIUDAD")
                     assert ciudades.status_code == 200, ciudades.json()
                     assert {f["idCiudad"] for f in ciudades.json()} == (
@@ -261,6 +278,14 @@ def test_vigencia_ubicaciones_filtra_selecciones_y_conserva_historia(
         )
         assert alta_pais.status_code == 201, alta_pais.json()
         assert alta_pais.json()["vigenciaDesde"] == cuerpo["vigenciaDesde"]
+        no_vigente = http.post(
+            "/catalogos/administracion/ciudades",
+            json={"codigoPais": "CCC", "provincia": "Provincia", "nombre": "Inválida"},
+        )
+        assert (no_vigente.status_code, no_vigente.json()["code"]) == (
+            422,
+            "REFERENCIA_INVALIDA",
+        )
         alta_ciudad = http.post(
             "/catalogos/administracion/ciudades",
             json={
@@ -312,6 +337,55 @@ def app_catalogos_vigencia(motor_oficial, monkeypatch):
     monkeypatch.setattr(plataforma, "_consultar", lambda id_: id_ == 1)
     monkeypatch.setattr(audit, "registrar", lambda *_: None)
     return app
+
+
+def test_seccion_ciiu_vigente_en_selector_y_alta(
+    motor_oficial, monkeypatch, app_catalogos_vigencia
+):
+    with motor_oficial.begin() as conn:
+        conn.exec_driver_sql("""
+            CREATE TABLE Catalogo.ActividadEconomica (
+                IdActividadEconomica int IDENTITY PRIMARY KEY, CodigoCIIU varchar(2),
+                Nivel tinyint, Estado char(1), VersionCIIU varchar(8),
+                Descripcion nvarchar(200), AreaActividad nvarchar(100),
+                IdActividadPadre int NULL, FechaRegistro datetime2 NULL,
+                VigenciaDesde date NOT NULL DEFAULT '00010101', VigenciaHasta date NULL
+            );
+            INSERT Catalogo.ActividadEconomica
+                (CodigoCIIU,Nivel,Estado,VersionCIIU,Descripcion,VigenciaDesde,VigenciaHasta)
+            VALUES ('A',1,'A','4.0',N'Vigente','20260101',NULL),
+                   ('B',1,'A','4.0',N'Futura','20261230',NULL),
+                   ('C',1,'A','4.0',N'Vencida','20260101','20261228'),
+                   ('D',1,'I','4.0',N'Inactiva','20260101',NULL);
+        """)
+    monkeypatch.setattr(administracion, "hoy", lambda: date(2026, 12, 29))
+    monkeypatch.setattr(
+        administracion,
+        "_opciones_dinamicas",
+        lambda conn, origen: (
+            _OPCIONES_DINAMICAS(conn, origen) if origen == "secciones-ciiu" else []
+        ),
+    )
+    usuario = replace(usuario_con_roles("ADMIN"), id_interno=1)
+    simular_sesion(app_catalogos_vigencia, usuario)
+    with en_entidad(Entidad(41)), TestClient(app_catalogos_vigencia) as http:
+        catalogos = http.get("/catalogos/administracion")
+        assert catalogos.status_code == 200, catalogos.json()
+        [ciiu] = [c for c in catalogos.json() if c["clave"] == "actividades-economicas"]
+        [seccion] = [f for f in ciiu["camposAlta"] if f["nombre"] == "seccion"]
+        assert seccion["opciones"] == ["A"]
+        ruta = "/catalogos/administracion/actividades-economicas"
+        alta = {"codigoCiiu": "01", "descripcion": "División sintética"}
+        for codigo in ("B", "C", "D"):
+            rechazo = http.post(ruta, json={**alta, "seccion": codigo})
+            assert (rechazo.status_code, rechazo.json()["code"]) == (
+                422,
+                "REFERENCIA_INVALIDA",
+            )
+        creada = http.post(ruta, json={**alta, "seccion": "A"})
+        assert creada.status_code == 201, creada.json()
+        assert creada.json()["codigoCiiu"] == "01"
+        assert len(http.get(ruta).json()) == 5
 
 
 def test_motivos_vigentes_en_dos_entidades_y_solo_editables_por_plataforma(
