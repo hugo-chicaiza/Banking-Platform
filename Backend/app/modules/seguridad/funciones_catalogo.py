@@ -93,6 +93,7 @@ FUNCIONES = (
             ("POST", C + "/busqueda"),
             ("GET", C + "/{idCliente}"),
             ("GET", C + "/{idCliente}/campos-adicionales"),
+            ("GET", C + "/{idCliente}/consultas-externas"),
             ("GET", C + "/{idCliente}/documentos"),
             ("GET", C + "/{idCliente}/relaciones/firmantes"),
             ("GET", C + "/{idCliente}/relaciones/personales"),
@@ -138,6 +139,13 @@ FUNCIONES = (
             ("PATCH", C + "/{idCliente}"),
             ("PUT", C + "/{idCliente}/campos-adicionales"),
             ("PUT", C + "/{idCliente}/campos-adicionales/personales"),
+            ("POST", C + "/{idCliente}/consultas-externas"),
+            ("POST", C + "/{idCliente}/consultas-externas/consentimientos"),
+            (
+                "DELETE",
+                C
+                + "/{idCliente}/consultas-externas/consentimientos/{idConsentimiento}",
+            ),
             ("POST", C + "/{idCliente}/documentos"),
             ("PATCH", C + "/{idCliente}/documentos/{idDocumento}"),
             ("PUT", C + "/{idCliente}/documentos/{idDocumento}/principal"),

@@ -28,6 +28,7 @@ from app.modules.clientes import (
     adjuntos_alta,
     archivos,
     campos_cliente,
+    consultas_externas,
     correos,
     documentos_identidad,
     ficha_unica,
@@ -1254,6 +1255,7 @@ router.include_router(_riesgo_router, prefix="/clientes")
 router.include_router(_consultas_router, prefix="/clientes")
 router.include_router(_revelacion_router, prefix="/clientes")
 router.include_router(correos.router, prefix="/clientes")
+router.include_router(consultas_externas.router, prefix="/clientes")
 router.include_router(archivos.router, prefix="/clientes")
 router.include_router(campos_cliente.router, prefix="/clientes")
 router.include_router(firmantes.router, prefix="/clientes")
