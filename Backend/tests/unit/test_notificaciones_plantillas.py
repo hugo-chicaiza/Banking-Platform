@@ -417,7 +417,7 @@ def test_no_se_guarda_un_texto_que_incumple(evento, cuerpo, parte):
         ),
         ("CUOTA_VENCIDA", "Podemos iniciar acciones legales. {{canal_reporte}}"),
         ("CUOTA_POR_VENCER", CUOTA),
-        ("DOCUMENTO_VENCIDO", "Escriba a ayuda@coop.fin.ec. {{baja}}"),
+        ("DOCUMENTO_VENCIDO", "Escriba a ayuda@example.com. {{baja}}"),
     ],
 )
 def test_un_texto_correcto_se_acepta(evento, cuerpo):
