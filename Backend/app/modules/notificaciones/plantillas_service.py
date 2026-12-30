@@ -21,6 +21,7 @@ from app.modules.notificaciones.canales import CANALES
 from app.modules.notificaciones.modelos import DESFASE, Aviso, Canal
 from app.modules.notificaciones.plantillas import (
     EVENTOS,
+    FALLOS,
     MAX_SMS,
     OBLIGATORIAS,
     SEGMENTOS,
@@ -95,15 +96,22 @@ def _componer(
         ),
     )
     contenidos: dict[Canal, Contenido] = {}
-    elegidas = elegir(filas, segmento)
-    for canal, f in elegidas.items():
+    fallos: set[str] = set()
+    for canal, f in elegir(filas, segmento).items():
         compuesto = componer(
-            int(str(f["IdVersion"])), str(f["Asunto"]), str(f["Cuerpo"]), variables
+            int(str(f["IdVersion"])),
+            canal,
+            str(f["Asunto"]),
+            str(f["Cuerpo"]),
+            variables,
         )
-        if compuesto is not None:
+        if isinstance(compuesto, Contenido):
             contenidos[canal] = compuesto
-    if len(contenidos) < len(elegidas):
-        return contenidos, "DATOS_INCOMPLETOS"
+        else:
+            fallos.add(compuesto)
+    if fallos:
+        # Se guarda un solo motivo por aviso: primero el que afecta a cualquier canal
+        return contenidos, min(fallos, key=FALLOS.index)
     if len(contenidos) < len(CANALES):
         return contenidos, "PLANTILLA_SIN_APROBAR" if sin_aprobar else "SIN_PLANTILLA"
     return contenidos, None
@@ -256,7 +264,18 @@ def _exigir_valida(codigo: str, canal: Canal, asunto: str, cuerpo: str) -> None:
         raise problema(422, "PLANTILLA_NO_VALIDA", " ".join(faltas))
 
 
+def _exigir_fecha(hasta: date | None) -> None:
+    # Rige hasta el final de ese día: el último que admite el calendario no tiene siguiente
+    if hasta == date.max:
+        raise problema(
+            422,
+            "FECHA_FUERA_DE_RANGO",
+            "La vigencia no puede terminar el 31/12/9999. Déjela sin fecha final.",
+        )
+
+
 def _exigir_vigencia(hasta: date | None, hoy: date) -> None:
+    _exigir_fecha(hasta)
     if hasta is not None and hasta < hoy:
         raise problema(422, "VIGENCIA_VENCIDA", "La vigencia ya terminó.")
 
@@ -517,6 +536,7 @@ def aprobar(conn: Connection, objetivo: Objetivo, id_aprobador: int) -> None:
         )
     ahora = datos.ahora(conn)
     desde, hasta = fila["VigenciaDesde"], fila["VigenciaHasta"]
+    _exigir_fecha(hasta)
     inicio = max(ahora, datos.en_utc(desde, DESFASE)) if desde else ahora
     # La vigencia incluye el último día completo, en hora de Ecuador
     fin = datos.en_utc(hasta + timedelta(days=1), DESFASE) if hasta else None

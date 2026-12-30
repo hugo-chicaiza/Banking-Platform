@@ -29,7 +29,7 @@ from app.core.csv import exportacion as archivo_csv
 from app.core.database.db import cooperativa, seguridad
 from app.core.security import audit, exportaciones
 from app.core.security.auth import Usuario, require_auth, require_roles
-from app.core.security.operador import exigir_id_interno
+from app.core.security.operador import auditar, exigir_id_interno
 from app.modules.aprobaciones.contratos import SolicitudAceptada
 from app.modules.aprobaciones.registro import Objetivo
 from app.modules.aprobaciones.router import Actual, Cola, contexto
@@ -699,23 +699,20 @@ def revisar_alerta(
 ) -> AlertaItem:
     """Marca una alerta como Revisada dejando revisor, nota y fecha."""
     id_interno = exigir_id_interno(usuario.interno())
-    alerta = alertas.revisar_alerta(conn, id_alerta, id_interno, datos.nota)
-    conn.commit()
-    audit.registrar(
-        audit.EventoAuditoria(
-            accion="AUD_ALERTA_REVISION",
-            tabla="Auditoria.Alerta",
-            id_registro=str(id_alerta),
-            resultado="Exitoso",
-            usuario=id_interno,
-            ip=ip_cliente(request.scope),
-            descripcion=f"revision alerta={id_alerta}",
-            roles=usuario.roles_texto(),
-            agencia=usuario.agencia(),
-            sesion=usuario.id_sesion,
-            cambios={"nota": datos.nota},
-        )
-    )
+    with (
+        auditar(
+            "AUD_ALERTA_REVISION",
+            "Auditoria.Alerta",
+            usuario,
+            ip_cliente(request.scope),
+            f"revision alerta={id_alerta}",
+            str(id_alerta),
+        ) as registro,
+        conn.begin(),
+    ):
+        alerta = alertas.revisar_alerta(conn, id_alerta, id_interno, datos.nota)
+        # Sin la nota: es texto libre y ya queda en la alerta
+        registro.confirmar(conn)
     return alerta
 
 

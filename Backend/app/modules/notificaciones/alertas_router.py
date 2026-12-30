@@ -8,7 +8,11 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Path, Query, Request
 from sqlalchemy import Connection
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente
 from app.core.api.schemas import CamelModel
 from app.core.api.trazas import trazar
@@ -66,7 +70,10 @@ Alcance = Annotated[alertas.Alcance, Depends(_alcance)]
     "/reglas-negocio",
     operation_id="NOTReglasNegocioListar",
     response_model=list[reglas.ReglaNegocioItem],
-    dependencies=[Depends(require_roles(*_CONSULTA_TODAS))],
+    dependencies=[
+        Depends(require_roles(*_CONSULTA_TODAS)),
+        Depends(solo_parametros()),
+    ],
     openapi_extra={"x-roles": list(_CONSULTA_TODAS)},
 )
 def listar_reglas(conn: Coop) -> list[reglas.ReglaNegocioItem]:
@@ -109,6 +116,23 @@ def solicitar_cambio_regla(
 )
 def listar_alertas(
     alcance: Alcance,
+    # Después del alcance: primero se comprueba quién consulta
+    _: Annotated[
+        None,
+        Depends(
+            solo_parametros(
+                "regla",
+                "estado",
+                "abiertas",
+                "antiguedadDias",
+                "mias",
+                "idUsuarioResponsable",
+                "idCargoResponsable",
+                "page",
+                "pageSize",
+            )
+        ),
+    ],
     conn: Coop,
     regla: Annotated[reglas.CodigoRegla | None, Query()] = None,
     estado: Annotated[alertas.EstadoAlerta | None, Query()] = None,
@@ -147,7 +171,9 @@ def listar_alertas(
     operation_id="NOTAlertasNegocioPendientes",
     response_model=alertas.TotalPendientes,
 )
-def contar_pendientes(alcance: Alcance, conn: Coop) -> alertas.TotalPendientes:
+def contar_pendientes(
+    alcance: Alcance, _: Annotated[None, Depends(solo_parametros())], conn: Coop
+) -> alertas.TotalPendientes:
     """Cuántas esperan a quien consulta, también si es ADMIN o SUPERVISOR."""
     return alertas.contar_pendientes(conn, alcance)
 
@@ -156,7 +182,10 @@ def contar_pendientes(alcance: Alcance, conn: Coop) -> alertas.TotalPendientes:
     "/alertas-negocio/responsables",
     operation_id="NOTAlertasNegocioResponsables",
     response_model=list[ResponsableItem],
-    dependencies=[Depends(require_roles(*_CONSULTA_TODAS))],
+    dependencies=[
+        Depends(require_roles(*_CONSULTA_TODAS)),
+        Depends(solo_parametros("q")),
+    ],
     openapi_extra={"x-roles": list(_CONSULTA_TODAS)},
 )
 def buscar_responsables(

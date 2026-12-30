@@ -1021,6 +1021,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                 "codigoExterno": "PRUEBA-01",
                 "vigenciaDesde": HOY.isoformat(),
             }
+        # La versión es un entero estricto y el ejemplo de OpenAPI sale con decimales
+        if ruta.endswith("/alertas-negocio/{idAlerta}/tomar"):
+            carga = {"version": 1}
+        if ruta.endswith("/alertas-negocio/{idAlerta}/atender"):
+            carga = {"version": 1, "comentario": "QA"}
         if ruta == "POST /api/v1/clientes/validaciones/parecidos":
             carga = _parecidos(B)
         if ruta == "POST /api/v1/catalogos/propios":
