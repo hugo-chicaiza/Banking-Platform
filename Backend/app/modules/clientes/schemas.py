@@ -2,6 +2,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     BeforeValidator,
     ConfigDict,
     Field,
@@ -21,6 +22,7 @@ from app.core.api.validaciones import (
     RAZON_SOCIAL,
 )
 from app.core.security.cuentas import NumeroProtegido
+from app.modules.clientes.parecidos import MINIMO_DIGITOS, numero_nacional
 from app.modules.cuentas.schemas import EstadoCuenta, MonedaUsd
 from app.modules.tarjetas.schemas import Tarjeta
 
@@ -647,15 +649,31 @@ TextoBusqueda = Annotated[
 OrdenCliente = Annotated[str, Field(max_length=40)]
 
 
+def _telefono_completo(valor: str) -> str:
+    if len(numero_nacional(valor)) < MINIMO_DIGITOS:
+        raise ValueError("Escribe el teléfono completo, con 7 dígitos o más.")
+    return valor
+
+
+TelefonoBusqueda = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, max_length=25, pattern=r"^[0-9+(). -]+$"),
+    AfterValidator(_telefono_completo),
+]
+
+
 class ClienteBusqueda(CamelModel):
-    """E5-05 · Filtros en el cuerpo: documento, nombre y correo nunca van en la URL
-    ni en los registros (ASVS 14.2.1)."""
+    """E5-05 · Filtros en el cuerpo: documento, nombre, teléfono y correo nunca van en
+    la URL ni en los registros (ASVS 14.2.1)."""
 
     model_config = ConfigDict(extra="forbid")
 
     identificacion: Identificacion | None = None
-    # Coincide con el inicio de cualquier palabra de nombres, apellidos o razón social.
+    # Coincide con el inicio de cualquier palabra de nombres, apellidos o razón social;
+    # después salen los que suenan parecido (Gonzales y González).
     nombre: TextoBusqueda | None = None
+    # Celular o convencional, con o sin +593, espacios o guiones.
+    telefono: TelefonoBusqueda | None = None
     email: EmailCliente | None = None
     estado: EstadoCliente | None = None
     id_agencia_registro: CodigoAgencia | None = None
@@ -674,6 +692,7 @@ class ClienteBusqueda(CamelModel):
         filtros = (
             self.identificacion,
             self.nombre,
+            self.telefono,
             self.email,
             self.estado,
             self.id_agencia_registro,
