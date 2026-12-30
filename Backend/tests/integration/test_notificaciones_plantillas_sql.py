@@ -354,6 +354,40 @@ def test_la_limpieza_reconoce_los_pdf_de_plantillas_en_uso(motor):  # noqa: F811
         ) == {"EnUso"}
 
 
+# REQ asvs 5.2.4
+def test_la_cuota_cuenta_lo_que_subio_cada_persona(motor):  # noqa: F811
+    def cuantos(por: int, en: entidad.Entidad = UNA) -> int:
+        with entidad.en_entidad(en), motor.connect() as conn:
+            return plantillas_repository.adjuntos_recientes(conn, por, 30)
+
+    id_version = _crear(
+        motor, "DOCUMENTO_VENCIDO", cuerpo="Hola. {{baja}}", canal="CORREO"
+    )
+    antes = cuantos(AUTOR)
+    with entidad.en_entidad(UNA), motor.begin() as conn:
+        for sha, dias in (("d", 0), ("e", 29), ("f", 31)):
+            conn.exec_driver_sql(
+                "INSERT Notificaciones.PlantillaAdjunto(IdVersion, Nombre, Clave, "
+                "Sha256, Tamano, CreadoUtc) VALUES (?, 'a.pdf', ?, ?, 3, "
+                "DATEADD(day, ?, SYSUTCDATETIME()))",
+                (id_version, f"cuota-{sha}", sha * 64, -dias),
+            )
+    assert cuantos(AUTOR) == antes + 2
+    assert cuantos(APROBADOR) == 0
+    assert cuantos(AUTOR, OTRA) == 0
+
+
+# REQ asvs 5.2.4
+def test_las_cargas_de_una_persona_pasan_de_una_en_una(motor):  # noqa: F811
+    with entidad.en_entidad(UNA), motor.begin() as primera, motor.begin() as segunda:
+        assert plantillas_repository.reservar_cuota(primera, AUTOR)
+        # Otra persona no espera
+        assert plantillas_repository.reservar_cuota(segunda, APROBADOR)
+        assert not plantillas_repository.reservar_cuota(segunda, AUTOR)
+    with entidad.en_entidad(UNA), motor.begin() as conn:
+        assert plantillas_repository.reservar_cuota(conn, AUTOR)
+
+
 def test_con_datos_la_reversa_se_niega(motor):  # noqa: F811
     _crear(motor, "CAMPANA_COMERCIAL", cuerpo="Campaña. {{baja}}")
     with (

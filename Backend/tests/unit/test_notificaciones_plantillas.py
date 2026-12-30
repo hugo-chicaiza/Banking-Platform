@@ -598,6 +598,7 @@ class Tabla:
     def __init__(self, *filas: dict[str, Any]) -> None:
         self.filas = {f["IdVersion"]: f for f in filas}
         self.archivos: list[dict[str, Any]] = []
+        self.turno = True
 
     def version(self, _conn, id_, *, bloquear=False):
         return dict(self.filas[id_]) if id_ in self.filas else None
@@ -628,6 +629,15 @@ class Tabla:
 
     def adjuntos(self, _conn, ids):
         return [a for a in self.archivos if a["IdVersion"] in ids]
+
+    def reservar_cuota(self, _conn, _por):
+        return self.turno
+
+    def adjuntos_recientes(self, _conn, por, _dias):
+        # El doble no lleva horas: todo lo guardado es de estos días
+        return sum(
+            self.filas[a["IdVersion"]]["CreadoPor"] == por for a in self.archivos
+        )
 
     def quitar_adjunto(self, _conn, id_):
         self.archivos = [a for a in self.archivos if a["IdAdjunto"] != id_]
@@ -1106,6 +1116,37 @@ def test_los_adjuntos_tienen_limites(cliente, tabla, almacen, monkeypatch):
     tabla.filas[2]["Canal"] = "CORREO"
     tabla.archivos = [{"IdVersion": 2}] * 3
     assert cliente.post(ruta, files=PDF).json()["code"] == "LIMITE_ADJUNTOS"
+
+
+# REQ asvs 5.2.4
+def test_cada_persona_tiene_una_cuota_de_archivos(cliente, tabla, almacen):
+    ruta = f"{URL}/versiones/2/adjuntos"
+    for id_ in range(3, 3 + carga.MAX_POR_PERSONA):
+        tabla.filas[id_] = _fila(id_, Estado="Descartada")
+        tabla.insertar_adjunto(
+            None, id_, nombre="a.pdf", clave=f"k{id_}", sha256="a", tamano=1
+        )
+    rechazada = cliente.post(ruta, files=PDF)
+    assert (rechazada.status_code, rechazada.json()["code"]) == (409, "CUOTA_ADJUNTOS")
+    # Se rechaza antes de analizar y guardar el archivo
+    assert almacen.guardados == {}
+    # Lo que subió otra persona no cuenta
+    tabla.filas[3]["CreadoPor"] = 999
+    assert cliente.post(ruta, files=PDF).status_code == 201
+    # Con el cupo lleno otra vez, quitar uno del borrador lo libera
+    assert cliente.post(ruta, files=PDF).json()["code"] == "CUOTA_ADJUNTOS"
+    adjunto = tabla.adjuntos(None, [2])[0]["IdAdjunto"]
+    assert cliente.delete(f"{ruta}/{adjunto}").status_code == 200
+    assert cliente.post(ruta, files=PDF).status_code == 201
+
+
+# REQ asvs 5.2.4
+def test_dos_cargas_a_la_vez_no_pasan_de_la_cuota(cliente, tabla, almacen):
+    """Sin turno no se cuenta ni se guarda."""
+    tabla.turno = False
+    respuesta = cliente.post(f"{URL}/versiones/2/adjuntos", files=PDF)
+    assert (respuesta.status_code, respuesta.json()["code"]) == (409, "CARGA_EN_CURSO")
+    assert almacen.guardados == {} and tabla.archivos == []
 
 
 @pytest.mark.parametrize(

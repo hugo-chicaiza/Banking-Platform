@@ -16,6 +16,9 @@ from app.core.api.errors import problema
 ORIGEN = "notificaciones"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ADJUNTOS = 3
+# Por persona. Con el máximo de 2 MB, nadie ocupa más de 100 MB al mes
+MAX_POR_PERSONA = 50
+DIAS_CUOTA = 30
 _ENVOLTURA = 16 * 1024
 
 CUERPO_OPENAPI: dict[str, Any] = {
