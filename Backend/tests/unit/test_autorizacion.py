@@ -423,6 +423,20 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
         "ADMIN",
     ),
     ("PUT", "/api/v1/clientes/{idCliente}/campos-adicionales"): ("ASESOR", "ADMIN"),
+    ("GET", "/api/v1/clientes/{idCliente}/consultas-externas"): (
+        "ASESOR",
+        "SUPERVISOR",
+        "ADMIN",
+    ),
+    ("POST", "/api/v1/clientes/{idCliente}/consultas-externas"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/{idCliente}/consultas-externas/consentimientos"): (
+        "ASESOR",
+        "ADMIN",
+    ),
+    (
+        "DELETE",
+        "/api/v1/clientes/{idCliente}/consultas-externas/consentimientos/{idConsentimiento}",
+    ): ("ASESOR", "ADMIN"),
     ("GET", "/api/v1/clientes/{idCliente}/campos-adicionales/personales"): (
         "ASESOR",
         "SUPERVISOR",
@@ -1700,6 +1714,19 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         from app.modules.catalogos import horario_canal
 
         monkeypatch.setattr(horario_canal, "actual", lambda: Entidad(41))
+    if ruta[1].startswith("/api/v1/clientes/{idCliente}/consultas-externas"):
+        from types import SimpleNamespace
+
+        from app.core.database.entidad import Entidad
+        from app.modules.clientes import consultas_externas
+        from app.modules.parametros import campos_adicionales
+
+        monkeypatch.setattr(campos_adicionales, "actual", lambda: Entidad(41))
+        monkeypatch.setattr(
+            consultas_externas,
+            "get_settings",
+            lambda: SimpleNamespace(app_env="development"),
+        )
     if ruta[1] in {
         "/api/v1/productos/{id_producto}/campos-adicionales",
         "/api/v1/creditos/garantes/{idGarante}/bienes",

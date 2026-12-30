@@ -1076,7 +1076,35 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             }
         motor.sentencias.clear()
         contador.reiniciar()
-        if (
+        if "/clientes/{idCliente}/consultas-externas" in ruta:
+            from app.modules.clientes import consultas_externas
+
+            if metodo == "POST":
+                if camino.endswith("/consentimientos"):
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "versionAviso": 1,
+                        "idArchivo": IDS[B],
+                        "confirmaFirma": True,
+                    }
+                else:
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "motivo": "ACTUALIZACION_FICHA",
+                    }
+            with monkeypatch.context() as contexto:
+                contexto.setattr(
+                    consultas_externas,
+                    "get_settings",
+                    lambda: SimpleNamespace(app_env="development"),
+                )
+                respuesta = pedir(A, metodo, camino, json=carga)
+            assert respuesta.status_code == 404, respuesta.text
+            assert any(
+                s.params.get("entidad") == A and s.params.get("cliente") == IDS[B]
+                for s in motor.sentencias
+            )
+        elif (
             camino == "/usuarios/acceso/politica"
             or camino.endswith("/acceso")
             and camino.startswith("/usuarios/")
