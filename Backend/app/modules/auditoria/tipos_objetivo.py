@@ -361,6 +361,14 @@ _TIPOS: dict[str, tuple[str, tuple[str, ...]]] = {
             "Sistema.TareaEjecucion",
         ),
     ),
+    "alerta_negocio": (
+        "Alerta de negocio",
+        (
+            "Notificaciones.AlertaNegocio",
+            "Notificaciones.ReglaNegocio",
+            "ReglaNegocio",
+        ),
+    ),
     "reporte": (
         "Reporte",
         (

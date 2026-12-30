@@ -183,6 +183,7 @@ def registro_inicial() -> Registro:
     from app.modules.cuentas.retenciones_aprobacion import (
         operaciones as operaciones_retencion,
     )
+    from app.modules.notificaciones.reglas_negocio import OPERACION_REGLA_NEGOCIO
     from app.modules.organizacion.aprobacion_encargo import (
         OPERACION as alta_encargo,
     )
@@ -247,6 +248,7 @@ def registro_inicial() -> Registro:
     registro.agregar(OPERACION_REINCORPORACION)
     registro.agregar(solicitud_tarjeta)
     registro.agregar(OPERACION_REGLA_ALERTA)
+    registro.agregar(OPERACION_REGLA_NEGOCIO)
     registro.agregar(OPERACION_LIQUIDACION_RED)
     registro.agregar(OPERACION_REINGRESO)
     for operacion in operaciones_estado():
