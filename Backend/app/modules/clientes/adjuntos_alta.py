@@ -10,6 +10,15 @@ from sqlalchemy import Connection, bindparam, text
 from app.core.api.errors import problema
 from app.modules.catalogos import clases_documento_cliente
 
+_ADJUNTOS_CONFIRMABLES = """
+    SELECT a.IdAdjunto,a.ClaseDocumento,a.ClaveAlmacenamiento,a.NombreOriginal,
+           a.TipoContenido,a.TamanoBytes,a.HashSha256
+    FROM Clientes.AdjuntoAlta a WITH (UPDLOCK,HOLDLOCK)
+    JOIN Catalogo.ClaseDocumentoCliente c WITH (HOLDLOCK)
+      ON c.Codigo=a.ClaseDocumento AND c.Estado='A'
+    WHERE a.IdTramite=:tramite AND a.IdAdjunto IN :ids
+"""
+
 
 def _exigir_instalado(conn: Connection) -> None:
     if (
@@ -85,15 +94,9 @@ def confirmar(
         ids = sorted({str(adjunto) for adjunto in adjuntos})
         filtro, fechas = clases_documento_cliente.filtro_vigente(conn)
         existentes = conn.execute(
-            text(f"""
-                SELECT a.IdAdjunto,a.ClaseDocumento,a.ClaveAlmacenamiento,a.NombreOriginal,
-                       a.TipoContenido,a.TamanoBytes,a.HashSha256
-                FROM Clientes.AdjuntoAlta a WITH (UPDLOCK,HOLDLOCK)
-                JOIN Catalogo.ClaseDocumentoCliente c WITH (HOLDLOCK)
-                  ON c.Codigo=a.ClaseDocumento AND c.Estado='A'
-                WHERE a.IdTramite=:tramite AND a.IdAdjunto IN :ids
-                {filtro}
-            """).bindparams(bindparam("ids", expanding=True)),
+            text(_ADJUNTOS_CONFIRMABLES + filtro).bindparams(
+                bindparam("ids", expanding=True)
+            ),
             {"tramite": str(tramite), "ids": ids, **fechas},
         ).all()
         if len(existentes) != len(ids):

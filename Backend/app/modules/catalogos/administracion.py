@@ -878,17 +878,13 @@ _AMORTIZACION_VIGENCIA = replace(
     """,
 )
 
-_CLASE_DOCUMENTO_CAMPOS = f"""
-    Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
-    ObligatorioNatural AS obligatorioNatural,ObligatorioJuridico AS obligatorioJuridico,
-    VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta,
-    CAST(CASE WHEN {clases_documento_cliente.ES_EVIDENCIA_PROTEGIDA} THEN 1 ELSE 0 END AS bit) AS vigenciaProtegida
-"""
 _CLASE_DOCUMENTO_VIGENCIA = replace(
     CATALOGOS["clases-documento-cliente"],
     campos=(*CATALOGOS["clases-documento-cliente"].campos, *_CAMPOS_VIGENCIA),
-    listar=f"""
-        SELECT {_CLASE_DOCUMENTO_CAMPOS}
+    listar="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               ObligatorioNatural AS obligatorioNatural,ObligatorioJuridico AS obligatorioJuridico,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
         FROM Catalogo.ClaseDocumentoCliente ORDER BY Nombre
     """,
     actualizar="""
@@ -897,8 +893,10 @@ _CLASE_DOCUMENTO_VIGENCIA = replace(
             VigenciaHasta = CASE WHEN :c_vigenciaHasta=1 THEN :vigenciaHasta ELSE VigenciaHasta END
         WHERE Codigo=:id
     """,
-    bloquear_vigencia=f"""
-        SELECT {_CLASE_DOCUMENTO_CAMPOS}
+    bloquear_vigencia="""
+        SELECT Codigo AS id,Codigo AS codigo,Nombre AS nombre,Estado AS estado,
+               ObligatorioNatural AS obligatorioNatural,ObligatorioJuridico AS obligatorioJuridico,
+               VigenciaDesde AS vigenciaDesde,VigenciaHasta AS vigenciaHasta
         FROM Catalogo.ClaseDocumentoCliente WITH (UPDLOCK,HOLDLOCK) WHERE Codigo=:id
     """,
 )
@@ -1228,6 +1226,12 @@ def _rows(conn: Connection, sql: str) -> list[dict[str, Any]]:
 
 def _normalizar(fila: dict[str, Any]) -> dict[str, Any]:
     # char(1) puede traer espacios; los bit llegan como bool
+    if "obligatorioNatural" in fila:
+        fila["vigenciaProtegida"] = bool(
+            fila["obligatorioNatural"]
+            or fila["obligatorioJuridico"]
+            or fila["codigo"] in clases_documento_cliente.EVIDENCIAS_CONDICIONALES
+        )
     return {**fila, "estado": str(fila["estado"]).strip()}
 
 
