@@ -27,7 +27,8 @@ identificador de la persona es `IdCliente`, que no sale de ningún dato personal
 - `EsExterno = 1` con `IdCliente`: se registró como externo y también es cliente. Conserva sus
   datos de garante, su consentimiento y su finalidad.
 
-`202612301301` enlaza a los que ya coinciden por cédula o RUC. Deja sin enlazar, para que lo
+`202612301301` enlaza a los que ya coinciden por cédula o RUC; la cédula y su RUC (cédula + 001)
+cuentan como la misma persona. Deja sin enlazar, para que lo
 resuelva una persona: pasaportes (el garante no guarda el país), fechas de nacimiento distintas,
 clientes eliminados y empresas.
 
