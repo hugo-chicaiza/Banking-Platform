@@ -1093,6 +1093,17 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                     }
                 respuesta = pedir(A, metodo, camino, json=carga)
             assert respuesta.status_code == 404, respuesta.text
+        elif "/auditoria/eventos/exportacion/{idSolicitud}" in ruta:
+            from app.core.security import exportaciones
+
+            with monkeypatch.context() as contexto:
+                contexto.setattr(exportaciones, "get_engine", db.get_engine)
+                respuesta = pedir(A, metodo, camino)
+            assert respuesta.status_code == 404, respuesta.text
+            assert any(
+                s.params.get("entidad") == A and s.params.get("id") == IDS[B]
+                for s in motor.sentencias
+            )
         elif ruta == _ACUMULADO_RETIROS:
             with monkeypatch.context() as contexto:
                 contexto.setattr(

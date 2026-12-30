@@ -66,6 +66,8 @@ entidad GET /api/v1/auditoria/alertas/{idAlerta}
 entidad POST /api/v1/auditoria/alertas/{idAlerta}/revision
 entidad POST /api/v1/auditoria/eventos/busqueda
 entidad POST /api/v1/auditoria/eventos/exportacion
+entidad GET /api/v1/auditoria/eventos/exportacion/{idSolicitud}
+entidad POST /api/v1/auditoria/eventos/exportacion/{idSolicitud}/descarga
 entidad POST /api/v1/auditoria/eventos/opciones
 entidad GET /api/v1/auditoria/eventos/{idEvento}
 entidad GET /api/v1/auditoria/objetivos/{tipo}/{id}/eventos
