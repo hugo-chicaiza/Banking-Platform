@@ -209,6 +209,18 @@ def para_exportar(
     return [_item(f) for f in filas]
 
 
+def reproducir(
+    conn: Connection,
+    coop: Connection,
+    usuario: Usuario,
+    ids: list[int],
+    rango: dict[str, Any],
+) -> list[EventoItem] | None:
+    validar_filtros(coop, rango, usuario)
+    eventos = [_item(f) for f in repo.eventos_corte(conn, ids, alcance(usuario))]
+    return eventos if [e.id for e in eventos] == ids else None
+
+
 def detalle(conn: Connection, id_auditoria: int, usuario: Usuario) -> EventoDetalle:
     fila = repo.obtener_evento(conn, id_auditoria)
     agencias = alcance(usuario)

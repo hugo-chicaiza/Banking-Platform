@@ -75,26 +75,12 @@ def responder_csv(
     "CLI_EXPORTACION"); con `max_filas`, un listado más largo responde 422
     EXPORTACION_MUY_GRANDE sin auditar ni entregar nada."""
     autorizar(usuario)
-    salida = StringIO(newline="")
-    csv_writer = csv.writer(salida)
-    csv_writer.writerow(columnas)
-    cantidad = 0
-    for fila in filas:
-        if max_filas is not None and cantidad >= max_filas:
-            raise problema(
-                422,
-                "EXPORTACION_MUY_GRANDE",
-                f"El listado supera {max_filas} filas; use filtros para acotarlo.",
-            )
-        csv_writer.writerow(celda_csv(celda) for celda in fila)
-        cantidad += 1
+    salida, cantidad = serializar(columnas, filas, max_filas)
     marca = exportaciones.controlar(
         usuario, ip, listado, "CSV", cantidad, salida.getvalue()
     )
     if isinstance(marca, Response):
         return marca
-    if marca:
-        csv_writer.writerow(["SEG-" + marca])
     registro = EventoAuditoria(
         accion=evento,
         tabla=tabla,
@@ -108,6 +94,33 @@ def responder_csv(
     )
     with get_engine("seguridad").begin() as conn:
         registrar_en_transaccion(conn, registro)
+    return adjuntar(salida, listado, marca)
+
+
+def serializar(
+    columnas: Sequence[str],
+    filas: Iterable[Sequence[Any]],
+    max_filas: int | None = None,
+) -> tuple[StringIO, int]:
+    salida = StringIO(newline="")
+    csv_writer = csv.writer(salida)
+    csv_writer.writerow(columnas)
+    cantidad = 0
+    for fila in filas:
+        if max_filas is not None and cantidad >= max_filas:
+            raise problema(
+                422,
+                "EXPORTACION_MUY_GRANDE",
+                f"El listado supera {max_filas} filas; use filtros para acotarlo.",
+            )
+        csv_writer.writerow(celda_csv(celda) for celda in fila)
+        cantidad += 1
+    return salida, cantidad
+
+
+def adjuntar(salida: StringIO, listado: str, marca: str) -> Response:
+    if marca:
+        csv.writer(salida).writerow(["SEG-" + marca])
     return Response(
         salida.getvalue(),
         media_type="text/csv",
