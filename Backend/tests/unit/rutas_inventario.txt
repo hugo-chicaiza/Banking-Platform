@@ -440,6 +440,7 @@ entidad POST /api/v1/organizacion/encargos/{id_encargo}/revocar
 entidad GET /api/v1/organizacion/entidad
 entidad PATCH /api/v1/organizacion/entidad
 entidad POST /api/v1/organizacion/entidad
+entidad POST /api/v1/organizacion/entidad/operacion-terceros
 entidad GET /api/v1/organizacion/entidad/segmentos
 entidad POST /api/v1/organizacion/entidad/segmentos
 entidad POST /api/v1/organizacion/ocupaciones

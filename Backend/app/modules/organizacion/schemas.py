@@ -558,6 +558,18 @@ class EntidadCreate(CamelModel):
     referencia_autorizacion_terceros: Referencia | None = None
 
 
+class TercerosSolicitud(_Entrada):
+    """Con quién opera la cooperativa: se cambia con la aprobación de otra persona."""
+
+    tipo_cooperativa: TipoCooperativa | None
+    referencia_autorizacion_terceros: Referencia | None
+    motivo: Motivo
+
+
+class PropuestaTerceros(TercerosSolicitud):
+    actor: int
+
+
 class EntidadUpdate(CamelModel):
     """Omitir conserva el valor. null vacía exclusivamente columnas anulables."""
 
