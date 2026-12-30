@@ -21,7 +21,7 @@ from app.modules.aprobaciones.auditoria import ContextoAuditoria, encolar
 from app.modules.aprobaciones.congelacion import congelar, verificar
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.registro import (
-    DIRECTORIO,
+    ACCESO_PERSONAL,
     CorrelacionSolicitud,
     Objetivo,
     Operacion,
@@ -42,7 +42,13 @@ _CODIGO = re.compile(r"[A-Z0-9_]{1,60}")
 # No pasan por reemplazo: el corte E2-01 es de Matriz y revalida a su aprobador, el
 # alta de encargos no se encadena. Administrador y Directorio exigen decisión directa.
 NO_DELEGABLES = frozenset(
-    {"CON-CORTE-E201", "ORG-ENCARGO", "SEG-ADMIN-ROL", "SEG-ADMIN-ALTA", DIRECTORIO}
+    {
+        "CON-CORTE-E201",
+        "ORG-ENCARGO",
+        "SEG-ADMIN-ROL",
+        "SEG-ADMIN-ALTA",
+        *ACCESO_PERSONAL,
+    }
 )
 
 
@@ -184,7 +190,7 @@ class Servicio:
                     "No puede decidir sobre su propio acceso.",
                 )
             return None
-        if operacion.codigo == DIRECTORIO:
+        if operacion.codigo in ACCESO_PERSONAL:
             raise problema(403, "SIN_PERMISO", mensaje)
         delegacion = self.delegacion_para(
             self.delegaciones(actor), actor, operacion, fila
@@ -465,7 +471,7 @@ class Servicio:
             )
             self.puede_solicitar(solicitante, operacion, self._objetivo(fila))
             if (
-                operacion.codigo == DIRECTORIO
+                operacion.codigo in ACCESO_PERSONAL
                 and solicitante.id_interno != fila["IdInternoSolicitante"]
             ):
                 raise problema(
