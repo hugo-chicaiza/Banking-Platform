@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 from app.core.api.middleware import TraceIdMiddleware
 from app.core.database.db import cooperativa
@@ -85,9 +86,10 @@ def _preparar(conn: pyodbc.Connection, nombre: str) -> None:
             PRIMARY KEY (IdCliente, IdEntidad)
         );
         CREATE TABLE Clientes.ClienteArchivo (
-            IdArchivo bigint PRIMARY KEY, IdEntidad smallint NOT NULL, IdCliente int NOT NULL,
+            IdArchivo bigint NOT NULL, IdEntidad smallint NOT NULL, IdCliente int NOT NULL,
             ClaseDocumento varchar(20) NOT NULL, EstadoAnalisis varchar(16) NOT NULL,
-            Reemplazado bit NOT NULL
+            Reemplazado bit NOT NULL,
+            PRIMARY KEY (IdArchivo, IdEntidad), UNIQUE (IdEntidad, IdArchivo)
         );
         CREATE TABLE Auditoria.EventoPendiente (
             IdEvento uniqueidentifier PRIMARY KEY, CodigoEvento varchar(40) NOT NULL,
@@ -158,6 +160,21 @@ def entorno(monkeypatch):
     for modulo in (consultas, simulador):
         monkeypatch.setattr(
             modulo, "get_settings", lambda: SimpleNamespace(app_env="development")
+        )
+
+
+def test_fk_impide_registrar_un_archivo_exclusivo_de_otra_entidad(motor):
+    with (
+        en_entidad(Entidad(1)),
+        motor.connect() as db,
+        pytest.raises(IntegrityError, match="FK_ConsentimientoFinalidad_Archivo"),
+    ):
+        db.execute(
+            text("""
+                INSERT Clientes.ConsentimientoFinalidad
+                    (IdEntidad, IdCliente, Finalidad, VersionAviso, Canal, IdArchivo, OtorgadoPor)
+                VALUES (1, 1, 'CONSULTA_IDENTIDAD', 1, 'OFICINA', 102, 71)
+            """)
         )
 
 

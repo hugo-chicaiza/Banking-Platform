@@ -20,6 +20,7 @@ Los capítulos V3, V6 (salvo 6.3.5 y 6.3.7), V7 y V9 a V13 son comunes a la plat
 | Guardar, simular, previsualizar, atender | 30 por persona y minuto | Memoria de cada instancia (#1809) |
 | Consultar avisos, preferencias y alertas | 60 por persona y minuto | Memoria de cada instancia (#1809) |
 | Subir archivos | 10 por persona y minuto. Solo PDF, de 2 MB, y 3 por versión | Memoria de cada instancia; tamaño y cantidad, en cada carga |
+| Archivos guardados | 50 por persona cada 30 días, hasta 100 MB | Base de datos |
 | Versiones de una plantilla | 20 por consulta, más la vigente | Consulta |
 | Historial de altas y bajas | 100 registros por consulta | Consulta |
 
@@ -49,7 +50,7 @@ de archivos sin uso, que trabaja por lotes de 200. El despacho de avisos corre a
 | 5.2.1 | cumple | `unit/test_notificaciones_plantillas.py::test_los_adjuntos_tienen_limites` |
 | 5.2.2 | cumple | `unit/test_notificaciones_plantillas.py::test_un_adjunto_exige_la_extension_pdf`<br>`unit/test_documentos.py::test_tipo_por_contenido_y_tamano` |
 | 5.2.3, 5.2.5 | no aplica | Solo se admite PDF; no se reciben archivos comprimidos |
-| 5.2.4 | pendiente | Pendiente, seguimiento interno |
+| 5.2.4 | cumple | `unit/test_notificaciones_plantillas.py::test_cada_persona_tiene_una_cuota_de_archivos`<br>`unit/test_notificaciones_plantillas.py::test_dos_cargas_a_la_vez_no_pasan_de_la_cuota`<br>`integration/test_notificaciones_plantillas_sql.py::test_la_cuota_cuenta_lo_que_subio_cada_persona`<br>`integration/test_notificaciones_plantillas_sql.py::test_las_cargas_de_una_persona_pasan_de_una_en_una` |
 | 5.2.6 | no aplica | No se reciben imágenes |
 | 5.3.2 | cumple | `unit/test_notificaciones_plantillas.py::test_el_nombre_del_adjunto_no_lleva_ruta_y_conserva_la_extension`<br>`unit/test_documentos.py::test_nunca_sobrescribe_y_cada_guardado_es_otra_clave` |
 | 5.4.1 | cumple | `unit/test_notificaciones_plantillas.py::test_el_nombre_del_adjunto_no_lleva_ruta_y_conserva_la_extension` |

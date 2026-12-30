@@ -1,6 +1,5 @@
 """Ensayo de multientidad: lo que se puede probar sin motor SQL."""
 
-import os
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -331,13 +330,9 @@ class Falso(e.Ensayo):
         self.anotar(f"fuga {base}")
 
     b_real = False
-    otro_numero = False
 
-    def b_es_real(self):
+    def b_es_real(self, id_entidad):
         return self.b_real
-
-    def otra_entidad_b(self):
-        return self.otro_numero
 
     def guardar(self, base):
         self.anotar(f"guardar {base}")
@@ -694,7 +689,7 @@ def test_restaurar_que_no_restaura_nada_es_un_fallo(tmp_path, monkeypatch):
     for nombre in ("alterar_b", "destinos"):
         monkeypatch.setattr(f, nombre, dict)
     e.Ensayo.restaurar_b(f)
-    assert f.fallos == ["restaurar la entidad 2: seguridad no restauró nada"]
+    assert f.fallos == ["restaurar la entidad B: seguridad no restauró nada"]
     assert importar.call_args.kwargs["reemplazar"] is True
     assert not (tmp_path / "entidad_2.zip").exists()
 
@@ -725,23 +720,18 @@ def test_con_otra_cooperativa_2_no_se_escribe_y_se_sigue(tmp_path, monkeypatch):
     )
 
 
-def test_con_otra_cooperativa_2_la_sintetica_usa_otro_numero(tmp_path, monkeypatch):
-    monkeypatch.setattr(Falso, "b_real", True)
-    monkeypatch.setattr(Falso, "otro_numero", True)
-    f = correr(tmp_path, (APLICADA, APLICADA))
-    assert not f.fallos
-    assert "preparar datos" in f.registro
-
-
-def test_elegir_otro_numero_lo_heredan_los_procesos(tmp_path, monkeypatch):
-    from scripts import datos_sinteticos
-
-    monkeypatch.setattr(e, "ENTIDAD_B", 2)
-    monkeypatch.setenv("ENSAYO_ENTIDAD_B", "2")
-    monkeypatch.setattr(datos_sinteticos, "elegir_entidad_b", MagicMock(return_value=3))
+def test_copia_con_entidad_2_usa_id_libre_y_ejecuta_el_ensayo(tmp_path, monkeypatch):
     f = Falso(tmp_path, {})
-    assert e.Ensayo.otra_entidad_b(f) is True
-    assert (e.ENTIDAD_B, os.environ["ENSAYO_ENTIDAD_B"]) == (3, "3")
+    comprobar = MagicMock(side_effect=lambda id_entidad: id_entidad == 2)
+    monkeypatch.setattr(f, "b_es_real", comprobar)
+    monkeypatch.setattr(f, "filas", lambda *_: [(2,)])
+
+    assert f.datos_en_b()
+    assert f.entidad_b == 3
+    assert not f.fallos
+    assert [llamada.args for llamada in comprobar.call_args_list] == [(2,), (3,)]
+    assert "semillas" in f.registro and "fuga por API" in f.registro
+    assert "devolver cooperativa" in f.registro and "devolver seguridad" in f.registro
 
 
 @pytest.mark.parametrize("real", [True, False])
@@ -753,7 +743,7 @@ def test_reconoce_la_cooperativa_2_que_no_es_la_sintetica(tmp_path, monkeypatch,
     monkeypatch.setattr(
         datos_sinteticos, "verificar_entidad_b", MagicMock(side_effect=efecto)
     )
-    assert e.Ensayo.b_es_real(Falso(tmp_path, {})) is real
+    assert e.Ensayo.b_es_real(Falso(tmp_path, {}), 2) is real
 
 
 @pytest.mark.parametrize(

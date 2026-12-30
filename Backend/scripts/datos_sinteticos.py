@@ -29,7 +29,6 @@ entidad 2 que crea `probar_fuga` no es la sintética y aquí se rechaza).
 from __future__ import annotations
 
 import argparse
-import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -76,8 +75,7 @@ from scripts.generar_aislamiento import TABLAS_SQL
 from scripts.verificar_aislamiento import _PREDICADOS_SQL, revisar
 
 ENTIDAD_A = 1
-# El ensayo la cambia cuando la copia ya trae otra cooperativa con ese número
-ENTIDAD_B = int(os.environ.get("ENSAYO_ENTIDAD_B", "2"))
+ENTIDAD_B = 2
 SOCIOS = 20
 # Provincia 99 no existe: no puede ser el RUC de nadie
 RUC_B = "9990000002001"
@@ -265,7 +263,7 @@ def verificar_destino(
                 )
 
 
-def verificar_politicas() -> None:
+def verificar_politicas(entidad_b: int = ENTIDAD_B) -> None:
     """Cada tabla propia de las dos bases con FILTER y BLOCK, todas las políticas
     activas y, de hecho, sin ver filas ajenas desde la segunda entidad (login exento)."""
     sondas = {"cooperativa": _AGENCIA, "seguridad": _USUARIOS}
@@ -285,9 +283,9 @@ def verificar_politicas() -> None:
                 f"Aislamiento incompleto en {base} (ver scripts.verificar_aislamiento): "
                 f"{'; '.join(fallos[:5])}"
             )
-        with en_entidad(Entidad(ENTIDAD_B)), motor.connect() as conn:
+        with en_entidad(Entidad(entidad_b)), motor.connect() as conn:
             visibles = conn.execute(
-                total.where(sonda.c.IdEntidad != ENTIDAD_B)
+                total.where(sonda.c.IdEntidad != entidad_b)
             ).scalar_one()
         if not propias or visibles:
             raise ErrorDatos(
@@ -308,58 +306,43 @@ def verificar_migracion() -> None:
         raise ErrorDatos("Falta la migración 202612281000 en CooperativaDB.")
 
 
-def verificar_entidad_b() -> None:
-    """Una entidad 2 que no sea la sintética no se toca."""
+def verificar_entidad_b(entidad_b: int = ENTIDAD_B) -> None:
+    """Comprueba en las dos bases que el destino está libre o es el sintético."""
     consultas: tuple[tuple[DbName, TableClause, tuple[str, str]], ...] = (
         ("seguridad", _REGISTRO, ("Nombre", "RUC")),
         ("cooperativa", _PERFIL, ("RazonSocial", "RUC")),
     )
-    with en_entidad(Entidad(ENTIDAD_B)):
+    with en_entidad(Entidad(entidad_b)):
         for base, tabla, (nombre, ruc) in consultas:
             with get_engine(base).connect() as conn:
                 fila = conn.execute(
                     select(tabla.c[nombre], tabla.c[ruc]).where(
-                        tabla.c.IdEntidad == ENTIDAD_B
+                        tabla.c.IdEntidad == entidad_b
                     )
                 ).first()
             if fila is not None and tuple(fila) != (NOMBRE_B, RUC_B):
                 raise ErrorDatos(
-                    f"Negado: la entidad {ENTIDAD_B} de {base} no es la sintética."
+                    f"Negado: la entidad {entidad_b} de {base} no es la sintética."
                 )
 
 
-def elegir_entidad_b() -> int:
-    """El primer número desde 2 que esté libre o ya sea de la sintética."""
-    global ENTIDAD_B
-    previa = ENTIDAD_B
-    for numero in range(2, 10):
-        ENTIDAD_B = numero
-        try:
-            verificar_entidad_b()
-        except ErrorDatos:
-            continue
-        return numero
-    ENTIDAD_B = previa
-    raise ErrorDatos("No hay un número libre para la entidad sintética.")
-
-
-def verificar_requisitos() -> int:
+def verificar_requisitos(entidad_b: int = ENTIDAD_B) -> int:
     """Todo antes de la primera escritura. Devuelve el usuario `sys`."""
-    verificar_politicas()
+    verificar_politicas(entidad_b)
     verificar_migracion()
-    verificar_entidad_b()
+    verificar_entidad_b(entidad_b)
     return actor_sistema()
 
 
-def registrar_entidad_b() -> None:
+def registrar_entidad_b(entidad_b: int = ENTIDAD_B) -> None:
     """Solo en el registro: el perfil de CooperativaDB lo crea la siembra."""
-    propia = _REGISTRO.c.IdEntidad == ENTIDAD_B
+    propia = _REGISTRO.c.IdEntidad == entidad_b
     with get_engine("seguridad").begin() as conn:
         estado = conn.execute(select(_REGISTRO.c.Estado).where(propia)).first()
         if estado is None:
             conn.execute(
                 insert(_REGISTRO).values(
-                    IdEntidad=ENTIDAD_B, Nombre=NOMBRE_B, RUC=RUC_B, Estado="A"
+                    IdEntidad=entidad_b, Nombre=NOMBRE_B, RUC=RUC_B, Estado="A"
                 )
             )
         elif estado[0] != "A":
@@ -839,14 +822,16 @@ def poblar(id_entidad: int, actor: int, referencia: Resumen | None = None) -> Re
     return Resumen(id_entidad, codigo, numeros, nuevos)
 
 
-def generar(confirmar: Mapping[str, tuple[str, str]]) -> tuple[Resumen, Resumen]:
+def generar(
+    confirmar: Mapping[str, tuple[str, str]], entidad_b: int = ENTIDAD_B
+) -> tuple[Resumen, Resumen]:
     verificar_destino(confirmar)
-    actor = verificar_requisitos()
-    registrar_entidad_b()
-    sembrar(ENTIDAD_B, plantilla=ENTIDAD_A)
+    actor = verificar_requisitos(entidad_b)
+    registrar_entidad_b(entidad_b)
+    sembrar(entidad_b, plantilla=ENTIDAD_A)
     entidades.reiniciar_registro()
     primera = poblar(ENTIDAD_A, actor)
-    return primera, poblar(ENTIDAD_B, actor, primera)
+    return primera, poblar(entidad_b, actor, primera)
 
 
 def main(argv: list[str] | None = None) -> int:
