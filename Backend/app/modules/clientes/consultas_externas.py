@@ -88,11 +88,16 @@ class VistaConsultas(BaseModel):
     siguiente: int | None
 
 
-_CLIENTE = """
+_CLIENTE = text("""
     SELECT IdAgenciaRegistro, Estado, TipoCliente, TipoDocumento, Identificacion, FechaNacimiento
-    FROM Clientes.Cliente {bloqueo}
+    FROM Clientes.Cliente
     WHERE IdEntidad=:entidad AND IdCliente=:cliente
-"""
+""")
+_CLIENTE_BLOQUEADO = text("""
+    SELECT IdAgenciaRegistro, Estado, TipoCliente, TipoDocumento, Identificacion, FechaNacimiento
+    FROM Clientes.Cliente WITH (UPDLOCK,HOLDLOCK)
+    WHERE IdEntidad=:entidad AND IdCliente=:cliente
+""")
 _OPCIONES = text("""
     SELECT f.Codigo AS finalidad, f.VersionAviso AS versionAviso, f.Aviso AS aviso,
            c.IdConsentimiento AS idConsentimiento,
@@ -104,15 +109,17 @@ _OPCIONES = text("""
     WHERE f.Vigente=1 AND f.Codigo IN ('CONSULTA_IDENTIDAD','CONSULTA_SRI')
     ORDER BY f.Codigo
 """)
-_HISTORIAL = """
+_HISTORIAL = text("""
     SELECT TOP (26) q.IdConsulta AS idConsulta, q.IdConsentimiento AS idConsentimiento,
            q.Finalidad AS finalidad, q.VersionAviso AS versionAviso, q.FechaUTC AS fecha,
            c.OtorgadoUTC AS fechaConsentimiento, q.Resultado AS resultado
     FROM Clientes.ConsultaExterna q JOIN Clientes.ConsentimientoFinalidad c
       ON c.IdEntidad=q.IdEntidad AND c.IdConsentimiento=q.IdConsentimiento
-    WHERE q.IdEntidad=:entidad AND q.IdCliente=:cliente {seleccion}
+    WHERE q.IdEntidad=:entidad AND q.IdCliente=:cliente
+      AND (CAST(:antes AS bigint) IS NULL OR q.IdConsulta<:antes)
+      AND (CAST(:consulta AS bigint) IS NULL OR q.IdConsulta=:consulta)
     ORDER BY q.IdConsulta DESC
-"""
+""")
 _DOCUMENTOS = {
     "CONSULTA_IDENTIDAD": ("C", r"[0-9]{10}"),
     "CONSULTA_SRI": ("R", r"[0-9]{13}"),
@@ -136,9 +143,8 @@ def _cliente(
     if funciones.activa() and funcion not in funciones.efectivos(usuario).funciones:
         raise problema(403, "SIN_PERMISO", "No tiene permiso sobre esta operación.")
     parametros = {"entidad": entidad_sesion(), "cliente": id_cliente}
-    bloqueo = "WITH (UPDLOCK,HOLDLOCK)" if escritura else ""
     cliente = conn.execute(
-        text(_CLIENTE.format(bloqueo=bloqueo)), parametros
+        _CLIENTE_BLOQUEADO if escritura else _CLIENTE, parametros
     ).one_or_none()
     global_admin = "ADMIN" in roles and roles.isdisjoint({"ASESOR", "CAJERO"})
     if (
@@ -192,10 +198,7 @@ def ver_consultas(
     antes: Annotated[int | None, Query(gt=0, le=2**53 - 1)] = None,
 ) -> VistaConsultas:
     params, cliente = _cliente(conn, usuario, idCliente)
-    filtro = "AND q.IdConsulta<:antes" if antes else ""
-    filas = conn.execute(
-        text(_HISTORIAL.format(seleccion=filtro)), {**params, "antes": antes}
-    ).all()
+    filas = conn.execute(_HISTORIAL, {**params, "antes": antes, "consulta": None}).all()
     registros = [_registro(fila) for fila in filas[:25]]
     opciones = _opciones(conn, params)
     for opcion in opciones:
@@ -472,7 +475,6 @@ def ejecutar(
         evento.id_registro = str(id_consulta)
         evento.confirmar(conn)
         fila = conn.execute(
-            text(_HISTORIAL.format(seleccion="AND q.IdConsulta=:consulta")),
-            {**params, "consulta": id_consulta},
+            _HISTORIAL, {**params, "antes": None, "consulta": id_consulta}
         ).one()
         return _registro(fila)
