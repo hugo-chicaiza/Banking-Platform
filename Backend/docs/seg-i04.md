@@ -34,6 +34,12 @@ Todas las rutas administrativas requieren ADMIN, sesión válida, origen permiti
 
 Alta usa UsuarioCreate y su rol inicial. Cambio reemplaza la lista de roles y la vigencia. Soporte exige desde y hasta con zona. Baja solo recibe accion y usuario. Una persona distinta aprueba. La baja corta el acceso en la misma transacción de aprobación y encola la revocación remota. Antes de aprobar revisar jornadas, solicitudes en curso y disponibilidad de otro administrador. Altas y cambios se sincronizan tras verificar el contenido, su versión, el comprobante y los permisos. El laboratorio SQL invoca el escritor E8-02 de develop y comprueba el hash, la solicitud y la acción Baja en Auditoria.vw_Bitacora. También ejecuta la sincronización y comprueba el rechazo 401 de la sesión anterior con la autenticación externa simulada.
 
+### Revisión de autorización #1070
+
+La función de administración cubre edición ordinaria y operaciones del directorio. No demuestra por sí sola autorización para iniciar altas, bajas ni sustitución de privilegios. Se conserva el permiso de solicitud. Se usa ADMIN global de la entidad para solicitar, decidir directamente y sincronizar manualmente. Se comprueban los vínculos internos al decidir y al procesar las decisiones. Los encargos de otras operaciones mantienen sus reglas. Una baja laboral impide reactivar mediante el editor administrativo.
+
+Evidencia local en `test_directorio_personal.py`, `test_usuarios.py`, `test_fuga_api_entre_entidades.py` y `seg_i04_sql_lab.py`. Referencias K-ACC-70, K-ACC-75, K-TAR-37, K-REG-02 y K-REG-04. Verificar por separado en QA los permisos efectivos de la entidad y si hay movimientos históricos pendientes por encargo. Sin cambios en los privilegios del proveedor.
+
 ## Incremento local #1069
 
 Sobre 1002 y 1003, sin repetirlas, aplicar en una ventana de mantenimiento con las tareas detenidas y el contexto de cada base verificado. Primero `cooperativa/202612282100_seg_i04_politicas.up.sql` y luego `seguridad/202612282101_seg_i04_identidad.up.sql`. Desplegar el backend después de ambas. Se conservan la política de sesiones E0-09, el historial de parámetros y los cortes de acceso. Para nuevas entidades la siembra excluye las políticas aprobadas en la plantilla y restablece el valor inicial de inactividad.

@@ -313,7 +313,7 @@ def filas_de(
         return []
     if "SELECT RolesWorkOS FROM Organizacion.Usuarios" in sql:
         if p.get("e") == e and p.get("k") == "user_prueba":
-            return [{"RolesWorkOS": ",".join(auth.ROLES)}]
+            return [{"RolesWorkOS": ",".join(_ROLES_PRUEBA)}]
         return []
     if "UsuarioID,Estado,Nombres,Apellidos,RolesWorkOS" in sql:
         return [
@@ -322,7 +322,7 @@ def filas_de(
                 "Estado": "Activo",
                 "Nombres": "Operador",
                 "Apellidos": "Prueba",
-                "RolesWorkOS": ",".join(auth.ROLES),
+                "RolesWorkOS": ",".join(_ROLES_PRUEBA),
             }
         ]
     if sentencia is agencias_repository._ASIGNACIONES:
@@ -479,6 +479,9 @@ def filas_de(
 # --- Aplicación con las dos cooperativas -----------------------------------------------
 
 
+_ROLES_PRUEBA = auth.ROLES
+
+
 class _Sesion:
     """WorkOS: la cookie es la organización; roles y permisos, todos."""
 
@@ -495,7 +498,7 @@ class _Sesion:
             ),
             session_id=f"sesion_{self.organizacion}",
             organization_id=self.organizacion,
-            roles=list(auth.ROLES),
+            roles=list(_ROLES_PRUEBA),
             role=None,
             permissions=[
                 *PERMISOS,
@@ -519,7 +522,7 @@ class _Identidad:
         self, *, organization_id: str, **_: Any
     ) -> list[SimpleNamespace]:
         assert organization_id == ORGANIZACIONES[entidad.id_actual()]
-        roles = [{"slug": rol} for rol in auth.ROLES]
+        roles = [{"slug": rol} for rol in _ROLES_PRUEBA]
         return [SimpleNamespace(roles=roles, role=None)]
 
     def get_organization_role(self, *_: Any) -> SimpleNamespace:
@@ -1087,14 +1090,20 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
         elif camino.endswith("/acceso/desbloquear"):
             respuesta = pedir(A, metodo, camino, json={"referencia": "CASO-100"})
             assert respuesta.status_code in (403, 409), respuesta.text
-        elif camino == "/usuarios/directorio/movimientos":
-            respuesta = pedir(
-                A, metodo, camino, json={"accion": "Baja", "usuario": IDS[B]}
-            )
-            assert respuesta.status_code == 404, respuesta.text
-        elif camino == "/usuarios/directorio/sincronizar":
-            respuesta = pedir(A, metodo, camino)
-            assert respuesta.status_code == 200, respuesta.text
+        elif camino in (
+            "/usuarios/directorio/movimientos",
+            "/usuarios/directorio/sincronizar",
+        ):
+            movimiento = camino.endswith("/movimientos")
+            cuerpo = {"accion": "Baja", "usuario": IDS[B]} if movimiento else None
+            denegada = pedir(A, metodo, camino, json=cuerpo)
+            assert denegada.status_code == 403
+            assert denegada.json()["traceId"] == denegada.headers["x-request-id"]
+            # Con el rol habilitado sí se alcanza la comprobación de aislamiento.
+            with monkeypatch.context() as ctx:
+                ctx.setattr(f"{__name__}._ROLES_PRUEBA", ("ADMIN",))
+                respuesta = pedir(A, metodo, camino, json=cuerpo)
+            assert respuesta.status_code == (404 if movimiento else 200), respuesta.text
         elif ruta.startswith("POST /api/v1/cuentas/{idCuenta}/revelacion"):
             from app.modules.seguridad import funciones
 

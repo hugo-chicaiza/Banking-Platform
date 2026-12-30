@@ -63,6 +63,8 @@ def puede_decidir(
     delegaciones: list[Delegacion] | None = None,
 ) -> bool:
     """Acceso propio o por un encargo vigente."""
+    if not operacion.permite_intervenir(actor, fila.get("IdObjetivo")):
+        return False
     if operacion.permite_aprobar(actor):
         return True
     if delegaciones is None:
