@@ -804,6 +804,8 @@ def movimiento_directorio(
     CAJERO ni ASESOR. Otro ADMIN con el mismo alcance y seg:directorio:aprobar
     decide directamente, sin encargos. El afectado no puede solicitar ni decidir.
     La baja corta el acceso al aprobar. Altas y cambios requieren sincronización.
+    E0-08 congela roles, estado, agencia, desde, hasta y soporte en la comparación.
+    Consultar el detalle por idSolicitud antes de decidir.
     """
     from app.modules.aprobaciones import router as aprobaciones
     from app.modules.auth.directorio import CODIGO, _independiente
