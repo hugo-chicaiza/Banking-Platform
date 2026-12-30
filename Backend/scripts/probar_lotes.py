@@ -11,7 +11,7 @@ import sys
 import traceback
 from typing import Any
 
-from sqlalchemy import Connection, column, select, table
+from sqlalchemy import Connection, column, func, select, table
 
 from app.core.database.db import get_engine
 from app.modules.clientes.habilitacion import cliente_habilitado
@@ -19,9 +19,11 @@ from app.modules.cuentas.service import rol_para_apertura
 from app.modules.organizacion import socios
 from app.modules.parametros.service import hoy
 from app.modules.productos import service as productos
+from app.modules.sistema.lotes import exportacion
 from scripts.probar_fuga_api import A, B, _en, preparar
 
 _NADIE = 2_000_000_000
+_ENVIO = table("Envio", column("IdEntidad"), column("Evento"), schema="Notificaciones")
 _CLIENTE = table("Cliente", column("IdEntidad"), column("IdCliente"), schema="Clientes")
 _SUBPRODUCTO = table(
     "SubProducto",
@@ -75,6 +77,66 @@ def pares_que_abren(cuantos: int) -> list[dict[str, int]]:
                 break
         conn.rollback()
     return pares
+
+
+def _programado(pedir: Any, exigir: Any, fallos: list[str]) -> None:
+    """#891: falla el destino, avisa una vez y al reintentar envía una sola vez."""
+    definicion = pedir(
+        B,
+        "POST",
+        "/sistema/lotes/definiciones",
+        json={
+            "codigo": "ENSAYO_EXPORTA",
+            "nombre": "Ensayo de exportación",
+            "proceso": "CUENTAS",
+            "sentido": "EXPORTAR",
+            "formato": "EXCEL",
+            "columnas": [
+                {"nombre": "numeroCuenta"},
+                {"nombre": "saldo", "tipo": "DECIMAL"},
+            ],
+            "totalesControl": ["saldo"],
+        },
+    ).json()
+    programada = pedir(
+        B,
+        "POST",
+        "/sistema/lotes/programaciones",
+        json={"idDefinicion": definicion.get("idDefinicion"), "cadaMinutos": 60},
+    )
+    if programada.status_code != 201:
+        fallos.append(f"no se pudo programar: {programada.json().get('code')}")
+        return
+    enviados: list[str] = []
+
+    def destino_caido(nombre: str, contenido: bytes) -> None:
+        raise ConnectionError
+
+    real = exportacion.enviar
+    try:
+        with _en(B):
+            exportacion.enviar = destino_caido
+            primera, segunda = exportacion.ejecutar(), exportacion.ejecutar()
+            exportacion.enviar = lambda nombre, contenido: enviados.append(nombre)
+            tercera, cuarta = exportacion.ejecutar(), exportacion.ejecutar()
+    finally:
+        exportacion.enviar = real
+    exigir(primera.errores == 1 and segunda.errores == 1, "el fallo no quedó contado")
+    exigir(len(enviados) == 1 and tercera.modificados == 1, f"envíos: {len(enviados)}")
+    exigir(cuarta.procesados == 0, "se volvió a generar antes de tiempo")
+    with _en(B), get_engine("cooperativa").connect() as conn:
+        avisos = conn.execute(
+            select(func.count())
+            .select_from(_ENVIO)
+            .where(
+                _ENVIO.c.Evento == "ARCHIVO_PROGRAMADO_FALLIDO", _ENVIO.c.IdEntidad == B
+            )
+        ).scalar_one()
+    exigir(avisos == 1, f"avisos al responsable: {avisos}")
+    if not fallos:
+        print(
+            "criterio #891: fallo registrado y avisado una vez; al reintentar, un envío"
+        )
 
 
 def _correr() -> int:
@@ -173,6 +235,8 @@ def _correr() -> int:
         )
     else:
         print(f"aviso: #890 sin filas aplicables, solo {len(pares)} pares que abran")
+
+    _programado(pedir, exigir, fallos)
 
     for fallo in fallos:
         print(f"fallo: {fallo}")

@@ -1,6 +1,6 @@
 """Contratos de los archivos por lotes (PAR-I08.2)."""
 
-from datetime import datetime
+from datetime import datetime, time
 from typing import Annotated, Any, Literal
 
 from pydantic import ConfigDict, Field, StringConstraints, model_validator
@@ -27,6 +27,7 @@ class DefinicionEntrada(CamelModel):
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)
     ]
     proceso: Literal["CUENTAS"]
+    sentido: Literal["IMPORTAR", "EXPORTAR"] = "IMPORTAR"
     formato: Literal["EXCEL", "XML", "JSON"]
     columnas: list[Columna] = Field(min_length=1, max_length=50)
     totales_control: list[NombreColumna] = Field(default_factory=list, max_length=10)
@@ -44,6 +45,28 @@ class DefinicionEntrada(CamelModel):
 class Definicion(DefinicionEntrada):
     model_config = ConfigDict(extra="ignore")
     id_definicion: int
+
+
+class ProgramacionEntrada(CamelModel):
+    """Cada N minutos o a una hora diaria de Ecuador, no ambos."""
+
+    model_config = ConfigDict(extra="forbid")
+    id_definicion: int = Field(ge=1, le=2147483647)
+    cada_minutos: int | None = Field(default=None, ge=1, le=43200)
+    hora_diaria: time | None = None
+
+    @model_validator(mode="after")
+    def una_cadencia(self) -> "ProgramacionEntrada":
+        if (self.cada_minutos is None) == (self.hora_diaria is None):
+            raise ValueError("Indique cadaMinutos u horaDiaria.")
+        return self
+
+
+class Programacion(ProgramacionEntrada):
+    model_config = ConfigDict(extra="ignore")
+    id_programacion: int
+    activa: bool
+    ultima_ejecucion_utc: datetime | None
 
 
 class Lote(CamelModel):
