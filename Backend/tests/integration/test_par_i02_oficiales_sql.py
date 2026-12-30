@@ -57,7 +57,7 @@ _OPCIONES_DINAMICAS = administracion._opciones_dinamicas
 
 
 def test_retenciones_futuras_excluidas_en_http_y_en_operaciones(
-    motor_oficial, monkeypatch
+    motor_oficial, monkeypatch, app_catalogos_vigencia
 ):
     migracion = MIGRACION.with_name(
         "202612302010_par_i02_vigencia_tipos_retencion.up.sql"
@@ -81,12 +81,34 @@ def test_retenciones_futuras_excluidas_en_http_y_en_operaciones(
         assert len(tipos_retencion.listar(conn)) == 3
         conn.exec_driver_sql(migracion)
         conn.exec_driver_sql(migracion)
-        conn.exec_driver_sql("""
-            UPDATE Catalogo.TipoRetencion SET VigenciaDesde='2026-12-31'
-            WHERE Codigo='GarantiaCredito';
-            UPDATE Catalogo.TipoRetencion SET VigenciaHasta='2026-12-29'
-            WHERE Codigo='Administrativa';
-        """)
+
+    app = app_catalogos_vigencia
+    ruta = "/catalogos/administracion/tipos-retencion"
+    inicio = {"vigenciaDesde": "2026-12-31"}
+    admin = usuario_con_roles("ADMIN")
+    with TestClient(app) as cliente:
+        simular_sesion(app, replace(admin, id_interno=2))
+        assert cliente.patch(f"{ruta}/GarantiaCredito", json=inicio).status_code == 403
+
+        simular_sesion(app, replace(admin, id_interno=1))
+        futura = cliente.patch(f"{ruta}/GarantiaCredito", json=inicio)
+        vencida = cliente.patch(
+            f"{ruta}/Administrativa", json={"vigenciaHasta": "2026-12-29"}
+        )
+        assert futura.status_code == 200, futura.json()
+        assert vencida.status_code == 200, vencida.json()
+        trazas = {futura.headers["x-request-id"], vencida.headers["x-request-id"]}
+        assert futura.json()["vigenciaDesde"] == "2026-12-31"
+        assert vencida.json()["vigenciaHasta"] == "2026-12-29"
+
+        simular_sesion(app, usuario_con_roles("ASESOR"))
+        respuesta = cliente.get("/catalogos/tipos-retencion")
+        assert respuesta.status_code == 200, respuesta.json()
+        assert respuesta.json() == [
+            {"codigo": "OrdenJudicial", "nombre": "Orden judicial"}
+        ]
+
+    with motor_oficial.begin() as conn:
         catalogo = administracion._catalogo("tipos-retencion", conn)
         assert "vigenciaDesde" in catalogo.editables
         assert len(administracion.listar(conn, "tipos-retencion")) == 3
@@ -95,27 +117,12 @@ def test_retenciones_futuras_excluidas_en_http_y_en_operaciones(
             with pytest.raises(HTTPException) as error:
                 tipos_retencion.exigir_seleccionable(conn, tipo)
             assert error.value.status_code == 422
-
-    app = FastAPI()
-    app.include_router(catalogos_router)
-    simular_sesion(app, usuario_con_roles("ASESOR"))
-
-    def conexion():
-        with motor_oficial.connect() as conn:
-            yield conn
-
-    app.dependency_overrides[cooperativa] = conexion
-    with TestClient(app) as cliente:
-        respuesta = cliente.get("/catalogos/tipos-retencion")
-        assert respuesta.status_code == 200, respuesta.json()
-        assert respuesta.json() == [
-            {"codigo": "OrdenJudicial", "nombre": "Orden judicial"}
-        ]
-        denegada = cliente.patch(
-            "/catalogos/administracion/tipos-retencion/GarantiaCredito",
-            json={"vigenciaDesde": None},
+        eventos = conn.exec_driver_sql(
+            "SELECT Contenido FROM Auditoria.EventoPendiente"
         )
-        assert denegada.status_code == 403
+        assert {
+            json.loads(evento)["correlacion"] for evento in eventos.scalars()
+        } == trazas
 
 
 def test_amortizacion_con_vigencia_excluye_futuros_y_preserva_administracion(
