@@ -493,6 +493,14 @@ class Servicio:
             fila = repo.obtener(seg, id_, actor.organizacion, True)
             repo.pendiente(fila)
             congelado = verificar(fila["Contenido"], bytes(fila["HashContenido"]))
+            if operacion.comparacion_completa and not operacion.comparacion_completa(
+                congelado
+            ):
+                raise problema(
+                    409,
+                    "COMPARACION_INCOMPLETA",
+                    "Falta información para aprobar. Rechace o cancele la solicitud según sus permisos.",
+                )
             if operacion.codigo == "CON-CORTE-E201":
                 if not comentario or not comentario.strip() or not hash_plan:
                     raise problema(

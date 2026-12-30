@@ -694,3 +694,83 @@ def test_openapi_1071_coincide_con_el_detalle_publicado():
         for fila in campos["antes"]["examples"][0]["valores"]
     )
     assert set(campos["despues"]["required"]) == {"clave", "valor", "vigenciaDesde"}
+
+
+def test_directorio_historico_no_aprobable_conserva_rechazo_cancelacion_y_traza(
+    http, monkeypatch
+):
+    from unittest.mock import MagicMock
+
+    from app.modules.aprobaciones import repositorio
+    from app.modules.aprobaciones.congelacion import congelar
+    from app.modules.auth.directorio import CODIGO, OPERACION_DIRECTORIO, PERMISO
+
+    cambio = {
+        "accion": "Cambio",
+        "usuario": 7,
+        "roles": ["CAJERO", "ASESOR"],
+        "desde": "2026-12-28T08:00:00-05:00",
+        "hasta": "2026-12-29T08:00:00-05:00",
+        "soporte": False,
+    }
+    prueba = congelar(
+        {
+            "antes": {},
+            "despues": {"accion": "Cambio", "roles": cambio["roles"]},
+            "cambio": cambio,
+            "version": "anterior",
+        }
+    )
+    fila = {
+        **_solicitud(
+            152,
+            codigo=CODIGO,
+            agencia=None,
+            fecha_solicitud=datetime(2026, 12, 27, tzinfo=UTC),
+        ),
+        "TipoObjetivo": "Directorio",
+        "IdObjetivo": "7",
+        "Contenido": prueba.texto,
+        "HashContenido": prueba.huella,
+    }
+    _instalar_actor(("ADMIN",), filas=[fila])
+    actor = Actor(
+        "user_1",
+        "org_1",
+        None,
+        1,
+        ("ADMIN",),
+        frozenset({OPERACION_DIRECTORIO.permiso_aprobacion}),
+        (),
+    )
+    solicitante = replace(
+        actor, sujeto="user_10", id_interno=10, permisos=frozenset({PERMISO})
+    )
+    motor = MagicMock()
+    cola = Servicio(motor, MagicMock(), registro_inicial(), lambda *_: solicitante)
+    monkeypatch.setattr(cola, "_catalogo", lambda *_: None)
+    app.dependency_overrides[router.actual] = lambda: actor
+    app.dependency_overrides[router.servicio] = lambda: cola
+    monkeypatch.setattr(lecturas, "obtener", lambda *_: fila)
+    monkeypatch.setattr(repositorio, "obtener", lambda *_: fila)
+    ruta = "/api/v1/aprobaciones/152"
+    headers = {"X-Request-Id": "directorio-historico-1070"}
+    lectura = http.get(ruta, headers=headers)
+    assert (
+        lectura.status_code == 200
+        and lectura.headers["x-request-id"] == "directorio-historico-1070"
+    )
+    detalle = lectura.json()
+    assert not detalle["puedeAprobar"] and detalle["puedeRechazar"]
+    assert detalle["antes"] == {} and "desde" not in detalle["despues"]
+    assert lecturas.resumen(cola, solicitante, fila).puede_cancelar
+    error = http.post(ruta + "/aprobar", json={}, headers=headers)
+    assert error.status_code == 409, error.text
+    assert "COMPARACION_INCOMPLETA" in error.text
+    assert (
+        error.json()["traceId"]
+        == error.headers["x-request-id"]
+        == "directorio-historico-1070"
+    )
+    motor.begin.return_value.__enter__.return_value.execute.assert_not_called()
+    assert fila["Contenido"] == prueba.texto and fila["Estado"] == "Pendiente"

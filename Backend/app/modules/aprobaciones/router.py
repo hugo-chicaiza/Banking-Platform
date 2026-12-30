@@ -371,6 +371,9 @@ def ficha(
     """En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con
     seg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.
     Respetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.
+    SEG-DIRECTORIO compara roles, estado, agencia, desde, hasta y soporte.
+    Alta indica existe=false en antes y muestra persona al decisor. Baja con
+    finInmediato corta el acceso al ejecutar. No reconstruir históricos incompletos.
     """
     datos = comprobar_agencia(id_, actor, cola, usuario)
     if _es_lectura_supervision(actor, cola, datos):
@@ -411,7 +414,10 @@ def aprobar(
     usuario: UsuarioActual,
     request: Request,
 ) -> dict[str, Any]:
-    """Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario."""
+    """Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.
+    SEG-DIRECTORIO devuelve 409 COMPARACION_INCOMPLETA si faltan evidencias.
+    Conservar la solicitud y usar solo las acciones autorizadas del detalle.
+    """
     comprobar_agencia(id_, actor, cola, usuario)
     if datos.hash_plan is not None:
         return cola.aprobar(

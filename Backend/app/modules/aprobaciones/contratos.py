@@ -180,6 +180,77 @@ _COMPARACION_PERSONAL = {
     },
 }
 
+_INSTANTE = {"anyOf": [{"type": "string", "format": "date-time"}, {"type": "null"}]}
+_ACCESO = {
+    "roles": {"type": "array", "items": {"type": "string"}},
+    "estado": {"type": "string"},
+    "agencia": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+    "desde": _INSTANTE,
+    "hasta": _INSTANTE,
+    "soporte": {"type": "boolean"},
+}
+_COMPARACION_DIRECTORIO = {
+    "if": {
+        "required": ["codigoTransaccion", "puedeAprobar"],
+        "properties": {
+            "codigoTransaccion": {"const": "SEG-DIRECTORIO"},
+            "puedeAprobar": {"const": True},
+        },
+    },
+    "then": {
+        "description": "Comparación congelada. Las solicitudes históricas incompletas se conservan con puedeAprobar=false.",
+        "required": ["antes", "despues"],
+        "properties": {
+            "antes": {
+                "oneOf": [
+                    {
+                        "type": "object",
+                        "required": ["existe"],
+                        "properties": {"existe": {"const": False}},
+                    },
+                    {
+                        "type": "object",
+                        "required": list(_ACCESO),
+                        "properties": _ACCESO,
+                    },
+                ]
+            },
+            "despues": {
+                "type": "object",
+                "required": ["accion", *_ACCESO],
+                "properties": {
+                    **_ACCESO,
+                    "accion": {"enum": ["Alta", "Cambio", "Baja"]},
+                    "agencias": {"type": "array", "items": {"type": "string"}},
+                    "existe": {"type": "boolean"},
+                    "finInmediato": {"type": "boolean"},
+                    "revocarAgencias": {"type": "boolean"},
+                },
+                "oneOf": [
+                    {
+                        "properties": {
+                            "accion": {"const": "Alta"},
+                            "existe": {"const": True},
+                        },
+                        "required": ["agencias", "existe"],
+                    },
+                    {"properties": {"accion": {"const": "Cambio"}}},
+                    {
+                        "properties": {
+                            "accion": {"const": "Baja"},
+                            "finInmediato": {"const": True},
+                            "revocarAgencias": {"const": True},
+                            "roles": {"maxItems": 0},
+                            "hasta": {"type": "null"},
+                        },
+                        "required": ["finInmediato", "revocarAgencias"],
+                    },
+                ],
+            },
+        },
+    },
+}
+
 DETALLE_OPENAPI = {
     "responses": {
         "200": {
@@ -190,7 +261,11 @@ DETALLE_OPENAPI = {
                 }
             },
             "content": {
-                "application/json": {"schema": {"allOf": [_COMPARACION_PERSONAL]}}
+                "application/json": {
+                    "schema": {
+                        "allOf": [_COMPARACION_PERSONAL, _COMPARACION_DIRECTORIO]
+                    }
+                }
             },
         }
     }
