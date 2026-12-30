@@ -550,11 +550,15 @@ def test_una_solicitud_antigua_de_documento_tambien_avisa(bd, monkeypatch):
     monkeypatch.setattr(gestion, "_documentos", lambda *_: [documento])
     monkeypatch.setattr(gestion, "_leer", lambda *_: documento)
     monkeypatch.setattr(gestion, "aplicar_principal", lambda *_: None)
+    enlazar = MagicMock()
+    monkeypatch.setattr(aprobacion.ficha_unica, "enlazar_garantes", enlazar)
     conn = MagicMock()
     MANEJADOR.aplicar(
         conn, OBJETIVO, _contenido(identificacion="1713175071"), "user_x", 5
     )
     bd["aviso"].assert_called_once_with(conn, 10, {"identificacion"})
+    assert enlazar.call_args.args == (conn, 10)
+    assert enlazar.call_args.kwargs["id_solicitud"] == 5
 
 
 def test_datos_guardados_sin_la_forma_nueva_no_impiden_editar(conn_edicion):

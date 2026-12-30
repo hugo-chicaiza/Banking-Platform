@@ -321,10 +321,16 @@ def test_baja_en_transaccion(lab, monkeypatch):
             c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='ADMIN'")
         assert acceso.vigente(persona, int(time.time()))
         assert acceso.registrar_ingreso(persona)
-        with lab.begin() as c:
-            directorio.Directorio().aplicar(
-                c, baja.objetivo(), baja.model_dump(), "user_2", 100
-            )
+        from app.core.config.logs import trace_id_actual
+
+        token = trace_id_actual.set("directorio-baja-1070")
+        try:
+            with lab.begin() as c:
+                directorio.Directorio().aplicar(
+                    c, baja.objetivo(), baja.model_dump(), "user_2", 100
+                )
+        finally:
+            trace_id_actual.reset(token)
         assert directorio.sincronizar().errores == 0
         assert auth.sesion_invalidada(persona.id_sesion)
         from fastapi import HTTPException, Request, Response
@@ -345,14 +351,22 @@ def test_baja_en_transaccion(lab, monkeypatch):
         assert rechazo.value.status_code == 401
         assert not acceso.vigente(persona, int(time.time()))
         assert not acceso.registrar_ingreso(persona)
+        # Aun si un proceso administrativo repone el estado y los roles,
+        # la marca laboral por sí sola impide un ingreso nuevo.
+        with lab.begin() as c:
+            c.exec_driver_sql("""UPDATE Organizacion.Usuarios
+                SET Estado='Activo', RolesWorkOS='ADMIN', VigenteHastaUTC=NULL,
+                    CortePersonalUTC=NULL WHERE IdEntidad=1 AND UsuarioID=7""")
+        assert not acceso.vigente(persona, int(time.time()))
+        assert not acceso.registrar_ingreso(persona)
         with lab.connect() as c:
             assert c.execute(
                 text("""
-                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion')
+                SELECT IDRegistro, JSON_VALUE(Cambios,'$.solicitud'), JSON_VALUE(Cambios,'$.accion'), IdCorrelacion
                 FROM Auditoria.vw_Bitacora WHERE CodigoEvento='SEG_DIRECTORIO'
                   AND Resultado='Exitoso' AND Hash IS NOT NULL
             """)
-            ).one() == ("7", "100", "Baja")
+            ).one() == ("7", "100", "Baja", "directorio-baja-1070")
         with lab.connect() as c:
             assert (
                 c.scalar(text("SELECT COUNT(*) FROM Seguridad.SesionInvalidada")) == 1

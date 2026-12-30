@@ -673,6 +673,7 @@
   "paths": {
     "/api/v1/aprobaciones/{idSolicitud}": {
       "get": {
+        "description": "En SEG-DIRECTORIO solo decide otro ADMIN sin CAJERO ni ASESOR con\nseg:directorio:aprobar directo. El solicitante y el afectado quedan excluidos.\nRespetar puedeAprobar, puedeRechazar y puedeCancelar en la respuesta.\nSEG-DIRECTORIO compara roles, estado, agencia, desde, hasta y soporte.\nAlta indica existe=false en antes y muestra persona al decisor. Baja con\nfinInmediato corta el acceso al ejecutar. No reconstruir históricos incompletos.",
         "operationId": "ficha_api_v1_aprobaciones__idSolicitud__get",
         "parameters": [
           {
@@ -825,6 +826,229 @@
                             "type": "object"
                           }
                         }
+                      }
+                    },
+                    {
+                      "if": {
+                        "properties": {
+                          "codigoTransaccion": {
+                            "const": "SEG-DIRECTORIO"
+                          },
+                          "puedeAprobar": {
+                            "const": true
+                          }
+                        },
+                        "required": [
+                          "codigoTransaccion",
+                          "puedeAprobar"
+                        ]
+                      },
+                      "then": {
+                        "description": "Comparación congelada. Las solicitudes históricas incompletas se conservan con puedeAprobar=false.",
+                        "properties": {
+                          "antes": {
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "existe": {
+                                    "const": false
+                                  }
+                                },
+                                "required": [
+                                  "existe"
+                                ],
+                                "type": "object"
+                              },
+                              {
+                                "properties": {
+                                  "agencia": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "desde": {
+                                    "anyOf": [
+                                      {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "estado": {
+                                    "type": "string"
+                                  },
+                                  "hasta": {
+                                    "anyOf": [
+                                      {
+                                        "format": "date-time",
+                                        "type": "string"
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "roles": {
+                                    "items": {
+                                      "type": "string"
+                                    },
+                                    "type": "array"
+                                  },
+                                  "soporte": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "roles",
+                                  "estado",
+                                  "agencia",
+                                  "desde",
+                                  "hasta",
+                                  "soporte"
+                                ],
+                                "type": "object"
+                              }
+                            ]
+                          },
+                          "despues": {
+                            "oneOf": [
+                              {
+                                "properties": {
+                                  "accion": {
+                                    "const": "Alta"
+                                  },
+                                  "existe": {
+                                    "const": true
+                                  }
+                                },
+                                "required": [
+                                  "agencias",
+                                  "existe"
+                                ]
+                              },
+                              {
+                                "properties": {
+                                  "accion": {
+                                    "const": "Cambio"
+                                  }
+                                }
+                              },
+                              {
+                                "properties": {
+                                  "accion": {
+                                    "const": "Baja"
+                                  },
+                                  "finInmediato": {
+                                    "const": true
+                                  },
+                                  "hasta": {
+                                    "type": "null"
+                                  },
+                                  "revocarAgencias": {
+                                    "const": true
+                                  },
+                                  "roles": {
+                                    "maxItems": 0
+                                  }
+                                },
+                                "required": [
+                                  "finInmediato",
+                                  "revocarAgencias"
+                                ]
+                              }
+                            ],
+                            "properties": {
+                              "accion": {
+                                "enum": [
+                                  "Alta",
+                                  "Cambio",
+                                  "Baja"
+                                ]
+                              },
+                              "agencia": {
+                                "anyOf": [
+                                  {
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "agencias": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "desde": {
+                                "anyOf": [
+                                  {
+                                    "format": "date-time",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "estado": {
+                                "type": "string"
+                              },
+                              "existe": {
+                                "type": "boolean"
+                              },
+                              "finInmediato": {
+                                "type": "boolean"
+                              },
+                              "hasta": {
+                                "anyOf": [
+                                  {
+                                    "format": "date-time",
+                                    "type": "string"
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "revocarAgencias": {
+                                "type": "boolean"
+                              },
+                              "roles": {
+                                "items": {
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              "soporte": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "accion",
+                              "roles",
+                              "estado",
+                              "agencia",
+                              "desde",
+                              "hasta",
+                              "soporte"
+                            ],
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "antes",
+                          "despues"
+                        ]
                       }
                     }
                   ]
@@ -987,7 +1211,7 @@
     },
     "/api/v1/aprobaciones/{idSolicitud}/aprobar": {
       "post": {
-        "description": "Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.",
+        "description": "Aprueba una solicitud ajena. E2-01 requiere hashPlan y comentario.\nSEG-DIRECTORIO devuelve 409 COMPARACION_INCOMPLETA si faltan evidencias.\nConservar la solicitud y usar solo las acciones autorizadas del detalle.",
         "operationId": "aprobar_api_v1_aprobaciones__idSolicitud__aprobar_post",
         "parameters": [
           {
@@ -2429,7 +2653,7 @@
     },
     "/api/v1/usuarios/{idUsuario}/acceso/desbloquear": {
       "post": {
-        "description": "Solo para un bloqueo por intentos. Requiere autenticación reciente del titular.",
+        "description": "Requiere otro ADMIN sin CAJERO ni ASESOR, seg:personal:desbloquear\ne identidad reciente del titular. Solo para bloqueo temporal. No revierte bajas.",
         "operationId": "SEG011Desbloquear",
         "parameters": [
           {

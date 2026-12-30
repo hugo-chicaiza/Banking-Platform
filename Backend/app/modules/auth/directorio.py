@@ -5,7 +5,14 @@ from hashlib import sha256
 from typing import Any, Literal, Self
 
 from fastapi import HTTPException
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    model_validator,
+)
 from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -14,12 +21,13 @@ from app.core.api.validaciones import ALMACENADO
 from app.core.database.db import get_engine
 from app.core.database.entidad import id_actual
 from app.core.security import audit
-from app.core.security.auth import Rol, Usuario, codigo_agencia
+from app.core.security.auth import Rol, Usuario, codigo_agencia, normalizar_roles
 from app.core.tareas.ejecutor import Conteo
 from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.congelacion import verificar
-from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.aprobaciones.registro import DIRECTORIO, Objetivo, Operacion, Plan
+from app.modules.aprobaciones.servicio import Servicio
 from app.modules.auth import (
     acceso_personal,
     agencias,
@@ -33,7 +41,7 @@ from app.modules.auth.schemas import UsuarioCreate
 from app.modules.caja.repository import jornada_abierta_de_usuario
 from app.modules.seguridad import segregacion
 
-CODIGO = "SEG-DIRECTORIO"
+CODIGO = DIRECTORIO
 PERMISO = "seg:directorio:solicitar"
 
 
@@ -107,10 +115,79 @@ def _finalizar(conn: Connection, usuario: int, solicitud: int, accion: str) -> N
     )
 
 
+def _fecha_utc(valor: datetime | None) -> str | None:
+    if valor is None:
+        return None
+    return (
+        valor.replace(tzinfo=UTC) if valor.tzinfo is None else valor.astimezone(UTC)
+    ).isoformat()
+
+
+def _despues(m: Movimiento, antes: dict[str, Any]) -> dict[str, Any]:
+    if m.accion == "Baja":
+        # El instante real solo existe al ejecutar la baja.
+        return {
+            **antes,
+            "accion": "Baja",
+            "roles": [],
+            "estado": "Inactivo",
+            "hasta": None,
+            "finInmediato": True,
+            "revocarAgencias": True,
+        }
+    destino: dict[str, Any] = {
+        **antes,
+        "accion": m.accion,
+        "roles": m.roles,
+        "desde": m.desde.isoformat() if m.desde else None,
+        "hasta": m.hasta.isoformat() if m.hasta else None,
+        "soporte": m.soporte,
+    }
+    if m.alta:
+        destino = {
+            **destino,
+            "existe": True,
+            "estado": "Invitado",
+            "roles": [m.alta.rol],
+            "agencia": m.alta.id_agencia,
+            "agencias": m.alta.id_agencias
+            if m.alta.id_agencias is not None
+            else [m.alta.id_agencia],
+        }
+    return destino
+
+
+class _AccesoAnterior(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    roles: list[Rol]
+    desde: AwareDatetime | None
+    hasta: AwareDatetime | None
+    soporte: bool = Field(strict=True)
+    estado: str = Field(min_length=1)
+    agencia: str | None
+
+
+def _completo(congelado: dict[str, Any]) -> bool:
+    """Solo usa la evidencia congelada y verificada, nunca el estado de hoy."""
+    antes = congelado.get("antes")
+    if not isinstance(antes, dict):
+        return False
+    try:
+        m = Movimiento.model_validate(congelado.get("cambio"), context=ALMACENADO)
+        if m.alta:
+            if antes != {"existe": False}:
+                return False
+        else:
+            _AccesoAnterior.model_validate(antes)
+    except ValidationError:
+        return False
+    return congelado.get("despues") == _despues(m, antes)
+
+
 class Directorio:
-    def version(self, conn: Connection, objetivo: Objetivo) -> str:
+    def _foto(self, conn: Connection, objetivo: Objetivo) -> tuple[dict[str, Any], str]:
         if not objetivo.id.isdecimal():
-            return "alta"
+            return {"existe": False}, "alta"
         fila = conn.execute(
             text("""
             SELECT KeyUsuario,Estado,RolesWorkOS,AgenciaID,VigenteDesdeUTC,VigenteHastaUTC,SoporteTemporal
@@ -121,7 +198,19 @@ class Directorio:
         ).one_or_none()
         if not fila:
             raise service._no_encontrado()
-        return sha256(str(tuple(fila)).encode()).hexdigest()
+        _, estado, roles, agencia, desde, hasta, soporte = fila
+        antes = {
+            "estado": estado,
+            "roles": list(normalizar_roles((roles or "").split(","), None)),
+            "agencia": codigo_agencia(agencia),
+            "desde": _fecha_utc(desde),
+            "hasta": _fecha_utc(hasta),
+            "soporte": bool(soporte),
+        }
+        return antes, sha256(str(tuple(fila)).encode()).hexdigest()
+
+    def version(self, conn: Connection, objetivo: Objetivo) -> str:
+        return self._foto(conn, objetivo)[1]
 
     def preparar(
         self, conn: Connection, objetivo: Objetivo, contenido: dict[str, Any], hoy: date
@@ -134,12 +223,8 @@ class Directorio:
             segregacion.validar_asignacion(conn, (m.alta.rol,))
         elif m.roles:
             segregacion.validar_asignacion(conn, m.roles)
-        return Plan(
-            contenido,
-            {},
-            {"accion": m.accion, "roles": m.roles or ([m.alta.rol] if m.alta else [])},
-            self.version(conn, objetivo),
-        )
+        antes, version = self._foto(conn, objetivo)
+        return Plan(contenido, antes, _despues(m, antes), version)
 
     def aplicar(
         self,
@@ -201,6 +286,7 @@ OPERACION_DIRECTORIO = Operacion(
     roles_aprobacion=frozenset({"ADMIN"}),
     requiere_permiso_y_rol_aprobacion=True,
     validar_aprobador=_independiente,
+    comparacion_completa=_completo,
 )
 
 
@@ -219,7 +305,8 @@ def _sincronizar(solicitud: int) -> bool:
             service._serializar_cambios_administrativos(conn)
             fila = conn.execute(
                 text("""
-                SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo
+                SELECT s.Contenido,s.HashContenido,s.SolicitadoPor,s.ResueltoPor,s.IdObjetivo,
+                       s.IdInternoSolicitante,s.IdInternoResolutor,s.IdEncargo
                 FROM Seguridad.DirectorioPersonal d WITH(UPDLOCK,HOLDLOCK)
                 JOIN Seguridad.SolicitudAprobacion s ON s.IdEntidad=d.IdEntidad AND s.IdSolicitud=d.IdSolicitud
                 JOIN Seguridad.AprobacionAplicada a ON a.IdEntidad=s.IdEntidad AND a.IdSolicitud=s.IdSolicitud
@@ -242,11 +329,18 @@ def _sincronizar(solicitud: int) -> bool:
                 raise problema(
                     409, "SOLICITUD_DESACTUALIZADA", "Revise el cambio aprobado."
                 )
+            if fila.IdEncargo is not None or fila.SolicitadoPor == fila.ResueltoPor:
+                raise problema(
+                    403,
+                    "SIN_PERMISO",
+                    "Se requiere una decisión directa e independiente.",
+                )
             origen = identidad.vigente(fila.SolicitadoPor, get_organizacion_id())
             aprobador = identidad.vigente(fila.ResueltoPor, get_organizacion_id())
+            Servicio.puede_solicitar(origen, OPERACION_DIRECTORIO, destino)
             if (
-                not origen.global_admin
-                or PERMISO not in origen.permisos
+                origen.id_interno != fila.IdInternoSolicitante
+                or aprobador.id_interno != fila.IdInternoResolutor
                 or not OPERACION_DIRECTORIO.permite_aprobar(aprobador)
                 or origen.id_interno == aprobador.id_interno
             ):

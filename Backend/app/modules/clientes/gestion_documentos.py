@@ -6,7 +6,7 @@ from app.core.api.errors import problema
 from app.core.api.schemas import CamelModel
 from app.core.csv import enmascarar_documento
 from app.modules.clientes import documentos_identidad as identidad
-from app.modules.clientes import repository, service
+from app.modules.clientes import ficha_unica, repository, service
 from app.modules.clientes.schemas import (
     ConsultaDocumentoBody,
     DocumentoCambio,
@@ -154,6 +154,7 @@ def agregar(
         principal=False,
     )
     _historial(conn, cliente, actor, ip, datos.motivo, nuevo=str(nuevo))
+    ficha_unica.enlazar_garantes(conn, cliente, actor=actor, ip=ip)
     return _vista(_leer(conn, cliente, nuevo), fecha)
 
 

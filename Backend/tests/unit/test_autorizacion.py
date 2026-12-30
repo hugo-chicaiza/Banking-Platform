@@ -386,6 +386,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/organizacion/entidad"): ("ADMIN",),
     ("PATCH", "/api/v1/organizacion/entidad"): ("ADMIN",),
     ("POST", "/api/v1/clientes/validaciones/documento"): ("ASESOR", "ADMIN"),
+    ("POST", "/api/v1/clientes/validaciones/parecidos"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/reincorporaciones"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/clientes/alta-temporal"): ("ASESOR", "ADMIN"),
@@ -1108,6 +1109,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("POST", "/api/v1/organizacion/autorizaciones-operacion"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/entidad/segmentos"): ("ASESOR", "ADMIN"),
     ("POST", "/api/v1/organizacion/entidad/segmentos"): ("ADMIN",),
+    ("POST", "/api/v1/organizacion/entidad/operacion-terceros"): ("ADMIN",),
     ("GET", "/api/v1/organizacion/agencias/{id_agencia}/bovedas"): (
         "ADMIN",
         "SUPERVISOR",
@@ -1728,9 +1730,25 @@ def test_roles_de_la_tarea_pasan_el_control(client, ruta, monkeypatch):
         monkeypatch.setattr(propios, "actual", lambda: Entidad(41))
     if ruta[1].endswith("/directorio/sincronizar"):
         from app.core.tareas.ejecutor import Conteo
+        from app.modules.aprobaciones import identidad
 
         usuario = replace(
-            usuario, permisos=(*usuario.permisos, "seg:directorio:sincronizar")
+            usuario,
+            id_organizacion="org_prueba",
+            permisos=(*usuario.permisos, "seg:directorio:sincronizar"),
+        )
+        monkeypatch.setattr(
+            identidad,
+            "vigente",
+            lambda sujeto, org: identidad.Actor(
+                sujeto,
+                org,
+                None,
+                1,
+                ("ADMIN",),
+                frozenset({"seg:directorio:sincronizar"}),
+                (),
+            ),
         )
         monkeypatch.setattr("app.modules.auth.directorio.sincronizar", Conteo)
     if ruta in _ESCRIBEN_COMUNES:
