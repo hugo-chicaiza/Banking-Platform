@@ -1047,11 +1047,18 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             from app.modules.clientes import consultas_externas
 
             if metodo == "POST":
-                carga = {"finalidad": "CONSULTA_IDENTIDAD"}
                 if camino.endswith("/consentimientos"):
-                    carga.update(versionAviso=1, idArchivo=IDS[B], confirmaFirma=True)
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "versionAviso": 1,
+                        "idArchivo": IDS[B],
+                        "confirmaFirma": True,
+                    }
                 else:
-                    carga["motivo"] = "ACTUALIZACION_FICHA"
+                    carga = {
+                        "finalidad": "CONSULTA_IDENTIDAD",
+                        "motivo": "ACTUALIZACION_FICHA",
+                    }
             with monkeypatch.context() as contexto:
                 contexto.setattr(
                     consultas_externas,
