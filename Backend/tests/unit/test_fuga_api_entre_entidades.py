@@ -984,7 +984,7 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             "PUT /api/v1/clientes/{idCliente}/campos-adicionales/personales",
             "PUT /api/v1/catalogos/canales/{id_canal}/campos-adicionales",
             "PUT /api/v1/organizacion/agencias/{id_agencia}/campos-adicionales",
-        }:
+        } or (metodo == "PUT" and ruta.endswith("/campos-adicionales/personales")):
             carga = {"valores": {}}
         if "/campos-adicionales/personales/revelacion" in ruta:
             carga = {"clave": "personal_qa"}
@@ -994,8 +994,12 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
                     comprobante="1700000000.aaaaaaaaaaaaaaaaaaaa",
                     codigo="123456",
                 )
-        if ruta.endswith("/organizacion/agencias/{id_agencia}/campos-adicionales"):
-            camino = f"/organizacion/agencias/{AGENCIA}/campos-adicionales"
+        if "/organizacion/agencias/{id_agencia}/campos-adicionales" in ruta:
+            camino = (
+                ruta.split(" ", 1)[1]
+                .removeprefix("/api/v1")
+                .replace("{id_agencia}", AGENCIA)
+            )
         if ruta == "POST /api/v1/parametros/campos-adicionales/{ambito}":
             camino = "/parametros/campos-adicionales/PRODUCTO"
             carga = {
