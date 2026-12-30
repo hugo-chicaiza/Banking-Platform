@@ -11,17 +11,26 @@ IF @entidad IS NULL
     THROW 58440, N'Falta la entidad de la migracion.', 1;
 IF OBJECT_ID(N'Clientes.PersonaFusion', N'U') IS NULL
     THROW 58441, N'Aplique antes 202612301300_cli_i02_identidad_fusiones.', 1;
-UPDATE g SET IdCliente = c.IdCliente
+UPDATE g SET IdCliente = f.IdCliente
 FROM Credito.Garante AS g
-JOIN Clientes.ClienteDocumento AS d
-    ON d.IdEntidad = g.IdEntidad AND d.Numero = UPPER(TRIM(g.Identificacion))
-    AND d.TipoDocumento IN ('CED', 'RUC') AND d.Estado <> 'ANULADO'
-    -- Los garantes antiguos no guardan el tipo de documento
-    AND d.TipoDocumento = COALESCE(g.CodigoTipoDocumento, d.TipoDocumento)
-JOIN Clientes.Cliente AS c
-    ON c.IdCliente = d.IdCliente AND c.IdEntidad = d.IdEntidad
-    AND c.TipoCliente = 'Natural' AND c.Estado <> 'Eliminado'
+CROSS APPLY (SELECT UPPER(TRIM(g.Identificacion)) AS Numero) AS n
+CROSS APPLY (
+    SELECT TOP (1) c.IdCliente, c.FechaNacimiento
+    FROM Clientes.ClienteDocumento AS d
+    JOIN Clientes.Cliente AS c
+        ON c.IdCliente = d.IdCliente AND c.IdEntidad = d.IdEntidad
+        AND c.TipoCliente = 'Natural' AND c.Estado <> 'Eliminado'
+    WHERE d.IdEntidad = g.IdEntidad AND d.Estado <> 'ANULADO'
+      AND d.TipoDocumento IN ('CED', 'RUC')
+      -- Los garantes antiguos no guardan el tipo de documento
+      AND COALESCE(g.CodigoTipoDocumento, d.TipoDocumento) IN ('CED', 'RUC')
+      -- Cedula y RUC «cedula + 001» son la misma persona
+      AND (d.Numero = n.Numero
+           OR d.TipoDocumento = 'RUC' AND d.Numero = n.Numero + '001'
+           OR d.TipoDocumento = 'CED' AND d.Numero + '001' = n.Numero)
+    ORDER BY CASE WHEN d.Numero = n.Numero THEN 0 ELSE 1 END, c.IdCliente
+) AS f
 WHERE g.IdEntidad = @entidad AND g.EsExterno = 1 AND g.IdCliente IS NULL
   -- Mismo documento con otro nacimiento lo resuelve una persona
-  AND (g.FechaNacimiento IS NULL OR c.FechaNacimiento IS NULL
-       OR g.FechaNacimiento = c.FechaNacimiento);
+  AND (g.FechaNacimiento IS NULL OR f.FechaNacimiento IS NULL
+       OR g.FechaNacimiento = f.FechaNacimiento);
