@@ -1439,6 +1439,7 @@ class Ensayo:
             ("datos sintéticos dos veces", self.sinteticos_dos_veces),
             ("consulta desde cada cooperativa", self.consultar_desde_cada_una),
             ("probar_fuga", fugas),
+            ("fuga por API", self.fuga_por_api),
             ("exportar y restaurar la entidad 2", self.restaurar_b),
         ):
             try:
@@ -1446,6 +1447,27 @@ class Ensayo:
                     parte()
             except Exception as exc:  # noqa: BLE001 - que sigan las demás partes
                 self.fallo(f"datos en B, {nombre}: {describir_datos(exc)}")
+
+    def fuga_por_api(self) -> None:
+        """A pide cada ruta con ids de B. Proceso aparte: simula WorkOS en memoria.
+        Solo se publican sus líneas propias: nombres de rutas, tablas y conteos."""
+        proceso = subprocess.run(  # nosec B603
+            [sys.executable, "-m", "scripts.probar_fuga_api"],
+            cwd=_BACKEND,
+            capture_output=True,
+            text=True,
+            timeout=1200,
+            check=False,
+        )
+        fallos = 0
+        for linea in proceso.stdout.splitlines():
+            if linea.startswith("fallo: "):
+                fallos += 1
+                self.fallo(f"fuga por API: {linea.removeprefix('fallo: ')}")
+            elif linea.startswith(("rutas pedidas", "aviso: ")):
+                self.aviso(f"fuga por API: {linea.removeprefix('aviso: ')}")
+        if proceso.returncode and not fallos:
+            self.fallo(f"fuga por API: salida {proceso.returncode} sin detalle")
 
     def b_es_real(self) -> bool:
         """La copia trae una cooperativa 2 que no es la sintética: no se toca."""

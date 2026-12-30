@@ -67,7 +67,7 @@ def generar(conn, semillas: list[str]) -> str:
     for oid, esquema, tabla in tablas:
         cols = q(
             """SELECT c.name, ty.name, c.max_length, c.precision, c.scale, c.is_nullable, c.is_identity,
-                       ic.seed_value, ic.increment_value, dc.name, dc.definition, cc.definition, c.is_rowguidcol
+                       CAST(ic.seed_value AS bigint), CAST(ic.increment_value AS bigint), dc.name, dc.definition, cc.definition, c.is_rowguidcol
                 FROM sys.columns c JOIN sys.types ty ON ty.user_type_id=c.user_type_id
                 LEFT JOIN sys.identity_columns ic ON ic.object_id=c.object_id AND ic.column_id=c.column_id
                 LEFT JOIN sys.default_constraints dc ON dc.object_id=c.default_object_id
@@ -108,7 +108,8 @@ def generar(conn, semillas: list[str]) -> str:
                 FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id=i.object_id AND ic.index_id=i.index_id
                 JOIN sys.columns c ON c.object_id=ic.object_id AND c.column_id=ic.column_id
                 WHERE i.object_id=:oid AND (i.is_primary_key=1 OR i.is_unique_constraint=1) AND ic.key_ordinal>0
-                GROUP BY i.name, i.is_primary_key, i.type"""
+                GROUP BY i.name, i.is_primary_key, i.type""",
+            oid=oid,
         ):
             tipo = "PRIMARY KEY" if es_pk else "UNIQUE"
             lineas.append(
