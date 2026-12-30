@@ -10,6 +10,7 @@ on:
     paths:
       - 'Backend/**'
       - '.github/empaquetar.py'
+      - '.github/workflows/atestacion.yml'
       - '.github/workflows/develop_backend-dev.yml'
   workflow_dispatch:
 
@@ -52,6 +53,14 @@ jobs:
           name: python-app
           path: paquete/
           retention-days: 1
+
+  atestacion:
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    uses: ./.github/workflows/atestacion.yml
 
   deploy:
     name: Desplegar a Azure (desarrollo)

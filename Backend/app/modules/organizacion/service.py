@@ -13,6 +13,12 @@ from sqlalchemy import Connection
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 
 from app.core.api.errors import problema, traducir_error_bd
+from app.core.api.validaciones import (
+    DE_CORREO,
+    DE_RAZON_SOCIAL,
+    DE_REPRESENTANTE,
+    exigir,
+)
 from app.core.config.settings import Settings, get_settings
 from app.core.database.db import get_engine
 from app.core.database.entidad import EntidadNoResuelta, RegistroNoDisponible
@@ -981,6 +987,13 @@ def editar_entidad(
         }
         if not cambios:
             return actual, []
+        exigir(
+            cambios,
+            razon_social=DE_RAZON_SOCIAL,
+            representante_legal=DE_REPRESENTANTE,
+            nombre_comercial=DE_RAZON_SOCIAL,
+            email=DE_CORREO,
+        )
         if "segmento" in cambios and segmento.vigente(conn, hoy_ecuador()) is not None:
             raise problema(
                 409,

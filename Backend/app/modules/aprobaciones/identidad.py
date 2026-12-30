@@ -92,9 +92,8 @@ def vigente(sujeto: str, organizacion: str) -> Actor:
                 )
             fila = filas[0]
             settings = get_settings()
-            en_conciliacion = (
-                settings.e104_permiso_aprobar_roles.strip()
-                and cambio_roles_en_recuperacion(conn, fila["UsuarioID"], organizacion)
+            en_conciliacion = cambio_roles_en_recuperacion(
+                conn, fila["UsuarioID"], organizacion
             ) or (
                 settings.e104_recuperar_correo
                 and sincronizacion_pendiente(conn, fila["UsuarioID"], "Roles")
