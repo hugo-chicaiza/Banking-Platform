@@ -120,6 +120,7 @@ def guardar_preferencias(
             hora_hasta=datos.hora_hasta,
             monto_minimo=datos.monto_minimo,
             por=autor,
+            version=datos.version,
         )
         registro.confirmar(conn, cambios=cambios)
     return _obtener(conn, id_cliente)
