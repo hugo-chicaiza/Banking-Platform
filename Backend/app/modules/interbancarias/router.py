@@ -13,7 +13,7 @@ from app.core.security import exportaciones
 from app.core.security.auth import UsuarioActual, require_auth
 from app.modules.aprobaciones.identidad import Actor
 from app.modules.aprobaciones.router import Actual, Cola
-from app.modules.catalogos import instituciones_financieras
+from app.modules.catalogos import instituciones_financieras, motivos_operativos
 from app.modules.interbancarias import (
     archivo_recibido,
     lotes,
@@ -198,13 +198,10 @@ def motivos_rechazo(
 ) -> list[MotivoRechazo]:
     ordenes.exigir(actor, _agencia(usuario, actor), lotes.OPERAR)
     with cola.cooperativa.connect() as conn:
-        filas = conn.execute(
-            text("""
-            SELECT Codigo AS codigo,Descripcion AS descripcion
-            FROM Catalogo.InterbancariaMotivoRechazo WHERE Activo=1 ORDER BY Codigo
-            """)
-        ).mappings()
-        return [MotivoRechazo.model_validate(dict(fila)) for fila in filas]
+        return [
+            MotivoRechazo(codigo=fila["codigo"], descripcion=fila["etiqueta"])
+            for fila in motivos_operativos.seleccionables(conn, "rechazo_interbancario")
+        ]
 
 
 @router.post("/ordenes/{idOrden}/resultado", status_code=202)
