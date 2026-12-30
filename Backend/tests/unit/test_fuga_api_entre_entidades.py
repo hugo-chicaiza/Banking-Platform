@@ -46,6 +46,7 @@ from app.modules.reportes import definicion
 from app.modules.reportes import repository as reportes_repo
 from app.modules.reportes import service as reportes_service
 from app.modules.transacciones import comprobantes
+from scripts.peticiones_openapi import peticion
 from tests.unit.test_inventario_rutas import _inventario, _rutas
 
 A, B = 1, 2
@@ -624,14 +625,16 @@ def almacen(monkeypatch) -> AlmacenMemoria:
     return memoria
 
 
-def pedir(e: int, metodo: str, ruta: str, **kwargs: Any) -> Any:
+def pedir(
+    e: int, metodo: str, ruta: str, headers: dict[str, str] | None = None, **kwargs: Any
+) -> Any:
     cliente = TestClient(
         app, base_url="https://testserver", raise_server_exceptions=False
     )
     return cliente.request(
         metodo,
         f"/api/v1{ruta}",
-        headers={"X-Organizacion-Prueba": ORGANIZACIONES[e]},
+        headers={**(headers or {}), "X-Organizacion-Prueba": ORGANIZACIONES[e]},
         **kwargs,
     )
 
@@ -1155,6 +1158,11 @@ def test_ninguna_ruta_sale_de_la_entidad_de_la_sesion(motor, almacen, monkeypatc
             assert respuesta.json()["code"] == "REFERENCIA_NO_VALIDA"
         else:
             respuesta = pedir(A, metodo, camino, json=carga)
+            if not _cuenta_como_ejercida(motor, respuesta):
+                generada = peticion(app.openapi(), ruta, IDS[B])
+                motor.sentencias.clear()
+                contador.reiniciar()
+                respuesta = pedir(A, metodo, generada.pop("camino"), **generada)
             if ruta == "POST /api/v1/catalogos/propios":
                 assert respuesta.status_code == 201, respuesta.text
         if NOMBRE[B].encode() in respuesta.content:
