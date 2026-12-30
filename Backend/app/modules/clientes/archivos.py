@@ -143,10 +143,17 @@ _CLIENTE_ESCRITURA = text("""
 
 
 def _cliente(
-    conn: Connection, id_cliente: int, usuario: Usuario, *, escribir: bool = False
+    conn: Connection,
+    id_cliente: int,
+    usuario: Usuario,
+    *,
+    escribir: bool = False,
+    consulta: bool = False,
 ) -> None:
+    """`consulta`: ver o descargar, con el mismo alcance que la ficha (cualquier
+    agencia de la entidad). Gestionar los archivos sigue limitado a la agencia."""
     query = _CLIENTE_ESCRITURA if escribir else _CLIENTE_LECTURA
-    agencia = agencia_de_consulta(usuario, None)
+    agencia = None if consulta else agencia_de_consulta(usuario, None)
     cliente = (
         conn.execute(query, {"cliente": id_cliente, "agencia": agencia})
         .mappings()
@@ -360,7 +367,7 @@ def auditar_subida(
 def listar(
     idCliente: IdCliente, conn: Db, usuario: VerArchivos, request: Request
 ) -> ListadoArchivos:
-    _cliente(conn, idCliente, usuario)
+    _cliente(conn, idCliente, usuario, consulta=True)
     catalogo = _catalogo(conn)
     filas = conn.execute(_LISTADO, {"cliente": idCliente}).mappings()
     modo = "NO_DISPONIBLE" if catalogo.almacenamientoOmitido else "ARCHIVADO"
@@ -628,7 +635,7 @@ def contenido(
     usuario: VerArchivos,
     request: Request,
 ) -> Response:
-    _cliente(conn, idCliente, usuario)
+    _cliente(conn, idCliente, usuario, consulta=True)
     fila = _archivo(conn, idCliente, idArchivo)
     if fila["estadoAnalisis"] != ESTADO_LIMPIO:
         raise problema(

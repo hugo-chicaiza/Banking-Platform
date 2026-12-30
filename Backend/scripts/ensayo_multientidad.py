@@ -87,6 +87,7 @@ MIGRACIONES: dict[str, tuple[str, ...]] = {
         "202612281201_acceso_sin_entidad",
         "202612291000_par_i06_organigrama",
         "202612291100_par_i06_eventos",
+        "202612291600_admin_segundo_aprobador",
     ),
 }
 
@@ -117,7 +118,17 @@ YA_APLICADA = {
         "SELECT CASE WHEN EXISTS (SELECT 1 FROM Sistema.Tarea "
         "WHERE Codigo = 'ORG_ENCARGO_FIN' AND Estado = 'A') THEN 1 ELSE 0 END"
     ),
+    "202612291600_admin_segundo_aprobador": (
+        "SELECT CASE WHEN EXISTS (SELECT 1 FROM Seguridad.TransaccionesInterfaz "
+        "WHERE CodigoTransaccion = 'SEG-ADMIN-ROL' AND Estado = 'A') "
+        "THEN 1 ELSE 0 END"
+    ),
 }
+
+# Se bajan y suben con la fase 4 puesta: la bajada deja la política como estaba
+IDA_Y_VUELTA: tuple[tuple[DbName, str], ...] = (
+    ("cooperativa", "202612291910_multientidad_politica_homologacion"),
+)
 
 # Exigen las claves de la fase 3 y la política de la fase 4: se ensayan con ellas puestas.
 # Cada una con la consulta que dice (1) si la copia ya la trae, y entonces no se revierte
@@ -362,6 +373,7 @@ SIEMBRA = {
         "Sistema.Tarea": 1,
         "Seguridad.TransaccionesInterfaz": 1,
     },
+    "202612291600_admin_segundo_aprobador": {"Seguridad.TransaccionesInterfaz": 2},
 }
 
 
@@ -544,8 +556,8 @@ class Ensayo:
         # El archivo real, sin `-v` (en Linux sqlcmd puede no admitirlo)
         confirmar = self.trabajo / "confirmar.sql"
         confirmar.write_text(
-            CONFIRMAR.read_text(encoding="ascii").replace("$(BaseDestino)", nombre),
-            encoding="ascii",
+            CONFIRMAR.read_text(encoding="utf-8").replace("$(BaseDestino)", nombre),
+            encoding="utf-8",
         )
         self._docker("cp", str(confirmar), f"{self.contenedor}:{self._carpeta}/")
         for archivo in archivos:
@@ -1613,6 +1625,11 @@ class Ensayo:
                     posteriores.append((base, nombre))
                     self.aplicar(base, carpeta_base / f"{nombre}.down.sql")
                     self.aplicar(base, up)
+            for base, nombre in IDA_Y_VUELTA:
+                carpeta_base = _BACKEND / "migrations" / base
+                for sentido in ("up", "down", "up"):
+                    self.aplicar(base, carpeta_base / f"{nombre}.{sentido}.sql")
+            self.verificar("verificar_aislamiento", verificar_aislamiento.main)
         with self.paso("fase 4: filas por contexto y usuario"):
             self.aislamiento(reales, por_entidad)
         with self.paso("fase 4: INSERT sin IdEntidad con contexto 2"):

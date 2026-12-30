@@ -53,6 +53,7 @@ from app.integrations.workos_client import (
     get_organizacion_id,
     get_redirect_uri,
     get_workos,
+    organizacion_sin_configurar,
 )
 from app.modules.auth import agencias as multiagencia
 from app.modules.auth import agencias_repository as agencias_repo
@@ -1061,7 +1062,16 @@ def _serializar_cambios_administrativos(conn: Connection) -> None:
         )
 
 
-def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None:
+def impedir_edicion_durante_recuperacion(
+    conn: Connection,
+    usuario: int,
+    *,
+    solo_baja: bool = False,
+    quita_roles: bool = False,
+) -> None:
+    """solo_baja: quitar el acceso nunca espera por una solicitud de roles.
+    quita_roles: retirar roles no espera por una de Administrador, que al reintentarse
+    se cierra sin efecto; una de otros roles sí."""
     if get_settings().e104_recuperar_correo and repository.sincronizacion_pendiente(
         conn, usuario
     ):
@@ -1071,9 +1081,10 @@ def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None
             "El usuario tiene una sincronización pendiente.",
         )
     if (
-        get_settings().e104_permiso_aprobar_roles.strip()
+        not solo_baja
+        and not organizacion_sin_configurar()
         and repository.cambio_roles_en_recuperacion(
-            conn, usuario, get_organizacion_id()
+            conn, usuario, get_organizacion_id(), quita_roles
         )
     ):
         raise problema(
@@ -1081,6 +1092,14 @@ def impedir_edicion_durante_recuperacion(conn: Connection, usuario: int) -> None
             "USUARIO_EN_CONCILIACION",
             "Hay un cambio de roles aprobado en recuperación.",
         )
+
+
+def tiene_administrador(fila: repository.Fila, key: str | None) -> bool:
+    """En la copia local o en la membresía del proveedor."""
+    if "ADMIN" in _roles(fila):
+        return True
+    membresia = _membresia(key) if key else None
+    return membresia is not None and _SLUG_ADMIN in _slugs(membresia)
 
 
 def _validar_ultimo_admin(conn: Connection, fila: repository.Fila) -> None:
@@ -1370,7 +1389,20 @@ def actualizar_usuario(
                 if cambios.estado is not None or get_settings().e104_recuperar_correo:
                     _serializar_cambios_administrativos(conn)
                 fila = _cargar(conn, id_usuario, bloquear=True)
-                impedir_edicion_durante_recuperacion(conn, id_usuario)
+                impedir_edicion_durante_recuperacion(
+                    conn,
+                    id_usuario,
+                    solo_baja=cambios.estado in ("Inactivo", "Bloqueado")
+                    and all(
+                        valor is None
+                        for valor in (
+                            cambios.email,
+                            cambios.nombres,
+                            cambios.apellidos,
+                            cambios.id_agencia,
+                        )
+                    ),
+                )
                 nuevo_estado = (
                     cambios.estado if cambios.estado != fila["Estado"] else None
                 )
@@ -1427,6 +1459,24 @@ def actualizar_usuario(
                     nuevo_estado or nuevo_email or cambios.nombres or cambios.apellidos
                 ):
                     key = _resolver_sin_vinculo(conn, fila)
+                # Administrador no pasa a otro correo ni vuelve por una sola persona:
+                # se quita, se hace el cambio y se solicita de nuevo
+                if (
+                    nuevo_email
+                    and id_usuario != id_admin
+                    and tiene_administrador(fila, key)
+                ):
+                    raise problema(
+                        409,
+                        "CORREO_DE_ADMINISTRADOR",
+                        "Quite el rol Administrador, cambie el correo y solicítelo de nuevo.",
+                    )
+                if nuevo_estado == "Activo" and tiene_administrador(fila, key):
+                    raise problema(
+                        409,
+                        "REACTIVACION_DE_ADMINISTRADOR",
+                        "Quite el rol Administrador, reactive al usuario y solicítelo de nuevo.",
+                    )
 
                 diario = None
                 if nuevo_email and get_settings().e104_recuperar_correo:
@@ -1593,12 +1643,40 @@ def _validar_cambio_directo_roles(
     actuales: tuple[str, ...],
     nuevos: tuple[str, ...],
 ) -> None:
-    if politica is not None and politica.requiere_aprobacion(actor, actuales, nuevos):
-        raise problema(
-            409,
-            "APROBACION_REQUERIDA",
-            "El cambio requiere aprobación de otra persona.",
-        )
+    # Primero la política: sus niveles e incompatibilidades rechazan sin solicitud
+    requiere = politica is not None and politica.requiere_aprobacion(
+        actor, actuales, nuevos
+    )
+    otorga_admin = "ADMIN" in nuevos and "ADMIN" not in actuales
+    if not (requiere or otorga_admin):
+        return
+    error = AdministradorRequiereAprobacion if otorga_admin else HTTPException
+    raise error(
+        status_code=409,
+        detail={
+            "code": "APROBACION_REQUERIDA",
+            "message": "El cambio requiere aprobación de otra persona.",
+        },
+    )
+
+
+class AdministradorRequiereAprobacion(HTTPException):
+    """El cambio otorga Administrador: solo lo aplica la cola de aprobaciones."""
+
+
+def _exigir_administrador_en_proveedor(
+    key: str | None, nuevos: tuple[str, ...]
+) -> None:
+    """La copia local no basta: un cambio directo tampoco otorga Administrador a una
+    membresía que no lo tiene."""
+    if key and "ADMIN" in nuevos:
+        membresia = _membresia(key)
+        if membresia is None or _SLUG_ADMIN not in _slugs(membresia):
+            raise problema(
+                409,
+                "ROLES_DESINCRONIZADOS",
+                "La membresía no tiene el rol Administrador. Quítelo y solicítelo de nuevo.",
+            )
 
 
 def cambiar_rol(
@@ -1632,8 +1710,10 @@ def cambiar_rol(
                 bloquear_corte_caja(conn_coop)
                 _serializar_cambios_administrativos(conn)
                 fila = _cargar(conn, id_usuario, bloquear=True)
-                impedir_edicion_durante_recuperacion(conn, id_usuario)
                 actuales = _roles(fila)
+                impedir_edicion_durante_recuperacion(
+                    conn, id_usuario, quita_roles=set(nuevos) < set(actuales)
+                )
                 if len(actuales) > 1 and datos.roles is None:
                     raise problema(
                         409,
@@ -1676,6 +1756,7 @@ def cambiar_rol(
                             "USUARIO_PENDIENTE_DE_VINCULO",
                             "El usuario debe aceptar su invitación antes de recibir varios roles.",
                         )
+                    _exigir_administrador_en_proveedor(key, nuevos)
                     ids = agencias_repo.asignaciones(conn, id_usuario)
                     multiagencia.validar_matriz(
                         nuevos, ids, codigo_agencia(fila["AgenciaID"])

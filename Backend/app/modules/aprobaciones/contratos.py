@@ -58,6 +58,15 @@ class Responsable(CamelModel):
     id_interno: int | None = None
 
 
+class PersonaSolicitada(CamelModel):
+    """A quién se daría de alta; solo para quien puede decidirlo."""
+
+    nombre: str
+    username: str
+    email: str
+    identificacion: str
+
+
 class SolicitudResumen(CamelModel):
     id_solicitud: IdSolicitud
     codigo_transaccion: str
@@ -76,6 +85,7 @@ class SolicitudResumen(CamelModel):
     puede_cancelar: bool = False
     # Se decidió por reemplazo temporal (PAR-I06)
     id_encargo: int | None = None
+    persona: PersonaSolicitada | None = None
 
 
 class EventoSolicitud(CamelModel):
