@@ -11,14 +11,12 @@ from typing import Any
 
 from sqlalchemy import (
     Connection,
-    Select,
     bindparam,
     column,
     func,
     literal_column,
     or_,
     select,
-    table,
     text,
 )
 
@@ -242,88 +240,62 @@ def buscar_eventos(
     return [dict(f) for f in filas], int(total)
 
 
-def _consulta_corte() -> Select[Any]:
-    """Misma proyección y orden que la búsqueda. El corte limita las filas por clave."""
-    a = table(
-        "vw_Bitacora",
+# Proyección fija de solo lectura. El inventario de aislamiento distingue SELECT
+# de las declaraciones table(), que reserva para destinos de escritura.
+_VISTA_CORTE = (
+    text("""
+    SELECT a.AuditoriaID, a.IdEvento, COALESCE(a.CodigoEvento, a.NombreAccion) AS CodigoEvento,
+           t.Modulo, t.Severidad, a.FechaHoraUTC, a.FechaHora, a.UsuarioID,
+           u.Nombres + ' ' + u.Apellidos AS NombreUsuario, a.IdAgencia, a.Canal, a.DireccionIP,
+           a.Resultado, COALESCE(a.TipoObjetivo, a.TablaAfectada) AS TipoObjetivo,
+           COALESCE(a.IdObjetivo, a.IDRegistro) AS IdObjetivo, a.IdCorrelacion, a.Descripcion,
+           a.FormatoAnterior
+    FROM Auditoria.vw_Bitacora AS a
+    LEFT JOIN Auditoria.TipoEvento AS t ON t.CodigoEvento = COALESCE(a.CodigoEvento, a.NombreAccion)
+    LEFT JOIN Organizacion.Usuarios AS u ON u.UsuarioID = a.UsuarioID
+""")
+    .columns(
         *(
             column(nombre)
             for nombre in (
                 "AuditoriaID",
                 "IdEvento",
                 "CodigoEvento",
-                "NombreAccion",
+                "Modulo",
+                "Severidad",
                 "FechaHoraUTC",
                 "FechaHora",
                 "UsuarioID",
+                "NombreUsuario",
                 "IdAgencia",
                 "Canal",
                 "DireccionIP",
                 "Resultado",
                 "TipoObjetivo",
-                "TablaAfectada",
                 "IdObjetivo",
-                "IDRegistro",
                 "IdCorrelacion",
                 "Descripcion",
                 "FormatoAnterior",
             )
-        ),
-        schema="Auditoria",
-    ).alias("a")
-    t = table(
-        "TipoEvento",
-        column("CodigoEvento"),
-        column("Modulo"),
-        column("Severidad"),
-        schema="Auditoria",
-    ).alias("t")
-    u = table(
-        "Usuarios",
-        column("UsuarioID"),
-        column("Nombres"),
-        column("Apellidos"),
-        schema="Organizacion",
-    ).alias("u")
-    codigo = func.coalesce(a.c.CodigoEvento, a.c.NombreAccion)
-    fecha = func.coalesce(
-        a.c.FechaHoraUTC, func.dateadd(literal_column("hour"), 5, a.c.FechaHora)
+        )
     )
-    return (
-        select(
-            a.c.AuditoriaID,
-            a.c.IdEvento,
-            codigo.label("CodigoEvento"),
-            t.c.Modulo,
-            t.c.Severidad,
-            a.c.FechaHoraUTC,
-            a.c.FechaHora,
-            a.c.UsuarioID,
-            (u.c.Nombres + " " + u.c.Apellidos).label("NombreUsuario"),
-            a.c.IdAgencia,
-            a.c.Canal,
-            a.c.DireccionIP,
-            a.c.Resultado,
-            func.coalesce(a.c.TipoObjetivo, a.c.TablaAfectada).label("TipoObjetivo"),
-            func.coalesce(a.c.IdObjetivo, a.c.IDRegistro).label("IdObjetivo"),
-            a.c.IdCorrelacion,
-            a.c.Descripcion,
-            a.c.FormatoAnterior,
-        )
-        .select_from(
-            a.outerjoin(t, t.c.CodigoEvento == codigo).outerjoin(
-                u, u.c.UsuarioID == a.c.UsuarioID
-            )
-        )
-        .where(
-            a.c.AuditoriaID.in_(bindparam("ids", expanding=True)),
-            or_(bindparam("todas") == 1, a.c.IdAgencia.in_(_AGENCIAS)),
-        )
-        .order_by(fecha.desc(), a.c.AuditoriaID.desc())
+    .subquery("bitacora")
+)
+
+_CORTE = (
+    select(_VISTA_CORTE)
+    .where(
+        _VISTA_CORTE.c.AuditoriaID.in_(bindparam("ids", expanding=True)),
+        or_(bindparam("todas") == 1, _VISTA_CORTE.c.IdAgencia.in_(_AGENCIAS)),
     )
-
-
-_CORTE = _consulta_corte()
+    .order_by(
+        func.coalesce(
+            _VISTA_CORTE.c.FechaHoraUTC,
+            func.dateadd(literal_column("hour"), 5, _VISTA_CORTE.c.FechaHora),
+        ).desc(),
+        _VISTA_CORTE.c.AuditoriaID.desc(),
+    )
+)
 
 
 def eventos_corte(
