@@ -7,9 +7,10 @@ from typing import Any
 
 import httpx
 from fastapi import HTTPException
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy import Connection
 from sqlalchemy.exc import SQLAlchemyError
+from workos.exceptions import BaseRequestException
 
 from app.core.config.settings import get_settings
 from app.core.database import entidad
@@ -17,7 +18,7 @@ from app.core.database.db import get_engine
 from app.core.security import audit
 from app.core.tareas.ejecutor import Conteo
 from app.core.trazabilidad import en_traza_vigente, log_evento, trace_id
-from app.integrations.workos_client import get_organizacion_id
+from app.integrations.workos_client import get_organizacion_id, get_workos
 from app.modules.auth.acceso_personal import procesar
 
 FALLOS = frozenset(
@@ -42,7 +43,7 @@ class EventoProveedor(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)
 
 
-def _atribuible(evento: EventoProveedor) -> bool:
+def _valido(evento: EventoProveedor) -> bool:
     datos = evento.data
     usuario = datos.get("user_id")
     return not (
@@ -50,10 +51,6 @@ def _atribuible(evento: EventoProveedor) -> bool:
         or evento.event not in FALLOS
         or not isinstance(usuario, str)
         or not re.fullmatch(r"user_[A-Za-z0-9_-]{1,95}", usuario)
-        or not datos.get("organization_id")
-        or datos["organization_id"] != get_organizacion_id()
-        or evento.context.get("organization_id", datos["organization_id"])
-        != datos["organization_id"]
         or datos.get("status", "failed") != "failed"
         or not evento.context.get("client_id")
         or evento.context["client_id"] != get_settings().workos_client_id
@@ -65,8 +62,53 @@ def _atribuible(evento: EventoProveedor) -> bool:
     )
 
 
+def _organizacion(evento: EventoProveedor) -> str | None:
+    """Resolver antes de abrir SQL. Nunca limitar la búsqueda a la entidad del lote."""
+    datos = evento.data
+    if datos.get("organization_id") is not None:
+        org = datos["organization_id"]
+        if (
+            isinstance(org, str)
+            and org
+            and evento.context.get("organization_id", org) == org
+        ):
+            return org
+        return None
+    usuario = datos["user_id"]
+    pagina = get_workos().user_management.list_organization_memberships(
+        user_id=usuario, statuses=["active", "inactive", "pending"], limit=2
+    )
+    # Una segunda fila o página impide acreditar la unicidad histórica.
+    if len(pagina.data) != 1 or pagina.list_metadata.after:
+        return None
+    miembro = pagina.data[0]
+    if (
+        miembro.user_id != usuario
+        or miembro.status != "active"
+        or not miembro.organization_id
+        or evento.context.get("organization_id", miembro.organization_id)
+        != miembro.organization_id
+    ):
+        return None
+    creada = datetime.fromisoformat(miembro.created_at)
+    modificada = datetime.fromisoformat(miembro.updated_at)
+    if (
+        not creada.tzinfo
+        or not modificada.tzinfo
+        or not creada <= modificada <= evento.created_at
+    ):
+        return None
+    return miembro.organization_id
+
+
 def contabilizar(conn: Connection, evento: EventoProveedor) -> bool:
-    if not _atribuible(evento):
+    if (
+        not _valido(evento)
+        or not evento.data.get("organization_id")
+        or evento.data["organization_id"] != get_organizacion_id()
+        or evento.context.get("organization_id", evento.data["organization_id"])
+        != evento.data["organization_id"]
+    ):
         return False
     return procesar(
         conn,
@@ -95,12 +137,20 @@ def _recibir(datos: dict[str, Any], total: Conteo) -> None:
     total.procesados += 1
     try:
         evento = EventoProveedor.model_validate(datos)
-    except ValidationError:
+        if not _valido(evento):
+            total.errores += 1
+            return
+        org = _organizacion(evento)
+    except (ValueError, BaseRequestException, httpx.HTTPError):
         total.errores += 1
         return
-    if not _atribuible(evento):
+    if not org:
         total.errores += 1
         return
+    if org != get_organizacion_id():
+        total.procesados -= 1
+        return
+    evento = evento.model_copy(update={"data": {**evento.data, "organization_id": org}})
     with get_engine("seguridad").begin() as conn:
         if not contabilizar(conn, evento):
             return
@@ -134,12 +184,12 @@ def _leer(total: Conteo) -> None:
         raise ValueError("SEG-011")
     fin = datetime.now(UTC)
     params = {
-        "organization_id": org,
         "events": ",".join(sorted(FALLOS)),
         "limit": "100",
         "range_start": (fin - timedelta(minutes=30)).isoformat(),
         "range_end": fin.isoformat(),
     }
+    # Un filtro por organización excluiría los fallos anteriores a su selección.
     # El modelo Event del SDK omite context.client_id. Validar el JSON original.
     vistos: set[str] = set()
     with httpx.Client(timeout=5, follow_redirects=False, trust_env=False) as cliente:
