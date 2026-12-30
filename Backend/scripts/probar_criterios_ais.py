@@ -13,6 +13,7 @@ un descuadre propio de A se avisa y uno de B es un fallo.
 
 import asyncio
 import sys
+import time
 import traceback
 from collections.abc import Callable
 from datetime import timedelta
@@ -35,6 +36,7 @@ from scripts import datos_sinteticos
 from scripts.probar_fuga_api import A, B, _en, huellas, preparar, trae_marca
 
 Pedir = Callable[..., httpx.Response]
+ESPERA_AVISOS_S = 120
 # Lo que un cierre o un depósito pueden tocar
 _NEGOCIO = ("Contabilidad.", "Caja.", "Boveda.", "Cuentas.", "Transacciones.")
 
@@ -130,6 +132,23 @@ def _cambiadas(antes: dict, despues: dict) -> list[str]:
     return sorted(
         t for t in antes.keys() | despues.keys() if antes.get(t) != despues.get(t)
     )
+
+
+def _esperar_avisos(de: int) -> None:
+    """Los avisos de una operación se envían en otro hilo tras confirmarla: hasta que
+    terminen, sus filas siguen cambiando sin que nadie más las toque."""
+    consulta = text(
+        "SELECT COUNT(*) FROM Notificaciones.Envio WHERE IdEntidad = :e "
+        "AND (Estado = 'EnCurso' OR (Estado = 'Pendiente' "
+        "AND ProximoUtc <= DATEADD(second, 20, SYSUTCDATETIME())))"
+    )
+    limite = time.monotonic() + ESPERA_AVISOS_S
+    while time.monotonic() < limite:
+        with _en(de), get_engine("cooperativa").connect() as conn:
+            if not conn.execute(consulta, {"e": de}).scalar_one():
+                return
+        time.sleep(0.5)
+    raise TimeoutError("avisos sin despachar")
 
 
 def _una_cuenta(de: int) -> tuple[int, int]:
@@ -313,6 +332,7 @@ def fallo_de_tarea(informe: Informe, corridas: list[str]) -> None:
 def tareas_de_a(informe: Informe, corridas: list[str]) -> None:
     """#1000: cada tarea corrida para A deja las filas de B como estaban."""
     registrada = next(e for e in entidad.registro() if e.id == A)
+    _esperar_avisos(B)
     antes = huellas(B)
     sin_correr: list[str] = []
     cambian = directas = 0
