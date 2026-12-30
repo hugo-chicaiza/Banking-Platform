@@ -331,7 +331,7 @@ class Falso(e.Ensayo):
 
     b_real = False
 
-    def b_es_real(self):
+    def b_es_real(self, id_entidad):
         return self.b_real
 
     def guardar(self, base):
@@ -689,7 +689,7 @@ def test_restaurar_que_no_restaura_nada_es_un_fallo(tmp_path, monkeypatch):
     for nombre in ("alterar_b", "destinos"):
         monkeypatch.setattr(f, nombre, dict)
     e.Ensayo.restaurar_b(f)
-    assert f.fallos == ["restaurar la entidad 2: seguridad no restauró nada"]
+    assert f.fallos == ["restaurar la entidad B: seguridad no restauró nada"]
     assert importar.call_args.kwargs["reemplazar"] is True
     assert not (tmp_path / "entidad_2.zip").exists()
 
@@ -720,6 +720,20 @@ def test_con_otra_cooperativa_2_no_se_escribe_y_se_sigue(tmp_path, monkeypatch):
     )
 
 
+def test_copia_con_entidad_2_usa_id_libre_y_ejecuta_el_ensayo(tmp_path, monkeypatch):
+    f = Falso(tmp_path, {})
+    comprobar = MagicMock(side_effect=lambda id_entidad: id_entidad == 2)
+    monkeypatch.setattr(f, "b_es_real", comprobar)
+    monkeypatch.setattr(f, "filas", lambda *_: [(2,)])
+
+    assert f.datos_en_b()
+    assert f.entidad_b == 3
+    assert not f.fallos
+    assert [llamada.args for llamada in comprobar.call_args_list] == [(2,), (3,)]
+    assert "semillas" in f.registro and "fuga por API" in f.registro
+    assert "devolver cooperativa" in f.registro and "devolver seguridad" in f.registro
+
+
 @pytest.mark.parametrize("real", [True, False])
 def test_reconoce_la_cooperativa_2_que_no_es_la_sintetica(tmp_path, monkeypatch, real):
     from scripts import datos_sinteticos
@@ -729,7 +743,7 @@ def test_reconoce_la_cooperativa_2_que_no_es_la_sintetica(tmp_path, monkeypatch,
     monkeypatch.setattr(
         datos_sinteticos, "verificar_entidad_b", MagicMock(side_effect=efecto)
     )
-    assert e.Ensayo.b_es_real(Falso(tmp_path, {})) is real
+    assert e.Ensayo.b_es_real(Falso(tmp_path, {}), 2) is real
 
 
 @pytest.mark.parametrize(
