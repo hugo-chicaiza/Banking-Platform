@@ -10,6 +10,7 @@ from sqlalchemy import Connection, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.core.api.errors import problema
+from app.core.api.validaciones import ALMACENADO
 from app.core.database.db import get_engine
 from app.core.database.entidad import id_actual
 from app.core.security import audit
@@ -148,7 +149,7 @@ class Directorio:
         solicitante: str,
         id_solicitud: int,
     ) -> None:
-        m = Movimiento.model_validate(contenido)
+        m = Movimiento.model_validate(contenido, context=ALMACENADO)
         if m.objetivo() != objetivo:
             raise problema(409, "OBJETIVO_INVALIDO", "El destino no coincide.")
         params = {
@@ -232,7 +233,7 @@ def _sincronizar(solicitud: int) -> bool:
             if not fila:
                 return False
             decision = verificar(fila.Contenido, bytes(fila.HashContenido))
-            m = Movimiento.model_validate(decision["cambio"])
+            m = Movimiento.model_validate(decision["cambio"], context=ALMACENADO)
             destino = m.objetivo()
             if (
                 destino.id != fila.IdObjetivo
