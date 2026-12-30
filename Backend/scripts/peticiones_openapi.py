@@ -75,7 +75,7 @@ def _ejemplo(
     minimo, maximo = s.get("minLength", 1), s.get("maxLength", 10_000)
     patron = s.get("pattern")
     for valor in _CANDIDATAS if patron else ():
-        if minimo <= len(valor) <= maximo and re.search(patron, valor):
+        if minimo <= len(valor) <= maximo and re.search(str(patron), valor):
             return valor
     if re.search(r"(^id|_id|Id)", nombre) and len(str(ajeno)) >= minimo:
         return str(ajeno)

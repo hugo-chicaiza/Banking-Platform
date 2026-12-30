@@ -267,7 +267,10 @@ def _correr() -> int:
     # Control: la ruta que B usa para ver lo suyo sí trae la marca
     propia = pedir(B, "GET", f"/clientes/{socio}")
     if propia.status_code != 200 or not trae_marca(propia.content):
-        fallos.append(f"control: B no ve su propio socio (estado {propia.status_code})")
+        codigo = propia.json().get("code") if propia.status_code >= 400 else "sin marca"
+        fallos.append(
+            f"control: B no ve su propio socio (estado {propia.status_code}, {codigo})"
+        )
 
     antes = huellas()
     estados: Counter[int] = Counter()
