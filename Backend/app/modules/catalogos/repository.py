@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Any
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, column, or_, select, table, text
 
 from app.modules.catalogos import vigencia_ubicaciones, vigencias
 from app.modules.catalogos.subproductos import tipo_tarjeta_de
@@ -237,24 +237,41 @@ def listar_productos(
     return productos
 
 
+_SISTEMAS_AMORTIZACION = table(
+    "SistemaAmortizacion",
+    column("Codigo"),
+    column("Nombre"),
+    column("Descripcion"),
+    column("Estado"),
+    column("VigenciaDesde"),
+    column("VigenciaHasta"),
+    schema="Catalogo",
+)
+
+
 def listar_sistemas_amortizacion(
     conn: Connection, *, bloquear: bool = False
 ) -> list[dict[str, Any]]:
-    tabla = (
-        "Catalogo.SistemaAmortizacion WITH (HOLDLOCK)"
-        if bloquear
-        else "Catalogo.SistemaAmortizacion"
+    tabla = _SISTEMAS_AMORTIZACION
+    campos = tabla.c
+    consulta = (
+        select(
+            campos.Codigo.label("codigo"),
+            campos.Nombre.label("nombre"),
+            campos.Descripcion.label("descripcion"),
+        )
+        .where(campos.Estado == "A")
+        .order_by(campos.Nombre)
     )
-    sql = f"""
-        SELECT Codigo AS codigo, Nombre AS nombre, Descripcion AS descripcion
-        FROM {tabla}
-        WHERE Estado = 'A'
-    """
+    if bloquear:
+        consulta = consulta.with_hint(tabla, "WITH (HOLDLOCK)", dialect_name="mssql")
     if vigencias.instalada(conn, "Catalogo.SistemaAmortizacion"):
-        sql += """ AND (VigenciaDesde IS NULL OR VigenciaDesde<=:fecha)
-                   AND (VigenciaHasta IS NULL OR VigenciaHasta>=:fecha)"""
-        return _rows(conn, sql + " ORDER BY Nombre", {"fecha": hoy()})
-    return _rows(conn, sql + " ORDER BY Nombre")
+        fecha = hoy()
+        consulta = consulta.where(
+            or_(campos.VigenciaDesde.is_(None), campos.VigenciaDesde <= fecha),
+            or_(campos.VigenciaHasta.is_(None), campos.VigenciaHasta >= fecha),
+        )
+    return [dict(fila) for fila in conn.execute(consulta).mappings()]
 
 
 _TASAS = """
