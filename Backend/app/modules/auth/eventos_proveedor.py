@@ -1,16 +1,17 @@
-"""Eventos de WorkOS sobre el acceso del personal (NOT-L3.1, ASVS 6.3.5 y 6.3.7).
+"""Cambios de autenticación y accesos riesgosos que informa WorkOS (NOT-L3.1, ASVS 6.3.5
+y 6.3.7).
 
-La página de ingreso es de WorkOS: los intentos fallidos y los cambios de factor ocurren
-allá y aquí solo se conocen al leer su API de eventos. Cada evento se guarda una vez en
-Seguridad.EventoPersonal y en la bitácora, en la misma transacción. Después:
+La página de ingreso es de WorkOS: un cambio de factor ocurre allá y aquí solo se conoce al
+leer su API de eventos. Cada evento se guarda una vez en Seguridad.EventoPersonal y en la
+bitácora, en la misma transacción, y se avisa a la persona.
 
-- un cambio de factor o de clave, un segundo factor fallido y un acceso que WorkOS marca
-  como riesgoso se avisan a la persona en el acto;
-- los demás fallos solo quedan en la bitácora: si se repiten, los avisa AUD_EVALUAR_ALERTAS.
+Los intentos fallidos no se leen aquí: son de `fallos_personal` (#1069), que los cuenta para
+bloquear y los avisa. Las dos lecturas comparten la clave de EventoPersonal, así que un
+fallo guardado primero por esta tarea dejaría de contar.
 
-No cuenta intentos para bloquear ni cierra sesiones: estos eventos no traen la organización
-(ver docs/seg-i04.md). La persona se busca por su id exacto de WorkOS en la entidad en
-curso; una cuenta vinculada a dos entidades se avisa en cada una, porque el factor es uno.
+No cierra sesiones: estos eventos no traen la organización. La persona se busca por su id
+exacto de WorkOS en la entidad en curso; una cuenta vinculada a dos entidades se avisa en
+cada una, porque el factor es uno.
 """
 
 import logging
@@ -19,7 +20,7 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_address
-from typing import Any, Literal
+from typing import Any
 
 import httpx
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError
@@ -44,40 +45,24 @@ _PRIMERA_VEZ = timedelta(hours=1)
 _TRASLAPE = timedelta(minutes=10)
 # La API entrega hasta 30 días por consulta
 _MAXIMO = timedelta(days=29)
-# Un código mal escrito varias veces seguidas es un solo aviso
-_SIN_REPETIR = timedelta(minutes=15)
 
 
 @dataclass(frozen=True)
 class Regla:
     tipo: str
     accion: str
-    resultado: Literal["Exitoso", "Fallido"]
-    avisar: bool = True
 
 
-_FALLO = Regla("Intento", "LOGIN", "Fallido", avisar=False)
 # `authentication_factor.created` no se usa: el factor sirve desde que se verifica.
 REGLAS: dict[str, Regla] = {
     "authentication_factor.verified": Regla(
-        "FactorAgregado", "SEG_AUTENTICACION_CAMBIADA", "Exitoso"
+        "FactorAgregado", "SEG_AUTENTICACION_CAMBIADA"
     ),
     "authentication_factor.deleted": Regla(
-        "FactorRetirado", "SEG_AUTENTICACION_CAMBIADA", "Exitoso"
+        "FactorRetirado", "SEG_AUTENTICACION_CAMBIADA"
     ),
-    "password_reset.succeeded": Regla(
-        "ClaveCambiada", "SEG_AUTENTICACION_CAMBIADA", "Exitoso"
-    ),
-    "authentication.radar_risk_detected": Regla(
-        "AccesoInusual", "SEG_ACCESO_INUSUAL", "Exitoso"
-    ),
-    # Se superó el primer paso y el segundo no: alguien puede conocer la clave
-    "authentication.mfa_failed": Regla("SegundoFactor", "LOGIN", "Fallido"),
-    "authentication.password_failed": _FALLO,
-    "authentication.passkey_failed": _FALLO,
-    "authentication.magic_auth_failed": _FALLO,
-    "authentication.oauth_failed": _FALLO,
-    "authentication.sso_failed": _FALLO,
+    "password_reset.succeeded": Regla("ClaveCambiada", "SEG_AUTENTICACION_CAMBIADA"),
+    "authentication.radar_risk_detected": Regla("AccesoInusual", "SEG_ACCESO_INUSUAL"),
 }
 
 _USUARIO = table(
@@ -203,14 +188,13 @@ def registrar(conn: Connection, evento: EventoWorkos) -> bool:
         select(e.Evento).where(e.IdEntidad == entidad, e.Evento == evento.id)
     ).first():
         return False
-    avisar = regla.avisar and not _avisado_hace_poco(conn, usuario, regla, evento)
     conn.execute(
         insert(_EVENTO).values(
             IdEntidad=entidad,
             Evento=evento.id,
             UsuarioID=usuario,
             Tipo=regla.tipo,
-            Avisado=0 if avisar else 1,
+            Avisado=0,
             OrigenUTC=evento.origen,
         )
     )
@@ -220,7 +204,7 @@ def registrar(conn: Connection, evento: EventoWorkos) -> bool:
             accion=regla.accion,
             tabla="WorkOS.Eventos",
             id_registro=str(usuario),
-            resultado=regla.resultado,
+            resultado="Exitoso",
             usuario=usuario,
             ip=evento.ip,
             descripcion=(
@@ -230,26 +214,6 @@ def registrar(conn: Connection, evento: EventoWorkos) -> bool:
         ),
     )
     return True
-
-
-def _avisado_hace_poco(
-    conn: Connection, usuario: int, regla: Regla, evento: EventoWorkos
-) -> bool:
-    if regla.tipo != "SegundoFactor":
-        return False
-    e = _EVENTO.c
-    return (
-        conn.execute(
-            select(e.Evento).where(
-                e.IdEntidad == id_actual(),
-                e.UsuarioID == usuario,
-                e.Tipo == regla.tipo,
-                e.OrigenUTC > evento.origen - _SIN_REPETIR,
-                e.OrigenUTC <= evento.origen,
-            )
-        ).first()
-        is not None
-    )
 
 
 def ejecutar() -> Conteo:

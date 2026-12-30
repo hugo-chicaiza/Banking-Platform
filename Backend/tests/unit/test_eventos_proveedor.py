@@ -15,11 +15,13 @@ from sqlalchemy.exc import OperationalError
 
 from app.core.database import entidad
 from app.core.tareas import registro
-from app.modules.auth import avisos_personal
+from app.modules.auth import avisos_personal, fallos_personal
 from app.modules.auth import eventos_proveedor as proveedor
 
 
-def _evento(tipo: str = "authentication.mfa_failed", **cambios: Any) -> dict[str, Any]:
+def _evento(
+    tipo: str = "authentication_factor.deleted", **cambios: Any
+) -> dict[str, Any]:
     return {
         "id": "event_1",
         "event": tipo,
@@ -49,8 +51,8 @@ def ajustes(monkeypatch):
 class Base:
     """Responde por tabla y guarda lo que se inserta."""
 
-    def __init__(self, usuario: int | None = 7, guardado=False, reciente=False):
-        self.usuario, self.guardado, self.reciente = usuario, guardado, reciente
+    def __init__(self, usuario: int | None = 7, guardado=False):
+        self.usuario, self.guardado = usuario, guardado
         self.filas: list[dict[str, Any]] = []
 
     def execute(self, consulta):
@@ -62,8 +64,7 @@ class Base:
             assert "COLLATE Latin1_General_100_BIN2" in sql
             resultado.scalar_one_or_none.return_value = self.usuario
         else:
-            hay = self.reciente if "OrigenUTC" in sql else self.guardado
-            resultado.first.return_value = ("event_0",) if hay else None
+            resultado.first.return_value = ("event_0",) if self.guardado else None
         return resultado
 
 
@@ -85,37 +86,32 @@ def _registrar(base: Base, crudo: dict[str, Any]) -> bool:
 # REQ asvs 6.3.7
 # REQ cruce K-REG-02
 @pytest.mark.parametrize(
-    ("evento", "tipo", "accion", "resultado"),
+    ("evento", "tipo", "accion"),
     [
         (
             "authentication_factor.verified",
             "FactorAgregado",
             "SEG_AUTENTICACION_CAMBIADA",
-            "Exitoso",
         ),
         (
             "authentication_factor.deleted",
             "FactorRetirado",
             "SEG_AUTENTICACION_CAMBIADA",
-            "Exitoso",
         ),
         (
             "password_reset.succeeded",
             "ClaveCambiada",
             "SEG_AUTENTICACION_CAMBIADA",
-            "Exitoso",
         ),
         (
             "authentication.radar_risk_detected",
             "AccesoInusual",
             "SEG_ACCESO_INUSUAL",
-            "Exitoso",
         ),
-        ("authentication.mfa_failed", "SegundoFactor", "LOGIN", "Fallido"),
     ],
 )
 def test_cambio_o_acceso_inusual_deja_evento_y_aviso_pendiente(
-    bitacora, evento, tipo, accion, resultado
+    bitacora, evento, tipo, accion
 ):
     base = Base()
     assert _registrar(base, _evento(evento))
@@ -123,24 +119,16 @@ def test_cambio_o_acceso_inusual_deja_evento_y_aviso_pendiente(
     assert (fila["Evento"], fila["UsuarioID"], fila["Tipo"]) == ("event_1", 7, tipo)
     assert fila["Avisado"] == 0 and fila["OrigenUTC"] == datetime(2026, 12, 29, 15)
     (registrado,) = bitacora
-    assert (registrado.accion, registrado.resultado) == (accion, resultado)
+    assert (registrado.accion, registrado.resultado) == (accion, "Exitoso")
     assert (registrado.usuario, registrado.ip) == (7, "192.0.2.7")
     # Sin datos personales en la descripción (K-REG-04)
     assert "persona@example.com" not in registrado.descripcion
     assert tipo in avisos_personal._MENSAJES
 
 
-def test_un_fallo_suelto_queda_en_la_bitacora_sin_aviso(bitacora):
-    base = Base()
-    assert _registrar(base, _evento("authentication.password_failed"))
-    assert base.filas[0]["Avisado"] == 1
-    assert (bitacora[0].accion, bitacora[0].resultado) == ("LOGIN", "Fallido")
-
-
-def test_el_segundo_factor_fallido_no_repite_el_aviso_en_15_minutos(bitacora):
-    base = Base(reciente=True)
-    assert _registrar(base, _evento())
-    assert base.filas[0]["Avisado"] == 1 and len(bitacora) == 1
+def test_los_fallos_son_solo_del_contador_de_bloqueo():
+    """Guardar aquí un fallo primero haría que `procesar` lo tome por repetido."""
+    assert not fallos_personal.FALLOS & set(proveedor.REGLAS)
 
 
 @pytest.mark.parametrize(
@@ -254,4 +242,4 @@ def test_la_migracion_deja_la_tarea_inactiva():
     assert "'cada 60 s', 1, 15, 'I'" in sql
     assert "CREATE TABLE" not in sql and "ALTER TABLE" not in sql
     for regla in proveedor.REGLAS.values():
-        assert regla.accion == "LOGIN" or f"'{regla.accion}'" in sql
+        assert f"'{regla.accion}'" in sql

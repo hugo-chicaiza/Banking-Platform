@@ -240,7 +240,6 @@ _ALERTAS_POR_AVISAR = text(
 # Hechos sobre la cuenta de una persona: se le avisan también a ella. Las demás reglas
 # (reversos, autoaprobación) vigilan lo que hizo el usuario y solo van al administrador.
 _SOBRE_LA_CUENTA = {
-    "LOGIN": "intentos fallidos de acceso a su cuenta",
     "ACCESO_DENEGADO": "solicitudes rechazadas hechas con su cuenta",
 }
 # TableClause y no table(): generar_aislamiento.py da permiso de escritura a lo declarado

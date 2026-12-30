@@ -113,7 +113,8 @@ _OTRAS = f"""
         RolesWorkOS varchar(200), KeyUsuario varchar(64), {_ENTIDAD});
     INSERT Auditoria.ReglaAlerta(Codigo, Nombre, CodigoEvento) VALUES
         ('R1', N'Intentos fallidos de acceso', 'LOGIN'),
-        ('R2', N'Reversos repetidos', 'REVERSO');
+        ('R2', N'Reversos repetidos', 'REVERSO'),
+        ('R3', N'Accesos denegados repetidos', 'ACCESO_DENEGADO');
     INSERT Organizacion.Usuarios(UsuarioID, Email, Estado, RolesWorkOS) VALUES
         (1, 'admin@example.com', 'Activo', 'CAJERO,ADMIN'),
         (2, 'baja@example.com', 'Inactivo', 'ADMIN'),
@@ -196,9 +197,8 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS)
+            orden = (_ENVIOS, _TAREA, _ANTERIOR, _PLANTILLAS, _PROVEEDOR)
             # Repetible, y la reversa deja la base como estaba
-            _migrar_por_entidad(motor)
             for paso in ("up", "up", "down", "down", "up"):
                 for ruta in reversed(orden) if paso == "down" else orden:
                     _migrar(motor, ruta, paso)
@@ -209,14 +209,6 @@ def motor():
                 f"ALTER DATABASE [{base}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; "
                 f"DROP DATABASE [{base}]"
             )
-
-
-def _migrar_por_entidad(motor) -> None:
-    """La migración de NOT-L3.1, repetible y reversible en cada entidad."""
-    for paso in ("up", "up", "down", "down", "up"):
-        for numero in (1, 2):
-            with entidad.en_entidad(entidad.Entidad(numero)):
-                _migrar(motor, _PROVEEDOR, paso)
 
 
 def _esperar_despachos() -> None:
@@ -622,13 +614,13 @@ def test_la_alerta_llega_tambien_a_la_persona_afectada(motor, monkeypatch):
         # La 21 ya la revisó el administrador; la 22 vigila lo que hizo el usuario
         conn.exec_driver_sql(
             "INSERT Auditoria.Alerta (IdAlerta, CodigoRegla, Estado) VALUES "
-            "(21, 'R1', 'Revisada'), (22, 'R2', 'Revisada');"
+            "(21, 'R3', 'Revisada'), (22, 'R2', 'Revisada');"
             "INSERT Auditoria.Bitacora (AuditoriaID, CodigoEvento, UsuarioID, Resultado, "
             "FechaHoraUTC) VALUES "
-            "(1, 'LOGIN', 3, 'Fallido', '2026-12-29T14:00:00'), "
-            "(2, 'LOGIN', 3, 'Fallido', '2026-12-29T14:05:00'), "
-            "(3, 'LOGIN', NULL, 'Fallido', '2026-12-29T14:06:00'), "
-            "(4, 'LOGIN', 4, 'Exitoso', '2026-12-29T14:07:00'), "
+            "(1, 'ACCESO_DENEGADO', 3, 'Fallido', '2026-12-29T14:00:00'), "
+            "(2, 'ACCESO_DENEGADO', 3, 'Fallido', '2026-12-29T14:05:00'), "
+            "(3, 'ACCESO_DENEGADO', NULL, 'Fallido', '2026-12-29T14:06:00'), "
+            "(4, 'ACCESO_DENEGADO', 4, 'Exitoso', '2026-12-29T14:07:00'), "
             "(5, 'REVERSO', 3, 'Fallido', '2026-12-29T14:08:00');"
             "INSERT Auditoria.AlertaEvento (IdAlerta, AuditoriaID) VALUES "
             "(21, 1), (21, 2), (21, 3), (21, 4), (22, 5);"
@@ -641,7 +633,7 @@ def test_la_alerta_llega_tambien_a_la_persona_afectada(motor, monkeypatch):
         3,
         "SEGURIDAD",
     )
-    assert "intentos fallidos de acceso a su cuenta: 2." in aviso.Texto
+    assert "solicitudes rechazadas hechas con su cuenta: 2." in aviso.Texto
     assert "29/12/2026 a las 09:05" in aviso.Texto
 
 
@@ -694,19 +686,9 @@ def test_un_cambio_de_factor_y_un_acceso_inusual_dejan_evento_y_aviso(
     )
 
 
-def test_la_tarea_del_proveedor_nace_inactiva_y_la_regla_es_de_cada_entidad(motor):
-    assert (
-        _uno(
-            motor,
-            "SELECT Estado FROM Sistema.Tarea WHERE Codigo = 'SEG_EVENTOS_PROVEEDOR'",
-        )
-        == "I"
-    )
-    assert _filas(
-        motor,
-        "SELECT IdEntidad, Estado FROM Auditoria.ReglaAlerta "
-        "WHERE Codigo = 'LOGIN_FALLIDO_USUARIO' ORDER BY IdEntidad",
-    ) == [(1, "A"), (2, "A")]
+def test_la_tarea_del_proveedor_nace_inactiva(motor):
+    sql = "SELECT Estado FROM Sistema.Tarea WHERE Codigo = 'SEG_EVENTOS_PROVEEDOR'"
+    assert _uno(motor, sql) == "I"
 
 
 def test_la_reversa_del_contacto_anterior_se_niega_con_datos(motor):

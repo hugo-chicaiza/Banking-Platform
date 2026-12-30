@@ -60,10 +60,6 @@ def confirmar_encolado(conn: Connection, aviso: AvisoPersonal) -> bool:
 _MENSAJES = {
     "Bloqueo": "Su cuenta se bloqueó temporalmente por intentos fallidos.",
     "Intento": "Se detectó un intento fallido de acceso a su cuenta.",
-    "SegundoFactor": (
-        "Alguien superó el primer paso del acceso a su cuenta, pero falló la "
-        "verificación en dos pasos."
-    ),
     "AccesoInusual": "Se detectó un acceso inusual a su cuenta.",
     "Factor": "Se registró un cambio en su verificación en dos pasos.",
     "FactorAgregado": "Se agregó un método de verificación en dos pasos a su cuenta.",
