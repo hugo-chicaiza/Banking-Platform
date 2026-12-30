@@ -29,6 +29,7 @@ from tests.integration.test_notificaciones_sql import (
     _AJENAS,
     _EN_CI,
     _ENVIOS,
+    _PLANTILLAS,
     _TAREA,
     _admin,
     _migrar,
@@ -99,11 +100,6 @@ _NEGOCIO = f"""
         IdJornadaCaja int, IdTipoMovimiento int, IdTransaccion int, Monto decimal(18,2));
     CREATE TABLE Transacciones.Transaccion(
         IdTransaccion int, TipoTransaccion varchar(30));
-    CREATE TABLE Seguridad.TransaccionesInterfaz(
-        CodigoTransaccion varchar(20) PRIMARY KEY, NombreTransaccion nvarchar(100),
-        Modulo varchar(30), BaseObjetivo varchar(12), RolesEjecucion nvarchar(300),
-        PermisoAprobacion varchar(100), EsSensible bit, Estado char(1));
-    CREATE TABLE Seguridad.SolicitudAprobacion(CodigoTransaccion varchar(20));
 """
 _VACIAR = """
     DISABLE TRIGGER Notificaciones.trg_AlertaNegocioHistorial_Inmutable
@@ -159,7 +155,7 @@ def motor():
                     "EXEC sys.sp_set_session_context N'migration_database', @db;"
                 )
                 conn.exec_driver_sql(rls._base()["00_base.up.sql"])
-            for ruta in (_ENVIOS, _TAREA):
+            for ruta in (_ENVIOS, _TAREA, _PLANTILLAS):
                 _migrar(motor, ruta, "up")
             # Repetible, y la reversa deja la base como estaba
             for paso in ("up", "up", "down", "down", "up"):

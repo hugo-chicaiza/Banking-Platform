@@ -1,5 +1,6 @@
 """Directorio simulado por entidad. Solo se consumen decisiones firmes de la cola."""
 
+import logging
 from datetime import UTC, date, datetime
 from hashlib import sha256
 from typing import Any, Literal, Self
@@ -23,6 +24,7 @@ from app.core.database.entidad import id_actual
 from app.core.security import audit
 from app.core.security.auth import Rol, Usuario, codigo_agencia, normalizar_roles
 from app.core.tareas.ejecutor import Conteo
+from app.core.trazabilidad import en_traza_vigente, log_evento, trace_id
 from app.integrations.workos_client import get_organizacion_id
 from app.modules.aprobaciones import identidad
 from app.modules.aprobaciones.congelacion import verificar
@@ -92,6 +94,7 @@ def _independiente(objetivo: Objetivo, actor: int) -> None:
         )
 
 
+@en_traza_vigente()
 def _finalizar(conn: Connection, usuario: int, solicitud: int, accion: str) -> None:
     conn.execute(
         text("""
@@ -110,6 +113,7 @@ def _finalizar(conn: Connection, usuario: int, solicitud: int, accion: str) -> N
             usuario=None,
             ip=None,
             descripcion=f"Directorio {accion}, solicitud {solicitud}",
+            correlacion=trace_id(),
             cambios={"solicitud": solicitud, "accion": accion},
         ),
     )
@@ -167,6 +171,22 @@ class _AccesoAnterior(BaseModel):
     agencia: str | None
 
 
+def _expiracion(m: Movimiento, antes: dict[str, Any]) -> bool:
+    if not m.hasta or m.hasta > datetime.now(UTC):
+        return False
+    if m.accion == "Cambio":
+        previo = _AccesoAnterior.model_validate(antes)
+        if (
+            previo.estado == "Activo"
+            and m.roles == previo.roles
+            and m.soporte == previo.soporte
+            and m.desde == previo.desde
+            and (previo.hasta is None or m.hasta < previo.hasta)
+        ):
+            return True
+    raise problema(409, "VIGENCIA_AGOTADA", "El periodo solicitado venció.")
+
+
 def _completo(congelado: dict[str, Any]) -> bool:
     """Solo usa la evidencia congelada y verificada, nunca el estado de hoy."""
     antes = congelado.get("antes")
@@ -181,7 +201,13 @@ def _completo(congelado: dict[str, Any]) -> bool:
             _AccesoAnterior.model_validate(antes)
     except ValidationError:
         return False
-    return congelado.get("despues") == _despues(m, antes)
+    esperado = _despues(m, antes)
+    try:
+        if _expiracion(m, antes):
+            esperado["expiracionRetroactiva"] = True
+    except HTTPException:
+        return False
+    return congelado.get("despues") == esperado
 
 
 class Directorio:
@@ -224,7 +250,10 @@ class Directorio:
         elif m.roles:
             segregacion.validar_asignacion(conn, m.roles)
         antes, version = self._foto(conn, objetivo)
-        return Plan(contenido, antes, _despues(m, antes), version)
+        despues = _despues(m, antes)
+        if _expiracion(m, antes):
+            despues["expiracionRetroactiva"] = True
+        return Plan(contenido, antes, despues, version)
 
     def aplicar(
         self,
@@ -294,6 +323,23 @@ def _utc(valor: datetime | None) -> datetime | None:
     return valor.astimezone(UTC).replace(tzinfo=None) if valor else None
 
 
+def _expirar(conn: Connection, usuario: int, solicitud: int, hasta: datetime) -> None:
+    resultado = conn.execute(
+        text("""
+        UPDATE Organizacion.Usuarios SET VigenteHastaUTC=:h
+        WHERE IdEntidad=:e AND UsuarioID=:u AND Estado='Activo'
+          AND :h<=SYSUTCDATETIME()
+          AND (VigenteHastaUTC IS NULL OR VigenteHastaUTC>:h)
+          AND (VigenteDesdeUTC IS NULL OR VigenteDesdeUTC<:h)
+        """),
+        {"e": id_actual(), "u": usuario, "h": _utc(hasta)},
+    )
+    if resultado.rowcount != 1:
+        raise problema(409, "VIGENCIA_AGOTADA", "Revise la vigencia.")
+    acceso_personal.evento(conn, usuario, "Cambio", True)
+    _finalizar(conn, usuario, solicitud, "Cambio")
+
+
 def _sincronizar(solicitud: int) -> bool:
     deshacer: service.Deshacer = []
     try:
@@ -322,10 +368,10 @@ def _sincronizar(solicitud: int) -> bool:
             decision = verificar(fila.Contenido, bytes(fila.HashContenido))
             m = Movimiento.model_validate(decision["cambio"], context=ALMACENADO)
             destino = m.objetivo()
-            if (
-                destino.id != fila.IdObjetivo
-                or Directorio().version(conn, destino) != decision["version"]
-            ):
+            if destino.id != fila.IdObjetivo:
+                raise problema(409, "OBJETIVO_INVALIDO", "El destino no coincide.")
+            antes, version = Directorio()._foto(conn, destino)
+            if version != decision["version"]:
                 raise problema(
                     409, "SOLICITUD_DESACTUALIZADA", "Revise el cambio aprobado."
                 )
@@ -358,7 +404,13 @@ def _sincronizar(solicitud: int) -> bool:
                 id_interno=origen.id_interno,
             )
             politica = politica_roles.vigente()
-            if m.hasta and m.hasta <= datetime.now(UTC):
+            expirar = _expiracion(m, antes)
+            marcada = isinstance(decision.get("despues"), dict) and (
+                decision["despues"].get("expiracionRetroactiva") is True
+            )
+            if expirar != marcada or (
+                expirar and (decision.get("antes") != antes or not _completo(decision))
+            ):
                 raise problema(409, "VIGENCIA_AGOTADA", "El periodo solicitado venció.")
             if m.alta:
                 alta = m.alta
@@ -398,8 +450,11 @@ def _sincronizar(solicitud: int) -> bool:
                     agencias_repository.asignaciones(conn, usuario),
                     codigo_agencia(actual["AgenciaID"]),
                 )
-                if "ADMIN" not in m.roles:
+                if expirar or "ADMIN" not in m.roles:
                     service._validar_ultimo_admin(conn, actual)
+                if expirar and m.hasta is not None:
+                    _expirar(conn, usuario, solicitud, m.hasta)
+                    return True
                 repository.actualizar_rol(conn, usuario, ",".join(m.roles))
                 service._aplicar_rol_en_workos(
                     actual, actual["KeyUsuario"], tuple(m.roles), actor, deshacer, None
@@ -427,20 +482,109 @@ def _sincronizar(solicitud: int) -> bool:
         raise
 
 
-def sincronizar() -> Conteo:
+_logger = logging.getLogger(__name__)
+_MOTIVOS = {
+    "OBJETIVO_INVALIDO",
+    "WORKOS_NO_DISPONIBLE",
+    "AUTOGESTION_NO_PERMITIDA",
+    "ORGANIZACION_NO_AUTORIZADA",
+    "VIGENCIA_AGOTADA",
+    "SOLICITUD_DESACTUALIZADA",
+    "CONTENIDO_ALTERADO",
+    "SIN_PERMISO",
+    "ACTOR_NO_ACTIVO",
+    "USUARIO_EN_CONCILIACION",
+    "IDENTIDAD_NO_DISPONIBLE",
+    "CAMBIO_NO_DISPONIBLE",
+    "IDENTIDAD_EXISTENTE",
+}
+
+
+def _motivo(exc: Exception) -> str:
+    if isinstance(exc, HTTPException):
+        codigo = exc.detail.get("code") if isinstance(exc.detail, dict) else None
+        if isinstance(codigo, str) and codigo in _MOTIVOS:
+            return codigo
+        return "OPERACION_RECHAZADA"
+    return "ERROR_SQL" if isinstance(exc, SQLAlchemyError) else "DATOS_INVALIDOS"
+
+
+def _fallo(
+    motivo: str, solicitud: int | None, cantidad: int = 1, *, revocacion: bool = False
+) -> None:
+    campos = {"motivo": motivo, "solicitud": solicitud, "cantidad": cantidad}
+    log_evento(
+        _logger,
+        "SEG_DIRECTORIO",
+        nivel=logging.ERROR,
+        entidad=id_actual(),
+        resultado="Fallido",
+        **campos,
+    )
+    # La transacción del movimiento ya terminó. El fallo debe sobrevivir al rollback.
+    audit.registrar(
+        audit.EventoAuditoria(
+            accion="SEG_DIRECTORIO",
+            tabla="Seguridad.DirectorioPersonal"
+            if not revocacion
+            else "Seguridad.EventoPersonal",
+            id_registro=str(solicitud) if solicitud is not None else None,
+            resultado="Fallido",
+            usuario=None,
+            ip=None,
+            descripcion=motivo,
+            cambios=campos,
+            correlacion=trace_id(),
+        )
+    )
+
+
+def _pendientes() -> list[int]:
     with get_engine("seguridad").connect() as conn:
-        ids = conn.scalars(
-            text("""
+        return list(
+            conn.scalars(
+                text("""
             SELECT IdSolicitud FROM Seguridad.DirectorioPersonal WHERE IdEntidad=:e AND AplicadoUTC IS NULL
             ORDER BY IdSolicitud
         """),
-            {"e": id_actual()},
-        ).all()
+                {"e": id_actual()},
+            ).all()
+        )
+
+
+@en_traza_vigente()
+def sincronizar() -> Conteo:
+    try:
+        ids = _pendientes()
+    except Exception:
+        _fallo("LECTURA_FALLIDA", None)
+        raise
     conteo = Conteo(procesados=len(ids))
     for solicitud in ids:
         try:
-            conteo.modificados += int(_sincronizar(solicitud))
-        except (HTTPException, SQLAlchemyError, ValueError):
+            aplicado = _sincronizar(solicitud)
+        except (HTTPException, SQLAlchemyError, ValueError) as exc:
             conteo.errores += 1
-    conteo.errores += acceso_personal.despachar()
+            _fallo(_motivo(exc), solicitud)
+        except Exception:
+            _fallo("SINCRONIZACION_FALLIDA", solicitud)
+            raise
+        else:
+            if aplicado:
+                conteo.modificados += 1
+                log_evento(
+                    _logger,
+                    "SEG_DIRECTORIO",
+                    entidad=id_actual(),
+                    solicitud=solicitud,
+                    resultado="Exitoso",
+                )
+    try:
+        pendientes = acceso_personal.despachar()
+    except Exception:
+        _fallo("DESPACHO_FALLIDO", None, revocacion=True)
+        raise
+    if pendientes:
+        _fallo("REVOCACION_PENDIENTE", None, pendientes, revocacion=True)
+        conteo.errores += pendientes
     return conteo

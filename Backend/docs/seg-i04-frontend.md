@@ -4,6 +4,16 @@
 
 ## DetalleUsuarioPage
 
+### Expiración retroactiva y sincronización · #1070 #1071
+
+Para retirar acceso con fecha pasada, solicitar un `Cambio` con el mismo usuario, roles en el mismo orden, inicio y condición de soporte. Enviar solo un fin anterior al vigente o el primer fin si era abierto. Incluir zona horaria y respetar el inicio. El servidor añade `expiracionRetroactiva: true` a la comparación de destino al preparar la solicitud. El cliente nunca envía esa marca. Revisar el fin y el corte de sesiones antes de la aprobación independiente.
+
+El movimiento se aplica al sincronizar. La fecha pasada limita la vigencia y el corte se registra en el instante real de ejecución. Verificar el rechazo de la sesión anterior y del siguiente ingreso. Los roles, el soporte, el inicio y las agencias se conservan.
+
+Si el periodo venció en cola, no reinterpretar la decisión ni reenviar la misma solicitud. Si sigue pendiente de decisión, rechazar o cancelar según autorización. Si se ejecutó y sigue sin aplicar, conservar la solicitud, su comprobante, la comparación y la bitácora para conciliación. Revisar la ficha actual y obtener una nueva aprobación si aún corresponde retirar el acceso.
+
+En `POST /api/v1/usuarios/directorio/sincronizar`, un 200 con `errores > 0` requiere revisar los movimientos y revocaciones. Mostrar y permitir copiar `X-Request-Id` también en ese caso. Vincular ejecuciones distintas con la entidad de sesión y el identificador de solicitud. La traza del lote se conserva en la auditoría de cada movimiento.
+
 Enviar la cookie de sesión con el cliente habitual y conservar las protecciones de origen. La entidad se toma de la sesión. Nunca enviar IdEntidad, el identificador de WorkOS ni una contraseña. El identificador usuario es el entero institucional.
 
 ### Autorización del directorio y baja laboral
@@ -42,7 +52,7 @@ Para cambiar vigencia enviar el conjunto completo de roles y ambas fechas que de
 {"accion":"Cambio","usuario":42,"roles":["CAJERO"],"desde":"2026-12-01T00:00:00-05:00","hasta":"2026-12-28T00:00:00-05:00","soporte":false}
 ```
 
-Si la interfaz pide el último día autorizado, convertir al inicio del día siguiente en la zona de la entidad. Precargar roles y fechas. La sincronización rechaza un período ya vencido. Para una salida inmediata usar Baja con aprobación independiente.
+Si la interfaz pide el último día autorizado, convertir al inicio del día siguiente en la zona de la entidad. Precargar roles y fechas. Solo se acepta un fin pasado en la expiración retroactiva descrita arriba. Para una salida laboral inmediata usar Baja con aprobación independiente.
 
 Para Alta enviar accion igual a Alta y el objeto alta con username, nombres, apellidos, email, cedula, idAgencia y rol. El esquema UsuarioCreate describe el formato y las agencias adicionales. El alta usa invitación. No enviar usuario ni roles en la raíz para esta acción.
 
