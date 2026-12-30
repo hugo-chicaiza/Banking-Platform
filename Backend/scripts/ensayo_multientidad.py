@@ -180,6 +180,14 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
         "202612302000_par_i08_lotes",
         "SELECT CASE WHEN OBJECT_ID(N'Sistema.Lote') IS NULL THEN 0 ELSE 1 END",
     ),
+    (
+        "seguridad",
+        "202612302100_par_i08_tarea_archivos",
+        (
+            "SELECT COUNT(*) FROM Sistema.Tarea "
+            "WHERE Codigo = 'SIS_ARCHIVOS_PROGRAMADOS' AND Estado = 'A'"
+        ),
+    ),
 )
 
 # Lo que la cooperativa 2 necesita y una copia puede no traer. Repetibles

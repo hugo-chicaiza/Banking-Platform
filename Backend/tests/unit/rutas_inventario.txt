@@ -593,6 +593,8 @@ entidad GET /api/v1/sistema/lotes
 entidad POST /api/v1/sistema/lotes
 entidad GET /api/v1/sistema/lotes/definiciones
 entidad POST /api/v1/sistema/lotes/definiciones
+entidad GET /api/v1/sistema/lotes/programaciones
+entidad POST /api/v1/sistema/lotes/programaciones
 entidad GET /api/v1/sistema/lotes/{idLote}
 entidad POST /api/v1/sistema/lotes/{idLote}/reproceso
 entidad GET /api/v1/sistema/tareas
