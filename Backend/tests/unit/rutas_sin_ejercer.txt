@@ -13,6 +13,7 @@ POST /api/v1/atm/transferencias
 
 # El cuerpo genérico no forma una definición válida; scripts/probar_lotes.py la ejerce
 POST /api/v1/sistema/lotes/definiciones
+POST /api/v1/sistema/lotes/programaciones
 
 # La petición genérica no llega a SQL
 GET /api/v1/organizacion/encargos/mios-vigentes

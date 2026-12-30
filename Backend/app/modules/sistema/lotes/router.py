@@ -22,6 +22,8 @@ from app.modules.sistema.lotes.schemas import (
     DefinicionEntrada,
     Lote,
     LoteDetalle,
+    Programacion,
+    ProgramacionEntrada,
     Reproceso,
 )
 
@@ -68,6 +70,26 @@ def crear_definicion(
     actor: UsuarioAuditoria,
 ) -> Definicion:
     return service.crear_definicion(conn, entrada, actor)
+
+
+@router.get("/programaciones", operation_id="LOTProgramaciones", openapi_extra=_ADMIN)
+def listar_programaciones(conn: Db, _usuario: Administrador) -> list[Programacion]:
+    return service.listar_programaciones(conn)
+
+
+@router.post(
+    "/programaciones",
+    operation_id="LOTProgramar",
+    status_code=201,
+    openapi_extra=_ADMIN,
+)
+def programar(
+    entrada: ProgramacionEntrada,
+    conn: Db,
+    _usuario: Administrador,
+    actor: UsuarioAuditoria,
+) -> Programacion:
+    return service.crear_programacion(conn, entrada, actor)
 
 
 @router.post(

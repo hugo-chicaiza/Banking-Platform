@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from fastapi import HTTPException
 
-from app.modules.sistema.lotes import formatos, service
+from app.modules.sistema.lotes import exportacion, formatos, service
 from app.modules.sistema.lotes.schemas import DefinicionEntrada
 
 FILAS = [{"idCliente": "1", "monto": "10.50"}, {"idCliente": "2", "monto": "4.50"}]
@@ -100,3 +100,14 @@ def test_totales_que_no_cuadran_no_aplican_nada():
         with pytest.raises(HTTPException) as error:
             service.comprobar_totales(DEFINICION, FILAS, total, controles)
         assert error.value.status_code == 422
+
+
+@pytest.mark.parametrize("formato", ["JSON", "XML", "EXCEL"])
+def test_lo_exportado_se_vuelve_a_leer_igual(formato):
+    filas = [{"numeroCuenta": "001<&>", "saldo": "10.50"}]
+    contenido = exportacion.escribir(formato, ["numeroCuenta", "saldo"], filas)
+    assert formatos.leer(formato, contenido) == filas
+    assert json.loads(exportacion.totales(filas, ["saldo"])) == {
+        "filas": 1,
+        "saldo": "10.50",
+    }

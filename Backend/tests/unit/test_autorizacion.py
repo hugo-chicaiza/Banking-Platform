@@ -1402,6 +1402,8 @@ ROLES_POR_RUTA.update(
         ("POST", "/api/v1/sistema/lotes/definiciones"): ("ADMIN",),
         ("GET", "/api/v1/sistema/lotes/{idLote}"): ("ASESOR", "ADMIN"),
         ("POST", "/api/v1/sistema/lotes/{idLote}/reproceso"): ("ASESOR", "ADMIN"),
+        ("GET", "/api/v1/sistema/lotes/programaciones"): ("ADMIN",),
+        ("POST", "/api/v1/sistema/lotes/programaciones"): ("ADMIN",),
         ("GET", "/api/v1/sistema/tareas"): ("ADMIN", "AUDITOR"),
         ("GET", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN", "AUDITOR"),
         ("POST", "/api/v1/sistema/tareas/{codigo}/ejecuciones"): ("ADMIN",),

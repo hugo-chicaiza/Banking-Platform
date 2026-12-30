@@ -21,7 +21,7 @@ from app.core.config.logs import trace_id_actual
 from app.core.security.operador import auditar
 from app.modules.cuentas.schemas import CuentaPendienteCreate
 from app.modules.cuentas.service import abrir_cuenta_pendiente
-from app.modules.sistema.lotes import formatos
+from app.modules.sistema.lotes import exportacion, formatos
 from app.modules.sistema.lotes.schemas import (
     Columna,
     Correccion,
@@ -30,6 +30,8 @@ from app.modules.sistema.lotes.schemas import (
     Fila,
     Lote,
     LoteDetalle,
+    Programacion,
+    ProgramacionEntrada,
 )
 
 logger = logging.getLogger(__name__)
@@ -165,6 +167,7 @@ def _definicion(fila: Any) -> Definicion:
         codigo=fila.Codigo,
         nombre=fila.Nombre,
         proceso=fila.Proceso,
+        sentido=fila.Sentido,
         formato=fila.Formato,
         columnas=json.loads(fila.Columnas),
         totales_control=json.loads(fila.TotalesControl or "[]"),
@@ -173,16 +176,18 @@ def _definicion(fila: Any) -> Definicion:
 
 def listar_definiciones(conn: Connection) -> list[Definicion]:
     consulta = text(
-        "SELECT IdDefinicion, Codigo, Nombre, Proceso, Formato, Columnas, TotalesControl "
+        "SELECT IdDefinicion, Codigo, Nombre, Proceso, Sentido, Formato, Columnas, "
+        "TotalesControl "
         "FROM Sistema.ArchivoDefinicion "
-        "WHERE Activa = 1 AND Sentido = 'IMPORTAR' ORDER BY Codigo"
+        "WHERE Activa = 1 ORDER BY Codigo"
     )
     return [_definicion(f) for f in conn.execute(consulta).all()]
 
 
 def obtener_definicion(conn: Connection, id_definicion: int) -> Definicion:
     consulta = text(
-        "SELECT IdDefinicion, Codigo, Nombre, Proceso, Formato, Columnas, TotalesControl "
+        "SELECT IdDefinicion, Codigo, Nombre, Proceso, Sentido, Formato, Columnas, "
+        "TotalesControl "
         "FROM Sistema.ArchivoDefinicion WHERE IdDefinicion = :id AND Activa = 1"
     )
     fila = conn.execute(consulta, {"id": id_definicion}).first()
@@ -196,14 +201,24 @@ def obtener_definicion(conn: Connection, id_definicion: int) -> Definicion:
 def crear_definicion(
     conn: Connection, entrada: DefinicionEntrada, actor: int
 ) -> Definicion:
-    exigidas = PROCESOS[entrada.proceso][0]
-    obligatorias = {c.nombre for c in entrada.columnas if c.obligatoria}
-    if not exigidas <= obligatorias:
-        raise problema(
-            422,
-            "COLUMNAS_DEL_PROCESO",
-            "Faltan columnas obligatorias: " + ", ".join(sorted(exigidas)) + ".",
-        )
+    nombres = {c.nombre for c in entrada.columnas}
+    if entrada.sentido == "EXPORTAR":
+        permitidas = exportacion.EXPORTABLES[entrada.proceso]
+        if not nombres <= set(permitidas):
+            raise problema(
+                422,
+                "COLUMNAS_DEL_PROCESO",
+                "Columnas exportables: " + ", ".join(permitidas) + ".",
+            )
+    else:
+        exigidas = PROCESOS[entrada.proceso][0]
+        obligatorias = {c.nombre for c in entrada.columnas if c.obligatoria}
+        if not exigidas <= obligatorias:
+            raise problema(
+                422,
+                "COLUMNAS_DEL_PROCESO",
+                "Faltan columnas obligatorias: " + ", ".join(sorted(exigidas)) + ".",
+            )
     repetida = conn.execute(
         text("SELECT 1 FROM Sistema.ArchivoDefinicion WHERE Codigo = :c"),
         {"c": entrada.codigo},
@@ -215,12 +230,13 @@ def crear_definicion(
             "INSERT Sistema.ArchivoDefinicion "
             "(Codigo, Nombre, Proceso, Sentido, Formato, Columnas, TotalesControl, CreadoPor) "
             "OUTPUT inserted.IdDefinicion "
-            "VALUES (:codigo, :nombre, :proceso, 'IMPORTAR', :formato, :columnas, :totales, :actor)"
+            "VALUES (:codigo, :nombre, :proceso, :sentido, :formato, :columnas, :totales, :actor)"
         ),
         {
             "codigo": entrada.codigo,
             "nombre": entrada.nombre,
             "proceso": entrada.proceso,
+            "sentido": entrada.sentido,
             "formato": entrada.formato,
             "columnas": json.dumps([c.model_dump() for c in entrada.columnas]),
             "totales": json.dumps(entrada.totales_control),
@@ -241,6 +257,10 @@ def cargar(
     ctx: Contexto,
 ) -> LoteDetalle:
     definicion = obtener_definicion(conn, id_definicion)
+    if definicion.sentido != "IMPORTAR":
+        raise problema(
+            409, "DEFINICION_DE_EXPORTACION", "Esa definición no admite cargas."
+        )
     try:
         filas = formatos.leer(definicion.formato, contenido)
     except formatos.ArchivoIlegible as exc:
@@ -487,3 +507,51 @@ def reprocesar(
     )
     conn.commit()
     return procesar(conn, id_lote, definicion, ctx)
+
+
+def listar_programaciones(conn: Connection) -> list[Programacion]:
+    consulta = text(
+        "SELECT IdProgramacion, IdDefinicion, CadaMinutos, HoraDiaria, Activa, "
+        "UltimaEjecucionUtc FROM Sistema.ArchivoProgramacion ORDER BY IdProgramacion"
+    )
+    return [
+        Programacion(
+            id_programacion=f.IdProgramacion,
+            id_definicion=f.IdDefinicion,
+            cada_minutos=f.CadaMinutos,
+            hora_diaria=f.HoraDiaria,
+            activa=f.Activa,
+            ultima_ejecucion_utc=f.UltimaEjecucionUtc,
+        )
+        for f in conn.execute(consulta).all()
+    ]
+
+
+def crear_programacion(
+    conn: Connection, entrada: ProgramacionEntrada, actor: int
+) -> Programacion:
+    """Quien la crea es su responsable: recibe el aviso si falla."""
+    if obtener_definicion(conn, entrada.id_definicion).sentido != "EXPORTAR":
+        raise problema(
+            409, "DEFINICION_DE_IMPORTACION", "Solo se programan exportaciones."
+        )
+    nuevo = conn.execute(
+        text(
+            "INSERT Sistema.ArchivoProgramacion "
+            "(IdDefinicion, CadaMinutos, HoraDiaria, IdUsuarioResponsable) "
+            "OUTPUT inserted.IdProgramacion VALUES (:def, :minutos, :hora, :actor)"
+        ),
+        {
+            "def": entrada.id_definicion,
+            "minutos": entrada.cada_minutos,
+            "hora": entrada.hora_diaria,
+            "actor": actor,
+        },
+    ).scalar_one()
+    conn.commit()
+    return Programacion(
+        id_programacion=nuevo,
+        activa=True,
+        ultima_ejecucion_utc=None,
+        **entrada.model_dump(),
+    )
