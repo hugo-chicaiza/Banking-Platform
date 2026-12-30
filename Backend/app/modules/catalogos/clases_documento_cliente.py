@@ -17,35 +17,56 @@ EVIDENCIAS_CONDICIONALES = frozenset(
         "ORDEN_PAGO_JUDICIAL",
     }
 )
-_VIGENCIA = """
-    AND (c.VigenciaDesde IS NULL OR c.VigenciaDesde<=:fecha_clase)
-    AND (c.VigenciaHasta IS NULL OR c.VigenciaHasta>=:fecha_clase)
-"""
-_CLASES_ACTIVAS = """
+_CLASES_ACTIVAS = text("""
     SELECT c.Codigo AS codigo, c.Nombre AS nombre, c.ObligatorioNatural AS obligatorioNatural,
            c.ObligatorioJuridico AS obligatorioJuridico
     FROM Catalogo.ClaseDocumentoCliente AS c WHERE c.Estado='A'
-"""
-_CODIGO_CLASE = "SELECT c.Codigo FROM Catalogo.ClaseDocumentoCliente AS c"
-_CLASE_ACTIVA = " WHERE c.Codigo=:clase AND c.Estado='A'"
-_ORDEN = " ORDER BY c.Nombre"
+    ORDER BY c.Nombre
+""")
+_CLASES_VIGENTES = text("""
+    SELECT c.Codigo AS codigo, c.Nombre AS nombre, c.ObligatorioNatural AS obligatorioNatural,
+           c.ObligatorioJuridico AS obligatorioJuridico
+    FROM Catalogo.ClaseDocumentoCliente AS c WHERE c.Estado='A'
+      AND (c.VigenciaDesde IS NULL OR c.VigenciaDesde<=:fecha_clase)
+      AND (c.VigenciaHasta IS NULL OR c.VigenciaHasta>=:fecha_clase)
+    ORDER BY c.Nombre
+""")
+_CLASE_ACTIVA = text("""
+    SELECT c.Codigo FROM Catalogo.ClaseDocumentoCliente AS c
+    WHERE c.Codigo=:clase AND c.Estado='A'
+""")
+_CLASE_ACTIVA_BLOQUEO = text("""
+    SELECT c.Codigo FROM Catalogo.ClaseDocumentoCliente AS c WITH (HOLDLOCK)
+    WHERE c.Codigo=:clase AND c.Estado='A'
+""")
+_CLASE_VIGENTE = text("""
+    SELECT c.Codigo FROM Catalogo.ClaseDocumentoCliente AS c
+    WHERE c.Codigo=:clase AND c.Estado='A'
+      AND (c.VigenciaDesde IS NULL OR c.VigenciaDesde<=:fecha_clase)
+      AND (c.VigenciaHasta IS NULL OR c.VigenciaHasta>=:fecha_clase)
+""")
+_CLASE_VIGENTE_BLOQUEO = text("""
+    SELECT c.Codigo FROM Catalogo.ClaseDocumentoCliente AS c WITH (HOLDLOCK)
+    WHERE c.Codigo=:clase AND c.Estado='A'
+      AND (c.VigenciaDesde IS NULL OR c.VigenciaDesde<=:fecha_clase)
+      AND (c.VigenciaHasta IS NULL OR c.VigenciaHasta>=:fecha_clase)
+""")
 
 
-def filtro_vigente(conn: Connection) -> tuple[str, dict[str, date]]:
-    if vigencias.instalada(conn, TABLA):
-        return _VIGENCIA, {"fecha_clase": hoy()}
-    return "", {}
+def parametros_vigencia(conn: Connection) -> dict[str, date]:
+    return {"fecha_clase": hoy()} if vigencias.instalada(conn, TABLA) else {}
 
 
 def listar(conn: Connection) -> MappingResult:
-    filtro, parametros = filtro_vigente(conn)
-    return conn.execute(text(_CLASES_ACTIVAS + filtro + _ORDEN), parametros).mappings()
+    parametros = parametros_vigencia(conn)
+    consulta = _CLASES_VIGENTES if parametros else _CLASES_ACTIVAS
+    return conn.execute(consulta, parametros).mappings()
 
 
 def disponible(conn: Connection, codigo: str, *, bloquear: bool = False) -> str | None:
-    filtro, parametros = filtro_vigente(conn)
-    bloqueo = " WITH (HOLDLOCK)" if bloquear else ""
-    return conn.execute(
-        text(_CODIGO_CLASE + bloqueo + _CLASE_ACTIVA + filtro),
-        {"clase": codigo, **parametros},
-    ).scalar_one_or_none()
+    parametros = parametros_vigencia(conn)
+    if parametros:
+        consulta = _CLASE_VIGENTE_BLOQUEO if bloquear else _CLASE_VIGENTE
+    else:
+        consulta = _CLASE_ACTIVA_BLOQUEO if bloquear else _CLASE_ACTIVA
+    return conn.execute(consulta, {"clase": codigo, **parametros}).scalar_one_or_none()

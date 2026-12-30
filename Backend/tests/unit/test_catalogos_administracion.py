@@ -186,6 +186,6 @@ def test_cada_catalogo_actualiza_solo_sus_campos():
         admitidos = c.editables | ({"estado"} if c.estado_editable else set())
         for nombre in admitidos:
             assert f":c_{nombre} = 1" in c.actualizar, (c.clave, nombre)
+            assert f"AS {nombre}" in c.listar, (c.clave, nombre)
         if not c.estado_editable:
             assert ":c_estado" not in c.actualizar
-            assert f"AS {nombre}" in c.listar, (c.clave, nombre)
