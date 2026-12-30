@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.pool import NullPool
 
 from app.core.database import entidad
+from app.core.security.audit import _persistir as persistir_auditoria
 from app.core.security.auth import Usuario
 from app.modules.auth import acceso_personal as acceso
 from scripts import verificar_aislamiento as rls
@@ -301,6 +302,64 @@ def test_cierre_por_actividad(lab, monkeypatch, minutos, horas, motivo):
                 )
                 == 1
             )
+
+
+def test_expiracion_retroactiva_por_entidad(lab, monkeypatch):
+    import time
+    from datetime import UTC, datetime, timedelta
+
+    from fastapi import HTTPException
+
+    from app.core.security import auth
+    from app.core.trazabilidad import en_traza
+    from app.modules.auth import directorio
+
+    _auditoria(lab)
+    monkeypatch.setattr(auth, "get_engine", lambda _: lab)
+    monkeypatch.setattr(auth, "_revocadas", {})
+    monkeypatch.setattr(directorio.audit, "get_engine", lambda _: lab)
+    monkeypatch.setattr(directorio.audit, "_persistir", persistir_auditoria)
+    persona = Usuario("user_1", "sid-expiracion", "org_1", "", "", ("CAJERO",), ())
+    ayer = datetime.now(UTC).replace(microsecond=0) - timedelta(days=1)
+    with entidad.en_entidad(entidad.Entidad(1, "org_1")), en_traza("expirar-1071"):
+        with lab.begin() as c:
+            c.exec_driver_sql("UPDATE Organizacion.Usuarios SET RolesWorkOS='CAJERO'")
+            c.exec_driver_sql(
+                "INSERT Seguridad.DirectorioPersonal(IdEntidad,IdSolicitud,UsuarioID) VALUES(1,20,7)"
+            )
+        assert acceso.vigente(persona, int(time.time()))
+        assert acceso.registrar_ingreso(persona)
+        with lab.begin() as c:
+            directorio._expirar(c, 7, 20, ayer)
+        assert auth.sesion_invalidada(persona.id_sesion)
+        assert not acceso.vigente(persona, int(time.time()))
+        assert not acceso.registrar_ingreso(persona)
+        with pytest.raises(HTTPException), lab.begin() as c:
+            directorio._expirar(c, 7, 21, ayer + timedelta(hours=1))
+        directorio._fallo("VIGENCIA_AGOTADA", 21)
+        with lab.connect() as c:
+            assert c.exec_driver_sql(
+                "SELECT RolesWorkOS,VigenteHastaUTC FROM Organizacion.Usuarios"
+            ).one() == ("CAJERO", ayer.replace(tzinfo=None))
+            assert set(
+                c.exec_driver_sql("""
+                SELECT Resultado,JSON_VALUE(Cambios,'$.solicitud') FROM Auditoria.vw_Bitacora
+                WHERE CodigoEvento='SEG_DIRECTORIO' AND IdCorrelacion='expirar-1071' AND Hash IS NOT NULL
+            """)
+            ) == {("Exitoso", "20"), ("Fallido", "21")}
+    with entidad.en_entidad(entidad.Entidad(2, "org_2")), lab.connect() as c:
+        assert (
+            c.exec_driver_sql(
+                "SELECT VigenteHastaUTC FROM Organizacion.Usuarios"
+            ).scalar_one()
+            is None
+        )
+        assert (
+            c.exec_driver_sql(
+                "SELECT COUNT(*) FROM Seguridad.EventoPersonal"
+            ).scalar_one()
+            == 0
+        )
 
 
 # REQ asvs 7.4.2
