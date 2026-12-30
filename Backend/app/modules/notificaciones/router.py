@@ -6,7 +6,11 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Path, Query, Request, Response
 from sqlalchemy import Connection
 
-from app.core.api.errors import RESPUESTAS_ERROR, ProblemDetailsRoute
+from app.core.api.errors import (
+    RESPUESTAS_ERROR,
+    ProblemDetailsRoute,
+    solo_parametros,
+)
 from app.core.api.middleware import ip_cliente
 from app.core.api.trazas import trazar
 from app.core.database.db import cooperativa
@@ -47,7 +51,21 @@ Actual = Annotated[Usuario, Depends(require_auth)]
     "/envios",
     operation_id="NOTEnviosListar",
     response_model=PageEnvios,
-    dependencies=[Depends(require_roles(*_LECTURA))],
+    dependencies=[
+        Depends(require_roles(*_LECTURA)),
+        Depends(
+            solo_parametros(
+                "desde",
+                "hasta",
+                "idCliente",
+                "evento",
+                "canal",
+                "estado",
+                "page",
+                "pageSize",
+            )
+        ),
+    ],
     openapi_extra={"x-roles": list(_LECTURA)},
 )
 def listar_envios(

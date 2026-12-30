@@ -1,6 +1,8 @@
 """NOT-I02 · Plantillas aprobadas, preferencias y altas o bajas. Base simulada en memoria;
 el SQL se prueba en tests/integration/test_notificaciones_plantillas_sql.py."""
 
+import json
+import time as reloj_real
 from contextlib import contextmanager
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
@@ -19,6 +21,7 @@ from app.core.documentos.clamav import AnalisisNoDisponible
 from app.main import app
 from app.modules.aprobaciones.manejadores import registro_inicial
 from app.modules.aprobaciones.registro import Objetivo
+from app.modules.auth import agencias
 from app.modules.notificaciones import adjuntos as carga
 from app.modules.notificaciones import (
     plantillas_repository,
@@ -32,6 +35,7 @@ from app.modules.notificaciones.canales import Respuesta, Simulador
 from app.modules.notificaciones.modelos import DESFASE, Aviso, ocultar_tarjetas
 from app.modules.notificaciones.plantillas import (
     EVENTOS,
+    MAX_SMS,
     OBLIGATORIAS,
     PROTECCION,
     dinero,
@@ -179,6 +183,43 @@ def test_si_falta_un_dato_sale_el_texto_del_sistema(base, enviados):  # noqa: F8
     _correr(base)
     assert enviados["SMS"].texto == "Tiene una cuota por vencer."
     assert base.compuestos[1][1] == "DATOS_INCOMPLETOS"
+
+
+def _version_sms_larga(evento: str, extra: int) -> dict[str, Any]:
+    """Con «Ana Prueba» (10 caracteres), el resultado mide MAX_SMS + extra."""
+    return _version(evento, "{{nombre}}" + "a" * (MAX_SMS - 10 + extra))
+
+
+def test_un_sms_que_pasa_del_maximo_sale_con_el_texto_del_sistema(base, enviados):  # noqa: F811
+    base.plantillas = [
+        _version_sms_larga("MOVIMIENTO_DEBITO", 1),
+        # Al correo sí le cabe el mismo texto
+        _version_sms_larga("MOVIMIENTO_DEBITO", 1) | {"Canal": "CORREO"},
+    ]
+    aviso = _cuota(evento="MOVIMIENTO_DEBITO", categoria="OPERACION")
+    service.encolar(base, aviso)
+    _correr(base)
+    assert base.estado() == ("Entregado", None)
+    assert enviados["SMS"].texto == aviso.texto
+    assert len(enviados["CORREO"].texto) == MAX_SMS + 1
+    assert base.compuestos[1][1] == "SMS_DEMASIADO_LARGO"
+
+
+def test_un_sms_en_el_maximo_usa_la_plantilla(base, enviados):  # noqa: F811
+    base.plantillas = [_version_sms_larga("MOVIMIENTO_DEBITO", 0)]
+    service.encolar(base, _cuota(evento="MOVIMIENTO_DEBITO", categoria="OPERACION"))
+    _correr(base)
+    assert len(enviados["SMS"].texto) == MAX_SMS
+    assert base.compuestos[1][1] == "SIN_PLANTILLA"  # de los demás canales
+
+
+def test_una_promocion_demasiado_larga_no_sale_por_sms(base, enviados):  # noqa: F811
+    base.acciones = {"COMERCIAL": "CONFIRMACION"}
+    base.plantillas = [_version_sms_larga("CAMPANA_COMERCIAL", 1)]
+    service.encolar(base, _cuota(evento="CAMPANA_COMERCIAL", categoria="COMERCIAL"))
+    _correr(base)
+    assert enviados == {}
+    assert base.compuestos[1][1] == "SMS_DEMASIADO_LARGO"
 
 
 def test_la_plantilla_del_segmento_gana_a_la_general(base):  # noqa: F811
@@ -424,6 +465,90 @@ def test_un_texto_correcto_se_acepta(evento, cuerpo):
     assert revisar(EVENTOS[evento], "SMS", "Aviso", cuerpo) == []
 
 
+def _faltas(texto: str) -> list[str]:
+    evento = EVENTOS["DOCUMENTO_VENCIDO"]
+    return revisar(evento, "CORREO", "Aviso", f"{texto} {{{{baja}}}}")
+
+
+@pytest.mark.parametrize(
+    ("texto", "parte"),
+    [
+        ("Entre a premios.shop", "enlaces"),
+        ("Entre a Premios.Shop", "enlaces"),
+        ("Entre a Premios.Xyz/ganar", "enlaces"),
+        ("Entre a premios.com.Gracias por su visita", "enlaces"),
+        ("Entre a premios.com-promo", "enlaces"),
+        ("Entre a premios.com.28", "enlaces"),
+        ("Entre a bit.ly.pdf", "enlaces"),
+        ("Entre a premios\uff0eshop", "enlaces"),
+        ("Entre a {{institucion}}.shop", "enlaces"),
+        ("Pague su cuota.Gracias", "espacio después del punto"),
+        ("Entre a COOP.XYZ", "enlaces"),
+        ("Entre a Coop.Com", "enlaces"),
+        ("Entre a {{institucion}}.com", "enlaces"),
+        ("Entre a ftp://archivos", "enlaces"),
+        ("Entre a banco.xn--p1ai", "enlaces"),
+        ("Escriba a ayuda@example.com o entre a coop.fin.ec", "enlaces"),
+        ("Deme su clave", "claves"),
+        ("Denos su clave", "claves"),
+        ("Dinos tu pin", "claves"),
+        ("Pásenos su clave", "claves"),
+        ("Cuéntenos su PIN", "claves"),
+        ("Solicitamos su clave", "claves"),
+        ("Dé su clave al asesor", "claves"),
+        ("Dicte la clave", "claves"),
+        ("Necesitamos su clave", "claves"),
+        ("Necesitamos que nos dicte su clave", "claves"),
+        ("Su cla\u200bve", "invisibles"),
+        ("Su cla\u00adve", "invisibles"),
+        ("Texto \u202eal revés", "invisibles"),
+        ("Una\u200dletra", "invisibles"),
+        ("\U0001f469\u200d", "invisibles"),
+    ],
+)
+def test_detecta_enlaces_peticiones_de_claves_e_invisibles(texto, parte):
+    faltas = _faltas(texto)
+    assert len(faltas) == 1 and parte in faltas[0]
+
+
+@pytest.mark.parametrize(
+    "texto",
+    [
+        "Escriba a juan.perez@example.com.",
+        "Escriba a juan.perez+avisos@example.com",
+        "Uno S.A. y Dos C.A. atienden desde las 8 a.m. en EE.UU.",
+        "Vence el 28.12.2026 a las 10.30 por 1.234,50 dólares",
+        "Traiga un documento, p.ej. la cédula, a la cta.cte. de siempre",
+        "Se registró un cambio de su clave el mes pasado",
+        "Nunca dé su clave",
+        "\U0001f642\u200d\u2194\ufe0f",
+        "Revise tarifas.pdf y espere...pronto llamaremos",
+        "Nunca nos dicte su clave",
+        "No le dé ni le dicte a nadie su clave",
+        "Jamás necesitamos su clave",
+        "Necesitamos que no comparta su clave",
+        "Nunca comparta, entregue o escriba su clave",
+        "Listo \U0001f469\u200d\U0001f4bb \u2764\ufe0f\u200d\U0001f525",
+        "\U0001f469\U0001f3fd\u200d\u2695\ufe0f",
+    ],
+)
+def test_no_marca_correos_abreviaturas_ni_negaciones(texto):
+    assert _faltas(texto) == []
+
+
+@pytest.mark.parametrize(
+    "trozo",
+    ["a", "a.", "a@", "a+", "-.", "dime ", "no nos ", "ingrese ", "{{ ", " ", "4 "],
+)
+def test_revisar_no_se_atasca_con_una_entrada_hostil(trozo):
+    hostil = (trozo * 2000)[:2000]
+    inicio = reloj_real.perf_counter()
+    for evento in EVENTOS.values():
+        revisar(evento, "CORREO", hostil[:150], hostil)
+    # Trece eventos: lo normal son décimas; con retroceso exponencial no terminaría
+    assert reloj_real.perf_counter() - inicio < 5
+
+
 def test_un_valor_con_llaves_no_se_vuelve_a_interpretar():
     """ASVS 1.3.7: sin inyección de plantillas."""
     datos = {"nombre": "{{monto}} {{7*7}}", "monto": "20"}
@@ -649,6 +774,22 @@ def test_una_vigencia_terminada_no_se_aprueba(tabla):
     assert _codigo(error) == "VIGENCIA_VENCIDA"
 
 
+def test_una_vigencia_hasta_el_ultimo_dia_no_desborda(tabla):
+    # Una versión enviada antes de esta comprobación
+    tabla.filas[2].update(Estado="EnAprobacion", VigenciaHasta=date.max)
+    with pytest.raises(HTTPException) as error:
+        plantillas_service.aprobar(CONN, OBJETIVO, 2)
+    assert error.value.status_code == 422
+    assert _codigo(error) == "FECHA_FUERA_DE_RANGO"
+    assert tabla.filas[2]["Estado"] == "EnAprobacion"
+    tabla.filas[2].update(
+        VigenciaDesde=date.min, VigenciaHasta=date.max - timedelta(days=1)
+    )
+    plantillas_service.aprobar(CONN, OBJETIVO, 2)
+    assert tabla.filas[2]["InicioUtc"] == LUNES
+    assert tabla.filas[2]["FinUtc"] == datetime(9999, 12, 31, 5)
+
+
 def test_la_operacion_coincide_con_su_migracion():
     operacion = registro_inicial().obtener("NOT-PLANTILLA", "PlantillaAviso")
     sql = _sql("seguridad/202612292201_notificaciones_plantillas.up.sql")
@@ -738,6 +879,10 @@ def test_crear_editar_y_descartar_un_borrador(cliente, tabla):
         ({"vigenciaHasta": "2020-01-01"}, 422),
         ({"vigenciaDesde": "2027-02-01", "vigenciaHasta": "2027-01-01"}, 400),
         ({"creadoPor": 9}, 400),
+        ({"vigenciaHasta": "9999-12-31"}, 422),
+        # nvarchar cuenta dos unidades por emoji
+        ({"asunto": "\U0001f600" * 76}, 400),
+        ({"cuerpo": "\U0001f600" * 1000 + "{{baja}}"}, 400),
     ],
 )
 def test_un_borrador_invalido_no_se_guarda(cliente, tabla, cambios, codigo):
@@ -780,6 +925,45 @@ def test_vista_previa_y_catalogo(cliente):
         "TARJETA_VENCIDA",
         "CAMPANA_COMERCIAL",
     }
+
+
+def test_un_asunto_de_emojis_que_cabe_se_guarda(cliente, tabla):
+    datos = {"asunto": "\U0001f600" * 75, "cuerpo": CUOTA}
+    assert cliente.put(f"{URL}/versiones/2", json=datos).status_code == 200
+
+
+def test_la_vista_previa_no_admite_campos_de_mas(cliente):
+    datos = {"evento": "CUOTA_POR_VENCER", "canal": "SMS", "asunto": "A", "cuerpo": "X"}
+    otra = cliente.post(f"{URL}/vista-previa", json=datos | {"idEntidad": 2})
+    assert otra.status_code == 400
+
+
+@pytest.mark.parametrize("ruta", ["", "/catalogo"])
+def test_las_listas_de_plantillas_no_admiten_parametros(cliente, tabla, ruta):
+    assert cliente.get(f"{URL}{ruta}").status_code == 200
+    respuesta = cliente.get(f"{URL}{ruta}", params={"idEntidad": 2})
+    assert (respuesta.status_code, respuesta.json()["code"]) == (
+        400,
+        "PARAMETRO_INVALIDO",
+    )
+    # Quien no puede consultar recibe 403, no el detalle de los parámetros
+    simular_sesion(app, usuario_con_roles("CAJERO"))
+    assert cliente.get(f"{URL}{ruta}", params={"x": 1}).status_code == 403
+
+
+def test_otra_agencia_no_administra_plantillas(cliente, tabla, monkeypatch):
+    monkeypatch.setattr(agencias, "es_matriz_activa", lambda _id: False)
+    datos = {"asunto": "Otro", "cuerpo": CUOTA}
+    for respuesta in (
+        cliente.get(URL, params={"x": 1}),
+        cliente.get(f"{URL}/5"),
+        cliente.put(f"{URL}/versiones/2", json=datos),
+    ):
+        assert (respuesta.status_code, respuesta.json()["code"]) == (
+            403,
+            "ACCESO_EXCLUSIVO_MATRIZ",
+        )
+    assert tabla.filas[2]["Asunto"] == "Aviso"
 
 
 @pytest.mark.parametrize("rol", ["CAJERO", "ASESOR", "AUDITOR"])
@@ -854,6 +1038,7 @@ def test_subir_descargar_y_quitar_un_adjunto(cliente, tabla, almacen):
     descarga = cliente.get(f"{ruta}/1/contenido")
     assert descarga.content == b"%PDF-1.4 prueba"
     assert descarga.headers["content-disposition"].startswith("attachment")
+    assert descarga.headers["cache-control"] == "no-store"
     assert cliente.get(f"{ruta}/9/contenido").status_code == 404
     assert cliente.delete(f"{ruta}/1").json()["versiones"][0]["adjuntos"] == []
     assert almacen.guardados == {}
@@ -885,6 +1070,50 @@ def test_los_adjuntos_tienen_limites(cliente, tabla, almacen, monkeypatch):
     tabla.filas[2]["Canal"] = "CORREO"
     tabla.archivos = [{"IdVersion": 2}] * 3
     assert cliente.post(ruta, files=PDF).json()["code"] == "LIMITE_ADJUNTOS"
+
+
+@pytest.mark.parametrize(
+    "nombre", ["tarifas.exe", "tarifas", ".pdf", "tarifas.pdf.exe", "a" * 80 + ".exe"]
+)
+def test_un_adjunto_exige_la_extension_pdf(cliente, tabla, almacen, nombre):
+    archivo = {"archivo": (nombre, PDF["archivo"][1], "application/pdf")}
+    respuesta = cliente.post(f"{URL}/versiones/2/adjuntos", files=archivo)
+    assert (respuesta.status_code, respuesta.json()["code"]) == (422, "CARGA_INVALIDA")
+    assert almacen.guardados == {} and tabla.archivos == []
+
+
+# REQ asvs 5.4.1
+@pytest.mark.parametrize(
+    ("nombre", "guardado"),
+    [
+        ("%2e%2e/tarifas\u202efdp.pdf", "tarifasfdp.pdf"),
+        ("../../etc/tarifas.pdf", "tarifas.pdf"),
+        ("..\\..\\tarifas.PDF", "tarifas.PDF"),
+        ("a" * 90 + ".pdf", "a" * 71 + ".pdf"),
+    ],
+)
+def test_el_nombre_del_adjunto_no_lleva_ruta_y_conserva_la_extension(
+    cliente, tabla, almacen, nombre, guardado
+):
+    archivo = {"archivo": (nombre, PDF["archivo"][1], "application/pdf")}
+    ruta = f"{URL}/versiones/2/adjuntos"
+    assert cliente.post(ruta, files=archivo).status_code == 201
+    assert tabla.archivos[0]["Nombre"] == guardado
+    assert list(almacen.guardados) == ["clave0"]  # la clave no sale del nombre
+    descarga = cliente.get(f"{ruta}/1/contenido")
+    # Al descargar, la extensión la pone el tipo detectado
+    esperado = f'attachment; filename="{guardado[:-4]}.pdf"'
+    assert descarga.headers["content-disposition"] == esperado
+
+
+def test_el_contrato_declara_los_limites_del_adjunto():
+    ruta = f"{URL}/versiones/{{idVersion}}/adjuntos"
+    cuerpo = app.openapi()["paths"][ruta]["post"]["requestBody"]["content"]
+    formulario = cuerpo["multipart/form-data"]
+    assert formulario["encoding"]["archivo"]["contentType"] == "application/pdf"
+    descripcion = formulario["schema"]["properties"]["archivo"]["description"]
+    assert f"{carga.MAX_BYTES // 1024**2} MB" in descripcion
+    assert f"hasta {carga.MAX_ADJUNTOS} " in descripcion
 
 
 @pytest.mark.parametrize("disponible", [True, False])
@@ -1022,12 +1251,176 @@ def test_el_minimo_guardado_se_ve_al_reabrir_y_se_puede_probar(
         {"horaDesde": "08:00", "horaHasta": "08:00"},
         {"montoMinimo": 0},
         {"montoMinimo": 1.234},
+        {"idCliente": 12},
+        {"version": ""},
     ],
 )
 def test_unas_preferencias_invalidas_no_se_guardan(cliente, ficha, cambios):
     datos = {"canales": ["SMS"]} | cambios
     assert cliente.put(f"{PREF}/preferencias", json=datos).status_code == 400
     assert ficha["filas"] == {}
+
+
+def _guardar(cliente, **cambios):
+    datos = {"canales": ["SMS"], "montoMinimo": 100} | cambios
+    return cliente.put(f"{PREF}/preferencias", json=datos)
+
+
+def test_no_se_pisa_un_cambio_de_otra_persona(cliente, ficha):
+    leida = cliente.get(f"{PREF}/preferencias")
+    assert leida.headers["cache-control"] == "no-store"
+    version = leida.json()["version"]
+    guardada = _guardar(cliente, version=version)
+    assert guardada.status_code == 200 and guardada.json()["version"] != version
+    filas = dict(ficha["filas"])
+    confirmados = len(cliente.confirmados)
+    # Quien leyó antes todavía tiene la versión anterior
+    vieja = _guardar(cliente, version=version, canales=["CORREO"])
+    assert (vieja.status_code, vieja.json()["code"]) == (409, "PREFERENCIAS_CAMBIADAS")
+    assert vieja.json()["traceId"] == vieja.headers["X-Request-Id"]
+    assert ficha["filas"] == filas and len(cliente.confirmados) == confirmados
+    vigente = guardada.json()["version"]
+    assert _guardar(cliente, version=vigente, canales=["CORREO"]).status_code == 200
+    # Sin versión se guarda sin comparar
+    assert _guardar(cliente).status_code == 200
+
+
+def test_la_version_se_compara_con_el_cliente_ya_bloqueado(ficha, monkeypatch):
+    pasos = []
+    leer = preferencias.datos.preferencias
+    monkeypatch.setattr(
+        preferencias.repository,
+        "bloquear_cobranza",
+        lambda *_: pasos.append("bloquear") or True,
+    )
+    monkeypatch.setattr(
+        preferencias.datos,
+        "preferencias",
+        lambda *a: pasos.append("leer") or leer(*a),
+    )
+    with pytest.raises(HTTPException) as error:
+        preferencias.guardar(
+            CONN,
+            11,
+            canales=["SMS"],
+            hora_desde=None,
+            hora_hasta=None,
+            monto_minimo=None,
+            por=1,
+            version="otra",
+        )
+    assert _codigo(error) == "PREFERENCIAS_CAMBIADAS"
+    assert pasos == ["bloquear", "leer"] and ficha["filas"] == {}
+
+
+def test_la_version_depende_solo_de_canales_horas_y_monto(cliente, ficha):
+    def version() -> str:
+        return cliente.get(f"{PREF}/preferencias").json()["version"]
+
+    inicial = version()
+    ficha["filas"] = _pref(MontoMinimo=Decimal(100))
+    con_monto = version()
+    ficha["filas"] = _pref(MontoMinimo=Decimal("100.00"), ActualizadoUtc=LUNES)
+    assert version() == con_monto != inicial
+    _suscribir(cliente, "INFORMATIVO", "BAJA")
+    assert version() == con_monto
+    vistas = {inicial, con_monto}
+    for cambios in (
+        {"MontoMinimo": Decimal("100.01")},
+        {"Activo": False},
+        {"HoraDesde": time(8), "HoraHasta": time(20)},
+    ):
+        ficha["filas"] = _pref(**cambios)
+        assert version() not in vistas
+        vistas.add(version())
+
+
+@pytest.mark.parametrize(
+    ("ruta", "datos"),
+    [
+        (
+            "suscripciones",
+            {"tipo": "INFORMATIVO", "accion": "BAJA", "medio": "OFICINA"},
+        ),
+        ("preferencias/simulacion", {"evento": "CUOTA_POR_VENCER"}),
+    ],
+)
+def test_un_campo_de_mas_no_se_acepta(cliente, ficha, ruta, datos):
+    respuesta = cliente.post(f"{PREF}/{ruta}", json=datos | {"idEntidad": 2})
+    assert respuesta.status_code == 400 and ficha["historial"] == []
+    assert cliente.post(f"{PREF}/{ruta}", json=datos).status_code in (200, 201)
+
+
+def test_la_referencia_y_la_version_del_texto_caben_en_su_columna(cliente, ficha):
+    emoji = "\U0001f600"
+    assert _suscribir(cliente, "COMERCIAL", "ALTA", emoji * 51).status_code == 400
+    larga = _suscribir(cliente, "COMERCIAL", "ALTA", versionTexto=emoji * 41)
+    assert larga.status_code == 400 and ficha["historial"] == []
+    justa = _suscribir(
+        cliente, "COMERCIAL", "ALTA", emoji * 50, versionTexto=emoji * 40
+    )
+    assert justa.status_code == 201
+
+
+class _Transaccion:
+    """Una conexión que deshace lo guardado si algo falla, y sin bandeja de eventos."""
+
+    def __init__(self, leer, reponer) -> None:
+        self.leer, self.reponer, self.abierta = leer, reponer, False
+
+    def in_transaction(self) -> bool:
+        return self.abierta
+
+    @contextmanager
+    def begin(self):
+        antes = json.dumps(self.leer(), default=str)
+        copia = {k: dict(v) for k, v in self.leer().items()}
+        self.abierta = True
+        try:
+            yield
+        except BaseException:
+            assert json.dumps(self.leer(), default=str) != antes, (
+                "no se llegó a guardar"
+            )
+            self.reponer(copia)
+            raise
+        finally:
+            self.abierta = False
+
+    def execute(self, sql, _params=None):
+        assert "Auditoria.EventoPendiente" in str(sql)
+        raise RuntimeError("bandeja no disponible")
+
+
+@pytest.fixture
+def sin_bandeja(ficha, tabla):
+    """`auditar` real: el evento de éxito no se puede guardar."""
+    simular_sesion(app, usuario_con_roles("ADMIN"))
+    yield TestClient(app, raise_server_exceptions=False)
+    app.dependency_overrides.clear()
+
+
+def test_sin_su_evento_no_se_guardan_las_preferencias(
+    sin_bandeja, ficha, eventos_auditados
+):
+    conn = _Transaccion(lambda: ficha["filas"], lambda f: ficha.update(filas=f))
+    app.dependency_overrides[cooperativa] = lambda: conn
+    assert _guardar(sin_bandeja).status_code == 500
+    assert ficha["filas"] == {}
+    assert [(e.accion, e.resultado) for e in eventos_auditados] == [
+        ("NOT_PREFERENCIAS_EDITADAS", "Fallido")
+    ]
+
+
+def test_sin_su_evento_no_se_edita_la_plantilla(sin_bandeja, tabla, eventos_auditados):
+    conn = _Transaccion(lambda: tabla.filas, lambda f: setattr(tabla, "filas", f))
+    app.dependency_overrides[cooperativa] = lambda: conn
+    datos = {"asunto": "Nuevo", "cuerpo": CUOTA}
+    respuesta = sin_bandeja.put(f"{URL}/versiones/2", json=datos)
+    assert respuesta.status_code == 500 and tabla.filas[2]["Asunto"] == "Aviso"
+    assert [(e.accion, e.resultado) for e in eventos_auditados] == [
+        ("NOT_PLANTILLA_EDITADA", "Fallido")
+    ]
 
 
 def _suscribir(
