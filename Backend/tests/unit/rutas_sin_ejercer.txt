@@ -37,6 +37,11 @@ GET /api/v1/creditos/{idCredito}/pagos/abono/previsualizacion
 GET /api/v1/creditos/{idCredito}/pagos/cancelacion/previsualizacion
 GET /api/v1/creditos/{idCredito}/pagos/previsualizacion
 GET /api/v1/institucion/sesion
+GET /api/v1/notificaciones/plantillas/catalogo
+POST /api/v1/notificaciones/clientes/{idCliente}/preferencias/simulacion
+POST /api/v1/notificaciones/plantillas/versiones
+POST /api/v1/notificaciones/plantillas/versiones/{idVersion}/adjuntos
+POST /api/v1/notificaciones/plantillas/vista-previa
 GET /api/v1/parametros/limites-operacion/grupos
 PATCH /api/v1/agencias/{id_agencia}
 PATCH /api/v1/agencias/{id_agencia}/estado

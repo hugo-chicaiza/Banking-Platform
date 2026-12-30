@@ -5,7 +5,7 @@ se puede guardar, falla la operación entera. Se envía al devolver la conexión
 confirmada. Los textos no llevan números completos, correos, teléfonos, claves ni IP.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from functools import partial
@@ -72,7 +72,8 @@ def movimiento(conn: Connection, id_movimiento: int) -> None:
     tipo = _tipo(fila["Nombre"], fila["TipoTransaccion"])
     producto = en_una_linea(fila["NombreProducto"] or "")
     cuenta = _cuenta(fila["NumeroCuenta"]) + (f" ({producto})" if producto else "")
-    referencia = fila["NumeroComprobante"] or fila["RegistroUnico"]
+    referencia = str(fila["NumeroComprobante"] or fila["RegistroUnico"]).strip()
+    fecha = f"{fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}"
     _guardar(
         conn,
         clave=f"MOV:{id_movimiento}",
@@ -82,9 +83,10 @@ def movimiento(conn: Connection, id_movimiento: int) -> None:
         hecho=(
             f"{'Reverso de ' if reverso else ''}{tipo}: se "
             f"{'acreditó' if credito else 'debitó'} {_dinero(fila['Monto'])} en su "
-            f"cuenta {cuenta} el {fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}. "
-            f"Referencia: {str(referencia).strip()}."
+            f"cuenta {cuenta} el {fecha}. Referencia: {referencia}."
         ),
+        monto=fila["Monto"],
+        datos={"cuenta": cuenta, "fecha": fecha, "referencia": referencia},
         id_cliente=fila["IdCliente"],
     )
 
@@ -108,7 +110,9 @@ def rechazo(conn: Connection, id_transaccion: int) -> None:
     )
     if fila is None:  # sin cuenta no hay a quién avisar
         return
-    referencia = fila["NumeroComprobante"] or fila["RegistroUnico"]
+    referencia = str(fila["NumeroComprobante"] or fila["RegistroUnico"]).strip()
+    cuenta = _cuenta(fila["NumeroCuenta"])
+    fecha = f"{fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}"
     _guardar(
         conn,
         clave=f"RECHAZO:{id_transaccion}",
@@ -117,10 +121,11 @@ def rechazo(conn: Connection, id_transaccion: int) -> None:
         asunto="Operación rechazada en su cuenta",
         hecho=(
             f"Se rechazó la operación {_tipo(fila['Nombre'], fila['TipoTransaccion'])} "
-            f"por {_dinero(fila['Monto'])} en su cuenta {_cuenta(fila['NumeroCuenta'])} "
-            f"el {fila['FechaHoraSistema']:%d/%m/%Y a las %H:%M}. "
-            f"Referencia: {str(referencia).strip()}."
+            f"por {_dinero(fila['Monto'])} en su cuenta {cuenta} "
+            f"el {fecha}. Referencia: {referencia}."
         ),
+        monto=fila["Monto"],
+        datos={"cuenta": cuenta, "fecha": fecha, "referencia": referencia},
         id_cliente=fila["IdCliente"],
     )
 
@@ -400,6 +405,8 @@ def _guardar(
     hecho: str,
     id_cliente: int | None = None,
     id_usuario: int | None = None,
+    monto: Decimal | None = None,
+    datos: Mapping[str, str] | None = None,
     que: str = "esta operación",
     omitir_si_existe: bool = False,
     telefono: str | None = None,
@@ -421,6 +428,8 @@ def _guardar(
         ),
         id_cliente=id_cliente,
         id_usuario=id_usuario,
+        monto=monto,
+        datos=datos or {},
     )
     id_envio = service.encolar_nuevo(conn, aviso, institucion)
     actual = entidad.actual() or entidad.Entidad(entidad.id_actual())
