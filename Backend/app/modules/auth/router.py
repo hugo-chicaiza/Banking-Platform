@@ -77,6 +77,7 @@ from app.modules.auth.agencias_schemas import (
 )
 from app.modules.auth.atajos import AtajosInicio, AtajosInicioUpdate
 from app.modules.auth.directorio import Movimiento
+from app.modules.auth.excepcion_mfa import Excepcion
 from app.modules.auth.schemas import (
     BusquedaUsuarios,
     EstadoUsuario,
@@ -792,6 +793,30 @@ def guardar_atajos(
 ) -> AtajosInicio:
     """Reemplaza la lista ordenada de atajos de inicio del usuario autenticado."""
     return atajos.guardar(conn, exigir_id_interno(actor.interno()), datos)
+
+
+@router_usuarios.post(
+    "/{idUsuario}/excepcion-mfa", operation_id="SEG009", status_code=202
+)
+def solicitar_excepcion(
+    request: Request, admin: EditorUsuarios, id_usuario: IdUsuario, datos: Excepcion
+) -> SolicitudAceptada:
+    """Solicita una excepción temporal de hardware. Mantiene el requisito de passkey verificada."""
+    from app.modules.aprobaciones import router as aprobaciones
+    from app.modules.aprobaciones.registro import EXCEPCION_MFA, Objetivo
+
+    actor = aprobaciones.actual(admin)
+    destino = Objetivo("Personal", str(id_usuario), None)
+    return SolicitudAceptada(
+        id_solicitud=aprobaciones.servicio().solicitar(
+            actor,
+            EXCEPCION_MFA,
+            destino,
+            datos.model_dump(),
+            datetime.now(ZoneInfo("America/Guayaquil")).date(),
+            aprobaciones.contexto(request, admin),
+        )
+    )
 
 
 @router_usuarios.post(

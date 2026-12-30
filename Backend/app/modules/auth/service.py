@@ -419,7 +419,11 @@ def completar_login(
         return fallo("CREDENCIALES_INVALIDAS", "sin_sesion")
     # Rechazar otra organizacion antes de vincular o modificar datos locales.
     try:
-        validada = validar_sesion(resultado.sealed_session)
+        validada = (
+            validar_sesion(resultado.sealed_session, ingreso=resultado)
+            if get_settings().personal_mfa_obligatorio
+            else validar_sesion(resultado.sealed_session)
+        )
     except HTTPException as exc:
         if exc.status_code == 403:
             # Membresía inactiva (usuario Inactivo o Bloqueado): WorkOS igual crea la
@@ -466,22 +470,26 @@ def completar_login(
         unicidad_comprobada=bool(activado),
     )
     if codigo is not None:
-        logger.info("auth: login rechazado usuario=%s", resultado.user.id)
+        logger.info("auth: login rechazado")
         return fallo(codigo, "no_habilitado")
     from app.modules.auth.acceso_personal import registrar_ingreso
 
-    if not registrar_ingreso(usuario):
+    if not (
+        registrar_ingreso(usuario, passkey_verificada=True)
+        if get_settings().personal_mfa_obligatorio
+        else registrar_ingreso(usuario)
+    ):
         _descartar(usuario.id_sesion)
         return fallo("USUARIO_NO_HABILITADO", "vigencia")
     _auditar(
         "LOGIN",
         "Exitoso",
-        f"AUT-01 Inicio de sesión workos_user={resultado.user.id}",
+        "AUT-01 Inicio de sesión",
         ip,
         resultado.user.id,
         sesion=validada.usuario.id_sesion,
     )
-    logger.info("auth: login usuario=%s", resultado.user.id)
+    logger.info("auth: login completado")
     return f"{origen}{ruta}", resultado.sealed_session
 
 

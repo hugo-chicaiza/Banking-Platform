@@ -1,6 +1,6 @@
 import time
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 
 import pytest
 from pydantic import ValidationError
@@ -41,7 +41,7 @@ def test_excepcion_documentada(cambio):
         ("CAJERO", {"impersonator": object()}),
         ("CAJERO", {"authentication_method": None}),
         ("CAJERO", {"authentication_method": "SSO"}),
-        ("CAJERO", {"authentication_method": "Passkey"}),
+        ("CAJERO", {"authentication_method": "Password"}),
         ("CAJERO", {"organization_id": "otra"}),
         ("CAJERO", {"sealed_session": "otra"}),
         ("CAJERO", {"user": SimpleNamespace(id="otro")}),
@@ -60,7 +60,7 @@ def test_no_extrapolar_mfa(monkeypatch, rol, cambio):
     monkeypatch.setattr(mfa, "get_engine", motor)
     u = Usuario("user_1", "sid", "org_1", "", "", (rol,), ())
     ingreso = Mock(
-        authentication_method="Password",
+        authentication_method="Passkey",
         impersonator=None,
         user=SimpleNamespace(id="user_1"),
         organization_id="org_1",
@@ -75,6 +75,83 @@ def test_no_extrapolar_mfa(monkeypatch, rol, cambio):
         roles_habilitados=frozenset({"CAJERO", "ADMIN", "GERENTE"}),
     )
     motor.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "caso",
+    [
+        "passkey",
+        "password",
+        "sin_excepcion",
+        "sin_sesion",
+        "renovacion",
+        "otro_cliente",
+        "sin_factor",
+    ],
+)
+def test_ingreso_y_continuidad_con_evidencia(monkeypatch, caso):
+    from app.core.database import entidad
+    from app.modules.auth import acceso_personal, personal
+
+    cfg = SimpleNamespace(
+        personal_mfa_obligatorio=True,
+        workos_client_id="cliente",
+        personal_roles_excepcion_passkey="CAJERO",
+    )
+    monkeypatch.setattr(mfa, "get_settings", lambda: cfg)
+    monkeypatch.setattr(personal, "get_settings", lambda: cfg)
+    monkeypatch.setattr(
+        mfa.politica_roles,
+        "vigente",
+        lambda: SimpleNamespace(privilegiados=set(), niveles={"CAJERO": 1}),
+    )
+    usuario = Usuario("user_1", "sid", "org_1", "", "", ("CAJERO",), ())
+    ingreso = Mock(
+        authentication_method="Passkey",
+        impersonator=None,
+        user=SimpleNamespace(id="user_1"),
+        sealed_session="cookie",
+        organization_id="org_1",
+    )
+    if caso == "password":
+        ingreso.authentication_method = "Password"
+    if caso == "sin_factor":
+        ingreso.authentication_method = None
+    token = {
+        "auth_time": int(time.time()),
+        "sid": "sid",
+        "org_id": "org_1",
+        "sub": "user_1",
+        "client_id": "otro" if caso == "otro_cliente" else "cliente",
+    }
+    monkeypatch.setattr(personal, "_token", lambda _: token)
+    motor = MagicMock()
+    consulta = motor.connect.return_value.__enter__.return_value.scalar
+    consulta.return_value = caso not in {"sin_excepcion", "sin_sesion"}
+    monkeypatch.setattr(mfa, "get_engine", lambda _: motor)
+    monkeypatch.setattr(acceso_personal, "vigente", lambda *_: True)
+    with entidad.en_entidad(entidad.Entidad(1, "org_1")):
+        anterior = caso in {"renovacion", "sin_sesion"}
+        assert personal.verificar(usuario, "cookie", None if anterior else ingreso) is (
+            caso in {"passkey", "renovacion"}
+        )
+        if consulta.called:
+            sql, params = consulta.call_args.args
+            assert params["e"] == 1 and params["org"] == "org_1"
+            assert params["nuevo"] == int(not anterior)
+            assert "s.SolicitudMfa=u.SolicitudMfa" in str(sql)
+
+
+def test_aprobacion_es_directa_y_ajena():
+    from app.modules.aprobaciones.identidad import Actor
+    from app.modules.aprobaciones.servicio import NO_DELEGABLES
+    from app.modules.auth.excepcion_mfa import OPERACION_MFA
+
+    assert OPERACION_MFA.codigo in NO_DELEGABLES
+    admin = Actor("u", "org", None, 1, ("ADMIN",), frozenset({"seg:mfa:aprobar"}), ())
+    assert not OPERACION_MFA.permite_intervenir(admin, "1")
+    assert OPERACION_MFA.permite_intervenir(admin, "2")
+    assert OPERACION_MFA.permite_aprobar(admin)
 
 
 @pytest.mark.parametrize(

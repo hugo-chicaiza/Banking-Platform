@@ -263,6 +263,7 @@ ROLES_POR_RUTA: dict[tuple[str, str], tuple[str, ...]] = {
     ("PUT", "/api/v1/usuarios/{idUsuario}/roles"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/directorio/sincronizar"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/directorio/movimientos"): ("ADMIN",),
+    ("POST", "/api/v1/usuarios/{idUsuario}/excepcion-mfa"): ("ADMIN",),
     ("GET", "/api/v1/usuarios/acceso/politica"): ("ADMIN",),
     ("GET", "/api/v1/usuarios/{idUsuario}/acceso"): ("ADMIN",),
     ("POST", "/api/v1/usuarios/{idUsuario}/acceso/desbloquear"): ("ADMIN",),

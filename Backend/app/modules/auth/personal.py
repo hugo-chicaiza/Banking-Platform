@@ -106,7 +106,7 @@ def _token(sellada: str) -> dict[str, Any]:
     return claims
 
 
-def verificar(u: Usuario, sellada: str) -> bool:
+def verificar(u: Usuario, sellada: str, ingreso: Any = None) -> bool:
     """No inferir factores a partir de la fecha ni del método de acceso."""
     from app.modules.auth.acceso_personal import vigente
 
@@ -123,6 +123,11 @@ def verificar(u: Usuario, sellada: str) -> bool:
         )
         if not coincide:
             return False
+        if get_settings().personal_mfa_obligatorio:
+            from app.modules.auth.mfa_personal import permite
+
+            if not permite(u, inicio, sellada, ingreso):
+                return False
         if vigente(u, inicio):
             return True
         if u.id_organizacion and time.time() - inicio <= 300:

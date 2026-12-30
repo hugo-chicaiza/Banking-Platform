@@ -8,7 +8,7 @@ from sqlalchemy import Connection, text
 
 from app.core.api.errors import problema
 from app.core.database.entidad import id_actual
-from app.modules.aprobaciones.registro import Objetivo, Operacion, Plan
+from app.modules.aprobaciones.registro import EXCEPCION_MFA, Objetivo, Operacion, Plan
 from app.modules.auth.aprobacion_roles import validar_aprobador
 
 
@@ -23,13 +23,17 @@ class AprobarMfa:
     def version(self, conn: Connection, objetivo: Objetivo) -> str:
         fila = conn.execute(
             text("""
-            SELECT KeyUsuario,SolicitudMfa FROM Organizacion.Usuarios WITH(UPDLOCK)
+            SELECT KeyUsuario,SolicitudMfa,RolesWorkOS FROM Organizacion.Usuarios WITH(UPDLOCK,HOLDLOCK)
             WHERE IdEntidad=:e AND UsuarioID=:u AND Estado='Activo' AND KeyUsuario IS NOT NULL
         """),
             {"e": id_actual(), "u": int(objetivo.id)},
         ).one_or_none()
         if fila is None:
             raise problema(409, "PERSONAL_NO_ACTIVO", "Se requiere personal activo.")
+        from app.modules.auth.mfa_personal import admite_excepcion
+
+        if not admite_excepcion(set((fila.RolesWorkOS or "").split(","))):
+            raise problema(403, "SIN_PERMISO", "El perfil no admite la excepción.")
         from hashlib import sha256
 
         return sha256(str(tuple(fila)).encode()).hexdigest()
@@ -71,7 +75,7 @@ class AprobarMfa:
 
 
 OPERACION_MFA = Operacion(
-    "SEG-MFA-EXCEPCION",
+    EXCEPCION_MFA,
     "Personal",
     "seguridad",
     frozenset({"ADMIN"}),

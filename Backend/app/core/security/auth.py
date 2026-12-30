@@ -622,11 +622,19 @@ def sesion_invalidada(sid: str, *, conexion: Connection | None = None) -> bool:
         raise _no_disponible() from None
 
 
-def _personal(resultado: Exito, sellada: str, nueva: str | None) -> SesionValida | None:
+def _personal(
+    resultado: Exito, sellada: str, nueva: str | None, ingreso: Any = None
+) -> SesionValida | None:
     from app.modules.auth.personal import verificar
 
     usuario = _usuario(resultado)
-    if not verificar(usuario, sellada):
+    if getattr(resultado, "impersonator", None) is not None:
+        return None
+    if not (
+        verificar(usuario, sellada)
+        if ingreso is None
+        else verificar(usuario, sellada, ingreso)
+    ):
         return None
     return _no_revocada(SesionValida(usuario, nueva))
 
@@ -639,7 +647,7 @@ def renovar_sesion(sellada: str) -> SesionValida | None:
     return _personal(resultado, resultado.sealed_session, resultado.sealed_session)
 
 
-def validar_sesion(sellada: str) -> SesionValida | None:
+def validar_sesion(sellada: str, *, ingreso: Any = None) -> SesionValida | None:
     """Descifra la cookie y valida el access token; si venció, lo renueva.
 
     None si la cookie no sirve o la sesión está revocada (el motivo lo da
@@ -661,8 +669,8 @@ def validar_sesion(sellada: str) -> SesionValida | None:
         # INVALID_JWT incluye el access token vencido: se intenta renovar
         if resultado.reason != AuthenticateWithSessionCookieFailureReason.INVALID_JWT:
             return None
-        return renovar_sesion(sellada)
-    return _personal(resultado, sellada, None)
+        return renovar_sesion(sellada) if ingreso is None else None
+    return _personal(resultado, sellada, None, ingreso)
 
 
 # --- Dependencias ----------------------------------------------------------------
