@@ -132,6 +132,12 @@ IDA_Y_VUELTA: tuple[tuple[DbName, str], ...] = (
     ("cooperativa", "202612301600_ais_i02_indices_entidad"),
 )
 
+# 1 si ningún DEFAULT de IdEntidad cae ya en la cooperativa 1
+SIN_RESPALDO = (
+    "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.default_constraints "
+    "WHERE definition LIKE N'%isnull%session[_]context%IdEntidad%') THEN 0 ELSE 1 END"
+)
+
 # Exigen las claves de la fase 3 y la política de la fase 4: se ensayan con ellas puestas.
 # Cada una con la consulta que dice (1) si la copia ya la trae, y entonces no se revierte
 POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
@@ -158,6 +164,16 @@ POSTERIORES: tuple[tuple[DbName, str, str], ...] = (
             "SELECT CASE WHEN OBJECT_ID(N'Organizacion.AutorizacionOperacion') IS NULL "
             "THEN 0 ELSE 1 END"
         ),
+    ),
+    (
+        "cooperativa",
+        "202612301700_ais_i04_default_sin_respaldo",
+        SIN_RESPALDO,
+    ),
+    (
+        "seguridad",
+        "202612301700_ais_i04_default_sin_respaldo",
+        SIN_RESPALDO,
     ),
 )
 
