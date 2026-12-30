@@ -39,7 +39,7 @@ def ejecutar():
         sql(f"USE [{nombre}]")
         for lote in (
             Path(__file__)
-            .with_suffix(".sql")
+            .with_suffix(".tsql")
             .read_text(encoding="utf8")
             .split("\nGO\n")
         ):
